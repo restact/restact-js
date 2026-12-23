@@ -150,6 +150,7 @@ export type VerbsCtx = ObjectsCtx & {
   webhooks?: WebhooksCtx;
   // Present when the host registered at least one site check (ADR 0049).
   site?: SiteRegistry;
+  siteCheckTimeMs: number;
   log?: VerbLog;
   // One invocation tree's log budget (ADR 0007).
   maxTreeLogLines: number;

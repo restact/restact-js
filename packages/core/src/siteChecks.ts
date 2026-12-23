@@ -19,7 +19,13 @@ import {
   VERB_RAISED,
   WEBHOOK_FULL,
 } from "./texts.ts";
-import type { Principal, SiteCheckKind, SitePrepareCall, SiteResult } from "./types.ts";
+import type {
+  MaybePromise,
+  Principal,
+  SiteCheckKind,
+  SitePrepareCall,
+  SiteResult,
+} from "./types.ts";
 import type { VerbsCtx } from "./verbs.ts";
 
 const MEMBERS = ["route", "under", "check", "prepare", "filter", "skip"];
@@ -137,9 +143,6 @@ export function checkSiteChecks(
       if (prepared.has(key)) throw fail("route", `repeats the prepare route ${key}`);
       prepared.add(key);
     } else {
-      if (Object.prototype.toString.call(fn) === "[object AsyncFunction]") {
-        throw fail("check", "cannot be an async function: that is not supported yet");
-      }
       if (skip !== undefined && !Array.isArray(skip)) throw fail("skip", "must be an array");
       const skipped: unknown[] = skip === undefined ? [] : Array.from(skip as unknown[]);
       if (!skipped.every((k) => (KINDS as readonly unknown[]).includes(k))) {
@@ -344,7 +347,7 @@ export type Prepared = {
   // The replacement input as the guest's own bytes; absent leaves the caller's.
   input?: Uint8Array;
   maxBytes?: number;
-  accept: ReadonlyMap<SiteHook, (value: unknown) => unknown>;
+  accept: ReadonlyMap<SiteHook, (value: unknown, call: { signal: AbortSignal }) => unknown>;
 };
 
 export type Preparing = {
@@ -365,7 +368,7 @@ export async function prepare(
   a: Preparing,
 ): Promise<Prepared | Response> {
   const { dl, done } = startDeadline(a.ms);
-  const accept = new Map<SiteHook, (value: unknown) => unknown>();
+  const accept = new Map<SiteHook, (value: unknown, call: { signal: AbortSignal }) => unknown>();
   let input: Uint8Array | undefined;
   let maxBytes: number | undefined;
   try {
@@ -413,7 +416,7 @@ export async function prepare(
           maxBytes = Math.min(max, maxBytes ?? max);
         }
         const self = made;
-        accept.set(h, (value) => Reflect.apply(predicate, self, [value]));
+        accept.set(h, (value, call) => Reflect.apply(predicate, self, [value, call]));
         // The closest hook that gave one wins. Serialized now, apart from what the predicate kept.
         if (input === undefined && replacement !== undefined) {
           const text = JSON.stringify(replacement) as string | undefined;
@@ -477,7 +480,7 @@ export type Judged = (
   signal: AbortSignal;
   // The host's own output cap.
   cap: number;
-  // The frame's end on the performance.now() clock, and its answer once that has passed.
+  // When judging ends, on the performance.now() clock, and the answer once that has passed.
   end: number;
   late: () => Response;
 };
@@ -501,15 +504,60 @@ function shown(a: Judged) {
   };
 }
 
+// The one deadline of a judged result, ending when judging does (ADR 0049 section 6). It is made only when a hook
+// reads `signal` or returns a promise, so a synchronous check starts no timer.
+function judgingDeadline(end: number, request: AbortSignal) {
+  let own: ReturnType<typeof startDeadline> | undefined;
+  let spent: AbortSignal | undefined;
+  let over = false;
+  const start = () => {
+    if (!own) {
+      // Rounded up, since a timer drops the fraction and would fire before the end it stands for.
+      own = startDeadline(Math.max(0, Math.ceil(end - performance.now())));
+      // The request's end stops a hook that is still running.
+      request.addEventListener("abort", own.done, { once: true });
+    }
+    return own.dl;
+  };
+  return {
+    start,
+    // A timer can still fire a hair before the clock reads the end, so its abort counts as the end.
+    passed: () => own?.dl.expired() ?? false,
+    signal(): AbortSignal {
+      if (!over || own) return start().signal;
+      spent ??= AbortSignal.abort(new DOMException("the request ended", "AbortError"));
+      return spent;
+    },
+    // Aborts the signal, so nothing a hook left running outlives the answer.
+    finish() {
+      over = true;
+      if (!own) return;
+      request.removeEventListener("abort", own.done);
+      own.done();
+    },
+  };
+}
+
 // The answer that replaces a result, or undefined where every check and predicate accepted it (sections 4 to 6, 10).
-export function judge(cov: Covering, a: Judged, prepared?: Prepared): Response | undefined {
+// A promise only where a hook returned one.
+export function judge(
+  cov: Covering,
+  a: Judged,
+  prepared?: Prepared,
+): MaybePromise<Response | undefined> {
   // A predicate judges an answer, never an error.
   const hooks = cov.hooks.filter(
     (h) => a.kind === "function" || (h.hook === "check" && !h.skipsErrors),
   );
   if (hooks.length === 0) return undefined;
-  const expired = () => a.signal.aborted || performance.now() >= a.end;
-  try {
+  const judging = judgingDeadline(a.end, a.signal);
+  const expired = () => a.signal.aborted || judging.passed() || performance.now() >= a.end;
+  const broken = (e: unknown) => {
+    console.error(`restact: siteChecks could not judge a result: ${quoted(e)}`);
+    return checkFailed();
+  };
+
+  const run = (): MaybePromise<Response | undefined> => {
     const { output, mediaType, parse } = shown(a);
     if (output.byteLength > a.cap) {
       return problem(500, "internal", {}, { detail: NATIVE_TOO_LARGE });
@@ -522,58 +570,110 @@ export function judge(cov: Covering, a: Judged, prepared?: Prepared): Response |
     const content = parse();
     if (expired()) return a.late();
     if (!content) return resultRefused();
-    for (const h of hooks) {
-      if (expired()) return a.late();
-      let verdict: unknown;
-      let failure: { e: unknown } | undefined;
-      try {
-        if (h.hook === "prepare") {
-          const accept = prepared?.accept.get(h);
-          if (!accept) throw new Error("no preparation ran for this answer");
-          verdict = accept(content.value);
-        } else {
-          let bytes: Uint8Array | undefined;
-          const result: SiteResult = Object.freeze({
-            kind: a.kind,
-            route: a.route,
-            mediaType,
-            ...content,
-            ...(a.kind === "error" ? { code: a.code, message: a.message } : {}),
-            caller: frozenCopy(a.caller),
-            signal: a.signal,
-            get bytes() {
-              bytes ??= new Uint8Array(output);
-              return bytes;
+
+    const call = (h: SiteHook): unknown => {
+      if (h.hook === "prepare") {
+        const accept = prepared?.accept.get(h);
+        if (!accept) throw new Error("no preparation ran for this answer");
+        return accept(
+          content.value,
+          Object.freeze({
+            get signal() {
+              return judging.signal();
             },
-          });
-          const check = h.fn as (r: SiteResult) => unknown;
-          verdict = check(result);
-        }
-        if (typeof verdict !== "boolean") {
-          const then = (verdict as { then?: unknown } | null | undefined)?.then;
-          if (typeof then === "function") {
-            // Marked handled, so a rejection that follows is never unhandled.
-            (verdict as PromiseLike<unknown>).then(
-              () => {},
-              () => {},
-            );
-          }
-          const got = typeof then === "function" ? "a promise" : typeof verdict;
-          failure = { e: `returned ${got}, not a boolean` };
-        }
-      } catch (e) {
-        failure = { e };
+          }),
+        );
       }
+      let bytes: Uint8Array | undefined;
+      const result: SiteResult = Object.freeze({
+        kind: a.kind,
+        route: a.route,
+        mediaType,
+        ...content,
+        ...(a.kind === "error" ? { code: a.code, message: a.message } : {}),
+        caller: frozenCopy(a.caller),
+        get signal() {
+          return judging.signal();
+        },
+        get bytes() {
+          bytes ??= new Uint8Array(output);
+          return bytes;
+        },
+      });
+      const check = h.fn as (r: SiteResult) => unknown;
+      return check(result);
+    };
+
+    // What one hook's outcome ends judging with, or undefined to go on.
+    const ruling = (h: SiteHook, verdict: unknown, failure?: { e: unknown }) => {
       // Logged before the clock is read, so a late failure is not lost.
-      const broke = failure && failed(h, failure.e);
+      const broke =
+        failure || typeof verdict !== "boolean"
+          ? failed(h, failure ? failure.e : `returned ${typeof verdict}, not a boolean`)
+          : undefined;
       // Read after the hook too: a late acceptance passes nothing on.
       if (expired()) return a.late();
       if (broke) return broke;
-      if (verdict === false) return resultRefused();
-    }
-    return undefined;
+      return verdict === false ? resultRefused() : undefined;
+    };
+    const unfinished = (h: SiteHook) => {
+      console.error(
+        `restact: siteChecks[${h.index}] (${h.scope}, ${h.hook}) did not finish in time`,
+      );
+      return a.late();
+    };
+
+    const from = (start: number): MaybePromise<Response | undefined> => {
+      for (let i = start; i < hooks.length; i++) {
+        const h = hooks[i] as SiteHook;
+        if (expired()) return a.late();
+        let verdict: unknown;
+        let pending: Promise<unknown> | undefined;
+        let failure: { e: unknown } | undefined;
+        try {
+          verdict = call(h);
+          if (typeof verdict !== "boolean") {
+            // Read once: it may be a getter.
+            const then = (verdict as { then?: unknown } | null | undefined)?.then;
+            if (typeof then === "function") {
+              const thenable = verdict;
+              pending = new Promise((ok, no) => void Reflect.apply(then, thenable, [ok, no]));
+              // Marked handled, so a rejection nothing waits for is never unhandled.
+              pending.catch(() => {});
+            }
+          }
+        } catch (e) {
+          failure = { e };
+        }
+        if (pending && !failure) {
+          const later = (v: unknown, f?: { e: unknown }) => {
+            // The clock first: what a late promise gave, its own rejection included, is not looked at.
+            if (expired()) return unfinished(h);
+            return ruling(h, v, f) ?? from(i + 1);
+          };
+          const wait = pending;
+          // The gate throws where the end has passed since the last look; as a rejection it reaches `later` too.
+          return new Promise((ok) => ok(judging.start().gate(() => wait))).then(
+            (v) => later(v),
+            (e: unknown) => later(undefined, { e }),
+          );
+        }
+        const end = ruling(h, verdict, failure);
+        if (end) return end;
+      }
+      return undefined;
+    };
+    return from(0);
+  };
+
+  let out: MaybePromise<Response | undefined>;
+  try {
+    out = run();
   } catch (e) {
-    console.error(`restact: siteChecks could not judge a result: ${quoted(e)}`);
-    return checkFailed();
+    out = broken(e);
   }
+  // The outcome is settled before `finish`, which aborts the signal that judging reads.
+  if (out instanceof Promise) return out.catch(broken).finally(judging.finish);
+  judging.finish();
+  return out;
 }

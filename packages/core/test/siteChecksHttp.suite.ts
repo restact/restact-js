@@ -61,7 +61,7 @@ const games = (second: number) => [
 
 type Runner = CoreOptions["runner"];
 // Without a runner, a verb answers with its own source, so a test sets the answer by deploying it.
-async function coreOf(runner?: Runner) {
+async function coreOf(runner?: Runner, more: unknown[] = []) {
   const m = memoryStore();
   const version = await m.objects.putObject?.(
     "/lineup",
@@ -101,6 +101,7 @@ async function coreOf(runner?: Runner) {
           return clubEvening(call);
         },
       },
+      ...more,
     ],
     ...(runner ? { requestTimeoutMs: 120_000 } : {}),
   } as unknown as CoreOptions);
@@ -119,8 +120,8 @@ export function siteChecksSuite(a: SiteChecksAdapter) {
     for (const s of open) await s.close();
   });
 
-  async function boot(runner?: Runner) {
-    const c = await coreOf(runner);
+  async function boot(runner?: Runner, more?: unknown[]) {
+    const c = await coreOf(runner, more);
     const srv = await a.serve(c.core);
     open.push(srv);
     const send = (route: string, init: RequestInit = {}) =>
@@ -194,6 +195,23 @@ export function siteChecksSuite(a: SiteChecksAdapter) {
       assert.equal(res.status, 405, await res.clone().text());
       assert.match(res.headers.get("cache-control") ?? "", /\bprivate\b/);
       assert.equal(s.hooks.prepared, 0);
+    });
+
+    it("an async check accepts and refuses", async () => {
+      let asked = 0;
+      const check = async ({ strings }: SiteResult) => {
+        asked++;
+        await new Promise((f) => setImmediate(f));
+        return !strings?.includes("a crow");
+      };
+      const s = await boot(undefined, [{ under: "open", check, skip: SKIP }]);
+      await s.deploy("open:say", JSON.stringify(["a heron"]));
+      const res = await s.send("open:say");
+      assert.equal(res.status, 200, await res.clone().text());
+      assert.equal(await res.text(), '["a heron"]');
+      await s.deploy("open:say", JSON.stringify(["a crow"]));
+      await refused(await s.send("open:say"));
+      assert.equal(asked, 2);
     });
 
     it("the word check holds on the whole site", async () => {

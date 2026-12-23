@@ -74,8 +74,8 @@ describe("siteChecks: construction refusals (ADR 0049 section 1)", () => {
     refused({ under: "club", filter: yes }, [/filter/, NOT_YET]);
   });
 
-  it("O3: an async check is not available yet", () => {
-    refused({ under: "club", check: async () => true, skip: SKIP }, [/check/, NOT_YET]);
+  it("O3: an async check starts", () => {
+    rig({ siteChecks: [under("club", async () => true)] });
   });
 
   it("O4: a route that is no concrete verb route", () => {

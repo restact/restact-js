@@ -173,6 +173,7 @@ export function rig(
     accessors?: unknown;
     // ADR 0049: the site checks; unknown so a test can pass a malformed one.
     siteChecks?: unknown;
+    siteCheckTimeMs?: unknown;
   } = {},
 ) {
   const stub: Stub = Object.assign(stubRunner(), { preempts: true, heapCap: true });
@@ -243,6 +244,10 @@ export function rig(
     ...((over.siteChecks === undefined
       ? {}
       : { siteChecks: over.siteChecks }) as Partial<CoreOptions>),
+    // Unknown and cast, so a test typechecks before CoreOptions names it.
+    ...((over.siteCheckTimeMs === undefined
+      ? {}
+      : { siteCheckTimeMs: over.siteCheckTimeMs }) as Partial<CoreOptions>),
     ...((over.grants === undefined ? {} : { grants: over.grants }) as Partial<CoreOptions>),
     ...((over.accessors === undefined
       ? {}

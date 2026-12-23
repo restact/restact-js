@@ -88,7 +88,7 @@ const MAX_CALLS = 256;
 const DEFAULT_MAX_CONCURRENT = 64;
 const MAX_MAX_CONCURRENT = 4096;
 
-const plain = (v: unknown): v is Record<string, unknown> => {
+export const plain = (v: unknown): v is Record<string, unknown> => {
   if (!isPlain(v)) return false;
   const proto = Object.getPrototypeOf(v);
   return proto === Object.prototype || proto === null;
@@ -368,7 +368,7 @@ const fromWire = (w: unknown): unknown => {
   if (typeof v?.val !== "string") return undefined;
   return v.tag === "text" ? v.val : JSON.parse(v.val);
 };
-const frozenCopy = (p: Principal): Principal =>
+export const frozenCopy = (p: Principal): Principal =>
   Object.freeze({
     sub: p.sub,
     roles: Object.freeze([...p.roles]),

@@ -45,6 +45,7 @@ import { admits, parseVerbStored } from "./policy.ts";
 import { problem } from "./problem.ts";
 import { SEAL } from "./secrets.ts";
 import { type Settled, settle } from "./settle.ts";
+import { judge, resultRefused } from "./siteChecks.ts";
 import {
   clientAnswer,
   LENT_CHILD_DELEGATED,
@@ -216,8 +217,9 @@ type Place = {
   // True when this frame's verb or any ancestor's switched to its owner. Set only by the host from the record's
   // opt-in, so no verb can set it; a composed child that does not switch itself is checked against it.
   lent: boolean;
-  // The request's subject, which no switch changes: the executor context names it at every frame (ADR 0038 section 10).
-  by: string | null;
+  // The request's principal, which no switch changes: the executor context names its subject at every frame
+  // (ADR 0038 section 10), and a site check is given a copy (ADR 0049 section 5).
+  by: Principal;
   // Store writes started in the tree, and native actions called (ADR 0040 section 6): the root sends a handler's
   // Retry-After only while it is 0.
   writes: { n: number };
@@ -575,6 +577,8 @@ type FrameOpts = {
   idem?: { held?: Held };
   // The root of a request or the MCP facet's call, the only entries a verify-gated verb takes (ADR 0032 section 8).
   hook?: Hook;
+  // Set when a bare object path dispatched to an accessor (ADR 0039): site checks then look up `:get` too.
+  accessor?: AccessorName;
   // A composed call only: the owner the calling verb's record pinned for the edge that admitted it (ADR 0043). No root
   // entry sets it, so nothing a client sends can name one.
   pinned?: string;
@@ -622,6 +626,8 @@ async function frameBody(
   const rec = await resolve(ctx, route.pattern, route.name, route.head);
   if (rec instanceof Response) return rec;
   if (!rec) return notFound(ctx);
+  // By the called address, not the definition's, so an inherited verb is covered too (ADR 0049 section 3).
+  const covered = ctx.site?.covering(route.pattern, route.name, o.accessor);
   // Set only for a record the registry built (section 3); an uploaded verb takes none of the native branches.
   const nat = ctx.native?.entryOf(rec);
   let early: Response | undefined;
@@ -829,6 +835,8 @@ async function frameBody(
       : DEFAULT_WALL_MS;
   const refused = o.admit?.();
   if (refused) return refused;
+  // Preparation is not built, so a call a `prepare` covers is refused before any guest code (ADR 0049 section 7).
+  if (covered?.prepares.length) return resultRefused();
   // After every refusal that runs nothing and before the body is read (ADR 0036 R8).
   if (o.declared !== undefined && o.declared > MAX_INPUT) return problem(413, "payload-too-large");
   if (!slot && cell) {
@@ -893,7 +901,7 @@ async function frameBody(
     ids: new Map(),
     own: true,
     lent: false,
-    by: caller.sub,
+    by: caller,
     writes: { n: 0 },
     ...(cell ? { cell } : {}),
   };
@@ -992,6 +1000,21 @@ async function frameBody(
     lent: at.lent || asOwner,
     ...(tenant === undefined ? {} : { tenant }),
   };
+  // A function's output is judged before any commit, on the frame's time (ADR 0049 sections 4 and 6). An action's is
+  // not, and an HTTP verb's answer is a response; no check covers either without naming it in `skip`.
+  const judged = (output: Uint8Array, end: number) =>
+    covered && declaredKind !== "action"
+      ? judge(covered, {
+          route: key,
+          mediaType: outputHeaders(contentTypeOf(rec))["content-type"] as string,
+          output,
+          caller: at.by,
+          signal: ctx.dl.signal,
+          cap: MAX_INPUT,
+          end: Math.min(end, until),
+          late: () => treeTimeout(ctx),
+        })
+      : undefined;
   if (nat) {
     // A failed digest ends like a driver-side fault, before the cap is taken or the handler called.
     if (tenantFailed) {
@@ -1088,6 +1111,8 @@ async function frameBody(
           );
     }
     if (r.kind === "settled") return settledAnswer(ctx, o, p, st, r.s, undefined, at.writes.n);
+    const rejected = judged(r.value, end);
+    if (rejected) return rejected;
     if (objects.pending() && performance.now() >= until) return treeTimeout(ctx);
     const refusedCommit = await objects.commit();
     if (refusedCommit) return refusedCommit;
@@ -1136,7 +1161,7 @@ async function frameBody(
       route: frame.route,
       depth: at.depth,
       owner: rec.owner,
-      caller: at.by,
+      caller: at.by.sub,
       ...(asOwner ? { runsAs: "owner" as const } : {}),
     });
     // A frame with no uploaded frame above it opens a driver tree: its token is its own call id and its tenant the
@@ -1255,6 +1280,8 @@ async function frameBody(
         http: h,
         requestHeaders: eff.httpVerb?.requestHeaders ?? [],
       };
+    const rejected = fr.isHttp ? undefined : judged(out.value, frameEnd);
+    if (rejected) return rejected;
     // Before the output goes anywhere: a refused commit is the frame's answer and the output is dropped.
     // A frame past the tree's deadline, a root included, commits nothing (#240).
     if (objects.pending() && performance.now() >= until) return treeTimeout(ctx);
@@ -1499,7 +1526,8 @@ function queryInput(url: URL): Uint8Array | Response {
   return utf8(bytes) === undefined ? bad("parameter input is not UTF-8") : bytes;
 }
 
-// Every answer to a GET or HEAD on a verb path is private to the caller, a refusal included (l.671-676).
+// Every answer to a GET or HEAD on a verb path is private to the caller, a refusal included (l.671-676), and so is
+// every answer of an address a site check covers (ADR 0049 section 4).
 // `accessor` is set when a bare object path dispatched here (ADR 0039): the method rule is the accessor's, and the
 // request is no delivery and takes no idempotency key.
 export async function serveInvoke(
@@ -1510,11 +1538,15 @@ export async function serveInvoke(
   accessor?: AccessorName,
 ): Promise<Response> {
   const res = await answer(ctx, req, p, route, accessor);
-  if ((req.method !== "GET" && req.method !== "HEAD") || res.headers.has("cache-control"))
+  const read = req.method === "GET" || req.method === "HEAD";
+  if (
+    res.headers.has("cache-control") ||
+    (!read && !ctx.site?.covering(route.pattern, route.name, accessor))
+  )
     return res;
   const out = new Response(res.body, res);
   out.headers.set("cache-control", "private");
-  out.headers.set("vary", ctx.vary);
+  if (read) out.headers.set("vary", ctx.vary);
   return out;
 }
 
@@ -1573,6 +1605,7 @@ async function answerInner(
     ...(declared === undefined ? {} : { declared }),
     // POST only: GET and HEAD ignore the key (ADR 0029 section 2).
     ...(get || accessor ? {} : { idem, hook }),
+    ...(accessor ? { accessor } : {}),
     check(rec) {
       // Before authority, so a record stored with null declarations reads as an action and meets the authority refusal.
       const fn = rec.declarations?.kind === "function";

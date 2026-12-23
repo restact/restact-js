@@ -68,6 +68,7 @@ import { type Dim, quotaProblem, usageOf } from "./quota.ts";
 import { serveSeal, withoutStoredSeals } from "./seal.ts";
 import { RESERVED_DETAIL, SEAL } from "./secrets.ts";
 import { TOKEN } from "./settle.ts";
+import type { SiteRegistry } from "./siteChecks.ts";
 import {
   DELEGATED_CODE,
   DELEGATED_POLICY,
@@ -147,6 +148,8 @@ export type VerbsCtx = ObjectsCtx & {
   http?: HttpConfig;
   // Present when the host configured `webhooks` (ADR 0032): `verify` and `verify_secret` are recognized.
   webhooks?: WebhooksCtx;
+  // Present when the host registered at least one site check (ADR 0049).
+  site?: SiteRegistry;
   log?: VerbLog;
   // One invocation tree's log budget (ADR 0007).
   maxTreeLogLines: number;

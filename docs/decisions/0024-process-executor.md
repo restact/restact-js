@@ -435,8 +435,9 @@ newer distribution, never an `unconfined` security option.
 
 Amended 2026-12-22 (issue #502, ruled 2026-12-15): a set-uid `/usr/bin/bwrap` is refused at startup as `bwrap-setuid`,
 read from the file's mode before any probe, and `uncontained` with the preset does not waive it. The file is read once,
-when the pool starts: a later change to it is not seen, and only root can make it. Where no child was reported and
-`max_user_namespaces` is 0, the refusal is `bwrap-userns`, whatever the AppArmor setting says or whether it can be read.
+when the pool starts: a later change to it is not seen. On a file that root owns, as distributions install it, only root
+can make that change; the preset does not check the owner. Where no child was reported and `max_user_namespaces` is 0,
+the refusal is `bwrap-userns`, whatever the AppArmor setting says or whether it can be read.
 
 A host that is uid 0 of the initial user namespace, such as a system service without `User=`, is refused by section 4's
 two attempts. The kernel grants `core_pattern` by uid alone, and bubblewrap keeps that uid and leaves `/proc/sys`

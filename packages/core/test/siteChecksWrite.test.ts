@@ -433,7 +433,7 @@ describe("a write the server refuses or cannot confirm (W8)", () => {
 
 describe("prepare on a :get route (W9, Q15)", () => {
   it("a write lands and sends no representation, and the hook is not called", async (t) => {
-    logged(t);
+    const log = logged(t);
     const p = preparer();
     const r = await seeded({ siteChecks: [at("pets:get", p.prepare)] });
     await seed(r.inner, "/pets/box", { owner: "carol", members: {}, policy: DROP_BOX });
@@ -444,6 +444,7 @@ describe("prepare on a :get route (W9, Q15)", () => {
     assert.deepEqual(await members(r, OBJ), { ...MEMBERS, legs: 3 });
     assert.deepEqual(await members(r, "/pets/box"), { note: "n" });
     assert.equal(p.calls.length, 0);
+    assert.deepEqual(lines(log), [], "the site is set up this way, so no write logs it");
 
     const out = await put(r, "/toys/ball", { colour: "red" });
     assert.equal(out.status, 201);

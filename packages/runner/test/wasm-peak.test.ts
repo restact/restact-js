@@ -64,6 +64,9 @@ test("the worst corner, D12 growth at the 16 MiB ceiling and a 12 MiB echo in on
   const c = await v.compile(fixture("probe"), { recompile: false });
   assert.ok(c.ok);
   const artifact = c.value.artifact;
+  // V8 frees a collection's dead buffers in the background, so one gc() can still count the compile's own, which would hide
+  // the frame. The second finishes the first one's sweep.
+  gc();
   gc();
   const base = process.memoryUsage().arrayBuffers;
   const from = instances.length;

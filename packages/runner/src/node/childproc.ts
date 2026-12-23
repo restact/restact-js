@@ -24,9 +24,9 @@ export type ChildConfig = { memoryCeiling: number; maxTicks: number | undefined 
 
 const isDeno = (): boolean => (globalThis as { Deno?: unknown }).Deno !== undefined;
 
-// The command that starts a slot. Deno gets the least it needs: the package's files and the one variable the runner reads,
-// and no network, write, run or ffi. --no-config keeps a deno.json above the package (import map, lock, unstable flags)
-// from reaching the child, which looks upward from the package's directory. Bun has no permission flags.
+// The command that starts a slot. Deno gets the least it needs: the package's files, and no environment,
+// network, write, run or ffi. --no-config keeps a deno.json above the package (import map, lock, unstable flags) from
+// reaching the child, which looks upward from the package's directory. Bun has no permission flags.
 export function childCommand(cfg: ChildConfig, script: string = entry()): [string, string[]] {
   const arg = JSON.stringify({ ...cfg, ppid: process.pid });
   return isDeno()

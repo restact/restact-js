@@ -292,7 +292,7 @@ export function createWasmVerbs(
             if (!m) throw new Error(`missing core module ${name}`);
             return m;
           };
-          // jco's ImportObject keys carry @version suffixes it does not read
+          // The casts: w.plugin's type leaves its interfaces optional, and jco's typings show the async compose as synchronous.
           const root = glue
             ? await glue.instantiate(get, {
                 ...stubs,

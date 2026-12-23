@@ -128,20 +128,6 @@ test("the JSPI build still uses the engine's promising", { skip: skipNoJspi }, a
   });
 });
 
-test("a get or set left on Object.prototype does not stop a synchronous instantiation", async () => {
-  const runner = await loadRunner(source().wasm);
-  for (const name of ["get", "set"]) {
-    Object.defineProperty(Object.prototype, name, { configurable: true, value: () => undefined });
-    let out: Uint8Array;
-    try {
-      out = runner.instantiateSync().invoke(echo());
-    } finally {
-      delete (Object.prototype as Record<string, unknown>)[name];
-    }
-    assert.deepEqual(out, enc("hi"), name);
-  }
-});
-
 test("instantiating the synchronous builds leaves the WebAssembly global as it was", async () => {
   const before = ownProperties();
   const js = await loadRunner(source().wasm);

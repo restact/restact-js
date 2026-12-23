@@ -476,22 +476,31 @@ export async function readBytes(
   dl: Deadline,
   refuse?: (chunk: Uint8Array) => Response | undefined,
 ): Promise<Uint8Array | Response | null> {
-  const chunks: Uint8Array[] = [];
+  // One buffer, grown as bytes arrive and never past `cap`: what is held follows the bytes read, not the number of
+  // chunks, and a small body never reserves a large one (#828).
+  let buf = new Uint8Array(0);
   let size = 0;
   const reader = req.body?.getReader();
   const LOST = Symbol("deadline");
-  let onAbort: (() => void) | undefined;
-  const lost = new Promise<typeof LOST>((resolve) => {
-    onAbort = () => resolve(LOST);
-    if (dl.expired()) resolve(LOST);
-    else dl.signal.addEventListener("abort", onAbort, { once: true });
-  });
+  let late = dl.expired();
+  // Ends the read now pending. Each read has its own promise, so nothing collects on a long-lived one.
+  let wake: ((lost: typeof LOST) => void) | undefined;
+  const onAbort = () => {
+    late = true;
+    wake?.(LOST);
+  };
+  if (!late) dl.signal.addEventListener("abort", onAbort, { once: true });
   try {
     while (reader) {
-      const pending = reader.read();
-      // The losing read settles on its own; its outcome is dropped.
-      pending.catch(() => {});
-      const got = await Promise.race([pending, lost]);
+      const got = await new Promise<typeof LOST | Awaited<ReturnType<typeof reader.read>>>(
+        (resolve, reject) => {
+          wake = resolve;
+          // Both outcomes of a losing read are taken here, so its rejection is never unhandled.
+          reader.read().then(resolve, reject);
+          // Queued behind the read, so a read that has already settled is taken first.
+          if (late) Promise.resolve(LOST).then(resolve);
+        },
+      );
       if (got === LOST || dl.expired()) {
         // Never awaited, here or below: a stalled source may never answer a cancel.
         reader.cancel().catch(() => {});
@@ -504,24 +513,25 @@ export async function readBytes(
         reader.cancel().catch(() => {});
         return r;
       }
-      size += value.byteLength;
+      const end = size + value.byteLength;
       // Oversize is answered after authority and preconditions, so stop reading rather than hold it all.
-      if (size > cap) {
+      if (end > cap) {
         reader.cancel().catch(() => {});
         return null;
       }
-      chunks.push(value);
+      if (end > buf.length) {
+        const grown = new Uint8Array(Math.min(cap, Math.max(end, buf.length * 2)));
+        grown.set(buf.subarray(0, size));
+        buf = grown;
+      }
+      // Copied on arrival: the source may reuse the chunk's memory for the next one.
+      buf.set(value, size);
+      size = end;
     }
   } finally {
-    if (onAbort) dl.signal.removeEventListener("abort", onAbort);
+    dl.signal.removeEventListener("abort", onAbort);
   }
-  const out = new Uint8Array(size);
-  let at = 0;
-  for (const c of chunks) {
-    out.set(c, at);
-    at += c.byteLength;
-  }
-  return out;
+  return buf.length === size ? buf : buf.slice(0, size);
 }
 
 async function readPut(

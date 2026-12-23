@@ -38,14 +38,14 @@ without the option.
 
 ### 2. The kinds this host serves
 
-| Kind        | Served                    | A `check` must name it in `skip` in step 1    |
-| ----------- | ------------------------- | --------------------------------------------- |
-| `errors`    | always                    | no                                            |
-| `actions`   | always                    | yes                                           |
-| `responses` | when `httpVerbs` is set   | yes, when served                              |
-| `objects`   | always                    | yes, when the scope is `under` or a `:get` route |
-| `listings`  | never (`list_objects` is 501) | no                                        |
-| `events`    | never (no event stream)   | no                                            |
+| Kind        | Served                        | A `check` must name it in `skip` in step 1       |
+| ----------- | ----------------------------- | ------------------------------------------------ |
+| `errors`    | always                        | no                                               |
+| `actions`   | always                        | yes                                              |
+| `responses` | when `httpVerbs` is set       | yes, when served                                 |
+| `objects`   | always                        | yes, when the scope is `under` or a `:get` route |
+| `listings`  | never (`list_objects` is 501) | no                                               |
+| `events`    | never (no event stream)       | no                                               |
 
 Actions count as served even with a read-only verb store, because a stored record can be an action. A `route` that is not
 `:get` cannot cover a stored object, so it is not asked to skip one. Naming a kind that is not served is allowed. The list of

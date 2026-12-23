@@ -1,10 +1,10 @@
 // ADR 0049 section 11: a stored object is judged as kind "object" on the bytes this caller would get, after
 // authorization and before any precondition.
 import assert from "node:assert/strict";
-import { describe, it, type TestContext } from "node:test";
+import { describe, it } from "node:test";
 import { type ARig, acc, accRig } from "./accessor.helpers.ts";
 import { composeRig, fn } from "./compose.helpers.ts";
-import { isPrivate, rig, seed, snapshot, varyHas } from "./dataPlane.helpers.ts";
+import { isPrivate, rig, seed, snapshot } from "./dataPlane.helpers.ts";
 import { answered, clock, DETAIL, flush, isPending, until } from "./deadline.helpers.ts";
 import { assertProblem, BASE } from "./helpers.ts";
 import { putFn } from "./invoke.helpers.ts";
@@ -13,8 +13,12 @@ import { backendOf, VALUE } from "./secrets.helpers.ts";
 import {
   at,
   CHECK_FAILED,
+  hanging,
+  lines,
+  logged,
   MARKER,
   preparer,
+  privately,
   RESULT_REFUSED,
   type SiteResult,
   under,
@@ -89,11 +93,6 @@ async function refused(res: Response, marker = MARKER) {
   const body = await assertProblem(res, 422, "result-refused");
   assert.equal(body.detail, RESULT_REFUSED);
 }
-const privately = (res: Response) => {
-  assert.ok(isPrivate(res), res.headers.get("cache-control") ?? "no cache-control");
-  assert.ok(varyHas(res, "authorization"), res.headers.get("vary") ?? "no vary");
-};
-
 async function mcp(r: { core: ReturnType<typeof rig>["core"] }, path: string, as = "alice") {
   const res = await r.core.fetch(
     new Request(`http://localhost${BASE}/mcp`, {
@@ -313,19 +312,6 @@ describe("the hook sees what the caller would get (G5)", () => {
     });
   }
 });
-
-// A check that never answers. `calls` holds what would settle each one.
-function hanging() {
-  const calls: ((v: unknown) => void)[] = [];
-  const check = () => new Promise((ok) => calls.push(ok));
-  return { check, calls };
-}
-const logged = (t: TestContext) => t.mock.method(console, "error", () => {});
-// The host's own lines: Node also warns there the first time a test mocks its timers.
-const lines = (log: ReturnType<typeof logged>) =>
-  log.mock.calls
-    .map((c) => c.arguments.map(String).join(" "))
-    .filter((line) => line.startsWith("restact:"));
 
 describe("a hook that fails or is late (G6, C4)", () => {
   const failing: [string, (r: SiteResult) => unknown][] = [

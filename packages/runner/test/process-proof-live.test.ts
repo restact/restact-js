@@ -57,7 +57,7 @@ import type { Spawned } from "../src/node/process/spawn.ts";
 import { encodeProbe } from "../src/process/frames.ts";
 import { checkProcessOptions, MEMORY_LIMIT, MIB } from "../src/process/options.ts";
 import { parseStat } from "../src/process/procfs.ts";
-import { findChild, growerStop, type ProcEntry } from "../src/process/proof.ts";
+import { EXTRA_FD, findChild, growerStop, type ProcEntry } from "../src/process/proof.ts";
 import { ProcessPoolRefusedError, type Refusal } from "../src/process/refusals.ts";
 import {
   guardedInitFirst,
@@ -208,7 +208,7 @@ test("6a.R16 B3, 2 canaries at once under 896 MiB: both are refused inside the b
     // The state report comes first, as in prove: it starts the pool threads that count in VmData, so V0 is read
     // after it.
     const states = await Promise.all(
-      cs.map((c) => awaitAnswer(c, { k: "report", fds: [3] }, 10_000)),
+      cs.map((c) => awaitAnswer(c, { k: "report", fds: [EXTRA_FD] }, 10_000)),
     );
     for (const [i, s] of states.entries()) {
       assert.equal(
@@ -518,7 +518,7 @@ test("6b.R16 W3, 2 canaries at once under the preset and 896 MiB: both are refus
     // The state report comes first, as in prove: it starts the pool threads that count in VmData, so V0 is read
     // after it.
     const states = await Promise.all(
-      cs.map((c) => awaitAnswer(c, { k: "report", fds: [3] }, 10_000)),
+      cs.map((c) => awaitAnswer(c, { k: "report", fds: [EXTRA_FD] }, 10_000)),
     );
     for (const [i, st] of states.entries()) {
       assert.equal(
@@ -701,7 +701,7 @@ test("6b.R17 W3, the whole proof under the preset at 896 MiB, size 2, maxProcess
     assert.equal(spawns.length, 7, "1 control, 2 growers, 3 end canaries and 1 reap canary");
     // ADR 0024 section 6 step 4 holds for every canary: each got exactly one state report probe, the reap canary's
     // included. The wrapper fired for every canary, so a rename of the write path breaks this loudly.
-    const encoded = encodeProbe({ k: "report", fds: [3] });
+    const encoded = encodeProbe({ k: "report", fds: [EXTRA_FD] });
     assert.ok(encoded.ok, "the report probe encodes");
     if (!encoded.ok) return;
     const want = Buffer.from(encoded.bytes);

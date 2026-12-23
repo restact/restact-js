@@ -416,9 +416,8 @@ function judgeLimits(
   );
 }
 
-// The number the proof plants its extra descriptor on. A number near the bottom would be taken again: once the child has
-// closed it, the next file any thread of the runtime opens gets the lowest free number, and a read by number alone would
-// take that file for the planted one.
+// The number the proof plants its extra descriptor on: high, since a file the runtime opens takes the lowest free one
+// and a read by number would take that file for the planted one.
 export const EXTRA_FD = 100;
 
 // A canary's state report: descriptors, then environment, then limits. The report and the host's own read of

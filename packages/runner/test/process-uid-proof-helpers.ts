@@ -194,10 +194,13 @@ export function stubSpawn(o: {
 }): {
   calls: Call[];
   probes: number[];
+  // What the proof wrote to the canaries, in order.
+  sent: Buffer[];
   restore: () => void;
 } {
   const calls: Call[] = [];
   const probes: number[] = [];
+  const sent: Buffer[] = [];
   const m = mock.method(cp, "spawn", (file: string, args: string[], options: SpawnOptions) => {
     calls.push({ file, args, options });
     o.log.push("spawn");
@@ -230,8 +233,9 @@ export function stubSpawn(o: {
       const index = calls.length - 1;
       // A proof that never sends the probe (it refused the canary first) still ends the child, 300 ms after the hello.
       const idle = setTimeout(quit, 300);
-      f.stdin.on("data", () => {
+      f.stdin.on("data", (chunk: Buffer) => {
         probes.push(index);
+        sent.push(chunk);
         o.log.push("probe");
         clearTimeout(idle);
         if (o.report !== undefined) {
@@ -257,6 +261,7 @@ export function stubSpawn(o: {
   return {
     calls,
     probes,
+    sent,
     restore: () => {
       m.mock.restore();
       syncBuiltinESMExports();
@@ -314,6 +319,7 @@ export type Driven = {
   err: unknown;
   log: string[];
   calls: Call[];
+  sent: Buffer[];
   startOptions: StartHelperOptions[];
   holdersCalls: { lo: number; hi: number }[];
   // The fs reads of /proc/<pid>/... that went to the real /proc while prove ran; a test of this driver has none.
@@ -508,6 +514,7 @@ export async function driveProve(d: Drive = {}): Promise<Driven> {
     err,
     log,
     calls: stub.calls,
+    sent: stub.sent,
     startOptions,
     holdersCalls,
     procReads,

@@ -2308,6 +2308,13 @@ describe("6c.R11 under uid no bubblewrap step is reached", () => {
         "the state step's reader was started as the second process: " +
           JSON.stringify(d.calls.map((c) => c.args.slice(-2))),
       );
+      // The proof plants descriptor 100, asks for it and judges it: a report on it alone leaves only the limits, which
+      // this canary's empty text fails.
+      assert.equal(typeof (d.calls[0]?.options.stdio as unknown[])[100], "number", "planted");
+      const probe = encodeProbe({ k: "report", fds: [100] });
+      assert.ok(probe.ok);
+      assert.deepEqual(d.sent, [Buffer.from(probe.bytes)], "the one probe asks for 100 alone");
+      assert.deepEqual(codes, ["proof-limits"]);
       assert.deepEqual(
         codes.filter((c) => c.startsWith("bwrap-")),
         [],

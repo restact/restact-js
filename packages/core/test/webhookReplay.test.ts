@@ -260,3 +260,14 @@ describe("the replay guard", () => {
 });
 
 const sigOf = (t: number) => signed("github", KEY, BODY, { t });
+
+it("a claim that never settles is 504 with the verb's restact_verb, and nothing ran", async () => {
+  const r = pipeRig({
+    ledger: { claim: () => new Promise<never>(() => {}) },
+    requestTimeoutMs: 300,
+  });
+  await ready(r);
+  const body = await assertProblem(await send(r), 504, "timeout");
+  assert.equal(body.restact_verb, ":v");
+  assert.equal(r.runs.length, 0);
+});

@@ -831,7 +831,8 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       }
       const invokes = route?.kind === "verb" && route.prop === undefined && !route.extra;
       const auth = await authenticate(provider, request, host, objectsCtx.vary, dl, note, invokes);
-      if (auth instanceof Response) return auth;
+      if (auth instanceof Response)
+        return route?.kind === "verb" ? tagged(auth, verbTag(route)) : auth;
       // The scoping caller is the authenticated principal, never the owner a verb switches to.
       const { octx, vctx } = contexts(writeScope && { ...writeScope, by: auth.sub });
 
@@ -854,7 +855,14 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       if (route?.kind === "object" && route.path === "/modules") {
         return serveModules(vctx, request, auth);
       }
-      if (route?.kind === "verb") return serveVerb(vctx, request, auth, route);
+      if (route?.kind === "verb") {
+        try {
+          return await serveVerb(vctx, request, auth, route);
+        } catch (e) {
+          if (e instanceof RequestTimeout) return tagged(requestTimeout(), verbTag(route));
+          throw e;
+        }
+      }
       if (route?.kind === "object") {
         // A secrets mount is never dispatched: its path holds a secret, not a document an accessor may stand in for.
         if (accessors && !octx.secrets?.isMount(route.path)) {

@@ -1000,7 +1000,7 @@ describe("6b.O01 the ten codes of slice 6b sit at their places, with one golden 
   const PLACE: [string, string][] = [
     ["host-pid-one", "host-file-unreadable"],
     ["bwrap-absent", "cgroup-oom-group"],
-    ["bwrap-options", "bwrap-absent"],
+    ["bwrap-options", "bwrap-setuid"], // slice 8 puts bwrap-setuid after bwrap-absent; 6a.O09 pins it
     ["bwrap-layout", "bwrap-options"],
     ["bwrap-userns", "uid-tmp-writable"],
     ["bwrap-apparmor", "bwrap-userns"],

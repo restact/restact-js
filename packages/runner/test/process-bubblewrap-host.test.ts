@@ -27,7 +27,7 @@
 //        the fake child has stdout and stderr undefined (EMFILE), or never exits. The kill grace defaults to 1 s
 //        after the timeout kill; tests pass 20 ms, and an implementation that ignores opts is still under 3 s.
 //      realProbeIo: ProbeIo  = makeProbeIo(node:child_process spawn), exported for tests.
-//      readBwrapBinary(io?: { path: string; stat(p): { isFile(): boolean }; access(p, mode: number): void })
+//      readBwrapBinary(io?: { path: string; stat(p): { isFile(): boolean; mode: number }; access(p, mode: number): void })
 //        the defaults are BWRAP, statSync and accessSync; a throw carries .code; the unreadable reading's path
 //        is io.path.
 //      readHostUserns reads /usr/lib/os-release only when /etc/os-release is absent (ENOENT).
@@ -1288,11 +1288,11 @@ test("6b.S2 B0 readBwrapBinary reads a missing path, a directory, a plain file, 
 
 test("6b.S2 B0 readBwrapBinary() on this host equals this test's own stat and access of /usr/bin/bwrap", async () => {
   const { readBwrapBinary } = await loadHost();
-  let want: Reading<"executable" | "not-regular" | "not-executable">;
+  let want: ReturnType<typeof readBwrapBinary>;
   try {
     const st = statSync(BWRAP_BIN);
     if (!st.isFile()) want = ok("not-regular");
-    else if ((st.mode & 0o4000) !== 0) want = ok("set-uid" as "executable");
+    else if ((st.mode & 0o4000) !== 0) want = { k: "ok", v: "set-uid", mode: st.mode & 0o7777 };
     else {
       try {
         accessSync(BWRAP_BIN, 1);

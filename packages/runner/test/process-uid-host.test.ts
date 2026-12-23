@@ -1365,7 +1365,7 @@ test("6b.H20 B1 a setpriv version line read after 'exit' is the version, on exit
   }
 });
 
-// ---- readSetprivBinary: bubblewrap's binary reading with the program setpriv ---------------------------------------
+// ---- readSetprivBinary: the binary reading of setpriv, without bubblewrap's set-uid variant ------------------------
 
 test("6c.H03 B0 readSetprivBinary() on this host equals this test's own stat and access of /usr/bin/setpriv", () => {
   let want: Reading<"executable" | "not-regular" | "not-executable">;

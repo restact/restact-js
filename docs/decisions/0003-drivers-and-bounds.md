@@ -450,12 +450,12 @@ which V8 rounds up to 24 MB. A fresh instance per call leaves about 550 KB of sh
 from jco's glue (sampled on Node 24.22.3), and V8 lets the young generation grow on them up to its limit. The default follows
 the host's memory and the Node version, in MB:
 
-| Memory | 22.23.4 | 24.22.3 and 24.24.0 | 26.13.1 |
-|---|---|---|---|
-| 512 MiB | 3 | 3 | 12 |
-| 1 GiB | 12 | 48 | 24 |
-| over 1 GiB, to 2 GiB | 24 | 96 | 48 |
-| over 2 GiB, to 4 GiB | 48 | 192 | 96 |
+| Memory               | 22.23.4 | 24.22.3 and 24.24.0 | 26.13.1 |
+| -------------------- | ------- | ------------------- | ------- |
+| 512 MiB              | 3       | 3                   | 12      |
+| 1 GiB                | 12      | 48                  | 24      |
+| over 1 GiB, to 2 GiB | 24      | 96                  | 48      |
+| over 2 GiB, to 4 GiB | 48      | 192                 | 96      |
 
 The host's memory is `process.constrainedMemory()` or `os.totalmem()`, whichever is lower. At 1 GiB or less the worker keeps
 V8's default, because the option would raise it on some versions; Node 24 gives up a gain at 1 GiB for one rule on every

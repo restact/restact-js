@@ -1,6 +1,7 @@
 // Site checks (ADR 0049): rules the embedding site registers at startup and no verb can change. This file holds the
-// registration check, the coverage lookup, preparation with its scoped read, and the judging of a result.
-import { type Deadline, startDeadline } from "./deadline.ts";
+// registration check, the coverage lookup, preparation with its scoped read, and the judging of a result or a stored
+// object.
+import { type Deadline, requestTimeout, startDeadline } from "./deadline.ts";
 import { parseJson } from "./json.ts";
 import { frozenCopy, plain } from "./native.ts";
 import { decide, essence, unavailable } from "./objects.ts";
@@ -42,11 +43,10 @@ const KINDS: readonly SiteCheckKind[] = [
 const UNCHECKED: readonly {
   kind: SiteCheckKind;
   // `name` is the verb name of a `route` scope; only `:get` covers stored objects.
-  reaches: (name: string | undefined, httpVerbs: boolean) => boolean;
+  reaches: (httpVerbs: boolean) => boolean;
 }[] = [
   { kind: "actions", reaches: () => true },
-  { kind: "responses", reaches: (_, httpVerbs) => httpVerbs },
-  { kind: "objects", reaches: (name) => name === undefined || name === "get" },
+  { kind: "responses", reaches: (httpVerbs) => httpVerbs },
 ];
 
 export type SiteHook = {
@@ -55,8 +55,8 @@ export type SiteHook = {
   readonly scope: string;
   readonly hook: "check" | "prepare";
   readonly fn: (arg: never) => unknown;
-  // A check whose own `skip` names `errors`.
-  readonly skipsErrors: boolean;
+  // The kinds a check's own `skip` names.
+  readonly skips: ReadonlySet<unknown>;
 };
 export type Covering = {
   // Deepest path first; at one path `route` before `under`, then registration order (section 3). A `prepare` stands
@@ -115,7 +115,6 @@ export function checkSiteChecks(
 
     let map = byPath;
     let key: string;
-    let name: string | undefined;
     if (route === undefined) {
       const k = typeof under === "string" ? underKey(under, maxPathBytes) : undefined;
       if (k === undefined) throw fail("under", "must be / or an object path");
@@ -132,14 +131,12 @@ export function checkSiteChecks(
       if (!r) throw fail("route", "is not a concrete verb route this server accepts");
       map = byRoute;
       key = routeKey(r);
-      name = r.name;
     }
 
-    let skipsErrors = false;
+    let skips: ReadonlySet<unknown> = new Set();
     if (hook === "prepare") {
-      if (name === undefined) throw fail("prepare", "needs a route, not under");
+      if (route === undefined) throw fail("prepare", "needs a route, not under");
       if (skip !== undefined) throw fail("skip", "belongs to a check");
-      if (name === "get") throw fail("prepare", "cannot cover a :get route");
       if (prepared.has(key)) throw fail("route", `repeats the prepare route ${key}`);
       prepared.add(key);
     } else {
@@ -148,9 +145,9 @@ export function checkSiteChecks(
       if (!skipped.every((k) => (KINDS as readonly unknown[]).includes(k))) {
         throw fail("skip", `may name only ${KINDS.join(", ")}`);
       }
-      skipsErrors = skipped.includes("errors");
+      skips = new Set(skipped);
       for (const u of UNCHECKED) {
-        if (u.reaches(name, httpVerbs) && !skipped.includes(u.kind)) {
+        if (u.reaches(httpVerbs) && !skips.has(u.kind)) {
           throw fail("skip", `must name "${u.kind}": this server cannot check them yet`);
         }
       }
@@ -160,7 +157,7 @@ export function checkSiteChecks(
       scope: `${route === undefined ? "under" : "route"} ${logSafe(key === "" ? "/" : key)}`,
       hook,
       fn: fn as SiteHook["fn"],
-      skipsErrors,
+      skips,
     });
     const at = map.get(key);
     if (at) at.push(entry);
@@ -470,7 +467,7 @@ function contentOf(bytes: Uint8Array, mediaType: string): Content | undefined {
 }
 
 export type Judged = (
-  | { kind: "function"; mediaType: string; output: Uint8Array }
+  | { kind: "function" | "object"; mediaType: string; output: Uint8Array }
   // The code and detail the caller would get.
   | { kind: "error"; code: string; message: string }
 ) & {
@@ -489,7 +486,7 @@ const ERROR_TYPE = "text/plain; charset=utf-8";
 
 // The bytes, type and content the hooks share, or undefined for a JSON type whose bytes are not one strict value.
 function shown(a: Judged) {
-  if (a.kind === "function") {
+  if (a.kind !== "error") {
     return {
       output: a.output,
       mediaType: a.mediaType,
@@ -538,6 +535,31 @@ function judgingDeadline(end: number, request: AbortSignal) {
   };
 }
 
+// What a read may take to be judged, where no verb's limit applies.
+const READ_MS = 2000;
+
+// The answer in place of a stored object's representation, or undefined where `output`, the bytes about to be sent,
+// may go out. It is judged as the answer of a built-in `:get`; a prepared one can only come from a function.
+export function judgeObject(
+  ctx: { siteCheckTimeMs: number; dl: Deadline },
+  cov: Covering,
+  a: { path: string; caller: Principal; output: Uint8Array },
+): MaybePromise<Response | undefined> {
+  if (cov.prepares.length > 0) return resultRefused();
+  return judge(cov, {
+    kind: "object",
+    route: routeKey({ pattern: a.path.slice(1), name: "get" }),
+    mediaType: "application/json",
+    output: a.output,
+    caller: a.caller,
+    signal: ctx.dl.signal,
+    // A stored object is no verb's output, so no output cap applies.
+    cap: Number.POSITIVE_INFINITY,
+    end: Math.min(performance.now() + READ_MS + ctx.siteCheckTimeMs, ctx.dl.at),
+    late: () => requestTimeout(),
+  });
+}
+
 // The answer that replaces a result, or undefined where every check and predicate accepted it (sections 4 to 6, 10).
 // A promise only where a hook returned one.
 export function judge(
@@ -545,9 +567,10 @@ export function judge(
   a: Judged,
   prepared?: Prepared,
 ): MaybePromise<Response | undefined> {
-  // A predicate judges an answer, never an error.
+  // A predicate judges a function's answer alone. No check can skip that kind.
+  const skipped = a.kind === "error" ? "errors" : a.kind === "object" ? "objects" : undefined;
   const hooks = cov.hooks.filter(
-    (h) => a.kind === "function" || (h.hook === "check" && !h.skipsErrors),
+    (h) => skipped === undefined || (h.hook === "check" && !h.skips.has(skipped)),
   );
   if (hooks.length === 0) return undefined;
   const judging = judgingDeadline(a.end, a.signal);

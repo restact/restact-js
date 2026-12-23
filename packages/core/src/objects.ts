@@ -15,6 +15,7 @@ import {
   PUT_VALUE_DETAIL,
   type Secrets,
 } from "./secrets.ts";
+import { judgeObject, type SiteRegistry } from "./siteChecks.ts";
 import { CASCADE_RUNS_AS } from "./texts.ts";
 import type {
   Access,
@@ -54,6 +55,9 @@ export type ObjectsCtx = {
   writeScope: WriteScope | undefined;
   // ADR 0040: the host's native verbs, frozen at construction; absent when none were registered.
   native?: NativeRegistry;
+  // Present when the host registered at least one site check (ADR 0049).
+  site?: SiteRegistry;
+  siteCheckTimeMs: number;
 };
 
 export const FAIL = Symbol("store failure");
@@ -411,6 +415,15 @@ async function get(ctx: ObjectsCtx, req: Request, p: Principal, path: string): P
   if (!d.canRead) return notFound(ctx);
   const rep = await represent(ctx, path, o, p, d.owner);
   if (rep === FAIL) return unavailable(ctx.dl);
+  // By the called path, as a verb route is. A covered read is serialized once, so what is judged is what is sent, and
+  // judged before any tag or precondition: a refusal is never a 304 or a 412.
+  const covered = ctx.site?.covering(path.slice(1), "get");
+  let body: Uint8Array<ArrayBuffer> | undefined;
+  if (covered) {
+    body = new TextEncoder().encode(JSON.stringify(rep.members));
+    const rejected = await judgeObject(ctx, covered, { path, caller: p, output: body });
+    if (rejected) return rejected;
+  }
   // The tag covers what this caller receives, so a member it cannot read never moves its tag.
   const etag = await tagOf(ctx, path, rep.members, o.owner, o.policy);
   if (etag === FAIL) return unavailable(ctx.dl);
@@ -420,7 +433,7 @@ async function get(ctx: ObjectsCtx, req: Request, p: Principal, path: string): P
   if (ifNoneMatchHits(req, etag, false)) {
     return new Response(null, { status: 304, headers: { etag, ...extra } });
   }
-  return new Response(JSON.stringify(rep.members), {
+  return new Response(body ?? JSON.stringify(rep.members), {
     headers: { "content-type": "application/json", etag, ...extra },
   });
 }

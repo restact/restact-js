@@ -19,6 +19,15 @@ export function checkRequestTimeout(v: unknown): number {
   return ms;
 }
 
+// What a site gives its checks past a verb's limit (ADR 0049 section 6).
+export function checkSiteCheckTime(v: unknown): number {
+  const ms = v === undefined ? 0 : v;
+  if (typeof ms !== "number" || !Number.isInteger(ms) || ms < 0 || ms > 30_000) {
+    throw new TypeError("createCore: siteCheckTimeMs must be an integer from 0 to 30000");
+  }
+  return ms;
+}
+
 // Thrown by the gate; every catch that would answer 503 asks the deadline first and answers 504.
 export class RequestTimeout extends Error {
   constructor() {

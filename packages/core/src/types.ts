@@ -261,14 +261,15 @@ export type SitePrepareCall = {
   read(ref: { path: string; member: string; owner: string }): Promise<unknown>;
 };
 export type SitePreparation = {
-  accept(value: unknown): boolean;
+  // `signal` is judging's; the one given to `prepare` ends with preparation.
+  accept(value: unknown, call: { signal: AbortSignal }): boolean | Promise<boolean>;
   input?: unknown;
   maxBytes?: number;
 } | null;
 type SiteScope = { route: string; under?: never } | { under: string; route?: never };
 export type SiteCheck =
   | (SiteScope & {
-      check: (result: SiteResult) => boolean;
+      check: (result: SiteResult) => boolean | Promise<boolean>;
       skip?: readonly SiteCheckKind[];
       prepare?: never;
     })
@@ -527,6 +528,9 @@ export type CoreOptions<H = unknown> = {
   trustedVerbs?: boolean;
   // The embedding site's rules on what a covered address returns (ADR 0049). Read once by createCore.
   siteChecks?: readonly SiteCheck[];
+  // Milliseconds a site check may take past the verb's limit, never past the request deadline or what a parent has
+  // left. An integer from 0 to 30000; default 0.
+  siteCheckTimeMs?: number;
   // Host-registered verbs (ADR 0040). They still need a `runner`: uploaded verbs run on it.
   nativeVerbs?: readonly NativeVerb[];
   artifacts?: ArtifactStore;

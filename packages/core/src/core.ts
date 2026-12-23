@@ -4,6 +4,7 @@ import { type BindingConfig, markFullAuthority } from "./binding.ts";
 import { coreCors } from "./cors.ts";
 import {
   checkRequestTimeout,
+  checkSiteCheckTime,
   type Deadline,
   RequestTimeout,
   requestTimeout,
@@ -444,6 +445,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     throw new TypeError('createCore: nativeVerbs cannot name a verb "seal" while secrets is set');
   }
   const requestTimeoutMs = checkRequestTimeout(opts.requestTimeoutMs);
+  const siteCheckTimeMs = checkSiteCheckTime(opts.siteCheckTimeMs);
   // One per core: the slots are fixed lines, never shared between cores.
   const note = createPrincipalNotes(() => performance.now());
   if (opts.runsAsOwner !== undefined && typeof opts.runsAsOwner !== "boolean") {
@@ -644,6 +646,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       : {}),
     ...(http ? { http } : {}),
     ...(site ? { site } : {}),
+    siteCheckTimeMs,
     ...(webhooks ? { webhooks } : {}),
     ...(opts.log ? { log: opts.log } : {}),
     maxTreeLogLines,

@@ -1046,15 +1046,21 @@ async function frameBody(
     lent: at.lent || asOwner,
     ...(tenant === undefined ? {} : { tenant }),
   };
-  // A result is judged before any commit, on the frame's time (ADR 0049 sections 4 and 6).
-  const judging = (end: number) => ({
-    route: key,
-    caller: at.by,
-    signal: ctx.dl.signal,
-    cap: MAX_INPUT,
-    end: Math.min(end, until),
-    late: () => treeTimeout(ctx),
-  });
+  // A result is judged before any commit (ADR 0049 sections 4 and 6). Judging may run past the frame's limit by the
+  // site's extra time, never past the tree; a frame that was judged commits on the same bound.
+  let extra = 0;
+  const judgingEnd = (end: number) => Math.min(end + extra, until);
+  const judging = (end: number) => {
+    extra = ctx.siteCheckTimeMs;
+    return {
+      route: key,
+      caller: at.by,
+      signal: ctx.dl.signal,
+      cap: MAX_INPUT,
+      end: judgingEnd(end),
+      late: () => treeTimeout(ctx),
+    };
+  };
   // An action's output is not judged, and an HTTP verb's answer is a response; no check covers either without naming
   // it in `skip`.
   const judged = (output: Uint8Array, end: number) =>
@@ -1073,9 +1079,14 @@ async function frameBody(
   // What an error the verb raised or let out, or a refused setter, is answered as: a check's answer in its place, else
   // the error itself, with fixed text on a `prepare` route (section 8). A refusal in its place keeps the failure, and
   // `disclose` decides who reads it.
-  const judgedError = (s: Settled, end: number): Settled | Response => {
+  const judgedError = async (s: Settled, end: number): Promise<Settled | Response> => {
     if (!covered) return s;
-    const r = judge(covered, { ...judging(end), kind: "error", code: s.code, message: s.detail });
+    const r = await judge(covered, {
+      ...judging(end),
+      kind: "error",
+      code: s.code,
+      message: s.detail,
+    });
     if (!r) return preparing ? preparedError(s) : s;
     if (r.status === 422 && s.failure) failures.set(r, s.failure);
     return r;
@@ -1101,7 +1112,7 @@ async function frameBody(
       record,
       route.pattern,
       p,
-      () => end,
+      () => judgingEnd(end),
       false,
       at.writes,
     );
@@ -1177,10 +1188,10 @@ async function frameBody(
           );
     }
     if (r.kind === "settled") {
-      const s = r.raised ? judgedError(r.s, end) : r.s;
+      const s = r.raised && covered ? await judgedError(r.s, end) : r.s;
       return s instanceof Response ? s : settledAnswer(ctx, o, p, st, s, undefined, at.writes.n);
     }
-    const rejected = judged(r.value, end);
+    const rejected = covered ? await judged(r.value, end) : undefined;
     if (rejected) return rejected;
     if (objects.pending() && performance.now() >= until) return treeTimeout(ctx);
     const refusedCommit = await objects.commit();
@@ -1197,7 +1208,7 @@ async function frameBody(
     record,
     route.pattern,
     p,
-    () => frameEnd,
+    () => judgingEnd(frameEnd),
     ownChain,
     at.writes,
   );
@@ -1336,8 +1347,8 @@ async function frameBody(
     return problem(500, "trap", {}, { detail: fr.st.trap });
   }
   // A setter or response the host refused is an error like a raised one.
-  const unsendable = (detail: string) => {
-    const x = judgedError({ status: 500, code: "invalid-verb-response", detail }, frameEnd);
+  const unsendable = async (detail: string) => {
+    const x = await judgedError({ status: 500, code: "invalid-verb-response", detail }, frameEnd);
     return x instanceof Response
       ? x
       : problem(500, "invalid-verb-response", {}, { detail: x.detail });
@@ -1354,7 +1365,7 @@ async function frameBody(
         http: h,
         requestHeaders: eff.httpVerb?.requestHeaders ?? [],
       };
-    const rejected = fr.isHttp ? undefined : judged(out.value, frameEnd);
+    const rejected = covered && !fr.isHttp ? await judged(out.value, frameEnd) : undefined;
     if (rejected) return rejected;
     // Before the output goes anywhere: a refused commit is the frame's answer and the output is dropped.
     // A frame past the tree's deadline, a root included, commits nothing (#240).
@@ -1397,7 +1408,7 @@ async function frameBody(
       !recorded &&
       e.code !== "invalid-verb-response" &&
       e.code !== "unsupported-feature");
-  const answerAs = ofFrame ? s : judgedError(s, frameEnd);
+  const answerAs = ofFrame || !covered ? s : await judgedError(s, frameEnd);
   if (answerAs instanceof Response) return answerAs;
   // Only an outcome the driver minted, and not a recorded child refusal, may claim that nothing ran.
   return settledAnswer(

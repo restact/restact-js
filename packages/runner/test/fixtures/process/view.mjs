@@ -1,0 +1,134 @@
+// What a command sees from inside a preset (ADR 0024 slice 8, task 3). It runs as the command under the preset's real
+// argv, does one of a fixed set of looks, and prints one JSON line. It writes nothing but one 1-byte file in /dev/shm and,
+// under uid, one 4 KiB SysV segment.
+import { execFileSync } from "node:child_process";
+import {
+  chmodSync,
+  closeSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { connect } from "node:net";
+
+const METADATA = { host: "169.254.169.254", port: 80 };
+const spec = JSON.parse(process.argv[2]);
+
+const codeOf = (e) => e.code ?? String(e);
+const attempt = (f) => {
+  try {
+    return f();
+  } catch (e) {
+    return codeOf(e);
+  }
+};
+
+// "connected", the error's code, or "timeout" after 1 s.
+const tryConnect = (to) =>
+  new Promise((resolve) => {
+    const s = connect(to);
+    const done = (r) => {
+      s.destroy();
+      resolve(r);
+    };
+    s.setTimeout(1_000, () => done("timeout"));
+    s.on("connect", () => done("connected"));
+    s.on("error", (e) => done(codeOf(e)));
+  });
+
+const interfaces = () =>
+  readFileSync("/proc/net/dev", "utf8")
+    .split("\n")
+    .slice(2)
+    .map((l) => l.split(":")[0].trim())
+    .filter((n) => n !== "");
+
+const openNew = (path) =>
+  attempt(() => {
+    closeSync(openSync(path, "wx"));
+    rmSync(path);
+    return "opened";
+  });
+
+const shm = (name) => `/dev/shm/${name}`;
+const read = (path) => attempt(() => readFileSync(path, "latin1"));
+const leave = (name) => {
+  writeFileSync(shm(name), "x", { flag: "wx" });
+  // Another uid has to read it, whatever the umask.
+  chmodSync(shm(name), 0o644);
+};
+const segments = () =>
+  execFileSync("/usr/bin/ipcs", ["-m"], { encoding: "utf8", timeout: 5_000 })
+    .split("\n")
+    .map((l) => l.trim().split(/\s+/))
+    .filter((c) => c[0]?.startsWith("0x"))
+    .map((c) => Number(c[1]));
+
+const looks = {
+  async look() {
+    const nets = interfaces();
+    const net = {
+      interfaces: nets,
+      loopback: await tryConnect({ host: "127.0.0.1", port: spec.loopbackPort }),
+      abstract: await tryConnect({ path: `\0${spec.abstractName}` }),
+      host: await tryConnect({ host: spec.hostAddress, port: spec.hostPort }),
+      // Never tried where there is a network to carry it: nothing may reach the real metadata service.
+      metadata: nets.join() === "lo" ? await tryConnect(METADATA) : "not-tried",
+    };
+    return {
+      net,
+      paths: Object.fromEntries(
+        spec.paths.map((p) => [
+          p,
+          attempt(() => {
+            lstatSync(p);
+            return "present";
+          }),
+        ]),
+      ),
+      pid: process.pid,
+      procPids: readdirSync("/proc")
+        .filter((n) => /^[0-9]+$/.test(n))
+        .map(Number),
+      initCommand: read("/proc/1/cmdline"),
+      initEnviron: read("/proc/1/environ"),
+    };
+  },
+  write() {
+    const opens = Object.fromEntries(
+      spec.directories.map((d) => [d, openNew(`${d}/${spec.name}`)]),
+    );
+    leave(spec.name);
+    return { opens, shm: read(shm(spec.name)) };
+  },
+  check: () => ({ shm: read(shm(spec.name)) }),
+  // Leaves the file and the segment, then stays until it is ended.
+  leave() {
+    leave(spec.name);
+    const made = execFileSync("/usr/bin/ipcmk", ["-M", "4096"], {
+      encoding: "utf8",
+      timeout: 5_000,
+    });
+    setTimeout(() => {}, 20_000);
+    return { shmid: Number(/(\d+)\s*$/.exec(made)?.[1]) };
+  },
+  async peek() {
+    return {
+      shm: read(shm(spec.name)),
+      loopback: await tryConnect({ host: "127.0.0.1", port: spec.loopbackPort }),
+      segments: segments(),
+    };
+  },
+  remove() {
+    rmSync(shm(spec.name), { force: true });
+    if (spec.shmid !== undefined) {
+      execFileSync("/usr/bin/ipcrm", ["-m", String(spec.shmid)], { timeout: 5_000 });
+    }
+    return { shm: read(shm(spec.name)), segments: segments() };
+  },
+};
+
+process.stdout.write(`${JSON.stringify(await looks[spec.mode]())}\n`);

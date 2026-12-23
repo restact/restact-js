@@ -243,8 +243,8 @@ export type Principal = Readonly<{
 // ADR 0049: the kinds a check may skip, what a hook is given and the two registrations.
 export type SiteCheckKind = "errors" | "objects" | "listings" | "responses" | "actions" | "events";
 export type SiteResult = {
-  readonly kind: "function" | "error";
-  // The called route, not the definition that answered it.
+  readonly kind: "function" | "object" | "error";
+  // The called route, not the definition that answered it; `<path>:get` for a stored object.
   readonly route: string;
   // A copy of the request's principal, whatever the verb or a parent ran as.
   readonly caller: Principal;

@@ -133,7 +133,7 @@ export function siteChecksSuite(a: SiteChecksAdapter) {
       );
       assert.ok(res.status === 200 || res.status === 201, `${route}: ${await res.clone().text()}`);
     };
-    return { ...c, send, deploy };
+    return { ...c, origin: srv.origin, send, deploy };
   }
 
   async function refused(res: Response) {
@@ -145,7 +145,65 @@ export function siteChecksSuite(a: SiteChecksAdapter) {
     assert.equal(body.detail, RESULT_REFUSED);
   }
 
+  // The word check again, on stored objects, which the site-wide one skips.
+  const OBJECTS = [{ under: "notes", check: noBannedWords, skip: ["actions"] }];
+  async function notes() {
+    const s = await boot(undefined, OBJECTS);
+    const url = (path: string) => `${s.origin}${BASE}/act/${path}`;
+    const save = (path: string, body: unknown) =>
+      fetch(url(path), {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    const read = (path: string, init: RequestInit = {}) => fetch(url(path), init);
+    return { save, read };
+  }
+  const isPrivate = (res: Response) =>
+    assert.match(res.headers.get("cache-control") ?? "", /\bprivate\b/);
+
   describe(`site checks over HTTP (${a.name})`, () => {
+    it("an accepted object is written and read with its body and tag", async () => {
+      const s = await notes();
+      const created = await s.save("notes/one", { text: "a heron" });
+      assert.equal(created.status, 201, await created.clone().text());
+      assert.equal(await created.text(), '{"text":"a heron"}');
+      const tag = created.headers.get("etag") as string;
+      assert.ok(tag);
+      const got = await s.read("notes/one");
+      assert.equal(got.status, 200);
+      assert.equal(await got.text(), '{"text":"a heron"}');
+      assert.equal(got.headers.get("etag"), tag);
+      isPrivate(got);
+      const head = await s.read("notes/one", { method: "HEAD" });
+      assert.equal(head.status, 200);
+      assert.equal(head.headers.get("etag"), tag);
+      const same = await s.read("notes/one", { headers: { "if-none-match": tag } });
+      assert.equal(same.status, 304);
+      isPrivate(same);
+      const updated = await s.save("notes/one", { text: "a wren" });
+      assert.equal(updated.status, 200, await updated.clone().text());
+      assert.equal(await updated.text(), '{"text":"a wren"}');
+    });
+
+    it("a refused object is stored, answered with nothing and refused to a reader", async () => {
+      const s = await notes();
+      for (const status of [201, 204]) {
+        const written = await s.save("notes/two", { text: MARKER });
+        assert.equal(written.status, status, await written.clone().text());
+        assert.equal(await written.text(), "");
+        assert.equal(written.headers.get("content-type"), null);
+        assert.equal(written.headers.get("etag"), null);
+        isPrivate(written);
+      }
+      await refused(await s.read("notes/two"));
+      const head = await s.read("notes/two", { method: "HEAD" });
+      assert.equal(head.status, 422);
+      assert.equal(head.headers.get("etag"), null);
+      assert.equal(await head.text(), "");
+      await refused(await s.read("notes/two", { headers: { "if-none-match": "*" } }));
+    });
+
     it("an answer within the list and the time is sent, from the catalog's rows", async () => {
       const s = await boot();
       await s.deploy(PLAN, '["ada","bel"]');

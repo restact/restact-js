@@ -158,17 +158,17 @@ describe("siteChecks: construction refusals (ADR 0049 section 1)", () => {
     });
   });
 
-  it("O8: prepare on a :get route", () => {
-    refused({ route: "club:get", prepare: nothing }, [/prepare|route/]);
+  it("O8: prepare on a :get route starts", () => {
+    rig({ siteChecks: [{ route: "club:get", prepare: nothing }] });
   });
 
   describe("O9 (C1): skip must name every kind the scope can cover", () => {
     const cases: [string, object, string[], boolean][] = [
-      ["under /", { under: "/" }, ["objects", "actions"], false],
-      ["under / with httpVerbs", { under: "/" }, ["objects", "actions", "responses"], true],
+      ["under /", { under: "/" }, ["actions"], false],
+      ["under / with httpVerbs", { under: "/" }, ["actions", "responses"], true],
       ["a route", { route: "x:pick" }, ["actions"], false],
       ["a route with httpVerbs", { route: "x:pick" }, ["actions", "responses"], true],
-      ["a :get route", { route: "x:get" }, ["objects", "actions"], false],
+      ["a :get route", { route: "x:get" }, ["actions"], false],
     ];
     for (const [label, scope, needed, http] of cases) {
       it(`${label}: refused one name short, naming the missing kind`, () => {
@@ -180,7 +180,7 @@ describe("siteChecks: construction refusals (ADR 0049 section 1)", () => {
       });
 
       it(`${label}: the full list starts, extra names included`, () => {
-        for (const skip of [needed, [...needed, "listings", "events"]]) {
+        for (const skip of [needed, [...needed, "objects", "listings", "events"]]) {
           const siteChecks = [{ ...scope, check: yes, skip }];
           if (http) composeRig({ siteChecks, httpVerbs: {} });
           else rig({ siteChecks });

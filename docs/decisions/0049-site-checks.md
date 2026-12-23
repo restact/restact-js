@@ -77,8 +77,8 @@ Stored objects run no frame, and section 11 gives their place.
 
 `serveInvoke` adds `Cache-Control: private` to any answer of a covered verb route that has no `Cache-Control`, a `POST` included. The
 core does the same for every answer on a covered object path, with `Vary` (step 3). Both hold for a kind the site skips. An answer
-given before the address is served (a malformed address or `Restact-Write-Scope`, a failed authentication) is not marked. It holds
-nothing from the address.
+given before the address is served (a malformed address or `Restact-Write-Scope`, a cross-site request, a failed authentication)
+is not marked, nor is the version that `:seal` answers. None of them holds a stored value.
 
 ### 5. What a hook receives
 
@@ -181,7 +181,7 @@ refusal has no entity tag and comes before any precondition, so it cannot become
 `get_object` and a read that no accessor takes share this code.
 
 No verb's limit applies here. Judging ends 2,000 ms plus `siteCheckTimeMs` after it starts, within the request deadline. A read
-takes no admission slot, as without checks.
+or a write takes no admission slot, as without checks.
 
 A `PUT` is judged after its write has landed, on whatever members the response would carry, the echo to a writer who may not read
 included. If a hook refuses, fails or is late, the write stands. The answer is `201` for a new object and `204` for an existing one,
@@ -222,11 +222,11 @@ judged.
 - The verb can spend the host's time. Parsing and freezing 12 MiB of small JSON objects took 1.4 s on a developer laptop with
   Node 24, and 1 MiB took 0.13 s. ADR 0036 bounds the calls one caller holds, and `maxBytes` is applied before the parse. A
   covered read of a 1 MiB object took up to 0.6 s, against 0.38 s without a check, for the slowest shape measured (empty objects).
-- A read held by a slow check keeps the bytes, the parsed value and the strings: 19 MB for a 1 MiB object of small members. No
-  limit of this server counts held reads, so a few hundred can end the process. A hook at its limit should refuse and not queue, and
-  a site whose hook has to wait needs an outside limit on concurrent reads.
+- A read or a write held by a slow check keeps the bytes, the parsed value and the strings: 19 MB for a 1 MiB object of small
+  members. No limit of this server counts held requests for objects, so a few hundred can end the process. A hook at its limit
+  should refuse and not queue, and a site whose hook has to wait needs an outside limit on concurrent reads and writes.
 - The caller decides how often a hook runs. Admission allows 8 verb calls at once per caller, and 8 for all anonymous callers
-  together, and it does not count reads of stored objects. A hook that pays per call must remember its verdicts by content and bound
+  together, and it does not count reads and writes of stored objects. A hook that pays per call must remember its verdicts by content and bound
   its own calls. A hung hook fails closed.
 - Whoever may write an object can make it unreadable by storing refused content. That includes a writer whom a declaration limits
   to one member, because the contract judges the whole representation. They gain no read or write. A hook can admit the owner by

@@ -2736,13 +2736,13 @@ An unknown answer, a text too long to send or a fifth call at once is refused wi
 call asks again. If `askModel` throws or rejects before the time limit, the caller gets `500` and the log gets the
 exception. After the limit it is `504`.
 
-**A read of a stored object takes no [admission](#admission) slot, so nothing in the server limits how many checks run at
-once.** A check that pays per call must remember its verdicts and limit its own model calls. A site owner can add outside
+**A read or write of a stored object takes no [admission](#admission) slot, so nothing in the server limits how many checks
+run at once.** A check that pays per call must remember its verdicts and limit its own model calls. A site owner can add outside
 limits, such as a rate limit in front of the server.
 
 At its limit a check should refuse at once, as this one does, and not queue. A waiting check keeps the parsed answer in
-memory, about 19 MB for a 1 MiB object of small members, so a few hundred queued reads can end the process. If your check
-has to wait, limit how many reads the site serves at once in front of the server.
+memory, about 19 MB for a 1 MiB object of small members, so a few hundred queued reads or writes can end the process. If
+your check has to wait, limit in front of the server how many requests for objects it serves at once.
 
 The four places here are shared, so one busy caller can fill them and everyone else's new answers are refused until one
 is free. Count per `caller` as well if that matters on your site. A model call that ignores `signal` and never ends
@@ -2773,7 +2773,8 @@ Each entry has one scope and one hook.
 
 The address that counts is the one called, so inherited code and calls through composition, MCP and `core.invoke` are
 covered too. An answer from a covered verb route or object path carries `Cache-Control: private` unless it sets its own, so
-shared caches no longer keep a public object there. This holds for a path whose check skips `objects` too.
+shared caches no longer keep a public object there. This holds for a path whose check skips `objects` too. An answer given
+before the address is served, such as a `401`, and the version that `:seal` answers are not marked.
 
 `createCore` throws a `TypeError` for a scope it cannot honor:
 
@@ -2797,14 +2798,15 @@ const repairable = (result: SiteResult) =>
 ```
 
 - A plain read, `HEAD`, MCP `get_object` and the response to a write are judged. The result has kind `"object"` and route
-  `<path>:get`, and holds the whole representation this caller would get, after authorization.
+  `<path>:get`, and holds the whole representation this caller would get, after authorization. For a writer who may not
+  read the object, that is the members they sent.
 - A function that reads an object through the host is not checked for that read. Its own answer is.
 - A refused read is `422` with no `ETag`, never a `304`.
 - A write is judged after it has landed. If the judgement refuses, fails or is late, the write stands: `201` for a new
   object or `204` for an existing one, no body and no `ETag`, and a log line with the path. **A client must accept a `PUT`
   answer without a body.**
 - Judging has 2 seconds plus `siteCheckTimeMs`, within the request deadline.
-- Reads take no admission slot. See [A check that asks a model](#a-check-that-asks-a-model) if your check pays per call.
+- Reads and writes take no admission slot. See [A check that asks a model](#a-check-that-asks-a-model) if your check pays per call.
 - A stored value that is not strict JSON for a hook cannot be read at a checked path: one with more than 64 levels,
   counting the object itself, or with a lone surrogate.
 

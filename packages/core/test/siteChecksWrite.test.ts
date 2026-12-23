@@ -106,6 +106,53 @@ describe("an accepted write (W1)", () => {
   }
 });
 
+describe("what the hook is given for a write", () => {
+  it("the caller who reads or writes, not the object's owner", async () => {
+    const s = recorder();
+    const r = await checked(s.check);
+    await seed(r.inner, "/pets/open", {
+      owner: "alice",
+      members: { name: "open" },
+      policy: { read: ["public"], write: ["public"] },
+    });
+    assert.equal((await r.call("GET", "/pets/open", { as: "bob" })).status, 200);
+    assert.equal((await put(r, "/pets/open", { legs: 3 }, { as: "bob" })).status, 200);
+    assert.deepEqual(
+      s.seen.map((x) => x.caller.sub),
+      ["bob", "bob"],
+    );
+  });
+
+  it("the bytes that are sent, whatever happens to the object the store was given", async () => {
+    let kept: { members: { tags?: unknown[] } } | undefined;
+    const s = recorder(() => {
+      kept?.members.tags?.push(MARKER);
+      return true;
+    });
+    const r = await checked(s.check, {
+      objects: (inner) => ({
+        ...inner,
+        putObject: (p, next, v) => {
+          kept = next as never;
+          return inner.putObject?.(p, next, v) ?? false;
+        },
+      }),
+    });
+    const res = await put(r, NEW, { tags: ["a"] });
+    assert.equal(res.status, 201);
+    assert.equal(await res.text(), '{"tags":["a"]}');
+    assert.deepEqual(kept?.members.tags, ["a", MARKER], "the control: the store's object changed");
+  });
+
+  it("nothing where every check skips objects, and the response is sent", async () => {
+    const s = recorder(false);
+    const r = await seeded({ siteChecks: [under("/", s.check, [...NEED, "objects"])] });
+    const want = await uncached(await put(await seeded(), OBJ, BAD));
+    assert.deepEqual(await uncached(await put(r, OBJ, BAD)), want);
+    assert.equal(s.seen.length, 0);
+  });
+});
+
 describe("a refused write (W2, Q12)", () => {
   const cases: [string, string, Record<string, unknown>, number, Record<string, unknown>][] = [
     ["a create", NEW, BAD, 201, BAD],
@@ -128,6 +175,16 @@ describe("a refused write (W2, Q12)", () => {
     await seed(r.inner, "/pets/tom", { owner: "alice", members: BAD, policy: PUBLIC });
     await bare(await put(r, "/pets/tom", { legs: 3 }), 204);
     assert.deepEqual(await members(r, "/pets/tom"), { ...BAD, legs: 3 });
+  });
+
+  it("a write under a secrets mount is judged like any other", async (t) => {
+    logged(t);
+    const r = await checked(refuseMarker, {
+      secrets: { mounts: ["vault/{id}"], backend: backendOf() },
+    });
+    await bare(await put(r, "/vault/db", { note: MARKER }), 201);
+    await bare(await put(r, "/vault/db", { note: MARKER }), 204);
+    assert.equal((await members(r, "/vault/db"))?.note, MARKER);
   });
 
   it("a path with a line feed is escaped in the line", async (t) => {

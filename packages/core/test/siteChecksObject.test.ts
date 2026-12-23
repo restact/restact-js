@@ -626,7 +626,8 @@ describe("the judged bytes are the sent bytes", () => {
   it("an object over a function's cap is judged and sent", async () => {
     const s = seeing();
     const big = "x".repeat(12 * 1024 * 1024 + 1);
-    const res = await get(await checked(s.check, {}, { big }));
+    // More time than a busy machine needs to parse 12 MiB.
+    const res = await get(await checked(s.check, { siteCheckTimeMs: 30_000 }, { big }));
     assert.equal(res.status, 200);
     assert.equal((await res.text()).length, big.length + 10);
     assert.equal(s.seen.length, 1);

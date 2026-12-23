@@ -918,9 +918,16 @@ async function del(
       detail: CASCADE_RUNS_AS,
       restact_blocking_verbs: blocking.slice(0, MAX_BLOCKING_VERBS).map(routeKey),
     });
-  // Verbs first: a failure part-way leaves the object with fewer verbs, never a verb on an absent object.
+  // In one step where the store has it, so a deploy that lands meanwhile loses nothing: its new anchor version refuses
+  // the whole delete. Else verbs first: a failure part-way leaves the object with fewer verbs, never a verb on an
+  // absent object.
   const { verbs } = ctx.binding;
-  for (const h of listed) {
+  const atOnce =
+    ctx.binding.mode === "strict" &&
+    typeof verbs.deleteBound === "function" &&
+    typeof verbs.delete === "function" &&
+    verbs.anchors === ctx.store;
+  for (const h of atOnce ? [] : listed) {
     const gone = await guard(
       () =>
         ctx.dl.gate((o) =>
@@ -947,7 +954,9 @@ async function del(
   }
   let done: boolean;
   try {
-    done = (await ctx.dl.gate((o) => ctx.store.deleteObject?.(path, acc.version, o))) ?? false;
+    done = atOnce
+      ? (await ctx.dl.gate((o) => verbs.deleteBound?.({ path, version: acc.version }, o))) === true
+      : ((await ctx.dl.gate((o) => ctx.store.deleteObject?.(path, acc.version, o))) ?? false);
   } catch {
     return unavailable(ctx.dl);
   }

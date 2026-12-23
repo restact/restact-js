@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ObjectStore, VerbStore } from "../src/index.ts";
-import { lateDeploy, objectExists, over, verbIds } from "./cascade.helpers.ts";
+import { FAILS, lateDeploy, objectExists, over, verbIds } from "./cascade.helpers.ts";
 import { ok, PATH, type Rig, rig } from "./dataPlane.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { put } from "./invoke.helpers.ts";
@@ -11,12 +11,70 @@ import { put } from "./invoke.helpers.ts";
 const del = (r: Rig) => r.call("DELETE", PATH, { as: "alice" });
 const count = (r: Rig, method: string) => r.verbs.calls.filter((c) => c === method).length;
 
-describe("verbs are removed before the object", () => {
+describe("the verbs and the object go in one deleteBound call", () => {
+  it("the core removes no verb and no object on its own", async () => {
+    const r = rig();
+    await put(r, "pets/fido:a");
+    await put(r, "pets/fido:b");
+    const res = await del(r);
+    assert.ok(ok(res), `DELETE answered ${res.status}`);
+    assert.equal(count(r, "deleteBound"), 1);
+    assert.equal(count(r, "delete"), 0);
+    assert.ok(!r.spy.calls.includes("deleteObject"));
+    assert.deepEqual(await verbIds(r), []);
+    assert.equal(await objectExists(r, PATH), false);
+  });
+
+  it("an object without a verb goes the same way", async () => {
+    const r = rig();
+    await put(r, "pets/fido:a");
+    assert.ok(ok(await r.call("DELETE", "/pets/fido:a/code", { as: "alice" })));
+    assert.ok(ok(await del(r)));
+    assert.equal(count(r, "deleteBound"), 1);
+    assert.ok(!r.spy.calls.includes("deleteObject"));
+  });
+
+  for (const [how, fail] of Object.entries(FAILS)) {
+    it(`a deleteBound that ${how} is 503 and removes nothing`, async () => {
+      const r = rig({ verbs: (i) => over(i, { deleteBound: fail }) });
+      await put(r, "pets/fido:a");
+      await assertProblem(await del(r), 503, "unavailable");
+      assert.deepEqual(await verbIds(r), ["pets/fido:a"]);
+      assert.ok(await objectExists(r, PATH));
+    });
+  }
+
+  it("three lost races are 409 conflict, and every verb and the object stay", async () => {
+    const r = rig({ verbs: (i) => over(i, { deleteBound: () => false }) });
+    await put(r, "pets/fido:a");
+    await assertProblem(await del(r), 409, "conflict");
+    assert.equal(count(r, "deleteBound"), 3);
+    assert.deepEqual(await verbIds(r), ["pets/fido:a"]);
+    assert.ok(await objectExists(r, PATH));
+  });
+
+  it("only true counts as removed", async () => {
+    const r = rig({ verbs: (i) => over(i, { deleteBound: () => "yes" }) });
+    await put(r, "pets/fido:a");
+    await assertProblem(await del(r), 409, "conflict");
+  });
+
+  it("under implicit binding the object goes alone", async () => {
+    const r = rig({ objectBinding: "implicit" });
+    await put(r, "pets/fido:a");
+    assert.ok(ok(await del(r)));
+    assert.equal(count(r, "deleteBound"), 0);
+    assert.deepEqual(await verbIds(r), ["pets/fido:a"]);
+  });
+});
+
+describe("on a store without deleteBound, verbs are removed before the object", () => {
   it("a failure after some verb deletes leaves the object in place and no verb on an absent object", async () => {
     let deletes = 0;
     const r = rig({
       verbs: (i) =>
         over(i, {
+          deleteBound: undefined,
           delete: (real: VerbStore, ...a: never[]) => {
             deletes++;
             if (deletes === 2) throw new Error("store down");
@@ -41,6 +99,7 @@ describe("verbs are removed before the object", () => {
     const r = rig({
       verbs: (i) =>
         over(i, {
+          deleteBound: undefined,
           delete: (real: VerbStore, ...a: never[]) => {
             order.push("verb");
             return (real.delete as (...x: unknown[]) => unknown)(...a);
@@ -68,6 +127,7 @@ describe("a lost race starts the next attempt", () => {
     const r = rig({
       verbs: (i) =>
         over(i, {
+          deleteBound: undefined,
           delete: (real: VerbStore, ...a: never[]) => {
             if (lost++ === 0) return false;
             return (real.delete as (...x: unknown[]) => unknown)(...a);

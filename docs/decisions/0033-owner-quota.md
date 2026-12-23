@@ -38,7 +38,7 @@ The design rests on these facts:
   writes under `/@shared`.
 - `maxObjectBytes` measures the UTF-8 bytes of `JSON.stringify(members)`. store-sql stores exactly that text in
   `members`, so a store can measure the same figure without parsing.
-- store-sql writes an object or a verb in one statement, except `putBound`, which sends two through the optional
+- store-sql writes an object or a verb in one statement, except `putBound` and `deleteBound`, which send two through the optional
   `Driver.batch` on SQLite and D1 (ADR 0027); it holds no interactive transaction (ADR 0016 section 2). ADR 0016 left
   out an index on `owner` because an unused index costs every write; the caps give it a use.
 - A write already issued is not undone (ADR 0022). A commit stops at its first refusal and keeps its earlier writes

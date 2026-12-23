@@ -133,6 +133,11 @@ export interface VerbStore {
     anchor: { path: string; version: string },
     opts?: CallOpts,
   ): MaybePromise<string | false>;
+  // In one atomic step: deletes the object at `anchor.path` when it has `anchor.version`, with every verb `anchored`
+  // lists there, whatever version each verb has. false when the object is absent or has another version: it removes
+  // nothing. Optional: without it a cascading delete removes the verbs one by one and the object last, so a deploy
+  // that lands in between can leave fewer verbs behind a refused DELETE (ADR 0027 section 7).
+  deleteBound?(anchor: { path: string; version: string }, opts?: CallOpts): MaybePromise<boolean>;
   // The headers whose pattern's deepest concrete ancestor is `path` (pattern form, no leading slash): the patterns
   // `path` and `path/{id}...`. Paged and headers-only like `list`. Required for a writable ObjectStore under strict
   // object binding (the cascading delete, ADR 0027 section 7).

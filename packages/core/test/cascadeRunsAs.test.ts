@@ -2,8 +2,15 @@
 // verb that runs as its owner. It is refused 409 object-binding, names the verbs and removes nothing.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { Access, VerbStore } from "../src/index.ts";
-import { enc, objectExists, over, policyBlind, policyOpen, verbIds } from "./cascade.helpers.ts";
+import type { VerbStore } from "../src/index.ts";
+import {
+  lateDeploy,
+  objectExists,
+  over,
+  policyBlind,
+  policyOpen,
+  verbIds,
+} from "./cascade.helpers.ts";
 import { ok, PATH, type Rig, rig, seed, tagNow } from "./dataPlane.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { put, putRaw } from "./invoke.helpers.ts";
@@ -149,41 +156,43 @@ describe("the refusal follows every other one", () => {
 });
 
 describe("a deploy that lands during the DELETE is decided on the new list", () => {
-  it("an owner-run verb that lands after the listing refuses the next attempt; the object stays, an ordinary verb is gone", async () => {
-    const ref: { r?: Rig } = {};
-    let landed = 0;
-    const r = rig({
+  // An owner-run verb lands once, right after the first listing.
+  function racing(members: Parameters<typeof over>[1] = {}) {
+    const ref: { r?: Rig; listed: number } = { listed: 0 };
+    ref.r = rig({
       verbs: (i) =>
         over(i, {
           anchored: async (real: VerbStore, ...a: never[]) => {
             const page = await (real.anchored as (...x: unknown[]) => unknown)(...a);
-            if (landed++ === 0) {
-              const at = ref.r as Rig;
-              const acc = (await at.inner.getAccess?.(PATH)) as Access;
-              const v = await at.innerVerbs.putBound?.(
-                {
-                  pattern: PATH.slice(1),
-                  name: "late",
-                  declarations: OWNER_RUN.declarations as never,
-                  owner: "alice",
-                  lang: "text/javascript",
-                  code: enc.encode("export default () => 1"),
-                },
-                null,
-                { path: PATH, version: acc.version },
-              );
+            if (ref.listed++ === 0) {
+              const v = await lateDeploy(ref.r as Rig, PATH, "late", OWNER_RUN.declarations);
               assert.equal(typeof v, "string", "the late deploy committed");
             }
             return page;
           },
+          ...members,
         }),
     });
-    ref.r = r;
-    await put(r, "pets/fido:plain");
-    const res = await del(r);
-    assert.equal(landed, 2, "listed twice");
+    return ref as { r: Rig; listed: number };
+  }
+
+  it("an owner-run verb that lands after the listing is 409 and nothing is removed", async () => {
+    const ref = racing();
+    await put(ref.r, "pets/fido:plain");
+    const res = await del(ref.r);
+    assert.equal(ref.listed, 2, "listed twice");
     await assertBlocked(res, ["pets/fido:late"]);
-    assert.deepEqual(await verbIds(r), ["pets/fido:late"]);
-    assert.ok(await objectExists(r, PATH), "the object stays");
+    assert.deepEqual(await verbIds(ref.r), ["pets/fido:late", "pets/fido:plain"]);
+    assert.ok(await objectExists(ref.r, PATH), "the object stays");
+  });
+
+  it("on a store without deleteBound the object and that verb stay, and an ordinary verb is gone", async () => {
+    const ref = racing({ deleteBound: undefined });
+    await put(ref.r, "pets/fido:plain");
+    const res = await del(ref.r);
+    assert.equal(ref.listed, 2, "listed twice");
+    await assertBlocked(res, ["pets/fido:late"]);
+    assert.deepEqual(await verbIds(ref.r), ["pets/fido:late"]);
+    assert.ok(await objectExists(ref.r, PATH), "the object stays");
   });
 });

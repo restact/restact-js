@@ -154,6 +154,11 @@ if (!URL) {
     });
   });
 
+  // The deleteBound contract cases return early on a store without it, so each shipped store must have it.
+  it("postgres: verbs has deleteBound", async () => {
+    assert.equal(typeof (await make()).verbs.deleteBound, "function");
+  });
+
   // #166: the contract cases for `usage` return early on a store without it, so each shipped store must have it.
   describe("postgresStore usage", () => {
     it("objects and verbs each have a usage method", async () => {
@@ -275,6 +280,63 @@ if (!URL) {
         "the anchor did not move",
       );
       assert.equal((await verbs.get("pets", "feed"))?.name, "feed", "the plain write's row stands");
+    });
+  });
+
+  // Each write below holds its row while deleteBound waits on it, then commits, so deleteBound decides on state that
+  // its own snapshot did not see.
+  describe("postgresStore deleteBound behind a concurrent write", () => {
+    async function behind(sql: (prefix: string) => string[]) {
+      const { prefix, objects, verbs } = await make();
+      const version = won(
+        await objects.putObject("/pets", { owner: "alice", members: {} } as never, null),
+      );
+      won(await verbs.put(verb({ pattern: "pets", name: "feed" }), null));
+      won(await verbs.put(verb({ pattern: "pets/{id}", name: "walk" }), null));
+      const holder = await pool.connect();
+      let pending: unknown;
+      try {
+        await holder.query("BEGIN");
+        for (const s of sql(prefix)) await holder.query(s);
+        pending = verbs.deleteBound({ path: "/pets", version });
+        let waiting = 0;
+        for (let i = 0; i < 100 && waiting === 0; i++) {
+          const { rows } = await pool.query(
+            "SELECT count(*)::int AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE $1",
+            [`%${prefix}verbs%`],
+          );
+          waiting = Number(rows[0]?.n);
+          if (waiting === 0) await new Promise((r) => setTimeout(r, 50));
+        }
+        assert.ok(waiting >= 1, "deleteBound waited on the held row (the intercept fired)");
+        await holder.query("COMMIT");
+      } catch (e) {
+        await holder.query("ROLLBACK").catch(() => {});
+        throw e;
+      } finally {
+        holder.release();
+      }
+      const names = async () => (await verbs.anchored("pets")).items.map((h) => h.name).sort();
+      return { objects, done: await pending, names };
+    }
+
+    it("a deploy that commits first: false, and every verb and the object stay", async () => {
+      const { objects, done, names } = await behind((p) => [
+        `UPDATE ${p}objects SET version = 'rival' WHERE path = '/pets'`,
+        `INSERT INTO ${p}verbs SELECT * FROM (SELECT ns, 'late' AS name, pattern, owner, policy, declarations, lang, code, extra, version, created_at, updated_at FROM ${p}verbs WHERE name = 'feed') v`,
+      ]);
+      assert.equal(done, false);
+      assert.deepEqual(await names(), ["feed", "late", "walk"]);
+      assert.equal((await objects.getAccess("/pets"))?.version, "rival");
+    });
+
+    it("a verb write that leaves the object's version alone: true, and that verb goes too", async () => {
+      const { objects, done, names } = await behind((p) => [
+        `UPDATE ${p}verbs SET version = 'rival' WHERE name = 'feed'`,
+      ]);
+      assert.equal(done, true);
+      assert.deepEqual(await names(), []);
+      assert.equal(await objects.getObject("/pets"), undefined);
     });
   });
 

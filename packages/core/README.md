@@ -959,8 +959,9 @@ source that does not parse, a body over the cap) and before every check on store
 
 Under `strict`, an object `DELETE` also removes every definition anchored at the object. The caller must own each of
 them and the object's `write` rule must admit the caller; otherwise the answer is `403` to a reader and `404` to a
-non-reader, and nothing is removed. Verbs go first, then the object, and a deploy that lands in between makes the
-cascade start again. Under `implicit` a `DELETE` removes data only.
+non-reader, and nothing is removed. The verbs and the object go in one step, and a deploy that lands before it makes the
+cascade start again with everything still in place. On a store without [`deleteBound`](#store-members) the verbs go one
+by one, then the object. Under `implicit` a `DELETE` removes data only.
 
 A verb that [runs as its owner](#runs-as-owner) never goes with the object. While one is anchored there, the `DELETE` is
 `409` `object-binding` and removes nothing:
@@ -973,8 +974,8 @@ A verb that [runs as its owner](#runs-as-owner) never goes with the object. Whil
 `DELETE …:verb/code`, then the object, and repeat if the answer lists more. The refusal comes after `403`, `404` and
 `412`, so only a caller who may remove every one of the verbs sees the list. A stored record that carries `runsAs` counts
 on a host without the option too, where discovery omits it. If such a verb is deployed while the `DELETE` runs, the
-answer is the same `409`, and what the request had already removed stays removed: ordinary verbs, and at a
-[secrets mount](#secrets-mount) the stored value.
+answer is the same `409` and nothing is removed, with two exceptions. At a [secrets mount](#secrets-mount) the stored
+value may already be gone. On a store without [`deleteBound`](#store-members), ordinary verbs may be gone too.
 
 ### The ancestor-creation guard
 
@@ -997,7 +998,12 @@ missing one and the opt-out `objectBinding: "implicit"`:
 | `anchored(path, cursor?, opts?)`          | `VerbStore`   | the headers anchored at a path, in pages, for the cascade                   |
 | `foreignBelow(path, owner, limit, opts?)` | `ObjectStore` | `"none"`, `"found"` or `"bound"`, reading at most `limit + 1` records       |
 
-`memoryStore()` and `@restact/store-sql` implement them; `@restact/core/contract` tests them. On `memoryStore` the
+A `VerbStore` may also have `deleteBound(anchor, opts?)`: one atomic delete of the object at `anchor.path`, only at
+`anchor.version`, with every verb anchored there. It answers `false` on a loss and then removes nothing. Under `strict` the
+core calls it for an object `DELETE` in place of `deleteObject` and `VerbStore.delete`, so a store pair that wraps either of
+those wraps `deleteBound` too, or leaves it out.
+
+`memoryStore()` and `@restact/store-sql` implement all five; `@restact/core/contract` tests them. On `memoryStore` the
 guard reads the keys below the new path; one more than eight segments deep reads the keys below its eighth-segment
 ancestor. The index behind this takes up to a few KiB for each object, which `usage` does not count. The store-sql costs are in its [README](../store-sql/README.md#object-binding).
 

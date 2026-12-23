@@ -8,7 +8,7 @@ type D1Bound = {
 export type D1Like = {
   prepare(sql: string): { bind(...params: unknown[]): D1Bound };
   // The batch must run as one transaction, atomic and isolated (D1's does). A binding that cannot promise that must
-  // not provide batch; without it the store has no putBound.
+  // not provide batch; without it the store has no putBound or deleteBound.
   batch?(statements: D1Bound[]): Promise<{ meta: { changes: number } }[]>;
 };
 

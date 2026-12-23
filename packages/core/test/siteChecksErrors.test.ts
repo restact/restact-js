@@ -247,6 +247,37 @@ describe("a covered parent lets an error out (Q3)", () => {
     });
   }
 
+  // The handler never looks at the call, so the host makes the child's refusal the answer after it returns.
+  it("E7: a child's error that a native handler never awaited is checked", async () => {
+    for (const [verdict, code] of [
+      [true, "oops"],
+      [false, "result-refused"],
+    ] as const) {
+      const rec = recorder(verdict);
+      let returned = 0;
+      const r = composeRig({
+        siteChecks: [atRoute("club/rules:native", rec.check)],
+        nativeVerbs: [
+          nativeFn(
+            "club/rules:native",
+            (c: { compose(route: string): Promise<Uint8Array> }) => {
+              void c.compose("open:v");
+              returned++;
+              return enc(ANSWER);
+            },
+            { calls: [{ route: "open:v", kind: "function" }] },
+          ),
+        ],
+      });
+      await fn(r, "open:v", [raise("oops", "kite")]);
+      const res = await get(r, "club/rules:native");
+      assert.equal(returned, 1, "the handler returned its own bytes");
+      await verbProblem(res, 422, code, ":native");
+      assert.equal(rec.seen.length, 1);
+      assertError(rec.seen[0], "club/rules:native", "oops", "kite");
+    }
+  });
+
   // The parent declares no edge, so the host refuses its call and it lets the refusal out.
   async function undeclared(verdict: unknown) {
     const rec = recorder(verdict);
@@ -364,6 +395,108 @@ describe("a failure of the frame itself skips the checks (E10)", () => {
   });
 });
 
+describe("a limit the host found that is no hard one (E10)", () => {
+  // The frame's own such limit is a failure of the frame, like the ones above.
+  for (const code of ["payload-too-large", "quota", "unheard-of"]) {
+    it(`a minted ${code} that no import recorded answers as without the option`, async () => {
+      const step: Step = ["err", code, MARKER, true];
+      const { r, seen } = await raising(step, false);
+      const res = await get(r);
+      assert.ok(res.status >= 400);
+      assert.deepEqual(await unmarked(res), await unchecked(step));
+      assert.equal(seen.length, 0);
+      await sees(r, seen);
+    });
+  }
+
+  // These two are about what the verb did with its response, so they are its errors.
+  for (const [code, status] of [
+    ["invalid-verb-response", 500],
+    ["unsupported-feature", 501],
+  ] as const) {
+    it(`control: a minted ${code} is checked`, async () => {
+      const step: Step = ["err", code, "kite", true];
+      const rec = recorder(false);
+      const r = composeRig({ siteChecks: [under("/", rec.check)] });
+      await fn(r, PICK, [step], [], "exec=public");
+      // bob does not own the verb, so no restact_failure comes with the answer
+      await refusedResult(await get(r, PICK, "bob"), ":pick", "kite");
+      assert.equal(rec.seen.length, 1);
+      assert.equal(rec.seen[0]?.code, code);
+      const plain = composeRig();
+      await fn(plain, PICK, [step], [], "exec=public");
+      await verbProblem(await get(plain, PICK, "bob"), status, code, ":pick");
+    });
+  }
+});
+
+describe("a child's failure passed up is judged where it leaves (E10)", () => {
+  for (const [code, status] of [
+    ["trap", 500],
+    ["timeout", 504],
+  ] as const) {
+    it(`a child's ${code} let out by a covered parent is checked`, async () => {
+      for (const [verdict, expected, answer] of [
+        [true, status, code],
+        [false, 422, "result-refused"],
+      ] as const) {
+        const rec = recorder(verdict);
+        const r = composeRig({ siteChecks: [atRoute(PICK, rec.check)] });
+        await fn(r, "open:v", [["err", code, "kite", true]], [], "exec=public");
+        await fn(r, PICK, [["call", "open:v"]], ["open:v"], "exec=public");
+        await verbProblem(await get(r, PICK, "bob"), expected, answer, ":pick");
+        assert.equal(rec.seen.length, 1);
+        assert.equal(rec.seen[0]?.code, code);
+      }
+    });
+  }
+});
+
+describe("one check's errors skip (E2)", () => {
+  for (const first of [true, false]) {
+    const place = first ? "after" : "before";
+    it(`leaves another check, registered ${place} it, to judge the error`, async () => {
+      const skipping = recorder(true);
+      const judging = recorder(false);
+      const entries = [under("/", skipping.check, [...SKIP, "errors"]), under("/", judging.check)];
+      const r = composeRig({ siteChecks: first ? entries : [...entries].reverse() });
+      await fn(r, PICK, [raise("oops")]);
+      await refusedResult(await get(r), ":pick");
+      assert.equal(judging.seen.length, 1);
+      assert.equal(skipping.seen.length, 0);
+      await sees(composeRig({ siteChecks: [entries[0]] }), skipping.seen);
+    });
+  }
+});
+
+describe("a refused error keeps no retry hint", () => {
+  // The leaf asks for a retry in 2 s, and the hint comes up with its refusal.
+  const busy = nativeFn("open:busy", (c: { unavailable(seconds: number): Error }) => {
+    throw c.unavailable(2);
+  });
+
+  async function world(verdict: unknown) {
+    const rec = recorder(verdict);
+    const r = composeRig({ siteChecks: [atRoute(PICK, rec.check)], nativeVerbs: [busy] });
+    await fn(r, PICK, [["call", "open:busy"]], ["open:busy"]);
+    return { res: await get(r), ...rec };
+  }
+
+  it("control: accepted, the answer has the hint", async () => {
+    const { res, seen } = await world(true);
+    await verbProblem(res.clone(), 503, "unavailable", ":pick");
+    assert.equal(res.headers.get("retry-after"), "2");
+    assert.equal(seen.length, 1);
+  });
+
+  it("refused, it has none", async () => {
+    const { res, seen } = await world(false);
+    await refusedResult(res.clone(), ":pick", "busy");
+    assert.equal(res.headers.get("retry-after"), null);
+    assert.equal(seen.length, 1);
+  });
+});
+
 describe("a native handler's errors (E11)", () => {
   type C = { unavailable(seconds?: number): Error };
   const handlers = [
@@ -457,6 +590,25 @@ describe("an HTTP verb's error, on the Node pool (E12, Q7)", () => {
       assert.equal(no.seen.length, 1);
     });
   }
+
+  // Refused by the look at the whole response, after the verb returned, and by no setter.
+  it("a response refused as a whole is checked although responses are skipped", async () => {
+    const body = "response.setHeader('location', '/kite'); return {};";
+    const plain = await verbProblem(await call(body), 500, "invalid-verb-response", ":page");
+
+    const ok = recorder();
+    const accepted = await call(body, [under("/", ok.check, SKIP_HTTP)]);
+    const kept = await verbProblem(accepted, 500, "invalid-verb-response", ":page");
+    assert.equal(kept.detail, plain.detail);
+    assert.equal(ok.seen.length, 1);
+    assertError(ok.seen[0], PAGE, "invalid-verb-response", String(plain.detail));
+
+    const no = recorder(false);
+    const res = await call(body, [under("/", no.check, SKIP_HTTP)]);
+    const b = await verbProblem(res, 422, "result-refused", ":page");
+    assert.equal(b.detail, RESULT_REFUSED);
+    assert.equal(no.seen.length, 1);
+  });
 
   it("control: an HTTP verb's answer is a response, which the skip leaves alone", async () => {
     const no = recorder(false);

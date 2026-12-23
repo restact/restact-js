@@ -107,6 +107,35 @@ describe("siteChecks: construction refusals (ADR 0049 section 1)", () => {
     }
   });
 
+  // None of these can be in a request path, so the registration would start and cover nothing.
+  const UNREACHABLE = [
+    "club/ru\u{1}les",
+    "club/ru\nles",
+    "club/ru\u{7f}les",
+    "club/ru\u{85}les",
+    "club\\rules",
+    "club?x",
+    "club#x",
+    " club/rules",
+    "club/rules ",
+    "club /rules",
+    "club/ rules",
+  ];
+
+  it("O5: an under path no request can name", () => {
+    for (const path of UNREACHABLE) refused({ under: path, check: yes, skip: SKIP }, [/under/]);
+  });
+
+  it("O4: a route no request can name", () => {
+    for (const path of UNREACHABLE) {
+      refused({ route: `${path}:pick`, check: yes, skip: SKIP }, [/route/]);
+    }
+  });
+
+  it("control: a space inside a segment is part of the name", () => {
+    rig({ siteChecks: [under("club/the rules", yes), atRoute("club/the rules:pick", yes)] });
+  });
+
   it("O6: skip that is not a list of known kinds", () => {
     for (const skip of ["objects", ["functions"], ["object"]]) {
       // the needed names are there too, so only the bad value can refuse it

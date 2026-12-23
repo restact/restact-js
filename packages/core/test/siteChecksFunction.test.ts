@@ -737,24 +737,6 @@ describe("what else is judged as a function", () => {
   });
 });
 
-// Until preparation is built, a covered call is refused outright (ADR 0049 section 7).
-describe("a call that a prepare covers", () => {
-  it("is 422, and neither the hook nor the guest runs", async () => {
-    let hooks = 0;
-    const prepare = () => {
-      hooks++;
-      return { accept: () => true };
-    };
-    const r = await checkedRig([{ route: PICK, prepare }]);
-    await refusedResult(await get(r), ":pick");
-    assert.equal(hooks, 0);
-    assert.equal(r.stub.calls.length, 0);
-    await fn(r, "open:pick", [["out", ANSWER]]);
-    assert.equal((await get(r, "open:pick")).status, 200, "control: an uncovered call runs");
-    assert.equal(r.stub.calls.length, 1);
-  });
-});
-
 describe("the caller (F19)", () => {
   it("is the original principal below a parent that runs as its owner, and a copy", async () => {
     const seen: unknown[] = [];

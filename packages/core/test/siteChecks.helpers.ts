@@ -1,6 +1,6 @@
 // Shared fixtures for the site-check tests (ADR 0049).
 import assert from "node:assert/strict";
-import type { SiteResult } from "../src/types.ts";
+import type { SitePrepareCall, SiteResult } from "../src/types.ts";
 import { composeRig, fn } from "./compose.helpers.ts";
 import { verbProblem } from "./invoke.helpers.ts";
 
@@ -12,11 +12,13 @@ export const SKIP = ["objects", "actions"];
 export const SKIP_HTTP = [...SKIP, "responses"];
 
 export const PICK = "club/rules:pick";
+// The route the preparations cover.
+export const PLAN = "club/rules:plan";
 // A word that only the refused content holds, so a leak shows.
 export const MARKER = "plover";
 export const ANSWER = JSON.stringify([MARKER]);
 
-export type { SiteResult };
+export type { SitePrepareCall, SiteResult };
 
 const MEMBERS = [
   "kind",
@@ -65,6 +67,17 @@ export async function checkedRig(siteChecks: unknown, out = ANSWER, over: Over =
   await fn(r, PICK, [["out", out]]);
   return r;
 }
+
+// A `prepare` that keeps each call it was given. `made` is what it returns, or a function of the call.
+export function preparer(made: unknown = { accept: () => true }) {
+  const calls: SitePrepareCall[] = [];
+  const prepare = (call: SitePrepareCall): unknown => {
+    calls.push(call);
+    return typeof made === "function" ? (made as (c: SitePrepareCall) => unknown)(call) : made;
+  };
+  return { prepare, calls };
+}
+export const at = (route: string, prepare: unknown) => ({ route, prepare });
 
 export async function refusedResult(res: Response, verb: string, marker = MARKER) {
   const sent = await res.clone().text();

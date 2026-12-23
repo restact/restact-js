@@ -1,9 +1,8 @@
-// The host's own reads of a found process (ADR 0024 section 6): readHostState(f) returns { pid, limits, fd3, environ }
+// The host's own reads of a found process (ADR 0024 section 6): readHostState(f) returns { pid, limits, extraFd, environ }
 // in the shapes judgeState's hostLimits and judgeHostState take. Each test starts at most one short process and kills
-// it in a finally. The process says it is ready before it is read: a process that is still starting holds a library as
-// descriptor 3 while its loader runs. These tests kill the mutations of the proof's host read: the read dropped from
+// it in a finally. The process says it is ready before it is read. These tests kill the mutations of the proof's host read: the read dropped from
 // the state step (the R27 row), the start-time re-read replaced by "present" (the "gone" test), the state left out of
-// that re-read (the main thread tests), any error on fd/3 counted as closed (the pid 1 test), and a limits table that
+// that re-read (the main thread tests), any error on fd/100 counted as closed (the pid 1 test), and a limits table that
 // is not the host's own read of that process (the limits test).
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
@@ -21,11 +20,12 @@ const startTimeOf = (pid: number): bigint => {
 };
 
 // Bounds: class B1, at most 1 process alive at once (one `/bin/sh`, or one python3, that prints a line and then blocks
-// reading its stdin; 1 spawn per test, 6 tests at most; the slot reader adds one short `/bin/sh`), timeout 10 s per
+// reading its stdin; 1 spawn per test, 10 tests at most; the slot reader adds one short `/bin/sh`), timeout 10 s per
 // test (20 s for the main thread tests), 5 s for the ready line. The finally SIGKILLs it and waits at most 1 s for its
 // exit.
 async function withIdleChild(
-  extra: "pipe"[],
+  // The descriptors the child gets as pipes besides 0 and 1.
+  extra: readonly number[],
   body: (pid: number) => Promise<void>,
   run: { file: string; args: string[]; env: NodeJS.ProcessEnv } = {
     file: SH ?? "",
@@ -34,10 +34,14 @@ async function withIdleChild(
   },
 ): Promise<void> {
   let child: ChildProcess | undefined;
+  const stdio: ("pipe" | "ignore")[] = ["pipe", "pipe", "ignore"];
+  for (let fd = 3; fd <= Math.max(2, ...extra); fd++) {
+    stdio[fd] = extra.includes(fd) ? "pipe" : "ignore";
+  }
   try {
     child = spawn(run.file, run.args, {
       env: run.env,
-      stdio: ["pipe", "pipe", "ignore", ...extra],
+      stdio,
     });
     const c = child;
     await new Promise<void>((resolve, reject) => {
@@ -78,7 +82,7 @@ const opts = {
 } as const;
 
 describe("readHostState, the host's own reads of the found process", () => {
-  test("pid 1 on a host that is not root: descriptor 3 and the environment are denied EACCES, not closed or empty", {
+  test("pid 1 on a host that is not root: descriptor 100 and the environment are denied EACCES, not closed or empty", {
     skip:
       LINUX ||
       (process.getuid?.() === 0
@@ -94,19 +98,19 @@ describe("readHostState, the host's own reads of the found process", () => {
     const { readHostState } = await loadProof();
     const h = readHostState({ pid: 1, startTime: startTimeOf(1) });
     assert.equal(h.pid, 1);
-    assert.deepEqual(h.fd3, { denied: "EACCES" }, show(h));
+    assert.deepEqual(h.extraFd, { denied: "EACCES" }, show(h));
     assert.deepEqual(h.environ, { denied: "EACCES" }, show(h));
   });
 
   test(
-    "an idle child with no environment and three descriptors: descriptor 3 closed, environment empty, the host's own limits",
+    "an idle child with no environment and three descriptors: descriptor 100 closed, environment empty, the host's own limits",
     opts,
     async () => {
       await withIdleChild([], async (pid) => {
         const { readHostState } = await loadProof();
         const h = readHostState({ pid, startTime: startTimeOf(pid) });
         assert.equal(h.pid, pid);
-        assert.equal(h.fd3, "closed", show(h));
+        assert.equal(h.extraFd, "closed", show(h));
         // Node hands NODE_V8_COVERAGE to every child of a process run for coverage, whatever env it is given, so the
         // expected text is the test's own read; without coverage it is empty.
         const environ = readFileSync("/proc/" + String(pid) + "/environ", "latin1");
@@ -126,20 +130,12 @@ describe("readHostState, the host's own reads of the found process", () => {
       await withIdleChild([], async (pid) => {
         const { readHostState } = await loadProof();
         const h = readHostState({ pid, startTime: startTimeOf(pid) + 1n });
-        assert.equal(h.fd3, "gone", show(h));
+        assert.equal(h.extraFd, "gone", show(h));
       });
     },
   );
 
-  test("a fourth descriptor set to a pipe: descriptor 3 is open", opts, async () => {
-    await withIdleChild(["pipe"], async (pid) => {
-      const { readHostState } = await loadProof();
-      const h = readHostState({ pid, startTime: startTimeOf(pid) });
-      assert.equal(h.fd3, "open", show(h));
-    });
-  });
-
-  for (const [name, read] of [
+  const READERS = [
     ["readHostState", async (f) => (await loadProof()).readHostState(f)],
     // The uid preset's reader, run here with no change of uid: the process is this user's own.
     [
@@ -152,13 +148,33 @@ describe("readHostState, the host's own reads of the found process", () => {
           slot: 0,
         }),
     ],
-  ] as [string, (f: { pid: number; startTime: bigint }) => Promise<{ fd3: unknown }>][])
-    test(`${name}: a process whose main thread exited is gone, though another thread holds descriptor 3`, {
+  ] as [string, (f: { pid: number; startTime: bigint }) => Promise<{ extraFd: unknown }>][];
+
+  // #801: a runtime opens files of its own at the lowest free number, which is 3 once the child has closed what it was
+  // given. Only the proof's own number says anything about the proof's descriptor.
+  for (const [name, read] of READERS) {
+    test(`${name}: descriptor 3 open and 100 closed is closed`, opts, async () => {
+      await withIdleChild([3], async (pid) => {
+        assert.match(readlinkSync("/proc/" + String(pid) + "/fd/3"), /^(pipe|socket):/);
+        const h = await read({ pid, startTime: startTimeOf(pid) });
+        assert.equal(h.extraFd, "closed", show(h));
+      });
+    });
+    test(`${name}: descriptor 100 open is open`, opts, async () => {
+      await withIdleChild([100], async (pid) => {
+        const h = await read({ pid, startTime: startTimeOf(pid) });
+        assert.equal(h.extraFd, "open", show(h));
+      });
+    });
+  }
+
+  for (const [name, read] of READERS)
+    test(`${name}: a process whose main thread exited is gone, though another thread holds descriptor 100`, {
       skip: LINUX || (EXIT_THREAD === undefined ? "no exit(2) number for " + process.arch : false),
       timeout: 20_000,
     }, async () => {
       await withIdleChild(
-        ["pipe"],
+        [100],
         async (pid) => {
           const base = "/proc/" + String(pid);
           const f = { pid, startTime: startTimeOf(pid) };
@@ -170,9 +186,9 @@ describe("readHostState, the host's own reads of the found process", () => {
           }
           const tid = readdirSync(base + "/task").find((t) => t !== String(pid));
           assert.ok(tid !== undefined, "no thread outlived the main one");
-          assert.match(readlinkSync(base + "/task/" + tid + "/fd/3"), /^(pipe|socket):/);
+          assert.match(readlinkSync(base + "/task/" + tid + "/fd/100"), /^(pipe|socket):/);
           const h = await read(f);
-          assert.equal(h.fd3, "gone", show(h));
+          assert.equal(h.extraFd, "gone", show(h));
         },
         { file: "python3", args: ["-c", MAIN_EXITS, String(EXIT_THREAD)], env: process.env },
       );

@@ -209,9 +209,9 @@ export function stubSpawn(o: {
       stdio: [],
     });
     // Step 4's reader answers the shape READER_OUT parses, then exits 0.
-    if (args.some((a) => a.includes("fd3="))) {
+    if (args.some((a) => a.includes("extra="))) {
       setImmediate(() => {
-        f.stdout.write("fd3=closed\nenv=denied\n");
+        f.stdout.write("extra=closed\nenv=denied\n");
         f.emit("exit", 0, null);
         f.emit("close", 0, null);
       });

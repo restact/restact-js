@@ -136,7 +136,13 @@ function groupKill(pid: number | undefined): void {
 // carrying input and then closed, and optionally the descriptors 3 and 5 open on /dev/null.
 async function run(
   argv: readonly string[],
-  o: { input?: Buffer; env?: Record<string, string>; fds3and5?: boolean; cwd?: string } = {},
+  o: {
+    input?: Buffer;
+    env?: Record<string, string>;
+    fds3and5?: boolean;
+    fd100?: boolean;
+    cwd?: string;
+  } = {},
 ): Promise<Run> {
   const [cmd, ...args] = argv;
   assert.ok(cmd, "an argv");
@@ -147,6 +153,12 @@ async function run(
     if (o.fds3and5) {
       opened.push(openSync("/dev/null", "r"), openSync("/dev/null", "r"));
       stdio.push(opened[0] as number, "ignore", opened[1] as number);
+    }
+    if (o.fd100) {
+      const fd = openSync("/dev/null", "r");
+      opened.push(fd);
+      while (stdio.length < 100) stdio.push("ignore");
+      stdio.push(fd);
     }
     const inherited = inheritedFds();
     child = spawn(cmd, args, {
@@ -342,6 +354,20 @@ test(
     assert.equal(existsSync(SKIP_ROOT), false, "the test's premise: the root is absent");
   },
 );
+
+// The proof's own descriptor. A shell redirects no descriptor above 9 by number (dash), and the listing needs none.
+for (const sh of SHELLS) {
+  test(
+    "6a.L12 under " + sh.label + ": descriptor 100 is listed and still open in the child",
+    OPTS,
+    async () => {
+      const r = await run(argvFor(sh.cmd, [], skipInput(), CHILD), { fd100: true });
+      const s = assertStarted(r);
+      assert.equal(s.args.at(-1), "--restact-fds=" + fdList([...r.inherited, 100]));
+      assert.ok(s.fds.includes("100"), "it stays open: " + s.fds.join(","));
+    },
+  );
+}
 
 test(
   "6a.L12 descriptors 3 and 5, not close-on-exec, are listed and still open in the child",

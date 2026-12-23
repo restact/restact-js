@@ -72,7 +72,7 @@ export const viaMcp: Surface = async (r, route) => {
         jsonrpc: "2.0",
         id: 1,
         method: "tools/call",
-        params: { name: "invoke_verb", arguments: { route } },
+        params: { name: "call_action", arguments: { route } },
       }),
     }),
     {},

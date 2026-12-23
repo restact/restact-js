@@ -18,11 +18,11 @@ permissions:
   contents: read
 
 env:
-  # The restactd nightly prerelease the conformance binary comes from, its asset and the asset's sha256 (from the
+  # The restactd release the conformance binary comes from, its asset and the asset's sha256 (from the
   # release's checksums.txt). A bump changes all three and the expected-red list in the same PR (ADR 0008).
-  RESTACT_CONFORMANCE_TAG: nightly-20261214
-  RESTACT_CONFORMANCE_ASSET: restact-conformance-v0.0.0-nightly.20261214-x86_64-unknown-linux-gnu.tar.gz
-  RESTACT_CONFORMANCE_SHA256: 7bcd7e562e276733010a6fd7dbe71104ffa1c1d1f4eb08cf426f2baa8e0793bf
+  RESTACT_CONFORMANCE_TAG: v0.1.0-rc.1
+  RESTACT_CONFORMANCE_ASSET: restact-conformance-v0.1.0-rc.1-x86_64-unknown-linux-gnu.tar.gz
+  RESTACT_CONFORMANCE_SHA256: 04aa30f3a2a6b0e650c7519b434d0440c3d92fad5daf850221f54d6bf16cc522
   # The ShellCheck release that lints the limit shell (scripts/lint-sh.mts), and its tarball's sha256. The version is
   # mise.toml's pin; a bump changes both here and there in the same PR.
   SHELLCHECK_VERSION: 0.11.0
@@ -97,6 +97,12 @@ jobs:
           package-manager-cache: false
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec biome check .
+      # The drift test reads only files and imports only node: modules. lint runs on docs-only changes, which skip the
+      # test job, so this is where a change to docs/mounting.md meets it.
+      - name: Check docs/mounting.md against the cookie-session example
+        timeout-minutes: 2
+        run: node --test examples/session-provider-node/test/docs.test.ts
+      - run: node --test scripts/conformance-pin.test.mts
 
   # The five jobs below run unless classify says docs-only. !cancelled() lets them run when classify failed (a skipped
   # required job reports as passing, so a failed classifier must not skip them). conformance also must not skip because
@@ -107,9 +113,9 @@ jobs:
     # Pinned: the bubblewrap and limit-shell tests depend on the image's AppArmor user-namespace setting and its busybox
     # (ADR 0001, CI runners).
     runs-on: ubuntu-26.04
-    # Stops a hang once the job runs; a queued job is not covered. The coverage run on Node 22 takes about 16 minutes on a
-    # hosted runner and the job about 18 (#499); the plain run on Node 24 is the test-node24 job.
-    timeout-minutes: 30
+    # Stops a hang once the job runs; a queued job is not covered. The job took 17.6 to 28.1 minutes in 16 green runs on
+    # 2026-12-22, and its limit is ruled (R29, #247); the plain run on Node 24 is the test-node24 job.
+    timeout-minutes: 60
     # The Postgres tests of @restact/store-sql run against this server (ADR 0016). The password is a throwaway for this
     # service, which only this job's steps can reach.
     services:
@@ -167,6 +173,9 @@ jobs:
       # The packed packages, installed in fresh Hono and Express projects, must serve a verb over HTTP.
       - run: pnpm smoke:pack
         timeout-minutes: 5
+      # A host that bundles its server code must keep the runner external, and must be told so when it does not.
+      - run: pnpm smoke:bundle
+        timeout-minutes: 5
       # Coverage on this one run only; it is a script because NODE_OPTIONS cannot carry the flag.
       # The startup proof's live tests grow memory in canaries; CI runs them (ADR 0024 section 6).
       - run: pnpm test:coverage
@@ -192,20 +201,23 @@ jobs:
       - run: pnpm -r smoke:workerd
         timeout-minutes: 5
 
-  # The uid preset's K tests (ADR 0024 slice 6c): they start slot processes under other uids by setpriv and need uid 0
-  # with the four capabilities, so they run under sudo. They run from root-owned copies of the workspace and of Node under
-  # /restact-ci, so that the slot uids can write neither the package, nor Node, nor any directory above them (the image's
-  # /opt and its tool cache are writable by others, and the reach test refuses them); the copy is not a defence against the runner user, who
-  # has passwordless sudo. They skip in the ci job, which sets no RESTACT_UID. The 6c.N17 test needs
-  # RESTACT_UID_PASSWD_FIXTURE and a bound /etc/passwd, so it skips here too.
+  # The uid preset's K tests (ADR 0024 slice 6c): they start slot processes under other uids by setpriv and need the four
+  # capabilities (CAP_SETUID, CAP_SETGID, CAP_KILL, CAP_SETPCAP), so they run under sudo. The helper, start, end, reach
+  # and proof files run twice, as root and as a non-root host (uid 299000) that holds the four as ambient capabilities,
+  # because the preset allows both (ADR 0024 section 7, #671); the contract suite (7j.K01) runs as root only, and the
+  # file-capability form (setcap on Node) is not run here. They run from root-owned copies of the
+  # workspace and of Node under /restact-ci, so that the slot uids can write neither the package, nor Node, nor any
+  # directory above them (the image's /opt and its tool cache are writable by others, and the reach test refuses them);
+  # the copy is not a defence against the runner user, who has passwordless sudo. They skip in the ci job, which sets no
+  # RESTACT_UID. The 6c.N17 test needs RESTACT_UID_PASSWD_FIXTURE and a bound /etc/passwd, so it skips here too.
   uid:
     needs: classify
     if: ${{ !cancelled() && needs.classify.outputs.docs_only != 'true' }}
     # Pinned as in the ci job: the K tests depend on the image's setpriv, uid_map and subordinate id files.
     runs-on: ubuntu-26.04
-    # Stops a hang once the job runs; the two test steps are bounded below by their own timeouts (about 15 and 6 minutes
-    # of tests), and the rest is setup and install.
-    timeout-minutes: 35
+    # Stops a hang once the job runs. The five test steps have their own timeouts below (18, 8, 18, 18 and 8 minutes, 70
+    # in all), and the rest is setup and install.
+    timeout-minutes: 85
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -263,6 +275,60 @@ jobs:
             systemd-run --scope -q -p TasksMax=512 -p MemoryMax=4G -p MemorySwapMax=0 -p RuntimeMaxSec=400 \
             timeout -k 10 360 "$N" --test --test-concurrency=1 --test-name-pattern='^6c\.R1[5-7] ' \
             test/process-uid-proof.test.ts
+      - name: Run the uid contract suite as root
+        timeout-minutes: 18
+        run: |
+          cd /restact-ci/work/packages/runner || exit 1
+          N=/restact-ci/node/bin/node
+          sudo env GITHUB_ACTIONS=true RESTACT_UID=1 RESTACT_UID_BASE=300000 RESTACT_PROOF_LIVE=1 TMPDIR=/run/restact-tmp \
+            systemd-run --scope -q -p TasksMax=512 -p MemoryMax=4G -p MemorySwapMax=0 -p RuntimeMaxSec=960 \
+            timeout -k 10 900 "$N" --test --test-concurrency=1 test/process-contract-uid.test.ts
+      # The same five files with the host as uid and gid 299000, which holds the four capabilities as ambient (setpriv, as
+      # a systemd AmbientCapabilities= start would) and nothing else: the bounding set is cut to them. 299000 sits just
+      # below the slot range (300000 to 300016) and must be no account and in no subordinate span, or the range check
+      # would meet the host's own id. The host's TMPDIR is its own 0700 directory on /run (a tmpfs, which 6c.L06 accepts),
+      # and /run/secrets is its own, since 6c.L07 makes /run/secrets/restact-test as the host. The copies under
+      # /restact-ci are made by the root step above; they are made readable and searchable by others here, because the
+      # host is no longer their owner and cp -a keeps the checkout's modes.
+      - name: Run the uid preset's K tests as a non-root host
+        timeout-minutes: 18
+        run: |
+          for f in /etc/subuid /etc/subgid; do
+            if [ -r "$f" ] && awk -F: '$2 + 0 <= 300016 && $2 + $3 - 1 >= 299000 { found = 1 } END { exit !found }' "$f"; then
+              echo "::error::ids 299000 to 300016 fall in a subordinate span of $f"
+              exit 1
+            fi
+          done
+          if getent passwd 299000 >/dev/null || getent group 299000 >/dev/null; then
+            echo "::error::id 299000 names an account or a group on this image; the non-root host needs an id with no name"
+            exit 1
+          fi
+          sudo install -d -m 0700 -o 299000 -g 299000 /run/restact-tmp-nr
+          # A /run/secrets that the image already has is root's; 6c.L07 writes into it as the host, so the host takes it.
+          sudo install -d -m 0755 -o 299000 -g 299000 /run/secrets
+          sudo chmod -R a+rX /restact-ci
+          cd /restact-ci/work/packages/runner || exit 1
+          N=/restact-ci/node/bin/node
+          sudo env GITHUB_ACTIONS=true RESTACT_UID=1 RESTACT_UID_BASE=300000 TMPDIR=/run/restact-tmp-nr \
+            systemd-run --scope -q -p TasksMax=512 -p MemoryMax=4G -p MemorySwapMax=0 -p RuntimeMaxSec=960 \
+            timeout -k 10 900 /usr/bin/setpriv --reuid=299000 --regid=299000 --clear-groups \
+            --inh-caps=+setuid,+setgid,+kill,+setpcap --ambient-caps=+setuid,+setgid,+kill,+setpcap \
+            --bounding-set=-all,+setuid,+setgid,+kill,+setpcap \
+            "$N" --test --test-concurrency=1 test/process-uid-helper.test.ts \
+            test/process-uid-start.test.ts test/process-uid-end.test.ts test/process-reach-uid.test.ts \
+            test/process-uid-proof.test.ts
+      # The whole proof (6c.R17) with the live tests on, started as in the step above.
+      - name: Run the uid proof's whole proof as a non-root host
+        timeout-minutes: 8
+        run: |
+          cd /restact-ci/work/packages/runner || exit 1
+          N=/restact-ci/node/bin/node
+          sudo env GITHUB_ACTIONS=true RESTACT_UID=1 RESTACT_UID_BASE=300000 RESTACT_PROOF_LIVE=1 TMPDIR=/run/restact-tmp-nr \
+            systemd-run --scope -q -p TasksMax=512 -p MemoryMax=4G -p MemorySwapMax=0 -p RuntimeMaxSec=400 \
+            timeout -k 10 360 /usr/bin/setpriv --reuid=299000 --regid=299000 --clear-groups \
+            --inh-caps=+setuid,+setgid,+kill,+setpcap --ambient-caps=+setuid,+setgid,+kill,+setpcap \
+            --bounding-set=-all,+setuid,+setgid,+kill,+setpcap \
+            "$N" --test --test-concurrency=1 --test-name-pattern='^6c\.R17 ' test/process-uid-proof.test.ts
 
   # The same tests under Node 24 (ADR 0001): engine behaviour differs between majors. A job of its own so it runs beside
   # the coverage run instead of after it; it takes about 17 minutes on a hosted runner (#499).
@@ -348,8 +414,9 @@ jobs:
     needs: [classify, restactd-asset]
     if: ${{ !cancelled() && needs.classify.outputs.docs_only != 'true' }}
     runs-on: ubuntu-26.04
-    # The harness kills the binary at 5 minutes per pass, so a hung check fails there first.
-    timeout-minutes: 15
+    # The harness kills the binary at 5 minutes per pass, so a hung check fails there first. The Deno and Bun legs add two
+    # steps of at most 8 minutes each.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -367,6 +434,25 @@ jobs:
           package-manager-cache: false
       - run: pnpm install --frozen-lockfile
       - run: pnpm conformance
+        env:
+          RESTACT_CONFORMANCE_BIN: ${{ github.workspace }}/restact-conformance/bin/restact-conformance
+          RESTACT_CONFORMANCE_FIXTURES: ${{ github.workspace }}/restact-conformance/share/restact-conformance/fixtures
+      # The composition cells again with the harness hosted by Deno and by Bun, whose pool slots are child processes
+      # (#614). Each cell is expected as the Node run has it; the leg exits 2 if it did not run on that runtime.
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: 2.9.7 # matches mise.toml
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4 # matches mise.toml
+          no-cache: true
+      - run: pnpm conformance:deno
+        timeout-minutes: 8
+        env:
+          RESTACT_CONFORMANCE_BIN: ${{ github.workspace }}/restact-conformance/bin/restact-conformance
+          RESTACT_CONFORMANCE_FIXTURES: ${{ github.workspace }}/restact-conformance/share/restact-conformance/fixtures
+      - run: pnpm conformance:bun
+        timeout-minutes: 8
         env:
           RESTACT_CONFORMANCE_BIN: ${{ github.workspace }}/restact-conformance/bin/restact-conformance
           RESTACT_CONFORMANCE_FIXTURES: ${{ github.workspace }}/restact-conformance/share/restact-conformance/fixtures

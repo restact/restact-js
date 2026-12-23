@@ -148,7 +148,11 @@ describe("identifiers in a tree", () => {
   it("a plain child of another owner below a switch reads alice's identifier, and bob's appears nowhere", async () => {
     const r = await world();
     await verbAt(r, "a/c:v", [["id"]], { owner: "dave", codeBy: "dave" });
-    await verbAt(r, "a/r:v", [["id"], ["call", "a/c:v"]], { runs: true });
+    // Dave's child is another owner's library: alice's deploy of r recorded him as the owner of the edge.
+    await verbAt(r, "a/r:v", [["id"], ["call", "a/c:v"]], {
+      runs: true,
+      pins: { "a/c:v": "dave" },
+    });
     const res = await run(r, "a/r:v", "bob");
     const t = trace(res.out);
     assert.equal(t.child?.view?.subject, expectedPairwise("dave", "alice"));

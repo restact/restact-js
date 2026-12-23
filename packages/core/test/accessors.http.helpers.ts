@@ -61,7 +61,7 @@ async function start(t: TestContext, mount: Mount, names: string[], ownerOnly: s
   const srv = await mount(core);
   t.after(() => srv.close());
   const send = (as: string | null, method: string, path: string, init: RequestInit = {}) =>
-    fetch(`${srv.origin}${BASE}/v1${path}`, {
+    fetch(`${srv.origin}${BASE}/act${path}`, {
       ...init,
       method,
       headers: {

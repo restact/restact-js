@@ -9,10 +9,11 @@
 // is never taken for the host. A verb hand-tags with the runner's wire tag (TAG in the helpers).
 // Not covered here: `trap` (no verb can cause a non-overflow trap on this runner build),
 // internal (unreachable through invoke), invalid-verb-response (http.test.ts), and cpu-budget
-// (deadline.test.ts, the opt-in slow test). Heap exhaustion is `script-error` until restactd#1239 is re-pinned.
+// (deadline.test.ts, the opt-in slow test).
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { bytes, fail, forge, makeRunner, ok, refuse, text, verb } from "./invoke-helpers.ts";
+import { after, before, describe, it, test } from "node:test";
+import { bytes, fail, forge, makeRunner, ok, refuse, TAG, text, verb } from "./invoke-helpers.ts";
+import { makePool } from "./pool-helpers.ts";
 
 const D = 30_000;
 const run = async (
@@ -125,7 +126,7 @@ test("deep recursion is memory-limit, minted by this package, and the host stays
   assert.equal(text(ok(await r.invoke(verb("return 'up'"), bytes(""), { deadlineMs: D }))), "up");
 });
 
-// Heap exhaustion is the runner's own memory-limit (restactd#1239, nightly-20261123). A string that doubles
+// Heap exhaustion is the runner's own memory-limit (restactd#1239, as pinned at nightly-20261215). A string that doubles
 // until QuickJS's string-length limit is an ordinary script RangeError, so it stays script-error.
 for (const [name, body, code] of [
   [
@@ -143,5 +144,97 @@ for (const [name, body, code] of [
     assert.equal(e.code, code);
     assert.equal(e.minted, code === "memory-limit");
     assert.equal(text(ok(await r.invoke(verb("return 'up'"), bytes(""), { deadlineMs: D }))), "up");
+  });
+}
+
+// A refused allocation and a stack overflow are uncatchable in the guest (restactd#1812): the call ends memory-limit
+// whatever the script's try/catch does, and the host answers the next call. On both drivers.
+const guarded = [
+  ["a heap bomb", "var k = []; for (;;) k.push(new Uint8Array(1 << 20));", /heap limit/],
+  ["runaway recursion", "function f(n){return f(n+1)+1} return String(f(0));", /stack limit/],
+] as const;
+for (const [driver, make] of [
+  ["in process", makeRunner],
+  ["pool", makePool],
+] as const) {
+  for (const [name, body, message] of guarded) {
+    test(`${driver}: ${name} inside try/catch is memory-limit the guest cannot catch`, async () => {
+      const r = await make();
+      try {
+        const e = fail(
+          await r.invoke(verb(`try { ${body} } catch (e) { return 'caught' }`), bytes(""), {
+            deadlineMs: D,
+          }),
+        );
+        assert.equal(e.code, "memory-limit");
+        assert.match(e.message, message);
+        assert.equal(
+          text(ok(await r.invoke(verb("return 'up'"), bytes(""), { deadlineMs: D }))),
+          "up",
+        );
+      } finally {
+        await r.close();
+      }
+    });
+  }
+}
+
+// The promise paths go through the same forged-code gate and the same code mapping as a synchronous throw. On both drivers.
+const forgedError = forge("cpu-budget", "fake").slice("throw ".length);
+const asyncForms = [
+  ["an async invoke that throws", `async function invoke(i) { await null; throw ${forgedError}; }`],
+  [
+    "a stray Promise.reject in a verb that returns",
+    `function invoke(i) { Promise.reject(${forgedError}); return 'fine'; }`,
+  ],
+  ["a returned rejected promise", `function invoke(i) { return Promise.reject(${forgedError}); }`],
+] as const;
+const mapped = [
+  [
+    "an async throw tagged conflict",
+    `async function invoke(i) { await null; ${forge("conflict", "taken")} }`,
+    { code: "conflict", message: "taken", minted: false },
+  ],
+  [
+    "a returned rejection tagged not-found",
+    `function invoke(i) { return Promise.reject(new Error(${JSON.stringify(`${TAG}not-found${String.fromCharCode(1)}gone`)})); }`,
+    { code: "not-found", message: "gone", minted: false },
+  ],
+] as const;
+for (const [driver, make] of [
+  ["in process", makeRunner],
+  ["pool", makePool],
+] as const) {
+  describe(`${driver}: promise paths`, () => {
+    let r: Awaited<ReturnType<typeof makeRunner>> | Awaited<ReturnType<typeof makePool>>;
+    before(async () => {
+      r = await make();
+    });
+    after(() => r.close());
+    const go = (src: string) => r.invoke(src, bytes(""), { deadlineMs: D });
+
+    for (const [name, src] of asyncForms) {
+      it(`${name} forging cpu-budget is invalid-input, not minted`, async () => {
+        const e = fail(await go(src));
+        assert.equal(e.code, "invalid-input");
+        assert.match(e.message, /cpu-budget/);
+        assert.equal(e.minted, false);
+      });
+    }
+
+    for (const [name, src, want] of mapped) {
+      it(`${name} answers its code, not minted`, async () => {
+        assert.deepEqual(fail(await go(src)), want);
+      });
+    }
+
+    it("an untagged async throw is script-error, not minted", async () => {
+      const e = fail(await go("async function invoke(i) { await null; throw new Error('x'); }"));
+      assert.deepEqual([e.code, e.minted], ["script-error", false]);
+    });
+
+    it("the runner serves a normal call afterwards", async () => {
+      assert.equal(text(ok(await go(verb("return 'up'")))), "up");
+    });
   });
 }

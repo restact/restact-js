@@ -2,6 +2,8 @@
 // for the UTC day; one past deliveriesPerDay is 429 quota with its claim released and nothing run.
 import assert from "node:assert/strict";
 import { afterEach, describe, it, mock } from "node:test";
+import { memoryLedger } from "../src/ledger.ts";
+import { clock, MS, until } from "./deadline.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { fail } from "./object.helpers.ts";
 import { pipeRig, ready, send } from "./webhookPipeline.helpers.ts";
@@ -38,6 +40,24 @@ describe("the webhook account (step 8)", () => {
     await r.rec.until(() => r.rec.releases.length >= 1, 5000, "the release");
     assert.equal(r.rec.releases.length, 1, "the refused delivery's claim was released");
     assert.equal(r.rec.accepts.length, 2);
+  });
+
+  it("a charge that never settles is 504 with the verb's restact_verb, and nothing ran", async (t) => {
+    const c = clock(t);
+    const r = pipeRig({
+      webhooks: { deliveriesPerDay: 2 },
+      ledger: { inner: { ...memoryLedger(), charge: () => new Promise<never>(() => {}) } },
+      requestTimeoutMs: MS,
+    });
+    await ready(r);
+    const answer = send(r);
+    await until(() => r.rec.charges.length === 1, "the charge");
+    await c.advance(MS);
+    await until(() => r.rec.releases.length === 1, "the release");
+    await c.advance(5_000); // the bound on the release
+    const body = await assertProblem(await answer, 504, "timeout");
+    assert.equal(body.restact_verb, ":v");
+    assert.equal(r.runs.length, 0);
   });
 
   it("every charge names the verb owner, whoever sent the delivery", async () => {

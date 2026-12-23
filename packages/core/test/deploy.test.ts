@@ -40,7 +40,7 @@ async function refused(
   assert.deepEqual(await stored(r), [], "nothing was deployed");
 }
 
-describe("POST /v1/modules: creating a verb (draft Verb declaration)", () => {
+describe("POST /act/modules: creating a verb (draft Verb declaration)", () => {
   it("creates the verb with 201, the deployer its owner, and the source retained", async () => {
     const r = rig();
     const res = await deploy(r, ROUTE, { as: "alice" });
@@ -100,7 +100,7 @@ describe("POST /v1/modules: creating a verb (draft Verb declaration)", () => {
   });
 });
 
-describe("POST /v1/modules: who may deploy", () => {
+describe("POST /act/modules: who may deploy", () => {
   it("refuses the anonymous principal 401 on a configured server, before any registry call", async () => {
     const r = rig();
     const res = await deploy(r, ROUTE);
@@ -141,7 +141,7 @@ describe("POST /v1/modules: who may deploy", () => {
   });
 });
 
-describe("POST /v1/modules: born policy (draft Born policy, simple profile)", () => {
+describe("POST /act/modules: born policy (draft Born policy, simple profile)", () => {
   it("is read public, execute public, write owner, the owner the deployer", async () => {
     const r = rig();
     await deploy(r, ROUTE, { as: "alice" });
@@ -163,7 +163,7 @@ describe("POST /v1/modules: born policy (draft Born policy, simple profile)", ()
   });
 });
 
-describe("POST /v1/modules: replacement (draft Replacement, Ownership is fixed)", () => {
+describe("POST /act/modules: replacement (draft Replacement, Ownership is fixed)", () => {
   it("by the owner replaces the code and keeps the owner and the policy", async () => {
     const r = rig();
     await deploy(r, ROUTE, { as: "alice" });
@@ -227,7 +227,7 @@ describe("POST /v1/modules: replacement (draft Replacement, Ownership is fixed)"
   });
 });
 
-describe("POST /v1/modules: unrecognized parameters (draft l.968-982)", () => {
+describe("POST /act/modules: unrecognized parameters (draft l.968-982)", () => {
   for (const [name, query] of [
     ["an unknown name", "frobnicate=1"],
     ["a wrongly cased known name", "Kind=function"],
@@ -371,7 +371,7 @@ describe("POST /v1/modules: unrecognized parameters (draft l.968-982)", () => {
   });
 });
 
-describe("POST /v1/modules: requires (draft Required features)", () => {
+describe("POST /act/modules: requires (draft Required features)", () => {
   it("reflects an advertised token in the discovery entry and meta, and omits the member when none", async () => {
     const r = rig();
     await deploy(r, ROUTE, { as: "alice", query: "requires=code-management" });
@@ -529,7 +529,7 @@ describe("POST /v1/modules: requires (draft Required features)", () => {
   });
 });
 
-describe("POST /v1/modules: the call graph where composition is unadvertised (ADR 0010 section 1; the advertised case is composeDeploy.test.ts)", () => {
+describe("POST /act/modules: the call graph where composition is unadvertised (ADR 0010 section 1; the advertised case is composeDeploy.test.ts)", () => {
   // `calls` is a declaration this server does not implement: an unrecognized parameter, draft l.970-979
   // and ADR 0010 section 1, so 400 invalid-input. Only an unadvertised `requires` token is 501.
   for (const [name, query] of [
@@ -549,7 +549,7 @@ describe("POST /v1/modules: the call graph where composition is unadvertised (AD
   }
 });
 
-describe("POST /v1/modules: the route grammar and reserved names (draft l.512-617)", () => {
+describe("POST /act/modules: the route grammar and reserved names (draft l.512-617)", () => {
   for (const route of [
     "animals/dogs", // no verb
     "animals/dogs:", // empty verb
@@ -653,7 +653,7 @@ describe("the stored source", () => {
   });
 });
 
-describe("POST /v1/modules: reserved names of the right kind (draft l.597-604)", () => {
+describe("POST /act/modules: reserved names of the right kind (draft l.597-604)", () => {
   // The kind each accessor name belongs to; the earlier loop pins the wrong kind.
   for (const [name, kind] of [
     ["get", "function"],
@@ -713,7 +713,7 @@ describe("code uploads in another charset are refused as the data plane refuses 
   });
 });
 
-describe("POST /v1/modules: an oversize code upload is 413 after authority", () => {
+describe("POST /act/modules: an oversize code upload is 413 after authority", () => {
   const big = "x".repeat(200);
   it("the deployer gets 413 and nothing is stored", async () => {
     const r = rig({ maxObjectBytes: 64 });
@@ -748,7 +748,7 @@ describe("POST /v1/modules: an oversize code upload is 413 after authority", () 
 });
 
 // Draft l.969: produces is one media type, so a list or a path of three parts is invalid-input.
-describe("POST /v1/modules: produces is a single type/subtype (draft l.969)", () => {
+describe("POST /act/modules: produces is a single type/subtype (draft l.969)", () => {
   for (const bad of ["a%2Fb%2Fc", "a%2Fb%2C%20c%2Fd"]) {
     it(`refuses ${decodeURIComponent(bad)} 400 naming produces`, async () => {
       const r = rig();
@@ -767,13 +767,13 @@ describe("POST /v1/modules: produces is a single type/subtype (draft l.969)", ()
 describe("code that is not valid UTF-8 is refused 400 under text/javascript", () => {
   const raw = (r: ReturnType<typeof rig>, method: string, path: string, as = "alice") =>
     r.core.fetch(
-      new Request(`http://localhost${BASE}/v1${path}`, {
+      new Request(`http://localhost${BASE}/act${path}`, {
         method,
         headers: { "x-as": as, "content-type": JS },
         body: new Uint8Array([0xff, 0xfe, 0xfd]),
       }),
       {},
-      `${BASE}/v1${path}`,
+      `${BASE}/act${path}`,
     );
   it("POST /modules: 400 and nothing deployed", async () => {
     const r = rig();
@@ -803,8 +803,8 @@ describe("object=deny and object=allow (ADR 0013)", () => {
   const dep = (r: ReturnType<typeof rig>, query: string) =>
     deploy(r, "r:v", { as: "alice", kind: "action", query });
 
-  // Discovery and meta never show `grants`; the object interface is listed once its tokens are (#129).
-  it("object=deny deploys 201, stores grants.object, and discovery and meta show no grants", async () => {
+  // Discovery and meta never show the stored `grants`; the object interface is listed once its tokens are (#129).
+  it("object=deny deploys 201, stores grants.object, and discovery shows no grants, meta lists none", async () => {
     const r = rig();
     const res = await dep(r, "object=deny");
     assert.equal(res.status, 201, await res.clone().text());
@@ -813,7 +813,7 @@ describe("object=deny and object=allow (ADR 0013)", () => {
       string,
       unknown
     >;
-    assert.equal(member(meta, "grants"), undefined);
+    assert.deepEqual(member(meta, "grants"), []);
     assert.deepEqual((await stored(r))[0]?.declarations.grants, { object: "deny" });
   });
 

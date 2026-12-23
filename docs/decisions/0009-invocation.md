@@ -17,12 +17,15 @@ Amended by ADR 0028 (2026-11-30): section 6 advertises `caller-identity`, `ident
 and, with `discloseRealIdentity`, `identity-real` while the `identity` option is configured.
 
 Amended by [ADR 0038](0038-runs-as-owner.md) (2026-12-13), for #503: with `runsAsOwner` on, `runs-as-owner` is
-advertised and `POST /v1/modules` takes `runs_as`. The lists of tokens not advertised hold only with the option off.
+advertised and `POST /act/modules` takes `runs_as`. The lists of tokens not advertised hold only with the option off.
 
 Amended by [ADR 0040](0040-native-verbs.md) (2026-12-13), for #530: section 2's single invocation path gains a branch
 at the driver call. A path that resolves to a native verb calls the host's handler there. The steps before it run as for
 an uploaded verb, a native verb's `maxConcurrent` `503` is checked just before the call, and the answer after it follows
 the outcome rules of ADR 0040 section 6 (steps 14 to 18 of its section 4).
+
+Amended by [ADR 0045](0045-failure-detail.md) (2026-12-22), for #704: section 5's `trap`, `script-error` and runner-minted
+`invalid-verb-response` rows answer a fixed `detail`, and the runtime's message goes in `restact_failure` to a caller who may replace the failed verb's code.
 
 ## Context
 
@@ -64,7 +67,7 @@ trusted.
 - `GET` and `HEAD` on `…:v/code`, `…:v/meta` and `…:v/policy` resolve the same way, with the request's object path
   as the concrete path, and the effective definition's `read` action decides them (l.795-796; restactd decides the
   three reads on the resolved definition too). When the definition's pattern is not the request's own path, the
-  answer carries `Content-Location: <base>/v1/<pattern>:<v>/<property>`, each pattern segment percent-encoded as a
+  answer carries `Content-Location: <base>/act/<pattern>:<v>/<property>`, each pattern segment percent-encoded as a
   path segment (`{id}` as `%7Bid%7D`). Writes keep targeting the exact pattern (l.789-790). On the verb-property
   plane a segment whose decoded text is `{id}` names the wildcard, however it was spelled (§grammar at
   restact/restact 69adc27, restact/restact#141), so `PUT …/pets/%7Bid%7D:feed/code` writes `pets/{id}:feed`.
@@ -216,6 +219,8 @@ builds on a verb path carries `restact_verb`, the path from the colon onward: `:
 `:v/policy` on a property path (l.1658-1660). A verb's own `application/problem+json` output is its result and is
 never tagged.
 
+Since 2026-12-23 a site check judges a frame's settled result, and `result-refused` is a code only the server attests while one is registered ([ADR 0049](0049-site-checks.md)).
+
 ### 6. Feature tokens
 
 - `query-input`, always (l.699-700).
@@ -250,18 +255,18 @@ never tagged.
 
 - `/a/:x` is the verb `x` on `/a`: l.526-528 binds a verb with an empty name to the preceding object. It resolves as
   `/a:x` does, walking from `/a`. l.769 speaks only of `/:verb` at the root. The core accepts it on every verb path,
-  invocation and properties alike, and in `POST /v1/modules?verb=a/:x`, normalized to `a:x` before storage, so the
+  invocation and properties alike, and in `POST /act/modules?verb=a/:x`, normalized to `a:x` before storage, so the
   store and discovery hold one route. `/a//:x` stays `400` (an empty segment, l.519). Asked of the spec in
   restact/restact#127.
 - A space or `?` in a pattern is a name character sent percent-encoded (`pchar-nc` includes `pct-encoded`, l.522).
   The core decodes paths before splitting (l.553-558), so it stores and matches decoded names: `verb=a%20b:x`
-  deploys a verb that `POST /v1/a%20b:x` invokes. Accepting them is correct and nothing changes. The `verb` parameter
+  deploys a verb that `POST /act/a%20b:x` invokes. Accepting them is correct and nothing changes. The `verb` parameter
   is form-decoded, so a literal `+` is sent as `%2B`, as on restactd.
 
 ### 8. The success response
 
 - `200`, with the output bytes as the body and `Content-Type` the verb's `produces`, else `application/octet-stream`,
-  as restactd.
+  as restactd. A script verb deployed without `produces` declares a type ([ADR 0046](0046-script-produces-default.md)).
 - A deploy refuses `400` naming `produces` a value that is not exactly one media type (already in T3) or not a legal
   header value: a quoted parameter with a control character passes the media-type pattern today.
 - Every response whose body is a verb's output carries `X-Content-Type-Options: nosniff` (l.1998) and the
@@ -372,8 +377,9 @@ Resolution:
   may execute deployed (l.767-769).
 - stub: an unresolved route is `404` `not-found`; a throwing `list` or `get` is `503`.
 - stub: `GET /a/b:v/code`, `/meta` and `/policy` with `v` on `a` answer the ancestor's, with `Content-Location`
-  naming `<base>/v1/a:v/<property>`; on `/a:v/code` there is none; the ancestor's `read` decides (l.795-796).
-- stub: `PUT /a/b:v/code` with `v` on `a` creates `a/b:v` and leaves `a:v` (l.789-790).
+  naming `<base>/act/a:v/<property>`; on `/a:v/code` there is none; the ancestor's `read` decides (l.795-796).
+- stub: `PUT /a/b:v/code` with `v` on `a` creates `a/b:v` and leaves `a:v` (l.789-790); with no `v` inherited it is `404`
+  (#785).
 
 Methods and input:
 
@@ -427,7 +433,7 @@ Limits:
 - stub: `defaultCapabilities` carries the four members of section 4 and no `maxComputeUnits` (l.1166, l.1822-1830).
 - runner, pool: `while (true) {}` with `wall_ms=300` is `504` `timeout` (l.1163-1165).
 - runner: unbounded recursion is `507` `memory-limit`.
-- runner: heap exhaustion is `507` `memory-limit` (l.1164; restactd#1239, in the nightly-20261123 pin).
+- runner: heap exhaustion is `507` `memory-limit` (l.1164; restactd#1239, in the pin since nightly-20261123).
 
 Settlement:
 
@@ -460,9 +466,9 @@ Features:
 
 Grammar:
 
-- stub: `POST /v1/a/:x` runs `a:x`; `GET /v1/a/:x/meta` reads it; `/v1/a//:x` is `400` (l.519, l.526-528).
-- stub: `POST /v1/modules?verb=a/:x` stores and lists `a:x`.
-- stub: `verb=a%20b:x` and `verb=a%3Fb:x` deploy, and `POST /v1/a%20b:x` and `POST /v1/a%3Fb:x` run them
+- stub: `POST /act/a/:x` runs `a:x`; `GET /act/a/:x/meta` reads it; `/act/a//:x` is `400` (l.519, l.526-528).
+- stub: `POST /act/modules?verb=a/:x` stores and lists `a:x`.
+- stub: `verb=a%20b:x` and `verb=a%3Fb:x` deploy, and `POST /act/a%20b:x` and `POST /act/a%3Fb:x` run them
   (l.522, l.553-558).
 
 Response:
@@ -477,3 +483,18 @@ Response:
 - stub: `GET …:v/code` carries `nosniff` and the policy (l.2022-2023).
 - runner: a JavaScript echo action and word-count function answer through `core.fetch` on `createRunner` and on the
   pool.
+
+## Amendment, 2026-12-22: the process pool
+
+For ADR 0024 slice 7 ([#247](https://github.com/restact/restact-js/issues/247)), as ADR 0023's Amendments list has it.
+The process pool is built and not exported. On it, sections 4 and 5 read as on the pool, with these differences:
+
+- Wall clock: the pool preempts at the deadline by ending the child. A child serves one call, so a call can wait for a
+  child to start, and that wait counts against its `deadlineMs`.
+- Memory: a script's `mem_mb` is its heap, as above. Each child also has a data limit, `memoryLimitBytes`. A run whose
+  child ends with V8's out-of-memory line is `memory-limit` (`507`, minted), "the executor ran out of memory during the
+  call".
+- Output: a result that does not fit the channel's 64 MiB frame is `memory-limit` (`507`). The largest output is
+  67,108,850 bytes.
+- `unavailable` (`503`) also covers a child that failed to start, the uid preset's helper being down and every slot
+  lost. A child that dies in `validate`, out of memory included, is `host-error`, which section 4 answers `503` at deploy.

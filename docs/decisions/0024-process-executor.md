@@ -16,7 +16,8 @@ issue #578 and open to Nathan's ruling (sections 4 and 7): dash and busybox read
 `read` gets only its first digit, and a launcher without `cat` fails closed (`dev-null-owner`). The reach test's
 `unshare` case has its own gate, `RESTACT_UNSHARE=1`, which CI does not set, ruled by Nathan, 2026-12-13, issue #247 (the
 Proposals). The `/dev/null` check also refuses a `/dev/null` that is not a character device or is a link, amended
-2026-12-14 for issue #509 and open to Nathan's ruling (sections 2 and 4).
+2026-12-14 for issue #509 and open to Nathan's ruling (sections 2 and 4). The end of a bubblewrap child whose init was
+not checked amended by Nathan, 2026-12-19, issue #247 (section 8).
 
 The uid preset and its helper (slice 6c, issue #247) are amended by Nathan's rulings of 2026-12-05 (the five questions of
 the slice's design note: the slot's reads in step 4, the `pids.max` count and the range scan's place, sections 6 and 7),
@@ -24,10 +25,21 @@ the slice's design note: the slot's reads in step 4, the `pids.max` count and th
 limit shell's check of a slot's ids and the startup check of setpriv's path, issues #557 and #558, sections 2 and 7) and
 2026-12-14 (the `proof-canary-lost` text of step 5, sections 6 and 8; the design of the two codes `uid-slot-ids` and
 `setpriv-writable`, the shell's new argument, and no startup check of Node and the package, sections 2, 4 and 7). Two
-points are decided in the work and open to Nathan's ruling: the host's effective uid has to be 0 as well as hold the four
-capabilities, and the startup proof holds the helper's close to 1 s (section 8). What setpriv's loader and libraries,
-and the shell's utilities, leave open is issue #635 (section 4). The other details of the uid preset stay proposed
-(Proposals). The slice's measured runs of 2026-12-06 and its CI job are under Evidence.
+points were ruled by Nathan, 2026-12-15, issue #247: `launcher` is the only opt-out of the uid preset's refusals
+(section 7); and the startup proof's helper close has one bound (work #674, section 8). A third was ruled the same day
+on issue #671: a host that is not uid 0 is allowed if it holds the four capabilities in its effective set and in its
+ambient set, the ambient form is the supported one, and the file-capability form is refused at startup (section 7).
+What setpriv's loader and libraries, and the shell's utilities, leave open is issue #635 (section 4). The
+other details of the uid preset stay proposed (Proposals). The slice's measured runs of 2026-12-06 and its CI job are
+under Evidence.
+
+The wire layout, the item cap and the version rule of section 3, the order of the option check and what the limits and
+`memory.oom.group` checks read (section 6) are recorded 2026-12-22 for issue #406, as built and as Nathan ruled on
+2026-12-02 (issue #247). The kernel floor stays with issue #413.
+
+Amended 2026-12-22 for slice 7 as built, issue #247: the pool's options (section 1), the measured share (section 5), the
+uid preset's second helper, the loss times and the event words (section 8), the Evidence, the as-built paragraph under
+Slices, the Consequences and the Proposals.
 
 Amended by [ADR 0036](0036-admission.md) (2026-12-04), for #248 (its ruling R9): the last line under "Consequences", on
 one caller holding the process pool, is replaced.
@@ -55,6 +67,24 @@ options, with the worst case and the wasm ceilings. A started pool has a read-on
 discovery, `/openapi.json` or a response: the preset and its version, whether the reach test ran, the limits, the wasm
 ceiling, the uid range (the last id the helper's), `uncontained`, and `notContained`, the threat model's residuals for
 that preset. The examples print it at boot (ruling 20).
+
+Amended 2026-12-22 (issue #247; rulings by Nathan of
+[2026-12-17](https://github.com/restact/restact-js/issues/247#issuecomment-7816222482) and
+[2026-12-19](https://github.com/restact/restact-js/issues/247#issuecomment-7876713502)). The list above is completed as
+follows (`src/process/options.ts`):
+
+- `size` is a whole number from 1 to `maxProcesses`, `maxProcesses` from 1 to 1,024, the uid range's slot bound, and
+  `maxQueue` from 0 to 4,096. Out of range is a `RangeError`.
+- `maxRunningPerKey` is a whole number from 1 to `size`, `max(1, size − 1)` by default. The four calls take `tree`
+  (ADR 0023, Amendment, 2026-12-04).
+- `precompile` is `"none"`, `"js"`, `"wasm-run"` or `"compile"`, and `"js"` by default: what a spare compiles before its
+  hello. A value that is not a string is a `TypeError` and an unknown string a `RangeError`. Under a sandbox, `"js"`
+  took 27 to 78 ms off a JS job's median wall time, and it costs an idle spare 6 to 8 MiB of `VmData` (Evidence, task
+  11).
+- `correlationId` is 1 to 128 printable ASCII characters, else the call is `host-error`, as on `createPool`.
+
+A non-empty internal list of extra reach targets is refused until ADR 0042's X5 builds the test for it. The pool starts
+up to `size` spares as soon as it resolves.
 
 ### 2. The child
 
@@ -94,9 +124,10 @@ for every child, whatever the host sets (ruling, Nathan, 2026-12-04, issue #247)
 640 MiB at start against 600 MiB at 8 MiB, and the proof at the 896 MiB floor refused. With one stack limit the memory a
 child counts at start does not depend on the host's setting. A hard stack limit under 8 MiB fails the start
 (`shell-ulimit`), and a real child's main thread stack is capped at 8 MiB. A shell without these limits (POSIX 2017
-requires only `ulimit -f`) fails the start. The first message carries the pid, runner pin, `gen/integrity.js` digest and
+requires only `ulimit -f`) fails the start. The first message carries the pid, runner pin, `integrityDigest` (the digest `gen/integrity.js` exports, [ADR 0042](0042-external-executor.md) R6 amendment) and
 protocol version; one of the last three that differs from the host's fails the start, so the core never records one
-compiler's hash under another's pin (ADR 0015 section 6). The child reads and hash-checks `gen/` itself.
+compiler's hash under another's pin (ADR 0015 section 6). The child reads and hash-checks `gen/` itself, and recomputes `integrityDigest` through `src/workerd/digest.ts`, which
+it imports, refusing with the `integrity` start error before its hello when the recomputation differs.
 
 A child holds any host descriptor that is not close-on-exec, inside bubblewrap too (measured). The limit shell lists
 those above 2, leaving out the close-on-exec ones, its own among them, and the child closes them before it reads its
@@ -112,6 +143,37 @@ so a declared length allocates and reserves nothing. Over 64 MiB it ends the cal
 property beside `maxMemoryBytes`. By estimate a 24 MiB heap cannot produce that much UTF-8. The child cuts a `compose`
 input over 12 MiB to one byte past it, which the core answers `413` as on the pool (ADR 0010). An import result over the
 cap is not sent and ends the call `host-error`.
+
+The layout (`src/process/frames.ts` and `wire.ts`, pinned by the tests' golden bytes) is the same in both directions. A
+9-byte header holds the length, a little-endian u32 that counts the bytes after itself, then the type, a u8, and the id,
+a little-endian u32. Only a `call` and its `result` carry a request's id; every other frame has 0.
+
+| From      | Types                                                              | Proof only                                                    |
+| --------- | ------------------------------------------------------------------ | ------------------------------------------------------------- |
+| the child | 0x01 hello, 0x02 start error, 0x03 `call`, 0x04 `log`, 0x05 `done` | 0x20 grown, 0x21 pong, 0x22 state, of 0x20 to 0x2f            |
+| the host  | 0x81 job, 0x82 `result`                                            | 0xa0 grow, 0xa1 ping, 0xa2 loop, 0xa3 report, of 0xa0 to 0xaf |
+
+Fields follow in a fixed order with no names and no type tags, so a decoder reads each one from the frame's own row or
+the WIT table. A record is its fields in the table's order, and an optional field is a byte, 0 or 1, before its value.
+Numbers are little-endian: a u32, a u64 or an f64; a bool is a byte, 0 or 1, and a tuple is its members in order. A
+string, a byte array and a list start with a u32 count, and an enum or a variant is its case's index in a u8, a
+variant's value after it. A frame with bytes left over is refused.
+
+The 64 MiB cap, 67,108,864 bytes, counts the whole frame, its length field included. A `done` frame spends 14 of them on
+the header, the outcome's tag and the output's length, so `maxOutputBytes` is 67,108,850. A frame from a child also
+holds at most 65,536 list items, counted across all its lists (ruling, Nathan, 2026-12-02, issue #247), since 64 MiB of
+empty records would decode to millions of objects. While a job runs with no import outstanding, a frame over either cap
+ends the call `memory-limit`. With an import outstanding, or with no job, it is a breach, as any frame is there; before
+the child is ready, the start fails. A job over the byte cap is not sent and ends the call `host-error`; the limits on
+input and source keep an ordinary one far below it. The proof's channel has a cap of its own, 32 KiB a frame, and there
+an oversize frame after the hello is a breach. The cost of the item cap: a verb whose one import call or compile
+envelope holds more items gets `507` here and works on the thread pool. The host is trusted, so its frames have no item
+cap.
+
+The protocol version is 1. The header, the hello's type and id, and its first field, the version as a u32, never change
+between versions. A host reads the version first and, when it is not its own, fails the start with `protocol-version`
+and reads no further, since the rest may have a layout it does not know. There is no negotiation: host and child come
+from one package.
 
 ### 4. Reach
 
@@ -193,7 +255,8 @@ Not shown: the network, loopback services included; sibling children; survivors;
 write; another process that the child can see and that has another root, by whose `/proc/<pid>/root` a child wrote the
 package (measured); the host's other files, processes, sockets and credentials, its `/proc` mounted elsewhere included;
 what else uid 0 of the initial user namespace owns (section 7); `/bin/sh`, `env`, `cat`, `readlink`, the loader, shared
-libraries and what those read (under the uid preset, setpriv's loader and libraries, which run as root with it, and the
+libraries and what those read (under the uid preset, setpriv's loader and libraries, which run as the host with its four
+capabilities, and the
 shell's utilities, which later slots run before the reach test, are issue #635); another name of a tested path under another device number (an overlay's layers, FUSE, a
 network mount), or of one that the child does not own but whose mode lets it write; kernel bugs.
 
@@ -201,7 +264,8 @@ The host does not judge Node's binary and the package root by owner and mode at 
 other: the reach test makes the write attempt in every child, as the slot, and sees access control lists and read-only
 mounts as the kernel applies them, where an owner rule would refuse a package owned by an account no slot can write, as
 the official Node images' `node` user (uid 1000) owns theirs (ruling, Nathan, 2026-12-14, issue #247). The exception is
-setpriv, which the host runs fresh, as root, for every slot start and for the helper: section 7 has its check.
+setpriv, which the host runs fresh, with its four capabilities, for every slot start and for the helper: section 7 has
+its check.
 
 ### 5. Memory
 
@@ -243,6 +307,12 @@ one is a `RangeError` that names the `memoryLimitBytes` it needs. The 128 MiB sh
 before #279; slice 7 measures it. The clamp has to bind first: a verb that meets `RLIMIT_DATA` can end `trap`, where
 §limits asks for `507`.
 
+Amended 2026-12-22 (issue #247): slice 7 measured part of the share (Evidence, task 11). On Node 24 the limit that
+passed was 624 MiB for a JS run that allocates about 20 MiB of its 24 MiB heap and 816 MiB for the 2 MiB compile, 112
+and 304 MiB above the 512 MiB code range. On Node 22, which does not count the code range, the compile needed 304 MiB.
+The wasm grow's limits measure no share: its verb returns when a growth is refused, and the probe did not check the
+memory it reached. The four-times term is neither confirmed nor refuted. The clamp and its 640 MiB base are unchanged.
+
 ### 6. The proof
 
 A limit is shown by behaviour, never read from configuration. Canaries run the argv of real children, but for the
@@ -253,8 +323,9 @@ the JavaScript heap, to a stop the host plans.
    granted the same 64 MiB request.
 2. Two canaries at once each grow to a stop the host plans from its own read of the canary's `VmData`, 32 MiB short of
    the limit, and are then refused one 64 MiB request. Each holds between 0.5 times (limit − 512 MiB) and 1 times the
-   limit when refused, and both answer while both hold it. A death fails, so neither a heap abort nor one cgroup around
-   all children passes.
+   limit when refused, and both answer while both hold it. After the growth and again while both hold it, the host reads
+   each canary's `VmData` itself, and refuses when it is above the limit or below what the canary reported. A death
+   fails, so neither a heap abort nor one cgroup around all children passes.
    When the host sees, before a canary grows, that what the canary counts at start leaves a stop below the band's low
    edge, it refuses with `proof-memory-start` and does not grow it (ruling, Nathan, 2026-12-04, issue #247).
    The 32 MiB and the 64 MiB are constants of the proof, not options. V8 runs garbage collections when an allocation
@@ -273,12 +344,13 @@ the JavaScript heap, to a stop the host plans.
    limit, from `/proc/self/limits`, which its permission flags name. The host also compares the data-limit row of its
    own `/proc/<pid>/limits` read with the configured limit, soft and hard (`unlimited` for the control), and the stack
    row with 8 MiB, soft and hard, for every canary, the control's too, and refuses with `proof-limits` when either
-   differs. Under the uid preset the host cannot read a slot's `/proc/<pid>/fd` or `environ`: it lacks
-   `CAP_SYS_PTRACE`, and ptrace's read access needs the reader's ids to equal the target's three uids and gids. A short
-   process started as the slot's uid makes those two reads instead, from a fixed text with the canary's pid as its
-   argument, and reports whether `fd/3` is there and whether `environ` holds a first byte. A timeout, an output it was
-   not built to print and a start that failed read as denied, never as a pass (ruling, Nathan, 2026-12-05). The limits
-   rows are still the host's own read.
+   differs. The canary's report and the host's read are each held to the wanted CPU, core, data, stack and, under a task
+   limit, process rows; the two tables are not compared whole. Under the uid preset the host cannot read a slot's
+   `/proc/<pid>/fd` or `environ`: it lacks `CAP_SYS_PTRACE`, and ptrace's read access needs the reader's ids to equal
+   the target's three uids and gids. A short process started as the slot's uid makes those two reads instead, from a
+   fixed text with the canary's pid as its argument, and reports whether `fd/3` is there and whether `environ` holds a
+   first byte. A timeout, an output it was not built to print and a start that failed read as denied, never as a pass
+   (ruling, Nathan, 2026-12-05). The limits rows are still the host's own read.
 5. In the uid preset the helper (section 8) first reports its uids and capability sets, and makes each end. A shell run
    as a slot leaves a background process and exits, and the helper's kill has to leave no process of that uid, zombies
    included, within 1 s. Where pid 1 does not reap, startup refuses (ruling 14), so a default container whose host is
@@ -306,17 +378,22 @@ limit, counts as one more slot (ruling, Nathan, 2026-12-05). Where a cgroup v2 t
 and a child, by the `/proc/<pid>/cgroup` of each, has `memory.oom.group` 1, the kernel ends the host with the child
 (measured). There the threat model's worst case has to fit in `MemAvailable` and in each `memory.max`, less
 `memory.current` without `inactive_file`, the page cache the kernel drops first. A file that is there and cannot be read
-rejects. Not seen: cgroup v1, ancestors that a cgroup namespace hides, and any change after startup. A child can make
+rejects. In an out-of-memory kill the kernel ends the highest cgroup with `memory.oom.group` 1, looking no higher than
+the one whose limit was hit (source), while the refusal `cgroup-oom-group` names the nearest such level to the host's
+own. So a `memory.max` below that level cannot end the host with the child, and counting each one refuses more than it
+needs to. Not seen: cgroup v1, ancestors that a cgroup namespace hides, and any change after startup. A child can make
 one where the host's uid owns the cgroup and a nested user namespace lets it mount cgroup2: `memory.oom.group` is
 writable there under `nsdelegate` too, and `cgroup.kill` without it (source). `--disable-userns` is against that.
 
-Every static precondition (options, platform, the preset's binary and, under the uid preset, setpriv's path, `CapEff`,
-the uid range's maps and account files, `pids.max`, the cgroup files, `MemAvailable`, and pid 1's reaping where it
-shows before a canary) is evaluated, and one rejection lists each failure; the behavioural steps stop at the first. The
-uid range's scan of processes is the first behavioural step, after the helper starts, with its own refusal
-`uid-range-busy` (ruling, Nathan, 2026-12-05). These refusals print their arithmetic and the options that change it,
-pod-level fixes first, the `memory.oom.group` one the largest `maxProcesses` and `memoryLimitBytes` that fit; the docs
-give a sizing table from pod memory to `maxProcesses` to composition depth.
+Options are checked first, and one error names every bad one: a `TypeError` if any is a type error, else a `RangeError`
+(ruling, Nathan, 2026-12-02, issue #247). With valid options, off Linux the platform is the one refusal; on it, every
+static precondition (the preset's binary and, under the uid preset, setpriv's path, `CapEff`, the uid range's maps and
+account files, `pids.max`, the cgroup files, `MemAvailable`, and pid 1's reaping where it shows before a canary) is
+evaluated, and one rejection lists each failure; the behavioural steps stop at the first. The uid range's scan of
+processes is the first behavioural step, after the helper starts, with its own refusal `uid-range-busy` (ruling, Nathan,
+2026-12-05). These refusals print their arithmetic and the options that change it, pod-level fixes first, the
+`memory.oom.group` one the largest `maxProcesses` and `memoryLimitBytes` that fit; the docs give a sizing table from pod
+memory to `maxProcesses` to composition depth.
 
 ### 7. The launcher
 
@@ -370,37 +447,51 @@ In the uid preset a child runs as the uid of its slot, on the host's own paths, 
 /usr/bin/setpriv --reuid=<uid> --regid=<uid> --clear-groups --no-new-privs --bounding-set=-all --inh-caps=-all
 ```
 
-It needs a host that is root in its user namespace with `CAP_SETUID`, `CAP_SETGID`, `CAP_KILL` and `CAP_SETPCAP`,
-util-linux's `setpriv`, and a range of unused ids. Startup refuses and names what is missing. The rest of this paragraph
-is proposed. `uidBase` is the first of `maxProcesses` + 1 ids, each a slot's uid and gid and the last the helper's
-(section 8); without `"uid"` it is a `TypeError`, and with it a value that is not a whole number from 1 a `RangeError`.
-Missing is a capability not in `CapEff`, `/usr/bin/setpriv`, an option it does not know, an id outside `uid_map` or
-`gid_map`, one that `/etc/passwd`, `/etc/group` or a range in `/etc/subuid` or `/etc/subgid` names, or one that a
-process has, a zombie included; the last is looked for before each start too, and its refusal names the pids and says
-that the container, not the host process, must restart. The helper starts before the scan, and startup also refuses
-where any process but this pool's own helper has the spare uid, so of two pools on one range at least one is refused.
-The docs say that ranges are identical or disjoint and own no files, which is not detected, and give a `uidBase` per
-platform, one range per container on a kernel without user namespaces (section 5). A slot's id is used again once its
-child's end is known (section 8).
+It needs a host that holds `CAP_SETUID`, `CAP_SETGID`, `CAP_KILL` and `CAP_SETPCAP` in its effective set and, where it
+is not uid 0, in its ambient set as well (ruling, Nathan, 2026-12-15, issue #671: a non-root host is allowed, the
+ambient form is the supported one, and startup requires the ambient set). The reason is the kernel's rule
+(capabilities(7); by reading, not measured): a process that is not uid 0 passes only its ambient set to a program
+without file capabilities, so `setpriv`, started by a non-root host, holds what the host's `CapAmb` holds. The preset
+also needs util-linux's `setpriv` and a range of unused ids. Startup refuses and names what is missing; the
+`uid-capabilities` refusal carries `CapEff` and `CapAmb`. The rest of this paragraph is proposed.
+`uidBase` is the first of `maxProcesses` + 1 ids, each a slot's uid and gid and the last the helper's (section 8);
+without `"uid"` it is a `TypeError`, and with it a value that is not a whole number from 1 a `RangeError`. Missing is a
+capability not in `CapEff` (or, for a host that is not uid 0, not in `CapAmb`), `/usr/bin/setpriv`, an option it does
+not know, an id outside `uid_map` or `gid_map`, one that is the host's own uid or gid in any of its four fields or one
+of its supplementary groups (`uid-range`, before the helper starts; the process scan stays behind it), one that
+`/etc/passwd`, `/etc/group` or a range in `/etc/subuid` or `/etc/subgid` names, or one that a process has, a zombie
+included; the last is looked for before each start too, and its refusal names the pids and says that the container, not
+the host process, must restart. The helper starts before the scan, and startup also refuses where any process but this
+pool's own helper has the spare uid, so of two pools on one range at least one is refused. The docs say that ranges are
+identical or disjoint and own no files, which is not detected, and give a `uidBase` per platform, one range per
+container on a kernel without user namespaces (section 5). A slot's id is used again once its child's end is known
+(section 8).
 
 Startup also refuses (`setpriv-writable`) where `/usr/bin/setpriv`, `/usr/bin`, `/usr` or `/` is a symbolic link, is
 owned by a uid other than root (an overflow uid included), or has a group or other write bit, and then does not run the
-option probe, the first run of setpriv as root: the host runs setpriv as root for every slot start and for the helper,
-and a slot that could write it, or replace a directory above it, would run its own program as root (ruling, Nathan,
-2026-12-13, issue #558; the code and its text, 2026-12-14). The check reads each path with `lstat` and follows no link.
-Only root can change an owner or a mode, so a change after startup is the operator's and is not seen. It runs with
-`uncontained: true` too, as every need of the preset does. Node and the package are not judged this way (section 4), and
-setpriv's loader and libraries, which run as root with it, are not checked (issue #635).
+option probe, the first run of setpriv: the host runs /usr/bin/setpriv with CAP_SETUID, CAP_SETGID, CAP_KILL and
+CAP_SETPCAP for every slot start and for the helper, and a slot that could write it, or replace a directory above it,
+would run its own program as the host (ruling, Nathan, 2026-12-13, issue #558; the code and its text, 2026-12-14). The
+check reads each path with `lstat` and follows no link. Only root can change an owner or a mode, so a change after
+startup is the operator's and is not seen. It runs with `uncontained: true` too, as every need of the preset does. Node
+and the package are not judged this way (section 4), and setpriv's loader and libraries, which run as the host with it,
+are not checked (issue #635).
 
 setpriv looks `--reuid` and `--regid` up as account names before it parses a number, and ignores a failure of its
 ambient-capability step. The range check therefore also refuses a decimal account name inside the range, and the host
-reads the helper's ids and capability sets before its first kill (section 8). The host has to be uid 0 as well as hold
-the four capabilities, since setpriv changes the ids and drops the sets with them (decided in the work; open to Nathan's
-ruling). Every uid-preset code (`uid-capabilities`, `setpriv-absent`, `setpriv-writable`, `setpriv-options`, `uid-range`,
-`uid-proc-hidden`, `uid-tmp-writable`, `helper-start`, `uid-range-busy`, `uid-state`, `uid-slot-ids`) names `launcher` as its
-opt-out, and `uncontained: true` clears none of them: `trustedLauncher` with an operator's argv replaces the preset, a
-row of section 4's table of its own (ruled for `uid-slot-ids` and `setpriv-writable`, 2026-12-14; decided in the work
-for the others).
+reads the helper's ids and capability sets before its first kill (section 8). The host holds the four capabilities in
+its effective set and need not be uid 0 (ruling, Nathan, 2026-12-15, issue #671). The ambient form is the supported one:
+the host is started with the four capabilities inheritable and ambient, so that they survive the exec of Node and the
+host's later exec of `setpriv` (by reading). The launching `setpriv` keeps its permitted set across its change from uid
+0 by `PR_SET_KEEPCAPS` (by reading). The file-capability form (`setcap` on Node) is refused at startup with
+`uid-capabilities` (ruling, Nathan, 2026-12-15, issue #671; by reading, since the approved container cannot
+build this host: `setcap` needs `CAP_SETFCAP`). An exec of a file with file capabilities clears the ambient set, so such
+a host holds the four in its effective set and none in its ambient set, and `setpriv` would get none. Every uid-preset
+code (`uid-capabilities`, `setpriv-absent`, `setpriv-writable`, `setpriv-options`, `uid-range`, `uid-proc-hidden`,
+`uid-tmp-writable`, `helper-start`, `uid-range-busy`, `uid-state`, `uid-slot-ids`) names `launcher` as its opt-out, and
+`uncontained: true` clears none of them: `trustedLauncher` with an operator's argv replaces the preset, a row of section
+4's table of its own (ruled for `uid-slot-ids` and `setpriv-writable`, 2026-12-14, and for all eleven, 2026-12-15, issue
+#247). Usability is kept by making refusals rarer and their fixes exact (#673), never by loosening a check.
 
 It starts where bubblewrap's reference form does not, a default rootless podman container (#247 has its error, and the
 flags under which it does). #247 has what was measured there with the host as the container's root, one run each, by a
@@ -419,13 +510,62 @@ slot-writable: it or an ancestor owned by neither the host's uid nor root, or wr
 included (ruling 18). The refusal names `TMPDIR` and `NODE_COMPILE_CACHE`; a cache enabled after startup is not seen, as
 the docs say.
 
-The host is root in its user namespace with four capabilities, which a host compromise gains; in a container without a
-user namespace that root is kernel uid 0, in default Docker with 14 capabilities (by reading). The deployment docs name
-its best target, user-namespaced containers such as baseline pods with `hostUsers: false`, Kubernetes' Restricted level
-as unsupported by either preset (by reading), rootful Docker only once slice 8 has run it, and its operating conditions:
-secrets that no other uid can read (`defaultMode: 0400`, one `runAsUser`, no automounted token), none in the host's
-argv, and egress to the metadata address restricted. Not measured: Docker, Kubernetes, busybox's `setpriv`, a host that
-is root in the initial user namespace, a non-root host (by its needs refused).
+The host holds four capabilities, which a host compromise gains. As the user namespace's root, in a container without a
+user namespace that root is kernel uid 0, in default Docker with 14 capabilities (by reading). A host that is not uid 0
+changes what a read-only bug or a slot reaches. `setpriv` starts as that uid for every slot start and for the helper's,
+and every read the host makes runs as that uid (by reading). A slot cannot signal or read the host (measured: 6c.L01
+with a uid 1000 host), and a capless uid 0 process cannot signal a host that is not uid 0 (measured: 6c.L05). A path
+traversal in the host reads as that uid and not as root (by reading). It does not change what code execution in the host
+reaches. `CAP_SETUID` lets a compromised host start a uid 0 process (measured: 6c.L05 starts a uid 0 shell from the uid
+1000 host with `--reuid=0`), and uid 0 owns root's files whatever its capability sets, so a non-root host is no boundary
+against code execution in the host. The deployment docs name its best target, user-namespaced containers such as
+baseline pods with `hostUsers: false`, Kubernetes' Restricted level as unsupported by either preset (by reading),
+rootful Docker only once slice 8 has run it, and its operating conditions: secrets that no other uid can read
+(`defaultMode: 0400`, one `runAsUser`, no automounted token), none in the host's argv, and egress to the metadata
+address restricted.
+
+Two starts of the host, each with the four capabilities in its effective set. The container's root, with the
+capabilities the container is given (`--cap-drop=all` and the four, measured):
+
+```text
+node server.js
+```
+
+For that host `CapEff` shows what `setpriv` will hold, because the kernel rule that gives `setpriv` its set gave the host
+its own when it was started: a bounding set without `CAP_KILL`, and `SECBIT_NOROOT` with nothing ambient, each left both
+the host and its child without the same capabilities (measured in a user namespace on Linux 7.3.10; ruling, Nathan,
+2026-12-22, issue #693). Only a process that cuts its own bounding set after its exec differs. `setpriv` with a slot's
+options then exits 127 for a late cut of `CAP_SETGID`, `CAP_SETUID` or `CAP_SETPCAP`, and runs without `CAP_KILL`, which
+it does not use (measured the same way).
+
+A non-root start, the ambient form (measured without `--bounding-set`, as uid 1000 in the same container):
+
+```text
+setpriv --reuid=<uid> --regid=<gid> --clear-groups --bounding-set=-all,+setuid,+setgid,+kill,+setpcap \
+  --inh-caps=+setuid,+setgid,+kill,+setpcap --ambient-caps=+setuid,+setgid,+kill,+setpcap node server.js
+```
+
+CI's non-root leg starts its host with these `setpriv` options, `--bounding-set` included, and passed (pull request
+#686, 2026-12-15); in the measured container, `--cap-drop=all` with the four added back had already cut the bounding
+set to the four. `CAP_SETUID` lets code in the host become uid 0, and an exec as uid 0 gains the whole bounding set (by
+reading), so the set is cut to the four.
+
+A systemd unit with `User=`, `AmbientCapabilities=CAP_SETUID CAP_SETGID CAP_KILL CAP_SETPCAP` and
+`CapabilityBoundingSet=` of the same four is the same start by reading, not measured. Ambient capabilities pass to every
+program the host starts outside `setpriv` (by reading), as a root host's bounding set does. Two conditions hold for the
+non-root form. `uidBase`'s range, its last id the helper's, holds neither the host's uid nor its gid nor one of its
+supplementary groups; with the host as uid 1000 and `uidBase` 998 startup refuses with `uid-range`, "the id 1000 of the
+uid preset's range is the host's own uid" (measured). And `CAP_SETUID` is the host's, as the paragraph above says.
+
+The form above starts the host with `--clear-groups`, so the range check can't see the groups the container was given (by
+reading, not measured). Its volumes may still belong to them, and a slot with such an id would reach those files. Choose
+a range that holds neither the pod's `fsGroup` nor any `--group-add` id: this is a case of a range that must own no
+files, which startup does not detect.
+
+Not measured: Docker, Kubernetes, busybox's `setpriv`, a host that is root in the initial user namespace outside CI's
+root leg, a non-root host with file capabilities on Node (refused at startup with `uid-capabilities`, by reading: the
+exec clears the ambient set, and `setcap` needs `CAP_SETFCAP`, which the container does not grant), and a non-root host
+outside a container other than CI's non-root leg, such as one started by the systemd unit above.
 
 An operator's `launcher` is copied once and frozen: `{ argv, end?, env?, node?, root? }`. `end` is a command that ends
 one child, and exits 0 only when nothing of that child is left or will start, also when it finds none. `{id}`, random
@@ -465,6 +605,13 @@ manual asks. Every bubblewrap that takes `--disable-userns` (0.8.0 and later) ha
 lacking it. Cost: the host holds one descriptor a child for its life, nine at the default `maxProcesses`, where
 `--info-fd` closes at once. Residual: a pid reused between the re-check and the kill.
 
+Amended 2026-12-19 (ruling by Nathan, issue #247): a child whose init was never checked is one whose start check
+refused, threw or timed out, so no job was sent. The host sends it only the child's process-group `SIGKILL`, and only
+while the outer process has not exited. A pid the host never checked is never signalled. Its end counts once the outer
+process has exited and the Node process the host found at hello, matched by pid and start time, is absent from the
+host's `/proc` or present with another start time. Until both hold, the attempt is not counted and the reruns and the
+loss below apply.
+
 The uid preset ends a child by a helper under the range's spare uid (ruling 15; its details are proposed): one Node
 process a pool, started before any canary and the range scan of section 7 and kept until every end is known, by section
 7's argv with `,+setuid` after each `-all` and `--ambient-caps=-all,+setuid`.
@@ -497,9 +644,12 @@ The host's close writes the end of file and then waits for the helper's `end` li
 the reply wait plus 10 ms for each slot; past that it sends `SIGKILL` to the helper's group, and the slots not yet swept
 keep their processes until a new helper clears the range or the container ends. A helper that refuses a kill line ends
 at once with no sweep, and a close after that returns the same refusal: a fresh helper, closed, sweeps the range, or the
-range is not used again. No kill is asked after the first refusal or after a close. At startup the reply wait is 1 s, and
-the proof also fails a close that took longer than 1 s from the end of file to the helper's exit, as `helper-start`
-(step `close`): the proof's constant, not a window of the helper, and decided in the work, open to Nathan's ruling.
+range is not used again. No kill is asked after the first refusal or after a close. At startup the reply wait is 1 s.
+The close's bound, the reply wait plus 10 ms for each slot, is the proof's only time limit on the time from end of file to
+the helper's exit; a close that had to fall back to `SIGKILL` fails as `helper-start` (step `close`). The close's other
+refusals (a refuse line, a non-zero exit inside the bound, no `end` line, a bad reply) still fail the proof. Ruled by
+Nathan, 2026-12-15, issue #247 (work #674). The `uid` job's TAP output shows the measured time of a real close
+(`helper close ms`).
 
 A proof that holds `uid-range-busy` found processes it did not start, and kills nothing it did not start: it sends the
 helper no kill line, not even for the slots it used, since a helper kill reaches every process of those uids and of the
@@ -521,6 +671,30 @@ a host that stalled first reads the exits it has. While every slot is lost, call
 and queued calls `unavailable`, lets running ones reach their limits, and resolves when every child has ended or is
 lost. If the host dies, a waiting child reads end of file and exits, and `RLIMIT_CPU` ends a looping one. It also caps a
 direct caller's longer `deadlineMs` (`host-error`).
+
+Amended 2026-12-22 (issue #247), as built in slice 7:
+
+- Under the uid preset there are two helpers (ruling by Nathan,
+  [2026-12-17](https://github.com/restact/restact-js/issues/247#issuecomment-7816222482)). The proof closes its own, as
+  ruled in #674. The pool starts a second after the proof, with its own spare-uid scan, keeps it for its life and closes
+  it at `close()`. This replaces "one Node process a pool" above.
+- While that helper is down no child starts, and a spare that already waits takes no job: the call is `unavailable` with
+  the operator's message.
+- Under a preset `end` a slot is therefore lost at most 2 s after its end is asked, the ruled bound: the `end`, the
+  group `SIGKILL` after 1 s and 1 s more. It is 1 s when the group `SIGKILL` goes out at once (the uid helper is down,
+  or a bubblewrap child's init was never checked) or the child has already exited. The scheduler also marks a slot lost,
+  without a pid, when its executor settles neither its end nor its loss in 10 s.
+- A lost child's pipes are closed, bubblewrap's status stream among them.
+- An `end` that does not count emits `end-rerun`, at most once a second, with the child's pid where the host has it. Its
+  classification is `end-timeout`, `end-before-exit`, `end-not-counted`, or the preset's own word: `helper-down`,
+  `uid-holders`, `helper-answer` and `not-ended` from the uid preset, and `init-unchecked` (no init passed the check)
+  or a refusal code from bubblewrap's.
+- A failed start emits `start-failed`, or `reach-failed` (`security: true`) for a `reach-*` code. The classification is
+  a refusal code of section 4's catalogue, among them `preset-check-failed` for a preset's own check that threw or
+  answered with no refusal the host could read, or `constructor-threw`, `ready-timeout`, `exited-before-ready`, or a
+  word of the channel such as `runner-pin`, `integrity-digest`, `gen-hash`, `child-setup` or `protocol-version`.
+- The uid preset's helper emits `helper-died`, classified `exited`, `kill-refused` or, at `close()`, `close-refused`,
+  with a fix, and `helper-restarted`, classified `restarted`. Both have a null slot and no pid.
 
 ### 9. Loss
 
@@ -553,6 +727,18 @@ The Lost column in full is in #247. A preset is an internal unit: its argv, its 
 steps; the driver core has one path, and #275 adds a preset without touching it. The follow-up issue on kernel filters
 records how each preset would take one and which versions carry it.
 
+Amended 2026-12-22 (issue #247): the reach test row's "about 5 ms" does not describe a start under bubblewrap as
+measured. A child with the reach test skipped was ready in 143.49 ms (median of 20, Node 22, `js`; Evidence, task 11).
+A replacement start in the pool, which runs the test, took about 1.1 s at p50: a call wall of 40.98 ms and then a wait
+of 1054.03 ms (Evidence, task 12). That the reach test causes the difference is inferred, not measured
+([#608](https://github.com/restact/restact-js/issues/608)).
+
+Amended 2026-12-22 (issue #608): the reach test did cause it, and most of its cost is gone. Median spawn to ready of a
+`js` child under bubblewrap (20 starts each, Node 22.23.4, load 5 to 6): 164.09 ms with the test skipped, 1140.44 ms
+with the script as it was, 222.67 ms with the script that scans a mount once per run of paths on it and walks its lists
+in one pass. The build was `890816ba` with only `limit.sh` changed, and `/bin/sh` was bash; dash is not timed. An earlier
+round ran while the load fell from 17 to 6, so its legs do not compare; there too the old script was much the slowest.
+
 ## Threat model
 
 - With `uncontained: true`, an engine escape owns a process of the host's uid, and no more with an operator's argv
@@ -568,14 +754,14 @@ records how each preset would take one and which versions carry it.
   it, with no seccomp filter (section 10). A root host is refused (section 7).
 - In the uid preset it could not signal the host, its helper or another uid's child, read their `environ` or memory, or
   write the package (sections 7 and 8). It exceeds the caller's authority by section 7's limits, where what it leaves
-  stays, and by the container's root if the host loads code from `/tmp`. Its processes end with its call. While no
-  helper runs they keep the network, CPU and slot past the deadline: nine such frames, which one tree can have, leave
-  every call `unavailable`, and a restarted host refuses the range until the container restarts. No uid is reused, so
-  calls stay apart. A slot reaches the helper, the host's equal, by a kernel bug alone. A slot that
-  can write setpriv's loader or a library setpriv loads runs its own code as root at the next start, and one that can
-  write `/bin/sh`, `env`, `cat` or `readlink` carries an escape into later calls; stock images hold these root-owned and
-  closed, and startup checks neither (issue #635). The docs point mutually hostile tenants to bubblewrap first (ruling
-  12).
+  stays, and by the host's uid and capabilities if the host loads code from `/tmp`. Its processes end with its call.
+  While no helper runs they keep the network, CPU and slot past the deadline: nine such frames, which one tree can have,
+  leave every call `unavailable`, and a restarted host refuses the range until the container restarts. No uid is reused,
+  so calls stay apart. A slot reaches the helper, the host's equal, by a kernel bug alone. A slot that can write
+  setpriv's loader or a library setpriv loads runs its own code as the host, with its four capabilities, at the next
+  start, and one that can write `/bin/sh`, `env`, `cat` or `readlink` carries an escape into later calls; stock images
+  hold these root-owned and closed, and startup checks neither (issue #635). The docs point mutually hostile tenants to
+  bubblewrap first (ruling 12).
 - With `trustedLauncher: true` the operator answers for what section 4 does not show. Where the argv leaves one open, an
   escape exceeds the caller's authority.
 - For verbs that stay in the engine, worst-case memory is `maxProcesses` times the limit and a 64 MiB frame, 9.6 GiB by
@@ -613,12 +799,105 @@ the proof abandons the helper then (section 8). Test 6c.N17, which needs a read-
 `/etc/passwd` naming an account with the slot's number, has its own container line (ruling, Nathan, 2026-12-14, issue
 #247); no run of it is recorded here.
 
+On 2026-12-15, at ffd9aebe, in the same kind of container (rootless podman, debian trixie-slim, `--cap-drop=all` and the
+four capabilities), tests 6c.P04 to P09, C04 to C07, N14 to N16, E03 to E07, R04 to R08, R15 to R17 and L01 to L09 (40
+tests) passed with the host as the container's root, and again with the host as uid 1000 holding the four capabilities
+in all five sets (`CapEff` 0x1e0), one run each. Under the uid 1000 host a slot has uid and gid 2000 in all four fields,
+every capability set 0 and `NoNewPrivs` 1. The ruling and the first measurement are on
+https://github.com/restact/restact-js/issues/671. On 2026-12-15 the 40 tests passed again with both hosts at 4640f48a,
+the first run with the ambient check live in `needUid` and the proof's static gate.
+
 The `uid` job of CI (`ubuntu-26.04`, sudo; [ADR 0001](0001-toolchain.md), amendment of 2026-12-15) runs the uid preset's
-K tests as root of the runner's disposable VM, in a copy of the workspace that root owns, under `systemd-run --scope`
-with 512 tasks and 4 GiB of memory, with `RESTACT_UID=1` and `GITHUB_ACTIONS=true` set on the `sudo env` line; the
-proof's live tests, which reach about 2 GiB resident, run in a second step of their own. That host is root of the
-initial user namespace, the case that section 7 lists as not measured: its first run is the first measurement, and a
-result is recorded here when there is one. Test 6c.N17 skips there.
+K tests twice: as root of the runner's disposable VM, in a copy of the workspace that root owns, and as a non-root host
+(uid and gid 299000, the four capabilities inheritable and ambient, the bounding set cut to them, started by
+`setpriv`), each under `systemd-run --scope` with 512 tasks and 4 GiB of memory, with `RESTACT_UID=1` and
+`GITHUB_ACTIONS=true` set on the `sudo env` line. The proof's live tests, which reach about 2 GiB resident, run in a
+second step of their own as root, and the whole proof (6c.R17) runs as the non-root host too. The root leg's host is
+root of the initial user namespace; its first green run, on pull request #656 ([ADR 0001](0001-toolchain.md)), is the
+first measurement of that case. The non-root legs' first green run is on pull request #686 (2026-12-15), the first
+measurement of a non-root host outside a container. Test 6c.N17 skips there.
+
+### Slice 7, one child (task 11)
+
+Measured 2026-12-18 on the development machine, x64, with the built package and one child at a time; probe at b08a693b,
+the uid leg and the split compile runs at e5f11ac6. Node 22.23.4 and Node 24 (24.22.3 without a sandbox, as
+[#734](https://github.com/restact/restact-js/pull/734) records; the bubblewrap leg's patch version was not recorded). No
+load was recorded for any leg. The uid leg is a container run on Node 22.23.4, and it is not compared with the other
+legs.
+
+Every child ran with the reach test skipped, as the pool starts one with no preset. Under a preset the pool runs that
+test in every child, so the bubblewrap and uid rows leave out its time and CPU; task 12's starts include it.
+
+Time to ready from spawn to hello, at the default 1024 MiB, medians of 20 children: milliseconds, then the child's CPU
+milliseconds, then its `VmData` in KiB, for each `precompile`.
+
+| Preset, Node   | `none`                | `js`                  | `wasm-run`            | `compile`             |
+| -------------- | --------------------- | --------------------- | --------------------- | --------------------- |
+| none, 22       | 132.96 / 130 / 56314  | 160.68 / 160 / 61946  | 152.76 / 160 / 61784  | 183.85 / 220 / 83376  |
+| none, 24       | 138.77 / 130 / 583926 | 156.36 / 150 / 592272 | 150.21 / 150 / 593060 | 187.98 / 220 / 628700 |
+| bubblewrap, 22 | 118.09 / 105 / 55888  | 143.49 / 140 / 62428  | 124.89 / 120 / 61482  | 160.49 / 190 / 83150  |
+| bubblewrap, 24 | 175.89 / 160 / 584170 | 166.73 / 160 / 592440 | 135.45 / 130 / 593416 | 171.95 / 200 / 629224 |
+| uid, 22        | 178.19 / 170 / 55884  | 236 / 240 / 62432     | 216.94 / 220 / 61502  | 278.23 / 335 / 83164  |
+
+One job on a ready child, 20 each, lazy and then precompiled for its kind: median and p95 milliseconds from the job frame
+to `done`, then the child's median CPU milliseconds over its whole life. The JS run is the echo verb with 3 bytes; the
+wasm run and the compile use the identity fixture.
+
+| Preset, Node   | JS run lazy           | JS run precompiled    | wasm run lazy         | wasm run precompiled  | compile lazy           | compile precompiled    |
+| -------------- | --------------------- | --------------------- | --------------------- | --------------------- | ---------------------- | ---------------------- |
+| none, 22       | 69.56 / 74.02 / 220   | 41.32 / 45.06 / 210   | 70.99 / 80.51 / 220   | 62.01 / 64.52 / 220   | 254.29 / 266 / 775     | 211.8 / 232.94 / 800   |
+| none, 24       | 48.32 / 55.14 / 190   | 37.63 / 60.24 / 240   | 71.62 / 86.53 / 240   | 55.35 / 66.72 / 210   | 267.47 / 280.12 / 850  | 226.84 / 239.9 / 870   |
+| bubblewrap, 22 | 177.26 / 206.97 / 410 | 99.65 / 109.51 / 410  | 189.59 / 250.17 / 430 | 73.9 / 202.04 / 260   | 252.32 / 273.76 / 770  | 207.74 / 221.82 / 750  |
+| bubblewrap, 24 | 161.32 / 225.04 / 395 | 134.78 / 241.49 / 520 | 178.89 / 268.98 / 420 | 133.84 / 209.62 / 410 | 311.63 / 408.72 / 970  | 229.39 / 244.07 / 870  |
+| uid, 22        | 126.91 / 152.47 / 340 | 70.19 / 106.15 / 310  | 193.03 / 246.26 / 475 | 122.21 / 158.5 / 365  | 530.85 / 762.14 / 1400 | 429.63 / 600.52 / 1290 |
+
+- The share: the smallest data limit, on 16 MiB steps, at which 5 runs of 5 passed. Node 24, no sandbox: the wasm grow
+  with a 12 MiB input at 64, 96 and 128 MiB, 784 (768 failed once with a Zone out-of-memory; nothing lower was tried),
+  656 (640 failed) and 656 (640 failed) MiB; the JS run 624 (608 failed); the compile 816 (800 failed). Under
+  bubblewrap on Node 24, JS 624 and compile 816. Node 22.23.4: every wasm and JS part passed at the 144 MiB floor of the
+  search, which is not a minimum, and the compile needed 304 (288 failed). Sampled at a 2688 MiB limit with a 512 MiB
+  guest memory ceiling, peak `VmData` was 1655 MiB on Node 22 and 2204 MiB on Node 24. A wasm run passed when the call
+  ended ok; the memory the guest reached was not checked.
+- The 2 MiB compile: the component is 2,049,746 bytes, 3,744 functions, SHA-256
+  `c927b1304ea6afb893837451b0787cb52e4feade00f5cd9ff6394c0dcbb7b9b5`. 20 of 20 compiles passed at 896 MiB and 20 of 20
+  at 1024 MiB, on Node 22 without a sandbox (peak `VmData` 302.7 MiB), on Node 24 without one (median peak about 820
+  MiB) and on Node 24 under bubblewrap (818.48 and 819.36 MiB).
+- Hand-off: on both Node versions `v8.serialize` of a compiled `WebAssembly.Module` wrote 2 bytes and did not round
+  trip, so no module passes from one process to another.
+
+### Slice 7, the pool (task 12)
+
+Measured 2026-12-22, x64, Linux 7.3.10, Node 22.23.4, 896 MiB a child, `size` 2 and `maxProcesses` 3 (the tree: 8 and
+9). The legs without a sandbox and under bubblewrap started on an idle machine (load 0.36) and ran one at a time (load
+to 4.14). A replacement child starts when a job is sent, so its start overlaps that call: the wait until the spares are
+ready again is the rest of the start, and a whole start is about the call's wall plus the wait. Times are milliseconds.
+
+| Measurement                                   | none                | bubblewrap         |
+| --------------------------------------------- | ------------------- | ------------------ |
+| pool start, 5 runs, to resolve                | 1304.76 to 1350.79  | 5713.65 to 6528.23 |
+| pool start, to spares ready                   | 1447.76 to 1505.74  | 6771.95 to 7641.93 |
+| echo invoke on a ready spare, p50 / p95 of 50 | 31.35 / 37.55       | 40.98 / 72.82      |
+| wait until the spares are ready, p50 / p95    | 108.87 / 117.61     | 1054.03 / 1463.28  |
+| `done` to `ended`, p50 / p95 of 20            | 2.93 / 3.86         | 10.67 / 11.48      |
+| depth-8 tree, 8 spares ready, 5 runs          | 416.5 to 449.53     | 1377.61 to 1460.1  |
+| identity read, p50 / p95 of 20                | 11.24 / 13.61       | 12.8 / 21.46       |
+| `afterHello`, p50 / p95                       | the preset has none | 13.06 / 16.94      |
+
+The scope's `memory.peak` over a start, the test runner included, was 1638 to 1650 MiB without a sandbox and 1635 to
+1647 MiB under bubblewrap. The identity read scanned 338 and 356 `/proc` entries. The tree starts with 8 spares, so one
+child starts inside its wall.
+
+The uid preset ran in a rootless container at load 3 to 10 on a shared machine, so these figures are not compared with the
+table above, and they rank no preset. Its `memory.peak` is a running maximum of the container's cgroup, not reset for a
+start. Each figure has the load around its run:
+
+- pool start, 5 runs (load 3.03 to 5.13): 4745.99 to 5111.33 to resolve, 5530.36 to 5969.16 to spares ready, peak 1633 to
+  1641 MiB;
+- echo invoke, p50 / p95 (load 5.13 to 8.76): 84.59 / 104.95, and the wait for the spares 661.39 / 807.95;
+- `done` to `ended`, p50 / p95 (load 8.76 to 9.04): 14.42 / 40.54;
+- depth-8 tree (load 9.04 to 9.50): 944.31 to 1446.24;
+- identity read, p50 / p95 (load 9.50 to 9.68): 1.2 / 3.36, scanning 6 `/proc` entries, so this is not its cost on a
+  host with many processes. The preset has no `afterHello`.
 
 ## What slice 8 checks
 
@@ -680,6 +959,29 @@ implementation.
 Process-executor test files run one proof at a time at a `memoryLimitBytes` of 896 MiB, and the depth-8 composition
 check at `size` 8 or more or a deadline scaled from a measured start.
 
+### As built, slice 7
+
+The process driver is in `src/node/process/pool.ts` and `executor.ts`, over the scheduler it shares with `createPool`;
+nothing is exported. It was built by [#721](https://github.com/restact/restact-js/pull/721),
+[#733](https://github.com/restact/restact-js/pull/733), [#737](https://github.com/restact/restact-js/pull/737),
+[#727](https://github.com/restact/restact-js/pull/727), [#740](https://github.com/restact/restact-js/pull/740),
+[#720](https://github.com/restact/restact-js/pull/720), [#724](https://github.com/restact/restact-js/pull/724),
+[#742](https://github.com/restact/restact-js/pull/742), [#728](https://github.com/restact/restact-js/pull/728),
+[#755](https://github.com/restact/restact-js/pull/755), [#734](https://github.com/restact/restact-js/pull/734) and
+[#776](https://github.com/restact/restact-js/pull/776), with
+[#763](https://github.com/restact/restact-js/pull/763). The forwarding pool of
+[ADR 0042](0042-external-executor.md) is internal. Spares for each kind of job were not built. The core does not read
+`maxOutputBytes` yet, so discovery does not advertise section 3's cap. It does not read `memoryLimitBytes`, which a host
+checks itself (ADR 0023 section 2).
+
+The contract suite runs on the pool under no preset, bubblewrap and uid. Its process pools use `size` 4, since the queued
+checks need the pool full at the suite's concurrency. Four checks allow for a child's start, for every driver (rulings by
+Nathan, 2026-12-22, [silence checks](https://github.com/restact/restact-js/issues/247#issuecomment-7939839777) and
+[signal checks](https://github.com/restact/restact-js/issues/247#issuecomment-7954925989)):
+`p3-no-import-after-settle` and `p3-no-log-after-settle` give their call 5 s instead of 500 ms;
+`p1-signal-invoke-run` and `p1-signal-wasm-invoke-run` allow 5 s to reach the import instead of 1.5 s and give their
+call 6.5 s instead of 3 s. An abort still has 1 s to end the call.
+
 ## Test matrix
 
 Beyond the process column of ADR 0023's:
@@ -693,13 +995,14 @@ Beyond the process column of ADR 0023's:
 - uid: each need missing, named in the refusal, an id in a file or a process too, the pids named; two pools on one range
   that start at once, at least one refused and no uid ever shared; a compile cache or `os.tmpdir()` that a slot can
   write, built with `chmod` as a non-root user; section 7's runs, siblings of one uid and of two; `/tmp`, `/dev/shm`,
-  IPC; a survivor looping in `kill(-1)`; a helper that does not start, and one that dies; a pid 1 that does not reap; a slot
-  whose uid or gid differs from its id, in both modes (issue #557); a setpriv path with a link, another owner, or a group
-  or other write bit, and no probe run (issue #558); a proof that holds `uid-range-busy`, with no helper kill sent and
-  no process it did not start ended; the reap shell of step 5 in each state `proof-canary-lost` names.
+  IPC; a survivor looping in `kill(-1)`; a helper that does not start, and one that dies; a pid 1 that does not reap; a
+  slot whose uid or gid differs from its id, in both modes (issue #557); a setpriv path with a link, another owner, or a
+  group or other write bit, and no probe run (issue #558); a proof that holds `uid-range-busy`, with no helper kill sent
+  and no process it did not start ended; the reap shell of step 5 in each state `proof-canary-lost` names.
 - CI lanes: the `ci` job runs the pure and B tests of every preset, and the uid preset's K tests skip there. The `uid`
-  job (`ubuntu-26.04`, under sudo, as root of the runner's VM) runs them, `RESTACT_UID=1`; the bubblewrap tests need
-  `RESTACT_BWRAP=1` and the `unshare` case `RESTACT_UNSHARE=1`, which CI does not set.
+  job (`ubuntu-26.04`, under sudo) runs them as root of the runner's VM and again as a non-root host, and the whole
+  proof 6c.R17 as that host too, `RESTACT_UID=1`; the bubblewrap tests need `RESTACT_BWRAP=1` and the `unshare` case
+  `RESTACT_UNSHARE=1`, which CI does not set.
 - `taskLimit`: its range (`RangeError`), none without a preset (`TypeError`), a shell without either letter, a
   `pids.max` too small.
 - End: an `end` that fails and then works, one that hangs, one that exits 0 after the fallback, an engine the host
@@ -725,6 +1028,39 @@ Beyond the process column of ADR 0023's:
   at `calls` each, 8 by default (ADR 0036). The bound is per key, not per attacker, so `maxProcesses` is sized at
   `calls` for each key that may run at once, plus 1. A host that turns admission off, or an open host (ADR 0036 R2),
   keeps the gap: one caller can hold the process pool, availability, not confidentiality.
+
+Amended 2026-12-22 (issue #247), from slice 7's measurements:
+
+- Frames a second a core, 1,000 over the child's median whole-life CPU milliseconds, lazy then precompiled. Under
+  bubblewrap the figure counts the Node process alone, not the sandbox's own processes. The bubblewrap rows leave out
+  the reach test, so they are upper bounds.
+
+  | Preset, Node   | JS run    | wasm run  | compile   |
+  | -------------- | --------- | --------- | --------- |
+  | none, 22       | 4.5 / 4.8 | 4.5 / 4.5 | 1.3 / 1.3 |
+  | none, 24       | 5.3 / 4.2 | 4.2 / 4.8 | 1.2 / 1.1 |
+  | bubblewrap, 22 | 2.4 / 2.4 | 2.3 / 3.8 | 1.3 / 1.3 |
+  | bubblewrap, 24 | 2.5 / 1.9 | 2.4 / 2.4 | 1.0 / 1.1 |
+
+  A start with the default `precompile` costs the child 140 to 160 ms of CPU in these four legs, without the
+  reach test (Evidence).
+- The estimate of 1.2 s for a depth-8 tree that finds two spares is not confirmed. The easier case measured, 8 spares
+  ready under bubblewrap, took 1.38 to 1.46 s.
+- A replacement bubblewrap child's start overlaps the call that causes it: the call's wall was 40.98 ms at p50 and
+  72.82 ms at p95, and the wait after it until the spares were ready was 1054.03 ms at p50 and 1463.28 ms at p95. Slice
+  9 sizes from these.
+  Amended 2026-12-22 (issue #608): these are from before the reach test's change (section 10, amendment), so slice 9
+  measures the pool again before it sizes. One start fell from 1140.44 to 222.67 ms; the pool's wait is not measured
+  since.
+- The 120 to 215 ms a composed call above is from before these starts. Under bubblewrap a replacement start in the pool
+  took about 1.1 s at p50, with the reach test, which task 11's children skipped and task 12's did not. That the test
+  causes the difference is inferred, not measured ([#608](https://github.com/restact/restact-js/issues/608)). A depth-8
+  tree that finds two spares under bubblewrap is unmeasured, and the 1.2 s estimate predates these starts.
+  Amended 2026-12-22 (issue #608): the test's cost is measured, and the 1.1 s is from before the test's change (section
+  10, amendment).
+- On the admission bullet above: with admission off, the share (`maxRunningPerKey`) still keeps one key's plain calls
+  from holding the process pool, and only a composing tree's executors remain (ADR 0023, Amendment, 2026-12-04, Residual
+  risk).
 
 ## Open questions
 
@@ -762,3 +1098,6 @@ Proposed here and not ruled. Questions 2 and 4 carry this record's own recommend
 | `RESTACT_BWRAP`: name                                        | slice 6b         |
 | `RESTACT_UNSHARE`: name                                      | slice 6b         |
 | the `/dev/null` type check (issue #509)                      | sections 2, 4    |
+| `end-rerun`, `helper-died`, `helper-restarted`: event names  | section 8        |
+| `reach-failed`, `ExecutorEvent.pid`: names                   | section 8        |
+| `containment.notContained`'s lines (`NOT_CONTAINED`)         | section 1        |

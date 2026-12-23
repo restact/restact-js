@@ -112,10 +112,10 @@ Base path:
   none: the `service` object of discovery does not depend on the caller (§discovery "Per-caller listing"), and
   a prefix a caller could choose would reach other callers through every link the server writes.
 - The core removes the base path from the request path only at a segment boundary: under `/restact`,
-  `/restact/v1/x` is inside the base and `/restactx/v1/x` is not. A request outside the base is answered
+  `/restact/act/x` is inside the base and `/restactx/act/x` is not. A request outside the base is answered
   `404` (`not-found`) and reaches no store.
 - Discovery is at `<base>/.well-known/restact` (§discovery "Under a prefix"), and objects, verbs and deploy are
-  at `<base>/v1/...`. Under a prefix the core does not answer at the origin's `/.well-known/restact`.
+  at `<base>/act/...`. Under a prefix the core does not answer at the origin's `/.well-known/restact`.
   restact-conformance finds both once it is given the base URL.
 - Object paths and routes never carry the prefix: a discovery `route`, `$name`, the path of a `readers:`
   matcher, a path a verb composes or passes to a capability interface, and every path a store sees. URI

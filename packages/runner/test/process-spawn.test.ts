@@ -27,7 +27,6 @@
 //
 // host.ts, spawn.ts and start.ts are loaded inside each test, so a missing module fails that test and not the file.
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -406,34 +405,24 @@ test(
   },
 );
 
+// A job frame first runs a job (test/process-child-job.test.ts). After a probe the child is a canary, and a job frame is
+// not one it serves.
 test(
-  "6a.C08 B2, 1 canary: a job frame first ends the child with status 1 and nothing after the hello",
+  "6a.C08 B2, 1 canary: a ping, then a job frame ends the child with status 1 and nothing after the pong",
   OPTS,
   async () => {
     let c: Canary | undefined;
     try {
       c = await begin();
       await ready(c);
+      assert.deepEqual(plain(await ask(c, { k: "ping" })), { k: "pong", heldBytes: 0 });
+      const written = Buffer.concat(c.stdout).length;
       const job = encodeJob({ kind: "run", source: "1", http: false, log: false, ms: 1_000 });
       assert.ok(job.ok);
       c.spawned.write(job.bytes);
       const exit = await until(() => c?.exit, 5_000, "the exit");
       assert.deepEqual({ code: exit.code, signal: exit.signal }, { code: 1, signal: null });
-      const hello = encodeHello({
-        version: PROTOCOL_VERSION,
-        pid: c.spawned.pid,
-        pin: c.host.pin,
-        integrity: c.host.integrity,
-      });
-      assert.equal(
-        Buffer.concat(c.stdout).length,
-        hello.length,
-        "stdout holds the hello and nothing else",
-      );
-      assert.deepEqual(
-        c.events.map((e) => e.k),
-        ["ready"],
-      );
+      assert.equal(Buffer.concat(c.stdout).length, written, "nothing is written after the pong");
     } finally {
       await reap(c);
     }
@@ -920,14 +909,14 @@ test("6a.C17 B0: readHostFacts reads the host's own pid, namespace, runner diges
 }, async () => {
   const f = await hostFacts();
   const pkg = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
-  const integrity = createHash("sha256")
-    .update(readFileSync(join(pkg, "gen", "integrity.js")))
-    .digest("hex");
-  const gen = (await import("../gen/integrity.js")) as { pin: string };
+  const gen = (await import("../gen/integrity.js")) as unknown as {
+    pin: string;
+    integrityDigest: string;
+  };
   assert.equal(f.pid, process.pid);
   assert.equal(f.pidNamespace, readlinkSync("/proc/self/ns/pid"));
   assert.equal(f.pin, gen.pin);
-  assert.equal(f.integrity, integrity);
+  assert.equal(f.integrity, gen.integrityDigest);
   assert.equal(f.node, realpathSync(process.execPath));
   assert.equal(f.root, realpathSync(pkg));
   assert.equal(f.code, "src", "a source checkout runs the child from src/");

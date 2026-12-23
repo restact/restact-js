@@ -17,27 +17,29 @@ import { probeBytes } from "./probe.ts";
 const R1 = "§limits wall clock; §composition rule 3, termination at the tree deadline";
 const R4 = "§security, isolation between tenants";
 
-const LIMIT_MS = 500; // the deadline every timed call gets
-const GRACE_MS = 1_000; // what a driver may add to end a call at its deadline
-// Every await on the driver gives up at its limit + 1 s grace + 5 s: invoke 6.5 s, validate and compile 16 s,
-// warm-up 36 s, make 30 s, close 5 s.
-const BACKSTOP_SLACK_MS = GRACE_MS + 5_000;
+const LIMIT_MS = 500; // the deadline of a timed call; the silence and signal checks set longer ones
+export const SILENCE_DEADLINE_MS = 5_000; // a one-job executor's start counts against the call's deadline, so the looping call gets more than LIMIT_MS
+export const GRACE_MS = 1_000; // what a driver may add to end a call at its deadline
+// A wait on a call gives up at its limit + 1 s grace + 5 s: invoke 6.5 s, the silence call 11 s, a signal check's
+// invoke 11.5 s (12.5 s during the run), validate and compile 16 s (a queued one its own limit + 6 s), warm-up 36 s. make gives up at 30 s, close at 5 s.
+export const BACKSTOP_SLACK_MS = GRACE_MS + 5_000;
 const INVOKE_BACKSTOP_MS = LIMIT_MS + BACKSTOP_SLACK_MS;
+export const SILENCE_BACKSTOP_MS = SILENCE_DEADLINE_MS + BACKSTOP_SLACK_MS;
 const WARM_MS = 30_000; // generous: a warm-up call is not under test
 const WARM_BACKSTOP_MS = WARM_MS + BACKSTOP_SLACK_MS;
-const VALIDATE_LIMIT_MS = 10_000; // the driver's validate and compile limit
+const VALIDATE_LIMIT_MS = 10_000; // a validate or compile that does not queue; the default of queuedLimitMs
 const VALIDATE_BOUND_MS = VALIDATE_LIMIT_MS + GRACE_MS;
 const VALIDATE_BACKSTOP_MS = VALIDATE_LIMIT_MS + BACKSTOP_SLACK_MS;
-const FILLER_MS = 13_000; // outlasts the validate limit, so the queue stays full while the limit runs
-const CLOSE_BACKSTOP_MS = 5_000;
-const MAKE_BACKSTOP_MS = 30_000;
+const FILLER_SLACK_MS = 3_000; // a filler outlasts the queued limit by this, so the queue stays full while it runs
+export const CLOSE_BACKSTOP_MS = 5_000;
+export const MAKE_BACKSTOP_MS = 30_000;
 const SILENCE_MS = 1_500; // how long a settled call is watched for stray activity
 const FUEL = 100_000_000_000;
 const MiB = 1024 * 1024;
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
-const EMPTY = new Uint8Array();
+export const EMPTY = new Uint8Array();
 
 // Each guest holds the substrings the fakes in test/contract-suite.test.ts look for.
 const WARM = "function invoke(input) { return 1; }";
@@ -50,25 +52,27 @@ const LOOP_COMPOSE = `function invoke(input) { for (;;) { compose('v', ''); ${BU
 const LOOP_LOG = `function invoke(input) { for (;;) { console.log('x'); ${BUSY}} }`;
 const SLOW_B =
   "function invoke(input) { var t = Date.now(); while (Date.now() - t < 1500) {} return 'b'; }";
+// p4 at concurrency 1: B logs as it starts, so the check can tell a start after A's end from a run beside it.
+const LOGGED_B = SLOW_B.replace("{ ", "{ console.log('b'); ");
 const SYNTAX_ERROR = "function invoke(i){ return +; }";
 
-type Seen<T> =
+export type Seen<T> =
   | { kind: "value"; value: T; ms: number; end: number }
   | { kind: "rejected"; error: string; ms: number; end: number }
   | { kind: "hung"; after: number; ms: number; end: number };
 
 // Total: String() throws for an object with no prototype, and a thrown value is the driver's, not ours.
-const message = (e: unknown): string => {
+export const message = (e: unknown): string => {
   try {
     return e instanceof Error ? e.message : String(e);
   } catch {
     return "a value that cannot be printed";
   }
 };
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 /** Awaits one driver call; settles with how it ended, never rejects, and gives up after backstopMs. */
-function observe<T>(
+export function observe<T>(
   call: () => T | Promise<T>,
   backstopMs: number,
   late?: (value: T) => void, // gets a value that arrives after the backstop gave up on it
@@ -97,26 +101,27 @@ function observe<T>(
 }
 
 type Out = ContractOutcome<Uint8Array>;
-const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
+export const isObj = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null;
 const isTimeout = (o: unknown) =>
   isObj(o) &&
   o.ok === false &&
   isObj(o.error) &&
   o.error.code === "timeout" &&
   o.error.minted === true;
-const isHostError = (o: unknown) =>
+export const isHostError = (o: unknown) =>
   isObj(o) && o.ok === false && isObj(o.error) && o.error.code === "host-error";
-const isOk = (o: unknown) => isObj(o) && o.ok === true;
+export const isOk = (o: unknown) => isObj(o) && o.ok === true;
 const outText = (o: unknown) =>
   isObj(o) && o.ok === true && o.value instanceof Uint8Array ? dec.decode(o.value) : undefined;
 
 /** What the failure line shows of a call. */
-function view(s: Seen<unknown>): unknown {
+export function view(s: Seen<unknown>): unknown {
   if (s.kind === "value") return s.value;
   if (s.kind === "rejected") return { rejected: s.error };
   return { hung: `no settle within ${s.after} ms` };
 }
-function show(v: unknown): string {
+export function show(v: unknown): string {
   let s: string;
   try {
     s = JSON.stringify(v, (_k, x) =>
@@ -135,14 +140,19 @@ type Verdict =
 const pass = (note: string, ms?: number): Verdict => ({ ok: true, note, ms });
 const fail = (observed: unknown, ms?: number): Verdict => ({ ok: false, observed, ms });
 
-type Ctx = { driver: ContractDriver; concurrency: number; opts?: ContractOptions };
+type Ctx = {
+  driver: ContractDriver;
+  concurrency: number;
+  queuedLimitMs: number;
+  opts?: ContractOptions;
+};
 type Spec = {
   id: string;
   promises: readonly (1 | 2 | 3 | 4 | 5)[];
   rule: string;
   title: string;
   slow?: boolean;
-  needs?: readonly ("wasm" | "imports" | "parallel")[];
+  needs?: readonly ("wasm" | "imports")[];
   cold?: boolean; // holds a load open, so it needs the host's makeGated
   body(c: Ctx): Promise<Verdict>;
 };
@@ -198,8 +208,8 @@ async function warmWasm(c: Ctx): Promise<Probe | Verdict> {
 }
 const isVerdict = (p: Probe | Verdict): p is Verdict => "ok" in p;
 
-const runCall = (c: Ctx, source: string, opts: ContractCall) =>
-  observe(() => c.driver.invoke(source, EMPTY, opts), INVOKE_BACKSTOP_MS);
+const runCall = (c: Ctx, source: string, opts: ContractCall, backstopMs = INVOKE_BACKSTOP_MS) =>
+  observe(() => c.driver.invoke(source, EMPTY, opts), backstopMs);
 
 const neverSettles = () => new Promise<Uint8Array>(() => {});
 
@@ -229,7 +239,7 @@ async function neverRejects(c: Ctx): Promise<Verdict> {
   return pass("three malformed calls each resolved host-error");
 }
 
-/** One call under a fixed 500 ms deadline whose host-side hooks count how often a settled call is still heard. */
+/** One call under the silence deadline whose host-side hooks count how often a settled call is still heard. */
 async function silentAfterSettle(
   c: Ctx,
   source: string,
@@ -239,8 +249,13 @@ async function silentAfterSettle(
   const bad = await warm(c);
   if (bad) return bad;
   let count = 0;
-  const s = await runCall(c, source, { deadlineMs: LIMIT_MS, ...wire(() => count++) });
-  const t = timedOut(s);
+  const s = await runCall(
+    c,
+    source,
+    { deadlineMs: SILENCE_DEADLINE_MS, ...wire(() => count++) },
+    SILENCE_BACKSTOP_MS,
+  );
+  const t = timedOut(s, SILENCE_DEADLINE_MS + GRACE_MS);
   if (!t.ok) return t;
   const atSettle = count;
   await sleep(SILENCE_MS);
@@ -289,6 +304,7 @@ async function lateReply(c: Ctx): Promise<Verdict> {
 async function endOneNotOther(c: Ctx): Promise<Verdict> {
   const bad = await warm(c);
   if (bad) return bad;
+  if (c.concurrency === 1) return endOneNotQueued(c);
   const b = observe(
     () => c.driver.invoke(SLOW_B, EMPTY, { deadlineMs: WARM_MS }),
     WARM_BACKSTOP_MS,
@@ -319,6 +335,48 @@ async function endOneNotOther(c: Ctx): Promise<Verdict> {
   return fail({ B: view(bs), note: beside }, bs.ms);
 }
 
+/** One executor: A runs, B waits behind it, and A's end must leave B to run and answer. */
+async function endOneNotQueued(c: Ctx): Promise<Verdict> {
+  let aStarted = false;
+  let aSettled = false;
+  let bBeside = false;
+  const a = observe(
+    () =>
+      c.driver.invoke(LOOP_A, EMPTY, {
+        deadlineMs: LIMIT_MS,
+        onLog: () => {
+          aStarted = true;
+        },
+      }),
+    INVOKE_BACKSTOP_MS,
+  );
+  void a.then(() => {
+    aSettled = true;
+  });
+  await sleep(100);
+  const aEndedFirst = aSettled;
+  const b = observe(
+    () =>
+      c.driver.invoke(LOGGED_B, EMPTY, {
+        deadlineMs: WARM_MS,
+        onLog: () => {
+          if (!aSettled) bBeside = true;
+        },
+      }),
+    WARM_BACKSTOP_MS,
+  );
+  const as = await a;
+  const bs = await b;
+  let note = "B started after A ended";
+  if (!aStarted) note = "A did not start";
+  else if (aEndedFirst) note = "A ended before B was sent";
+  else if (bBeside) note = "B ran beside A";
+  const t = timedOut(as);
+  if (!t.ok) return fail({ A: view(as), B: view(bs), note }, as.ms);
+  if (bs.kind === "value" && outText(bs.value) === "b") return pass(note, as.ms);
+  return fail({ B: view(bs), note }, bs.ms);
+}
+
 async function validateSettles(c: Ctx): Promise<Verdict> {
   const bad = await warm(c);
   if (bad) return bad;
@@ -337,13 +395,14 @@ async function validateSettles(c: Ctx): Promise<Verdict> {
 }
 
 /**
- * The 10 s limit is reached only by queueing: concurrency busy loops hold every executor, then the subject
- * call waits behind them. The fillers are aborted at the end.
+ * The limit is reached only by queueing: concurrency busy loops hold every executor, then the subject call waits
+ * behind them. The fillers are aborted at the end.
  */
 async function queued(c: Ctx, subject: () => Promise<unknown>): Promise<Verdict> {
   const fill = await fillExecutors(c);
   try {
-    return timedOut(await observe(subject, VALIDATE_BACKSTOP_MS), VALIDATE_BOUND_MS);
+    const s = await observe(subject, c.queuedLimitMs + BACKSTOP_SLACK_MS);
+    return timedOut(s, c.queuedLimitMs + GRACE_MS);
   } finally {
     await fill.release();
   }
@@ -352,10 +411,11 @@ async function queued(c: Ctx, subject: () => Promise<unknown>): Promise<Verdict>
 /** Starts concurrency busy loops and waits for them to reach their executors; release() aborts and awaits them. */
 async function fillExecutors(c: Ctx): Promise<{ release(): Promise<void> }> {
   const stop = new AbortController();
+  const deadlineMs = c.queuedLimitMs + FILLER_SLACK_MS;
   const fillers = Array.from({ length: c.concurrency }, () =>
     observe(
-      () => c.driver.invoke(LOOP, EMPTY, { deadlineMs: FILLER_MS, signal: stop.signal }),
-      FILLER_MS + GRACE_MS + 5_000,
+      () => c.driver.invoke(LOOP, EMPTY, { deadlineMs, signal: stop.signal }),
+      deadlineMs + BACKSTOP_SLACK_MS,
     ),
   );
   await sleep(300);
@@ -424,12 +484,24 @@ async function compileQueued(c: Ctx): Promise<Verdict> {
 // Signal checks (ADR 0023 slice 4): an abort ends the call as a minted timeout within 1 s, wherever the call is.
 const RS = "§limits wall clock; ADR 0022 ruling 10";
 const SIGNAL_MS = 1_000; // the window an abort has to end the call
-const SUBJECT_MS = 3_000; // the subject's own deadline: past abort + window, so an ignored abort shows
-const ABORT_AFTER_MS = 100; // queue and cold: the call has started waiting before the abort
-// run: the parked import must be reached early enough that an ignored abort outlasts the window, else the call's own
-// deadline ends it inside the window and passes for an honoured abort.
-const REACH_MS = SUBJECT_MS - SIGNAL_MS - 500;
+// queue and cold: the abort's time is drawn for each check, so a driver that ignores it cannot answer on a fixed clock.
+// The range is 2.5 times the window, so one fixed time fits a draw at most two times in five.
+const ABORT_FIRST_MS = 100; // the call has started waiting before the abort
+const ABORT_SPREAD_MS = 2_500;
+export const abortDelay = (random: () => number = Math.random): number =>
+  ABORT_FIRST_MS + random() * ABORT_SPREAD_MS;
+// queue and cold: the latest an abort may fire. A stalled host fires it later than drawn.
+export const ABORT_BY_MS = 4_000;
+// entry, queue and cold: the subject's deadline stays past the window of an abort made at ABORT_BY_MS, else the deadline
+// ends an ignored abort inside the window and it passes for an honoured one.
+export const SUBJECT_MS = ABORT_BY_MS + SIGNAL_MS + 500;
+// run: how long the parked import may take to be reached; a one-job executor's start counts against it.
+export const REACH_MS = 5_000;
+// run: the subject's deadline stays past the window of an abort made at REACH_MS, else the deadline ends an ignored
+// abort inside the window and it passes for an honoured one.
+export const RUN_SUBJECT_MS = REACH_MS + SIGNAL_MS + 500;
 const SUBJECT_BACKSTOP_MS = SUBJECT_MS + BACKSTOP_SLACK_MS;
+const RUN_BACKSTOP_MS = RUN_SUBJECT_MS + BACKSTOP_SLACK_MS;
 
 type SignalCall = "invoke" | "validate" | "compile" | "wasm-invoke";
 type SignalStage = "entry" | "queue" | "cold" | "run";
@@ -452,12 +524,16 @@ function abortVerdict(s: Seen<unknown>, abortedAt: number | undefined): Verdict 
 }
 
 /** The call under test; the wasm one needs the probe's artifact, built on a driver that is not held. */
-function subjectOf(driver: ContractDriver, call: SignalCall, probe?: Probe): Subject {
+function subjectOf(
+  driver: ContractDriver,
+  call: SignalCall,
+  deadlineMs: number,
+  probe?: Probe,
+): Subject {
   const w = driver.wasmVerbs as NonNullable<ContractDriver["wasmVerbs"]>;
   switch (call) {
     case "invoke":
-      return (signal, imports) =>
-        driver.invoke(COMPOSE, EMPTY, { deadlineMs: SUBJECT_MS, signal, imports });
+      return (signal, imports) => driver.invoke(COMPOSE, EMPTY, { deadlineMs, signal, imports });
     case "validate":
       return (signal) => driver.validate(WARM, { signal });
     case "compile":
@@ -466,7 +542,7 @@ function subjectOf(driver: ContractDriver, call: SignalCall, probe?: Probe): Sub
       const p = probe as Probe;
       return (signal, imports) =>
         w.invoke(p.envelope.artifact, Uint8Array.of(5, 1, 118), {
-          deadlineMs: SUBJECT_MS,
+          deadlineMs,
           signal,
           imports,
           expectedSha256: p.envelope.artifactSha256,
@@ -502,7 +578,7 @@ async function signalEntry(c: Ctx, call: SignalCall, probe?: Probe): Promise<Ver
     },
   };
   const s = await observe(
-    () => subjectOf(c.driver, call, probe)(AbortSignal.abort(), imports),
+    () => subjectOf(c.driver, call, SUBJECT_MS, probe)(AbortSignal.abort(), imports),
     SUBJECT_BACKSTOP_MS,
   );
   // The signal was aborted before the call, so the abort is the call's own start.
@@ -512,21 +588,35 @@ async function signalEntry(c: Ctx, call: SignalCall, probe?: Probe): Promise<Ver
   return v;
 }
 
+/** Starts a call that has to wait, aborts it at the drawn time and judges how it ended. */
+async function abortWaiting(subject: Subject): Promise<Verdict> {
+  const ctl = new AbortController();
+  let abortedAt: number | undefined;
+  const startedAt = performance.now();
+  const delayMs = abortDelay();
+  const timer = setTimeout(() => {
+    abortedAt = performance.now();
+    ctl.abort();
+  }, delayMs);
+  const s = await observe(() => subject(ctl.signal), SUBJECT_BACKSTOP_MS);
+  clearTimeout(timer);
+  if (abortedAt === undefined) {
+    const settled = `the call settled before the abort, due ${Math.round(delayMs)} ms into the call`;
+    return fail({ settled, call: view(s) }, s.ms);
+  }
+  const v = abortVerdict(s, abortedAt);
+  const abortMs = abortedAt - startedAt;
+  if (v.ok && abortMs > ABORT_BY_MS) {
+    const note = `the abort came ${Math.round(abortMs)} ms into the call, past ${ABORT_BY_MS} ms`;
+    return fail({ note, call: view(s) }, s.ms);
+  }
+  return v;
+}
+
 async function signalQueue(c: Ctx, call: SignalCall, probe?: Probe): Promise<Verdict> {
   const fill = await fillExecutors(c);
   try {
-    const ctl = new AbortController();
-    let abortedAt: number | undefined;
-    const timer = setTimeout(() => {
-      abortedAt = performance.now();
-      ctl.abort();
-    }, ABORT_AFTER_MS);
-    const s = await observe(
-      () => subjectOf(c.driver, call, probe)(ctl.signal),
-      SUBJECT_BACKSTOP_MS,
-    );
-    clearTimeout(timer);
-    return abortVerdict(s, abortedAt);
+    return await abortWaiting(subjectOf(c.driver, call, SUBJECT_MS, probe));
   } finally {
     await fill.release();
   }
@@ -550,15 +640,7 @@ async function signalCold(c: Ctx, call: SignalCall, probe?: Probe): Promise<Verd
     }
     const driver = made.value;
     gated = driver;
-    const ctl = new AbortController();
-    let abortedAt: number | undefined;
-    const timer = setTimeout(() => {
-      abortedAt = performance.now();
-      ctl.abort();
-    }, ABORT_AFTER_MS);
-    const s = await observe(() => subjectOf(driver, call, probe)(ctl.signal), SUBJECT_BACKSTOP_MS);
-    clearTimeout(timer);
-    const v = abortVerdict(s, abortedAt);
+    const v = await abortWaiting(subjectOf(driver, call, SUBJECT_MS, probe));
     open();
     if (!v.ok) return v;
     // The abort must not leave the driver unusable: the load it held finishes and the next call answers.
@@ -589,28 +671,38 @@ async function signalRun(c: Ctx, call: SignalCall, probe?: Probe): Promise<Verdi
     },
   };
   const ctl = new AbortController();
+  const startedAt = performance.now();
   const running = observe(
-    () => subjectOf(c.driver, call, probe)(ctl.signal, imports),
-    SUBJECT_BACKSTOP_MS,
+    () => subjectOf(c.driver, call, RUN_SUBJECT_MS, probe)(ctl.signal, imports),
+    RUN_BACKSTOP_MS,
   );
+  // Cleared below, so a finished check does not hold the process.
+  let reachTimer: ReturnType<typeof setTimeout> | undefined;
   const first = await Promise.race([
     inImport,
     running.then(() => "ended" as const),
-    sleep(REACH_MS).then(() => "late" as const),
-  ]);
-  if (first !== "in") {
+    new Promise<"late">((resolve) => {
+      reachTimer = setTimeout(() => resolve("late"), REACH_MS);
+    }),
+  ]).finally(() => clearTimeout(reachTimer));
+  // A host stalled before or after the import can get here late and ahead of the overdue timer. An abort past REACH_MS
+  // leaves too little of the call's own deadline to tell an ignored abort from an honoured one, so the clock decides too.
+  const abortedAt = performance.now();
+  if (first !== "in" || abortedAt - startedAt > REACH_MS) {
     ctl.abort();
     const s = await running;
     return fail(
       {
-        importReached: false,
-        note: `the import was not reached within ${REACH_MS} ms`,
+        importReached: first === "in",
+        note:
+          first === "in"
+            ? `the import was reached, but the abort came ${Math.round(abortedAt - startedAt)} ms into the call, past ${REACH_MS} ms`
+            : `the import was not reached within ${REACH_MS} ms`,
         call: view(s),
       },
       s.ms,
     );
   }
-  const abortedAt = performance.now();
   ctl.abort();
   const s = await running;
   return abortVerdict(s, abortedAt);
@@ -752,8 +844,7 @@ const SPECS: readonly Spec[] = [
     id: "p4-end-one-not-other",
     promises: [4],
     rule: R4,
-    title: "ending one call at its deadline leaves a concurrent call running",
-    needs: ["parallel"],
+    title: "ending one call at its deadline leaves another call, running or queued, to answer",
     body: endOneNotOther,
   },
   {
@@ -768,7 +859,7 @@ const SPECS: readonly Spec[] = [
     id: "p1-validate-queued",
     promises: [1],
     rule: R1,
-    title: "a validate that queues behind busy executors ends as a timeout at the validate limit",
+    title: "a validate that queues behind busy executors ends as a timeout at the driver's limit",
     slow: true,
     body: async (c) => (await warm(c)) ?? queued(c, () => c.driver.validate(WARM)),
   },
@@ -800,7 +891,7 @@ const SPECS: readonly Spec[] = [
     id: "p1-compile-queued",
     promises: [1],
     rule: R1,
-    title: "a compile that queues behind busy executors ends as a timeout at the validate limit",
+    title: "a compile that queues behind busy executors ends as a timeout at the driver's limit",
     slow: true,
     needs: ["wasm"],
     body: compileQueued,
@@ -817,26 +908,23 @@ const SPECS: readonly Spec[] = [
   ...SIGNAL_SPECS,
 ];
 
-function skipReason(spec: Spec, d: ContractDriver, concurrency: number): string | undefined {
+function skipReason(spec: Spec, d: ContractDriver): string | undefined {
   if (d.preempts !== true) return "the promises apply to a driver with preempts: true";
   if (spec.needs?.includes("wasm") && !d.wasmVerbs) return "the driver has no wasmVerbs";
   if (spec.needs?.includes("imports") && d.asyncImports !== true) {
     return "the driver's asyncImports is not true, so an import that never answers cannot be expressed";
   }
-  if (spec.needs?.includes("parallel") && concurrency < 2) {
-    return "the check needs two calls at once: concurrency is 1";
-  }
   return undefined;
 }
 
-const isDriver = (d: unknown): d is ContractDriver =>
+export const isDriver = (d: unknown): d is ContractDriver =>
   isObj(d) &&
   typeof d.invoke === "function" &&
   typeof d.validate === "function" &&
   typeof d.close === "function";
 
 /** Closes a driver nobody will use again; a failure to close it is not ours to report. */
-function closeQuietly(d: unknown): void {
+export function closeQuietly(d: unknown): void {
   try {
     if (isObj(d) && typeof d.close === "function") Promise.resolve(d.close()).catch(() => {});
   } catch {
@@ -851,6 +939,16 @@ export function concurrencyOf(v: unknown): number | string {
   if (v === undefined) return DEFAULT_CONCURRENCY;
   if (typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 9) return v;
   return "concurrency must be an integer from 1 to 9";
+}
+
+/**
+ * The queued limit to use, or a message saying why the value is not one. The floor is SUBJECT_MS for its reason: a lower
+ * limit could end a call before a late abort, or inside its window and pass for an honoured one.
+ */
+export function queuedLimitOf(v: unknown): number | string {
+  if (v === undefined) return VALIDATE_LIMIT_MS;
+  if (typeof v === "number" && Number.isInteger(v) && v >= SUBJECT_MS && v <= 300_000) return v;
+  return `queuedLimitMs must be an integer from ${SUBJECT_MS} to 300000`;
 }
 
 function toCheck(spec: Spec): ContractCheck {
@@ -879,6 +977,8 @@ function toCheck(spec: Spec): ContractCheck {
       try {
         const concurrency = concurrencyOf(opts?.concurrency);
         if (typeof concurrency === "string") return failure({ options: concurrency }, 0);
+        const queuedLimitMs = queuedLimitOf(opts?.queuedLimitMs);
+        if (typeof queuedLimitMs === "string") return failure({ options: queuedLimitMs }, 0);
         if (spec.cold && !opts?.makeGated) {
           return other(
             "skipped",
@@ -886,10 +986,7 @@ function toCheck(spec: Spec): ContractCheck {
           );
         }
         if (spec.slow && opts?.slow === false) {
-          return other(
-            "skipped",
-            "slow: false leaves out the checks that wait out the validate limit",
-          );
+          return other("skipped", "slow: false leaves out the checks that wait out queuedLimitMs");
         }
         const made = await observe(make, MAKE_BACKSTOP_MS, closeQuietly);
         if (made.kind !== "value") return failure({ make: view(made) }, elapsed());
@@ -904,11 +1001,11 @@ function toCheck(spec: Spec): ContractCheck {
         }
         let result: CheckResult;
         try {
-          const why = skipReason(spec, driver, concurrency);
+          const why = skipReason(spec, driver);
           if (why) result = other("not-applicable", why);
           else {
             const v = await spec
-              .body({ driver, concurrency, opts })
+              .body({ driver, concurrency, queuedLimitMs, opts })
               .catch((e: unknown): Verdict => fail({ threw: message(e) }));
             const ms = v.ms ?? elapsed();
             result = v.ok

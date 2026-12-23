@@ -3,7 +3,9 @@
 // read. Every query is bob's.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { refusal } from "./object.helpers.ts";
 import {
+  answer,
   as,
   ask,
   bulk,
@@ -17,8 +19,10 @@ import {
   ORDER_PATHS,
   OWN,
   type Page,
+  PREFIX_REFUSAL,
   PUB,
   paths,
+  refusedPrefix,
   seed,
   seedOrder,
   storeCalls,
@@ -42,12 +46,34 @@ describe("the prefix grammar (ADR 0031 section 3)", () => {
     ["nope/", []],
     ["ws/a@b/", []],
     [`${"a".repeat(MAX - 1)}/`, []],
+    [`${"a".repeat(MAX)}/`, []],
+    // one leading "/" is read as absent: the same rows, and no row's path has one
+    ["/", TREE],
+    ["/ws/1/", ["ws/1/a", "ws/1/b/c"]],
+    ["/ws/10/", ["ws/10/x"]],
   ];
-  // a well-formed prefix, at its length cap in bytes too, reaches the store
-  const READS = ["ws/a@b/", `${"a".repeat(MAX - 1)}/`, `${"é".repeat(15)}/`];
-  const MALFORMED = [
+  // The longest prefixes a path of MAX bytes can begin with, in characters and in bytes, reach the store. The leading
+  // "/" is not counted.
+  const READS = [
+    "ws/a@b/",
+    `${"a".repeat(MAX - 2)}/`,
+    `${"é".repeat(15)}/`,
     "/ws/1/",
-    "/",
+    `/${"a".repeat(MAX - 2)}/`,
+  ];
+  // No path of MAX bytes is longer than these, so none can be under them.
+  const TOO_LONG = [
+    `${"a".repeat(MAX - 1)}/`,
+    `${"a".repeat(MAX)}/`,
+    `/${"a".repeat(MAX)}/`,
+    `${"é".repeat(16)}/`,
+    `{${"a".repeat(MAX)}}/`,
+    "ab/".repeat(100_000),
+  ];
+  const MALFORMED = [
+    "//ws/1/",
+    "///",
+    "/ws/1",
     "ws/1",
     "ws",
     "ws//1/",
@@ -59,8 +85,20 @@ describe("the prefix grammar (ADR 0031 section 3)", () => {
     `ws/${cut(0)}/`,
     `ws/${cut(0xd800)}/`,
     `ws/${cut(0xdc00)}${cut(0xd800)}/`,
-    `${"a".repeat(MAX)}/`, // 33 bytes
-    `${"é".repeat(16)}/`, // 17 characters but 33 bytes
+    // the form is judged at any length
+    "a".repeat(MAX + 1),
+    `${"a".repeat(MAX)}//`,
+    `${"a".repeat(MAX)}/@x/`,
+    `${"a".repeat(MAX)}/../`,
+    `${"a".repeat(MAX)}:b/`,
+    "./",
+    "../",
+    "ws/./",
+    "ws/../",
+    "a:b/",
+    "ws/a:b/",
+    5 as unknown as string,
+    {} as unknown as string,
   ];
 
   for (const h of HOSTS) {
@@ -78,7 +116,21 @@ describe("the prefix grammar (ADR 0031 section 3)", () => {
         assert.deepEqual(out[prefix], want, JSON.stringify(prefix));
     });
 
-    it(`${h.name}: a well-formed prefix, at its length cap in bytes too, reaches the store`, async () => {
+    it(`${h.name}: a prefix no path is long enough for is an empty page and makes no store call`, async () => {
+      const r = await mk(h, { maxPathBytes: MAX });
+      for (const prefix of TOO_LONG)
+        for (const extra of [{}, { orderBy: "n" }, { descending: true }]) {
+          let page: Page | undefined;
+          const calls = await storeCalls(r, async (o) => {
+            page = await ask(o, { prefix, ...extra });
+            return "ok";
+          });
+          assert.deepEqual(page, EMPTY, prefix.slice(0, 40));
+          assert.deepEqual(calls, [], prefix.slice(0, 40));
+        }
+    });
+
+    it(`${h.name}: the longest prefix a path can begin with reaches the store`, async () => {
       const r = await mk(h, { maxPathBytes: MAX });
       for (const prefix of READS) {
         const calls = await storeCalls(r, (o) => ask(o, { prefix }));
@@ -89,19 +141,52 @@ describe("the prefix grammar (ADR 0031 section 3)", () => {
       }
     });
 
-    it(`${h.name}: every malformed prefix is a page with no rows and no cursor, and reads no store`, async () => {
+    // An object path can begin with a braced segment, so it is a prefix like any other.
+    it(`${h.name}: a prefix with a brace in a segment finds the objects under it`, async () => {
       const r = await mk(h, { maxPathBytes: MAX });
-      await seed(r.inner, "/ws/1/a", { owner: "alice", policy: PUB, members: { n: 1 } });
-      const good = await as<Page>(r, "bob", (o) => ask(o, { prefix: "ws/1/" }));
-      assert.deepEqual(paths(good), ["ws/1/a"], "premise: the well-formed prefix finds the object");
-      for (const prefix of MALFORMED) {
+      for (const p of ["ws/{x}/a", "ws/x}/a", "ws/x/a"])
+        await seed(r.inner, `/${p}`, { owner: "alice", policy: PUB, members: { n: 1 } });
+      for (const [prefix, want] of [
+        ["ws/{x}/", ["ws/{x}/a"]],
+        ["ws/x}/", ["ws/x}/a"]],
+        ["ws/", ["ws/x/a", "ws/x}/a", "ws/{x}/a"]],
+      ] as const) {
         let page: Page | undefined;
         const calls = await storeCalls(r, async (o) => {
           page = await ask(o, { prefix });
           return "ok";
         });
-        assert.deepEqual(page, EMPTY, JSON.stringify(prefix));
-        assert.deepEqual(calls, [], `${JSON.stringify(prefix)} read the store`);
+        assert.deepEqual(page && paths(page), want, prefix);
+        assert.ok(calls.includes("scan"), `${prefix} was scanned: ${calls.join(",")}`);
+      }
+    });
+
+    it(`${h.name}: every malformed prefix fails the invocation with invalid-input, caught or not, and reads no store`, async () => {
+      const r = await mk(h, { maxPathBytes: MAX });
+      await seed(r.inner, "/ws/1/a", { owner: "alice", policy: PUB, members: { n: 1 } });
+      const good = await as<Page>(r, "bob", (o) => ask(o, { prefix: "ws/1/" }));
+      assert.deepEqual(paths(good), ["ws/1/a"], "premise: the well-formed prefix finds the object");
+      r.use(() => "idle");
+      r.spy.calls.length = 0;
+      await answer(r, "bob", () => "idle");
+      const idle = [...r.spy.calls];
+      for (const prefix of MALFORMED) {
+        for (const catches of [false, true]) {
+          const why = `${JSON.stringify(prefix)}${catches ? ", caught" : ""}`;
+          let seen: { code: string; message: string } | undefined;
+          r.spy.calls.length = 0;
+          const res = await answer(r, "bob", async (o) => {
+            if (!catches) return ask(o, { prefix });
+            seen = await refusal(() => ask(o, { prefix }));
+            return "the verb's own answer";
+          });
+          assert.equal(res.status, 422, why);
+          await refusedPrefix(res);
+          if (catches) {
+            assert.deepEqual(seen, { code: "invalid-input", message: PREFIX_REFUSAL }, why);
+          }
+          assert.deepEqual(r.spy.calls, idle, `${why} read the store`);
+        }
       }
     });
   }

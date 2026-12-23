@@ -13,11 +13,15 @@
     "test:coverage": "node scripts/test-all.mts test:coverage",
     "check:pack": "node scripts/check-pack.mts",
     "smoke:pack": "node --test scripts/smoke-pack.test.mts",
-    "conformance": "pnpm --filter @restact/hono conformance"
+    "smoke:bundle": "node --test scripts/smoke-bundle.test.mts",
+    "conformance": "pnpm --filter @restact/hono conformance",
+    "conformance:deno": "pnpm --filter @restact/hono conformance:deno",
+    "conformance:bun": "pnpm --filter @restact/hono conformance:bun"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.6",
     "@types/node": "22.20.5",
+    "esbuild": "0.28.2",
     "typescript": "7.0.2"
   }
 }

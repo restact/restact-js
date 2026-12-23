@@ -31,9 +31,21 @@ import { NO_LAYOUT, UID_BASE, uidOptions } from "./process-uid-helpers.ts";
 
 export const ok = <T>(v: T) => ({ k: "ok", v }) as const;
 
-// ---- a healthy root host, as the static readings and the uid statics see it ------------------------------------------
+// ---- a healthy host (root by default), as the static readings and the uid statics see it ------------------------------------------
 
 export const HOST_PID = 4242;
+// The host as a uid of its own (all four ids of uid and gid) holding the four capabilities in every set, ambient
+// included, as an operator's setpriv or a service's AmbientCapabilities= start leaves it: setpriv inherits only the
+// ambient set of a host that is not uid 0.
+export const nonRootHost = (id: number, pid = HOST_PID): Status =>
+  status(pid, {
+    uid: [id, id, id, id],
+    gid: [id, id, id, id],
+    capInh: 0x1e0n,
+    capPrm: 0x1e0n,
+    capEff: 0x1e0n,
+    capAmb: 0x1e0n,
+  });
 const status = (pid: number, o: Partial<Status> = {}): Status => ({
   pid,
   ppid: 1,
@@ -414,6 +426,12 @@ export async function driveProve(d: Drive = {}): Promise<Driven> {
     startTime: (pid: number): bigint | undefined => {
       if (d.startTime !== undefined) return d.startTime(pid);
       return pid === FAKE_NODE_PID ? 1n : undefined;
+    },
+    // The canary's main thread runs, with the start time of its entry.
+    readStat: (pid: number): string => {
+      if (pid !== FAKE_NODE_PID) throw gone(pid);
+      const p = String(pid);
+      return p + " (node) S 1 " + p + " " + p + " 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 1 0 0\n";
     },
   };
   stub = stubSpawn({

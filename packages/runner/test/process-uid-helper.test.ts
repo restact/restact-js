@@ -69,7 +69,8 @@ import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseStat, parseStatus, type Status } from "../src/process/procfs.ts";
-import { HELPER_CAPS, helperArgv, judgeIdState, MAX_RANGE_SLOTS } from "../src/process/uid.ts";
+import { END_WAIT_MS } from "../src/process/proof.ts";
+import { HELPER_CAPS, helperArgv, judgeIdState, MAX_PROCESSES } from "../src/process/uid.ts";
 import { show, sleep } from "./process-proof-helpers.ts";
 import {
   holdersOfRange,
@@ -160,6 +161,15 @@ const uidMod = async (): Promise<{
   };
   helperChild(proc: ChildProcess, kill: (pid: number, signal: string) => void): HelperChild;
   CLOSE_SLOT_MS: number;
+  reapUid(
+    o: {
+      helper: Helper;
+      slots: readonly number[];
+      range: { uidBase: number; slots: number };
+      spawned: readonly never[];
+    },
+    io?: { holders?: (base: number, count: number) => readonly number[] },
+  ): Promise<{ refusal?: Refused; holders: readonly number[] }>;
   realHelperIo(): HelperIo;
 }> => (await loadUid()) as never;
 const isRefusal = (r: Helper | { ok: true } | Refused): r is Refused => "code" in r;
@@ -628,6 +638,7 @@ function fakeIo(o: {
   // "refuse" (a refuse line, then exit 2 after 20 ms) and "no-exit" (an end line and no exit) are the other two.
   onEnd?: "end0" | "end1" | "silent" | "refuse" | "no-exit";
   endDelayMs?: number; // the answer to the end of stdin comes this late
+  exitDelayMs?: number; // the end line comes at once and the helper's exit this long after the end of stdin
   stderr?: string; // the helper's first stderr line, as the child reports it
   startTimes?: bigint[]; // the start time of each read, in order; the last one repeats
 }): FakeIo {
@@ -677,7 +688,10 @@ function fakeIo(o: {
             return;
           }
           ch.push("end");
-          if (o.onEnd !== "no-exit") finish({ code: o.onEnd === "end1" ? 1 : 0, signal: null });
+          if (o.onEnd === "no-exit") return;
+          const x: Exit = { code: o.onEnd === "end1" ? 1 : 0, signal: null };
+          if (o.exitDelayMs === undefined) finish(x);
+          else setTimeout(() => finish(x), o.exitDelayMs); // one timer, at most 1.3 s
         };
         if (o.endDelayMs === undefined) answer();
         else setTimeout(answer, o.endDelayMs); // one timer, at most 300 ms
@@ -973,9 +987,9 @@ test("6c.P03 B2: startHelper reads the start time before and after the status, a
   assert.ok(isRefusal(none) && none.values.step === "start-time", show(none));
 });
 
-test("6c.P03 B2: startHelper with 0 slots, more than MAX_RANGE_SLOTS or no whole number throws a TypeError and spawns nothing", async () => {
+test("6c.P03 B2: startHelper with 0 slots, more than MAX_PROCESSES or no whole number throws a TypeError and spawns nothing", async () => {
   const { startHelper } = await uidMod();
-  for (const slots of [MAX_RANGE_SLOTS + 1, 0, -1, 1.5]) {
+  for (const slots of [MAX_PROCESSES + 1, 0, -1, 1.5]) {
     const f = fakeIo({});
     await assert.rejects(
       startHelper({ ...START, range: { uidBase: 2000, slots } }, f.io),
@@ -1049,17 +1063,17 @@ test("6c.P03 B2: Helper.close after a failed kill gives the refusal and sends no
   assert.deepEqual(f.signals(), ["signal:SIGKILL"]);
 });
 
-test("6c.P03 B2: a slots count above MAX_RANGE_SLOTS gives exit 2 and no id change, and the largest count is read", async () => {
+test("6c.P03 B2: a slots count above MAX_PROCESSES gives exit 2 and no id change, and the largest count is read", async () => {
   const { runHelper } = await program();
-  const f = fakeSys({ real: 2000 + MAX_RANGE_SLOTS + 1, input: ["0"] });
-  const argv = ["restact-helper", "1", "2000", String(MAX_RANGE_SLOTS + 1), "id"];
+  const f = fakeSys({ real: 2000 + MAX_PROCESSES + 1, input: ["0"] });
+  const argv = ["restact-helper", "1", "2000", String(MAX_PROCESSES + 1), "id"];
   assert.equal(await runHelper(argv, f.sys), 2);
   assert.deepEqual(f.events, ['write "refuse args\\n"']);
   assert.equal(f.pulled(), 0);
-  const ok = fakeSys({ real: 2000 + MAX_RANGE_SLOTS, input: ["0"] });
-  const top = ["restact-helper", "1", "2000", String(MAX_RANGE_SLOTS), "id"];
+  const ok = fakeSys({ real: 2000 + MAX_PROCESSES, input: ["0"] });
+  const top = ["restact-helper", "1", "2000", String(MAX_PROCESSES), "id"];
   assert.equal(await runHelper(top, ok.sys), 0, "1024 slots is accepted");
-  assert.equal(ok.kills(), 1 + MAX_RANGE_SLOTS, "one line, then one kill of each slot");
+  assert.equal(ok.kills(), 1 + MAX_PROCESSES, "one line, then one kill of each slot");
 });
 
 test("6c.P03 B2: a stdin error is read as end of file: each slot is swept, nothing more is written, exit 2", async () => {
@@ -1276,6 +1290,55 @@ test("6c.P03 B2: an end with no exit is a close-step refusal after the bound and
   assert.deepEqual(f.signals(), ["signal:SIGKILL"], "one signal");
 });
 
+// #674: the close's own bound (replyMs + 10 ms a slot) is the one limit on end of file to exit.
+test("6c.P03 B2 #674: a helper that exits 1.3 s after end of file, inside a 2.03 s bound, closes ok with no signal", async () => {
+  const { startHelper } = await uidMod();
+  // Bound 2000 + 3 * 10 = 2030 ms; the exit at 1300 ms is past 1 s and 730 ms inside the bound.
+  const f = fakeIo({ exitDelayMs: 1_300 });
+  const h = await startHelper({ ...START, replyMs: 2_000 }, f.io);
+  assert.ok(!isRefusal(h), show(h));
+  assert.deepEqual(await h.close(), { ok: true });
+  assert.ok(f.events.includes("stdin-end"), "the end of input was sent: the interception fired");
+  assert.deepEqual(f.signals(), []);
+});
+
+test("6c.P03 B2 #674: reapUid takes a close that exits 1.3 s after end of file inside the bound: no refusal", async () => {
+  const { startHelper, reapUid } = await uidMod();
+  const f = fakeIo({ exitDelayMs: 1_300 });
+  const h = await startHelper({ ...START, replyMs: 2_000 }, f.io);
+  assert.ok(!isRefusal(h), show(h));
+  const r = await reapUid(
+    { helper: h, slots: [], range: { uidBase: 1994, slots: 3 }, spawned: [] },
+    { holders: () => [] },
+  );
+  assert.ok(f.events.includes("stdin-end"), "the close was asked: the interception fired");
+  assert.equal(
+    r.refusal,
+    undefined,
+    "the proof's close check adds a limit of its own: " + show(r.refusal),
+  );
+  assert.deepEqual(f.signals(), []);
+});
+
+test("6c.P03 B2 #674: reapUid fails a helper the close had to SIGKILL as helper-start at step close", async () => {
+  const { startHelper, reapUid } = await uidMod();
+  const f = fakeIo({ onEnd: "no-exit" });
+  const h = await startHelper({ ...START, replyMs: 100 }, f.io);
+  assert.ok(!isRefusal(h), show(h));
+  const r = await reapUid(
+    { helper: h, slots: [], range: { uidBase: 1994, slots: 3 }, spawned: [] },
+    { holders: () => [] },
+  );
+  assert.deepEqual(
+    f.signals(),
+    ["signal:SIGKILL"],
+    "the close fell back to SIGKILL: the interception fired",
+  );
+  assert.equal(r.refusal?.code, "helper-start");
+  assert.equal(r.refusal?.values["step"], "close");
+  assert.equal(r.refusal?.values["status"], "no exit");
+});
+
 test("6c.P03 B2: a kill after a successful close writes nothing and says the helper ended", async () => {
   const { startHelper } = await uidMod();
   const f = fakeIo({});
@@ -1457,6 +1520,7 @@ test("6c.P03 B2: a failed write of hello ends the program with exit 2 and no kil
 async function withHelper(
   slots: number,
   body: (h: Helper, base: number, mine: Slot[]) => Promise<void>,
+  replyMs?: number,
 ): Promise<void> {
   const base = needUid();
   const mine: Slot[] = [];
@@ -1469,6 +1533,7 @@ async function withHelper(
       root: PKG,
       range: { uidBase: base, slots },
       id: "6c3-" + process.pid + "-" + Date.now(),
+      ...(replyMs === undefined ? {} : { replyMs }),
     });
     assert.ok(!isRefusal(r), "the helper starts: " + show(r));
     helper = r;
@@ -1581,27 +1646,38 @@ test("6c.P07 K2: strays in slots 0 and 1, then kill(0) leaves slot 1's", K2, asy
 });
 
 test(
-  "6c.P08 K2: end of file with strays in both slots leaves neither, and the helper exits 0 within 1 s",
+  "6c.P08 K2: end of file with strays in both slots leaves neither, and the helper exits 0 within the close's bound",
   K2,
-  async () => {
-    await withHelper(2, async (h, base, mine) => {
-      await spawnSlot(base, STRAY, mine);
-      await spawnSlot(base + 1, STRAY, mine);
-      await until(live(base, 1), 3000, "slot 0's stray in /proc");
-      await until(live(base + 1, 1), 3000, "slot 1's stray in /proc");
-      const t0 = Date.now();
-      const closed = h.close();
-      assert.equal(await settled(closed, 1000), true, "close settles within 1 s");
-      assert.deepEqual(await closed, { ok: true }, "the sweep and the exit were clean");
-      const exit = await Promise.race([h.exited, sleep(1000).then(() => undefined)]);
-      assert.deepEqual(
-        exit,
-        { code: 0, signal: null },
-        "the helper exits 0 within 1 s of end of file",
-      );
-      assert.ok(Date.now() - t0 < 1500);
-      await until(noneOf(base, 2), 1000, "neither slot has a process, zombies included");
-    });
+  async (t) => {
+    const { CLOSE_SLOT_MS } = await uidMod();
+    // The close's own bound with the reply wait set to END_WAIT_MS; the outer checks add a fixed margin to it.
+    const bound = END_WAIT_MS + 2 * CLOSE_SLOT_MS;
+    await withHelper(
+      2,
+      async (h, base, mine) => {
+        await spawnSlot(base, STRAY, mine);
+        await spawnSlot(base + 1, STRAY, mine);
+        await until(live(base, 1), 3000, "slot 0's stray in /proc");
+        await until(live(base + 1, 1), 3000, "slot 1's stray in /proc");
+        const t0 = Date.now();
+        const closed = h.close();
+        const result = await closed;
+        const took = Date.now() - t0;
+        // Shown first, so a slow close still prints its time in the uid job's TAP output (#674).
+        t.diagnostic(`helper close ms: ${String(took)}`);
+        assert.deepEqual(result, { ok: true }, "the sweep and the exit were clean");
+        assert.ok(took <= bound, "the close came within its bound of " + bound + " ms: " + took);
+        const exit = await Promise.race([h.exited, sleep(bound).then(() => undefined)]);
+        assert.deepEqual(
+          exit,
+          { code: 0, signal: null },
+          "the helper exits 0 within the close's bound",
+        );
+        assert.ok(Date.now() - t0 < bound + 500);
+        await until(noneOf(base, 2), 1000, "neither slot has a process, zombies included");
+      },
+      END_WAIT_MS,
+    );
   },
 );
 

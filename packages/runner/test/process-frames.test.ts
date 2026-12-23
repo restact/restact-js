@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { WIT_ARG_TYPES } from "../src/dispatch.ts";
 import {
+  build,
   decodeFromChild,
   decodeFromHost,
   encodeCall,
@@ -22,7 +23,10 @@ import {
   PROTOCOL_VERSION,
   type WireJob,
 } from "../src/process/frames.ts";
+import { logFrameFor } from "../src/process/job.ts";
+import { createFrameReader } from "../src/process/reader.ts";
 import { WIT_RESULT_TYPES, WIT_TYPES } from "../src/wit.ts";
+import { polluted } from "./pollute.ts";
 import {
   f64h,
   frameBytes,
@@ -700,4 +704,94 @@ test("5.74 decodeFromHost refuses a tag that belongs to the child's direction as
     const d = decodeFromHost(raw(type, 0, ""), { k: "job" });
     assert.deepEqual(plain(d), breach("bad-frame-type"), "tag " + type);
   }
+});
+
+test("5.80 a job written without heapBytes has none while Object.prototype has one", () => {
+  const job: WireJob = {
+    kind: "run",
+    source: "x",
+    input: bytes(1),
+    http: false,
+    log: false,
+    ms: 1500,
+  };
+  const clean = toHex(okBytes(encodeJob(job)));
+  assert.equal(
+    polluted("heapBytes", 4096, () => toHex(okBytes(encodeJob(job)))),
+    clean,
+  );
+});
+
+test("5.81 a query page answered without a cursor has none while Object.prototype has one", () => {
+  const answer = { k: "ok" as const, v: { objects: [] } };
+  const write = () => toHex(encodeResult(4, answer, "object", "query").bytes as Uint8Array);
+  const clean = write();
+  assert.equal(polluted("cursor", { orderValue: "o", path: "p" }, write), clean);
+});
+
+// An absent limit is the default, whatever Object.prototype has (#760). An inherited 0 would refuse every frame.
+const LOG = { stream: "stderr", level: "warn", line: "m" } as const;
+const JOB: WireJob = {
+  kind: "run",
+  source: "x",
+  input: bytes(1),
+  http: false,
+  log: false,
+  ms: 1500,
+};
+
+test("5.82 an encoder takes no inherited maxFrameBytes, with no limits or with another one", () => {
+  const clean = toHex(okBytes(encodeLog(LOG)));
+  for (const l of [undefined, { maxItems: 5 }])
+    assert.equal(
+      polluted("maxFrameBytes", 0, () => toHex(okBytes(encodeLog(LOG, l)))),
+      clean,
+    );
+});
+
+test("5.83 build with no limits takes no inherited maxFrameBytes", () => {
+  assert.equal(polluted("maxFrameBytes", 0, () => build(1, 0, [])).ok, true);
+});
+
+test("5.84 a decoder takes no inherited maxItems", () => {
+  const answer = { k: "ok" as const, v: ["a", "b"] };
+  const frame = unframe(encodeResult(4, answer, "identity", "roles").bytes as Uint8Array);
+  const read = () =>
+    plain(decodeFromHost(frame, { k: "result", id: 4, iface: "identity", fn: "roles" }));
+  const clean = read();
+  assert.deepEqual(clean, { k: "result", reply: answer });
+  assert.deepEqual(polluted("maxItems", 0, read), clean);
+});
+
+test("5.85 a limit with no cap of its own takes no inherited cap", () => {
+  const read = () =>
+    plain(decodeFromHost(unframe(okBytes(encodeJob(JOB))), { k: "job" }, { maxItems: 9 }));
+  assert.deepEqual(polluted("maxItems", 1, read), read());
+});
+
+test("5.87 a log line with no level takes no inherited one", () => {
+  const line = { stream: "log", line: "m" } as const;
+  const clean = toHex(okBytes(encodeLog(line)));
+  assert.equal(
+    polluted("level", "error", () => toHex(okBytes(encodeLog(line)))),
+    clean,
+  );
+  assert.equal(
+    polluted("level", "error", () =>
+      toHex(logFrameFor({ ...line, truncated: false }) as Uint8Array),
+    ),
+    clean,
+  );
+});
+
+test("5.86 a frame reader takes no inherited capOf", () => {
+  const read = () => {
+    const r = createFrameReader();
+    r.push(okBytes(encodeLog(LOG)));
+    return (r.next() as { k: string }).k;
+  };
+  assert.equal(
+    polluted("capOf", () => 0, read),
+    read(),
+  );
 });

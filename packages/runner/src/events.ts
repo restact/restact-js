@@ -9,7 +9,11 @@ export type PoolEventKind =
   | "slot-recovered"
   | "protocol-breach"
   | "all-slots-lost"
-  | "compose-stalled";
+  | "compose-stalled"
+  | "helper-died"
+  | "helper-restarted"
+  | "end-rerun"
+  | "reach-failed";
 
 export type ExecutorEvent = {
   readonly kind: PoolEventKind;
@@ -23,6 +27,8 @@ export type ExecutorEvent = {
   readonly fix?: string;
   // The executor's own text, escaped and cut to 4 KiB. For a subscriber only.
   readonly untrustedHead?: string;
+  // The process executor's reading of its child's pid, never the child's own text.
+  readonly pid?: number;
 };
 
 export type ExecutorCounts = Readonly<{
@@ -42,26 +48,36 @@ const PER_CALL: ReadonlySet<string> = new Set([
   "executor-lost",
   "protocol-breach",
   "compose-stalled",
+  "end-rerun",
+  "reach-failed",
 ]);
 
 // The default sink's one line (ruling 20).
 export function formatEvent(e: ExecutorEvent): string {
   let line = `restact: ${e.kind} slot=${e.slot ?? "-"} correlation=${e.correlationId ?? "-"} classification=${e.classification}`;
+  // Own properties only: nothing set on Object.prototype reaches the line.
+  const pid = Object.hasOwn(e, "pid") ? e.pid : undefined;
+  if (pid !== undefined && Number.isSafeInteger(pid) && pid > 0) line += ` pid=${pid}`;
   if (e.dropped > 0) line += ` dropped=${e.dropped}`;
-  if (e.fix !== undefined) line += `: ${e.fix}`;
+  const fix = Object.hasOwn(e, "fix") ? e.fix : undefined;
+  if (typeof fix === "string") line += `: ${fix}`;
   return line;
 }
 
 export type EmitterOptions = {
   onEvent?: (e: ExecutorEvent) => unknown;
   now: () => number;
-  setTimeout: (fn: () => void, ms: number) => unknown;
-  clearTimeout: (t: unknown) => void;
+  // Both absent: no timer is armed, and a held event goes out with the next event of its kind or with close().
+  setTimeout?: (fn: () => void, ms: number) => unknown;
+  clearTimeout?: (t: unknown) => void;
 };
 
-type Window = { start: number; held?: PendingEvent; count: number; timer?: unknown };
+// No field is optional, so none is read from Object.prototype.
+type Window = { start: number; held: PendingEvent | undefined; count: number; timer: unknown };
 
-export function createEmitter(o: EmitterOptions) {
+export function createEmitter(given: EmitterOptions) {
+  // Callers leave absent options off. With no prototype, the reads below find nothing on Object.prototype.
+  const o: EmitterOptions = Object.assign(Object.create(null), given);
   const windows = new Map<string, Window>();
 
   const deliver = (p: PendingEvent, dropped: number) => {
@@ -105,22 +121,22 @@ export function createEmitter(o: EmitterOptions) {
       // workerd drops the timers of an ended request, so the clock, not the timer, reopens a window; the new event
       // then stands in for the held ones, which keeps one delivery per kind per second.
       if (!w || t - w.start >= WINDOW_MS) {
-        if (w?.timer !== undefined) o.clearTimeout(w.timer);
+        if (w?.timer !== undefined) o.clearTimeout?.(w.timer);
         const dropped = w?.held ? w.count : 0;
         // A stale callback must find nothing to release.
         if (w) w.held = undefined;
-        windows.set(p.kind, { start: t, count: 0 });
+        windows.set(p.kind, { start: t, held: undefined, count: 0, timer: undefined });
         return deliver(p, dropped);
       }
       // Inside the window: the newest replaces the held one, and it goes out when the window ends.
       w.held = p;
       w.count++;
-      w.timer ??= o.setTimeout(() => release(p.kind, w), Math.max(0, w.start + WINDOW_MS - t));
+      w.timer ??= o.setTimeout?.(() => release(p.kind, w), Math.max(0, w.start + WINDOW_MS - t));
     },
     // Held events go out, and no timer is left.
     close() {
       for (const [kind, w] of windows) {
-        if (w.timer !== undefined) o.clearTimeout(w.timer);
+        if (w.timer !== undefined) o.clearTimeout?.(w.timer);
         release(kind, w);
       }
       windows.clear();

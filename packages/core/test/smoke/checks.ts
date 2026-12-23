@@ -78,14 +78,14 @@ export async function checks(rt: Runtime, port: number, seen: string[] | null): 
   const d = await raw(port, disco, true);
   check("discovery", d.status === 200 && d.body.includes('"service"'), d);
 
-  // ADR 0017: the facet answers on every runtime with four tools. The slice drops any chunked-encoding framing.
+  // ADR 0017: the facet answers on every runtime with six tools. The slice drops any chunked-encoding framing.
   const t = await raw(port, "/restact/mcp", true, '{"jsonrpc":"2.0","id":1,"method":"tools/list"}');
   let tools = 0;
   try {
     const j = t.body.slice(t.body.indexOf("{"), t.body.lastIndexOf("}") + 1);
     tools = (JSON.parse(j) as { result: { tools: unknown[] } }).result.tools.length;
   } catch {}
-  check("mcp tools/list lists four tools", t.status === 200 && tools === 4, t);
+  check("mcp tools/list lists six tools", t.status === 200 && tools === 6, t);
 
   // ADR 0013 amendment (#15): the in-process runner reports asyncImports where the engine has JSPI, and the smoke
   // then serves it a store that answers with promises. The expected value per runtime is pinned here, not assumed.
@@ -113,13 +113,13 @@ export async function checks(rt: Runtime, port: number, seen: string[] | null): 
     " return JSON.stringify([obj.path(), before, obj.get('n')]); }";
   const dep = await raw(
     port,
-    "/restact/v1/modules?verb=smoke%2Fobj%3Av&kind=action",
+    "/restact/act/modules?verb=smoke%2Fobj%3Av&kind=action",
     true,
     src,
     "text/javascript",
   );
   check("object verb deploys", dep.status === 201, dep);
-  const inv = await raw(port, "/restact/v1/smoke/obj:v", true, "{}");
+  const inv = await raw(port, "/restact/act/smoke/obj:v", true, "{}");
   let out: unknown;
   try {
     out = JSON.parse(inv.body.slice(inv.body.indexOf("["), inv.body.lastIndexOf("]") + 1));
@@ -129,7 +129,7 @@ export async function checks(rt: Runtime, port: number, seen: string[] | null): 
     inv.status === 200 && JSON.stringify(out) === '["smoke/obj",null,7]',
     inv,
   );
-  const stored = await raw(port, "/restact/v1/smoke/obj", true);
+  const stored = await raw(port, "/restact/act/smoke/obj", true);
   check(
     "object verb's set is stored",
     stored.status === 200 &&
@@ -140,13 +140,13 @@ export async function checks(rt: Runtime, port: number, seen: string[] | null): 
 
   // ADR 0040: a native function answers with its bytes, and one whose promise never settles is answered 504 at its wall.
   // The core behind /native has the in-process runner, trustedVerbs and a VerbStore with no write methods.
-  const first = await raw(port, "/native/v1/smoke/first:echo", true);
+  const first = await raw(port, "/native/act/smoke/first:echo", true);
   check(
     "native function answers its bytes",
     first.status === 200 && first.body.includes("native-first"),
     first,
   );
-  const hang = await raw(port, "/native/v1/smoke/second:hang", true);
+  const hang = await raw(port, "/native/act/smoke/second:hang", true);
   check(
     "native function that never settles is 504",
     hang.status === 504 && code(hang.body) === "timeout",
@@ -156,13 +156,13 @@ export async function checks(rt: Runtime, port: number, seen: string[] | null): 
   // ADR 0039: a bare GET of an object path runs its `get` accessor, on the runtime's own runner and store.
   const acc = await raw(
     port,
-    "/restact/v1/modules?verb=smoke%2Faccessor%3Aget&kind=function",
+    "/restact/act/modules?verb=smoke%2Faccessor%3Aget&kind=function",
     true,
     "function invoke() { return 'from-accessor'; }",
     "text/javascript",
   );
   check("accessor verb deploys", acc.status === 201, acc);
-  const got = await raw(port, "/restact/v1/smoke/accessor", true);
+  const got = await raw(port, "/restact/act/smoke/accessor", true);
   check(
     "a bare GET runs the get accessor",
     got.status === 200 && got.body.includes("from-accessor"),
@@ -170,26 +170,26 @@ export async function checks(rt: Runtime, port: number, seen: string[] | null): 
   );
 
   // ADR 0038: a root call of an opted-in verb writes an object its caller may not write, on the runtime's own runner.
-  const anchor = await as(port, "PUT", "/restact/v1/smoke/ra", "alice", "{}");
+  const anchor = await as(port, "PUT", "/restact/act/smoke/ra", "alice", "{}");
   check("owner's object is created", anchor.status < 300, anchor);
   const ra = await as(
     port,
     "POST",
-    "/restact/v1/modules?verb=smoke%2Fra%3Av&kind=action&exec=public&runs_as=owner",
+    "/restact/act/modules?verb=smoke%2Fra%3Av&kind=action&exec=public&runs_as=owner",
     "alice",
     "function invoke() { obj.set('n', 'by-owner'); return 'done'; }",
     "text/javascript",
   );
   check("runs-as-owner verb deploys", ra.status === 201, ra);
-  const direct = await as(port, "PUT", "/restact/v1/smoke/ra", "bob", '{"n":"by-bob"}');
+  const direct = await as(port, "PUT", "/restact/act/smoke/ra", "bob", '{"n":"by-bob"}');
   check("control: bob may not write the object himself", direct.status >= 400, direct);
-  const lent = await as(port, "POST", "/restact/v1/smoke/ra:v", "bob", "{}");
+  const lent = await as(port, "POST", "/restact/act/smoke/ra:v", "bob", "{}");
   check(
     "bob's call of the opted-in verb runs",
     lent.status === 200 && lent.body.includes("done"),
     lent,
   );
-  const wrote = await as(port, "GET", "/restact/v1/smoke/ra", "alice");
+  const wrote = await as(port, "GET", "/restact/act/smoke/ra", "alice");
   check(
     "the verb wrote as its owner, what bob may not write",
     wrote.status === 200 && wrote.body.includes("by-owner") && !wrote.body.includes("by-bob"),

@@ -123,7 +123,7 @@ const requireSuspending = (glue: string, listed: readonly string[]) => {
 const syncGlue = readFileSync(join(out, "js_runner.js"), "utf8");
 const asyncImports = [
   ...new Set(
-    [...syncGlue.matchAll(/fnName = '([^']+)'/g)]
+    [...syncGlue.matchAll(/fnName = ["']([^"']+)["']/g)]
       .map((m) => m[1] as string)
       .filter(
         (n) => n.startsWith("rest-act:plugin/") || n === "wasi:clocks/monotonic-clock@0.2.12#now",
@@ -156,7 +156,7 @@ for (const name of ["wasm_compiler", "wasm_runner"]) {
 const wrGlue = readFileSync(join(out, "wasm_runner", "wasm_runner.js"), "utf8");
 const FUEL_COMPOSE = "restactd:wasm-runner/fuel@0.1.0#compose";
 const wrNamed = [
-  ...new Set([...wrGlue.matchAll(/fnName = '([^']+)'/g)].map((m) => m[1] as string)),
+  ...new Set([...wrGlue.matchAll(/fnName = ["']([^"']+)["']/g)].map((m) => m[1] as string)),
 ];
 const wrAsync = [...wrNamed.filter((n) => n.startsWith("rest-act:plugin/")), FUEL_COMPOSE]
   .map(witName)
@@ -196,7 +196,7 @@ writeFileSync(
 );
 writeFileSync(
   join(out, "integrity.d.ts"),
-  "export const component: string;\nexport const glue: string;\nexport const jco: string;\ndeclare const integrity: Record<string, string>;\nexport default integrity;\nexport const wasmCompiler: Record<string, string>;\nexport const wasmRunner: Record<string, string>;\nexport const wasmCompilerGlue: string;\nexport const wasmRunnerGlue: string;\nexport const jspiRunner: Record<string, string>;\nexport const jspiRunnerGlue: string;\nexport const wasmRunnerJspi: Record<string, string>;\nexport const wasmRunnerJspiGlue: string;\nexport const pin: string;\nexport const generator: string;\nexport const jsChild: string;\nexport const wrChild: string;\nexport const ccChild: string;\nexport const childBuild: string;\n",
+  "export const component: string;\nexport const glue: string;\nexport const jco: string;\ndeclare const integrity: Record<string, string>;\nexport default integrity;\nexport const wasmCompiler: Record<string, string>;\nexport const wasmRunner: Record<string, string>;\nexport const wasmCompilerGlue: string;\nexport const wasmRunnerGlue: string;\nexport const jspiRunner: Record<string, string>;\nexport const jspiRunnerGlue: string;\nexport const wasmRunnerJspi: Record<string, string>;\nexport const wasmRunnerJspiGlue: string;\nexport const pin: string;\nexport const generator: string;\nexport const jsChild: string;\nexport const wrChild: string;\nexport const ccChild: string;\nexport const childBuild: string;\nexport const integrityDigest: string;\n",
 );
 // The child bundles read the integrity maps just written, so they follow the jco part and their digests join the file.
 await writeChildren(pkg, out);

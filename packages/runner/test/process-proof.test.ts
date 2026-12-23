@@ -1969,7 +1969,8 @@ describe("6c.N07 the proof reads setpriv's chain after its binary and runs the o
         owner: 2001,
         mode: "755",
       });
-      // The probe is the first run of setpriv as root: it must not run on a chain a slot could have written.
+      // The probe is the first run of setpriv with the host's four capabilities: it must not run on a chain a slot
+      // could have written.
       assert.equal(d.log.includes("probe-setpriv"), false, "no probe: " + d.log.join(","));
       assert.deepEqual(d.log, [], "no helper, no scan, no spawn: " + d.log.join(","));
       assert.deepEqual(d.calls, [], "spawn was never called");
@@ -2179,6 +2180,93 @@ describe("6c.R10 no slot process is spawned before startHelper has resolved to a
       assert.deepEqual(d.calls, []);
       assert.equal(d.log.includes("onSpawn"), false);
       assert.equal(d.log.includes("scan"), false, "no scan before a helper is there to count out");
+    },
+  );
+});
+
+describe("6c.R27 a host that is not root but holds the four capabilities is judged as root is", () => {
+  test(
+    "a uid 1000 host owning its tmp directory passes the static gate: the helper starts and a canary is spawned",
+    UNGATED_6C,
+    async () => {
+      const { driveProve, ok, link, nonRootHost, HOST_PID } = await loadUidProofHelpers();
+      const d = await driveProve({
+        readings: { status: ok(nonRootHost(1000, HOST_PID)) },
+        statics: { tmpdir: ok([link("/srv/tmp", 1000, 0o700), link("/srv"), link("/")]) },
+      });
+      // The intercepts fired: the helper resolved through the injected io and the spawn was the stub's.
+      assert.ok(d.log.includes("helper-resolved"), "the helper started: " + d.log.join(","));
+      assert.ok(d.log.includes("spawn"), "a canary was started: " + d.log.join(","));
+      const refusals = d.err instanceof ProcessPoolRefusedError ? d.err.refusals : [];
+      assert.deepEqual(
+        refusals.filter((r) => r.code === "uid-capabilities" || r.code === "uid-range"),
+        [],
+      );
+    },
+  );
+
+  // Negative: setpriv inherits only the ambient set from a host that is not uid 0, so a host whose CapEff reads the four
+  // and CapAmb reads none would start a helper that cannot change a uid; the static gate refuses before anything runs.
+  test(
+    "a uid 1000 host with the four effective and no ambient capability is uid-capabilities, with no helper and no spawn",
+    UNGATED_6C,
+    async () => {
+      const { driveProve, ok, link, nonRootHost, HOST_PID } = await loadUidProofHelpers();
+      const d = await driveProve({
+        readings: { status: ok({ ...nonRootHost(1000, HOST_PID), capAmb: 0n }) },
+        statics: { tmpdir: ok([link("/srv/tmp", 1000, 0o700), link("/srv"), link("/")]) },
+      });
+      assert.ok(d.err instanceof ProcessPoolRefusedError, "prove rejects: " + String(d.err));
+      assert.deepEqual(d.err.refusals, [
+        {
+          code: "uid-capabilities",
+          values: {
+            uid: 1000,
+            missing: "CAP_KILL,CAP_SETGID,CAP_SETUID,CAP_SETPCAP",
+            capEff: "00000000000001e0",
+            capAmb: "0000000000000000",
+          },
+        },
+      ]);
+      // The interception fired: the step before the helper ran, and nothing after it did.
+      assert.ok(
+        d.log.includes("probe-setpriv"),
+        "the interception fired, the first step ran: " + d.log.join(","),
+      );
+      assert.deepEqual(
+        d.log.filter((l) => l !== "probe-setpriv"),
+        [],
+        "no helper, no scan, no spawn: " + d.log.join(","),
+      );
+      assert.deepEqual(d.calls, [], "spawn was never called");
+    },
+  );
+
+  // Negative: a host whose own uid is in the range would signal and be signalled by a slot; nothing starts.
+  test(
+    "a host whose uid is inside the range is uid-range for that id, with no helper and no spawn",
+    UNGATED_6C,
+    async () => {
+      const { driveProve, ok, link, nonRootHost, HOST_PID, RANGE } = await loadUidProofHelpers();
+      const id = RANGE.uidBase + 1;
+      const d = await driveProve({
+        readings: { status: ok(nonRootHost(id, HOST_PID)) },
+        statics: { tmpdir: ok([link("/srv/tmp", id, 0o700), link("/srv"), link("/")]) },
+      });
+      assert.ok(d.err instanceof ProcessPoolRefusedError, "prove rejects: " + String(d.err));
+      assert.deepEqual(d.err.refusals, [
+        { code: "uid-range", values: { id, place: "the host's own uid" } },
+      ]);
+      assert.ok(
+        d.log.includes("probe-setpriv"),
+        "the interception fired, the first step ran: " + d.log.join(","),
+      );
+      assert.deepEqual(
+        d.log.filter((l) => l !== "probe-setpriv"),
+        [],
+        "no helper, no scan, no spawn: " + d.log.join(","),
+      );
+      assert.deepEqual(d.calls, [], "spawn was never called");
     },
   );
 });
@@ -2748,27 +2836,37 @@ describe("6c.R20 paths of the proof's end and identity that the fakes reach", ()
   );
 });
 
-describe("6c.R21 the helper's exit after end of file is held to 1 s (the design note's window)", () => {
+describe("6c.R21 #674 the helper's end of file to exit has one bound: the close's own (replyMs + 10 ms a slot)", () => {
+  // The close itself decides: a slow exit inside its bound passes, and only a close that had to fall back to SIGKILL
+  // fails, as the helper's own close refusal.
+  test("a close that answers ok after 1.2 s adds no refusal", UNGATED_6C, async () => {
+    const { driveProve } = await loadUidProofHelpers();
+    const d = await driveProve({ helperCloseDelayMs: 1_200 });
+    assert.ok(d.err instanceof ProcessPoolRefusedError, String(d.err));
+    assert.equal(d.helper?.closes(), 1, "the close was asked: the interception fired");
+    assert.deepEqual(
+      d.err.refusals.filter((r) => r.code === "helper-start"),
+      [],
+      "no helper-start: " + d.err.refusals.map((r) => r.code).join(","),
+    );
+  });
+
   test(
-    "a close that answers ok after 1.2 s rejects the proof with helper-start at step close and the time it took",
+    "a close that refused at step close rejects the proof with helper-start at step close",
     UNGATED_6C,
     async () => {
-      const { driveProve } = await loadUidProofHelpers();
-      const d = await driveProve({ helperCloseDelayMs: 1_200 });
+      const { driveProve, helperStart } = await loadUidProofHelpers();
+      const d = await driveProve({ helperClose: helperStart("no exit", "close") });
       assert.ok(d.err instanceof ProcessPoolRefusedError, String(d.err));
-      const slow = d.err.refusals.find(
-        (r) => r.code === "helper-start" && r.values["step"] === "close",
+      assert.equal(d.helper?.closes(), 1, "the close was asked: the interception fired");
+      const r = d.err.refusals.find(
+        (x) => x.code === "helper-start" && x.values["step"] === "close",
       );
       assert.ok(
-        slow !== undefined,
-        "helper-start (close) is in the rejection: " + d.err.refusals.map((r) => r.code).join(","),
+        r !== undefined,
+        "helper-start (close): " + d.err.refusals.map((x) => x.code).join(","),
       );
-      const m = /^exit after ([0-9]+) ms$/.exec(String(vals(slow)["status"]));
-      assert.ok(m !== null, "the status reads true: " + JSON.stringify(slow.values));
-      assert.ok(
-        Number(m[1]) > 1_000,
-        "it names a time over 1000 ms: " + String(vals(slow)["status"]),
-      );
+      assert.equal(vals(r)["status"], "no exit");
     },
   );
 

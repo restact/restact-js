@@ -124,12 +124,28 @@ describe("every combination: discovery, meta, the deploy answer and the imports 
                     ].join(" ");
                     const name = "v" + rc[0] + ro[0];
                     const route = "a/b:" + name;
-                    const query =
-                      "compose=" +
-                      rc +
-                      "&object=" +
-                      ro +
-                      (mode === "http verb" ? "&http=true" : "");
+                    // `allow` is refused where the host grants none of the kind (section 5). The record of
+                    // such a verb is the one an omitted flag stores, so the row deploys without the flag.
+                    const stated = (flag: string, v: string, granted: boolean) =>
+                      v === "deny" || granted ? [flag + "=" + v] : [];
+                    const httpFlag = mode === "http verb" ? ["http=true"] : [];
+                    for (const [flag, v, granted] of [
+                      ["compose", rc, composeFull],
+                      ["object", ro, tier !== "none"],
+                    ] as const) {
+                      if (v !== "allow" || granted) continue;
+                      const refused = await deploy(r, route, {
+                        as: "alice",
+                        query: [flag + "=allow", ...httpFlag].join("&"),
+                        src: "return 1",
+                      });
+                      assert.equal(refused.status, 400, label + ": " + flag + "=allow is refused");
+                    }
+                    const query = [
+                      ...stated("compose", rc, composeFull),
+                      ...stated("object", ro, tier !== "none"),
+                      ...httpFlag,
+                    ].join("&");
                     const dep = await deploy(r, route, { as: "alice", query, src: "return 1" });
                     assert.equal(dep.status, 201, label + ": " + (await dep.clone().text()));
                     const deployed = verbOf(await dep.json());
@@ -498,7 +514,12 @@ describe("shipped runners: request and response, row by row (ADR 0025 C1 to C6)"
         for (const f of HTTP_FNS) {
           await put(r, "p:x" + f.fn, {
             src: probe(f.call),
-            ...(row.asHttp ? { query: "http=true&request_headers=accept" } : {}),
+            // The type the setContentType probe sets must be declared.
+            ...(row.asHttp
+              ? {
+                  query: "http=true&request_headers=accept&produces=application%2Foctet-stream",
+                }
+              : {}),
           });
         }
         const got: Record<string, Class> = {};

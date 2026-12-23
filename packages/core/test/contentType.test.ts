@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import { PATH, rig, seed, snapshot } from "./dataPlane.helpers.ts";
 import { assertProblem, BASE } from "./helpers.ts";
 
-const target = `${BASE}/v1${PATH}`;
+const target = `${BASE}/act${PATH}`;
 const bytes: Uint8Array<ArrayBuffer> = new TextEncoder().encode('{"n":1}');
 
 // A string body makes Request add text/plain itself, so bytes are the only way to send no Content-Type.

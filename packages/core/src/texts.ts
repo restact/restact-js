@@ -7,6 +7,10 @@ export const NOTHING_RAN = "nothing ran, so the request can be retried";
 export const MAY_HAVE_WRITTEN = "the verb may have written, so check state before retrying";
 export const UNAVAILABLE = "the verb runner is unavailable";
 export const FAILED = "the verb runner failed during the call";
+// ADR 0045: what every caller reads where the text would be the runtime's own.
+export const SCRIPT_FAILED = "the verb's script failed";
+export const TRAPPED = "the verb's code faulted while it ran";
+export const UNSENDABLE = "the verb returned a response the server cannot send";
 // Raised before the root frame's driver call: a store read, a rebuild, or the executor itself refusing.
 export const NOT_STARTED = "the verb could not be started";
 export const INTEGRITY =
@@ -42,6 +46,9 @@ export const LENT_CHILD_NOT_OWNER =
   "a composed verb's code was not written by its owner, so it cannot run with lent authority now";
 export const LENT_CHILD_DELEGATED =
   "a composed verb's code was not written with its owner's full authority, so it cannot run with lent authority; its owner saving it again ends this";
+// ADR 0043: a lent frame reaches only an owner its lender is or the calling verb's owner chose. Fixed, naming no principal.
+export const LENT_REACH =
+  "a verb in this request would run with lent authority, but the verb it reaches belongs to another principal that neither lends this authority nor was chosen by the calling verb's owner";
 // ADR 0038 section 7: fixed, so a refusal says nothing about the owner or the write targets.
 export const OWNER_RUN_OUTSIDE_SCOPE =
   "this verb runs as another principal, outside the request's write scope";
@@ -59,6 +66,12 @@ export const NATIVE_NO_CODE = "the verb has no code representation";
 export const REVOKED = "the invocation has ended";
 export const NATIVE_NO_QUERY = "object queries are not available here";
 export const NATIVE_FULL = "the verb is running as many calls as the server allows";
+// ADR 0049: fixed, so a refusal or a failed hook says nothing of the rule or the value.
+export const RESULT_REFUSED = "the site's rules refused this result";
+export const CHECK_FAILED = "the server could not check this result";
+export const VERB_RAISED = "the verb raised an error";
+export const RESERVED_CODE = (code: string) =>
+  `the verb returned ${code}, a code only the server attests`;
 
 export const withClause = (cause: string, clause: string) => `${cause}; ${clause}`;
 

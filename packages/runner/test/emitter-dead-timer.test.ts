@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createEmitter, type ExecutorEvent, type PendingEvent } from "../src/events.ts";
+import { polluted } from "./pollute.ts";
 
 const KINDS = [
   ["protocol-breach", true],
@@ -159,4 +160,44 @@ test("emitter: a live timer releases the held event at the window's end with its
     ["c", 1],
     ["d", 0],
   ]);
+});
+
+for (const name of ["onEvent", "setTimeout", "clearTimeout"] as const)
+  test(`emitter: an absent ${name} is not taken from Object.prototype`, () => {
+    let called = 0;
+    const options = {
+      now: () => 10_000,
+      onEvent: () => {},
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+    };
+    const { [name]: _, ...rest } = options;
+    const warn = console.warn;
+    console.warn = () => {};
+    try {
+      polluted(
+        name,
+        () => {
+          called++;
+        },
+        () => {
+          const em = createEmitter(rest);
+          em.emit(pending("start-failed", false, "a"));
+          em.emit(pending("start-failed", false, "b"));
+          em.close();
+        },
+      );
+    } finally {
+      console.warn = warn;
+    }
+    assert.equal(called, 0);
+  });
+
+test("emitter: a window with nothing held takes no inherited held event", () => {
+  const d = deadTimer();
+  polluted("held", pending("start-failed", false, "evil"), () => {
+    d.em.emit(pending("start-failed", false, "a"));
+    d.em.close();
+  });
+  assert.deepEqual(ids(d.got), [["a", 0]]);
 });

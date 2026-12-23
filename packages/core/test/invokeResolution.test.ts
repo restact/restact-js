@@ -164,7 +164,7 @@ describe("reads of code, meta and policy resolve like an invocation (l.795-796)"
       const res = await r.call("GET", `/a/b:v/${prop}`, { as: "alice" });
       assert.equal(res.status, 200);
       assert.ok(
-        res.headers.get("content-location")?.endsWith(`/restact/v1/a:v/${prop}`),
+        res.headers.get("content-location")?.endsWith(`/restact/act/a:v/${prop}`),
         `Content-Location: ${res.headers.get("content-location")}`,
       );
       if (prop === "code") assert.equal(await res.text(), "ANCESTOR");
@@ -179,7 +179,7 @@ describe("reads of code, meta and policy resolve like an invocation (l.795-796)"
     await put(r, "a:v");
     const res = await r.call("HEAD", "/a/b:v/meta", { as: "alice" });
     assert.equal(res.status, 200);
-    assert.ok(res.headers.get("content-location")?.endsWith("/restact/v1/a:v/meta"));
+    assert.ok(res.headers.get("content-location")?.endsWith("/restact/act/a:v/meta"));
   });
 
   it("a wildcard pattern is percent-encoded in Content-Location", async () => {
@@ -187,7 +187,7 @@ describe("reads of code, meta and policy resolve like an invocation (l.795-796)"
     await put(r, "x/{id}:v");
     const res = await r.call("GET", "/x/1:v/code", { as: "alice" });
     assert.equal(res.status, 200);
-    assert.ok(res.headers.get("content-location")?.endsWith("/restact/v1/x/%7Bid%7D:v/code"));
+    assert.ok(res.headers.get("content-location")?.endsWith("/restact/act/x/%7Bid%7D:v/code"));
   });
 
   // `verb=` is decoded once as a query value and a path once as a path, so both name the same `a\b`.
@@ -197,7 +197,7 @@ describe("reads of code, meta and policy resolve like an invocation (l.795-796)"
     assert.equal((await r.call("GET", "/a%5Cb:v/code", { as: "alice" })).status, 200);
     const res = await r.call("GET", "/a%5Cb/c:v/code", { as: "alice" });
     assert.equal(res.status, 200);
-    assert.ok(res.headers.get("content-location")?.endsWith("/restact/v1/a%5Cb:v/code"));
+    assert.ok(res.headers.get("content-location")?.endsWith("/restact/act/a%5Cb:v/code"));
   });
 
   it("the ancestor's read action decides, so a stranger is 403 on the child path too", async () => {

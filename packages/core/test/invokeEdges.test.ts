@@ -216,7 +216,7 @@ describe("answers that never throw on stored or host-supplied values", () => {
     const res = await r.call("GET", "/a:v/meta", { as: "alice" });
     assert.equal(res.status, 200);
     assert.ok(
-      res.headers.get("content-location")?.endsWith("/v1/:v/meta"),
+      res.headers.get("content-location")?.endsWith("/act/:v/meta"),
       res.headers.get("content-location") ?? "",
     );
   });

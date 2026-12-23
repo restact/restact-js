@@ -1,20 +1,24 @@
 // Long native builtins are stopped in process by the runner's interrupt (restactd ADR-0182: the builtins poll it), by the
 // tick cap (maxTicks) and by the deadline, which the runner's clock read turns into a trap. The list below is what
 // restactd's examples/js-runner/quickjs/POLL-INVENTORY.md calls polled. The one that is not tick-bounded is kept as
-// its own case; ADR 0003 (Limits) records what was observed. Measured on Node 22.23.4, nightly-20261123.
+// its own case; ADR 0003 (Limits) records what was observed. Measured on Node 22.23.4, nightly-20261215.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { before, describe, test } from "node:test";
+import { before, describe, mock, test } from "node:test";
 import { createRunner } from "../src/index.ts";
-import { deadlineFor, ensureGen } from "./helpers.ts";
+import { ensureGen } from "./helpers.ts";
 import { bytes, fail, verb } from "./invoke-helpers.ts";
 
 const source = () => {
   const gen = ensureGen();
   return { bytes: async (n: string) => new Uint8Array(readFileSync(join(gen, n))) };
 };
-const LOW = 2000; // ticks; 0.2 to 2.8 s for every case below on the reference box
+const LOW = 2000; // ticks; 0.8 to 4.7 s for every case below on the reference box, nightly-20261215
+const READS = 60_000; // far past the 4,008 reads that LOW ticks make
+// CPU time after which the next clock read ends the deadline, for a builtin the cap does not charge: it reads the clock
+// too slowly to reach READS. The slowest case spends about 5 s, and 15 s when memory is contended.
+const HANG_US = 180e6;
 
 const ARR = "var a = []; for (var i = 0; i < 100000; i++) a.push((i * 7919) % 100003);";
 const OBJ = "var o = []; for (var i = 0; i < 50000; i++) o.push({ k: i, s: 'abc' + i });";
@@ -54,22 +58,32 @@ const deadlineOnly: [string, string][] = [
   ],
 ];
 
-// The cap's wall time follows the CPU share, so each deadline is scaled to it and only the cap can end the call. A call
-// blocks the event loop, so a cap that never fires is found by the probe in one deadline, not ten.
+// The cap is a count of ticks, so each deadline here counts clock reads (the runner makes about two a tick), not time:
+// load cannot end a call before the cap does. A cap that never fires is found by the probe in one deadline, not ten.
 describe("the tick cap", () => {
+  // Warms the runner, then runs the body, each under its own deadline of clock reads.
+  const capped = async (maxTicks: number, body: string) => {
+    let now = performance.now();
+    const cpu = process.cpuUsage();
+    const clock = mock.method(performance, "now", () => {
+      if (process.cpuUsage(cpu).user > HANG_US) now += READS;
+      return ++now;
+    });
+    try {
+      const r = createRunner({ wasm: source(), maxTicks });
+      await r.invoke(verb("return ''"), bytes(""), { deadlineMs: READS });
+      return fail(await r.invoke(verb(body), bytes(""), { deadlineMs: READS }));
+    } finally {
+      clock.mock.restore();
+    }
+  };
   before(async () => {
-    const r = createRunner({ wasm: source(), maxTicks: 1 });
-    await r.invoke(verb("return ''"), bytes(""), { deadlineMs: deadlineFor(30_000) }); // warm
-    const e = fail(
-      await r.invoke(verb("while (true) {}"), bytes(""), { deadlineMs: deadlineFor(30_000) }),
-    );
+    const e = await capped(1, "while (true) {}");
     assert.equal(e.code, "cpu-budget", "maxTicks reaches the guest");
   });
   for (const [name, body] of [...tickBounded, ...singleCall]) {
     test(`in process, ${name} is ended by the tick cap: cpu-budget, minted`, async () => {
-      const r = createRunner({ wasm: source(), maxTicks: LOW });
-      await r.invoke(verb("return ''"), bytes(""), { deadlineMs: deadlineFor(30_000) }); // warm
-      const e = fail(await r.invoke(verb(body), bytes(""), { deadlineMs: deadlineFor(60_000) }));
+      const e = await capped(LOW, body);
       assert.deepEqual([e.code, e.minted], ["cpu-budget", true]);
     });
   }

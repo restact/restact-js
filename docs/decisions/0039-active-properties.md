@@ -5,7 +5,7 @@
 Status: Accepted, 2026-12-05, for #532. It amends ADR 0011 section 9 and its accessor notes, ADR 0029 section 2 and
 ADR 0035 section 4 (listed under Consequences). Nathan Byrd ruled the recommended option for each choice under
 "Choices for a maintainer" on 2026-12-05. It raises no spec escalation.
-Amended 2026-12-05, for #532: section 2, a code write that would create `get` or `list`.
+Amended 2026-12-05, for #532, and 2026-12-22, for #785: section 2, a code write that creates an accessor.
 Amended 2026-12-06, for #532: section 5, a `GET` or `HEAD` accessor takes `?input=` only; and the known reds under
 Consequences.
 
@@ -105,8 +105,8 @@ With the option on:
   status rule applies at every entry, explicit or dispatched: no `3xx`, `201` only from `create`, `204` only from
   `create`, `update`, `set` and `delete`. Any other status is `500` `invalid-verb-response` through ADR 0011's status
   filter.
-- Amended 2026-12-05, for #532: a `PUT …/code` that would create `get` or `list` is `400` `invalid-input` naming `kind`, since a code write can only
-  create an action (O l.1015-1018).
+- Amended 2026-12-22, for #785: a `PUT …/code` creates an accessor only over an inherited one and keeps its kind, and an
+  inherited record of the wrong kind is `500`, as a dispatch to it is. Where none is inherited it is `404` (restact/restact#344).
 - `runs_as` (ADR 0038), `exec`, `verify` and every other parameter apply to an accessor as to any verb.
 
 With the option off, a deployment at an accessor name keeps today's answer.
@@ -265,7 +265,8 @@ The dispatch step is core logic in a new module of `packages/core/src`, called f
 adapters do not change. It needs no worker thread and no store method, since resolution uses `candidates` as an
 invocation does, so it runs the same on Node, Cloudflare Workers, Deno and Bun, with the in-memory store and store-sql.
 An accessor that composes child accessors needs composition, which only the Node pool advertises. The smoke suites each
-gain one dispatched `GET`. No new dependency.
+gain one dispatched `GET`. No new dependency. Amended 2026-12-15 (#614): the pool advertises composition on Deno and
+Bun too (ADR 0010, amendment of 2026-12-15).
 
 ## Alternatives considered
 

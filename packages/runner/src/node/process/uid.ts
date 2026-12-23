@@ -20,7 +20,7 @@ import {
   HELPER_CAPS,
   helperArgv,
   judgeIdState,
-  MAX_RANGE_SLOTS,
+  MAX_PROCESSES,
   parseHelperLine,
   parseIdFile,
   SETPRIV,
@@ -33,7 +33,6 @@ import {
   realProbeIo,
 } from "./bubblewrap.ts";
 import { goneBy, readStatFile, sleepMs, TIMED_OUT, within, withinOrUndefined } from "./end.ts";
-import type { LiveCanary } from "./proof.ts";
 import { errnoOf, read, realIo, type StaticIo } from "./readings.ts";
 import type { Spawned } from "./spawn.ts";
 
@@ -152,8 +151,8 @@ export async function probeSetpriv(
   argv: readonly string[],
   io: ProbeIo = realProbeIo,
 ): Promise<{ ok: true; version: string } | Refusal> {
-  // The probe runs as root. Setpriv runs the command after its options, so an argv that ends in anything but
-  // --version, or holds a word that is not an option, would run that command with the ids the options set.
+  // The probe runs with the host's four capabilities. Setpriv runs the command after its options, so an argv that ends in
+  // anything but --version, or holds a word that is not an option, would run that command with the ids the options set.
   const last = argv.length - 1;
   if (
     argv[0] !== SETPRIV ||
@@ -454,15 +453,15 @@ function helperCommand(o: StartHelperOptions, spare: number): readonly string[] 
  * Starts the helper as the spare uid (uidBase + slots) and returns it after hello and a read of its own ids and
  * capability sets, or a refusal with the helper ended by SIGKILL to its group. setpriv ignores a failure of its
  * ambient-capability step, so the host reads the status itself before it sends the first line. A range of more than
- * MAX_RANGE_SLOTS slots is a TypeError before anything spawns.
+ * MAX_PROCESSES slots is a TypeError before anything spawns.
  */
 export async function startHelper(
   o: StartHelperOptions,
   io: HelperIo = realHelperIo(),
 ): Promise<Helper | Refusal> {
   const { slots } = o.range;
-  if (!Number.isSafeInteger(slots) || slots < 1 || slots > MAX_RANGE_SLOTS) {
-    throw new TypeError("restact: slots is a whole number from 1 to " + MAX_RANGE_SLOTS);
+  if (!Number.isSafeInteger(slots) || slots < 1 || slots > MAX_PROCESSES) {
+    throw new TypeError("restact: slots is a whole number from 1 to " + MAX_PROCESSES);
   }
   const spare = o.range.uidBase + slots;
   const replyMs = o.replyMs ?? REPLY_MS;
@@ -652,7 +651,8 @@ export function holdersOfIds(lo: number, hi: number, io: HoldersIo = {}): readon
   return out;
 }
 
-const holdersNow = (read: () => readonly number[]): readonly number[] => {
+// A /proc that cannot be read counts as a holder (pid 0), so the check fails closed.
+export const holdersNow = (read: () => readonly number[]): readonly number[] => {
   try {
     return read();
   } catch {
@@ -670,20 +670,20 @@ export type UidEndIo = Readonly<{
  * helper's answer is not the verdict. Within END_WAIT_MS of the request the spawned process must have exited, the process
  * found for it must be gone by start time, and no process in /proc may hold the slot's id; past it the group SIGKILL of
  * the spawned process goes out (ruling 7 of ADR 0024) and the end fails proof-end. The helper is never closed here: one
- * helper ends every slot of a pool, and reapUid closes it.
+ * helper ends every slot of a pool, and the proof's reapUid closes its own (the run-time helper closes at the pool's close).
  */
 export async function endUid(
-  c: LiveCanary,
+  c: { spawned: Pick<Spawned, "exited" | "killGroup"> },
   f: Readonly<{
     node: { pid: number; startTime: bigint };
     slot: number;
     uid: number;
-    helper: Helper;
+    helper: Pick<Helper, "kill">;
   }>,
   io: UidEndIo = {},
 ): Promise<{ refusal?: Refusal; ms: number; fallback: boolean }> {
   // A uid canary reaching its end without its helper is the proof's own fault, as one without its init is under 6b.
-  if ((f.helper as Helper | undefined) === undefined) {
+  if ((f.helper as Pick<Helper, "kill"> | undefined) === undefined) {
     throw new Error("restact: internal error: a uid canary reached its end without its helper");
   }
   const read = io.readStat ?? readStatFile;
@@ -751,15 +751,13 @@ export async function endUid(
   return refusal === undefined ? { ms, fallback: false } : { refusal, ms, fallback };
 }
 
-// The helper's exit after end of file is held to 1 s (the slice 6c design note's window).
-const HELPER_EXIT_MS = 1000;
-
 /**
  * Ends a pool's range: the helper kills each slot in the order given and is closed, then each spawned process still
  * unreaped gets its group SIGKILL, then the range (the slots and the spare) is read for holders for at most END_WAIT_MS.
  * No kill is asked after the first refusal, whose reason, or the close's, is reported as the helper gave it; with none, a
- * holder left after the wait is proof-end naming its pid. A close that took over HELPER_EXIT_MS from end of file to the
- * helper's exit is helper-start too.
+ * holder left after the wait is proof-end naming its pid. The close's own bound (the reply wait plus 10 ms a slot) is
+ * the only time limit on end of file to exit: a close that had to fall back to SIGKILL is refused by the close itself as
+ * helper-start (step close), and the proof adds no limit of its own.
  *
  * With end "abandon" (a proof that found another pool's processes in its range) no kill line is sent: a helper kill
  * reaches every process of the slot's uid and of the spare, which may be another pool's. The helper is abandoned instead
@@ -798,12 +796,8 @@ export async function reapUid(
   if (abandon) {
     await o.helper.abandon();
   } else {
-    const closeStart = Date.now();
     const closed = await o.helper.close();
-    const took = Date.now() - closeStart;
     if ("code" in closed) refusal ??= closed;
-    else if (took > HELPER_EXIT_MS)
-      refusal ??= helperStart("exit after " + String(took) + " ms", "close");
   }
   for (const s of o.spawned) if (!s.reaped()) s.killGroup();
   // The whole range after a close; after an abandon only the ids this proof used.

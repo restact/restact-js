@@ -76,7 +76,7 @@ export function identitySuite(label: string, mount: Mount) {
     for (const v of VECTORS) {
       it(`the draft's value for owner ${JSON.stringify(v.owner)} and caller ${v.caller}`, async (t) => {
         const s = await start(t, mount, { pairwiseKey: KEY }, v.owner);
-        const res = await s.send("POST", "/v1/a:v", v.caller);
+        const res = await s.send("POST", "/act/a:v", v.caller);
         assert.equal(res.status, 200, await res.clone().text());
         const seen = present((await res.json()) as Seen);
         assert.ok(s.runner.calls.length > 0, "the runner was reached");
@@ -87,14 +87,14 @@ export function identitySuite(label: string, mount: Mount) {
 
     it("disclosure: the real subject and kind real", async (t) => {
       const s = await start(t, mount, { discloseRealIdentity: true });
-      const seen = present((await (await s.send("POST", "/v1/a:v", "bob")).json()) as Seen);
+      const seen = present((await (await s.send("POST", "/act/a:v", "bob")).json()) as Seen);
       assert.equal(seen.subject, "bob");
       assert.equal(seen.kind, "real");
     });
 
     it("anonymous: no subject, anonymous true", async (t) => {
       const s = await start(t, mount, { pairwiseKey: KEY });
-      const seen = present((await (await s.send("POST", "/v1/a:v", null)).json()) as Seen);
+      const seen = present((await (await s.send("POST", "/act/a:v", null)).json()) as Seen);
       assert.ok(s.runner.calls.length > 0, "the runner was reached");
       assert.equal(seen.subject, null);
       assert.equal(seen.anonymous, true);
@@ -102,7 +102,7 @@ export function identitySuite(label: string, mount: Mount) {
 
     it("not configured: the verb is handed no identity import", async (t) => {
       const s = await start(t, mount, undefined);
-      const seen = (await (await s.send("POST", "/v1/a:v", "bob")).json()) as Seen;
+      const seen = (await (await s.send("POST", "/act/a:v", "bob")).json()) as Seen;
       assert.equal(seen.absent, true);
     });
 
@@ -118,7 +118,7 @@ export function identitySuite(label: string, mount: Mount) {
       assert.ok(!doc.service.features.includes("identity-real"));
       const entry = doc.verbs.find((e) => e.route.replace(/^\//, "") === "a:v");
       assert.ok(entry?.verb?.capabilities?.interfaces?.includes("rest-act:plugin/identity"), body);
-      const meta = await (await s.send("GET", "/v1/a:v/meta", "bob")).text();
+      const meta = await (await s.send("GET", "/act/a:v/meta", "bob")).text();
       for (const text of [body, meta]) {
         for (const form of [
           Buffer.from(KEY).toString("hex"),
@@ -132,7 +132,7 @@ export function identitySuite(label: string, mount: Mount) {
 
     it("a refused verb answer carries neither the key nor the real subject", async (t) => {
       const s = await start(t, mount, { pairwiseKey: KEY });
-      const res = await s.send("POST", "/v1/a:missing", "bob-the-caller");
+      const res = await s.send("POST", "/act/a:missing", "bob-the-caller");
       const text = await res.text();
       assert.ok(res.status >= 400);
       assert.ok(!text.includes(Buffer.from(KEY).toString("base64url")));

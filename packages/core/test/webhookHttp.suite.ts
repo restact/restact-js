@@ -120,15 +120,21 @@ async function boot(
 
   // The secret reference and one gated receiver per scheme, all as alice.
   async function setUp(schemes: Scheme[] = SCHEMES) {
-    const put = await alice(`/v1${REF}`, {
+    const json = { "content-type": "application/json" };
+    const put = await alice(`/act${REF}`, {
       method: "PUT",
-      headers: { "content-type": "application/json" },
+      headers: json,
       body: JSON.stringify({
-        value: KEY,
         verifiers: listing(...schemes.map((s) => ({ route: route(s), owner: "alice" }))),
       }),
     });
     assert.ok(put.status < 300, await put.clone().text());
+    const sealed = await alice(`/act${REF}:seal`, {
+      method: "POST",
+      headers: json,
+      body: JSON.stringify({ value: KEY }),
+    });
+    assert.equal(sealed.status, 200, await sealed.clone().text());
     for (const s of schemes) {
       await ensureAnchor((p, i) => alice(p, i), route(s));
       const q = new URLSearchParams({
@@ -140,7 +146,7 @@ async function boot(
         verify: s,
         verify_secret: REF,
       });
-      const res = await alice(`/v1/modules?${q}`, {
+      const res = await alice(`/act/modules?${q}`, {
         method: "POST",
         headers: { "content-type": "text/javascript" },
         body: VERB,
@@ -162,7 +168,7 @@ async function boot(
       sign?: string;
     } = {},
   ) =>
-    call(`/v1/${route(s)}`, {
+    call(`/act/${route(s)}`, {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -243,7 +249,7 @@ export function webhookHttpSuite(label: string, mount: Mount, open: OpenStore) {
           );
           await problem(await h.deliver(s, '{"a":1}', { headers: {} }), 403, "signature-invalid");
           // A caller's credential is no substitute for the signature.
-          const bearer = await h.call(`/v1/${route(s)}`, {
+          const bearer = await h.call(`/act/${route(s)}`, {
             method: "POST",
             headers: { "x-as": "alice", "content-type": "application/json" },
             body: '{"a":1}',
@@ -297,7 +303,7 @@ export function webhookHttpSuite(label: string, mount: Mount, open: OpenStore) {
         assert.deepEqual(statuses, [200, 200, 200, 429, 429, 429, 429, 429]);
         assert.equal(d.runs(), 3, "refused deliveries did not run");
         assert.deepEqual(d.reasons(), ["quota", "quota", "quota", "quota", "quota"]);
-        const other = await h.alice(`/v1${REF}`);
+        const other = await h.alice(`/act${REF}`);
         assert.equal(other.status, 200, "an unrelated request is still served");
       });
 
@@ -316,7 +322,7 @@ export function webhookHttpSuite(label: string, mount: Mount, open: OpenStore) {
           ["guard-full", "guard-full", "guard-full"],
           "the cap, not a ledger failure",
         );
-        assert.equal((await h.alice(`/v1${REF}`)).status, 200);
+        assert.equal((await h.alice(`/act${REF}`)).status, 200);
       });
     });
   });

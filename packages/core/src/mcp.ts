@@ -16,7 +16,7 @@ export type McpCtx = {
   origin: string;
   // The origin written into emitted URIs: the configured publicOrigin, else `origin`.
   publicOrigin: string;
-  // The Restact-Write-Scope field as received, or null. Only a tools/call of invoke_verb reads it.
+  // The Restact-Write-Scope field as received, or null. Only a tools/call of a tool in CALL_KIND reads it.
   scopeField: string | null;
   // Set to the echo once a valid scope is applied, so every later answer carries the field.
   applied: { text: string | null };
@@ -39,17 +39,38 @@ const obj = (properties: Record<string, unknown>, required?: string[]) => ({
   additionalProperties: false,
 });
 
+// The tools that run a verb, and the kind each one runs. These alone take the write scope.
+const CALL_KIND = { call_function: "function", call_action: "action" } as const;
+const isCall = (name: string): name is keyof typeof CALL_KIND => Object.hasOwn(CALL_KIND, name);
+
+const CALL_INPUT = obj({ route: { type: "string" }, input: { type: "object" } }, ["route"]);
+const READ_ONLY = { readOnlyHint: true };
+
 export const TOOLS = [
   {
-    name: "invoke_verb",
+    name: "call_function",
     description:
-      "Invoke one REST:ACT verb by its concrete route, with an optional JSON object as input.",
-    inputSchema: obj({ route: { type: "string" }, input: { type: "object" } }, ["route"]),
+      'Call a function, a verb that only reads: one whose list_verbs entry has kind "function". Takes its concrete route and an optional JSON object as input.',
+    inputSchema: CALL_INPUT,
+    annotations: READ_ONLY,
+  },
+  {
+    name: "call_action",
+    description:
+      'Call an action, a verb that may write: one whose list_verbs entry has kind "action". Takes its concrete route and an optional JSON object as input.',
+    inputSchema: CALL_INPUT,
+  },
+  {
+    name: "get_operation",
+    description: "Read an asynchronous operation by its name, operations/<id>.",
+    inputSchema: obj({ name: { type: "string" } }, ["name"]),
+    annotations: READ_ONLY,
   },
   {
     name: "list_verbs",
     description: "List the verbs the caller may invoke.",
     inputSchema: obj({}),
+    annotations: READ_ONLY,
   },
   {
     name: "list_objects",
@@ -59,11 +80,13 @@ export const TOOLS = [
       pageSize: { type: "integer", minimum: 1 },
       pageToken: { type: "string" },
     }),
+    annotations: READ_ONLY,
   },
   {
     name: "get_object",
     description: "Read one object by its path.",
     inputSchema: obj({ path: { type: "string" } }, ["path"]),
+    annotations: READ_ONLY,
   },
 ];
 
@@ -83,7 +106,7 @@ function schemaOk(schema: ReturnType<typeof obj>, args: Record<string, Json>): b
 // Percent-encode only what a URL path cannot carry; `:` and `/` stay, so the URL reads as the route does.
 // An emitted reference, so it carries the public base a client uses, not the routing base.
 const pathUri = (ctx: McpCtx, path: string) =>
-  `${ctx.publicOrigin}${ctx.verbs.publicBase}/v1/${path
+  `${ctx.publicOrigin}${ctx.verbs.publicBase}/act/${path
     .replace(/^\//, "")
     .replace(/[^A-Za-z0-9\-._~!$&'()*+,;=:@/]/gu, encodeURIComponent)}`;
 
@@ -103,11 +126,20 @@ async function callTool(
   const tool = TOOLS.find((t) => t.name === name);
   if (!tool) return undefined;
   if (!schemaOk(tool.inputSchema, args)) return refused(problem(400, "invalid-input"), version);
+  if (name === "get_operation") {
+    const op = args.name as string;
+    // One segment of any characters: the name is raw, never percent-decoded or read as a URL (ADR 0017 M6).
+    if (!/^operations\/[^/]+$/.test(op)) {
+      return refused(problem(400, "invalid-input"), version);
+    }
+    // As `GET <base>/operations/<id>` answers: no operation is ever started here, so no caller owns one (ADR 0047).
+    return refused(problem(404, "not-found"), version);
+  }
   // One scope for this call, as one HTTP request has one; the shared context is not mutated.
   const v = { ...ctx.verbs, writeScope: scope && { ...scope, by: p.sub } };
   const raw = (args.route ?? args.path) as string | undefined;
   const rest = raw === undefined ? "" : raw.startsWith("/") ? raw : `/${raw}`;
-  // `<base>/v1/` names no object: HTTP answers it after authentication, so the tool does too.
+  // `<base>/act/` names no object: HTTP answers it after authentication, so the tool does too.
   const none = raw !== undefined && rest === "/";
   const r = raw === undefined || none ? undefined : splitObjectPath(rest, v.maxPathBytes);
   const refusal = grammarRefusal(r ?? null);
@@ -122,20 +154,22 @@ async function callTool(
     if (none) return refused(problem(404, "not-found"), version);
     // The grammar also names a verb path; an object read runs no verb (draft), so it is refused.
     if (r?.kind !== "object") return refused(problem(400, "invalid-input"), version);
-    const req = new Request(`${ctx.origin}${v.base}/v1/`);
+    const req = new Request(`${ctx.origin}${v.base}/act/`);
     const res =
       r.path === "/modules" ? await serveModules(v, req, p) : await serveObject(v, req, p, r.path);
     return toToolResult(res, version, pathUri(ctx, rest));
   }
-  // invoke_verb (ADR 0017 section 5): a route that names no invocable verb is a 404, tagged as HTTP's refusal on
-  // a verb path is.
+  // A call tool (ADR 0017 section 5): a route that names no invocable verb is a 404, tagged as HTTP's refusal on a
+  // verb path is.
   if (r?.kind !== "verb") return refused(problem(404, "not-found"), version);
   if (r.prop !== undefined || r.extra) {
     return refused(await tagged(notFound(v), verbTag(r)), version);
   }
+  // No wait loop: no call here starts an operation, so the run's own answer is the final one (ADR 0047 section 4).
   const d = await facetInvoke(
     v,
     r,
+    CALL_KIND[name as keyof typeof CALL_KIND],
     handOver(new TextEncoder().encode(args.input === undefined ? "" : JSON.stringify(args.input))),
     p,
     slot,
@@ -272,11 +306,9 @@ async function answerMessage(
       // Decided after authentication, which came before the body was read, and before the schema check.
       let scope: ParsedScope | undefined;
       if (ctx.scopeField !== null) {
-        const detail = params.name === "invoke_verb" ? undefined : SCOPE_DETAIL.mcpTool;
-        const read =
-          detail === undefined
-            ? readWriteScope(ctx.scopeField, ctx.verbs.maxPathBytes)
-            : { detail };
+        const read = isCall(params.name)
+          ? readWriteScope(ctx.scopeField, ctx.verbs.maxPathBytes)
+          : { detail: SCOPE_DETAIL.mcpTool };
         if ("detail" in read) {
           const res = problem(400, "invalid-input", {}, { detail: read.detail });
           return reply(id, { result: await refused(res, version) });

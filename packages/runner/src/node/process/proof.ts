@@ -127,7 +127,8 @@ export type ProveIo = Readonly<{
   // that does not parse. The scans, the canary's identity and the waits for a process to leave read through them.
   status(pid: number): Status | undefined;
   startTime(pid: number): bigint | undefined;
-  // The text of /proc/<pid>/stat, for the state letter of a holder that step 5's kill left.
+  // The text of /proc/<pid>/stat: the state letter of a holder that step 5's kill left, and the last read of a slot's
+  // canary in step 4.
   readStat(pid: number): string;
 }>;
 
@@ -254,11 +255,26 @@ function readHostLimits(pid: number): ProcLimits | "unreadable" {
   }
 }
 
+// One read of stat, so the start time and the state are of the same process.
+function stillRuns(
+  f: { pid: number; startTime: bigint },
+  readStat: (pid: number) => string = readStatFile,
+): boolean {
+  try {
+    const st = parseStat(readStat(f.pid));
+    return st?.startTime === f.startTime && !/^[ZXx]$/.test(st.state);
+  } catch {
+    return false;
+  }
+}
+
 // The host's own reads of a found process: limits, descriptor 3 and the environment. Only ENOENT on descriptor 3 with
 // the process still present means closed; every other error is a denial and refuses. An environ that cannot be read
 // refuses too, ENOENT included: while the process is present, a file that cannot be read is no evidence of an empty
-// environment. The reads hold for the process that was found only while its start time is unchanged, so that is read
-// last.
+// environment. The reads hold for the process that was found only while its start time is unchanged and its main thread
+// has not exited, so both are read last. A process whose main thread exited keeps its pid and start time while other
+// threads live on with its descriptors and environment, while its own fd/3 reads ENOENT and its environ reads empty or
+// fails, by kernel.
 export function readHostState(f: { pid: number; startTime: bigint }): HostState {
   const p = "/proc/" + String(f.pid);
   const limits = readHostLimits(f.pid);
@@ -280,7 +296,7 @@ export function readHostState(f: { pid: number; startTime: bigint }): HostState 
   } catch (e) {
     environ = { denied: errnoOf(e) ?? "EIO" };
   }
-  const present = readEntry(f.pid)?.startTime === f.startTime;
+  const present = stillRuns(f);
   return { pid: f.pid, limits, fd3: present ? fd3 : "gone", environ };
 }
 
@@ -548,6 +564,8 @@ function spawnShort(argv: readonly string[], capBytes: number): Short | undefine
     onStdout: (fn) => {
       stdout.on("data", (chunk: Buffer) => fn(chunk));
     },
+    onStderr: () => {},
+    release: () => {},
     stderrHead: () => "",
     stderrBytes: () => 0,
     exited,
@@ -580,7 +598,7 @@ export async function readHostStateAsSlot(
     launcher: Launcher;
     slot: number;
     timeoutMs?: number;
-    io?: Pick<ProveIo, "status" | "startTime">;
+    io?: Pick<ProveIo, "status" | "startTime" | "readStat">;
   },
 ): Promise<HostState> {
   const preset = o.launcher.preset;
@@ -625,9 +643,9 @@ export async function readHostStateAsSlot(
   if (text === undefined) return denied(timedOut ? "ETIMEDOUT" : "EIO");
   const m = READER_OUT.exec(text);
   if (m === null) return denied("EIO");
-  // The reads hold for the process that was found only while its start time is unchanged, so that is read last.
+  // As in readHostState: the start time and the state are read last.
   const entry = o.io === undefined ? readEntry(f.pid) : readEntryVia(o.io, f.pid);
-  const present = entry?.startTime === f.startTime;
+  const present = entry?.startTime === f.startTime && stillRuns(f, o.io?.readStat);
   const fd3 = m[1] === "denied" ? { denied: "EACCES" } : m[1] === "open" ? "open" : "closed";
   const environ = m[2] === "env=denied\n" ? { denied: "EACCES" } : (m[3] ?? "");
   return { pid: f.pid, limits, fd3: present ? fd3 : "gone", environ };
@@ -813,7 +831,8 @@ export async function prove(i: ProofInput): Promise<ContainmentProof> {
     const chain =
       binary.k === "ok" && binary.v === "executable" ? io.readSetprivChain() : undefined;
     let probe: NonNullable<StaticInput["preset"]>["probe"];
-    // The probe is the first run of setpriv as root, so it waits for a chain that only root can write.
+    // The probe is the first run of setpriv with the host's four capabilities, so it waits for a chain that only root
+    // can write.
     if (chain !== undefined && chain.k === "ok" && judgeSetprivChain(chain.v) === undefined) {
       probe = await io.probeSetpriv(setprivProbeArgv(range.uidBase + range.slots));
       if ("ok" in probe) version = probe.version;

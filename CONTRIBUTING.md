@@ -40,6 +40,7 @@ pnpm test
 | `pnpm test:coverage` | Runs the suite with a coverage table per package, as CI does on Node 22. There’s no coverage threshold.                                 |
 | `pnpm check:pack`    | Checks the five tarballs for the licence, README, manifest and files named by `main`, `types` and `exports`.                            |
 | `pnpm smoke:pack`    | Installs the tarballs in fresh Hono and Express apps outside the workspace, imports every export and serves a verb from each app.       |
+| `pnpm smoke:bundle`  | Bundles a consumer with esbuild: external, `createPool` and `createRunner` serve a verb; inlined, they throw the named error.           |
 | `pnpm conformance`   | Runs the REST:ACT conformance suite through Hono. [Choose the pinned binary or a local build](packages/hono/README.md#conformance-run). |
 
 Run `pnpm build` before either packaging check. The runner rebuilds its own `dist`
@@ -87,7 +88,7 @@ For each release, follow these steps.
 1. Set the new version in the `package.json` of all five packages.
 2. Move the `## Unreleased` entries of [CHANGELOG.md](CHANGELOG.md) under the new version.
 3. Set `CORE_VERSION` in `packages/core/src/mcp.ts` to the shared version. A core test fails when the two differ.
-4. Run `pnpm build`, `pnpm check:pack` and `pnpm smoke:pack`. `check:pack` packs each package and checks the tarball holds the licence, the README, `package.json` and every built file `main`, `types` and `exports` name. `smoke:pack` installs the tarballs in fresh projects and serves a verb from them.
+4. Run `pnpm build`, `pnpm check:pack`, `pnpm smoke:pack` and `pnpm smoke:bundle`. `check:pack` packs each package and checks the tarball holds the licence, the README, `package.json` and every built file `main`, `types` and `exports` name. `smoke:pack` installs the tarballs in fresh projects and serves a verb from them. `smoke:bundle` bundles a consumer with esbuild.
 
 For the first release, remove `"private": true` from each published package and update
 the checkout and local tarball instructions in the READMEs and [mounting guide](docs/mounting.md).

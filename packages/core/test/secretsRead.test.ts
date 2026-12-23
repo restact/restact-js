@@ -15,6 +15,7 @@ import {
   OWNER_ONLY,
   PUT,
   REF,
+  sealed,
   send,
   VALUE,
   VERSION,
@@ -24,7 +25,9 @@ const LEGACY = "legacy-planted-VALUE-55";
 const PUBLIC_READ = { read: ["public"], write: ["owner"], delete: ["owner"] };
 
 async function born(r: MRig, extra: Record<string, unknown> = {}) {
-  assert.equal((await PUT(r, "alice", { value: VALUE, ...extra })).status, 201);
+  // A PUT writes the other members; the value goes through seal.
+  if (Object.keys(extra).length > 0) assert.equal((await PUT(r, "alice", extra)).status, 201);
+  await sealed(r);
   const v = (await members(r))?.version as string;
   r.b.ops.length = 0;
   r.order.length = 0;

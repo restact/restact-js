@@ -6,7 +6,7 @@ export { rig };
 export const JS = "text/javascript";
 export const SRC = "export default () => 'woof'";
 export const SRC2 = "export default () => 'meow'";
-// The route as `verb=` carries it, and the path of the same verb under /v1.
+// The route as `verb=` carries it, and the path of the same verb under /act.
 export const ROUTE = "animals/dogs/fido:noise";
 export const VERB = "/animals/dogs/fido:noise";
 
@@ -18,7 +18,7 @@ type Deploy = {
   ct?: string;
 };
 
-// POST <base>/v1/modules, the reference profile of the draft's deployment section.
+// POST <base>/act/modules, the reference profile of the draft's deployment section.
 export function deploy(r: Rig, route: string, o: Deploy = {}): Promise<Response> {
   const q = `verb=${encodeURIComponent(route)}&kind=${o.kind ?? "action"}${o.query ? `&${o.query}` : ""}`;
   return r.call("POST", `/modules?${q}`, {

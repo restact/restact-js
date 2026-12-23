@@ -1,7 +1,7 @@
 // deno run --no-prompt --allow-read=gen,src,../core/src,test/fixtures/wasm --allow-env
 //   --allow-run=<the deno binary>,ps test/smoke/deno.ts
 // --allow-run is for the pool's child processes (the Deno binary); ps is how the smoke counts them, and starting
-// either reads the environment. The pool's own permissions are held to --allow-env=JCO_DEBUG in pool-child.ts.
+// either reads the environment. pool-child.ts checks that the pool itself needs no --allow-env.
 // Default source: fetch of gen/ next to the module. This is the in-process path, not @restact/runner/node.
 import { readFileSync } from "node:fs";
 import { createRunner } from "../../src/index.ts";

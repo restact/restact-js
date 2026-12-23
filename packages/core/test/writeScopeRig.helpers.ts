@@ -20,7 +20,7 @@ export async function wsRig(over: Parameters<typeof rig>[0] = {}): Promise<Rig> 
   return r;
 }
 
-// A request to `path` under /v1 with the scope field set to `value` (null: no field), as alice by default.
+// A request to `path` under /act with the scope field set to `value` (null: no field), as alice by default.
 export function scoped(
   r: Rig,
   method: string,
@@ -36,7 +36,7 @@ export function scoped(
   });
 }
 
-// A request to an absolute target (discovery, /v1, the mcp path) through core.fetch.
+// A request to an absolute target (discovery, /act, the mcp path) through core.fetch.
 export function rawTo(
   r: Rig,
   method: string,

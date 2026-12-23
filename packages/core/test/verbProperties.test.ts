@@ -26,6 +26,7 @@ import {
   VERB,
 } from "./deploy.helpers.ts";
 import { assertProblem, keepStrict } from "./helpers.ts";
+import { putRaw } from "./invoke.helpers.ts";
 
 const dec = (b: Uint8Array) => new TextDecoder().decode(b);
 
@@ -114,7 +115,7 @@ describe("a second :verb segment is 501 whatever the method (draft l.566-570)", 
   });
 });
 
-describe("GET /v1/<verb>/code", () => {
+describe("GET /act/<verb>/code", () => {
   it("returns the source as uploaded, labelled with its language, to a caller the policy admits", async () => {
     const r = await deployed();
     const res = await r.call("GET", `${VERB}/code`);
@@ -148,7 +149,7 @@ describe("GET /v1/<verb>/code", () => {
   }
 });
 
-describe("GET /v1/<verb>/meta", () => {
+describe("GET /act/<verb>/meta", () => {
   it("describes the verb as the discovery entry does, to a caller who may read it", async () => {
     const r = await deployed();
     const res = await r.call("GET", `${VERB}/meta`, { as: "bob" });
@@ -166,12 +167,13 @@ describe("GET /v1/<verb>/meta", () => {
   });
 });
 
-describe("PUT /v1/<verb>/code", () => {
-  it("creates a verb that is not yet defined, the writer its owner (ADR 0005 step 3)", async () => {
+describe("PUT /act/<verb>/code", () => {
+  it("creates a definition over an inherited verb, the writer its owner (ADR 0005 step 3)", async () => {
     const r = rig();
+    await putRaw(r, "animals:noise", { owner: "bob" });
     const res = await putCode(r, VERB, { as: "alice" });
     assert.equal(res.status, 201);
-    assert.equal((await stored(r))[0]?.owner, "alice");
+    assert.equal((await stored(r)).length, 2);
     assert.equal((await policyOf(r, VERB)).owner, "alice");
   });
 
@@ -208,8 +210,9 @@ describe("PUT /v1/<verb>/code", () => {
     assert.equal((await stored(r))[0]?.owner, "alice");
   });
 
-  it("a creator racing another gets one winner, as POST /v1/modules does", async () => {
+  it("a creator racing another gets one winner, as POST /act/modules does", async () => {
     const r = rig();
+    await putRaw(r, "animals:noise");
     const [a, b] = await Promise.all([
       putCode(r, VERB, { as: "alice" }),
       putCode(r, VERB, { as: "bob", src: SRC2 }),
@@ -218,7 +221,7 @@ describe("PUT /v1/<verb>/code", () => {
   });
 });
 
-describe("DELETE /v1/<verb>/code", () => {
+describe("DELETE /act/<verb>/code", () => {
   it("removes the verb for its owner, and the next create is a new resource with a new owner and default policy", async () => {
     // bob creating over alice's anchor is refused by strict binding (ADR 0027 choice 6); the subject here is the
     // verb's ownership, so binding is implicit
@@ -256,7 +259,7 @@ describe("DELETE /v1/<verb>/code", () => {
   });
 });
 
-describe("PUT /v1/<verb>/policy (draft Simple profile)", () => {
+describe("PUT /act/<verb>/policy (draft Simple profile)", () => {
   it("a partial body keeps every action it omits (draft l.1421-1426)", async () => {
     const r = await deployed();
     const res = await putPolicy(r, VERB, { execute: "owner" });
@@ -350,7 +353,7 @@ describe("PUT /v1/<verb>/policy (draft Simple profile)", () => {
   });
 });
 
-describe("GET /v1/<verb>/policy", () => {
+describe("GET /act/<verb>/policy", () => {
   it("is withheld, 403, from a caller the read action excludes", async () => {
     const r = await deployed();
     await putPolicy(r, VERB, { read: ["sub:bob"] });
@@ -664,24 +667,30 @@ describe("a new verb on a hidden object's path is created as on a free path (dra
     ],
     ["PUT code", (r, who, src) => putCode(r, "/notes:fresh", { as: who, ...(src ? { src } : {}) })],
   ];
+  // A code PUT creates only over an inherited verb.
+  const above = (r: Rig) => putRaw(r, ":fresh", { owner: "bob" });
   for (const [name, act] of creates) {
     it(`${name}: 201 and the verb exists, exactly as with no object`, async () => {
       const r = rig({ ...opts, ...IMPLICIT });
       await seed(r.inner, "/notes", hiddenObj);
       const fresh = rig({ ...opts, ...IMPLICIT });
+      await above(r);
+      await above(fresh);
       const got = await snapshot(await act(r, "carol"));
       assert.equal(got.status, 201);
       assert.deepEqual(got, await snapshot(await act(fresh, "carol")));
-      assert.equal((await stored(r))[0]?.owner, "carol");
+      assert.equal((await stored(r)).find((v) => v?.pattern === "notes")?.owner, "carol");
     });
     it(`${name}: an oversize body is 413 in both rigs, alike`, async () => {
       const r = rig({ ...opts, ...IMPLICIT, maxObjectBytes: 64 });
       await seed(r.inner, "/notes", hiddenObj);
       const fresh = rig({ ...opts, ...IMPLICIT, maxObjectBytes: 64 });
+      await above(r);
+      await above(fresh);
       const got = await snapshot(await act(r, "carol", "x".repeat(200)));
       assert.equal(got.status, 413);
       assert.deepEqual(got, await snapshot(await act(fresh, "carol", "x".repeat(200))));
-      assert.deepEqual(await stored(r), []);
+      assert.equal((await stored(r)).length, 1, "only the inherited verb");
     });
   }
 
@@ -691,12 +700,13 @@ describe("a new verb on a hidden object's path is created as on a free path (dra
       assert.equal((await deploy(r, "notes:sum", { as: "alice" })).status, 201);
       await seed(r.inner, "/notes", hiddenObj);
       assert.ok(ok(await r.call("DELETE", "/notes:sum/code", { as: "alice" })));
+      await putRaw(r, ":sum", { owner: "bob" });
       const res =
         name === "PUT code"
           ? await putCode(r, "/notes:sum", { as: "alice" })
           : await deploy(r, "notes:sum", { as: "alice" });
       assert.equal(res.status, 201);
-      assert.equal((await stored(r))[0]?.owner, "alice");
+      assert.equal((await stored(r)).find((v) => v?.pattern === "notes")?.owner, "alice");
     });
   }
 

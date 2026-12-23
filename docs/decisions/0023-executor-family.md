@@ -8,7 +8,9 @@ ruled by Nathan, 2026-11-28 (rulings 16 to 24). Question 1 ruled by Nathan Byrd,
 new [ADR 0026](0026-dynamic-workers-executor.md); see Amendment, 2026-11-29. Ruling 33 by Chris Byrd, 2026-12-04,
 agreed by Nathan Byrd, 2026-12-09, on #301: see Amendment, 2026-12-04. Rulings 34 and 35 by Nathan Byrd, 2026-12-13, on
 #586: see Amendment, 2026-12-13. Ruling 36 by Nathan Byrd, 2026-12-15, on
-[#593](https://github.com/restact/restact-js/issues/593): see Amendment, 2026-12-15.
+[#593](https://github.com/restact/restact-js/issues/593): see Amendment, 2026-12-15. Nathan Byrd's ruling on
+[#614](https://github.com/restact/restact-js/issues/614), 2026-12-15, lists composition on the pool on Deno and Bun: see
+the second Amendment, 2026-12-15.
 
 Amended by [ADR 0040](0040-native-verbs.md) (2026-12-13), for #530: section 5. A native function's `503`
 `unavailable`, raised through `ctx.unavailable`, is not a "nothing ran" answer and still carries the handler's
@@ -665,7 +667,7 @@ template, and the change claims only the pool's row in the Runtimes table.
 - **Deno permissions.** The host needs `--allow-run=<the Deno binary>`, and with the permission denied `createPool` throws
   an error naming that flag. That grant lets the host's own code run `deno run -A`, so the host's Deno sandbox no longer
   confines it. The child runs with `--no-prompt`, `--no-config`, `--no-lock`, `--no-remote`, read access to the runner
-  package only, `--allow-env=JCO_DEBUG` and an empty environment; it inherits the host's open file descriptors. The host spawns through `Deno.Command`, since
+  package only and an empty environment that it may not read; it inherits the host's open file descriptors. The host spawns through `Deno.Command`, since
   `node:child_process` reads `NODE_V8_COVERAGE` on every spawn. Bun has no flags.
 - **Default size.** `maxWorkers` is 9 on Deno and Bun, as on Node (never below `size`), so depth 8 fits. A slot is 54 to
   70 MB idle and 140 to 380 MB used, and a process starts only for a call that needs one. A composition tree `n` frames
@@ -678,6 +680,9 @@ template, and the change claims only the pool's row in the Runtimes table.
   with JSPI only from a flag passes the check and its slots fail to start; callers get `unavailable`.
 - **Compiled executables.** Under `deno compile` or `bun build --compile` the runner's files are not on disk and
   `process.execPath` is the application, so `createPool` refuses to start with an error that says so.
+  Note, 2026-12-15 ([#676](https://github.com/restact/restact-js/issues/676)): `createPool` and `createRunner` also refuse a
+  bundled copy of the package at construction (on Deno and Bun, a missing child entry under a runtime's name counts), with an error that names the missing file and says to keep `@restact/runner`
+  external. A per-call `unavailable` hid the cause. CI's `pnpm smoke:bundle` bundles a consumer with esbuild and holds it.
 - **Limits.** Memory is bounded by the runner's caps and the deadline, not by the pool. The wire is text, not a binary
   frame. The smokes run on Linux only. A custom `wasm` source on the pool does not reach the child, which loads the
   package's own `gen/` files.
@@ -1112,6 +1117,79 @@ section 7. The in-process runner with JSPI is not covered ([#647](https://github
 It amends section 5's lost-parent sentence (ruling 36) and the Amendment, 2026-12-13's "The victim", which no longer
 meets two queued jobs of one tree. ADR 0040 section 7 and ADR 0036's Consequences are amended to match.
 
+## Amendment, 2026-12-15 (#614)
+
+Nathan Byrd ruled [#614](https://github.com/restact/restact-js/issues/614) on 2026-12-15: the pool on Deno and Bun
+advertises composition, replacing Chris Byrd's Node-only ruling of 2026-11-10 (ADR 0010, amendment of 2026-12-15). The
+text above is kept as decided, except that three statements no longer hold: section 7's "it reports `composes: false`",
+the Composition bullet of the Amendment, 2026-12-09 ("That run is not in CI", and the wait for a ruling), and the Drivers
+note of the Amendment, 2026-12-13 ("still reports `composes: false`"). The Runtimes table's "except the pool on Deno and
+Bun" no longer applies either.
+
+- `createPool` reports `composes: true` on every runtime. The core advertises `composition` there when `asyncImports` and
+  `preempts` are `true`, as on Node. `VerbRunner.composes` stays for a host's own runner.
+- The conformance run of ADR 0008 now includes the composition cells under Deno 2.9.7 and Bun 1.4.4 (`pnpm
+  conformance:deno`, `pnpm conformance:bun`; ADR 0008, amendment of 2026-12-15). The pool's smokes check that a parent
+  composes a leaf.
+- Sizing, from the figures of section 7 and one measurement on 2026-12-15. A slot is 54 to 70 MB idle and 140 to 380 MB
+  used. The deepest tree, 8 frames, holds 8 slots, about 1.1 to 3.0 GB; a chain of 9 frames answers `508`. Section 7's
+  "`n + 1` slots" counts the slot a queued child waits for, so the default `maxWorkers` of 9 is one deepest tree plus
+  one. The 9 slots (1.3 to 3.4 GB) quoted on #614 is that same `depth + 1`. The first wasm call on each new slot costs 50
+  to 90 ms more, so a tree pays it once per new slot; a cold chain of 8 took 830 to 900 ms for its first call, on Deno,
+  Bun and Node alike (one run on one machine).
+- The conformance leg warms that chain to `200` before it starts the binary, since a hosted runner starts processes
+  slower than the machine measured and cold starts under load are #619. Unwarmed, `OPT/COMP-05` took 812 ms on Deno and
+  780 ms on Bun of its 2 s wall.
+
+## Amendment, 2026-12-22: the process executor's loss and events
+
+For ADR 0024 slice 7 ([#247](https://github.com/restact/restact-js/issues/247)), with the ruling by Nathan of
+[2026-12-17](https://github.com/restact/restact-js/issues/247#issuecomment-7816222482). The text above is kept as
+decided.
+
+- A process executor's loss follows ADR 0024 section 8, not the 1 s from the kill above. Under a preset a slot is lost
+  at most 2 s after its end is asked, the ruled bound: the preset's end, the group `SIGKILL` after 1 s, then 1 s. It is
+  1 s when the group `SIGKILL` goes out at once (the uid helper is down, a bubblewrap child's init was never checked,
+  or the child was not identified yet)
+  or the child has already exited. The thread pool and the Deno and Bun child slots keep 1 s. An executor that judges
+  its own loss and settles neither its end nor its loss in 10 s is marked lost by the scheduler.
+- The event kinds `end-rerun`, `helper-died`, `helper-restarted` and `reach-failed` are added, and `ExecutorEvent` gains
+  `pid`, the host's reading of the child's pid on `slot-lost` and `end-rerun`. ADR 0024 sections 8 and 9 have them.
+- A process executor serves one job. The process pool starts its spares when it starts, and during a failed-start backoff
+  `executors.backingOff` is `size` less the executors that are starting or idle, so a busy one does not count toward
+  `size`. While its factory is blocked, a waiting spare takes no job; a reusable executor still does.
+- Of the Test matrix's Process column, slice 7 built the contract suite on all three presets, its fault checks (exits
+  mid-run and mid-import, failed starts, a late end, a breach) under no preset, and `tree` for fair queueing. The
+  presets' own tests are ADR 0024 slice 8's, and the HTTP and `/mcp` rows its slice 9's.
+
+## Amendment, 2026-12-22 (#619)
+
+Nathan Byrd ruled [#619](https://github.com/restact/restact-js/issues/619) on 2026-12-15 (option 1) and, on the 45 s
+limit, the contract suite and the refill, on 2026-12-22. Section 1, the pool and the suite of section 2 change as below;
+the text above is kept as decided.
+
+- **An idle executor above `size` is kept for 30 s.** It was ended as soon as its frame finished, so each deep tree
+  started its executors again. The timer starts when the executor is idle while more than `size` are up, stops when it
+  takes a job, and when it fires the executor is ended if more than `size` are still up. The peak stays `maxWorkers`.
+  A one-job executor is not affected.
+- **30 s, a constant.** It covers back-to-back requests and a client's retries, and it is short because of what it
+  holds on Deno and Bun: at the default `maxWorkers` of 9 and a `size` of 2, at most 7 processes of 140 to 380 MB,
+  about 1.0 to 2.7 GB. On Node it is 7 workers of 12 to 14 MiB, 84 to 98 MiB.
+- **The 10 s of a `validate` or a `compile` count from the moment the job is on an executor that is up.** Section 1
+  charged the cold load, the queue and the start to it, so a deploy on a loaded host could end `timeout` before its
+  source was read. This holds for `createPool` and `createProcessPool`; the executor server's front and the workerd
+  front keep their own limits.
+- **The whole call ends `timeout` at 45 s from submit,** the core's default request deadline, so a caller that passes no
+  signal is not left waiting on a load or a queue that never moves. A host that raises `requestTimeoutMs` above 45 s
+  still has these calls end at 45 s.
+- **The contract suite takes the driver's queued limit.** `p1-validate-queued` and `p1-compile-queued` hold every
+  executor busy and require the waiting call to end `timeout` at the driver's limit, which was fixed at 10 s. The new
+  option `queuedLimitMs` states it, 10 s by default, so the external and workerd drivers are held to what they were. The
+  pools' own runs pass 45 s. Accepting a success as well was not taken: a driver with no limit would pass.
+- Not covered: a tree that ends at its deadline. Every executor it holds is busy and is ended, and the pool refills only
+  to `size`, so the next deep tree starts cold. Nathan ruled on 2026-12-22 to leave this: at a 25% CPU quota a cold
+  depth-8 tree takes longer than a 2 s wall with or without a refill, and a refill starts executors no call asked for.
+
 ## Slices
 
 Each starts with test-engineer's failing tests, keeps `node:` imports under `src/node/` (ADR 0001) and adds no
@@ -1396,3 +1474,5 @@ Proposed in this record and not ruled.
 | the pick: the key whose last start is oldest goes first  | Amendment, 2026-12-04         | proposed                     |
 | `compose-stalled`, `every-slot-waiting`: names           | Amendment, 2026-12-13         | proposed                     |
 | the stall refusal's message                              | Amendment, 2026-12-13         | proposed                     |
+| `end-rerun`, `helper-died`, `helper-restarted`: names    | Amendment, 2026-12-22         | proposed                     |
+| `reach-failed`, `ExecutorEvent.pid`: names               | Amendment, 2026-12-22         | proposed                     |

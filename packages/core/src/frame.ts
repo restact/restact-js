@@ -209,7 +209,7 @@ export function httpFrame(
   };
 
   // Section 4 step 4: the checks that need the whole response, on a verb's success.
-  const outcome = (bodyLength: number): HttpOutcome | Response => {
+  const outcome = (bodyLength: number): HttpOutcome | { refused: string } => {
     const status = st.status ?? 200;
     const fields = Object.fromEntries([...st.sent].map(([k, [, v]]) => [k, v]));
     const loc = st.sent.get("location");
@@ -217,7 +217,7 @@ export function httpFrame(
       checkResponse({ status, fields, bodyLength }),
       ...(loc ? [checkLocation(loc[1], { ...cx, status })] : []),
     ].find((c) => !c.ok);
-    if (why && !why.ok) return problem(500, "invalid-verb-response", {}, { detail: why.detail });
+    if (why && !why.ok) return { refused: why.detail };
     return { status, fields: [...st.sent.values()], contentType: st.contentType };
   };
   // Only what the bindings supply: a `none` interface is left to the runner's stand-in.

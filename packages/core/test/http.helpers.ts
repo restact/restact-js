@@ -105,7 +105,7 @@ export function send(
 ) {
   const headers = new Headers(as === null ? {} : { "x-as": as });
   for (const [k, v] of lines) headers.append(k, v);
-  const target = `/restact/v1${path}`;
+  const target = `/restact/act${path}`;
   const body = method === "POST" ? "x" : undefined;
   return r.core.fetch(
     new Request(`http://localhost${target}`, { method, headers, body }),

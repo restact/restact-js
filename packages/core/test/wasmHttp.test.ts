@@ -186,7 +186,7 @@ describe("the request a component sees (H17: its own frame, H§http-request)", (
     assert.equal(wasm.invokes.length, 2);
   });
 
-  it("the MCP facet's invoke_verb sees the synthetic method of its kind", async () => {
+  it("the MCP facet's call_action sees the synthetic method of its kind", async () => {
     const wasm = fakeWasm();
     const r = wasmRig({ wasm, mcp: true });
     await putWasmRaw(r, ROUTE, { kind: "action", imports: STORED_HTTP_IMPORTS, httpVerb: HTTPV });
@@ -204,7 +204,7 @@ describe("the request a component sees (H17: its own frame, H§http-request)", (
           jsonrpc: "2.0",
           id: 1,
           method: "tools/call",
-          params: { name: "invoke_verb", arguments: { route: ROUTE } },
+          params: { name: "call_action", arguments: { route: ROUTE } },
         }),
       }),
       {},

@@ -2,6 +2,7 @@
 // the full profile narrowed to the HTTP Verbs and MCP checks, and to the accessor checks, and exits 0 only when every
 // run is exactly the expected one (ADR 0008, ADR 0039).
 import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import type { CoreOptions } from "../../../core/src/index.ts";
 import {
   ACCESSOR_EXPECTED,
@@ -9,6 +10,7 @@ import {
   ACCESSOR_PASSES,
   ACCESSOR_REQUIRED_FEATURES,
   ACCESSOR_SKIPS,
+  COMPOSITION_ONLY,
   EXPECTED,
   EXPECTED_PASSES,
   EXPECTED_SKIPS,
@@ -27,6 +29,7 @@ import {
   type Exit,
   type Inputs,
   judge,
+  type Parsed,
   parseOutput,
   resolveInputs,
   type Server,
@@ -86,6 +89,75 @@ const PASSES: Pass[] = [
   },
 ];
 
+// `--composition --runtime deno|bun` (#614): only the composition cells, each expected as the Node run's pinned table has
+// it, on a Deno or Bun host whose pool slots are child processes. The runtime flag is checked against the globals so a
+// leg that quietly ran under Node fails.
+const arg = (name: string): string | undefined => {
+  const i = process.argv.indexOf(name);
+  return i < 0 ? undefined : (process.argv[i + 1] ?? "");
+};
+const COMPOSITION = process.argv.includes("--composition");
+const PINNED: Record<string, string> = {
+  core: "pinned-run.txt",
+  "http-verbs": "pinned-run-http-verbs.txt",
+  accessors: "pinned-run-accessors.txt",
+};
+const ONLY: Record<string, readonly string[]> = {
+  core: COMPOSITION_ONLY.core,
+  "http-verbs": COMPOSITION_ONLY.httpVerbs,
+  accessors: COMPOSITION_ONLY.accessors,
+};
+const pinnedCells = (pass: string): Parsed["results"] =>
+  parseOutput(
+    readFileSync(new URL(PINNED[pass] as string, import.meta.url), "utf8"),
+  ).results.filter((r) => ONLY[pass]?.some((p) => r.id.startsWith(p)));
+const narrowed = (pass: Pass): Pass => {
+  const cells = pinnedCells(pass.name);
+  const count = (o: string) => cells.filter((c) => c.outcome === o).length;
+  return {
+    ...pass,
+    only: ONLY[pass.name] as readonly string[],
+    expected: pass.expected.filter((e) => cells.some((c) => c.id === e.id)),
+    passes: count("PASS"),
+    skips: count("SKIP"),
+  };
+};
+const runtimeProblem = (): string | undefined => {
+  const want = arg("--runtime");
+  const g = globalThis as { Deno?: unknown; Bun?: unknown };
+  const have = g.Deno !== undefined ? "deno" : g.Bun !== undefined ? "bun" : "node";
+  return want === have ? undefined : `--runtime ${want} but this process is ${have}`;
+};
+
+// The pool starts a slot on first use, and OPT/COMP-05 (depth 8) needs eight slots within the verb's 2 s wall. Measured
+// on one 2026-12-15 run (Deno 2.9.7, Bun 1.4.4): the cold chain answers in about 0.8 s on child processes, so the cell
+// passes unwarmed with 1.2 s to spare, but a hosted runner starts processes slower and cold starts under load are #619.
+// The leg therefore calls the depth-8 chain until it answers, so every slot exists when the binary starts; the wall and
+// the pool's size stay as in the Node run. Each attempt's time is printed, and a cold first attempt that is not 200
+// raises a ::warning:: so a slow or broken cold path shows on the run without failing it.
+const warmPool = async (baseUrl: string, token: string): Promise<string | undefined> => {
+  const chain = `${Array.from({ length: 7 }, (_, i) => `call conf:c${i + 1}`).join(" ")} echo x`;
+  for (let attempt = 1; attempt <= 10; attempt++) {
+    const t = Date.now();
+    const res = await fetch(`${baseUrl}/act/conf:c0`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "text/plain" },
+      body: chain,
+    });
+    const text = await res.text();
+    console.log(
+      `conformance: warm-up ${attempt}: ${res.status} in ${Date.now() - t} ms ${res.status === 200 ? "" : text.slice(0, 300)}`,
+    );
+    if (res.status === 200) return undefined;
+    if (attempt === 1)
+      console.log(
+        `::warning::conformance: the first depth-8 call was ${res.status}, not 200; the pool's cold path is slow or broken`,
+      );
+    if (attempt === 10)
+      return `the depth-8 chain never answered 200: ${res.status} ${text.slice(0, 200)}`;
+  }
+};
+
 // Returns the pass's problems, each already printed.
 const runPass = async (pass: Pass, inputs: Inputs): Promise<number> => {
   let server: Server | undefined;
@@ -102,6 +174,13 @@ const runPass = async (pass: Pass, inputs: Inputs): Promise<number> => {
       server.tokens.RESTACT_CONFORMANCE_TOKEN,
       server.tokens.RESTACT_TOKEN_OPERATOR,
     );
+    if (COMPOSITION) {
+      const bad = await warmPool(server.baseUrl, server.tokens.RESTACT_CONFORMANCE_TOKEN);
+      if (bad) {
+        console.error(`conformance: ${bad}`);
+        return 1;
+      }
+    }
     // Async: the server shares this process, and a synchronous spawn would starve it.
     const child = spawn(bin, pass.args, {
       env: binaryEnv({
@@ -168,8 +247,16 @@ const main = async (): Promise<number> => {
     console.error(e instanceof Error ? e.message : e);
     return 2;
   }
+  if (COMPOSITION) {
+    const bad = runtimeProblem();
+    if (bad) {
+      console.error(`conformance: ${bad}`);
+      return 2;
+    }
+  }
   let worst = 0;
-  for (const pass of PASSES) worst = Math.max(worst, await runPass(pass, inputs));
+  for (const pass of COMPOSITION ? PASSES.map(narrowed) : PASSES)
+    worst = Math.max(worst, await runPass(pass, inputs));
   return worst;
 };
 

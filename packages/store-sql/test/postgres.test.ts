@@ -1647,7 +1647,7 @@ if (!URL) {
             }),
         },
       });
-      const url = "/restact/v1/k:go";
+      const url = "/restact/act/k:go";
       const res = await core.fetch(
         new Request(`http://localhost${url}`, { method: "POST", body: "x" }),
         {},

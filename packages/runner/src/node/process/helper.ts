@@ -3,7 +3,7 @@
 // spare uid back. Its real system calls are built in the main-module entry below and nowhere else; runHelper has no
 // default for them, so importing this file starts nothing. Wire and guards: parseHelperLine, planKill in process/uid.ts.
 import { writeSync } from "node:fs";
-import { MAX_RANGE_SLOTS, parseSlotLine, planKill } from "../../process/uid.ts";
+import { MAX_PROCESSES, parseSlotLine, planKill } from "../../process/uid.ts";
 
 export type HelperSys = {
   getuid(): number;
@@ -33,8 +33,8 @@ function parseArgs(argv: readonly string[]): Args | undefined {
   const uidBase = Number(base);
   const slots = Number(count);
   const spare = uidBase + slots;
-  // The host bounds the range the same way, so the end-of-file sweep below runs at most MAX_RANGE_SLOTS kills.
-  if (spare > MAX_ID || slots > MAX_RANGE_SLOTS) return undefined;
+  // The host bounds the range the same way, so the end-of-file sweep below runs at most MAX_PROCESSES kills.
+  if (spare > MAX_ID || slots > MAX_PROCESSES) return undefined;
   return { uidBase, slots, spare };
 }
 

@@ -6,12 +6,12 @@ Write a plain JavaScript file with a function named `invoke`. The server runs it
 a fresh QuickJS sandbox on every call. There’s no build step for the file. You get a
 string as input and a few extra globals, including `obj` for the object at the URL.
 
-| If you want to…        | Use                                                         | Example                                                               |
-| ---------------------- | ----------------------------------------------------------- | --------------------------------------------------------------------- |
-| Answer a question      | A **function** called with GET                              | [Find games for five players](../README.md#try-it)                    |
-| Change something       | An **action** called with POST                              | [Remember the last game](getting-started.md#remember-what-you-played) |
-| Reuse another verb     | [`compose`](#compose-calling-another-verb) on the Node pool | [Give an agent a named input](agents.md#describe-the-question)        |
-| Set a status or header | An [HTTP verb](#http-verbs) on a host that enables them     | Return a `201` with a `Location`                                      |
+| If you want to…        | Use                                                     | Example                                                               |
+| ---------------------- | ------------------------------------------------------- | --------------------------------------------------------------------- |
+| Answer a question      | A **function** called with GET                          | [Find games for five players](../README.md#try-it)                    |
+| Change something       | An **action** called with POST                          | [Remember the last game](getting-started.md#remember-what-you-played) |
+| Reuse another verb     | [`compose`](#compose-calling-another-verb) on the pool  | [Give an agent a named input](agents.md#describe-the-question)        |
+| Set a status or header | An [HTTP verb](#http-verbs) on a host that enables them | Return a `201` with a `Location`                                      |
 
 For autocomplete and type checking, add the [editor declarations](../packages/core/README.md#editor-types-for-javascript-verbs)
 to your project. Upload JavaScript today. [Direct TypeScript uploads](https://github.com/restact/restact-js/issues/22)
@@ -39,18 +39,18 @@ or [Express](../examples/express-node/README.md#run). Once you’ve set `BASE` a
 `games/kites`. Create it, then upload the file from the same directory.
 
 ```sh
-curl -sS -X PUT "$BASE/v1/games/kites" -H "Authorization: Bearer $TOKEN" \
+curl -sS -X PUT "$BASE/act/games/kites" -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' --data '{"plays":0}'
-curl -sS "$BASE/v1/modules?verb=games/kites:tally&kind=action&exec=owner&produces=application/json" \
+curl -sS "$BASE/act/modules?verb=games/kites:tally&kind=action&exec=owner" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript' --data-binary @tally.js
 ```
 
 Call it twice and read the object.
 
 ```sh
-curl -sS -X POST -H "Authorization: Bearer $TOKEN" "$BASE/v1/games/kites:tally"
-curl -sS -X POST -H "Authorization: Bearer $TOKEN" "$BASE/v1/games/kites:tally"
-curl -sS "$BASE/v1/games/kites"
+curl -sS -X POST -H "Authorization: Bearer $TOKEN" "$BASE/act/games/kites:tally"
+curl -sS -X POST -H "Authorization: Bearer $TOKEN" "$BASE/act/games/kites:tally"
+curl -sS "$BASE/act/games/kites"
 ```
 
 The first call returns `{"plays":1}`, the second `{"plays":2}`. The final read also
@@ -68,7 +68,7 @@ Send the file as the request body. Use `Content-Type: text/javascript` or
 `application/javascript`. You can omit the charset or specify UTF-8. A missing type or
 a different charset gives `415`. If you include `lang`, it must also name a JavaScript
 type or the server returns `400`. To target both restact-js and restactd, send both
-`Content-Type` and `lang` on `POST /v1/modules`.
+`Content-Type` and `lang` on `POST /act/modules`.
 
 The bundled runner parses the file before storing it. A syntax error gives `422 invalid-source`
 with the parser’s message in `detail`. The previous version stays in place. A script over
@@ -97,21 +97,64 @@ function invoke(input) {
 }
 ```
 
-Keep the entry point synchronous. The runner doesn’t wait for promises. Store anything
-you need on the next call in object properties.
+An entry point may be `async`, or return a promise. The runner runs queued promise jobs inside the call, under the same
+tick cap and deadline, and answers the resolved value:
+
+```js
+async function invoke(input) {
+  obj.set("seen", "before");
+  await Promise.resolve();
+  obj.set("seen", "after");
+  return { ok: true };
+}
+```
+
+The caller gets `200` with `{"ok":true}`, and both writes land with the call. Code after an `await`, `.then`
+callbacks and `queueMicrotask` callbacks all run, and so do their writes and `log` calls. An async `handle` on an
+`http=true` verb applies its status, headers and body like a synchronous one. Work queued at the top level of the script
+runs before the entry point is called.
+
+The sandbox has no timers and no `fetch`, so nothing asynchronous arrives from outside the call. `await` only orders
+work within it.
+
+A promise that fails fails the call, as a throw does (see [Errors](#errors)):
+
+- An async entry point that throws, or one that returns a rejected promise, fails the call as the same throw would:
+  the rejection maps by the [Errors](#errors) table. An `Error` carrying `conflict` answers `409`, one carrying
+  `not-found` answers `404`, one carrying a code only the server may raise answers `422` `invalid-input`, and an
+  ordinary `Error` answers `422` `script-error`.
+- A rejection nobody handles fails the call even when `invoke` returns a value. A rejection handled before the queue
+  empties does not.
+- An entry promise that never settles answers `422` `script-error`, with the message "the entry point returned a
+  promise that never settled" for those who [may read it](#errors).
+- After a synchronous throw no queued job runs.
+- A rejection leaves the object unchanged, writes made before an `await` included.
+- A loop after an `await`, such as `await null; for (;;) {}`, ends `504` `timeout` like any loop.
 
 ## What a return value becomes
 
-| `invoke` returns                | The response body                                                                           |
-| ------------------------------- | ------------------------------------------------------------------------------------------- |
-| `undefined` or `null`           | empty                                                                                       |
-| a string                        | its UTF-8 bytes                                                                             |
-| a `Uint8Array` or `ArrayBuffer` | the raw bytes (a `Uint8Array` view sends only its own range)                                |
-| anything else                   | `JSON.stringify(value)`; a value with no JSON form, such as a function, gives an empty body |
+| `invoke` returns                | The response body                                                                                                               |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `undefined` or `null`           | empty                                                                                                                           |
+| a string                        | its UTF-8 bytes                                                                                                                 |
+| a `Uint8Array` or `ArrayBuffer` | the raw bytes (a `Uint8Array` view sends only its own range)                                                                    |
+| anything else                   | `JSON.stringify(value)`; a value with no JSON form, such as a function, gives an empty body; a promise gives its resolved value |
 
-The response type is the verb's `produces` type, or `application/octet-stream` when it declared none. Returning
-an object that looks like an error, such as `{error: "..."}`, is an ordinary `200`. To fail a call, throw (see
-[Errors](#errors)).
+The response type is the verb's `produces` type. A script verb deployed without `produces` declares
+`application/json`, and discovery, `meta` and the MCP verb listing show it. A redeploy without `produces` declares
+`application/json` again, whatever type the verb had. `PUT …:verb/code` keeps the declared type, and one that
+[overrides an inherited verb](../packages/core/README.md#verb-properties) keeps the inherited type.
+
+A returned string is sent as it is, not JSON-encoded, so a verb that returns text sets `produces=text/plain`. A verb
+that returns bytes sets its own type. A verb that returns nothing (`undefined` or `null`) sends an empty body under its
+declared type, which a JSON parser rejects, so return a value such as `{}` when a client parses the answer.
+
+A [component](../packages/core/README.md#webassembly-components), a
+[native verb](../packages/core/README.md#native-verbs) and a stored record without `produces` answer
+`application/octet-stream`.
+
+Returning an object that looks like an error, such as `{error: "..."}`, is an ordinary `200`. To fail a call, throw from
+the entry point or return a rejected promise (see [Errors](#errors)).
 
 ## Globals
 
@@ -178,13 +221,19 @@ A write refused by a property's ACL, or by a `final` property, ends the call wit
 catches it, so a verb cannot probe which properties it may write.
 
 Writes to the bound object are buffered and committed when `invoke` returns. A throw that ends the call discards
-them, and so does a refused commit, which becomes the call's answer. Reads see the call's own buffered writes.
-Writes to other paths, and every `setAtIf`, go to the store as each call is made. An HTTP verb buffers every write
-and refuses `setAtIf`.
+them, and so does a refused commit, which becomes the call's answer. `obj.get` and `obj.getAt` see the call's own
+buffered writes; `obj.query` and `obj.shape` read committed state. Writes to other paths, and every `setAtIf`, go to
+the store as each call is made. An HTTP verb buffers every write and refuses `setAtIf`.
 
 All of the writes need a store that can write and list children (`memoryStore()` and `@restact/store-sql` can).
 On a read-only store the reads work, `obj.shape()` answers empty lists and every write throws `forbidden`; see
 [Grant ceiling](../packages/core/README.md#grant-ceiling).
+
+A verb that needs no objects can be deployed with `object=deny`, and one that calls no other verb with
+`compose=deny`. `event=deny`, `llm=deny` and `webhook=deny` are accepted too, so one deploy request that denies
+everything the verb does not use works on this server and on any other. The deploy answer lists what the verb was
+granted in `imports`, and a later redeploy keeps a `deny` until it says `allow`; see
+[Grants and requirements](../packages/core/README.md#grants-and-requirements).
 
 #### Query
 
@@ -194,17 +243,37 @@ advertises `verb-object-query`. All options are optional:
 
 | Option       | Type           | Meaning                                                                                                                                                                  |
 | ------------ | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `prefix`     | string         | `""` or a prefix ending in `/`, such as `"notes/"`. Any other prefix gives an empty page.                                                                                |
+| `prefix`     | string         | `""` or a prefix ending in `/`, such as `"notes/"`. A malformed prefix ends the call with `422` `invalid-input`.                                                         |
 | `orderBy`    | string         | The property to order by.                                                                                                                                                |
 | `descending` | boolean        | Reverse the order.                                                                                                                                                       |
 | `limit`      | number         | Page size, 1 to 100. Leaving it out, or `0`, gives 100.                                                                                                                  |
 | `predicate`  | `{key, value}` | Keep only objects whose property `key` equals `value`. `value` is a string; for a property that is not text it is read as a JSON literal, so `"2"` matches the number 2. |
 | `cursor`     | object         | The `cursor` of the previous page.                                                                                                                                       |
 
+Write `"notes/"`, not `"notes"`. A prefix that does not end in `/`, or that no object path can begin with, ends the
+call with `422` `invalid-input`, and catching the error does not change the answer. A row's path with `/` added
+(`row.path + "/"`) is always a valid prefix, however long the path is; when nothing can be stored under it, the page is
+empty.
+
 The page is `{objects: [{path, properties, orderValue}], cursor}`, where `cursor` is `null` on the last page.
 A query ordered by a property that would examine more than 10,000 objects (`queryExaminedLimit`) ends the call
 with `501`; in path order it returns a short page with a `cursor` instead. See
 [Query](../packages/core/README.md#query) for the order rules.
+
+A query reads committed state, so its rows leave out what the call has written and not yet committed. Say this verb
+is bound to `notes/1`, whose `title` is `"Old"`, and gets the input `New`:
+
+```js
+function invoke(input) {
+  obj.set("title", input);
+  const page = obj.query({ prefix: "notes/" });
+  const row = page.objects.find((o) => o.path === obj.path());
+  return { stored: row?.properties.title, written: obj.get("title") };
+}
+```
+
+It returns `{"stored":"Old","written":"New"}`. Use `obj.get` or `obj.getAt` for a value the call has just written, or
+run the query in a later call.
 
 ### `compose`: calling another verb
 
@@ -217,9 +286,9 @@ undeclared route throws `not-declared`. A `function` can call only functions. Th
 call's deadline, is at most 8 calls deep and makes at most 16 calls from one frame; past either it throws
 `composition-cycle`.
 
-The core currently advertises `composition` only on the Node worker pool. Other runners
-reject the `calls` parameter and `compose` throws `unsupported-feature`. The Deno and Bun pools pass the driver tests, and
-[enabling composition there](https://github.com/restact/restact-js/issues/614) is under discussion.
+The core advertises `composition` on the pool of `@restact/runner/node`, on Node, Deno and Bun. Other runners
+reject the `calls` parameter and `compose` throws `unsupported-feature`. On Deno and Bun each frame of a tree holds a
+child process, so a tree costs memory (see [the pool's sizing](../packages/runner/README.md#the-pool-on-deno-and-bun)).
 See [composition](../packages/core/README.md#composition) for the full rules.
 
 ### `caller`: who is calling
@@ -262,13 +331,15 @@ function handle(input) {
   obj.setAt(`notes/${note.id}`, "title", note.title);
   return {
     status: 201,
-    headers: { location: `/restact/v1/notes/${note.id}` },
+    headers: { location: `/restact/act/notes/${note.id}` },
     body: { id: note.id },
   };
 }
 ```
 
 `status`, `headers` and `body` are each optional, and any other key fails the call with `invalid-verb-response`.
+`detail` is then "the verb returned a response the server cannot send", and the runner's message, which names the key, is
+in `restact_failure` for a caller who may replace the verb's code.
 `headers` maps names to string values; `content-type` sets the content type and the other names go through
 `setHeader`. `body` follows the [return value](#what-a-return-value-becomes) rules. An HTTP verb's writes commit
 only when its status is below 400.
@@ -290,24 +361,55 @@ without the verb itself needing to call a model.
 
 The [pinned QuickJS runner](../packages/runner/vendor/js_runner.json) provides standard
 JavaScript built-ins, `atob`, `btoa`, `performance`, `queueMicrotask` and the globals above.
+A `queueMicrotask` callback runs inside the call (see [The entry point](#the-entry-point)).
 There’s no module loader, so `import`, `export` and `require` won’t work. The sandbox has
 no `fetch`, timers, `process`, `Buffer`, `TextEncoder`, `TextDecoder`, `URL` or `crypto`.
 Avoid naming a top-level variable after a host global you need to use.
 
 ## Errors
 
-An uncaught exception fails the call. What the caller sees depends on what was thrown.
+An uncaught exception in an entry point fails the call, and so does a rejected promise it returns. What the caller sees depends on what was thrown.
 
 | Thrown                                                                             | Answer                                                     |
 | ---------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| An `Error` with no host code, such as `throw new Error("no title")`                | `422` `script-error`, with the message in `detail`         |
+| An `Error` with no host code, such as `throw new Error("no title")`                | `422` `script-error`, with a fixed `detail`                |
 | A host error the script did not catch, or rethrew unchanged                        | The host's code and status, such as `409` `property-final` |
 | An `Error` carrying `forbidden`, `not-found`, `conflict` or `invalid-input`        | That code, with `403`, `404`, `409` or `422`               |
 | An `Error` carrying any other lower-kebab-case code of at most 64 bytes            | `422` with that code                                       |
 | An `Error` carrying a code only the server may raise, such as `quota` or `timeout` | `422` `invalid-input`, with the code named in `detail`     |
 
-The message of a thrown error reaches the caller in `detail`, QuickJS source location included. Keep secrets out of
-error messages.
+A rejection answers exactly as the throw it stands for: an async entry point that throws, or a returned rejected promise,
+follows the table above, so an ordinary `Error` is `422` `script-error` and a host code keeps its status. An entry
+promise that never settles is `422` `script-error` too.
+
+For `script-error`, `detail` is "the verb's script failed" whatever was thrown. The thrown message and its line and
+column are in `restact_failure`, which only a caller who may replace the verb's code receives. See
+[when a verb fails while it runs](../packages/core/README.md#when-a-verb-fails-while-it-runs).
+
+To tell every caller why, throw an error with a code of your own. This action refuses an unknown title with `422`
+`no-such-game` and the detail "Pick a game on the shelf":
+
+```js
+function refusal(code, message) {
+  return new Error(`\u0001restact-host-error\u0001${code}\u0001${message}`);
+}
+
+function invoke(title) {
+  if (!obj.get("games").some((g) => g.title === title)) {
+    throw refusal("no-such-game", "Pick a game on the shelf");
+  }
+  obj.set("lastPlayed", title);
+  return { lastPlayed: title };
+}
+```
+
+That text is sent to whoever called the verb, so put nothing in it that the caller may not read.
+
+A site can also refuse what your verb answers or raises, by a rule it registers on its own server
+([site checks](../packages/core/README.md#site-checks)). The caller then gets `422` `result-refused`, with a `detail` that
+names neither the rule nor the value. The call's buffered writes are dropped, as for a throw. Writes that already went to
+the store, to other paths or through `setAtIf`, stay. A script that returns plain text must be deployed with
+`produces=text/plain`. The default type is JSON, and a checked address refuses an answer that is not JSON.
 
 ### Telling host errors apart
 
@@ -336,12 +438,10 @@ function invoke(input) {
 }
 ```
 
-Rethrowing the error you caught keeps its code and status. To raise a code of your own, throw an `Error` whose
-message has the same form:
+The example returns text, so deploy it with `produces=text/plain`.
 
-```js
-throw new Error("\u0001restact-host-error\u0001conflict\u0001that name is taken");
-```
+Rethrowing the error you caught keeps its code and status. A code of your own uses the same message form, as
+`refusal` does above.
 
 The codes a server attests, such as `unauthorized`, `quota`, `timeout` and `cpu-budget`, cannot be raised this
 way: the call is answered `422` `invalid-input` instead. The one exception is rethrowing, unchanged, an error an
@@ -371,9 +471,9 @@ With Alice’s object `alice/notes` already created and separate tokens in `ALIC
 
 ```sh
 curl -sS -X POST -H "Authorization: Bearer $ALICE" -H 'Content-Type: text/javascript' --data-binary @note.js \
-  "$BASE/v1/modules?verb=alice/notes:touch&kind=action&exec=public&runs_as=owner"
+  "$BASE/act/modules?verb=alice/notes:touch&kind=action&exec=public&runs_as=owner&produces=text/plain"
 curl -sS -X POST -H "Authorization: Bearer $BOB" -H 'Content-Type: application/json' --data '{"note":"hi"}' \
-  "$BASE/v1/alice/notes:touch"
+  "$BASE/act/alice/notes:touch"
 ```
 
 **Anyone, including an anonymous visitor, can now overwrite this message.** The server
@@ -383,18 +483,19 @@ See [Runs as owner](../packages/core/README.md#runs-as-owner) for restrictions a
 
 ## Limits
 
-| Limit       | Default                    | Set by                                                                                                                                 | When exceeded                                 |
-| ----------- | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
-| Wall clock  | 2 s                        | `wall_ms` at deploy, at most 30 s                                                                                                      | `504` `timeout`                               |
-| CPU         | 4,000,000 runner ticks     | `maxTicks` on the runner, lower only                                                                                                   | `429` `cpu-budget`, which `catch` cannot stop |
-| Heap        | 24 MiB                     | `mem_mb` at deploy, lower only, down to 1 MiB on a runner with a heap cap (the Node pool has one; elsewhere a value below 24 is `501`) | `507` `memory-limit`                          |
-| Input       | 12 MiB                     |                                                                                                                                        | `413` `payload-too-large`                     |
-| Source      | 256 KiB                    |                                                                                                                                        | `413` at deploy                               |
-| One object  | 1 MiB                      | `maxObjectBytes`                                                                                                                       | `413` `object-too-large`                      |
-| Composition | 8 deep, 16 calls per frame |                                                                                                                                        | `508` `composition-cycle`                     |
+| Limit       | Default                    | Set by                                                                                                                                 | When exceeded                                   |
+| ----------- | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| Wall clock  | 2 s                        | `wall_ms` at deploy, at most 30 s                                                                                                      | `504` `timeout`                                 |
+| CPU         | 4,000,000 runner ticks     | `maxTicks` on the runner, lower only                                                                                                   | `429` `cpu-budget`, which `catch` cannot stop   |
+| Heap        | 24 MiB                     | `mem_mb` at deploy, lower only, down to 1 MiB on a runner with a heap cap (the Node pool has one; elsewhere a value below 24 is `501`) | `507` `memory-limit`, which `catch` cannot stop |
+| Input       | 12 MiB                     |                                                                                                                                        | `413` `payload-too-large`                       |
+| Source      | 256 KiB                    |                                                                                                                                        | `413` at deploy                                 |
+| One object  | 1 MiB                      | `maxObjectBytes`                                                                                                                       | `413` `object-too-large`                        |
+| Composition | 8 deep, 16 calls per frame |                                                                                                                                        | `508` `composition-cycle`                       |
 
 A call also ends when its request runs out of time (45 s by default, `requestTimeoutMs`). A stack overflow ends
-the call with `memory-limit` too. The runner README lists built-ins that can run past their tick charge.
+the call with `507` `memory-limit` too, and `catch` cannot stop it either: the handler never runs.
+The runner README lists built-ins that can run past their tick charge.
 
 ## Differences from restactd
 
@@ -402,12 +503,12 @@ restact-js uses [restactd’s JavaScript runner](../packages/runner/README.md#pr
 When moving a script between hosts, check what each host makes available.
 
 - **Language.** restact-js takes the language from `Content-Type`; restactd takes it from `lang` on
-  `POST /v1/modules`.
+  `POST /act/modules`.
 - **Imports restact-js does not supply.** `publish`, `llm.complete`, `caller.invoker()` and `caller.actor()`
   (above). restact-js stores no binary values, so `obj.getBytes` and `obj.getBytesAt` answer `undefined`.
 - **`runs_as=owner`** is off by default: without `createCore({ runsAsOwner: true })` every verb runs as its caller and the
   parameter is `400`. See [Running as its owner](#running-as-its-owner).
-- **Optional parts.** Composition needs the Node pool, `caller` needs `createCore({identity})`, `obj.query` needs a
+- **Optional parts.** Composition needs the pool, `caller` needs `createCore({identity})`, `obj.query` needs a
   store with `scan`, HTTP verbs need `httpVerbs`, and writes need a writable store with `children`.
 - **Limits.** restactd meters verbs with WebAssembly fuel as well as ticks and has its own defaults; its
   [configuration](https://github.com/restact/restactd/blob/main/docs/configuration.md) lists them.

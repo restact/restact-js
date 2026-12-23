@@ -149,7 +149,7 @@ async function rig(
   const deploy = async (route: string, query: string, src: string) => {
     if (have.has(route)) return;
     await ensureAnchor(send, route);
-    const res = await send(`/v1/modules?verb=${encodeURIComponent(route)}&${query}`, {
+    const res = await send(`/act/modules?verb=${encodeURIComponent(route)}&${query}`, {
       method: "POST",
       headers: { "content-type": "text/javascript" },
       body: src,
@@ -235,14 +235,17 @@ const headOf = (head: string, name: string) =>
 // Objects the verbs write: ws/1 and ws/2 hold n and k; ws/10 and the parent ws exist; ws/1/a is absent. Reset per test.
 async function reset(r: Rig) {
   for (const p of ["ws", "ws/10"])
-    await call(r, "PUT", `/v1/${p}`, { ct: "application/json", body: "{}" });
+    await call(r, "PUT", `/act/${p}`, { ct: "application/json", body: "{}" });
   for (const p of ["ws/1", "ws/2"]) {
-    const res = await call(r, "PUT", `/v1/${p}`, { ct: "application/json", body: '{"n":1,"k":1}' });
+    const res = await call(r, "PUT", `/act/${p}`, {
+      ct: "application/json",
+      body: '{"n":1,"k":1}',
+    });
     assert.ok(res.status < 300, `seeding ${p}: ${res.status} ${res.text}`);
   }
-  await call(r, "DELETE", "/v1/ws/1/a");
+  await call(r, "DELETE", "/act/ws/1/a");
 }
-const state = async (r: Rig, p: string) => (await call(r, "GET", `/v1/${p}`)).text;
+const state = async (r: Rig, p: string) => (await call(r, "GET", `/act/${p}`)).text;
 
 // The writes a script verb can make, one per object function. Each writes target ws/1 and answers "ok".
 const ROWS = [
@@ -331,7 +334,7 @@ export function writeScopeSuite(a: Adapter) {
         await reset(r);
         const before = await state(r, "ws/1");
         const runs = r.st.runs;
-        const res = await call(r, "POST", `/v1/${w.route}`, { scope: scopeOf("zz/1") });
+        const res = await call(r, "POST", `/act/${w.route}`, { scope: scopeOf("zz/1") });
         assert.ok(r.st.runs > runs, "the verb reached the runner (the intercept fired)");
         await assertScopeRefused(
           new Response(res.text, { status: res.status, headers: res.headers }),
@@ -341,7 +344,7 @@ export function writeScopeSuite(a: Adapter) {
       });
       it(`${w.name}: inside the scope it writes, and the echo is on the answer`, async () => {
         await reset(r);
-        const res = await call(r, "POST", `/v1/${w.route}`, { scope: scopeOf("ws/1") });
+        const res = await call(r, "POST", `/act/${w.route}`, { scope: scopeOf("ws/1") });
         assert.equal(res.status, 200, res.text);
         assert.equal(res.headers.get(HDR), scopeOf("ws/1"));
         assert.ok(w.done(await state(r, "ws/1")), "the write landed");
@@ -349,7 +352,7 @@ export function writeScopeSuite(a: Adapter) {
       it(`${w.name}: the scope none refuses it (P l.1783)`, async () => {
         await reset(r);
         const before = await state(r, "ws/1");
-        const res = await call(r, "POST", `/v1/${w.route}`, { scope: "none" });
+        const res = await call(r, "POST", `/act/${w.route}`, { scope: "none" });
         await assertScopeRefused(
           new Response(res.text, { status: res.status, headers: res.headers }),
           "none",
@@ -360,10 +363,10 @@ export function writeScopeSuite(a: Adapter) {
 
     it("the segment boundary: ws/1 holds ws/1/a, and refuses ws/10 and the parent ws (P l.1780-1782)", async () => {
       await reset(r);
-      const inside = await call(r, "POST", "/v1/a:wasset", { scope: scopeOf("ws/1") });
+      const inside = await call(r, "POST", "/act/a:wasset", { scope: scopeOf("ws/1") });
       assert.equal(inside.status, 200, inside.text);
       for (const route of ["a:wten", "a:wparent"]) {
-        const res = await call(r, "POST", `/v1/${route}`, { scope: scopeOf("ws/1") });
+        const res = await call(r, "POST", `/act/${route}`, { scope: scopeOf("ws/1") });
         await assertScopeRefused(
           new Response(res.text, { status: res.status, headers: res.headers }),
           scopeOf("ws/1"),
@@ -372,7 +375,7 @@ export function writeScopeSuite(a: Adapter) {
     });
 
     it("a function GET under a scope carries the echo and Vary (P l.1843-1844)", async () => {
-      const res = await call(r, "GET", "/v1/a:fn", { scope: scopeOf("ws/1") });
+      const res = await call(r, "GET", "/act/a:fn", { scope: scopeOf("ws/1") });
       assert.equal(res.status, 200, res.text);
       assert.equal(res.headers.get(HDR), scopeOf("ws/1"));
       assert.ok(vary(res).includes(HDR), res.headers.get("vary") ?? "");
@@ -386,13 +389,13 @@ export function writeScopeSuite(a: Adapter) {
         await reset(r);
         const before = await state(r, "ws/1");
         const opts = { ct: "application/json", body: '{"n":9}' };
-        const out = await call(r, method, "/v1/ws/1", { ...opts, scope: scopeOf("zz/1") });
+        const out = await call(r, method, "/act/ws/1", { ...opts, scope: scopeOf("zz/1") });
         await assertScopeRefused(
           new Response(out.text, { status: out.status, headers: out.headers }),
           scopeOf("zz/1"),
         );
         assert.equal(await state(r, "ws/1"), before, "unchanged");
-        const inn = await call(r, method, "/v1/ws/1", { ...opts, scope: scopeOf("ws/1") });
+        const inn = await call(r, method, "/act/ws/1", { ...opts, scope: scopeOf("ws/1") });
         assert.ok(inn.status < 300, `${inn.status} ${inn.text}`);
         assert.equal(inn.headers.get(HDR), scopeOf("ws/1"));
         assert.notEqual(await state(r, "ws/1"), before, "changed");
@@ -403,22 +406,25 @@ export function writeScopeSuite(a: Adapter) {
       await reset(r);
       const s = scopeOf("ws/1");
       const cases: [string, Got][] = [
-        ["verb answer", await call(r, "POST", "/v1/a:rand", { scope: s })],
-        ["object GET", await call(r, "GET", "/v1/ws/1", { scope: s })],
+        ["verb answer", await call(r, "POST", "/act/a:rand", { scope: s })],
+        ["object GET", await call(r, "GET", "/act/ws/1", { scope: s })],
         [
           "object PUT",
-          await call(r, "PUT", "/v1/ws/1", { scope: s, ct: "application/json", body: '{"n":3}' }),
+          await call(r, "PUT", "/act/ws/1", { scope: s, ct: "application/json", body: '{"n":3}' }),
         ],
-        ["404", await call(r, "POST", "/v1/a:nope", { scope: s })],
-        ["403", await call(r, "PUT", "/v1/ws/2", { scope: s, ct: "application/json", body: "{}" })],
+        ["404", await call(r, "POST", "/act/a:nope", { scope: s })],
+        [
+          "403",
+          await call(r, "PUT", "/act/ws/2", { scope: s, ct: "application/json", body: "{}" }),
+        ],
       ];
       assert.equal(cases[3]?.[1].status, 404);
       assert.equal(cases[4]?.[1].status, 403);
       for (const [what, g] of cases) assert.equal(g.headers.get(HDR), s, what);
       for (const [what, g] of [
-        ["verb answer", await call(r, "POST", "/v1/a:rand")],
-        ["object GET", await call(r, "GET", "/v1/ws/1")],
-        ["404", await call(r, "POST", "/v1/a:nope")],
+        ["verb answer", await call(r, "POST", "/act/a:rand")],
+        ["object GET", await call(r, "GET", "/act/ws/1")],
+        ["404", await call(r, "POST", "/act/a:nope")],
       ] as const) {
         assert.equal(g.headers.get(HDR), null, `no field on an unscoped ${what}`);
         assert.ok(!vary(g).includes(HDR), `no Vary entry on an unscoped ${what}`);
@@ -426,7 +432,7 @@ export function writeScopeSuite(a: Adapter) {
     });
 
     it("two field lines arrive joined and echo as one list (P l.1775-1783)", async () => {
-      const res = await rawGet(r.srv.port, "/v1/ws/1", [
+      const res = await rawGet(r.srv.port, "/act/ws/1", [
         `${HDR}: "a"`,
         `${HDR}: "b"`,
         "X-Sub: alice",
@@ -436,10 +442,10 @@ export function writeScopeSuite(a: Adapter) {
     });
 
     it("an empty field line beside a valid one is 400, and a raw byte 0x80 in the value is 400 (P l.1785)", async () => {
-      const empty = await rawGet(r.srv.port, "/v1/ws/1", [`${HDR}:`, `${HDR}: "a"`]);
+      const empty = await rawGet(r.srv.port, "/act/ws/1", [`${HDR}:`, `${HDR}: "a"`]);
       assert.equal(empty.status, 400, empty.body);
       assert.equal(headOf(empty.head, HDR), null);
-      const high = await rawGet(r.srv.port, "/v1/ws/1", [`${HDR}: "a\x80"`]);
+      const high = await rawGet(r.srv.port, "/act/ws/1", [`${HDR}: "a\x80"`]);
       assert.equal(high.status, 400, high.body);
     });
   });
@@ -479,20 +485,20 @@ export function writeScopeSuite(a: Adapter) {
       await reset(r);
       const before = await state(r, "ws/2");
       const runs = r.st.runs;
-      const res = await call(r, "POST", "/v1/a:rootout", { scope: scopeOf("ws/1") });
+      const res = await call(r, "POST", "/act/a:rootout", { scope: scopeOf("ws/1") });
       assert.ok(r.st.runs >= runs + 2, "the root and the leaf ran (the intercept fired)");
       assert.ok(/forbidden/.test(res.text), res.text);
       assert.equal(await state(r, "ws/2"), before);
     });
     it("the same call unscoped succeeds, scoped it is 403 with the scope detail and the echo (none l.1783)", async () => {
       await reset(r);
-      const open = await call(r, "POST", "/v1/a:rootraw");
+      const open = await call(r, "POST", "/act/a:rootraw");
       assert.equal(open.status, 200, open.text);
       assert.equal(open.headers.get(HDR), null, "the unscoped control has no echo");
       await reset(r);
       const before = await state(r, "ws/2");
       const runs = r.st.runs;
-      const res = await call(r, "POST", "/v1/a:rootraw", { scope: scopeOf("ws/1") });
+      const res = await call(r, "POST", "/act/a:rootraw", { scope: scopeOf("ws/1") });
       assert.ok(r.st.runs >= runs + 2, "the root and the leaf ran (the intercept fired)");
       assert.equal(res.status, 403, res.text);
       assert.equal(problem(res).detail, SCOPE403);
@@ -505,7 +511,7 @@ export function writeScopeSuite(a: Adapter) {
     });
     it("the leaf writes inside: written", async () => {
       await reset(r);
-      const res = await call(r, "POST", "/v1/a:rootin", { scope: scopeOf("ws/1") });
+      const res = await call(r, "POST", "/act/a:rootin", { scope: scopeOf("ws/1") });
       assert.equal(res.status, 200, res.text);
       assert.equal(res.text, "ok");
       assert.match(await state(r, "ws/1"), /"n":\s*2/);
@@ -521,7 +527,7 @@ export function writeScopeSuite(a: Adapter) {
         const send = (path: string, init?: RequestInit) =>
           r.send(path, { ...init, headers: { ...(init?.headers as object), "x-sub": sub } });
         await ensureAnchor(send, route);
-        const res = await send(`/v1/modules?verb=${encodeURIComponent(route)}&${query}`, {
+        const res = await send(`/act/modules?verb=${encodeURIComponent(route)}&${query}`, {
           method: "POST",
           headers: { "content-type": "text/javascript" },
           body: src,
@@ -543,7 +549,7 @@ export function writeScopeSuite(a: Adapter) {
           'function invoke(i) { obj.setAt("ws/2", "n", 2); return "ok"; }',
         );
         await deployAs("bob", "b:child", OWN, 'function invoke(i) { return "child-ran"; }');
-        // Composition is advertised on the Node pool only, so a declared call edge deploys there.
+        // Of the two drivers only the pool composes, so only there does a declared call edge deploy (ADR 0010 section 7).
         if (driver === "pool") {
           await deployAs(
             "alice",
@@ -565,7 +571,7 @@ export function writeScopeSuite(a: Adapter) {
         await reset(r);
         const before = await state(r, "ws/1");
         const runs = r.st.runs;
-        const res = await call(r, "POST", "/v1/ws/1:oset", { scope: scopeOf("ws/1"), sub: "bob" });
+        const res = await call(r, "POST", "/act/ws/1:oset", { scope: scopeOf("ws/1"), sub: "bob" });
         assert.equal(res.status, 403, res.text);
         assert.equal(problem(res).restact_code, "forbidden");
         assert.equal(
@@ -579,7 +585,7 @@ export function writeScopeSuite(a: Adapter) {
       it("an anonymous scoped call is refused the same way", async () => {
         await reset(r);
         const runs = r.st.runs;
-        const res = await call(r, "POST", "/v1/ws/1:oset", { scope: scopeOf("ws/1"), sub: "-" });
+        const res = await call(r, "POST", "/act/ws/1:oset", { scope: scopeOf("ws/1"), sub: "-" });
         assert.equal(res.status, 403, res.text);
         assert.equal(
           problem(res).detail,
@@ -590,18 +596,18 @@ export function writeScopeSuite(a: Adapter) {
       it("control: bob's unscoped call runs and writes what only alice may write", async () => {
         await reset(r);
         const runs = r.st.runs;
-        const res = await call(r, "POST", "/v1/ws/1:oset", { sub: "bob" });
+        const res = await call(r, "POST", "/act/ws/1:oset", { sub: "bob" });
         assert.equal(res.status, 200, res.text);
         assert.ok(r.st.runs > runs, "the verb ran (the intercept fired)");
         assert.match(await state(r, "ws/1"), /"n":\s*2/);
       });
       it("alice's scoped call of her own verb writes inside the scope and is forbidden outside it", async () => {
         await reset(r);
-        const inside = await call(r, "POST", "/v1/ws/1:oset", { scope: scopeOf("ws/1") });
+        const inside = await call(r, "POST", "/act/ws/1:oset", { scope: scopeOf("ws/1") });
         assert.equal(inside.status, 200, inside.text);
         assert.match(await state(r, "ws/1"), /"n":\s*2/);
         const before = await state(r, "ws/2");
-        const outside = await call(r, "POST", "/v1/a:oout", { scope: scopeOf("ws/1") });
+        const outside = await call(r, "POST", "/act/a:oout", { scope: scopeOf("ws/1") });
         assert.ok(r.st.runs > 0);
         await assertScopeRefused(
           new Response(outside.text, { status: outside.status, headers: outside.headers }),
@@ -612,14 +618,14 @@ export function writeScopeSuite(a: Adapter) {
       if (driver === "pool") {
         it("a composed child of another owner under a scope is the parent's forbidden error, and the parent catches it", async () => {
           const runs = r.st.runs;
-          const res = await call(r, "POST", "/v1/a:oroot", { scope: scopeOf("ws/1") });
+          const res = await call(r, "POST", "/act/a:oroot", { scope: scopeOf("ws/1") });
           assert.equal(r.st.runs, runs + 1, "only the parent reached the runner");
           assert.equal(res.status, 200, res.text);
           assert.match(res.text, /^ERR:.*forbidden|^ERR:.*write scope/s);
           assert.ok(!res.text.includes("child-ran"));
         });
         it("uncaught, it is the root's 403 with the fixed detail and the echo", async () => {
-          const res = await call(r, "POST", "/v1/a:oraw", { scope: scopeOf("ws/1") });
+          const res = await call(r, "POST", "/act/a:oraw", { scope: scopeOf("ws/1") });
           assert.equal(res.status, 403, res.text);
           assert.equal(
             problem(res).detail,
@@ -628,7 +634,7 @@ export function writeScopeSuite(a: Adapter) {
           assert.equal(res.headers.get(HDR), scopeOf("ws/1"));
         });
         it("control: without the scope the child runs", async () => {
-          const res = await call(r, "POST", "/v1/a:oraw");
+          const res = await call(r, "POST", "/act/a:oraw");
           assert.equal(res.status, 200, res.text);
           assert.equal(res.text, "child-ran");
         });
@@ -642,7 +648,7 @@ export function writeScopeSuite(a: Adapter) {
         const r = await rig(a, { varyOrigin: true });
         try {
           await reset(r);
-          const res = await call(r, "GET", "/v1/ws/1", { scope: scopeOf("ws/1") });
+          const res = await call(r, "GET", "/act/ws/1", { scope: scopeOf("ws/1") });
           assert.equal(res.status, 200, res.text);
           assert.ok(
             vary(res).includes("origin"),
@@ -675,10 +681,10 @@ export function writeScopeSuite(a: Adapter) {
 
     it("an unscoped result under the cap is stored and replayed", async () => {
       const k = key();
-      const first = await call(r, "POST", "/v1/a:rand", { key: k });
+      const first = await call(r, "POST", "/act/a:rand", { key: k });
       assert.equal(first.status, 200, first.text);
       const runs = r.st.runs;
-      const again = await call(r, "POST", "/v1/a:rand", { key: k });
+      const again = await call(r, "POST", "/act/a:rand", { key: k });
       assert.equal(again.text, first.text, "a replay");
       assert.equal(r.st.runs, runs, "the verb did not run again");
     });
@@ -686,13 +692,13 @@ export function writeScopeSuite(a: Adapter) {
     it("the same result with a wide scope is answered whole, not stored, and its key is free again", async () => {
       const k = key();
       const accepts = rec.accepts.length;
-      const first = await call(r, "POST", "/v1/a:rand", { key: k, scope: wide });
+      const first = await call(r, "POST", "/act/a:rand", { key: k, scope: wide });
       assert.equal(first.status, 200, first.text);
       assert.equal(first.headers.get(HDR), wide, "the original echoed its scope");
       assert.ok(vary(first).includes(HDR), first.headers.get("vary") ?? "");
       assert.equal(rec.accepts.length, accepts, "nothing was stored");
       const runs = r.st.runs;
-      const again = await call(r, "POST", "/v1/a:rand", { key: k, scope: wide });
+      const again = await call(r, "POST", "/act/a:rand", { key: k, scope: wide });
       assert.equal(again.status, 200, again.text);
       assert.notEqual(again.text, first.text, "a fresh run, not a replay");
       assert.equal(r.st.runs, runs + 1, "the key was released, so the verb ran again");
@@ -721,12 +727,12 @@ export function writeScopeSuite(a: Adapter) {
     it("a scoped original and an unscoped repeat: the repeat replays the field and Vary, and the verb ran once", async () => {
       const k = key();
       const s = scopeOf("ws/1");
-      const first = await call(r, "POST", "/v1/a:rand", { key: k, scope: s });
+      const first = await call(r, "POST", "/act/a:rand", { key: k, scope: s });
       assert.equal(first.status, 200, first.text);
       assert.equal(first.headers.get(HDR), s, "the premise: the original echoed");
       const runs = r.st.runs;
       assert.ok(rec.claims.length >= 1, "the key was claimed (the intercept fired)");
-      const again = await call(r, "POST", "/v1/a:rand", { key: k });
+      const again = await call(r, "POST", "/act/a:rand", { key: k });
       assert.equal(again.text, first.text, "a replay");
       assert.equal(again.headers.get(HDR), s);
       assert.ok(vary(again).includes(HDR), again.headers.get("vary") ?? "");
@@ -735,10 +741,10 @@ export function writeScopeSuite(a: Adapter) {
 
     it("an unscoped original and a scoped repeat: the replay has no field and no Vary entry, and the verb ran once", async () => {
       const k = key();
-      const first = await call(r, "POST", "/v1/a:rand", { key: k });
+      const first = await call(r, "POST", "/act/a:rand", { key: k });
       assert.equal(first.status, 200, first.text);
       const runs = r.st.runs;
-      const again = await call(r, "POST", "/v1/a:rand", { key: k, scope: scopeOf("ws/1") });
+      const again = await call(r, "POST", "/act/a:rand", { key: k, scope: scopeOf("ws/1") });
       assert.equal(again.text, first.text, "a replay, not a 422");
       assert.equal(again.headers.get(HDR), null, "the repeat's own field is never echoed");
       assert.ok(!vary(again).includes(HDR), again.headers.get("vary") ?? "");
@@ -747,9 +753,9 @@ export function writeScopeSuite(a: Adapter) {
 
     it("a differently scoped repeat gets the original's field", async () => {
       const k = key();
-      const first = await call(r, "POST", "/v1/a:rand", { key: k, scope: scopeOf("ws/1") });
+      const first = await call(r, "POST", "/act/a:rand", { key: k, scope: scopeOf("ws/1") });
       const runs = r.st.runs;
-      const again = await call(r, "POST", "/v1/a:rand", { key: k, scope: scopeOf("zz/9") });
+      const again = await call(r, "POST", "/act/a:rand", { key: k, scope: scopeOf("zz/9") });
       assert.equal(again.text, first.text, "a replay");
       assert.equal(again.headers.get(HDR), scopeOf("ws/1"));
       assert.equal(r.st.runs, runs, "the repeat did not run the verb");
@@ -761,13 +767,13 @@ export function writeScopeSuite(a: Adapter) {
       const k = key();
       const claims = rec.claims.length;
       const runs = r.st.runs;
-      const bad = await call(r, "POST", "/v1/a:rand", { key: k, scope: "ws/1" });
+      const bad = await call(r, "POST", "/act/a:rand", { key: k, scope: "ws/1" });
       assert.equal(bad.status, 400, bad.text);
       assert.equal(problem(bad).restact_code, "invalid-input");
       assert.equal(bad.headers.get(HDR), null);
       assert.equal(rec.claims.length, claims, "nothing was claimed");
       assert.equal(r.st.runs, runs, "nothing ran");
-      const ok = await call(r, "POST", "/v1/a:rand", { key: k, scope: scopeOf("ws/1") });
+      const ok = await call(r, "POST", "/act/a:rand", { key: k, scope: scopeOf("ws/1") });
       assert.equal(ok.status, 200, ok.text);
       assert.equal(r.st.runs, runs + 1, "the same key was free");
     });
@@ -775,7 +781,7 @@ export function writeScopeSuite(a: Adapter) {
     it("the stored record holds the field exactly when the original was scoped", async () => {
       const s = scopeOf("ws/1", "ws/2");
       const scopedKey = key();
-      await call(r, "POST", "/v1/a:rand", { key: scopedKey, scope: s });
+      await call(r, "POST", "/act/a:rand", { key: scopedKey, scope: s });
       const held = lastRecord();
       assert.deepEqual(hasField(held), [s], "the field as the client saw it");
       assert.ok(
@@ -783,7 +789,7 @@ export function writeScopeSuite(a: Adapter) {
         "and the Vary entry",
       );
       const accepted = rec.accepts.length;
-      await call(r, "POST", "/v1/a:rand", { key: key() });
+      await call(r, "POST", "/act/a:rand", { key: key() });
       assert.equal(
         rec.accepts.length,
         accepted + 1,
@@ -801,10 +807,10 @@ export function writeScopeSuite(a: Adapter) {
       const k = key();
       const open = r.hold();
       const before = r.st.runs;
-      const first = call(r, "POST", "/v1/a:rand", { key: k, scope: scopeOf("ws/1") });
+      const first = call(r, "POST", "/act/a:rand", { key: k, scope: scopeOf("ws/1") });
       try {
         await r.entered(before + 1);
-        const dup = await call(r, "POST", "/v1/a:rand", { key: k, scope: scopeOf("zz/9") });
+        const dup = await call(r, "POST", "/act/a:rand", { key: k, scope: scopeOf("zz/9") });
         assert.equal(dup.status, 409, dup.text);
         assert.equal(dup.headers.get(HDR), scopeOf("zz/9"), "a new answer to the current request");
       } finally {
@@ -815,9 +821,9 @@ export function writeScopeSuite(a: Adapter) {
 
     it("a 422 to a scoped repeat with a different body carries the repeat's scope (echo l.1839-1842, Vary l.1843-1844)", async () => {
       const k = key();
-      const first = await call(r, "POST", "/v1/a:rand", { key: k, body: "one" });
+      const first = await call(r, "POST", "/act/a:rand", { key: k, body: "one" });
       assert.equal(first.status, 200, first.text);
-      const bad = await call(r, "POST", "/v1/a:rand", {
+      const bad = await call(r, "POST", "/act/a:rand", {
         key: k,
         body: "two",
         scope: scopeOf("zz/9"),
@@ -844,7 +850,7 @@ export function writeScopeSuite(a: Adapter) {
 
     it("the unavailable answer echoes the scope and varies on it", async () => {
       const runs = r.st.runs;
-      const res = await call(r, "POST", "/v1/a:rand", { key: key(), scope: scopeOf("ws/1") });
+      const res = await call(r, "POST", "/act/a:rand", { key: key(), scope: scopeOf("ws/1") });
       assert.ok(rec.claims.length >= 1, "the claim was attempted (the intercept fired)");
       assert.equal(res.status, 503, res.text);
       assert.equal(res.headers.get(HDR), scopeOf("ws/1"));

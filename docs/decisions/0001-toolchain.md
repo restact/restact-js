@@ -58,7 +58,7 @@ Packages, build and tests:
   same way, and `useNodejsImportProtocol` rejects bare `fs`-style imports.
 - @types/node 22.19.0, a development dependency held at the Node 22 major to match `engines`; Dependabot ignores
   its major bumps.
-- @bytecodealliance/jco 1.41.0 as a build-only devDependency. It transpiles `js_runner.wasm` at build, and `prepack`
+- @bytecodealliance/jco 1.44.0 as a build-only devDependency. It transpiles `js_runner.wasm` at build, and `prepack`
   transpiles only when `gen/` is stale; the output ships in `gen/` and jco never reaches a user's install. ADR 0002 covers how that output
   is pinned and checked.
 - workerd 1.20261029.1, a devDependency of `packages/runner`, pinned exactly and used by the runner's and the core's workerd smokes.
@@ -80,7 +80,8 @@ hosted minutes are not billed. The org has no self-hosted runner set for it. The
 need a runner with more than one shared CPU, which a hosted runner on a public repository gives (4 vCPUs).
 
 `.github/workflows/slow.yml` runs the runner's `RESTACT_SLOW` interrupt test on `ubuntu-26.04`, outside pull request CI:
-when the pinned runner or the test changes on main, weekly, and on demand.
+when the pinned runner or the test changes on main, weekly, and on demand. Its `conformance-pin` job, weekly and on
+demand only, fails when the conformance pin is stale (ADR 0008, amendment line of 2026-12-22).
 
 The label is pinned because the process executor's tests depend on the image: its AppArmor user-namespace setting
 and the busybox and bubblewrap it serves (ADR 0024). A move to the next image is one PR that changes the label and
@@ -201,9 +202,13 @@ Accepted by Nathan Byrd 2026-12-05 (ruling R33: the `RESTACT_UID` gate and a CI 
 repo's current pin, `ubuntu-26.04`). A `uid` job joins the heavy jobs, from slice 6c of ADR 0024.
 
 - It runs on `ubuntu-26.04` and needs `classify`, as the other heavy jobs do. Its tests start slot processes under other
-  uids by `setpriv`, which needs uid 0 with four capabilities, so it runs them under `sudo` as root of the runner's
-  disposable VM, in copies of the workspace and of Node that root owns, with `GITHUB_ACTIONS=true` passed on the `sudo env` line.
+  uids by `setpriv`, which needs a host with four capabilities (ADR 0024 section 7), so it runs them under `sudo` as
+  root of the runner's disposable VM, in copies of the workspace and of Node that root owns, with `GITHUB_ACTIONS=true`
+  passed on the `sudo env` line.
   The five process-executor test files run in one step bounded by `systemd-run --scope` (512 tasks, 4 GiB, no swap) and
-  `timeout`; the proof's live tests, which reach about 2 GiB resident, run in a second step of their own.
+  `timeout`; the proof's live tests, which reach about 2 GiB resident, run in a second step of their own. The same five
+  files run a second time as a non-root host (uid and gid 299000, started by `setpriv` with the four capabilities
+  inheritable and ambient and the bounding set cut to them; ADR 0024 section 7, issue #671), and the whole proof
+  (6c.R17) runs as that host in a step after it. The non-root steps first ran green on #686, 2026-12-15.
 - It is a required check from 2026-12-15 (Nathan, after its first green run on #656): the required checks are `ci`,
   `test-node24`, `conformance`, `lint` and `uid`.

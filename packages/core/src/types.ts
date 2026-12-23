@@ -91,6 +91,9 @@ export type ArtifactHash = { pin: string; sha256: string };
 export type VerbRecord = VerbHeader & {
   lang: string;
   code: Uint8Array;
+  // ADR 0043: the owner each callGraph edge reached at the last save, by edge key. Typed unknown (a foreign record may
+  // carry anything); a missing or malformed one pins no one.
+  callOwners?: unknown;
   // application/wasm only, oldest first; at most one entry per pin.
   artifactHashes?: readonly ArtifactHash[];
 };
@@ -232,6 +235,50 @@ export type Principal = Readonly<{
   scopes: readonly string[];
   claims: ReadonlyMap<string, string>;
 }>;
+// ADR 0049: the kinds a check may skip, what a hook is given and the two registrations.
+export type SiteCheckKind = "errors" | "objects" | "listings" | "responses" | "actions" | "events";
+export type SiteResult = {
+  readonly kind: "function" | "error";
+  // The called route, not the definition that answered it.
+  readonly route: string;
+  // A copy of the request's principal, whatever the verb or a parent ran as.
+  readonly caller: Principal;
+  readonly signal: AbortSignal;
+  // This hook's own copy.
+  readonly bytes: Uint8Array;
+  readonly mediaType: string;
+  // Decoded JSON strings and member names, or the text; null where the bytes are not UTF-8 text.
+  readonly strings: readonly string[] | null;
+  // Frozen; present for a JSON type.
+  readonly value?: unknown;
+  readonly code?: string;
+  readonly message?: string;
+};
+export type SitePrepareCall = {
+  readonly route: string;
+  readonly caller: Principal;
+  readonly signal: AbortSignal;
+  read(ref: { path: string; member: string; owner: string }): Promise<unknown>;
+};
+export type SitePreparation = {
+  accept(value: unknown): boolean;
+  input?: unknown;
+  maxBytes?: number;
+} | null;
+type SiteScope = { route: string; under?: never } | { under: string; route?: never };
+export type SiteCheck =
+  | (SiteScope & {
+      check: (result: SiteResult) => boolean;
+      skip?: readonly SiteCheckKind[];
+      prepare?: never;
+    })
+  | {
+      route: string;
+      prepare: (call: SitePrepareCall) => SitePreparation | Promise<SitePreparation>;
+      under?: never;
+      check?: never;
+      skip?: never;
+    };
 export interface PrincipalProvider<H = unknown> {
   authenticate(
     request: Request,
@@ -322,7 +369,14 @@ export type NativeContext = {
 };
 export type InvokeResult =
   | { ok: true; output: Uint8Array; contentType: string; status?: number }
-  | { ok: false; status: number; code: string; detail?: string };
+  | {
+      ok: false;
+      status: number;
+      code: string;
+      detail?: string;
+      // The runtime's message, only for a principal who may replace the failed verb's code (ADR 0045).
+      failure?: { message: string; source?: { name: string }; line?: number; column?: number };
+    };
 
 // What a driver reports for a failed call. `retryAfterMs` is the driver's own remaining backoff on a refusal it minted;
 // the core reads it only from a minted `unavailable`.
@@ -383,7 +437,8 @@ export type VerbRunner = {
   readonly fuelClamp?: boolean;
   // Why a driver holds back `preempts`; the refusal appends it (ADR 0019).
   readonly preemptsReason?: string;
-  // `false` withholds composition from a runner that has both, as the pool over child processes does (ADR 0010 section 7).
+  // `false` withholds composition from a runner that has both. The shipped pool reports `true` on every runtime
+  // (ADR 0010, amendment of 2026-12-15).
   readonly composes?: boolean;
   // ADR 0011 section 2: the runner carries the `request` and `response` interfaces and frame mode 0x03.
   readonly httpFrames?: boolean;
@@ -470,12 +525,14 @@ export type CoreOptions<H = unknown> = {
   // The host asserts that every verb the VerbStore can return, and everyone policy lets deploy, is trusted, so a
   // runner that cannot preempt is accepted (ADR 0019). Default false.
   trustedVerbs?: boolean;
+  // The embedding site's rules on what a covered address returns (ADR 0049). Read once by createCore.
+  siteChecks?: readonly SiteCheck[];
   // Host-registered verbs (ADR 0040). They still need a `runner`: uploaded verbs run on it.
   nativeVerbs?: readonly NativeVerb[];
   artifacts?: ArtifactStore;
   principal: PrincipalProvider<H>;
   hosts?: readonly string[];
-  // Origins whose unsafe cross-origin requests are allowed; empty by default.
+  // Origins whose unsafe cross-origin requests are allowed, and the only ones `Core.cors` names; empty by default.
   origins?: readonly string[];
   log?: VerbLog;
   // Cap in bytes on one object's data, a verb's code or a policy body (the request body); larger is 413. Default 1 MiB.
@@ -545,7 +602,19 @@ export type CoreOptions<H = unknown> = {
   // `verbs` and `verbBytes` need `VerbStore.usage`.
   ownerQuota?: { objects?: number; objectBytes?: number; verbs?: number; verbBytes?: number };
 };
+// What an application needs to allow cross-origin calls (ADR 0048). `fetch` sends none of it.
+export interface CoreCors {
+  readonly origins: readonly string[]; // the `origins` option
+  readonly allowMethods: readonly string[];
+  // The CORS Header Fields registry rows that bind the advertised features.
+  readonly allowHeaders: readonly string[];
+  readonly exposeHeaders: readonly string[];
+  // The 204 for a preflight from a listed origin under an accepted Host; null for any other request, which goes on to
+  // `fetch`.
+  readonly preflight: (request: Request) => Response | null;
+}
 export interface Core<H = unknown> {
+  readonly cors: CoreCors;
   // `target` is the raw request-target before URL parsing (ADR 0004), or null where the runtime only hands over a
   // parsed Request. Required, so every caller decides: a parsed Request has lost its dot segments and any `\`.
   fetch(request: Request, host: H, target: string | null): Promise<Response>;

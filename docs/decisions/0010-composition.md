@@ -10,10 +10,16 @@ Amended by ADR 0025 (2026-11-25): section 6's synchronous compose import is no l
 
 Amended by ADR 0022 (2026-11-25): section 3's tree deadline is never later than the request's.
 
+Amended by ADR 0025 section 5 (2026-12-19, #729): section 7's `compose=allow` is `400` naming `compose` on a host that grants no compose, and an omitted flag still deploys there.
+
 Amended 2026-11-29 for #15 (accepted by Nathan): sections 6 and 7 where the in-process driver has JSPI; composition stays
 unadvertised in process. See the amendment before Tests.
 
 Amended 2026-11-30 by ADR 0028: section 7 lists `rest-act:plugin/identity` while the `identity` option is configured.
+
+Amended 2026-12-15 for #614 (Nathan Byrd): the pool on Deno and Bun advertises composition, so the Node-only ruling of
+2026-11-10 in "Rulings in force", section 7's `composes: false` over child processes and the Runtimes section no longer
+hold. See the amendment before Tests.
 
 Amended by [ADR 0038](0038-runs-as-owner.md) (2026-12-13), for #503: with `runsAsOwner` on, `runs-as-owner` is
 advertised and a composed child that runs as its owner switches to it (ADR 0038 section 6). The notes that
@@ -27,6 +33,13 @@ Amended by [ADR 0023](0023-executor-family.md) (2026-12-13), for #586: section 4
 until a queued child starts, the scheduler refuses one queued child `unavailable` at once, and its parent receives it as
 any refused composed call (section 5). A tree deeper than `maxWorkers` - 1 frames meets the same refusal. The pool's
 last free executor goes to a queued child of a tree that holds one before any root (ADR 0023 ruling 35).
+
+Amendment by [ADR 0043](0043-lent-reach.md) (2026-12-15), for #634, accepted by Nathan Byrd 2026-12-15: section 4's
+compose import passes the owner the calling verb's record pinned for the admitting edge, and a child below a switch that
+belongs to neither the lender nor that owner is refused `unavailable` before it runs.
+
+Amended by [ADR 0045](0045-failure-detail.md) (2026-12-22), for #704: section 5 hands a parent a child's code and the
+fixed text for a `trap`, a `script-error` or the runner's `invalid-verb-response`, and only the root adds `restact_failure`.
 
 ## Context
 
@@ -51,7 +64,7 @@ object value and a request are untrusted; host code is trusted.
 
 ### 1. Declared edges
 
-- `calls` is a recognised parameter of `POST /v1/modules` only where `composition` is advertised (section 7). Elsewhere
+- `calls` is a recognised parameter of `POST /act/modules` only where `composition` is advertised (section 7). Elsewhere
   it stays an unrecognised parameter, `400` naming it (l.973-979).
 - The raw value is split on `,`, then each entry is form-decoded once, as `verb` is, so a `,` inside a route is written
   `%2C` (§deployment "The `calls` parameter" at restact/restact ea71135). An empty value declares no edge. Each entry
@@ -164,6 +177,8 @@ Each of these is a refusal the server raises in the tree (l.1714-1715), so its c
   status and code. A parent that catches a refusal and returns output answers `200`.
 - Per-call logs: the child's sink is bound to `{ route: logSafe(target route), depth: parent depth + 1 }`, and
   `core.invoke`'s `onLog` replaces `log` for every frame of its tree (ADR 0007, ADR 0009 section 3).
+
+Since 2026-12-23 a site check judges a child's result before its parent sees it ([ADR 0049](0049-site-checks.md)).
 
 ### 6. The in-process path
 
@@ -386,6 +401,26 @@ What it waits for: ADR 0023 PR B (the `Runner` type in `runner.ts`, `stubs.ts`, 
 (restact/restact-js#343) to merge; agreement with the #314 session on any change to `Call`, `runOnAsync` or the
 import adapter, since its later slices build on them; and a ruling on question Q15-1 of ADR 0003's amendment (wasm
 verbs).
+
+## Amendment, 2026-12-15 (#614)
+
+Ruled by Nathan Byrd on 2026-12-15 on [#614](https://github.com/restact/restact-js/issues/614): the pool on Deno and Bun
+advertises composition. Composition is core to the system, so a supported runtime does not answer `501` to it. This
+replaces the first clause of "Rulings in force" (composition advertised only on the Node pool; Chris Byrd, 2026-11-10).
+The rest of that paragraph stands: where composition is not advertised, `calls` is `400` and `requires=composition` is
+`501`; fan-out over the bound is `508`; verbs bind implicitly.
+
+- Section 7: the condition is unchanged. `createPool` reports `composes: true` on every runtime, so `createCore` lists
+  `composition` on Deno and Bun as on Node. `VerbRunner.composes` stays for a host's own runner, where only `false` acts.
+  The in-process driver and workerd still advertise none.
+- Runtimes: the pool on Node, Deno and Bun composes. Deno and Bun run the composition cells of the conformance suite in
+  CI under Deno 2.9.7 and Bun 1.4.4 (ADR 0008, amendment of 2026-12-15); the pool's smokes check a parent that composes a
+  leaf.
+- The cost is memory. A slot there is a whole process, 54 to 70 MB idle and 140 to 380 MB once used (ADR 0023 section 7).
+  The deepest tree, 8 frames, holds 8 slots, so one such tree holds about 1.1 to 3.0 GB; the default `maxWorkers` of 9 fits
+  it with one slot over. A chain of 9 frames answers `508`, so no tree needs more. The figure of 9 slots on #614 is the
+  `depth + 1` of ADR 0023 section 7, which counts the slot the next child waits for; the measurement of 2026-12-15 held
+  8 slots at depth 8. The runner README carries the sizing next to `maxWorkers`.
 
 ## Tests
 

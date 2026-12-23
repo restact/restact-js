@@ -11,6 +11,7 @@ Numbers stay fixed. When a decision changes, a new record supersedes the old one
 - [Who can install code on an object?](0027-object-binding.md)
 - [Whose permissions does a verb use?](0006-principal-provider.md)
 - [What can a verb do when it calls another verb?](0010-composition.md)
+- [How does a site refuse an answer from a verb someone else wrote?](0049-site-checks.md)
 - [When is it safe to use an in-process runner?](0019-trusted-verbs.md)
 - [How do verbs become available to agents?](0017-mcp-facet.md)
 
@@ -57,3 +58,10 @@ Numbers stay fixed. When a decision changes, a new record supersedes the old one
 - [0040. Native verbs](0040-native-verbs.md) (accepted)
 - [0041. Verb input and output schemas](0041-verb-schemas.md) (accepted)
 - [0042. External executor](0042-external-executor.md) (accepted)
+- [0043. Lent authority reaches only owners its lender chose](0043-lent-reach.md) (accepted)
+- [0044. The API root is /act](0044-api-root.md) (accepted)
+- [0045. Runtime failure detail goes only to a caller who may replace the code](0045-failure-detail.md) (accepted)
+- [0046. A script verb without produces declares application/json](0046-script-produces-default.md) (accepted)
+- [0047. The MCP facet has six tools, split by kind](0047-mcp-six-tools.md) (accepted)
+- [0048. The CORS field lists and restactCors](0048-cors-lists.md) (accepted)
+- [0049. Site checks on functions and errors](0049-site-checks.md) (accepted)

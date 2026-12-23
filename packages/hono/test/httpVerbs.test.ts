@@ -133,7 +133,7 @@ for (const d of drivers) {
       for (const [name, v] of Object.entries(VERBS)) {
         await anchored(server.origin, `a:${name}`);
         const res = await fetch(
-          `${server.origin}${BASE}/v1/modules?verb=${encodeURIComponent(`a:${name}`)}&kind=${v.kind}&${v.query}`,
+          `${server.origin}${BASE}/act/modules?verb=${encodeURIComponent(`a:${name}`)}&kind=${v.kind}&${v.query}`,
           { method: "POST", headers: { "content-type": "text/javascript" }, body: v.src },
         );
         assert.equal(res.status, 201, `deploying ${name}: ${await res.text()}`);
@@ -144,7 +144,7 @@ for (const d of drivers) {
       await runner.close();
     });
 
-    const url = (name: string) => `${server.origin}${BASE}/v1/a:${name}`;
+    const url = (name: string) => `${server.origin}${BASE}/act/a:${name}`;
     const call = (name: string, method = "GET", init: RequestInit = {}) =>
       fetch(url(name), {
         method,
@@ -184,7 +184,7 @@ for (const d of drivers) {
     // H§http-request "Values": Fetch combines the field lines before the core sees them, so the verb reads both.
     it("X-GitHub-Event on two field lines over a raw socket: the verb reads `push, ping`", async () => {
       const r = await raw(server.port, [
-        `GET ${BASE}/v1/a:event HTTP/1.1`,
+        `GET ${BASE}/act/a:event HTTP/1.1`,
         `Host: 127.0.0.1:${server.port}`,
         "X-GitHub-Event: push",
         "X-GitHub-Event: ping",
@@ -196,7 +196,7 @@ for (const d of drivers) {
 
     it("X-GitHub-Event on one field line is echoed by the verb", async () => {
       const r = await raw(server.port, [
-        `GET ${BASE}/v1/a:event HTTP/1.1`,
+        `GET ${BASE}/act/a:event HTTP/1.1`,
         `Host: 127.0.0.1:${server.port}`,
         "X-GitHub-Event: push",
         "Connection: close",
@@ -217,7 +217,7 @@ for (const d of drivers) {
     it("Authorization cannot be declared: the deploy is 400 naming request_headers", async () => {
       await anchored(server.origin, "a:nope");
       const res = await fetch(
-        `${server.origin}${BASE}/v1/modules?verb=a:nope&kind=function&http=true&request_headers=authorization`,
+        `${server.origin}${BASE}/act/modules?verb=a:nope&kind=function&http=true&request_headers=authorization`,
         { method: "POST", headers: { "content-type": "text/javascript" }, body: VERBS.auth?.src },
       );
       assert.equal(res.status, 400);
@@ -295,13 +295,13 @@ describe("the same HTTP verbs on createRunner and on createPool", () => {
         for (const [name, v] of Object.entries(VERBS)) {
           await anchored(server.origin, `a:${name}`);
           const dep = await fetch(
-            `${server.origin}${BASE}/v1/modules?verb=a:${name}&kind=${v.kind}&${v.query}`,
+            `${server.origin}${BASE}/act/modules?verb=a:${name}&kind=${v.kind}&${v.query}`,
             { method: "POST", headers: { "content-type": "text/javascript" }, body: v.src },
           );
           assert.equal(dep.status, 201, await dep.text());
           const post = v.kind === "action";
           out[name] = await seen(
-            await fetch(`${server.origin}${BASE}/v1/a:${name}`, {
+            await fetch(`${server.origin}${BASE}/act/a:${name}`, {
               method: post ? "POST" : "GET",
               redirect: "manual",
               body: post ? "x" : null,
@@ -364,12 +364,12 @@ describe("a wasm component HTTP verb over Hono on the real pool (#174)", () => {
       );
       await anchored(server.origin, "a:h");
       const dep = await fetch(
-        `${server.origin}${BASE}/v1/modules?verb=${encodeURIComponent("a:h")}&kind=action&http=true`,
+        `${server.origin}${BASE}/act/modules?verb=${encodeURIComponent("a:h")}&kind=action&http=true`,
         { method: "POST", headers: { "content-type": "application/wasm" }, body: wasm },
       );
       assert.equal(dep.status, 201, await dep.text());
       const before = served;
-      const res = await fetch(`${server.origin}${BASE}/v1/a:h`, {
+      const res = await fetch(`${server.origin}${BASE}/act/a:h`, {
         method: "POST",
         body: Uint8Array.from([1, 202, 0, ...new TextEncoder().encode("accepted")]),
       });

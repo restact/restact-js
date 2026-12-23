@@ -9,7 +9,11 @@ looks up the object or verb, and gives your app a Fetch `Response` to send back.
 For a running app with local credentials, start with [Hono](../examples/hono-node/README.md)
 or [Express](../examples/express-node/README.md). For your own Node app, install the
 packages below, [build the core](#build-the-core), then choose [Hono](#hono) or
-[Express](#express) and [check the mount](#check-the-mount).
+[Express](#express) and [check the mount](#check-the-mount). If you bundle your server code,
+[keep the runner external](#bundle-the-server).
+
+To call it from a page on another origin, see
+[Allow calls from another origin](#allow-calls-from-another-origin).
 
 For [Deno, Bun or Node HTTP](#serve-the-core-directly), skip to the shared local
 setup. On Cloudflare Workers, follow the [D1 guide](../packages/hono/README.md#cloudflare-workers).
@@ -47,9 +51,9 @@ manifest. Keep the tarballs somewhere stable if you plan to reinstall or share t
 ## Build the core
 
 This Node module assumes you’ve [installed the packages](#use-the-packages-outside-this-checkout)
-and your app already issues JWTs. Save it as `restact.ts` and
-replace the issuer, audience, signing algorithm and key URL with your provider’s values.
-Set `ETAG_KEY` to a secret of at least 32 bytes. Keep it stable across restarts and share
+and your app already issues JWTs (for cookie sessions, see [Cookie sessions](#cookie-sessions)).
+Save it as `restact.ts` and replace the issuer, audience, signing algorithm and key URL with your
+provider’s values. Set `ETAG_KEY` to a secret of at least 32 bytes. Keep it stable across restarts and share
 it across instances using the same store so clients can rely on their entity tags.
 
 ```ts
@@ -64,13 +68,17 @@ const principal = bearerProvider({
   jwksUrl: new URL("https://issuer.example/jwks.json"),
 });
 
-export const runner = createPool({ size: 2 });
+export const runner = createPool({ size: 4 }); // each caller runs at most size - 1 calls at once
 export const core = createCore({
   basePath: "/restact",
   principal,
   runner,
   ...memoryStore(),
   etagKey: process.env.ETAG_KEY,
+  // hosts: ["app.example"], // hostnames the mount is served on
+  // origins: ["https://app.example"], // cross-origin writes are refused except from these
+  // operator: (p) => p.sub === "user-1", // who may deploy a verb at root scope
+  // identity: { pairwiseKey: Buffer.from(process.env.PAIRWISE_KEY ?? "", "base64") }, // verbs may ask who called
 });
 ```
 
@@ -82,11 +90,102 @@ new, empty store. Call `await runner.close()` when the app shuts down.
   can create an object and attach verbs to it. Only grant [operator access](../packages/core/README.md#root-scope-and-the-operator)
   to someone who should be able to install a verb across the whole site.
 - **Execution.** The Node pool can interrupt uploaded code. Review [admission limits](../packages/core/README.md#admission)
-  when choosing how many calls your app should handle at once.
+  when choosing how many calls your app should handle at once. For calls the core sends, each
+  caller, and all anonymous traffic together as one caller, runs at most `size` - 1 calls at
+  once, so `size: 2` means one at a time. See the [runner README](../packages/runner/README.md#the-pool-and-its-queue).
+- **Deployment options.** The commented lines in the starter are the ones a deployed mount
+  usually sets. Uncomment them with your own values. `hosts` defaults to `localhost`,
+  `127.0.0.1` and `[::1]`, and any other host gets `403`, so a mount on another name must
+  list it. A list you set replaces the default, so a local request gets `403` unless you also
+  list the loopback name you use, such as `localhost` ([host allowlist](../packages/core/README.md#host-allowlist)). `origins` lists the
+  [other origins whose pages may call the mount](#allow-calls-from-another-origin). `operator`
+  decides who may install a verb at [root scope](../packages/core/README.md#root-scope-and-the-operator)
+  and sees only the subject. `identity` lets verbs ask [who called](../packages/core/README.md#caller-identity);
+  its `pairwiseKey` must be at least 32 bytes or `createCore` throws. Set `PAIRWISE_KEY` to the base64 of at
+  least 32 random bytes and give every instance the same value.
 - **Storage.** Swap `memoryStore()` for [SQLite, Postgres or D1](../packages/store-sql/README.md)
   to keep objects, code and compiled artifacts. Existing app data stays separate unless you
-  connect it through [your own store](../packages/core/README.md#stores) or
-  [host-written verbs](../packages/core/README.md#native-verbs).
+  [connect it](existing-data.md) through host-written verbs or a store of your own.
+
+### Cookie sessions
+
+An app that keeps users signed in with a session cookie writes its own provider. This one
+reads a cookie named `sid` and asks the app's session lookup what it holds.
+
+<!-- snippet: examples/session-provider-node/src/session-provider.ts -->
+```ts
+import type { PrincipalProvider } from "@restact/core";
+
+export type Session = { userId: string; roles: string[]; tenant: string };
+
+// No sid cookie is the anonymous caller. An unknown sid, or more than one, is refused.
+export function sessionProvider(
+  lookup: (id: string) => Promise<Session | undefined>,
+): PrincipalProvider {
+  return {
+    configured: true,
+    identityFields: ["Cookie"],
+    challenge: 'Session realm="app.example"',
+    async authenticate(request) {
+      const header = request.headers.get("cookie") ?? "";
+      const sids = [...header.matchAll(/(?:^|;\s*)sid=([^;]*)/g)].map((m) => m[1]);
+      if (sids.length > 1) return { refuse: "unauthorized" };
+      const sid = sids[0];
+      if (sid === undefined) {
+        return { principal: { sub: null, roles: [], groups: [], scopes: [], claims: new Map() } };
+      }
+      const session = await lookup(sid);
+      if (!session) return { refuse: "unauthorized" };
+      return {
+        principal: {
+          sub: session.userId,
+          roles: session.roles,
+          groups: [],
+          scopes: [],
+          claims: new Map([["tenant", session.tenant]]), // claims must be a Map
+        },
+      };
+    },
+  };
+}
+```
+
+Save the block as `session-provider.ts` next to `restact.ts`. In the starter, import it, use it in place
+of `bearerProvider(...)` and drop the `bearerProvider` import:
+
+```ts
+import { sessionProvider } from "./session-provider.ts";
+
+const principal = sessionProvider(async (id) => findSession(id));
+```
+
+Here `findSession` is your own session lookup. A request with no `sid` cookie is the anonymous principal. A
+cookie the lookup does not know, or a request that carries `sid` twice, is refused with `401`. See
+[authentication outcomes](../packages/core/README.md#authentication-outcomes).
+
+A provider returns a `Principal` whose `claims` is a `Map` and whose `sub` is a non-empty string or `null`.
+The provider's other members tell the core how to treat it:
+
+- `configured: true` says the provider identifies callers. The anonymous principal may then read what policy
+  admits, but its deploys, verb-property writes and data-plane writes are refused with `401` and the challenge.
+  Object binding defaults to [strict](../packages/core/README.md#object-binding), admission counts each caller
+  separately, and deploying a verb at root scope is for the operator. With `false`, none of these apply.
+- `identityFields` names the request fields the provider reads. Answers that depend on the caller, object
+  reads included, carry `Vary` for them, so a cache does not hand one cookie's answer to another.
+- `challenge` is the `WWW-Authenticate` value on a `401`. `createCore` throws if it is not a non-empty, legal
+  header value.
+
+A browser attaches the cookie on its own, so the core refuses an unsafe
+[cross-site request](../packages/core/README.md#cross-site-requests) with `403` before it asks the provider.
+`origins` is an exception list: name only origins you control, because each can write as the signed-in user.
+List your own public origin when a proxy ends TLS in front of the app, since a same-origin write from a browser
+that sends no `Sec-Fetch-Site` is otherwise refused. Set the cookie with `Secure`, `HttpOnly` and
+`SameSite=Lax`. To keep a sibling subdomain from planting a cookie, name it `__Host-sid`, which a browser
+accepts only with `Secure`, `Path=/` and no `Domain` attribute, and change `sid=` in the provider's pattern to
+`__Host-sid=`. The provider refuses a request that carries the cookie twice.
+
+The tested version of this provider and the starter is
+[examples/session-provider-node](../examples/session-provider-node/README.md).
 
 ## Hono
 
@@ -120,6 +219,93 @@ For a router under `/api`, give the core the full `basePath: "/api/restact"` and
 the middleware at `/restact` on that router. See [request bodies](../packages/express/README.md#request-bodies)
 if your app can’t change middleware order.
 
+## Allow calls from another origin
+
+A page served from another origin can call the mount only if the answers carry CORS fields, and `core.fetch`
+sends none. List the page's origin in `origins` when you [build the core](#build-the-core), then register
+`restactCors` before the core, on the same path. In Hono:
+
+```ts
+import { restact, restactCors } from "@restact/hono";
+
+app.use("/restact/*", restactCors(core));
+app.all("/restact/*", restact(core));
+```
+
+In Express:
+
+```ts
+import { restact, restactCors } from "@restact/express";
+
+app.use("/restact", restactCors(core));
+app.use("/restact", restact(core));
+```
+
+An application that allows cross-origin calls must use `restactCors` or send the lists in
+[`core.cors`](../packages/core/README.md#cross-origin-scripts) itself. The lists depend on the features the core
+advertises, so take them from the core rather than copying them. `origins` is one list for reads and writes, so
+a listed origin can write as whoever its page authenticates. With an empty list no origin is allowed.
+`restactCors` never sends `Access-Control-Allow-Credentials`. A rate limiter goes between the two lines, so that
+its refusals carry the fields too, and so does Hono's `bodyLimit`. Body parsers go after both lines: one between
+them reads the body first, and a JSON `PUT` is then `500`. If a parser must run first in Express, use the
+`express.raw` line under [request bodies](../packages/express/README.md#request-bodies).
+
+Keep any other CORS middleware off the mount, including one registered for the whole application. `hono/cors`
+and the `cors` package answer every `OPTIONS` with an empty `204`, which hides the core's own `OPTIONS` answer
+and its `Allow`, and both allow any origin when given no options. Register them on your own paths instead.
+
+If the core is built on the first request, as on Cloudflare Workers, see
+[cross-origin calls on Workers](../packages/hono/README.md#cross-origin-calls).
+
+### Without an adapter
+
+When you call `core.fetch` yourself, as on [Deno](#deno) or [Bun](#bun), answer the preflight with
+`core.cors.preflight` and add the fields to every other response.
+
+```ts
+import { core } from "./core.ts";
+
+const { origins, exposeHeaders, preflight } = core.cors;
+
+export async function handle(request: Request): Promise<Response> {
+  const early = preflight(request);
+  if (early) return early;
+  const answer = await core.fetch(request, {}, null);
+  const response = new Response(answer.body, answer);
+  response.headers.append("Vary", "Origin");
+  const origin = request.headers.get("origin");
+  if (origin !== null && origins.includes(origin)) {
+    response.headers.set("Access-Control-Allow-Origin", origin);
+    response.headers.set("Access-Control-Expose-Headers", exposeHeaders.join(", "));
+  }
+  return response;
+}
+```
+
+Pass `handle` to `Deno.serve` or as `fetch` to `Bun.serve`.
+
+### Add a field or credentials
+
+`restactCors` takes no options. To allow a further request field, or to send credentials, write your own handler
+from `core.cors` as above and use it in place of `restactCors`. In Express, `preflight` still takes a Fetch
+`Request`, so build one from `req`, with its method, its headers and a URL made of the socket's scheme,
+`req.headers.host` and `req.originalUrl`; do not take the host from `req.host` or an `X-Forwarded-*` field. Build
+it only for `OPTIONS`, and call `next()` if `new Request` throws, as it does on a malformed `Host`. Write the answer
+to `res`, and set the other fields on `res` before `next()`. For example, a browser MCP client sends
+`MCP-Protocol-Version`, which is not in the lists. Add it to the preflight answer:
+
+```ts
+early.headers.set(
+  "Access-Control-Allow-Headers",
+  [...core.cors.allowHeaders, "MCP-Protocol-Version"].join(", "),
+);
+```
+
+The REST:ACT draft says a server should not send `Access-Control-Allow-Credentials`, because a client presents a
+bearer credential that the page attaches itself. If you send it, set it on the preflight answer and on every
+response to a listed origin, and name only origins you control. CORS is not authorization: the core
+authenticates each request and applies `origins` whatever your handler sends.
+
 ## Check the mount
 
 Use your app’s port. The example below uses the Hono default from this repo.
@@ -136,6 +322,54 @@ your app’s `BASE`.
 Before going beyond loopback, set [`hosts`](../packages/core/README.md#host-allowlist)
 to the names the server receives. Behind a proxy, check [public URLs](../packages/core/README.md#base-path)
 and [browser origins](../packages/core/README.md#cross-site-requests) separately.
+
+## Bundle the server
+
+Keep `@restact/runner` out of the bundle. The Node pool reads its worker entry and its
+`gen/*.wasm` files beside its own module, so a bundle that inlines the package leaves
+them behind. Install the package in the deployed server's `node_modules` and ship that
+directory with the server.
+
+```js
+// build.mjs
+import { build } from "esbuild";
+
+await build({
+  entryPoints: ["server.ts"],
+  bundle: true,
+  platform: "node",
+  format: "esm",
+  outfile: "dist/server.mjs",
+  external: ["@restact/runner"],
+});
+```
+
+The same setting in the other tools:
+
+| Tool     | Setting                                                                              | Needed                                                                                      |
+| -------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------- |
+| esbuild  | `external: ["@restact/runner"]`, or `--external:@restact/runner` on the command line | By default, since esbuild bundles dependencies                                              |
+| tsup     | `external: ["@restact/runner"]`                                                      | Only if `noExternal` names the package; tsup leaves `dependencies` external                 |
+| Vite SSR | `ssr: { external: ["@restact/runner"] }`                                             | Only if `ssr.noExternal` names the package; `vite build --ssr` leaves dependencies external |
+| Next.js  | `serverExternalPackages: ["@restact/runner"]` in `next.config`                       | Set it; Next.js bundles route handlers                                                      |
+
+When the package's files are not found, `createPool` and `createRunner` from
+`@restact/runner/node` throw at construction. `createRunner` checks only the wasm, since
+it needs no worker. On Deno and Bun, `createPool` checks the child entry instead of a
+worker. The error reads:
+
+```text
+the runner package's files were not found: <path>. A bundler probably inlined @restact/runner,
+which reads its worker and wasm beside its own module. Keep the package external: esbuild and
+tsup `external: ["@restact/runner"]`, Vite `ssr.external: ["@restact/runner"]`, Next.js
+`serverExternalPackages: ["@restact/runner"]`.
+```
+
+`<path>` is a missing file, the bundle file ("this module was bundled into ...") or, for a
+CommonJS bundle where `import.meta.url` is not defined, "the runner's own location is
+unknown". On Node, CI checks an external, an inlined ESM and an inlined CommonJS bundle
+with `pnpm smoke:bundle`. The compiled-executable limit on Deno and Bun is in the
+[runner README](../packages/runner/README.md#the-pool-on-deno-and-bun).
 
 ## Serve the core directly
 
@@ -185,9 +419,9 @@ export const token = await new SignJWT()
 Choose [Deno](#deno), [Bun](#bun) or [Node HTTP](#node-http). Save that server
 alongside `core.ts` and run its start command from the same directory. On Deno and Bun the pool starts
 a child process per active slot. Use a runtime with WebAssembly promise integration (JSPI)
-enabled by default, such as the versions in [mise.toml](../mise.toml). The core currently
-allows [composition](../packages/core/README.md#composition) only on Node. Enabling
-it on [Deno and Bun](https://github.com/restact/restact-js/issues/614) is under discussion.
+enabled by default, such as the versions in [mise.toml](../mise.toml). The pool advertises
+[composition](../packages/core/README.md#composition) on every runtime; on Deno and Bun a tree of verbs holds one
+process per frame (see [the pool's sizing](../packages/runner/README.md#the-pool-on-deno-and-bun)).
 
 ### Deno
 
@@ -208,7 +442,7 @@ since that app could launch a process with broader permissions. See
 
 ```sh
 deno run --allow-net=127.0.0.1 --allow-read=../../../packages/runner \
-  --allow-env=JCO_DEBUG --allow-run="$(deno eval 'console.log(Deno.execPath())')" deno.ts
+  --allow-run="$(deno eval 'console.log(Deno.execPath())')" deno.ts
 ```
 
 ### Bun

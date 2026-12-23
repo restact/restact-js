@@ -26,6 +26,14 @@ owner's admission webhook-account key, a key and share of its own, from after st
 claim, so the run holds one of that account's admission calls and its bytes, none of the owner's own; its body read is
 charged to its sender from before step 1.
 
+Amended 2026-12-22, for #749 and #750: a replacement that keeps the gate and states no `http` rebuilds the kept
+`produces` list from the stored `httpProduces` (ADR 0011 section 3) and refuses a server-only `produces` (section 4;
+Nathan Byrd's ruling of 2026-12-22).
+
+Amended 2026-12-22, for #783: a replacement that keeps the `http` declaration is checked as one that states `http=true`
+(section 4). A component importing `request` or `response` is accepted, and `calls` naming a deployed action is `400`
+`invalid-call-graph`.
+
 References: #76, #339, #265, restact/restactd#1940 (Q3), ADR 0011 (sections 5 and 8 to 12), ADR 0013 section 7 (the
 commit), ADR 0015 section 3 (VALIDATE), ADR 0029 (request ledger), ADR 0030 (secrets mount, drafted beside this
 record), ADR 0023 section 5, ADR 0025 section 7 (the 501 hold), ADR 0027 (deploy order).
@@ -38,6 +46,10 @@ draft-byrd-restact-connectors-00.md, all at restact/restact a417865, with `regis
 Amended by [ADR 0038](0038-runs-as-owner.md) (2026-12-13), for #503: step 9 runs a verb that runs as its owner as that
 owner's attenuated principal, and for a verify-gated root the delivery preflight comes before the write-scope refusal
 (ADR 0038 sections 7 and 8). The notes that restact-js has no `runs-as-owner` hold only with the option off.
+
+Amended 2026-12-22, for #700, by the ruling on restact/restact#302 (Nathan Byrd, 2026-12-17): a delivery whose identity is
+still in flight is `409` `request-in-flight` with `Retry-After: 1`, not `conflict`, and the code is one only the server
+attests, so a verb that returns it gets `422` `invalid-input` (ADR 0009). The audit reason stays `in-flight`.
 
 ## Context
 
@@ -183,7 +195,12 @@ then do items 2 to 4 read the store.
 The record keeps `httpVerb.verify` as `{ scheme, secret, acceptedBy }`, where `acceptedBy` is the subject whose
 deployment last set or kept `verify` (H l.855-860). Discovery and `meta` show `verify: { scheme }` only, never the
 reference (H l.775-777). A replacement that omits `verify` keeps the scheme and the reference, and keeps `http` unless
-it states `http` itself. It re-checks items 1 and 4 on the carried record (H l.860-863); that re-check needs the stored
+it states `http` itself. A kept `http` declaration keeps its request headers and redirect grant; its `produces` list
+is the replacement's effective `produces` followed by the stored `httpProduces`, and a `produces` that
+only the server sends is `400` ([HTTP verbs](../../packages/core/README.md#http-verbs)). Entries of a stored
+`httpProduces` that are not strings or name a server-only type are left out, and a record without the member has no
+extra types: they are never read out of the stored `produces` list.
+The replacement re-checks items 1 and 4 on the carried record (H l.860-863); that re-check needs the stored
 record, so it follows VALIDATE. Its response names what it kept, and only that, in a member `kept` that holds parameter
 names, never the reference: `["http", "verify", "verify_secret"]`, or `["verify", "verify_secret"]` when the replacement
 states `http=true`, since the `http` declaration is then its own, not kept; Christopher Byrd confirmed that exception
@@ -291,6 +308,8 @@ By the answer: `claimed` continues; `in-flight` is `409` `conflict` at once (aud
 `200` with an empty body and `Restact-Webhook-Replay: 1`, and the verb does not run (audit `replay`); `full` is
 `503` `unavailable` with nothing discarded (audit `guard-full`); a store failure is `503`, "nothing ran".
 
+Amended 2026-12-22, for #700: the `in-flight` answer above is `409` `request-in-flight` with `Retry-After: 1`.
+
 The finish differs from ADR 0029's idempotency rule, because H l.1021-1026 forbids releasing a claim when the server
 cannot tell whether the verb committed:
 
@@ -346,7 +365,9 @@ The wire answers are those of sections 5 to 7. The audit record is `{ route, sch
 H l.1105-1123, never the signature, the key, the key's length or the content (H l.1101-1103). `webhooks.audit`
 receives it; absent, the core prints it with `console.warn` and the `restact:` prefix, coalesced to one line per
 route and reason per second with a count of those dropped, as ADR 0023's sink coalesces, so a flood of forged
-deliveries cannot flood the log. Accepted deliveries are not audited.
+deliveries cannot flood the log. Accepted deliveries are not audited. The console line percent-encodes the route
+(`logSafe`), since a stored pattern may hold control and format characters; the record given to the sink holds it as
+stored.
 
 A sink that throws, or returns a promise that rejects, is caught, and the record goes to the console line as if no sink
 were set. The core does not wait for a promise the sink returns, and a console that throws is ignored, so the sink

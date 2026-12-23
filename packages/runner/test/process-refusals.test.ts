@@ -83,6 +83,7 @@ const CATALOGUE: readonly string[] = [
   "proof-identity",
   "bwrap-init",
   "uid-state",
+  "preset-check-failed",
   "proof-end",
   "proof-reap",
   "proof-descriptors",
@@ -127,6 +128,8 @@ const UID_LAUNCHER = [
 // cannot clear it (ADR 0024 section 4; the design note's section 10).
 // The two codes of 6c task 8 (issues 557 and 558), also launcher-only opt-outs: uncontained does not clear them.
 const IDS_CODES = ["setpriv-writable", "uid-slot-ids"];
+// The executor's code for a preset check that threw (slice 7, task 5): also cleared by dropping the launcher.
+const EXECUTOR_CODES = ["preset-check-failed"];
 const OFFERS_UNCONTAINED = CATALOGUE.filter(
   (c) =>
     (c.startsWith("reach-") && c !== "reach-dev-null-write") ||
@@ -137,7 +140,8 @@ const OFFERS_UNCONTAINED = CATALOGUE.filter(
     c === "cgroup-pids" ||
     c === "task-limit" ||
     UID_LAUNCHER.includes(c) ||
-    IDS_CODES.includes(c),
+    IDS_CODES.includes(c) ||
+    EXECUTOR_CODES.includes(c),
 );
 // The four codes whose opt-out keeps the privilege floor under an operator's argv (ADR 0024 section 4, ruling 16).
 const PRIVILEGE = [
@@ -166,6 +170,7 @@ const NO_WRAPPER = [
   ...SLICE_6B_LAUNCHER,
   ...UID_LAUNCHER,
   ...IDS_CODES,
+  ...EXECUTOR_CODES,
 ];
 // One base cost, plus one sentence on the codes below.
 const COST_BASE =
@@ -298,7 +303,7 @@ test("6a.O09 REFUSAL_CODES is frozen, unique, kebab-case and the catalogue in it
   assert.equal(new Set(REFUSAL_CODES).size, REFUSAL_CODES.length);
   for (const c of REFUSAL_CODES) assert.match(c, /^[a-z]+(-[a-z]+)*$/);
   assert.deepEqual([...REFUSAL_CODES], CATALOGUE);
-  assert.equal(CATALOGUE.length, 71);
+  assert.equal(CATALOGUE.length, 72);
   assert.equal(REFUSAL_CODES.filter((c) => c.startsWith("reach-")).length, 24);
   assert.equal(DOCS_PAGE, "docs/process-executor.md");
 });
@@ -426,9 +431,9 @@ describe("6a.O13 the opt-outs", () => {
       .split("\n")
       .filter((l) => l.startsWith("Opt-out: "));
   test("the codes that offer uncontained are the reach codes but reach-dev-null-write, path-chars, cgroup-pids, task-limit and the nine of 6b", () => {
-    // 24 reach codes less reach-dev-null-write, plus path-chars, cgroup-pids, task-limit, the nine of 6b, the nine of 6c
-    // and the two of 6c task 8: 46.
-    assert.equal(OFFERS_UNCONTAINED.length, 46);
+    // 24 reach codes less reach-dev-null-write, plus path-chars, cgroup-pids, task-limit, the nine of 6b, the nine of 6c,
+    // the two of 6c task 8 and preset-check-failed: 47.
+    assert.equal(OFFERS_UNCONTAINED.length, 47);
     assert.ok(!OFFERS_UNCONTAINED.includes("reach-dev-null-write"));
   });
   test("reach-dev-null-write has the none line, and its text does not mention uncontained", () => {
@@ -453,7 +458,7 @@ describe("6a.O13 the opt-outs", () => {
   });
   test("every other code has the none line and no uncontained", () => {
     const rest = CATALOGUE.filter((c) => !OFFERS_UNCONTAINED.includes(c));
-    assert.equal(rest.length, 25); // 71 codes less the 46 that offer uncontained
+    assert.equal(rest.length, 25); // 72 codes less the 47 that offer uncontained
     for (const code of rest) {
       assert.deepEqual(optOuts(code), ["Opt-out: none clears this."], code);
       assert.ok(!textOf(code).includes("uncontained"), code);
@@ -1394,13 +1399,28 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
       assert.equal(REFUSAL_CODES[at - 1], after);
     });
   }
-  test("the code count moves from 60 to 71 (69 with 6c's nine, two more with task 8) and the codes are those and no other new one", () => {
+  test("the code count moves from 60 to 72 (69 with 6c's nine, 71 with task 8's two, 72 with preset-check-failed) and the codes are those and no other new one", () => {
     assert.deepEqual(PLACE.map(([c]) => c).sort(), [...UID_LAUNCHER].sort());
     assert.equal(UID_LAUNCHER.length, 9);
-    assert.equal(REFUSAL_CODES.length, 71);
-    assert.equal(REFUSAL_CODES.length - UID_LAUNCHER.length - IDS_CODES.length, 60);
+    assert.equal(REFUSAL_CODES.length, 72);
+    assert.equal(
+      REFUSAL_CODES.length - UID_LAUNCHER.length - IDS_CODES.length - EXECUTOR_CODES.length,
+      60,
+    );
     // Reach codes stay 24: none of the nine is one.
     assert.equal(REFUSAL_CODES.filter((c) => c.startsWith("reach-")).length, 24);
+  });
+  // The executor's check runs after the hello like uid-state, and the catalogue runs in start order.
+  test("preset-check-failed follows uid-state, the last check made after the hello", () => {
+    const at = REFUSAL_CODES.indexOf("preset-check-failed");
+    assert.ok(at > 0, "preset-check-failed is in the catalogue");
+    assert.equal(REFUSAL_CODES[at - 1], "uid-state");
+  });
+  // The code also covers a check that answered with no refusal the host could read, so the text names both.
+  test("preset-check-failed's cause names a throw and an answer the host could not read", () => {
+    const text = textOf("preset-check-failed");
+    assert.match(text, /thr(ew|ow)/i);
+    assert.match(text, /unreadable|not read|could not read|no refusal/i);
   });
   test("the helper's start and the range scan come before the first reach code, uid-state after proof-identity", () => {
     const first = REFUSAL_CODES.indexOf("reach-self-signal");
@@ -1414,7 +1434,7 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
   });
   // The keys are what the judges put in values; a rename shows here.
   const KEYS: Record<string, string[]> = {
-    "uid-capabilities": ["capEff", "missing", "uid"],
+    "uid-capabilities": ["capAmb", "capEff", "missing", "uid"],
     "setpriv-absent": ["found", "path"],
     "setpriv-options": ["status", "version"],
     "uid-range": ["id", "place"],
@@ -1458,7 +1478,10 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
     }
     // Counts: 35 codes offered the opt-out before 6c; the nine uid launcher codes and IDS_CODES' two do now; the 25 that
     // offer none are unchanged.
-    assert.equal(OFFERS_UNCONTAINED.length - UID_LAUNCHER.length - IDS_CODES.length, 35);
+    assert.equal(
+      OFFERS_UNCONTAINED.length - UID_LAUNCHER.length - IDS_CODES.length - EXECUTOR_CODES.length,
+      35,
+    );
     assert.equal(CATALOGUE.length - OFFERS_UNCONTAINED.length, 25);
   });
   test("helper-start carries the helper's line last and the other eight carry none", () => {
@@ -1500,6 +1523,21 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
     }
     assert.ok(cause("uid-range-busy").includes("4711"));
     assert.ok(cause("uid-range-busy").includes("4712"));
+  });
+  // The text asks no host for uid 0: another user that holds the four capabilities as ambient ones is allowed.
+  test("uid-capabilities asks for the effective set and, off uid 0, the ambient set, never for a root host", () => {
+    const lines = textOf("uid-capabilities").split("\n");
+    assert.equal(
+      lines[1],
+      'Cause: the uid preset needs a host that holds CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP in its effective set and, where it is not uid 0, in its ambient set; the host\'s uid is 1000, it lacks "CAP_KILL,CAP_SETGID,CAP_SETUID,CAP_SETPCAP", its CapEff reads "0000000000000000" and its CapAmb reads "0000000000000000".',
+    );
+    assert.equal(
+      lines[2],
+      "Fix: give the host CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP in its effective set, as the container's root, or as another user that also holds them as ambient capabilities (file capabilities on Node do not reach setpriv), or use the bubblewrap preset.",
+    );
+    assert.doesNotMatch(lines[1] as string, /root|needs uid 0|be uid 0/);
+    assert.match(lines[1] as string, /where it is not uid 0, in its ambient set/);
+    assert.match(lines[2] as string, /ambient capabilities/);
   });
   test("uid-proc-hidden's Cause for no proc mount says the host has none, and the Fix mounts proc", () => {
     const lines = refusalText(
@@ -1565,6 +1603,45 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
       "Cause: the id 4294967295 of the uid preset's range is past 4294967294.",
     );
   });
+  // The place is unquoted, like "past 4294967294": it is a sentence of ours and not host text.
+  test("uid-range's Cause for the host's own uid or gid names the place unquoted", () => {
+    const cause = (place: string) =>
+      refusalText(
+        refusalOf("uid-range", {
+          values: { id: 1000, place },
+        } as unknown as Partial<Refusal>),
+      ).split("\n")[1];
+    assert.equal(
+      cause("the host's own uid"),
+      "Cause: the id 1000 of the uid preset's range is the host's own uid.",
+    );
+    assert.equal(
+      cause("the host's own gid"),
+      "Cause: the id 1000 of the uid preset's range is the host's own gid.",
+    );
+    assert.equal(
+      cause("one of the host's supplementary groups"),
+      "Cause: the id 1000 of the uid preset's range is one of the host's supplementary groups.",
+    );
+  });
+  test("uid-range's Fix says the ids are none of the host's own", () => {
+    const fix = (golden["uid-range"] as Golden).text.split("\n")[2];
+    assert.equal(
+      fix,
+      "Fix: set a uidBase whose maxProcesses + 1 ids are all at most 4294967294, mapped in uid_map and gid_map, none of them the host's own uid or gid or one of its supplementary groups, and named by no account file (as an id, a primary gid or a decimal account name) and no subordinate range.",
+    );
+    // The same Fix for every place, the host's own included.
+    for (const place of [
+      "the host's own uid",
+      "the host's own gid",
+      "one of the host's supplementary groups",
+    ]) {
+      const text = refusalText(
+        refusalOf("uid-range", { values: { id: 1000, place } } as unknown as Partial<Refusal>),
+      );
+      assert.equal(text.split("\n")[2], fix, place);
+    }
+  });
 });
 
 describe("6c.N04 setpriv-writable and uid-slot-ids sit at their places, launcher-only, with texts as the design gives them", () => {
@@ -1593,8 +1670,9 @@ describe("6c.N04 setpriv-writable and uid-slot-ids sit at their places, launcher
       "want",
     ]);
   });
-  // Negative: the opt-out is the launcher form for both. uncontained does not waive either: setpriv still runs as root and
-  // the id check runs in skip mode, so the text must say the launcher is what clears the cause.
+  // Negative: the opt-out is the launcher form for both. uncontained does not waive either: setpriv still runs with the
+  // host's four capabilities and the id check runs in skip mode, so the text must say the launcher is what clears the
+  // cause.
   for (const code of IDS_CODES) {
     test(code + " offers the launcher opt-out and no other", () => {
       const lines = textOf(code)
@@ -1614,7 +1692,7 @@ describe("6c.N04 setpriv-writable and uid-slot-ids sit at their places, launcher
     const lines = textOf("setpriv-writable").split("\n");
     assert.equal(
       lines[1],
-      'Cause: the path "/usr/bin" is owned by uid 0 and has mode "775", and the uid preset wants /usr/bin/setpriv and each directory above it owned by root with no group or other write bit: the host runs /usr/bin/setpriv as root for every slot start and for the helper.',
+      'Cause: the path "/usr/bin" is owned by uid 0 and has mode "775", and the uid preset wants /usr/bin/setpriv and each directory above it owned by root with no group or other write bit: the host runs /usr/bin/setpriv with CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP for every slot start and for the helper.',
     );
     assert.equal(
       lines[2],

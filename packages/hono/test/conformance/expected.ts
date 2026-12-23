@@ -1,24 +1,48 @@
-// Data only: the expected reds of restact-conformance from restactd nightly-20261214 (ADR 0008, "Expected reds"), and the
+// Data only: the expected reds of restact-conformance from restactd v0.1.0-rc.1 (ADR 0008, "Expected reds"), and the
 // features the core advertises, which the binary must find or fail. A bump of RESTACT_CONFORMANCE_TAG in ci.yml re-checks
 // both.
-// `detail`, when set, must appear in the FAIL or WARN line's reason, so only that cause is expected; any other
+// `detail`, when set, must appear in the FAIL, WARN or SKIP line's reason, so only that cause is expected; any other
 // failure of the same check is unexpected.
-export type Expected = { id: string; outcome: "FAIL" | "WARN"; issue: string; detail?: string };
+export type Expected = {
+  id: string;
+  outcome: "FAIL" | "WARN" | "SKIP";
+  issue: string;
+  detail?: string;
+};
 
 export const EXPECTED: Expected[] = [
   // WARN, a SHOULD the core meets a different way: a runaway loop meets the 2 s deadline (504 timeout) before the
   // runner's tick cap (429 cpu-budget) at its default; the pool's maxTicks could make 429 come first.
   { id: "CORE/LIM-02", outcome: "WARN", issue: "#17" },
+  // Where discovery lists data-properties, the check declares a property with a PUT of the verb's /props and does not
+  // ask first whether the server exposes it. The core does not serve /props (#186), so that leg is 404 after the legs
+  // on route, verb, grants and one body for every reader have passed. The legs after it, the re-check of that verb and
+  // the source-languages leg, never run.
+  {
+    id: "CORE/META-ENTRY",
+    outcome: "FAIL",
+    issue: "restact/restactd#2313",
+    detail:
+      'status 404 (wanted 204); body={"type":"about:blank","title":"Not found","status":404,"restact_code":"not-found","restact_verb":":props/props"}',
+  },
+  // The check deploys its verb with event=allow, which the core refuses with 400 because it does not implement
+  // event (restact/restact#295), so the leading-slash cell never runs. The check is not gated on the event capability.
+  {
+    id: "OPT/LEADSLASH-VERB",
+    outcome: "FAIL",
+    issue: "restact/restactd#2282",
+    detail: "parameter event is allow, and this server does not implement",
+  },
 ];
 
 // PASS lines of the pinned run: a pass that becomes a SKIP or disappears shows as fewer, so the count moves with the
 // list.
-export const EXPECTED_PASSES = 134;
+export const EXPECTED_PASSES = 136;
 
 // SKIP lines of the pinned run: a check that starts or stops being skipped (a feature newly advertised, a fixture gone)
 // moves the count. A pin bump (ADR 0008) updates it in the same PR. The strict-binding skips are listed in its
 // 2026-12-05 amendment.
-export const EXPECTED_SKIPS = 65;
+export const EXPECTED_SKIPS = 74;
 
 // The harness runs strict binding (harness.ts), which advertises object-binding and ancestor-creation-guard.
 export const REQUIRED_FEATURES: string[] = [
@@ -61,15 +85,32 @@ export const REQUIRED_FEATURES: string[] = [
 // core with `httpVerbs` and `webhooks` on. A bump of RESTACT_CONFORMANCE_TAG re-checks the list.
 export const HTTPV_ONLY: string[] = ["OPT/HTTPV-", "OPT/WEBHOOK-", "OBJ/READ-TIER-GET"];
 
-// No expected reds: every check of the second pass passes.
-export const HTTPV_EXPECTED: Expected[] = [];
+// The pinned binary writes its webhook key with a PUT of `value`, which a secrets mount refuses in favour of `seal`. It
+// skips each webhook check and prints the first 160 bytes of the refusal. #761 moves the pin.
+const KEY_REFUSED = `the secrets mount refused the key (status 400): {"type":"about:blank","title":"Invalid input","status":400,"restact_code":"invalid-input","detail":"a PUT does not write \\"value\\" here; POST it to the seal ver`;
 
-// PASS lines of the second pass: the `OPT/HTTPV-` checks.
-export const HTTPV_PASSES = 26;
+// The pinned binary calls the MCP tool `invoke_verb`, which the facet does not have. #761 moves the pin.
+export const HTTPV_EXPECTED: Expected[] = [
+  ...["OPT/HTTPV-MCP-RESPONSE", "OPT/HTTPV-MCP-BINARY"].map(
+    (id): Expected => ({ id, outcome: "FAIL", issue: "#761", detail: '"message":"Unknown tool"' }),
+  ),
+  ...["GITHUB", "STRIPE", "SLACK", "STANDARD", "METHOD"].map(
+    (c): Expected => ({
+      id: `OPT/WEBHOOK-${c}`,
+      outcome: "SKIP",
+      issue: "#761",
+      detail: KEY_REFUSED,
+    }),
+  ),
+];
 
-// SKIP lines of the second pass: OPT/HTTPV-ABSENT, which only runs against a server without `verb-http-handler`, and
-// OBJ/READ-TIER-GET, which declares its property through a verb's `/props`, which the core does not serve (restact-js#186).
-export const HTTPV_SKIPS = 2;
+// PASS lines of the second pass.
+export const HTTPV_PASSES = 19;
+
+// SKIP lines of the second pass: the five OPT/WEBHOOK- checks above; OPT/HTTPV-ABSENT, which only runs against a server
+// without `verb-http-handler`; and OBJ/READ-TIER-GET, which declares its property through a verb's `/props`, which the
+// core does not serve (restact-js#186).
+export const HTTPV_SKIPS = 7;
 
 // The first pass's features and `verb-http-handler`, so a core that loses it fails the pass instead of skipping.
 export const HTTPV_REQUIRED_FEATURES: string[] = [
@@ -106,3 +147,19 @@ export const ACCESSOR_REQUIRED_FEATURES: string[] = [
   "bare-path-accessor-dispatch",
   "set-list-accessors",
 ];
+
+// The composition leg (#614): the cells of each pass that compose, run under Deno and Bun over the child-process pool.
+// Each runs with the Node run's expectation, read from that pass's pinned table, so a cell that comes out differently
+// on those runtimes is a problem. A bump of RESTACT_CONFORMANCE_TAG re-checks the prefixes.
+export const COMPOSITION_ONLY = {
+  core: [
+    "OPT/COMP-",
+    "OPT/JS-COMPOSE-DENY",
+    "OPT/WSCOPE-COMPOSED",
+    "OPT/WSCOPE-RUNS-AS-OTHER-COMPOSED",
+    "AUTHZ/JS-COMPOSE-CALLER",
+    "COMPOSE/",
+  ],
+  httpVerbs: ["OPT/HTTPV-COMPOSE"],
+  accessors: ["OPT/WSCOPE-RUNS-AS-OTHER-COMPOSED"],
+} as const;

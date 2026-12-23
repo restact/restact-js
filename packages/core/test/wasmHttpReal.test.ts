@@ -56,7 +56,7 @@ describe("an HTTP component on the real drivers", { timeout: 120_000 }, () => {
         runner: (kind === "pool" ? pool : await makeRunner()) as never,
         httpVerbs: {},
       });
-      // http_produces, not produces: the declared default stays octet-stream, so text/plain can only come from the setter.
+      // http_produces, not produces: a component's declared default stays octet-stream, so text/plain can only come from the setter.
       await deployed(r, ROUTE, "http-handler", "http=true&http_produces=text/plain");
       const res = await post(r, ROUTE, cat(Uint8Array.of(2), enc("text/plain")));
       assert.equal(res.status, 200, await res.clone().text());

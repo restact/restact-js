@@ -25,16 +25,17 @@ runner-reserved code such as `cpu-budget` that this package would report as the 
 descends from `cbc0b19`. If a pinned runner fails the heap guard test (ADR 0003), the floor moves to the restactd
 commit that fixes it.
 
-The current pin is the js runner of restactd prerelease `nightly-20261123`, built from commit
-`c2bf9b5041718e7ce72ca3c07297749698f84cb6` by release run 45238952856, asset
-`restactd-runners-v0.0.0-nightly.20261123.tar.gz` (sha256
-`3feb67231799c341cf85d58c1217129bb02d473c40b972b08eee8bdce294ab51`, from the release's `checksums.txt`).
-`packages/runner/vendor/js_runner.wasm` has sha256
-`d7e4ac38341505eae13b697c98b04b850476dc6ec0f3b07a612a34d16461b991`. `vendor/js_runner.json` records the
-repository, full commit, run URL, release, asset, file, sha256, retrieval date and an evidence link, the provenance
-comment on #2 (<https://github.com/restact/restact-js/issues/2#issuecomment-7151309885>). The committed bytes are
-the pin; the release page (<https://github.com/restact/restactd/releases/tag/nightly-20261123>) is where they came
-from, and the comment is the lasting record.
+The current pin is the js runner of restactd prerelease `nightly-20261215`, built from commit
+`a2ce59766fd3eeebef4c643bc38d60e3ef442e75` by release run 49444982485
+(<https://github.com/restact/restactd/actions/runs/49444982485>), asset
+`restactd-runners-v0.0.0-nightly.20261215.tar.gz` (sha256
+`28f4c40105f0539dc1967352b91984c3199c7e26a4373b054385fef737b46b11`, from the release's `checksums.txt`).
+`packages/runner/vendor/js_runner.wasm` has sha256 `f361008769be983cd65f1998db8bcd047415fba1fcdb81c273bfeac244485d62`. `vendor/js_runner.json` records the
+repository, full commit, run URL, release, asset, file, sha256, retrieval date (2026-12-16) and an evidence link, the
+provenance comment on #2 (<https://github.com/restact/restact-js/issues/2#issuecomment-7760319693>). The committed
+bytes are the pin; the release page (<https://github.com/restact/restactd/releases/tag/nightly-20261215>) is where
+they came from, and the comment is the lasting record. The wasm-runner pair keeps its own pin ([ADR
+0015](0015-wasm-verbs.md)).
 
 The bytes are checked twice:
 
@@ -62,6 +63,15 @@ The bytes are checked twice:
   module names are exactly those in `gen/integrity.js` and throws `RunnerIntegrityError` otherwise, and the byte
   check is the one transpile ran on the files the deployer bundled from `gen/`.
 
+`gen/integrity.js` also exports `integrityDigest` (added 2026-12-14, [ADR 0042](0042-external-executor.md) R10): the
+SHA-256 over an injective, tagged serialization of the file's other exports (`integrityText` in
+`src/workerd/digest.ts`, no `node:` import). `scripts/transpile.ts` and the child bundle step write it last, after the
+child entries; the process executor's child recomputes it at start and refuses with the `integrity` start error on a
+difference, and the external server recomputes it as `gen-hash` (ADR 0042). `gen/version.js` carries `runnerVersion`,
+the package's `version` (1 to 64 bytes of printable ASCII), which `ensure-gen` rewrites from `package.json` without a
+jco rebuild. It is a separate file so `pin` and `integrityDigest` stay equal across releases with identical runner
+bytes.
+
 The load check catches bytes that came from somewhere other than this package: a bundler or CDN serving a stale or
 different file, or an embedder's `bytes()` returning the wrong module. It does not protect an installed package
 from someone who can rewrite it, since they can rewrite `gen/integrity.js` too.
@@ -72,7 +82,7 @@ restactd never built or tested, and the pin would no longer say where they came 
 linear-memory maximum is restactd#1238 and not a transpile step here.
 
 A re-pin is one PR that replaces both vendor files, names a commit at or after the floor, and records new evidence;
-the full test suite, the heap guard included, runs on the new bytes. Re-pins are planned at restactd#485, when the
+the full test suite, the heap guard included, runs on the new bytes. Re-pins are planned at restactd#485 (restact-js#261), when the
 evidence becomes a release asset that does not expire, and at restactd#899, the tight CPU bound ADR 0003 waits on.
 
 ## jco bumps
@@ -118,7 +128,11 @@ Revisit when:
 
 ## JCO_DEBUG
 
-jco's glue, the js runner's and the wasm compiler's each, reads `globalThis?.process?.env?.JCO_DEBUG` and, when it is
-set, logs through `console.debug`, which bypasses the caps `onLog` applies to line length and count. We leave the
-generated glue as it is. `JCO_DEBUG` must stay unset in production. Deno embedders need `--allow-env=JCO_DEBUG`, or
-the reads prompt or throw. The entry test allowlists these two reads of a Node global and fails on any other.
+The glue of jco 1.41.0, the version before 1.44.0 here, read `globalThis?.process?.env?.JCO_DEBUG` on every call and,
+when it was set, logged through `console.debug`, past the caps `onLog` applies to line length and count. Deno embedders
+needed `--allow-env=JCO_DEBUG`.
+
+Amended 2026-12-23 ([#799](https://github.com/restact/restact-js/issues/799)): the glue jco 1.44.0 generates has neither
+the read nor the logging, so the variable does nothing and Deno needs no access to the environment. The glue's one read
+of a Node global is `globalThis.process?.versions?.node`, behind the `nodejsCompat` flag that `--no-nodejs-compat`
+turns off. The entry test allows that read and fails on any other.

@@ -131,13 +131,13 @@ describe("core.invoke and HTTP refuse alike for one principal (ADR 0007, 0009 se
       await c.setup(r);
       const body = c.big ? new Uint8Array(MAX_INPUT + 1) : enc.encode("x");
       const http = await r.core.fetch(
-        new Request("http://localhost/restact/v1/a:v", {
+        new Request("http://localhost/restact/act/a:v", {
           method: "POST",
           headers: c.as ? { "x-as": c.as } : {},
           body,
         }),
         {},
-        "/restact/v1/a:v",
+        "/restact/act/a:v",
       );
       const viaHttp = await assertProblem(http, c.status, c.code);
       const out = await r.core.invoke("a:v", body, { principal: who(c.as) });
@@ -167,7 +167,7 @@ describe("core.invoke (ADR 0009 section 3)", () => {
     assert.ok(act.ok);
     if (act.ok) {
       assert.equal(text(act.output), "got 2");
-      assert.equal(act.contentType, "application/octet-stream");
+      assert.equal(act.contentType, "application/json");
     }
   });
 

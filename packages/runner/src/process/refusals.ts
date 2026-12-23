@@ -2,6 +2,7 @@
 // Host side only: the child never loads this module. A value or a raw line can come from a host file or a shell, so it
 // goes through escapeAndCut and can never add a line that reads like Fix:, Opt-out: or Docs:.
 import { escapeAndCut } from "../stubs.ts";
+import { COST_BASE } from "./cost.ts";
 import { MIB } from "./options.ts";
 
 export const DOCS_PAGE = "docs/process-executor.md";
@@ -73,6 +74,7 @@ const CODES = [
   "proof-identity",
   "bwrap-init",
   "uid-state",
+  "preset-check-failed",
   "proof-end",
   "proof-reap",
   "proof-descriptors",
@@ -132,7 +134,7 @@ type ValuesByCode = {
   "bwrap-absent": { path: Scalar; found: Scalar };
   "bwrap-options": { status: Scalar; version: Scalar };
   "bwrap-layout": { path: Scalar; found: Scalar };
-  "uid-capabilities": { uid: Scalar; missing: Scalar; capEff: Scalar };
+  "uid-capabilities": { uid: Scalar; missing: Scalar; capEff: Scalar; capAmb: Scalar };
   "setpriv-absent": { path: Scalar; found: Scalar };
   "setpriv-writable": { path: Scalar; kind: Scalar; owner: Scalar; mode: Scalar };
   "setpriv-options": { status: Scalar; version: Scalar };
@@ -192,6 +194,7 @@ type ValuesByCode = {
   "proof-descriptors": { descriptor: Scalar };
   "proof-environment": { count: Scalar; names: Scalar };
   "proof-limits": { limit: Scalar; wanted: Scalar; soft: Scalar; hard: Scalar };
+  "preset-check-failed": Record<string, never>;
 };
 
 export type Refusal = {
@@ -248,10 +251,8 @@ function fit<V extends object>(v: V, key: keyof V & string, what: string, asByte
   return " (" + what + " " + (asBytes ? byteText(x) : show(x)) + " fits)";
 }
 
-// ADR 0024 "Threat model" and ruling 21: the cost of the opt-out, one text for every code that offers it, plus a
-// sentence on the codes whose cause makes it worse.
-const COST_BASE =
-  "an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.";
+// ADR 0024 "Threat model" and ruling 21: COST_BASE is the cost of the opt-out, one text for every code that offers it;
+// a sentence on the codes whose cause makes it worse follows.
 const COST_ROOT =
   "Here the host's uid is root: an escape can make the kernel run its program as root outside every namespace (`core_pattern`, `modprobe`).";
 const COST_NO_WRAPPER = "With no `launcher` the children have no wrapper and no task limit.";
@@ -458,14 +459,16 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
   },
   "uid-capabilities": {
     cause: (v) =>
-      "the uid preset needs a host that is root in its user namespace with CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP; the host's uid is " +
+      "the uid preset needs a host that holds CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP in its effective set and, where it is not uid 0, in its ambient set; the host's uid is " +
       val(v, "uid") +
       ", it lacks " +
       val(v, "missing") +
-      ", and its CapEff reads " +
-      val(v, "capEff"),
+      ", its CapEff reads " +
+      val(v, "capEff") +
+      " and its CapAmb reads " +
+      val(v, "capAmb"),
     fix: () =>
-      "run the host as the container's root with CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP in its effective set, or use the bubblewrap preset",
+      "give the host CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP in its effective set, as the container's root, or as another user that also holds them as ambient capabilities (file capabilities on Node do not reach setpriv), or use the bubblewrap preset",
     optOut: "launcher",
   },
   "setpriv-absent": {
@@ -489,7 +492,7 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       (scalar(v, "kind") === "link"
         ? "to be no link, owned by root, with no group or other write bit"
         : "owned by root with no group or other write bit") +
-      ": the host runs /usr/bin/setpriv as root for every slot start and for the helper",
+      ": the host runs /usr/bin/setpriv with CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP for every slot start and for the helper",
     fix: () =>
       "make /usr/bin/setpriv, /usr/bin, /usr and / owned by root and closed to group and others, with no symbolic link among them, as a distribution installs them, or use the bubblewrap preset",
     optOut: "launcher",
@@ -509,11 +512,14 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       "the id " +
       val(v, "id") +
       " of the uid preset's range is " +
-      (scalar(v, "place") === "past 4294967294"
-        ? "past 4294967294"
+      (scalar(v, "place") === "past 4294967294" ||
+      scalar(v, "place") === "the host's own uid" ||
+      scalar(v, "place") === "the host's own gid" ||
+      scalar(v, "place") === "one of the host's supplementary groups"
+        ? String(scalar(v, "place"))
         : (/_map$/.test(String(scalar(v, "place"))) ? "not in " : "in ") + val(v, "place")),
     fix: () =>
-      "set a uidBase whose maxProcesses + 1 ids are all at most 4294967294, mapped in uid_map and gid_map, and named by no account file (as an id, a primary gid or a decimal account name) and no subordinate range",
+      "set a uidBase whose maxProcesses + 1 ids are all at most 4294967294, mapped in uid_map and gid_map, none of them the host's own uid or gid or one of its supplementary groups, and named by no account file (as an id, a primary gid or a decimal account name) and no subordinate range",
     optOut: "launcher",
   },
   "uid-proc-hidden": {
@@ -1085,6 +1091,13 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
     fix: () => PROOF_LIMITS_FIX,
     optOut: "none",
   },
+  "preset-check-failed": {
+    cause: () =>
+      "the launcher's own check of a started child threw, or answered with no refusal the host could read",
+    fix: () =>
+      "report this text with the launcher in use; the child was killed before it was sent a job",
+    optOut: "launcher",
+  },
 };
 
 // The opt-out that clears a cause. With an operator's argv, `uncontained: true` still enforces the privilege floor,
@@ -1106,6 +1119,7 @@ const NO_WRAPPER: readonly RefusalCode[] = [
   "bwrap-apparmor",
   "bwrap-setup",
   "bwrap-init",
+  "preset-check-failed",
   "proof-reap",
   "uid-capabilities",
   "setpriv-absent",

@@ -44,13 +44,14 @@ to run other people’s code. For an existing Node app, start with
 
 Once your server responds to discovery, choose how to keep your data.
 Use [SQLite](../packages/store-sql/README.md#sqlite), [Postgres](../packages/store-sql/README.md#postgres)
-or [D1](../packages/store-sql/README.md#cloudflare-d1) for persistent storage. To expose
-operations your app already implements, see [native verbs](../packages/core/README.md#native-verbs).
+or [D1](../packages/store-sql/README.md#cloudflare-d1) for persistent storage. To use
+data your app already has, through its own operations or a store of your own, see [existing data](existing-data.md).
 
 ## Reference
 
 - [Core](../packages/core/README.md) covers HTTP requests, discovery, policies and invocation.
 - [Runner](../packages/runner/README.md) covers execution, resource limits and isolation.
+- [External executor](external-executor.md) covers the front, the server and their startup refusals.
 - [Hono](../packages/hono/README.md) and [Express](../packages/express/README.md) cover the adapters.
 - [SQL storage](../packages/store-sql/README.md) covers schemas, migrations and storage guarantees.
 - The [REST:ACT concepts](https://github.com/restact/restact/blob/main/concepts.md) explain

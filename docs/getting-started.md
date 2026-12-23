@@ -23,9 +23,9 @@ The shelf is an **object**, a collection of properties at a path. The filter is 
 **function**, a verb that can read those properties. Inspect them and try four players.
 
 ```sh
-curl -sS "$BASE/v1/shelf"
-curl -sS "$BASE/v1/shelf:fits/meta"
-curl -sS "$BASE/v1/shelf:fits?input=4"
+curl -sS "$BASE/act/shelf"
+curl -sS "$BASE/act/shelf:fits/meta"
+curl -sS "$BASE/act/shelf:fits?input=4"
 ```
 
 The first request returns all three games. The second describes the function, including
@@ -40,7 +40,7 @@ a way to record the choice, and `fits` is a function, so it can’t write. Add a
 called `played` to the same shelf.
 
 ```sh
-curl -sS "$BASE/v1/modules?verb=shelf:played&kind=action&exec=owner&produces=application/json" \
+curl -sS "$BASE/act/modules?verb=shelf:played&kind=action&exec=owner" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript' \
   --data 'function invoke(title) {
     if (!obj.get("games").some(g => g.title === title)) {
@@ -55,7 +55,7 @@ curl -sS "$BASE/v1/modules?verb=shelf:played&kind=action&exec=owner&produces=app
 as `dev-user`, the owner of both the shelf and the verb. Send the title in a POST body.
 
 ```sh
-curl -sS "$BASE/v1/shelf:played" -H "Authorization: Bearer $TOKEN" \
+curl -sS "$BASE/act/shelf:played" -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: text/plain' --data 'Kites'
 ```
 
@@ -63,9 +63,11 @@ curl -sS "$BASE/v1/shelf:played" -H "Authorization: Bearer $TOKEN" \
 { "lastPlayed": "Kites" }
 ```
 
-Read the shelf again with `curl -sS "$BASE/v1/shelf"`. You’ll see `lastPlayed` alongside
+Read the shelf again with `curl -sS "$BASE/act/shelf"`. You’ll see `lastPlayed` alongside
 `games`. Try sending a title that isn’t on the shelf. You’ll get `422 script-error` and
-the previous choice will still be there.
+the previous choice will still be there. You own this verb, so the response has your
+“Pick a game on the shelf” in `restact_failure.message`. A caller who may run a verb
+but not replace its code sees only a [fixed `detail`](authoring-verbs.md#errors).
 
 ## Change the rule
 
@@ -76,7 +78,7 @@ A verb has its own URL for its source. Replace just the code with `PUT`. This ke
 the function’s name, output type and permissions.
 
 ```sh
-curl -sS -i -X PUT "$BASE/v1/shelf:fits/code" -H "Authorization: Bearer $TOKEN" \
+curl -sS -i -X PUT "$BASE/act/shelf:fits/code" -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: text/javascript' \
   --data 'function invoke(input) {
     const n = Number(input);
@@ -90,7 +92,7 @@ curl -sS -i -X PUT "$BASE/v1/shelf:fits/code" -H "Authorization: Bearer $TOKEN" 
 Now follow the same link you gave the club.
 
 ```sh
-curl -sS "$BASE/v1/shelf:fits?input=4"
+curl -sS "$BASE/act/shelf:fits?input=4"
 ```
 
 ```json
@@ -106,16 +108,16 @@ the MCP request now. If you have [the club page](#put-the-filter-on-a-page) open
 So far anyone who can reach this example can read the shelf. Make it private.
 
 ```sh
-curl -sS -i -X PUT "$BASE/v1/shelf" -H "Authorization: Bearer $TOKEN" \
+curl -sS -i -X PUT "$BASE/act/shelf" -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' --data '{"$policy":{"read":"owner"}}'
 ```
 
 A policy-only update returns `204` and leaves the games alone. Compare these requests.
 
 ```sh
-curl -sS -i "$BASE/v1/shelf"
-curl -sS "$BASE/v1/shelf:fits?input=4"
-curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/v1/shelf:fits?input=4"
+curl -sS -i "$BASE/act/shelf"
+curl -sS "$BASE/act/shelf:fits?input=4"
+curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/act/shelf:fits?input=4"
 ```
 
 - The anonymous read gets `404`. The server hides the existence of a private object.
@@ -132,7 +134,7 @@ shows how the same rules apply to a query across many objects.
 To restore the default policy on this demo shelf, send `null` for `$policy`.
 
 ```sh
-curl -sS -i -X PUT "$BASE/v1/shelf" -H "Authorization: Bearer $TOKEN" \
+curl -sS -i -X PUT "$BASE/act/shelf" -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' --data '{"$policy":null}'
 ```
 
@@ -164,7 +166,7 @@ const page = `<!doctype html>
       event.preventDefault();
       const query = new URLSearchParams(new FormData(form));
       try {
-        const response = await fetch("/restact/v1/shelf:fits?" + query);
+        const response = await fetch("/restact/act/shelf:fits?" + query);
         if (!response.ok) throw new Error();
         const games = await response.json();
         result.textContent = games.join(", ") || "No matches tonight.";
@@ -219,5 +221,5 @@ Add `-i` to curl to see the status. Look for `restact_code` and `detail` in the 
 | `405`                                       | Call a function with GET and an action with POST.                                                                                                                                               |
 | `409 object-binding`                        | Create the object first. A caller who can’t read the object sees the same error.                                                                                                                |
 | `415` on upload                             | Send `Content-Type: text/javascript` for source and `application/json` for object data.                                                                                                         |
-| `422`                                       | Check `detail`. The server catches syntax errors at deployment and reports runtime exceptions when you call the verb.                                                                           |
+| `422`                                       | Check `detail`. A syntax error is reported at deployment. A runtime exception shows its message in `restact_failure` to callers who may replace the verb.                                       |
 | `createCore` says the runner cannot preempt | Use [a pool](../packages/runner/README.md#node-worker-pool) for user uploads. Only opt into [trusted verbs](../packages/core/README.md#trusted-verbs) if you control all the code in the store. |

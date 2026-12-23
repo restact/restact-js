@@ -52,14 +52,14 @@ async function scenario(client: string, headers: Record<string, string> = {}) {
   const send = (path: string, init: RequestInit = {}) =>
     fetch(`${client}${PUBLIC}${path}`, { ...init, headers: { ...init.headers, ...headers } });
   await ensureAnchor(send, "a:v");
-  const dep = await send("/v1/modules?verb=a%3Av&kind=action", {
+  const dep = await send("/act/modules?verb=a%3Av&kind=action", {
     method: "POST",
     headers: { "content-type": "text/javascript" },
     body: "export default () => 1",
   });
   // 200 when an earlier test in this file already deployed it.
   assert.ok([200, 201].includes(dep.status), await dep.clone().text());
-  const res = await send("/v1/a/b:v/code");
+  const res = await send("/act/a/b:v/code");
   assert.equal(res.status, 200);
   return { res, send };
 }
@@ -84,10 +84,10 @@ describe("Hono behind a prefix-stripping proxy", () => {
 
   it("answers a verb property read with Content-Location carrying the public prefix", async () => {
     const { res } = await scenario(proxy.origin);
-    assert.equal(res.headers.get("content-location"), `${PUBLIC}/v1/a:v/code`);
+    assert.equal(res.headers.get("content-location"), `${PUBLIC}/act/a:v/code`);
     // The intercepts fired: the proxy stripped, and the app routed the unprefixed path.
-    assert.ok(proxy.forwarded.includes("/v1/a/b:v/code"), "the proxy forwarded the stripped path");
-    assert.ok(seen.includes("/v1/a/b:v/code"), "the core was handed the stripped path");
+    assert.ok(proxy.forwarded.includes("/act/a/b:v/code"), "the proxy forwarded the stripped path");
+    assert.ok(seen.includes("/act/a/b:v/code"), "the core was handed the stripped path");
   });
 
   it("serves discovery at the unprefixed path the app sees", async () => {
@@ -101,7 +101,7 @@ describe("Hono behind a prefix-stripping proxy", () => {
       "x-forwarded-prefix": "/evil",
       "x-forwarded-host": "evil.example",
     });
-    assert.equal(res.headers.get("content-location"), `${PUBLIC}/v1/a:v/code`);
+    assert.equal(res.headers.get("content-location"), `${PUBLIC}/act/a:v/code`);
   });
 });
 
@@ -144,7 +144,7 @@ describe("Hono publicOrigin", () => {
           },
         });
       await ensureAnchor(send, "a:v");
-      const dep = await send("/v1/modules?verb=a%3Av&kind=action&produces=application%2Fx-thing", {
+      const dep = await send("/act/modules?verb=a%3Av&kind=action&produces=application%2Fx-thing", {
         method: "POST",
         headers: { "content-type": "text/javascript" },
         body: "export default () => 1",
@@ -157,12 +157,12 @@ describe("Hono publicOrigin", () => {
           jsonrpc: "2.0",
           id: 1,
           method: "tools/call",
-          params: { name: "invoke_verb", arguments: { route: "a:v" } },
+          params: { name: "call_action", arguments: { route: "a:v" } },
         }),
       });
       const out = (await res.json()) as { result?: { content: { resource?: { uri: string } }[] } };
       const uri = out.result?.content[0]?.resource?.uri;
-      assert.equal(uri, `https://pub.example${PUBLIC}/v1/a:v`);
+      assert.equal(uri, `https://pub.example${PUBLIC}/act/a:v`);
     } finally {
       await srv.close();
     }

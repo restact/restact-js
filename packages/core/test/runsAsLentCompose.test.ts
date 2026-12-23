@@ -1,6 +1,7 @@
 // ADR 0038 section 6: below a switch a composed verb runs only code its own owner wrote, and the record must carry
-// codeFullAuthority: true (full authority wrote it). Composition is advertised on the Node pool only, so these cells
-// run where the runsAsCompose cells run.
+// codeFullAuthority: true (full authority wrote it). The cells run on a stub that reports what a composing driver does,
+// as the runsAsCompose cells do; the shipped one is the pool, on Node, Deno and Bun
+// (ADR 0010, amendment of 2026-12-15).
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { deploy, putPolicy } from "./deploy.helpers.ts";
@@ -18,6 +19,7 @@ import {
   trace,
   verbAt,
 } from "./runsAsFrame.helpers.ts";
+import { assertAdmitted, assertWithheld, thrown } from "./withheld.helpers.ts";
 
 const NOT_OWNER =
   "a composed verb's code was not written by its owner, so it cannot run with lent authority now";
@@ -53,12 +55,15 @@ async function world(
     codeBy: child.codeBy === undefined ? (child.owner ?? "alice") : child.codeBy,
     ...("fullAuthority" in child ? { fullAuthority: child.fullAuthority } : {}),
   });
-  await verbAt(r, "a/r:v", PARENT, { runs: true });
+  // The deploy of each parent recorded the child's owner for the edge, as a real deploy does.
+  const pins = { "a/c:v": child.owner ?? "alice" };
+  await verbAt(r, "a/r:v", PARENT, { runs: true, pins });
   // The same record with the sentinel as its program, so the harness passes the compose error through.
   await putRaw(r, "a/u:v", {
     owner: "alice",
     codeBy: "alice",
     codeFullAuthority: true,
+    callOwners: pins,
     policy: { execute: ["public"] },
     src: LEAKY,
     declarations: {
@@ -254,4 +259,66 @@ describe("the full-authority mark is written beside codeBy on every code write p
     assert.ok((await putPolicy(r, "/a/c:v", { execute: ["public"], write: WRITE })).status < 300);
     assert.ok(!(await childRecord(r))?.[MARK]);
   });
+});
+
+// ADR 0045 section 4: below a switch the message goes to the failed verb's owner with full authority, and nobody else.
+describe("the message of a child that failed on lent authority", () => {
+  const DELEGATED_CAROL = as("carol", { claims: { act: '{"sub":"svc"}' } });
+  // carol's child throws; alice (the lender) and bob both hold a write grant, so only the lent test can refuse them.
+  async function failing() {
+    const r = fRig();
+    const play = player();
+    r.use((obj, c) => {
+      if (c.source === "throws") {
+        return { fail: { code: "script-error", message: thrown(), minted: false } };
+      }
+      if (c.source !== LEAKY) return play(obj, c);
+      const compose = (c.opts.imports as { compose?: Compose } | undefined)?.compose;
+      return compose?.invoke?.call(compose, "a/c:v", new Uint8Array(), { remainingMs: 5000 });
+    });
+    await seed(r.inner, "/a/c", { owner: "alice", policy: OWNER_WRITE, members: {} });
+    await putRaw(r, "a/c:v", {
+      owner: "carol",
+      codeBy: "carol",
+      codeFullAuthority: true,
+      policy: { execute: ["public"], write: ["owner", "sub:alice", "sub:bob"] },
+      src: "throws",
+    });
+    await putRaw(r, "a/u:v", {
+      owner: "alice",
+      codeBy: "alice",
+      codeFullAuthority: true,
+      callOwners: { "a/c:v": "carol" },
+      policy: { execute: ["public"] },
+      src: LEAKY,
+      declarations: {
+        kind: "action",
+        runsAs: "owner",
+        runsAsBy: "alice",
+        callGraph: [{ verb: "a/c:v", kind: "action" }],
+      },
+    });
+    return r;
+  }
+  const post = (r: FRig, route: string, by: string) =>
+    r.call("POST", `/${route}`, { as: by, body: "x" });
+
+  it("carol, who owns the child, is told it through alice's verb", async () => {
+    const r = await failing();
+    await assertAdmitted(await post(r, "a/u:v", "carol"), "a/c:v");
+  });
+
+  for (const [who, by] of [
+    ["the lender", "alice"],
+    ["a write grantee", "bob"],
+    ["the owner's delegated credential", DELEGATED_CAROL],
+  ] as const) {
+    it(`${who} is not, though each may replace the child and is told it when calling it directly`, async () => {
+      const r = await failing();
+      await assertWithheld(await post(r, "a/u:v", by));
+      await assertAdmitted(await post(r, "a/c:v", by), "a/c:v");
+      const code = await r.call("PUT", "/a/c:v/code", { as: by, body: prog(), headers: JS });
+      assert.ok(code.ok, await code.clone().text());
+    });
+  }
 });

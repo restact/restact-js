@@ -216,7 +216,7 @@ describe("the response a verb sets (H§http-guest l.287-296, ADR sections 4 and 
     assert.equal((await send(r, "POST", "/b:v")).status, 200);
   });
 
-  it("Content-Type is the verb's, else its produces, else application/octet-stream, always with nosniff", async () => {
+  it("Content-Type is the verb's, else its produces, which a script defaults to application/json, always with nosniff", async () => {
     const r = httpRig();
     await hput(
       r,
@@ -236,7 +236,7 @@ describe("the response a verb sets (H§http-guest l.287-296, ADR sections 4 and 
     };
     assert.equal(await ct("/a:v"), "text/plain; charset=utf-8");
     assert.equal(await ct("/b:v"), "text/plain");
-    assert.equal(await ct("/c:v"), "application/octet-stream");
+    assert.equal(await ct("/c:v"), "application/json");
   });
 
   it("a refused setter followed by a valid return is 500 invalid-verb-response with the first refusal as detail", async () => {

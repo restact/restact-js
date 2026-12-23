@@ -220,7 +220,7 @@ describe("what a check is shown", () => {
   });
 
   it("F8: strings are decoded, member names included, numbers not", async () => {
-    const out = '{"\\\u0062ad":"w\\\u006frd","n":7,"m":[8,"x"]}';
+    const out = '{"\\u0062ad":"w\\u006frd","n":7,"m":[8,"x"]}';
     const { r, seen } = await world(true, out);
     assert.equal(await (await get(r)).text(), out);
     assert.deepEqual([...(seen[0]?.strings ?? [])].sort(), ["bad", "m", "n", "word", "x"]);
@@ -232,7 +232,7 @@ describe("an answer that is not the JSON it declares (F9, Q5)", () => {
     ["invalid UTF-8", new Uint8Array([0x22, 0xff, 0x22])],
     ["a byte order mark", enc("\u{feff}1")],
     ["a repeated member", enc(`{"a":1,"a":2}`)],
-    ["an escaped lone surrogate", enc('"\\\ud800"')],
+    ["an escaped lone surrogate", enc('"\\ud800"')],
     ["a number outside binary64", enc("1e400")],
     ["two values", enc("1 2")],
     ["no bytes", new Uint8Array()],

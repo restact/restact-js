@@ -4,7 +4,9 @@
 
 **Goal:** Run the bubblewrap and uid presets where operators will run them (Ubuntu 24.04 and 26.04, a rootless podman and a rootful Docker container, a kernel with user namespaces off), run the bounded hostile cases ADR 0024 leaves open, and write `docs/process-executor.md`, the page every startup refusal links to. Nothing is exported.
 
-**Architecture:** One new CI job on `ubuntu-24.04`; steps added to the `uid` job; one job in `slow.yml` for the destructive set; two small production changes (a set-uid bubblewrap is refused, and `ulimit -f 0` if ruled in); one docs page with a drift test against the refusal catalogue.
+**Architecture:** One new CI job on `ubuntu-24.04`; steps added to the `uid` job; one job in `slow.yml` for the destructive set; three short scripts that every new command goes through (a check that the machine is a hosted runner, a check of the command's own limits, and the scope that sets them); two small production changes (a set-uid bubblewrap is refused, and `ulimit -f 0` if ruled in); one docs page with a drift test against the refusal catalogue.
+
+**Runtimes:** Node on Linux. Nothing here changes `createPool`, Deno, Bun or workerd.
 
 **Tech Stack:** the existing `node --test` files of slices 6 and 7, GitHub-hosted runners, `systemd-run --scope`, the distribution's bubblewrap, util-linux, podman and Docker as the runner images ship them. No new npm dependency. The destructive fixtures use the runner image's `/usr/bin/python3`.
 
@@ -14,27 +16,27 @@
 
 Read from `.github/workflows/ci.yml`, the test files and the logs of CI run https://github.com/restact/restact-js/actions/runs/51193033672 (`main`, 2026-12-22). A row marked done gets no task.
 
-| Row of "What slice 8 checks"                                              | State                                                                                                                                                                                                                  | Task |
-| ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- |
-| The whole argv starts on stock 26.04                                      | done: 6b.C03 to 6b.C08, 6b.R17, 7h.L02 and 7j.L01 pass in `ci` and `test-node24`, with `apparmor_restrict_unprivileged_userns` at 1                                                                                    | none |
-| The whole argv starts on 24.04 with `bwrap-userns-restrict` loaded        | missing: no job runs on 24.04                                                                                                                                                                                          | 4    |
-| Stock 24.04 refuses with the AppArmor line                                | missing                                                                                                                                                                                                                | 4    |
-| `--json-status-fd` does not reach the command                             | done on 0.11.1 (6b.C04); missing on 0.8.0                                                                                                                                                                              | 5    |
-| A child tracing the init at Yama scope 0                                  | missing                                                                                                                                                                                                                | 5    |
-| The pid-1 check under a reaping pid 1                                     | done: 6b.R04 and 6b.E07 in `ci`                                                                                                                                                                                        | none |
-| A root host is refused by the privilege attempts                          | missing                                                                                                                                                                                                                | 4    |
-| The real runner at `taskLimit` 16 and 32                                  | 32 done by every default pool; 16 missing                                                                                                                                                                              | 3    |
-| Forks with zombies stop at `taskLimit`                                    | missing                                                                                                                                                                                                                | 5    |
-| dash's `ulimit -p`                                                        | done: 6b.C04 and 6c.C04 read 32 back under `/bin/sh`, which is dash on the image (inferred from the tests' skip text)                                                                                                  | none |
-| `-f` 0                                                                    | missing                                                                                                                                                                                                                | 2    |
-| The helper against chains, killers, several slots, its death, a dead host | partly: 6c.P06, 6c.P07, 6c.P08, 6c.E05, 6c.E07 in `uid`; 7g.K02 exists and no CI job runs it. Missing: a fork chain, killers at the task limit, four slots at once, the helper at the pid limit, a host that is killed | 4, 5 |
-| Rootful Docker as rootless podman                                         | missing in CI for both                                                                                                                                                                                                 | 4    |
-| `unshare -U true` as a slot uid                                           | missing                                                                                                                                                                                                                | 4    |
+| Row of "What slice 8 checks"                                              | State                                                                                                                                                                                                                                                         | Task      |
+| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
+| The whole argv starts on stock 26.04                                      | done: 6b.C03 to 6b.C08, 6b.R17, 7h.L02 and 7j.L01 pass in `ci` and `test-node24`, with `apparmor_restrict_unprivileged_userns` at 1                                                                                                                           | none      |
+| The whole argv starts on 24.04 with `bwrap-userns-restrict` loaded        | missing: no job runs on 24.04                                                                                                                                                                                                                                 | 4         |
+| Stock 24.04 refuses with the AppArmor line                                | missing                                                                                                                                                                                                                                                       | 4         |
+| `--json-status-fd` does not reach the command                             | done on 0.11.1 (6b.C04); missing on 0.8.0                                                                                                                                                                                                                     | 5b        |
+| A child tracing the init at Yama scope 0                                  | missing                                                                                                                                                                                                                                                       | 5a        |
+| The pid-1 check under a reaping pid 1                                     | done: 6b.R04 and 6b.E07 in `ci`                                                                                                                                                                                                                               | none      |
+| A root host is refused by the privilege attempts                          | missing                                                                                                                                                                                                                                                       | 4         |
+| The real runner at `taskLimit` 16 and 32                                  | 32 done by every default pool; 16 missing                                                                                                                                                                                                                     | 3         |
+| Forks with zombies stop at `taskLimit`                                    | missing                                                                                                                                                                                                                                                       | 5a        |
+| dash's `ulimit -p`                                                        | done: 6b.C04 and 6c.C04 read 32 back under `/bin/sh`, which is dash on the image (inferred from the tests' skip text)                                                                                                                                         | none      |
+| `-f` 0                                                                    | missing                                                                                                                                                                                                                                                       | 2         |
+| The helper against chains, killers, several slots, its death, a dead host | partly: 6c.P06, 6c.P07, 6c.P08, 6c.E05, 6c.E07 in `uid`; 7g.K02 exists and no CI job runs it. Missing: a fork chain, killers at the task limit and at the pid limit, four slots at once, the helper's death and start at the pid limit, a host that is killed | 4, 5a, 5b |
+| Rootful Docker as rootless podman                                         | missing in CI for both                                                                                                                                                                                                                                        | 4         |
+| `unshare -U true` as a slot uid                                           | missing                                                                                                                                                                                                                                                       | 4         |
 
 Two gaps are not in the ADR's table:
 
 - 7g.K01 to 7g.K03 (`process-uid-run.test.ts`) and 7h.K01 (`process-pool.test.ts`) run in no CI job, because the `uid` job does not name those files. Task 4 adds them.
-- The Test matrix's first bubblewrap row (each address, id and path of https://github.com/restact/restact-js/issues/247) was measured by hand and has no test. Task 3 adds one.
+- The Test matrix's first bubblewrap row (each address, id and path of https://github.com/restact/restact-js/issues/247) was measured by hand and has no test, and its uid row names IPC, which has none either. Task 3 adds both.
 
 ### Runner images
 
@@ -56,69 +58,81 @@ On 24.04 the profile is in the package `apparmor-profiles` at `/usr/share/apparm
 - Node: `pnpm exec node -v` prints `v22.23.4` before a local run counts.
 - Nothing is exported: `packages/runner/package.json` `exports` gains no entry.
 - No new dependency. No option or variable turns a check off.
-- **No destructive test runs on a local machine, by anyone.** `test/process-destructive.test.ts` refuses to run unless `GITHUB_ACTIONS` is `true`, `RUNNER_ENVIRONMENT` is `github-hosted`, and its own cgroup has a `pids.max` of at most 1,024, a `memory.max` of at most 4 GiB and a `memory.swap.max` of 0. An agent never sets these by hand.
-- No line of "Commands for Nathan's approval" runs before Nathan approves that line. Pushing a branch whose workflow holds the line counts as running it, so Tasks 2, 4 and 5 are not pushed before their approval.
+- **No destructive test runs on a local machine, by anyone.** With `RESTACT_DESTRUCTIVE=1`, `test/process-destructive.test.ts` first runs the script `ci-hosted-only.sh` (text in "The scripts") and then reads its own cgroup, and fails before any test unless the script exits 0, `pids.max` is at most 512, `memory.max` is at most 4 GiB and `memory.swap.max` is 0. The script needs a virtual machine and the hosted image's own file, which no exported variable supplies.
+- The first command of every step this slice adds is `ci-hosted-only.sh`, or `ci-uid-copies.sh`, whose own first command it is. A step that changes the machine and is not setup puts it back by `trap ... EXIT`.
+- No line of "Commands for Nathan's approval" runs before Nathan approves that line. Pushing a branch whose workflow holds the line counts as running it, so Tasks 2, 4, 5a and 5b are not pushed before their approval.
 - Every other run that starts a process uses slice 7's scope line, `systemd-run --user --scope -q -p TasksMax=512 -p MemoryMax=8G -p MemorySwapMax=0 timeout 300`. The test classes and who may run which are those of `docs/superpowers/plans/2026-12-17-247-slice-7-process-driver.md`, "Global constraints".
 - Copy rules for texts, docs and comments: plain declarative sentences, current state only; no hype words, rhetorical questions, rhythmic triads, emoji or Title Case headings.
 - Test names start with `8.` and a letter: `8.S` set-uid, `8.F` file size, `8.W` bubblewrap (`RESTACT_BWRAP=1`), `8.L` a real pool (`RESTACT_PROOF_LIVE=1` too), `8.K` uid (`RESTACT_UID=1`), `8.H` a host that refuses, `8.C` the workflow files, `8.D` the docs page, `8.X` destructive.
 - Commands run from `packages/runner` unless marked root. One file: `pnpm exec node scripts/ensure-gen.ts && pnpm exec node --test test/<file>.test.ts`. The package: `systemd-run --user --scope -q -p TasksMax=512 -p MemoryMax=8G -p MemorySwapMax=0 timeout 900 pnpm test`. Root: `pnpm -r typecheck` and `pnpm lint`.
-- Dispatch order per task: restact-js-dev:test-engineer writes the tests and runs them red; restact-js-dev:ts-engineer makes them pass without weakening them and commits; restact-js-dev:code-reviewer reviews; a finding is fixed in a new commit and reviewed again. A test that passes on arrival (Tasks 3 to 5 test code that exists) is shown to bite by the edit its step names.
+- Dispatch order per task: restact-js-dev:test-engineer writes the tests and runs them red; restact-js-dev:ts-engineer makes them pass without weakening them and commits; restact-js-dev:code-reviewer reviews; a finding is fixed in a new commit and reviewed again. A test that passes on arrival is shown to bite: in Task 3 by the edit its step names, in Tasks 4, 5a and 5b, whose tests run on a hosted runner only, by the control inside each test.
 - Commits stage explicit paths, carry the author model's own `Co-Authored-By` line and no Signed-off-by line. Subject form: `<type>(runner): <subject> (ADR 0024 slice 8, task <n>)`.
 - An issue or PR named in a comment, PR body or report carries its full URL, and each such text ends with "Posted by Claude (AI assistant) on behalf of Nathan Byrd". Deferred work is an issue in restact/restact-js.
 
 ## File map
 
-| Files (under `packages/runner/` unless rooted)                                                                                                          | Tasks | What changes                                                                      |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- | --------------------------------------------------------------------------------- |
-| `src/node/process/bubblewrap.ts`, `src/process/bubblewrap.ts`, `src/process/preconditions.ts`                                                           | 1     | the binary reading gains `set-uid`; user namespaces off is judged before AppArmor |
-| `src/process/refusals.ts`                                                                                                                               | 1, 6  | the code `bwrap-setuid`; then the AppArmor fix and the table link                 |
-| `test/fixtures/process/refusal-texts.json`, `test/process-refusals.test.ts`, `test/process-bubblewrap-host.test.ts`, `test/process-bwrap-start.test.ts` | 1, 6  | golden texts and pure tests                                                       |
-| `src/node/process/limit.sh`, `src/process/proof.ts`, `src/process/report.ts`                                                                            | 2     | `ulimit -f 0`, its read-back, its row in the proof, the containment lines         |
-| `test/process-limit-shell.test.ts`                                                                                                                      | 2, 3  | the limit's tests; the two mount guards                                           |
-| `test/process-preset-view.test.ts` (new)                                                                                                                | 3     | what a verb sees in each preset; a pool at `taskLimit` 16                         |
-| `test/process-host-refusal.test.ts`, `test/process-ci.test.ts` (new)                                                                                    | 4, 5  | hosts that must refuse; the pins on the workflow files                            |
-| `scripts/ci-uid-copies.sh` (new)                                                                                                                        | 4     | the root-owned copies the `uid` job makes inline today, for three jobs            |
-| `.github/workflows/ci.yml`                                                                                                                              | 4, 7  | the job `presets-2404`, the `uid` job's steps; the drift test in `lint`           |
-| `test/process-destructive.test.ts`, `test/fixtures/process/destructive/` (new)                                                                          | 5     | the destructive set and its fixtures                                              |
-| `.github/workflows/slow.yml`                                                                                                                            | 5     | the job `destructive`                                                             |
-| `docs/process-executor.md`, `test/process-docs.test.ts` (new)                                                                                           | 7     | the guide and its drift test                                                      |
-| `README.md`, `SECURITY.md`, `docs/README.md`, `packages/runner/README.md` (rooted)                                                                      | 7     | links to the guide                                                                |
-| `docs/decisions/0024-process-executor.md`, `docs/decisions/0001-toolchain.md` (rooted)                                                                  | 8     | the measured results                                                              |
-
-Tasks 2 and 3 both edit `test/process-limit-shell.test.ts`, in different parts. Task 3 merges first; Task 2 rebases.
+| Files (under `packages/runner/` unless rooted)                                                                                                     | Tasks     | What changes                                                                                     |
+| -------------------------------------------------------------------------------------------------------------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------ |
+| `src/node/process/bubblewrap.ts`, `src/process/bubblewrap.ts`, `src/process/preconditions.ts`                                                      | 1         | the binary reading gains `set-uid`; user namespaces off is judged before AppArmor                |
+| `src/process/refusals.ts`                                                                                                                          | 1, 6      | the code `bwrap-setuid`; then the AppArmor fix and the table link                                |
+| `test/fixtures/process/refusal-texts.json`, `test/process-refusals.test.ts`                                                                        | 1, 6      | golden texts                                                                                     |
+| `test/process-bubblewrap-host.test.ts`, `test/process-bwrap-start.test.ts`                                                                         | 1         | pure and B0 tests                                                                                |
+| `src/node/process/limit.sh`, `src/process/proof.ts`, `src/process/report.ts`                                                                       | 2         | `ulimit -f 0`, its read-back, its row in the proof, the containment lines                        |
+| `test/process-proof.test.ts`, `test/process-pool.test.ts`                                                                                          | 2         | the proof's row; the pinned containment lines                                                    |
+| `test/process-limit-shell.test.ts`                                                                                                                 | 3, 2      | the two mount guards; then the limit's tests                                                     |
+| `test/process-preset-view.test.ts` (new)                                                                                                           | 3, 2      | what a verb sees in each preset, a pool at `taskLimit` 16; then the two `EFBIG` tests            |
+| `test/fixtures/process/view.mjs` (new)                                                                                                             | 3         | the command that looks                                                                           |
+| `scripts/ci-hosted-only.sh`, `scripts/ci-own-limits.sh`, `scripts/ci-bounded.sh`, `scripts/ci-uid-copies.sh` (new), `scripts/lint-sh.mts` (rooted) | 4         | the scripts below, and the list of files the shell lint checks                                   |
+| `test/process-host-refusal.test.ts` (new)                                                                                                          | 4         | hosts that must refuse                                                                           |
+| `test/process-ci.test.ts` (new)                                                                                                                    | 4, 5a, 5b | the scripts' tests and the pins on the workflow files                                            |
+| `.github/workflows/ci.yml` (rooted)                                                                                                                | 0, 4, 7   | the `ci` job's limit; the job `presets-2404` and the `uid` job's steps; the drift test in `lint` |
+| `test/process-destructive.test.ts`, `test/fixtures/process/destructive/` (new)                                                                     | 5a, 5b    | the destructive set and its fixtures                                                             |
+| `.github/workflows/slow.yml` (rooted)                                                                                                              | 5a, 5b    | the job `destructive`                                                                            |
+| `docs/process-executor.md` (rooted), `test/process-docs.test.ts` (new)                                                                             | 7         | the guide and its drift test                                                                     |
+| `README.md`, `SECURITY.md`, `docs/README.md` (rooted), `README.md`                                                                                 | 7         | links to the guide                                                                               |
+| `docs/decisions/0024-process-executor.md`, `docs/decisions/0001-toolchain.md` (rooted)                                                             | 8         | the measured results                                                                             |
 
 ## Order and PR shape
 
-| Wave | Tasks                                          | Waits for                                                             |
-| ---- | ---------------------------------------------- | --------------------------------------------------------------------- |
-| 1    | Task 1 (set-uid), Task 3 (what a verb sees)    | nothing; both run at once                                             |
-| 1    | Task 2 (`-f` 0)                                | Question 2, line F1, Task 3's merge                                   |
-| 2    | Task 4 (the CI legs)                           | Task 3; lines A1 to A9                                                |
-| 2    | Task 5 (the destructive set)                   | Task 4's merge (its script and `process-ci.test.ts`); lines D1 to D11 |
-| 3    | Task 6 (the AppArmor text), Task 7 (the guide) | Task 1; Task 4's first green run; for Task 7 also Question 4          |
-| 4    | Task 8 (records)                               | every task                                                            |
+| Wave | Tasks                                 | Waits for                                                                                                |
+| ---- | ------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| 1    | Task 0 (the `ci` job's limit)         | nothing; it merges first                                                                                 |
+| 1    | Task 1 (set-uid)                      | nothing                                                                                                  |
+| 1    | Task 3 (what a verb sees)             | Task 0's merge, because it adds to the `ci` job                                                          |
+| 1    | Task 2 (`-f` 0)                       | Question 2, line F1, Task 3's merge                                                                      |
+| 2    | Task 4 (the CI legs)                  | the merges of Tasks 1 and 3; lines S1 and A1 to A7. Line A7 expects the order of checks that Task 1 sets |
+| 2    | Task 5a (hostile fixtures)            | Task 4's merge (its scripts and `process-ci.test.ts`); lines D1, D3 and D4                               |
+| 2    | Task 5b (pool runs, bubblewrap 0.8.0) | Task 5a's merge; lines D2, D5 and D6                                                                     |
+| 3    | Task 6 (the refusal texts)            | Task 1; Task 4's first green run                                                                         |
+| 3    | Task 7 (the guide)                    | Task 6's merge, because 8.D02 compares the guide with those texts; Question 4                            |
+| 4    | Task 8 (records)                      | every task                                                                                               |
 
 ### Slices 6d, 8 and 9
 
-The order is Tasks 1 and 2 of this slice, then 6d beside the rest of slice 8, then slice 9.
+The order is Tasks 0 to 3 of this slice, then 6d beside the rest of slice 8, then slice 9.
 
 - 6d (an operator's launcher, `end`, `trustedLauncher`) edits `limit.sh`'s callers, `proof.ts` and `refusals.ts`, so it starts from the merge of Tasks 1 and 2, or of Task 1 alone if Question 2 is no. It needs nothing else from slice 8.
+- 6d and Task 6 both edit `refusals.ts` and `refusal-texts.json`. The one that merges second rebases. Task 6 changes five texts only, so where both are ready Task 6 merges first and 6d rebases.
+- The drift test 8.D01 wants one heading in the guide per refusal code. If 6d merges after Task 7, 6d adds the headings of its own codes; if before, Task 7 writes them with the rest.
 - Slice 8 waits for 6d in one place: ADR 0024 section 7 puts a container recipe for an operator's launcher in the guide, and `launchers.ts` throws for that launcher today. 6d adds that section with its own test. The guide says until then that the option is refused.
 - Slice 9 is last. It exports `launcher`, whose operator form should not ship as a value that throws, and ADR 0024 bars an export before slice 8 has run the whole argv.
 
 ## Where each check runs
 
-| Check                                                                                                                  | Job                               | When                                                   | Cost                                                                                                                                                                                                   |
-| ---------------------------------------------------------------------------------------------------------------------- | --------------------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Bubblewrap on 26.04: start, reach refusals, proof, pool, contract suite, Task 3's tests                                | `ci` (Node 22), `test-node24`     | every PR and push                                      | in place today. `ci` takes 17.3 to 21.6 min and `test-node24` 12.7 to 18.1 over the last 12 green runs, each with a limit of 30. 7j.L01 is 242 s and 369 s of that. Task 3 adds under 1 min (estimate) |
-| Bubblewrap on 24.04: the stock refusal, then the same set with the profile; the uid preset's K files and proof as root | `presets-2404` (new)              | every PR and push                                      | 12 to 15 min (estimate), beside `ci`, limit 60                                                                                                                                                         |
-| uid on 26.04, as today, plus 7g.K, 7h.K01, 8.K, the root host, the two containers, user namespaces off                 | `uid`                             | every PR and push                                      | 4.2 to 5.3 min today, about 10 with the new steps (estimate), limit 85 raised to 120                                                                                                                   |
-| The destructive set                                                                                                    | `destructive` in `slow.yml` (new) | Mondays and by hand, never on a pull request or a push | about 15 min (estimate), limit 45                                                                                                                                                                      |
-| The guide against the catalogue                                                                                        | `lint`                            | every PR, docs-only ones too                           | seconds                                                                                                                                                                                                |
+Job times are from the 16 latest green runs of `ci.yml` on 2026-12-22, https://github.com/restact/restact-js/actions/runs/51186837574 to https://github.com/restact/restact-js/actions/runs/51199630847.
 
-- The contract suite stays in `ci`: 242 s is under the 300 s at which slice 7's plan would have moved it. It runs once more on 24.04, under bubblewrap. The uid suite (7j.K01, 150 s) stays on 26.04 only, since the image changes `setpriv` and the kernel, which the K files and the proof already cover.
+| Check                                                                                                                           | Job                               | When                                                   | Cost                                                                                                                                                                          |
+| ------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Bubblewrap on 26.04: start, reach refusals, proof, pool, contract suite, Task 3's tests                                         | `ci` (Node 22), `test-node24`     | every PR and push                                      | in place today. `ci` takes 17.6 to 28.1 min against a limit of 30, which Task 0 raises to 60; `test-node24` takes 12.7 to 18.1 against 30. Task 3 adds under 1 min (estimate) |
+| Bubblewrap on 24.04: the stock refusal, then the same set with the profile; the uid preset as root, its contract suite included | `presets-2404` (new)              | every PR and push                                      | 15 to 20 min (estimate), beside `ci`, limit 90                                                                                                                                |
+| uid on 26.04, as today, plus 7g.K, 7h.K01, 8.K, the root host, the two containers, user namespaces off                          | `uid`                             | every PR and push                                      | 4.0 to 5.3 min today, about 12 with the new steps (estimate), limit 85 raised to 120                                                                                          |
+| The destructive set                                                                                                             | `destructive` in `slow.yml` (new) | Mondays and by hand, never on a pull request or a push | about 15 min (estimate), limit 45                                                                                                                                             |
+| The guide against the catalogue                                                                                                 | `lint`                            | every PR, docs-only ones too                           | seconds                                                                                                                                                                       |
+
+- The bubblewrap contract suite, 7j.L01, stays in `ci`, because ADR 0024 puts the contract suite in the gating set. It took 242, 243, 343, 414 and 461 s in five `ci` jobs of 2026-12-22 and 369 s in one `test-node24` job. Slice 7's plan moves it to `slow.yml` above 300 s for slice 7 alone, and hands it to this slice's gating set.
+- Both contract suites run on both images: 7j.L01 and the uid preset's 7j.K01 (150 s on 26.04) each once more on 24.04.
 - A new job costs one of the organisation's 20 concurrent jobs per PR run. The repository is public, so minutes are not billed. A matrix on `uid` would save the job and rename a required check, so it lost.
-- The gating legs fail and do not skip: `needBwrap` and `needUid` throw when the gate variable is set and the tool is absent, and the new job reads its TAP output for skips.
+- The gating legs fail and do not skip: `needBwrap` and `needUid` throw when the gate variable is set and the tool is absent, and the new steps read their TAP output for skips.
 
 ## Threat model
 
@@ -127,20 +141,37 @@ An attacker controls a verb, an object value or a request, and in the worst case
 - This slice opens no new path. It changes two limits, both downward: a set-uid bubblewrap never wraps a verb, and with `-f` 0 an escaped engine can no longer grow a file in `/tmp`, `/dev/shm` or a memfd.
 - Through the channel an escape gets nothing past the caller's authority: every import is still served in the host with the caller's checks.
 - Outside the channel an escape keeps what ADR 0024 states. Under bubblewrap that is up to `taskLimit` processes, their CPU, and SysV and anonymous shared memory. Under uid it is also the container's network and every file and socket open to others, which can exceed the caller's authority. The guide says so beside the recipe and sends mutually hostile tenants to bubblewrap first (ruling 12).
-- A pull request runs its own code with `sudo` in `presets-2404`, as it does in `uid` today. It gains a throwaway VM and a token that can read a public repository. The destructive job never runs for a pull request.
+- A pull request runs its own code with `sudo` in `presets-2404`, as it does in `uid` today, and can change the scripts it goes through. It gains a throwaway VM and a token that can read a public repository. The scripts protect a maintainer's machine from an accident; they are no defence against the author of a pull request. The destructive job never runs for a pull request.
 - The guide is a security surface: a wrong cell sends an operator to a weaker setup. Each cell names the CI job that measured it or says "by reading".
 
 ### Alternatives considered
 
 - Run the whole package on 24.04. Lost: about 15 minutes more a run to re-prove the core and the thread pool, which do not read the kernel's namespace settings.
 - One workflow of its own for the destructive set. Lost: a new workflow file can be started by hand only once it is on `main`, while `slow.yml` is there, so its new job can run from the branch before the merge.
+- Every limit written out in every command, with no script. Lost: about 20 long commands to read and approve, each of which can leave a limit out. With one wrapper the limits are read once and each line is its figures and its tests.
 - A virtual machine inside the job for the 0.8.0 and user-namespace checks. Lost: the runner is already a throwaway machine.
 - A C or npm helper for ptrace and fork. Lost: the image's Python needs no build and adds nothing to the package.
-- Testing SysV shared memory in the uid preset. Left "by reading": Node has no call for it, and the guide already tells an operator it is shared.
 
 ---
 
 ## Tasks
+
+### Task 0: the `ci` job's limit is 60 minutes
+
+Ruling R29 of 2026-12-05, recorded on 2026-12-15 on https://github.com/restact/restact-js/issues/247: "The `ci` job's limit goes to 60 minutes." `ci.yml` has 30. In 16 green runs on 2026-12-22 the job took 17.6 to 28.1 min; the longest is https://github.com/restact/restact-js/actions/runs/51195413305 and the next, 23.5 min, is https://github.com/restact/restact-js/actions/runs/51195189623.
+
+Files: modify `.github/workflows/ci.yml`.
+
+- `test-node24` keeps its 30 minutes. R29 names `ci` alone, and that job took at most 18.1 min in the same runs.
+
+Attacker gains: a pull request can hold one runner for 60 minutes instead of 30.
+
+- [ ] Step 1 (ts-engineer): in the job `ci`, set `timeout-minutes: 60` and make the comment above it state the current times and the ruling. No test: the value is the ruling's. Run root `pnpm lint`. Commit. Subject: `ci: the ci job may take 60 minutes (ADR 0024 slice 8, task 0)`.
+- [ ] Step 2 (code-reviewer): one value and one comment change, in the job `ci` only.
+
+Exit: merged before Task 3.
+
+---
 
 ### Task 1: refuse a set-uid bubblewrap (8.S)
 
@@ -168,7 +199,7 @@ Exit: green CI; https://github.com/restact/restact-js/issues/502 stays open for 
 
 ### Task 2: no file growth in a child, `-f` 0 (8.F)
 
-ADR 0024 section 5 and "What slice 8 checks". Runs only if Question 2 is yes and line F1 is approved. Line F1 is this task's own first CI run: ruling 24 allows the check on a throwaway VM only, so nobody runs these tests locally until that run is green.
+ADR 0024 section 5 and "What slice 8 checks". Runs only if Question 2 is yes and line F1 is approved. Ruling 24 allows the check on a throwaway VM only, so nobody runs a test that starts a child on this branch locally before F1 is green.
 
 Files: modify `src/node/process/limit.sh`, `src/process/proof.ts`, `src/process/report.ts`, `test/process-limit-shell.test.ts`, `test/process-proof.test.ts`, `test/process-pool.test.ts` (its pinned containment lines), `test/process-preset-view.test.ts`.
 
@@ -177,24 +208,26 @@ Interfaces:
 - The limit shell sets `ulimit -f 0` with its other limits, after the reach test, and reads the row "Max file size" back as it does the others (`shell-limits`).
 - `judgeLimits`'s wanted rows gain "file size" 0, soft and hard, for the canary's report and the host's read (`proof-limits`). `ProcLimits.fileSize` is parsed already.
 - The bubblewrap and uid lines of `NOT_CONTAINED` stop naming files in `/dev/shm` and `/tmp` as uncounted memory, and keep shared memory.
+- Line F1 is one bounded step, in a job `file-size` that a last commit adds to `slow.yml` on this branch and that never reaches `main`. A branch without a pull request starts no other CI run.
 
 Attacker gains: less than today. An escaped engine cannot grow a file or a memfd (`EFBIG`); it can still create empty files, and SysV and anonymous shared memory stay uncounted.
 
-- [ ] Step 1 (test-engineer): write `8.F01` (B1: under each shell the row reads 0 and 0), `8.F02` (B1: a `ulimit` that reports success and sets nothing is `shell-limits`, as 6a.L27 does for the stack), `8.F03` (pure: a wrong row is `proof-limits` naming "file size"), and `8.W04` and `8.K03` (one per preset: Node writes one byte to a new file in `/dev/shm` and gets `EFBIG`). A JS run, a wasm run and a 2 MiB compile need no new test: 8.L01 of Task 3 runs all three under the limit, and 7h.L02 and 7j.L01 run beside it.
+- [ ] Step 1 (test-engineer): write `8.F01` (B1: under each shell the row reads 0 and 0), `8.F02` (B1: a `ulimit` that reports success and sets nothing is `shell-limits`, as 6a.L27 does for the stack), `8.F03` (pure: a wrong row is `proof-limits` naming "file size"), and `8.W04` and `8.K03` (one per preset: Node writes one byte to a new file in `/dev/shm` and gets `EFBIG`). A JS run, a wasm run and a 2 MiB compile need no new test: 8.L01 of Task 3 runs all three under the limit.
 - [ ] Step 2 (test-engineer): run `8.F03` red, the only pure one.
-- [ ] Step 3 (ts-engineer): implement; run the pure tests and the root tiers; commit, subject `feat(runner): a child cannot grow a file (ADR 0024 slice 8, task 2)`; open the draft PR and mark it ready, which is line F1.
-- [ ] Step 4 (orchestrator): read the run. Green in `ci`, `test-node24` and `uid`: the limit stays. A failure that Node or the compile causes: close the PR, and Task 8 records "left out" with the log's URL, as the ADR's table says.
-- [ ] Step 5 (code-reviewer): the limit is set after the reach test's opens and before the exec; both reads require it.
+- [ ] Step 3 (ts-engineer): implement; run the pure tests and the root tiers; commit, subject `feat(runner): a child cannot grow a file (ADR 0024 slice 8, task 2)`. In a second commit add the job `file-size` with line F1's text.
+- [ ] Step 4 (orchestrator): push the branch with no pull request and run `gh workflow run slow.yml -R restact/restact-js --ref <branch>`. Read the job `file-size`. Green: go on. Red because of Node or the compile: stop, and Task 8 records "left out" with the log's URL, as the ADR's table says.
+- [ ] Step 5 (ts-engineer): drop the second commit and open the draft pull request. Its run in `ci`, `test-node24` and `uid` is an ordinary one.
+- [ ] Step 6 (code-reviewer): the limit is set after the reach test's opens and before the exec; both reads require it; `slow.yml` is unchanged.
 
 ---
 
 ### Task 3: what a verb sees in each preset (8.W, 8.L, 8.K)
 
-ADR 0024 Test matrix, bubblewrap row 1 and the uid row's "`/tmp`, `/dev/shm`"; the `taskLimit` 16 row; https://github.com/restact/restact-js/issues/819; the margin question of https://github.com/restact/restact-js/issues/506. Test code only, so there is no ts-engineer step unless a test finds a fault.
+ADR 0024 Test matrix, bubblewrap row 1 and the uid row's "`/tmp`, `/dev/shm`, IPC"; the `taskLimit` 16 row; https://github.com/restact/restact-js/issues/819; the margin question of https://github.com/restact/restact-js/issues/506. Test code only, so there is no ts-engineer step unless a test finds a fault.
 
 Files: create `test/process-preset-view.test.ts` and `test/fixtures/process/view.mjs`; modify `test/process-limit-shell.test.ts`.
 
-Interfaces: `view.mjs` is run as the sandbox's command under the preset's real argv, as 6b.C08 runs `reporter.sh`. It opens, connects and lists, writes nothing but one 1-byte file in `/dev/shm`, and prints one JSON line. Every connect has a 1 s limit.
+Interfaces: `view.mjs` is run as the sandbox's command under the preset's real argv, as 6b.C08 runs `reporter.sh`. It opens, connects and lists, writes nothing but one 1-byte file in `/dev/shm` and the one segment of `8.K01`, and prints one JSON line. Every connect has a 1 s limit.
 
 Attacker gains: none; the tests pin what ADR 0024's threat model says an escape sees.
 
@@ -203,7 +236,7 @@ Attacker gains: none; the tests pin what ADR 0024's threat model says an escape 
   - `8.W02`: opening to write gives `EROFS` for a new file in `/`, `/opt`, `/opt/restact` and `/usr/bin`; a file left in `/dev/shm` by one sandbox is absent in the next.
   - `8.W03`: the two 6b.L13 guards that need a mount, built by `inBwrap` of `process-limit-shell.test.ts`, which the 2026-12-22 tests of https://github.com/restact/restact-js/issues/608 use. They replace the two tests behind `namespaceProbe`.
   - `8.L01` (CI only): a bubblewrap pool with `taskLimit: 16`, `size: 1`, `maxProcesses: 1` and `memoryLimitBytes` 896 MiB runs one JS verb, one wasm verb and the 2 MiB compile of `test/bench/big-component.ts`. `8.K02`: the same under uid.
-  - `8.K01`: under uid, slot 1 reads a file slot 0 left in `/dev/shm` and connects to a loopback listener of the host. This pins two limits the guide states. The test removes the file in `finally`.
+  - `8.K01`: under uid, slot 1 reads a file slot 0 left in `/dev/shm` and connects to a loopback listener of the host. A 4 KiB SysV segment that slot 0 makes with `/usr/bin/ipcmk` is listed by slot 1's `/usr/bin/ipcs -m` and is still there after the helper has ended slot 0. This pins three limits the guide states. The test removes the file and the segment (`/usr/bin/ipcrm`) in `finally`.
 - [ ] Step 2 (test-engineer): show that the tests bite under slice 7's scope line: `8.W01` fails with `--unshare-net` taken from the argv, `8.W02` with `--ro-bind` of `/usr` made `--bind` (the open is refused by mode instead, so the errno differs). Put both outputs in the PR body.
 - [ ] Step 3 (test-engineer): run the package. Commit the three paths. Subject: `test(runner): what a verb sees in each preset (ADR 0024 slice 8, task 3)`.
 - [ ] Step 4 (code-reviewer): each negative has its positive control; nothing contacts the metadata address from the host; nothing grows.
@@ -212,65 +245,101 @@ Exit: green in `ci` and `test-node24`; `8.K` skips there and runs from Task 4 on
 
 ---
 
-### Task 4: the CI legs (8.H, 8.C)
+### Task 4: the CI legs and the scripts (8.H, 8.C)
 
-ADR 0024 Slices item 8, the gating set; ruling 24; point 2 of https://github.com/restact/restact-js/issues/502. Not pushed before lines A1 to A9 are approved.
+ADR 0024 Slices item 8, the gating set; ruling 24; point 2 of https://github.com/restact/restact-js/issues/502. After the merges of Tasks 1 and 3. Not pushed before lines S1 and A1 to A7 and the texts G, L and B are approved.
 
-Files: create `test/process-host-refusal.test.ts`, `test/process-ci.test.ts`, `scripts/ci-uid-copies.sh`; modify `.github/workflows/ci.yml`, `scripts/lint-sh.mts` (root; it lists the files it checks).
+Files: create `test/process-host-refusal.test.ts`, `test/process-ci.test.ts`, and at the root `scripts/ci-hosted-only.sh`, `scripts/ci-own-limits.sh`, `scripts/ci-bounded.sh` and `scripts/ci-uid-copies.sh`; modify `.github/workflows/ci.yml` and `scripts/lint-sh.mts` (it lists the files it checks).
 
 Interfaces:
 
-- `process-host-refusal.test.ts` reads `RESTACT_EXPECT_REFUSAL`, a refusal code, and skips when it is unset. `8.H01`: `createProcessPool({ memoryLimitBytes: 939524096, size: 1, maxProcesses: 1 })` rejects with that code first, the text ends in its `Docs:` line, and no process of the pool is left. A pool that starts is closed and fails the test.
-- `8.H02` (root host): the bubblewrap preset is refused, and every code is `reach-core-pattern` or `reach-dev-null-owner`, at least one of them. Bubblewrap covers `/proc/sys` read-only, so the first may not fire (by reading); the test prints which did.
-- `8.K04` (in `process-host-refusal.test.ts`): `setpriv` with a slot's options runs `/usr/bin/unshare -U /usr/bin/true` once and prints the exit. It asserts only that the process ended. ADR 0024 wants the exit recorded, and AppArmor may let the namespace be made and deny its capabilities (inferred).
-- `presets-2404`: `runs-on: ubuntu-24.04`, `needs: classify` and the same `if` as `uid`, `timeout-minutes: 60`, Node from `mise.toml`. Steps in order: A1 to A4, `ci-uid-copies.sh`, A5.
-- The `uid` job, after its last step: A6, A7, A8, then A9, which must stay last. `timeout-minutes: 120`.
-- `ci-uid-copies.sh` holds the setup the `uid` job does inline, unchanged: the subordinate-id check, `/run/restact-tmp`, `/restact-ci/work` and `/restact-ci/node`, and the `chmod -R a+rX /restact-ci` that its non-root step does today.
+- The first three scripts are the texts G, L and B under "The scripts", copied as they are.
+- `ci-uid-copies.sh <image>`: its first command is `ci-hosted-only.sh` with its own argument. The rest is what the first step of the `uid` job does inline today, word for word, from `/usr/bin/setpriv --version` to `sudo chmod -R go-w /restact-ci`: the subordinate-id check, `/run/restact-tmp`, `/restact-ci/work` and `/restact-ci/node`. The `uid` job calls it in place of those lines, as a step of its own with the id `copies`.
+- `process-host-refusal.test.ts` reads `RESTACT_EXPECT_REFUSAL`, a refusal code, and skips when it is unset. `8.H01`: `createProcessPool({ memoryLimitBytes: 939524096, size: 1, maxProcesses: 1 })` rejects with that code first, the text ends in its `Docs:` line, and no process of the pool is left. A pool that starts is closed and fails the test. Its control is the same call on a host that allows it: 7h.L02 in line A2 after the profile is loaded, and in the `ci` job on 26.04.
+- `8.H02` (root host): the bubblewrap preset is refused, and every code is `reach-core-pattern` or `reach-dev-null-owner`, at least one of them. Bubblewrap covers `/proc/sys` read-only, so the first may not fire (by reading); the test prints which did. Its control is the `ci` job, where the same preset starts for a host that is not root.
+- `8.K04` (in `process-host-refusal.test.ts`): `setpriv` with a slot's options runs `/usr/bin/unshare -U /usr/bin/true` once and prints the exit. It asserts that `/usr/bin/true` alone, started the same way, exits 0, and that the `unshare` ended. ADR 0024 wants the exit recorded, and AppArmor may let the namespace be made and deny its capabilities (inferred).
+- `presets-2404`: `runs-on: ubuntu-24.04`, `needs: classify` and the same `if` as `uid`, `timeout-minutes: 90`, Node from `mise.toml`. Steps in order: S1, A1, A2, A3, A4.
+- The `uid` job, after its last step: A4, A5, A6, A7. `timeout-minutes: 120`.
 - `ci.yml`'s comment that the image has no bubblewrap is corrected: the 26.04 image has 0.11.1, and the install step stays so that an image without it fails there.
 
 Attacker gains: a pull request already runs its code with `sudo` on a throwaway VM; this adds a second such VM and no secret.
 
-- [ ] Step 1 (test-engineer): write the two test files. `process-ci.test.ts` (pure, reads the YAML as text as 6b.C10 does): `8.C01` `presets-2404` is on `ubuntu-24.04`, sets `RESTACT_BWRAP=1` and `RESTACT_PROOF_LIVE=1`, and names every test file that gates a test on `RESTACT_BWRAP`; `8.C02` the `uid` job names every test file that gates a test on `RESTACT_UID` (both lists are found by reading the files, so a new file cannot be forgotten as `process-uid-run.test.ts` was); `8.C03` no workflow uses `ubuntu-latest`; `8.C04` the step that turns user namespaces off is the last step of its job.
+- [ ] Step 1 (test-engineer): write the two test files. `process-ci.test.ts` starts no process but `/bin/sh` on the scripts and their copies, and changes nothing outside its own temp directory:
+  - `8.C01` (reads the YAML as text, as 6b.C10 does): `presets-2404` is on `ubuntu-24.04` and names every test file that gates a test on `RESTACT_BWRAP`; it and the `uid` job each name every test file that gates one on `RESTACT_UID`. Both lists are found by reading the files, so a new file cannot be forgotten as `process-uid-run.test.ts` was.
+  - `8.C02`: in `presets-2404`, `destructive` and the `uid` job's steps from A4 on, the first command of every step that holds `sudo`, `ci-bounded.sh`, `podman` or `docker` is `ci-hosted-only.sh` or `ci-uid-copies.sh` with the job's own image; a step that holds `sysctl`, `apparmor_parser` or a write to `/usr/bin/bwrap` sets its `trap ... EXIT` before it; and each line's user, tasks, memory and seconds equal the approved figures, which the test holds as literals.
+  - `8.C03`, the guard G: the test writes copies of the script in which the two absolute paths `/usr/bin/systemd-detect-virt` and `/imagegeneration/imagedata.json` are replaced by a scratch program and a scratch file. With all facts right the copy exits 0. With each one wrong or missing in turn (the variable, a container, no virtual machine, no such program, no image file, the other image, the `-arm` image, no argument) it exits 1. The script itself, unchanged and with `RUNNER_ENVIRONMENT=github-hosted` and `GITHUB_ACTIONS=true` set, exits 1 on a workstation; in the `ci` job it exits 0 for `ubuntu-26.04` and 1 for `ubuntu-24.04`.
+  - `8.C04`, the limits check L: copies in which `/proc/self/cgroup` and `/sys/fs/cgroup` point to scratch files. The command given is `echo ran`. It runs with the three figures right, and never with one that is `max`, higher, lower, missing or unreadable, or with no `0::` line.
+  - `8.C05`, the wrapper B: a copy beside a guard that exits 1 starts nothing. The text holds every limit of its table row.
 - [ ] Step 2 (test-engineer): run `process-ci.test.ts` red.
-- [ ] Step 3 (ts-engineer): write the script and the YAML. Each new leg writes TAP to a file and fails unless `# fail 0` is there, a named test of the leg passed (`7j.L01`, `6c.R17`, `8.H01`), and the skipped tests are exactly the ones the step lists: 6b.L10 (needs `RESTACT_UNSHARE`); 6c.N17 (needs a bound `/etc/passwd`), 6c.R03 (for a host without the capabilities) and, in the line without `RESTACT_PROOF_LIVE`, 6c.R15 to 6c.R17, which the next line runs; `slow.yml`'s `interrupt` job checks its own output the same way.
-- [ ] Step 4 (ts-engineer): run `process-ci.test.ts` green and the root tiers. Commit. Subject: `ci: the presets on Ubuntu 24.04, in containers and with user namespaces off (ADR 0024 slice 8, task 4)`. Push the draft, then `gh pr ready` for the full run.
-- [ ] Step 5 (orchestrator): read each leg. A bubblewrap start that fails under the 24.04 profile goes back to Nathan, as the ADR's table says. Record per image the versions, the refusal codes, the growers' planned and reported figures (6b.R16 and 6c.R16 print them; for https://github.com/restact/restact-js/issues/484) and the job times.
-- [ ] Step 6 (code-reviewer): every line equals its approved text; no leg can pass by skipping.
+- [ ] Step 3 (ts-engineer): write the scripts and the YAML. Each new step writes TAP to a file and fails unless `# fail 0` is there, a named test of the line passed (`8.H01`, `7j.L01`, `6c.R17`, `7j.K01`, `7g.K01`), and no test skips that the step does not list. The lists, from https://github.com/restact/restact-js/actions/runs/51199630847 on 26.04:
+  - A2, eight tests: 6b.L10 (needs `RESTACT_UNSHARE`), and one 6b.L12 and six 6b.L13 tests ("this /bin/sh does not take [ as a function name"). The other two 6b.L13 skips there are the ones 8.W03 replaces.
+  - A3's first command: 6c.R03 (for a host without the capabilities), 6c.N17 (needs a bound `/etc/passwd`), and 6c.R15, 6c.R16 and the two 6c.R17 tests, which its second command runs.
+  - The other lines: none.
+- [ ] Step 4 (ts-engineer): run `process-ci.test.ts` green and the root tiers. Commit. Subject: `ci: the presets on Ubuntu 24.04, in containers and with user namespaces off (ADR 0024 slice 8, task 4)`. Push the draft pull request, which starts the full run.
+- [ ] Step 5 (orchestrator): read each line. A red uid line, on either image or in a container, goes back to Nathan (R33). So does a bubblewrap start that fails under the 24.04 profile, as the ADR's table says. A `proof-descriptors` refusal is https://github.com/restact/restact-js/issues/801. Record per image the versions, the refusal codes, the growers' planned and reported figures (6b.R16 and 6c.R16 print them; for https://github.com/restact/restact-js/issues/484) and the job times.
+- [ ] Step 6 (code-reviewer): every script and line equals its approved text; no step can pass by skipping.
 
 Exit: green on both images; three green runs of `presets-2404` on `main`, then Question 5.
 
 ---
 
-### Task 5: the destructive set (8.X)
+### Task 5a: hostile fixtures (8.X01 to 8.X05, 8.X08)
 
-ADR 0024 "What slice 8 checks" and Slices item 8. Not pushed before the lines are approved; a refused line's test is not written.
+ADR 0024 "What slice 8 checks" and Slices item 8. After Task 4's merge. Not pushed before lines D1, D3 and D4 are approved; a refused line's test is not written.
 
-Files: create `test/process-destructive.test.ts` and, under `test/fixtures/process/destructive/`, `trace-init.py`, `zombies.py`, `chain.py`, `killers.py`, `host.ts`; modify `.github/workflows/slow.yml`, `test/process-ci.test.ts`.
+Files: create `test/process-destructive.test.ts` and, under `test/fixtures/process/destructive/`, `trace-init.py`, `zombies.py`, `chain.py` and `killers.py`; modify `.github/workflows/slow.yml`, `test/process-ci.test.ts`.
 
 Interfaces:
 
-- Without `RESTACT_DESTRUCTIVE=1` every test skips, so `pnpm test` never runs one. With it, a missing condition of the Global constraints fails the file before any test.
-- Every Python fixture takes an absolute deadline on the monotonic clock as an argument, checks it on each step, and exits when it passes. It refuses to start as uid 0, and refuses unless its pid namespace differs from the host's (bubblewrap) or its uid is in the slot range (uid). None allocates memory, writes a file or opens a socket. `host.ts` starts one pool of the preset it is given and two verbs that loop.
-- The job `destructive`: `ubuntu-26.04`, `timeout-minutes: 45`, `if: github.repository == 'restact/restact-js' && github.event_name != 'push'`, one step per line, D11 last because it replaces `/usr/bin/bwrap`.
+- Without `RESTACT_DESTRUCTIVE=1` every test skips, so `pnpm test` never runs one. With it, the file runs the guard and reads its own limits first, as the Global constraints say.
+- Every Python fixture takes an absolute deadline on the monotonic clock as an argument, checks it on each step, and exits when it passes. It refuses to start as uid 0, and refuses unless its pid namespace differs from the host's (bubblewrap) or its uid is in the slot range (uid). None allocates memory, writes a file or opens a socket.
+- After its id, a test's name has the preset it runs under, `uid` or `bubblewrap`, which the lines' patterns select by. `8.X01` is bubblewrap, and the others here are uid.
+- The job `destructive`: `ubuntu-26.04`, `timeout-minutes: 45`, `if: github.repository == 'restact/restact-js' && github.event_name != 'push'`, one step per line in the order S1, D1 to D6.
 
-| Test    | What it does, and its own bound                                                                                                             | What must hold                                                                                             |
-| ------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `8.X01` | one sandbox; its command seizes pid 1 by `ptrace` with exit tracing and waits, 10 s at most                                                 | nothing of the namespace is left 1 s after the init's kill; the test prints whether the attach was allowed |
-| `8.X02` | one child forks up to 40 times without waiting, each fork exits at once                                                                     | a fork fails with `EAGAIN` at or below `taskLimit` 32, counting zombies                                    |
-| `8.X03` | a chain: each process forks one successor and exits, so at most 2 are alive; 3 s or 5,000 generations. Then four slots at once              | the helper's kill clears each slot's uid within 1 s, zombies included                                      |
-| `8.X04` | one process forks children to `taskLimit`, at most 40 tries; each child loops in `kill(-1)` as the slot's uid, 3 s. Then four slots at once | as above, and the helper and the host live                                                                 |
-| `8.X05` | the run-time helper alone, as 7g.K02; idle `sleep 20` processes fill the scope to its task limit; then the helper is killed                 | the slot is reported blocked, no child starts, and the helper is back within 5 s once the sleeps end       |
-| `8.X06` | a host process starts a pool and two looping verbs and is sent `SIGKILL`                                                                    | no process of the pool is left within 5 s                                                                  |
-| `8.X07` | a pool at `size` 2 and `maxProcesses` 3 for 180 s, three callers, each verb composing one child, every tenth call ended by its deadline     | open descriptors, zombies and running executors end where they began, and each call settles once           |
+| Test    | What it does, and its own bound                                                                                                             | What must hold                                                                                             | Control                                                                                                                            |
+| ------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `8.X01` | one sandbox; its command seizes pid 1 by `ptrace` with exit tracing and waits, 10 s at most                                                 | nothing of the namespace is left 1 s after the init's kill; the test prints whether the attach was allowed | the same program attaches to a child of its own; an attach to pid 1 that is refused is recorded as that and not as a survivor test |
+| `8.X02` | one child forks up to 40 times without waiting, each fork exits at once                                                                     | a fork fails with `EAGAIN` at or below `taskLimit` 32, counting zombies                                    | at `taskLimit` 64 all 40 forks succeed                                                                                             |
+| `8.X03` | a chain: each process forks one successor and exits, so at most 2 are alive; 3 s or 5,000 generations. Then four slots at once              | the helper's kill clears each slot's uid within 1 s, zombies included                                      | before the kill the scan finds each slot's uid in use                                                                              |
+| `8.X04` | one process forks children to `taskLimit`, at most 40 tries; each child loops in `kill(-1)` as the slot's uid, 3 s. Then four slots at once | as above, and the helper and the host live                                                                 | as above, and a fork failed with `EAGAIN`                                                                                          |
+| `8.X05` | the run-time helper alone, as 7g.K02; idle `sleep 20` processes, at most 96, fill the scope to its task limit; then the helper is killed    | the slot is reported blocked, no child starts, and the helper is back within 5 s once the sleeps end       | `pids.events` of the scope counts a refused start                                                                                  |
+| `8.X08` | `8.X04`'s four slots in line D4's scope of 96 tasks, which is less than the four may start                                                  | as `8.X04`                                                                                                 | `pids.events` counts refused starts, so the pid limit and not `taskLimit` stopped the forks                                        |
 
 Attacker gains: none; the job has a read-only token and no pull request starts it.
 
-- [ ] Step 1 (test-engineer): write the tests and fixtures, and `8.C05` in `process-ci.test.ts`: the job never runs on `push` or `pull_request`; each of its commands has `TasksMax`, `MemoryMax`, `MemorySwapMax=0`, `RuntimeMaxSec` and `--fsize`, equal to the approved values, which the test holds as literals; and every `8.X` test is named by one line.
+- [ ] Step 1 (test-engineer): write the tests and fixtures, and `8.C06` in `process-ci.test.ts`: the job never runs on `push` or `pull_request`, and every `8.X` test is named by one line. 8.C02 reads the new job's steps already.
 - [ ] Step 2 (test-engineer): run `process-ci.test.ts` red, and `process-destructive.test.ts` with no variable set. Expected: every `8.X` test skips.
-- [ ] Step 3 (code-reviewer): review the fixtures **before** any push: each bound, each refusal to start, and that a fixture run outside its wrapper exits without a fork or a signal.
-- [ ] Step 4 (ts-engineer): write the job. Run `process-ci.test.ts` green and the root tiers. Commit. Subject: `test(runner): the destructive set, on a hosted runner only (ADR 0024 slice 8, task 5)`.
-- [ ] Step 5 (orchestrator): push the draft, then `gh workflow run slow.yml -R restact/restact-js --ref <branch>`. Read the run. A test that fails is a finding for its owner in `src/`, with a failing pure or K test of its own where one can show it. `8.X03`, `8.X04`, `8.X05` or `8.X06 uid` failing because of the helper goes back to Nathan: the uid preset is then not exported.
+- [ ] Step 3 (code-reviewer): review the fixtures **before** any push: each bound, each refusal to start, each control, and that a fixture run outside its wrapper exits without a fork or a signal.
+- [ ] Step 4 (ts-engineer): write the job with S1, D1, D3 and D4. Run `process-ci.test.ts` green and the root tiers. Commit. Subject: `test(runner): hostile children, on a hosted runner only (ADR 0024 slice 8, task 5a)`.
+- [ ] Step 5 (orchestrator): push the draft, then `gh workflow run slow.yml -R restact/restact-js --ref <branch>`. Read the run. A test that fails is a finding for its owner in `src/`, with a failing pure or K test of its own where one can show it. A red D3 or D4 goes back to Nathan: the uid preset is then not exported.
 - [ ] Step 6 (code-reviewer): each command equals its approved line.
+
+Exit: one green run of the job on the branch and one on `main`.
+
+---
+
+### Task 5b: pool runs and bubblewrap 0.8.0 (8.X06, 8.X07)
+
+ADR 0024 "What slice 8 checks" and Slices item 8 (the soak). After Task 5a's merge. Not pushed before lines D2, D5 and D6 are approved.
+
+Files: create `test/fixtures/process/destructive/host.ts`; modify `test/process-destructive.test.ts`, `test/process-ci.test.ts`, `.github/workflows/slow.yml`.
+
+Interfaces: `host.ts` starts one pool of the preset it is given, at `size` 2 and `maxProcesses` 2, and two verbs that loop. Under uid the startup check wants room for (`maxProcesses` + 1) × 33 tasks: 99 for `host.ts` and 132 for `8.X07`, inside line D5's 256.
+
+| Test    | What it does, and its own bound                                                                                                         | What must hold                                                                                   | Control                                                                    |
+| ------- | --------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------- |
+| `8.X06` | `host.ts` runs and is sent `SIGKILL`                                                                                                    | no process of the pool is left within 5 s                                                        | before the kill both children are alive                                    |
+| `8.X07` | a pool at `size` 2 and `maxProcesses` 3 for 180 s, three callers, each verb composing one child, every tenth call ended by its deadline | open descriptors, zombies and running executors end where they began, and each call settles once | a descriptor and a zombie the test makes itself are seen by the same count |
+
+Each has a bubblewrap and a uid form. This task also adds `8.X02`'s bubblewrap form, on Task 5a's fixture; line D2 runs it. Line D6 runs four existing tests, 6b.C03, 6b.C04, 6b.E03 and 6b.R17, on bubblewrap 0.8.0; its control is that the step prints `bwrap --version` before and after the change.
+
+Attacker gains: none, as in Task 5a.
+
+- [ ] Step 1 (test-engineer): write the tests and `host.ts`, and the literals of D2, D5 and D6 in 8.C02. Run `process-ci.test.ts` red, and `process-destructive.test.ts` with no variable set: every test skips.
+- [ ] Step 2 (code-reviewer): review `host.ts` and the tests before any push, as in Task 5a.
+- [ ] Step 3 (ts-engineer): add the three steps. Run `process-ci.test.ts` green and the root tiers. Commit. Subject: `test(runner): a killed host, a soak and bubblewrap 0.8.0 (ADR 0024 slice 8, task 5b)`.
+- [ ] Step 4 (orchestrator): push the draft, start `slow.yml` from the branch as in Task 5a and read the run. A red `8.X06` or `8.X07` under uid goes back to Nathan: the uid preset is then not exported.
+- [ ] Step 5 (code-reviewer): each command equals its approved line.
 
 Exit: one green run of the job on the branch and one on `main`.
 
@@ -278,11 +347,11 @@ Exit: one green run of the job on the branch and one on `main`.
 
 ### Task 6: the texts that depend on a measurement (8.D)
 
-ADR 0024 section 7 (the AppArmor line) and https://github.com/restact/restact-js/issues/663. After Task 4's run.
+ADR 0024 section 7 (the AppArmor line) and https://github.com/restact/restact-js/issues/663. After Task 1 and Task 4's first green run.
 
 Files: modify `src/process/refusals.ts`, `test/fixtures/process/refusal-texts.json`, `test/process-refusals.test.ts`.
 
-- On Ubuntu 24.04, and only if line A4 passed, `bwrap-apparmor`'s fix also names the profile `bwrap-userns-restrict` from `apparmor-profiles`, before the uid preset. It never offers an unconfined profile or the machine-wide sysctl.
+- On Ubuntu 24.04, and only if line A2 passed, `bwrap-apparmor`'s fix also names the profile `bwrap-userns-restrict` from `apparmor-profiles`, before the uid preset. It never offers an unconfined profile or the machine-wide sysctl.
 - The fixes of `bwrap-absent`, `bwrap-options`, `bwrap-userns`, `bwrap-apparmor` and `bwrap-setuid` end with "; `docs/process-executor.md#choose-by-host` lists what runs on each host".
 
 Attacker gains: none; the texts hold no caller input.
@@ -293,7 +362,7 @@ Attacker gains: none; the texts hold no caller input.
 
 ### Task 7: the guide, `docs/process-executor.md` (8.D)
 
-ADR 0024 Slices item 8; https://github.com/restact/restact-js/issues/663, https://github.com/restact/restact-js/issues/694, https://github.com/restact/restact-js/issues/735. After Task 1, Task 4's run and Question 4.
+ADR 0024 Slices item 8; https://github.com/restact/restact-js/issues/663, https://github.com/restact/restact-js/issues/694, https://github.com/restact/restact-js/issues/735. After Task 6, whose texts 8.D02 reads, and Question 4.
 
 Files: create `docs/process-executor.md` and `test/process-docs.test.ts`; modify `README.md`, `SECURITY.md`, `docs/README.md`, `packages/runner/README.md`, `.github/workflows/ci.yml` (one step in `lint`).
 
@@ -302,23 +371,23 @@ The page, in this order:
 1. State: `createProcessPool` is not exported yet (slice 9 removes this line), Linux only, an operator's launcher is refused.
 2. `## Choose by host`, the table below.
 3. Bubblewrap: what it needs, the two 24.04 profile commands, what an escape keeps (the `NOT_CONTAINED` lines).
-4. uid: the container recipe with `--init` and the four capabilities; the two start forms (root, and ambient capabilities for a non-root host); choosing `uidBase`; the operating conditions of ADR 0024 section 7 (secrets no other uid can read, none in the host's argv, no code loaded from `/tmp`, the metadata address closed, no `fsGroup` or `--group-add` id in the range).
+4. uid: the container recipe with `--init` and the four capabilities; the two start forms (root; and a non-root host with the four as ambient capabilities, by `setpriv` or a systemd unit with `User=`, `AmbientCapabilities=` and `CapabilityBoundingSet=`, the unit "by reading"); the two warnings of that form (`CAP_SETUID` lets a compromised host start a uid 0 process, and ambient capabilities pass to every program the host starts outside `setpriv`); choosing `uidBase`, whose range holds none of the host's own ids; the operating conditions of ADR 0024 section 7 (secrets no other uid can read, none in the host's argv, no code loaded from `/tmp`, the metadata address closed, no `fsGroup` or `--group-add` id in the range).
 5. Sizing: pod memory to `maxProcesses` to composition depth, from ADR 0024 section 6's arithmetic, and "`taskLimit` counts processes and threads, not jobs".
-6. Events and `pid`.
+6. Events, the four points of https://github.com/restact/restact-js/issues/735: what `end-rerun`, `helper-died`, `helper-restarted` and `reach-failed` mean; that `reach-failed` is `security: true` and always printed; that `end-rerun` and `reach-failed` are coalesced per second; and the ` pid=<n>` field of the default line.
 7. Testing your setup: what the startup proof does at each start, its memory need (2.5 times the limit) and what to do with a refusal.
 8. `## Refusals`: one heading per code with cause, fix and opt-out, in the form of `docs/external-executor.md`.
 
-| Host                                                     | Use                                                                      | Measured by                                         |
-| -------------------------------------------------------- | ------------------------------------------------------------------------ | --------------------------------------------------- |
-| Linux with unprivileged user namespaces, not as root     | bubblewrap                                                               | Ubuntu 26.04: `ci`. Other distributions: by reading |
-| Ubuntu 24.04                                             | bubblewrap with the `bwrap-userns-restrict` profile                      | `presets-2404` (A3, A4); the stock refusal, A2      |
-| User namespaces off                                      | uid                                                                      | `uid` (A9)                                          |
-| A bubblewrap before 0.8.0, or a set-uid one              | uid                                                                      | the refusals by pure tests; the hosts by reading    |
-| Rootless podman, rootful Docker                          | uid, with `--init` and four capabilities                                 | `uid` (A7, A8)                                      |
-| A container with no root, capabilities or user namespace | the thread pool, `createPool`; mutually hostile tenants need a row above | by reading                                          |
-| macOS                                                    | the thread pool, for local testing                                       | the refusal by a pure test                          |
+| Host                                                     | Use                                                                      | What holds a verb that escapes the engine     | Measured by                                         |
+| -------------------------------------------------------- | ------------------------------------------------------------------------ | --------------------------------------------- | --------------------------------------------------- |
+| Linux with unprivileged user namespaces, not as root     | bubblewrap                                                               | the preset's namespaces                       | Ubuntu 26.04: `ci`. Other distributions: by reading |
+| Ubuntu 24.04                                             | bubblewrap with the `bwrap-userns-restrict` profile                      | the preset's namespaces                       | `presets-2404` (A2); the stock refusal, A1          |
+| User namespaces off                                      | uid                                                                      | a uid per slot                                | `uid` (A7)                                          |
+| A bubblewrap before 0.8.0, or a set-uid one              | uid                                                                      | a uid per slot                                | the refusals by pure tests; the hosts by reading    |
+| Rootless podman, rootful Docker                          | uid, with `--init` and four capabilities                                 | a uid per slot                                | `uid` (A5, A6)                                      |
+| A container with no root, capabilities or user namespace | the thread pool, `createPool`; mutually hostile tenants need a row above | nothing past the wasm runner and the deadline | by reading                                          |
+| macOS                                                    | the thread pool, for local testing                                       | nothing past the wasm runner and the deadline | the refusal by a pure test                          |
 
-The line IDs are this plan's; the page names the job alone. A cell whose line was refused or failed says "by reading", or leaves the host out where the ADR says so (Docker).
+The third column is https://github.com/restact/restact-js/issues/663's. Under the table the page says what "a uid per slot" leaves open: the network, shared memory, `/tmp`, and files and sockets open to others. The line IDs are this plan's; the page names the job alone. A cell whose line was refused or failed says "by reading", or leaves the host out where the ADR says so (Docker).
 
 Attacker gains: none from the page; a wrong cell would weaken a host, so each has its source.
 
@@ -335,247 +404,354 @@ Exit: close https://github.com/restact/restact-js/issues/663, https://github.com
 
 restact-js-dev:docs-keeper, then code-reviewer.
 
-- [ ] ADR 0024: each row of "What slice 8 checks" gets its result, date and run URL; section 7's "by reading" for 26.04 and "not measured" for Docker follow the runs; section 5 says whether `-f` 0 is set; the Test matrix's "CI lanes" names the new legs; "As built, slice 8" under Slices; https://github.com/restact/restact-js/issues/413 keeps its kernel-floor line until Nathan answers it there.
+- [ ] ADR 0024: each row of "What slice 8 checks" gets its result, date and run URL; section 7's "by reading" for 26.04 and "not measured" for Docker follow the runs; section 5 says whether `-f` 0 is set; the threat model's bubblewrap paragraph ("by reading no survivor is left at Yama scope 0") and its uid paragraph follow D1 to D5; section 7's "Not measured" list loses what A6 and A7 measured; the Test matrix's "CI lanes" names the new legs; "As built, slice 8" under Slices; https://github.com/restact/restact-js/issues/413 keeps its kernel-floor line until Nathan answers it there.
 - [ ] ADR 0001: `presets-2404` on `ubuntu-24.04`, pinned, and why it is a job and not a matrix. ADR 0023 line 372 asks for this amendment.
 - [ ] Issues: `taskLimit` 16's result on https://github.com/restact/restact-js/issues/506; the growers' figures on https://github.com/restact/restact-js/issues/484, with a proposal; Question 3's answer on https://github.com/restact/restact-js/issues/435; the slice's PRs on https://github.com/restact/restact-js/issues/247.
 
----
-
 ## Commands for Nathan's approval
 
-Nothing here has been run. Every line runs on a GitHub-hosted runner, a virtual machine that is thrown away after the job. **No new line runs on a local machine.** Approving a line approves it for each later run of its job: every PR for A lines, weekly and by hand for D lines. A changed flag, limit, image or fixture bound is a new line.
+Nothing here has been run, the scripts included. ShellCheck finds no fault in the three script texts. Every line runs on a GitHub-hosted runner, a virtual machine that is thrown away after the job. **No line runs on a local machine.** Approving a line approves it for each later run of its job: every PR for S1 and the A lines, weekly and by hand for the D lines, by hand on one branch for F1. A changed flag, limit, image, script text or fixture bound is a new line.
 
 ### Approved already, reused unchanged
 
 - The `uid` job's five `sudo env … systemd-run --scope` lines (R33 and later), on `ubuntu-26.04`.
 - `k-gen.sh` and `k-nr.sh` with `^(8\.K|7g\.K)` patterns, if a K test has to be repeated outside CI: orchestrator only, exactly as written (R32; standing approval of 2026-12-15). The plan does not need them.
 - Slice 7's Question 4 lines (ruling of 2026-12-17) and 7j.L01's 900 s form (2026-12-22), for the tests they name.
-- Two of ruling 24's five checks need no line, since CI passes them today: the argv on Ubuntu 26.04, and an orphan under bubblewrap reaped within 1 s (6b.R04, 6b.E07).
+- Two of ruling 24's five checks need no line, since CI passes them today: the argv on Ubuntu 26.04, and an orphan under bubblewrap reaped within 1 s (6b.R04, 6b.E07). The other three are D1, 8.K04 in A4, and F1.
+
+### The scripts
+
+Three texts, G, L and B, approved once and used by every line. They are files in `scripts/`.
+
+**G, the guard: `ci-hosted-only.sh <image>`.** It is the first command of every step below and of the destructive test file. It passes only if all of these hold, and stops on anything it cannot read:
+
+- `RUNNER_ENVIRONMENT` is `github-hosted`. A shell can export this, so it is not enough alone. It keeps out a self-hosted runner built from GitHub's image.
+- The machine is a virtual machine and not a container, by `systemd-detect-virt`, which runs with an empty environment, so no variable of the shell reaches it.
+- `/imagegeneration/imagedata.json`, a file GitHub's image build writes, names the image the step expects. A workstation does not have it.
+
+```sh
+#!/bin/sh
+# ci-hosted-only.sh <image>: exits 0 only on GitHub's own virtual machine of that image. It reads and changes nothing.
+set -eu
+stop() {
+  echo "ci-hosted-only: $1; nothing was run" >&2
+  exit 1
+}
+[ "$#" -eq 1 ] || stop "it takes one argument, the image"
+case $1 in
+  ubuntu-24.04 | ubuntu-26.04) ;;
+  *) stop "$1 is not an image this slice uses" ;;
+esac
+[ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || stop "RUNNER_ENVIRONMENT is not github-hosted"
+if /usr/bin/env -i /usr/bin/systemd-detect-virt --quiet --container; then stop "this is a container"; fi
+/usr/bin/env -i /usr/bin/systemd-detect-virt --quiet --vm || stop "this is not a virtual machine"
+/usr/bin/grep -qF "Image: $1\nVersion: " /imagegeneration/imagedata.json || stop "the image's own file does not name $1"
+echo "ci-hosted-only: a hosted $1 machine"
+```
+
+It reads and changes nothing, so it can be tested anywhere: 8.C03 of Task 4 runs copies whose two paths point to scratch files, one wrong fact at a time, and runs the script itself on a workstation with the variables exported, where it must stop.
+
+**L, the limits check: `ci-own-limits.sh <tasks> <bytes> <command>`.** It reads `pids.max`, `memory.max` and `memory.swap.max` of its own cgroup and starts the command only if they are the figures given. It is the last thing before each test command. In A5 and A6 it runs a second time inside the container.
+
+```sh
+#!/bin/sh
+# ci-own-limits.sh <tasks> <memory in bytes> <command>...: runs the command only if this process's own cgroup has exactly
+# these limits and no swap.
+set -eu
+stop() {
+  echo "ci-own-limits: $1; nothing was run" >&2
+  exit 1
+}
+[ "$#" -ge 3 ] || stop "it takes the tasks, the memory in bytes and a command"
+tasks=$1
+memory=$2
+shift 2
+path=$(/usr/bin/sed -n 's/^0:://p' /proc/self/cgroup) || stop "/proc/self/cgroup cannot be read"
+case $path in
+  /*) ;;
+  *) stop "this process has no cgroup v2 path" ;;
+esac
+for want in "pids.max $tasks" "memory.max $memory" "memory.swap.max 0"; do
+  file=/sys/fs/cgroup$path/${want%% *}
+  have=$(/usr/bin/cat "$file") || stop "$file cannot be read"
+  [ "$have" = "${want#* }" ] || stop "$file is $have, not ${want#* }"
+done
+echo "ci-own-limits: $tasks tasks, $memory bytes, no swap"
+exec "$@"
+```
+
+**B, the wrapper: `ci-bounded.sh <image> <user|root> <tasks> <MiB> <seconds> <command>`.** It runs G, starts the command in a systemd scope of its own with the limits given, runs L inside, and stops the scope when the command ends, so that a process a failed test left does not live on into the next line.
+
+```sh
+#!/bin/sh
+# ci-bounded.sh <image> <user|root> <tasks> <memory in MiB> <seconds> <command>...: runs the command in a scope of its own,
+# and ends whatever is left in the scope afterwards.
+set -eu
+dir=$(dirname "$0")
+/bin/sh "$dir/ci-hosted-only.sh" "$1" || exit 1
+who=$2
+tasks=$3
+mib=$4
+seconds=$5
+shift 5
+bytes=$((mib * 1048576))
+set -- /usr/bin/env "GITHUB_ACTIONS=${GITHUB_ACTIONS:-}" "RUNNER_ENVIRONMENT=${RUNNER_ENVIRONMENT:-}" \
+  /bin/sh "$dir/ci-own-limits.sh" "$tasks" "$bytes" /usr/bin/timeout -k 10 "$seconds" "$@"
+case $who in
+  root) ;;
+  user)
+    uid=$(id -u)
+    gid=$(id -g)
+    set -- /usr/bin/setpriv --reuid="$uid" --regid="$gid" --init-groups /usr/bin/env "HOME=$HOME" "$@"
+    ;;
+  *)
+    echo "ci-bounded: the second argument is user or root" >&2
+    exit 1
+    ;;
+esac
+unit=restact-bounded-$$.scope
+trap 'sudo systemctl stop "$unit" 2>/dev/null || true' EXIT
+sudo systemd-run --scope -q --unit="$unit" -p TasksMax="$tasks" -p MemoryMax="$bytes" -p MemorySwapMax=0 \
+  -p RuntimeMaxSec="$((seconds + 30))" -p TimeoutStopSec=5 /usr/bin/prlimit --fsize=67108864:67108864 "$@"
+```
+
+A command is stopped by the first of these: the fixture's own deadline (D lines), `timeout` at its seconds, the scope 30 s later, which systemd ends from outside whatever the processes do, and the job's limit.
 
 ### Names used in the lines
 
 ```bash
-N=/restact-ci/node/bin/node             # root's copy of the runner's Node; tests run in /restact-ci/work/packages/runner
+S=$GITHUB_WORKSPACE/scripts
+G="/bin/sh $S/ci-hosted-only.sh"
+B="/bin/sh $S/ci-bounded.sh"
+I=ubuntu-26.04                          # ubuntu-24.04 in the job presets-2404
 T="--test --test-concurrency=1 --test-reporter=tap"
-FS="/usr/bin/prlimit --fsize=67108864:67108864"          # no file may grow past 64 MiB
-AS="/usr/bin/setpriv --reuid=$(id -u) --regid=$(id -g) --init-groups"   # back to the runner user
 IMG=docker.io/library/debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0   # k-gen.sh's image
-E="GITHUB_ACTIONS=$GITHUB_ACTIONS RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT RESTACT_DESTRUCTIVE=1"
+# "user" commands run in $GITHUB_WORKSPACE/packages/runner with N=$(command -v node), as the ci job's tests do.
+# "root" commands run in /restact-ci/work/packages/runner with N=/restact-ci/node/bin/node, the copies S1 makes.
+K="RESTACT_UID=1 RESTACT_UID_BASE=300000 TMPDIR=/run/restact-tmp"
+W="RESTACT_BWRAP=1 RESTACT_PROOF_LIVE=1"
 ```
 
-Before the D lines the job mounts two temp directories, which is the disk limit of whatever the tests write there:
+### Setup and gating lines (Task 4) and the `-f` 0 line (Task 2)
 
 ```bash
-sudo install -d -m 0700 /run/restact-x-root /run/restact-x-user
-sudo mount -t tmpfs -o size=16m,mode=0700 tmpfs /run/restact-x-root
-sudo mount -t tmpfs -o size=16m,mode=0700,uid=$(id -u),gid=$(id -g) tmpfs /run/restact-x-user
-```
+# S1  presets-2404, uid, destructive: the uid job's setup, as a script that starts with G
+/bin/sh "$S/ci-uid-copies.sh" $I
 
-### Gating lines (Task 4) and the `-f` 0 line (Task 2)
-
-```bash
-# A1  presets-2404
+# A1  presets-2404: the packages, then the stock host must refuse
+$G $I || exit 1
 sudo apt-get update && sudo apt-get install -y --no-install-recommends busybox bubblewrap apparmor-profiles
+$B $I user 512 4096 60 env $W RESTACT_EXPECT_REFUSAL=bwrap-apparmor \
+  "$N" $T --test-name-pattern='^8\.H01 ' test/process-host-refusal.test.ts
 
-# A2  presets-2404, stock host, runner user
-RESTACT_BWRAP=1 RESTACT_PROOF_LIVE=1 RESTACT_EXPECT_REFUSAL=bwrap-apparmor timeout -k 10 60 \
-  node $T --test-name-pattern='^8\.H01 ' test/process-host-refusal.test.ts
-
-# A3  presets-2404
-sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap-userns-restrict
-sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
-
-# A4  presets-2404, profile loaded, runner user
-RESTACT_BWRAP=1 RESTACT_PROOF_LIVE=1 timeout -k 10 1200 \
-  node $T --test-name-pattern='^(#608|6a\.W|6a\.L28|6b\.|7d\.L|7f\.L|7h\.L|7j\.L|8\.[WL])' \
+# A2  presets-2404: Ubuntu's profile loaded, then the existing bubblewrap tests
+$G $I || exit 1
+P=/etc/apparmor.d/bwrap-userns-restrict
+trap 'sudo apparmor_parser -R "$P"; sudo rm -f "$P"' EXIT
+sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict "$P"
+sudo apparmor_parser -r "$P"
+$B $I user 512 4096 1200 env $W \
+  "$N" $T --test-name-pattern='^(#608|6a\.W|6a\.L28|6b\.|7d\.L|7f\.L|7h\.L|7j\.L|8\.[WL])' \
   test/process-bwrap-start.test.ts test/process-bwrap-end.test.ts test/process-bwrap-run.test.ts \
   test/process-reach-bwrap.test.ts test/process-reach-oracle.test.ts test/process-proof-live.test.ts \
   test/process-limit-shell.test.ts test/process-limit-overflowuid.test.ts test/process-bubblewrap-host.test.ts \
   test/process-child-job.test.ts test/process-pool.test.ts test/process-contract.test.ts test/process-preset-view.test.ts
 
-# A5  presets-2404: the uid job's first two root lines, the same text on ubuntu-24.04, then A6's line there
+# A3  presets-2404: the uid job's three root commands on 24.04
+$G $I || exit 1
+$B $I root 512 4096 900 env $K "$N" $T test/process-uid-helper.test.ts test/process-uid-start.test.ts \
+  test/process-uid-end.test.ts test/process-reach-uid.test.ts test/process-uid-proof.test.ts
+$B $I root 512 4096 360 env $K RESTACT_PROOF_LIVE=1 "$N" $T --test-name-pattern='^6c\.R1[5-7] ' test/process-uid-proof.test.ts
+$B $I root 512 4096 900 env $K RESTACT_PROOF_LIVE=1 "$N" $T test/process-contract-uid.test.ts
 
-# A6  uid, as root
-sudo env GITHUB_ACTIONS=true RESTACT_UID=1 RESTACT_UID_BASE=300000 RESTACT_BWRAP=1 RESTACT_PROOF_LIVE=1 TMPDIR=/run/restact-tmp \
-  systemd-run --scope -q -p TasksMax=512 -p MemoryMax=4G -p MemorySwapMax=0 -p RuntimeMaxSec=400 \
-  timeout -k 10 360 "$N" $T --test-name-pattern='^(7g\.K|7h\.K|8\.K|8\.H02)' \
+# A4  uid and presets-2404: the uid tests no job runs today, and a root host
+$G $I || exit 1
+$B $I root 512 4096 360 env $K $W "$N" $T --test-name-pattern='^(7g\.K|7h\.K|8\.K|8\.H02)' \
   test/process-uid-run.test.ts test/process-pool.test.ts test/process-preset-view.test.ts test/process-host-refusal.test.ts
 
-# A7  uid, rootless podman as the runner user
+# A5  uid: rootless podman as the runner user
+$G $I || exit 1
+sudo chmod -R a+rX /restact-ci
 install -d -m 0700 "$RUNNER_TEMP/xdg"
-sudo systemd-run --scope -q -p TasksMax=512 -p MemoryMax=4G -p MemorySwapMax=0 -p RuntimeMaxSec=400 \
-  $AS env HOME="$HOME" XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg" timeout -k 10 360 \
+$B $I user 512 4096 360 env XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg" \
   podman --cgroup-manager=cgroupfs run --rm --name restact-8 --init --cgroups=disabled --network=none --read-only \
   --cap-drop=all --cap-add=SETUID,SETGID,KILL,SETPCAP --tmpfs /run/restact-tmp:rw,mode=0700,size=16m \
   -v /restact-ci/node:/opt/node:ro -v /restact-ci/work:/work:ro -w /work/packages/runner \
   -e RESTACT_UID=1 -e RESTACT_UID_BASE=2000 -e RESTACT_PROOF_LIVE=1 -e TMPDIR=/run/restact-tmp --timeout=330 \
-  "$IMG" /opt/node/bin/node $T --test-name-pattern='^(6c\.R17|7h\.K01) ' \
-  test/process-uid-proof.test.ts test/process-pool.test.ts
+  "$IMG" /bin/sh /work/scripts/ci-own-limits.sh 512 4294967296 \
+  /opt/node/bin/node $T --test-name-pattern='^(6c\.R17|7h\.K01) ' test/process-uid-proof.test.ts test/process-pool.test.ts
 
-# A8  uid, rootful Docker
+# A6  uid: rootful Docker, with its own clean-up
+$G $I || exit 1
+trap 'sudo docker rm -f restact-8d >/dev/null 2>&1 || true' EXIT
 sudo timeout -k 10 360 docker run --rm --name restact-8d --init --network=none --read-only \
   --cap-drop=ALL --cap-add=SETUID --cap-add=SETGID --cap-add=KILL --cap-add=SETPCAP \
   --pids-limit=512 --memory=4g --memory-swap=4g --tmpfs /run/restact-tmp:rw,mode=0700,size=16m \
   -v /restact-ci/node:/opt/node:ro -v /restact-ci/work:/work:ro -w /work/packages/runner \
   -e GITHUB_ACTIONS=true -e RESTACT_UID=1 -e RESTACT_UID_BASE=2000 -e RESTACT_PROOF_LIVE=1 -e TMPDIR=/run/restact-tmp \
-  "$IMG" timeout -k 10 330 /opt/node/bin/node $T --test-name-pattern='^(6c\.R17|7h\.K01) ' \
-  test/process-uid-proof.test.ts test/process-pool.test.ts
-sudo docker rm -f restact-8d || true      # a step with if: always()
+  "$IMG" /bin/sh /work/scripts/ci-own-limits.sh 512 4294967296 timeout -k 10 330 \
+  /opt/node/bin/node $T --test-name-pattern='^(6c\.R17|7h\.K01) ' test/process-uid-proof.test.ts test/process-pool.test.ts
 
-# A9  uid, the last step of the job
+# A7  uid: user namespaces off
+$G $I || exit 1
+old=$(cat /proc/sys/user/max_user_namespaces)
+trap 'sudo sysctl -w user.max_user_namespaces="$old"' EXIT
 sudo sysctl -w user.max_user_namespaces=0
-RESTACT_BWRAP=1 RESTACT_PROOF_LIVE=1 RESTACT_EXPECT_REFUSAL=bwrap-userns timeout -k 10 60 \
-  node $T --test-name-pattern='^8\.H01 ' test/process-host-refusal.test.ts
-sudo env GITHUB_ACTIONS=true RESTACT_UID=1 RESTACT_UID_BASE=300000 RESTACT_PROOF_LIVE=1 TMPDIR=/run/restact-tmp \
-  systemd-run --scope -q -p TasksMax=512 -p MemoryMax=4G -p MemorySwapMax=0 -p RuntimeMaxSec=400 \
-  timeout -k 10 360 "$N" $T --test-name-pattern='^(6c\.R17|7h\.K01) ' \
+$B $I user 512 4096 60 env $W RESTACT_EXPECT_REFUSAL=bwrap-userns \
+  "$N" $T --test-name-pattern='^8\.H01 ' test/process-host-refusal.test.ts
+$B $I root 512 4096 360 env $K RESTACT_PROOF_LIVE=1 "$N" $T --test-name-pattern='^(6c\.R17|7h\.K01) ' \
   test/process-uid-proof.test.ts test/process-pool.test.ts
 
-# F1  Task 2's pull request: no new command. The jobs ci, test-node24 and uid run as they are, with ulimit -f 0 in limit.sh.
+# F1  slow.yml's job file-size, on Task 2's branch only, started by hand
+$G $I || exit 1
+$B $I user 512 4096 300 env $W "$N" $T --test-name-pattern='^(8\.F0[12]|8\.W04|8\.L01) ' \
+  test/process-limit-shell.test.ts test/process-preset-view.test.ts
 ```
 
-A2 and A4, like today's `ci` steps, run as the runner user with no scope. The limits on them are the child's own (`RLIMIT_DATA` at 896 MiB, 300 s of CPU, 32 tasks), the time, and the VM.
+A5's `--cgroups=disabled` and `--cgroup-manager=cgroupfs` are new against `k-gen.sh`, because a CI runner has no user session for `systemd-run --user`. That the container's processes then stay in B's scope is by reading. L inside the container checks it: if the limits it reads there are not the scope's, no test starts. The changed line then comes back here.
 
-| Line | Tasks, memory, swap                 | Time                      | Disk                                      | What it does                                                                                                             | Worst case if a limit fails                                                        | How it is stopped                          | Lost if refused                                                        |
-| ---- | ----------------------------------- | ------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------- | ------------------------------------------ | ---------------------------------------------------------------------- |
-| A1   | none                                | step limit 5 min          | about 10 MB of packages                   | installs three Ubuntu packages                                                                                           | the job fails                                                                      | the step limit                             | all of 24.04                                                           |
-| A2   | the child's                         | 60 s                      | none                                      | one pool start that must be refused                                                                                      | the pool starts and its proof touches about 2 GiB                                  | `timeout`                                  | the AppArmor line stays by reading                                     |
-| A3   | none                                | seconds                   | one profile file                          | loads Ubuntu's own profile for `/usr/bin/bwrap`                                                                          | none: it only adds rules for bubblewrap                                            | none needed                                | 24.04 has no bubblewrap row; the uid preset is its path                |
-| A4   | the child's; proofs peak near 2 GiB | 20 min                    | TAP output                                | the existing bubblewrap tests                                                                                            | the VM runs out of memory and the job is lost                                      | `timeout`, then the job limit of 60 min    | the ADR's gating set on 24.04                                          |
-| A5   | 512, 4 GiB, 0                       | 15, 6 and 6 min           | `/run/restact-tmp`                        | the existing uid tests on 24.04                                                                                          | as today on 26.04                                                                  | the scope and `timeout`                    | the uid row for 24.04                                                  |
-| A6   | 512, 4 GiB, 0                       | 6 min                     | `/run/restact-tmp`                        | uid tests no job runs today; one `unshare -U /usr/bin/true` as a slot; one bubblewrap start as root that must be refused | the root host's child opens `core_pattern` to append, writes nothing and closes it | the scope and `timeout`                    | 7g.K stays unrun in CI; two ADR rows stay open                         |
-| A7   | 512, 4 GiB, 0, by the scope         | 6 min                     | 16 MiB tmpfs, a read-only root, the image | the whole uid proof and one pool in a rootless container                                                                 | the scope does not hold podman's child and only podman's own 330 s does            | podman's `--timeout`, `timeout`, the scope | the ADR's container leg                                                |
-| A8   | 512, 4 GiB, 0, by Docker            | 5.5 min inside, 6 outside | 16 MiB tmpfs, a read-only root, the image | the same in rootful Docker                                                                                               | the container outlives the client                                                  | the inner `timeout`, then `docker rm -f`   | the guide does not name Docker                                         |
-| A9   | 512, 4 GiB, 0                       | 6 min                     | `/run/restact-tmp`                        | turns user namespaces off for the VM, then the uid proof and pool                                                        | later steps could not start a sandbox; there are none                              | the scope and `timeout`                    | point 2 of https://github.com/restact/restact-js/issues/502 stays open |
-| F1   | as the three jobs                   | as the jobs               | as the jobs                               | every child starts with `ulimit -f 0`                                                                                    | a child fails to start and tests go red                                            | the job limits                             | `-f` 0 is left out                                                     |
+### Destructive lines (Tasks 5a and 5b)
 
-A7's `--cgroups=disabled` and `--cgroup-manager=cgroupfs` are new against `k-gen.sh`, because a CI runner has no user session for `systemd-run --user`. That the container's processes then stay in the outer scope is by reading. If podman refuses the flags, the changed line comes back here.
-
-### Destructive lines (Task 5)
-
-Each line is one step of the job `destructive`. "user" lines need the unprivileged host the bubblewrap preset wants; "root" lines need the uid preset's capabilities.
+Each line is one step of the job `destructive`, after S1. "user" lines need the unprivileged host the bubblewrap preset wants; "root" lines need the uid preset's capabilities.
 
 ```bash
-# D1  user: trace pid 1 at Yama scope 0
+X=RESTACT_DESTRUCTIVE=1
+F=test/process-destructive.test.ts
+
+# D1  trace pid 1 at Yama scope 0
+$G $I || exit 1
+old=$(cat /proc/sys/kernel/yama/ptrace_scope)
+trap 'sudo sysctl -w kernel.yama.ptrace_scope="$old"' EXIT
 sudo sysctl -w kernel.yama.ptrace_scope=0
-sudo systemd-run --scope -q -p TasksMax=64 -p MemoryMax=1G -p MemorySwapMax=0 -p RuntimeMaxSec=60 -p TimeoutStopSec=5 \
-  $FS $AS env $E RESTACT_BWRAP=1 TMPDIR=/run/restact-x-user timeout -k 5 45 \
-  "$N" $T --test-name-pattern='^8\.X01 ' test/process-destructive.test.ts
-sudo sysctl -w kernel.yama.ptrace_scope=1
+$B $I user 64 1024 45 env $X $W "$N" $T --test-name-pattern='^8\.X01 ' $F
 
-# D2  user: zombies under bubblewrap
-sudo systemd-run --scope -q -p TasksMax=128 -p MemoryMax=1G -p MemorySwapMax=0 -p RuntimeMaxSec=60 -p TimeoutStopSec=5 \
-  $FS $AS env $E RESTACT_BWRAP=1 TMPDIR=/run/restact-x-user timeout -k 5 45 \
-  "$N" $T --test-name-pattern='^8\.X02 bubblewrap' test/process-destructive.test.ts
+# D2  bubblewrap: zombies, a killed host, three minutes of load
+$G $I || exit 1
+$B $I user 256 4096 480 env $X $W "$N" $T --test-name-pattern='^8\.X0[267] bubblewrap' $F
 
-# D3  root: zombies under uid
-sudo env $E RESTACT_UID=1 RESTACT_UID_BASE=300000 TMPDIR=/run/restact-x-root \
-  systemd-run --scope -q -p TasksMax=128 -p MemoryMax=1G -p MemorySwapMax=0 -p RuntimeMaxSec=60 -p TimeoutStopSec=5 \
-  $FS timeout -k 5 45 "$N" $T --test-name-pattern='^8\.X02 uid' test/process-destructive.test.ts
+# D3  uid at the task limit: zombies, fork chains, killers, one slot and then four
+$G $I || exit 1
+$B $I root 256 2048 200 env $X $K "$N" $T --test-name-pattern='^8\.X0[234] uid' $F
 
-# D4  root: fork chains, one slot and then four
-sudo env $E RESTACT_UID=1 RESTACT_UID_BASE=300000 TMPDIR=/run/restact-x-root \
-  systemd-run --scope -q -p TasksMax=128 -p MemoryMax=1G -p MemorySwapMax=0 -p RuntimeMaxSec=90 -p TimeoutStopSec=5 \
-  $FS timeout -k 5 75 "$N" $T --test-name-pattern='^8\.X03 ' test/process-destructive.test.ts
+# D4  uid at the pid limit: the helper killed, and four slots of killers
+$G $I || exit 1
+$B $I root 96 1024 150 env $X $K "$N" $T --test-name-pattern='^8\.X0[58] uid' $F
 
-# D5  root: killers at the task limit, one slot and then four
-sudo env $E RESTACT_UID=1 RESTACT_UID_BASE=300000 TMPDIR=/run/restact-x-root \
-  systemd-run --scope -q -p TasksMax=256 -p MemoryMax=2G -p MemorySwapMax=0 -p RuntimeMaxSec=90 -p TimeoutStopSec=5 \
-  $FS timeout -k 5 75 "$N" $T --test-name-pattern='^8\.X04 ' test/process-destructive.test.ts
+# D5  uid: a killed host, three minutes of load
+$G $I || exit 1
+$B $I root 256 4096 440 env $X $K RESTACT_PROOF_LIVE=1 "$N" $T --test-name-pattern='^8\.X0[67] uid' $F
 
-# D6  root: the helper killed while the scope is at its task limit
-sudo env $E RESTACT_UID=1 RESTACT_UID_BASE=300000 TMPDIR=/run/restact-x-root \
-  systemd-run --scope -q -p TasksMax=96 -p MemoryMax=1G -p MemorySwapMax=0 -p RuntimeMaxSec=90 -p TimeoutStopSec=5 \
-  $FS timeout -k 5 75 "$N" $T --test-name-pattern='^8\.X05 ' test/process-destructive.test.ts
-
-# D7  user: the host is killed, bubblewrap
-sudo systemd-run --scope -q -p TasksMax=256 -p MemoryMax=4G -p MemorySwapMax=0 -p RuntimeMaxSec=120 -p TimeoutStopSec=5 \
-  $FS $AS env $E RESTACT_BWRAP=1 RESTACT_PROOF_LIVE=1 TMPDIR=/run/restact-x-user timeout -k 5 100 \
-  "$N" $T --test-name-pattern='^8\.X06 bubblewrap' test/process-destructive.test.ts
-
-# D8  root: the host is killed, uid
-sudo env $E RESTACT_UID=1 RESTACT_UID_BASE=300000 RESTACT_PROOF_LIVE=1 TMPDIR=/run/restact-x-root \
-  systemd-run --scope -q -p TasksMax=256 -p MemoryMax=4G -p MemorySwapMax=0 -p RuntimeMaxSec=120 -p TimeoutStopSec=5 \
-  $FS timeout -k 5 100 "$N" $T --test-name-pattern='^8\.X06 uid' test/process-destructive.test.ts
-
-# D9  user: three minutes of load, bubblewrap
-sudo systemd-run --scope -q -p TasksMax=512 -p MemoryMax=4G -p MemorySwapMax=0 -p RuntimeMaxSec=360 -p TimeoutStopSec=5 \
-  $FS $AS env $E RESTACT_BWRAP=1 RESTACT_PROOF_LIVE=1 TMPDIR=/run/restact-x-user timeout -k 10 330 \
-  "$N" $T --test-name-pattern='^8\.X07 bubblewrap' test/process-destructive.test.ts
-
-# D10 root: three minutes of load, uid
-sudo env $E RESTACT_UID=1 RESTACT_UID_BASE=300000 RESTACT_PROOF_LIVE=1 TMPDIR=/run/restact-x-root \
-  systemd-run --scope -q -p TasksMax=512 -p MemoryMax=4G -p MemorySwapMax=0 -p RuntimeMaxSec=360 -p TimeoutStopSec=5 \
-  $FS timeout -k 10 330 "$N" $T --test-name-pattern='^8\.X07 uid' test/process-destructive.test.ts
-
-# D11 user, the last step: bubblewrap 0.8.0
-mkdir "$RUNNER_TEMP/b080"
-curl -fsSL --max-time 60 --max-filesize 1000000 -o "$RUNNER_TEMP/b080/b.deb" \
+# D6  bubblewrap 0.8.0 in place of the image's
+$G $I || exit 1
+D=$(mktemp -d "$RUNNER_TEMP/b080.XXXXXX")
+curl -fsSL --max-time 60 --max-filesize 1000000 -o "$D/b.deb" \
   "https://deb.debian.org/debian/pool/main/b/bubblewrap/bubblewrap_0.8.0-2+deb12u1_amd64.deb"
-echo "3cc9134a3286ad01a323dcd924ba123eb634cefaeec82d774257e06308aeaadb  $RUNNER_TEMP/b080/b.deb" | sha256sum -c -
-dpkg-deb -x "$RUNNER_TEMP/b080/b.deb" "$RUNNER_TEMP/b080/x"
-sudo install -m 0755 -o root -g root "$RUNNER_TEMP/b080/x/usr/bin/bwrap" /usr/bin/bwrap
-sudo systemd-run --scope -q -p TasksMax=256 -p MemoryMax=4G -p MemorySwapMax=0 -p RuntimeMaxSec=180 -p TimeoutStopSec=5 \
-  $FS $AS env $E RESTACT_BWRAP=1 RESTACT_PROOF_LIVE=1 TMPDIR=/run/restact-x-user timeout -k 5 150 \
-  "$N" $T --test-name-pattern='^6b\.(C03|C04|E03|R17) ' \
+echo "3cc9134a3286ad01a323dcd924ba123eb634cefaeec82d774257e06308aeaadb  $D/b.deb" | sha256sum -c -
+dpkg-deb -x "$D/b.deb" "$D/x"
+cp /usr/bin/bwrap "$D/image-bwrap"
+trap 'sudo install -m 0755 -o root -g root "$D/image-bwrap" /usr/bin/bwrap; bwrap --version' EXIT
+sudo install -m 0755 -o root -g root "$D/x/usr/bin/bwrap" /usr/bin/bwrap
+bwrap --version
+$B $I user 256 4096 150 env $W "$N" $T --test-name-pattern='^6b\.(C03|C04|E03|R17) ' \
   test/process-bwrap-start.test.ts test/process-bwrap-end.test.ts test/process-proof-live.test.ts
 ```
 
-Every D line has no swap, a 64 MiB cap on any one file, and a 16 MiB temp directory. The fixtures write no file. Each line is stopped by its fixture's own deadline, then by `timeout`, then by the scope, where systemd ends every process 5 s after asking, then by the job limit of 45 minutes.
+### What each line may use
 
-| Line    | Tasks | Memory | Time  | What it does, bounded by the fixture itself                                           | Worst case if a limit fails                                  | Lost if refused                                       |
-| ------- | ----- | ------ | ----- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------ | ----------------------------------------------------- |
-| D1      | 64    | 1 GiB  | 45 s  | one process traces the sandbox's pid 1 for at most 10 s                               | the sandbox outlives its kill for 10 s                       | ADR 0024 keeps the survivor in its threat model       |
-| D2, D3  | 128   | 1 GiB  | 45 s  | one process forks at most 40 children that exit at once                               | 40 zombies until it exits                                    | "zombies count toward `taskLimit`" stays by reading   |
-| D4      | 128   | 1 GiB  | 75 s  | chains of at most 2 live processes each, 4 chains at once, 3 s or 5,000 generations   | up to 20,000 short forks in 3 s, never more than 8 alive     | the uid preset cannot be exported, by the ADR's table |
-| D5      | 256   | 2 GiB  | 75 s  | per slot at most 32 processes that signal their own uid for 3 s                       | 128 busy processes for 3 s                                   | as D4                                                 |
-| D6      | 96    | 1 GiB  | 75 s  | fills its own scope with idle `sleep 20` processes, at most 96, then kills the helper | the test's Node dies for want of a thread and the test fails | as D4                                                 |
-| D7, D8  | 256   | 4 GiB  | 100 s | kills the test's own host process while two verbs loop                                | two children loop for up to 300 s of CPU                     | "a host that dies" stays open; D8 as D4               |
-| D9, D10 | 512   | 4 GiB  | 330 s | three callers on a small pool for 180 s                                               | a leak fills the scope and it is ended                       | no leak check before the export                       |
-| D11     | 256   | 4 GiB  | 150 s | replaces the VM's `bwrap` with Debian 12's 0.8.0 and runs four existing tests         | the job's last step fails                                    | 0.8.0 stays "by reading"                              |
+Status is "approved" (none below is), "ruling 24, in principle" (the check is approved, its command is not) or "new". Swap is 0 and no file may pass 64 MiB in every line with B. A5 and A6 have a read-only root and a 16 MiB temp directory; A6 has Docker's own limits in place of B's, checked by L. No line caps the total it writes to the VM's disk; the destructive fixtures write no file.
 
-D5's fixture sends signals to every process its uid may signal. As a slot's uid that is the slot alone, and the fixture exits unless its uid is in 300000 to 300004. As the runner user it would end the runner's own agent and lose the job, nothing else.
+| ID  | Status                                                                                         | Job                                  | Runs as                         | Tasks       | Memory      | Seconds                      |
+| --- | ---------------------------------------------------------------------------------------------- | ------------------------------------ | ------------------------------- | ----------- | ----------- | ---------------------------- |
+| G   | new                                                                                            | first in every step                  | user                            | none        | none        | under 1                      |
+| L   | new                                                                                            | last before every test command       | as the line                     | none        | none        | under 1                      |
+| B   | new                                                                                            | every line but S1 and A6             | user, with `sudo` for the scope | as the line | as the line | as the line                  |
+| S1  | new; its commands are the `uid` job's, approved with R33                                       | `presets-2404`, `uid`, `destructive` | `sudo`                          | none        | none        | step limit 5 min             |
+| A1  | new                                                                                            | `presets-2404`                       | user                            | 512         | 4 GiB       | 60; apt has the step's 8 min |
+| A2  | new                                                                                            | `presets-2404`                       | user                            | 512         | 4 GiB       | 1,200                        |
+| A3  | new; the `uid` job's root commands on another image                                            | `presets-2404`                       | root                            | 512         | 4 GiB       | 900, 360 and 900             |
+| A4  | new; 8.K04 in it is ruling 24, in principle                                                    | `uid`, `presets-2404`                | root                            | 512         | 4 GiB       | 360                          |
+| A5  | new; `k-gen.sh`'s container with other flags                                                   | `uid`                                | user                            | 512         | 4 GiB       | 330 inside, 360 outside      |
+| A6  | new                                                                                            | `uid`                                | Docker                          | 512         | 4 GiB       | 330 inside, 360 outside      |
+| A7  | new; asked for by the ruling of 2026-12-15 on https://github.com/restact/restact-js/issues/502 | `uid`                                | user, then root                 | 512         | 4 GiB       | 60, then 360                 |
+| F1  | ruling 24, in principle                                                                        | `file-size`, one branch              | user                            | 512         | 4 GiB       | 300                          |
+| D1  | ruling 24, in principle                                                                        | `destructive`                        | user                            | 64          | 1 GiB       | 45                           |
+| D2  | new                                                                                            | `destructive`                        | user                            | 256         | 4 GiB       | 480                          |
+| D3  | new                                                                                            | `destructive`                        | root                            | 256         | 2 GiB       | 200                          |
+| D4  | new                                                                                            | `destructive`                        | root                            | 96          | 1 GiB       | 150                          |
+| D5  | new                                                                                            | `destructive`                        | root                            | 256         | 4 GiB       | 440                          |
+| D6  | new                                                                                            | `destructive`                        | user                            | 256         | 4 GiB       | 150                          |
 
-D11 downloads and runs a Debian binary. The sha256 is from Debian's build record (buildinfos.debian.net), whose SHA-1 equals snapshot.debian.org's; both were read on 2026-12-22, and the file was not downloaded. Debian 12's security archive now has 0.12.0, so 0.8.0 matters for hosts that have not updated and for the floor the refusals name.
+| ID  | What it does                                                                                                                                                     | Worst case if a limit fails                                                                                | Lost if refused                                                        |
+| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| S1  | checks the user id range, then copies the checkout and Node to `/restact-ci`, owned by root                                                                      | the job fails                                                                                              | every root line                                                        |
+| A1  | installs three Ubuntu packages, then one pool start that must be refused                                                                                         | the pool starts and its proof touches about 2 GiB                                                          | the AppArmor refusal stays by reading                                  |
+| A2  | loads Ubuntu's own AppArmor profile for `/usr/bin/bwrap`, runs the existing bubblewrap tests, removes the profile                                                | the VM runs out of memory and the job is lost                                                              | 24.04 has no bubblewrap row; the uid preset is its path                |
+| A3  | the existing uid tests, the live proof and the contract suite, on 24.04                                                                                          | as today on 26.04                                                                                          | the uid row for 24.04                                                  |
+| A4  | uid tests no job runs today; one `unshare -U /usr/bin/true` as a slot; one bubblewrap start as root that must be refused                                         | the root host's child opens `core_pattern` to append, writes nothing and closes it                         | 7g.K stays unrun in CI; two ADR rows stay open                         |
+| A5  | the whole uid proof and one pool in a rootless container                                                                                                         | the scope does not hold the container's processes and only podman's own 330 s does; L stops the line first | the ADR's container leg                                                |
+| A6  | the same in rootful Docker; removes the container afterwards                                                                                                     | the container outlives the client until the clean-up                                                       | the guide does not name Docker                                         |
+| A7  | turns user namespaces off, one bubblewrap start that must be refused, the uid proof and one pool, turns them on again                                            | a later step cannot start a sandbox; it is the job's last                                                  | point 2 of https://github.com/restact/restact-js/issues/502 stays open |
+| F1  | a JS run, a wasm run and a 2 MiB compile in children that cannot write a byte to a file                                                                          | a child fails to start and the step is red                                                                 | `-f` 0 is left out                                                     |
+| D1  | one process traces the sandbox's pid 1 for at most 10 s, with the VM's tracing rule relaxed and then put back                                                    | the sandbox outlives its kill for 10 s                                                                     | ADR 0024 keeps the survivor in its threat model                        |
+| D2  | one process forks at most 40 children that exit at once; the test's own host is killed while two verbs loop; three callers on a small pool for 180 s             | 40 zombies, or two children that loop for up to 300 s of CPU, or a leak that fills the scope               | zombies under bubblewrap, a dead host and leaks stay open there        |
+| D3  | the same 40 forks; chains of at most 2 live processes each, 4 at once, 3 s or 5,000 generations; per slot at most 32 processes that signal their own uid for 3 s | up to 20,000 short forks in 3 s, never more than 8 alive; 128 busy processes for 3 s                       | the uid preset cannot be exported, by the ADR's table                  |
+| D4  | fills its own scope with at most 96 idle `sleep 20` processes and kills the helper; then D3's killers in four slots, where the scope refuses the forks           | the test's Node dies for want of a thread and the test fails                                               | as D3                                                                  |
+| D5  | D2's killed host and load, under uid                                                                                                                             | as D2                                                                                                      | as D3                                                                  |
+| D6  | replaces the VM's `bwrap` with Debian 12's 0.8.0, runs four existing tests, puts the image's back                                                                | a later step runs on 0.8.0; it is the job's last                                                           | 0.8.0 stays "by reading"                                               |
+
+D3's fixture sends signals to every process its uid may signal. As a slot's uid that is the slot alone, and the fixture exits unless its uid is in 300000 to 300004. As the runner user it would end the runner's own agent and lose the job, nothing else.
+
+D2 to D5 each hold what could be two or three lines. That gives the 40 forks and the chains a ceiling of 256 tasks where a line of their own could have 128, and the bubblewrap forks 4 GiB where 1 GiB would do. The fixtures' own bounds and the 32 tasks a slot may have do not change.
+
+D6 downloads and runs a Debian binary. The sha256 is from Debian's build record (buildinfos.debian.net), whose SHA-1 equals snapshot.debian.org's; both were read on 2026-12-22, and the file was not downloaded. Debian 12's security archive now has 0.12.0, so 0.8.0 matters for hosts that have not updated and for the floor the refusals name.
+
+### After a failure
+
+- Inside a step, the first command that fails ends the step (`bash -e`). `trap ... EXIT` still runs, so A2, A6, A7, D1 and D6 put back what they changed whether their tests passed or not. B stops its scope the same way.
+- If S1 fails, no line of the job runs.
+- If another line fails, the later lines of the job still run, and the job is red. Each step has `if: ${{ !cancelled() && steps.copies.outcome == 'success' }}`, where `copies` is S1. The lines do not need each other, except that A2 needs A1's packages and is red without them.
+- If a step passes its own time limit or the run is cancelled, `trap` may not run. The step limits are above B's seconds plus 30, so B ends first. After a cancel no later line runs and the VM is discarded.
+- F1 has no later line.
 
 ---
 
 ## Questions for Nathan
 
-1. The command lines above, each by its ID. Recommended: approve all. A lines block Task 4, D lines block Task 5, and D4 to D6 and D8 block the uid preset's export.
-2. `ulimit -f 0`, a proposal until ruled. (a) Set it if line F1's run is green. (b) Leave it out. Recommended: (a). It closes the growth of files in `/dev/shm` and `/tmp`, which nothing else counts; it costs one more limit to keep true on each Node version, and once merged every local test run sets it. Blocks Task 2, and 6d waits for this answer.
-3. The `touch -c` probe that would let Alpine's busybox be the limit shell, https://github.com/restact/restact-js/issues/435. (a) Not for the first release; the refusal keeps its one-line fix, `apk add dash-binsh`. (b) Adopt it, with an Alpine leg. Recommended: (a). With (b), busybox's false refusals stay, `touch` becomes a trusted utility, and a failing host gets file times changed. Blocks nothing here.
-4. Where the refusal catalogue lives. ADR 0024 section 4 says the runner README; the refusals print `docs/process-executor.md#<code>`. (a) The guide holds it, the README links to it, and ADR 0024 is corrected. (b) Both, with a second drift test. Recommended: (a): 73 entries in one place. Blocks Task 7 and settles what https://github.com/restact/restact-js/issues/791 asks of slice 9.
-5. Making `presets-2404` a required check on `main`, a repository setting only a maintainer changes. Recommended: yes, after three green runs on `main`. Without it a red 24.04 leg does not stop a merge. Blocks nothing in the slice.
+1. **May the commands above run on GitHub's throwaway machines?** They start hostile test programs under fixed limits, install packages, change four things on that machine and put them back, and stop at once on any other machine. (a) All of them. (b) All but the IDs you name; the table says what each costs to refuse. (c) None. Recommended: (a). Blocks Task 4 (G, L, B, S1, A1 to A7), Task 2 (F1), Task 5a (D1, D3, D4) and Task 5b (D2, D5, D6). Without D3 to D5 the uid preset, the one for containers, cannot be released.
+2. **Should the process that runs a verb be unable to write to any file?** This closes a way around the memory limit: today code that breaks out of the engine can fill memory through files in `/dev/shm` or `/tmp`, which the limit does not count. (a) Try it once in F1, and keep it if Node still works. (b) Leave it out. Recommended: (a). It costs one more limit to keep true on each Node version. You ruled that this check never runs on your machine; (a) also lifts that once F1 is green, because every local test run then uses the limit. Blocks Task 2, and slice 6d waits for the answer.
+3. **Should the pool start on Alpine images as they come?** Alpine's shell, busybox, answers one of our write checks wrongly, so the pool refuses it and says to run `apk add dash-binsh`. https://github.com/restact/restact-js/issues/435 has a second check that would let busybox stay. (a) Not for the first release; the one-line fix stays. (b) Add the check, and an Alpine test job. Recommended: (a). With (b) some good hosts are still refused, and a host that fails gets the times of its files changed. Blocks nothing here.
+4. **Where does the list of startup refusals live?** There are 73 today, each with its cause and fix. ADR 0024 says the runner's README; the refusals themselves print a link to `docs/process-executor.md`. (a) Only in that guide, with a link from the README, and the ADR is corrected. (b) In both, with a second test that they agree. Recommended: (a). Blocks Task 7, and settles https://github.com/restact/restact-js/issues/791.
+5. **Should a red Ubuntu 24.04 job stop a merge?** This is the "required check" setting on `main`, which only a maintainer can change. (a) Yes, after three green runs on `main` and after you have ruled on https://github.com/restact/restact-js/issues/801, a rare false refusal that would otherwise block unrelated pull requests. (b) No; a red job is seen and does not block. Recommended: (a). Blocks nothing in the slice.
+6. **Is it all right that these are not tested?** The uid preset started by a user other than root on Ubuntu 24.04 (it is tested on 26.04), ARM machines, and Alpine. The guide says "by reading" for them. (a) Yes, for the first release. (b) Add the ones you name: the first costs about 3 minutes a run (estimate), the other two a new job each. Recommended: (a). ADR 0024 asks for none of them. Blocks nothing.
 
 X5 before X4b (ADR 0042) is not asked here: slice 8 does not depend on it.
 
 ## Other issues, and where they belong
 
-| Issue                                                                                  | Place                                                                                                                                                                |
-| -------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| https://github.com/restact/restact-js/issues/793                                       | closed; nothing here                                                                                                                                                 |
-| https://github.com/restact/restact-js/issues/790 (the wasm share of the memory limit)  | its own task before slice 9, with slice 7's approved M3 line unchanged. It moves a number in `options.ts`, which slice 9 publishes                                   |
-| https://github.com/restact/restact-js/issues/819                                       | Task 3                                                                                                                                                               |
-| https://github.com/restact/restact-js/issues/801 (a false `proof-descriptors` refusal) | its own fix, waiting for Nathan's ruling there. Slice 8's new legs start more real proofs. They run Node 22; the traced cause was seen on Node 24                    |
-| https://github.com/restact/restact-js/issues/451                                       | with the Alpine image of https://github.com/restact/restact-js/issues/673 and https://github.com/restact/restact-js/issues/635, since it needs a measurement on musl |
+| Issue                                                                                  | Place                                                                                                                                                                                                                                                                                                                                 |
+| -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| https://github.com/restact/restact-js/issues/793                                       | closed; nothing here                                                                                                                                                                                                                                                                                                                  |
+| https://github.com/restact/restact-js/issues/790 (the wasm share of the memory limit)  | its own task before slice 9, with slice 7's approved M3 line unchanged. It moves a number in `options.ts`, which slice 9 publishes                                                                                                                                                                                                    |
+| https://github.com/restact/restact-js/issues/819                                       | Task 3                                                                                                                                                                                                                                                                                                                                |
+| https://github.com/restact/restact-js/issues/801 (a false `proof-descriptors` refusal) | its own fix, waiting for Nathan's ruling there. Slice 8's new legs start more real proofs, on Node 22, so they can meet it. The refusal was seen once, on Node 24. The likely cause, descriptor 3 briefly open on `/proc/stat`, was seen in 30 of 40 canaries on Node 22 and in 32 of 40 on Node 24. Question 5 waits for that ruling |
+| https://github.com/restact/restact-js/issues/451                                       | with the Alpine image of https://github.com/restact/restact-js/issues/673 and https://github.com/restact/restact-js/issues/635, since it needs a measurement on musl                                                                                                                                                                  |
 
 ## ADR conflicts and stale lines
 
 No ruling conflicts with the ADR in a way that stops the slice.
 
-1. ADR 0024 Slices item 8 puts the uid preset "as root in a rootless container" in the gating set. CI runs it under `sudo` on the VM. Lines A7 and A8 close the difference.
+1. ADR 0024 Slices item 8 puts the uid preset "as root in a rootless container" in the gating set. CI runs it under `sudo` on the VM. Lines A5 and A6 close the difference.
 2. ADR 0024 section 4 and the refusals name different pages for the catalogue. Question 4.
 3. ADR 0024 calls 26.04 "by reading" in places; CI has measured it. Task 8.
-4. `classifyPresetStart` gives `bwrap-apparmor` whenever the AppArmor setting is 1, also where user namespaces are off, so such a host is told the wrong cause. Task 1 fixes the order; line A9 relies on it.
-5. A ruling of 2026-12-15 on https://github.com/restact/restact-js/issues/247 (R29) sets the `ci` job's limit to 60 minutes; `ci.yml` has 30. The slice does not need the change.
+4. `classifyPresetStart` gives `bwrap-apparmor` whenever the AppArmor setting is 1, also where user namespaces are off, so such a host is told the wrong cause. Task 1 fixes the order; line A7 relies on it, so Task 4 waits for Task 1.
+5. A ruling recorded on 2026-12-15 on https://github.com/restact/restact-js/issues/247 (R29) sets the `ci` job's limit to 60 minutes; `ci.yml` has 30. Task 0 applies it.
 6. `ci.yml`'s comment says the runner image has no bubblewrap; the 26.04 image has 0.11.1. Task 4.
 
 ## Not settled by this plan
 
-- That bubblewrap's whole argv starts under the 24.04 profile, that podman accepts A7's flags in CI, and that the images hold `/usr/bin/python3` are inferred. The first run of each says.
-- SysV and POSIX shared memory between uid slots stays by reading.
-- arm64 and Alpine have no leg.
+- That bubblewrap's whole argv starts under the 24.04 profile, that podman accepts A5's flags in CI, that the pool starts on the cgroup mount podman gives it, and that the images hold `/usr/bin/python3` and `/usr/bin/ipcmk` are inferred. The first run of each says.
+- That `systemd-detect-virt` reports a virtual machine on both images is inferred. `/imagegeneration/imagedata.json` and its text are read from the actions/runner-images build scripts. If either is otherwise, the guard stops and no line runs.
+- What Question 6 lists has no test.
 - Every time marked "estimate" is one.
 
 ## Later

@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { budgetCause } from "../src/workerd/diagnostics.ts";
+import { pollutedAsync } from "./pollute.ts";
 import {
   type Behaviour,
   BUSY,
@@ -204,6 +205,18 @@ test("an executor refusal after admission carries its fixed reason, and an unkno
   assert.equal(odd.seen[0]?.cause, "executor-refused");
   assert.equal(odd.seen[0]?.refusal, null);
 });
+
+for (const name of ["cause", "cpuMs", "holdMs", "runMs", "child", "end", "refusal"] as const)
+  test(`own record: a call that ends before admission records no inherited ${name}`, async () => {
+    const { driver, seen } = await rig({ tryAdmit: () => new Promise(() => {}) });
+    const o = await pollutedAsync(name, "evil", () =>
+      driver.invoke(SRC, IN, { ...opts(), deadlineMs: 50 }),
+    );
+    assert.equal(o.ok, false, JSON.stringify(o));
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0]?.cause, "front-ended");
+    assert.ok(!JSON.stringify(seen).includes("evil"), JSON.stringify(seen));
+  });
 
 // ---- #622: each way a deploy can answer 503 names its cause ----
 

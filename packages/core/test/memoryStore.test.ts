@@ -615,6 +615,12 @@ describe("the usage contract cases", () => {
         if (out === true) held.delete(`${pattern}:${name}`);
         return out;
       },
+      deleteBound: async (a: { path: string; version: string }) => {
+        const gone = (await inner.anchored?.(a.path.slice(1)))?.items ?? [];
+        const out = await inner.deleteBound?.(a);
+        if (out === true) for (const h of gone) held.delete(`${h.pattern}:${h.name}`);
+        return out;
+      },
       usage: async (owner: string | null) => {
         const mine = [...held.values()].filter((h) => h.owner === owner);
         return { verbs: mine.length, bytes: mine.reduce((n, h) => n + h.bytes, 0) };

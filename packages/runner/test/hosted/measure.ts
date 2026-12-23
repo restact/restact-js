@@ -2,7 +2,7 @@
 // here reads a request. A measurement records what it saw and never gates. No cloudflare: and no node: import.
 import type { Fn } from "./scenarios.ts";
 
-export const MEASURE_NAMES = ["m2", "m5", "m6a", "m6b", "m7", "m8", "m9"] as const;
+export const MEASURE_NAMES = ["m2", "m5", "m6a", "m6b", "m7", "m8", "m9", "m10"] as const;
 export type MeasureName = (typeof MEASURE_NAMES)[number];
 
 type Outcome = { ok: true; value: unknown } | { ok: false; error: { code: string } };
@@ -255,6 +255,36 @@ async function m7(ctx: MeasureCtx) {
   }
 }
 
+// How many cold first calls m10 makes, and how long each may run. Each failed call is charged its full reservation, so
+// eight rounds of a 10 s limit stay far under the day's figure.
+const COLD_ROUNDS = 8;
+const COLD_CALL_MS = 10_000;
+
+// Repeats a cold first call (#621): each round is a tenant no slot has seen, so its executor object and child isolate are
+// new, and a warm second call follows on the same slot. The driver's call records (the response's `calls`) carry the
+// child's scrubbed end reason, the executor's wall time and the front's own times for every one of them.
+async function m10(ctx: MeasureCtx) {
+  const d = ctx.build();
+  try {
+    const rounds: { coldMs: number; cold: string | null; warmMs: number; warm: string | null }[] =
+      [];
+    for (let i = 0; i < COLD_ROUNDS; i++) {
+      // 16 to 64 lowercase hex characters; the prefix keeps these apart from m2's tenant.
+      const tenant = "c01d" + i.toString(16).padStart(28, "0");
+      const call = () =>
+        wall(() =>
+          d.invoke(VERB, EMPTY, { deadlineMs: COLD_CALL_MS, tree: { token: ctx.token(), tenant } }),
+        );
+      const [coldMs, cold] = await call();
+      const [warmMs, warm] = await call();
+      rounds.push({ coldMs: Math.round(coldMs), cold, warmMs: Math.round(warmMs), warm });
+    }
+    return { rounds };
+  } finally {
+    await Promise.resolve(d.close()).catch(() => {});
+  }
+}
+
 // The same loop at module load and in a handler: a frozen clock shows no span at either place.
 function clockLoop() {
   const t0 = Date.now();
@@ -310,4 +340,5 @@ export const measures: Record<MeasureName, (ctx: MeasureCtx) => unknown> = {
   m7,
   m8: () => m8(),
   m9,
+  m10,
 };

@@ -12,11 +12,11 @@
 
 **Line numbers** are of `packages/core/src` at bd184811.
 
-## Points for a ruling
+## Rulings
 
-The contract does not settle these, and both servers must answer alike. Each row gives the reading this plan proposes. A test that depends on one carries its number, so a different ruling changes only those tests. Do not start a task that names a point before the point is ruled.
+Nathan Byrd approved every reading below on 2026-12-23, C1 and C2 included. The contract carries Q1 to Q8 and C1 through https://github.com/restact/restact/pull/367. A test that depends on a point carries its number.
 
-| # | Question | Proposed reading | Tasks |
+| # | Question | Ruling | Tasks |
 | --- | --- | --- | --- |
 | Q1 | The contract names `kind` and says a result has a media type. It gives neither the values of `kind` nor the member's name. | `kind` is `"function"` or `"error"`, singular as in the contract's table. The member is `mediaType`. | 1, 3 |
 | Q2 | "Each result has its `bytes` and media type". What are they for an error? | The message in UTF-8 and `text/plain; charset=utf-8`. No `value`. | 3 |
@@ -27,7 +27,7 @@ The contract does not settle these, and both servers must answer alike. Each row
 | Q7 | A refused response setter answers `500 invalid-verb-response`, and its detail can hold a header name of up to 64 characters that the verb chose. Is it a result? | Yes, an error with that code and detail. | 3 |
 | Q8 | "Mark every response from a covered address `Cache-Control: private`". Does that hold for a kind the site skips, such as a public stored object under `/`? | Verb routes now. Stored objects with step 3. | 1 |
 
-Two choices of this host also need a yes:
+Two more choices, both approved:
 
 - **C1.** `skip` is asked only for kinds the scope can cover. `{ route: "club/rules:pick", check }` must name `actions`, and `responses` when `httpVerbs` is set. It need not name `objects`.
 - **C2.** A covered function's output is held to 12 MiB, and a larger one is `500 internal`. The core has no cap for uploaded verbs today.

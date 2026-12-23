@@ -171,6 +171,7 @@ driver, wire format, adapter or dependency changes.
 - A hook that blocks holds every request on the thread. The core cannot interrupt it.
 - ADR 0009 section 5, ADR 0010 section 5 and ADR 0040 section 6 gain a line that names this record.
 
-## Open until ruled
+## Rulings
 
-The contract does not settle the points Q1 to Q8 of the plan. Sections 4, 5 and 8 state the proposed reading of each.
+Nathan Byrd approved the readings of Q1 to Q8 and the choices C1 and C2 of the plan on 2026-12-23. Q1 to Q8 and C1 are in
+the contract through https://github.com/restact/restact/pull/367. The 12 MiB cap of C2 is this host's own.

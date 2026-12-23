@@ -388,7 +388,7 @@ describe("6a.R27 the proof's steps call each decision", () => {
   test("state() hands readHostState(f) to judgeCanaryState unchanged", () => {
     assert.match(
       source,
-      /check\(\s*judgeCanaryState\([^;]*?\},\s*readHostState\(f\),?\s*\),?\s*\)/,
+      /check\(\s*judgeCanaryState\(\s*r,\s*want,\s*readHostState\(f\),?\s*\),?\s*\)/,
     );
   });
 });

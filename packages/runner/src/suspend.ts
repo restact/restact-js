@@ -189,7 +189,8 @@ export function suspendable(
   deadlineAt: number,
   signal: AbortSignal | undefined,
 ): AsyncImports {
-  if (typeof imports !== "object" || imports === null) return imports ?? {};
+  if ((typeof imports !== "object" && typeof imports !== "function") || imports === null)
+    return imports ?? {};
   const iface = (target: object) =>
     new Proxy(Object.create(null) as Record<string, unknown>, {
       getOwnPropertyDescriptor: (_, fn) => described(target, fn),

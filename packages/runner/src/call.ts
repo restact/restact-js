@@ -149,8 +149,16 @@ export class Call {
     if (this.failure) throw new HostAbort(this.failure.message);
     this.check();
     // Every driver's rule: the interface object and the function are own data properties.
-    const target = member(this.imports, iface);
-    const f = isObj(target) ? member(target, fn) : undefined;
+    let target: unknown;
+    let f: unknown;
+    try {
+      target = member(this.imports, iface);
+      f = isObj(target) ? member(target, fn) : undefined;
+    } catch (e) {
+      // A guarding Proxy's trap threw: the same as its function throwing.
+      this.check();
+      return this.rejected(e, iface, fn);
+    }
     if (typeof f !== "function")
       throw this.hand("unsupported-feature", `${iface}.${fn} is not supplied`);
     if (iface === "compose") {

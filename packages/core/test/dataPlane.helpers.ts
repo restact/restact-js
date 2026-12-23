@@ -171,6 +171,8 @@ export function rig(
     grants?: unknown;
     // ADR 0039: the accessors option; unknown so a test can pass a malformed one.
     accessors?: unknown;
+    // ADR 0049: the site checks; unknown so a test can pass a malformed one before CoreOptions names it.
+    siteChecks?: unknown;
   } = {},
 ) {
   const stub: Stub = Object.assign(stubRunner(), { preempts: true, heapCap: true });
@@ -238,6 +240,9 @@ export function rig(
     ...((over.nativeVerbs === undefined
       ? {}
       : { nativeVerbs: over.nativeVerbs }) as Partial<CoreOptions>),
+    ...((over.siteChecks === undefined
+      ? {}
+      : { siteChecks: over.siteChecks }) as Partial<CoreOptions>),
     ...((over.grants === undefined ? {} : { grants: over.grants }) as Partial<CoreOptions>),
     ...((over.accessors === undefined
       ? {}

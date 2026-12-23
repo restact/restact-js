@@ -5,7 +5,7 @@ import { describe, it } from "node:test";
 import type { ObjectStore } from "../src/index.ts";
 import { composeRig } from "./compose.helpers.ts";
 import { seed, snapshot } from "./dataPlane.helpers.ts";
-import { answered, clock, isPending, until } from "./deadline.helpers.ts";
+import { answeredAfter, clock, isPending, until } from "./deadline.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { losing } from "./object.helpers.ts";
 import { backendOf, VALUE } from "./secrets.helpers.ts";
@@ -243,7 +243,7 @@ describe("a hook that hangs (W3, C4)", () => {
         await c.advance(ms - 1);
         assert.ok(await isPending(res), `still judging at ${ms - 1} ms`);
         await c.advance(1);
-        await bare(await answered(res), status);
+        await bare(await answeredAfter(res), status);
         assert.equal((await members(r, path))?.name, MARKER);
         const all = lines(log);
         assert.equal(all.length, 2, JSON.stringify(all));

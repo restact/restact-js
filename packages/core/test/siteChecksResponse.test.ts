@@ -5,7 +5,7 @@ import { describe, it } from "node:test";
 import { MAX_INPUT } from "../src/invoke.ts";
 import { calls } from "./compose.helpers.ts";
 import { aliceOperator, rig, seed } from "./dataPlane.helpers.ts";
-import { answered, answeredAfter, clock, isPending, until } from "./deadline.helpers.ts";
+import { answeredAfter, clock, isPending, until } from "./deadline.helpers.ts";
 import { deploy } from "./deploy.helpers.ts";
 import { assertProblem, BASE, outErr, outOk, type StubCall, stubRunner } from "./helpers.ts";
 import { who } from "./invoke.helpers.ts";
@@ -501,7 +501,7 @@ describe("the verb's writes follow the decision (H7)", () => {
     const res = post(r);
     await until(() => h.calls.length === 1, "the check");
     await c.advance(2000);
-    const late = await answered(res);
+    const late = await answeredAfter(res);
     noneOfTheVerbs(late);
     await assertProblem(late, 504, "timeout");
     await nothingWritten(r);
@@ -707,7 +707,7 @@ describe("a delivery whose answer does not go out (H12)", () => {
     const res = d.send();
     await until(() => h.calls.length === 1, "the check");
     await c.advance(2000);
-    const late = await answered(res);
+    const late = await answeredAfter(res);
     noneOfTheVerbs(late);
     await assertProblem(late, 504, "timeout");
     await released(d);

@@ -564,7 +564,8 @@ describe("ownerQuota: the usage read (ruling 8)", () => {
     await c.advance(1);
     assert.equal((await answeredAfter(p)).status, 504);
     assert.equal(seen.length, 1, "one read was made");
-    assert.equal(seen[0]?.signal?.aborted, true, "the signal is the request's, and it fired");
+    const why = seen[0]?.signal?.reason as Error | undefined;
+    assert.equal(why?.name, "TimeoutError", "the deadline aborted the read's signal");
     assert.equal(await r.inner.getObject("/pets/a"), undefined, "nothing was written");
   });
 });

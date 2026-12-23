@@ -1,6 +1,6 @@
 # The limit shell of the process executor (ADR 0024 section 2). The host runs it as
 #   <launcher prefix> /bin/sh -c <this text> restact-limit 1 <mode> <data> <tasks> <host pid> <host pid namespace>
-#     <helper pid> <node> <root> <n> <file 1> ... <file n> -- <child argv>
+#     <helper pid> <slot id> <node> <root> <n> <file 1> ... <file n> -- <child argv>
 # and the child is Node, started through /usr/bin/env -i. The shell tests the reach of the process it runs as (rules 1 to
 # 4 and ruling 18), sets the limits the child cannot raise, and replaces itself with the child.
 # It reads no input, writes nothing to descriptor 1 (the channel) and reads no byte of descriptor 0. It never expands
@@ -60,8 +60,14 @@ is_num() {
   [ "${#1}" -le 12 ]
 }
 
+# A slot id: a positive decimal of at most 10 digits, no leading zero, from 1 to 4294967294 (2^32 - 2: -1 is no id).
+is_slot_id() {
+  is_num "$1" || return 1
+  [ "${#1}" -le 10 ] && [ "$1" -le 4294967294 ]
+}
+
 # ---- Step 1: the arguments ----
-[ "$#" -ge 10 ] || usage too-few-arguments
+[ "$#" -ge 11 ] || usage too-few-arguments
 [ "$1" = 1 ] || usage bad-version
 mode=$2
 case $mode in
@@ -87,8 +93,10 @@ case $ns_digits in
 esac
 helper=$7
 [ "$helper" = - ] || is_num "$helper" || usage bad-helper
-node=$8
-root=$9
+slot=$8
+[ "$slot" = - ] || is_slot_id "$slot" || usage bad-slot-id
+node=$9
+root=${10}
 case $node in
   /*) ;;
   *) usage bad-node ;;
@@ -97,7 +105,7 @@ case $root in
   /*) ;;
   *) usage bad-root ;;
 esac
-nfiles=${10}
+nfiles=${11}
 case $nfiles in
   0 | [1-9]*) ;;
   *) usage bad-count ;;
@@ -120,7 +128,7 @@ if [ "$mode" = reach ]; then
   # Zero files would pass every package check with nothing read.
   [ "$nfiles" != 0 ] || usage bad-count
 fi
-shift 10
+shift 11
 [ "$#" -ge "$((nfiles + 2))" ] || usage bad-count
 idx=0
 filelist=
@@ -161,19 +169,50 @@ cd / 2>&- || {
 { [ -c /dev/null ] && ! [ -L /dev/null ]; } 2>&- || { refusep dev-null-write /dev/null; finish; }
 { true 3>/dev/null && { [ "$mode" = skip ] || [ -w /dev/null ]; }; } 2>&- || { refusep dev-null-write /dev/null; finish; }
 
+# The slot's ids: the preset's setpriv gives the slot id as uid and gid, and a name lookup can map the number to another
+# account, so the shell compares all eight ids (real, effective, saved, file-system) before the reach test and the child. A line
+# that cannot be read refuses too.
+if [ "$slot" != - ]; then
+  ids_u=
+  ids_g=
+  { while read -r ik i1 i2 i3 i4 _; do
+    case $ik in
+      Uid:) ids_u=$i1,$i2,$i3,$i4 ;;
+      Gid:) ids_g=$i1,$i2,$i3,$i4 ;;
+      *) ;;
+    esac
+  done </proc/self/status; } 2>/dev/null
+  ids_ok=1
+  for ids_v in "$ids_u" "$ids_g"; do
+    [ "$ids_v" = "$slot,$slot,$slot,$slot" ] || ids_ok=0
+  done
+  if [ "$ids_ok" = 0 ]; then
+    # A missing line, or a line with a missing field, is unreadable: no partial list is shown.
+    case $ids_u in
+      '' | , | *,, | ,* | *, | *,,*) ids_u=unreadable ;;
+      *) ;;
+    esac
+    case $ids_g in
+      '' | , | *,, | ,* | *, | *,,*) ids_g=unreadable ;;
+      *) ;;
+    esac
+    refuse uid-slot-ids "want=$slot" "uid=$ids_u" "gid=$ids_g"
+    finish
+  fi
+fi
+
 # ---- Step 3: the reach test ----
 # Calls <callback> with each newline-ended entry of <list>, in order.
+# The split is linear; cutting one entry at a time copies the rest each pass (#608). IFS is a newline for the split
+# only, and set -f, on at every call, keeps a name from globbing.
 walk() {
-  w_rest=$1
-  while [ -n "$w_rest" ]; do
-    case $w_rest in
-      *"$NL"*) ;;
-      *) break ;;
-    esac
-    w_p=${w_rest%%"$NL"*}
-    w_rest=${w_rest#*"$NL"}
+  IFS=$NL
+  # Unquoted on purpose: the list is split into its entries here.
+  for w_p in $1; do
+    IFS=" $TAB$NL"
     "$2" "$w_p"
   done
+  IFS=" $TAB$NL"
 }
 
 # status_of <Key:>: sets sa and sb to the first two fields of that line of /proc/self/status, or to nothing.
@@ -188,7 +227,8 @@ status_of() {
   done </proc/self/status; } 2>/dev/null
 }
 
-# mount_id <path>: sets mnt to the mount ID of a descriptor open on the path, or to nothing.
+# mount_id <path>: sets mnt to the mount ID of a descriptor open on the path, or to nothing. Where /dev/null cannot be
+# opened the group's 2>/dev/null fails before the read, so mnt is empty and the caller refuses.
 mount_id() {
   mnt=
   { while read -r mi_k mi_v; do
@@ -200,7 +240,9 @@ mount_id() {
 }
 
 # mount_scan <mount id>: sets m_found, m_ro (the mount is read-only) and m_rw (a writable mount of the same device is
-# listed, this one aside), from mountinfo.
+# listed), from two passes over mountinfo. m_found needs both to meet the mount's own line; a read cut short after that
+# line is not detected. atk_owned accepts a mount only when m_found and m_ro are set and m_rw is not; a read-only
+# mount's line never sets m_rw.
 mount_scan() {
   m_found=0
   m_ro=0
@@ -217,7 +259,9 @@ mount_scan() {
     fi
   done </proc/self/mountinfo; } 2>/dev/null
   [ "$m_found" = 1 ] || return 0
-  { while read -r _ _ ms_dev _ _ ms_opts _; do
+  m_found=0
+  { while read -r ms_id _ ms_dev _ _ ms_opts _; do
+    [ "$ms_id" = "$1" ] && m_found=1
     if [ "$ms_dev" = "$m_dev" ]; then
       case $ms_opts in
         rw | rw,*) m_rw=1 ;;
@@ -245,7 +289,8 @@ atk_writable() {
   [ -w "$1" ] && refusep path-writable "$1"
 }
 
-# A tested path the child owns needs a read-only mount that no writable mount of its device accompanies.
+# A tested path the child owns needs a read-only mount that no writable mount of its device accompanies. The last
+# scan answers again for the same mount id, so the table is not read once per path (#608). An empty id refuses.
 atk_owned() {
   # test -O is in dash, bash and busybox; POSIX sh has no owner test.
   # shellcheck disable=SC3067
@@ -253,7 +298,10 @@ atk_owned() {
   mount_id "$1"
   m_ok=0
   if [ -n "$mnt" ]; then
-    mount_scan "$mnt"
+    if [ "$mnt" != "$m_last" ]; then
+      mount_scan "$mnt"
+      m_last=$mnt
+    fi
     if [ "$m_found" = 1 ] && [ "$m_ro" = 1 ] && [ "$m_rw" = 0 ]; then
       m_ok=1
     fi
@@ -399,6 +447,8 @@ reach_test() {
   # attempt: path-writable
   walk "$dirlist" atk_writable
   # attempt: owned-mount
+  # Only a scan made by these walks may answer: not root-mount's, and not an inherited variable.
+  m_last=
   walk "$filelist" atk_owned
   walk "$dirlist" atk_owned
   # attempt: secret-readable

@@ -1,6 +1,16 @@
 // Shared by the limit-shell test (6a.L16 and the reach tests) and the spawn test (6a.C11): what the shell has to refuse
 // for a host of the test's own uid, computed in JavaScript from the test's own state, and the shell's lines read back.
-import { accessSync, constants, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
+import assert from "node:assert/strict";
+import {
+  accessSync,
+  closeSync,
+  constants,
+  lstatSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 
 export const UID = process.getuid?.() ?? -1;
@@ -68,6 +78,31 @@ export type Pair = [string, string];
 export const byPair = (a: Pair, b: Pair): number =>
   a[0] + "\0" + a[1] < b[0] + "\0" + b[1] ? -1 : 1;
 
+// The shell's owned-mount rule for a path the uid owns (ADR 0024): it passes only when the mount holding the path is
+// read-only and no writable mount of the same device is listed. A mount id that cannot be read or found is a refusal.
+export function ownedMountRefused(p: string): boolean {
+  if (statSync(p).uid !== UID) return false;
+  let id: string | undefined;
+  let fd: number | undefined;
+  try {
+    fd = openSync(p, "r");
+    id = /^mnt_id:[ \t]*(\S+)/m.exec(readFileSync(`/proc/self/fdinfo/${fd}`, "utf8"))?.[1];
+  } catch {
+    return true;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+  // mountinfo fields: id, parent, major:minor, root, mount point, per-mount options.
+  const rows = readFileSync("/proc/self/mountinfo", "utf8")
+    .split("\n")
+    .map((l) => l.split(" "));
+  const mine = rows.find((f) => f[0] === id);
+  if (!mine) return true;
+  const mode = (f: string[]): string => (f[5] ?? "").split(",")[0] ?? "";
+  const writableTwin = rows.some((f) => f[2] === mine[2] && mode(f) === "rw");
+  return mode(mine) !== "ro" || writableTwin;
+}
+
 // What the shell has to refuse for a same-uid host, computed in JavaScript from the test's own state: the id and
 // its detail (a path, a file index or a pid; "*" where only presence is pinned).
 export function expected(t: Tree, o: { nnp: boolean; host?: number; helper?: number }): Pair[] {
@@ -90,7 +125,7 @@ export function expected(t: Tree, o: { nnp: boolean; host?: number; helper?: num
   const others = [...new Set([t.root, t.node, ...holders, ...above(t.root), ...above(t.node)])];
   for (const p of [...t.files, ...others]) {
     if (lstatSync(p).isSymbolicLink()) out.push(["path-symlink", p]);
-    if (statSync(p).uid === UID) out.push(["owned-mount", p]);
+    if (ownedMountRefused(p)) out.push(["owned-mount", p]);
   }
   for (const p of others) if (can(p, constants.W_OK)) out.push(["path-writable", p]);
   for (const p of secretFiles()) out.push(["secret-readable", p]);
@@ -112,4 +147,42 @@ export function observed(stderr: string): Pair[] {
     ]);
   }
   return out.sort(byPair);
+}
+
+// The host's walk stops at this many entries (src/node/process/host.ts), so a package list is at most this long.
+const MAX_FILES = 4096;
+
+// Size and mtime, to the nanosecond, of each file and link as it is (no link is followed).
+export function snapshot(files: readonly string[]): Map<string, string> {
+  assert.ok(files.length <= MAX_FILES, "the package list has " + String(files.length) + " entries");
+  const out = new Map<string, string>();
+  for (const f of files) {
+    const st = lstatSync(f, { bigint: true });
+    out.set(f, String(st.size) + ":" + String(st.mtimeNs));
+  }
+  return out;
+}
+
+// Swaps a run of argv elements that occurs exactly once, so a rename in the argv breaks the test loudly.
+export function swap(
+  argv: readonly string[],
+  find: readonly string[],
+  put: readonly string[],
+): readonly string[] {
+  const at: number[] = [];
+  for (let i = 0; i + find.length <= argv.length; i++) {
+    if (find.every((x, j) => argv[i + j] === x)) at.push(i);
+  }
+  assert.equal(
+    at.length,
+    1,
+    "the argv holds " +
+      JSON.stringify(find) +
+      " once, not " +
+      String(at.length) +
+      ": " +
+      JSON.stringify(argv),
+  );
+  const i = at[0] as number;
+  return [...argv.slice(0, i), ...put, ...argv.slice(i + find.length)];
 }

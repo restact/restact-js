@@ -699,3 +699,50 @@ test("5.93 with a 256-byte cap, allocated stays at most 2 * 256 across 200 seede
     if (!over) assert.equal(got.length, 300, "stream " + s + ": every frame came out");
   }
 });
+
+// ADR 0042 slice X1b: a per-tag cap checked at the header. The ninth header byte carries the type, so the cap can be
+// enforced before any body byte is read or allocated.
+const wholeFrame = (type: number, total: number): Uint8Array =>
+  cat(
+    hex(u32h(total - 4) + type.toString(16).padStart(2, "0") + u32h(0)),
+    new Uint8Array(total - 9),
+  );
+const helloOnly = (t: number) => (t === 0x41 ? 32_768 : 0);
+
+test("X1b.01 capOf is checked at the header, before any body byte", () => {
+  const at = createFrameReader({ capOf: helloOnly });
+  at.push(wholeFrame(0x41, 32_768));
+  assert.equal(res(at.next()).k, "frame");
+
+  // Nine header bytes are enough to refuse; no body byte follows.
+  const over = createFrameReader({ capOf: helloOnly });
+  over.push(wholeFrame(0x41, 32_769).subarray(0, 9));
+  assert.deepEqual(over.next(), { k: "over-cap", declared: 32_765, type: 0x41 });
+  assert.equal(over.allocated, 0);
+
+  const big = createFrameReader({ capOf: helloOnly });
+  big.push(hex(u32h(67_108_860) + "41" + u32h(0)));
+  assert.deepEqual(big.next(), { k: "over-cap", declared: 67_108_860, type: 0x41 });
+
+  // A tag the callback gives 0 is over its cap even with an empty body.
+  const zero = createFrameReader({ capOf: helloOnly });
+  zero.push(wholeFrame(0x03, 9));
+  assert.deepEqual(zero.next(), { k: "over-cap", declared: 5, type: 0x03 });
+});
+
+test("X1b.02 capOf is called once per frame with the type byte; without it behaviour is unchanged", () => {
+  const seen: number[] = [];
+  const r = createFrameReader({
+    capOf: (t) => {
+      seen.push(t);
+      return 1024;
+    },
+  });
+  r.push(cat(wholeFrame(0x41, 20), wholeFrame(0x42, 12), wholeFrame(0x03, 30)));
+  for (let k = r.next(); k.k === "frame"; k = r.next());
+  assert.deepEqual(seen, [0x41, 0x42, 0x03]);
+
+  const plain = createFrameReader();
+  plain.push(wholeFrame(0x99, 4096));
+  assert.equal(res(plain.next()).k, "frame");
+});

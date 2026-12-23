@@ -7,7 +7,10 @@ main cda5e6a, amended 2026-11-28 by the expert board (summary on #262; consensus
 ruled by Nathan, 2026-11-28 (rulings 16 to 24). Question 1 ruled by Nathan Byrd, 2026-11-29 (rulings 25 to 29), with the
 new [ADR 0026](0026-dynamic-workers-executor.md); see Amendment, 2026-11-29. Ruling 33 by Chris Byrd, 2026-12-04,
 agreed by Nathan Byrd, 2026-12-09, on #301: see Amendment, 2026-12-04. Rulings 34 and 35 by Nathan Byrd, 2026-12-13, on
-#586: see Amendment, 2026-12-13.
+#586: see Amendment, 2026-12-13. Ruling 36 by Nathan Byrd, 2026-12-15, on
+[#593](https://github.com/restact/restact-js/issues/593): see Amendment, 2026-12-15. Nathan Byrd's ruling on
+[#614](https://github.com/restact/restact-js/issues/614), 2026-12-15, lists composition on the pool on Deno and Bun: see
+the second Amendment, 2026-12-15.
 
 Amended by [ADR 0040](0040-native-verbs.md) (2026-12-13), for #530: section 5. A native function's `503`
 `unavailable`, raised through `ctx.unavailable`, is not a "nothing ran" answer and still carries the handler's
@@ -175,12 +178,14 @@ counts of live, spare, lost and backing-off executors.
 Nothing is retried, because an import may already have written. Object writes held for the commit (ADR 0013 section 7)
 are dropped with the frame; a write that commits at its call, and a composed child's commit, stay. An import running in
 the host runs to its end, and its write can land after the `timeout`; none starts at or past the request deadline, and
-one already issued is not rolled back (ADR 0022 section 5). A composed child whose parent is lost runs to its own
-deadline and may commit. These rules hold at the levels the core can advertise, `eventual` and `conditional`
-(`types.ts:13`); `atomic-invocation`, whose discard on a limit failure a write that commits at its call would break
-(§consistency), is never claimed (ADR 0013 section 7). A host import that calls out, a model call or a fetch, should
-take the request's signal (ADR 0022), so that the host stops waiting and makes no further call past the deadline;
-whether a provider stops billing on an abort is the provider's behaviour, which this record does not claim.
+one already issued is not rolled back (ADR 0022 section 5). A composed child whose parent frame ends, lost or otherwise,
+ends with it on its own driver, and the writes it holds for the commit are dropped (ruling 36); a child on a second
+driver of its tree runs to its own deadline ([#646](https://github.com/restact/restact-js/issues/646)). These rules hold
+at the levels the core can advertise, `eventual` and `conditional` (`types.ts:13`); `atomic-invocation`, whose discard
+on a limit failure a write that commits at its call would break (§consistency), is never claimed (ADR 0013 section 7). A
+host import that calls out, a model call or a fetch, should take the request's signal (ADR 0022), so that the host stops
+waiting and makes no further call past the deadline; whether a provider stops billing on an abort is the provider's
+behaviour, which this record does not claim.
 
 ### 6. Dynamic Workers (hosted Cloudflare)
 
@@ -662,7 +667,7 @@ template, and the change claims only the pool's row in the Runtimes table.
 - **Deno permissions.** The host needs `--allow-run=<the Deno binary>`, and with the permission denied `createPool` throws
   an error naming that flag. That grant lets the host's own code run `deno run -A`, so the host's Deno sandbox no longer
   confines it. The child runs with `--no-prompt`, `--no-config`, `--no-lock`, `--no-remote`, read access to the runner
-  package only, `--allow-env=JCO_DEBUG` and an empty environment; it inherits the host's open file descriptors. The host spawns through `Deno.Command`, since
+  package only and an empty environment that it may not read; it inherits the host's open file descriptors. The host spawns through `Deno.Command`, since
   `node:child_process` reads `NODE_V8_COVERAGE` on every spawn. Bun has no flags.
 - **Default size.** `maxWorkers` is 9 on Deno and Bun, as on Node (never below `size`), so depth 8 fits. A slot is 54 to
   70 MB idle and 140 to 380 MB used, and a process starts only for a call that needs one. A composition tree `n` frames
@@ -675,6 +680,9 @@ template, and the change claims only the pool's row in the Runtimes table.
   with JSPI only from a flag passes the check and its slots fail to start; callers get `unavailable`.
 - **Compiled executables.** Under `deno compile` or `bun build --compile` the runner's files are not on disk and
   `process.execPath` is the application, so `createPool` refuses to start with an error that says so.
+  Note, 2026-12-15 ([#676](https://github.com/restact/restact-js/issues/676)): `createPool` and `createRunner` also refuse a
+  bundled copy of the package at construction (on Deno and Bun, a missing child entry under a runtime's name counts), with an error that names the missing file and says to keep `@restact/runner`
+  external. A per-call `unavailable` hid the cause. CI's `pnpm smoke:bundle` bundles a consumer with esbuild and holds it.
 - **Limits.** Memory is bounded by the runner's caps and the deadline, not by the pool. The wire is text, not a binary
   frame. The smokes run on Linux only. A custom `wasm` source on the pool does not reach the child, which loads the
   package's own `gen/` files.
@@ -752,8 +760,9 @@ on every step, so a step's cost keeps its order.
 One job per detection. Among the queued children of held trees it is the one whose tenant record holds the most
 executors (`active`), and among equals the one whose tree took its first executor here most recently. The `held` map
 keeps, beside each token's job count, the start count (`starts`) at which the tree first took an executor; a tree that
-lets go of every executor and takes one again counts from the new start. Two queued jobs of one tree, which only the
-late grandchild of [#593](https://github.com/restact/restact-js/issues/593) can produce, go newest first.
+lets go of every executor and takes one again counts from the new start. A tree has one queued child at a time, since
+composition is serial and a late frame is refused (Amendment, 2026-12-15); if two were queued, the newest would go
+first.
 
 The keyless group is one tenant record, as it is one key in the pick, so on an open host the newest tree's child is
 refused. A job with no tree, a nested job whose token is not held here, and a capped root are never the victim.
@@ -762,15 +771,14 @@ The key that holds the most executors is the one whose trees press hardest on th
 at most `calls` of them. The newest tree has spent the least of its deadline and its work, and a caller that keeps
 starting trees takes the refusal before callers whose trees were already running.
 
-One refusal per detection, and the check runs again after each refusal: a tree with a second queued job (two nested
-jobs with one held token, as the late grandchild of #593 produces) loses it too while the stall holds, and a tree left
-with no queued job has no stuck slot, so the pool is not stalled again until something changes. The refused child's
-parent resumes once the core answers its compose import,
-and then it ends, which frees an executor that goes to another stalled tree's queued child before any root (The pick in
-a full pool, below); or it composes again, which may stall the pool again and costs another refusal; or it runs on, and
-a running slot is progress. Each refusal counts against its parent's 16 composed calls (ADR 0010 section 3), since the
-child passed the core's checks before it reached the runner, as ADR 0036 R8 has for a child refused at admission. A
-frame draws at most 16, and its deadline bounds the rest.
+One refusal per detection, and the check runs again after each refusal: a tree with a second queued job loses it too
+while the stall holds, and a tree left with no queued job has no stuck slot, so the pool is not stalled again until
+something changes. The refused child's parent resumes once the core answers its compose import, and then it ends, which
+frees an executor that goes to another stalled tree's queued child before any root (The pick in a full pool, below); or
+it composes again, which may stall the pool again and costs another refusal; or it runs on, and a running slot is
+progress. Each refusal counts against its parent's 16 composed calls (ADR 0010 section 3), since the child passed the
+core's checks before it reached the runner, as ADR 0036 R8 has for a child refused at admission. A frame draws at most
+16, and its deadline bounds the rest.
 
 ### The answer
 
@@ -1067,6 +1075,121 @@ In `packages/core/test`, over the real Node pool:
     other callers' roots that each block in `compose` fill the pool. The first caller's frame 7 is refused, its root
     answers `503` "may have written" when the chain passes the refusal up, and the two other trees answer `200`.
 
+## Amendment, 2026-12-15
+
+Nathan Byrd ruled [#593](https://github.com/restact/restact-js/issues/593) on 2026-12-15 (ruling 36): a composed child
+whose parent frame ends, lost or otherwise, ends with it. The writes it holds for the commit are dropped, and writes
+that committed at their call stay. This replaces section 5's "A composed child whose parent is lost runs to its own
+deadline and may commit". He ruled the same day that the window in which a late grandchild joins its tree is fixed
+before the workerd composition gate opens, not accepted. The text above is kept as decided, except that section 5's
+lost-parent sentence and The victim's paragraphs above are rewritten to match; this section amends the rest. It needs no
+spec change: the proviso of rule 3 (§composition, the proviso for server-provided verbs; draft at restact/restact
+ca5e19d l.1494-1497) is kept by ending a frame's descendants with it. ADR 0026's Amendment, 2026-12-15 has the workerd
+front's half.
+
+The scheduler keeps, for each tree token, the run jobs of that token in submit order. Composition is serial and a nested
+job's outcome is held (rule H), so the jobs that started after a job are its descendants and the scheduler needs no
+parent identity. Three rules hold, on the Node pool and on the pool over child processes on Deno and Bun, which share
+the scheduler:
+
+- E. When a run job settles by any route (its result, its timer, an abort, a breach or an executor exit), every
+  unsettled job of its token that started after it ends inside that settle, last first, before its outcome is delivered.
+  A job already sent has its executor killed and ends `timeout`. A queued job ends `unavailable` with the text "the
+  frame that composed this call has ended and nothing ran" (`PARENT_ENDED`), and nothing runs. A queued job whose own
+  deadline has already come ends `timeout`, as its own timer would have ended it at that instant.
+- R. A nested run job is refused `unavailable` with `PARENT_ENDED`, before it enters the queue, while a settled job of
+  its token still has a compose import running; a reservation the pool took for its load is released at the refusal. The
+  record stays until that import returns, so the refusal holds after the tree's other jobs are gone.
+- H. A nested job's outcome is delivered only once its own compose imports have returned; a job that opens a tree
+  answers at once. No timer bounds the hold, because a release before the import returns could resume the composer
+  beside a descendant on another pool or below a native frame, which this scheduler cannot see. `close()` waits for each
+  job to end, not for a held outcome: a nested outcome whose compose import is still running when the pool closes stays
+  held, and is delivered if the import returns. A store call in flight for such an orphaned import is bounded only by
+  the store's own timeouts ([#657](https://github.com/restact/restact-js/issues/657)).
+
+`validate` and `compile` jobs are exempt: they carry no tree record. The end of a descendant is issued, not awaited:
+the scheduler does not wait for a killed executor's end before it delivers the ancestor's outcome (the slot's end is
+still observed within `END_MS`), so the order is a promise about when ends are issued. A child on a second driver of the
+same tree and an uploaded child below a native frame are not ended early by this change
+([#646](https://github.com/restact/restact-js/issues/646)); rule 3 still holds there through rule H and ADR 0040
+section 7. The in-process runner with JSPI is not covered ([#647](https://github.com/restact/restact-js/issues/647)).
+
+It amends section 5's lost-parent sentence (ruling 36) and the Amendment, 2026-12-13's "The victim", which no longer
+meets two queued jobs of one tree. ADR 0040 section 7 and ADR 0036's Consequences are amended to match.
+
+## Amendment, 2026-12-15 (#614)
+
+Nathan Byrd ruled [#614](https://github.com/restact/restact-js/issues/614) on 2026-12-15: the pool on Deno and Bun
+advertises composition, replacing Chris Byrd's Node-only ruling of 2026-11-10 (ADR 0010, amendment of 2026-12-15). The
+text above is kept as decided, except that three statements no longer hold: section 7's "it reports `composes: false`",
+the Composition bullet of the Amendment, 2026-12-09 ("That run is not in CI", and the wait for a ruling), and the Drivers
+note of the Amendment, 2026-12-13 ("still reports `composes: false`"). The Runtimes table's "except the pool on Deno and
+Bun" no longer applies either.
+
+- `createPool` reports `composes: true` on every runtime. The core advertises `composition` there when `asyncImports` and
+  `preempts` are `true`, as on Node. `VerbRunner.composes` stays for a host's own runner.
+- The conformance run of ADR 0008 now includes the composition cells under Deno 2.9.7 and Bun 1.4.4 (`pnpm
+  conformance:deno`, `pnpm conformance:bun`; ADR 0008, amendment of 2026-12-15). The pool's smokes check that a parent
+  composes a leaf.
+- Sizing, from the figures of section 7 and one measurement on 2026-12-15. A slot is 54 to 70 MB idle and 140 to 380 MB
+  used. The deepest tree, 8 frames, holds 8 slots, about 1.1 to 3.0 GB; a chain of 9 frames answers `508`. Section 7's
+  "`n + 1` slots" counts the slot a queued child waits for, so the default `maxWorkers` of 9 is one deepest tree plus
+  one. The 9 slots (1.3 to 3.4 GB) quoted on #614 is that same `depth + 1`. The first wasm call on each new slot costs 50
+  to 90 ms more, so a tree pays it once per new slot; a cold chain of 8 took 830 to 900 ms for its first call, on Deno,
+  Bun and Node alike (one run on one machine).
+- The conformance leg warms that chain to `200` before it starts the binary, since a hosted runner starts processes
+  slower than the machine measured and cold starts under load are #619. Unwarmed, `OPT/COMP-05` took 812 ms on Deno and
+  780 ms on Bun of its 2 s wall.
+
+## Amendment, 2026-12-22: the process executor's loss and events
+
+For ADR 0024 slice 7 ([#247](https://github.com/restact/restact-js/issues/247)), with the ruling by Nathan of
+[2026-12-17](https://github.com/restact/restact-js/issues/247#issuecomment-7816222482). The text above is kept as
+decided.
+
+- A process executor's loss follows ADR 0024 section 8, not the 1 s from the kill above. Under a preset a slot is lost
+  at most 2 s after its end is asked, the ruled bound: the preset's end, the group `SIGKILL` after 1 s, then 1 s. It is
+  1 s when the group `SIGKILL` goes out at once (the uid helper is down, a bubblewrap child's init was never checked,
+  or the child was not identified yet)
+  or the child has already exited. The thread pool and the Deno and Bun child slots keep 1 s. An executor that judges
+  its own loss and settles neither its end nor its loss in 10 s is marked lost by the scheduler.
+- The event kinds `end-rerun`, `helper-died`, `helper-restarted` and `reach-failed` are added, and `ExecutorEvent` gains
+  `pid`, the host's reading of the child's pid on `slot-lost` and `end-rerun`. ADR 0024 sections 8 and 9 have them.
+- A process executor serves one job. The process pool starts its spares when it starts, and during a failed-start backoff
+  `executors.backingOff` is `size` less the executors that are starting or idle, so a busy one does not count toward
+  `size`. While its factory is blocked, a waiting spare takes no job; a reusable executor still does.
+- Of the Test matrix's Process column, slice 7 built the contract suite on all three presets, its fault checks (exits
+  mid-run and mid-import, failed starts, a late end, a breach) under no preset, and `tree` for fair queueing. The
+  presets' own tests are ADR 0024 slice 8's, and the HTTP and `/mcp` rows its slice 9's.
+
+## Amendment, 2026-12-22 (#619)
+
+Nathan Byrd ruled [#619](https://github.com/restact/restact-js/issues/619) on 2026-12-15 (option 1) and, on the 45 s
+limit, the contract suite and the refill, on 2026-12-22. Section 1, the pool and the suite of section 2 change as below;
+the text above is kept as decided.
+
+- **An idle executor above `size` is kept for 30 s.** It was ended as soon as its frame finished, so each deep tree
+  started its executors again. The timer starts when the executor is idle while more than `size` are up, stops when it
+  takes a job, and when it fires the executor is ended if more than `size` are still up. The peak stays `maxWorkers`.
+  A one-job executor is not affected.
+- **30 s, a constant.** It covers back-to-back requests and a client's retries, and it is short because of what it
+  holds on Deno and Bun: at the default `maxWorkers` of 9 and a `size` of 2, at most 7 processes of 140 to 380 MB,
+  about 1.0 to 2.7 GB. On Node it is 7 workers of 12 to 14 MiB, 84 to 98 MiB.
+- **The 10 s of a `validate` or a `compile` count from the moment the job is on an executor that is up.** Section 1
+  charged the cold load, the queue and the start to it, so a deploy on a loaded host could end `timeout` before its
+  source was read. This holds for `createPool` and `createProcessPool`; the executor server's front and the workerd
+  front keep their own limits.
+- **The whole call ends `timeout` at 45 s from submit,** the core's default request deadline, so a caller that passes no
+  signal is not left waiting on a load or a queue that never moves. A host that raises `requestTimeoutMs` above 45 s
+  still has these calls end at 45 s.
+- **The contract suite takes the driver's queued limit.** `p1-validate-queued` and `p1-compile-queued` hold every
+  executor busy and require the waiting call to end `timeout` at the driver's limit, which was fixed at 10 s. The new
+  option `queuedLimitMs` states it, 10 s by default, so the external and workerd drivers are held to what they were. The
+  pools' own runs pass 45 s. Accepting a success as well was not taken: a driver with no limit would pass.
+- Not covered: a tree that ends at its deadline. Every executor it holds is busy and is ended, and the pool refills only
+  to `size`, so the next deep tree starts cold. Nathan ruled on 2026-12-22 to leave this: at a 25% CPU quota a cold
+  depth-8 tree takes longer than a 2 s wall with or without a refill, and a refill starts executors no call asked for.
+
 ## Slices
 
 Each starts with test-engineer's failing tests, keeps `node:` imports under `src/node/` (ADR 0001) and adds no
@@ -1292,6 +1415,11 @@ draft when it was numbered 0022, and rulings 16 to 22 the expert board's questio
     the 2026-12-04 amendment's "a composed child waits in line like any other call" for a full pool only; Amendment,
     2026-12-13 says which picks count as full-pool picks (Nathan Byrd, 2026-12-13, on
     [#586](https://github.com/restact/restact-js/issues/586)).
+36. A composed child whose parent frame ends, lost or otherwise, ends with it. Writes it holds for the commit are
+    dropped; writes that committed at their call stay. The fix lands before the workerd composition gate opens. Amends
+    section 5's "A composed child whose parent is lost runs to its own deadline and may commit"; Amendment, 2026-12-15
+    and ADR 0026's Amendment, 2026-12-15 have the mechanism (Nathan Byrd, 2026-12-15, on
+    [#593](https://github.com/restact/restact-js/issues/593)).
 
 Ruling B (Nathan, 2026-11-24; recorded in [a comment on
 #247](https://github.com/restact/restact-js/issues/247#issuecomment-7249590693)): the process executor's threat model,
@@ -1309,7 +1437,8 @@ section 8; rulings 28 and 29 are under ruling 25. Their text is in the amendment
 section 3, ruling 31 amends section 5 (`Retry-After` only), and ruling 32 adds to section 5 and the Proposals
 table; the second amendment below has their text. Ruling 33 amends section 8 and the Threat model; Amendment,
 2026-12-04 has its design. Ruling 34 amends sections 3 and 5 and ADR 0010 section 4, and ruling 35 amends the 2026-12-04
-amendment's pick for the last free executor; Amendment, 2026-12-13 has their design.
+amendment's pick for the last free executor; Amendment, 2026-12-13 has their design. Ruling 36 amends section 5;
+Amendment, 2026-12-15 has its design.
 
 ## Open questions
 
@@ -1345,3 +1474,5 @@ Proposed in this record and not ruled.
 | the pick: the key whose last start is oldest goes first  | Amendment, 2026-12-04         | proposed                     |
 | `compose-stalled`, `every-slot-waiting`: names           | Amendment, 2026-12-13         | proposed                     |
 | the stall refusal's message                              | Amendment, 2026-12-13         | proposed                     |
+| `end-rerun`, `helper-died`, `helper-restarted`: names    | Amendment, 2026-12-22         | proposed                     |
+| `reach-failed`, `ExecutorEvent.pid`: names               | Amendment, 2026-12-22         | proposed                     |

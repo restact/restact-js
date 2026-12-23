@@ -28,6 +28,34 @@ Check `/` for the home page and `/restact/.well-known/restact` for discovery. Re
 the handler before middleware that reads the body. If you use `secureHeaders`, check the
 [mount rule](#mount-rule) below.
 
+## Cross-origin calls
+
+`restactCors(core)` sends the CORS fields for the origins in the core's `origins`. Register it before the handler,
+on the same path:
+
+```ts
+app.use("/restact/*", restactCors(core));
+app.all("/restact/*", restact(core));
+```
+
+It answers preflights itself and sets the fields on other responses after `next()`. See
+[Allow calls from another origin](../../docs/mounting.md#allow-calls-from-another-origin) before you use it.
+
+Where the core is built on the first request, as in the [Workers example](#cloudflare-workers), keep the core
+rather than the handler, and build it from whichever line runs first:
+
+```ts
+import type { Core } from "@restact/core";
+import type { Context } from "hono";
+
+let core: Core<Context> | undefined;
+// options(env) stands for the object passed to createCore in the Workers example.
+const build = (env: Env["Bindings"]) => (core ??= createCore(options(env)));
+
+app.use("/restact/*", (c, next) => restactCors(build(c.env))(c, next));
+app.all("/restact/*", (c) => restact(build(c.env))(c));
+```
+
 ## Cloudflare Workers
 
 This example uses the in-process runner for **operator-written verbs only**. The
@@ -139,9 +167,9 @@ the mount too (honojs/hono#5634). Earlier versions ignore the option and still r
 - `@hono/node-server` answers an empty `400` for a single malformed `Host`, and for a backslash in the request path
   (2.1.6 and later, GHSA-jpvv-r467-5p4w), before the adapter runs. A `Host` it lets
   through that the URL parser then refuses, such as `1.2.3.999`, is the core's `400` `invalid-input`.
-- When the core answers an HTTP/1.1 request before its body has fully arrived, such as a `413` for an oversized upload,
-  the adapter adds `Connection: close`, and Node closes the connection once the answer is written. Otherwise
-  `@hono/node-server` may destroy the socket up to 500 ms later, under a keep-alive client's next request
+- When the core, or `restactCors` with a preflight answer, answers an HTTP/1.1 request before its body has fully
+  arrived, such as a `413` for an oversized upload, the adapter adds `Connection: close`, and Node closes the
+  connection once the answer is written. Otherwise `@hono/node-server` may destroy the socket up to 500 ms later, under a keep-alive client's next request
   (RFC 9112 §9.6). A client still uploading must read the early answer, as curl, `fetch` and most HTTP clients do; one
   that only writes, such as Python's `http.client`, sees a broken pipe. HTTP/2 answers carry no `Connection` field.
 
@@ -174,8 +202,12 @@ counts (`EXPECTED_SKIPS`, `HTTPV_SKIPS`, `ACCESSOR_SKIPS`). An unexpected failur
 known failure that now passes or a harness fault also fails the run.
 [The conformance decision](../../docs/decisions/0008-conformance-ci.md) explains why.
 
+The pool on Deno and Bun composes, so CI also runs the composition cells of the three passes under those runtimes.
+With the same binary configuration, `pnpm conformance:deno` and `pnpm conformance:bun` run them from the repository
+root, each on the named runtime, and exit 2 on any other. Each cell is expected as the Node run has it.
+
 Configure exactly one binary, or it exits 2 with a message. Both modes need `RESTACT_CONFORMANCE_FIXTURES`. CI mode
-uses the pinned restactd nightly asset (`RESTACT_CONFORMANCE_TAG`, `RESTACT_CONFORMANCE_ASSET` and
+uses the pinned restactd release asset (`RESTACT_CONFORMANCE_TAG`, `RESTACT_CONFORMANCE_ASSET` and
 `RESTACT_CONFORMANCE_SHA256` in [the CI workflow](../../.github/workflows/ci.yml)), a Linux x86_64 binary with the real fixtures. Extract it as
 below and point at its parts with absolute paths:
 
@@ -185,21 +217,21 @@ RESTACT_CONFORMANCE_FIXTURES=/abs/dir/share/restact-conformance/fixtures \
 pnpm conformance
 ```
 
-Local mode, on any OS, runs a restactd checkout's debug binary built at `dd53cff10a6598cfb7cadea8a0bd24b08f86bca5`, the
-commit the pinned nightly was built from (a pin bump moves it with the tag), against the real fixtures of the same
+Local mode, on any OS, runs a restactd checkout's debug binary built at `efeb6a871acc9c0c8c0b7218d3e29370553ae6bf`, the
+commit the pinned release was built from (a pin bump moves it with the tag), against the real fixtures of the same
 asset. Download the asset, check its sha256 against `RESTACT_CONFORMANCE_SHA256` and extract it; the binary inside is
 Linux x86_64 and only its fixtures are used:
 
 ```sh
-RESTACT_CONFORMANCE_TAG=nightly-20261214
-RESTACT_CONFORMANCE_ASSET=restact-conformance-v0.0.0-nightly.20261214-x86_64-unknown-linux-gnu.tar.gz
-RESTACT_CONFORMANCE_SHA256=7bcd7e562e276733010a6fd7dbe71104ffa1c1d1f4eb08cf426f2baa8e0793bf
+RESTACT_CONFORMANCE_TAG=v0.1.0-rc.1
+RESTACT_CONFORMANCE_ASSET=restact-conformance-v0.1.0-rc.1-x86_64-unknown-linux-gnu.tar.gz
+RESTACT_CONFORMANCE_SHA256=04aa30f3a2a6b0e650c7519b434d0440c3d92fad5daf850221f54d6bf16cc522
 fx="$(mktemp -d)" && (cd "$fx" \
   && gh release download "$RESTACT_CONFORMANCE_TAG" -R restact/restactd -p "$RESTACT_CONFORMANCE_ASSET" \
   && echo "$RESTACT_CONFORMANCE_SHA256  $RESTACT_CONFORMANCE_ASSET" | shasum -a 256 -c - \
   && mkdir asset \
   && tar -xzf "$RESTACT_CONFORMANCE_ASSET" -C asset --strip-components=1)
-(cd /abs/path/to/restactd && git checkout dd53cff10a6598cfb7cadea8a0bd24b08f86bca5 \
+(cd /abs/path/to/restactd && git checkout efeb6a871acc9c0c8c0b7218d3e29370553ae6bf \
   && cargo build --locked -p restact-conformance)
 # From the repository root:
 RESTACTD_DIR=/abs/path/to/restactd \

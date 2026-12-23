@@ -1,8 +1,19 @@
-// Process executor options (ADR 0024 sections 1, 4 and 5; design note task 6a.2). Pure: no process is spawned and no
-// /proc file is read. The numbers in the test names are the note's (6a.O01 to 6a.O08).
+// Process executor options (ADR 0024 sections 1, 4 and 5; design note task 6a.2, and slice 7's task 7a). Pure: no
+// process is spawned and no /proc file is read. The numbers in the test names are the note's (6a.O01 to 6a.O08) and the
+// plan's (7a.01 on).
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { checkProcessOptions, MEMORY_LIMIT, MIB, TASK_LIMIT } from "../src/process/options.ts";
+import {
+  CHILD_BASE_BYTES,
+  checkProcessOptions,
+  MAX_PROCESSES,
+  MEMORY_LIMIT,
+  MIB,
+  TASK_LIMIT,
+  wasmClamp,
+} from "../src/process/options.ts";
+import { MAX_PROCESSES as UID_MAX_PROCESSES } from "../src/process/uid.ts";
+import { importClosure } from "./helpers.ts";
 
 const OPERATOR = { argv: ["/usr/local/bin/operator-launch"] };
 const check = (o: unknown) => checkProcessOptions(o);
@@ -227,17 +238,9 @@ test("6a.O08 a getter runs once, a throwing getter is a TypeError naming it, and
     }
   }
 
-  // Unknown keys, slice 7's among them, are ignored: a getter on one that throws is never an error here.
+  // An unknown key is ignored: a getter on one that throws is never an error here.
   const noisy: Record<string, unknown> = {};
-  for (const k of [
-    "size",
-    "maxProcesses",
-    "maxQueue",
-    "maxQueuedBytes",
-    "maxTicks",
-    "onLog",
-    "extra",
-  ]) {
+  for (const k of ["extra", "forwarding", "__forwarding", "rawLog"]) {
     Object.defineProperty(noisy, k, {
       enumerable: true,
       get() {
@@ -465,4 +468,292 @@ describe("6a.O23 the checked options are frozen", () => {
       assert.equal(JSON.stringify(r.wrapper), before);
     });
   }
+});
+
+// Slice 7's options (task 7a). The message texts are the plan's; the ranges are the maintainer's ruling of 2026-12-17
+// (https://github.com/restact/restact-js/issues/247#issuecomment-7816222482), written as literals so a changed constant cannot move them unseen.
+const U = { uncontained: true } as const;
+const fields = (o: unknown) => check(o) as unknown as Record<string, unknown>;
+
+describe("slice 7 options", () => {
+  test("7a.01 defaults", () => {
+    const d = fields(U);
+    assert.equal(d.size, 2);
+    assert.equal(d.maxProcesses, 9);
+    assert.equal(d.maxQueue, 64);
+    assert.equal(d.maxQueuedBytes, 268435456);
+    assert.equal(d.maxRunningPerKey, 1);
+    assert.equal(d.wasmMaxMemoryBytes, 100663296);
+    for (const k of ["maxTicks", "onLog", "onEvent"]) assert.equal(d[k], undefined, k);
+    assert.equal(fields({ ...U, size: 5 }).maxRunningPerKey, 4);
+    assert.equal(fields({ ...U, size: 1 }).maxRunningPerKey, 1);
+    // size's default is min(2, maxProcesses), so a pool of one process is valid without naming size.
+    const one = fields({ ...U, maxProcesses: 1 });
+    assert.equal(one.size, 1);
+    assert.equal(one.maxRunningPerKey, 1);
+  });
+
+  test("7a.02 size", () => {
+    for (const size of [0, 1.5]) assert.throws(() => check({ ...U, size }), isRange);
+    assert.throws(() => check({ ...U, size: 10 }), isRange);
+    assert.ok(
+      messageOf({ ...U, size: 10 }).includes(
+        "size: must be a whole number from 1 to maxProcesses (9), not 10",
+      ),
+    );
+    assert.throws(() => check({ ...U, size: "2" }), isType);
+    assert.ok(messageOf({ ...U, size: "2" }).includes("size: must be a number, not string"));
+    assert.equal(fields({ ...U, size: 12, maxProcesses: 12 }).size, 12);
+  });
+
+  test("7a.03 maxProcesses", () => {
+    assert.equal(MAX_PROCESSES, 1024);
+    for (const maxProcesses of [0, 1025])
+      assert.throws(() => check({ ...U, maxProcesses }), isRange);
+    assert.ok(
+      messageOf({ ...U, maxProcesses: 1025 }).includes(
+        "maxProcesses: must be a whole number from 1 to 1024, not 1025",
+      ),
+    );
+    // The bound is the same for every preset.
+    for (const o of [U, { launcher: "bubblewrap" }, { launcher: "uid", uidBase: 300000 }]) {
+      assert.equal(fields({ ...o, maxProcesses: 1024 }).maxProcesses, 1024);
+    }
+  });
+
+  test("7a.04 maxQueue", () => {
+    for (const maxQueue of [-1, 4097]) assert.throws(() => check({ ...U, maxQueue }), isRange);
+    assert.ok(messageOf({ ...U, maxQueue: 4097 }).includes("from 0 to 4096"));
+    assert.equal(fields({ ...U, maxQueue: 4096 }).maxQueue, 4096);
+    assert.equal(fields({ ...U, maxQueue: 0 }).maxQueue, 0);
+  });
+
+  test("7a.05 maxQueuedBytes", () => {
+    for (const maxQueuedBytes of [16777215, 2 ** 53]) {
+      assert.throws(() => check({ ...U, maxQueuedBytes }), isRange);
+      assert.ok(messageOf({ ...U, maxQueuedBytes }).includes("from 16777216 to 9007199254740991"));
+    }
+    assert.equal(fields({ ...U, maxQueuedBytes: 16777216 }).maxQueuedBytes, 16777216);
+  });
+
+  test("7a.06 maxRunningPerKey", () => {
+    assert.throws(() => check({ ...U, maxRunningPerKey: "1" }), isType);
+    for (const maxRunningPerKey of [0, 3])
+      assert.throws(() => check({ ...U, maxRunningPerKey }), isRange);
+    assert.ok(
+      messageOf({ ...U, maxRunningPerKey: 3 }).includes(
+        "maxRunningPerKey: must be a whole number from 1 to size (2), not 3",
+      ),
+    );
+    assert.equal(fields({ ...U, maxRunningPerKey: 2 }).maxRunningPerKey, 2);
+  });
+
+  test("7a.07 maxTicks", () => {
+    assert.throws(() => check({ ...U, maxTicks: "5" }), isType);
+    for (const maxTicks of [0, 1.5, 2 ** 53]) {
+      assert.throws(() => check({ ...U, maxTicks }), isRange);
+      assert.ok(
+        messageOf({ ...U, maxTicks }).includes(
+          "maxTicks: must be a whole number from 1 to 9007199254740991",
+        ),
+      );
+    }
+    assert.equal(fields({ ...U, maxTicks: 1 }).maxTicks, 1);
+  });
+
+  test("7a.08 the clamp", () => {
+    assert.equal(CHILD_BASE_BYTES, 640 * MIB);
+    const cases: [number, number][] = [
+      [939524096, 67108864],
+      [939524097, 67108864],
+      [939720704, 67108864], // 896 MiB plus 192 KiB: one wasm page short of the next step
+      [1048576000, 94371840],
+      [1073741824, 100663296],
+      [2818572288, 536870912],
+    ];
+    for (const [limit, want] of cases) {
+      const got = wasmClamp(limit);
+      assert.equal(got, want, String(limit));
+      assert.equal(got % 65536, 0);
+    }
+  });
+
+  test("7a.09 wasmMaxMemoryBytes", () => {
+    assert.equal(fields({ ...U, wasmMaxMemoryBytes: 65536 }).wasmMaxMemoryBytes, 65536);
+    assert.equal(fields({ ...U, wasmMaxMemoryBytes: 100663296 }).wasmMaxMemoryBytes, 100663296);
+    assert.throws(() => check({ ...U, wasmMaxMemoryBytes: 100728832 }), isRange);
+    assert.equal(
+      messageOf({ ...U, wasmMaxMemoryBytes: 100728832 }).includes(
+        "wasmMaxMemoryBytes: 100728832 needs a memoryLimitBytes of at least 1025 MiB (640 MiB plus four times it); at 1024 MiB it can be at most 100663296",
+      ),
+      true,
+    );
+    // The clamp follows memoryLimitBytes at both ends of its range.
+    assert.equal(fields({ ...U, memoryLimitBytes: 896 * MIB }).wasmMaxMemoryBytes, 67108864);
+    assert.equal(fields({ ...U, memoryLimitBytes: 2688 * MIB }).wasmMaxMemoryBytes, 536870912);
+    const low = { ...U, memoryLimitBytes: 896 * MIB, wasmMaxMemoryBytes: 100663296 };
+    assert.throws(() => check(low), isRange);
+    assert.ok(
+      messageOf(low).includes(
+        "wasmMaxMemoryBytes: 100663296 needs a memoryLimitBytes of at least 1024 MiB (640 MiB plus four times it); at 896 MiB it can be at most 67108864",
+      ),
+    );
+    // A limit that is not a whole number of MiB is named in bytes, not rounded into a wrong MiB figure.
+    const odd = { ...U, memoryLimitBytes: 1073741825, wasmMaxMemoryBytes: 100728832 };
+    assert.throws(() => check(odd), isRange);
+    const oddText = messageOf(odd);
+    assert.ok(oddText.includes("at 1073741825 bytes it can be at most 100663296"), oddText);
+    assert.equal(oddText.includes("MiB it can be at most"), false, oddText);
+    assert.throws(() => check({ ...U, wasmMaxMemoryBytes: 65535 }), isRange);
+    assert.ok(messageOf({ ...U, wasmMaxMemoryBytes: 65535 }).includes("from 65536 to 536870912"));
+    assert.throws(() => check({ ...U, wasmMaxMemoryBytes: "x" }), isType);
+  });
+
+  test("7a.10 onLog and onEvent", () => {
+    for (const k of ["onLog", "onEvent"]) {
+      assert.throws(() => check({ ...U, [k]: "x" }), isType);
+      assert.ok(messageOf({ ...U, [k]: "x" }).includes(`${k}: must be a function, not string`));
+      const fn = () => undefined;
+      assert.equal(fields({ ...U, [k]: fn })[k], fn);
+    }
+  });
+
+  test("7a.11 one error names every bad option, in order", () => {
+    const bad = { ...U, onLog: 1, size: 0, maxQueue: -1, memoryLimitBytes: 1, maxProcesses: 0 };
+    const m = messageOf(bad);
+    assert.ok(m.startsWith("restact: invalid process options: "));
+    // ORDER puts memoryLimitBytes before the pool's options.
+    const names = ["memoryLimitBytes", "size", "maxProcesses", "maxQueue", "onLog"];
+    const at: number[] = names.map((n) => m.indexOf(`${n}: `));
+    for (const i of at) assert.ok(i >= 0, m);
+    assert.deepEqual(
+      [...at].sort((a, b) => a - b),
+      at,
+      m,
+    );
+    assert.throws(() => check(bad), isType);
+  });
+
+  test("7a.12 own properties, each read once", () => {
+    const d = fields(Object.assign(Object.create({ size: 0, maxRunningPerKey: 99 }), U));
+    assert.equal(d.size, 2);
+    assert.equal(d.maxRunningPerKey, 1);
+
+    let reads = 0;
+    const counted: Record<string, unknown> = { ...U };
+    Object.defineProperty(counted, "maxProcesses", {
+      enumerable: true,
+      get() {
+        reads++;
+        return 9;
+      },
+    });
+    check(counted);
+    assert.equal(reads, 1);
+
+    const throwing: Record<string, unknown> = { ...U };
+    Object.defineProperty(throwing, "maxProcesses", {
+      enumerable: true,
+      get() {
+        throw new Error("boom");
+      },
+    });
+    assert.throws(() => check(throwing), isType);
+    assert.ok(messageOf(throwing).includes("maxProcesses: reading it threw"));
+  });
+
+  test("7a.13 the uid range's slot bound is maxProcesses' (#555)", () => {
+    const o = { launcher: "uid", uidBase: 300000, maxProcesses: 1025 };
+    assert.throws(() => check(o), isRange);
+    assert.ok(
+      messageOf(o).includes("maxProcesses: must be a whole number from 1 to 1024, not 1025"),
+    );
+    assert.equal(UID_MAX_PROCESSES, 1024);
+    assert.equal(MAX_PROCESSES, UID_MAX_PROCESSES, "one constant, re-exported");
+  });
+
+  test("7a.14 only the sixteen options are read", () => {
+    const seen = new Set<string>();
+    const note = (k: string | symbol) => {
+      if (typeof k === "string") seen.add(k);
+    };
+    const proxy = new Proxy(
+      {},
+      {
+        get(t, k, r) {
+          note(k);
+          return Reflect.get(t, k, r);
+        },
+        has(t, k) {
+          note(k);
+          return Reflect.has(t, k);
+        },
+        getOwnPropertyDescriptor(t, k) {
+          note(k);
+          return Reflect.getOwnPropertyDescriptor(t, k);
+        },
+      },
+    );
+    check(proxy);
+    assert.deepEqual([...seen].sort(), [
+      "launcher",
+      "maxProcesses",
+      "maxQueue",
+      "maxQueuedBytes",
+      "maxRunningPerKey",
+      "maxTicks",
+      "memoryLimitBytes",
+      "onEvent",
+      "onLog",
+      "precompile",
+      "size",
+      "taskLimit",
+      "trustedLauncher",
+      "uidBase",
+      "uncontained",
+      "wasmMaxMemoryBytes",
+    ]);
+  });
+
+  test("7a.15 forwarding, __forwarding and rawLog are not options, own or inherited", () => {
+    const names = ["forwarding", "__forwarding", "rawLog"];
+    const traps: Record<string, unknown> = {};
+    for (const k of names) {
+      Object.defineProperty(traps, k, {
+        enumerable: true,
+        get() {
+          throw new Error(`read ${k}`);
+        },
+      });
+    }
+    assert.deepEqual(check(Object.assign(traps, U)), check(U));
+    const proto = Object.prototype as Record<string, unknown>;
+    try {
+      for (const k of names) proto[k] = true;
+      const r = check(U) as unknown as Record<string, unknown>;
+      for (const k of names) assert.equal(Object.hasOwn(r, k), false, k);
+    } finally {
+      for (const k of names) delete proto[k];
+    }
+  });
+
+  test("7a.16 the checker's import closure is a leaf set with no runner, scheduler or gen glue", () => {
+    // The external front imports this module; pulling the scheduler in would load the runner and about 2 MB of gen/.
+    const { files } = importClosure("src/process/options.ts");
+    assert.deepEqual(files, [
+      "src/frame.ts",
+      "src/limits.ts",
+      "src/process/options.ts",
+      "src/process/uid.ts",
+      "src/wasmFrame.ts",
+    ]);
+    // The leaf that holds MIN_QUEUED_BYTES imports nothing.
+    assert.deepEqual(importClosure("src/limits.ts").files, ["src/limits.ts"]);
+    for (const banned of ["load.ts", "runner.ts", "wasm.ts", "scheduler.ts", "stubs.ts"])
+      assert.equal(files.includes(`src/${banned}`), false, banned);
+    assert.equal(
+      files.some((f) => f.startsWith("gen/")),
+      false,
+    );
+  });
 });

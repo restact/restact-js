@@ -50,6 +50,7 @@ export function recordingLedger(
     durable: o.durable ?? false,
     claim: (c, opts) => {
       claims.push(c);
+      wake();
       return o.claim ? o.claim(c, inner) : inner.claim(c, opts);
     },
     accept: (kind, scope, holder, now, retainUntil, caps, result, opts) => {

@@ -88,7 +88,7 @@ const MAX_CALLS = 256;
 const DEFAULT_MAX_CONCURRENT = 64;
 const MAX_MAX_CONCURRENT = 4096;
 
-const plain = (v: unknown): v is Record<string, unknown> => {
+export const plain = (v: unknown): v is Record<string, unknown> => {
   if (!isPlain(v)) return false;
   const proto = Object.getPrototypeOf(v);
   return proto === Object.prototype || proto === null;
@@ -301,6 +301,8 @@ export type NativeStart = {
   record: Map<string, Settled>;
   identity: boolean;
   webhooks: boolean;
+  // The host has site checks: `settle`'s flag for a code this handler raises.
+  checked: boolean;
   // The frame's own wall limit in ms, the end of the tree it runs in on the performance.now() clock, and whether this
   // frame is the request's root: only a root's end is the request deadline.
   own: number;
@@ -321,7 +323,9 @@ export type NativeStart = {
 };
 export type NativeResult =
   | { kind: "value"; value: Uint8Array }
-  | { kind: "settled"; s: Settled }
+  // `raised`: the handler raised this error or let out a refusal; without it the host found the failure (ADR 0049
+  // section 8).
+  | { kind: "settled"; s: Settled; raised?: true }
   // The frame's end passed; `request` when that is the request deadline.
   | { kind: "timeout"; request: boolean };
 export type NativeStarted =
@@ -368,7 +372,7 @@ const fromWire = (w: unknown): unknown => {
   if (typeof v?.val !== "string") return undefined;
   return v.tag === "text" ? v.val : JSON.parse(v.val);
 };
-const frozenCopy = (p: Principal): Principal =>
+export const frozenCopy = (p: Principal): Principal =>
   Object.freeze({
     sub: p.sub,
     roles: Object.freeze([...p.roles]),
@@ -646,9 +650,12 @@ export function startNative(a: NativeStart): NativeStarted {
             s: { status: 503, code: "unavailable", detail: NATIVE_UNAVAILABLE, retryAfter: hint },
           };
         }
-        return { kind: "settled", s: answers.get(r.e) ?? failed };
+        const s = answers.get(r.e) ?? failed;
+        // `failed` stands for an import that threw no refusal.
+        return { kind: "settled", s, ...(s === failed ? {} : { raised: true as const }) };
       }
-      return { kind: "settled", s: settle({ ...own, minted: false }, a.webhooks) };
+      const s = settle({ ...own, minted: false }, false, a.webhooks, a.checked);
+      return { kind: "settled", s, raised: true };
     } catch {
       return { kind: "settled", s: failed };
     }
@@ -668,7 +675,7 @@ export function startNative(a: NativeStart): NativeStarted {
         return { kind: "timeout", request: requestLimited || a.dl.expired() };
       }
       ctl.abort(new DOMException("the invocation has ended", "AbortError"));
-      if (unseen) return { kind: "settled", s: unseen };
+      if (unseen) return { kind: "settled", s: unseen, raised: true };
       return asResult(first as HandlerOutcome);
     } catch {
       return { kind: "settled", s: failed };

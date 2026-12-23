@@ -7,7 +7,7 @@ asset (#59), 2026-11-15 for the skip count (#99), 2026-11-19 for the real fixtur
 2026-11-20 for `put-null-removes` (#131): advertising it turns OPT/ETAG-POLICY-03 from SKIP to PASS, so the
 pinned run has one more PASS and one fewer SKIP, and 2026-11-21 for the second pass over the HTTP Verbs and MCP checks
 (#191), and 2026-11-22 for the nightly-20261122 pin (#231), and 2026-11-23 for the second pass's empty list (#225), and 2026-12-06 for the third pass over the accessor
-checks (#532).
+checks (#532), and 2026-12-15 for the composition cells under Deno and Bun (#614).
 
 Amended by ADR 0001 (2026-12-08), for #567: the branch rule requires `conformance` alone, which the
 `!cancelled()` condition makes safe.
@@ -33,7 +33,7 @@ fixtures beside the binary, in `share/restact-conformance/fixtures/`: `demo.wasm
 `netizen.wasm` and `counter.js`.
 
 Before its checks, the runner's setup deploys the `conf:*` verbs it tests against as `application/wasm`
-through `POST /v1/modules`, and exits 2 on any answer other than `201`. A server MUST be able to produce and
+through `POST /act/modules`, and exits 2 on any answer other than `201`. A server MUST be able to produce and
 execute the WebAssembly representation (§languages), and restact-js runs uploaded components only once #27
 lands. Until then the setup cannot deploy its fixtures here. `RESTACT_CONFORMANCE_NO_SETUP=1` skips the setup
 for a server that has the `conf:*` verbs deployed already.
@@ -72,7 +72,7 @@ JavaScript ports of the fixtures:
 
 - The behaviours of `demo.wasm` (`echo`, `call`, `loop`, `grow`, `fanout`) and `word_count.wasm` are ported to
   JavaScript as test fixtures in this repository.
-- The harness deploys the ports through the core's own `POST /v1/modules` under the `RESTACT_CONFORMANCE_TOKEN`
+- The harness deploys the ports through the core's own `POST /act/modules` under the `RESTACT_CONFORMANCE_TOKEN`
   subject, at the routes and with the declarations the runner's setup uses, then runs with
   `RESTACT_CONFORMANCE_NO_SETUP=1`. The ports are owned by the subject the runner calls them as, and an
   anonymous deploy would be refused `401` (ADR 0006).
@@ -86,7 +86,7 @@ Expected reds:
 
 - The checks that upload a wasm fixture themselves, until #27.
 - `CORE/LIM-01`, which wants `507` while the JavaScript runner reports heap exhaustion as `script-error`
-  (restactd#1239). The runner pin of nightly-20261123 (#17) answers `memory-limit`, and it passes.
+  (restactd#1239). The runner pin (nightly-20261215, ADR 0002) answers `memory-limit`, and it passes.
 - `CORE/LIM-04`, which wants `408` for a verb's timeout, and `OPT/COMP-04`, which wants `429` or `408`, while
   the draft (§limits) and restact-js answer `504`, until restactd#1149 is in the pinned release.
 
@@ -279,7 +279,7 @@ The run, in order:
    "restact-delegated"]`). The others carry `aud: "restact-js"`.
 4. Ports, both `function invoke(input)` sources: `demo` handles `echo`, `call`, `loop`, `grow` and `fanout`, the
    commands the core-profile checks send, and throws on any other; `word_count` returns the number of
-   whitespace-separated words. They are deployed as `text/javascript` through `POST <base>/v1/modules?verb=...`
+   whitespace-separated words. They are deployed as `text/javascript` through `POST <base>/act/modules?verb=...`
    under the `conformance` token, at the 26 routes and with the declarations of restactd's `setup()` at the pin,
    in its order, `:rootping` included, and `conf:slow` as `wall_ms=300` without `fuel`. Any answer but `201`
    stops the harness. The list in `harness.ts` is a copy of `setup()` and moves with a bump.
@@ -355,7 +355,7 @@ check (the first three items are fixed in the pin: their checks skip behind the 
   9110 §9.3.4 allows the `200` with a body the core sends. `AUTHZ/READERS-COMPOSE` also writes a `readers:`
   matcher while gated on `source-languages` alone, and the core refuses it `400` as an unknown matcher; it belongs
   behind `readers-matchers`.
-- `OPT/TYPED-03` reads `GET /v1?prefix=…&filter=…`, the objects extension's collection listing, gated on
+- `OPT/TYPED-03` reads `GET /act?prefix=…&filter=…`, the objects extension's collection listing, gated on
   `typed-values` alone; it belongs behind the listing token too.
 - `OPT/DATAPLANE-04` declares a property through `:verb/props` (`data-properties`) while gated on `data-plane`.
   The draft leaves that route server-defined; the core takes declarations from its configuration.
@@ -580,3 +580,64 @@ Amendment line, 2026-12-14 (#532): the asset job pins release `nightly-20261214`
 `7bcd7e562e276733010a6fd7dbe71104ffa1c1d1f4eb08cf426f2baa8e0793bf`. The first pass is 134 PASS, 0 FAIL, 1 WARN and 65
 SKIP (`OPT/VERB-SCHEMAS-03` is new); the third is 12 PASS, 0 FAIL and 0 SKIP, since `OPT/ACCESSOR-GET` and
 `OPT/ACCESSOR-LIST` pass; the second is unchanged at 26 PASS and 2 SKIP.
+
+Amendment line, 2026-12-20 (#717): the asset job pins release `v0.1.0-rc.1` (restactd commit
+`efeb6a871acc9c0c8c0b7218d3e29370553ae6bf`, the first binary that requests `/act`), asset
+`restact-conformance-v0.1.0-rc.1-x86_64-unknown-linux-gnu.tar.gz`, sha256
+`04aa30f3a2a6b0e650c7519b434d0440c3d92fad5daf850221f54d6bf16cc522`. The first pass is 135 PASS, 3 FAIL, 1 WARN and 74
+SKIP; `EXPECTED_PASSES` is 135 and `EXPECTED_SKIPS` is 74. `CORE/VPROP-HEAD` and `OPT/GRANT-FLAGS` are new and pass; the
+nine `OPT/OBJACCESS-` checks are new and skip, for `object-access-read`, which the core does not advertise. Three expected
+reds join the list: `CORE/META-ENTRY`, since the meta body does not list the verb's grants (#699); `OPT/WSCOPE-ECHO`,
+since a write-scope member with one leading `/` is refused instead of read without it (#731); and `OPT/LEADSLASH-VERB`,
+whose check deploys with `event=allow`, which the core refuses `400` because it does not implement `event`, so the
+leading-slash cell never runs (#731). The second pass is unchanged at 26 PASS and 2 SKIP, the third at 12 PASS and 0 SKIP.
+
+Amendment line, 2026-12-21 (#731): the pin is unchanged at `v0.1.0-rc.1`. The core reads a write-scope member sent with
+one leading `/` as the member without it, so `OPT/WSCOPE-ECHO` passes and is gone from the list. The first pass is 136
+PASS, 2 FAIL, 1 WARN and 74 SKIP; `EXPECTED_PASSES` is 136 and `EXPECTED_SKIPS` stays 74. `OPT/LEADSLASH-VERB` stays
+listed and names restact/restactd#2282, not #731: its deploy sends `event=allow` without a gate on the event capability,
+the core answers `400`, and the leading-slash cell never runs. The second and third passes are unchanged.
+
+Amendment line, 2026-12-22 (#699): the pin is unchanged at `v0.1.0-rc.1`, which carries `CORE/META-ENTRY` and
+`CORE/VPROP-HEAD`. `meta` sends `grants`, so the legs of `CORE/META-ENTRY` on `route`, `verb`, `grants` and one body for
+every reader pass. The check stays listed and names restact/restactd#2313, not #699: where discovery lists
+`data-properties` it declares a property with a `PUT` of the verb's `/props` without asking whether the server exposes
+it, and the core, which does not serve `/props` (#186), answers `404`, so the re-check of that verb and the
+source-languages leg never run. Its line in `pinned-run.txt` is the one the CI
+run of the change printed. The counts are unchanged: 136 PASS, 2 FAIL, 1 WARN and 74 SKIP. `CORE/VPROP-HEAD` passes.
+
+Amendment line, 2026-12-22 (#701): the pin is unchanged at `v0.1.0-rc.1`. The second pass is 24 PASS, 2 FAIL and 2
+SKIP; `HTTPV_PASSES` is 24 and `HTTPV_SKIPS` stays 2. `OPT/HTTPV-MCP-RESPONSE` and `OPT/HTTPV-MCP-BINARY` call the
+MCP tool `invoke_verb`, which the facet no longer has ([ADR 0047](0047-mcp-six-tools.md)), so both are listed with the
+cause `Unknown tool` against #761. Nathan Byrd ruled on 2026-12-22 that they are listed on the condition that a stale
+pin cannot stay unseen. Two things carry it. The weekly job `conformance-pin` in `slow.yml` fails when restactd has a
+version release, release candidates included, newer than the pinned one, or when the pinned release is gone. #261,
+before the first npm publish, requires the pin to move. Drafts and nightlies do not count: restactd's release workflow
+schedules nightlies weekly, and a job that is always red is not read. The pin is still bumped by hand and nothing bumps
+it automatically; the job reports a stale one.
+
+Amendment line, 2026-12-22 (#696): the pin is unchanged at `v0.1.0-rc.1`. That binary seeds its webhook key with a
+`PUT` of `value`, which a secrets mount refuses in favour of `seal` ([ADR 0030](0030-secrets-mount.md)), so
+`OPT/WEBHOOK-GITHUB`, `-STRIPE`, `-SLACK`, `-STANDARD` and `-METHOD` are skipped. Nathan Byrd ruled on 2026-12-22 that
+they are expected skips, each with its exact cause, `the secrets mount refused the key (status 400)` and the refusal's
+text, until [#761](https://github.com/restact/restact-js/issues/761) moves the pin. An expected entry may name `SKIP`;
+another cause, a pass or a missing line fails the run. The second pass is 19 PASS, 2 FAIL (the two MCP checks above), 0
+WARN and 7 SKIP; `HTTPV_PASSES` is 19 and `HTTPV_SKIPS` is 7. No black-box check of webhook deliveries runs until the pin
+moves; the core's [delivery tests over HTTP](../../packages/core/test/webhookHttp.suite.ts) cover them.
+
+## Amendment, 2026-12-15: composition under Deno and Bun (#614)
+
+Nathan Byrd's ruling on [#614](https://github.com/restact/restact-js/issues/614) lists composition on the pool over
+child processes (ADR 0010, amendment of 2026-12-15), so the run no longer stops at Node. "The harness" above says it runs
+on Node only and that Deno, Bun and workerd are not under the run; that holds now for workerd alone.
+
+- `pnpm conformance:deno` and `pnpm conformance:bun` run `packages/hono/test/conformance/main.ts` with `--composition
+  --runtime deno|bun` on the named runtime, with the binary and fixtures configured as for `pnpm conformance`. Each of
+  the three passes is narrowed to its composition cells, and each cell is expected as the Node pass's pinned table has it,
+  counts and reds derived from the pinned files. The run exits 2 when the process is not on the named runtime.
+- It warms a chain of 8 verbs to `200` before it starts the binary, so the first call to each new child process (50 to 90
+  ms) and the process starts do not fall inside a cell's 2 s wall. No cell is skipped.
+- The `conformance` job in `ci.yml` sets up Deno 2.9.7 and Bun 1.4.4 and runs both after the Node passes, 8 minutes
+  each; the job timeout goes from 15 to 30 minutes. Measured on a development machine: core 12 passed and 1 skipped, HTTP
+  verbs 1, accessors 1, each as the Node pass has it. The hosted runner's timings are not measured yet.
+- No cell has a Deno or Bun exemption. Bun answers a guest stack overflow `memory-limit` like every other engine (#80, closed by the 2026-12-16 re-pin), so the pool smoke has no exemption either.

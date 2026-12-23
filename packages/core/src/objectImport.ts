@@ -4,10 +4,10 @@ import { listedTo } from "./frame.ts";
 import type { EffectiveGrants } from "./grants.ts";
 import { jcs, parseJson } from "./json.ts";
 import {
-  byCodePoint,
   drive,
   type Env,
   parseQuery,
+  QUERY_PREFIX_REFUSAL,
   QUERY_REFUSAL,
   queryPage,
   type Wire,
@@ -33,7 +33,7 @@ import { admits } from "./policy.ts";
 import { problem } from "./problem.ts";
 import type { Decl } from "./props.ts";
 import { type Dim, quotaBody, quotaProblem } from "./quota.ts";
-import { OWNER_ONLY } from "./secrets.ts";
+import { OWNER_ONLY, SEAL } from "./secrets.ts";
 import type { Settled } from "./settle.ts";
 import type {
   Json,
@@ -50,12 +50,13 @@ import { inScope, SCOPE_DETAIL } from "./writeScope.ts";
 // A name beginning with `$` or `@` is never a member (O l.509); the rest are own properties, so `__proto__` is plain.
 const readable = (n: unknown): n is string => typeof n === "string" && !/^[$@]/.test(n);
 
-// The object half of a route (ADR 0013 section 4): one leading `/` dropped, never percent-decoded.
+// The object half of a route (ADR 0013 section 4): one leading `/` dropped, never percent-decoded. A brace is part of
+// the name, as on the data plane: an object path is no pattern.
 function pathOf(raw: unknown, max: number): string | undefined {
   if (typeof raw !== "string" || !storable(raw)) return undefined;
   const s = raw.replace(/^\//, "");
   if (overBytes(s, max)) return undefined;
-  return s.split("/").every((g) => g !== "" && g !== "." && g !== ".." && !/^@|[:{}]/.test(g))
+  return s.split("/").every((g) => g !== "" && g !== "." && g !== ".." && !/^@|:/.test(g))
     ? s
     : undefined;
 }
@@ -219,20 +220,20 @@ export function objectImport(
             return o;
           },
         );
-  // The one value of a shared name: the record is read even for a caller the acl refuses, since any sight of it pins
-  // the version the commit holds. FAIL is a failed read.
-  const sharedValue = (g: Decl): MaybePromise<Json | undefined | typeof FAIL> => {
+  // The one value of a shared name, with the frame's buffered writes when `own`: the record is read even for a caller
+  // the acl refuses, since any sight of it pins the version the commit holds. FAIL is a failed read.
+  const sharedValue = (g: Decl, own: boolean): MaybePromise<Json | undefined | typeof FAIL> => {
     const sk = sharedKey(g);
     return after(sight(sk), (s) => {
       if (s === FAIL) return FAIL;
       if (!admits(g.read, p, NOBODY)) return undefined;
-      const m = view(s, sbuf.get(sk));
+      const m = view(s, own ? sbuf.get(sk) : undefined);
       return m.has(g.name) ? (m.get(g.name) as Json) : undefined;
     });
   };
-  // The gate get-at and query share: the authority decision, then the object as this frame sees it, with its buffer
-  // applied (a buffered set on a free path makes it exist). none: nothing here is readable. FAIL: an unparseable
-  // policy, which is never allow and never none.
+  // The gate of a read of a named object: the authority decision, then the object as this frame sees it, with its
+  // buffer applied (a buffered set on a free path makes it exist). none: nothing here is readable. FAIL: an
+  // unparseable policy, which is never allow and never none.
   const visible = (at: string, o: Stored | undefined) => {
     const d = decide(o, p);
     if (!d) return FAIL;
@@ -260,7 +261,7 @@ export function objectImport(
         if (g?.scope === "shared") {
           // No stored object, no shared read: a free path answers as an unreadable one (ADR 0018 section 8).
           if (!o) return undefined;
-          return after(sharedValue(g), (x) => {
+          return after(sharedValue(g, true), (x) => {
             if (x === FAIL) throw lost();
             return x === undefined ? undefined : wire(x);
           });
@@ -275,31 +276,30 @@ export function objectImport(
     );
   };
 
-  // The readable properties of the object at `at` (ADR 0031 section 4): the names shape-at lists, each with the value
-  // get-at gives, from the same gate. `rctx` reads the ancestors. none: no row.
+  // The readable properties of the stored object at `at` (ADR 0031 section 4): the names shape-at lists, under the
+  // authority decision get-at makes, from committed state only, so none of the frame's buffered writes show. `rctx`
+  // reads the ancestors. none: no row.
   const rowProps = (
     at: string,
-    o: Stored | undefined,
+    o: Stored,
     rctx: ObjectsCtx,
   ): MaybePromise<Map<string, Json> | undefined | typeof FAIL> => {
     const key = `/${at}`;
-    const v = visible(at, o);
-    if (v === FAIL) return FAIL;
-    if (!v?.seen) return undefined;
-    return after(represent(rctx, key, v.seen, p, v.d.owner), (rep) => {
+    const d = decide(o, p);
+    if (!d) return FAIL;
+    if (!d.canRead) return undefined;
+    return after(represent(rctx, key, o, p, d.owner), (rep) => {
       if (rep === FAIL) return FAIL;
       const out = new Map<string, Json>();
       for (const [k, x] of Object.entries(rep.members)) if (readable(k)) out.set(k, x);
-      // The shared names in effect with a set value the caller may read; a free path has no shared record.
-      const sh = o
-        ? [...ctx.props.at(key).values()].filter(
-            (g) => g.scope === "shared" && admits(g.read, p, NOBODY),
-          )
-        : [];
+      // The shared names in effect with a set value the caller may read.
+      const sh = [...ctx.props.at(key).values()].filter(
+        (g) => g.scope === "shared" && admits(g.read, p, NOBODY),
+      );
       const add = (i: number): MaybePromise<Map<string, Json> | undefined | typeof FAIL> => {
         const g = sh[i];
         if (!g) return out.size > 0 ? out : undefined;
-        return after(sharedValue(g), (x) => {
+        return after(sharedValue(g, false), (x) => {
           if (x === FAIL) return FAIL;
           if (x !== undefined) out.set(g.name, x);
           return add(i + 1);
@@ -826,6 +826,8 @@ export function objectImport(
             }
             const out: string[] = [];
             for (const [n, g] of byName) {
+              // Reserved by a secrets mount: no invocation reaches a definition of the name.
+              if (ctx.secrets && n === SEAL) continue;
               const h = bestHead(g, at, n);
               if (h !== undefined && listedTo(h, p, ctx.features)) out.push(n);
             }
@@ -873,8 +875,9 @@ export function objectImport(
     }) as ObjectStore;
     return { ...ctx, store };
   };
-  // ADR 0031 sections 3 to 6. A failed scan or read is a page with no rows and the frame's 503; a call past the
-  // examined bound has no page to give, so it ends the frame like an acl refusal (ADR 0018 section 9).
+  // ADR 0031 sections 3 to 6. A failed scan or read is a page with no rows and the frame's 503. A refused prefix and a
+  // call past the examined bound have no page to give, so they end the frame like an acl refusal (ADR 0018 section 9).
+  // A withheld grant answers the empty page before any argument is judged.
   const query = (
     prefix: unknown,
     orderBy: unknown,
@@ -886,16 +889,12 @@ export function objectImport(
     const q = denied
       ? undefined
       : parseQuery([prefix, orderBy, descending, predicate, limit, cursor], ctx.maxPathBytes);
+    if (q === "bad-prefix") throw end("invalid-input", QUERY_PREFIX_REFUSAL);
     if (!q) return noPage();
     const st = { n: 0 };
     const rctx = ancestry(st);
     const scan = ctx.store.scan as NonNullable<typeof ctx.store.scan>;
-    const pending = [...(buffer.size > 0 && bound !== "" ? [bound] : []), ...held.keys()]
-      .map((at) => `/${at}`)
-      .filter((k) => k.startsWith(q.prefix))
-      .sort(byCodePoint);
     const env: Env = {
-      pending: [...new Set(pending)],
       st,
       limit: ctx.queryExaminedLimit,
       maxPathBytes: ctx.maxPathBytes,

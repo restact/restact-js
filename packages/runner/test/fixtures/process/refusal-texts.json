@@ -89,6 +89,60 @@
     },
     "text": "restact: the process pool did not start (bwrap-layout).\nCause: the system path \"/lib64\" is \"link to /opt/lib\"; /bin, /lib and /lib64 must be links into /usr, and /usr/bin, /usr/lib and /usr/lib64 must be a directory or a link; any of the six may be absent.\nFix: make /bin, /lib and /lib64 links into /usr, make /usr/bin, /usr/lib and /usr/lib64 a directory or a link, or remove any of the six; a Node that needs a library from elsewhere does not start in the preset, so use the uid preset there.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#bwrap-layout"
   },
+  "uid-capabilities": {
+    "values": {
+      "uid": 1000,
+      "missing": "CAP_KILL,CAP_SETGID,CAP_SETUID,CAP_SETPCAP",
+      "capEff": "0000000000000000",
+      "capAmb": "0000000000000000"
+    },
+    "text": "restact: the process pool did not start (uid-capabilities).\nCause: the uid preset needs a host that holds CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP in its effective set and, where it is not uid 0, in its ambient set; the host's uid is 1000, it lacks \"CAP_KILL,CAP_SETGID,CAP_SETUID,CAP_SETPCAP\", its CapEff reads \"0000000000000000\" and its CapAmb reads \"0000000000000000\".\nFix: give the host CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP in its effective set, as the container's root, or as another user that also holds them as ambient capabilities (file capabilities on Node do not reach setpriv), or use the bubblewrap preset.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#uid-capabilities"
+  },
+  "setpriv-absent": {
+    "values": {
+      "path": "/usr/bin/setpriv",
+      "found": "absent"
+    },
+    "text": "restact: the process pool did not start (setpriv-absent).\nCause: the uid preset needs the file \"/usr/bin/setpriv\", which is \"absent\".\nFix: install util-linux's setpriv so that /usr/bin/setpriv exists, or use the bubblewrap preset.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#setpriv-absent"
+  },
+  "setpriv-writable": {
+    "values": {
+      "path": "/usr/bin",
+      "kind": "directory",
+      "owner": 0,
+      "mode": "775"
+    },
+    "text": "restact: the process pool did not start (setpriv-writable).\nCause: the path \"/usr/bin\" is owned by uid 0 and has mode \"775\", and the uid preset wants /usr/bin/setpriv and each directory above it owned by root with no group or other write bit: the host runs /usr/bin/setpriv with CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP for every slot start and for the helper.\nFix: make /usr/bin/setpriv, /usr/bin, /usr and / owned by root and closed to group and others, with no symbolic link among them, as a distribution installs them, or use the bubblewrap preset.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#setpriv-writable"
+  },
+  "setpriv-options": {
+    "values": {
+      "status": "exit 1",
+      "version": "setpriv from util-linux 2.27.1"
+    },
+    "text": "restact: the process pool did not start (setpriv-options).\nCause: setpriv refused the uid preset's options with \"exit 1\", and its version reads \"setpriv from util-linux 2.27.1\".\nFix: install util-linux 2.31 or later, whose setpriv has `--ambient-caps`, or use the bubblewrap preset.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#setpriv-options"
+  },
+  "uid-range": {
+    "values": {
+      "id": 2001,
+      "place": "/etc/passwd"
+    },
+    "text": "restact: the process pool did not start (uid-range).\nCause: the id 2001 of the uid preset's range is in \"/etc/passwd\".\nFix: set a uidBase whose maxProcesses + 1 ids are all at most 4294967294, mapped in uid_map and gid_map, none of them the host's own uid or gid or one of its supplementary groups, and named by no account file (as an id, a primary gid or a decimal account name) and no subordinate range.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#uid-range"
+  },
+  "uid-proc-hidden": {
+    "values": {
+      "option": "hidepid=invisible"
+    },
+    "text": "restact: the process pool did not start (uid-proc-hidden).\nCause: the host's /proc is mounted with \"hidepid=invisible\", and the uid preset reads the status of every process of its range.\nFix: mount proc at /proc without the hidepid option, so that the host reads every process of the range.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#uid-proc-hidden"
+  },
+  "uid-tmp-writable": {
+    "values": {
+      "kind": "tmpdir",
+      "path": "/tmp",
+      "owner": 0,
+      "mode": "1777"
+    },
+    "text": "restact: the process pool did not start (uid-tmp-writable).\nCause: the directory \"/tmp\" (the \"tmpdir\" check) is owned by uid 0 and has mode \"1777\", and the check wants every directory from it up to / owned by the host's uid or root with no group or other write bit.\nFix: point TMPDIR and NODE_COMPILE_CACHE at a directory that the host's uid or root owns and that neither group nor others can write, with every directory above it owned and closed the same way.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#uid-tmp-writable"
+  },
   "bwrap-userns": {
     "values": {
       "status": "no child-pid",
@@ -109,6 +163,30 @@
     },
     "raw": "bwrap: Can't mount proc on /newroot/proc: Operation not permitted",
     "text": "restact: the process pool did not start (bwrap-setup).\nCause: bubblewrap made its namespaces and its command did not run to an exit (\"no exit-code\").\nFix: read bubblewrap's own message in the Raw line when the text has one, and run where an unprivileged bubblewrap may mount /proc and /dev, or use the uid preset.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#bwrap-setup\nRaw: \"bwrap: Can't mount proc on /newroot/proc: Operation not permitted\""
+  },
+  "helper-start": {
+    "values": {
+      "status": "exit 1",
+      "step": "hello"
+    },
+    "raw": "setpriv: setresuid failed: Operation not permitted",
+    "text": "restact: the process pool did not start (helper-start).\nCause: the uid preset's helper did not start: it ended with \"exit 1\" at the step \"hello\".\nFix: read the Raw line, check that the last id of the range can run Node and read the package files, and report this text if both hold.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#helper-start\nRaw: \"setpriv: setresuid failed: Operation not permitted\""
+  },
+  "uid-range-busy": {
+    "values": {
+      "ids": "2001,2003",
+      "pids": "4711,4712"
+    },
+    "text": "restact: the process pool did not start (uid-range-busy).\nCause: processes hold ids of the uid preset's range: ids \"2001,2003\", pids \"4711,4712\".\nFix: restart the container, not the host process, so that no process of those ids is left, and give each pool a range of its own, since one range serves one pool.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#uid-range-busy"
+  },
+  "uid-slot-ids": {
+    "values": {
+      "want": "2001",
+      "uid": "2001,2001,2002,2001",
+      "gid": "2001,2001,2001,2001"
+    },
+    "raw": "restact-limit/1 refuse uid-slot-ids want=2001 uid=2001,2001,2002,2001 gid=2001,2001,2001,2001",
+    "text": "restact: the process pool did not start (uid-slot-ids).\nCause: the limit shell of a slot started as uid and gid \"2001\" runs as uid \"2001,2001,2002,2001\" and gid \"2001,2001,2001,2001\" (real, effective, saved and file-system ids, from its /proc/self/status), so setpriv did not give it the slot's ids.\nFix: remove the account that an account source (LDAP, sssd, systemd's userdb, a compat line) names by that decimal, or set a uidBase whose maxProcesses + 1 ids no source names as a user or a group, since setpriv looks --reuid and --regid up as names before numbers; check also that /usr/bin/setpriv is util-linux's and that no wrapper or security module changes a process's ids.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#uid-slot-ids\nRaw: \"restact-limit/1 refuse uid-slot-ids want=2001 uid=2001,2001,2002,2001 gid=2001,2001,2001,2001\""
   },
   "reach-self-signal": {
     "values": {
@@ -417,6 +495,20 @@
       "check": "ppid"
     },
     "text": "restact: the process pool did not start (bwrap-init).\nCause: the process 4243, which bubblewrap's status names as the sandbox's init, failed the host's check \"ppid\" in its own /proc.\nFix: run the host where it reads the whole /proc of its own pid namespace, and report this text if that /proc is the kernel's own.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#bwrap-init"
+  },
+  "uid-state": {
+    "values": {
+      "process": "canary-2",
+      "pid": 4243,
+      "check": "uid-effective",
+      "want": "2001",
+      "got": "0"
+    },
+    "text": "restact: the process pool did not start (uid-state).\nCause: the process \"canary-2\" (pid 4243) failed the uid check \"uid-effective\": the host reads \"0\" in its /proc status where \"2001\" is wanted.\nFix: check that /usr/bin/setpriv is util-linux's and that no security module, seccomp profile or wrapper changes a process's ids or capabilities, and report this text if both hold.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#uid-state"
+  },
+  "preset-check-failed": {
+    "values": {},
+    "text": "restact: the process pool did not start (preset-check-failed).\nCause: the launcher's own check of a started child threw, or answered with no refusal the host could read.\nFix: report this text with the launcher in use; the child was killed before it was sent a job.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: docs/process-executor.md#preset-check-failed"
   },
   "proof-end": {
     "values": {

@@ -78,27 +78,17 @@ test("src/index.ts reaches the runner and no node: module", () => {
       .map((s) => `${relative(PKG, f)} imports ${s}`),
   );
   assert.deepEqual(bad, []);
-  // Node globals are unavailable on workerd and browsers. The one known read is jco's debug switch,
-  // guarded by optional chaining; any other read fails.
-  const allowed = new Set([
-    "gen/js_runner.js: globalThis?.process?.env?.JCO_DEBUG",
-    "gen/wasm_compiler/wasm_compiler.js: globalThis?.process?.env?.JCO_DEBUG",
-    "gen/wasm_runner/wasm_runner.js: globalThis?.process?.env?.JCO_DEBUG",
-    "gen/js_runner_jspi/js_runner_jspi.js: globalThis?.process?.env?.JCO_DEBUG",
-    "gen/wasm_runner_jspi/wasm_runner_jspi.js: globalThis?.process?.env?.JCO_DEBUG",
-  ]);
+  // Node globals are unavailable on workerd and browsers, and Deno asks for a permission to read the environment. The
+  // one known read is in jco's glue, behind the nodejsCompat flag our transpile turns off; any other read fails.
+  const glues = ["js_runner", "wasm_compiler", "wasm_runner", "js_runner_jspi", "wasm_runner_jspi"];
+  const known = glues.map((n) => {
+    const file = n === "js_runner" ? `gen/${n}.js` : `gen/${n}/${n}.js`;
+    return `${file}: globalThis.process?.versions?.node`;
+  });
   const reads = [...g].flatMap(([f, { code }]) =>
     globalReads(code).map((r) => `${relative(PKG, f)}: ${r}`),
   );
-  assert.deepEqual(
-    reads.filter((r) => !allowed.has(r)),
-    [],
-  );
-  assert.equal(
-    reads.filter((r) => allowed.has(r)).length,
-    5,
-    "expected one allowlisted JCO_DEBUG read per jco glue; if one is gone, drop it from the allowlist",
-  );
+  assert.deepEqual(reads.sort(), known.sort());
 });
 
 // The contract suite ships to authors on Node, Deno, Bun and workerd (ADR 0001, ADR 0023 section 2).

@@ -159,8 +159,8 @@ describe("names and paths (section 4)", () => {
     assert.equal(m.n, 1);
   });
 
-  it("setAt paths that are empty, dotted, @-prefixed, or hold : { or } are forbidden with no store call", async () => {
-    const bad = ["", "/", "a//b", "a/./b", "a/../b", "@x", "a/@x", "a:b", "a/{id}", "a/}", "a/b/"];
+  it("setAt paths that are empty, dotted, @-prefixed, or hold : are forbidden with no store call", async () => {
+    const bad = ["", "/", "a//b", "a/./b", "a/../b", "@x", "a/@x", "a:b", "a/b/", "//x/z"];
     const r = objectRig();
     r.use(async (o) => Promise.all(bad.map((p) => refusal(() => o.setAt?.(p, "v", text("x"))))));
     await put(r, "z:v");
@@ -187,6 +187,7 @@ describe("names and paths (section 4)", () => {
     assert.deepEqual([res.status, res.out], [200, { v: "slash" }]);
     assert.deepEqual(await members(r, "/x/y"), { v: "slash" });
     assert.deepEqual(await members(r, "/x/z"), { v: "lead" });
+    assert.equal(await r.inner.getObject("//x/z"), undefined, "no key keeps the leading /");
     assert.deepEqual(await members(r, "/a%2Fb"), { v: "encoded" });
     assert.equal(await members(r, "/a/b"), undefined);
     assert.equal((await r.inner.getObject("/x/y"))?.owner, "bob");

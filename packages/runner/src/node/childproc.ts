@@ -10,19 +10,24 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 import type { Executor, ExecutorExit, ExecutorFactory, WorkerJob } from "../scheduler.ts";
 import { decode, encode, MAX_LINE_BYTES } from "./childwire.ts";
+import { bundlerError, codeExt, here } from "./located.ts";
 
-const ext = import.meta.url.endsWith(".ts") ? ".ts" : ".js"; // src/ under type stripping, dist/ when built
-const entry = fileURLToPath(new URL(`./childslot${ext}`, import.meta.url));
-const root = fileURLToPath(new URL("../..", import.meta.url)); // the runner package: its files are all a child reads
+// Resolved on use, not at load, so a bundled host reaches checkChildSupport's named refusal instead of failing on import.
+// An unknown own location (a CJS bundle) gives an empty path, which checkChildSupport refuses first.
+const entry = (): string => {
+  const base = here();
+  return base === undefined ? "" : fileURLToPath(new URL(`./childslot${codeExt(base)}`, base));
+};
+const root = (): string => fileURLToPath(new URL("../..", here())); // the runner package: its files are all a child reads
 
 export type ChildConfig = { memoryCeiling: number; maxTicks: number | undefined };
 
 const isDeno = (): boolean => (globalThis as { Deno?: unknown }).Deno !== undefined;
 
-// The command that starts a slot. Deno gets the least it needs: the package's files and the one variable the runner reads,
-// and no network, write, run or ffi. --no-config keeps a deno.json above the package (import map, lock, unstable flags)
-// from reaching the child, which looks upward from the package's directory. Bun has no permission flags.
-export function childCommand(cfg: ChildConfig, script: string = entry): [string, string[]] {
+// The command that starts a slot. Deno gets the least it needs: the package's files, and no environment,
+// network, write, run or ffi. --no-config keeps a deno.json above the package (import map, lock, unstable flags) from
+// reaching the child, which looks upward from the package's directory. Bun has no permission flags.
+export function childCommand(cfg: ChildConfig, script: string = entry()): [string, string[]] {
   const arg = JSON.stringify({ ...cfg, ppid: process.pid });
   return isDeno()
     ? [
@@ -33,8 +38,7 @@ export function childCommand(cfg: ChildConfig, script: string = entry): [string,
           "--no-config",
           "--no-lock",
           "--no-remote",
-          `--allow-read=${root}`,
-          "--allow-env=JCO_DEBUG",
+          `--allow-read=${root()}`,
           script,
           arg,
         ],
@@ -45,9 +49,15 @@ export function childCommand(cfg: ChildConfig, script: string = entry): [string,
 // In a `deno compile` or `bun build --compile` executable process.execPath is the application, not a runtime, and the
 // package's files are not on disk, so a slot would start a second copy of the host with the slot's arguments. A compiled
 // application can still see the files when they sit outside its compile root, so the executable's name is checked too.
-export function checkChildSupport(file: string = entry, execPath: string = process.execPath): void {
+export function checkChildSupport(file?: string, execPath: string = process.execPath): void {
   const runtime = /^(deno|bun|node)(\.exe)?$/i.test(basename(execPath.replaceAll("\\", "/")));
-  if (!existsSync(file) || !runtime)
+  // Under a real runtime a missing entry or an unknown own location is a bundler's doing; under an application's own name
+  // it is a compiled executable.
+  if (runtime && file === undefined && here() === undefined)
+    throw bundlerError("the runner's own location is unknown");
+  const entryFile = file ?? entry();
+  if (runtime && !existsSync(entryFile)) throw bundlerError(entryFile);
+  if (!runtime)
     throw new Error(
       `createPool starts its slots from the runner package's files and the host's own runtime (${execPath}); a compiled executable (deno compile, bun build --compile) is not supported`,
     );
@@ -88,12 +98,12 @@ const utf8 = new TextEncoder();
 const noop = () => {};
 
 // node:child_process on Deno reads NODE_V8_COVERAGE from the host's environment on every spawn, which the least
-// permissions (--allow-env=JCO_DEBUG) refuse, so Deno spawns through its own API with a cleared environment.
+// permissions refuse, so Deno spawns through its own API with a cleared environment.
 function spawnDeno(file: string, args: string[]): Proc {
   const deno = (globalThis as unknown as { Deno: DenoNamespace }).Deno;
   const p = new deno.Command(file, {
     args,
-    cwd: root,
+    cwd: root(),
     env: {},
     clearEnv: true,
     stdin: "piped",
@@ -147,7 +157,7 @@ function spawnNode(file: string, args: string[]): Proc {
   const p = spawn(file, args, {
     stdio: ["pipe", "pipe", "pipe"],
     env: { NODE_V8_COVERAGE: undefined },
-    cwd: root,
+    cwd: root(),
     shell: false,
   });
   const { stdin, stdout, stderr } = p;

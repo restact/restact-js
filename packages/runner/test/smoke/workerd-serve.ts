@@ -24,6 +24,8 @@ export type WorkerdOptions = {
   timeoutMs?: number;
   /** Capnp text of further services, comma-separated, each (name = "x", worker = (...)); they may embed any file under root. */
   services?: string;
+  /** Name of a service from `services` that becomes the main worker's globalOutbound, so its fetch can reach loopback. */
+  globalOutbound?: string;
   /** Paths under root to copy beside the main modules, for the further services to embed. */
   files?: string[];
 };
@@ -53,7 +55,12 @@ const config :Workerd.Config = (
   services = [(name = "main", worker = (
     compatibilityDate = "2026-10-01",
     modules = [${modules.map(([n, t]) => `(name = "${n}", ${t} = embed "${n}")`).join(", ")}],
-    bindings = [${options.bindings ?? ""}],
+    bindings = [${options.bindings ?? ""}],${
+      options.globalOutbound
+        ? `
+    globalOutbound = "${options.globalOutbound}",`
+        : ""
+    }
   ))${options.services ? `, ${options.services}` : ""}],
   sockets = [(name = "http", address = "127.0.0.1:0", http = (), service = "main")],
 );

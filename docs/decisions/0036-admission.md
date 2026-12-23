@@ -43,6 +43,14 @@ such child `unavailable`, and it gives the pool's last free executor to a queued
 before any root. Section 4's executors bullet and the Consequences sizing bullet say what holds. The rulings are
 unchanged.
 
+Amended 2026-12-15, for [#593](https://github.com/restact/restact-js/issues/593), with ruling 36 of ADR 0023 (its
+Amendment, 2026-12-15): a late grandchild no longer runs past the key's share. The scheduler ends a job's later jobs of
+the same token when it settles and refuses a nested job composed after that, so the Consequences line for the window is
+removed. The rulings of this record are unchanged.
+
+Amended 2026-12-22, for [#247](https://github.com/restact/restact-js/issues/247), with ADR 0024 slice 7: the Consequences
+line on the process executor states that it takes `tree` and `maxRunningPerKey`. The rulings are unchanged.
+
 ## Context
 
 #248 asks for global and per-tenant limits on retained bytes and outstanding work, reserved before a large buffer is
@@ -616,8 +624,6 @@ code and the detail; and `core.invoke`, which answers `{ ok: false, status, code
   - A cold component build runs outside the share.
   - A request with a native root opens several trees in turn (ADR 0040 section 7), and each tree is counted as its own
     call against the key's share.
-  - A late grandchild can run past the key's share for about 1 ms, in the window where it joins the live tree below an
-    uploaded frame (ADR 0040 section 7, restact/restact-js#593).
   - A key new to the scheduler can start ahead of a key that holds a tree, for a while; a nested frame of a tree
     rooted on another scheduler never waits on the cap; and with `admission: false` capped roots can hold queue places.
     ADR 0023's Amendment, 2026-12-04, Residual risk has the rest.
@@ -627,8 +633,8 @@ code and the detail; and `core.invoke`, which answers `{ ok: false, status, code
     2026-12-13, [#586](https://github.com/restact/restact-js/issues/586)). The pool's last free executor goes to a
     queued child of a tree that holds one before any root, so one key's composing trees can keep it from other keys'
     roots until those trees end (ruling 35).
-  - The process executor (ADR 0024) does not take `tree` or `maxRunningPerKey` until its slice 7, so the share is
-    not there yet.
+  - The process executor (ADR 0024) takes `tree` on its four calls and `maxRunningPerKey` on `createProcessPool`, and
+    passes both to the shared scheduler, so the share holds there too. `createProcessPool` is not exported yet.
 - `maxBytes` defaults to the runner's `maxQueuedBytes` default, 256 MiB. The two count different bytes, those of
   admitted calls and those of queued jobs, and both hold.
 - Three answers share `429` `quota`: admission's root refusal carries `Retry-After` and "nothing ran", while ADR 0033's

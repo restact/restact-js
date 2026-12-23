@@ -77,6 +77,80 @@ describe("principal provider", () => {
     await assertProblem(res, 503, "unavailable");
   });
 
+  // The provider is asked before any frame, so on an invocation its failure is a "nothing ran" 503 (ADR 0023 section 5).
+  const NOTHING_STARTED =
+    "the verb could not be started; nothing ran, so the request can be retried";
+  const post = (path: string, body = "{}") =>
+    new Request(`http://localhost${BASE}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body,
+    });
+  const failing = () => fakeProvider(() => Promise.reject(new Error("db password hunter2")));
+  for (const [name, req] of [
+    ["GET of a verb", () => get(`${BASE}/act/a:v`)],
+    ["POST of a verb", () => post("/act/a:v")],
+    ["POST /mcp", () => post("/mcp", '{"jsonrpc":"2.0","id":1,"method":"ping"}')],
+  ] as const) {
+    it(`a provider that rejects on ${name} says nothing ran and sends Retry-After`, async () => {
+      const res = await makeCore({ principal: failing(), mcp: true }).fetch(req(), {}, null);
+      const body = await assertProblem(res, 503, "unavailable");
+      assert.equal((body as { detail?: string }).detail, NOTHING_STARTED);
+      assert.equal(res.headers.get("retry-after"), "1");
+      assert.ok(
+        res.headers.get("vary"),
+        "keyed on the credential like the answer it stands in for",
+      );
+    });
+  }
+  for (const [name, req] of [
+    ["discovery", () => get(DISCOVERY)],
+    ["an object", () => get(`${BASE}/act/a`)],
+    ["a verb's property", () => get(`${BASE}/act/a:v/meta`)],
+    ["a deploy", () => post("/act/modules")],
+  ] as const) {
+    it(`a provider that rejects on ${name} has no clause and no Retry-After`, async () => {
+      const res = await makeCore({ principal: failing(), mcp: true }).fetch(req(), {}, null);
+      const body = await assertProblem(res, 503, "unavailable");
+      assert.equal((body as { detail?: string }).detail, undefined);
+      assert.equal(res.headers.get("retry-after"), null);
+    });
+  }
+
+  describe("a provider refusal names the verb on a verb path, and only there", () => {
+    const answers: [string, number, string, () => unknown][] = [
+      ["refuses the credential", 401, "unauthorized", () => ({ refuse: "unauthorized" })],
+      ["gives a malformed answer", 500, "internal", () => ({})],
+      ["rejects", 503, "unavailable", () => Promise.reject(new Error("backend down"))],
+      ["outlasts requestTimeoutMs", 504, "timeout", () => new Promise(() => {})],
+    ];
+    const paths: [string, string | undefined][] = [
+      ["/act/a:v", ":v"],
+      ["/act/a:v/code", ":v/code"],
+      ["/act/a:v/meta", ":v/meta"],
+      ["/act/a:v/policy", ":v/policy"],
+      ["/act/a", undefined],
+      ["/.well-known/restact", undefined],
+    ];
+    for (const [name, code, restactCode, answer] of answers) {
+      for (const [path, tag] of paths) {
+        it(`a provider that ${name}, on ${path}`, async () => {
+          const core = makeCore({
+            principal: fakeProvider(answer as never),
+            ...(code === 504 ? { requestTimeoutMs: 20 } : {}),
+          });
+          const res = await core.fetch(get(`${BASE}${path}`), {}, null);
+          const body = await assertProblem(res, code, restactCode);
+          assert.equal(body.restact_verb, tag);
+          assert.equal("restact_verb" in body, tag !== undefined);
+          assert.equal(res.headers.get("vary"), "authorization", "the refusal's fields are kept");
+          if (code === 401)
+            assert.equal(res.headers.get("www-authenticate"), 'Bearer realm="restact"');
+        });
+      }
+    }
+  });
+
   it("refuse is 401 with the refusal's own challenge", async () => {
     const { res } = await status(() => ({
       refuse: "unauthorized",
@@ -165,7 +239,7 @@ describe("principal provider", () => {
     it("an anonymous data-plane PUT under authentication is a 401 that varies like the 200", async () => {
       const p = fakeProvider(undefined, extra);
       const res = await makeCore({ principal: p }).fetch(
-        get(`${BASE}/v1/thing`, "localhost", { method: "PUT", body: "{}" }),
+        get(`${BASE}/act/thing`, "localhost", { method: "PUT", body: "{}" }),
         {},
         null,
       );

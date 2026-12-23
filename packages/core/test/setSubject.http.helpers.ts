@@ -100,7 +100,7 @@ export function setSubjectSuite(label: string, mount: Mount) {
   describe(`${label}: setSubject and setSubjectAt (ADR 0028 section 8)`, () => {
     it("a caller who owns the verb has their real sub stored as text, not the pairwise identifier", async (t) => {
       const s = await start(t, mount, { pairwiseKey: KEY });
-      const res = await s.send("/v1/a/b:own", { "x-as": "bob" });
+      const res = await s.send("/act/a/b:own", { "x-as": "bob" });
       assert.equal(res.status, 200, await res.clone().text());
       assert.equal(s.seen.reached, 1, "the verb ran (the intercept fired)");
       assert.equal((await s.stored("/a/b")).for, "bob");
@@ -110,7 +110,7 @@ export function setSubjectSuite(label: string, mount: Mount) {
     for (const fn of ["other", "at"]) {
       it(`pairwise: another owner's verb (${fn}) is forbidden and writes nothing, and the answer does not carry the sub`, async (t) => {
         const s = await start(t, mount, { pairwiseKey: KEY });
-        const res = await s.send(`/v1/a/b:${fn}`, { "x-as": "bob-the-caller" });
+        const res = await s.send(`/act/a/b:${fn}`, { "x-as": "bob-the-caller" });
         const body = await res.text();
         assert.equal(s.seen.reached, 1, "the verb ran (the intercept fired)");
         assert.equal(res.status, 403, body);
@@ -122,21 +122,21 @@ export function setSubjectSuite(label: string, mount: Mount) {
 
     it("consent by the scope identity:disclose, and none for a delegated credential", async (t) => {
       const s = await start(t, mount, { pairwiseKey: KEY });
-      const denied = await s.send("/v1/a/b:other", {
+      const denied = await s.send("/act/a/b:other", {
         "x-as": "bob",
         "x-scopes": "identity:disclose",
         "x-act": "1",
       });
       assert.equal(denied.status, 403, await denied.clone().text());
       assert.ok(!("for" in (await s.stored("/a/b"))));
-      const ok = await s.send("/v1/a/b:other", { "x-as": "bob", "x-scopes": "identity:disclose" });
+      const ok = await s.send("/act/a/b:other", { "x-as": "bob", "x-scopes": "identity:disclose" });
       assert.equal(ok.status, 200, await ok.clone().text());
       assert.equal((await s.stored("/a/b")).for, "bob");
     });
 
     it("an anonymous caller gets a refusal and nothing is written", async (t) => {
       const s = await start(t, mount, { pairwiseKey: KEY });
-      const res = await s.send("/v1/a/b:other", {});
+      const res = await s.send("/act/a/b:other", {});
       assert.equal(s.seen.reached, 1, "the verb ran (the intercept fired)");
       assert.equal(res.status, 401, await res.clone().text());
       assert.ok(!("for" in (await s.stored("/a/b"))));
@@ -144,7 +144,7 @@ export function setSubjectSuite(label: string, mount: Mount) {
 
     it("a disclosing core needs no consent", async (t) => {
       const s = await start(t, mount, { discloseRealIdentity: true });
-      const res = await s.send("/v1/a/b:other", { "x-as": "bob" });
+      const res = await s.send("/act/a/b:other", { "x-as": "bob" });
       assert.equal(res.status, 200, await res.clone().text());
       assert.equal((await s.stored("/a/b")).for, "bob");
     });

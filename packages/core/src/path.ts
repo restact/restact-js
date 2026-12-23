@@ -37,7 +37,7 @@ export const storable = (s: string) => !s.includes("\0") && wellFormed(s);
 const pathDetail = (max: number) => `path is longer than ${max} bytes`;
 const nameDetail = `verb name is longer than ${MAX_NAME_BYTES} bytes`;
 
-// `rest` is the URL pathname after `<base>/v1`, still percent-encoded. §grammar lets a server decode first
+// `rest` is the URL pathname after `<base>/act`, still percent-encoded. §grammar lets a server decode first
 // and then split, which is what catches `a%2F..%2Fb`, `%40x` and `..:verb`, all verbatim in the raw target.
 export function parseObjectPath(rest: string, max: number): ObjectRoute {
   let decoded: string;
@@ -216,3 +216,12 @@ export function bestHead<T extends { pattern: string; name: string }>(
   }
   return best;
 }
+
+// A route comes from a caller or a store, so a log line must not carry its control or non-ASCII bytes: each byte
+// outside 0x21-0x7E, and `%`, is percent-encoded. TextEncoder turns a lone surrogate into U+FFFD, so this never throws.
+export const logSafe = (s: string): string =>
+  Array.from(new TextEncoder().encode(s), (b) =>
+    b > 0x20 && b < 0x7f && b !== 0x25
+      ? String.fromCharCode(b)
+      : `%${b.toString(16).toUpperCase().padStart(2, "0")}`,
+  ).join("");

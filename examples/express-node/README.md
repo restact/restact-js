@@ -30,7 +30,7 @@ You should see a `service` object and an empty `verbs` list. Keep this `BASE` an
 the filter, try it with four players on the Express port.
 
 ```sh
-curl -sS "$BASE/v1/shelf:fits?input=4"
+curl -sS "$BASE/act/shelf:fits?input=4"
 ```
 
 ```json

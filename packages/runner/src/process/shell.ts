@@ -6,6 +6,10 @@ import type { Refusal } from "./refusals.ts";
 export const SHELL_NAME = "restact-limit";
 export const SHELL_CONTRACT = 1;
 
+// The last id a slot may hold (2^32 - 2: 2^32 - 1 is no id). It must equal MAX_SLOT_ID in uid.ts, which this file cannot
+// import: the child loads this file and must not load that one.
+const MAX_SLOT_ID = 4294967294;
+
 const PREFIX = SHELL_NAME + "/" + String(SHELL_CONTRACT) + " ";
 
 // The value keys of each id's line, in the order the shell writes them (path last). The ids are the reach spec's, in
@@ -37,13 +41,22 @@ const REACH_KEYS = {
   "secret-readable": ["path"],
 } as const satisfies Record<string, readonly string[]>;
 
+// The uid preset's check of a slot's ids is the shell's own line, in neither the reach spec nor SHELL_KEYS: its id is its code.
+const IDS_KEYS = {
+  "uid-slot-ids": ["want", "uid", "gid"],
+} as const satisfies Record<string, readonly string[]>;
+
 const SHELL_KEYS = {
   "shell-ulimit": ["limit", "value"],
   "shell-limits": ["limit", "want", "soft", "hard"],
   "shell-cd": [],
 } as const satisfies Record<string, readonly string[]>;
 
-const KEYS: Readonly<Record<string, readonly string[]>> = { ...REACH_KEYS, ...SHELL_KEYS };
+const KEYS: Readonly<Record<string, readonly string[]>> = {
+  ...REACH_KEYS,
+  ...SHELL_KEYS,
+  ...IDS_KEYS,
+};
 
 export const REACH_IDS: readonly string[] = Object.freeze(Object.keys(REACH_KEYS));
 
@@ -72,6 +85,7 @@ export type ShellInput = Readonly<{
   hostPid: number;
   hostPidNamespace: string;
   helperPid?: number;
+  slotId?: number;
   node: string;
   root: string;
   packageFiles: readonly string[];
@@ -84,6 +98,14 @@ function positive(n: number, what: string): string {
     );
   }
   return String(n);
+}
+
+// The shell takes 1 to 4294967294: 0 is root and 4294967295 is no id.
+function slotId(n: number): string {
+  if (n > MAX_SLOT_ID) {
+    throw new Error("restact: internal error: the limit shell's slot id is not a valid uid");
+  }
+  return positive(n, "slot id");
 }
 
 function shellMode(mode: ShellInput["mode"]): "reach" | "skip" {
@@ -115,6 +137,7 @@ export function shellArgs(i: ShellInput): readonly string[] {
     positive(i.hostPid, "host pid"),
     i.hostPidNamespace,
     i.helperPid === undefined ? "-" : positive(i.helperPid, "helper pid"),
+    i.slotId === undefined ? "-" : slotId(i.slotId),
     i.node,
     i.root,
     String(i.packageFiles.length),
@@ -125,6 +148,12 @@ export function shellArgs(i: ShellInput): readonly string[] {
 
 const CHILD_ID = /^[0-9a-f]{32}$/;
 
+// What a child compiles before its hello: nothing, the JS runner, the wasm runner or the wasm compiler. A start that
+// cannot compile it answers with a start error, so a bad runner is refused before any job is sent.
+export type Precompile = "none" | "js" | "wasm-run" | "compile";
+const PRECOMPILE: readonly string[] = ["none", "js", "wasm-run", "compile"];
+const isPrecompile = (v: string): v is Precompile => PRECOMPILE.includes(v);
+
 // Node's flags: the package tree and /proc/self/limits are the only reads the permission model grants. The shell
 // appends --restact-fds, so the child's command line begins with this list.
 export function childArgv(c: {
@@ -132,9 +161,15 @@ export function childArgv(c: {
   root: string;
   entry: string;
   id: string;
+  precompile?: Precompile;
 }): readonly string[] {
   if (!CHILD_ID.test(c.id)) {
     throw new Error("restact: internal error: a child id is 32 lowercase hexadecimal characters");
+  }
+  if (c.precompile !== undefined && !isPrecompile(c.precompile)) {
+    throw new Error(
+      "restact: internal error: a child's precompile is none, js, wasm-run or compile",
+    );
   }
   return [
     c.node,
@@ -147,6 +182,7 @@ export function childArgv(c: {
     "--openssl-config=/dev/null",
     c.entry,
     "--restact-id=" + c.id,
+    ...(c.precompile === undefined ? [] : ["--restact-precompile=" + c.precompile]),
   ];
 }
 
@@ -275,7 +311,8 @@ export function shellRefusals(r: ShellReport, i: ShellInput): readonly Refusal[]
       out.push(usageRefusal("bad-file-index"));
       continue;
     }
-    const code = l.id.startsWith("shell-") ? l.id : "reach-" + l.id;
+    const code =
+      l.id.startsWith("shell-") || Object.hasOwn(IDS_KEYS, l.id) ? l.id : "reach-" + l.id;
     // The code and its value keys come from the tables above, which mirror refusals.ts's ValuesByCode.
     out.push({ code, values, raw: rawOf(l) } as Refusal);
   }
@@ -293,23 +330,30 @@ export function parseFdList(list: string): readonly number[] | undefined {
   return list === "" ? [] : list.split(",").map(Number);
 }
 
-// The child's id and the descriptor list the shell appended, from process.argv: exactly those two arguments, in that
-// order, and undefined for anything else. The child closes the listed descriptors before it reads a byte, so 0 to 2
+// The child's id, an optional precompile and the descriptor list the shell appended, from process.argv: exactly those
+// arguments, in that order, and undefined for anything else. A list without a precompile has no precompile key, which
+// the child reads as none. The child closes the listed descriptors before it reads a byte, so 0 to 2
 // (its channel and stderr), a repeat and a number over 2^31 - 1 are never valid.
 export function parseChildArgs(
   argv: readonly string[],
-): { id: string; fds: readonly number[] } | undefined {
+): { id: string; fds: readonly number[]; precompile?: Precompile } | undefined {
   const rest = argv.slice(2);
   const idArg = rest[0];
-  const listArg = rest[1];
-  if (rest.length !== 2 || idArg === undefined || listArg === undefined) return undefined;
+  const listArg = rest.at(-1);
+  const preArg = rest.length === 3 ? rest[1] : undefined;
+  if (rest.length !== 2 && rest.length !== 3) return undefined;
+  if (idArg === undefined || listArg === undefined) return undefined;
   if (!idArg.startsWith("--restact-id=") || !listArg.startsWith("--restact-fds=")) return undefined;
   const id = idArg.slice("--restact-id=".length);
   const list = listArg.slice("--restact-fds=".length);
   const fds = parseFdList(list);
   if (!CHILD_ID.test(id) || fds === undefined) return undefined;
   if (fds.some((n) => n < 3 || n > MAX_FD) || new Set(fds).size !== fds.length) return undefined;
-  return { id, fds };
+  if (rest.length === 2) return { id, fds };
+  const prefix = "--restact-precompile=";
+  if (preArg === undefined || !preArg.startsWith(prefix)) return undefined;
+  const precompile = preArg.slice(prefix.length);
+  return isPrecompile(precompile) ? { id, fds, precompile } : undefined;
 }
 
 // The files the shell tests: package.json at the root and everything under gen/ and under dist/ (or src/), sorted. A

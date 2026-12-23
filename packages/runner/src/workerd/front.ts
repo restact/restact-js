@@ -47,6 +47,7 @@ import {
   type Level,
   levelFor,
   parseTree,
+  readOptions,
   type SlotCounts,
   slotName,
   startSlot,
@@ -99,6 +100,8 @@ export type WorkerdDriverOptions = {
    * Test runs only: called once per call with its end as fixed words and numbers (the cause, the CPU limit sent, the
    * times, the child's scrubbed end reason and the executor's refusal reason). Off by default, and nothing in it reaches
    * a caller. A production host leaves it unset.
+   *
+   * @experimental The record's shape may change in any release.
    */
   diagnostics?: (d: CallDiagnostic) => unknown;
 };
@@ -215,7 +218,12 @@ type Admit =
   | { status: "admitted"; session: Session }
   | { status: "busy" }
   | { status: "backoff" }
-  | { status: "unavailable"; message: unknown; wireMismatch: boolean; reason?: AdmitReason }
+  | {
+      status: "unavailable";
+      message: unknown;
+      wireMismatch: boolean;
+      reason: AdmitReason | undefined;
+    }
   | { status: "bad" };
 
 // The executor's answer is read by own data properties only.
@@ -249,34 +257,61 @@ function dropSession(s: Session): void {
 
 const GONE = Symbol("gone");
 
+/** One started, unsettled frame of a tree, in start order. */
+// As in Req, no field of a Frame or a Root is optional.
+type Frame = {
+  /** Compose imports of this frame still running. */
+  composes: number;
+  /** Ends the frame because a frame that started before it has ended. */
+  stop(): void;
+  idle: (() => void) | undefined;
+};
+
 type Root = {
   tenant: string;
   /** Why admission failed, when the front has a more specific text than NOTHING_RAN. */
-  why?: string;
+  why: string | undefined;
   /** Where admission failed, for a test run's record. */
-  cause?: CallCause;
-  session?: Session;
-  sessionP?: Promise<Session | undefined>;
+  cause: CallCause | undefined;
+  session: Session | undefined;
+  sessionP: Promise<Session | undefined> | undefined;
   live: Set<string>;
   n: number;
   ended: boolean;
+  /** Unsettled frames in start order: a frame's end ends every later one, which can only be its descendants. */
+  frames: Frame[];
+  /** Compose imports still running that belong to frames already settled. */
+  orphans: number;
 };
 
+// Nothing here is optional: every start sets each field itself, so none is read from Object.prototype.
 type Req = {
   kind: FrameKind;
-  validate?: boolean;
+  validate: boolean;
   frame: Uint8Array;
   deadlineAt: number;
   /** Child time to reserve before the frame is sent, in ms. */
   needMs: number;
-  imports?: BridgeOptions["imports"];
-  onLog?: (e: LogEntry) => unknown;
-  signal?: AbortSignal;
-  correlationId?: string;
-  tree?: Tree;
+  imports: BridgeOptions["imports"];
+  onLog: ((e: LogEntry) => unknown) | undefined;
+  signal: AbortSignal | undefined;
+  correlationId: string | undefined;
+  tree: Tree | undefined;
   /** A validate or a compile with a tree: admitted on this tenant's d-marked slots, never joined to a tree. */
-  deploy?: { tenant: string };
+  deploy: { tenant: string } | undefined;
   runOpts: Obj;
+};
+
+/** What a test run's record learns while its call runs. As in Req, no field is optional. */
+type Seen = {
+  cause: CallCause | undefined;
+  cpuMs: number | undefined;
+  admitMs: number | undefined;
+  holdMs: number | undefined;
+  runMs: number | undefined;
+  child: ChildTiming | undefined;
+  end: ChildEnd | undefined;
+  refusal: RunRefusal | undefined;
 };
 
 export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
@@ -294,7 +329,22 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
     onEvent,
     diagnostics,
     tenantKey,
-  } = o;
+    slots: slotsIn,
+  } = readOptions(
+    o,
+    "executor",
+    "RpcTarget",
+    "externallyContained",
+    "uncontained",
+    "budget",
+    "freshIsolatePerCall",
+    "maxTicks",
+    "wasmMaxMemoryBytes",
+    "onEvent",
+    "diagnostics",
+    "tenantKey",
+    "slots",
+  );
   for (const [name, v] of [
     ["externallyContained", externallyContained],
     ["uncontained", uncontained],
@@ -328,7 +378,11 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       throw new TypeError(
         "createWorkerdDriver: budget must be false or { childSecondsPerDay, namespace }",
       );
-    const { childSecondsPerDay, namespace } = budget;
+    const { childSecondsPerDay, namespace } = readOptions(
+      budget,
+      "childSecondsPerDay",
+      "namespace",
+    );
     if (
       typeof childSecondsPerDay !== "number" ||
       !Number.isInteger(childSecondsPerDay) ||
@@ -350,7 +404,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
     budgetNs = namespace;
     figureMs = childSecondsPerDay * 1000;
   }
-  const slots: SlotCounts = checkSlots(o.slots);
+  const slots: SlotCounts = checkSlots(slotsIn);
   checkMaxTicks(maxTicks);
   if (onEvent !== undefined && typeof onEvent !== "function")
     throw new TypeError("createWorkerdDriver: onEvent must be a function");
@@ -398,18 +452,19 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
   const startFailed = (
     correlationId: string | undefined,
     classification: string,
-    extra: { fix?: string; message?: unknown } = {},
+    fix?: string,
+    message?: unknown,
   ) => {
     // The executor's text reaches a subscriber only as untrustedHead.
     const untrustedHead =
-      typeof extra.message === "string" ? escapeAndCut(extra.message).line.slice(1, -1) : undefined;
+      typeof message === "string" ? escapeAndCut(message).line.slice(1, -1) : undefined;
     emitter.emit({
       kind: "start-failed",
       slot: null,
       correlationId: correlationId ?? null,
       classification,
       security: false,
-      ...(extra.fix === undefined ? {} : { fix: extra.fix }),
+      ...(fix === undefined ? {} : { fix }),
       ...(untrustedHead === undefined ? {} : { untrustedHead }),
     });
   };
@@ -423,8 +478,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
   const budgetRefused = (reason: string, correlationId: string | undefined): string => {
     if (reason === "budget-spent" || reason === "budget-unreachable")
       startFailed(correlationId, reason);
-    else if (reason === "budget-wire-mismatch")
-      startFailed(correlationId, reason, { fix: BUDGET_WIRE_FIX });
+    else if (reason === "budget-wire-mismatch") startFailed(correlationId, reason, BUDGET_WIRE_FIX);
     return budgetText(reason);
   };
 
@@ -516,10 +570,12 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       if (a.status === "unavailable") {
         // The executor's text is untrusted, so only its reason field classifies a mismatch; the fix text is the front's.
         const wire = a.wireMismatch;
-        startFailed(correlationId, wire ? "wire-mismatch" : "executor-unavailable", {
-          message: a.message,
-          ...(wire ? { fix: `${WIRE_FIX}.` } : {}),
-        });
+        startFailed(
+          correlationId,
+          wire ? "wire-mismatch" : "executor-unavailable",
+          wire ? `${WIRE_FIX}.` : undefined,
+          a.message,
+        );
         fail(
           wire
             ? "admit-wire-mismatch"
@@ -586,10 +642,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
   }
 
   // What the executor said about a run, read as hostile input: only fixed vocabularies and bounded numbers are kept.
-  function readRun(
-    res: unknown,
-    seen: { cause?: CallCause; child?: ChildTiming; end?: ChildEnd; refusal?: RunRefusal },
-  ): void {
+  function readRun(res: unknown, seen: Seen): void {
     if (!isObj(res)) return;
     seen.child = readChild(own(res, "child"));
     if (own(res, "kind") !== "error") {
@@ -615,28 +668,43 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
     // A root never takes a live token.
     if (tree?.nested === true && root === undefined)
       return Promise.resolve(failed("unavailable", NOTHING_RAN));
+    // A settled frame's import still runs and may start frames: composition is serial, so such a frame is late, not
+    // its parent's next child. Refused before it reserves or sends anything.
+    if (tree?.nested === true && root !== undefined && root.orphans > 0)
+      return Promise.resolve(failed("unavailable", NOTHING_RAN));
     if (tree?.nested !== true && root !== undefined)
       return Promise.resolve(failed("host-error", "tree.token names a live tree"));
     if (root !== undefined && root.tenant !== tenant)
       return Promise.resolve(failed("host-error", "tree.tenant differs from the tree's root"));
     const owner = root === undefined;
-    const r: Root = root ?? { tenant, live: new Set(), n: 0, ended: false };
+    const r: Root = root ?? {
+      tenant,
+      why: undefined,
+      cause: undefined,
+      session: undefined,
+      sessionP: undefined,
+      live: new Set(),
+      n: 0,
+      ended: false,
+      frames: [],
+      orphans: 0,
+    };
     root = r;
     if (owner && tree !== undefined) roots.set(tree.token, r);
     const token = `f${++r.n}`;
     const t0 = performance.now();
     const since = (): number => Math.round(performance.now() - t0);
     // What a test run's record learns on the way; read at the call's end.
-    const seen: {
-      cause?: CallCause;
-      cpuMs?: number;
-      admitMs?: number;
-      holdMs?: number;
-      runMs?: number;
-      child?: ChildTiming;
-      end?: ChildEnd;
-      refusal?: RunRefusal;
-    } = {};
+    const seen: Seen = {
+      cause: undefined,
+      cpuMs: undefined,
+      admitMs: undefined,
+      holdMs: undefined,
+      runMs: undefined,
+      child: undefined,
+      end: undefined,
+      refusal: undefined,
+    };
 
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -648,6 +716,14 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
     // Reserved before admission, so a lease runs beside it; the frame is sent only once the time is held.
     const hold: Hold | undefined = ledger?.reserve(req.needMs, gone);
     let dispatched = false;
+    // Lazy on the bridge: a frame sent may have run and ends timeout; one never sent ends unavailable, nothing ran.
+    const rec: Frame = {
+      composes: 0,
+      stop: () => (dispatched ? bridge.expire() : void bridge.refuse(NOTHING_RAN)),
+      idle: undefined,
+    };
+    r.frames.push(rec);
+
     const cancelFrame = (t: string) => {
       const s = r.session;
       if (s && r.live.delete(t)) quietly(() => s.cancel(t));
@@ -680,10 +756,34 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
         resolveGone();
         // A frame never sent returns its hold whole. A sent one whose run has not answered is charged R: the front
         // cannot tell when the child ends, so the hold is never left outstanding.
-        if (dispatched) hold?.settle("rejected");
-        else hold?.release();
-        cancelFrame(token);
-        if (owner) endRoot();
+        try {
+          if (dispatched) hold?.settle("rejected");
+          else hold?.release();
+        } finally {
+          // In finally so a throw from the ledger cannot skip the end of the descendants or the orphan count.
+          cancelFrame(token);
+          // Every later unsettled frame descends from this one and ends inside this settle, last first, before this
+          // outcome is delivered, the root's included: a sent one ends timeout, one not yet sent unavailable, and each
+          // clears its timer and settles its hold. The owner's end then cancels each live frame and drops the session.
+          // Counted first, so nothing composed during the ends below is admitted.
+          r.orphans += rec.composes;
+          const at = r.frames.indexOf(rec);
+          if (at >= 0) {
+            const later = r.frames.slice(at + 1);
+            r.frames.splice(at, 1);
+            for (let i = later.length - 1; i >= 0; i--) later[i]?.stop();
+          }
+          if (owner) endRoot();
+        }
+      },
+      onCompose: (open) => {
+        if (open) {
+          rec.composes++;
+          return;
+        }
+        rec.composes--;
+        if (settled) r.orphans--;
+        if (rec.composes === 0) rec.idle?.();
       },
     });
     timer = setTimeout(
@@ -819,7 +919,16 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       }
     })();
 
-    return bridge.outcome;
+    if (owner) return bridge.outcome;
+    // A composed frame answers its caller only once its own compose import has returned, so the caller stays
+    // suspended while anything the frame started could still run.
+    return bridge.outcome.then(async (o) => {
+      while (rec.composes > 0)
+        await new Promise<void>((res) => {
+          rec.idle = res;
+        });
+      return o;
+    });
   }
 
   // The core passes a tree on every call, so a missing one is a host that bypassed it; a composed frame admitted as a
@@ -849,8 +958,26 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
     return run(async () => {
       if (closed) return gone_();
       if (!isObj(opts)) return bad("invoke needs an options object");
-      const { deadlineMs, onLog, signal, imports, heapBytes, correlationId, http } = opts;
-      const treeIn = opts.tree;
+      const {
+        deadlineMs,
+        onLog,
+        signal,
+        imports,
+        heapBytes,
+        correlationId,
+        http,
+        tree: treeIn,
+      } = readOptions(
+        opts,
+        "deadlineMs",
+        "onLog",
+        "signal",
+        "imports",
+        "heapBytes",
+        "correlationId",
+        "http",
+        "tree",
+      );
       const badOpts = checkCallOptions(input, deadlineMs, onLog, signal);
       if (badOpts) return badOpts;
       const tree = parseTree(treeIn);
@@ -871,6 +998,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       }
       return start({
         kind: "js",
+        validate: false,
         frame,
         deadlineAt: performance.now() + deadlineMs,
         needMs: need,
@@ -879,6 +1007,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
         signal,
         correlationId,
         tree,
+        deploy: undefined,
         runOpts: { maxTicks, heapBytes, log: onLog !== undefined },
       });
     });
@@ -899,9 +1028,12 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
         signal,
         correlationId,
         tree: treeIn,
-      } = isObj(opts)
-        ? opts
-        : ({} as { signal?: undefined; correlationId?: undefined; tree?: undefined });
+      } = readOptions(
+        isObj(opts) ? opts : ({} as NonNullable<typeof opts>),
+        "signal",
+        "correlationId",
+        "tree",
+      );
       const tree = parseTree(treeIn);
       if (tree === null) return bad("tree must be { token, tenant?, nested? }");
       const early = common(signal, correlationId);
@@ -918,10 +1050,13 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       return start({
         kind: "js",
         validate: true,
+        tree: undefined,
         deploy: deployOf(tree),
         frame,
         deadlineAt: performance.now() + VALIDATE_MS,
         needMs: VALIDATE_NEED,
+        imports: undefined,
+        onLog: undefined,
         signal,
         correlationId,
         runOpts: { maxTicks, log: false },
@@ -947,8 +1082,20 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
           expectedSha256,
           fuel,
           memoryBytes,
-        } = opts;
-        const treeIn = opts.tree;
+          tree: treeIn,
+        } = readOptions(
+          opts,
+          "deadlineMs",
+          "onLog",
+          "signal",
+          "imports",
+          "correlationId",
+          "http",
+          "expectedSha256",
+          "fuel",
+          "memoryBytes",
+          "tree",
+        );
         const badOpts = checkCallOptions(input, deadlineMs, onLog, signal);
         if (badOpts) return badOpts;
         const tree = parseTree(treeIn);
@@ -981,6 +1128,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
         }
         return start({
           kind: "wr",
+          validate: false,
           frame,
           deadlineAt: performance.now() + deadlineMs,
           needMs: need,
@@ -989,6 +1137,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
           signal,
           correlationId,
           tree,
+          deploy: undefined,
           runOpts: { log: onLog !== undefined },
         });
       }) as Promise<Outcome<Uint8Array>>;
@@ -997,7 +1146,12 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       return run(async () => {
         if (closed) return gone_();
         if (!isObj(opts)) return bad("compile needs an options object");
-        const { signal, correlationId, recompile, tree: treeIn } = opts;
+        const {
+          signal,
+          correlationId,
+          recompile,
+          tree: treeIn,
+        } = readOptions(opts, "signal", "correlationId", "recompile", "tree");
         const tree = parseTree(treeIn);
         if (tree === null) return bad("tree must be { token, tenant?, nested? }");
         const early = common(signal, correlationId);
@@ -1014,10 +1168,14 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
         }
         return start({
           kind: "cc",
+          validate: false,
+          tree: undefined,
           deploy: deployOf(tree),
           frame,
           deadlineAt: performance.now() + VALIDATE_MS,
           needMs: VALIDATE_NEED,
+          imports: undefined,
+          onLog: undefined,
           signal,
           correlationId,
           runOpts: { recompile: recompile === true },

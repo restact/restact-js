@@ -1,6 +1,7 @@
 import { type Deadline, RequestTimeout } from "./deadline.ts";
 import { framed, sha256Hex } from "./json.ts";
 import { problem } from "./problem.ts";
+import { retryAfterSeconds } from "./texts.ts";
 import type {
   IdempotencyOptions,
   LedgerCaps,
@@ -224,8 +225,8 @@ export async function claimKey(
       return {
         answer: problem(
           409,
-          "conflict",
-          {},
+          "request-in-flight",
+          { "retry-after": retryAfterSeconds(undefined) },
           { detail: "a request with this Idempotency-Key is still in flight" },
         ),
         replay: false,

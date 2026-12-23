@@ -4,15 +4,20 @@
 //
 // Bounds, by construction:
 //  - One shell at a time, and at most 2 processes alive at once: the shell and one short-lived utility (readlink and cat in the
-//    shell, od in the reporter). A test spawns once, or twice in sequence where it says so; no test loops over spawns.
+//    shell, od in the reporter); a bubblewrap run adds bwrap's own one or two. A test spawns at most three times, in
+//    sequence, except where a test loops over a short fixed list: nine at most (6c.N13's rows), still one at a time.
 //  - No allocation loop. The reporter prints its state and exits.
 //  - Every spawn has a 10 s timeout, its own process group, and a finally that sends SIGKILL to that group. The kill
 //    goes to a negative pid only after the pid is checked to be above 1.
 //  - Nothing is written outside the directory a test makes with mkdtemp under the OS temp directory, removed in
 //    after(). The reach attempts open package files to append and close them unwritten: each test builds a small fake
 //    package tree there and passes it as the root, so no attempt points at the repository, dist/ or gen/.
-//  - No test needs root, bubblewrap, a container, a second uid or a changed sysctl; those are todos in
-//    process-shell.test.ts. A test signals only a process it spawned: signal 0 to the test's own pid is the "host".
+//  - No test needs root, a container, a second uid or a changed sysctl; those are todos in process-shell.test.ts.
+//    The #608 mount-layout tests start /usr/bin/bwrap and run only with RESTACT_BWRAP=1 (see below). A test signals
+//    only a process it spawned: signal 0 to the test's own pid is the "host".
+//
+// The scope line for the #608 tests on a development machine, from packages/runner:
+//   RESTACT_BWRAP=1 systemd-run --user --scope -q --expand-environment=no -p TasksMax=512 -p MemorySwapMax=0 -p MemoryMax=2G -p RuntimeMaxSec=180 timeout -k 10 120 node --test --test-name-pattern='^#608 ' test/process-limit-shell.test.ts
 
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
@@ -41,7 +46,9 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { BWRAP } from "../src/process/bubblewrap.ts";
 import { type ShellInput, shellArgs, spawnArgv } from "../src/process/shell.ts";
+import { needBwrap, WSKIP } from "./process-bwrap-helpers.ts";
 import {
   byPair,
   can,
@@ -468,7 +475,7 @@ function assertStarted0(r: Run): void {
 }
 
 // Each mutates the arguments of a skip-mode run, indices as in the contract: 1 version, 2 mode, 3 data, 4 tasks,
-// 5 host pid, 6 namespace, 7 helper, 8 node, 9 root, 10 count, 11 the one file, 12 the separator.
+// 5 host pid, 6 namespace, 7 helper, 8 slot id (6c.N13), 9 node, 10 root, 11 count, 12 the one file, 13 the separator.
 const MALFORMED: readonly [string, (a: string[]) => string[], (boolean | readonly string[])?][] = [
   ["version 2", (a) => a.with(1, "2")],
   ["mode other", (a) => a.with(2, "other")],
@@ -486,42 +493,42 @@ const MALFORMED: readonly [string, (a: string[]) => string[], (boolean | readonl
   ["host pid 12x", (a) => a.with(5, "12x")],
   ["namespace net:[1]", (a) => a.with(6, "net:[1]")],
   ["helper x", (a) => a.with(7, "x")],
-  ["relative node", (a) => a.with(8, "usr/bin/node")],
-  ["relative root", (a) => a.with(9, "srv/pkg")],
-  ["count x", (a) => a.with(10, "x")],
-  ["a count that overruns", (a) => a.with(10, "3")],
-  ["a count that is short", (a) => a.with(10, "0")],
-  ["no separator", (a) => a.toSpliced(12, 1)],
-  ["a file outside the root", (a) => a.with(11, "/elsewhere/x")],
+  ["relative node", (a) => a.with(9, "usr/bin/node")],
+  ["relative root", (a) => a.with(10, "srv/pkg")],
+  ["count x", (a) => a.with(11, "x")],
+  ["a count that overruns", (a) => a.with(11, "3")],
+  ["a count that is short", (a) => a.with(11, "0")],
+  ["no separator", (a) => a.toSpliced(13, 1)],
+  ["a file outside the root", (a) => a.with(12, "/elsewhere/x")],
   // The third element is true to drop the child's argv, so that the separator is last, or the child's argv to use.
   ["nothing after the separator", (a) => a, true],
   ["a child whose first word holds =", (a) => a, ["/usr/bin/a=b", "x"]],
   ["a child whose first word is not absolute", (a) => a, ["sh", REPORTER]],
-  ["a package file with a . component", (a) => a.with(11, SKIP_ROOT + "/./package.json")],
-  ["a package file with a .. component", (a) => a.with(11, SKIP_ROOT + "/dist/../package.json")],
-  ["a package file that ends in ..", (a) => a.with(11, SKIP_ROOT + "/dist/..")],
-  ["a package file that ends in .", (a) => a.with(11, SKIP_ROOT + "/dist/.")],
-  ["a package file with a newline", (a) => a.with(11, SKIP_ROOT + "/a\nb")],
+  ["a package file with a . component", (a) => a.with(12, SKIP_ROOT + "/./package.json")],
+  ["a package file with a .. component", (a) => a.with(12, SKIP_ROOT + "/dist/../package.json")],
+  ["a package file that ends in ..", (a) => a.with(12, SKIP_ROOT + "/dist/..")],
+  ["a package file that ends in .", (a) => a.with(12, SKIP_ROOT + "/dist/.")],
+  ["a package file with a newline", (a) => a.with(12, SKIP_ROOT + "/a\nb")],
   // Reach mode needs a file to test: zero files would pass every package check with nothing read.
-  ["reach mode with no package file", (a) => a.with(2, "reach").with(10, "0").toSpliced(11, 1)],
-  ["Node with a .. component in reach mode", (a) => a.with(2, "reach").with(8, "/usr/../bin/node")],
-  ["Node that ends in . in reach mode", (a) => a.with(2, "reach").with(8, "/usr/bin/.")],
+  ["reach mode with no package file", (a) => a.with(2, "reach").with(11, "0").toSpliced(12, 1)],
+  ["Node with a .. component in reach mode", (a) => a.with(2, "reach").with(9, "/usr/../bin/node")],
+  ["Node that ends in . in reach mode", (a) => a.with(2, "reach").with(9, "/usr/bin/.")],
   // A root with a dot component also makes every file under it carry one, so the file check refuses it too.
   [
     "a root with a . component in reach mode",
-    (a) => a.with(2, "reach").with(9, "/srv/./pkg").with(11, "/srv/./pkg/package.json"),
+    (a) => a.with(2, "reach").with(10, "/srv/./pkg").with(12, "/srv/./pkg/package.json"),
   ],
   [
     "a root that ends in .. in reach mode",
-    (a) => a.with(2, "reach").with(9, "/srv/pkg/..").with(11, "/srv/pkg/../package.json"),
+    (a) => a.with(2, "reach").with(10, "/srv/pkg/..").with(12, "/srv/pkg/../package.json"),
   ],
   [
     "a root with a space in reach mode",
-    (a) => a.with(2, "reach").with(9, "/srv/my pkg").with(11, "/srv/my pkg/package.json"),
+    (a) => a.with(2, "reach").with(10, "/srv/my pkg").with(12, "/srv/my pkg/package.json"),
   ],
   [
     "a root with a backslash in reach mode",
-    (a) => a.with(2, "reach").with(9, "/srv/my\\pkg").with(11, "/srv/my\\pkg/package.json"),
+    (a) => a.with(2, "reach").with(10, "/srv/my\\pkg").with(12, "/srv/my\\pkg/package.json"),
   ],
 ];
 for (const [name, mutate, noChild] of MALFORMED) {
@@ -920,13 +927,259 @@ test(
   },
 );
 
+// ---- 6c.N10 to 6c.N13: the slot's ids (#557) ----
+// Under the uid preset the host passes the slot's id, and the shell ends at once with the one refusal uid-slot-ids when
+// any of the eight ids of its own /proc/self/status differs. These run as the test's own uid, with no setpriv: the "slot id"
+// is the test's uid (a pass) or that uid + 1 (the refusal setpriv's name-first lookup would cause).
+const NOT_ROOT = UID >= 1 ? LINUX : "a slot id is from 1: the test's uid is 0";
+const IDS_OPTS = { skip: NOT_ROOT, timeout: 30_000 };
+
+// The four ids of a Uid: or Gid: line of this process, as the shell reads and writes them: comma-joined.
+function ownIds(key: "Uid" | "Gid"): string {
+  const l = readFileSync("/proc/self/status", "utf8")
+    .split("\n")
+    .find((x) => x.startsWith(key + ":"));
+  assert.ok(l, "the test's own " + key + ": line");
+  return l.split(/\s+/).slice(1, 5).join(",");
+}
+
+const idsLine = (want: number, uid: string, gid: string): string =>
+  "restact-limit/1 refuse uid-slot-ids want=" + String(want) + " uid=" + uid + " gid=" + gid;
+
+// A run the shell ended at the id check: exactly the refusal and the end line, no reach line before it, no child.
+function assertIdsRefused(r: Run, want: string): void {
+  assert.equal(r.timedOut, false, "timed out");
+  assert.equal(r.code, 3, r.stderr);
+  assert.equal(r.stdout, "");
+  assert.deepEqual(shellLines(r.stderr), [want, "restact-limit/1 end 1"]);
+  assert.equal(reporterState(r.stderr).any, false, "the child never started");
+}
+
+for (const mode of ["reach", "skip"] as const) {
+  test(
+    "6c.N10 B1 slot id = the test's uid, " +
+      mode +
+      " mode: refuses only if one of the eight ids differs, and then names it",
+    IDS_OPTS,
+    async () => {
+      const uid = ownIds("Uid");
+      const gid = ownIds("Gid");
+      const same = [...uid.split(","), ...gid.split(",")].every((x) => x === String(UID));
+      const tree = makeTree();
+      const input =
+        mode === "reach" ? reachInput(tree, { slotId: UID }) : skipInput({ slotId: UID });
+      // The input reached the shell's argument list: without this a shell that is never told an id passes the same-ids half.
+      assert.equal(shellArgs(input)[8], String(UID), "the slot id is the 9th argument");
+      const r = await run(argvFor(["/bin/sh"], [], input, CHILD));
+      if (same) {
+        if (mode === "skip") assertStarted(r);
+        else {
+          assert.equal(r.code, 3, r.stderr);
+          const lines = shellLines(r.stderr);
+          assert.equal(
+            lines.some((l) => l.includes(" refuse uid-slot-ids")),
+            false,
+            "the ids are the slot's: " + r.stderr,
+          );
+          assert.ok(lines.length > 2, "the reach test ran after the id check: " + r.stderr);
+        }
+      } else {
+        assertIdsRefused(r, idsLine(UID, uid, gid));
+      }
+    },
+  );
+
+  test(
+    "6c.N11 B1 slot id = the test's uid + 1, " +
+      mode +
+      " mode: the refusal, end 1, exit 3, no reach line, no child",
+    IDS_OPTS,
+    async () => {
+      const want = UID + 1;
+      const tree = makeTree();
+      const input =
+        mode === "reach" ? reachInput(tree, { slotId: want }) : skipInput({ slotId: want });
+      assert.equal(shellArgs(input)[8], String(want), "the slot id is the 9th argument");
+      const r = await run(argvFor(["/bin/sh"], [], input, CHILD));
+      assertIdsRefused(r, idsLine(want, ownIds("Uid"), ownIds("Gid")));
+    },
+  );
+
+  test(
+    "6c.N12 B1 a read that fails, " + mode + " mode: both ids are unreadable and the shell refuses",
+    IDS_OPTS,
+    async () => {
+      const tree = makeTree();
+      const input =
+        mode === "reach" ? reachInput(tree, { slotId: UID }) : skipInput({ slotId: UID });
+      assert.equal(shellArgs(input)[8], String(UID), "the slot id is the 9th argument");
+      const r = await run(spawnArgv([], shimmed("read() { return 1; }"), shellArgs(input), CHILD));
+      assertIdsRefused(
+        r,
+        "restact-limit/1 refuse uid-slot-ids want=" +
+          String(UID) +
+          " uid=unreadable gid=unreadable",
+      );
+    },
+  );
+}
+
+test(
+  "6c.N13 B1 a slot id that is not - or a decimal from 1 with no sign and no leading zero is usage bad-slot-id, exit 2",
+  OPTS,
+  async () => {
+    // One shell a row, nine rows; the id is the ninth argument, so a shell that reads Node there refuses another word.
+    const base = [...shellArgs(skipInput({ slotId: 2001 }))];
+    assert.equal(base[8], "2001", "the slot id is the 9th argument");
+    // The last three pin the upper bound: 2^32 - 1 is no id, and 10 digits above it or 11 digits are not ids either.
+    for (const bad of [
+      "0",
+      "01",
+      "-1",
+      "x",
+      "",
+      "1234567890123",
+      "4294967295",
+      "9999999999",
+      "99999999999",
+    ]) {
+      const r = await run(["/bin/sh", "-c", script(), ...base.with(8, bad), ...CHILD]);
+      assert.equal(r.timedOut, false, JSON.stringify(bad));
+      assert.deepEqual(
+        shellLines(r.stderr),
+        ["restact-limit/1 usage bad-slot-id"],
+        JSON.stringify(bad),
+      );
+      assert.equal(r.code, 2, JSON.stringify(bad));
+      assert.equal(reporterState(r.stderr).any, false, "the child never started");
+    }
+  },
+);
+
+test(
+  "6c.N13 B1 the largest id, 4294967294, passes the argument checks and is refused only for the ids this process has",
+  OPTS,
+  async () => {
+    const base = [...shellArgs(skipInput({ slotId: 2001 }))];
+    const r = await run(["/bin/sh", "-c", script(), ...base.with(8, "4294967294"), ...CHILD]);
+    assertIdsRefused(r, idsLine(4294967294, ownIds("Uid"), ownIds("Gid")));
+  },
+);
+
+test(
+  "6c.N13 B1 a list of ten arguments is too few, and - for the slot id still starts",
+  OPTS,
+  async () => {
+    const base = [...shellArgs(skipInput({ slotId: 2001 }))];
+    // $0 and the first ten words: through the root, before the count.
+    const r = await run(["/bin/sh", "-c", script(), ...base.slice(0, 11)]);
+    assert.deepEqual(shellLines(r.stderr), ["restact-limit/1 usage too-few-arguments"]);
+    assert.equal(r.code, 2);
+    // The sentinel the bubblewrap preset and an operator's argv pass checks nothing.
+    assertStarted(await run(["/bin/sh", "-c", script(), ...base.with(8, "-"), ...CHILD]));
+  },
+);
+
+// 6c.N18: a read shim that serves a made-up /proc/self/status, so that every one of the eight ids is shown to be
+// compared and a line that cannot be read is shown to be unreadable. The real ids cannot be varied one at a time without
+// setpriv. The shim sets the loop's variables itself (the loop is `read -r ik i1 i2 i3 i4 _`) and ends after the last line.
+function statusShim(lines: readonly string[]): string {
+  const NL = "\n";
+  return [
+    "FS_REST='" + lines.map((l) => l + NL).join("") + "'",
+    "read() {",
+    '  [ -n "$FS_REST" ] || return 1',
+    '  fs_l=${FS_REST%%"' + NL + '"*}',
+    '  FS_REST=${FS_REST#*"' + NL + '"}',
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the text is shell, and its parameter expansion is meant
+    '  ik=${fs_l%% *}; fs_l=${fs_l#"$ik"}; fs_l=${fs_l# }',
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the text is shell, and its parameter expansion is meant
+    '  i1=${fs_l%% *}; fs_l=${fs_l#"$i1"}; fs_l=${fs_l# }',
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the text is shell, and its parameter expansion is meant
+    '  i2=${fs_l%% *}; fs_l=${fs_l#"$i2"}; fs_l=${fs_l# }',
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the text is shell, and its parameter expansion is meant
+    '  i3=${fs_l%% *}; fs_l=${fs_l#"$i3"}; fs_l=${fs_l# }',
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the text is shell, and its parameter expansion is meant
+    "  i4=${fs_l%% *}",
+    "  return 0",
+    "}",
+  ].join("\n");
+}
+
+for (const mode of ["reach", "skip"] as const) {
+  test(
+    "6c.N18 B1 a served status, " +
+      mode +
+      " mode: each of the eight ids and each unreadable shape is judged",
+    IDS_OPTS,
+    async () => {
+      const s = String(UID);
+      const d = String(UID + 1);
+      const same = [s, s, s, s].join(" ");
+      const rows: { name: string; lines: string[]; uid: string; gid: string }[] = [
+        {
+          name: "saved uid alone differs",
+          lines: ["Uid: " + s + " " + s + " " + d + " " + s, "Gid: " + same],
+          uid: [s, s, d, s].join(","),
+          gid: [s, s, s, s].join(","),
+        },
+        {
+          name: "fs gid alone differs",
+          lines: ["Uid: " + same, "Gid: " + s + " " + s + " " + s + " " + d],
+          uid: [s, s, s, s].join(","),
+          gid: [s, s, s, d].join(","),
+        },
+        {
+          name: "a Gid line of three fields",
+          lines: ["Uid: " + same, "Gid: " + s + " " + s + " " + s],
+          uid: [s, s, s, s].join(","),
+          gid: "unreadable",
+        },
+        {
+          name: "no Gid line",
+          lines: ["Uid: " + same],
+          uid: [s, s, s, s].join(","),
+          gid: "unreadable",
+        },
+      ];
+      for (const row of rows) {
+        const tree = makeTree();
+        const input =
+          mode === "reach" ? reachInput(tree, { slotId: UID }) : skipInput({ slotId: UID });
+        const r = await run(spawnArgv([], shimmed(statusShim(row.lines)), shellArgs(input), CHILD));
+        assertIdsRefused(
+          r,
+          "restact-limit/1 refuse uid-slot-ids want=" + s + " uid=" + row.uid + " gid=" + row.gid,
+        );
+      }
+      // The control: the same shim with all eight equal does not refuse, so the rows above are the ids and not the shim.
+      // The shim ends after those two lines, so later steps' reads fail: only the absence of this refusal is asserted.
+      if (mode === "skip") {
+        const r = await run(
+          spawnArgv(
+            [],
+            shimmed(statusShim(["Uid: " + same, "Gid: " + same])),
+            shellArgs(skipInput({ slotId: UID })),
+            CHILD,
+          ),
+        );
+        assert.equal(r.timedOut, false, "timed out");
+        assert.equal(
+          shellLines(r.stderr).some((l) => l.includes(" refuse uid-slot-ids")),
+          false,
+          "eight equal ids pass the check: " + r.stderr,
+        );
+      }
+    },
+  );
+}
+
 // ---- Shims: text put in front of the script's first step, never a change to limit.sh ----
 // A function named after a utility the script calls makes that call fail or lie. The text goes before the line that
 // opens step 1, so that a script that unsets inherited functions at its top does not remove it; the test asserts that
 // the line is there, so a change to it breaks the tests here and not their meaning.
 const STEP1 = "# ---- Step 1: the arguments ----";
-function shimmed(shim: string): string {
-  const s = script();
+function shimmed(shim: string, s = script()): string {
   assert.equal(s.split(STEP1).length - 1, 1, "limit.sh has the line the shims go before, once");
   return s.replace(STEP1, () => shim + "\n" + STEP1);
 }
@@ -1322,3 +1575,555 @@ test("6a.L24 every spec entry whose flip is 6a has a live test in this file", ()
     live.sort(),
   );
 });
+
+// ---- #608: the reach test's cost, and guards on what a cheaper walk and mount scan must keep ----
+
+// A tree as makeTree's, with package files of the test's choosing; decoys are beside them and in no list.
+function namedTree(names: readonly string[], decoys: readonly string[] = []): Tree {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "restact-shell-names-")));
+  bases.push(base);
+  const root = join(base, "pkg");
+  for (const n of [...names, ...decoys]) {
+    mkdirSync(dirname(join(root, n)), { recursive: true });
+    writeFileSync(join(root, n), "// fake\n", { mode: 0o644 });
+  }
+  const node = join(base, "bin", "node");
+  mkdirSync(dirname(node));
+  writeFileSync(node, "// not run\n", { mode: 0o755 });
+  return { base, root, node, files: names.map((n) => join(root, n)) };
+}
+
+// The paths of the refuse lines of one id, in the order the shell wrote them.
+const refusedPaths = (stderr: string, id: string): string[] => {
+  const head = "restact-limit/1 refuse " + id + " path=";
+  return shellLines(stderr)
+    .filter((l) => l.startsWith(head))
+    .map((l) => l.slice(head.length));
+};
+
+// Counts the passes over mountinfo: each full read of it ends with exactly one failing `read`, whatever variables the
+// script reads into and however many mounts the host has.
+const passShim = (log: string): string =>
+  [
+    "read() {",
+    '  command read "$@" && return 0',
+    '  if [ /proc/self/fd/0 -ef /proc/self/mountinfo ]; then printf "pass\\n" >>"' + log + '"; fi',
+    "  return 1",
+    "}",
+  ].join("\n");
+
+// Names a glob or a split on white space would change: each decoy is what one of them would match.
+const AWKWARD = [
+  "-n",
+  " lead.js",
+  "trail.js ",
+  "a b.js",
+  "t\tb.js",
+  "*",
+  "?",
+  "[ab]",
+  "a\\b.js",
+  "d *[x]/f.js",
+];
+const DECOYS = ["a", "b", "q", "ab.js", "d yx/f.js"];
+
+for (const sh of SHELLS) {
+  test(
+    "#608 under " +
+      sh.label +
+      ": the mount table is read no more often for 30 owned files than for 3",
+    REACH,
+    async () => {
+      const passes = async (n: number): Promise<number> => {
+        const t = namedTree(Array.from({ length: n }, (_, i) => "f" + String(i) + ".js"));
+        const log = join(t.base, "passes");
+        const r = await run([
+          ...sh.cmd,
+          "-c",
+          shimmed(passShim(log)),
+          ...shellArgs(reachInput(t)),
+          ...CHILD,
+        ]);
+        assert.equal(r.timedOut, false, "timed out");
+        const owned = refusedPaths(r.stderr, "owned-mount");
+        for (const f of t.files) assert.ok(owned.includes(f), "the ownership test reached " + f);
+        const count = readFileSync(log, "utf8").split("\n").filter(Boolean).length;
+        assert.ok(count > 0, "the shim saw the mount table being read");
+        return count;
+      };
+      const few = await passes(3);
+      const many = await passes(30);
+      assert.equal(many, few, "all the files are on one mount, so one scan answers for them");
+    },
+  );
+
+  test(
+    "#608 under " +
+      sh.label +
+      ": walking a long file list costs little more CPU than reading it as arguments",
+    REACH,
+    async (t) => {
+      const base = scratchDir();
+      const root = join(base, "pkg");
+      // 100 names of about 3,000 bytes, none of which exists: the shell walks the list once, for package-read, and
+      // ends. The same list without its separator ends in the argument loop, before any walk, and is the baseline,
+      // so no figure depends on how fast or how busy the host is.
+      const long = Array.from({ length: 15 }, () => "x".repeat(200)).join("/");
+      const files = Array.from({ length: 100 }, (_, i) => join(root, long, String(i)));
+      const args = shellArgs(reachInput({ base, root, node: join(base, "node"), files }));
+      const sep = args.indexOf("--");
+      assert.ok(sep > 0, "the arguments have a separator");
+      const times = join(base, "times");
+      const text = shimmed("trap 'times >\"" + times + "\"' EXIT");
+      const cpu = async (argv: readonly string[], last: string): Promise<number> => {
+        let least = Number.POSITIVE_INFINITY;
+        for (let i = 0; i < 3; i++) {
+          rmSync(times, { force: true });
+          const r = await run([...sh.cmd, "-c", text, ...argv, ...CHILD]);
+          assert.equal(r.timedOut, false, "timed out");
+          assert.equal(shellLines(r.stderr).at(-1), last);
+          // The first line of `times` is the shell's own user and system time.
+          const own = (readFileSync(times, "utf8").split("\n")[0] ?? "").matchAll(
+            /(\d+)m([\d.]+)s/g,
+          );
+          const s = [...own].reduce((sum, m) => sum + Number(m[1]) * 60 + Number(m[2]), 0);
+          least = Math.min(least, s);
+        }
+        return least;
+      };
+      const parse = await cpu(args.with(sep, "x"), "restact-limit/1 usage no-separator");
+      const walked = await cpu(args, "restact-limit/1 end " + String(files.length));
+      t.diagnostic("CPU seconds: arguments " + String(parse) + ", with the walk " + String(walked));
+      // dash and busybox count `times` in ticks of 10 ms, and a fast host's argument loop can read none or one: two
+      // ticks are the floor.
+      const baseline = Math.max(parse, 0.02);
+      assert.ok(
+        walked < 6 * baseline,
+        "one walk of the list costs " +
+          (walked / baseline).toFixed(1) +
+          " times the argument loop, or two ticks",
+      );
+    },
+  );
+
+  test(
+    "#608 under " +
+      sh.label +
+      ": awkward package file names are each visited once and never expanded",
+    REACH,
+    async () => {
+      const t = namedTree(AWKWARD, DECOYS);
+      // Two files that do not open to append, so that a shifted or repeated file index shows.
+      for (const i of [1, 6]) chmodSync(t.files[i] as string, 0o444);
+      const r = await run(argvFor(sh.cmd, [], reachInput(t), CHILD));
+      const want = expected(t, { nnp: status("NoNewPrivs") === "0", host: process.pid });
+      // busybox is refused as the limit shell; the rest of its list is the same.
+      if (sh.label === "busybox sh") want.push(["limit-shell", realpathSync(BUSYBOX)]);
+      if (sh.label === "/bin/sh" && basename(realpathSync("/bin/sh")) === "busybox")
+        want.push(["limit-shell", realpathSync("/bin/sh")]);
+      assertRefused(r, want.sort(byPair));
+    },
+  );
+
+  test(
+    "#608 under " + sh.label + ": package-read names each unreadable file by its own index",
+    REACH,
+    async () => {
+      const t = namedTree(AWKWARD, DECOYS);
+      for (const i of [0, 5, 9]) rmSync(t.files[i] as string);
+      const r = await run(argvFor(sh.cmd, [], reachInput(t), CHILD));
+      assert.equal(r.timedOut, false, "timed out");
+      assert.deepEqual(shellLines(r.stderr), [
+        "restact-limit/1 refuse package-read file=0",
+        "restact-limit/1 refuse package-read file=5",
+        "restact-limit/1 refuse package-read file=9",
+        "restact-limit/1 end 3",
+      ]);
+      assert.equal(r.code, 3, r.stderr);
+    },
+  );
+
+  test(
+    "#608 under " +
+      sh.label +
+      ": every owned path on a refused mount has one owned-mount line, files then directories",
+    REACH,
+    async () => {
+      const t = namedTree(["b/two.js", "a/deep/one.js", "a/three.js", "b/four.js"]);
+      const r = await run(argvFor(sh.cmd, [], reachInput(t), CHILD));
+      assert.equal(r.timedOut, false, "timed out");
+      // The shell's list of directories: from each file up to /, then the root's and Node's chains, each once.
+      const dirs: string[] = [];
+      const chain = (p: string): void => {
+        for (let d = p; !dirs.includes(d); d = dirname(d)) dirs.push(d);
+      };
+      for (const f of t.files) chain(dirname(f));
+      chain(t.root);
+      chain(t.node);
+      const owned = (p: string): boolean => statSync(p).uid === UID;
+      assert.deepEqual(refusedPaths(r.stderr, "owned-mount"), [...t.files, ...dirs].filter(owned));
+    },
+  );
+}
+
+test(
+  "#608 a mount table that cannot be read: mountinfo-read and root-mount refuse",
+  REACH,
+  async () => {
+    const shim =
+      'read() { [ /proc/self/fd/0 -ef /proc/self/mountinfo ] && return 1; command read "$@"; }';
+    const r = await run(spawnArgv([], shimmed(shim), shellArgs(reachInput(makeTree())), CHILD));
+    assert.equal(r.code, 3, r.stderr);
+    assert.deepEqual(shellLines(r.stderr), [
+      "restact-limit/1 refuse mountinfo-read path=/proc/self/mountinfo",
+      "restact-limit/1 refuse root-mount path=/",
+      "restact-limit/1 end 2",
+    ]);
+  },
+);
+
+// The mount layouts below are bubblewrap's (RESTACT_BWRAP=1, set by CI's ci and test-node24 jobs): CI refuses
+// `unshare -Urm`. Each run is one bwrap and the limit shell in run()'s own process group, with its 10 s timeout.
+const BW = { skip: WSKIP || notRoot, timeout: 30_000 };
+
+// Runs argv under bwrap. --file reads its content from a descriptor and closes it, so each gets its own, empty.
+async function inBwrap(mounts: readonly string[], argv: readonly string[]): Promise<Run> {
+  needBwrap();
+  const r = await run([
+    "/bin/sh",
+    "-c",
+    'exec "$@" 3</dev/null 4</dev/null 5</dev/null 6</dev/null 7</dev/null',
+    "x",
+    BWRAP,
+    "--die-with-parent",
+    ...mounts,
+    "--",
+    ...argv,
+  ]);
+  assert.equal(r.timedOut, false, "timed out");
+  return r;
+}
+
+const newFiles = (paths: readonly string[]): string[] => {
+  assert.ok(paths.length <= 5, "one descriptor from 3 to 7 per new file");
+  return paths.flatMap((p, i) => ["--file", String(3 + i), p]);
+};
+
+// Owned files on three mounts: ro (a read-only tmpfs, which passes), rw (a writable tmpfs) and twin (a read-only bind
+// of a directory on the host's device, which the bind of / still lists writable). The last two are refused.
+function threeMounts(names: readonly string[]): { t: Tree; files: string[]; mounts: string[] } {
+  const t = namedTree(["package.json", ...names.filter((n) => n.startsWith("twin/"))]);
+  for (const d of ["ro", "rw", "twin"]) mkdirSync(join(t.root, d), { recursive: true });
+  const at = (p: string): string => join(t.root, p);
+  const inside = (d: string): string[] => names.filter((n) => n.startsWith(d)).map(at);
+  const mounts = [
+    ...["--dev-bind", "/", "/", "--tmpfs", at("ro"), "--tmpfs", at("rw")],
+    ...newFiles([...inside("ro/"), ...inside("rw/")]),
+    ...["--remount-ro", at("ro"), "--bind", at("twin"), at("twin"), "--remount-ro", at("twin")],
+  ];
+  return { t, files: names.map(at), mounts };
+}
+
+async function onMounts(
+  sh: readonly string[],
+  names: readonly string[],
+  shim: (root: string, t: Tree) => string = () => "",
+  text: (t: Tree) => string = () => script(),
+): Promise<{ owned: string[]; root: string; stderr: string }> {
+  const { t, files, mounts } = threeMounts(names);
+  const r = await inBwrap(mounts, [
+    ...sh,
+    "-c",
+    shimmed(shim(t.root, t), text(t)),
+    ...shellArgs(reachInput(t, { packageFiles: files })),
+    ...CHILD,
+  ]);
+  assert.equal(r.code, 3, r.stderr);
+  assert.deepEqual(refusedPaths(r.stderr, "mountinfo-read"), [], r.stderr);
+  // The files' own lines: the directories above the mounts are on the writable host file system.
+  const owned = refusedPaths(r.stderr, "owned-mount")
+    .filter((p) => files.includes(p))
+    .map((p) => p.slice(t.root.length + 1));
+  return { owned, root: t.root, stderr: r.stderr };
+}
+
+const ORDERS = [
+  { name: "the passing mount first", files: ["ro/1", "ro/2", "rw/1", "rw/2", "twin/1", "ro/3"] },
+  { name: "a refused mount first", files: ["rw/1", "ro/1", "twin/1", "ro/2", "rw/2", "ro/3"] },
+];
+
+for (const sh of SHELLS) {
+  for (const order of ORDERS) {
+    test(
+      "#608 under " + sh.label + ", " + order.name + ": each owned file is judged by its own mount",
+      BW,
+      async () => {
+        const r = await onMounts(sh.cmd, order.files);
+        assert.deepEqual(
+          r.owned,
+          order.files.filter((f) => !f.startsWith("ro/")),
+          r.stderr,
+        );
+      },
+    );
+  }
+
+  test(
+    "#608 under " +
+      sh.label +
+      ": a mount id that cannot be read refuses that file, after one that passed",
+    BW,
+    async () => {
+      // Fails the read of the descriptor's fdinfo while descriptor 3 is open on ro/2 alone.
+      const r = await onMounts(sh.cmd, ["ro/1", "ro/2", "ro/3"], (root) =>
+        [
+          "read() {",
+          '  [ /proc/self/fd/3 -ef "' + root + '/ro/2" ] && return 1',
+          '  command read "$@"',
+          "}",
+        ].join("\n"),
+      );
+      assert.deepEqual(r.owned, ["ro/2"], r.stderr);
+    },
+  );
+
+  test(
+    "#608 under " +
+      sh.label +
+      ": a mount table that stops reading before the ownership test refuses every owned file",
+    BW,
+    async () => {
+      // The controls read the table; from the first mount id taken of a package file on, it reads as nothing.
+      const r = await onMounts(sh.cmd, ["ro/1", "ro/2", "ro/3"], (root) =>
+        [
+          "lost=",
+          "read() {",
+          '  if [ /proc/self/fd/3 -ef "' + root + '/ro/1" ]; then lost=1; fi',
+          '  [ -n "$lost" ] && [ /proc/self/fd/0 -ef /proc/self/mountinfo ] && return 1',
+          '  command read "$@"',
+          "}",
+        ].join("\n"),
+      );
+      assert.deepEqual(r.owned, ["ro/1", "ro/2", "ro/3"], r.stderr);
+    },
+  );
+}
+
+// ---- #608: a second pass over the mount table that fails must not pass a path (security review) ----
+
+const MOUNTINFO = "/proc/self/mountinfo";
+
+// Counts the passes over the mount table from the ownership test's first mount id on, so the control scans before it
+// are left alone. `end` runs when a pass ends; `fail` picks the passes whose reads return nothing. Descriptor 9 keeps
+// the report: the script's own stderr is /dev/null while it reads.
+const ownedPasses = (o: { first: string; table?: string; fail?: string; end?: string }): string =>
+  [
+    "exec 9>&2",
+    "pass=",
+    "read() {",
+    '  [ -z "$pass" ] && [ /proc/self/fd/3 -ef "' + o.first + '" ] && pass=1',
+    '  if [ -n "$pass" ] && [ /proc/self/fd/0 -ef "' + (o.table ?? MOUNTINFO) + '" ]; then',
+    "    if " +
+      (o.fail ?? "false") +
+      '; then echo "lost pass $pass" >&9; else command read "$@" && return 0; fi',
+    "    " + (o.end ?? ":"),
+    "    pass=$((pass + 1))",
+    "    return 1",
+    "  fi",
+    '  command read "$@"',
+    "}",
+  ].join("\n");
+
+const LOST = [
+  { name: "every second pass", fail: "[ $((pass % 2)) -eq 0 ]" },
+  { name: "only the first owned scan's second pass", fail: '[ "$pass" -eq 2 ]' },
+];
+
+// The whole host read-only, so that nothing but the ownership test can refuse the fake package: with `twin`, a writable
+// mount of the same device is listed beside it.
+async function onReadOnlyHost(
+  sh: readonly string[],
+  twin: boolean,
+  shim: (t: Tree) => string = () => "",
+): Promise<{ r: Run; owned: string[] }> {
+  const t = namedTree(["package.json", "dist/child.js"]);
+  const spare = join(t.base, "spare");
+  mkdirSync(spare);
+  const mounts = [
+    ...["--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev", "--dev-bind", "/proc", "/proc"],
+    ...(twin ? ["--bind", spare, spare] : []),
+  ];
+  const r = await inBwrap(mounts, [
+    ...sh,
+    "-c",
+    shimmed(shim(t)),
+    ...shellArgs(reachInput(t, { hostPidNamespace: "pid:[1]" })),
+    ...CHILD,
+  ]);
+  const dirs: string[] = [];
+  const chain = (p: string): void => {
+    for (let d = p; !dirs.includes(d); d = dirname(d)) dirs.push(d);
+  };
+  for (const f of t.files) chain(dirname(f));
+  chain(t.root);
+  chain(t.node);
+  return { r, owned: [...t.files, ...dirs].filter((p) => statSync(p).uid === UID) };
+}
+
+// busybox is refused as the limit shell, so no child starts under it whatever the mounts are.
+for (const sh of SHELLS.filter((s) => s.label !== "busybox sh")) {
+  test(
+    "#608 under " +
+      sh.label +
+      ": on a read-only host the child starts only with no writable twin mount",
+    BW,
+    async () => {
+      const alone = await onReadOnlyHost(sh.cmd, false);
+      assertStarted(alone.r);
+      const twin = await onReadOnlyHost(sh.cmd, true);
+      assert.equal(twin.r.code, 3, twin.r.stderr);
+      assert.deepEqual(refusedPaths(twin.r.stderr, "owned-mount"), twin.owned, twin.r.stderr);
+    },
+  );
+
+  for (const lost of LOST) {
+    test(
+      "#608 under " +
+        sh.label +
+        ": " +
+        lost.name +
+        " reading nothing on a read-only host refuses every owned path",
+      BW,
+      async () => {
+        const { r, owned } = await onReadOnlyHost(sh.cmd, true, (t) =>
+          ownedPasses({ first: t.files[0] as string, fail: lost.fail }),
+        );
+        assert.match(r.stderr, /^lost pass 2$/m, "the shim cut a second pass");
+        assert.equal(reporterState(r.stderr).any, false, "the child never started: " + r.stderr);
+        assert.equal(r.code, 3, r.stderr);
+        assert.deepEqual(refusedPaths(r.stderr, "owned-mount"), owned, r.stderr);
+      },
+    );
+  }
+}
+
+for (const sh of SHELLS) {
+  for (const lost of LOST) {
+    test(
+      "#608 under " +
+        sh.label +
+        ": " +
+        lost.name +
+        " reading nothing refuses files on a twin mount",
+      BW,
+      async () => {
+        const files = ["twin/1", "twin/2"];
+        const r = await onMounts(sh.cmd, files, (root) =>
+          ownedPasses({ first: join(root, "twin/1"), fail: lost.fail }),
+        );
+        assert.match(r.stderr, /^lost pass 2$/m, "the shim cut a second pass");
+        assert.deepEqual(r.owned, files, r.stderr);
+      },
+    );
+  }
+
+  // The script reads a copy of the sandbox's table, which the shim changes between the two owned passes.
+  const onCopiedTable = (
+    files: readonly string[],
+    after: (table: string) => string,
+    fail?: string,
+  ) => {
+    const table = (t: Tree): string => join(t.base, "mountinfo");
+    return onMounts(
+      sh.cmd,
+      files,
+      (root, t) =>
+        "/bin/cat " +
+        MOUNTINFO +
+        ' >"' +
+        table(t) +
+        '"\n' +
+        ownedPasses({
+          first: join(root, "twin/1"),
+          table: table(t),
+          fail,
+          end: '[ "$pass" -eq 1 ] && ' + after(table(t)),
+        }),
+      (t) => {
+        assert.ok(script().includes(MOUNTINFO), "limit.sh names the mount table");
+        return script().replaceAll(MOUNTINFO, () => table(t));
+      },
+    );
+  };
+
+  test(
+    "#608 under " + sh.label + ": a second pass that cannot open the mount table refuses",
+    BW,
+    async () => {
+      const files = ["twin/1", "twin/2"];
+      const r = await onCopiedTable(
+        files,
+        (table) => '/bin/rm -- "' + table + '" && echo removed >&9',
+      );
+      assert.match(r.stderr, /^removed$/m, "the table went after the first owned pass");
+      assert.deepEqual(r.owned, files, r.stderr);
+    },
+  );
+
+  test(
+    "#608 under " +
+      sh.label +
+      ": a second pass that stops before the mount's own line refuses, though it read an earlier one",
+    BW,
+    async () => {
+      const files = ["twin/1", "twin/2"];
+      // The table is cut to one line of a device that no mount here has: neither the mount's own line nor a writable
+      // twin is left to meet. A line of the real table could share the package's device.
+      const r = await onCopiedTable(
+        files,
+        (table) => 'echo "1 0 999:999 / / rw - x x rw" >"' + table + '" && echo cut >&9',
+        // Never fails a read; reports each one the second pass makes.
+        '{ [ "$pass" -eq 2 ] && echo reading >&9; false; }',
+      );
+      assert.match(r.stderr, /^cut$/m, "the table was cut after the first owned pass");
+      assert.match(r.stderr, /^reading\nreading$/m, "the second pass read a line and then ended");
+      assert.deepEqual(r.owned, files, r.stderr);
+    },
+  );
+
+  test(
+    "#608 under " + sh.label + ": an inherited scan answer for the package's mount is not used",
+    BW,
+    async () => {
+      const t = namedTree(["package.json"]);
+      const inner = join(t.root, "package.json");
+      // / is read-only with no writable twin, so its scan alone would pass; the package is on a writable tmpfs.
+      const mounts = [
+        ...["--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev", "--dev-bind", "/proc", "/proc"],
+        ...["--tmpfs", t.root, ...newFiles([inner])],
+      ];
+      // Takes the package's mount id and hands the shell a passing answer for it in its environment.
+      const inherit = [
+        'exec 3<"$1"; shift',
+        "while read -r k v; do case $k in mnt_id:) id=$v ;; *) ;; esac; done </proc/self/fdinfo/3",
+        "exec 3<&-",
+        'exec /usr/bin/env m_last="$id" m_found=1 m_ro=1 m_rw=0 "$@"',
+      ].join("\n");
+      const r = await inBwrap(mounts, [
+        "/bin/sh",
+        "-c",
+        inherit,
+        "x",
+        inner,
+        ...sh.cmd,
+        "-c",
+        shimmed('echo "inherited $m_last $m_found $m_ro $m_rw" >&2'),
+        ...shellArgs(reachInput(t)),
+        ...CHILD,
+      ]);
+      assert.match(r.stderr, /^inherited \d+ 1 1 0$/m, "the shell was given the answer");
+      assert.equal(r.code, 3, r.stderr);
+      assert.ok(refusedPaths(r.stderr, "owned-mount").includes(inner), r.stderr);
+    },
+  );
+}

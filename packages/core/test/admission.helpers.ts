@@ -129,7 +129,7 @@ export function send(
   body: ReadableStream<Uint8Array>,
   headers: Record<string, string> = {},
 ) {
-  const target = `${BASE}/v1/${route}`;
+  const target = `${BASE}/act/${route}`;
   return r.core.fetch(streamRequest("POST", target, body, headers), {}, target);
 }
 

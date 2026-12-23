@@ -696,3 +696,30 @@ describe("composing a component: the recompile counts against the tree's deadlin
     );
   });
 });
+
+// ADR 0045: a component trap is the runtime's failure; a component's own `script-error` is its own text.
+describe("invoking a component: failure detail", () => {
+  const TRAP = "UnreachableCodeReached SECRET-7f3a";
+  it("a trap gives the owner the message with no position, and another caller nothing of it", async () => {
+    const r = await ready();
+    r.wasm.run = () => runErr("trap", TRAP, true);
+    const mine = await assertProblem(await send(r), 500, "trap");
+    assert.equal(mine.detail, "the verb's code faulted while it ran");
+    assert.deepEqual(mine.restact_failure, { message: TRAP });
+    const theirs = await assertProblem(await send(r, "hi", ROUTE, "bob"), 500, "trap");
+    assert.equal(theirs.detail, "the verb's code faulted while it ran");
+    assert.equal(theirs.restact_failure, undefined);
+    assert.doesNotMatch(JSON.stringify(theirs), /SECRET|Unreachable/);
+    assert.equal(r.wasm.invokes.length, 2, "the component ran both times");
+  });
+
+  it("a script-error the component returns itself stays in detail, for every caller", async () => {
+    const r = await ready();
+    r.wasm.run = () => runErr("script-error", "the component's own words", false);
+    for (const who of ["alice", "bob"]) {
+      const body = await assertProblem(await send(r, "hi", ROUTE, who), 422, "script-error");
+      assert.equal(body.detail, "the component's own words", who);
+      assert.equal(body.restact_failure, undefined, who);
+    }
+  });
+});

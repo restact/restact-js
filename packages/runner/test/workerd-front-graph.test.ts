@@ -86,6 +86,8 @@ test("the front closure holds the front's own files and nothing unexpected", asy
     "src/workerd/budget-object.ts", // exported from the entry as defineBudget
     "src/workerd/budget.ts", // the front's lease ledger (ADR 0026 section 10)
     "src/workerd/diagnostics.ts", // the scrubbed end reasons a test run reads (ADR 0026 section 9)
+    "src/frameHost.ts", // the transport-neutral frame host bridge.ts wraps (ADR 0042 X2a)
+    "src/own.ts", // the own-property read frameHost.ts and bridge.ts use (#681)
     "src/dispatch.ts",
     "src/call.ts",
     "src/wasmCodes.ts",

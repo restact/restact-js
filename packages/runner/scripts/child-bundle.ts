@@ -5,7 +5,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { join, posix } from "node:path";
-import { bundleDigest, childBuildOf, sha256Hex } from "../src/workerd/digest.ts";
+import { bundleDigest, childBuildOf, integrityDigestOf, sha256Hex } from "../src/workerd/digest.ts";
 import { scan } from "./scan.ts";
 
 export const COMPATIBILITY_DATE = "2026-10-01";
@@ -239,13 +239,30 @@ async function renderAll(pkg: string, gen: string, i: Integrity): Promise<Render
   return out;
 }
 
-const LINES = /^export const (jsChild|wrChild|ccChild|childBuild) = .*\n/gm;
+const LINES = /^export const (jsChild|wrChild|ccChild|childBuild|integrityDigest) = .*\n/gm;
 async function withChildFields(text: string, r: Rendered) {
   const digests = { jsChild: r.js.digest, wrChild: r.wr.digest, ccChild: r.cc.digest };
   const build = await childBuildOf(digests);
-  return `${text.replace(LINES, "")}${Object.entries(digests)
+  const body = `${text.replace(LINES, "")}${Object.entries(digests)
     .map(([k, v]) => `export const ${k} = ${JSON.stringify(v)};\n`)
     .join("")}export const childBuild = ${JSON.stringify(build)};\n`;
+  // The digest covers every other export, so it is appended last, over the text just built.
+  const ns = (await import(
+    `data:text/javascript;base64,${Buffer.from(body).toString("base64")}`
+  )) as Record<string, unknown>;
+  return `${body}export const integrityDigest = ${JSON.stringify(await integrityDigestOf(ns))};\n`;
+}
+
+// runnerVersion lives outside integrity.js so two releases with identical runner bytes keep one pin and one digest.
+function versionFiles(pkg: string) {
+  const v = (JSON.parse(readFileSync(join(pkg, "package.json"), "utf8")) as { version?: unknown })
+    .version;
+  if (typeof v !== "string" || !/^[\x21-\x7e]{1,64}$/.test(v))
+    throw new Error("package.json's version must be 1 to 64 bytes of printable ASCII");
+  return {
+    js: `export const runnerVersion = ${JSON.stringify(v)};\n`,
+    dts: "export const runnerVersion: string;\n",
+  };
 }
 
 const bundlePath = (gen: string, k: Kind, ext: "js" | "d.ts") =>
@@ -266,6 +283,9 @@ export async function writeChildren(pkg: string, gen: string) {
   }
   const f = join(gen, "integrity.js");
   put(f, await withChildFields(readFileSync(f, "utf8"), r));
+  const v = versionFiles(pkg);
+  put(join(gen, "version.js"), v.js);
+  put(join(gen, "version.d.ts"), v.dts);
 }
 
 /** True when the bundles on disk and the integrity entries are what the sources give now. */
@@ -274,11 +294,15 @@ export async function childrenCurrent(pkg: string, gen: string): Promise<boolean
     const r = await renderAll(pkg, gen, await readIntegrity(gen));
     const f = join(gen, "integrity.js");
     const text = readFileSync(f, "utf8");
+    const v = versionFiles(pkg);
     return (
+      same(join(gen, "version.js"), v.js) &&
+      same(join(gen, "version.d.ts"), v.dts) &&
       KIND_LIST.every(
         (k) =>
           same(bundlePath(gen, k, "js"), r[k].js) && same(bundlePath(gen, k, "d.ts"), r[k].dts),
-      ) && text === (await withChildFields(text, r))
+      ) &&
+      text === (await withChildFields(text, r))
     );
   } catch (e) {
     // A refused source graph is a real failure the caller must see; a missing file only means "not current".

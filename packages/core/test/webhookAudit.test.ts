@@ -1,7 +1,9 @@
 // ADR 0032 section 9: every refusal is {route, scheme, reason} to the sink; with no sink the core prints, coalesced.
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
+import { dep, listing, putRef } from "./webhook.helpers.ts";
 import { bindRef, deliver, dRig, isRefusal, ROUTE, SCHEMES } from "./webhookDelivery.helpers.ts";
+import { pipeRig, send } from "./webhookPipeline.helpers.ts";
 
 const quiet = () => mock.method(console, "warn", () => {});
 const lines = (m: ReturnType<typeof quiet>) => m.mock.calls.map((c) => c.arguments.join(" "));
@@ -177,6 +179,63 @@ describe("with no sink the core prints restact: lines, coalesced per route and r
       for (let i = 0; i < 50; i++) await deliver(r, { path: `a/junk-${i}` });
       assert.equal(warn.mock.callCount(), 1);
       assert.ok(!lines(warn)[0]?.includes("junk"), "request text is not in the line");
+    } finally {
+      warn.mock.restore();
+    }
+  });
+
+  // U+009B starts a terminal control sequence, U+202E reorders text and U+2028 breaks a line.
+  const HOSTILE = "a/\u{9b}2J\u{202e}\u{2028}%b";
+  const ENCODED = "a/%C2%9B2J%E2%80%AE%E2%80%A8%25b:v";
+
+  it("prints a stored route percent-encoded, in the line sent at once and in the held one", async () => {
+    const warn = quiet();
+    try {
+      const r = await dRig({ sink: false });
+      await bindRef(r);
+      const hostile = { headers: {}, path: HOSTILE, record: { pattern: HOSTILE } };
+      for (let i = 0; i < 3; i++) await deliver(r, hostile);
+      r.advance(1000);
+      const line = `restact: webhook delivery refused: route=${ENCODED} scheme=github reason=missing-header`;
+      assert.deepEqual(lines(warn), [line, `${line} dropped=1`]);
+    } finally {
+      warn.mock.restore();
+    }
+  });
+
+  it("prints the route of a deployed verb percent-encoded", async () => {
+    const r = pipeRig({ webhooks: { audit: undefined } });
+    await putRef(r, { verifiers: listing({ route: `${HOSTILE}:v`, owner: "alice" }) });
+    const d = await dep(r, { route: `${HOSTILE}:v` });
+    assert.equal(d.status, 201, await d.clone().text());
+    const warn = quiet();
+    try {
+      const path = `/${HOSTILE.split("/").map(encodeURIComponent).join("/")}:v`;
+      const res = await send(r, { headers: {}, path });
+      assert.equal(res.status, 403, await res.clone().text());
+      assert.deepEqual(lines(warn), [
+        `restact: webhook delivery refused: route=${ENCODED} scheme=github reason=missing-header`,
+      ]);
+    } finally {
+      warn.mock.restore();
+    }
+  });
+
+  it("gives the sink the route as stored, and prints it encoded when the sink fails", async () => {
+    const warn = quiet();
+    try {
+      const got: string[] = [];
+      const r = await dRig({
+        audit: (a) => {
+          got.push(a.route);
+          throw new Error("sink down");
+        },
+      });
+      await bindRef(r);
+      await deliver(r, { headers: {}, path: HOSTILE, record: { pattern: HOSTILE } });
+      assert.deepEqual(got, [`${HOSTILE}:v`]);
+      assert.equal(warn.mock.callCount(), 1);
+      assert.ok(lines(warn)[0]?.includes(`route=${ENCODED} `), lines(warn)[0]);
     } finally {
       warn.mock.restore();
     }

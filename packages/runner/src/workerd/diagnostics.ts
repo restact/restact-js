@@ -12,6 +12,11 @@ export const END_CATEGORIES = [
   "exception",
   "other",
 ] as const;
+/**
+ * The category of a child's end.
+ *
+ * @experimental Part of the `diagnostics` record, whose shape may change in any release.
+ */
 export type EndCategory = (typeof END_CATEGORIES)[number];
 
 // One fixed sentence per category: the platform's own wording is never copied.
@@ -35,7 +40,11 @@ const ERROR_NAMES: ReadonlySet<string> = new Set([
 const MAX_TEXT_CHARS = 10_000;
 const MAX_WALL_MS = 3_600_000;
 
-/** Why a child's run rejected, with nothing of the error's own text. */
+/**
+ * Why a child's run rejected, with nothing of the error's own text.
+ *
+ * @experimental Part of the `diagnostics` record, whose shape may change in any release.
+ */
 export type ChildEnd = {
   readonly category: EndCategory;
   readonly detail: string;
@@ -48,7 +57,11 @@ export type ChildEnd = {
   readonly textChars: number;
 };
 
-/** What the executor measured around one child run: its wall time, and whether this executor object first used the id. */
+/**
+ * What the executor measured around one child run: its wall time, and whether this executor object first used the id.
+ *
+ * @experimental Part of the `diagnostics` record, whose shape may change in any release.
+ */
 export type ChildTiming = { readonly wallMs: number; readonly cold: boolean };
 
 export const RUN_REFUSALS = [
@@ -66,13 +79,21 @@ export const RUN_REFUSALS = [
   "cancelled",
   "child-start-failed",
 ] as const;
-/** The executor's own reason for an unavailable run: nothing ran. */
+/**
+ * The executor's own reason for an unavailable run: nothing ran.
+ *
+ * @experimental Part of the `diagnostics` record, whose shape may change in any release.
+ */
 export type RunRefusal = (typeof RUN_REFUSALS)[number];
 
 export const ADMIT_REASONS = ["queue-full", "aborted"] as const;
 export type AdmitReason = (typeof ADMIT_REASONS)[number];
 
-/** Where a call ended, as a fixed word. */
+/**
+ * Where a call ended, as a fixed word.
+ *
+ * @experimental Part of the `diagnostics` record, whose shape may change in any release.
+ */
 export type CallCause =
   | "answered"
   | "child-ended"
@@ -93,7 +114,11 @@ export type CallCause =
   | "budget-refused"
   | "front-ended";
 
-/** One call's end, for a test run's record (the driver's `diagnostics` option). */
+/**
+ * One call's end, for a test run's record (the driver's `diagnostics` option).
+ *
+ * @experimental The record's shape may change in any release.
+ */
 export type CallDiagnostic = {
   readonly kind: ChildKind;
   /** A validate or a compile. */

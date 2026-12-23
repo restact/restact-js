@@ -7,8 +7,19 @@ import { BWRAP, judgeLayout, type SystemLayout } from "./bubblewrap.ts";
 import { MAX_FRAME_BYTES } from "./frames.ts";
 import type { Reach } from "./options.ts";
 import { MEMORY_LIMIT, TASK_LIMIT } from "./options.ts";
-import type { Status } from "./procfs.ts";
+import type { IdRange, Status } from "./procfs.ts";
 import type { Refusal } from "./refusals.ts";
+import {
+  type ChainLink,
+  type IdSpan,
+  judgeProcMount,
+  judgeRange,
+  judgeSetprivChain,
+  judgeSlotWritable,
+  judgeUidHost,
+  type ProcMount,
+  SETPRIV,
+} from "./uid.ts";
 
 export type Reading<T> =
   | { k: "ok"; v: T }
@@ -41,6 +52,25 @@ export type StaticReadings = Readonly<{
   cgroup: Reading<readonly CgroupLevel[]>;
 }>;
 
+// The uid preset's host readings (src/node/process/uid.ts): the id range, the id maps and account files, the mounts at
+// /proc and the tmp directory chains. A file that is not there is "absent" for the account files alone.
+export type UidStatics = Readonly<{
+  range: { uidBase: number; slots: number };
+  uidMap: Reading<readonly IdRange[]>;
+  gidMap: Reading<readonly IdRange[]>;
+  files: Readonly<{
+    passwd: Reading<readonly IdSpan[]>;
+    group: Reading<readonly IdSpan[]>;
+    subuid: Reading<readonly IdSpan[]>;
+    subgid: Reading<readonly IdSpan[]>;
+  }>;
+  procMounts: Reading<readonly ProcMount[]>;
+  // A chain is read by realpath and lstat, so it is never "absent".
+  tmpdir: Exclude<Reading<readonly ChainLink[]>, { k: "absent" }>;
+  // Undefined when the host sets no compile cache.
+  compileCache: Exclude<Reading<readonly ChainLink[]>, { k: "absent" }> | undefined;
+}>;
+
 export type StaticInput = Readonly<{
   memoryLimitBytes: number;
   maxProcesses: number;
@@ -49,12 +79,23 @@ export type StaticInput = Readonly<{
   reach: Reach;
   node: string;
   root: string;
-  // Present for the bubblewrap preset: the launcher binary's kind and the system layout the argv was built from.
+  // Present for a preset: the launcher binary's kind and the probe's result (a refusal joins the list, a pass adds
+  // nothing), with the system layout the argv was built from (bubblewrap) or the host's statics (uid, marked by k).
   preset?:
     | Readonly<{
+        k?: undefined;
         binary: Reading<"executable" | "not-regular" | "not-executable">;
         layout: SystemLayout;
-        // probeBubblewrap's result: a refusal joins the list, a pass adds nothing.
+        probe?: { ok: true; version: string } | Refusal;
+      }>
+    | Readonly<{
+        k: "uid";
+        statics: UidStatics;
+        binary: Reading<"executable" | "not-regular" | "not-executable">;
+        // /usr/bin/setpriv and each directory above it, by lstat (readSetprivChain): never "absent".
+        // Present exactly when binary reads executable, and required then: a chain beside any other reading throws, since the
+        // proof reads none through a binary that is not there to run.
+        chain?: Exclude<Reading<readonly ChainLink[]>, { k: "absent" }>;
         probe?: { ok: true; version: string } | Refusal;
       }>
     | undefined;
@@ -168,11 +209,14 @@ function pidsRefusal(r: StaticReadings, i: StaticInput): Refusal | undefined {
     const room = pidsRoom(l);
     if (room !== undefined && (tight === undefined || room < tight.room)) tight = { l, room };
   }
-  const need = i.maxProcesses * (i.taskLimit + 1);
+  // The uid preset's helper is one more process of the host's cgroup, under no task limit of its own: it counts as one
+  // more slot's worth of tasks.
+  const helper = i.preset?.k === "uid" ? 1 : 0;
+  const need = (i.maxProcesses + helper) * (i.taskLimit + 1);
   if (!tight || need <= tight.room) return undefined;
   const { l, room } = tight;
-  const fitProcesses = Math.floor(room / (i.taskLimit + 1));
-  const fitTask = Math.floor(room / i.maxProcesses) - 1;
+  const fitProcesses = Math.floor(room / (i.taskLimit + 1)) - helper;
+  const fitTask = Math.floor(room / (i.maxProcesses + helper)) - 1;
   return {
     code: "cgroup-pids",
     values: {
@@ -182,6 +226,7 @@ function pidsRefusal(r: StaticReadings, i: StaticInput): Refusal | undefined {
       maxProcesses: i.maxProcesses,
       taskLimit: i.taskLimit,
       needed: need,
+      ...(helper === 1 ? { helper: "yes" } : {}),
       // A figure is shown only inside its option's range.
       ...(fitProcesses >= 1 ? { fitMaxProcesses: fitProcesses } : {}),
       ...(fitTask >= TASK_LIMIT.min ? { fitTaskLimit: fitTask } : {}),
@@ -287,6 +332,10 @@ export function evaluateStatic(r: StaticReadings, i: StaticInput): readonly Refu
     // The binary's read can fail like any host file; that is its own refusal, and no bwrap-absent is made from it.
     const bad = unusable(i.preset.binary);
     if (bad) out.push(bad);
+    if (i.preset.k === "uid") {
+      out.push(...uidFileRefusals(i.preset.statics));
+      if (i.preset.chain !== undefined) push(out, unusable(i.preset.chain));
+    }
     // pid 1 as the host's own status reports it: the sandbox's init and the outer would not be told apart from the host.
     if (
       r.hostPid === 1 &&
@@ -307,16 +356,115 @@ export function evaluateStatic(r: StaticReadings, i: StaticInput): readonly Refu
   const oom = oomRefusal(r, i);
   if (oom) out.push(oom);
   if (i.preset !== undefined) {
-    const b = i.preset.binary;
+    const p = i.preset;
+    const uid = p.k === "uid";
+    const b = p.binary;
+    // A chain that refuses is judged before the option probe: the probe is the first run of setpriv with the host's
+    // four capabilities.
+    const chainRefusal =
+      p.k === "uid" && p.chain?.k === "ok" ? judgeSetprivChain(p.chain.v) : undefined;
+    if (p.k === "uid") {
+      // The proof reads the chain and runs the probe only for an executable binary, and runs the probe only on a chain
+      // that passes: a missing chain or probe would leave setpriv unchecked, and a probe beside anything else means
+      // setpriv was run with the host's four capabilities without the check.
+      const runnable = b.k === "ok" && b.v === "executable";
+      if (!runnable && p.chain !== undefined) {
+        throw new TypeError(
+          "restact: the uid preset has a chain of setpriv, but its setpriv does not read executable, and the proof reads no chain for one that is not",
+        );
+      }
+      if (runnable && p.chain === undefined) {
+        throw new TypeError(
+          "restact: the uid preset's setpriv reads executable, so the chain of setpriv is required",
+        );
+      }
+      const probeDue = runnable && p.chain?.k === "ok" && chainRefusal === undefined;
+      if (probeDue && p.probe === undefined) {
+        throw new TypeError(
+          "restact: the uid preset's setpriv reads executable and its chain passes, so the option probe's result is required",
+        );
+      }
+      if (!probeDue && p.probe !== undefined) {
+        throw new TypeError(
+          "restact: the uid preset has an option probe's result, but its setpriv is not executable or its chain was refused or unreadable",
+        );
+      }
+      // The range check covers statics.range; a range that is not maxProcesses leaves slot ids unchecked.
+      if (p.statics.range.slots !== i.maxProcesses) {
+        throw new TypeError(
+          "restact: the uid preset's range has " +
+            String(p.statics.range.slots) +
+            " slots, and maxProcesses is " +
+            String(i.maxProcesses),
+        );
+      }
+    }
+    if (uid && r.status.k === "ok") push(out, judgeUidHost(r.status.v));
     if (b.k === "absent" || (b.k === "ok" && b.v !== "executable")) {
       out.push({
-        code: "bwrap-absent",
-        values: { path: BWRAP, found: b.k === "absent" ? "absent" : b.v },
+        code: uid ? "setpriv-absent" : "bwrap-absent",
+        values: { path: uid ? SETPRIV : BWRAP, found: b.k === "absent" ? "absent" : b.v },
       });
     }
-    const probe = i.preset.probe;
-    if (probe !== undefined && !("ok" in probe)) out.push(probe);
-    out.push(...judgeLayout(i.preset.layout));
+    push(out, chainRefusal);
+    if (p.probe !== undefined && !("ok" in p.probe)) out.push(p.probe);
+    if (p.k === "uid") out.push(...uidJudgements(r, p.statics));
+    else out.push(...judgeLayout(p.layout));
+  }
+  return out;
+}
+
+function push(out: Refusal[], x: Refusal | undefined): void {
+  if (x) out.push(x);
+}
+
+// An account file that is not there is no refusal; every other reading must be there, or the host's file is refused. A
+// tmp chain is read by realpath and lstat, which never report "absent": its failure is an unreadable directory.
+function uidFileRefusals(s: UidStatics): Refusal[] {
+  const out: Refusal[] = [];
+  const need = (rd: Reading<unknown>, path: string): void => {
+    if (rd.k === "absent") out.push(missing(path));
+    else push(out, unusable(rd));
+  };
+  need(s.uidMap, "/proc/self/uid_map");
+  need(s.gidMap, "/proc/self/gid_map");
+  for (const rd of [s.files.passwd, s.files.group, s.files.subuid, s.files.subgid]) {
+    push(out, unusable(rd));
+  }
+  need(s.procMounts, "/proc/self/mountinfo");
+  push(out, unusable(s.tmpdir));
+  if (s.compileCache !== undefined) push(out, unusable(s.compileCache));
+  return out;
+}
+
+const spansOf = (rd: Reading<readonly IdSpan[]>): readonly IdSpan[] => (rd.k === "ok" ? rd.v : []);
+
+// A judge whose input could not be read is not run: the unreadable file is already a refusal, so the list is never empty.
+function uidJudgements(r: StaticReadings, s: UidStatics): Refusal[] {
+  const out: Refusal[] = [];
+  if (s.uidMap.k === "ok" && s.gidMap.k === "ok" && r.status.k === "ok") {
+    out.push(
+      ...judgeRange(
+        s.range,
+        { uid: s.uidMap.v, gid: s.gidMap.v },
+        {
+          passwd: spansOf(s.files.passwd),
+          group: spansOf(s.files.group),
+          subuid: spansOf(s.files.subuid),
+          subgid: spansOf(s.files.subgid),
+        },
+        { uid: r.status.v.uid, gid: r.status.v.gid, groups: r.status.v.groups },
+      ),
+    );
+  }
+  if (s.procMounts.k === "ok") push(out, judgeProcMount(s.procMounts.v));
+  if (r.status.k === "ok") {
+    // The effective uid: the one that owns the files the host creates.
+    const hostUid = r.status.v.uid[1];
+    if (s.tmpdir.k === "ok") push(out, judgeSlotWritable("tmpdir", s.tmpdir.v, hostUid));
+    if (s.compileCache?.k === "ok") {
+      push(out, judgeSlotWritable("compile-cache", s.compileCache.v, hostUid));
+    }
   }
   return out;
 }

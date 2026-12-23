@@ -6,7 +6,7 @@ export const WRITE_SCOPE_HEADER = "restact-write-scope";
 export const MAX_SCOPE_MEMBERS = 16;
 
 // `paths` are decoded and start with `/`, the storage-key form both enforcement sites compare in. `echo` is the
-// text the response carries: each member as received, or `none`.
+// text the response carries: each member as received without a leading `/`, or `none`.
 export type ParsedScope = { readonly paths: readonly string[]; readonly echo: string };
 // `by` is the scoping caller's subject, null when anonymous; a verb that runs as another principal is refused under it.
 export type WriteScope = ParsedScope & { readonly by: string | null };
@@ -19,7 +19,7 @@ export const SCOPE_DETAIL = {
   route: "this request does not take Restact-Write-Scope",
   outside: "the write is outside this request's write scope",
   mcpTool: "this tool does not take Restact-Write-Scope",
-  mcpMessage: "only a tools/call of invoke_verb takes Restact-Write-Scope",
+  mcpMessage: "only a tools/call of call_function or call_action takes Restact-Write-Scope",
 } as const;
 
 export type ScopeRead = { scope: ParsedScope } | { detail: string };
@@ -63,7 +63,8 @@ export function readWriteScope(value: string, maxPathBytes: number): ScopeRead {
         i++;
       } else s += c;
     }
-    raw.push(s);
+    // A member is a name, not a URL: one leading `/` is read as absent, before any check, and is never echoed.
+    raw.push(s.startsWith("/") ? s.slice(1) : s);
     while (sp(value[i])) i++;
     if (i === value.length) break;
     if (value[i] !== ",") return { detail: SCOPE_DETAIL.value };
@@ -80,7 +81,7 @@ export function readWriteScope(value: string, maxPathBytes: number): ScopeRead {
   return { scope: { paths, echo: raw.map((m) => `"${m}"`).join(", ") } };
 }
 
-// Decode once, then split as the data plane does, so a member names exactly the object `<base>/v1/<member>` names.
+// Decode once, then split as the data plane does, so a member names exactly the object `<base>/act/<member>` names.
 // `*` and braces never address an object: a verb target pattern uses them.
 function memberPath(m: string, maxPathBytes: number): string | undefined {
   if (!MEMBER_CHARS.test(m)) return undefined;

@@ -18,6 +18,7 @@ import {
   FULL,
   HOSTS,
   type Host,
+  json,
   mk,
   num,
   OWN,
@@ -192,9 +193,9 @@ describe("descending path order at the bound (#395)", () => {
 });
 
 // Only an HTTP-verb frame holds writes to other paths (they commit at once in an action), so these walks run in one.
-// Held keys sit above, between and below the stored ones, and a limit of 2 puts page boundaries beside them.
-describe("pending writes merge in descending order (#395)", () => {
-  const sorted = (a: string[]) => [...a].sort((x, y) => (x < y ? -1 : x > y ? 1 : 0));
+// Held keys sit above, between and below the stored ones, and a limit of 2 puts page boundaries beside them. None
+// shows: a walk in either direction gives the committed objects (section 4).
+describe("held writes stay out of a paged walk (#395)", () => {
   async function httpWalk<T>(
     h: Host,
     seedStored: (r: Awaited<ReturnType<typeof httpRig>>) => Promise<void>,
@@ -220,7 +221,7 @@ describe("pending writes merge in descending order (#395)", () => {
   const put9 = { tag: "json", val: "9" } as const;
 
   for (const h of FULL) {
-    it(`${h.name}: unstored held keys above, between and below the stored ones are walked highest first, each once`, async () => {
+    it(`${h.name}: unstored held keys above, between and below the stored ones are not rows, walking either way`, async () => {
       const out = await httpWalk<{ down: string[]; up: string[]; pages: number }>(
         h,
         async (r) => {
@@ -234,13 +235,12 @@ describe("pending writes merge in descending order (#395)", () => {
           return { down: paths(down.rows), up: paths(up.rows), pages: down.pages.length };
         },
       );
-      const all = sorted([...stored, ...held]);
-      assert.deepEqual(out.up, keys(all), "premise: ascending sees the held keys once");
-      assert.deepEqual(out.down, keys(reversed(all)));
-      assert.equal(out.pages, 5, "the walk paged, with boundaries beside held keys");
+      assert.deepEqual(out.up, keys(stored));
+      assert.deepEqual(out.down, keys(reversed(stored)));
+      assert.equal(out.pages, 2, "the walk paged, with boundaries beside held keys");
     });
 
-    it(`${h.name}: a held overwrite of a stored key shows its pending value once among held keys, across cursors`, async () => {
+    it(`${h.name}: a held overwrite of a stored key leaves its stored value in the row, across cursors`, async () => {
       const out = await httpWalk<{ pages: Page[] }>(
         h,
         async (r) => {
@@ -267,20 +267,20 @@ describe("pending writes merge in descending order (#395)", () => {
           return { pages };
         },
       );
+      const rows = out.pages.flatMap((p) => p.objects);
       assert.deepEqual(
-        out.pages.map((p) => paths(p)),
-        [keys(["07", "05"]), keys(["04", "03"]), keys(["01", "00"])],
+        out.pages.map((p) => paths(p.objects)),
+        [keys(["07", "05"]), keys(["03", "01"])],
       );
-      const three = out.pages[1]?.objects[1];
-      assert.deepEqual(three?.properties, [["n", put9]]);
-      assert.equal(out.pages[2]?.cursor, null, "nothing remains");
+      for (const row of rows) assert.deepEqual(row.properties, [["n", json("1")]], row.path);
+      assert.equal(out.pages.at(-1)?.cursor, null, "nothing remains");
     });
   }
 });
 
-describe("pending writes over a prefix past the bound (#395)", () => {
+describe("held writes over a prefix past the bound (#395)", () => {
   for (const h of FULL) {
-    it(`${h.name}: held keys at both ends and inside 10,100 stored objects join a descending walk once`, async () => {
+    it(`${h.name}: held keys at both ends and inside 10,100 stored objects stay out of a descending walk, then commit`, async () => {
       const r = objectRig({ ...(h.pool ? {} : { flags: IN_PROCESS }), http: true });
       await seed(r.inner, "/a/b", { owner: "alice", policy: PUB, members: { n: 1 } });
       await bulk(
@@ -301,8 +301,9 @@ describe("pending writes over a prefix past the bound (#395)", () => {
       const res = await r.call("POST", "/a/b:h", { as: "alice", body: "x" });
       assert.equal(res.status, 200, await res.clone().text());
       const stored = Array.from({ length: 10_100 }, (_, i) => `pe/${num(i + 1)}`);
-      const want = [...stored, ...heldKeys].sort((x, y) => (x < y ? -1 : x > y ? 1 : 0)).reverse();
-      assert.deepEqual(await res.json(), want);
+      assert.deepEqual(await res.json(), stored.reverse());
+      for (const k of heldKeys)
+        assert.deepEqual((await r.inner.getObject(`/${k}`))?.members, { n: 2 }, k);
     });
   }
 });

@@ -8,10 +8,12 @@ import {
 } from "../gen/wasm_runner/wasm_runner.js";
 import {
   compileModules,
+  type Digest,
   loadFailure,
   type PluginImports,
   RunnerIntegrityError,
   type RunnerSource,
+  readSource,
 } from "./load.ts";
 import {
   type AsyncCallOptions,
@@ -29,7 +31,7 @@ import {
 import { isAborted, notSignal } from "./signal.ts";
 import { createWasiStubs } from "./stubs.ts";
 import type { Gate, Place } from "./suspend.ts";
-import { checkTree, type Tree } from "./tree.ts";
+import { checkTree, readOptions, type Tree } from "./tree.ts";
 import { composeRefusal, mapValidateTrap, WASM_CODES } from "./wasmCodes.ts";
 import {
   decodeEnvelope,
@@ -49,7 +51,7 @@ export type Envelope = {
   artifact: Uint8Array;
 };
 
-type FuelImport = ImportObject["restactd:wasm-runner/fuel@0.1.0"];
+type FuelImport = ImportObject["restactd:wasm-runner/fuel"];
 
 // The runtime build's per-frame fuel import: a verb's compose goes to the embedder's compose. `lent` never reaches
 // the embedder (the core meters by the wall clock) and comes straight back as `back`, so no fuel is credited or lost.
@@ -147,15 +149,22 @@ type Mods = Record<string, WebAssembly.Module>;
 // One lazy, cached load per build. A {modules} source that bundles only the js runner's modules holds
 // neither build: scripts keep working and a wasm call is refused as unavailable (ADR 0015 section 8).
 // The pool uses it on the main thread so a build is fetched and compiled once, however many jobs race.
-export const lazyModules = (source: RunnerSource | undefined, map: Record<string, string>) => {
+export const lazyModules = (
+  source: RunnerSource | undefined,
+  map: Record<string, string>,
+  digest?: Digest,
+) => {
   let modules: Promise<Mods> | undefined;
   return {
-    present: () =>
-      !(source && "modules" in source) ||
-      Object.keys(map).some((n) => Object.hasOwn(source.modules, n)),
+    present: () => {
+      const read = source && readSource(source);
+      if (!read || !("modules" in read)) return true;
+      const given = read.modules as Mods;
+      return Object.keys(map).some((n) => Object.hasOwn(given, n));
+    },
     get(): Promise<Mods> {
       if (modules) return modules;
-      const p = compileModules(source, map);
+      const p = compileModules(source, map, { digest });
       modules = p;
       // Tampered bytes never improve on retry and stay cached; any other failure is retried.
       p.catch((e) => {
@@ -175,10 +184,11 @@ export function createWasmVerbs(
   host?: WasmHost,
   componentCap?: number, // the pool worker's 2 MiB (ADR 0015 section 5); in process it stays 1 MiB
   memoryCeiling: number = 16 * MiB, // the pool worker's 512 MiB; set explicitly, never inferred from componentCap
+  digest?: Digest, // the process child's synchronous hash; see compileModules
 ): WasmVerbs {
   const maxComponentBytes = componentCap ?? 1 * MiB;
   const maxMemoryBytes = memoryCeiling;
-  const lazyBuild = (map: Record<string, string>) => lazyModules(source, map);
+  const lazyBuild = (map: Record<string, string>) => lazyModules(source, map, digest);
   const compiler = lazyBuild(wasmCompiler);
   const runtime = lazyBuild(wasmRunner);
   const runtimeJspi = lazyBuild(wasmRunnerJspi);
@@ -191,7 +201,6 @@ export function createWasmVerbs(
     async invoke(artifact, input, o) {
       try {
         if (isClosed()) return closed();
-        // Options are read once: a getter must not change between the check and the use.
         const {
           deadlineMs,
           onLog: sink,
@@ -202,7 +211,18 @@ export function createWasmVerbs(
           http,
           signal,
           tree,
-        } = o ?? ({} as WasmCall);
+        } = readOptions(
+          o ?? ({} as WasmCall),
+          "deadlineMs",
+          "onLog",
+          "imports",
+          "expectedSha256",
+          "fuel",
+          "memoryBytes",
+          "http",
+          "signal",
+          "tree",
+        );
         const bad = checkCallOptions(input, deadlineMs, sink, signal) ?? checkTree(tree);
         if (bad) return bad;
         // Before the frame is built and the runtime loaded: the caller's deadline is already spent.
@@ -272,7 +292,7 @@ export function createWasmVerbs(
             if (!m) throw new Error(`missing core module ${name}`);
             return m;
           };
-          // jco's ImportObject keys carry @version suffixes it does not read
+          // The casts: w.plugin's type names no interface, and jco's typings show the async compose as synchronous.
           const root = glue
             ? await glue.instantiate(get, {
                 ...stubs,
@@ -316,9 +336,9 @@ export function createWasmVerbs(
     },
     async compile(component, o) {
       if (isClosed()) return closed();
-      const signal = o.signal; // read once
+      const { signal, tree, recompile } = readOptions(o, "signal", "tree", "recompile");
       if (notSignal(signal)) return fail("host-error", "signal must be an AbortSignal");
-      const badTree = checkTree(o.tree);
+      const badTree = checkTree(tree);
       if (badTree) return badTree;
       if (isAborted(signal)) return aborted();
       // The cap comes first: nothing over it is fetched or compiled (H12).
@@ -349,7 +369,7 @@ export function createWasmVerbs(
           const m = mods[`wasm_compiler/${name}`];
           if (!m) throw new Error(`missing core module ${name}`);
           return m;
-        }, stubs as never); // jco's ImportObject keys carry @version suffixes it does not read
+        }, stubs as never);
         if (isClosed()) return closed();
         if (isAborted(signal)) return aborted();
         const env = decodeEnvelope(root.invoke(frame));
@@ -371,7 +391,7 @@ export function createWasmVerbs(
           return fail(p.code, p.message);
         return {
           ok: false,
-          error: mapValidateTrap({ capture: stubs.captured(), recompile: o.recompile }),
+          error: mapValidateTrap({ capture: stubs.captured(), recompile }),
         };
       }
     },

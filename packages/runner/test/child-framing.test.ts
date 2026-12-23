@@ -116,16 +116,47 @@ test("a large frame is read whole, in 64 KiB chunks, in linear time", () => {
   assert.ok(Date.now() - t < 5_000, `took ${Date.now() - t} ms`);
 });
 
-test("slots refuse to start where the package's files are not on disk (a compiled executable)", () => {
+// A bundler that inlines the package leaves the child entry behind. Under a real runtime that is the bundler's doing, so the
+// error says so; under an application's own executable it is a compiled executable.
+const runtimes = [
+  "/usr/bin/node",
+  "/home/u/.deno/bin/deno",
+  "C:\\bun\\bun.exe",
+  "/opt/bun",
+  "C:\\n\\node.exe",
+];
+const apps = ["/srv/my-server", "/srv/denoserver", "C:\\app\\server.exe"];
+const missing = "/nonexistent/dist/node/childslot.js";
+
+test("slots start where the package's files are on disk", () => {
   assert.doesNotThrow(() => checkChildSupport());
-  assert.throws(() => checkChildSupport("/$bunfs/root/childslot.js"), /compiled executable/);
+  for (const ok of runtimes) assert.doesNotThrow(() => checkChildSupport(undefined, ok), ok);
 });
 
-test("slots refuse to start under an executable that is not a runtime, even when the files are on disk", () => {
-  for (const ok of ["/usr/bin/node", "/home/u/.deno/bin/deno", "C:\\bun\\bun.exe", "/opt/bun"])
-    assert.doesNotThrow(() => checkChildSupport(undefined, ok), ok);
-  for (const app of ["/srv/my-server", "/srv/denoserver", "C:\\app\\server.exe"])
+test("a missing child entry under a runtime is the bundler error, naming the path", () => {
+  for (const rt of runtimes)
+    assert.throws(
+      () => checkChildSupport(missing, rt),
+      (e: unknown) => {
+        assert.ok(e instanceof Error, rt);
+        const m = e.message;
+        assert.ok(m.includes(missing), m);
+        assert.match(m, /bundl/i);
+        assert.doesNotMatch(m, /compiled executable/);
+        for (const w of ["esbuild", "tsup", "external", "ssr.external", "serverExternalPackages"])
+          assert.ok(m.includes(w), `${rt}: message lacks "${w}": ${m}`);
+        return true;
+      },
+      rt,
+    );
+  assert.throws(() => checkChildSupport("/$bunfs/root/childslot.js"), /bundl/i);
+});
+
+test("an application's executable is a compiled executable, with the entry present or missing", () => {
+  for (const app of apps) {
     assert.throws(() => checkChildSupport(undefined, app), /compiled executable/, app);
+    assert.throws(() => checkChildSupport(missing, app), /compiled executable/, app);
+  }
 });
 
 test("the child's line reader joins a line once: a 32 MiB line in 64 KiB chunks costs linear time", () => {

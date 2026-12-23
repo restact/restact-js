@@ -476,8 +476,8 @@ describe("discovery and meta carry httpVerb (H§http-discovery l.707-735)", () =
     assert.deepEqual(member(meta, "httpVerb"), want);
     assert.deepEqual(
       (await stored(r))[0]?.declarations.httpVerb,
-      want,
-      "the record stores the same",
+      { ...want, httpProduces: ["image/png", "text/plain"] },
+      "the record stores the same, and http_produces as sent",
     );
   });
   it("deduplicates produces on the essence without case", async () => {
@@ -492,12 +492,12 @@ describe("discovery and meta carry httpVerb (H§http-discovery l.707-735)", () =
       ["text/plain"],
     );
   });
-  it("defaults produces to application/octet-stream and redirects to none", async () => {
+  it("defaults produces to application/json and redirects to none", async () => {
     const r = httpRig();
     await dep(r, "a:v", "http=true&http_produces=text/plain");
     assert.deepEqual(member(await entryFor(r, "a:v", "alice"), "httpVerb"), {
       requestHeaders: [],
-      produces: ["application/octet-stream", "text/plain"],
+      produces: ["application/json", "text/plain"],
       redirects: "none",
     });
   });

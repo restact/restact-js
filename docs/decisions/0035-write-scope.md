@@ -27,6 +27,10 @@ Amended by [ADR 0038](0038-runs-as-owner.md) (2026-12-13), for #503: a frame who
 when that owner is not the request's authenticated subject (ADR 0038 section 7). The statements that no frame runs as
 another owner and that no subject comparison is needed hold only with the option off.
 
+Amended by [ADR 0047](0047-mcp-six-tools.md) (2026-12-22), for #701 and #702: on `/mcp` the field is read on a
+`tools/call` of `call_function` or `call_action`, which take the place of `invoke_verb`. What this record says of
+`invoke_verb` holds for both, and every other tool, `get_operation` included, answers the `400` tool error.
+
 ## Context
 
 A verb acts with its caller's authority (P l.2405-2408). A caller who invokes a verb someone else wrote lets that code
@@ -36,9 +40,13 @@ for one request: the request names up to 16 object path prefixes in the `Restact
 
 The MUSTs this record implements:
 
-- The field's value is a List of 1 to 16 Strings, each an object path as written after `/v1/` with no leading `/`, every
+- The field's value is a List of 1 to 16 Strings, each an object path as written after `/act/` with no leading `/`, every
   segment concrete and no verb; or the single Token `none` (P l.1775-1783). Anything else is `400` `invalid-input`, and
   nothing runs (P l.1785-1789).
+- A member that begins with `/` is read as the member without that `/`, before any check, and the response field
+  carries no member with one ("A leading `/` in a name" in the draft's "API root" section). One `/` only is removed:
+  `//ws/1`, `/` alone and an empty member are `400`. The `/` is matched as sent, so `%2Fws/1` is `400` as an
+  empty first segment.
 - The field is read on a verb invocation and on an object's data. Any other request that carries it is `400`
   (P l.1791-1797).
 - Inside the tree, every write with the scoping caller's authority whose target is outside the scope is refused
@@ -71,8 +79,8 @@ bounded whatever the field holds.
 Each member must consist only of the characters a path segment may hold unencoded (ALPHA, DIGIT, `-._~!$&'()*+,;=@`,
 `/`) and `%` with two hex digits. It is then percent-decoded once and passed to `splitObjectPath`, the same grammar
 check the data plane runs after `parseObjectPath` decodes, which must answer `kind: "object"`. A decoded member that holds `*`, `{` or `}` is refused, because a verb target
-pattern uses them and no object path does. The decoded path `/modules` is refused, because `<base>/v1/modules` is the deploy endpoint. A member therefore names exactly the
-object `<base>/v1/<member>` names (P l.641-648).
+pattern uses them and no object path does. The decoded path `/modules` is refused, because `<base>/act/modules` is the deploy endpoint. A member therefore names exactly the
+object `<base>/act/<member>` names (P l.641-648).
 
 The scope keeps the decoded paths in storage-key form (`/a/b`) and an echo text: each member as received, quoted and
 joined with `, `, or `none`. A target is inside when it equals a member or begins with the member and `/`.
@@ -83,7 +91,7 @@ The `400` details are fixed sentences that name no member.
 
 `serve` reads the field once, after `grammarRefusal` and before `authenticate`, on a verb invocation (a verb route with
 no property and no further segment, every method) and on an object path other than `/modules` (every method). Every
-other request under the base path that carries it is `400`: discovery, deploy, a verb property, `<base>/v1`, an unknown
+other request under the base path that carries it is `400`: discovery, deploy, a verb property, `<base>/act`, an unknown
 path, and `/mcp` while the facet is off. The `/mcp` facet reads it itself (section 7). A request refused before its
 route is known (Host, `hosts`, a rewritten path, outside the base, cross-site) never reads it.
 
@@ -113,7 +121,7 @@ The refusal is recorded as a catchable `forbidden` with a fixed detail: a verb t
 that catches it carries on. `setSubject` and `setSubjectAt` reach the same check through `write`.
 
 The verb's own `path` argument is never percent-decoded (ADR 0013 section 4), so it is compared as it is.
-`setAt("a b", ...)` is inside the member `a%20b`, which is the object a client addresses at `<base>/v1/a%20b`.
+`setAt("a b", ...)` is inside the member `a%20b`, which is the object a client addresses at `<base>/act/a%20b`.
 
 In `serveObject`, a `PUT` or `DELETE` on a writable store checks the scope on the object's path after `refuseAnon` and
 before the body is read or the store is called. `PATCH`, `POST` and writes to a read-only store stay `405`.

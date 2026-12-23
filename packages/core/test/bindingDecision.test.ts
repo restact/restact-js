@@ -7,6 +7,7 @@ import {
   anchor,
   ENTRIES,
   implicitRig,
+  inherited,
   problem,
   putRaw,
   stored,
@@ -29,7 +30,7 @@ describe("strict: a missing anchor is 409 object-binding naming the anchor (sect
       assert.match(String(b.detail), /\/animals\/dogs\/fido/);
       assert.match(
         String(b.detail),
-        /create it first with PUT \/restact\/v1\/animals\/dogs\/fido$/,
+        /create it first with PUT \/restact\/act\/animals\/dogs\/fido$/,
       );
       assert.deepEqual(await stored(r), []);
     });
@@ -42,7 +43,7 @@ describe("strict: a missing anchor is 409 object-binding naming the anchor (sect
       409,
       "object-binding",
     );
-    assert.match(String(b.detail), /create it first with PUT \/pub\/v1\/animals\/dogs\/fido$/);
+    assert.match(String(b.detail), /create it first with PUT \/pub\/act\/animals\/dogs\/fido$/);
   });
   it("a parent object does not stand in for the anchor", async () => {
     const r = strictRig();
@@ -56,10 +57,11 @@ describe("strict: the owner of the anchor is admitted (section 4)", () => {
     it(`${kind}: bob creates, then replaces, a verb on his own object`, async () => {
       const r = strictRig();
       await anchor(r, "/pets", "bob");
+      const above = await inherited(kind, r, "pets:feed");
       assert.equal((await enter(r, "pets:feed", "bob")).status, 201);
       const res = await enter(r, "pets:feed", "bob", "export default () => 'again'");
       assert.ok(res.status === 200 || res.status === 201, String(res.status));
-      assert.equal((await stored(r)).length, 1);
+      assert.equal((await stored(r)).length, above + 1);
     });
   }
 });
@@ -155,6 +157,7 @@ describe("strict: binding belongs to the definition's pattern (section 3)", () =
       const b = await problem(await enter(r, "counters/{id}/x:go", "alice"), 409, "object-binding");
       assert.match(String(b.detail), /\/counters\b(?!\/)/);
       await anchor(r, "/counters", "alice");
+      await inherited(kind, r, "counters:go");
       assert.equal((await enter(r, "counters/{id}/x:go", "alice")).status, 201);
     });
     it(`${kind}: ws/1/{id}/{id} is anchored at /ws/1`, async () => {
@@ -162,6 +165,7 @@ describe("strict: binding belongs to the definition's pattern (section 3)", () =
       const b = await problem(await enter(r, "ws/1/{id}/{id}:go", "alice"), 409, "object-binding");
       assert.match(String(b.detail), /\/ws\/1\b(?!\/)/);
       await anchor(r, "/ws/1", "alice");
+      await inherited(kind, r, "ws:go");
       assert.equal((await enter(r, "ws/1/{id}/{id}:go", "alice")).status, 201);
     });
   }
@@ -197,6 +201,7 @@ describe("strict: binding belongs to the definition's pattern (section 3)", () =
     const r = strictRig();
     await anchor(r, "/a", "alice", { read: ["public"] });
     await anchor(r, "/a/b/c", "bob");
+    assert.equal((await deploy(r, "a:v", { as: "alice" })).status, 201);
     assert.equal((await putCode(r, "/a/b/c:v", { as: "bob" })).status, 201);
     await problem(await deploy(r, "a:v", { as: "bob" }), 403, "forbidden");
   });
@@ -267,6 +272,7 @@ describe("implicit: the same acts need no anchor (the contrast)", () => {
   for (const [kind, enter] of ENTRIES) {
     it(`${kind}: a deploy with no object, and over another principal's object, is created`, async () => {
       const r = implicitRig();
+      await inherited(kind, r, "pets:feed");
       assert.equal((await enter(r, "pets:feed", "bob")).status, 201);
       await anchor(r, "/cats", "alice", { read: ["public"] });
       assert.equal((await enter(r, "cats:feed", "bob")).status, 201);

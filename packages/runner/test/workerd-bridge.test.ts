@@ -80,7 +80,7 @@ test("bridge: a returned view is copied before it crosses, not handed as a windo
 });
 
 test("bridge: a function that is only on the imports' prototype is unsupported, never called", async () => {
-  // scheduler.ts follows the prototype and serves a class instance; the front's own-property rule refuses it.
+  // The pool's scheduler refuses it by the same own-property rule.
   let called = 0;
   const proto = {
     get() {

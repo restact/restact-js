@@ -11,6 +11,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { pluginFunctions } from "../src/plugin.ts";
 import { PKG, pristineGen } from "./helpers.ts";
 
 const DIR = "wasm_runner_jspi";
@@ -83,13 +84,34 @@ test("each JSPI core is byte-identical to the matching pinned sync core of the w
   assert.equal(compared, 3);
 });
 
+// The generator reads the import names out of the glue with a pattern. This compares what the pattern finds with
+// pluginFunctions, which the dispatch test pins to the typings, so a name jco writes in another form fails here.
+test("the names read from the sync glue are the plugin functions, for both runners", () => {
+  const out = pristineGen().gen;
+  const all = Object.entries(pluginFunctions).flatMap(([i, fns]) => fns.map((f) => `${i}#${f}`));
+  const without = (...skip: string[]) =>
+    [...all.filter((n) => !skip.includes(n)), "host#log"].sort();
+  const named = (...p: string[]) => {
+    const glue = readFileSync(join(out, ...p), "utf8");
+    const names = [...glue.matchAll(/fnName = ["']([^"']+)["']/g)].map((m) => m[1] as string);
+    const plugin = names.filter((n) => n.startsWith("rest-act:plugin/"));
+    return [
+      ...new Set(plugin.map((n) => n.replace(/^rest-act:plugin\/([^@]+)@[^#]+/, "$1"))),
+    ].sort();
+  };
+  assert.deepEqual(named("js_runner.js"), without("object#setBytes", "object#setBytesAt"));
+  assert.deepEqual(named("wasm_runner", "wasm_runner.js"), without("compose#invoke"));
+});
+
 // The oracle: the spec's own sentence, computed here from the sync glue and run through jco, must give the shipped bytes. This
 // pins "exactly the plugin functions and fuel#compose" without reading the generator's command line.
 test("the JSPI build's async imports are exactly the plugin functions and fuel#compose the sync glue names", (t) => {
   const out = pristineGen().gen;
   assert.ok(existsSync(join(out, DIR, `${DIR}.js`)), "no JSPI glue for the wasm runner");
   const sync = readFileSync(join(out, "wasm_runner", "wasm_runner.js"), "utf8");
-  const named = [...new Set([...sync.matchAll(/fnName = '([^']+)'/g)].map((m) => m[1] as string))];
+  const named = [
+    ...new Set([...sync.matchAll(/fnName = ["']([^"']+)["']/g)].map((m) => m[1] as string)),
+  ];
   const plugin = named.filter((n) => n.startsWith("rest-act:plugin/"));
   // jco matches the WIT name (kebab-case); the glue's fnName is camelCase.
   const wit = (n: string) =>

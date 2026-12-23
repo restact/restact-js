@@ -89,7 +89,7 @@ async function boot(size: number, defs: Def[], fill: string[]) {
   const verbReads = () => rec.reads.filter((r) => r.sql.includes("restact_verbs"));
   const post = async (route: string) => {
     rec.reads.length = 0;
-    const path = `${BASE}/v1/${route}`;
+    const path = `${BASE}/act/${route}`;
     const res = await core.fetch(
       new Request(`http://localhost${path}`, { method: "POST", body: "x" }),
       {},

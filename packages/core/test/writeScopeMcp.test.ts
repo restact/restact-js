@@ -1,5 +1,5 @@
 // Restact-Write-Scope on the MCP facet (#323, M l.128-133, ADR 0035 section 7): the field is read on a tools/call of
-// invoke_verb only; every other message or tool refuses it with 400 before authentication. POST <base>/mcp goes
+// call_function and call_action; every other message or tool refuses it with 400 before authentication. POST <base>/mcp goes
 // through core.fetch over a real core and memoryStore(); the runner counts runs.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -13,7 +13,7 @@ const MCP = `${BASE}/mcp`;
 const IN = scopeOf("a/b");
 const OUT = scopeOf("other/x");
 const MCP_TOOL = "this tool does not take Restact-Write-Scope";
-const MCP_MESSAGE = "only a tools/call of invoke_verb takes Restact-Write-Scope";
+const MCP_MESSAGE = "only a tools/call of call_function or call_action takes Restact-Write-Scope";
 const PUBLIC_EXEC = { execute: ["public"] };
 
 type Problem = { status?: number; restact_code?: string; detail?: string };
@@ -62,7 +62,7 @@ const call = (name: unknown, args: unknown = {}) => ({
   method: "tools/call",
   params: { name, arguments: args },
 });
-const invoke = (args: unknown = { route: "a/b:v" }) => call("invoke_verb", args);
+const invoke = (args: unknown = { route: "a/b:v" }) => call("call_action", args);
 
 // A tool error: a 200 JSON-RPC result whose content is the problem, as ADR 0017 section 6 writes it.
 async function toolError(res: Response, status: number, code: string, detail?: string) {
@@ -84,7 +84,7 @@ const ok = async (res: Response) => {
   return out.result;
 };
 
-describe("invoke_verb with a valid scope (ADR 0035 section 7, P l.1799-1803)", () => {
+describe("call_action with a valid scope (ADR 0035 section 7, P l.1799-1803)", () => {
   it("a write inside the scope succeeds and the HTTP response carries the field", async () => {
     const r = await world();
     const res = await post(r, invoke(), { field: IN });
@@ -92,6 +92,25 @@ describe("invoke_verb with a valid scope (ADR 0035 section 7, P l.1799-1803)", (
     assert.equal(res.headers.get(HDR), IN);
     assert.deepEqual(await members(r), { n: 1, m: "x" });
     assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
+  });
+
+  it("a member and a route sent with one leading slash are read without it, and the echo has none", async () => {
+    const r = await world();
+    const res = await post(r, invoke({ route: "/a/b:v" }), { field: scopeOf("/a/b") });
+    await ok(res);
+    assert.equal(res.headers.get(HDR), IN);
+    assert.deepEqual(await members(r), { n: 1, m: "x" });
+    const out = await post(r, invoke(), { field: scopeOf("/other/x") });
+    await toolError(out, 403, "forbidden", SCOPE403);
+    assert.equal(out.headers.get(HDR), OUT);
+  });
+
+  it("two leading slashes in a member are the 400 of a malformed value, with no echo", async () => {
+    const r = await world();
+    const res = await post(r, invoke(), { field: scopeOf("//a/b") });
+    await toolError(res, 400, "invalid-input", DETAIL.MEMBER);
+    assert.equal(res.headers.get(HDR), null);
+    assert.deepEqual(await members(r), { n: 1 });
   });
 
   it("a write outside the scope is a 403 forbidden tool error with the echo and writes nothing", async () => {
@@ -239,7 +258,7 @@ describe("a refused credential and calls that stay separate (ADR 0035 section 7)
   });
 });
 
-describe("invoke_verb with a malformed value (ADR 0035 section 7, following restactd)", () => {
+describe("call_action with a malformed value (ADR 0035 section 7, following restactd)", () => {
   // One value per parser rule is enough; the parser's own suite covers the rest.
   const BAD: [string, string][] = [
     ["a bare path", "a/b"],
@@ -280,6 +299,8 @@ describe("any other tool refuses the field with a 400 tool error (ADR 0035 secti
     ["list_verbs", {}],
     ["list_objects", {}],
     ["get_object", { path: "a/b" }],
+    ["get_operation", { name: "operations/x" }],
+    ["invoke_verb", { route: "a/b:v" }],
     ["no_such_tool", {}],
   ];
   for (const [name, args] of TOOLS) {
@@ -288,6 +309,7 @@ describe("any other tool refuses the field with a 400 tool error (ADR 0035 secti
       const res = await post(r, call(name, args), { field: IN });
       await toolError(res, 400, "invalid-input", MCP_TOOL);
       assert.equal(res.headers.get(HDR), null);
+      assert.equal(r.imports().length, 0);
     });
   }
 
@@ -306,7 +328,7 @@ describe("any other tool refuses the field with a 400 tool error (ADR 0035 secti
   });
 });
 
-describe("a message that is not a tools/call of invoke_verb refuses the field with HTTP 400 (ADR 0035 section 7)", () => {
+describe("a message that is not a tools/call of call_function or call_action refuses the field with HTTP 400 (ADR 0035 section 7)", () => {
   const MESSAGES: [string, unknown][] = [
     ["initialize", { jsonrpc: "2.0", id: 1, method: "initialize", params: {} }],
     ["ping", { jsonrpc: "2.0", id: 1, method: "ping" }],
@@ -359,11 +381,58 @@ describe("without the field every case answers as today", () => {
     assert.equal((await post(r, undefined, { method: "GET" })).status, 405);
   });
 
-  it("an unscoped invoke_verb writes anywhere the caller may, with no echo", async () => {
+  it("an unscoped call_action writes anywhere the caller may, with no echo", async () => {
     const r = await world();
     const res = await post(r, invoke());
     await ok(res);
     assert.equal(res.headers.get(HDR), null);
     assert.deepEqual(await members(r), { n: 1, m: "x" });
   });
+});
+
+// The same world with a:f, a function, beside the action.
+async function fnWorld() {
+  const r = await world();
+  await putRaw(r, "a/b:f", {
+    owner: "alice",
+    policy: PUBLIC_EXEC,
+    declarations: { kind: "function" },
+  });
+  r.use(async () => {});
+  return r;
+}
+const fnCall = () => call("call_function", { route: "a/b:f" });
+
+describe("call_function takes the scope (ADR 0035 section 7)", () => {
+  it("a valid scope is applied: the call runs and the response carries the field", async () => {
+    const r = await fnWorld();
+    const res = await post(r, fnCall(), { field: IN });
+    await ok(res);
+    assert.equal(res.headers.get(HDR), IN);
+    assert.equal(r.imports().length, 1, "the function ran (the intercept fired)");
+  });
+
+  it("a malformed value is the parser's 400, no echo, nothing run", async () => {
+    const r = await fnWorld();
+    const res = await post(r, fnCall(), { field: "a/b" });
+    await toolError(res, 400, "invalid-input", DETAIL.VALUE);
+    assert.equal(res.headers.get(HDR), null);
+    assert.equal(r.imports().length, 0);
+  });
+});
+
+describe("a call of the other kind under a valid scope carries the echo", () => {
+  for (const [name, route] of [
+    ["call_function", "a/b:v"],
+    ["call_action", "a/b:f"],
+  ] as const) {
+    it(`${name} of ${route} is the 405 tool error with the echo and runs nothing`, async () => {
+      const r = await fnWorld();
+      const res = await post(r, call(name, { route }), { field: IN });
+      await toolError(res, 405, "method-not-allowed");
+      assert.equal(res.headers.get(HDR), IN);
+      assert.equal(r.imports().length, 0);
+      assert.deepEqual(await members(r), { n: 1 });
+    });
+  }
 });

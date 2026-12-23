@@ -118,7 +118,7 @@ export const anchored = (origin: string, route: string) =>
 export async function deploy(origin: string, route: string, produces = "application/octet-stream") {
   await anchored(origin, route);
   const res = await fetch(
-    `${origin}${BASE}/v1/modules?verb=${encodeURIComponent(route)}&kind=action&produces=${encodeURIComponent(produces)}`,
+    `${origin}${BASE}/act/modules?verb=${encodeURIComponent(route)}&kind=action&produces=${encodeURIComponent(produces)}`,
     {
       method: "POST",
       headers: { "content-type": "text/javascript" },
@@ -149,5 +149,35 @@ export function stalled(port: number, method: string, path: string, ms = 5000): 
       if (m) done(Number(m[1]));
     });
     sock.setTimeout(ms, () => done(0));
+  });
+}
+
+// The head of the first response on a fresh connection, after writing `head` and then `body` in full.
+export function firstHead(
+  port: number,
+  head: string[],
+  body: string | Uint8Array,
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let got = "";
+    const sock = connect(port, "127.0.0.1", () => {
+      sock.write(`${head.join("\r\n")}\r\n\r\n`);
+      if (body.length) sock.write(body);
+    });
+    sock.setEncoding("latin1");
+    sock.on("data", (s: string) => {
+      got += s;
+      const end = got.indexOf("\r\n\r\n");
+      if (end >= 0) {
+        sock.destroy();
+        resolve(got.slice(0, end));
+      }
+    });
+    // The server may reset a connection whose body it left unread; the head has arrived by then or the test fails.
+    sock.on("error", () => {});
+    sock.on("close", () =>
+      reject(new Error(`closed before a response head: ${JSON.stringify(got)}`)),
+    );
+    sock.setTimeout(5000, () => sock.destroy());
   });
 }

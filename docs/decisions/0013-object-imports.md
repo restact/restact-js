@@ -7,6 +7,8 @@ Status: Accepted, 2026-11-14, for #101. Implemented in dispatches D1 to D4. Ruli
 
 Amended by ADR 0018 section 7 (2026-11-20): the order of checks for an object write is replaced; abort is in section 9.
 Amended 2026-11-23 (Nathan), for #225: an HTTP verb's writes to other paths are held, not refused (see the amendment).
+Amended by ADR 0025 section 5 (2026-12-19, #729): `object=allow` is `400` naming `object` on a host that grants no
+object, and an omitted flag still deploys there.
 
 Amended by [ADR 0035](0035-write-scope.md) (2026-12-04), for #323: section 6 gains the write scope check, step 5a of ADR 0018 section 7, after the path and name check and before the value check.
 
@@ -33,6 +35,12 @@ Amended by ADR 0031 (2026-11-29), for #132: section 1's `query`, `getBytes` and 
 `getBytesAt` are supplied and answer none. `query` is supplied under `full` and `read` where the store has `scan`, and
 `verb-object-query` is advertised there. Without `scan`, `query` under `full` stays unsupplied and ends the invocation
 `501`, and under `read` it answers a page with no rows.
+
+Amended 2026-12-22 (ruled by Nathan), for #743: section 4. A path a verb names may have a segment holding `{` or `}`, in
+every call that takes one. This replaces "no `{` or `}`" in the path rule, the consequence that a verb never names such a
+path, and "braces" in the held-write list of paths that do not parse. An object path is not a pattern, and the data plane
+stores and serves these paths, so a verb can now read and write each row `query` gives it. The brace is a literal
+character, and the object's policy decides as for any path. A verb's route is not affected.
 
 ## Context
 
@@ -480,12 +488,12 @@ calling `obj.*` on the real runner.
 
 Reads and plumbing:
 
-- stub: `path` is `a/b` for `GET /v1/a/b:v` and `core.invoke("a/b:v")`, `a/x` for an `a/{id}` definition invoked on
+- stub: `path` is `a/b` for `GET /act/a/b:v` and `core.invoke("a/b:v")`, `a/x` for an `a/{id}` definition invoked on
   `a/x`, a composed child's own path, and none for `:v` or under `object=deny`; a function may call it (O l.477-489).
 - stub: `get` of a stored string is `text`; of `5`, `true`, `[1]` and `{"b":1,"a":2}` it is `json` `5`, `true`, `[1]`,
   `{"a":2,"b":1}`; of an unset property, an absent object or under `:v`, none (O l.490-497).
 - stub: with `read: "owner"` owned by alice, bob's `get` and `getAt` of a set property are none, as of an unset one.
-- stub: `getAt` of `a/b` and `/a/b` reads the object `GET /v1/a/b` serves; `a%2Fb` reads the one `/v1/a%252Fb`
+- stub: `getAt` of `a/b` and `/a/b` reads the object `GET /act/a/b` serves; `a%2Fb` reads the one `/act/a%252Fb`
   serves (l.589); the paths `""`, `a//b`, `a/./b`, `@x`, `a:b` and `a/{id}` are none with no store call, and the names
   `$policy` and `$owner` are none.
 - stub: a `get` the verb wraps in `try` ends `503` (`504` past the request deadline) when `getObject` throws or the

@@ -12,10 +12,16 @@ import {
   STATUS_FD,
 } from "../../process/bubblewrap.ts";
 import { createProofChannel, type FromCanary, type ProofChannel } from "../../process/channel.ts";
-import { childArgv, type ShellInput, shellArgs, spawnArgv } from "../../process/shell.ts";
+import {
+  childArgv,
+  type Precompile,
+  type ShellInput,
+  shellArgs,
+  spawnArgv,
+} from "../../process/shell.ts";
 import { STDERR_HEAD_BYTES, type StartOutcome } from "../../process/start.ts";
 import type { HostFacts } from "./host.ts";
-import type { Launcher } from "./launchers.ts";
+import type { Launcher, UidPreset } from "./launchers.ts";
 
 export type SpawnSpec = Readonly<{
   launcher: Launcher;
@@ -24,7 +30,9 @@ export type SpawnSpec = Readonly<{
   dataBytes: number | "unlimited";
   taskLimit?: number;
   helperPid?: number;
+  slot?: number; // the slot's index from 0, required under the uid preset; the caller gives a slot whose processes have all ended
   extraDescriptor: boolean; // section 6 step 4: canaries only
+  precompile?: Precompile; // what the child compiles before its hello; absent is none
 }>;
 
 export type Exit = { code: number | null; signal: string | null; atMs: number };
@@ -36,6 +44,11 @@ export type Spawned = Readonly<{
   closeStdin(): void;
   onStdout(fn: (chunk: Uint8Array) => void): void; // chunks as they arrive, never joined
   stderrHead(): string; // the first 4,096 bytes, raw
+  onStderr(fn: (chunk: Uint8Array) => void): void; // every chunk, as it arrives, kept in the head or not
+  // Destroys stdin, stdout, stderr and a preset's status stream: a descendant that holds the pipes after the exit cannot
+  // keep the host reading them, and a lost child leaves no descriptor open here. The exit path takes the exit and the
+  // stderr head first; the loss path calls it without. Idempotent.
+  release(): void;
   stderrBytes(): number; // every stderr byte seen, kept or not
   exited: Promise<Exit>;
   // SIGKILL to the process group; true only when a signal was sent (false once the host has seen the outer exit).
@@ -77,9 +90,35 @@ const noop = (): void => {};
 
 // A host path under the package root, as the child names it: the same path under the launcher's root for a preset.
 function childPath(s: SpawnSpec, hostPath: string): string {
-  return s.launcher.preset === undefined
-    ? hostPath
-    : insidePath(hostPath, s.host.root, s.launcher.root);
+  return s.launcher.preset?.k === "bubblewrap"
+    ? insidePath(hostPath, s.host.root, s.launcher.root)
+    : hostPath;
+}
+
+// The argv before the limit shell. The uid preset's id comes from the slot, checked here: the spare, uidBase + slots, is
+// the helper's, and a spawn of the wrong slot must start nothing. An unknown kind never falls back to no wrapper.
+function wrapperPrefix(s: SpawnSpec): readonly string[] {
+  const p = s.launcher.preset;
+  if (p === undefined || p.k === "bubblewrap") return s.launcher.prefix;
+  if (p.k !== "uid") throw new Error("restact: internal error: an unknown launcher preset");
+  return uidPrefix(p, s.slot);
+}
+
+// The id setpriv is given for a slot and the id the limit shell expects are this one value.
+function slotIdOf(p: UidPreset, slot: number | undefined): number {
+  if (slot === undefined || !Number.isInteger(slot) || slot < 0 || slot >= p.range.slots) {
+    throw new Error(
+      "restact: internal error: the slot " +
+        String(slot) +
+        " is not below " +
+        String(p.range.slots),
+    );
+  }
+  return p.range.uidBase + slot;
+}
+
+export function uidPrefix(p: UidPreset, slot: number | undefined): readonly string[] {
+  return p.slotPrefix(slotIdOf(p, slot));
 }
 
 // What the limit shell is told for a spawn; the proof gives the same input to classifyStart for a refused start.
@@ -91,6 +130,7 @@ export function shellInputOf(s: SpawnSpec): ShellInput {
     hostPid: s.host.pid,
     hostPidNamespace: s.host.pidNamespace,
     ...(s.helperPid === undefined ? {} : { helperPid: s.helperPid }),
+    ...(s.launcher.preset?.k === "uid" ? { slotId: slotIdOf(s.launcher.preset, s.slot) } : {}),
     node: s.launcher.node,
     root: s.launcher.root,
     packageFiles: s.host.packageFiles.map((f) => childPath(s, f)),
@@ -99,18 +139,20 @@ export function shellInputOf(s: SpawnSpec): ShellInput {
 
 export function spawnChild(s: SpawnSpec, clock: Clock = REAL_CLOCK): Spawned {
   const id = randomBytes(16).toString("hex");
+  const prefix = wrapperPrefix(s);
   const child = childArgv({
     node: s.launcher.node,
     root: s.launcher.root,
     entry: childPath(s, s.host.entry),
     id,
+    ...(s.precompile === undefined ? {} : { precompile: s.precompile }),
   });
   const input = shellInputOf(s);
-  const argv = spawnArgv(s.launcher.prefix, limitShellText(), shellArgs(input), child);
+  const argv = spawnArgv(prefix, limitShellText(), shellArgs(input), child);
   const [file, ...args] = argv;
   if (file === undefined) throw new Error("restact: internal error: an empty spawn argv");
 
-  const preset = s.launcher.preset !== undefined;
+  const preset = s.launcher.preset?.k === "bubblewrap";
   // Descriptor 3 is read-only on /dev/null; the host's copy closes once the child has its own.
   const extra = s.extraDescriptor ? openSync("/dev/null", "r") : undefined;
   // A preset's status stream is descriptor 4. Descriptor 3 is the proof's /dev/null when it is wanted and is left closed
@@ -175,10 +217,12 @@ export function spawnChild(s: SpawnSpec, clock: Clock = REAL_CLOCK): Spawned {
       : parseStatusStream(Buffer.concat(statusHead).toString("utf8"));
 
   const head: Buffer[] = [];
+  const stderrListeners: ((chunk: Uint8Array) => void)[] = [];
   let kept = 0;
   let seen = 0;
   stderr.on("data", (chunk: Buffer) => {
     seen += chunk.length;
+    for (const fn of stderrListeners) fn(chunk);
     const room = STDERR_HEAD_BYTES - kept;
     if (room <= 0) return;
     const part = chunk.length <= room ? chunk : chunk.subarray(0, room);
@@ -216,12 +260,18 @@ export function spawnChild(s: SpawnSpec, clock: Clock = REAL_CLOCK): Spawned {
     onStdout(fn) {
       stdout.on("data", (chunk: Buffer) => fn(chunk));
     },
+    onStderr(fn) {
+      stderrListeners.push(fn);
+    },
+    release() {
+      for (const stream of [stdin, stdout, stderr, statusStream]) stream?.destroy();
+    },
     stderrHead: () => Buffer.concat(head).toString("utf8"),
     stderrBytes: () => seen,
     exited,
     status: () =>
       exited.then(() => {
-        // Closed here once the exit is known; on a path that never asks, the outer's exit ends it.
+        // Closed here once the exit is known; release() closes it on a path that never asks, a lost child's included.
         statusStream?.destroy();
         return statusNow();
       }),
@@ -254,7 +304,9 @@ export type Started = Readonly<{
 // a process that left the group is for the proof's survivor check. A breach comes only after ready, in the events.
 export function awaitStart(
   // awaitStart reads neither the status stream nor reaped(), and ignores what killGroup returns.
-  sp: Omit<Spawned, "status" | "statusNow" | "reaped" | "killGroup"> & { killGroup(): unknown },
+  sp: Omit<Spawned, "status" | "statusNow" | "reaped" | "killGroup" | "onStderr" | "release"> & {
+    killGroup(): unknown;
+  },
   host: Pick<HostFacts, "pin" | "integrity">,
   o: { windowMs?: number; clock?: Clock } = {},
 ): Started {

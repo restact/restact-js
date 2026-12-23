@@ -1,4 +1,4 @@
-// ADR 0041: the input_schema and output_schema parameters of POST /v1/modules, through core.fetch.
+// ADR 0041: the input_schema and output_schema parameters of POST /act/modules, through core.fetch.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { ok } from "./dataPlane.helpers.ts";
@@ -72,7 +72,7 @@ async function assertNone(r: Rig, key: string) {
   assert.equal(key in verbOf(await metaOf(r)), false, "meta");
 }
 
-describe("POST /v1/modules: input_schema and output_schema", () => {
+describe("POST /act/modules: input_schema and output_schema", () => {
   it("accepts both with 201 and reflects them in the record, discovery, meta and the answer", async () => {
     const r = rig();
     const res = await deploy(r, ROUTE, { as: "alice", query: both(S1, S2) });

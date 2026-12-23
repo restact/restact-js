@@ -74,7 +74,7 @@ describe("an object whose name contains a brace dispatches like pets/rex (O l.10
 // Deno passes any token through as a method; the core must answer them as it answers an unserved method.
 const PROTO = ["constructor", "toString", "__proto__", "hasOwnProperty"];
 async function raw(r: ARig, method: string) {
-  const target = `${BASE}/v1${OBJ}`;
+  const target = `${BASE}/act${OBJ}`;
   const req = new Request(`http://localhost${target}`, { method });
   return r.core.fetch(req, {}, target);
 }

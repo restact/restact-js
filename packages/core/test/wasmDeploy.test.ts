@@ -25,6 +25,7 @@ import {
 } from "./deploy.helpers.ts";
 import { grantWasmRig, noScan } from "./grants.helpers.ts";
 import { assertProblem } from "./helpers.ts";
+import { putRaw } from "./invoke.helpers.ts";
 import { asyncStore } from "./object.helpers.ts";
 import { malformedThrough } from "./storedRecords.helpers.ts";
 import {
@@ -494,12 +495,14 @@ describe("PUT .../code of a component over an HTTP verb (#174, H§http-deploy)",
     assert.equal((await rec(r))?.lang, "application/wasm");
   });
 
-  it("an importing component over a non-HTTP script verb, or to a route with no verb, is 400 naming http and writes nothing", async () => {
-    for (const setup of ["script", "none"]) {
+  it("an importing component over a non-HTTP script verb, at its path or inherited, is 400 naming http and writes nothing", async () => {
+    for (const setup of ["script", "inherited"]) {
       const r = wasmRig({ wasm: importing() });
+      if (setup === "inherited") await putRaw(r, "animals:noise");
       if (setup === "script") assert.equal((await deploy(r, ROUTE, { as: "alice" })).status, 201);
       const before = await rec(r);
-      const writes = () => r.verbs.calls.filter((c) => c !== "get" && c !== "list").length;
+      const writes = () =>
+        r.verbs.calls.filter((c) => !["get", "list", "candidates"].includes(c)).length;
       const writesBefore = writes();
       const b = await assertProblem(await putWasm(r, VERB), 400, "invalid-input");
       assert.match(String(b.detail), /http=true/, setup);
@@ -683,7 +686,7 @@ describe("component deploy: H15, methods restact-js does not implement", () => {
   });
 });
 
-// ADR 0025 section 6: what the host grants decides what a component may import, at POST /v1/modules and at PUT .../code.
+// ADR 0025 section 6: what the host grants decides what a component may import, at POST /act/modules and at PUT .../code.
 // `grants` is passed through grantWasmRig; the other hosts need no option.
 describe("component deploy: the host's grants at upload (ADR 0025 section 6)", () => {
   const COMPOSE = "rest-act:plugin/compose@0.1.0";
@@ -731,7 +734,7 @@ describe("component deploy: the host's grants at upload (ADR 0025 section 6)", (
     ],
   ];
   for (const [name, mk, imported] of refused) {
-    it(`POST /v1/modules: ${name}: 403 disallowed-import naming the import, nothing stored`, async () => {
+    it(`POST /act/modules: ${name}: 403 disallowed-import naming the import, nothing stored`, async () => {
       const r = mk();
       const b = await assertProblem(await deployWasm(r, ROUTE), 403, "disallowed-import");
       assert.equal(b.detail, `import ${imported} is not allowed`);
@@ -921,14 +924,16 @@ describe("component deploy: the host's grants at upload (ADR 0025 section 6)", (
     ];
     for (const [name, mk, detail] of hosts) {
       for (const [how, send] of [
-        ["POST /v1/modules", (r: R) => deployWasm(r, ROUTE)],
+        ["POST /act/modules", (r: R) => deployWasm(r, ROUTE)],
         ["PUT .../code", (r: R) => putWasm(r, VERB)],
       ] as const) {
         it(`${how}: ${name}: ${detail === undefined ? "accepted and lists object" : "403 disallowed-import, nothing stored"}`, async () => {
           const r = mk();
+          // A code write needs a definition to replace.
+          if (how === "PUT .../code" && detail === undefined) await putRaw(r, ROUTE);
           const res = await send(r);
           if (detail === undefined) {
-            assert.equal(res.status, 201, await res.clone().text());
+            assert.equal(res.ok, true, await res.clone().text());
             assert.ok((await listedOf(r)).includes(OBJECT_IFACE));
           } else {
             const b = await assertProblem(res, 403, "disallowed-import");
@@ -1108,10 +1113,12 @@ describe("component deploy: the record", () => {
     assert.equal(calls(r.artifacts, "put"), 0);
   });
 
-  it("keeps `imports` out of the 201 body and the discovery entry, and lists the interfaces from it", async () => {
+  it("keeps the stored `imports` out of the 201 body and the discovery entry, and lists the interfaces from it", async () => {
     const r = wasmRig();
     const body = (await (await deployWasm(r, ROUTE)).json()) as Record<string, unknown>;
-    assert.equal(member(body, "imports"), undefined, "the deploy body carries no imports member");
+    assert.equal((body.verb as Record<string, unknown>).imports, undefined);
+    // The body's own `imports` is the gated capabilities the verb was granted, not the stored list.
+    assert.deepEqual(body.imports, ["rest-act:plugin/object"]);
     const e = await entryFor(r, ROUTE, "alice");
     assert.equal(member(e, "imports"), undefined);
     const c = member(e, "capabilities") as { interfaces: string[] };
@@ -1213,10 +1220,12 @@ describe("replacing a component", () => {
     assert.deepEqual(r.verbs.calls, [], "the cap comes before the store read");
   });
 
-  it("PUT .../code creates a component verb with its imports", async () => {
+  it("PUT .../code over an inherited verb creates a component verb with its imports", async () => {
     const r = wasmRig();
+    await putRaw(r, "animals:noise");
     assert.equal((await putWasm(r, VERB)).status, 201);
-    assert.deepEqual((await rec(r))?.declarations.imports, STORED_IMPORTS);
+    const made = await r.innerVerbs.get("animals/dogs/fido", "noise");
+    assert.deepEqual(made?.declarations.imports, STORED_IMPORTS);
   });
 
   it("PUT .../code replaces imports, hash and pin together with the code", async () => {

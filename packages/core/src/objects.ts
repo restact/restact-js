@@ -7,7 +7,13 @@ import { admits, parseStored, parseVerbStored, parseWritten, type Rules } from "
 import { problem } from "./problem.ts";
 import type { Props } from "./props.ts";
 import { type Dim, type Quota, quotaProblem, usageOf } from "./quota.ts";
-import { mintVersion, OWNER_ONLY, ownerOnlyOrNarrower, type Secrets } from "./secrets.ts";
+import {
+  mintVersion,
+  OWNER_ONLY,
+  ownerOnlyOrNarrower,
+  PUT_VALUE_DETAIL,
+  type Secrets,
+} from "./secrets.ts";
 import type {
   Access,
   Json,
@@ -426,8 +432,11 @@ type PutBody =
       policy?: ObjectPolicy;
       removePolicy: boolean;
       owners: unknown[];
-      // A mount path's `value`: kept apart from the members, which are what the store holds.
+      // A mount path's secret, which only `seal` sets: kept apart from the members, which are what the store holds.
       value?: string;
+      ifVersion?: string;
+      // `seal`'s answer to a request it will not forward, given only once the write has passed every check.
+      refusal?: Response;
     };
 
 export const essence = (t: string) => t.split(";", 1)[0]?.trim().toLowerCase() ?? "";
@@ -537,12 +546,15 @@ async function readPut(
   }
   const obj = parseObject(text);
   if (!obj) return bad;
+  // Before the other members, so none of them can change the answer.
+  if (mount && Object.hasOwn(obj, "value")) {
+    return problem(400, "invalid-input", {}, { detail: PUT_VALUE_DETAIL });
+  }
   const members: Record<string, Json> = {};
   const owners: unknown[] = [];
   const removes: string[] = [];
   let policy: ObjectPolicy | undefined;
   let removePolicy = false;
-  let value: string | undefined;
   for (const [k, v] of Object.entries(obj)) {
     if (k === "$policy") {
       removePolicy = v === null;
@@ -556,11 +568,7 @@ async function readPut(
     } else if (k.startsWith("$") || k.startsWith("@")) return bad;
     else if (mount && k === "version")
       return bad; // mediation-owned, refused on every client write
-    else if (mount && k === "value") {
-      // A string only; null, and any other type, never reaches the backend.
-      if (typeof v !== "string") return bad;
-      value = v;
-    } else if (v === null) removes.push(k);
+    else if (v === null) removes.push(k);
     else
       Object.defineProperty(members, k, {
         value: v,
@@ -569,11 +577,8 @@ async function readPut(
         configurable: true,
       });
   }
-  if (mount) {
-    // A value write with a null member, or a policy removal beside no value, is refused before any store read.
-    if (value !== undefined && (removes.length > 0 || removePolicy)) return bad;
-    if (value === undefined && removePolicy) return problem(422, "invalid-input");
-  }
+  // A reference never loses its policy, so the removal is refused before any store read.
+  if (mount && removePolicy) return problem(422, "invalid-input");
   return {
     tooLarge: false,
     members,
@@ -581,7 +586,6 @@ async function readPut(
     ...(policy ? { policy } : {}),
     removePolicy,
     owners,
-    ...(value === undefined ? {} : { value }),
   };
 }
 
@@ -677,9 +681,13 @@ async function put(
   // One read of the stored members serves the precondition's tag, `final`, the size and the merge. A refused
   // precondition or a body over the cap is answered without it unless the tag needs it.
   let kept: Record<string, Json> = {};
+  let loaded = false;
   const load = async () => {
     const m = await membersAt(ctx, path, acc as Access);
-    if (m !== FAIL && m !== null) kept = m;
+    if (m !== FAIL && m !== null) {
+      kept = m;
+      loaded = true;
+    }
     return m;
   };
   const live = !asFree && !!acc;
@@ -696,10 +704,23 @@ async function put(
   if (preconditionFails(req, asFree ? null : tag, !asFree && !canRead)) {
     return problem(412, "precondition-failed");
   }
+  // `seal`'s condition: the reference's `version`, "0" where there is none. The compare-and-set below makes it
+  // atomic with the write. A caller who may write and may not read is refused without the comparison.
+  if (!body.tooLarge && body.ifVersion !== undefined) {
+    let current: unknown = "0";
+    if (!asFree) {
+      if (!canRead) return problem(412, "precondition-failed");
+      const m = await load();
+      if (m === FAIL) return unavailable(ctx.dl);
+      if (m === null) return null;
+      if (Object.hasOwn(kept, "version")) current = kept.version;
+    }
+    if (current !== body.ifVersion) return problem(412, "precondition-failed");
+  }
   if (body.tooLarge) return problem(413, "object-too-large");
   const mount = ctx.secrets?.isMount(path) === true;
-  // A refused non-reader runs the free path's checks below as the creator, in the free path's order, so no refusal
-  // tells an existing object from an absent one; it ends in not-found only where a create would succeed.
+  // A refused non-reader runs the free path's checks below as the creator, in the free path's order, and ends in
+  // not-found only where the free path would go on to the write (or, for `seal`, to the refusal it carries).
   const phantom = asFree && !!acc;
   const absent = !acc || phantom;
   // A creating policy lets nobody but the owner in: a reference is never born more widely readable than its owner
@@ -707,7 +728,7 @@ async function put(
   if (mount && absent && body.policy && !ownerOnlyOrNarrower(body.policy)) {
     return problem(400, "invalid-input");
   }
-  if (live && !needTag) {
+  if (live && !loaded) {
     const m = await load();
     if (m === FAIL) return unavailable(ctx.dl);
     if (m === null) return null;
@@ -748,7 +769,8 @@ async function put(
   let shown = body.members;
   const written = parseStored(next.policy);
   // A refused non-reader runs it too, for the 503 a free path can give here; its result is discarded.
-  if (!policyOnly && written && admits(written.read, p, next.owner)) {
+  // `seal` answers with the version alone, so it needs neither.
+  if (!policyOnly && minted === undefined && written && admits(written.read, p, next.owner)) {
     const rep = await represent(ctx, path, { ...next, version: "" }, p, next.owner);
     if (rep === FAIL) return unavailable(ctx.dl);
     const t = await tagOf(ctx, path, rep.members, next.owner, next.policy);
@@ -769,6 +791,7 @@ async function put(
   if (over === FAIL) return unavailable(ctx.dl);
   if (over.length > 0) return quotaProblem(over);
   if (phantom) return notFound(ctx);
+  if (body.refusal) return body.refusal;
   const secrets = ctx.secrets as Secrets;
   const ref = { path, version: minted as string };
   // The backend first: a failure stores nothing and never falls back to the object store.
@@ -796,8 +819,34 @@ async function put(
   if (minted !== undefined && previous !== undefined)
     await discard(ctx, { path, version: previous });
   if (policyOnly) return new Response(null, { status: 204 });
+  if (minted !== undefined) {
+    return new Response(JSON.stringify({ version: minted }), { headers });
+  }
   return new Response(JSON.stringify(shown), { status: acc ? 200 : 201, headers });
 }
+
+// The write behind `seal`: the authority, birth policy, quota and backend steps are a PUT's.
+export const sealValue = (
+  ctx: ObjectsCtx,
+  req: Request,
+  p: Principal,
+  path: string,
+  value: string,
+  ifVersion?: string,
+  refusal?: Response,
+): Promise<Response> =>
+  retrying(() =>
+    put(ctx, req, p, path, {
+      tooLarge: false,
+      members: {},
+      removes: [],
+      removePolicy: false,
+      owners: [],
+      value,
+      ...(ifVersion === undefined ? {} : { ifVersion }),
+      ...(refusal ? { refusal } : {}),
+    }),
+  );
 
 // Best effort: a failure is dropped, so a backend's message never reaches a response or a log. Past the deadline the
 // call is made without the aborted signal and not awaited.

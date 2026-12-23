@@ -4,31 +4,33 @@
 // scheduler's; this file keeps the options and the four calls.
 import { pin, wasmCompiler, wasmRunner } from "../../gen/integrity.js";
 import type { ExecutorCounts, ExecutorEvent } from "../events.ts";
-import { heapCapToSend, MAX_INPUT_BYTES, MAX_SOURCE_BYTES } from "../frame.ts";
 import { compileModules, loadFailure, type RunnerSource } from "../load.ts";
 import {
-  aborted,
-  checkCallOptions,
-  checkMaxTicks,
-  failed,
-  frameFailure,
-  isU8,
-  type Outcome,
-  type Runner,
-} from "../runner.ts";
+  checkCaps,
+  checkCompileCall,
+  checkInvokeCall,
+  checkValidateCall,
+  checkWasmInvokeCall,
+  MAX_TIMER_MS,
+  VALIDATE_CEILING_MS,
+  VALIDATE_MS,
+} from "../poolCalls.ts";
+import { aborted, checkMaxTicks, failed, type Outcome, type Runner } from "../runner.ts";
 import {
   checkMaxQueuedBytes,
   createScheduler,
   type SchedulerImports,
   type WasmJob as SchedulerWasmJob,
+  unavailable,
 } from "../scheduler.ts";
-import { isAborted, onAbort as listenAbort, notSignal } from "../signal.ts";
+import { isAborted, onAbort as listenAbort } from "../signal.ts";
 import type { LogEntry } from "../stubs.ts";
 import { jspiAvailable } from "../suspend.ts";
-import { badTree, parseTree, type Tree } from "../tree.ts";
+import { readOptions, type Tree } from "../tree.ts";
 import { type Envelope, lazyModules, type WasmCall, type WasmVerbs } from "../wasm.ts";
-import { checkMemoryOption, checkRun, checkValidate, MAX_MEMORY } from "../wasmFrame.ts";
+import { checkMemoryOption, MAX_MEMORY } from "../wasmFrame.ts";
 import { checkChildSupport, createChildFactory } from "./childproc.ts";
+import { checkPackageFiles } from "./located.ts";
 import { nodeSource } from "./source.ts";
 import { createThreadFactory } from "./thread.ts";
 
@@ -84,7 +86,7 @@ export type Pool = {
   readonly httpFrames: true; // the runner accepts frame mode 0x03
   readonly heapCap: true; // the pool honours heapBytes
   readonly asyncImports: true; // imports may return promises: they run on the main thread
-  readonly composes: boolean; // false over child processes: composition is advertised on the Node pool only (ADR 0010 section 7)
+  readonly composes: true; // on worker threads and on child processes alike (ADR 0010 section 7)
   readonly preempts: true; // the deadline ends a running invocation: terminate() on Node, SIGKILL of a child process on Deno and Bun
   readonly wasmVerbs: PoolWasmVerbs;
   close(): Promise<void>;
@@ -108,17 +110,7 @@ export type PoolWasmVerbs = Omit<WasmVerbs, "invoke" | "compile"> & {
 };
 
 type Mods = Record<string, WebAssembly.Module>;
-const VALIDATE_MS = 10_000;
 const MiB = 1024 * 1024;
-const MAX_TIMER_MS = 2_147_483_647; // setTimeout treats a longer delay as 1 ms; a longer deadline ends here
-const utf8 = new TextEncoder();
-const CORRELATION = /^[\x21-\x7e]{1,128}$/;
-
-// A bad id resolves host-error before anything runs, as a bad signal does.
-const badCorrelation = (id: unknown) =>
-  id === undefined || (typeof id === "string" && CORRELATION.test(id))
-    ? undefined
-    : failed("host-error", "correlationId must be 1 to 128 printable ASCII characters");
 
 // On Deno and Bun terminate() does not stop a wasm loop or a JS verb kept from QuickJS's interrupt check (#487), so a slot
 // there is a child process that is killed at the deadline (ADR 0023 section 7). Read per createPool call.
@@ -161,15 +153,35 @@ function checkDenoRun(): void {
 
 export function createPool(opts: PoolOptions = {}): Pool {
   // Read once: a getter must not change between the check and the use.
-  const maxTicks = opts.maxTicks;
+  const read = readOptions(
+    opts,
+    "maxTicks",
+    "wasm",
+    "onEvent",
+    "wasmMaxMemoryBytes",
+    "size",
+    "maxWorkers",
+    "maxQueue",
+    "maxQueuedBytes",
+    "maxRunningPerKey",
+    "onLog",
+  );
+  const { maxTicks, wasm, onEvent, maxRunningPerKey } = read;
   checkMaxTicks(maxTicks);
-  const onEvent = opts.onEvent;
   if (onEvent !== undefined && typeof onEvent !== "function")
     throw new TypeError("onEvent must be a function");
-  const memoryCeiling = checkMemoryOption(opts.wasmMaxMemoryBytes) ?? MAX_MEMORY;
+  const memoryCeiling = checkMemoryOption(read.wasmMaxMemoryBytes) ?? MAX_MEMORY;
+  // Internal test seams, deliberately not in PoolOptions or the docs: __childSlots starts child-process slots on Node;
+  // the first worker exits on its first call; the first bridge reply reaches its worker late (the worker also reaches
+  // its wait late); the first reply is delivered twice; the first worker exits with its first import outstanding; the
+  // pool's second job ends its worker when it takes the job; the first worker sends a message the protocol forbids; the
+  // next __failStarts starts fail; an asked end is observed __lateEnd ms late; __validateMs shortens the compile limit
+  // and never lengthens it past VALIDATE_MS. None loosens a check or a limit.
+  // Own properties only, so a polluted Object.prototype cannot switch one on.
+  const seam = (name: string): unknown =>
+    Object.hasOwn(opts, name) ? (opts as Record<string, unknown>)[name] : undefined;
   // The seam makes Node start child-process slots too, so the driver is tested where the Deno and Bun one runs.
-  const children =
-    usesChildProcesses() || (opts as { __childSlots?: unknown }).__childSlots === true;
+  const children = usesChildProcesses() || seam("__childSlots") === true;
   if (children) {
     // A child awaits each host import over the bridge, so without JSPI none of its slots would start. Refused here, before
     // checkDenoRun can prompt for a permission that would not be used.
@@ -179,14 +191,13 @@ export function createPool(opts: PoolOptions = {}): Pool {
       );
     checkChildSupport();
     checkDenoRun();
-  }
-  const size = Math.max(1, opts.size ?? 2);
+  } else checkPackageFiles({ worker: true, wasm: wasm === undefined }); // the thread path reads the worker entry, and the default wasm unless one is supplied
+  const size = Math.max(1, read.size ?? 2);
   // Depth 8 + 1, so one deepest composition tree fits, on a thread or a process alike. A tree deeper than maxWorkers - 1
   // is refused at once: its frames hold every executor and the next one is queued behind them.
-  const maxWorkers = Math.max(opts.maxWorkers ?? 9, size, 1);
-  const maxQueue = Math.max(0, opts.maxQueue ?? 64);
-  const maxQueuedBytes = checkMaxQueuedBytes(opts.maxQueuedBytes);
-  const maxRunningPerKey = opts.maxRunningPerKey; // read once
+  const maxWorkers = Math.max(read.maxWorkers ?? 9, size, 1);
+  const maxQueue = Math.max(0, read.maxQueue ?? 64);
+  const maxQueuedBytes = checkMaxQueuedBytes(read.maxQueuedBytes);
   if (maxRunningPerKey !== undefined && typeof maxRunningPerKey !== "number")
     throw new TypeError("maxRunningPerKey must be a number");
   if (
@@ -199,18 +210,26 @@ export function createPool(opts: PoolOptions = {}): Pool {
   let modulesReady: Record<string, WebAssembly.Module> | undefined;
   let closing: Promise<void> | undefined;
   let modules: Promise<Record<string, WebAssembly.Module>> | undefined;
-  // Internal test seams, deliberately not in PoolOptions: the first worker exits on its first call; the first bridge
-  // reply reaches its worker late (the worker also reaches its wait late); the first reply is delivered twice.
+  const seamCount = (v: unknown, max: number) =>
+    typeof v === "number" && Number.isInteger(v) && v > 0 ? Math.min(v, max) : 0;
   const seams = {
-    crashNext: (opts as { __crashFirstWorker?: unknown }).__crashFirstWorker === true,
-    lateNext: (opts as { __lateNotify?: unknown }).__lateNotify === true,
-    extraNext: (opts as { __extraReply?: unknown }).__extraReply === true,
+    exitInImportNext: seam("__exitInImport") === true,
+    breachNext: seam("__breach") === true,
+    crashSecondJob: seam("__crashSecondJob") === true,
+    jobsSent: 0,
+    failStarts: seamCount(seam("__failStarts"), 100),
+    lateEndMs: seamCount(seam("__lateEnd"), 60_000),
+    crashNext: seam("__crashFirstWorker") === true,
+    lateNext: seam("__lateNotify") === true,
+    extraNext: seam("__extraReply") === true,
   };
 
-  // Internal test seam, like the ones above: a short compile limit.
-  const validateMs = (opts as { __validateMs?: unknown }).__validateMs;
-  const compileMs = typeof validateMs === "number" ? validateMs : VALIDATE_MS;
-  const wasmSource = opts.wasm ?? nodeSource;
+  const validateMs = seam("__validateMs");
+  const compileMs =
+    typeof validateMs === "number" && Number.isFinite(validateMs) && validateMs > 0
+      ? Math.min(validateMs, VALIDATE_MS)
+      : VALIDATE_MS;
+  const wasmSource = wasm ?? nodeSource;
   const compiler = lazyModules(wasmSource, wasmCompiler);
   const runtime = lazyModules(wasmSource, wasmRunner);
 
@@ -219,7 +238,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
   const builtReady = new WeakSet<object>();
   const load = () => {
     if (modules) return modules;
-    const m = compileModules(opts.wasm ?? nodeSource);
+    const m = compileModules(wasmSource);
     modules = m;
     m.then(
       (mods) => {
@@ -257,7 +276,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
     maxQueuedBytes,
     maxRunningPerKey,
     onEvent,
-    onLog: opts.onLog,
+    onLog: read.onLog,
   });
 
   const submit = <T = Uint8Array>(
@@ -275,6 +294,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
       signal,
       correlationId,
       tree,
+      runMs,
     }: {
       onLog?: (e: LogEntry) => void;
       http?: boolean;
@@ -288,27 +308,18 @@ export function createPool(opts: PoolOptions = {}): Pool {
       signal?: AbortSignal;
       correlationId?: string;
       tree?: Tree; // already parsed
+      runMs?: number; // the job's own limit, see SchedulerJob
     } = {},
   ): Promise<Outcome<T>> => {
-    if (closed) return Promise.resolve(failed("unavailable", "the pool is closed"));
+    if (closed) return Promise.resolve(unavailable("the pool is closed", "closed"));
     // #240: an aborted request never takes a queue slot or a worker.
     if (isAborted(signal)) return Promise.resolve(aborted());
     // Over the caps before any load, queue or spawn; a UTF-16 unit is at least one UTF-8 byte, and at most three.
     const n = input?.byteLength; // read once
-    if (n !== undefined && n > MAX_INPUT_BYTES)
-      return Promise.resolve(failed("payload-too-large", "input exceeds the input cap"));
-    if (
-      typeof source === "string" &&
-      (source.length > MAX_SOURCE_BYTES ||
-        (source.length * 3 > MAX_SOURCE_BYTES && utf8.encode(source).length > MAX_SOURCE_BYTES))
-    )
-      return Promise.resolve(failed("payload-too-large", "script exceeds the source cap"));
-    // After the size caps, so the order matches the in-process runner; the worker re-frames the checked value.
-    try {
-      heapBytes = heapCapToSend(heapBytes);
-    } catch (e) {
-      return Promise.resolve(frameFailure(e));
-    }
+    // The heap cap comes after the size caps, so the order matches the in-process runner; the worker re-frames the checked value.
+    const caps = checkCaps(n, source, heapBytes);
+    if (caps.fail) return Promise.resolve(caps.fail as Outcome<T>);
+    heapBytes = caps.v.heapBytes;
     // Reserved before any copy, so a call over a ceiling copies nothing. A call that will wait (on a cold load, or in
     // the queue because no executor is free) also takes a place in maxQueue; the scheduler re-checks once it is
     // queued, for a call that raced this one.
@@ -316,6 +327,8 @@ export function createPool(opts: PoolOptions = {}): Pool {
       modulesReady === undefined ||
       (wasm !== undefined && !builtReady.has(wasm.build)) ||
       sched.wouldWait(tree);
+    // Asked before the reservation, which counts this call as in transit.
+    const refusal = waits ? undefined : sched.backoffRefusal(tree);
     const wasmBytes = wasm?.bytes.byteLength ?? 0; // read once
     const reservation = sched.reserve(
       (n ?? 0) + wasmBytes + (typeof source === "string" ? 2 * source.length : 0),
@@ -324,7 +337,12 @@ export function createPool(opts: PoolOptions = {}): Pool {
     );
     if (!reservation) {
       startLoads(wasm?.build);
-      return Promise.resolve(failed("unavailable", "the pool is at capacity"));
+      return Promise.resolve(sched.reserveRefusal());
+    }
+    // After the ceilings, so a call over one still answers for capacity.
+    if (refusal) {
+      reservation.release();
+      return Promise.resolve(refusal);
     }
     // The only references to the copies are in `held`, which the hand-over empties. The closures below use `wasmJob`,
     // not `wasm`, so they do not keep the caller's view of the component alive.
@@ -384,6 +402,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
         correlationId,
         tree,
         deadlineMs: Math.max(0, deadlineAt - performance.now()),
+        runMs,
         signal,
         onLog,
         http,
@@ -394,12 +413,14 @@ export function createPool(opts: PoolOptions = {}): Pool {
             : undefined,
       }) as Promise<Outcome<T>>;
     });
-    inflight.add(p);
-    void p.finally(() => inflight.delete(p)).catch(() => {});
+    // Only the load is awaited: once it hands over, the scheduler's close() covers the job, and a held nested outcome
+    // must not keep close() waiting on the core's import.
+    inflight.add(loaded);
+    void loaded.finally(() => inflight.delete(loaded)).catch(() => {});
     return p;
   };
 
-  const gone = () => failed("unavailable", "the pool is closed");
+  const gone = () => unavailable("the pool is closed", "closed");
   const wasmVerbs: PoolWasmVerbs = {
     pin,
     maxComponentBytes: 2 * MiB, // ruling D: a verb's ceiling; the pinned compiler's own is MAX_COMPONENT_BYTES
@@ -408,36 +429,30 @@ export function createPool(opts: PoolOptions = {}): Pool {
       // Never rejects (ADR 0023 section 1): undefined options and a detached component are host-error.
       try {
         if (closed) return gone();
-        if (typeof o !== "object" || o === null)
-          return failed("host-error", "compile needs an options object");
-        const signal = o.signal; // read once
-        const correlationId = o.correlationId;
-        const recompile = o.recompile;
-        if (notSignal(signal)) return failed("host-error", "signal must be an AbortSignal");
-        const bad = badCorrelation(correlationId);
-        if (bad) return bad;
-        const tree = parseTree(o.tree);
-        if (tree === null) return badTree();
-        if (isAborted(signal)) return aborted(); // before any work, as in process (#240)
-        // The cap comes first: nothing over it is fetched or compiled (H12).
-        try {
-          checkValidate(component, wasmVerbs.maxComponentBytes);
-        } catch (e) {
-          return frameFailure(e);
-        }
+        const checked = checkCompileCall(component, o, wasmVerbs.maxComponentBytes);
+        if (checked.fail) return checked.fail;
+        const { signal, correlationId, recompile, tree } = checked.v;
         if (!compiler.present()) return failed("unavailable", "this host has no wasm compiler");
         // A VALIDATE is a job with its own limit: terminate() ends it, so a runaway compile cannot hold a worker.
-        const pending = submit<Envelope>("validate", "", undefined, undefined, compileMs, {
-          http: false,
-          wasm: {
-            build: compiler,
-            job: { op: "compile", cap: wasmVerbs.maxComponentBytes, recompile },
-            bytes: component,
+        const pending = submit<Envelope>(
+          "validate",
+          "",
+          undefined,
+          undefined,
+          VALIDATE_CEILING_MS,
+          {
+            runMs: compileMs,
+            http: false,
+            wasm: {
+              build: compiler,
+              job: { op: "compile", cap: wasmVerbs.maxComponentBytes, recompile },
+              bytes: component,
+            },
+            signal,
+            correlationId,
+            tree,
           },
-          signal,
-          correlationId,
-          tree,
-        });
+        );
         // submit has copied the bytes: this frame must not keep the caller's view alive until the call ends.
         component = undefined as unknown as Uint8Array;
         return await pending;
@@ -448,9 +463,10 @@ export function createPool(opts: PoolOptions = {}): Pool {
     async invoke(artifact, input, o) {
       try {
         if (closed) return gone();
-        // Options are read once: a getter must not change between the check and the use.
+        const checked = checkWasmInvokeCall(artifact, input, o);
+        if (checked.fail) return checked.fail;
         const {
-          deadlineMs: ms,
+          ms,
           onLog,
           imports,
           expectedSha256,
@@ -459,25 +475,12 @@ export function createPool(opts: PoolOptions = {}): Pool {
           http,
           signal,
           correlationId,
-        } = o;
-        const tree = parseTree(o.tree);
-        const badCall = checkCallOptions(input, ms, onLog, signal);
-        if (badCall) return badCall;
-        const bad = badCorrelation(correlationId);
-        if (bad) return bad;
-        if (tree === null) return badTree();
-        if (isAborted(signal)) return aborted(); // before any work, as in process (#240)
-        if (!isU8(artifact)) return failed("host-error", "the artifact must be a Uint8Array");
-        // The header is checked before anything loads: a refused one fetches no module (H11).
-        try {
-          checkRun({ hash: expectedSha256, fuel, memory: memoryBytes });
-        } catch (e) {
-          return frameFailure(e);
-        }
+          tree,
+        } = checked.v;
         if (!runtime.present()) return failed("unavailable", "this host has no wasm runner");
         const pending = submit("run", "", input, imports, ms, {
           onLog,
-          http: http === true,
+          http,
           wasm: {
             build: runtime,
             job: {
@@ -506,20 +509,17 @@ export function createPool(opts: PoolOptions = {}): Pool {
     heapCap: true,
     asyncImports: true,
     preempts: true,
-    composes: !children,
+    composes: true,
     get executors() {
       return sched.executors;
     },
     validate: async (source, o) => {
-      const signal = o?.signal; // read once
-      const correlationId = o?.correlationId;
-      const tree = parseTree(o?.tree);
-      if (notSignal(signal)) return failed("host-error", "signal must be an AbortSignal");
-      const bad = badCorrelation(correlationId);
-      if (bad) return bad;
-      if (tree === null) return badTree();
+      const checked = checkValidateCall(o);
+      if (checked.fail) return checked.fail;
+      const { signal, correlationId, tree } = checked.v;
       try {
-        const r = await submit("validate", source, undefined, undefined, VALIDATE_MS, {
+        const r = await submit("validate", source, undefined, undefined, VALIDATE_CEILING_MS, {
+          runMs: VALIDATE_MS,
           signal,
           correlationId,
           tree,
@@ -531,19 +531,10 @@ export function createPool(opts: PoolOptions = {}): Pool {
     },
     invoke: async (source, input, o) => {
       try {
-        const ms = o?.deadlineMs; // read once
-        const imports = o?.imports;
-        const onLog = o?.onLog;
-        const http = o?.http === true;
-        const signal = o?.signal;
-        const correlationId = o?.correlationId;
-        const tree = parseTree(o?.tree);
-        const badCall = checkCallOptions(input, ms, onLog, signal);
-        if (badCall) return badCall;
-        const bad = badCorrelation(correlationId);
-        if (bad) return bad;
-        if (tree === null) return badTree();
-        const heapBytes = o?.heapBytes; // read once; checked in submit, after the size caps, as in process
+        const checked = checkInvokeCall(input, o);
+        if (checked.fail) return checked.fail;
+        // heapBytes is checked in submit, after the size caps, as in process.
+        const { ms, imports, onLog, http, signal, correlationId, tree, heapBytes } = checked.v;
         const pending = submit("run", source, input as Uint8Array, imports, ms, {
           onLog,
           http,

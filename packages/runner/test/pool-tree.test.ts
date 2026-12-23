@@ -8,6 +8,9 @@ import { makePool, type Pool } from "./pool-helpers.ts";
 import { fixture, type wasmVerbsOf } from "./wasm-contract.ts";
 
 const D = 30_000;
+// For calls judged by whether their tree was accepted: the first loads a build's modules, and a loaded machine stretches
+// that past any figure. setTimeout's longest delay.
+const NO_DEADLINE = 2_147_483_647;
 const MiB = 1024 * 1024;
 const HEX_A = "a1".repeat(8);
 const HEX_B = "b2".repeat(8);
@@ -58,13 +61,13 @@ async function allFour(d: { validate: unknown; invoke: unknown; wasmVerbs?: Wasm
   const built = await v.compile(fixture("probe"), { recompile: false });
   assert.ok(built.ok, "the probe component did not compile");
   return {
-    invoke: await calls.invoke(verb("return 1"), bytes(""), { deadlineMs: D, tree }),
+    invoke: await calls.invoke(verb("return 1"), bytes(""), { deadlineMs: NO_DEADLINE, tree }),
     validate: await calls.validate("1", { tree }),
     compile: await v.compile(fixture("probe"), { recompile: false, tree } as never),
     wasmInvoke: await v.invoke(
       built.value.artifact,
       new Uint8Array([9]),
-      wasmCall(built.value, { tree }),
+      wasmCall(built.value, { tree, deadlineMs: NO_DEADLINE }),
     ),
   } as Record<string, { ok: boolean; error?: { code: string; minted: boolean } }>;
 }
@@ -77,7 +80,9 @@ function expectHostError(label: string, res: Awaited<ReturnType<typeof allFour>>
   }
 }
 
-test("pool tree: a malformed tree is host-error on invoke, validate, compile and wasm invoke", async () => {
+test("pool tree: a malformed tree is host-error on invoke, validate, compile and wasm invoke", {
+  timeout: 600_000, // a worker that never answers fails here by name
+}, async () => {
   const p = (await makePool({ size: 1 })) as unknown as Pool & { wasmVerbs: Wasm };
   try {
     for (const [label, tree] of BAD_TREES) expectHostError(label, await allFour(p, tree));
@@ -86,7 +91,9 @@ test("pool tree: a malformed tree is host-error on invoke, validate, compile and
   }
 });
 
-test("pool tree: a well-formed tree is accepted on all four calls (anon, hex, nested)", async () => {
+test("pool tree: a well-formed tree is accepted on all four calls (anon, hex, nested)", {
+  timeout: 600_000, // a worker that never answers fails here by name
+}, async () => {
   const p = (await makePool({ size: 1 })) as unknown as Pool & { wasmVerbs: Wasm };
   try {
     for (const [label, tree] of GOOD_TREES) {
@@ -202,72 +209,123 @@ test("pool tree: with two spinning calls of one tenant at size 2, another tenant
 
 // validate, compile and wasm invoke each hand the tree to the scheduler: a second root of a tenant that already holds its
 // share waits, while another tenant's call of the same kind runs on the free place. With no tree passed the second root
-// would take that place and finish.
+// would take that place and finish. The calls are judged by the order they end in, which no machine speed changes.
 test("pool tree: validate, compile and wasm invoke pass the tree, so a tenant's second root waits and another tenant's runs", async () => {
   const p = (await makePool({ size: 2 })) as unknown as Pool & { wasmVerbs: Wasm };
   const ac = new AbortController();
+  const seconds: AbortController[] = [];
   try {
     await Promise.all([1, 2].map(() => p.invoke(verb("return 1"), bytes(""), { deadlineMs: D })));
     const built = await p.wasmVerbs.compile(fixture("probe"), { recompile: false });
     assert.ok(built.ok, "the probe component did not compile");
     const art = built.value;
-    const kinds: Record<string, (tree: object, signal: AbortSignal) => Promise<{ ok: boolean }>> = {
-      validate: (tree, signal) =>
-        (p.validate as (s: string, o: object) => Promise<{ ok: boolean }>)("1", { tree, signal }),
-      compile: (tree, signal) =>
-        p.wasmVerbs.compile(fixture("probe"), { recompile: false, tree, signal } as never),
-      wasmInvoke: (tree, signal) =>
-        p.wasmVerbs.invoke(art.artifact, new Uint8Array([9]), wasmCall(art, { tree, signal })),
-    };
-    // The call under a 1.2 s abort; `fired` says the abort, not the call, ended it.
-    const timed = async (
-      call: (tree: object, signal: AbortSignal) => Promise<{ ok: boolean }>,
-      tree: object,
-    ) => {
-      const c = new AbortController();
-      let fired = false;
-      const t = setTimeout(() => {
-        fired = true;
-        c.abort();
-      }, 1_200);
-      try {
-        const r = await call(tree, c.signal);
-        return { r, fired };
-      } finally {
-        clearTimeout(t);
-      }
-    };
-    // Control: with nothing running, a call of this kind finishes well inside the window.
-    for (const [name, call] of Object.entries(kinds)) {
-      const c = await timed(call, { token: "ctl-" + name, tenant: HEX_A });
+    const kinds: Record<string, (tree: object, signal?: AbortSignal) => Promise<{ ok: boolean }>> =
+      {
+        validate: (tree, signal) =>
+          (p.validate as (s: string, o: object) => Promise<{ ok: boolean }>)("1", { tree, signal }),
+        compile: (tree, signal) =>
+          p.wasmVerbs.compile(fixture("probe"), { recompile: false, tree, signal } as never),
+        wasmInvoke: (tree, signal) =>
+          p.wasmVerbs.invoke(art.artifact, new Uint8Array([9]), wasmCall(art, { tree, signal })),
+      };
+    // Control: each kind succeeds with a tree when nothing else runs.
+    for (const [name, call] of Object.entries(kinds))
       assert.ok(
-        c.r.ok && !c.fired,
-        name + " did not finish inside its window with nothing else running",
+        (await call({ token: "ctl-" + name, tenant: HEX_A })).ok,
+        name + " failed with nothing else running",
       );
-    }
+    let spinDone = false;
     const spin = (p.invoke as (...a: unknown[]) => Promise<{ ok: boolean }>)(
       verb("for (;;) {}"),
       bytes(""),
       { tree: { token: "spin", tenant: HEX_A }, deadlineMs: 30_000, signal: ac.signal },
-    );
-    await nap(300); // the spin holds one of the two places, which is A's whole share
+    ).then((o) => {
+      spinDone = true;
+      return o;
+    });
+    // The spin holds A's whole share; it counts toward it from submission, before it reaches a worker.
     for (const [name, call] of Object.entries(kinds)) {
-      const other = await timed(call, { token: "b-" + name, tenant: HEX_B });
-      assert.ok(
-        other.r.ok && !other.fired,
-        name + ": another tenant's call waited behind a tenant at its share",
+      // The second root is submitted first, in this turn, so without its tree it would reach the free place first and
+      // the other tenant's call would end after it.
+      const c = new AbortController();
+      seconds.push(c);
+      let secondDone = false;
+      const second = call({ token: "a2-" + name, tenant: HEX_A }, c.signal).then((o) => {
+        secondDone = true;
+        return o;
+      });
+      // Two of the other tenant's calls in a row: a second root let go when the first one ends would still end first.
+      for (const k of [1, 2]) {
+        const other = await call({ token: "b" + k + "-" + name, tenant: HEX_B });
+        assert.ok(other.ok, name + ": another tenant's call failed: " + JSON.stringify(other));
+      }
+      assert.equal(
+        spinDone,
+        false,
+        name + ": the spin ended first, so the other tenant's call may have waited behind it",
       );
-      const second = await timed(call, { token: "a2-" + name, tenant: HEX_A });
-      assert.ok(
-        second.fired,
+      assert.equal(
+        secondDone,
+        false,
         name + ": a second root of the tenant at its share ran: the pool did not pass the tree",
       );
-      assert.equal(second.r.ok, false, name + ": the second root should have ended on the abort");
+      c.abort();
+      assert.equal(
+        fail((await second) as never).code,
+        "timeout",
+        name + ": the second root should end on its abort",
+      );
     }
     ac.abort();
     assert.equal(fail((await spin) as never).code, "timeout");
   } finally {
     ac.abort();
+    for (const c of seconds) c.abort();
+    await p.close();
+  }
+});
+
+// On the real pool (#593): close() waits for the job's executor to end, not for a held nested outcome whose
+// compose import (the core's store call) never returns. The test releases the import in finally so a red run ends.
+test("pool tree: close() resolves while a nested call's compose import never returns, and the outcome is still held", {
+  timeout: 60_000,
+}, async () => {
+  const p = await makePool({ size: 1, maxWorkers: 1 });
+  let release!: () => void;
+  const never = new Promise<void>((r) => (release = r));
+  let out: Awaited<ReturnType<Pool["invoke"]>> | undefined;
+  let closed = false;
+  let entered!: () => void;
+  const inImport = new Promise<void>((r) => (entered = r));
+  const DEADLINE_MS = 5000; // room for a slow worker start: the import must be running when the deadline comes
+  try {
+    const started = performance.now();
+    const call = p.invoke(verb("return compose('v', '')"), bytes(""), {
+      deadlineMs: DEADLINE_MS,
+      tree: { token: "held-close", tenant: HEX_A, nested: true },
+      imports: {
+        compose: {
+          invoke: async () => {
+            entered();
+            await never;
+            return bytes("v");
+          },
+        },
+      },
+    } as never);
+    void call.then((o) => (out = o));
+    await Promise.race([inImport, call]);
+    assert.equal(out, undefined, "setup: the call ended before it reached its compose import");
+    // past the call's own deadline: it is killed, its outcome held
+    await new Promise((r) =>
+      setTimeout(r, Math.max(0, DEADLINE_MS + 700 - (performance.now() - started))),
+    );
+    void p.close().then(() => (closed = true));
+    await new Promise((r) => setTimeout(r, 7000)); // past the executors' end bound
+    assert.equal(closed, true, "close() is still pending while the held import runs");
+    assert.equal(out, undefined, "close() delivered the held outcome before its import returned");
+  } finally {
+    release();
     await p.close();
   }
 });

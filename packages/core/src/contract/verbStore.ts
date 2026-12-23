@@ -270,6 +270,21 @@ export function verbStoreContract(t: TestApi, name: string, make: Factory, pair?
       assert.equal(fullOf((await flat(s))[0]), true, "list");
     });
 
+    // ADR 0043: the owner each exact edge reached rides on the record, read through get.
+    t.it("round-trips callOwners through get, and a put without it reads none back", async () => {
+      const s = await make();
+      const pins = { "ws/1:render": "alice", "lib:fmt": "zed" };
+      const v1 = (await s.put?.(
+        rec({ callOwners: pins } as unknown as Parameters<typeof rec>[0]),
+        null,
+      )) as string;
+      const got = (await s.get("/animals/dogs", "noise")) as { callOwners?: unknown } | undefined;
+      assert.deepEqual(got?.callOwners, pins, "get");
+      assert.equal(typeof (await s.put?.(rec(), v1)), "string", "the replacing put wins");
+      const after = (await s.get("/animals/dogs", "noise")) as { callOwners?: unknown } | undefined;
+      assert.equal(after?.callOwners, undefined, "a put without it leaves none");
+    });
+
     t.it("candidates: carries codeFullAuthority", async () => {
       const s = await make();
       await s.put?.(rec({ ...WRITERS, codeFullAuthority: true, pattern: "animals/dogs" }), null);

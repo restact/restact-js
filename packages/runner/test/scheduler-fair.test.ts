@@ -662,7 +662,7 @@ test("fair: no new event kind, and no event carries a tenant or a token", async 
   await finish(t, clock);
 });
 
-test("fair: a done with only capped jobs queued ends a surplus executor", async () => {
+test("fair: a surplus executor is reaped though a capped job is queued", async () => {
   const { clock, tf, t, go, end } = await setup({ size: 1, maxWorkers: 3 });
   const h = hold();
   const root = go("root", tree(A, "ta"), { imports: h.imports });
@@ -677,6 +677,8 @@ test("fair: a done with only capped jobs queued ends a surplus executor", async 
   const childExec = tf.execOf("child");
   await end("child");
   assert.equal(code(child.value), "ok");
+  assert.equal(t.counts().live, 2);
+  await clock.advance(30_000); // the idle grace
   assert.equal(childExec.endCalls, 1, "the surplus executor was kept for a job that cannot start");
   assert.equal(t.counts().live, 1);
   h.release();

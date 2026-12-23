@@ -14,7 +14,7 @@ for (const [name, ex] of MAJORS) {
       try {
         await anchored(s.origin, "library:homeView");
         const dep = await fetch(
-          `${s.origin}${BASE}/v1/modules?verb=${encodeURIComponent("library:homeView")}&kind=function&produces=${encodeURIComponent(UI)}`,
+          `${s.origin}${BASE}/act/modules?verb=${encodeURIComponent("library:homeView")}&kind=function&produces=${encodeURIComponent(UI)}`,
           {
             method: "POST",
             headers: { "content-type": "text/javascript" },
@@ -22,7 +22,7 @@ for (const [name, ex] of MAJORS) {
           },
         );
         assert.equal(dep.status, 201, await dep.clone().text());
-        const res = await fetch(`${s.origin}${BASE}/v1/library:homeView`);
+        const res = await fetch(`${s.origin}${BASE}/act/library:homeView`);
         assert.equal(res.status, 200);
         assert.equal(res.headers.get("content-type"), UI);
         assert.equal(res.headers.get("x-content-type-options"), "nosniff");

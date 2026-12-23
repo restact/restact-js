@@ -281,7 +281,8 @@ computing is not measured there. Time spent waiting for a promise is.
 - A public object under a check gets `Cache-Control: private`, so a shared cache no longer keeps it.
 - A client must accept a `PUT` answer without a body. A stored value that is not strict JSON, or has more than 64 levels with its
   object, cannot be read at a covered path.
-- ADR 0009 section 5, ADR 0010 section 5 and ADR 0040 section 6 gain a line that names this record.
+- ADR 0009 section 5, ADR 0010 section 5 and ADR 0040 section 6 gain a line that names this record. ADR 0005 and ADR 0039 gain
+  an amendment that does.
 
 ## Rulings
 

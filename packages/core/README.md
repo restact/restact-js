@@ -2602,8 +2602,9 @@ caller, so under pairwise identity `ctx.objects.setSubject` is refused `403` wit
 ## Site checks
 
 A site check is a rule your application registers when it creates the core. It decides which answers leave an address,
-whoever uploaded the verb there. No deploy, code edit or policy change alters it. This one refuses a word in
-any function answer or raised error on the site. Actions and stored objects are [not checked](#what-a-check-does-not-see).
+whoever uploaded the verb or wrote the object there. No deploy, code edit or policy change alters it. This one refuses a
+word in any function answer, raised error or [stored object](#stored-objects) the site sends. Actions are
+[not checked](#what-a-check-does-not-see).
 
 ```ts
 import { createCore, type SiteResult } from "@restact/core";
@@ -2617,7 +2618,7 @@ function noBannedWords({ strings }: SiteResult) {
 
 const core = createCore({
   // runner, objects, verbs, principal: as above
-  siteChecks: [{ under: "/", check: noBannedWords, skip: ["actions", "objects"] }],
+  siteChecks: [{ under: "/", check: noBannedWords, skip: ["actions"] }],
 });
 ```
 
@@ -2691,7 +2692,8 @@ what each hook is for, the order they run in and what counts as a result. The ch
 
 ### A check that asks a model
 
-A `check` or a predicate may answer with a promise. This check asks a model about the text of an answer.
+A `check` or a predicate may answer with a promise. This check asks a model about the text of an answer or a stored
+object.
 
 ```ts
 import type { SiteResult } from "@restact/core";
@@ -2726,7 +2728,7 @@ async function modelCheck({ strings, signal }: SiteResult) {
 const moderated = createCore({
   // runner, objects, verbs, principal: as above
   siteCheckTimeMs: 10_000,
-  siteChecks: [{ under: "/", check: modelCheck, skip: ["actions", "objects"] }],
+  siteChecks: [{ under: "/", check: modelCheck, skip: ["actions"] }],
 });
 ```
 
@@ -2734,25 +2736,26 @@ An unknown answer, a text too long to send or a fifth call at once is refused wi
 call asks again. If `askModel` throws or rejects before the time limit, the caller gets `500` and the log gets the
 exception. After the limit it is `504`.
 
-**A check that pays per call should remember its verdicts and limit its own model calls.** A site owner can also add
-outside limits, such as a rate limit in front of the server. The server limits how many verb calls a caller holds at
-once ([Admission](#admission)), not how often your check runs or what it spends.
+**A read of a stored object takes no [admission](#admission) slot, so nothing in the server limits how many checks run at
+once.** A check that pays per call must remember its verdicts and limit its own model calls. A site owner can add outside
+limits, such as a rate limit in front of the server.
 
 The four places here are shared, so one busy caller can fill them and everyone else's new answers are refused until one
 is free. Count per `caller` as well if that matters on your site. A model call that ignores `signal` and never ends
 keeps its place until the process restarts.
 
-The text comes from whoever uploaded the verb, and it may tell the model to answer "allow". Send it as data, apart from
-your instructions, and put rules that must always hold in a plain check beside this one.
+The text comes from whoever uploaded the verb or wrote the object, and it may tell the model to answer "allow". Send it
+as data, apart from your instructions, and put rules that must always hold in a plain check beside this one.
 
 - **Time.** The hooks share the verb's time limit. `siteCheckTimeMs`, from 0 (the default) to 30000, lets a `check` or
   a predicate run that much past it. It gives the verb and `prepare` nothing more. It never passes the request deadline
-  or the time a parent has left. Whoever uploads a parent verb sets the parent's limit, so a composed call can be late
-  although the same check is quick enough when the address is called directly.
+  or the time a parent has left. A [stored object](#stored-objects) has no verb limit. Whoever uploads a parent verb
+  sets the parent's limit, so a composed call can be late although the same check is quick enough when the address is
+  called directly.
 - **`signal`.** A check's `signal` aborts when judging reaches its time limit, and also once the answer is judged, so pass
   it to whatever the check calls. The `signal` given to `prepare` ends with preparation. A predicate gets its own as the
   second argument, `accept(value, { signal })`.
-- **A check that hangs.** The caller gets `504` and the log gets one line that names the entry. The call keeps its
+- **A check that hangs.** The caller gets `504` and the log gets one line that names the entry. A verb call keeps its
   [admission](#admission) slot until then, and by default all anonymous callers together share 8.
 
 ### What a scope covers
@@ -2760,11 +2763,13 @@ your instructions, and put rules that must always hold in a plain check beside t
 Each entry has one scope and one hook.
 
 - `route: "club/rules:pick"` covers `:pick` at `club/rules` and at every address below it, whether or not a verb is stored
-  there. A `:get` route also covers a bare read that a `:list` accessor answers.
-- `under: "club/rules"` covers every verb at `club/rules` and below, native verbs included. `under: "/"` is the whole site.
+  there. A `:get` route also covers the plain reads of those objects, including one that a `:list` accessor answers.
+- `under: "club/rules"` covers every verb and object at `club/rules` and below, native verbs included. `under: "/"` is the
+  whole site.
 
 The address that counts is the one called, so inherited code and calls through composition, MCP and `core.invoke` are
-covered too. An answer from a covered verb route carries `Cache-Control: private` unless it sets its own.
+covered too. An answer from a covered verb route or object path carries `Cache-Control: private` unless it sets its own, so
+shared caches no longer keep a public object there. This holds for a path whose check skips `objects` too.
 
 `createCore` throws a `TypeError` for a scope it cannot honor:
 
@@ -2774,24 +2779,48 @@ covered too. An answer from a covered verb route carries `Cache-Control: private
 - A space at the start or end of a path segment or verb name.
 - A `route` that is not a concrete verb route, or an `under` that is not `/` or an object path.
 
-It also throws for `filter`, for `prepare` with `under`, with `skip` or on a `:get` route, and for a
-second `prepare` on one route.
+It also throws for `filter`, for `prepare` with `under` or with `skip`, and for a second `prepare` on one route.
+
+### Stored objects
+
+A `check` also judges reads of the stored objects in its scope. Anyone who may write one member of an object can therefore
+make the whole object unreadable by storing refused content in it. They gain no read and no write. This check lets the
+subject `admin` read such an object so that it can be repaired.
+
+```ts
+const repairable = (result: SiteResult) =>
+  (result.kind === "object" && result.caller.sub === "admin") || noBannedWords(result);
+```
+
+- A plain read, `HEAD`, MCP `get_object` and the response to a write are judged. The result has kind `"object"` and route
+  `<path>:get`, and holds the whole representation this caller would get, after authorization.
+- A function that reads an object through the host is not checked for that read. Its own answer is.
+- A refused read is `422` with no `ETag`, never a `304`.
+- A write is judged after it has landed. If the judgement refuses, fails or is late, the write stands: `201` for a new
+  object or `204` for an existing one, no body and no `ETag`, and a log line with the path. **A client must accept a `PUT`
+  answer without a body.**
+- Judging has 2 seconds plus `siteCheckTimeMs`, within the request deadline.
+- Reads take no admission slot. See [A check that asks a model](#a-check-that-asks-a-model) if your check pays per call.
+- A stored value that is not strict JSON for a hook cannot be read at a checked path: one with more than 64 levels,
+  counting the object itself, or with a lone surrogate.
 
 ### What a check does not see
 
-**In this version a check sees function answers and raised errors, and nothing else.** `createCore` refuses to start
-until each `check` names the other kinds its scope reaches in `skip`:
+**In this version a check sees function answers, raised errors and reads of stored objects, and nothing else.**
+`createCore` refuses to start until each `check` names the other kinds its scope reaches in `skip`:
 
-| Name in `skip` | When                                     | What goes out unchecked      |
-| -------------- | ---------------------------------------- | ---------------------------- |
-| `actions`      | always                                   | The answer of an action      |
-| `responses`    | `httpVerbs` is set                       | The response of an HTTP verb |
-| `objects`      | the scope is `under` or a `:get` `route` | A read of a stored object    |
+| Name in `skip` | When               | What goes out unchecked      |
+| -------------- | ------------------ | ---------------------------- |
+| `actions`      | always             | The answer of an action      |
+| `responses`    | `httpVerbs` is set | The response of an HTTP verb |
 
 Whoever deploys a verb chooses its kind. **Anyone who can deploy at a covered address can return unchecked content
 through an action**, or through an HTTP verb where those are on. Limit who may deploy there. A
-`prepare` route refuses both, but it covers one verb name and not the others at the same path. With `objects` skipped,
-anyone who can write an object under the scope can serve content through a plain read. A later version that can check a kind still honors your `skip`, so remove the name then.
+`prepare` route refuses both, but it covers one verb name and not the others at the same path. A public site that takes
+uploads is not protected until actions, and HTTP responses where those are on, are checked too.
+
+A later version that can check a kind still honors your `skip`, so remove the name then. This applies to `objects` now:
+while a `skip` names it, anyone who can write an object under the scope can serve content through a plain read.
 
 Errors are checked for every kind of verb. A `check` may name `errors` in `skip` to leave them alone.
 
@@ -2801,8 +2830,8 @@ A `check` returns `true` or `false`, or a promise of one. Its argument is frozen
 
 | Member               | What it holds                                                                                       |
 | -------------------- | --------------------------------------------------------------------------------------------------- |
-| `kind`               | `"function"` or `"error"`.                                                                          |
-| `route`              | The called route.                                                                                   |
+| `kind`               | `"function"`, `"object"` or `"error"`.                                                              |
+| `route`              | The called route, or `<path>:get` for a stored object.                                              |
 | `caller`             | A copy of the request's principal, with the real subject, whatever the verb or a parent runs as.    |
 | `bytes`, `mediaType` | The hook's own copy of the answer, and the type it is sent with. For an error, its message as text. |
 | `value`              | The parsed answer, for a JSON type.                                                                 |
@@ -2824,6 +2853,10 @@ The target must be an uploaded function that is not an HTTP verb, does not run a
 `application/json` with no charset but UTF-8. Anything else at the address, a native verb included, answers `422`
 before the input is read.
 
+A `:get` route can be prepared too. A read that storage would answer is then `422` and the hook is not called. An eligible
+`:get` accessor, or an eligible `:list` one that answers a bare read, is prepared like any function. A write's response
+leaves its representation out, and nothing is logged.
+
 `read({ path, member, owner })` returns a copy of one stored member of one object. It may be called once, while the
 hook is preparing. It uses the **original caller's** permissions, not those of the verb or a parent. The object must be
 owned by `owner`, and the member must be stored on that object and readable by the caller. Inherited values, defaults,
@@ -2843,12 +2876,15 @@ the smallest `maxBytes` applies.
 | ------------------------------------------------------------------------------------------------- | ------------------------- |
 | A `check` or `accept` returns `false`, a JSON answer is not strict JSON, or it is over `maxBytes` | `422` `result-refused`    |
 | The target cannot be prepared, `prepare` returns `null`, or `read` finds nothing it may return    | `422` `result-refused`    |
+| A read from storage where a `prepare` covers `:get`                                               | `422` `result-refused`    |
 | A hook throws, rejects or gives the wrong type, `read` is misused, or `input` is not JSON         | `500` `internal`          |
 | A covered function's answer is over 12 MiB                                                        | `500` `internal`          |
 | `input` is larger than the server's input limit                                                   | `413` `payload-too-large` |
 | The store fails during `read`                                                                     | `503` `unavailable`       |
 | Preparation or the verb passes the verb's time limit, or judging is not done in time              | `504` `timeout`           |
 | The server refuses or ends the call itself (authorization, a limit, a trap)                       | Unchanged, and unjudged   |
+
+For the response to a write, see [Stored objects](#stored-objects).
 
 A verb's raised error keeps its status and code if the checks accept it. On a `prepare` route it also gets fixed text:
 `invalid-input`, `forbidden`, `not-found` and `conflict` keep their code, and any other code the verb chose becomes `422`

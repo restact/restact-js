@@ -112,7 +112,7 @@ its parent has left.
 It then waits through the `gate` of a deadline that ends when judging ends, and goes on with the next hook. The clock is read
 before and after each one. A synchronous hook costs one microtask per judged result beyond its own work, and no timer.
 
-The `signal` of a `prepare` hook is preparation's own and aborts at the frame's wall limit. The `signal` of a check aborts when
+The `signal` of a `prepare` hook is preparation's own and aborts when preparation ends, at the frame's wall limit at the latest. The `signal` of a check aborts when
 judging ends. A predicate gets one as `accept(value, { signal })`. It is made when a hook first reads it or first returns a
 promise. It does not abort when the client disconnects.
 

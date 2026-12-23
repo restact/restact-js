@@ -2668,6 +2668,64 @@ The rules shared with other REST:ACT servers are in the
 what each hook is for, the order they run in and what counts as a result. The choices this host makes are in
 [ADR 0049](../../docs/decisions/0049-site-checks.md). This version has `check` and `prepare`. It has no `filter`.
 
+### A check that asks a model
+
+A `check` or a predicate may answer with a promise. This check asks a model about the text of an answer.
+
+```ts
+import type { SiteResult } from "@restact/core";
+
+// Your call to the model. It answers "allow" or "block" and stops when `signal` aborts.
+declare function askModel(text: string, signal: AbortSignal): Promise<string>;
+
+const verdicts = new Map<string, boolean>(); // by content, oldest first
+let asking = 0;
+
+async function modelCheck({ strings, signal }: SiteResult) {
+  if (strings === null) return false;
+  const text = JSON.stringify(strings);
+  if (text.length > 16_000) return false;
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  const key = new Uint8Array(digest).join(".");
+  const known = verdicts.get(key);
+  if (known !== undefined) return known;
+  if (asking >= 4) return false; // too many calls open: refuse
+  asking++;
+  try {
+    const answer = await askModel(text, signal);
+    if (answer !== "allow" && answer !== "block") return false;
+    verdicts.set(key, answer === "allow");
+    if (verdicts.size > 10_000) verdicts.delete(verdicts.keys().next().value as string);
+    return answer === "allow";
+  } finally {
+    asking--;
+  }
+}
+
+const moderated = createCore({
+  // runner, objects, verbs, principal: as above
+  siteCheckTimeMs: 10_000,
+  siteChecks: [{ under: "/", check: modelCheck, skip: ["actions", "objects"] }],
+});
+```
+
+An unknown answer, a text too long to send or a fifth call at once is refused with `422` and not remembered, so a later
+call asks again. If `askModel` throws or rejects, the caller gets `500` and the log gets the exception.
+
+**A check that pays per call should remember its verdicts and limit its own model calls.** A site owner can also add
+outside limits, such as a rate limit in front of the server. The server limits how many verb calls a caller holds at
+once ([Admission](#admission)), not how often your check runs or what it spends.
+
+- **Time.** The hooks share the verb's time limit. `siteCheckTimeMs`, from 0 (the default) to 30000, lets a `check` or
+  a predicate run that much past it. It gives the verb and `prepare` nothing more. It never passes the request deadline
+  or the time a parent has left. Whoever uploads a parent verb sets the parent's limit, so a composed call can be late
+  although the same check is quick enough when the address is called directly.
+- **`signal`.** A check's `signal` aborts when judging reaches its time limit, and also once the answer is judged, so pass
+  it to whatever the check calls. The `signal` given to `prepare` ends with preparation. A predicate gets its own as the
+  second argument, `accept(value, { signal })`.
+- **A check that hangs.** The caller gets `504` and the log gets one line that names the entry. The call keeps its
+  [admission](#admission) slot until then, and by default all anonymous callers together share 8.
+
 ### What a scope covers
 
 Each entry has one scope and one hook.
@@ -2687,7 +2745,7 @@ covered too. An answer from a covered verb route carries `Cache-Control: private
 - A space at the start or end of a path segment or verb name.
 - A `route` that is not a concrete verb route, or an `under` that is not `/` or an object path.
 
-It also throws for `filter`, for an `async` `check`, for `prepare` with `under`, with `skip` or on a `:get` route, and for a
+It also throws for `filter`, for `prepare` with `under`, with `skip` or on a `:get` route, and for a
 second `prepare` on one route.
 
 ### What a check does not see
@@ -2710,7 +2768,7 @@ Errors are checked for every kind of verb. A `check` may name `errors` in `skip`
 
 ### What a check receives
 
-A `check` returns `true` or `false`. Its argument is frozen.
+A `check` returns `true` or `false`, or a promise of one. Its argument is frozen.
 
 | Member               | What it holds                                                                                       |
 | -------------------- | --------------------------------------------------------------------------------------------------- |
@@ -2721,7 +2779,7 @@ A `check` returns `true` or `false`. Its argument is frozen.
 | `value`              | The parsed answer, for a JSON type.                                                                 |
 | `strings`            | The decoded JSON strings and member names, or the text. An error gives its code and message.        |
 | `code`, `message`    | For an error.                                                                                       |
-| `signal`             | The request deadline's signal.                                                                      |
+| `signal`             | Aborts at the time limit of judging, and once the answer is judged.                                 |
 
 `strings` is `null` when the answer is not UTF-8 text or names another charset. Decide what your hook does then: a
 word check that returns `true` lets those bytes through. `value` and `strings` are frozen, so copy before you sort
@@ -2730,8 +2788,8 @@ word check that returns `true` lets those bytes through. `value` and `strings` a
 ### Preparation
 
 A `prepare` hook receives `route`, `caller`, `signal` and `read`, and may be `async`. It returns `null` to refuse the
-call, or `{ accept, input?, maxBytes? }`. `accept(value)` returns `true` or `false` for the parsed answer and never sees
-an error.
+call, or `{ accept, input?, maxBytes? }`. `accept(value, { signal })` returns `true` or `false`, or a promise of one,
+for the parsed answer and never sees an error.
 
 The target must be an uploaded function that is not an HTTP verb, does not run as its owner and declares
 `application/json` with no charset but UTF-8. Anything else at the address, a native verb included, answers `422`
@@ -2756,11 +2814,11 @@ the smallest `maxBytes` applies.
 | ------------------------------------------------------------------------------------------------- | ------------------------- |
 | A `check` or `accept` returns `false`, a JSON answer is not strict JSON, or it is over `maxBytes` | `422` `result-refused`    |
 | The target cannot be prepared, `prepare` returns `null`, or `read` finds nothing it may return    | `422` `result-refused`    |
-| A hook throws or returns the wrong type, `read` is misused, or `input` is not JSON                | `500` `internal`          |
+| A hook throws, rejects or gives the wrong type, `read` is misused, or `input` is not JSON         | `500` `internal`          |
 | A covered function's answer is over 12 MiB                                                        | `500` `internal`          |
 | `input` is larger than the server's input limit                                                   | `413` `payload-too-large` |
 | The store fails during `read`                                                                     | `503` `unavailable`       |
-| Preparation, the verb and the checks pass the verb's time limit                                   | `504` `timeout`           |
+| Preparation or the verb passes the verb's time limit, or judging is not done in time              | `504` `timeout`           |
 | The server refuses or ends the call itself (authorization, a limit, a trap)                       | Unchanged, and unjudged   |
 
 A verb's raised error keeps its status and code if the checks accept it. On a `prepare` route it also gets fixed text:
@@ -2773,8 +2831,8 @@ that code itself gets `422` `invalid-input`.
 
 ### Rules for hook authors
 
-1. A `check` and `accept` are synchronous for now. A returned promise is `500`.
-2. Keep the work bounded. A hook that blocks cannot be interrupted, and it stops every request on the thread.
+1. Only `true` accepts. Hooks run one after another and their times add up, and the first refusal ends the step.
+2. Keep synchronous work bounded. A hook that blocks cannot be interrupted, and it stops every request on the thread.
 3. Preparation, the verb and the checks share the verb's time limit, so a slow read leaves the verb less.
 4. The uploaded verb reads the replacement input. Keep the caller's subject and claims out of it.
 5. A covered function's answer is held to 12 MiB. Parsing a large JSON answer blocks the thread: 12 MiB of small objects took

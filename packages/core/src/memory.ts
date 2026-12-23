@@ -91,6 +91,14 @@ export function memoryStore(opts: { maxArtifactBytes?: number } = {}): {
   };
   const sizeOf = (o: Stored | Omit<Stored, "version">) =>
     new TextEncoder().encode(JSON.stringify(o.members)).length;
+  // deleteObject and deleteBound share it, so neither goes through a public member a host could replace.
+  const dropObject = (path: string, ifVersion: string): boolean => {
+    const was = objs.get(path);
+    if (was?.version !== ifVersion) return false;
+    if (!shared(path, was.owner)) move(was.owner, -1, -sizeOf(was));
+    unindex(path);
+    return objs.delete(path);
+  };
   const objects: ObjectStore = {
     sync: true,
     consistency: "conditional",
@@ -117,13 +125,7 @@ export function memoryStore(opts: { maxArtifactBytes?: number } = {}): {
       if (!shared(path, next.owner)) move(next.owner, 1, sizeOf(next));
       return version;
     },
-    deleteObject: (path, ifVersion) => {
-      const was = objs.get(path);
-      if (was?.version !== ifVersion) return false;
-      if (!shared(path, was.owner)) move(was.owner, -1, -sizeOf(was));
-      unindex(path);
-      return objs.delete(path);
-    },
+    deleteObject: dropObject,
     usage: (owner) => {
       const f = held.get(owner);
       return { objects: f?.n ?? 0, bytes: f?.bytes ?? 0 };
@@ -306,6 +308,12 @@ export function memoryStore(opts: { maxArtifactBytes?: number } = {}): {
     insert(stored);
     return version;
   };
+  const dropRec = (pattern: string, name: string) => {
+    const was = recs.get(key(pattern, name)) as VerbRecord;
+    moveVerb(was.owner, -1, -was.code.length);
+    remove(pattern, name);
+    return recs.delete(key(pattern, name));
+  };
   const verbs: VerbStore = {
     sync: true,
     atomicConditional: true,
@@ -319,6 +327,12 @@ export function memoryStore(opts: { maxArtifactBytes?: number } = {}): {
       if (version === false) return false;
       o.version = nextVersion();
       return version;
+    },
+    deleteBound: ({ path, version }) => {
+      if (!dropObject(path, version)) return false;
+      const at = path.replace(/^\//, "");
+      if (!segsOf(at).includes("{id}")) for (const h of anchoredAt(at)) dropRec(h.pattern, h.name);
+      return true;
     },
     anchored: (path) => {
       // Pattern form: a leading slash is a caller bug. A literal {id} segment names no object, so nothing anchors there.
@@ -376,10 +390,7 @@ export function memoryStore(opts: { maxArtifactBytes?: number } = {}): {
     delete: (pattern, name, ifVersion) => {
       const k = key(pattern, name);
       if (recs.get(k)?.version !== ifVersion) return false;
-      const was = recs.get(k) as VerbRecord;
-      moveVerb(was.owner, -1, -was.code.length);
-      remove(pattern, name);
-      return recs.delete(k);
+      return dropRec(pattern, name);
     },
     usage: (owner) => {
       const f = verbHeld.get(owner);

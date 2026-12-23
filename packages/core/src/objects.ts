@@ -1,8 +1,9 @@
 import { anchoredForm, anchorOf, type BindingConfig } from "./binding.ts";
 import { bodyTimeout, type Deadline, requestTimeout } from "./deadline.ts";
+import { carriesRunsAs } from "./frame.ts";
 import { type etagMaker, parseObject } from "./json.ts";
 import type { NativeRegistry } from "./native.ts";
-import { checkedHeaders } from "./path.ts";
+import { checkedHeaders, routeKey } from "./path.ts";
 import { admits, parseStored, parseVerbStored, parseWritten, type Rules } from "./policy.ts";
 import { problem } from "./problem.ts";
 import type { Props } from "./props.ts";
@@ -14,6 +15,7 @@ import {
   PUT_VALUE_DETAIL,
   type Secrets,
 } from "./secrets.ts";
+import { CASCADE_RUNS_AS } from "./texts.ts";
 import type {
   Access,
   Json,
@@ -860,6 +862,8 @@ async function discard(ctx: ObjectsCtx, ref: { path: string; version: string }) 
   }
 }
 
+// The most verbs one refused DELETE names; the README states it.
+const MAX_BLOCKING_VERBS = 16;
 async function del(
   ctx: ObjectsCtx,
   req: Request,
@@ -902,9 +906,28 @@ async function del(
     tag = t;
   }
   if (preconditionFails(req, tag, !canRead)) return problem(412, "precondition-failed");
-  // Verbs first: a failure part-way leaves the object with fewer verbs, never a verb on an absent object.
+  // A verb that lends its owner's authority goes only by a request that names it (ADR 0027 section 7).
+  let blocking: VerbHeader[];
+  try {
+    blocking = listed.filter(carriesRunsAs);
+  } catch {
+    return unavailable(ctx.dl);
+  }
+  if (blocking.length > 0)
+    return problem(409, "object-binding", PRIVATE(ctx), {
+      detail: CASCADE_RUNS_AS,
+      restact_blocking_verbs: blocking.slice(0, MAX_BLOCKING_VERBS).map(routeKey),
+    });
+  // In one step where the store has it, so a deploy that lands meanwhile loses nothing: its new anchor version refuses
+  // the whole delete. Else verbs first: a failure part-way leaves the object with fewer verbs, never a verb on an
+  // absent object.
   const { verbs } = ctx.binding;
-  for (const h of listed) {
+  const atOnce =
+    ctx.binding.mode === "strict" &&
+    typeof verbs.deleteBound === "function" &&
+    typeof verbs.delete === "function" &&
+    verbs.anchors === ctx.store;
+  for (const h of atOnce ? [] : listed) {
     const gone = await guard(
       () =>
         ctx.dl.gate((o) =>
@@ -931,7 +954,9 @@ async function del(
   }
   let done: boolean;
   try {
-    done = (await ctx.dl.gate((o) => ctx.store.deleteObject?.(path, acc.version, o))) ?? false;
+    done = atOnce
+      ? (await ctx.dl.gate((o) => verbs.deleteBound?.({ path, version: acc.version }, o))) === true
+      : ((await ctx.dl.gate((o) => ctx.store.deleteObject?.(path, acc.version, o))) ?? false);
   } catch {
     return unavailable(ctx.dl);
   }

@@ -17,7 +17,7 @@ export type Dialect = {
   // statistics do not make the planner multiply the selectivities of ns, name and pattern and scan the table when
   // namespaces share it. It does not prevent a Seq Scan on a table of a few pages. SQLite keeps plain equality.
   point(col: string, value: string): string;
-  // How putBound ties the verb write to the anchor's new version: "with" is one statement (a data-modifying WITH),
+  // How putBound and deleteBound tie the verb write to the anchor's row: "with" is one statement (a data-modifying WITH),
   // "batch" is two statements the driver runs atomically.
   boundWrite: "with" | "batch";
 };

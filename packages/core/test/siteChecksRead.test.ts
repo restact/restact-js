@@ -6,7 +6,7 @@ import type { ObjectStore, Stored } from "../src/index.ts";
 import { memorySecrets } from "../src/secrets.ts";
 import { act, composeRig, fn } from "./compose.helpers.ts";
 import { seed, snapshot } from "./dataPlane.helpers.ts";
-import { answered, clock, noUnhandled, until } from "./deadline.helpers.ts";
+import { answeredAfter, clock, noUnhandled, until } from "./deadline.helpers.ts";
 import { verbProblem } from "./invoke.helpers.ts";
 import {
   at,
@@ -439,7 +439,7 @@ describe("a preparation's signal", () => {
     await until(() => signal !== undefined, "the hook");
     assert.equal(signal?.aborted, false);
     await c.advance(1000);
-    await verbProblem(await answered(res), 504, "timeout", ":plan");
+    await verbProblem(await answeredAfter(res), 504, "timeout", ":plan");
     assert.equal(signal?.aborted, true);
   });
 });
@@ -460,7 +460,7 @@ describe("a read that hangs (R6)", () => {
     const res = get(w);
     await started(w);
     await c.advance(1000);
-    await verbProblem(await answered(res), 504, "timeout", ":plan");
+    await verbProblem(await answeredAfter(res), 504, "timeout", ":plan");
     assert.equal(w.r.stub.calls.length, 0);
   });
 
@@ -469,7 +469,7 @@ describe("a read that hangs (R6)", () => {
     const res = w.r.call("POST", "/club:run", { as: "alice", body: "x" });
     await started(w);
     await c.advance(300);
-    assert.equal((await answered(res)).status, 504);
+    assert.equal((await answeredAfter(res)).status, 504);
     assert.equal(w.r.stub.calls.length, 1, "the parent ran and the function did not");
   });
 });

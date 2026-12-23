@@ -101,25 +101,58 @@ function wrapAnswers(ns: unknown, wrap: (answer: unknown) => unknown): unknown {
   };
 }
 
-// A granted session's run waits for the gate, then goes on; the other calls pass at once. The executor refuses any env but
-// LOADER, so the gate sits here, one hop before the loader.
-function gatedNamespace(ns: unknown, gate: Promise<void>): unknown {
+type SessionLike = { run: Fn; cancel: Fn; release: Fn; [Symbol.dispose]?: Fn };
+
+// A granted session's run goes through `run`; the other calls pass at once.
+function wrapRuns(
+  ns: unknown,
+  run: (s: SessionLike, args: unknown[]) => Promise<unknown>,
+): unknown {
   return wrapAnswers(ns, (r) => {
     const a = r as { status?: unknown; session?: unknown };
     if (a?.status !== "admitted" || a.session === undefined) return r;
-    const s = a.session as { run: Fn; cancel: Fn; release: Fn; [Symbol.dispose]?: Fn };
+    const s = a.session as SessionLike;
     return {
       ...a,
       session: {
-        run: async (...args: unknown[]) => {
-          await gate;
-          return s.run(...args);
-        },
+        run: (...args: unknown[]) => run(s, args),
         cancel: (...args: unknown[]) => s.cancel(...args),
         release: () => s.release(),
         [Symbol.dispose]: () => s[Symbol.dispose]?.(),
       },
     };
+  });
+}
+
+// The executor refuses any env but LOADER, so the gate sits here, one hop before the loader.
+function gatedNamespace(ns: unknown, gate: Promise<void>): unknown {
+  return wrapRuns(ns, async (s, args) => {
+    await gate;
+    return s.run(...args);
+  });
+}
+
+// A string field of whatever was thrown, or "". Reading a hostile value never throws.
+const textField = (e: unknown, k: string): string => {
+  try {
+    const v = (e as Json)[k];
+    return typeof v === "string" ? v : "";
+  } catch {
+    return "";
+  }
+};
+
+// Notes why a session's run rejected, which the driver's record leaves out. The text may be shown here because the kit
+// runs only its own fixed verbs behind the gate, so it is the platform's or the kit's. Long hex runs are ids.
+function notedNamespace(ns: unknown, note: (text: string) => void): unknown {
+  return wrapRuns(ns, async (s, args) => {
+    try {
+      return await s.run(...args);
+    } catch (e) {
+      const text = `run rejected: ${textField(e, "name")}: ${textField(e, "message")}`;
+      note(text.replace(/[0-9a-f]{16,}/gi, "[id]"));
+      throw e;
+    }
   });
 }
 
@@ -235,7 +268,7 @@ export function createFrontApp(deps: FrontDeps) {
         slots: { anonymous: slots },
         budget: { childSecondsPerDay: 3600, namespace: env.BUDGET },
         RpcTarget: deps.RpcTarget,
-        executor,
+        executor: notedNamespace(executor, note),
         onEvent: (e: unknown) => {
           const ev = e as { kind?: unknown; classification?: unknown } | null;
           if (events.length < MAX_EVENTS)

@@ -72,6 +72,7 @@ const REJECTION_CATEGORIES = [
   "cpu-limit",
   "code-updated",
   "overloaded",
+  "wall-time",
   "connection-lost",
   "reset",
   "exception",
@@ -81,13 +82,15 @@ type RejectionCategory = (typeof REJECTION_CATEGORIES)[number];
 
 const REJECTION_FLAGS = ["remote", "retryable", "overloaded", "durableObjectReset"] as const;
 
+// A match says what the text or a flag names, not what happened, so no sentence claims a cause.
 const REJECTION_DETAIL: Record<RejectionCategory, string> = {
   "memory-limit": "the run call rejected with an error that names memory",
   "cpu-limit": "the run call rejected with an error that names CPU",
-  "code-updated": "the run call rejected because the executor's code was updated",
-  overloaded: "the run call rejected because the executor was overloaded",
-  "connection-lost": "the run call rejected because the connection to the executor was lost",
-  reset: "the run call rejected because the executor was reset or broken",
+  "code-updated": "the run call rejected with an error that names a code update",
+  overloaded: "the run call rejected with an error that names an overload",
+  "wall-time": "the run call rejected with an error that names a time limit",
+  "connection-lost": "the run call rejected with an error that names a connection or a disconnect",
+  reset: "the run call rejected with an error that names a reset or a broken object",
   exception: "the run call rejected with an error the front does not recognise",
   other: "the run call rejected with something that is not an error",
 };
@@ -260,12 +263,14 @@ export function classifyRejection(e: unknown): RunRejection {
     if (v !== undefined) flags[k] = v;
   }
   let category: RejectionCategory;
-  if (/\bmemory\b/.test(text)) category = "memory-limit";
-  else if (/\bcpu\b/.test(text)) category = "cpu-limit";
+  // Substrings, not words: the platform also writes exceededMemory and exceededCpu.
+  if (text.includes("memory")) category = "memory-limit";
+  else if (text.includes("cpu")) category = "cpu-limit";
   else if (text.includes("code was updated")) category = "code-updated";
   else if (flags.overloaded === true || text.includes("overloaded")) category = "overloaded";
+  else if (/exceeded event execution time|timed out/.test(text)) category = "wall-time";
   else if (/connection|disconnected/.test(text)) category = "connection-lost";
-  else if (/reset|broken/.test(text)) category = "reset";
+  else if (/reset|broken/.test(text) || flags.durableObjectReset === true) category = "reset";
   else category = isError ? "exception" : "other";
   return Object.freeze({
     category,

@@ -231,7 +231,8 @@ const call = async (r: Rig, route: string, c: Call = {}): Promise<Got> => {
     }),
   );
 };
-const problem = (g: Got) => JSON.parse(g.text) as { restact_code?: string; detail?: string };
+const problem = (g: Got) =>
+  JSON.parse(g.text) as { restact_code?: string; detail?: string; restact_verb?: string };
 // A raw socket, so a header value reaches the core as written (fetch refuses to send some of these).
 function rawPost(port: number, route: string, fields: string[]): Promise<Got> {
   return new Promise((resolve, reject) => {
@@ -850,6 +851,7 @@ export function idempotencySuite(a: Adapter) {
         const runs = r.st.runs;
         const first = await spin(k);
         assert.equal(first.status, 504, first.text);
+        assert.equal(problem(first).restact_verb, ":spin");
         assert.equal(
           r.st.runs,
           runs + 1,
@@ -986,6 +988,7 @@ export function idempotencySuite(a: Adapter) {
         const first = await answered;
         assert.equal(rec.claims.length, 1, "the ledger was asked (the intercept fired)");
         assert.equal(first.status, 504, first.text);
+        assert.equal(problem(first).restact_verb, ":rand");
         // The first release arrives before the claim lands and frees nothing; the core waits for the claim, then releases again.
         assert.equal(rec.releases.length, 2, "released before and after the claim landed");
         for (const rel of rec.releases) {
@@ -1030,6 +1033,7 @@ export function idempotencySuite(a: Adapter) {
           }),
         ]);
         assert.equal(first.status, 504, first.text);
+        assert.equal(problem(first).restact_verb, ":rand");
         assert.ok(Date.now() - t0 < BOUND_MS, "answered within the deadline plus the settle bound");
         // The host is still responsive: an unkeyed request does not touch the ledger.
         const plain = await call(r, "a:rand");

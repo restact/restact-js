@@ -123,6 +123,7 @@ test("a validate is recorded as a deploy", async () => {
 
 for (const [category, errorName] of [
   ["cpu-limit", undefined],
+  ["startup-limit", undefined],
   ["wall-time", undefined],
   ["exception", "TypeError"],
   ["memory-limit", undefined],

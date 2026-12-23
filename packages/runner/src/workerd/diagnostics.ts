@@ -7,6 +7,7 @@ export type ChildKind = "js" | "wr" | "cc";
 
 export const END_CATEGORIES = [
   "cpu-limit",
+  "startup-limit",
   "memory-limit",
   "wall-time",
   "exception",
@@ -22,6 +23,7 @@ export type EndCategory = (typeof END_CATEGORIES)[number];
 // One fixed sentence per category: the platform's own wording is never copied.
 const END_DETAIL: Record<EndCategory, string> = {
   "cpu-limit": "the platform ended the child at its CPU limit",
+  "startup-limit": "the platform ended the child at its startup limit",
   "memory-limit": "the platform ended the child at its memory limit",
   "wall-time": "the platform ended the child at a wall-time limit",
   exception: "the child's run rejected with an error the front does not recognise",
@@ -170,7 +172,9 @@ export function classifyEnd(e: unknown): ChildEnd {
   }
   const isError = e instanceof Error;
   let category: EndCategory;
-  if (/\bcpu\b/.test(text)) category = "cpu-limit";
+  // Before cpu-limit: the platform's documented startup text names a CPU limit too.
+  if (/\bstartup\b/.test(text)) category = "startup-limit";
+  else if (/\bcpu\b/.test(text)) category = "cpu-limit";
   else if (/\bmemory\b/.test(text)) category = "memory-limit";
   else if (/wall|timed out|time limit|timeout|hung|deadline/.test(text)) category = "wall-time";
   else category = isError ? "exception" : "other";

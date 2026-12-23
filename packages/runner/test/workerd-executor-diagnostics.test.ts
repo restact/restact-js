@@ -80,6 +80,8 @@ test("without diagnose a child's end and a refusal carry no diagnostic field", a
 test("diagnose: a child's rejection is classified by category and its text stays in the executor", async () => {
   const cases: [string, unknown, Record<string, unknown>][] = [
     ["cpu-limit", cpu(), { retryable: false }],
+    // The platform's startup text names a CPU limit too; it must not read as an end at the call's own cpuMs.
+    ["startup-limit", new Error("Script startup exceeded CPU time limit."), {}],
     ["memory-limit", new Error("Worker exceeded memory limit."), {}],
     ["wall-time", new Error("The Worker's code hung and the request timed out"), {}],
     [
@@ -103,7 +105,7 @@ test("diagnose: a child's rejection is classified by category and its text stays
       category + ": the error's text reached the answer",
     );
     assert.ok(
-      !JSON.stringify(r).includes("Worker exceeded"),
+      !/worker exceeded|script startup/i.test(JSON.stringify(r)),
       category + ": the platform's text was copied",
     );
   }

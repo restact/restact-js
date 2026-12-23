@@ -94,6 +94,19 @@ describe("siteChecks: construction refusals (ADR 0049 section 1)", () => {
     }
   });
 
+  // A request path is decoded before the lookup, so an escaped scope would start and cover nothing.
+  it("O4: a route with a percent escape", () => {
+    for (const route of ["club%2Frules:pick", "club/rules:pi%63k", "club/%72ules:pick"]) {
+      refused({ route, check: yes, skip: SKIP }, [/route/]);
+    }
+  });
+
+  it("O5: an under path with a percent escape", () => {
+    for (const path of ["club%2Frules", "club%2frules", "club/%72ules"]) {
+      refused({ under: path, check: yes, skip: SKIP }, [/under/]);
+    }
+  });
+
   it("O6: skip that is not a list of known kinds", () => {
     for (const skip of ["objects", ["functions"], ["object"]]) {
       // the needed names are there too, so only the bad value can refuse it

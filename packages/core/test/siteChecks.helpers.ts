@@ -1,7 +1,6 @@
-// Shared fixtures for the site-check tests (ADR 0049). The option has no type in the core yet, so the result a hook is
-// given is described here, structurally, from the shared contract.
+// Shared fixtures for the site-check tests (ADR 0049).
 import assert from "node:assert/strict";
-import type { Principal } from "../src/index.ts";
+import type { SiteResult } from "../src/types.ts";
 import { composeRig, fn } from "./compose.helpers.ts";
 import { verbProblem } from "./invoke.helpers.ts";
 
@@ -17,18 +16,7 @@ export const PICK = "club/rules:pick";
 export const MARKER = "plover";
 export const ANSWER = JSON.stringify([MARKER]);
 
-export type SiteResult = {
-  kind: string;
-  route: string;
-  mediaType: string;
-  bytes: Uint8Array;
-  strings: readonly string[] | null;
-  value?: unknown;
-  code?: string;
-  message?: string;
-  caller: Principal;
-  signal: AbortSignal;
-};
+export type { SiteResult };
 
 const MEMBERS = [
   "kind",

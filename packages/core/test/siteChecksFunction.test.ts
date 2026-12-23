@@ -22,6 +22,7 @@ import {
   SKIP_HTTP,
   under,
 } from "./siteChecks.helpers.ts";
+import { deployWasm, wasmRig } from "./wasm.helpers.ts";
 
 const enc = (s: string) => new TextEncoder().encode(s);
 const get = (r: CRig, route = PICK, headers: Record<string, string> = {}) =>
@@ -145,6 +146,25 @@ describe("coverage (F5)", () => {
   }
 });
 
+describe("coverage follows the called address, not the definition's (F5)", () => {
+  const scopes: [string, (check: unknown) => object][] = [
+    ["route", (c) => atRoute(PICK, c)],
+    ["under", (c) => under("club/rules", c)],
+  ];
+  for (const [label, scope] of scopes) {
+    it(`${label}: an inherited definition from above the scope is checked under the called route`, async () => {
+      const rec = recorder(false);
+      const r = composeRig({ siteChecks: [scope(rec.check)] });
+      await fn(r, "club:pick", [["out", ANSWER]]);
+      await refusedResult(await get(r), ":pick");
+      assert.deepEqual(
+        rec.seen.map((s) => s.route),
+        [PICK],
+      );
+    });
+  }
+});
+
 describe("order (F6)", () => {
   const run = async (refusing?: string) => {
     const ran: string[] = [];
@@ -196,6 +216,42 @@ describe("what a check is shown", () => {
       assert.equal("value" in (seen[0] as object), false);
     });
   }
+
+  // A client may read any of the charsets a header mentions. With UTF-16 the NULs vanish and the word appears.
+  const nulled = enc([..."plover"].map((c) => `${c}\u{0}`).join(""));
+  const smuggled = ["text/plain", "text/html"].flatMap((type) => [
+    `${type}; x=";charset=utf-8"; charset=utf-16`,
+    `${type}; charset=utf-8; charset=utf-16`,
+  ]);
+  for (const produces of smuggled) {
+    it(`F7: strings is null for ${produces}`, async () => {
+      assert.deepEqual([...nulled.subarray(0, 4)], [0x70, 0, 0x6c, 0]);
+      const { r, seen } = await typed(produces);
+      answers(r, nulled);
+      assert.equal((await get(r)).status, 200);
+      assert.equal(seen.length, 1);
+      assert.equal(seen[0]?.mediaType, produces);
+      assert.equal(seen[0]?.strings, null);
+    });
+  }
+
+  for (const produces of ["text/plain; charset=utf-8", 'text/plain; charset="UTF-8"']) {
+    it(`F7: ${produces} still gives the text`, async () => {
+      const { r, seen } = await typed(produces);
+      answers(r, enc("a word"));
+      assert.equal((await get(r)).status, 200);
+      assert.equal(seen[0]?.mediaType, produces);
+      assert.deepEqual(seen[0]?.strings, ["a word"]);
+    });
+  }
+
+  it("F7: text/json has a value", async () => {
+    const { r, seen } = await typed("text/json");
+    answers(r, enc(`{"a":"b"}`));
+    assert.equal((await get(r)).status, 200);
+    assert.equal(seen.length, 1);
+    assert.deepEqual(seen[0]?.value, { a: "b" });
+  });
 
   it("F7: a +json type has a value", async () => {
     const { r, seen } = await typed("application/vnd.x+json");
@@ -293,6 +349,52 @@ describe("a check that fails (F10)", () => {
   }
 });
 
+describe("the log line of a failed hook (F10)", () => {
+  it("is capped, and escapes what could start a line", async (t) => {
+    const log = t.mock.method(console, "error", () => {});
+    const breaks = "\u{7f}\u{85}\u{9b}\u{2028}\u{2029}";
+    assert.equal(breaks.length, 5);
+    const r = await checkedRig([
+      under("/", () => {
+        throw new Error(`${breaks}${"x".repeat(10_000)}`);
+      }),
+    ]);
+    await verbProblem(await get(r), 500, "internal", ":pick");
+    assert.equal(log.mock.callCount(), 1);
+    const line = String(log.mock.calls[0]?.arguments[0]);
+    const quoted = line.slice(line.indexOf("failed: ") + "failed: ".length);
+    assert.ok(quoted.length <= 4096, `${quoted.length} characters`);
+    assert.ok(quoted.length > 1000, "the exception is there");
+    assert.equal(typeof JSON.parse(quoted), "string");
+    assert.doesNotMatch(line, /[\n\r\u{7f}-\u{9f}\u{2028}\u{2029}]/u);
+    for (const hex of ["007f", "0085", "009b", "2028", "2029"]) {
+      assert.ok(quoted.includes(`\\u${hex}`), `\\u${hex} is written out`);
+    }
+  });
+
+  it("a fault while judging itself is 500 internal, logged, with nothing of the answer", async (t) => {
+    const log = t.mock.method(console, "error", () => {});
+    const { r, seen } = await world(true, `{"${MARKER}":1}`);
+    // No hook runs inside the parse, so the fault is planted in what walks the parsed value.
+    const real = Object.freeze;
+    let faults = 0;
+    t.mock.method(Object, "freeze", (o: unknown) => {
+      if (typeof o === "object" && o !== null && Object.hasOwn(o, MARKER)) {
+        faults++;
+        throw new Error("planted");
+      }
+      return real(o);
+    });
+    const res = await get(r);
+    const sent = await res.clone().text();
+    assert.ok(faults > 0, "the planted fault fired");
+    assert.equal((await verbProblem(res, 500, "internal", ":pick")).detail, CHECK_FAILED);
+    assert.ok(!sent.includes(MARKER), sent);
+    assert.equal(log.mock.callCount(), 1);
+    assert.equal(seen.length, 0);
+  });
+});
+
 describe("a check cannot change what is sent or judged (F11)", () => {
   it("writing into bytes reaches neither the answer nor the next check", async () => {
     let wrote = false;
@@ -339,6 +441,38 @@ describe("a check and the time limit (F12)", () => {
     c = clock(t);
     await verbProblem(await get(r), 504, "timeout", ":pick");
     assert.equal(calls, 1);
+  });
+
+  it("a malformed JSON answer that is already late is 504", async (t: TestContext) => {
+    const { r, seen } = await world();
+    const c = clock(t);
+    r.stub.handler = () => {
+      void c.skew(LATE);
+      return outOk("{");
+    };
+    await verbProblem(await get(r), 504, "timeout", ":pick");
+    assert.equal(seen.length, 0);
+  });
+
+  it("a malformed JSON answer that becomes late while it is read is 504", async (t: TestContext) => {
+    const { r, seen } = await world();
+    const c = clock(t);
+    const answer = `{"${MARKER}":`;
+    const real = TextDecoder.prototype.decode;
+    let slow = 0;
+    t.mock.method(TextDecoder.prototype, "decode", function (this: TextDecoder, ...a: unknown[]) {
+      const text = Reflect.apply(real, this, a) as string;
+      if (text === answer) {
+        slow++;
+        void c.skew(LATE);
+      }
+      return text;
+    });
+    answers(r, enc(answer));
+    const res = await get(r);
+    assert.ok(slow > 0, "the answer was decoded under the mock");
+    await verbProblem(res, 504, "timeout", ":pick");
+    assert.equal(seen.length, 0);
   });
 
   it("no check runs once the limit has passed", async (t: TestContext) => {
@@ -576,6 +710,48 @@ describe("Cache-Control (F18, Q8)", () => {
       assert.equal(a.status, status, path);
       assert.deepEqual(await snapshot(await ask(withCheck, method, path)), a, path);
     }
+  });
+});
+
+describe("what else is judged as a function", () => {
+  it("a stored kind this core does not know", async () => {
+    const rec = recorder(false);
+    const r = composeRig({ siteChecks: [under("/", rec.check)] });
+    await putRaw(r, PICK, {
+      declarations: { kind: "banana" },
+      src: JSON.stringify([["out", ANSWER]]),
+    });
+    await refusedResult(await r.call("POST", `/${PICK}`, { as: "alice", body: "x" }), ":pick");
+    assert.equal(rec.seen.length, 1);
+  });
+
+  it("a component's output", async () => {
+    const rec = recorder(false);
+    const r = wasmRig({ siteChecks: [under("/", rec.check, SKIP_HTTP)] });
+    r.wasm.run = () => ({ ok: true, value: enc(ANSWER) });
+    const res = await deployWasm(r, PICK, { kind: "function" });
+    assert.equal(res.status, 201, await res.clone().text());
+    await refusedResult(await r.call("GET", `/${PICK}`, { as: "alice" }), ":pick");
+    assert.equal(r.wasm.invokes.length, 1, "the component ran");
+    assert.equal(rec.seen.length, 1);
+  });
+});
+
+// Until preparation is built, a covered call is refused outright (ADR 0049 section 7).
+describe("a call that a prepare covers", () => {
+  it("is 422, and neither the hook nor the guest runs", async () => {
+    let hooks = 0;
+    const prepare = () => {
+      hooks++;
+      return { accept: () => true };
+    };
+    const r = await checkedRig([{ route: PICK, prepare }]);
+    await refusedResult(await get(r), ":pick");
+    assert.equal(hooks, 0);
+    assert.equal(r.stub.calls.length, 0);
+    await fn(r, "open:pick", [["out", ANSWER]]);
+    assert.equal((await get(r, "open:pick")).status, 200, "control: an uncovered call runs");
+    assert.equal(r.stub.calls.length, 1);
   });
 });
 

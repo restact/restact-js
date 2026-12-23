@@ -1,4 +1,4 @@
-// A pool worker's young generation limit is 16 MB when the host memory is at least 2 GiB, and V8's default below that
+// A pool worker's young generation limit is 16 MB when the host memory is over 1 GiB, and V8's default up to that
 // (#820). Host memory is process.constrainedMemory() when it is above 0 and below os.totalmem(), else os.totalmem().
 // These pin both numbers and read the limits back from the workers a pool really starts.
 import assert from "node:assert/strict";
@@ -139,9 +139,10 @@ test("a call on the capped pool succeeds", () => {
 // `constrained` is 0, or a huge number, where nothing limits the process.
 const memory = [
   { host: "a 512 MiB limit", constrained: GiB / 2, total: 8 * GiB, capped: false },
-  { host: "a limit 1 byte under 2 GiB", constrained: 2 * GiB - 1, total: 8 * GiB, capped: false },
+  { host: "a 1 GiB limit", constrained: GiB, total: 8 * GiB, capped: false },
   { host: "1 GiB and no limit", constrained: 0, total: GiB, capped: false },
-  { host: "a 2 GiB limit", constrained: 2 * GiB, total: 8 * GiB, capped: true },
+  { host: "1 GiB and a limit of 2 ** 64", constrained: 2 ** 64, total: GiB, capped: false },
+  { host: "a limit 1 byte over 1 GiB", constrained: GiB + 1, total: 8 * GiB, capped: true },
   { host: "8 GiB and no limit", constrained: 0, total: 8 * GiB, capped: true },
   { host: "8 GiB and a limit of 2 ** 64", constrained: 2 ** 64, total: 8 * GiB, capped: true },
 ];

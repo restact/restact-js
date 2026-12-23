@@ -2740,6 +2740,10 @@ exception. After the limit it is `504`.
 once.** A check that pays per call must remember its verdicts and limit its own model calls. A site owner can add outside
 limits, such as a rate limit in front of the server.
 
+At its limit a check should refuse at once, as this one does, and not queue. A waiting check keeps the parsed answer in
+memory, about 19 MB for a 1 MiB object of small members, so a few hundred queued reads can end the process. If your check
+has to wait, limit how many reads the site serves at once in front of the server.
+
 The four places here are shared, so one busy caller can fill them and everyone else's new answers are refused until one
 is free. Count per `caller` as well if that matters on your site. A model call that ignores `signal` and never ends
 keeps its place until the process restarts.

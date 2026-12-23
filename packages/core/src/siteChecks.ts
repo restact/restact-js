@@ -93,6 +93,8 @@ export function checkSiteChecks(
   const byRoute = new Map<string, SiteHook[]>();
   const byPath = new Map<string, SiteHook[]>();
   const prepared = new Set<string>();
+  // The most segments any scope has.
+  let deepest = 0;
   list.forEach((e, i) => {
     const fail = (member: string, why: string) =>
       new TypeError(`createCore: siteChecks[${i}]${member === "" ? "" : `.${member}`} ${why}`);
@@ -161,13 +163,15 @@ export function checkSiteChecks(
     const at = map.get(key);
     if (at) at.push(entry);
     else map.set(key, [entry]);
+    deepest = Math.max(deepest, key.split("/").length);
   });
   if (list.length === 0) return undefined;
   return Object.freeze({
     covering(pattern: string, name: string, accessor?: string) {
       // A bare read that `:list` answers is also a plain read, which a `:get` route covers.
       const names = accessor === "list" ? [name, "get"] : [name];
-      const segs = pattern === "" ? [] : pattern.split("/");
+      // Nothing below the deepest scope is looked up, so the cost does not grow with the length of the called path.
+      const segs = pattern === "" ? [] : pattern.split("/", deepest);
       const found: SiteHook[] = [];
       for (let n = segs.length; n >= 0; n--) {
         const path = segs.slice(0, n).join("/");

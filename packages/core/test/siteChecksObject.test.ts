@@ -380,7 +380,9 @@ describe("which scopes cover /act/pets/fido (G7)", () => {
   const covers: Record<string, unknown>[] = [
     { under: "/" },
     { under: "pets" },
+    { under: "pets/fido" },
     { route: "pets:get" },
+    { route: "pets/fido:get" },
     { route: ":get" },
   ];
   for (const scope of covers) {
@@ -481,6 +483,17 @@ describe("with accessors on (G9)", () => {
     s.seen.length = 0;
     assert.equal((await get(r)).status, 200);
     assert.deepEqual(judged(s.seen), [["object", "pets/fido:get"]]);
+  });
+
+  it("an accessor's own Cache-Control stays as it was", async () => {
+    const s = seeing();
+    const r = await accessorWorld([under("/", s.check, NEED)]);
+    const plain = await accessorWorld(undefined);
+    for (const x of [r, plain]) await acc(x, "pets/fido:get");
+    const want = (await get(plain)).headers.get("cache-control") ?? "";
+    assert.match(want, /no-cache/, "the control sets more than private");
+    assert.equal((await get(r)).headers.get("cache-control"), want);
+    assert.equal(s.seen.length, 1);
   });
 
   it("a :list accessor that answers a bare read is judged once under a :get route", async () => {
@@ -586,6 +599,37 @@ describe("an object under a secrets mount (G11)", () => {
       accept = false;
       await refused(await get(r, { path }), VALUE);
     }
+  });
+});
+
+describe("the judged bytes are the sent bytes", () => {
+  it("a store's own object that changes while a check runs does not change the answer", async () => {
+    const live = { owner: "alice", version: "1", policy: PUBLIC, members: { tags: ["a"] } };
+    const s = seeing(() => {
+      live.members.tags.push(MARKER);
+      return true;
+    });
+    const r = composeRig({
+      siteChecks: [under("/", s.check, NEED)],
+      objects: (inner) => ({
+        ...inner,
+        getObject: (p) => (p === OBJ ? (live as never) : inner.getObject(p)),
+      }),
+    });
+    const res = await get(r);
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal(await res.text(), '{"tags":["a"]}');
+    assert.equal(s.seen[0]?.bytes, '{"tags":["a"]}');
+    assert.deepEqual(live.members.tags, ["a", MARKER], "the control: the store's object changed");
+  });
+
+  it("an object over a function's cap is judged and sent", async () => {
+    const s = seeing();
+    const big = "x".repeat(12 * 1024 * 1024 + 1);
+    const res = await get(await checked(s.check, {}, { big }));
+    assert.equal(res.status, 200);
+    assert.equal((await res.text()).length, big.length + 10);
+    assert.equal(s.seen.length, 1);
   });
 });
 

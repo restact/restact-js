@@ -4,7 +4,7 @@
 
 **Goal:** a site can put one `check` on `/` with no `skip`, and nothing an uploader controls leaves unjudged through the kinds this host serves.
 
-**Spec:** the [shared contract](https://github.com/restact/restact/blob/main/USAGE-CONSTRAINTS.md#shared-contract-for-embedding-applications) at restact/restact f2330bd7, called "the contract" below. It wins over this plan. The choices it leaves to this host are in [ADR 0049](../../decisions/0049-site-checks.md).
+**Spec:** the [shared contract](https://github.com/restact/restact/blob/main/USAGE-CONSTRAINTS.md#shared-contract-for-embedding-applications) at restact/restact 00af28da, called "the contract" below. It wins over this plan. The choices it leaves to this host are in [ADR 0049](../../decisions/0049-site-checks.md).
 
 **Issue:** https://github.com/restact/restact-js/issues/826, steps 2 to 5 of its build order. Four pull requests, each "Part of #826". `filter` (step 6) is not here.
 
@@ -25,11 +25,11 @@ The issue's order stands. Step 2 fixes the signature of `judge` and the time rul
 
 A public site with uploads is not protected before step 5. `responses` is asked only where `httpVerbs` is set. A site that keeps an old name in `skip` keeps that gap, so each step's changelog entry says to remove it. Source, descriptions, schemas, discovery, verb metadata and `restact_failure` are outside the contract. A replay stored before a rule existed goes out as it was approved.
 
-## Points that need a ruling
+## Rulings
 
-Q9 to Q15 are readings of the contract that both servers must share. C3 to C6 are this host's own. A test that depends on a point carries its number. No task that names a point starts before its ruling.
+Q9 to Q15 are readings of the contract that both servers must share. C3 to C6 are this host's own. A test that depends on a point carries its number. Nathan Byrd approved every answer below on 2026-12-23. The contract carries Q9 to Q15 through https://github.com/restact/restact/pull/368.
 
-| #   | Question                                                                                                                                                       | Proposed answer                                                                                                                                                                                                                                                            | Tasks        |
+| #   | Question                                                                                                                                                       | Ruling                                                                                                                                                                                                                                                                     | Tasks        |
 | --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------ |
 | Q9  | A hook "shares the invocation's deadline". Is that the verb's own limit or the call tree's deadline?                                                           | The verb's limit. A site may extend it for hooks alone, never past the tree's deadline or what a parent has left.                                                                                                                                                          | 1, 2         |
 | Q10 | A predicate may return a promise, and the contract gives it no `signal`.                                                                                       | `accept(value, { signal })`. The signal given to `prepare` ends with preparation.                                                                                                                                                                                          | 1, 2         |
@@ -129,7 +129,7 @@ A verb or a caller that makes a hook slow holds its own share for longer and gai
 
 ### Task 3: docs
 
-- [ ] README "Site checks": slow hooks with a short example that remembers verdicts by content and passes `signal` to its call, `siteCheckTimeMs`, the parent's limit, the rows for `signal` and `504`. CHANGELOG. A line in ADR 0036 (the slot is held while a result is judged).
+- [ ] README "Site checks": slow hooks with a short example that remembers verdicts by content and passes `signal` to its call, `siteCheckTimeMs`, the parent's limit, the rows for `signal` and `504`. CHANGELOG. A line in ADR 0036 (the slot is held while a result is judged). Say that a check that pays per call must remember its verdicts and limit its own calls to the model, and that a site owner can add outside limits, such as a rate limit in front of the server.
 
 ## Step 3: stored objects
 
@@ -209,7 +209,7 @@ An attacker who may write an object can make it unreadable by storing refused co
 ### Task 7: write responses, caching and docs
 
 - [ ] ts-engineer: behavior 4, 5 for writes, and 6. Run the same files, then the package.
-- [ ] docs-keeper: README skip table, result table, the time of a read, a write's response, `prepare` on `:get`, hooks that pay per call. CHANGELOG, with the note that public objects under a check leave shared caches. Lines in ADR 0005 and ADR 0039.
+- [ ] docs-keeper: README skip table, result table, the time of a read, a write's response, `prepare` on `:get`, hooks that pay per call. Reads of stored objects take no admission slot, so repeat there that such a hook remembers its verdicts and limits its own model calls, and that the owner can add outside limits. CHANGELOG, with the note that public objects under a check leave shared caches. Lines in ADR 0005 and ADR 0039.
 
 ## Step 4: HTTP responses
 

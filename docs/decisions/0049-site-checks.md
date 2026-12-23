@@ -3,7 +3,7 @@
 [Decision records](README.md) · [Shared contract](https://github.com/restact/restact/blob/main/USAGE-CONSTRAINTS.md#shared-contract-for-embedding-applications)
 
 Status: Accepted, 2026-12-23, for step 1 of [#826](https://github.com/restact/restact-js/issues/826), which covers functions,
-raised errors, `prepare` and a synchronous `check`. Proposed for steps 2 to 5: slow hooks, stored objects, HTTP responses and
+raised errors, `prepare` and a synchronous `check`. Accepted, 2026-12-23, for steps 2 to 5: slow hooks, stored objects, HTTP responses and
 actions. The record states the rules as they hold after step 5. A rule marked "(step N)" takes effect with that step.
 
 References: the shared contract and its
@@ -11,7 +11,7 @@ References: the shared contract and its
 at restact/restact e0c63157, called "the contract" here. Draft-byrd-restact-protocol-00 at the same commit, sections "Errors",
 "Composition", "Verb invocation", "Execution identity" and "Descriptions and schemas". ADR 0009 (invocation), ADR 0010
 (composition), ADR 0018 (data properties), ADR 0036 (admission), ADR 0038 (runs as owner), ADR 0039 (accessors), ADR 0040
-(native verbs), ADR 0045 (failure detail). Steps 2 to 5 also use the contract at f2330bd7, draft-byrd-restact-http-verbs-00, ADR 0011
+(native verbs), ADR 0045 (failure detail). Steps 2 to 5 also use the contract at 00af28da, draft-byrd-restact-http-verbs-00, ADR 0011
 (HTTP verbs), ADR 0013 (object imports), ADR 0022 (request deadline), ADR 0029 (request ledger) and ADR 0032 (webhooks). The tasks
 and tests are in the plans for [step 1](../superpowers/plans/2026-12-23-826-site-checks-step-1.md) and for
 [steps 2 to 5](../superpowers/plans/2026-12-23-826-site-checks-steps-2-to-5.md).
@@ -288,4 +288,6 @@ computing is not measured there. Time spent waiting for a promise is.
 Nathan Byrd approved the readings of Q1 to Q8 and the choices C1 and C2 of the plan on 2026-12-23. Q1 to Q8 and C1 are in
 the contract through https://github.com/restact/restact/pull/367. The 12 MiB cap of C2 is this host's own.
 
-Q9 to Q15 and C3 to C6 of the plan for steps 2 to 5 await a ruling. Sections 5, 6 and 11 to 13 state the proposed answers.
+Nathan Byrd approved the answers to Q9 to Q15 and C3 to C6 of the plan for steps 2 to 5 on 2026-12-23. Q9 to Q15 are in the
+contract through https://github.com/restact/restact/pull/368. C3 to C6 are this host's own. Sections 5, 6 and 11 to 13 state
+them.

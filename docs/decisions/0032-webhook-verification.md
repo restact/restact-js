@@ -294,8 +294,8 @@ that get `503` until its entries expire. An entry of a scheme with a timestamp l
 bounds an owner first: at a steady full account it holds about 65,536 / 240 = 273 live entries. ADR 0029's
 `ownerCount` of 1024 would hold an owner's `github` routes to about 341 deliveries a day (1024 over three days), the
 bound Q7 was raised for; for a scheme with a timestamp it allows about 245,760 a day. A `totalCount` of 65,536 is one
-owner's account for a single day, the size the index of #373 is planned for, and a claim on it costs 13 to 23 ms where a
-million rows cost about 300 ms (Rulings, 2026-12-05). A `github` entry lives 72 hours, so at 65,536 the total holds the
+owner's account for a single day, the size the index of #373 was planned for, and a claim on it costs 13 to 23 ms where
+a million rows cost about 300 ms (Rulings, 2026-12-05). A `github` entry lives 72 hours, so at 65,536 the total holds the
 whole host's `github` traffic to about 21,845 deliveries a day (65,536 over three days), a third of one owner's account;
 a scheme with a timestamp (360 seconds) is barely affected. Four owners each at `ownerCount` (4 × 16,384 = 65,536
 live entries) fill the total, and every owner's deliveries then get `503` until entries expire, up to 72 hours (Threat

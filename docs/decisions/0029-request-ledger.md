@@ -46,8 +46,8 @@ Amended 2026-12-22, for [#696](https://github.com/restact/restact-js/issues/696)
 refuses `Idempotency-Key` with `400`, with the option on or off, and never reaches the ledger ([ADR 0030](0030-secrets-mount.md),
 amendment of 2026-12-22).
 
-Amended 2026-12-24, for #373: section 7, the index that serves the total caps. It is additive, so the schema number does
-not change.
+Amended 2026-12-24, for #373: section 7, the index that serves the total caps. Tables without it give the same answers,
+only slower, so the schema number does not change.
 
 ## Context
 

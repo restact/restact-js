@@ -24,6 +24,8 @@ section 6, before the writer check a composed child below a switch must belong t
 verb's record pinned for that edge.
 Amended 2026-12-22, for #767: section 11, an object `DELETE` under `strict` binding does not remove a verb that runs as
 its owner (restact/restact#357, ADR 0027 section 7).
+Amended 2026-12-24, for #897: section 2, a new verb is its owner's alone, so the anonymous-caller warning needs
+`exec=public` or a policy the owner opened.
 
 References: #503, #532 (ADR 0039, accessors, which may run as their owner), #530 (ADR 0040, native verbs),
 #463 (the pin bump that brings the `OPT/WSCOPE-RUNS-AS-` cells), restact/restact#159 and restact/restact#155
@@ -126,6 +128,8 @@ With the option on, `POST /act/modules` recognizes `runs_as` (P l.1126-1129 lets
   the `warnings` array that ADR 0032's shared-secret warning uses (`verbs.ts:1248-1288`). H l.866-868 asks for it on
   the `runs_as=owner` deployment of a verb that admits the anonymous principal; restact-js gives it on every
   deployment that leaves such a record (choice 4).
+  Amended 2026-12-24 (#897): the born policy admits the owner alone, so a new verb carries the warning only with
+  `exec=public`. A replacement carries it when the policy it keeps admits the anonymous principal.
 
 Order: the value `400` sits with the other parameter parses, before any store read. The anonymous `400` and the
 full-authority `403` follow, still before any store read. The owner `403` and the `verify=none` `400` need the

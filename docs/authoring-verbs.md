@@ -129,10 +129,10 @@ discarded, those made before an `await` included. A `setAtIf`, or a write to ano
 not an HTTP verb, stays once it has succeeded, as [described below](#obj-the-bound-object-and-others). Also:
 
 - A rejection nobody handles fails the call even when `invoke` returns a value, and so does a `queueMicrotask` callback
-  that throws. This is this package's behavior; the contract does not say it yet
-  ([restact#373](https://github.com/restact/restact/pull/373)). A rejection handled before the queue
-  empties does not fail the call. The queue also empties before the entry point is called, so a promise rejected at the
-  top level of the script fails the call even if `invoke` handles it.
+  that throws. A rejection handled before the queue empties does not. The queue also empties before the entry point is
+  called, so a promise rejected at the top level of the script fails the call even if `invoke` handles it. The contract's
+  [Queued jobs](https://github.com/restact/restact/blob/main/registries/source-language-javascript.md#queued-jobs) has
+  the full rule.
 - An entry promise that never settles answers `422` `script-error`, with the message "the entry point returned a
   promise that never settled" for those who [may read it](#errors).
 - After a synchronous throw no queued job runs.
@@ -384,8 +384,9 @@ The [pinned QuickJS runner](../packages/runner/vendor/js_runner.json) provides t
 `eval` and `new Function` included, and the bindings above. `Atomics` is missing, though the contract calls for it
 ([restactd#2470](https://github.com/restact/restactd/issues/2470)). It also has these globals, which are not
 in the contract: `console.log`, `atob`, `btoa`, `performance`, `queueMicrotask`, `DOMException` and `InternalError`.
-A portable script tests for one with `typeof` before it uses it, as in `if (typeof console !== "undefined") console.log("played");`. A `queueMicrotask` callback runs
-inside the call (see [The entry point](#the-entry-point)). There’s no module loader, so `import`, `export` and
+A portable script tests for one with `typeof` before it uses it, as in
+`if (typeof console !== "undefined") console.log("played");`. A `queueMicrotask` callback runs inside the call (see
+[The entry point](#the-entry-point)). There’s no module loader, so `import`, `export` and
 `require` won’t work. The sandbox has no `fetch`, timers, `process`, `Buffer`, `TextEncoder`, `TextDecoder`, `URL` or
 `crypto`. Avoid naming a top-level variable after a host global you need to use.
 

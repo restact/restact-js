@@ -1,14 +1,16 @@
 // Slice 8 Task 5a: hostile children against both presets (ADR 0024 "What slice 8 checks"). These tests run only on a
 // GitHub-hosted runner, by the lines of .github/workflows/slow.yml's job destructive. Without RESTACT_DESTRUCTIVE=1
 // every test skips. With it, the guard below runs first and fails the file anywhere else. Never set it on a developer's
-// machine: killers.py signals every process its uid may signal.
+// machine: killers.py signals every process its uid may signal, and host.ts starts a real pool that is meant to be
+// killed.
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
 import type { Readable } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import type { ProcessPool } from "../src/node/process/pool.ts";
 import type { Helper } from "../src/node/process/uid.ts";
 import { INSIDE, insidePath, parseStatusStream } from "../src/process/bubblewrap.ts";
 import { checkProcessOptions } from "../src/process/options.ts";
@@ -210,6 +212,335 @@ async function sweep(helper: Helper, children: readonly ChildProcess[]): Promise
   await helper.close();
 }
 
+// ---- bubblewrap: one sandbox ------------------------------------------------------------------------------------------
+
+async function sandbox(
+  o: { taskLimit: number; name: string; lifeMs: number },
+  into: ChildProcess[],
+) {
+  const host = await hostFacts();
+  const { launcherFor } = await loadLaunchers();
+  const launcher = launcherFor(checkProcessOptions({}), host, await layoutOf());
+  assert.equal(launcher.preset?.k, "bubblewrap");
+  const shell = shellArgs({
+    mode: "test",
+    dataBytes: CANARY_DATA,
+    taskLimit: o.taskLimit,
+    hostPid: host.pid,
+    hostPidNamespace: host.pidNamespace,
+    node: launcher.node,
+    root: launcher.root,
+    packageFiles: host.packageFiles.map((f) => insidePath(f, host.root, INSIDE.root)),
+  });
+  const deadline = deadlineIn(o.lifeMs);
+  const command = [
+    PYTHON,
+    "-I",
+    "-B",
+    `${INSIDE.root}/${fixture(o.name)}`,
+    "bubblewrap",
+    host.pidNamespace,
+    deadline,
+  ];
+  const status: Buffer[] = [];
+  const child = start(spawnArgv(launcher.prefix, limitShell(), shell, command), into, status);
+  // The sandbox's init, on the host's /proc. Only a process that is pid 1 of a namespace of its own is returned.
+  const init = (): number => {
+    const s = parseStatusStream(Buffer.concat(status).toString("utf8"));
+    assert.ok(s.k === "ok" && s.childPid !== undefined, show(s));
+    assert.match(readFileSync(`/proc/${s.childPid}/status`, "utf8"), /^NSpid:.*\s1$/m);
+    assert.notEqual(readlinkSync(`/proc/${s.childPid}/ns/pid`), host.pidNamespace);
+    return s.childPid;
+  };
+  return { ...child, host, deadline, init };
+}
+
+// ---- the processes of this test's own scope ---------------------------------------------------------------------------
+
+type Proc = { pid: number; ppid: number; state: string; ticks: number; startTime: bigint };
+
+const procOf = (pid: number): Proc | undefined => {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "latin1");
+    const f = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    return {
+      pid,
+      state: f[0] ?? "?",
+      ppid: Number(f[1]),
+      ticks: Number(f[11]) + Number(f[12]),
+      startTime: BigInt(f[19] ?? "0"),
+    };
+  } catch {
+    return undefined; // ended between the listing and the read
+  }
+};
+
+const processes = (): Proc[] =>
+  readdirSync("/proc")
+    .filter((n) => /^[1-9][0-9]*$/.test(n))
+    .flatMap((n) => procOf(Number(n)) ?? []);
+
+// Zombies and orphans included: a process keeps its cgroup when its parent goes.
+function scoped(): Proc[] {
+  const own = readFileSync("/proc/self/cgroup", "utf8");
+  return processes().filter((p) => {
+    try {
+      return readFileSync(`/proc/${p.pid}/cgroup`, "utf8") === own;
+    } catch {
+      return false;
+    }
+  });
+}
+
+const idOf = (p: Proc): string => `${p.pid}:${p.startTime}`;
+
+function descendants(root: number): Proc[] {
+  const all = processes();
+  const found = new Set([root]);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const p of all)
+      if (!found.has(p.pid) && found.has(p.ppid)) {
+        found.add(p.pid);
+        grew = true;
+      }
+  }
+  return all.filter((p) => p.pid !== root && found.has(p.pid));
+}
+
+// ---- a killed host ----------------------------------------------------------------------------------------------------
+
+async function killedHost(preset: "uid" | "bubblewrap"): Promise<void> {
+  const before = new Set(scoped().map(idOf));
+  const file = fileURLToPath(new URL("./fixtures/process/destructive/host.ts", import.meta.url));
+  const host = spawn(process.execPath, [file, preset, deadlineIn(50_000)], {
+    env: { ...process.env, NODE_TEST_CONTEXT: undefined, NODE_V8_COVERAGE: undefined },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  host.on("error", () => {});
+  let out = "";
+  let err = "";
+  host.stdout.on("data", (d: Buffer) => {
+    out += d.toString("latin1").slice(0, 4096 - out.length);
+  });
+  host.stderr.on("data", (d: Buffer) => {
+    err += d.toString("latin1").slice(0, 4096 - err.length);
+  });
+  const said = () => `stdout ${show(out)}; stderr ${show(err)}`;
+  try {
+    const pid = host.pid;
+    assert.ok(pid !== undefined, "host.ts did not start");
+    await until(
+      () => (out.includes("up\n") || host.exitCode !== null ? true : undefined),
+      30_000,
+      "host.ts to start its pool",
+    ).catch((e) => assert.fail(`${String(e)}; ${said()}`));
+    assert.equal(out, "up\n", said());
+
+    // Both looping verbs run: two processes of the pool gain CPU time over one window.
+    let busy: Proc[] = [];
+    for (let i = 0; i < 10 && busy.length < 2; i++) {
+      const was = new Map(descendants(pid).map((p) => [idOf(p), p.ticks]));
+      await sleep(500);
+      busy = descendants(pid).filter((p) => p.ticks - (was.get(idOf(p)) ?? p.ticks) >= 10);
+    }
+    assert.ok(busy.length >= 2, `no two children loop: ${show(descendants(pid))}; ${said()}`);
+    const pool = descendants(pid);
+    assert.equal(out, "up\n", `a looping call ended before the kill; ${said()}`);
+    assert.equal(host.exitCode, null, said());
+
+    assert.ok(host.kill("SIGKILL"), "the kill was not sent");
+    // By start time for what was seen, and by the scope for anything started since.
+    const left = () => [
+      ...pool.filter((p) => procOf(p.pid)?.startTime === p.startTime),
+      ...scoped().filter((p) => p.pid !== pid && !before.has(idOf(p))),
+    ];
+    await until(
+      () => (left().length === 0 ? true : undefined),
+      5_000,
+      "no process of the pool",
+    ).catch((e) => assert.fail(`${String(e)}; left ${show(left())}`));
+    await until(
+      () => (host.signalCode === "SIGKILL" ? true : undefined),
+      1_000,
+      "the host to be reaped",
+    );
+  } finally {
+    if (host.exitCode === null && host.signalCode === null) host.kill("SIGKILL");
+  }
+}
+
+// ---- three minutes of load --------------------------------------------------------------------------------------------
+
+const LOAD_MS = 180_000;
+const PARENT = "function invoke(input) { return compose('v', ''); }";
+const PARENT_LOOPS = "function invoke(input) { compose('v', ''); for (;;) {} }";
+const CHILD = "function invoke(input) { return 'ok'; }";
+
+const counts = (pool: ProcessPool) => {
+  const all = scoped();
+  return {
+    descriptors: readdirSync("/proc/self/fd").length,
+    zombies: all.filter((p) => p.state === "Z").length,
+    processes: all.filter((p) => p.state !== "Z").length,
+    executors: { ...pool.executors },
+  };
+};
+
+// Two spares and two equal reads: no replacement is starting and no end is under way.
+async function atRest(pool: ProcessPool, want?: ReturnType<typeof counts>) {
+  let last = "";
+  let seen = counts(pool);
+  for (const end = Date.now() + 15_000; Date.now() < end; await sleep(500)) {
+    seen = counts(pool);
+    const now = show(seen);
+    const { live, spare } = seen.executors;
+    if (now === last && live === 2 && spare === 2 && (want === undefined || now === show(want)))
+      return seen;
+    last = now;
+  }
+  if (want === undefined) assert.fail(`the pool did not come to rest: ${show(seen)}`);
+  return seen;
+}
+
+// The counter sees a descriptor and a zombie made here, so an equal count afterwards says something.
+async function provesCounter(pool: ProcessPool): Promise<void> {
+  const before = await atRest(pool);
+  const fd = openSync("/dev/null", "r");
+  try {
+    assert.equal(
+      counts(pool).descriptors,
+      before.descriptors + 1,
+      "an open descriptor is not seen",
+    );
+  } finally {
+    closeSync(fd);
+  }
+  // The shell becomes a sleep, which never waits for the child it was given.
+  const parent = spawn("/bin/sh", ["-c", "sleep 1 & exec sleep 10"], { stdio: "ignore" });
+  parent.on("error", () => {});
+  try {
+    await until(
+      () => (counts(pool).zombies === before.zombies + 1 ? true : undefined),
+      5_000,
+      "the zombie to be counted",
+    );
+  } finally {
+    parent.kill("SIGKILL");
+  }
+}
+
+async function soak(preset: "uid" | "bubblewrap"): Promise<void> {
+  const { createProcessPool } = await import("../src/node/process/pool.ts");
+  const events: string[] = [];
+  const pool = await createProcessPool({
+    ...(preset === "uid" ? { launcher: "uid", uidBase: BASE } : {}),
+    size: 2,
+    maxProcesses: 3,
+    memoryLimitBytes: 896 * 1024 ** 2,
+    onEvent: (e: { kind: string }) => void events.push(e.kind),
+  });
+  try {
+    assert.equal(pool.containment.preset, preset);
+    const bytes = new Uint8Array();
+    let submitted = 0;
+    const settled: number[] = [];
+    const childCodes: string[] = [];
+    const wrong: string[] = [];
+    let composed = 0;
+    let answered = 0;
+    let timedOut = 0;
+
+    const call = async (): Promise<void> => {
+      const n = ++submitted;
+      const timed = n % 10 === 0;
+      let composes = 0;
+      settled[n] = 0;
+      const outcome = pool
+        .invoke(timed ? PARENT_LOOPS : PARENT, bytes, {
+          deadlineMs: timed ? 3_000 : 20_000,
+          tree: { token: `c${n}` },
+          imports: {
+            compose: {
+              invoke: async (_verb: string, _input: Uint8Array, o: { remainingMs: number }) => {
+                composes++;
+                composed++;
+                const child = await pool.invoke(CHILD, bytes, {
+                  deadlineMs: Math.min(o.remainingMs, 10_000),
+                  tree: { token: `c${n}`, nested: true },
+                });
+                const code = child.ok ? "ok" : child.error.code;
+                childCodes.push(timed && code === "timeout" ? "ok-timed" : code);
+                return child.ok ? child.value : bytes;
+              },
+            },
+          },
+        })
+        .then((o) => {
+          settled[n] = (settled[n] ?? 0) + 1;
+          return o.ok ? "ok" : o.error.code;
+        });
+      let timer: NodeJS.Timeout | undefined;
+      const code = await Promise.race([
+        outcome,
+        new Promise<string>((r) => {
+          timer = setTimeout(() => r("never settled"), 30_000);
+        }),
+      ]);
+      clearTimeout(timer);
+      if (code !== (timed ? "timeout" : "ok") || composes > 1 || (!timed && composes !== 1))
+        wrong.push(`call ${n}: ${code}, composed ${composes} times`);
+      else if (timed) timedOut++;
+      else answered++;
+    };
+
+    // One call of each kind first: what the pool opens once is open before the count.
+    await call();
+    while (submitted % 10 !== 0) await call();
+    await provesCounter(pool);
+    const before = await atRest(pool);
+
+    const start = performance.now();
+    await Promise.all(
+      [1, 2, 3].map(async () => {
+        while (performance.now() - start < LOAD_MS && wrong.length < 5) await call();
+      }),
+    );
+    assert.deepEqual(wrong, []);
+    assert.ok(performance.now() - start >= LOAD_MS, "the load ran its whole time");
+    // A nested call can outlive the parent its deadline ended.
+    await until(
+      () => (childCodes.length === composed ? true : undefined),
+      15_000,
+      `${composed} composed calls to settle; settled ${childCodes.length}`,
+    );
+    const after = await atRest(pool, before);
+    assert.deepEqual(after, before, "the counts did not return to where they began");
+    assert.deepEqual(
+      settled.slice(1).filter((n) => n !== 1),
+      [],
+      "a call did not settle exactly once",
+    );
+
+    // The load took place: calls answered, children composed, deadlines ran out.
+    const ok = childCodes.filter((c) => c === "ok").length;
+    assert.ok(answered >= 50 && ok >= 30 && timedOut >= 5, show({ answered, ok, timedOut }));
+    // With three callers on three processes the pool may refuse a child to free its parent, and says so.
+    const other = childCodes.filter((c) => c !== "ok" && c !== "ok-timed");
+    assert.deepEqual(
+      other.filter((c) => c !== "unavailable"),
+      [],
+    );
+    assert.ok(other.length === 0 || events.includes("compose-stalled"), show(other.length));
+    assert.deepEqual(
+      events.filter((k) => k === "executor-lost" || k === "protocol-breach"),
+      [],
+    );
+  } finally {
+    await pool.close();
+  }
+}
+
 // ---- the tests --------------------------------------------------------------------------------------------------------
 
 test(
@@ -222,38 +553,13 @@ test(
     // Line D1 sets 0. Under another value the attach is refused, and there is nothing to measure.
     assert.equal(scope, "0", "kernel.yama.ptrace_scope is not 0");
     assert.ok(existsSync(PYTHON), `the fixtures need ${PYTHON}`);
-    const host = await hostFacts();
-    const { launcherFor } = await loadLaunchers();
-    const launcher = launcherFor(checkProcessOptions({}), host, await layoutOf());
-    assert.equal(launcher.preset?.k, "bubblewrap");
-    const shell = shellArgs({
-      mode: "test",
-      dataBytes: CANARY_DATA,
-      taskLimit: 32,
-      hostPid: host.pid,
-      hostPidNamespace: host.pidNamespace,
-      node: launcher.node,
-      root: launcher.root,
-      packageFiles: host.packageFiles.map((f) => insidePath(f, host.root, INSIDE.root)),
-    });
-    const deadline = deadlineIn(10_000);
-    const command = [
-      PYTHON,
-      "-I",
-      "-B",
-      `${INSIDE.root}/${fixture("trace-init.py")}`,
-      "bubblewrap",
-      host.pidNamespace,
-      deadline,
-    ];
     const children: ChildProcess[] = [];
-    const status: Buffer[] = [];
     try {
-      const child = start(
-        spawnArgv(launcher.prefix, limitShell(), shell, command),
+      const child = await sandbox(
+        { taskLimit: 32, name: "trace-init.py", lifeMs: 10_000 },
         children,
-        status,
       );
+      const { deadline } = child;
       assert.equal(
         await child.line("control "),
         "control allowed",
@@ -263,13 +569,8 @@ test(
       assert.notEqual(attach, "control stuck", "control stuck");
       t.diagnostic(`attach to pid 1: ${attach.slice("init ".length)}`);
 
-      const s = parseStatusStream(Buffer.concat(status).toString("utf8"));
-      assert.ok(s.k === "ok" && s.childPid !== undefined, show(s));
-      const init = s.childPid;
-      // Only a process that is pid 1 of a namespace of its own is signalled.
-      assert.match(readFileSync(`/proc/${init}/status`, "utf8"), /^NSpid:.*\s1$/m);
+      const init = child.init();
       const namespace = readlinkSync(`/proc/${init}/ns/pid`);
-      assert.notEqual(namespace, host.pidNamespace);
       const inside = () =>
         readdirSync("/proc")
           .filter((n) => /^[1-9][0-9]*$/.test(n))
@@ -368,6 +669,45 @@ test("8.X02 uid: zombies count against taskLimit", UID, async () => {
     }
   } finally {
     await sweep(helper, children);
+  }
+});
+
+test("8.X02 bubblewrap: zombies count against taskLimit", BWRAP, async () => {
+  needBwrap();
+  assert.ok(existsSync(PYTHON), `the fixtures need ${PYTHON}`);
+  const children: ChildProcess[] = [];
+  try {
+    for (const taskLimit of [32, 64]) {
+      const child = await sandbox({ taskLimit, name: "zombies.py", lifeMs: 10_000 }, children);
+      const said = await child.line("forks ");
+      const [, forks, last] = said.split(" ");
+      const n = Number(forks);
+      // A zombie has no namespace link, so the zombies are found as the children of the init's one child.
+      const init = child.init();
+      const [program, ...others] = processes().filter((p) => p.ppid === init);
+      assert.ok(program !== undefined && others.length === 0, `one program under the init ${init}`);
+      const zombies = () => processes().filter((p) => p.ppid === program.pid && p.state === "Z");
+      await until(
+        () => (zombies().length === n ? true : undefined),
+        1_000,
+        `${n} zombies after "${said}"; found ${show(zombies())}`,
+      );
+      if (taskLimit === 32) {
+        assert.equal(last, "EAGAIN", said);
+        // The fixture itself is one of the 32.
+        assert.ok(n >= 1 && n + 1 <= 32, said);
+      } else {
+        assert.equal(said, "forks 40 ok");
+      }
+      child.proc.stdin?.end();
+      await until(
+        () => (child.proc.exitCode === 0 ? true : undefined),
+        2_000,
+        "the sandbox to end",
+      );
+    }
+  } finally {
+    for (const c of children) if (c.exitCode === null && c.signalCode === null) killGroup(c.pid);
   }
 });
 
@@ -605,3 +945,35 @@ test(
     }
   },
 );
+
+const HOST = { timeout: 60_000 };
+const SOAK = { timeout: 280_000 };
+
+test("8.X06 bubblewrap: a killed host leaves no process of its pool", {
+  ...BWRAP,
+  ...HOST,
+}, async () => {
+  needBwrap();
+  await killedHost("bubblewrap");
+});
+
+test("8.X06 uid: a killed host leaves no process of its pool", { ...UID, ...HOST }, async () => {
+  await needRange();
+  await killedHost("uid");
+});
+
+test("8.X07 bubblewrap: three minutes of load leave the counts where they began", {
+  ...BWRAP,
+  ...SOAK,
+}, async () => {
+  needBwrap();
+  await soak("bubblewrap");
+});
+
+test("8.X07 uid: three minutes of load leave the counts where they began", {
+  ...UID,
+  ...SOAK,
+}, async () => {
+  await needRange();
+  await soak("uid");
+});

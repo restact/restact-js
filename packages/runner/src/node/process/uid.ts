@@ -29,7 +29,7 @@ import {
   type BinaryIo,
   type ProbeIo,
   probeRun,
-  readBwrapBinary,
+  readBinaryKind,
   realProbeIo,
 } from "./bubblewrap.ts";
 import { goneBy, readStatFile, sleepMs, TIMED_OUT, within, withinOrUndefined } from "./end.ts";
@@ -135,11 +135,11 @@ export function readSetprivChain(
   return readLinks(io.lstat, path, path, true);
 }
 
-/** The kind of /usr/bin/setpriv, read as the bubblewrap binary's is. */
+/** The kind of /usr/bin/setpriv, read as the bubblewrap binary's is, less its set-uid refusal. */
 export function readSetprivBinary(
   io: BinaryIo = { path: SETPRIV, stat: statSync, access: accessSync },
 ): Reading<"executable" | "not-regular" | "not-executable"> {
-  return readBwrapBinary(io);
+  return readBinaryKind(io);
 }
 
 /**

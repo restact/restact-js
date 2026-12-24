@@ -27,7 +27,7 @@
 //        the fake child has stdout and stderr undefined (EMFILE), or never exits. The kill grace defaults to 1 s
 //        after the timeout kill; tests pass 20 ms, and an implementation that ignores opts is still under 3 s.
 //      realProbeIo: ProbeIo  = makeProbeIo(node:child_process spawn), exported for tests.
-//      readBwrapBinary(io?: { path: string; stat(p): { isFile(): boolean }; access(p, mode: number): void })
+//      readBwrapBinary(io?: { path: string; stat(p): { isFile(): boolean; mode: number }; access(p, mode: number): void })
 //        the defaults are BWRAP, statSync and accessSync; a throw carries .code; the unreadable reading's path
 //        is io.path.
 //      readHostUserns reads /usr/lib/os-release only when /etc/os-release is absent (ENOENT).
@@ -63,11 +63,15 @@ import { type TestContext, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { bwrapArgv, type SystemLayout } from "../src/process/bubblewrap.ts";
+import { checkProcessOptions } from "../src/process/options.ts";
 import type { Reading, StaticInput, StaticReadings } from "../src/process/preconditions.ts";
 import { evaluateStatic } from "../src/process/preconditions.ts";
 import type { Status } from "../src/process/procfs.ts";
 import type { Refusal } from "../src/process/refusals.ts";
-import { refuse } from "../src/process/refusals.ts";
+import { ProcessPoolRefusedError, refuse } from "../src/process/refusals.ts";
+import { loadLaunchers, loadProof } from "./process-bwrap-helpers.ts";
+import { hostFacts, LINUX } from "./process-proof-helpers.ts";
+import { stubSpawn } from "./process-uid-proof-helpers.ts";
 
 // Loaded in each test: a missing module fails the tests that need it, and the pure tests of the evaluator still run.
 const loadHost = () => import("../src/node/process/bubblewrap.ts");
@@ -238,6 +242,131 @@ test("6b.H02 without a preset, a host at pid 1 and a low MemAvailable give what 
   ]);
   // An explicit undefined is no preset.
   assert.deepEqual(evaluateStatic(pid1(), { ...INPUT, preset: undefined } as StaticInput), []);
+});
+
+// ---- a set-uid bubblewrap (8.S01, 8.S02; ruling of 2026-12-15 on issue 502) ----------------------------------------
+
+test("8.S01 a set-uid reading is exactly bwrap-setuid, contained or not, and needs no option probe", async () => {
+  const { readBwrapBinary } = await loadHost();
+  // The reading comes from the reader over an injected stat, so this test does not fix how the mode travels in it.
+  const setUid = { isFile: () => true, mode: 0o104755 };
+  const binary = readBwrapBinary({ path: BWRAP_BIN, stat: () => setUid, access: () => {} });
+  assert.equal(binary.k === "ok" ? String(binary.v) : binary.k, "set-uid");
+  // reach "skip" is what `uncontained: true` with the preset gives. No probe is passed: a set-uid program is never run.
+  for (const reach of ["test", "skip"] as const) {
+    const input = { ...INPUT, reach, preset: { binary, layout: GOOD } } as StaticInput;
+    assert.deepEqual(
+      evaluateStatic(host(), input),
+      [{ code: "bwrap-setuid", values: { path: BWRAP_BIN, mode: "4755" } }],
+      reach,
+    );
+  }
+});
+
+// The evaluator alone cannot show this: prove must not run the file to learn its options. Both seams are injected, and the
+// launcher's program is a path that does not exist, so a prove that ignores them still starts nothing.
+const proveWithBinary = async (mode: number, reach: "test" | "skip") => {
+  const { readBwrapBinary } = await loadHost();
+  const { prove } = await loadProof();
+  const { launcherFor } = await loadLaunchers();
+  const host_ = await hostFacts();
+  const real = launcherFor(checkProcessOptions({}), host_, GOOD);
+  const launcher = { ...real, prefix: ["/nonexistent/restact-bwrap", ...real.prefix.slice(1)] };
+  const reads = { statics: 0, binary: 0 };
+  const probes: (readonly string[])[] = [];
+  const io = {
+    readStatic: () => {
+      reads.statics++;
+      return host();
+    },
+    readBwrapBinary: () => {
+      reads.binary++;
+      const st = { isFile: () => true, mode };
+      return readBwrapBinary({ path: BWRAP_BIN, stat: () => st, access: () => {} });
+    },
+    // A refusal ends the proof at its statics, so the control starts no canary either.
+    probeBubblewrap: async (prefix: readonly string[]): Promise<Refusal> => {
+      probes.push(prefix);
+      return { code: "bwrap-options", values: { status: "exit 1", version: "bubblewrap 0.6.1" } };
+    },
+  };
+  const stub = stubSpawn({ log: [] });
+  let err: unknown;
+  try {
+    await prove({
+      memoryLimitBytes: INPUT.memoryLimitBytes,
+      maxProcesses: INPUT.maxProcesses,
+      taskLimit: 32,
+      maxQueuedBytes: INPUT.maxQueuedBytes,
+      size: 2,
+      reach,
+      launcher,
+      io,
+    });
+  } catch (e) {
+    err = e;
+  } finally {
+    stub.restore();
+  }
+  assert.ok(err instanceof ProcessPoolRefusedError, "prove rejects: " + String(err));
+  return { refusals: err.refusals, reads, probes, spawns: stub.calls, launcher };
+};
+
+for (const reach of ["test", "skip"] as const) {
+  test(`8.S04 prove, reach ${reach}: a set-uid bwrap is never probed or spawned, and is exactly bwrap-setuid`, {
+    skip: LINUX,
+    timeout: 20_000,
+  }, async () => {
+    const d = await proveWithBinary(0o104755, reach);
+    assert.deepEqual(d.probes, [], "a set-uid program is never run");
+    assert.deepEqual(d.spawns, [], "no spawn");
+    assert.deepEqual(d.refusals, [
+      { code: "bwrap-setuid", values: { path: BWRAP_BIN, mode: "4755" } },
+    ]);
+    assert.deepEqual(d.reads, { statics: 1, binary: 1 }, "the injected readers were used");
+  });
+}
+
+test("8.S05 prove, control: an executable bwrap is probed once with the launcher's prefix", {
+  skip: LINUX,
+  timeout: 20_000,
+}, async () => {
+  const d = await proveWithBinary(0o100755, "test");
+  assert.deepEqual(d.reads, { statics: 1, binary: 1 }, "the injected readers were used");
+  assert.deepEqual(d.probes, [d.launcher.prefix]);
+  assert.deepEqual(codes(d.refusals), ["bwrap-options"]);
+  assert.deepEqual(d.spawns, [], "no spawn");
+});
+
+// Nothing here is ever started: each scratch file is plain text owned by this user, and only its mode is read.
+test("8.S02 B0 a mode with the set-uid bit reads set-uid, through a link too and before the execute bit", async () => {
+  const { readBwrapBinary } = await loadHost();
+  const dir = mkdtempSync(join(tmpdir(), "restact-setuid-"));
+  const real = { stat: statSync, access: accessSync };
+  const made = (name: string, mode: number): string => {
+    const path = join(dir, name);
+    writeFileSync(path, "plain text\n");
+    chmodSync(path, mode);
+    assert.equal(statSync(path).mode & 0o7777, mode, "the file system kept the mode of " + name);
+    return path;
+  };
+  const read = (path: string) => {
+    const r = readBwrapBinary({ path, ...real });
+    return r.k === "ok" ? String(r.v) : r.k;
+  };
+  try {
+    const suid = made("suid", 0o4755);
+    const link = join(dir, "link");
+    symlinkSync(suid, link);
+    assert.equal(read(suid), "set-uid");
+    assert.equal(read(link), "set-uid");
+    assert.equal(read(made("suid-not-executable", 0o4644)), "set-uid");
+    // Controls: only the set-uid bit is refused.
+    assert.equal(read(made("plain", 0o755)), "executable");
+    assert.equal(read(made("sgid", 0o2755)), "executable");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // ---- readSystemLayout (6b.H03, 6b.H04) ----------------------------------------------------------------------------
@@ -1238,9 +1367,11 @@ test("6b.S2 B0 readBwrapBinary reads a missing path, a directory, a plain file, 
 
 test("6b.S2 B0 readBwrapBinary() on this host equals this test's own stat and access of /usr/bin/bwrap", async () => {
   const { readBwrapBinary } = await loadHost();
-  let want: Reading<"executable" | "not-regular" | "not-executable">;
+  let want: ReturnType<typeof readBwrapBinary>;
   try {
-    if (!statSync(BWRAP_BIN).isFile()) want = ok("not-regular");
+    const st = statSync(BWRAP_BIN);
+    if (!st.isFile()) want = ok("not-regular");
+    else if ((st.mode & 0o4000) !== 0) want = { k: "ok", v: "set-uid", mode: st.mode & 0o7777 };
     else {
       try {
         accessSync(BWRAP_BIN, 1);
@@ -1258,7 +1389,7 @@ test("6b.S2 B0 readBwrapBinary() on this host equals this test's own stat and ac
 
 test("6b.S2 B0 a stat that fails other than ENOENT is unreadable with its errno, and an access EACCES is not-executable", async () => {
   const { readBwrapBinary } = await loadHost();
-  const file = { isFile: () => true };
+  const file = { isFile: () => true, mode: 0o100755 };
   const path = "/opt/restact-test/bwrap";
   assert.deepEqual(
     readBwrapBinary({

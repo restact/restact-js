@@ -55,7 +55,7 @@ The runner also applies its own [limits](../runner/README.md#limits-and-memory).
 | Strict binding                            | `object-binding`, plus `ancestor-creation-guard` with authentication                                                                                             |
 | `identity` enabled                        | `caller-identity`, `identity-subject-kind`, `caller-groups`, plus `identity-real` with real identity disclosure and `object-set-subject` with full object access |
 | `accessors` enabled                       | `active-properties`, `set-list-accessors`, `bare-path-accessor-dispatch`                                                                                         |
-| `httpVerbs`, `webhooks` or `mcp`          | Respectively `verb-http-handler`, `webhook-verification` or `mcp-facet`                                                                                          |
+| `httpVerbs`, `webhooks` or `mcp`          | In turn `verb-http-handler` with `verb-relative-location`, `webhook-verification` or `mcp-facet`                                                                 |
 | `secrets`, `idempotency` or `runsAsOwner` | Respectively `secrets-management`, `idempotency-key` or `runs-as-owner`                                                                                          |
 
 See [grant ceiling](#grant-ceiling) for how the runner, stores and host options determine
@@ -495,12 +495,12 @@ request header field such as `X-Forwarded-Prefix`. A request is inside the base 
 `/.well-known/restact` under a prefix.
 
 `publicBasePath` is the prefix clients use, for every URI reference the core writes. Today that is the `Content-Location`
-of a verb property read through an ancestor's definition and the `uri` of an MCP binary resource. It takes the same grammar as `basePath` (`createCore` throws
-on anything else) and defaults to `basePath`. Set it when a proxy removes the prefix before the request arrives:
+of a verb property read through an ancestor's definition, the `uri` of an MCP binary resource and a verb's relative
+[`Location`](#http-verbs). It takes the same grammar as `basePath` (`createCore` throws on anything else) and defaults to `basePath`. Set it when a proxy removes the prefix before the request arrives:
 with `basePath: ""` and `publicBasePath: "/restact"`, a client at `/restact/act/a/b:v/code` reaches the core as
 `/act/a/b:v/code` and is told `/restact/act/a:v/code`. `basePath` still decides routing, discovery and `/mcp`. Like
-`basePath`, it is configuration only and is never read from a request header field. An HTTP verb's own `Location` is
-the verb's and does not change.
+`basePath`, it is configuration only and is never read from a request header field. A `Location` that an HTTP
+verb writes as a path is sent without the prefix added, so the verb must include it.
 
 `publicOrigin` is the scheme and authority written into every absolute URI the core emits, ahead of
 `publicBasePath`; today that is the `uri` of an MCP binary resource. It is the origin alone: `http` or `https`, and
@@ -1883,6 +1883,15 @@ deploy it with http=true". The verb's `catch` does not run, and this wins over a
 request_headers"); the verb can catch it, and uncaught it answers `422` `invalid-input` with that detail. A refused
 setter answers `500` `invalid-verb-response` even when the verb catches the throw. A verb that returns
 `invalid-verb-response` or `signature-invalid` itself is `422` `invalid-input`.
+
+A `Location` is a path on the server's origin (`/restact/act/orders/17`), a reference relative to the request URL
+(`orders/17`) or, under `listed-origins`, an `https` URL on a listed origin. The core advertises
+`verb-relative-location` with `verb-http-handler`. A relative reference is resolved as a client would resolve it, with
+`publicBasePath` (else `basePath`) as the prefix, and the response carries the resulting path, query and fragment:
+from `orders:place` under `/restact`, `orders/17` is sent as `/restact/act/orders/17`. A first segment holding `:` is
+refused, so write `./orders:view`. A composed call, an MCP call and `core.invoke` resolve against the route of the verb
+itself, with no query. A relative reference is admitted wherever a path is: on a `201`, and on a `302` or `303` under a
+redirect grant. It is at most 2048 bytes as the verb wrote it; the request's own path and query do not count.
 
 The response rules are in `src/http.ts`: baseline statuses per kind (`302` from a function and `303` from an action,
 each only under a redirect grant), `Location`, `Content-Disposition` (an empty file name is dropped, pending
@@ -3373,7 +3382,8 @@ bytes are always the text item. Non-JSON UTF-8 is a text item; other bytes are a
 resource item, base64 encoded.
 
 An HTTP verb called through `call_function` or `call_action` sees a synthetic request with no header fields and no
-query. Its result is `{ status, location?, body? }` as structured content, never the bare body, with
+query; a relative `Location` resolves against the URL of the verb's own route. Its result is
+`{ status, location?, body? }` as structured content, never the bare body, with
 `_meta["restact/http-response"]` holding `status`, `location` and `contentType`. A status of `400` or more is a tool
 error.
 

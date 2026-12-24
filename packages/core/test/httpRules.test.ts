@@ -181,6 +181,19 @@ describe("Location (H§http-location, l.491-547)", () => {
     refused(checkLocation("https://partner.example\\@evil.example/cb", o));
     refused(checkLocation("http://partner.example/cb", o));
   });
+  // With no path the text starts at the query or the fragment, also when a "/" comes later in it.
+  const listed = { grant: "listed-origins" as const, origins: LISTED, status: 302, base: AT };
+  for (const v of ['?a="b', "#a[b", '?a="b/c', "#a[b/c", "?a=%zz", "?a#b#c"]) {
+    t(`refuses a listed URL that ends ${JSON.stringify(v)}, with no path`, () => {
+      refused(checkLocation(`https://partner.example${v}`, listed), v);
+    });
+  }
+  for (const v of ["?a=b/c", "#a/b", "?a=b#c?d", "?", "#"]) {
+    t(`sends a listed URL that ends ${JSON.stringify(v)}, with "/" as its path`, () => {
+      const sent = ok(checkLocation(`https://partner.example${v}`, listed));
+      assert.equal(sent, `https://partner.example/${v}`);
+    });
+  }
   t("a listed URL takes the same text rules as form 1 after the authority (l.509-513)", () => {
     const o = { grant: "listed-origins" as const, origins: LISTED, status: 302, base: AT };
     refused(checkLocation('https://partner.example/a"b', o));

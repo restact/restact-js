@@ -305,8 +305,8 @@ export function checkLocation(
         'in its first segment begins with "./"',
     );
   }
-  if (!/^https:\/\/[^/?#@]+(?:[/?#]|$)/i.test(value))
-    return bad("not an https URL without userinfo");
+  const parts = /^https:\/\/[^/?#@]+([/?#].*)?$/i.exec(value);
+  if (!parts) return bad("not an https URL without userinfo");
   let u: URL;
   try {
     u = new URL(value);
@@ -317,8 +317,7 @@ export function checkLocation(
     return bad("not an https URL without userinfo");
   if (!o.origins.includes(u.origin)) return bad("origin is not listed");
   // The authority is checked; the rest follows form 1's text rules, on the value as given.
-  const rest = value.slice(value.indexOf("/", 8) < 0 ? value.length : value.indexOf("/", 8));
-  if (!reference(rest)) return bad("not a path");
+  if (!reference(parts[1] ?? "")) return bad("not a path, query or fragment");
   return bytes(u.href) > 2048 ? bad("over 2048 bytes") : ok(u.href);
 }
 

@@ -518,6 +518,22 @@ sudo timeout -k 10 360 docker run --rm --name restact-8d --init --network=none -
   "$IMG" /bin/sh /work/scripts/ci-own-limits.sh 512 4294967296 timeout -k 10 330 \
   /opt/node/bin/node $T --test-name-pattern='^(6c\.R17|7h\.K01) ' test/process-uid-proof.test.ts test/process-pool.test.ts
 )`;
+const A8 = String.raw`(
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-26.04 || exit 1
+set -eu
+trap 'sudo docker rm -f restact-8a >/dev/null 2>&1 || true' EXIT
+sudo timeout -k 10 300 docker build -t restact-alpine - <<'EOF'
+FROM docker.io/library/node@sha256:0e1754758c2df4cfa3e68d59e2e1b7374bb7fd9ea6328eaaacf15cc934af8202
+RUN apk add --no-cache setpriv dash-binsh && apk info -v && ln -s /bin/busybox /usr/bin/cat && ln -s /bin/busybox /usr/bin/sed
+EOF
+sudo timeout -k 10 360 docker run --rm --name restact-8a --init --network=none --read-only \
+  --cap-drop=ALL --cap-add=SETUID --cap-add=SETGID --cap-add=KILL --cap-add=SETPCAP \
+  --pids-limit=512 --memory=4g --memory-swap=4g --tmpfs /run/restact-tmp:rw,mode=0700,size=16m \
+  -v /restact-ci/work:/work:ro -w /work/packages/runner \
+  -e GITHUB_ACTIONS=true -e RESTACT_UID=1 -e RESTACT_UID_BASE=2000 -e RESTACT_PROOF_LIVE=1 -e TMPDIR=/run/restact-tmp \
+  --entrypoint /bin/sh restact-alpine /work/scripts/ci-own-limits.sh 512 4294967296 timeout -k 10 330 \
+  /usr/local/bin/node $T --test-name-pattern='^(7h\.K01|8\.K02) ' test/process-pool.test.ts test/process-preset-view.test.ts
+)`;
 const A7 = String.raw`(
 /bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-26.04 || exit 1
 set -eu
@@ -694,12 +710,13 @@ test("8.C02 every new step is an approved line behind the guard, in order", () =
     s.text.startsWith("name: Run the uid proof's whole proof as a non-root host"),
   );
   assert.ok(old >= 0, "the uid job's last earlier step");
-  const [u4, u5, u6, u7, ...rest] = uidSteps.slice(old + 1);
+  const [u4, u5, u6, u8, u7, ...rest] = uidSteps.slice(old + 1);
   assert.deepEqual(rest, [], "a step that is no approved line");
   guarded(uidSteps.slice(old + 1), "ubuntu-26.04");
   approved(u4, A4_2604, "A4-26.04", 8, uidJob);
   approved(u5, A5, "A5", 8, uidJob);
   approved(u6, A6, "A6", 8, uidJob);
+  approved(u8, A8, "A8", 13, uidJob);
   approved(u7, A7, "A7", 10, uidJob);
 
   // The shell, env and other keys of each step decide how its line runs, so they are compared whole. A root line runs
@@ -728,6 +745,7 @@ test("8.C02 every new step is an approved line behind the guard, in order", () =
   stepIs(u4, line(8, root));
   stepIs(u5, line(8, runner));
   stepIs(u6, line(8));
+  stepIs(u8, line(13));
   stepIs(u7, line(10, root));
   assert.doesNotMatch(yml, /^(?: {4})?["']?defaults["']? *:/m);
   assert.deepEqual(envNames(yml, 0), [

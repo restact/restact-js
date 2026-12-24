@@ -313,6 +313,10 @@ export type Drive = {
   maxProcesses?: number;
   // A launcher built from the real one (the test wraps slotPrefix, say).
   launcher?: (real: Launcher) => Launcher;
+  // Gets the path each read and the probe of setpriv were asked for, in order.
+  setprivReads?: [string, string | undefined][];
+  // Leaves the two readers of setpriv to the proof's own.
+  realSetprivReads?: boolean;
 };
 
 export type Driven = {
@@ -365,12 +369,17 @@ export async function driveProve(d: Drive = {}): Promise<Driven> {
   const io = {
     readStatic: () => healthyReadings(d.readings),
     readUidStatics: () => goodStatics(range, d.statics),
-    readSetprivBinary: () => d.binary ?? ok("executable" as const),
-    readSetprivChain: () => {
+    readSetprivBinary: (path?: string) => {
+      d.setprivReads?.push(["binary", path]);
+      return d.binary ?? ok("executable" as const);
+    },
+    readSetprivChain: (path?: string) => {
+      d.setprivReads?.push(["chain", path]);
       if (d.chainReads !== undefined) d.chainReads.n += 1;
       return d.chain ?? ok(SETPRIV_CHAIN_OK);
     },
-    probeSetpriv: async () => {
+    probeSetpriv: async (argv: readonly string[]) => {
+      d.setprivReads?.push(["probe", argv[0]]);
       log.push("probe-setpriv");
       return { ok: true as const, version: SETPRIV_VERSION };
     },
@@ -440,6 +449,11 @@ export async function driveProve(d: Drive = {}): Promise<Driven> {
       return p + " (node) S 1 " + p + " " + p + " 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 1 0 0\n";
     },
   };
+  if (d.realSetprivReads === true) {
+    const own = io as Record<string, unknown>;
+    delete own["readSetprivBinary"];
+    delete own["readSetprivChain"];
+  }
   stub = stubSpawn({
     log,
     ...(d.canary === true ? { hello: { pin: host.pin, integrity: host.integrity } } : {}),

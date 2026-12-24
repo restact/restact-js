@@ -6,6 +6,7 @@
 // Every call goes through the scheduler, and every child starts only after the proof passed: there is no option, call
 // field or environment variable that skips it.
 import { randomBytes } from "node:crypto";
+import { lstatSync } from "node:fs";
 import { pin } from "../../../gen/integrity.js";
 import type { ExecutorCounts, PendingEvent } from "../../events.ts";
 import type { ForwardingPool } from "../../external/pool.ts";
@@ -73,6 +74,8 @@ export type ProcessPool = Readonly<{
 export type PoolDeps = Readonly<{
   readHostFacts?: () => HostFacts;
   readSystemLayout?: typeof readSystemLayout;
+  // What the uid preset's one choice of setpriv reads.
+  setprivLstat?: (path: string) => unknown;
   prove?: (i: ProofInput) => Promise<ContainmentProof>;
   startRuntimeHelper?: (o: Parameters<typeof startRuntimeHelper>[0]) => Promise<RuntimeHelper>;
   createProcessFactory?: (i: Parameters<typeof createProcessFactory>[0]) => ExecutorFactory;
@@ -151,7 +154,13 @@ export async function startPool(
   const host = readHost();
   // The layout is the bubblewrap argv's; the other launchers do not read it.
   const layout = o.wrapper.k === "bubblewrap" ? readLayout() : [];
-  const launcher: Launcher = launcherFor(o, host, layout, o.maxProcesses);
+  const launcher: Launcher = launcherFor(
+    o,
+    host,
+    layout,
+    o.maxProcesses,
+    dep(deps, "setprivLstat", lstatSync),
+  );
   const reach = o.reach === "test" ? "test" : "skip";
   const proof = await proveFn({
     memoryLimitBytes: o.memoryLimitBytes,
@@ -176,6 +185,7 @@ export async function startPool(
         node: launcher.node,
         root: launcher.root,
         range: { uidBase: uid.range.uidBase, slots: uid.range.slots },
+        setpriv: uid.setpriv,
         id: randomBytes(16).toString("hex"),
         // A helper reply must not outlast the end's own wait.
         replyMs: END_WAIT_MS,

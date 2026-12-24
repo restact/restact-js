@@ -259,7 +259,13 @@ const FIX: Record<string, string[]> = {
   "proof-environment": ["env -i"],
   "proof-limits": ["launcher", "limits", "stack"],
   "uid-capabilities": ["CAP_SETUID", "CAP_SETGID", "CAP_KILL", "CAP_SETPCAP", "bubblewrap"],
-  "setpriv-absent": ["util-linux", "/usr/bin/setpriv", "bubblewrap"],
+  "setpriv-absent": [
+    "util-linux",
+    "/usr/bin/setpriv",
+    "/bin/setpriv",
+    "apk add setpriv",
+    "bubblewrap",
+  ],
   "setpriv-options": ["util-linux 2.31", "--ambient-caps", "bubblewrap"],
   "uid-range": ["uidBase", "maxProcesses + 1", "uid_map", "gid_map", "4294967294"],
   "uid-proc-hidden": ["/proc", "hidepid"],
@@ -1732,7 +1738,7 @@ describe("6c.N04 setpriv-writable and uid-slot-ids sit at their places, launcher
     );
     assert.ok(
       (lines[2] as string).startsWith(
-        "Fix: remove the account that an account source (LDAP, sssd, systemd's userdb, a compat line) names by that decimal, or set a uidBase whose maxProcesses + 1 ids no source names as a user or a group, since setpriv looks --reuid and --regid up as names before numbers; check also that /usr/bin/setpriv is util-linux's and that no wrapper or security module changes a process's ids",
+        "Fix: remove the account that an account source (LDAP, sssd, systemd's userdb, a compat line) names by that decimal, or set a uidBase whose maxProcesses + 1 ids no source names as a user or a group, since setpriv looks --reuid and --regid up as names before numbers; check also that setpriv is util-linux's and that no wrapper or security module changes a process's ids",
       ),
       lines[2],
     );
@@ -1750,8 +1756,8 @@ describe("6c.N04 the other samples: a closed-up directory, a link and an overflo
     string,
     { code: string; values: Record<string, string | number>; raw?: string; text: string }
   >;
-  test("the file holds the five samples", () => {
-    assert.equal(Object.keys(variants).length, 5);
+  test("the file holds the six samples", () => {
+    assert.equal(Object.keys(variants).length, 6);
   });
   for (const [name, v] of Object.entries(variants)) {
     test(

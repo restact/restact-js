@@ -5,7 +5,7 @@
 // Bounds: one pool start of one child that must be refused, or two short setpriv commands under a 10 s limit each.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { createProcessPool } from "../src/node/process/pool.ts";
 import {
@@ -13,6 +13,7 @@ import {
   REFUSAL_CODES,
   type RefusalCode,
 } from "../src/process/refusals.ts";
+import { childArgv } from "../src/process/shell.ts";
 import { slotArgv } from "../src/process/uid.ts";
 import { MIN_MEMORY } from "./process-contract-helpers.ts";
 import { holdersOfRange, needUid, noneOf, SLOTS, until } from "./process-uid-helpers.ts";
@@ -31,14 +32,21 @@ const UID_SKIP =
     ? false
     : "set RESTACT_UID=1: this test starts setpriv as a slot uid, in a container or a CI job only";
 
-function children(): number[] {
+// The argument childArgv gives every child. The launcher, the limit shell and the child all carry it in their command
+// lines, so it finds them after their parent is gone.
+const MARK = /^--restact-id=[0-9a-f]{32}$/;
+
+// This process's direct children, and every marked process wherever it hangs. A probe's program carries no mark, so it
+// is seen only as a direct child.
+function poolProcesses(): number[] {
   const out: number[] = [];
   for (const name of readdirSync("/proc")) {
     if (!/^[1-9][0-9]*$/.test(name)) continue;
     try {
       const stat = readFileSync(`/proc/${name}/stat`, "latin1");
-      if (Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]) === process.pid)
-        out.push(Number(name));
+      const direct = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]) === process.pid;
+      const argv = readFileSync(`/proc/${name}/cmdline`, "latin1").split("\0");
+      if (direct || argv.some((a) => MARK.test(a))) out.push(Number(name));
     } catch {
       // gone between the listing and the read
     }
@@ -46,9 +54,18 @@ function children(): number[] {
   return out;
 }
 
+// A renamed argument would leave the look above finding direct children only, and saying nothing.
+test("8.H03 the mark 8.H01 looks for is in a child's command line", () => {
+  const argv = childArgv({ node: "/n", root: "/r", entry: "/r/child.ts", id: "0".repeat(32) });
+  assert.ok(
+    argv.some((a) => MARK.test(a)),
+    argv.join(" "),
+  );
+});
+
 // The default preset must reject. A pool that starts is closed, so a failure leaves nothing running.
 async function refusedPool(): Promise<ProcessPoolRefusedError> {
-  const before = children();
+  const before = poolProcesses();
   let error: unknown;
   try {
     const pool = await createProcessPool({
@@ -62,8 +79,8 @@ async function refusedPool(): Promise<ProcessPoolRefusedError> {
     error = e;
   }
   assert.ok(error instanceof ProcessPoolRefusedError, String(error));
-  const extra = () => children().filter((p) => !before.includes(p));
-  await until(() => (extra().length === 0 ? true : undefined), 1_000, "no child of the pool");
+  const extra = () => poolProcesses().filter((p) => !before.includes(p));
+  await until(() => (extra().length === 0 ? true : undefined), 1_000, "no process of the pool");
   return error;
 }
 
@@ -107,6 +124,8 @@ test("8.K04 unshare -U as a slot uid ends, and its exit is recorded", {
   timeout: 30_000,
 }, async (t) => {
   const base = needUid();
+  // setpriv's own failure to start it would otherwise read as an exit of unshare.
+  assert.ok(existsSync("/usr/bin/unshare"), "/usr/bin/unshare is absent");
   assert.deepEqual(holdersOfRange(base, SLOTS + 1), [], "the range is empty before");
   const asSlot = (...command: string[]) => {
     const argv = [...slotArgv(base), ...command];
@@ -124,7 +143,8 @@ test("8.K04 unshare -U as a slot uid ends, and its exit is recorded", {
   const r = asSlot("/usr/bin/unshare", "-U", "/usr/bin/true");
   assert.equal(r.error, undefined);
   assert.equal(r.signal, null, `unshare did not end by itself: ${r.stderr}`);
-  assert.equal(typeof r.status, "number");
+  // Allowed or refused are both answers, but a refusal must be in unshare's own words and not setpriv's.
+  assert.ok(r.status === 0 || /^unshare: /m.test(r.stderr), `exit ${r.status}: ${r.stderr}`);
   t.diagnostic(`unshare -U as uid ${base}: exit ${r.status} ${r.stderr.trim()}`);
   await until(noneOf(base, SLOTS + 1), 1_000, "the range to clear");
 });

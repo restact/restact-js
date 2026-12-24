@@ -559,19 +559,29 @@ const copies = (image: string): string =>
 const guard = (image: string): string =>
   `/bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ${image} || exit 1`;
 
-// The step holds the approved line, word for word, under its own limit, and runs whatever an earlier line did.
-function approved(step: Step | undefined, line: string, minutes: number, job: string): void {
+// The step holds the approved line, word for word, then the check of that line's own output and nothing else, under its
+// own limit, and runs whatever an earlier line did. The whole text is compared: anything added before or after the block,
+// or another status or line name in the check, would let a failed line pass.
+function approved(
+  step: Step | undefined,
+  line: string,
+  id: string,
+  minutes: number,
+  job: string,
+): void {
   assert.ok(step, `no step for: ${line.split("\n").at(-2)}`);
-  assert.ok(step.run.startsWith(line), `not the approved line:\n${step.run}`);
+  const tap = `"$RUNNER_TEMP/${id.slice(0, 2).toLowerCase()}.tap"`;
+  assert.equal(
+    step.run,
+    `${line} > ${tap}\nnode "$GITHUB_WORKSPACE/scripts/tap-check.mts" $? ${tap} ${id} '# fail 0'`,
+  );
   assert.match(step.text, new RegExp(`timeout-minutes: ${minutes}$`, "m"));
   assert.ok(
     // biome-ignore lint/suspicious/noTemplateCurlyInString: the workflow's own expression
     step.text.includes("if: ${{ !cancelled() && steps.copies.outcome == 'success' }}"),
     step.text,
   );
-  // The line's own status is the step's, and the TAP output is read for failures.
-  assert.match(step.run.slice(line.length), /# fail 0/, "the step does not check its TAP output");
-  assert.doesNotMatch(step.text, /continue-on-error|\|\| true\s*$/);
+  assert.doesNotMatch(step.text, /continue-on-error/);
   for (const [name, value] of Object.entries(NAMES)) {
     if (!new RegExp(`\\$${name}\\b`).test(line)) continue;
     const given = [...job.matchAll(new RegExp(`^ +${name}: (.*)$`, "gm"))].map((m) =>
@@ -630,10 +640,10 @@ test("8.C02 every new step is an approved line behind the guard, in order", () =
   const [s1, a1, a2, a3, a4, ...more] = steps.slice(first);
   assert.deepEqual(more, [], "a step that is no approved line");
   setup(s1, "ubuntu-24.04");
-  approved(a1, A1, 8, job);
-  approved(a2, A2, 22, job);
-  approved(a3, A3, 40, job);
-  approved(a4, A4_2404, 8, job);
+  approved(a1, A1, "A1", 8, job);
+  approved(a2, A2, "A2", 22, job);
+  approved(a3, A3, "A3", 40, job);
+  approved(a4, A4_2404, "A4-24.04", 8, job);
   assert.match(job, /N=\$\(command -v node\).*GITHUB_ENV/, "the user lines' Node");
   for (const s of [a1, a2]) assert.match(s?.text ?? "", /working-directory: packages\/runner$/m);
 
@@ -650,13 +660,13 @@ test("8.C02 every new step is an approved line behind the guard, in order", () =
   const [u4, u5, u6, u7, ...rest] = uidSteps.slice(old + 1);
   assert.deepEqual(rest, [], "a step that is no approved line");
   guarded(uidSteps.slice(old + 1), "ubuntu-26.04");
-  approved(u4, A4_2604, 8, uidJob);
-  approved(u5, A5, 8, uidJob);
-  approved(u6, A6, 8, uidJob);
-  approved(u7, A7, 10, uidJob);
+  approved(u4, A4_2604, "A4-26.04", 8, uidJob);
+  approved(u5, A5, "A5", 8, uidJob);
+  approved(u6, A6, "A6", 8, uidJob);
+  approved(u7, A7, "A7", 10, uidJob);
 
   // A root line runs from the root-owned copies, with their Node.
-  for (const s of [a3, a4, u4]) {
+  for (const s of [a3, a4, u4, u7]) {
     assert.match(s?.text ?? "", /working-directory: \/restact-ci\/work\/packages\/runner$/m);
     assert.match(s?.text ?? "", /^ +N: \/restact-ci\/node\/bin\/node$/m);
   }

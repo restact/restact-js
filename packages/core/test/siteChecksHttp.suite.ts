@@ -60,8 +60,9 @@ const games = (second: number) => [
 ];
 
 type Runner = CoreOptions["runner"];
+type ResponseImport = { setHeader(name: string, value: string): void; setStatus(n: number): void };
 // Without a runner, a verb answers with its own source, so a test sets the answer by deploying it.
-async function coreOf(runner?: Runner, more: unknown[] = []) {
+async function coreOf(runner?: Runner, more: unknown[] = [], httpVerbs = false) {
   const m = memoryStore();
   const version = await m.objects.putObject?.(
     "/lineup",
@@ -72,8 +73,15 @@ async function coreOf(runner?: Runner, more: unknown[] = []) {
   const inputs: string[] = [];
   const echo = {
     preempts: true,
-    invoke: (source: string, input: Uint8Array) => {
+    httpFrames: true,
+    invoke: (source: string, input: Uint8Array, opts: { http?: boolean; imports?: unknown }) => {
       inputs.push(dec(input));
+      // An HTTP verb's answer is its source too; one that names "lost" answers 404.
+      if (opts.http) {
+        const { response } = opts.imports as { response: ResponseImport };
+        response.setHeader("content-language", "en");
+        if (source.includes("lost")) response.setStatus(404);
+      }
       return Promise.resolve({ ok: true as const, value: enc(source) });
     },
   };
@@ -103,6 +111,7 @@ async function coreOf(runner?: Runner, more: unknown[] = []) {
       },
       ...more,
     ],
+    ...(httpVerbs ? { httpVerbs: {} } : {}),
     ...(runner ? { requestTimeoutMs: 120_000 } : {}),
   } as unknown as CoreOptions);
   async function saveCatalog(second: number) {
@@ -120,8 +129,8 @@ export function siteChecksSuite(a: SiteChecksAdapter) {
     for (const s of open) await s.close();
   });
 
-  async function boot(runner?: Runner, more?: unknown[]) {
-    const c = await coreOf(runner, more);
+  async function boot(runner?: Runner, more?: unknown[], httpVerbs?: boolean) {
+    const c = await coreOf(runner, more, httpVerbs);
     const srv = await a.serve(c.core);
     open.push(srv);
     const send = (route: string, init: RequestInit = {}) =>
@@ -162,7 +171,39 @@ export function siteChecksSuite(a: SiteChecksAdapter) {
   const isPrivate = (res: Response) =>
     assert.match(res.headers.get("cache-control") ?? "", /\bprivate\b/);
 
+  // An HTTP action at open:do, whose answer the site-wide word check judges.
+  async function httpAction() {
+    const s = await boot(undefined, [], true);
+    const deploy = async (src: string) => {
+      const res = await fetch(
+        `${s.origin}${BASE}/act/modules?verb=${encodeURIComponent("open:do")}&kind=action&http=true`,
+        { method: "POST", headers: { "content-type": "application/javascript" }, body: src },
+      );
+      assert.ok(res.status === 200 || res.status === 201, await res.clone().text());
+    };
+    const run = () => s.send("open:do", { method: "POST", body: "x" });
+    return { deploy, run };
+  }
+
   describe(`site checks over HTTP (${a.name})`, () => {
+    for (const [status, word] of [
+      [200, "a heron"],
+      [404, "a lost heron"],
+    ] as const) {
+      it(`an HTTP action's ${status} is sent when accepted and refused with the marker`, async () => {
+        const s = await httpAction();
+        await s.deploy(JSON.stringify([word]));
+        const res = await s.run();
+        assert.equal(res.status, status, await res.clone().text());
+        assert.equal(await res.text(), JSON.stringify([word]));
+        assert.equal(res.headers.get("content-language"), "en");
+        await s.deploy(JSON.stringify([`${word} ${MARKER}`]));
+        const out = await s.run();
+        assert.equal(out.headers.get("content-language"), null);
+        await refused(out);
+      });
+    }
+
     it("an accepted object is written and read with its body and tag", async () => {
       const s = await notes();
       const created = await s.save("notes/one", { text: "a heron" });

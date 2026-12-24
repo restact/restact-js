@@ -96,20 +96,32 @@ export function readHostUserns(io: StaticIo = realIo()): HostUserns {
 
 // ---- the launcher binary --------------------------------------------------------------------------------------------
 
+export type BinaryKind = "executable" | "not-regular" | "not-executable";
+// The set-uid reading carries the mode the refusal prints.
+export type SetUidReading = Readonly<{ k: "ok"; v: "set-uid"; mode: number }>;
+
+// node:fs constants has no name for the set-uid bit.
+const S_ISUID = 0o4000;
+
 export type BinaryIo = Readonly<{
   path: string;
-  stat(path: string): { isFile(): boolean };
+  stat(path: string): { isFile(): boolean; mode: number };
   access(path: string, mode: number): void;
 }>;
 const REAL_BINARY_IO: BinaryIo = { path: BWRAP, stat: statSync, access: accessSync };
 
-/** The kind of /usr/bin/bwrap: stat follows a link, and the execute bit is asked of the kernel for this uid. */
-export function readBwrapBinary(
-  io: BinaryIo = REAL_BINARY_IO,
-): Reading<"executable" | "not-regular" | "not-executable"> {
+/** The kind of a launcher file: stat follows a link, and the execute bit is asked of the kernel for this uid. */
+export function readBinaryKind<T = never>(
+  io: BinaryIo,
+  // Judges the mode of the same stat, before the execute bit.
+  byMode?: (mode: number) => T | undefined,
+): Reading<BinaryKind> | T {
   const path = io.path;
   try {
-    if (!io.stat(path).isFile()) return { k: "ok", v: "not-regular" };
+    const st = io.stat(path);
+    if (!st.isFile()) return { k: "ok", v: "not-regular" };
+    const judged = byMode?.(st.mode);
+    if (judged !== undefined) return judged;
   } catch (e) {
     const errno = errnoOf(e);
     return errno === "ENOENT" ? { k: "absent" } : { k: "unreadable", path, errno };
@@ -123,6 +135,15 @@ export function readBwrapBinary(
       ? { k: "ok", v: "not-executable" }
       : { k: "unreadable", path, errno };
   }
+}
+
+/** The kind of /usr/bin/bwrap. A set-uid file reads "set-uid", so the preset never runs it (issue 502). */
+export function readBwrapBinary(
+  io: BinaryIo = REAL_BINARY_IO,
+): Reading<BinaryKind> | SetUidReading {
+  return readBinaryKind(io, (mode): SetUidReading | undefined =>
+    (mode & S_ISUID) === 0 ? undefined : { k: "ok", v: "set-uid", mode: mode & 0o7777 },
+  );
 }
 
 // ---- the option probe -----------------------------------------------------------------------------------------------

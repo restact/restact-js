@@ -588,3 +588,7 @@ Each slice is one specialist pair; test-engineer writes the failing tests first.
   a replay after a core restart is answered as one, a forged one is refused, and the account bounds a flood. Needs V3.
 - V5. Docs (docs-keeper): the core README (the option, the construction errors, what a sender sees), ADR 0011 section
   12's pointer to this record, this record to Accepted.
+
+## Amendment, 2026-12-23 (#826)
+
+Section 6: a delivery whose answer a site check refuses, or where the check fails or is late, releases its claim ([ADR 0049](0049-site-checks.md) section 12).

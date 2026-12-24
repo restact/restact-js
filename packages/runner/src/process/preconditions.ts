@@ -84,7 +84,10 @@ export type StaticInput = Readonly<{
   preset?:
     | Readonly<{
         k?: undefined;
-        binary: Reading<"executable" | "not-regular" | "not-executable">;
+        // A set-uid file has its own variant, with the mode to print; the option probe never runs it.
+        binary:
+          | Reading<"executable" | "not-regular" | "not-executable">
+          | Readonly<{ k: "ok"; v: "set-uid"; mode: number }>;
         layout: SystemLayout;
         probe?: { ok: true; version: string } | Refusal;
       }>
@@ -400,7 +403,9 @@ export function evaluateStatic(r: StaticReadings, i: StaticInput): readonly Refu
       }
     }
     if (uid && r.status.k === "ok") push(out, judgeUidHost(r.status.v));
-    if (b.k === "absent" || (b.k === "ok" && b.v !== "executable")) {
+    if (b.k === "ok" && b.v === "set-uid") {
+      out.push({ code: "bwrap-setuid", values: { path: BWRAP, mode: b.mode.toString(8) } });
+    } else if (b.k === "absent" || (b.k === "ok" && b.v !== "executable")) {
       out.push({
         code: uid ? "setpriv-absent" : "bwrap-absent",
         values: { path: uid ? SETPRIV : BWRAP, found: b.k === "absent" ? "absent" : b.v },

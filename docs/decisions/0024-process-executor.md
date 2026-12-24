@@ -41,6 +41,9 @@ Amended 2026-12-22 for slice 7 as built, issue #247: the pool's options (section
 uid preset's second helper, the loss times and the event words (section 8), the Evidence, the as-built paragraph under
 Slices, the Consequences and the Proposals.
 
+Amended 2026-12-22 for issue #502 (ruled 2026-12-15): a set-uid `/usr/bin/bwrap` is refused at startup, and a namespace
+limit of 0 is named before AppArmor (section 7).
+
 Amended by [ADR 0036](0036-admission.md) (2026-12-04), for #248 (its ruling R9): the last line under "Consequences", on
 one caller holding the process pool, is replaced.
 
@@ -440,6 +443,12 @@ the sysctl moot, and names the per-binary `bwrap-userns-restrict` profile only i
 it, never an unconfined profile or the machine-wide sysctl. Where by reading the preset cannot start, with a bubblewrap
 before 0.8.0 (Ubuntu 22.04, Debian 11, RHEL 9) or in default Docker, the line names the uid preset (with `--init`) or a
 newer distribution, never an `unconfined` security option.
+
+Amended 2026-12-22 (issue #502, ruled 2026-12-15): a set-uid `/usr/bin/bwrap` is refused at startup as `bwrap-setuid`,
+read from the file's mode before any probe, and `uncontained` with the preset does not waive it. The file is read once,
+when the pool starts: a later change to it is not seen. On a file that root owns, as distributions install it, only root
+can make that change; the preset does not check the owner. Where no child was reported and `max_user_namespaces` is 0,
+the refusal is `bwrap-userns`, whatever the AppArmor setting says or whether it can be read.
 
 A host that is uid 0 of the initial user namespace, such as a system service without `User=`, is refused by section 4's
 two attempts. The kernel grants `core_pattern` by uid alone, and bubblewrap keeps that uid and leaves `/proc/sys`

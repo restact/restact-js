@@ -168,11 +168,13 @@ named below, string concatenation slowest); what restactd's POLL-INVENTORY lists
 past it. `JSON.stringify` of a long string is charged ticks (restactd#2042): a loop of it ends `cpu-budget` (1.2 s at a
 `maxTicks` of 2000). Two are measured: `TypedArray.prototype.sort` is not charged by the tick cap (restactd#1675), so only the
 deadline ends a loop of it, and a 100,000-deep prototype chain overran a 300 ms deadline by 3.2 s on an earlier machine and by 12 to 13 s on the x86-64
-machine below (restactd#1676). Measured on Node 22.23.4 (x86_64 Linux), 2026-12-16, at `nightly-20261215`, the default
-4,000,000-tick cap on a tight `while` loop took 407.5 s of wall time (322.4 s at the previous pin on the same machine;
-an earlier machine measured 193 s). Over short samples a tick costs about 53 microseconds in a tight loop and 423
-microseconds in a call loop (`Math.abs`); the full-run figure is about 100 microseconds per tick, and the cause of the
-gap is not established. Heavier work runs many minutes. A tick count is not a time bound, only a bound on interrupt polls.
+machine below (restactd#1676). Measured on Node 22.23.4 (x86-64 Linux), the default
+4,000,000-tick cap on a tight `while` loop at `nightly-20261215` took 407.5 s of wall time at a load average of about 1
+(2026-12-16), and 243, 332 and 389 s in three runs beside other work (2026-12-23; 235 to 293 s of CPU time). In those
+three a tick cost about 48 microseconds while the core's other hardware thread was mostly idle and about 94 while it was
+mostly busy. `nightly-20261123` took 322.4 s in the first setting and 236 to 277 s in the second, where its cost per tick
+was the same within the spread (restactd#2250). What made the 2026-12-16 runs longer is not established. In a call loop
+(`Math.abs`) a tick costs about 423 microseconds over short samples. Heavier work runs many minutes. A tick count is not a time bound, only a bound on interrupt polls.
 
 `maxTicks` (#17) is how an embedder lowers it. The runner reads `RESTACT_JS_MAX_TICKS` from its WASI
 environment (restactd#899): lower-only, a plain positive integer, clamped at 4,000,000, and anything malformed or `0`

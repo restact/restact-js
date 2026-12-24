@@ -4,7 +4,7 @@
 //
 // Bounds, by construction:
 //  - One shell at a time, and at most 2 processes alive at once: the shell and one short-lived utility (readlink and cat in the
-//    shell, od in the reporter); a bubblewrap run adds bwrap's own one or two. A test spawns at most three times, in
+//    shell, od in the reporter); a bubblewrap run adds bwrap's own one or two, and the absent /dev/null test its wrapper shell. A test spawns at most three times, in
 //    sequence, except where a test loops over a short fixed list: nine at most (6c.N13's rows), still one at a time.
 //  - No allocation loop. The reporter prints its state and exits.
 //  - Every spawn has a 10 s timeout, its own process group, and a finally that sends SIGKILL to that group. The kill
@@ -13,11 +13,11 @@
 //    after(). The reach attempts open package files to append and close them unwritten: each test builds a small fake
 //    package tree there and passes it as the root, so no attempt points at the repository, dist/ or gen/.
 //  - No test needs root, a container, a second uid or a changed sysctl; those are todos in process-shell.test.ts.
-//    The #608 mount-layout tests start /usr/bin/bwrap and run only with RESTACT_BWRAP=1 (see below). A test signals
-//    only a process it spawned: signal 0 to the test's own pid is the "host".
+//    The #608 mount-layout tests and two of 6b.L13 start /usr/bin/bwrap and run only with RESTACT_BWRAP=1 (see below).
+//    A test signals only a process it spawned: signal 0 to the test's own pid is the "host".
 //
-// The scope line for the #608 tests on a development machine, from packages/runner:
-//   RESTACT_BWRAP=1 systemd-run --user --scope -q --expand-environment=no -p TasksMax=512 -p MemorySwapMax=0 -p MemoryMax=2G -p RuntimeMaxSec=180 timeout -k 10 120 node --test --test-name-pattern='^#608 ' test/process-limit-shell.test.ts
+// The scope line for these tests on a development machine, from packages/runner:
+//   RESTACT_BWRAP=1 systemd-run --user --scope -q --expand-environment=no -p TasksMax=512 -p MemorySwapMax=0 -p MemoryMax=2G -p RuntimeMaxSec=180 timeout -k 10 120 node --test --test-name-pattern='^#608 |^6b\.L13 an? (real|absent) ' test/process-limit-shell.test.ts
 
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
@@ -1353,60 +1353,6 @@ test("6b.L13 the real null device still starts the child in skip mode", OPTS, as
   assertStarted(await run(spawnArgv([], script(), shellArgs(skipInput()), CHILD)));
 });
 
-// A user and mount namespace lets the test put a real regular file, or an empty tmpfs /dev, where /dev/null is.
-const UNSHARE = ["/usr/bin/unshare", "-Urm", "/bin/sh", "-c"];
-// The probe makes the mount the tests need, so a host that refuses it skips them instead of failing.
-const namespaceProbe = (): boolean =>
-  existsSync("/usr/bin/mount") &&
-  spawnSync(UNSHARE[0] as string, ["-Urm", "/usr/bin/mount", "-t", "tmpfs", "t", "/dev"], {
-    timeout: 5000,
-  }).status === 0;
-
-test(
-  "6b.L13 a real regular file mounted over /dev/null: dev-null-write refuses in skip mode",
-  OPTS,
-  async (t) => {
-    if (!namespaceProbe()) return t.skip("no user and mount namespace here");
-    const fake = join(scratchDir(), "not-null");
-    writeFileSync(fake, "k");
-    const argv = [
-      ...UNSHARE,
-      'f=$1; shift; /usr/bin/mount --bind "$f" /dev/null && exec "$@"',
-      "x",
-      fake,
-      ...spawnArgv([], script(), shellArgs(skipInput()), CHILD),
-    ];
-    const r = await run(argv);
-    assert.equal(r.timedOut, false, "timed out");
-    assert.equal(reporterState(r.stderr).any, false, "the child never started: " + r.stderr);
-    const lines = shellLines(r.stderr);
-    assert.match(lines[0] as string, /^restact-limit\/1 refuse dev-null-write( |$)/);
-    assert.equal(lines[1], "restact-limit/1 end 1");
-    assert.equal(r.code, 3, r.stderr);
-    assert.equal(readFileSync(fake, "utf8"), "k", "the fake file was not opened to truncate it");
-  },
-);
-
-test(
-  "6b.L13 an absent /dev/null on a writable /dev: refused, and no file is created",
-  OPTS,
-  async (t) => {
-    if (!namespaceProbe()) return t.skip("no user and mount namespace here");
-    const argv = [
-      ...UNSHARE,
-      '/usr/bin/mount -t tmpfs t /dev || exit 99; "$@"; rc=$?; [ -e /dev/null ] && echo "DEVNULL-CREATED" >&2; exit $rc',
-      "x",
-      ...spawnArgv([], script(), shellArgs(skipInput()), CHILD),
-    ];
-    const r = await run(argv);
-    assert.equal(r.timedOut, false, "timed out");
-    assert.notEqual(r.code, 99, "the tmpfs mount worked: " + r.stderr);
-    assert.doesNotMatch(r.stderr, /DEVNULL-CREATED/, "the check created /dev/null");
-    assert.equal(reporterState(r.stderr).any, false, "the child never started: " + r.stderr);
-    assert.match(shellLines(r.stderr)[0] as string, /^restact-limit\/1 refuse dev-null-write( |$)/);
-  },
-);
-
 // ---- The limit shell's own kind: reach mode accepts dash and bash and refuses any other (#434) ----
 
 // A shell binary under a name of the test's choosing. The kernel reports the file that was executed, so the name is
@@ -1934,6 +1880,54 @@ for (const sh of SHELLS) {
     },
   );
 }
+
+// ---- 6b.L13 on real mounts: a regular file, or nothing, where /dev/null is ----
+
+test("6b.L13 a real regular file mounted over /dev/null: dev-null-write refuses in skip mode", {
+  skip: WSKIP,
+  timeout: 30_000,
+}, async () => {
+  const fake = join(scratchDir(), "not-null");
+  writeFileSync(fake, "k");
+  const r = await inBwrap(
+    ["--dev-bind", "/", "/", "--bind", fake, "/dev/null"],
+    [
+      "/bin/sh",
+      "-c",
+      '[ -w /dev/null ] && echo "DEVNULL-WRITABLE" >&2; exec "$@"',
+      "x",
+      ...spawnArgv([], script(), shellArgs(skipInput()), CHILD),
+    ],
+  );
+  assert.match(r.stderr, /^DEVNULL-WRITABLE$/m, "the test's premise: only the type is wrong");
+  assert.equal(reporterState(r.stderr).any, false, "the child never started: " + r.stderr);
+  const lines = shellLines(r.stderr);
+  assert.match(lines[0] as string, /^restact-limit\/1 refuse dev-null-write( |$)/, r.stderr);
+  assert.equal(lines[1], "restact-limit/1 end 1");
+  assert.equal(r.code, 3, r.stderr);
+  assert.equal(readFileSync(fake, "utf8"), "k", "the fake file was not opened to truncate it");
+});
+
+test("6b.L13 an absent /dev/null on a writable /dev: refused, and no file is created", {
+  skip: WSKIP,
+  timeout: 30_000,
+}, async () => {
+  const r = await inBwrap(
+    ["--dev-bind", "/", "/", "--tmpfs", "/dev"],
+    [
+      "/bin/sh",
+      "-c",
+      '"$@"; rc=$?; [ -e /dev/null ] && echo "DEVNULL-CREATED" >&2; : >/dev/probe && echo "DEV-WRITABLE" >&2; exit $rc',
+      "x",
+      ...spawnArgv([], script(), shellArgs(skipInput()), CHILD),
+    ],
+  );
+  assert.match(r.stderr, /^DEV-WRITABLE$/m, "the test's premise: a file can be made in /dev");
+  assert.doesNotMatch(r.stderr, /DEVNULL-CREATED/, "the check created /dev/null");
+  assert.equal(reporterState(r.stderr).any, false, "the child never started: " + r.stderr);
+  assert.match(shellLines(r.stderr)[0] as string, /^restact-limit\/1 refuse dev-null-write( |$)/);
+  assert.equal(r.code, 3, r.stderr);
+});
 
 // ---- #608: a second pass over the mount table that fails must not pass a path (security review) ----
 

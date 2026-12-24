@@ -745,3 +745,7 @@ ts-engineer makes them pass; code-reviewer reviews against this record and the d
 vectors (needs only W1's interface); W3, `verify` and `verify_secret` at deployment with H§http-verify-deploy's
 invariants; W4, the pipeline, the entry gate, replay, the webhook account and the audit record; W5, a black box through
 Hono with signed deliveries for each scheme.
+
+## Amendment, 2026-12-23 (#826)
+
+Section 8: a site check judges an HTTP verb's answer at every status before the commit, and a refused, failed or late answer writes nothing ([ADR 0049](0049-site-checks.md) section 12).

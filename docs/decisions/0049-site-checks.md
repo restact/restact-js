@@ -2,9 +2,8 @@
 
 [Decision records](README.md) · [Shared contract](https://github.com/restact/restact/blob/main/USAGE-CONSTRAINTS.md#shared-contract-for-embedding-applications)
 
-Status: Accepted, 2026-12-23, for step 1 of [#826](https://github.com/restact/restact-js/issues/826), which covers functions,
-raised errors, `prepare` and a synchronous `check`. Accepted, 2026-12-23, for steps 2 to 5: slow hooks, stored objects, HTTP responses and
-actions. The record states the rules as they hold after step 5. A rule marked "(step N)" takes effect with that step.
+Status: Accepted, 2026-12-23, for [#826](https://github.com/restact/restact-js/issues/826): functions, raised errors, `prepare`,
+slow hooks, stored objects, HTTP responses and actions.
 
 References: the shared contract and its
 [test map](https://github.com/restact/restact/blob/main/interop/usage-constraints/README.md#how-to-test-an-implementation)
@@ -40,24 +39,21 @@ without the option.
   are refused in either scope. No canonical address holds them, or the decoded address differs, so the registration would cover
   nothing.
 - `filter` is refused with a message that it is not available yet.
-- An `async` `check` is accepted (step 2). `prepare` on a `:get` route is accepted and covers stored reads as section 11 says
-  (step 3).
+- An `async` `check` is accepted. `prepare` on a `:get` route is accepted and covers stored reads as section 11 says.
 
 ### 2. The kinds this host serves
 
-| Kind        | Served                        | Checked from | Before that, a `check` must name it in `skip` |
-| ----------- | ----------------------------- | ------------ | --------------------------------------------- |
-| `errors`    | always                        | step 1       |                                               |
-| `objects`   | always                        | step 3       | when the scope is `under` or a `:get` route   |
-| `responses` | when `httpVerbs` is set       | step 4       | when served                                   |
-| `actions`   | always                        | step 5       | always                                        |
-| `listings`  | never (`list_objects` is 501) |              |                                               |
-| `events`    | never (no event stream)       |              |                                               |
+| Kind        | Served                        |
+| ----------- | ----------------------------- |
+| `errors`    | always                        |
+| `objects`   | always                        |
+| `responses` | when `httpVerbs` is set       |
+| `actions`   | always                        |
+| `listings`  | never (`list_objects` is 501) |
+| `events`    | never (no event stream)       |
 
-Actions count as served even with a read-only verb store, because a stored record can be an action. A `route` that is not
-`:get` cannot cover a stored object, so it is not asked to skip one. Naming any kind is allowed, served or not, and leaves it
-unchecked. The list of kinds the core cannot check yet is one constant. Each step removes its entry, and step 5 removes the
-constant with the startup refusal. A test fails when listings or events are served, since either needs its check first.
+A `check` judges every served kind, so no `skip` is required. Naming any kind is allowed, served or not, and leaves it
+unchecked. A test fails when listings or events are served, since either needs its check first.
 
 ### 3. Coverage and order
 
@@ -66,7 +62,7 @@ the root and reads both maps at each level. It starts no deeper than the deepest
 the called path nor the number of registrations. The walk gives the contract's order directly. A predicate takes its `prepare` registration's place among the checks.
 
 A bare `GET` that a `:list` accessor answers is looked up under `:list` and `:get`. The hook's `route` is `:list`, the verb that
-ran. A plain read that storage answers is looked up as `:get` at the object's path (step 3).
+ran. A plain read that storage answers is looked up as `:get` at the object's path.
 
 ### 4. One place in the frame
 
@@ -76,7 +72,7 @@ receive what that frame returns, so none of them has a check of its own. The ent
 Stored objects run no frame, and section 11 gives their place.
 
 `serveInvoke` adds `Cache-Control: private` to any answer of a covered verb route that has no `Cache-Control`, a `POST` included. The
-core does the same for every answer on a covered object path, with `Vary` (step 3). Both hold for a kind the site skips. An answer
+core does the same for every answer on a covered object path, with `Vary`. Both hold for a kind the site skips. An answer
 given before the address is served (a malformed address or `Restact-Write-Scope`, a cross-site request, a failed authentication)
 is not marked, nor is the version that `:seal` answers. None of them holds a stored value.
 
@@ -92,7 +88,7 @@ A frozen object per hook: `kind`, `route`, `caller`, `signal`, `bytes`, `mediaTy
 - `mediaType` is the type the server sends, so an illegal stored type reads as `application/octet-stream`.
 - JSON is parsed by `parseJson` with `anyInteger`, after a fatal UTF-8 decode that keeps a byte order mark. A type with the JSON
   essence is JSON whatever its parameters. `strings` is `null` when the bytes are not UTF-8 or the type names another charset.
-- An action or a response with no body is judged with no `value`, and its body adds nothing to `strings` (steps 4 and 5). A function
+- An action or a response with no body is judged with no `value`, and its body adds nothing to `strings`. A function
   with no body and a JSON type is malformed.
 
 The output of a covered function, action or response is held to 12 MiB, the cap a native verb has. Uploaded verbs have no cap of
@@ -105,12 +101,12 @@ Preparation, the guest and the checks share the frame's wall limit, within the t
 the time preparation took. A component's build stays outside the limit, as it is without checks. Preparation races the limit through
 `startDeadline`, so a store that hangs does not hold the answer.
 
-`siteCheckTimeMs` is an option of `createCore`, an integer from 0 to 30,000 with a default of 0 (step 2). Judging ends at the frame's
+`siteCheckTimeMs` is an option of `createCore`, an integer from 0 to 30,000 with a default of 0. Judging ends at the frame's
 limit plus that time, and never after the request deadline or what a parent has left. The guest's limit does not move. A
 parent's clock runs while its child is judged, since the draft gives a tree one deadline, so a covered child gains only the time
 its parent has left.
 
-`judge` is one function for every kind. It calls the hooks in order and stays synchronous until a hook returns a promise (step 2).
+`judge` is one function for every kind. It calls the hooks in order and stays synchronous until a hook returns a promise.
 It then waits through the `gate` of a deadline that ends when judging ends, and goes on with the next hook. The clock is read
 before and after each one. A synchronous hook costs one microtask per judged result beyond its own work, and no timer.
 
@@ -121,7 +117,7 @@ promise. It does not abort when the client disconnects.
 While a hook is pending the guest has ended and no import of the frame is answered. Held writes stay in memory and lock
 nothing, and the commit decides each again on a fresh read. The admission slot stays taken. A root's worker is free, and a
 parent's waits as for any slow child. Where judging used extra time, the commit of held writes to other objects runs to the end of
-judging (step 4).
+judging.
 
 ### 7. Preparation
 
@@ -170,10 +166,10 @@ it among the codes only the server attests, at covered and uncovered addresses a
 A hook that throws, whose promise rejects, or that yields anything but a boolean from a `check` or a predicate gives `500 internal`
 with a fixed detail. The core writes one `console.error` line with the entry's index, its scope and hook, and the exception as a
 JSON string of at most 4,096 characters, so content that reached the exception cannot forge a line. A hook still pending when
-judging ends gives `504 timeout` and one line that names the entry and holds no content (step 2). What its promise does later
+judging ends gives `504 timeout` and one line that names the entry and holds no content. What its promise does later
 changes nothing, and a late rejection is handled.
 
-### 11. Stored objects (step 3)
+### 11. Stored objects
 
 A plain read is judged as kind `object` at the route `<path>:get`, after authorization, on the representation this caller would get.
 `value` is parsed from the bytes that would be sent, so a hook never holds the store's own object. `404` and `503` come first. A
@@ -192,7 +188,7 @@ Where a `prepare` covers `:get`, a read that storage would answer is `422` after
 accessor, or a `:list` accessor that answers a bare read, is prepared like any function. A write's response leaves its representation
 out.
 
-### 12. HTTP responses (step 4)
+### 12. HTTP responses
 
 An HTTP verb's answer is a `response` whatever the verb's kind. It is judged once, after the server's own checks of status and
 headers, before the return at 400 or more and before the commit. `headers` is a frozen object from lower-case names to the values the
@@ -203,7 +199,7 @@ hook finds the header text in `headers`.
 An HTTP verb's writes are all held, so a refused, failed or late answer writes nothing. For a webhook delivery it also releases the
 claim. The sender gets `422`, `500` or `504` and may send the delivery again. `caller` is the principal that sent the request.
 
-### 13. Actions (step 5)
+### 13. Actions
 
 An action's output is judged before the commit, on the uploaded and the native path. A refused, failed or late answer discards what
 the frame still holds, which is its writes to its own object and to shared properties. Writes to other objects by `setAt` and
@@ -215,9 +211,9 @@ judged.
 
 ## Threat model
 
-- Whoever controls the verb chooses the output, the error text and the kind of verb. An action or an HTTP verb under a broad
-  scope returns unchecked answers until steps 4 and 5, which is why the site must name those kinds until then. On a `prepare`
-  route both are refused. The verb sees its own copy of the replacement input. It gains no authority: the hooks run outside the
+- Whoever controls the verb chooses the output, the error text and the kind of verb. Under a kind the site names in `skip`,
+  choosing that kind returns unchecked content. On a `prepare`
+  route an action and an HTTP verb are refused. The verb sees its own copy of the replacement input. It gains no authority: the hooks run outside the
   runner, and the frame's principal and grants do not change.
 - The verb can spend the host's time. Parsing and freezing 12 MiB of small JSON objects took 1.4 s on a developer laptop with
   Node 24, and 1 MiB took 0.13 s. ADR 0036 bounds the calls one caller holds, and `maxBytes` is applied before the parse. A
@@ -253,7 +249,7 @@ computing is not measured there. Time spent waiting for a promise is.
 - Check in each delivery path. Lost: HTTP, MCP, `core.invoke` and the composition import would each have to remember it.
 - Wrap `runner.invoke`. Lost: native verbs do not pass through it, and it has neither the caller nor the address.
 - Ask every `check` to skip every kind the host cannot check. Lost: a `route` check would name `objects`, which it cannot cover. The
-  cost of the chosen rule is a table that later steps must keep right.
+  cost of the chosen rule is a list of served kinds that must stay right.
 - Start with a warning when a kind is not named. Lost: the contract refuses, and a silent gap is the failure this option exists
   to prevent.
 - Resolve a failed `read` to `undefined`. Lost: a hook could treat it as an empty catalog. The outcome would still hold, but the hook
@@ -279,15 +275,15 @@ computing is not measured there. Time spent waiting for a promise is.
 
 - A script deployed without `produces` declares JSON (ADR 0046), and a string it returns is sent as it is. Under a check, one that
   returns plain text answers `422` until its owner declares `text/plain`. A function's empty JSON answer is refused too.
-- A site that names `objects`, `responses` or `actions` in `skip` keeps that gap after a later release can check the kind. The release
-  notes of each step tell sites to remove the name.
+- A site that keeps a name in `skip` from before the server could check that kind keeps the gap until it removes the name.
+  The changelog says so.
 - A hook that blocks holds every request on the thread. The core cannot interrupt it.
 - A model that hangs gives `504` on every covered address, and the callers' shares stay full until each limit passes.
 - A public object under a check gets `Cache-Control: private`, so a shared cache no longer keeps it.
 - A client must accept a `PUT` answer without a body. A stored value that is not strict JSON, or has more than 64 levels with its
   object, cannot be read at a covered path.
-- ADR 0009 section 5, ADR 0010 section 5 and ADR 0040 section 6 gain a line that names this record. ADR 0005 and ADR 0039 gain
-  an amendment that does.
+- ADR 0009 section 5, ADR 0010 section 5 and ADR 0040 section 6 gain a line that names this record. ADR 0005, ADR 0011, ADR 0029,
+  ADR 0032, ADR 0036 and ADR 0039 gain an amendment that does.
 
 ## Rulings
 

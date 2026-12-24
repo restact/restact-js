@@ -1493,11 +1493,6 @@ async function modules(
     refuseUnanchorable(ctx, route.pattern) ??
     refuseNativeWrite(ctx, route.pattern, route.name);
   if (early) return early;
-  // Refused rather than ignored, so a client that asked for a conditional replacement never replaces blindly.
-  const inm = req.headers.get("if-none-match");
-  if (req.headers.has("if-match") || (inm !== null && inm !== "*")) {
-    return problem(400, "invalid-input", {}, { detail: UPLOAD_PRECONDITION });
-  }
   const kind = q.get("kind");
   if (kind !== "action" && kind !== "function")
     return bad("kind", "parameter kind is required and must be function or action");
@@ -1739,10 +1734,15 @@ async function modules(
       policy = exec ? { ...cur.policy, execute: exec } : cur.policy;
       if (exec && policy && policyBytes(policy) > ctx.maxBytes)
         return problem(413, "payload-too-large");
-      // Create-only. After every authority decision, so a caller who could not replace the verb gets that refusal. An
-      // upload that loses the race to create fails its conditional write and is decided again here.
-      if (inm !== null) return problem(412, "precondition-failed", PRIVATE(ctx));
     }
+    // The preconditions, for a new verb and a replacement alike: after every authority decision, so a caller who may not
+    // write the verb gets that refusal. One that is not create-only is refused rather than ignored, so a client that
+    // asked for a conditional replacement never replaces blindly.
+    const inm = req.headers.get("if-none-match");
+    if (req.headers.has("if-match") || (inm !== null && inm !== "*"))
+      return problem(400, "invalid-input", PRIVATE(ctx), { detail: UPLOAD_PRECONDITION });
+    // An upload that loses the race to create fails its conditional write and is decided again here.
+    if (cur && inm !== null) return problem(412, "precondition-failed", PRIVATE(ctx));
     // After every authority decision, so a caller who may not write learns nothing of the record's declarations.
     const held =
       cur && (!ctx.webhooks || (hook.mode === "absent" && cv === "malformed"))

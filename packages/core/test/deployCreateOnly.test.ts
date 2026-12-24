@@ -70,6 +70,20 @@ describe("a create-only upload over an existing definition", () => {
   });
 });
 
+// The upload with `headers` gets the refusal that the same upload without them gets.
+const sameRefusal = async (
+  r: Awaited<ReturnType<typeof exists>>["r"],
+  who: { as?: string },
+  headers: Record<string, string>,
+  status: number,
+) => {
+  const plain = await deploy(r, ROUTE, { ...who, src: SRC2 });
+  const sent = await deploy(r, ROUTE, { ...who, src: SRC2, headers });
+  assert.equal(plain.status, status);
+  assert.equal(sent.status, status);
+  assert.deepEqual(await sent.json(), await plain.json());
+};
+
 describe("any other precondition on an upload", () => {
   const others: [string, Record<string, string>][] = [
     ['If-None-Match: "x"', { "if-none-match": '"x"' }],
@@ -92,7 +106,45 @@ describe("any other precondition on an upload", () => {
       await assertProblem(replace, 400, "invalid-input");
       assert.deepEqual(await stored(r), before);
     });
+
+    it(`${what} on a new verb gives a caller who may not create it that refusal`, async () => {
+      const r = rig();
+      // alice owns the anchor object through another verb on the same path.
+      const beside = await deploy(r, "animals/dogs/fido:other", { as: "alice" });
+      assert.equal(beside.status, 201);
+      const before = await stored(r);
+      await sameRefusal(r, { as: "bob" }, headers, 403);
+      await sameRefusal(r, {}, headers, 401);
+      assert.deepEqual(await stored(r), before);
+
+      const bare = rig({ noAnchors: true });
+      await sameRefusal(bare, { as: "alice" }, headers, 409);
+      assert.deepEqual(await stored(bare), []);
+    });
+
+    it(`${what} on a replacement gives a caller who may not write the verb that refusal`, async () => {
+      const { r, before } = await exists(IMPLICIT);
+      await sameRefusal(r, { as: "bob" }, headers, 403);
+      await sameRefusal(r, {}, headers, 401);
+      assert.deepEqual(await stored(r), before);
+
+      // A write-grantee under strict binding who does not own the anchor object.
+      const { r: bound } = await exists();
+      await putPolicy(bound, VERB, { write: ["sub:bob"] });
+      const kept = await stored(bound);
+      await sameRefusal(bound, { as: "bob" }, headers, 403);
+      assert.deepEqual(await stored(bound), kept);
+    });
   }
+
+  it("is 400 to a write-grantee, who could have replaced the verb", async () => {
+    const { r } = await exists(IMPLICIT);
+    await putPolicy(r, VERB, { write: ["sub:bob"] });
+    const before = await stored(r);
+    const res = await deploy(r, ROUTE, { as: "bob", src: SRC2, headers: { "if-match": "*" } });
+    await assertProblem(res, 400, "invalid-input");
+    assert.deepEqual(await stored(r), before);
+  });
 });
 
 it("verb-conditional-requests is not advertised: it also covers entity tags and If-Match on the verb properties", async () => {

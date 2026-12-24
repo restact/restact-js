@@ -227,8 +227,10 @@ The verb registry:
      §verb-properties direct for that interface.
      Amended 2026-12-24, for #896: a deploy with `If-None-Match: *` is `412` (`precondition-failed`) when step 2 read a
      definition and the deployer could have replaced it; a deployer who could not gets that refusal. A deploy that loses
-     the race to create is evaluated again from step 2, so it gets the `412` too. The `412` comes before the checks of
-     what the deployment declares, such as its webhook reference and its calls.
+     the race to create is evaluated again from step 2, so it gets the `412` too. A deploy with another `If-None-Match`, or
+     any `If-Match`, is `400` (`invalid-input`) at the same point, with or without a definition there: after the binding
+     and authority decisions, so a deployer who may not write the verb gets that refusal. Both answers come before the
+     checks of what the deployment declares, such as its webhook reference and its calls.
   4. The write, which keeps the existing owner on a replacement (§ownership).
   5. `put` passes the version step 2 read, or `null` (create-only) when no definition was there, and
      `delete` passes that version. A `false` result means the definition changed after the decision, and the

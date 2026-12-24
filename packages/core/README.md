@@ -1062,8 +1062,10 @@ If `shelf:fits` is already defined, the answer is `412` `precondition-failed` an
 changes. A definition that `shelf` only inherits doesn't count. A caller who couldn't replace
 the verb gets that refusal instead (`401`, `403` or `409`). Of several such uploads at once,
 one creates the verb. An upload takes no other precondition: another `If-None-Match` value,
-or any `If-Match`, is `400` `invalid-input`. The core doesn't advertise
-`verb-conditional-requests`, which also covers entity tags and `If-Match` on the verb properties.
+or any `If-Match`, is `400` `invalid-input`, for a new verb too, and nothing is stored. It is
+decided at the same point as the `412`, so a caller who may not write the verb gets that refusal.
+The core doesn't advertise `verb-conditional-requests`, which also covers entity tags and
+`If-Match` on the verb properties.
 
 To replace just the program, use [`PUT …:verb/code`](#verb-properties). A `PUT` on the verb's
 own address is refused, `405` with `Allow` or `404` where there is no verb, and the `detail`

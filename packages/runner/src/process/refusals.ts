@@ -493,18 +493,11 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
     optOut: "launcher",
   },
   "setpriv-absent": {
-    // "absent" means neither path: the preset takes /bin/setpriv only where the first does not exist.
-    cause: (v) => {
-      // Read in both branches, so a refusal without it is an error.
-      const path = val(v, "path");
-      return scalar(v, "found") === "absent"
-        ? "the uid preset needs the file " +
-            show(SETPRIV) +
-            " or, where that path does not exist, " +
-            show(SETPRIV_BIN) +
-            ", and neither exists"
-        : "the uid preset needs the file " + path + ", which is " + val(v, "found");
-    },
+    cause: (v) =>
+      "the uid preset needs /usr/bin/setpriv, or /bin/setpriv where that does not exist, and " +
+      val(v, "path") +
+      " is " +
+      val(v, "found"),
     fix: () =>
       "install util-linux's setpriv so that /usr/bin/setpriv or /bin/setpriv exists (on Alpine, `apk add setpriv`), or use the bubblewrap preset",
     optOut: "launcher",
@@ -711,7 +704,7 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
     fix: (v) =>
       scalar(v, "uid") === "unreadable" || scalar(v, "gid") === "unreadable"
         ? "check that no security module or seccomp profile denies a slot its own /proc/self/status, and report this text if none does"
-        : "remove the account that an account source (LDAP, sssd, systemd's userdb, a compat line) names by that decimal, or set a uidBase whose maxProcesses + 1 ids no source names as a user or a group, since setpriv looks --reuid and --regid up as names before numbers; check also that /usr/bin/setpriv is util-linux's and that no wrapper or security module changes a process's ids",
+        : "remove the account that an account source (LDAP, sssd, systemd's userdb, a compat line) names by that decimal, or set a uidBase whose maxProcesses + 1 ids no source names as a user or a group, since setpriv looks --reuid and --regid up as names before numbers; check also that setpriv is util-linux's and that no wrapper or security module changes a process's ids",
     optOut: "launcher",
   },
   "reach-self-signal": {
@@ -1064,7 +1057,7 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       val(v, "want") +
       " is wanted",
     fix: () =>
-      "check that the preset's setpriv, /usr/bin/setpriv or, where that path does not exist, /bin/setpriv, is util-linux's and that no security module, seccomp profile or wrapper changes a process's ids or capabilities, and report this text if both hold",
+      "check that setpriv is util-linux's and that no security module, seccomp profile or wrapper changes a process's ids or capabilities, and report this text if both hold",
     optOut: "launcher",
   },
   "proof-end": {

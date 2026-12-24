@@ -42,8 +42,37 @@ const VARYING: Partial<Record<RefusalCode, [object, object]>> = {
   "proof-end": [{}, { check: "uid", pid: 0 }],
 };
 
+// One or two phrases a reader needs from each of those, with the values that make refusals.ts print it, so that a
+// phrase which leaves the source fails here too.
+const PHRASES: Partial<Record<RefusalCode, [object, string][]>> = {
+  "host-file-unreadable": [
+    [{ reason: "permission" }, "let the host's uid read that file"],
+    [{ reason: "no-cgroup2-mount" }, "cgroup v1 alone is not supported"],
+  ],
+  "cgroup-pids": [[{}, "raise the pod's or unit's pids limit"]],
+  "cgroup-oom-group": [[{}, "singleProcessOOMKill: true"]],
+  "setpriv-writable": [[{ program: "/bin/setpriv" }, "apk add setpriv"]],
+  "bwrap-apparmor": [
+    [
+      { release: "ubuntu 24.04" },
+      "on the host itself, not in a container, load Ubuntu's bwrap-userns-restrict profile",
+    ],
+    [{}, "use the uid preset with an init"],
+  ],
+  "helper-start": [[{ step: "kill" }, "restart the container, not the host process"]],
+  "uid-slot-ids": [
+    [{ uid: "unreadable" }, "seccomp profile denies a slot its own /proc/self/status"],
+  ],
+  "bwrap-init": [[{ check: "status" }, "bwrap --version"]],
+  "proof-canary-lost": [
+    [{ canary: "reap shell" }, "start /bin/sleep and exit 0"],
+    [{}, "lower memoryLimitBytes"],
+  ],
+  "proof-end": [[{}, "ends every process of the child within 1 s"]],
+};
+
 // Any value a text reads is present; the optional keys are present only when a variant names them.
-function fixOf(code: RefusalCode, over: object = {}): string {
+function lineOf(code: RefusalCode, label: "Fix" | "Opt-out", over: object = {}): string {
   const given: Record<string, unknown> = {
     reason: "absent",
     helper: "no",
@@ -63,10 +92,22 @@ function fixOf(code: RefusalCode, over: object = {}): string {
   );
   const line = refusalText({ code, values } as unknown as Refusal)
     .split("\n")
-    .find((l) => l.startsWith("Fix: "));
-  assert.ok(line !== undefined, code + " prints no Fix line");
-  return line.slice("Fix: ".length, -1);
+    .find((l) => l.startsWith(label + ": "));
+  assert.ok(line !== undefined, code + " prints no " + label + " line");
+  return line.slice(label.length + 2);
 }
+
+const fixOf = (code: RefusalCode, over: object = {}) => lineOf(code, "Fix", over).slice(0, -1);
+
+// The lines of one `### ` entry, up to the next heading of its level or above.
+function entry(lines: string[], title: string): string[] {
+  const start = lines.indexOf("### " + title);
+  assert.ok(start >= 0, PAGE + ' has no "### ' + title + '" heading');
+  const end = lines.findIndex((l, i) => i > start && /^##(#)? /.test(l));
+  return lines.slice(start + 1, end < 0 ? undefined : end);
+}
+
+const plain = (s: string) => s.replaceAll("`", "").toLowerCase();
 
 describe("the process executor's guide", () => {
   test('8.D01 the headings under "Refusals" are the refusal codes, each once and in order', () => {
@@ -83,29 +124,66 @@ describe("the process executor's guide", () => {
     const lines = section("Refusals");
     const missing = REFUSAL_CODES.filter((code) => {
       if (Object.hasOwn(VARYING, code)) return false;
-      const start = lines.indexOf("### " + code);
-      if (start < 0) return true;
-      const end = lines.findIndex((l, i) => i > start && l.startsWith("### "));
-      return !lines
-        .slice(start + 1, end < 0 ? undefined : end)
-        .join("\n")
-        .includes(fixOf(code));
+      return !entry(lines, code).join("\n").includes(fixOf(code));
     });
     assert.deepEqual(missing, [], "codes whose Fix sentence is not under their heading");
   });
 
-  test("8.D03 the page holds every line both presets do not contain, and the Yama report lines", () => {
+  test("8.D02b each entry's opt-out is the one refusals.ts gives its code", () => {
+    const lines = section("Refusals");
+    const wrong = REFUSAL_CODES.filter((code) => {
+      // The page states the opt-out alone; its cost is told once for all of them.
+      const want =
+        "Opt-out: " + lineOf(code, "Opt-out").split(". Its cost: ")[0]?.replace(/\.$/, "");
+      const got = entry(lines, code).filter((l) => l.startsWith("Opt-out: "));
+      return got.length !== 1 || got[0] !== want + ".";
+    });
+    assert.deepEqual(wrong, [], "codes whose Opt-out line differs");
+  });
+
+  test("8.D02c each varying Fix is described, and nothing says to turn AppArmor's restriction off", () => {
+    assert.deepEqual(Object.keys(PHRASES).sort(), Object.keys(VARYING).sort());
+    const lines = section("Refusals");
+    const missing: string[] = [];
+    for (const [code, wanted] of Object.entries(PHRASES) as [RefusalCode, [object, string][]][]) {
+      const text = plain(entry(lines, code).join("\n"));
+      for (const [over, phrase] of wanted) {
+        assert.ok(
+          plain(fixOf(code, over)).includes(plain(phrase)),
+          code + ": refusals.ts no longer says " + phrase,
+        );
+        if (!text.includes(plain(phrase))) missing.push(code + ": " + phrase);
+      }
+    }
+    assert.deepEqual(missing, []);
+
+    // The sysctl is machine wide: at 0 every unprivileged program gets the namespaces, not bubblewrap alone.
+    const advice = page()
+      .split("\n")
+      .filter((l) => /apparmor|restrict_unprivileged/i.test(l))
+      .filter((l) =>
+        /(=\s*|\bto\s+)[`"']?0\b(?!\.\d)|\bdisabl|\bturn(ing)? (it )?off\b/i.test(plain(l)),
+      );
+    assert.deepEqual(advice, []);
+  });
+
+  test("8.D03 each preset's heading holds what it does not contain, and the page the Yama report lines", () => {
+    const lines = page().split("\n");
+    const missing: string[] = [];
+    for (const preset of ["bubblewrap", "uid"] as const) {
+      const own = entry(lines, "What an escape keeps under " + preset);
+      for (const line of NOT_CONTAINED[preset]) {
+        if (!own.includes("- " + line)) missing.push(preset + ": " + line);
+      }
+    }
     const text = page();
-    const wanted = new Set([
-      ...NOT_CONTAINED.bubblewrap,
-      ...NOT_CONTAINED.uid,
-      ...Object.values(YAMA_WARNINGS).map((w) => w.line),
-    ]);
-    const missing = [...wanted].filter((line) => !text.includes(line));
+    for (const w of Object.values(YAMA_WARNINGS)) {
+      if (!text.includes(w.line)) missing.push(w.line);
+    }
     assert.deepEqual(missing, []);
   });
 
-  test('8.D04 each row under "Choose by host" names a job of ci.yml or says "by reading"', () => {
+  test('8.D04 each row under "Choose by host" credits the job that measured it, or says "by reading"', () => {
     const table = section("Choose by host").filter((l) => l.startsWith("|"));
     const rows = table.map((l) =>
       l
@@ -126,6 +204,24 @@ describe("the process executor's guide", () => {
       (m) => m[1],
     );
     assert.ok(jobs.includes("uid"), "the job list of ci.yml was not read");
+    // Which job measured which host, held here so that the page cannot move the credit to another job.
+    const expected: [RegExp, string[]][] = [
+      [/not as root/, ["ci"]],
+      [/Ubuntu 24\.04/, ["presets-2404"]],
+      [/User namespaces off/, ["uid"]],
+      [/bubblewrap before/, []],
+      [/Rootless podman/, ["uid"]],
+      [/Alpine/, ["uid"]],
+      [/no root, capabilities/, []],
+      [/macOS/, []],
+    ];
+    assert.equal(body.length, expected.length, "a host row was added or removed");
+    for (const [host, want] of expected) {
+      const rows = body.filter((r) => host.test(r[0] ?? ""));
+      assert.equal(rows.length, 1, "one row for " + String(host));
+      const credited = [...(rows[0]?.[column] ?? "").matchAll(/`([^`]+)`/g)].map((m) => m[1]);
+      assert.deepEqual(credited, want, String(host));
+    }
     for (const row of body) {
       const cell = row[column] ?? "";
       const named = [...cell.matchAll(/`([^`]+)`/g)].map((m) => m[1] as string);

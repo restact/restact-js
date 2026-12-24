@@ -350,7 +350,7 @@ test(
     assert.ok(Object.isFrozen(l), "the launcher is frozen");
     const preset = l.preset as unknown as Record<string, unknown> | undefined;
     assert.ok(preset, "uid has a preset");
-    assert.deepEqual(Object.keys(preset ?? {}).sort(), ["k", "range", "slotPrefix"]);
+    assert.deepEqual(Object.keys(preset ?? {}).sort(), ["k", "range", "setpriv", "slotPrefix"]);
     assert.equal(preset?.k, "uid");
     assert.deepEqual(plain(preset?.range), { uidBase: UID_BASE, slots: SLOTS });
     assert.equal(typeof preset?.slotPrefix, "function");

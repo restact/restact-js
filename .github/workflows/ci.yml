@@ -113,7 +113,7 @@ jobs:
     # Pinned: the bubblewrap and limit-shell tests depend on the image's AppArmor user-namespace setting and its busybox
     # (ADR 0001, CI runners).
     runs-on: ubuntu-26.04
-    # Stops a hang once the job runs; a queued job is not covered. The job took 17.6 to 28.1 minutes in 16 green runs on
+    # Stops a hang once the job runs; a queued job is not covered. The job took 17.6 to 28.1 minutes in the latest 16 green runs on
     # 2026-12-22, and its limit is ruled (R29, #247); the plain run on Node 24 is the test-node24 job.
     timeout-minutes: 60
     # The Postgres tests of @restact/store-sql run against this server (ADR 0016). The password is a throwaway for this

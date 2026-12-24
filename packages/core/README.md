@@ -2070,9 +2070,9 @@ The value goes to the backend and nowhere else: not to a log, the request ledger
 calls `seal`. On a mount path a composed call, an MCP `call_function` or `call_action` and `core.invoke` are `403`
 `forbidden` with the detail `seal is called only by its own HTTP request, never by a verb or a tool call`, for every
 caller. Off a mount path they are `404` `not-found`. A composed call that [composition](#composition) refuses first
-keeps its code: `403` `not-declared` for an undeclared edge, and on a mount path `403` `forbidden-side-effect` when a
-function or an HTTP verb composes it or the edge is declared `function`. MCP `list_verbs` and a verb's `shape` do not
-list `seal`.
+keeps its code: `403` `not-declared` for an undeclared edge, `413` for an input over the limit, `508` past the calls one
+frame may make, and on a mount path `403` `forbidden-side-effect` when a function or an HTTP verb composes it or the edge
+is declared `function`. MCP `list_verbs` and a verb's `shape` do not list `seal`.
 
 A secret sent to any other verb name, `:seals` for example, reaches that verb. A secret in the query string is refused,
 but a proxy in front of the server may already have logged the URL.

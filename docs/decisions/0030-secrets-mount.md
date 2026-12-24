@@ -419,9 +419,9 @@ differ, this section is what the code does. The requests are described in the
   tool call`. The answer is the same for every caller, and both MCP tools give it in place of the `405` for the wrong
   kind.
 - Off a mount path, and at `/modules` when a mount pattern matches it: `404` `not-found`.
-- A composed call that composition refuses first keeps that code: `403` `not-declared` for an undeclared edge, and on a
-  mount path `403` `forbidden-side-effect` where the call is a side effect for its parent (a function or an HTTP verb
-  composes it, or the edge is declared `function`).
+- A composed call that composition refuses first keeps that code: `403` `not-declared` for an undeclared edge, `413` for an
+  input over the limit, `508` past the frame's fan-out, and on a mount path `403` `forbidden-side-effect` where the call
+  is a side effect for its parent (a function or an HTTP verb composes it, or the edge is declared `function`).
 
 No stored verb named `seal` runs, the store and the backend are not touched, and the input reaches no code, log or
 ledger. Property reads (`/code`, `/meta`, `/policy`) keep the `404`. The `403` tells a caller that the path is a mount

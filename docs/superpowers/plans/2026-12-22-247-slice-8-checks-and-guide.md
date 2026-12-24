@@ -79,7 +79,7 @@ On 24.04 the profile is in the package `apparmor-profiles` at `/usr/share/apparm
 | `test/process-bubblewrap-host.test.ts`, `test/process-bwrap-start.test.ts`                                             | 1             | pure and B0 tests                                                                                |
 | `src/node/process/limit.sh`, `src/process/proof.ts`, `src/process/report.ts`                                           | 2             | `ulimit -f 0`, its read-back, its row in the proof, the containment lines                        |
 | `test/process-proof.test.ts`, `test/process-pool.test.ts`                                                              | 2             | the proof's row; the pinned containment lines                                                    |
-| `test/process-limit-shell.test.ts`                                                                                     | 3, 2          | the two mount guards; then the limit's tests                                                     |
+| `test/process-limit-shell.test.ts`                                                                                     | 2             | the limit's tests                                                                                |
 | `test/process-preset-view.test.ts` (new)                                                                               | 3, 2          | what a verb sees in each preset, a pool at `taskLimit` 16; then the two `EFBIG` tests            |
 | `test/fixtures/process/view.mjs` (new)                                                                                 | 3             | the command that looks                                                                           |
 | `scripts/ci-hosted-only.sh`, `scripts/ci-own-limits.sh`, `scripts/ci-bounded.sh` (new), `scripts/lint-sh.mts` (rooted) | 0b            | the texts G, L and B; the shell lint checks every `.sh` in `scripts/`                            |
@@ -247,9 +247,9 @@ Attacker gains: less than today. An escaped engine cannot grow a file or a memfd
 
 ### Task 3: what a verb sees in each preset (8.W, 8.L, 8.K)
 
-ADR 0024 Test matrix, bubblewrap row 1 and the uid row's "`/tmp`, `/dev/shm`, IPC"; the `taskLimit` 16 row; https://github.com/restact/restact-js/issues/819; the margin question of https://github.com/restact/restact-js/issues/506. Test code only, so there is no ts-engineer step unless a test finds a fault.
+ADR 0024 Test matrix, bubblewrap row 1 and the uid row's "`/tmp`, `/dev/shm`, IPC"; the `taskLimit` 16 row; the margin question of https://github.com/restact/restact-js/issues/506. Test code only, so there is no ts-engineer step unless a test finds a fault.
 
-Files: create `test/process-preset-view.test.ts` and `test/fixtures/process/view.mjs`; modify `test/process-limit-shell.test.ts`.
+Files: create `test/process-preset-view.test.ts` and `test/fixtures/process/view.mjs`.
 
 Interfaces: `view.mjs` is run as the sandbox's command under the preset's real argv, as 6b.C08 runs `reporter.sh`. It opens, connects and lists, writes nothing but one 1-byte file in `/dev/shm` and the one segment of `8.K01`, and prints one JSON line. Every connect has a 1 s limit.
 
@@ -258,14 +258,14 @@ Attacker gains: none; the tests pin what ADR 0024's threat model says an escape 
 - [ ] Step 1 (test-engineer): write the tests.
   - `8.W01`: under the bubblewrap argv the only interface is `lo`; a listener of the test on 127.0.0.1, one on an abstract socket and one on the host's own non-loopback address are refused or unreachable, and the test reaches all three from outside first; a connect to 169.254.169.254 gives `ENETUNREACH` and is not tried from the host; `/home`, `/etc`, `/run`, `/var`, `/sys` and `/tmp` are absent; `/proc` lists pid 1 and the command's own tasks alone; `/proc/1/environ` is empty.
   - `8.W02`: opening to write gives `EROFS` for a new file in `/`, `/opt`, `/opt/restact` and `/usr/bin`; a file left in `/dev/shm` by one sandbox is absent in the next.
-  - `8.W03`: the two 6b.L13 guards that need a mount, built by `inBwrap` of `process-limit-shell.test.ts`, which the 2026-12-22 tests of https://github.com/restact/restact-js/issues/608 use. They replace the two tests behind `namespaceProbe`.
+  - `8.W03`: done in https://github.com/restact/restact-js/issues/819, so nothing to write here. The two 6b.L13 guards that need a mount are built by `inBwrap` of `process-limit-shell.test.ts` and run in `ci` and `test-node24`.
   - `8.L01` (CI only): a bubblewrap pool with `taskLimit: 16`, `size: 1`, `maxProcesses: 1` and `memoryLimitBytes` 896 MiB runs one JS verb, one wasm verb and the 2 MiB compile of `test/bench/big-component.ts`. `8.K02`: the same under uid.
   - `8.K01`: under uid, slot 1 reads a file slot 0 left in `/dev/shm` and connects to a loopback listener of the host. A 4 KiB SysV segment that slot 0 makes with `/usr/bin/ipcmk` is listed by slot 1's `/usr/bin/ipcs -m` and is still there after the helper has ended slot 0. This pins three limits the guide states. The test removes the file and the segment (`/usr/bin/ipcrm`) in `finally`.
 - [ ] Step 2 (test-engineer): show that the tests bite under slice 7's scope line: `8.W01` fails with `--unshare-net` taken from the argv, `8.W02` with `--ro-bind` of `/usr` made `--bind` (the open is refused by mode instead, so the errno differs). Put both outputs in the PR body.
-- [ ] Step 3 (test-engineer): run the package. Commit the three paths. Subject: `test(runner): what a verb sees in each preset (ADR 0024 slice 8, task 3)`.
+- [ ] Step 3 (test-engineer): run the package. Commit the two paths. Subject: `test(runner): what a verb sees in each preset (ADR 0024 slice 8, task 3)`.
 - [ ] Step 4 (code-reviewer): each negative has its positive control; nothing contacts the metadata address from the host; nothing grows.
 
-Exit: green in `ci` and `test-node24`; `8.K` skips there and runs from Task 4 on. If `taskLimit` 16 fails, the floor rises, as the ADR's table says, in a PR of its own. Close https://github.com/restact/restact-js/issues/819.
+Exit: green in `ci` and `test-node24`; `8.K` skips there and runs from Task 4 on. If `taskLimit` 16 fails, the floor rises, as the ADR's table says, in a PR of its own.
 
 ---
 
@@ -292,7 +292,7 @@ Attacker gains: a pull request already runs its code with `sudo` on a throwaway 
   - `8.C02`: in `presets-2404`, `destructive` and the `uid` job's steps from A4 on, every step that holds `sudo`, `ci-bounded.sh`, `podman` or `docker` opens with the literal text `(`, then `/bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-26.04 || exit 1`, then `set -eu`, or is the literal call of `ci-uid-copies.sh`; every call of B is the literal `/bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-26.04`; both have `ubuntu-24.04` in `presets-2404`, the job's own image; a step that holds `sysctl`, `apparmor_parser` or a write to `/usr/bin/bwrap` sets its `trap ... EXIT` before it; and each line's user, tasks, memory and seconds equal the approved figures, which the test holds as literals.
 - [ ] Step 2 (test-engineer): run `process-ci.test.ts` red.
 - [ ] Step 3 (ts-engineer): write `ci-uid-copies.sh` and the YAML. Each new step writes TAP to a file and fails unless `# fail 0` is there, a named test of the line passed (`8.H01`, `7j.L01`, `6c.R17`, `7j.K01`, `7g.K01`), and no test skips that the step does not list. The lists, from https://github.com/restact/restact-js/actions/runs/51199630847 on 26.04:
-  - A2, eight tests: 6b.L10 (needs `RESTACT_UNSHARE`), and one 6b.L12 and six 6b.L13 tests ("this /bin/sh does not take [ as a function name"). The other two 6b.L13 skips there are the ones 8.W03 replaces.
+  - A2, eight tests: 6b.L10 (needs `RESTACT_UNSHARE`), and one 6b.L12 and six 6b.L13 tests ("this /bin/sh does not take [ as a function name"). The other two 6b.L13 skips of that run are gone: those tests run under `RESTACT_BWRAP` since https://github.com/restact/restact-js/issues/819.
   - A3's first command: 6c.R03 (for a host without the capabilities), 6c.N17 (needs a bound `/etc/passwd`), and 6c.R15, 6c.R16 and the two 6c.R17 tests, which its second command runs.
   - The other lines: none.
 - [ ] Step 4 (ts-engineer): run `process-ci.test.ts` green and the root tiers. Commit. Subject: `ci: the presets on Ubuntu 24.04, in containers and with user namespaces off (ADR 0024 slice 8, task 4)`. Push the draft pull request, which starts the full run.
@@ -799,7 +799,7 @@ D6 downloads and runs a Debian binary. The sha256 is from Debian's build record 
 
 ### After a failure
 
-- Inside a line, the first command that fails ends the line (`set -eu`). `trap ... EXIT` still runs, so A2, A6, A7, D1 and D6 put back what they changed whether their tests passed or not. B stops its scope the same way, and on `INT` and `TERM` too.
+- Inside a line, the first command that fails ends the line (`set -eu`). `trap ... EXIT` still runs, so A2, A6, A7, D1 and D6 put back what they changed whether their tests passed or not. B stops its scope the same way. On `INT` or `TERM` its shell acts once the running command ends, and the scope's own limit (seconds + 30) holds meanwhile.
 - If S1 fails, no line of the job runs.
 - If another line fails, the later lines of the job still run, and the job is red. Each step has `if: ${{ !cancelled() && steps.copies.outcome == 'success' }}`, where `copies` is S1. The lines do not need each other, except that A2 needs A1's packages and is red without them.
 - If a step passes its own time limit or the run is cancelled, `trap` may not run; a scope left by B then ends at its own time limit. The step limits are above B's seconds plus 30, so B ends first. After a cancel no later line runs and the VM is discarded.
@@ -824,7 +824,7 @@ X5 before X4b (ADR 0042) is not asked here: slice 8 does not depend on it.
 | -------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | https://github.com/restact/restact-js/issues/793                                       | closed; nothing here                                                                                                                                                                                  |
 | https://github.com/restact/restact-js/issues/790 (the wasm share of the memory limit)  | its own task before slice 9, with slice 7's approved M3 line unchanged. It moves a number in `options.ts`, which slice 9 publishes                                                                    |
-| https://github.com/restact/restact-js/issues/819                                       | Task 3                                                                                                                                                                                                |
+| https://github.com/restact/restact-js/issues/819                                       | done                                                                                                                                                                                                  |
 | https://github.com/restact/restact-js/issues/801 (a false `proof-descriptors` refusal) | its own fix, by Nathan's ruling there: the proof's extra descriptor is 100, not 3, and the refusal names the read that made it. A `proof-descriptors` refusal in slice 8's legs is then a new finding |
 | https://github.com/restact/restact-js/issues/451                                       | with the Alpine image of https://github.com/restact/restact-js/issues/673 and https://github.com/restact/restact-js/issues/635, since it needs a measurement on musl                                  |
 

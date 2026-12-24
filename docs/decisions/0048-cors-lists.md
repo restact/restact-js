@@ -6,9 +6,13 @@ Status: Accepted, 2026-12-22, for [#705](https://github.com/restact/restact-js/i
 ruling of 2026-12-17 on [restact/restact#310](https://github.com/restact/restact/issues/310).
 
 References: draft §Cross-origin scripts and §Security Considerations; the
-[CORS Header Fields registry](https://github.com/restact/restact/blob/18e1fb738e7fbae488d07b73b51b3aa7edfd0e74/registries/cors-header-fields.md);
+[CORS Header Fields registry](https://github.com/restact/restact/blob/ddf416bcce77047e844d66b17eb352b1d98151ac/registries/cors-header-fields.md);
 ADR 0004 (adapters), ADR 0006 (Host and cross-site checks), ADR 0011 section 11 (CORS stays the host's); restactd
 ADR-0213.
+
+Amended 2026-12-24, for [#898](https://github.com/restact/restact-js/issues/898): the registry has request rows for
+`MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name`, bound to `mcp-facet`, so `allowHeaders` holds them while the MCP
+facet is on. The registry link above and the fixture name the commit that has the three rows.
 
 ## Context
 
@@ -104,7 +108,8 @@ object value can allow an origin.
   application's own answers too.
 - Another CORS middleware that covers the mount can answer the preflight first or allow other origins. The guide says to
   keep it off the mount.
-- The registry has no row for `MCP-Protocol-Version`, so a browser refuses a cross-origin MCP client that sends it
-  unless the application allows the field.
+- A browser MCP client on a listed origin passes its preflight with no change to the application, since the lists hold
+  the MCP request fields while the facet is on. The facet needs no response row of its own: it sends no
+  `Mcp-Session-Id`, and the fields a page reads from its answers have rows.
 - A new registry row reaches the core when someone updates the fixture and the table. No test reports that the registry
   has moved.

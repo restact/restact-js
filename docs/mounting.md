@@ -291,13 +291,14 @@ from `core.cors` as above and use it in place of `restactCors`. In Express, `pre
 `Request`, so build one from `req`, with its method, its headers and a URL made of the socket's scheme,
 `req.headers.host` and `req.originalUrl`; do not take the host from `req.host` or an `X-Forwarded-*` field. Build
 it only for `OPTIONS`, and call `next()` if `new Request` throws, as it does on a malformed `Host`. Write the answer
-to `res`, and set the other fields on `res` before `next()`. For example, a browser MCP client sends
-`MCP-Protocol-Version`, which is not in the lists. Add it to the preflight answer:
+to `res`, and set the other fields on `res` before `next()`. For example, a request field that your verbs read
+through [`httpVerbs.requestHeaders`](../packages/core/README.md#cross-origin-scripts), such as `X-Client-Version`, is
+not in the lists. Add it to the preflight answer:
 
 ```ts
 early.headers.set(
   "Access-Control-Allow-Headers",
-  [...core.cors.allowHeaders, "MCP-Protocol-Version"].join(", "),
+  [...core.cors.allowHeaders, "X-Client-Version"].join(", "),
 );
 ```
 

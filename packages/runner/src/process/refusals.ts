@@ -328,6 +328,17 @@ function hostFileReason(v: object): HostFileReason {
 const INIT_FIX =
   "start the host under an init that reaps its children, such as tini, Docker's `--init` or `initProcessEnabled`";
 
+// A refusal that sends the operator elsewhere ends with the table of hosts.
+const CHOOSE_BY_HOST = "; `" + DOCS_PAGE + "#choose-by-host` lists what runs on each host";
+const UID_INIT_FIX = "use the uid preset with an init (`--init`, `initProcessEnabled`)";
+// The package, paths and commands are the ones CI's presets-2404 job runs; no other profile is advised.
+const PROFILE_FIX =
+  "on the host itself, not in a container, load Ubuntu's `bwrap-userns-restrict` profile (install the `apparmor-profiles` package from noble-updates, then, as root, " +
+  "`install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap-userns-restrict` " +
+  "and `apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict`), or " +
+  UID_INIT_FIX +
+  ", or Ubuntu 26.04";
+
 const hasErrno = (r: HostFileReason): boolean => r === "permission" || r === "io-error";
 
 const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
@@ -446,7 +457,8 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
     cause: (v) =>
       "the bubblewrap preset needs the file " + val(v, "path") + ", which is " + val(v, "found"),
     fix: () =>
-      "install bubblewrap 0.8.0 or later so that /usr/bin/bwrap exists, or use the uid preset",
+      "install bubblewrap 0.8.0 or later so that /usr/bin/bwrap exists, or use the uid preset" +
+      CHOOSE_BY_HOST,
     optOut: "launcher",
   },
   "bwrap-setuid": {
@@ -457,7 +469,8 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       val(v, "mode") +
       ", and the bubblewrap preset refuses to start a set-uid program",
     fix: () =>
-      "use the uid preset, or, where the kernel allows user namespaces, put an unprivileged bubblewrap 0.8.0 or later, with no set-uid bit, at /usr/bin/bwrap (on one that is already 0.8.0 or later, `chmod u-s /usr/bin/bwrap` clears the bit)",
+      "use the uid preset, or, where the kernel allows user namespaces, put an unprivileged bubblewrap 0.8.0 or later, with no set-uid bit, at /usr/bin/bwrap (on one that is already 0.8.0 or later, `chmod u-s /usr/bin/bwrap` clears the bit)" +
+      CHOOSE_BY_HOST,
     optOut: "launcher",
   },
   "bwrap-options": {
@@ -467,7 +480,8 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       ", and its version reads " +
       val(v, "version"),
     fix: () =>
-      "install bubblewrap 0.8.0 or later; Ubuntu 22.04, Debian 11 and RHEL 9 ship an older one, where the uid preset with an init (`--init`) or a newer distribution serves instead",
+      "install bubblewrap 0.8.0 or later; Ubuntu 22.04, Debian 11 and RHEL 9 ship an older one, where the uid preset with an init (`--init`) or a newer distribution serves instead" +
+      CHOOSE_BY_HOST,
     optOut: "launcher",
   },
   "bwrap-layout": {
@@ -616,7 +630,8 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       "), and the host's limit of user namespaces is " +
       val(v, "maxUserNamespaces"),
     fix: () =>
-      "run where the host's uid may create a user namespace, or use the uid preset (with `--init` in default Docker, which refuses a nested user namespace)",
+      "run where the host's uid may create a user namespace, or use the uid preset (with `--init` in default Docker, which refuses a nested user namespace)" +
+      CHOOSE_BY_HOST,
     optOut: "launcher",
   },
   "bwrap-apparmor": {
@@ -624,10 +639,9 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       "bubblewrap exited before its command ran, and the host's AppArmor restriction on unprivileged user namespaces " +
       (scalar(v, "sysctl") === "unreadable" ? "could not be read" : "is " + val(v, "sysctl")) +
       (scalar(v, "release") === "other" ? "" : " on " + val(v, "release")),
-    // Ubuntu 26.04 is named only where the release is 24.04; no profile is advised.
+    // The profile and Ubuntu 26.04 are named only where the release is 24.04.
     fix: (v) =>
-      "use the uid preset with an init (`--init`, `initProcessEnabled`)" +
-      (scalar(v, "release") === "ubuntu 24.04" ? ", or Ubuntu 26.04" : ""),
+      (scalar(v, "release") === "ubuntu 24.04" ? PROFILE_FIX : UID_INIT_FIX) + CHOOSE_BY_HOST,
     optOut: "launcher",
   },
   "bwrap-setup": {

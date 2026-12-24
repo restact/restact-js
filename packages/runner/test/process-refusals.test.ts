@@ -588,7 +588,7 @@ describe("6a.O17 the Fix texts that need an exact wording", () => {
     "reach-secret-readable":
       "Fix: make that secret unreadable to the child (mode 0400, owned by the host's uid; `defaultMode: 0400` in Kubernetes), or use the bubblewrap preset, which binds no /run; moved elsewhere it stays readable, only unchecked.",
     "shell-limits":
-      "Fix: use a /bin/sh whose ulimit sets -d in KiB, -t in seconds, -c, -s in KiB, and -u or -p as dash, bash and busybox ash do.",
+      "Fix: use a /bin/sh whose ulimit sets -d in KiB, -t in seconds, -c, -s in KiB, -f, and -u or -p as dash, bash and busybox ash do.",
     "proof-limits":
       "Fix: use a launcher that leaves the shell's limits in force, the stack limit included: nothing may change the child's limits after the shell has read them back.",
     "proof-memory-start":

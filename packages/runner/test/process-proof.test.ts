@@ -502,7 +502,7 @@ describe("6a.R07 judgeState", () => {
     [
       "Limit                     Soft Limit           Hard Limit           Units     ",
       row("Max cpu time", o.cpu ?? [300, 300], "seconds"),
-      row("Max file size", o.fileSize ?? ["unlimited", "unlimited"], "bytes"),
+      row("Max file size", o.fileSize ?? [0, 0], "bytes"),
       row("Max data size", o.data ?? [L, L], "bytes"),
       row("Max core file size", o.core ?? [0, 0], "bytes"),
       row("Max processes", o.processes ?? [32, 32], "processes"),
@@ -539,6 +539,31 @@ describe("6a.R07 judgeState", () => {
   test("a clean state passes", () => {
     passes(judgeState(stateOf(), ctx()));
   });
+  // A child that can grow a file can fill memory the data limit does not count (ADR 0024 slice 8, task 2).
+  for (const [what, fileSize] of [
+    ["unlimited, soft and hard", ["unlimited", "unlimited"]],
+    ["0 soft and unlimited hard", [0, "unlimited"]],
+    ["1024, soft and hard", [1024, 1024]],
+    ["0 soft and 1 hard", [0, 1]],
+  ] as const) {
+    for (const where of ["report", "host read"] as const) {
+      test(`8.F03 file size ${what} in the ${where} is proof-limits naming the file size and both values read`, () => {
+        const [soft, hard] = fileSize;
+        const rows = { fileSize };
+        const v = refusesWith(
+          judgeState(
+            stateOf({ limits: limitsText(where === "report" ? rows : {}) }),
+            ctx({ hostLimits: hostRead(where === "host read" ? rows : {}) }),
+          ),
+          "proof-limits",
+        );
+        assert.equal(v.limit, "file size");
+        assert.equal(v.wanted, "0");
+        assert.equal(v.soft, String(soft));
+        assert.equal(v.hard, String(hard));
+      });
+    }
+  }
   test("descriptor 100 open is proof-descriptors naming it and the child's own report", () => {
     const v = refusesWith(
       judgeState(stateOf({ fds: [{ fd: 100, open: true }] }), ctx()),

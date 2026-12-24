@@ -161,7 +161,7 @@ describe("6a.R28 judgeCanaryState: the report against the host's own limits, the
     [
       "Limit                     Soft Limit           Hard Limit           Units     ",
       "Max cpu time              300                  300                  seconds   ",
-      "Max file size             unlimited            unlimited            bytes     ",
+      "Max file size             0                    0                    bytes     ",
       "Max data size             " + String(data).padEnd(21) + String(data).padEnd(21) + "bytes",
       "Max core file size        0                    0                    bytes     ",
       "Max processes             32                   32                   processes ",

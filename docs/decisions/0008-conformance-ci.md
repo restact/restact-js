@@ -625,6 +625,16 @@ another cause, a pass or a missing line fails the run. The second pass is 19 PAS
 WARN and 7 SKIP; `HTTPV_PASSES` is 19 and `HTTPV_SKIPS` is 7. No black-box check of webhook deliveries runs until the pin
 moves; the core's [delivery tests over HTTP](../../packages/core/test/webhookHttp.suite.ts) cover them.
 
+Amendment line, 2026-12-23 (#706): the pin is unchanged at `v0.1.0-rc.1`. That binary's `OPT/HTTPV-LOCATION` wants a
+relative `Location` refused with `500`, which holds only for a server that does not advertise
+`verb-relative-location`; the core advertises it ([ADR 0011](0011-http-verbs.md)) and answers `303`. restactd's main
+leaves that case out for a server with the token, and no release holds the change. Nathan Byrd ruled on 2026-12-23 that
+the check is an expected FAIL with the cause `a relative reference: status 303 (wanted 500)`, until
+[#761](https://github.com/restact/restact-js/issues/761) moves the pin. The check stops there, so its last two cases, an
+absolute URL under `same-origin` and an empty value, do not run;
+[`httpRules.test.ts`](../../packages/core/test/httpRules.test.ts) covers both. The second pass requires
+`verb-relative-location` and is 18 PASS, 3 FAIL, 0 WARN and 7 SKIP; `HTTPV_PASSES` is 18.
+
 ## Amendment, 2026-12-15: composition under Deno and Bun (#614)
 
 Nathan Byrd's ruling on [#614](https://github.com/restact/restact-js/issues/614) lists composition on the pool over

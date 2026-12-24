@@ -704,6 +704,117 @@ const SIX: SystemLayout = [
   { path: "/lib64", kind: { link: "usr/lib" } },
 ];
 
+// ---- 6c.H08: the fit figures under the uid preset, whose least maxProcesses is 2 (#857) ---------------------------
+
+// taskLimit 32 and the helper's one extra: n processes need (n + 1) x 33 pids.
+const pidsLevel = (room: number) => ({
+  path: "/svc",
+  controllers: ok<true>(true),
+  pidsMax: ok(room),
+  pidsCurrent: ok(0),
+  memoryMax: ok("max" as const),
+  memoryCurrent: ok(MIB),
+  memoryStat: ok({ inactiveFile: 0 }),
+  oomGroup: ok(0 as const),
+});
+// memoryLimitBytes 1 GiB plus 64 MiB a process, plus the 256 MiB queue: n processes need n x 1088 + 256 MiB.
+const TWO_FIT = (2 * 1088 + 256) * MIB;
+const oomAt = (room: number) => ({
+  ...pidsLevel(0),
+  pidsMax: ok("max" as const),
+  memoryMax: ok(room + GIB),
+  memoryCurrent: ok(GIB),
+  oomGroup: ok(1 as const),
+});
+// The range's slots are maxProcesses; the evaluator refuses a range that differs.
+const uidOf = (maxProcesses: number): StaticInput => ({
+  ...withUid({}, goodStatics({ range: { uidBase: 2000, slots: maxProcesses } })),
+  maxProcesses,
+});
+const bwrapOf = (maxProcesses: number): StaticInput =>
+  ({
+    ...INPUT,
+    maxProcesses,
+    preset: {
+      binary: ok("executable"),
+      layout: [
+        { path: "/usr/bin", kind: "dir" },
+        { path: "/usr/lib", kind: "dir" },
+        { path: "/usr/lib64", kind: { link: "lib" } },
+        { path: "/bin", kind: { link: "usr/bin" } },
+        { path: "/lib", kind: { link: "usr/lib" } },
+        { path: "/lib64", kind: { link: "usr/lib" } },
+      ],
+      probe: { ok: true, version: "bubblewrap 0.9.0" },
+    },
+  }) as unknown as StaticInput;
+const oneRefusal = (
+  level: ReturnType<typeof pidsLevel> | ReturnType<typeof oomAt>,
+  input: StaticInput,
+  code: string,
+): Refusal => {
+  const rs = evaluateStatic(host({ cgroup: ok([level]) }), input);
+  assert.deepEqual(codes(rs), [code]);
+  return rs[0] as Refusal;
+};
+// Each code types its own values; the figures are read by name here.
+const figures = (r: Refusal): Record<string, unknown> => r.values as Record<string, unknown>;
+
+test("6c.H08 uid pids: with room for 2 processes and the helper, 2 is offered", () => {
+  const r = oneRefusal(pidsLevel(99), uidOf(9), "cgroup-pids");
+  assert.equal(figures(r).fitMaxProcesses, 2);
+  assert.match(refuse([r]).message, /maxProcesses \(at most 2 fits\)/);
+});
+
+test("6c.H08 uid pids: with room for only 1, no maxProcesses is offered and the task limit that fits is", () => {
+  // One pid short of 2 processes: 3 x 33 = 99.
+  const r = oneRefusal(pidsLevel(98), uidOf(2), "cgroup-pids");
+  assert.equal(figures(r).fitMaxProcesses, undefined);
+  assert.equal(figures(r).fitTaskLimit, 31);
+  const t = refuse([r]).message;
+  assert.doesNotMatch(t, /maxProcesses \(at most/);
+  assert.match(t, /taskLimit \(at most 31 fits\)/);
+  assert.match(t, /raise the pod's or unit's pids limit/);
+});
+
+// Only the uid preset has a least of 2 to protect, so only it stops advising a lower figure there.
+const LOWER_MAX = /failing that, lower maxProcesses\b/;
+
+test("6c.H08 uid pids: the text at maxProcesses 2 does not advise lowering it, and at 3 it does", () => {
+  const atTwo = refuse([oneRefusal(pidsLevel(98), uidOf(2), "cgroup-pids")]).message;
+  assert.match(atTwo, /failing that, lower taskLimit/);
+  assert.doesNotMatch(atTwo, LOWER_MAX);
+  assert.match(refuse([oneRefusal(pidsLevel(99), uidOf(3), "cgroup-pids")]).message, LOWER_MAX);
+});
+
+test("6c.H08 bubblewrap pids: the text at maxProcesses 2 advises lowering it", () => {
+  // 65 pids hold one process of 33 and not two, and bubblewrap may run with one.
+  assert.match(refuse([oneRefusal(pidsLevel(65), bwrapOf(2), "cgroup-pids")]).message, LOWER_MAX);
+});
+
+test("6c.H08 uid memory: with room for 2 processes, 2 is offered", () => {
+  const r = oneRefusal(oomAt(TWO_FIT), uidOf(9), "cgroup-oom-group");
+  assert.equal(figures(r).fitMaxProcesses, 2);
+  assert.match(refuse([r]).message, /maxProcesses \(at most 2 fits\)/);
+});
+
+test("6c.H08 uid memory: one byte short of 2, no maxProcesses is offered and the memory limit that fits is", () => {
+  const r = oneRefusal(oomAt(TWO_FIT - 1), uidOf(2), "cgroup-oom-group");
+  assert.equal(figures(r).fitMaxProcesses, undefined);
+  assert.equal(figures(r).fitMemoryLimitBytes, 1024 * MIB - 1024);
+  const t = refuse([r]).message;
+  assert.doesNotMatch(t, /maxProcesses \(at most/);
+  assert.match(t, /memoryLimitBytes \(at most/);
+});
+
+test("6c.H08 bubblewrap still offers maxProcesses 1, for pids and for memory", () => {
+  // No helper here: 65 pids hold one process of 33 and not two.
+  const pids = oneRefusal(pidsLevel(65), bwrapOf(9), "cgroup-pids");
+  assert.equal(figures(pids).fitMaxProcesses, 1);
+  const mem = oneRefusal(oomAt(TWO_FIT - 1), bwrapOf(2), "cgroup-oom-group");
+  assert.equal(figures(mem).fitMaxProcesses, 1);
+});
+
 test("6c.H02 a bubblewrap preset and no preset give 6b's and 6a's results, and no uid code, on a host with no capability", () => {
   const nonRoot = (o: Partial<StaticReadings> = {}) => host({ status: ok(status(HOST_PID)), ...o });
   assert.deepEqual(evaluateStatic(nonRoot(), INPUT), []);

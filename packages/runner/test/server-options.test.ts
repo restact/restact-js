@@ -2,7 +2,11 @@
 // Texts the plan quotes are pinned exactly; where it names only the class and the option, the test pins those.
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { checkServerOptions, SERVER_LIMITS } from "../src/node/external/options.ts";
+import {
+  checkServerOptions,
+  connectionLimits,
+  SERVER_LIMITS,
+} from "../src/node/external/options.ts";
 import * as processOptions from "../src/process/options.ts";
 
 const PREFIX = "restact: invalid executor server options: ";
@@ -32,6 +36,18 @@ const expectOpt = (o: unknown, cls: "TypeError" | "RangeError", option: RegExp) 
   assert.ok(c.message.startsWith(PREFIX));
 };
 
+type PoolLimits = { readonly maxProcesses: number; readonly maxQueue: number };
+const limitsRefuse = (given: number | undefined, pool: PoolLimits, problem: string) =>
+  assert.throws(
+    () => connectionLimits(given, pool),
+    (e: unknown) => {
+      assert.ok(e instanceof Error, "an Error, got " + String(e));
+      assert.equal(e.message, PREFIX + problem + ".");
+      assert.equal(e.constructor.name, "RangeError");
+      return true;
+    },
+  );
+
 describe("X4a1.00 POOL_DEFAULTS and SERVER_LIMITS", () => {
   test("ADR 0024's pool defaults are exported from process/options", () => {
     assert.deepEqual((processOptions as Record<string, unknown>).POOL_DEFAULTS, {
@@ -53,8 +69,6 @@ describe("X4a1.01 valid options", () => {
   test("a socketPath with defaults", () => {
     const c = checkServerOptions({ socketPath: SOCK });
     assert.deepEqual(c.listen, { k: "unix", path: SOCK });
-    assert.equal(c.maxConnections, 137);
-    assert.equal(c.acceptCap, 274);
     assert.equal(c.maxBufferedBytes, 268_435_456);
     assert.equal(c.trustedLocalUsers, false);
     assert.equal(c.onEvent, undefined);
@@ -73,17 +87,44 @@ describe("X4a1.01 valid options", () => {
     const c = checkServerOptions({ socketPath: SOCK, pool, onEvent });
     assert.equal(c.pool, pool);
     assert.equal(c.onEvent, onEvent);
-    // floor 12, default 76: the floor reads the pool's own values.
-    assert.equal(c.maxConnections, 76);
-    assert.equal(c.acceptCap, 152);
   });
-  test("a pool value that is not a positive safe integer falls back to POOL_DEFAULTS", () => {
-    const c = checkServerOptions({ socketPath: SOCK, pool: { maxProcesses: 0, maxQueue: 1.5 } });
-    assert.equal(c.maxConnections, 137);
+  test("maxConnections not given is absent, and there is no accept cap yet", () => {
+    const c = checkServerOptions({ socketPath: SOCK });
+    assert.equal(Object.hasOwn(c, "maxConnections"), false);
+    assert.equal(Object.hasOwn(c, "acceptCap"), false);
+  });
+  test("the pool's maxProcesses and maxQueue are never read", () => {
+    const reads = { maxProcesses: 0, maxQueue: 0 };
+    const pool = {
+      get maxProcesses() {
+        reads.maxProcesses++;
+        return 4;
+      },
+      get maxQueue() {
+        reads.maxQueue++;
+        return 8;
+      },
+    };
+    checkServerOptions({ socketPath: SOCK, pool, maxConnections: 100 });
+    assert.deepEqual(reads, { maxProcesses: 0, maxQueue: 0 });
+  });
+  test("an unreadable pool.maxProcesses is the pool's to report", () => {
+    const pool = {
+      get maxProcesses(): number {
+        throw new Error("boom");
+      },
+    };
+    assert.equal(checkServerOptions({ socketPath: SOCK, pool }).pool, pool);
+  });
+  test("a maxConnections under every floor is left to connectionLimits", () => {
+    assert.equal(checkServerOptions({ socketPath: SOCK, maxConnections: 1 }).maxConnections, 1);
   });
   test("the edges pass", () => {
     assert.equal(checkServerOptions({ socketPath: SOCK, maxConnections: 73 }).maxConnections, 73);
-    assert.equal(checkServerOptions({ socketPath: SOCK, maxConnections: 4_096 }).acceptCap, 8_192);
+    assert.equal(
+      checkServerOptions({ socketPath: SOCK, maxConnections: 4_096 }).maxConnections,
+      4_096,
+    );
     assert.equal(
       checkServerOptions({ socketPath: SOCK, maxBufferedBytes: 16_777_216 }).maxBufferedBytes,
       16_777_216,
@@ -210,20 +251,6 @@ describe("X4a1.02 pool, maxConnections, maxBufferedBytes, onEvent", () => {
       "pool.onEvent: set the server's onEvent, which receives the pool's events",
     );
   });
-  test("maxConnections below the floor", () => {
-    expectErr(
-      { socketPath: SOCK, maxConnections: 72 },
-      "RangeError",
-      "maxConnections: must be at least maxProcesses + maxQueue (9 + 64 = 73)",
-    );
-  });
-  test("the floor reads the pool's values", () => {
-    expectErr(
-      { socketPath: SOCK, pool: { maxProcesses: 4, maxQueue: 8 }, maxConnections: 11 },
-      "RangeError",
-      "maxConnections: must be at least maxProcesses + maxQueue (4 + 8 = 12)",
-    );
-  });
   test("maxConnections above 4096", () => {
     expectErr(
       { socketPath: SOCK, maxConnections: 4_097 },
@@ -235,36 +262,6 @@ describe("X4a1.02 pool, maxConnections, maxBufferedBytes, onEvent", () => {
     expectOpt({ socketPath: SOCK, maxConnections: "1" }, "TypeError", /maxConnections: /);
     expectOpt({ socketPath: SOCK, maxConnections: 100.5 }, "RangeError", /maxConnections: /);
   });
-  test("R8: a default that passes 4096 is refused, naming the three ways out", () => {
-    expectErr(
-      { socketPath: SOCK, pool: { maxProcesses: 4_000, maxQueue: 64 } },
-      "RangeError",
-      "maxConnections: its default maxProcesses + maxQueue + 64 (4128) passes 4096: set maxConnections, maxProcesses or maxQueue",
-    );
-  });
-  test("R8: an explicit 4096 passes when the floor is 4064", () => {
-    const c = checkServerOptions({
-      socketPath: SOCK,
-      pool: { maxProcesses: 4_000, maxQueue: 64 },
-      maxConnections: 4_096,
-    });
-    assert.equal(c.maxConnections, 4_096);
-    assert.equal(c.acceptCap, 8_192);
-  });
-  test("R8: a floor above 4096 is refused", () => {
-    expectErr(
-      { socketPath: SOCK, pool: { maxProcesses: 4_000, maxQueue: 97 } },
-      "RangeError",
-      "maxConnections: maxProcesses + maxQueue (4097) passes 4096",
-    );
-  });
-  test("R8: an explicit 4096 over a floor of 4097 gets the floor text, not 'at least'", () => {
-    expectErr(
-      { socketPath: SOCK, pool: { maxProcesses: 4_000, maxQueue: 97 }, maxConnections: 4_096 },
-      "RangeError",
-      "maxConnections: maxProcesses + maxQueue (4097) passes 4096",
-    );
-  });
   for (const v of [16_777_215, 2 ** 53]) {
     test("maxBufferedBytes " + String(v), () => {
       expectOpt({ socketPath: SOCK, maxBufferedBytes: v }, "RangeError", /maxBufferedBytes: /);
@@ -275,6 +272,81 @@ describe("X4a1.02 pool, maxConnections, maxBufferedBytes, onEvent", () => {
   });
   test("onEvent not a function", () => {
     expectOpt({ socketPath: SOCK, onEvent: 1 }, "TypeError", /onEvent: /);
+  });
+});
+
+describe("X4a1.05 connectionLimits: the floor, the default and the accept cap", () => {
+  const DEFAULTS = { maxProcesses: 9, maxQueue: 64 };
+  test("the default is floor + 64, the accept cap twice it", () => {
+    assert.deepEqual(connectionLimits(undefined, DEFAULTS), {
+      maxConnections: 137,
+      acceptCap: 274,
+    });
+    assert.deepEqual(connectionLimits(undefined, { maxProcesses: 4, maxQueue: 8 }), {
+      maxConnections: 76,
+      acceptCap: 152,
+    });
+  });
+  test("a given value at the floor passes, one under refuses", () => {
+    assert.deepEqual(connectionLimits(73, DEFAULTS), { maxConnections: 73, acceptCap: 146 });
+    limitsRefuse(
+      72,
+      DEFAULTS,
+      "maxConnections: must be at least maxProcesses + maxQueue (9 + 64 = 73)",
+    );
+    limitsRefuse(
+      11,
+      { maxProcesses: 4, maxQueue: 8 },
+      "maxConnections: must be at least maxProcesses + maxQueue (4 + 8 = 12)",
+    );
+  });
+  test("maxQueue 0 makes the floor maxProcesses", () => {
+    const pool = { maxProcesses: 4, maxQueue: 0 };
+    assert.equal(connectionLimits(undefined, pool).maxConnections, 68);
+    assert.equal(connectionLimits(4, pool).maxConnections, 4);
+    limitsRefuse(3, pool, "maxConnections: must be at least maxProcesses + maxQueue (4 + 0 = 4)");
+  });
+  test("a default of 4096 passes, 4097 refuses and names the three ways out", () => {
+    assert.deepEqual(connectionLimits(undefined, { maxProcesses: 4_000, maxQueue: 32 }), {
+      maxConnections: 4_096,
+      acceptCap: 8_192,
+    });
+    limitsRefuse(
+      undefined,
+      { maxProcesses: 4_000, maxQueue: 33 },
+      "maxConnections: its default maxProcesses + maxQueue + 64 (4097) passes 4096: set maxConnections, maxProcesses or maxQueue",
+    );
+  });
+  test("a floor of 4096 passes with an explicit 4096", () => {
+    assert.deepEqual(connectionLimits(4_096, { maxProcesses: 4_000, maxQueue: 96 }), {
+      maxConnections: 4_096,
+      acceptCap: 8_192,
+    });
+  });
+  test("a floor of 4097 refuses with the floor text, given or not", () => {
+    for (const given of [undefined, 4_096]) {
+      limitsRefuse(
+        given,
+        { maxProcesses: 4_000, maxQueue: 97 },
+        "maxConnections: maxProcesses + maxQueue (4097) passes 4096",
+      );
+    }
+  });
+  test("each pool value is read once", () => {
+    for (const given of [undefined, 100]) {
+      const reads = { maxProcesses: 0, maxQueue: 0 };
+      connectionLimits(given, {
+        get maxProcesses() {
+          reads.maxProcesses++;
+          return 4;
+        },
+        get maxQueue() {
+          reads.maxQueue++;
+          return 8;
+        },
+      });
+      assert.deepEqual(reads, { maxProcesses: 1, maxQueue: 1 });
+    }
   });
 });
 

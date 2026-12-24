@@ -18,8 +18,10 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { integrityDigest, pin } from "../gen/integrity.js";
+import { readSystemLayout } from "../src/node/process/bubblewrap.ts";
 import { bwrapRuntime } from "../src/node/process/bwrapRun.ts";
 import type { RuntimeHelper } from "../src/node/process/helperRuntime.ts";
+import { readHostFacts } from "../src/node/process/host.ts";
 import type { ProofInput } from "../src/node/process/proof.ts";
 import type { Spawned } from "../src/node/process/spawn.ts";
 import type { Helper } from "../src/node/process/uid.ts";
@@ -269,6 +271,46 @@ test("7h.01 an option error rejects with Task 1's TypeError or RangeError, and n
   await assert.rejects(createProcessPool(5), TypeError);
 });
 
+test("7h.01 the uid preset with maxProcesses 1 is refused before anything is read or run", async () => {
+  await load();
+  const options = { ...UID_OPTIONS, maxProcesses: 1 };
+  const h = fakeRuntimeHelper();
+  const r = rig({ proof: proofUid(300_000, 1), helper: async () => h.helper });
+  const reads: string[] = [];
+  const record = (deps: Deps): void => {
+    deps.readHostFacts = () => {
+      reads.push("host");
+      return readHostFacts();
+    };
+    deps.readSystemLayout = () => {
+      reads.push("layout");
+      return readSystemLayout();
+    };
+  };
+  record(r.deps);
+  // A pool that starts anyway is closed, so the failure does not hang the file.
+  await assert.rejects(
+    start(options, r).then((p) => p.close()),
+    (e: Error) => e instanceof RangeError && /maxProcesses: .*uid/.test(e.message),
+  );
+  assert.equal(r.t.proves.length, 0, "prove ran");
+  assert.equal(r.t.helperStarts.length, 0, "the helper started");
+  assert.equal(r.t.factoryInputs.length, 0, "a factory was built");
+  assert.deepEqual(reads, [], "read before the refusal");
+  // The control: with 2 the same rig sees the proof and the host read, so the zeros above mean something.
+  const two = rig({ proof: proofUid(300_000, 2), helper: async () => h.helper });
+  record(two.deps);
+  await withPool({ ...options, maxProcesses: 2 }, two, async () => {});
+  assert.equal(two.t.proves.length, 1);
+  assert.deepEqual(reads, ["host"]);
+  // Only bubblewrap reads the layout; it shows that read is recorded too.
+  reads.length = 0;
+  const bwrap = rig({ proof: proofBwrap() });
+  record(bwrap.deps);
+  await withPool({ launcher: "bubblewrap", memoryLimitBytes: MIN_MEMORY }, bwrap, async () => {});
+  assert.deepEqual(reads, ["host", "layout"]);
+});
+
 test("7h.02 extraReachTargets is refused until X5, after the options and before the proof", async () => {
   await load();
   const text = "restact: extra reach targets need ADR 0042 X5, which is not built";
@@ -329,7 +371,7 @@ test("7h.05 NOT_CONTAINED holds the threat model's residuals within the wire's c
   const text = (k: string) => (nc[k] ?? []).join("\n").toLowerCase();
   assert.match(text("none"), /network/);
   assert.match(text("none"), /environment/);
-  assert.match(text("bubblewrap"), /\/dev\/shm/);
+  assert.match(text("bubblewrap"), /shared memory/);
   assert.match(text("bubblewrap"), /seccomp/);
   assert.match(text("uid"), /network/);
   assert.match(text("uid"), /setpriv/);
@@ -378,14 +420,14 @@ test("7h.05 NOT_CONTAINED carries the corrected residual lines and none of the l
       "An escaped verb can exhaust the host's memory: each process it starts has its own data limit, no task limit applies, and shared memory is not counted.",
     ],
     bubblewrap: [
-      "An escaped verb can exhaust the host's memory: each process has its own data limit, and shared memory and /dev/shm are not counted.",
+      "An escaped verb can exhaust the host's memory: each process has its own data limit, and anonymous and SysV shared memory is not counted.",
       "An escaped verb can load the machine with up to taskLimit processes.",
       "No seccomp filter restricts the child's system calls: a kernel bug is open to an escaped verb.",
       "An escaped verb can read the system directories, Node and the package, read-only.",
     ],
     uid: [
       "A slot can write wherever its uid may outside the package, and what it leaves stays after the call.",
-      "An escaped verb can exhaust the host's memory: shared memory and files in /dev/shm and /tmp are not counted and outlive the kill.",
+      "An escaped verb can exhaust the host's memory: anonymous and SysV shared memory is not counted, and SysV segments, empty files and symbolic links in /dev/shm and /tmp outlive the kill; a long link holds a page of memory.",
       "No seccomp or Landlock filter restricts a slot's system calls: a kernel bug reaches the helper, the host's equal.",
       "If the host loads code from /tmp, an escaped verb can run its code as the host, with the host's uid and capabilities.",
       "While no helper runs, a slot's processes keep the network, CPU and slot past the deadline; maxProcesses such slots leave every call unavailable.",
@@ -404,6 +446,8 @@ test("7h.05 NOT_CONTAINED carries the corrected residual lines and none of the l
     ],
     bubblewrap: [
       "Memory outside RLIMIT_DATA is not capped: shared memory and /dev/shm.",
+      // A child cannot grow a file, so no file is named as memory it can fill.
+      "An escaped verb can exhaust the host's memory: each process has its own data limit, and shared memory and /dev/shm are not counted.",
       "An escaped verb can exhaust the host's memory.",
       "A child may start up to taskLimit processes.",
       "No seccomp filter restricts the child's system calls.",
@@ -412,6 +456,7 @@ test("7h.05 NOT_CONTAINED carries the corrected residual lines and none of the l
     uid: [
       "A slot can write files outside the package where its uid may.",
       "Memory outside RLIMIT_DATA is not capped.",
+      "An escaped verb can exhaust the host's memory: shared memory and files in /dev/shm and /tmp are not counted and outlive the kill.",
       "No seccomp or Landlock filter restricts a slot's system calls.",
       "The host's uid and capabilities are exceeded if the host loads code from /tmp.",
       "While no helper runs, a slot's processes keep the network, CPU and slot past the deadline.",
@@ -1012,6 +1057,53 @@ test("7h.10 the forwarding pool has the X1 members at run time", async () => {
     },
     "forwarding",
   );
+});
+
+test("7h.10a the forwarding pool carries its checked maxProcesses and maxQueue", async () => {
+  for (const [given, maxProcesses, maxQueue] of [
+    [{}, 9, 64],
+    [{ maxProcesses: 3, maxQueue: 5 }, 3, 5],
+    [{ maxProcesses: 1, maxQueue: 0 }, 1, 0],
+  ] as const) {
+    await withPool(
+      { ...NONE, ...given },
+      rig(),
+      async (p) => {
+        assert.equal(p.maxProcesses, maxProcesses);
+        assert.equal(p.maxQueue, maxQueue);
+      },
+      "forwarding",
+    );
+  }
+});
+
+test("7h.10b the two values stay as checked when the option getters change their answers", async () => {
+  const reads = { maxProcesses: 0, maxQueue: 0 };
+  const options = {
+    ...NONE,
+    get maxProcesses() {
+      return reads.maxProcesses++ === 0 ? 3 : 7;
+    },
+    get maxQueue() {
+      return reads.maxQueue++ === 0 ? 0 : 5;
+    },
+  };
+  await withPool(
+    options,
+    rig(),
+    async (p) => {
+      for (let i = 0; i < 2; i++) assert.deepEqual([p.maxProcesses, p.maxQueue], [3, 0]);
+      assert.deepEqual(reads, { maxProcesses: 1, maxQueue: 1 });
+    },
+    "forwarding",
+  );
+});
+
+test("7h.10c the plain pool has neither as an own member", async () => {
+  await withPool(NONE, rig(), async (p) => {
+    assert.equal(Object.hasOwn(p, "maxProcesses"), false);
+    assert.equal(Object.hasOwn(p, "maxQueue"), false);
+  });
 });
 
 // ---- 7h.11: close, with real children ------------------------------------------------------------------------------

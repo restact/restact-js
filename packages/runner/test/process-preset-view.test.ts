@@ -1,5 +1,5 @@
-// What a verb sees in each preset (ADR 0024 slice 8, task 3; the Test matrix's first bubblewrap row and its uid row's
-// /tmp, /dev/shm and IPC). test/fixtures/process/view.mjs is the command that looks, run under the preset's real argv
+// What a verb sees in each preset (ADR 0024 slice 8, tasks 2 and 3; the Test matrix's first bubblewrap row and its uid
+// row's /tmp, /dev/shm and IPC). test/fixtures/process/view.mjs is the command that looks, run under the preset's real argv
 // behind the limit shell, as 6b.C08 runs reporter.sh.
 //
 // Gates: 8.W the real bubblewrap (RESTACT_BWRAP=1); 8.L a real pool (RESTACT_PROOF_LIVE=1 too); 8.K the uid preset
@@ -218,7 +218,7 @@ test("8.W01 bubblewrap: no network but lo, no host file trees, and no process bu
   }
 });
 
-test("8.W02 bubblewrap: the file system is read-only, and /dev/shm does not outlive its sandbox", {
+test("8.W02 bubblewrap: the file system is read-only, /dev/shm included", {
   skip: WSKIP,
   timeout: 30_000,
 }, async () => {
@@ -230,13 +230,41 @@ test("8.W02 bubblewrap: the file system is read-only, and /dev/shm does not outl
     const first = await inSandbox({ mode: "write", name, directories });
     // EROFS and not EACCES: the mount refuses, whatever the file's mode says.
     assert.deepEqual(first.opens, Object.fromEntries(directories.map((d) => [d, "EROFS"])));
-    assert.equal(first.shm, "x", "the file is there in the sandbox that made it");
+    // A file there is memory that no limit counts.
+    assert.equal(first.left, "EROFS", "a file in /dev/shm");
+    assert.equal(first.shm, "ENOENT", "nothing is there in the sandbox that tried");
     assert.equal(existsSync(`/dev/shm/${name}`), false, "the host does not see it");
     const second = await inSandbox({ mode: "check", name });
     assert.equal(second.shm, "ENOENT", "the next sandbox does not see it");
   } finally {
     // Only if isolation broke: this run's own random name.
     rmSync(`/dev/shm/${name}`, { force: true });
+  }
+});
+
+test("8.W04 bubblewrap: nothing can be made in /dev or /dev/shm, and the devices still work", {
+  skip: WSKIP,
+  timeout: 30_000,
+}, async () => {
+  const name = unique();
+  const made = [name, ...["file", "empty", "link"].map((kind) => `${name}-${kind}`)].map(
+    (n) => `/dev/shm/${n}`,
+  );
+  try {
+    const seen = await inSandbox({ mode: "devices", name });
+    assert.deepEqual(seen, {
+      // A byte, an inode with no byte, and a link: each takes memory that no limit counts.
+      shmFile: "EROFS",
+      shmEmpty: "EROFS",
+      shmLink: "EROFS",
+      devFile: "EROFS",
+      // The controls: a read-only /dev leaves its devices usable.
+      nullWritten: 1,
+      urandomRead: 8,
+    });
+  } finally {
+    // Only if isolation broke: this run's own random names.
+    for (const p of made) rmSync(p, { force: true });
   }
 });
 
@@ -365,7 +393,7 @@ async function lookFrom(
   }
 }
 
-test("8.K01 uid: a slot reads another's /dev/shm file, SysV segment and the host's loopback", {
+test("8.K01 uid: a slot reads another's empty /dev/shm file, SysV segment and the host's loopback", {
   skip: UID,
   timeout: 60_000,
 }, async () => {
@@ -390,9 +418,11 @@ test("8.K01 uid: a slot reads another's /dev/shm file, SysV segment and the host
     assert.ok(Number.isInteger(shmid), `ipcmk named its segment: ${JSON.stringify(holder.seen)}`);
     const peek = { mode: "peek", name, loopbackPort: loopback.port };
 
+    assert.equal(holder.seen.left, "EFBIG", "slot 0's byte");
+
     // These pin limits of the preset that the guide states, not protections.
     const during = await lookFrom(1, helper.pid, peek);
-    assert.equal(during.shm, "x", "slot 1 reads slot 0's file");
+    assert.equal(during.shm, "", "slot 1 reads slot 0's file, which holds no byte");
     assert.equal(during.loopback, "connected", "slot 1 reaches the host's loopback");
     assert.ok(during.segments.includes(shmid), "slot 1 lists slot 0's segment");
     await until(
@@ -406,7 +436,7 @@ test("8.K01 uid: a slot reads another's /dev/shm file, SysV segment and the host
     assert.equal(await holder.exited, "SIGKILL");
     await until(noneOf(base, 1), 2_000, "slot 0's uid to be free");
     const after = await lookFrom(1, helper.pid, peek);
-    assert.equal(after.shm, "x", "the file outlives its slot");
+    assert.equal(after.shm, "", "the file outlives its slot");
     assert.ok(after.segments.includes(shmid), "the segment outlives its slot");
     passed = true;
   } finally {
@@ -433,6 +463,23 @@ test("8.K01 uid: a slot reads another's /dev/shm file, SysV segment and the host
         console.error(why);
       }
     }
+  }
+});
+
+test("8.K03 uid: a slot makes an empty file in /dev/shm and cannot write a byte to it", {
+  skip: UID,
+  timeout: 60_000,
+}, async () => {
+  const host = await hostFacts();
+  const name = unique();
+  try {
+    // No helper runs: the host's pid stands in, which a slot can no more signal.
+    const seen = await lookFrom(0, host.pid, { mode: "grow", name });
+    assert.deepEqual(seen, { left: "EFBIG", size: 0 });
+  } finally {
+    const hostUid = process.getuid?.();
+    const gone = await lookFrom(0, host.pid, { mode: "remove", name, hostUid });
+    assert.equal(gone.shm, "ENOENT");
   }
 });
 

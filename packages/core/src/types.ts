@@ -522,7 +522,8 @@ export type SecretsOptions = { mounts: readonly string[]; backend: SecretsBacken
 export type CoreOptions<H = unknown> = {
   // The prefix the server is mounted at, as the core receives it: empty, or `/segment`s. Routes requests, discovery and /mcp.
   basePath: string;
-  // The prefix clients use, for every URI reference the core writes (today the Content-Location of a verb property and the uri of an MCP binary resource).
+  // The prefix clients use, for every URI reference the core writes (today the Content-Location of a verb property, the uri of an MCP binary resource
+  // and the resolved form of an HTTP verb's relative Location).
   // Same grammar as basePath; defaults to basePath. Set it when a proxy strips the prefix before the request arrives.
   // Configuration only, never read from a request header field.
   publicBasePath?: string;

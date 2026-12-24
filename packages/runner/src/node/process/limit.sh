@@ -484,6 +484,7 @@ bad_d=0
 bad_t=0
 bad_c=0
 bad_s=0
+bad_f=0
 bad_u=0
 # ulimit -d is in dash, bash and busybox; POSIX sh has no ulimit option for the data segment.
 # shellcheck disable=SC3045
@@ -509,6 +510,11 @@ ulimit -s 8192 2>/dev/null || {
   refuse shell-ulimit limit=stack value=8192
   bad_s=1
 }
+# No file may grow, memfds included, since their memory is not under -d. After the reach test's opens.
+ulimit -f 0 2>/dev/null || {
+  refuse shell-ulimit limit=file-size value=0
+  bad_f=1
+}
 if [ "$tasks" != - ]; then
   # ulimit -u (bash, busybox) or -p (dash) is the process limit; POSIX sh has neither.
   # shellcheck disable=SC3045
@@ -530,6 +536,8 @@ t_soft=-
 t_hard=-
 s_soft=-
 s_hard=-
+f_soft=-
+f_hard=-
 while read -r l1 l2 l3 l4 l5 l6 _; do
   case "$l1 $l2 $l3" in
     "Max data size")
@@ -547,6 +555,10 @@ while read -r l1 l2 l3 l4 l5 l6 _; do
     "Max stack size")
       s_soft=$l4
       s_hard=$l5
+      ;;
+    "Max file size")
+      f_soft=$l4
+      f_hard=$l5
       ;;
     "Max processes "*)
       t_soft=$l3
@@ -571,6 +583,7 @@ fi
 [ "$bad_t" = 1 ] || chk_limit cpu 300 "$c_soft" "$c_hard"
 [ "$bad_c" = 1 ] || chk_limit core 0 "$k_soft" "$k_hard"
 [ "$bad_s" = 1 ] || chk_limit stack 8388608 "$s_soft" "$s_hard"
+[ "$bad_f" = 1 ] || chk_limit file-size 0 "$f_soft" "$f_hard"
 if [ "$tasks" != - ] && [ "$bad_u" = 0 ]; then
   chk_limit tasks "$tasks" "$t_soft" "$t_hard"
 fi

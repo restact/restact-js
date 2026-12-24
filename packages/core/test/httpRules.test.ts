@@ -35,6 +35,8 @@ const refused = <T>(c: Checked<T>, never?: string): string => {
 const fn: Ctx = { kind: "function", grant: "none", origins: [] };
 const act: Ctx = { kind: "action", grant: "none", origins: [] };
 const LISTED = ["https://partner.example"];
+// The request URL of the form 3 vectors; form 1 and 2 results do not depend on it.
+const AT = "/restact/act/orders:place";
 const GRANTS: Grant[] = ["none", "same-origin", "listed-origins"];
 
 describe("status baseline (H§http-status, l.422-428)", () => {
@@ -120,62 +122,67 @@ describe("Location (H§http-location, l.491-547)", () => {
     "/\n/evil.example/",
     "https:evil.example",
     "javascript:alert(1)",
-    "evil.example/x",
     "/a b",
     "/a\u0000b",
   ];
   for (const g of GRANTS) {
     t(`accepts /a/b and /a/b?c=d#e under ${g} with a 201 (l.526-527)`, () => {
-      const o = { grant: g, origins: LISTED, status: 201 };
+      const o = { grant: g, origins: LISTED, status: 201, base: AT };
       assert.equal(ok(checkLocation("/a/b", o)), "/a/b");
       assert.equal(ok(checkLocation("/a/b?c=d#e", o)), "/a/b?c=d#e");
     });
     for (const v of refusedAny) {
       t(`refuses ${JSON.stringify(v)} under ${g} (l.528-537)`, () => {
-        refused(checkLocation(v, { grant: g, origins: LISTED, status: 201 }), v);
+        refused(checkLocation(v, { grant: g, origins: LISTED, status: 201, base: AT }), v);
       });
     }
   }
 
   t("sends /a/./b as /a/b, the checked form (l.512-515)", () => {
     assert.equal(
-      ok(checkLocation("/a/./b", { grant: "same-origin", origins: [], status: 302 })),
+      ok(checkLocation("/a/./b", { grant: "same-origin", origins: [], status: 302, base: AT })),
       "/a/b",
     );
   });
   t("refuses /a/../..//x after resolution, since its path begins with // (l.508-511)", () => {
-    refused(checkLocation("/a/../..//x", { grant: "same-origin", origins: [], status: 302 }));
+    refused(
+      checkLocation("/a/../..//x", { grant: "same-origin", origins: [], status: 302, base: AT }),
+    );
   });
 
   t("form 2 needs listed-origins and a listed origin (l.538-541)", () => {
     const u = "https://partner.example/cb";
-    refused(checkLocation(u, { grant: "same-origin", origins: LISTED, status: 302 }));
-    refused(checkLocation(u, { grant: "none", origins: LISTED, status: 201 }));
+    refused(checkLocation(u, { grant: "same-origin", origins: LISTED, status: 302, base: AT }));
+    refused(checkLocation(u, { grant: "none", origins: LISTED, status: 201, base: AT }));
     assert.equal(
-      ok(checkLocation(u, { grant: "listed-origins", origins: LISTED, status: 302 })),
+      ok(checkLocation(u, { grant: "listed-origins", origins: LISTED, status: 302, base: AT })),
       u,
     );
     assert.equal(
-      ok(checkLocation(u, { grant: "listed-origins", origins: LISTED, status: 201 })),
+      ok(checkLocation(u, { grant: "listed-origins", origins: LISTED, status: 201, base: AT })),
       u,
     );
-    refused(checkLocation(u, { grant: "listed-origins", origins: [], status: 302 }), "partner");
+    refused(
+      checkLocation(u, { grant: "listed-origins", origins: [], status: 302, base: AT }),
+      "partner",
+    );
     refused(
       checkLocation("https://other.example/cb", {
         grant: "listed-origins",
         origins: LISTED,
         status: 302,
+        base: AT,
       }),
     );
   });
   t("refuses userinfo and a backslash in a listed URL (l.542-543)", () => {
-    const o = { grant: "listed-origins" as const, origins: LISTED, status: 302 };
+    const o = { grant: "listed-origins" as const, origins: LISTED, status: 302, base: AT };
     refused(checkLocation("https://user@partner.example/cb", o));
     refused(checkLocation("https://partner.example\\@evil.example/cb", o));
     refused(checkLocation("http://partner.example/cb", o));
   });
   t("a listed URL takes the same text rules as form 1 after the authority (l.509-513)", () => {
-    const o = { grant: "listed-origins" as const, origins: LISTED, status: 302 };
+    const o = { grant: "listed-origins" as const, origins: LISTED, status: 302, base: AT };
     refused(checkLocation('https://partner.example/a"b', o));
     refused(checkLocation("https://partner.example/a?b c", o));
     refused(checkLocation("https://partner.example/a#b[", o));
@@ -190,17 +197,118 @@ describe("Location (H§http-location, l.491-547)", () => {
     () => {
       for (const s of [302, 303]) {
         assert.equal(
-          ok(checkLocation("/x", { grant: "same-origin", origins: [], status: s })),
+          ok(checkLocation("/x", { grant: "same-origin", origins: [], status: s, base: AT })),
           "/x",
         );
       }
     },
   );
   t("2048 bytes pass and 2049 are refused (l.495-496)", () => {
-    const o = { grant: "same-origin" as const, origins: [], status: 302 };
+    const o = { grant: "same-origin" as const, origins: [], status: 302, base: AT };
     const at = `/${"a".repeat(2047)}`;
     assert.equal(ok(checkLocation(at, o)), at);
     refused(checkLocation(`${at}a`, o), "aaaa");
+  });
+});
+
+// H§http-location form 3: a relative reference, resolved against the request's path and query.
+describe("Location, a relative reference (H§http-location form 3)", () => {
+  const at = (grant: Grant, status: number, base = AT) => ({
+    grant,
+    origins: LISTED,
+    status,
+    base,
+  });
+  const to = (v: string, base = AT) => ok(checkLocation(v, at("none", 201, base)));
+  const no = (v: string, base = AT) => refused(checkLocation(v, at("none", 201, base)));
+
+  const accepted: [string, string][] = [
+    ["orders/17", "/restact/act/orders/17"],
+    ["17?x=1#y", "/restact/act/17?x=1#y"],
+    ["./orders:view", "/restact/act/orders:view"],
+    ["evil.example/x", "/restact/act/evil.example/x"],
+    ["../../x", "/x"],
+    ["..//evil.example/", "/restact//evil.example/"],
+  ];
+  for (const [v, sent] of accepted) {
+    for (const g of GRANTS) {
+      t(`sends ${JSON.stringify(v)} as ${sent} on a 201 under ${g}`, () => {
+        assert.equal(ok(checkLocation(v, at(g, 201))), sent);
+      });
+    }
+    for (const s of [302, 303]) {
+      t(`${s} of ${JSON.stringify(v)} is sent with a redirect grant and refused under none`, () => {
+        for (const g of ["same-origin", "listed-origins"] as const) {
+          assert.equal(ok(checkLocation(v, at(g, s))), sent);
+        }
+        refused(checkLocation(v, at("none", s)), v);
+      });
+    }
+  }
+
+  for (const v of [
+    "orders:view",
+    "../..//evil.example/",
+    ".\\evil.example/",
+    "%2F%2Fevil.example/",
+  ]) {
+    for (const g of GRANTS) {
+      t(`refuses ${JSON.stringify(v)} under ${g}`, () => {
+        refused(checkLocation(v, at(g, 201)), v);
+      });
+    }
+  }
+  for (const g of GRANTS) {
+    t(`says under ${g} that a reference with ":" in its first segment begins with "./"`, () => {
+      for (const s of g === "none" ? [201] : [201, 302, 303]) {
+        assert.ok(refused(checkLocation("orders:view", at(g, s)), "orders:view").includes('"./'));
+      }
+    });
+  }
+  t("still says that an absolute URL needs listed-origins", () => {
+    for (const g of ["none", "same-origin"] as const) {
+      assert.match(
+        refused(checkLocation("https://partner.example/cb", at(g, 201))),
+        /listed-origins/,
+      );
+    }
+  });
+
+  t("refuses the empty value", () => {
+    no("");
+  });
+  t("an empty path keeps the base's path, and its query unless one is given", () => {
+    assert.equal(to("#y", `${AT}?x=1`), `${AT}?x=1#y`);
+    assert.equal(to("?x=1#y", `${AT}?old=2`), `${AT}?x=1#y`);
+  });
+  t('accepts ":" in a later segment, in the query and as %3A', () => {
+    assert.equal(to("a/b:c"), "/restact/act/a/b:c");
+    assert.equal(to("a?t=1:2"), "/restact/act/a?t=1:2");
+    assert.equal(to("a%3Ab"), "/restact/act/a%3Ab");
+  });
+  for (const v of ['a"b', "a[b", "a%zz", "a b", "a\tb", "café", "a%5cb", "?a#b#c"]) {
+    t(`refuses ${JSON.stringify(v)}, outside relative-ref or its text rules`, () => {
+      no(v);
+    });
+  }
+  t('with no prefix, ".." stops at the root and a "//" result is refused', () => {
+    const base = "/act/orders:place";
+    assert.equal(to("../../x", base), "/x");
+    no("../..//evil.example/", base);
+    no("..//evil.example/", base);
+  });
+  t('refuses more ".." than the base has segments followed by //', () => {
+    no("../../../../../..//evil.example/");
+  });
+  t("counts 2048 bytes on the value, not on the longer result", () => {
+    const v = "a".repeat(2048);
+    assert.equal(to(v), `/restact/act/${v}`);
+    no(`${v}a`);
+  });
+  t("checks the text of the value only, not a backslash or %2F the base carries", () => {
+    for (const base of [`${AT}?x=\\`, `${AT}?x=%2F`, "/pub%2Fx/act/orders:place"]) {
+      assert.equal(to("#y", base), `${base}#y`);
+    }
   });
 });
 

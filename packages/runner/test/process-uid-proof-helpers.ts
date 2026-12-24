@@ -293,6 +293,9 @@ export type Drive = {
   // counts the calls with this exact (lo, hi) from 1. The default holds nothing, except that step 5's orphan (the sleep the
   // reap shell leaves) is held by the slot's id from the shell's spawn until the helper's kill of that slot.
   holders?: (q: { lo: number; hi: number; n: number }) => readonly number[] | undefined;
+  // A scripted /proc under the proof's own holders and status, in place of the fakes above (holders, status and
+  // holdersCalls are then unused), so a test does not depend on what the io's holders returns.
+  proc?: { pids: readonly number[]; status: (pid: number) => string };
   // What the proof's status(pid) and startTime(pid) read; the default knows the fake canary (FAKE_NODE_PID) as a process
   // of its slot's id with no capability, and every other pid is gone (ENOENT).
   status?: (pid: number) => Status | undefined;
@@ -454,6 +457,11 @@ export async function driveProve(d: Drive = {}): Promise<Driven> {
     delete own["readSetprivBinary"];
     delete own["readSetprivChain"];
   }
+  if (d.proc !== undefined) {
+    const own = io as Record<string, unknown>;
+    delete own["holders"];
+    delete own["status"];
+  }
   stub = stubSpawn({
     log,
     ...(d.canary === true ? { hello: { pin: host.pin, integrity: host.integrity } } : {}),
@@ -470,6 +478,13 @@ export async function driveProve(d: Drive = {}): Promise<Driven> {
   const guards = (Object.keys(originals) as (keyof typeof originals)[]).map((name) =>
     mock.method(fs, name, (...a: unknown[]) => {
       const p = a[0];
+      if (d.proc !== undefined && name === "readdirSync" && p === "/proc") {
+        return d.proc.pids.map(String);
+      }
+      const scripted = /^\/proc\/([0-9]+)\/status$/.exec(String(p))?.[1];
+      if (name === "readFileSync" && d.proc?.pids.includes(Number(scripted)) === true) {
+        return d.proc.status(Number(scripted));
+      }
       // The host reads the canary's limits table itself (mode 0444, no io member); the fake canary's pid has none.
       if (p === "/proc/" + String(FAKE_NODE_PID) + "/limits") {
         throw Object.assign(new Error("restact-test: no such process"), { code: "ENOENT" });

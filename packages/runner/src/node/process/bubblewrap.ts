@@ -221,6 +221,18 @@ export function makeProbeIo(
         });
         // Node leaves both streams undefined when the spawn got no descriptors; the queued 'error' settles the run.
         if (!child.stdout || !child.stderr) return;
+        // An unlistened stream 'error' would be the host's crash. The output is lost, so the run fails; a child still
+        // running is killed and no longer waited for.
+        const broken = (e: Error): void => {
+          // After the deadline's kill, 'exit' or the grace settles the run as timed out.
+          if (done || timedOut) return;
+          stop();
+          child.kill("SIGKILL");
+          child.unref();
+          reject(e);
+        };
+        child.stdout.on("error", broken);
+        child.stderr.on("error", broken);
         const keep = (into: Buffer[]) => {
           let n = 0;
           return (c: Buffer) => {
@@ -245,7 +257,8 @@ export function makeProbeIo(
             stderr: Buffer.concat(err).toString("utf8"),
           });
         };
-        timer = setTimeout(() => {
+        const expire = (): void => {
+          if (done || exit !== undefined) return;
           timedOut = true;
           child.kill("SIGKILL");
           // A child that does not exit after the kill must not hold this run, or the host's exit, open.
@@ -253,7 +266,10 @@ export function makeProbeIo(
             child.unref();
             finish();
           }, graceMs);
-        }, limits.timeoutMs);
+        };
+        // The immediate runs after the loop's next poll, so an 'exit' that is pending when a held loop wakes is seen
+        // before the kill.
+        timer = setTimeout(() => setImmediate(expire), limits.timeoutMs);
         // The process is reaped at 'exit', so the deadline no longer applies; the pipes get until 'close' or the drain.
         // The kill grace keeps running, as the outer bound.
         child.on("exit", (status, signal) => {

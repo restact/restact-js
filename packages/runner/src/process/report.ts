@@ -20,7 +20,7 @@ export const NOT_CONTAINED: Readonly<Record<"bubblewrap" | "uid" | "none", reado
       "No wrapper confines the child: only the limit shell's rlimits apply.",
     ]),
     bubblewrap: Object.freeze([
-      "An escaped verb can exhaust the host's memory: each process has its own data limit, and shared memory and /dev/shm are not counted.",
+      "An escaped verb can exhaust the host's memory: each process has its own data limit, and anonymous and SysV shared memory is not counted.",
       "An escaped verb can load the machine with up to taskLimit processes.",
       "No seccomp filter restricts the child's system calls: a kernel bug is open to an escaped verb.",
       "An escaped verb can read the system directories, Node and the package, read-only.",
@@ -29,7 +29,7 @@ export const NOT_CONTAINED: Readonly<Record<"bubblewrap" | "uid" | "none", reado
     uid: Object.freeze([
       "The host's network is open to a slot.",
       "A slot can write wherever its uid may outside the package, and what it leaves stays after the call.",
-      "An escaped verb can exhaust the host's memory: shared memory and files in /dev/shm and /tmp are not counted and outlive the kill.",
+      "An escaped verb can exhaust the host's memory: anonymous and SysV shared memory is not counted, and SysV segments, empty files and symbolic links in /dev/shm and /tmp outlive the kill; a long link holds a page of memory.",
       "No seccomp or Landlock filter restricts a slot's system calls: a kernel bug reaches the helper, the host's equal.",
       "If the host loads code from /tmp, an escaped verb can run its code as the host, with the host's uid and capabilities.",
       "While no helper runs, a slot's processes keep the network, CPU and slot past the deadline; maxProcesses such slots leave every call unavailable.",

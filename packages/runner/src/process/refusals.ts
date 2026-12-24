@@ -3,7 +3,7 @@
 // goes through escapeAndCut and can never add a line that reads like Fix:, Opt-out: or Docs:.
 import { escapeAndCut } from "../stubs.ts";
 import { COST_BASE } from "./cost.ts";
-import { MIB } from "./options.ts";
+import { MIB, UID_MIN_PROCESSES } from "./options.ts";
 import { SETPRIV, SETPRIV_BIN } from "./uid.ts";
 
 export const DOCS_PAGE = "docs/process-executor.md";
@@ -280,10 +280,10 @@ const WRITE_FIX =
   "make Node and the package read-only to the child, by every name it can reach: the bubblewrap preset binds both read-only; " +
   "in the uid preset, use files the slot uid neither owns nor can write";
 const ULIMIT_FIX =
-  "use a /bin/sh whose ulimit sets -d, -t, -c, -s, and -u or -p as dash, bash and busybox ash do; if the host's hard limit is below the value, " +
+  "use a /bin/sh whose ulimit sets -d, -t, -c, -s, and -u or -p as dash, bash and busybox ash do, and -f; if the host's hard limit is below the value, " +
   "raise the hard limit where the host starts (`LimitDATA=`, `LimitCPU=`, `LimitNPROC=`, `LimitSTACK=`, `--ulimit`)";
 const SHELL_LIMITS_FIX =
-  "use a /bin/sh whose ulimit sets -d in KiB, -t in seconds, -c, -s in KiB, and -u or -p as dash, bash and busybox ash do";
+  "use a /bin/sh whose ulimit sets -d in KiB, -t in seconds, -c, -s in KiB, -f, and -u or -p as dash, bash and busybox ash do";
 const PROOF_LIMITS_FIX =
   "use a launcher that leaves the shell's limits in force, the stack limit included: nothing may change the child's limits after the shell has read them back";
 const PROOF_MEMORY_START_FIX =
@@ -408,9 +408,12 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       " + 1) needs " +
       val(v, "needed"),
     fix: (v) =>
-      "raise the pod's or unit's pids limit (`--pids-limit`, `TasksMax=`); failing that, lower maxProcesses" +
-      fit(v, "fitMaxProcesses", "at most") +
-      " or taskLimit" +
+      "raise the pod's or unit's pids limit (`--pids-limit`, `TasksMax=`); failing that, lower " +
+      // The helper is the uid preset's, so maxProcesses is at its least here.
+      (Object.hasOwn(v, "helper") && yes(v, "helper") && Number(v.maxProcesses) <= UID_MIN_PROCESSES
+        ? ""
+        : "maxProcesses" + fit(v, "fitMaxProcesses", "at most") + " or ") +
+      "taskLimit" +
       fit(v, "fitTaskLimit", "at most"),
     optOut: "launcher",
   },

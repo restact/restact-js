@@ -378,7 +378,7 @@
       "value": 393216
     },
     "raw": "restact-limit/1 refuse shell-ulimit limit=data value=393216",
-    "text": "restact: the process pool did not start (shell-ulimit).\nCause: the limit shell could not set the \"data\" limit to 393216.\nFix: use a /bin/sh whose ulimit sets -d, -t, -c, -s, and -u or -p as dash, bash and busybox ash do; if the host's hard limit is below the value, raise the hard limit where the host starts (`LimitDATA=`, `LimitCPU=`, `LimitNPROC=`, `LimitSTACK=`, `--ulimit`).\nOpt-out: none clears this.\nDocs: docs/process-executor.md#shell-ulimit\nRaw: \"restact-limit/1 refuse shell-ulimit limit=data value=393216\""
+    "text": "restact: the process pool did not start (shell-ulimit).\nCause: the limit shell could not set the \"data\" limit to 393216.\nFix: use a /bin/sh whose ulimit sets -d, -t, -c, -s, and -u or -p as dash, bash and busybox ash do, and -f; if the host's hard limit is below the value, raise the hard limit where the host starts (`LimitDATA=`, `LimitCPU=`, `LimitNPROC=`, `LimitSTACK=`, `--ulimit`).\nOpt-out: none clears this.\nDocs: docs/process-executor.md#shell-ulimit\nRaw: \"restact-limit/1 refuse shell-ulimit limit=data value=393216\""
   },
   "shell-limits": {
     "values": {
@@ -388,7 +388,7 @@
       "hard": 120
     },
     "raw": "restact-limit/1 refuse shell-limits limit=cpu want=300 soft=60 hard=120",
-    "text": "restact: the process pool did not start (shell-limits).\nCause: the limit shell's /proc/self/limits shows \"cpu\" at soft 60 and hard 120, where 300 was set.\nFix: use a /bin/sh whose ulimit sets -d in KiB, -t in seconds, -c, -s in KiB, and -u or -p as dash, bash and busybox ash do.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#shell-limits\nRaw: \"restact-limit/1 refuse shell-limits limit=cpu want=300 soft=60 hard=120\""
+    "text": "restact: the process pool did not start (shell-limits).\nCause: the limit shell's /proc/self/limits shows \"cpu\" at soft 60 and hard 120, where 300 was set.\nFix: use a /bin/sh whose ulimit sets -d in KiB, -t in seconds, -c, -s in KiB, -f, and -u or -p as dash, bash and busybox ash do.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#shell-limits\nRaw: \"restact-limit/1 refuse shell-limits limit=cpu want=300 soft=60 hard=120\""
   },
   "shell-cd": {
     "values": {},

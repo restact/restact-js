@@ -1,8 +1,8 @@
 // The executor server's options (ADR 0042 section 10). Read as process/options.ts reads them: own data properties
 // only, each once, so a getter, a prototype or a Proxy trap cannot change an answer between the check and the use.
-// The unsafe shape, loopback, refuses unless the operator names the opt-out.
+// The unsafe shape, loopback, refuses unless the operator names the opt-out. The connection limits are a second step:
+// their floor is the started pool's, so checkServerOptions never reads maxProcesses or maxQueue from the pool option.
 import type { ExecutorEvent } from "../../events.ts";
-import { POOL_DEFAULTS } from "../../process/options.ts";
 
 export const SERVER_LIMITS = {
   slack: 64,
@@ -27,8 +27,7 @@ export type CheckedServerOptions = Readonly<{
   listen: Listen;
   trustedLocalUsers: boolean;
   pool: object;
-  maxConnections: number;
-  acceptCap: number;
+  maxConnections?: number;
   maxBufferedBytes: number;
   onEvent?: (e: ExecutorEvent) => unknown;
 }>;
@@ -47,11 +46,11 @@ const ORDER = [
 ];
 
 const isObject = (v: unknown): v is object => typeof v === "object" && v !== null;
-const positive = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) > 0;
+const invalid = (text: string): string => "restact: invalid executor server options: " + text + ".";
 
 export function checkServerOptions(o: unknown): CheckedServerOptions {
   if (!isObject(o)) {
-    throw new TypeError("restact: invalid executor server options: the options must be an object.");
+    throw new TypeError(invalid("the options must be an object"));
   }
   const problems: Problem[] = [];
   const bad = (option: string, kind: Problem["kind"], message: string): void => {
@@ -134,8 +133,6 @@ export function checkServerOptions(o: unknown): CheckedServerOptions {
   }
 
   let pool: object = {};
-  let floorP: number = POOL_DEFAULTS.maxProcesses;
-  let floorQ: number = POOL_DEFAULTS.maxQueue;
   if (poolRaw !== ABSENT) {
     if (!isObject(poolRaw)) {
       bad("pool", "type", "must be an object");
@@ -147,45 +144,17 @@ export function checkServerOptions(o: unknown): CheckedServerOptions {
       if (readFrom(poolRaw, "onEvent", "pool") !== ABSENT) {
         bad("pool.onEvent", "type", "set the server's onEvent, which receives the pool's events");
       }
-      const p = readFrom(poolRaw, "maxProcesses", "pool");
-      const q = readFrom(poolRaw, "maxQueue", "pool");
-      if (positive(p)) floorP = p;
-      if (positive(q)) floorQ = q;
     }
   }
-  const floor = floorP + floorQ;
-  const { maxConnections: cap, slack } = SERVER_LIMITS;
 
-  let maxConnections = floor + slack;
-  if (connRaw !== ABSENT && typeof connRaw !== "number") {
-    bad("maxConnections", "type", "must be a number");
-  } else if (connRaw !== ABSENT && !Number.isInteger(connRaw)) {
-    bad("maxConnections", "range", "must be an integer");
-  } else if (floor > cap) {
-    bad("maxConnections", "range", "maxProcesses + maxQueue (" + floor + ") passes " + cap);
-  } else if (connRaw === ABSENT) {
-    if (floor + slack > cap) {
-      bad(
-        "maxConnections",
-        "range",
-        "its default maxProcesses + maxQueue + " +
-          slack +
-          " (" +
-          (floor + slack) +
-          ") passes " +
-          cap +
-          ": set maxConnections, maxProcesses or maxQueue",
-      );
-    }
-  } else if (connRaw < floor) {
-    bad(
-      "maxConnections",
-      "range",
-      "must be at least maxProcesses + maxQueue (" + floorP + " + " + floorQ + " = " + floor + ")",
-    );
-  } else if (connRaw > cap) {
-    bad("maxConnections", "range", "must be at most " + cap);
-  } else maxConnections = connRaw;
+  let maxConnections: number | undefined;
+  if (connRaw !== ABSENT) {
+    const { maxConnections: cap } = SERVER_LIMITS;
+    if (typeof connRaw !== "number") bad("maxConnections", "type", "must be a number");
+    else if (!Number.isInteger(connRaw)) bad("maxConnections", "range", "must be an integer");
+    else if (connRaw > cap) bad("maxConnections", "range", "must be at most " + cap);
+    else maxConnections = connRaw;
+  }
 
   let maxBufferedBytes: number = SERVER_LIMITS.defaultBufferedBytes;
   if (bufRaw !== ABSENT) {
@@ -217,19 +186,54 @@ export function checkServerOptions(o: unknown): CheckedServerOptions {
   if (problems.length > 0 || listen === undefined) {
     const rank = (p: Problem): number => ORDER.indexOf(p.option.split(".")[0] ?? "");
     const sorted = [...problems].sort((a, b) => rank(a) - rank(b));
-    const text =
-      "restact: invalid executor server options: " +
-      sorted.map((p) => p.option + ": " + p.message).join("; ") +
-      ".";
+    const text = invalid(sorted.map((p) => p.option + ": " + p.message).join("; "));
     throw sorted.some((p) => p.kind === "type") ? new TypeError(text) : new RangeError(text);
   }
   return Object.freeze({
     listen,
     trustedLocalUsers: trusted,
     pool,
-    maxConnections,
-    acceptCap: 2 * maxConnections,
+    ...(maxConnections === undefined ? {} : { maxConnections }),
     maxBufferedBytes,
     ...(onEvent === undefined ? {} : { onEvent }),
   });
+}
+
+// The connection floor is what the pool can hold at once, running and queued. It comes from the started pool, so no
+// second read of the caller's pool options can give a different floor.
+export function connectionLimits(
+  given: number | undefined,
+  pool: { readonly maxProcesses: number; readonly maxQueue: number },
+): Readonly<{ maxConnections: number; acceptCap: number }> {
+  const { maxProcesses, maxQueue } = pool;
+  const floor = maxProcesses + maxQueue;
+  const { maxConnections: cap, slack } = SERVER_LIMITS;
+  const refuse = (problem: string): never => {
+    throw new RangeError(invalid("maxConnections: " + problem));
+  };
+  if (floor > cap) refuse("maxProcesses + maxQueue (" + floor + ") passes " + cap);
+  const maxConnections = given ?? floor + slack;
+  if (given === undefined && maxConnections > cap) {
+    refuse(
+      "its default maxProcesses + maxQueue + " +
+        slack +
+        " (" +
+        maxConnections +
+        ") passes " +
+        cap +
+        ": set maxConnections, maxProcesses or maxQueue",
+    );
+  }
+  if (maxConnections < floor) {
+    refuse(
+      "must be at least maxProcesses + maxQueue (" +
+        maxProcesses +
+        " + " +
+        maxQueue +
+        " = " +
+        floor +
+        ")",
+    );
+  }
+  return Object.freeze({ maxConnections, acceptCap: 2 * maxConnections });
 }

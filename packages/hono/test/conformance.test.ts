@@ -379,14 +379,19 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
   });
 });
 
-// The second pass's listed reds and skips (#761): the pinned binary's MCP checks call `invoke_verb`, and its webhook
-// checks write the key with a PUT that the secrets mount refuses.
-const MCP_REDS = ["OPT/HTTPV-MCP-RESPONSE", "OPT/HTTPV-MCP-BINARY"];
+// The second pass's listed reds and skips (#761): the pinned binary wants a relative `Location` refused, its MCP checks
+// call `invoke_verb`, and its webhook checks write the key with a PUT that the secrets mount refuses.
 const MCP_CAUSE = '"message":"Unknown tool"';
+const RED_CAUSES = new Map([
+  ["OPT/HTTPV-LOCATION", "a relative reference: status 303 (wanted 500)"],
+  ["OPT/HTTPV-MCP-RESPONSE", MCP_CAUSE],
+  ["OPT/HTTPV-MCP-BINARY", MCP_CAUSE],
+]);
+const REDS = [...RED_CAUSES.keys()];
 const WEBHOOKS = ["GITHUB", "STRIPE", "SLACK", "STANDARD", "METHOD"].map((c) => `OPT/WEBHOOK-${c}`);
 // What the binary prints for each: the refusal's status and the start of its body, cut at 160 bytes.
 const KEY_CAUSE = `the secrets mount refused the key (status 400): {"type":"about:blank","title":"Invalid input","status":400,"restact_code":"invalid-input","detail":"a PUT does not write \\"value\\" here; POST it to the seal ver`;
-const mcpLine = (id: string) => new RegExp(`^  FAIL ${id} .*\\n`, "m");
+const redLine = (id: string) => new RegExp(`^  FAIL ${id} .*\\n`, "m");
 // The pinned second run with one part changed; a pattern that no longer matches must not pass quietly.
 const rewrite = (part: RegExp, to: string) => {
   assert.match(pinnedHttp, part);
@@ -398,11 +403,11 @@ const judgeHttp = (text: string) =>
 describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11-21)", () => {
   test("the pinned second run parses to its OPT/HTTPV- results", () => {
     const p = parseOutput(pinnedHttp);
-    assert.equal(p.results.length, MCP_REDS.length + HTTPV_PASSES + HTTPV_SKIPS);
+    assert.equal(p.results.length, REDS.length + HTTPV_PASSES + HTTPV_SKIPS);
     assert.ok(p.results.every((r) => /^(OPT\/(HTTPV|WEBHOOK)-|OBJ\/READ-TIER-GET$)/.test(r.id)));
     assert.deepEqual(p.summary, {
       passed: HTTPV_PASSES,
-      failed: 2,
+      failed: 3,
       warned: 0,
       skipped: HTTPV_SKIPS,
     });
@@ -415,25 +420,30 @@ describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11
       p.results.find((r) => r.id === "OBJ/READ-TIER-GET")?.reason ?? "",
       /does not expose props/,
     );
-    // The MCP facet's checks are inside the prefix. The pinned binary calls a tool this server does not list.
+    // The MCP facet's checks are inside the prefix.
     assert.deepEqual(
       p.results.filter((r) => r.outcome === "FAIL").map((r) => r.id),
-      MCP_REDS,
+      REDS,
     );
     for (const r of p.results.filter((x) => x.outcome === "FAIL")) {
-      assert.ok(r.reason.includes(MCP_CAUSE), r.reason);
+      assert.ok(r.reason.includes(RED_CAUSES.get(r.id) as string), r.reason);
     }
   });
 
-  test("the second pass lists the two MCP reds and the five webhook skips, with its own counts", () => {
+  test("the second pass lists the three reds and the five webhook skips, with its own counts", () => {
     assert.deepEqual(
       HTTPV_EXPECTED.toSorted((a, b) => a.id.localeCompare(b.id)),
       [
-        ...MCP_REDS.map((id) => ({ id, outcome: "FAIL", issue: "#761", detail: MCP_CAUSE })),
+        ...REDS.map((id) => ({
+          id,
+          outcome: "FAIL",
+          issue: "#761",
+          detail: RED_CAUSES.get(id),
+        })),
         ...WEBHOOKS.map((id) => ({ id, outcome: "SKIP", issue: "#761", detail: KEY_CAUSE })),
       ].sort((a, b) => a.id.localeCompare(b.id)),
     );
-    assert.equal(HTTPV_PASSES, 19);
+    assert.equal(HTTPV_PASSES, 18);
     assert.equal(HTTPV_SKIPS, 7);
     assert.deepEqual(judgeHttp(pinnedHttp), []);
   });
@@ -444,25 +454,25 @@ describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11
   });
 
   // Negative: a red is tolerated only as listed, so a pin that starts to pass, or moves, is noticed.
-  for (const id of MCP_REDS) {
+  for (const id of REDS) {
     test(`${id} passing is a problem, and the counts move with it`, () => {
-      const text = rewrite(mcpLine(id), `  PASS ${id} http-verbs §Other entries [1 ms]\n`).replace(
+      const text = rewrite(redLine(id), `  PASS ${id} http-verbs §Other entries [1 ms]\n`).replace(
+        "18 passed, 3 failed",
         "19 passed, 2 failed",
-        "20 passed, 1 failed",
       );
       const out = judgeHttp(text);
       assert.ok(out.includes(`${id} is expected FAIL but came out PASS`), out.join("\n"));
-      assert.match(out.join("\n"), /20 checks passed, expected 19/);
+      assert.match(out.join("\n"), /19 checks passed, expected 18/);
     });
 
     test(`${id} failing for another cause is a problem`, () => {
       const why = "http-verbs §Other entries — status 500 (wanted 200)";
-      const out = judgeHttp(rewrite(mcpLine(id), `  FAIL ${id} ${why} [1 ms]\n`));
+      const out = judgeHttp(rewrite(redLine(id), `  FAIL ${id} ${why} [1 ms]\n`));
       assert.deepEqual(out, [`${id} is FAIL and not on the expected list as that: ${why}`]);
     });
 
     test(`${id} vanishing is a problem`, () => {
-      const text = rewrite(mcpLine(id), "").replace("2 failed", "1 failed");
+      const text = rewrite(redLine(id), "").replace("3 failed", "2 failed");
       assert.deepEqual(judgeHttp(text), [`${id} is expected FAIL but is absent`]);
     });
   }
@@ -519,10 +529,10 @@ describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11
     });
   }
 
-  test("the second pass requires the first's features, verb-http-handler and webhook-verification", () => {
+  test("the second pass requires the first's features and those httpVerbs and webhooks add", () => {
     assert.deepEqual(
       [...HTTPV_REQUIRED_FEATURES].sort(),
-      [...FEATURES, "verb-http-handler", "webhook-verification"].sort(),
+      [...FEATURES, "verb-http-handler", "verb-relative-location", "webhook-verification"].sort(),
     );
   });
 });

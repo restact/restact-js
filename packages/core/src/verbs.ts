@@ -412,10 +412,15 @@ function declaredOf(h: Head): { decl: Record<string, unknown> } | Unread {
   }
 }
 
+// ADR 0028 section 3: an owner that is neither a string nor null is a malformed record. No caller's subject equals one,
+// so it is nobody's, and a replacement keeps the stored owner, so none repairs it.
+const badOwner = (h: { owner: unknown }) => h.owner !== null && typeof h.owner !== "string";
+
 function descriptor(h: Head, ctx: VerbsCtx): ReturnType<typeof metaOf> | Unread {
   const d = declaredOf(h);
   if (typeof d === "number") return d;
   try {
+    if (badOwner(h)) return 500;
     return metaOf(h, ctx);
   } catch {
     return 503;
@@ -790,6 +795,8 @@ async function codeWriteDecision(
     if (checked instanceof Response) return checked;
     keptOnPut = ["http", "verify", "verify_secret"];
   }
+  // After the owner-only refusals above, so a caller they refuse does not learn that the record is malformed.
+  if (cur && badOwner(cur)) return unread(500, ctx);
   return { bound, cv, keptOnPut };
 }
 
@@ -1734,6 +1741,7 @@ async function modules(
     if (held) return held;
     const raHeld = cur ? runsAsHeld(cur, ctx) : undefined;
     if (raHeld) return raHeld;
+    if (cur && badOwner(cur)) return unread(500, ctx);
     // A flag the request omits keeps what the record holds, so a replacement never adds or drops a grant silently.
     // Whatever withholds the grant when the verb runs counts as held, so a record this core did not write is never
     // widened. `allow` stores nothing: a verb with every grant has no `grants` member.
@@ -2082,5 +2090,5 @@ async function read(
     const d = descriptor(cur, ctx);
     return typeof d === "number" ? unread(d, ctx) : json(d, 200, h);
   }
-  return json(policyOf(cur), 200, h);
+  return badOwner(cur) ? unread(500, ctx) : json(policyOf(cur), 200, h);
 }

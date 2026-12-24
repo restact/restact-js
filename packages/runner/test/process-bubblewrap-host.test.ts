@@ -1232,7 +1232,7 @@ test("6b.H24 B1 a child still running a turn after the deadline is killed, and s
   assert.deepEqual(child.signals, ["SIGKILL"]);
   t.mock.timers.tick(49);
   await turn();
-  assert.equal(seen.value, undefined, "the grace has not ended");
+  assert.deepEqual({ ...seen }, { value: undefined }, "the grace has not ended");
   t.mock.timers.tick(1);
   await turn();
   assert.equal(seen.value?.timedOut, true);
@@ -1248,6 +1248,12 @@ for (const [name, exited] of [
     const { makeProbeIo } = await loadHost();
     for (const which of ["stdout", "stderr"] as const) {
       const child = new FakeChild(true);
+      // The refused kill's own 'error' must not replace the stream's as the reason.
+      child.kill = (signal: string): boolean => {
+        child.signals.push(signal);
+        child.emit("error", errno("EPERM"));
+        return false;
+      };
       const io = makeProbeIo((() => child) as never);
       const run = io.run([BWRAP_BIN, "--version"], LIMITS);
       const rejected = assert.rejects(run, (e) => (e as { code?: string }).code === "EIO", which);
@@ -1264,6 +1270,24 @@ for (const [name, exited] of [
     }
   });
 }
+
+test("6b.H27 B1 a stream error in the turn after the deadline timer ends the run once, with no timer left", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const timers = recordTimers(t);
+  const { makeProbeIo } = await loadHost();
+  const child = new FakeChild(true);
+  const io = makeProbeIo((() => child) as never);
+  const rejected = assert.rejects(
+    io.run([BWRAP_BIN, "--version"], LIMITS),
+    (e) => (e as { code?: string }).code === "EIO",
+  );
+  t.mock.timers.tick(LIMITS.timeoutMs);
+  child.stdout?.emit("error", errno("EIO"));
+  await turn();
+  await rejected;
+  assert.deepEqual(child.signals, ["SIGKILL"], "one kill");
+  assert.deepEqual(timers.left(), [], "delays of the timers still pending");
+});
 
 test("6b.H26 B1 a stream error after the deadline's kill leaves the run timed out", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });

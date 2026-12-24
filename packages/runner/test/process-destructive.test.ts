@@ -10,6 +10,7 @@ import { closeSync, existsSync, openSync, readdirSync, readFileSync, readlinkSyn
 import type { Readable } from "node:stream";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { PARENT_ENDED } from "../src/call.ts";
 import type { ProcessPool } from "../src/node/process/pool.ts";
 import type { Helper } from "../src/node/process/uid.ts";
 import { INSIDE, insidePath, parseStatusStream } from "../src/process/bubblewrap.ts";
@@ -500,6 +501,13 @@ async function soak(preset: "uid" | "bubblewrap", t: TestContext): Promise<void>
                   child.error.message === COMPOSE_STALLED_MESSAGE
                 )
                   childCodes.push("stalled");
+                // A timed parent's deadline can pass while its child is still queued.
+                else if (
+                  timed &&
+                  child.error.code === "unavailable" &&
+                  child.error.message === PARENT_ENDED
+                )
+                  childCodes.push("ended-timed");
                 else childCodes.push(`${child.error.code}: ${child.error.message}`);
                 return child.ok ? child.value : bytes;
               },
@@ -560,7 +568,7 @@ async function soak(preset: "uid" | "bubblewrap", t: TestContext): Promise<void>
     const ok = childCodes.filter((c) => c === "ok").length;
     assert.ok(answered >= 50 && ok >= 30 && timedOut >= 5, show({ answered, ok, timedOut }));
     // With three callers on three processes the pool may refuse a child to free its parent, and says so.
-    const other = childCodes.filter((c) => c !== "ok" && c !== "ok-timed");
+    const other = childCodes.filter((c) => !["ok", "ok-timed", "ended-timed"].includes(c));
     assert.deepEqual(
       other.filter((c) => c !== "stalled"),
       [],

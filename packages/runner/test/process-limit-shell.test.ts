@@ -2238,3 +2238,86 @@ for (const sh of SHELLS) {
     },
   );
 }
+
+// ---- #409: bash takes options and FUNCNEST from a wrapper's environment before the script's first line -----------------
+
+const BASH = ["/usr/bin/bash", "--posix"];
+const BASH_OPTS = {
+  ...OPTS,
+  skip: LINUX || (existsSync("/usr/bin/bash") ? false : "no /usr/bin/bash"),
+};
+
+// The reach test's lines from a clean environment and from env. premise is a command that succeeds only under env.
+async function withEnv(
+  env: Record<string, string>,
+  premise: string,
+  input: ShellInput,
+  text = script(),
+) {
+  const probe = (e: Record<string, string>) =>
+    spawnSync("/usr/bin/bash", ["--posix", "-c", premise], { env: e, timeout: 5_000 }).status;
+  assert.equal(probe(env), 0, "the premise: this bash takes the setting from its environment");
+  assert.notEqual(probe({}), 0, "the premise: a clean environment does not have it");
+  const argv = argvWith(BASH, [], text, input);
+  const clean = await run(argv);
+  const under = await run(argv, { env });
+  for (const r of [clean, under]) {
+    assert.equal(r.timedOut, false);
+    assert.equal(r.code, 3, r.stderr);
+  }
+  return { clean: shellLines(clean.stderr), under: shellLines(under.stderr) };
+}
+
+test(
+  "#409 an inherited nocasematch does not hide a directory whose name differs from a listed one in case only",
+  BASH_OPTS,
+  async () => {
+    const t = makeTree();
+    const other = join(t.root, "Dist");
+    mkdirSync(other);
+    writeFileSync(join(other, "child.js"), "// fake\n", { mode: 0o644 });
+    const input = reachInput(t, { packageFiles: [...t.files, join(other, "child.js")] });
+    const { clean, under } = await withEnv(
+      // The function would stand in for the shopt that turns the option off.
+      { BASHOPTS: "nocasematch", "BASH_FUNC_shopt%%": "() { return 0; }" },
+      "command shopt -q nocasematch",
+      input,
+    );
+    for (const d of [join(t.root, "dist"), other]) {
+      assert.ok(clean.includes("restact-limit/1 refuse path-writable path=" + d), clean.join("\n"));
+    }
+    assert.deepEqual(under, clean);
+  },
+);
+
+test(
+  "#409 an inherited failglob does not skip the secret files of a directory with no hidden entry",
+  BASH_OPTS,
+  async () => {
+    // The two secret roots are the test's own: a host's /run/secrets cannot be written here.
+    const secrets = scratchDir();
+    writeFileSync(join(secrets, "token"), "x", { mode: 0o600 });
+    const from = "for sr in /run/secrets /var/run/secrets; do";
+    assert.equal(script().split(from).length, 2, "the line that names the roots");
+    const text = script().replace(from, () => 'for sr in "' + secrets + '"; do');
+    const { clean, under } = await withEnv(
+      { BASHOPTS: "failglob" },
+      "shopt -q failglob",
+      reachInput(makeTree()),
+      text,
+    );
+    const line = "restact-limit/1 refuse secret-readable path=" + join(secrets, "token");
+    assert.ok(clean.includes(line), clean.join("\n"));
+    assert.deepEqual(under, clean);
+  },
+);
+
+test("#409 an inherited FUNCNEST does not end the reach test early", BASH_OPTS, async () => {
+  const { clean, under } = await withEnv(
+    { FUNCNEST: "1" },
+    '[ "${FUNCNEST-}" = 1 ]',
+    reachInput(makeTree()),
+  );
+  assert.ok(clean.length > 1, "the premise: the reach test refuses here");
+  assert.deepEqual(under, clean);
+});

@@ -11,12 +11,18 @@
 # Exit status: 2 for a usage line, 3 for a refusal. A wrapper can change it, so the host reads the lines.
 # A function exported by a bash parent stands in for a regular builtin or utility of its name (special builtins are
 # found first; dash and busybox import no function). unset -f on a name that is not a function succeeds in all three.
-unset -f '[' cat cd kill printf read readlink test true ulimit 2>&- || :
+unset -f '[' cat cd kill printf read readlink shopt test true ulimit 2>&- || :
 # +C: a noclobber inherited through SHELLOPTS would silently skip the oom_score_adj write.
 set -f -u +e +x +v +C
 NL='
 '
 PATH=/usr/bin:/bin
+# bash takes options from BASHOPTS and a function depth from FUNCNEST. nocasematch would list one of two directories whose
+# names differ in case only, failglob would skip a loop when one of its patterns matches nothing, and a low FUNCNEST
+# makes bash 5.2 skip the whole reach test and go on. Other shells have no shopt.
+# shellcheck disable=SC3044
+shopt -u failglob nocasematch 2>&- || :
+unset FUNCNEST
 TAB=$(printf '\t')
 IFS=" $TAB$NL"
 

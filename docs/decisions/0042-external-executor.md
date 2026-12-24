@@ -592,6 +592,12 @@ and a number out of range a `RangeError`; one error names every bad option, and 
 refused counts), and `close()`: it stops listening, answers jobs not yet handed to the pool with `refused closed`, lets
 calls in flight run to their deadline as the pool's `close` does, then closes the pool and every socket.
 
+Amended 2026-12-23 (issue #711): the floor of `maxConnections` and its default come from the started pool's own
+`maxProcesses` and `maxQueue`, never from a second read of the `pool` option. The type of `maxConnections`, the integer
+rule and the 4,096 cap are checked with the other options, before the pool starts. The `RangeError`s that need the
+floor (a value below it, a default past 4,096, a floor past 4,096) reject after the pool has started and before the
+server listens. Each stands alone in its error, and the server closes the pool first.
+
 After the options pass, the start refusals reject the promise. The server imports `ws` when it starts: `ws` is an
 optional peer dependency of `./process/server`, range `^8.23.2` (R1), and without it the start refuses with
 `ws-missing`, which names the install command. 8.23.2 fixes two High advisories that 8.23.0 carries, GHSA-w7p6-25gg-jppr
@@ -626,10 +632,11 @@ the sink. ADR 0024 slice 7 builds this mode as part of the slice, not X4 (R6).
 
 The pool interface is what the server calls: `invoke`, `validate`, `wasmVerbs.compile` and `wasmVerbs.invoke` with
 section 3's step 6 options, each in forwarding mode with its forwarder and its raw-line sink, each resolving an ADR 0023
-outcome whose `unavailable` carries the internal reason; `containment`, the report the hello carries; the internal list
-of extra reach targets (section 7); and `close`. X1 commits it as a TypeScript type that slice 7's pool is type-checked
-against, and the scripted servers of X2 and X3 and X4's fakes implement the same type. X1 to X3 and X4a are built
-against it before slice 7 lands, and X4b onward waits for slice 7 (R9).
+outcome whose `unavailable` carries the internal reason; `containment`, the report the hello carries; `maxProcesses`
+and `maxQueue`, the pool's checked values; the internal list of extra reach targets (section 7); and `close`. X1 commits
+it as a TypeScript type that slice 7's pool is type-checked against, and the scripted servers of X2 and X3 and X4's
+fakes implement the same type. X1 to X3 and X4a are built against it before slice 7 lands, and X4b onward waits for
+slice 7 (R9).
 
 The front is `createExternalDriver(options)` from `@restact/runner/workerd/external`, with no `node:`
 or `cloudflare:` import. The entry also exports the construction wrapper of section 1.

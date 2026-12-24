@@ -25,6 +25,7 @@ import {
   post,
   preparer,
   put,
+  RESULT_REFUSED,
   type Rigged,
   type RigOver,
   refusedResult,
@@ -482,7 +483,12 @@ describe("an action taken by accessor (A10)", () => {
       };
       const res = await ask(r, "PUT", "/pets/fido", { body: { n: 9 } });
       assert.equal(res.status, status, await res.clone().text());
-      if (status === 422) await refusedResult(res, ":update");
+      if (status === 422) {
+        const body = await assertProblem(res, 422, "result-refused");
+        assert.equal(body.detail, RESULT_REFUSED);
+        assert.equal(body.restact_verb, undefined, "the request named an object, not a verb");
+        assert.ok(!JSON.stringify(body).includes(MARKER));
+      }
       assert.equal(r.ran.length, 1, "the accessor ran");
       assert.deepEqual(await members(r, "/pets/fido"), { n: status === 200 ? 2 : 1 });
       assert.deepEqual(

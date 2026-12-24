@@ -55,7 +55,7 @@ async function start(
       name: "v",
       declarations: { kind: "action" },
       owner,
-      policy: { execute: ["public"] },
+      policy: { read: ["public"], execute: ["public"] },
       lang: "text/javascript",
       code: new TextEncoder().encode("x"),
     },
@@ -118,7 +118,9 @@ export function identitySuite(label: string, mount: Mount) {
       assert.ok(!doc.service.features.includes("identity-real"));
       const entry = doc.verbs.find((e) => e.route.replace(/^\//, "") === "a:v");
       assert.ok(entry?.verb?.capabilities?.interfaces?.includes("rest-act:plugin/identity"), body);
-      const meta = await (await s.send("GET", "/act/a:v/meta", "bob")).text();
+      const metaRes = await s.send("GET", "/act/a:v/meta", "bob");
+      assert.equal(metaRes.status, 200);
+      const meta = await metaRes.text();
       for (const text of [body, meta]) {
         for (const form of [
           Buffer.from(KEY).toString("hex"),

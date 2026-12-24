@@ -245,7 +245,9 @@ export function spawnChild(s: SpawnSpec, clock: Clock = REAL_CLOCK): Spawned {
         cancel();
         resolve({ code, signal, atMs });
       };
-      const cancel = clock.setTimer(DRAIN_MS, finish);
+      // The immediate runs after the loop's next read of the pipes, so output that is ready when a held loop wakes is
+      // kept.
+      const cancel = clock.setTimer(DRAIN_MS, () => setImmediate(finish));
       proc.once("close", finish);
     });
   });

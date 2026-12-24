@@ -1095,6 +1095,7 @@ test("6b.H19 B1 an exit after the timeout kill keeps its signal, and the kill gr
   const io = makeProbeIo((() => child) as never, { killGraceMs: 50 });
   const seen = watch(io.run([BWRAP_BIN, "--version"], LIMITS));
   t.mock.timers.tick(LIMITS.timeoutMs);
+  await turn();
   assert.deepEqual(child.signals, ["SIGKILL"], "the timeout kill fired");
   child.emit("exit", null, "SIGKILL");
   await turn();
@@ -1173,6 +1174,7 @@ for (const [name, killed, end] of [
     const seen = watch(io.run([BWRAP_BIN, "--version"], LIMITS));
     if (killed) {
       t.mock.timers.tick(LIMITS.timeoutMs);
+      await turn();
       assert.deepEqual(child.signals, ["SIGKILL"], "the timeout kill fired");
     }
     if (end === "grace") {
@@ -1191,8 +1193,120 @@ for (const [name, killed, end] of [
   });
 }
 
+test("6b.H23 B1 an 'exit' delivered in the turn after the deadline timer is the run's end, with no kill", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { makeProbeIo } = await loadHost();
+  const child = new FakeChild(true);
+  const io = makeProbeIo((() => child) as never);
+  const seen = watch(io.run([BWRAP_BIN, "--version"], LIMITS));
+  // An event loop held past the deadline: the timer is due before the pending 'exit' is delivered.
+  t.mock.timers.tick(LIMITS.timeoutMs);
+  child.emit("exit", 0, null);
+  child.stdout?.write(VERSION_LINE);
+  await turn();
+  t.mock.timers.tick(200);
+  await turn();
+  assert.deepEqual(seen.value, {
+    status: 0,
+    signal: null,
+    timedOut: false,
+    stdout: VERSION_LINE,
+    stderr: "",
+  });
+  t.mock.timers.tick(60_000);
+  await turn();
+  assert.deepEqual(child.signals, []);
+});
+
+test("6b.H24 B1 a child still running a turn after the deadline is killed, and settled one grace later", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { makeProbeIo } = await loadHost();
+  const child = new FakeChild(true);
+  const io = makeProbeIo((() => child) as never, { killGraceMs: 50 });
+  const seen = watch(io.run([BWRAP_BIN, "--version"], LIMITS));
+  t.mock.timers.tick(LIMITS.timeoutMs - 1);
+  await turn();
+  assert.deepEqual(child.signals, [], "no kill before the deadline");
+  t.mock.timers.tick(1);
+  await turn();
+  assert.deepEqual(child.signals, ["SIGKILL"]);
+  t.mock.timers.tick(49);
+  await turn();
+  assert.deepEqual({ ...seen }, { value: undefined }, "the grace has not ended");
+  t.mock.timers.tick(1);
+  await turn();
+  assert.equal(seen.value?.timedOut, true);
+});
+
+for (const [name, exited] of [
+  ["while the child runs", false],
+  ["after 'exit'", true],
+] as const) {
+  test("6b.H25 B1 a stream error " + name + " rejects the run and ends the child", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const timers = recordTimers(t);
+    const { makeProbeIo } = await loadHost();
+    for (const which of ["stdout", "stderr"] as const) {
+      const child = new FakeChild(true);
+      // The refused kill's own 'error' must not replace the stream's as the reason.
+      child.kill = (signal: string): boolean => {
+        child.signals.push(signal);
+        child.emit("error", errno("EPERM"));
+        return false;
+      };
+      const io = makeProbeIo((() => child) as never);
+      const run = io.run([BWRAP_BIN, "--version"], LIMITS);
+      const rejected = assert.rejects(run, (e) => (e as { code?: string }).code === "EIO", which);
+      if (exited) child.emit("exit", 0, null);
+      // With no listener this emit throws here; a real stream's would be an uncaught exception.
+      child[which]?.emit("error", errno("EIO"));
+      await rejected;
+      if (!exited) {
+        assert.deepEqual(child.signals, ["SIGKILL"], which);
+        assert.equal(child.unrefs, 1, "the child cannot hold the host open");
+      }
+      child[which]?.emit("error", errno("EIO"));
+      assert.deepEqual(timers.left(), [], "delays of the timers still pending");
+    }
+  });
+}
+
+test("6b.H27 B1 a stream error in the turn after the deadline timer ends the run once, with no timer left", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const timers = recordTimers(t);
+  const { makeProbeIo } = await loadHost();
+  const child = new FakeChild(true);
+  const io = makeProbeIo((() => child) as never);
+  const rejected = assert.rejects(
+    io.run([BWRAP_BIN, "--version"], LIMITS),
+    (e) => (e as { code?: string }).code === "EIO",
+  );
+  t.mock.timers.tick(LIMITS.timeoutMs);
+  child.stdout?.emit("error", errno("EIO"));
+  await turn();
+  await rejected;
+  assert.deepEqual(child.signals, ["SIGKILL"], "one kill");
+  assert.deepEqual(timers.left(), [], "delays of the timers still pending");
+});
+
+test("6b.H26 B1 a stream error after the deadline's kill leaves the run timed out", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { makeProbeIo } = await loadHost();
+  const child = new FakeChild(true);
+  const io = makeProbeIo((() => child) as never);
+  const seen = watch(io.run([BWRAP_BIN, "--version"], LIMITS));
+  t.mock.timers.tick(LIMITS.timeoutMs);
+  await turn();
+  child.stdout?.emit("error", errno("EIO"));
+  child.emit("exit", null, "SIGKILL");
+  child.emit("close", null, "SIGKILL");
+  await turn();
+  assert.equal(seen.value?.timedOut, true);
+  assert.equal(seen.value?.signal, "SIGKILL");
+});
+
 // ---- the default io over real children (6b.S1) --------------------------------------------------------------------
-// Each test starts exactly one /bin/sh: 6 in all (a: 2, b, c, d, e). (b), (c) and (d) each leave one "sleep 20": (b) and
+// Each test starts exactly one /bin/sh: 7 in all (a: 2, b, c, d, e, f). (b), (c) and (d) each leave one "sleep 20": (b) and
 // (c) exec it, so the probe's own timeout kill ends it; (d) backgrounds it, so the test kills it. Each records the
 // sleeper's pid in a file and kills it in a finally. No test starts more than that, and each has a 15 s timeout.
 const SH = "/bin/sh";
@@ -1217,6 +1331,26 @@ const killSleeper = (pid: number | undefined): void => {
     // gone already
   }
 };
+test("6b.S1f B1 a child that exits 0 while the event loop is held past the deadline is not timed out", {
+  timeout: 15_000,
+}, async () => {
+  const { realProbeIo } = await loadHost();
+  const run = realProbeIo.run([SH, "-c", "echo up"], {
+    env: SH_ENV,
+    timeoutMs: 50,
+    maxBytes: 4096,
+  });
+  // Long enough for the shell to end on a busy machine.
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);
+  assert.deepEqual(await run, {
+    status: 0,
+    signal: null,
+    timedOut: false,
+    stdout: "up\n",
+    stderr: "",
+  });
+});
+
 const pipes = (): number => process.getActiveResourcesInfo().filter((n) => n === "PipeWrap").length;
 
 for (const [name, redirect] of [

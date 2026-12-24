@@ -142,6 +142,7 @@ async function run(
     fds3and5?: boolean;
     fd100?: boolean;
     cwd?: string;
+    timeoutMs?: number;
   } = {},
 ): Promise<Run> {
   const [cmd, ...args] = argv;
@@ -182,7 +183,7 @@ async function run(
       const timer = setTimeout(() => {
         timedOut = true;
         groupKill(c.pid);
-      }, 10_000);
+      }, o.timeoutMs ?? 10_000);
       c.on("error", (e) => {
         clearTimeout(timer);
         reject(e);
@@ -484,12 +485,102 @@ for (const sh of SHELLS) {
         const calls = readFileSync(log, "utf8")
           .split("\n")
           .filter((l) => l !== "");
-        assert.deepEqual(calls, ["-d 917504", "-t 300", "-c 0", "-s 8192"]);
+        assert.deepEqual(calls, ["-d 917504", "-t 300", "-c 0", "-s 8192", "-f 0"]);
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
     },
   );
+}
+
+// ---- 8.F: a child cannot grow a file (ADR 0024 slice 8, task 2) ------------------------------------------------------
+
+const GROW = fileURLToPath(new URL("./fixtures/process/grow-file.mjs", import.meta.url));
+const COMPILE = fileURLToPath(new URL("./fixtures/process/compile.mjs", import.meta.url));
+// The default memoryLimitBytes, which a pool's compile runs under.
+const COMPILE_DATA = 1024 * 1024 * 1024;
+// The test's own, not the pool's 10 s: a 2 MiB compile can take longer on a loaded machine.
+const COMPILE_MS = 120_000;
+
+for (const sh of SHELLS) {
+  test("8.F01 under " + sh.label + ": the file size row reads 0 and 0", OPTS, async () => {
+    const r = await run(argvFor(sh.cmd, [], skipInput(), CHILD));
+    assert.deepEqual(assertStarted(r).limits.get("Max file size"), ["0", "0"]);
+  });
+}
+
+test(
+  "8.F01 a child under the limit makes an empty file and gets EFBIG for one byte",
+  OPTS,
+  async () => {
+    // The control: the same program with no limit shell writes its byte, so the directory takes one.
+    const free = await run([process.execPath, GROW, scratchDir()]);
+    assert.deepEqual(JSON.parse(free.stdout), { open: "made", write: 1, size: 1 }, free.stderr);
+    const dir = scratchDir();
+    const r = await run(argvFor(["/bin/sh"], [], skipInput(), [process.execPath, GROW, dir]));
+    assert.equal(r.timedOut, false, "timed out");
+    assert.equal(r.code, 0, `${String(r.signal)}: ${r.stderr}`);
+    assert.deepEqual(JSON.parse(r.stdout), { open: "made", write: "EFBIG", size: 0 });
+    assert.equal(statSync(join(dir, "grown")).size, 0, "the host sees an empty file");
+  },
+);
+
+test("8.F01 a child under the limit compiles the 2 MiB component", {
+  ...OPTS,
+  timeout: COMPILE_MS + 60_000,
+}, async () => {
+  const { buildBigComponent } = await import("./bench/big-component.ts");
+  const { bytes } = await buildBigComponent();
+  // The reporter first: a compile that passes with no limit set would show nothing.
+  const input = skipInput({ dataBytes: COMPILE_DATA });
+  const limited = await run(argvFor(["/bin/sh"], [], input, CHILD));
+  assert.deepEqual(assertStarted(limited).limits.get("Max file size"), ["0", "0"]);
+  const r = await run(argvFor(["/bin/sh"], [], input, [process.execPath, COMPILE]), {
+    input: Buffer.from(bytes),
+    timeoutMs: COMPILE_MS,
+  });
+  assert.equal(r.timedOut, false, "timed out");
+  assert.equal(r.code, 0, `${String(r.signal)}: ${r.stderr}`);
+  const seen = JSON.parse(r.stdout);
+  assert.equal(seen.ok, true, r.stdout);
+  assert.ok(seen.bytes > 0, "an artifact came out");
+});
+
+// The row the test process has, which a child inherits when the shell's ulimit does nothing.
+function inheritedFileSize(): [string, string] {
+  const m = /^Max file size\s+(\S+)\s+(\S+)/m.exec(readFileSync("/proc/self/limits", "utf8"));
+  assert.ok(m?.[1] && m[2], "a file size row");
+  return [m[1], m[2]];
+}
+
+for (const sh of SHELLS) {
+  for (const [what, status, refusal] of [
+    [
+      "reports success and sets nothing",
+      0,
+      (soft: string, hard: string) =>
+        `shell-limits limit=file-size want=0 soft=${soft} hard=${hard}`,
+    ],
+    ["fails", 1, () => "shell-ulimit limit=file-size value=0"],
+  ] as const) {
+    test(
+      `8.F02 a ulimit -f that ${what} under ${sh.label}: the shell refuses and runs nothing`,
+      OPTS,
+      async () => {
+        const [soft, hard] = inheritedFileSize();
+        assert.notEqual(soft, "0", "the test's premise: the inherited limit is not 0");
+        const shim = `ulimit() { case "$1" in -f) return ${status} ;; *) command ulimit "$@" ;; esac; }`;
+        const r = await run(argvWith(sh.cmd, [], shimmed(shim), skipInput()));
+        assert.equal(r.timedOut, false);
+        assert.deepEqual(shellLines(r.stderr), [
+          "restact-limit/1 refuse " + refusal(soft, hard),
+          "restact-limit/1 end 1",
+        ]);
+        assert.equal(r.code, 3, r.stderr);
+        assert.equal(reporterState(r.stderr).any, false, "the child never started");
+      },
+    );
+  }
 }
 
 // A run that reached the reporter, whatever else is on stderr (the shim's lines).

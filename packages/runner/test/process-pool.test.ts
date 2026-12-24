@@ -329,7 +329,7 @@ test("7h.05 NOT_CONTAINED holds the threat model's residuals within the wire's c
   const text = (k: string) => (nc[k] ?? []).join("\n").toLowerCase();
   assert.match(text("none"), /network/);
   assert.match(text("none"), /environment/);
-  assert.match(text("bubblewrap"), /\/dev\/shm/);
+  assert.match(text("bubblewrap"), /shared memory/);
   assert.match(text("bubblewrap"), /seccomp/);
   assert.match(text("uid"), /network/);
   assert.match(text("uid"), /setpriv/);
@@ -378,14 +378,14 @@ test("7h.05 NOT_CONTAINED carries the corrected residual lines and none of the l
       "An escaped verb can exhaust the host's memory: each process it starts has its own data limit, no task limit applies, and shared memory is not counted.",
     ],
     bubblewrap: [
-      "An escaped verb can exhaust the host's memory: each process has its own data limit, and shared memory and /dev/shm are not counted.",
+      "An escaped verb can exhaust the host's memory: each process has its own data limit, and anonymous and SysV shared memory is not counted.",
       "An escaped verb can load the machine with up to taskLimit processes.",
       "No seccomp filter restricts the child's system calls: a kernel bug is open to an escaped verb.",
       "An escaped verb can read the system directories, Node and the package, read-only.",
     ],
     uid: [
       "A slot can write wherever its uid may outside the package, and what it leaves stays after the call.",
-      "An escaped verb can exhaust the host's memory: shared memory and files in /dev/shm and /tmp are not counted and outlive the kill.",
+      "An escaped verb can exhaust the host's memory: anonymous and SysV shared memory is not counted, and SysV segments and empty files in /dev/shm and /tmp outlive the kill.",
       "No seccomp or Landlock filter restricts a slot's system calls: a kernel bug reaches the helper, the host's equal.",
       "If the host loads code from /tmp, an escaped verb can run its code as the host, with the host's uid and capabilities.",
       "While no helper runs, a slot's processes keep the network, CPU and slot past the deadline; maxProcesses such slots leave every call unavailable.",
@@ -404,6 +404,8 @@ test("7h.05 NOT_CONTAINED carries the corrected residual lines and none of the l
     ],
     bubblewrap: [
       "Memory outside RLIMIT_DATA is not capped: shared memory and /dev/shm.",
+      // A child cannot grow a file, so no file is named as memory it can fill.
+      "An escaped verb can exhaust the host's memory: each process has its own data limit, and shared memory and /dev/shm are not counted.",
       "An escaped verb can exhaust the host's memory.",
       "A child may start up to taskLimit processes.",
       "No seccomp filter restricts the child's system calls.",
@@ -412,6 +414,7 @@ test("7h.05 NOT_CONTAINED carries the corrected residual lines and none of the l
     uid: [
       "A slot can write files outside the package where its uid may.",
       "Memory outside RLIMIT_DATA is not capped.",
+      "An escaped verb can exhaust the host's memory: shared memory and files in /dev/shm and /tmp are not counted and outlive the kill.",
       "No seccomp or Landlock filter restricts a slot's system calls.",
       "The host's uid and capabilities are exceeded if the host loads code from /tmp.",
       "While no helper runs, a slot's processes keep the network, CPU and slot past the deadline.",

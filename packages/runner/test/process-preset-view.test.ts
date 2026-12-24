@@ -393,7 +393,7 @@ async function lookFrom(
   }
 }
 
-test("8.K01 uid: a slot reads another's /dev/shm file, SysV segment and the host's loopback", {
+test("8.K01 uid: a slot reads another's empty /dev/shm file, SysV segment and the host's loopback", {
   skip: UID,
   timeout: 60_000,
 }, async () => {
@@ -418,9 +418,11 @@ test("8.K01 uid: a slot reads another's /dev/shm file, SysV segment and the host
     assert.ok(Number.isInteger(shmid), `ipcmk named its segment: ${JSON.stringify(holder.seen)}`);
     const peek = { mode: "peek", name, loopbackPort: loopback.port };
 
+    assert.equal(holder.seen.left, "EFBIG", "slot 0's byte");
+
     // These pin limits of the preset that the guide states, not protections.
     const during = await lookFrom(1, helper.pid, peek);
-    assert.equal(during.shm, "x", "slot 1 reads slot 0's file");
+    assert.equal(during.shm, "", "slot 1 reads slot 0's file, which holds no byte");
     assert.equal(during.loopback, "connected", "slot 1 reaches the host's loopback");
     assert.ok(during.segments.includes(shmid), "slot 1 lists slot 0's segment");
     await until(
@@ -434,7 +436,7 @@ test("8.K01 uid: a slot reads another's /dev/shm file, SysV segment and the host
     assert.equal(await holder.exited, "SIGKILL");
     await until(noneOf(base, 1), 2_000, "slot 0's uid to be free");
     const after = await lookFrom(1, helper.pid, peek);
-    assert.equal(after.shm, "x", "the file outlives its slot");
+    assert.equal(after.shm, "", "the file outlives its slot");
     assert.ok(after.segments.includes(shmid), "the segment outlives its slot");
     passed = true;
   } finally {
@@ -461,6 +463,23 @@ test("8.K01 uid: a slot reads another's /dev/shm file, SysV segment and the host
         console.error(why);
       }
     }
+  }
+});
+
+test("8.K03 uid: a slot makes an empty file in /dev/shm and cannot write a byte to it", {
+  skip: UID,
+  timeout: 60_000,
+}, async () => {
+  const host = await hostFacts();
+  const name = unique();
+  try {
+    // No helper runs: the host's pid stands in, which a slot can no more signal.
+    const seen = await lookFrom(0, host.pid, { mode: "grow", name });
+    assert.deepEqual(seen, { left: "EFBIG", size: 0 });
+  } finally {
+    const hostUid = process.getuid?.();
+    const gone = await lookFrom(0, host.pid, { mode: "remove", name, hostUid });
+    assert.equal(gone.shm, "ENOENT");
   }
 });
 

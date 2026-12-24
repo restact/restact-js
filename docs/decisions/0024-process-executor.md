@@ -654,10 +654,10 @@ manual asks. Every bubblewrap that takes `--disable-userns` (0.8.0 and later) ha
 lacking it. Cost: the host holds one descriptor a child for its life, nine at the default `maxProcesses`, where
 `--info-fd` closes at once. Residual: a pid reused between the re-check and the kill.
 
-Amended 2026-12-24 (issue #247, ruled by Nathan): the sentence above on the kernel source does not hold at Yama scope 0.
-In the
-[first hosted run](https://github.com/restact/restact-js/actions/runs/51661739962) a program in the sandbox that traced pid 1 was
-still there 1 s after the init's kill. At the start of the pool the bubblewrap preset reads
+Amended 2026-12-24 (issue #247): the sentence above on the kernel source does not hold at Yama scope 0. In the
+[first hosted run](https://github.com/restact/restact-js/actions/runs/51661739962) a program in the sandbox traced
+pid 1, and 1 s after the init's kill the namespace was not empty. Ruled by Nathan: the preset starts there with a
+warning. The warning's form is this record's design. At the start of the pool the bubblewrap preset reads
 `/proc/sys/kernel/yama/ptrace_scope` once. Where it is not 1, 2 or 3, the containment report's `notContained` gains a
 line and the pool emits `host-setting` (`security: true`, null slot), classified `yama-scope-0`, `yama-absent` or
 `yama-unreadable`, with the fix; the pool starts. The uid preset, no preset and an operator's launcher read nothing. A
@@ -812,7 +812,8 @@ round ran while the load fell from 17 to 6, so its legs do not compare; there to
   it, with no seccomp filter (section 10). A root host is refused (section 7).
   Amended 2026-12-24 (issue #247, ruled by Nathan): a survivor is left at Yama scope 0, measured in the
   [first hosted run](https://github.com/restact/restact-js/actions/runs/51661739962): a program in
-  the sandbox that traces pid 1 outlasts the init's kill. A kernel without Yama behaves as scope 0. The preset starts
+  the sandbox that traces pid 1 outlasts the init's kill. A kernel without Yama has no such rule, so it is treated as scope 0 (by the
+  kernel's documentation, not run). The preset starts
   there with a warning (section 8), and the survivor stays in the threat model until
   [#909](https://github.com/restact/restact-js/issues/909).
 - In the uid preset it could not signal the host, its helper or another uid's child, read their `environ` or memory, or

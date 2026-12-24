@@ -1192,8 +1192,9 @@ the text above is kept as decided.
 
 ## Amendment, 2026-12-24: the `host-setting` event
 
-For ADR 0024 slice 8 ([#247](https://github.com/restact/restact-js/issues/247)), ruled by Nathan. The text above is kept
-as decided.
+For ADR 0024 slice 8 ([#247](https://github.com/restact/restact-js/issues/247)). Nathan ruled that the bubblewrap preset
+starts with a warning at Yama scope 0. The event that carries it is this record's design. The text above is kept as
+decided.
 
 - The event kind `host-setting` is added: a setting of the host that weakens what a preset contains, emitted once when
   the pool starts, with a null slot and correlation id, `security: true` and a `fix`. It is never coalesced. The

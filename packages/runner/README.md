@@ -434,7 +434,7 @@ again). The process executor's bubblewrap preset also emits `host-setting` (`sec
 the pool starts, where `kernel.yama.ptrace_scope` is not 1, 2 or 3: `classification` is `yama-scope-0`, `yama-absent`
 (a kernel without Yama) or `yama-unreadable`, and `fix` says to set the scope to 1. The pool starts all the same, and its
 containment report gains a line. At scope 0 an escaped verb can keep its sandbox's processes past the call
-([#909](https://github.com/restact/restact-js/issues/909)). `untrustedHead` is the escaped first 4 KiB of the message of a worker lost by `error`. It reaches `onEvent` only
+([#909](https://github.com/restact/restact-js/issues/909)). `createPool` never emits `host-setting`. `untrustedHead` is the escaped first 4 KiB of the message of a worker lost by `error`. It reaches `onEvent` only
 and is never printed.
 
 | `kind`            | `classification`                                                                                                                  | When                                                                                                                                   |

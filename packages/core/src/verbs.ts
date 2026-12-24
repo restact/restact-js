@@ -795,7 +795,7 @@ async function codeWriteDecision(
     if (checked instanceof Response) return checked;
     keptOnPut = ["http", "verify", "verify_secret"];
   }
-  // After the owner-only refusals above, so a write grantee who may not read the record does not learn it is malformed.
+  // After the owner-only refusals above, so a caller they refuse does not learn that the record is malformed.
   if (cur && badOwner(cur)) return unread(500, ctx);
   return { bound, cv, keptOnPut };
 }

@@ -9,6 +9,7 @@ import { aliceOperator } from "./dataPlane.helpers.ts";
 import { deploy, listing, putCode, putPolicy, stored } from "./deploy.helpers.ts";
 import { assertProblem, BASE } from "./helpers.ts";
 import { putRaw } from "./invoke.helpers.ts";
+import { backendOf, MOUNTS } from "./secrets.helpers.ts";
 import {
   assertFired,
   BAD_OWNERS,
@@ -18,6 +19,7 @@ import {
   ownedThrough,
   routesOf,
 } from "./storedRecords.helpers.ts";
+import { durableLedger, REF } from "./webhook.helpers.ts";
 
 async function scenario(edit: Malformed["edit"]) {
   const hits = { n: 0 };
@@ -188,17 +190,22 @@ describe("a stored record whose owner is neither a string nor null (#747)", () =
   describe("an owner-only refusal comes before the 500", () => {
     const policy = { read: ["sub:carol"], write: ["sub:bob"] };
     const lent = { kind: "action", runsAs: "owner" };
+    const verify = { scheme: "github", secret: REF, acceptedBy: "alice" };
+    const gated = { kind: "action", httpVerb: { requestHeaders: [], verify } };
+    const over = () => ({
+      runsAsOwner: true,
+      httpVerbs: {},
+      secrets: { mounts: MOUNTS, backend: backendOf() },
+      webhooks: { ledger: durableLedger() },
+    });
     const redeploy = (query?: string) => (r: Awaited<ReturnType<typeof owned>>["r"]) =>
       deploy(r, "a/b:bad", { as: "bob", ...(query ? { query } : {}) });
+    const code: ReturnType<typeof redeploy> = (r) => putCode(r, "/a/b:bad", { as: "bob" });
     const rows = [
       ["a deploy over a verb that runs as its owner", lent, redeploy(), 403, "forbidden"],
-      [
-        "a code write over a verb that runs as its owner",
-        lent,
-        (r) => putCode(r, "/a/b:bad", { as: "bob" }),
-        403,
-        "forbidden",
-      ],
+      ["a code write over a verb that runs as its owner", lent, code, 403, "forbidden"],
+      ["a deploy over a webhook verb", gated, redeploy(), 403, "forbidden"],
+      ["a code write over a webhook verb", gated, code, 403, "forbidden"],
       ["a deploy with runs_as=owner", undefined, redeploy("runs_as=owner"), 403, "forbidden"],
       ["a deploy with exec=public", undefined, redeploy("exec=public"), 400, "invalid-input"],
     ] as [
@@ -208,11 +215,11 @@ describe("a stored record whose owner is neither a string nor null (#747)", () =
       number,
       string,
     ][];
-    for (const [what, declarations, write, status, code] of rows) {
+    for (const [what, declarations, write, status, problem] of rows) {
       it(what, async () => {
         const bad = { policy, ...(declarations ? { declarations } : {}) };
-        const { r, hits, unchanged } = await owned(42, bad, { runsAsOwner: true });
-        await assertProblem(await write(r), status, code);
+        const { r, hits, unchanged } = await owned(42, bad, over());
+        await assertProblem(await write(r), status, problem);
         assertFired(hits);
         await unchanged();
       });

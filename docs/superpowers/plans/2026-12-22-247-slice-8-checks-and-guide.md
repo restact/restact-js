@@ -799,7 +799,7 @@ D6 downloads and runs a Debian binary. The sha256 is from Debian's build record 
 
 ### After a failure
 
-- Inside a line, the first command that fails ends the line (`set -eu`). `trap ... EXIT` still runs, so A2, A6, A7, D1 and D6 put back what they changed whether their tests passed or not. B stops its scope the same way, and on `INT` and `TERM` too.
+- Inside a line, the first command that fails ends the line (`set -eu`). `trap ... EXIT` still runs, so A2, A6, A7, D1 and D6 put back what they changed whether their tests passed or not. B stops its scope the same way. On `INT` or `TERM` its shell acts once the running command ends, and the scope's own limit (seconds + 30) holds meanwhile.
 - If S1 fails, no line of the job runs.
 - If another line fails, the later lines of the job still run, and the job is red. Each step has `if: ${{ !cancelled() && steps.copies.outcome == 'success' }}`, where `copies` is S1. The lines do not need each other, except that A2 needs A1's packages and is red without them.
 - If a step passes its own time limit or the run is cancelled, `trap` may not run; a scope left by B then ends at its own time limit. The step limits are above B's seconds plus 30, so B ends first. After a cancel no later line runs and the VM is discarded.

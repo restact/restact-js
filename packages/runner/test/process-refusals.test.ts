@@ -190,6 +190,15 @@ const optOutKind = (code: string): string =>
       : "`uncontained: true`";
 const expectedOptOut = (code: string): string =>
   `Opt-out: ${optOutKind(code)}. Its cost: ${COST_BASE}${ROOT_HOST.includes(code) ? ` ${COST_ROOT}` : ""}${NO_WRAPPER.includes(code) ? ` ${COST_NO_WRAPPER}` : ""}`;
+const CHOOSE_BY_HOST = "; `docs/process-executor.md#choose-by-host` lists what runs on each host";
+const UID_INIT_FIX = "use the uid preset with an init (`--init`, `initProcessEnabled`)";
+// The package, paths and commands are the ones CI's presets-2404 job runs before the bubblewrap tests pass.
+const PROFILE_FIX =
+  "load Ubuntu's `bwrap-userns-restrict` profile (install the `apparmor-profiles` package, then, as root, " +
+  "`install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap-userns-restrict` " +
+  "and `apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict`), or " +
+  UID_INIT_FIX +
+  ", or Ubuntu 26.04";
 // Tokens each Fix must carry, one list per code. Case-insensitive.
 const FIX: Record<string, string[]> = {
   "not-linux": ["Linux", "createPool"],
@@ -1069,36 +1078,47 @@ describe("6b.O01 the ten codes of slice 6b sit at their places, with one golden 
       )
         .split("\n")
         .find((l) => l.startsWith("Fix: "));
-    assert.equal(
-      fixOf("ubuntu 24.04"),
-      "Fix: use the uid preset with an init (`--init`, `initProcessEnabled`), or Ubuntu 26.04.",
-    );
-    assert.equal(
-      fixOf("other"),
-      "Fix: use the uid preset with an init (`--init`, `initProcessEnabled`).",
-    );
+    assert.equal(fixOf("ubuntu 24.04"), `Fix: ${PROFILE_FIX}${CHOOSE_BY_HOST}.`);
+    assert.equal(fixOf("other"), `Fix: ${UID_INIT_FIX}${CHOOSE_BY_HOST}.`);
   });
   // Negative: advice that weakens containment or names the machine-wide switch must not appear in any new text.
-  test("no new text names unconfined, AppArmor's sysctl or a profile", () => {
-    const NEW = PLACE.map(([c]) => c);
-    for (const code of NEW) {
+  test("no new text names unconfined or AppArmor's sysctl, and only the 24.04 AppArmor line a profile", () => {
+    const WEAKENS =
+      /unconfined|apparmor_restrict_unprivileged_userns|sysctl|aa-disable|aa-complain/i;
+    for (const [code] of PLACE) {
       for (const text of [textOf(code), (golden[code] as Golden).text]) {
-        assert.doesNotMatch(
-          text,
-          /unconfined|apparmor_restrict_unprivileged_userns|profile/i,
-          code,
-        );
+        assert.doesNotMatch(text, WEAKENS, code);
+        if (code !== "bwrap-apparmor") assert.doesNotMatch(text, /profile/i, code);
       }
     }
-    for (const release of ["ubuntu 24.04", "other"]) {
-      const t = refusalText(
-        refusalOf("bwrap-apparmor", {
-          values: { sysctl: 1, release },
-        } as unknown as Partial<Refusal>),
-      );
-      assert.doesNotMatch(t, /unconfined|apparmor_restrict_unprivileged_userns|profile/i, release);
+    for (const sysctl of [1, "unreadable"]) {
+      for (const release of ["ubuntu 24.04", "other"]) {
+        const t = refusalText(
+          refusalOf("bwrap-apparmor", {
+            values: { sysctl, release },
+          } as unknown as Partial<Refusal>),
+        );
+        assert.doesNotMatch(t, WEAKENS, release);
+        // Only Ubuntu 24.04 was measured with the profile.
+        if (release === "other") assert.doesNotMatch(t, /profile/i, release);
+      }
     }
   });
+  // Issue 663: a refusal that sends an operator elsewhere points at the table of hosts.
+  for (const code of [
+    "bwrap-absent",
+    "bwrap-options",
+    "bwrap-userns",
+    "bwrap-apparmor",
+    "bwrap-setuid",
+  ]) {
+    test(`8.D05 the Fix of ${code} ends with the table of hosts`, () => {
+      const fix = textOf(code)
+        .split("\n")
+        .find((l) => l.startsWith("Fix: ")) as string;
+      assert.ok(fix.endsWith(`${CHOOSE_BY_HOST}.`), fix);
+    });
+  }
   test("bwrap-userns shows a max_user_namespaces value of absent as well as a number", () => {
     for (const maxUserNamespaces of ["absent", 0, 15000]) {
       const t = refusalText(

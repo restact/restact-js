@@ -161,9 +161,9 @@ describe("deploying a verb named seal is refused", () => {
     await act(r, "a/b:v", [["call", "vault/db:seal", { input: VALUE }]], ["vault/db:seal"]);
     r.stub.calls.length = 0;
     const res = await post(r, "a/b:v");
-    await assertProblem(res, 404, "not-found");
+    await assertProblem(res, 403, "forbidden");
     assert.equal(r.stub.calls.length, 1, "only the caller ran");
-    assert.equal(r.stub.caught[0]?.code, "not-found");
+    assert.equal(r.stub.caught[0]?.code, "forbidden");
   });
 });
 

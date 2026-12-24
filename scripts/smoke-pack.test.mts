@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -15,6 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, before, beforeEach, test } from "node:test";
 import { pathToFileURL } from "node:url";
+import { coreCopies } from "./core-copies.mts";
 import {
   type App,
   cooldown,
@@ -151,9 +153,9 @@ test("a missing runner wasm fails", slow, async () => {
 });
 
 // The pair loads lazily, for wasm verbs only, so no verb call would notice it gone. One half per run, so a
-// check that covers only one of the two maps is caught. The two JSPI builds load only in workerd's child isolate, so
-// again only their hashes show a file gone. The first file of each JSPI map is a conditional-host-import
-// core, hence the wider pattern.
+// check that covers only one of the two maps is caught. The two JSPI builds load only where the engine has JSPI, so again
+// only their hashes show a file gone. Their directories hold their conditional-host-import modules, hence the wider
+// pattern; the core modules they share go with the sync builds' files.
 for (const half of ["wasm_compiler", "wasm_runner", "js_runner_jspi", "wasm_runner_jspi"]) {
   test(`a missing ${half} module fails`, slow, async () => {
     const bad = rewrite("@restact/runner", (p) => {
@@ -169,6 +171,30 @@ for (const half of ["wasm_compiler", "wasm_runner", "js_runner_jspi", "wasm_runn
     );
   });
 }
+
+for (const [core, copy] of [
+  ["js_runner.core.wasm", "js_runner_jspi/js_runner_jspi.core.wasm"],
+  ["wasm_runner/wasm_runner.core2.wasm", "wasm_runner_jspi/wasm_runner_jspi.core2.wasm"],
+] as const) {
+  test(`a second copy of ${core} fails`, slow, async () => {
+    const bad = rewrite("@restact/runner", (p) =>
+      copyFileSync(join(p, "gen", core), join(p, "gen", copy)),
+    );
+    await rejectsAt(smoke("hono", bad), "import", /\.wasm is a second copy of \S+\.wasm/);
+  });
+}
+
+test("coreCopies passes the small modules two JSPI builds repeat, and names a copy whatever it is called", () => {
+  const dir = mkdtempSync(join(scratch, "copies-"));
+  mkdirSync(join(dir, "gen/a_jspi"), { recursive: true });
+  mkdirSync(join(dir, "gen/b_jspi"));
+  writeFileSync(join(dir, "gen/a.core.wasm"), "core");
+  writeFileSync(join(dir, "gen/a_jspi/a_jspi.conditional-host-import-0.wasm"), "small");
+  writeFileSync(join(dir, "gen/b_jspi/b_jspi.conditional-host-import-3.wasm"), "small");
+  assert.deepEqual(coreCopies(dir), []);
+  writeFileSync(join(dir, "gen/b_jspi/other.wasm"), "core");
+  assert.deepEqual(coreCopies(dir), ["gen/b_jspi/other.wasm is a second copy of gen/a.core.wasm"]);
+});
 
 // A glue .js is checked by hash only: it is not in the per-file maps, and a changed byte still imports.
 for (const glue of ["gen/wasm_runner_jspi/wasm_runner_jspi.js", "gen/js_runner.js"]) {

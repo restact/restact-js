@@ -672,6 +672,8 @@ test("X1a.15 a fake pool satisfies the section 10 interface", () => {
     containment: HELLO.containment,
     memoryLimitBytes: 1,
     maxOutputBytes: 1,
+    maxProcesses: 1,
+    maxQueue: 0,
     invoke: async () => ({ ok: true as const, value: new Uint8Array() }),
     validate: async () => ({ ok: true as const, value: undefined }),
     wasmVerbs: {

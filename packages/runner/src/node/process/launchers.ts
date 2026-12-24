@@ -2,10 +2,18 @@
 // the Node and package paths the child runs from, as the child sees them. A preset launcher also carries what the host
 // needs to read its start: under bubblewrap the status descriptor and the system layout the argv was built from, under
 // the uid preset the id range and the argv that runs a command as one slot's uid.
+import { lstatSync } from "node:fs";
 import { bwrapArgv, INSIDE, STATUS_FD, type SystemLayout } from "../../process/bubblewrap.ts";
 import type { CheckedProcessOptions } from "../../process/options.ts";
-import { MAX_PROCESSES, slotArgv } from "../../process/uid.ts";
+import {
+  MAX_PROCESSES,
+  SETPRIV,
+  SETPRIV_BIN,
+  type SetprivPath,
+  slotArgv,
+} from "../../process/uid.ts";
 import type { HostFacts } from "./host.ts";
+import { errnoOf } from "./readings.ts";
 
 export type Launcher = Readonly<{
   prefix: readonly string[];
@@ -24,6 +32,8 @@ export type BubblewrapPreset = Readonly<{
 export type UidPreset = Readonly<{
   k: "uid";
   range: Readonly<{ uidBase: number; slots: number }>;
+  // Chosen once: the path that is checked, probed, and run for the helper and every slot.
+  setpriv: SetprivPath;
   slotPrefix(uid: number): readonly string[];
 }>;
 
@@ -33,6 +43,8 @@ export function launcherFor(
   layout: SystemLayout,
   // The uid preset's slot count; the other presets do not read it.
   maxProcesses?: number,
+  // The uid preset's choice of setpriv; a test seam, never an option.
+  lstat: (path: string) => unknown = lstatSync,
 ): Launcher {
   switch (o.wrapper.k) {
     case "none":
@@ -45,7 +57,9 @@ export function launcherFor(
         root: INSIDE.root,
         preset: Object.freeze({ k: "bubblewrap", statusFd: STATUS_FD, layout }),
       });
-    case "uid":
+    case "uid": {
+      const range = Object.freeze({ uidBase: o.wrapper.uidBase, slots: slotCount(maxProcesses) });
+      const setpriv = chooseSetpriv(lstat);
       // A slot runs on the host's own Node and package: setpriv changes ids and nothing else.
       return Object.freeze({
         prefix: [],
@@ -53,15 +67,28 @@ export function launcherFor(
         root: host.root,
         preset: Object.freeze({
           k: "uid",
-          range: Object.freeze({ uidBase: o.wrapper.uidBase, slots: slotCount(maxProcesses) }),
-          slotPrefix: slotArgv,
+          range,
+          setpriv,
+          slotPrefix: (uid: number) => slotArgv(uid, setpriv),
         }),
       });
+    }
     case "operator":
       throw new Error("restact: an operator's launcher is not implemented yet (ADR 0024 slice 6d)");
     default:
       throw new Error("restact: internal error: an unknown wrapper");
   }
+}
+
+// Only a path that does not exist moves the preset to /bin. Anything else at /usr/bin/setpriv is judged and refused,
+// so that spoiling it cannot pick another program. lstat, so a dangling link counts as present.
+function chooseSetpriv(lstat: (path: string) => unknown): SetprivPath {
+  try {
+    lstat(SETPRIV);
+  } catch (e) {
+    if (errnoOf(e) === "ENOENT") return SETPRIV_BIN;
+  }
+  return SETPRIV;
 }
 
 function slotCount(n: number | undefined): number {

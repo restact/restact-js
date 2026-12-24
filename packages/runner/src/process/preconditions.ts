@@ -19,6 +19,7 @@ import {
   judgeUidHost,
   type ProcMount,
   SETPRIV,
+  type SetprivPath,
 } from "./uid.ts";
 
 export type Reading<T> =
@@ -93,9 +94,11 @@ export type StaticInput = Readonly<{
       }>
     | Readonly<{
         k: "uid";
+        // The chosen path, which binary, chain and probe are about; SETPRIV when left out.
+        setpriv?: SetprivPath;
         statics: UidStatics;
         binary: Reading<"executable" | "not-regular" | "not-executable">;
-        // /usr/bin/setpriv and each directory above it, by lstat (readSetprivChain): never "absent".
+        // setpriv and each directory above it, by lstat (readSetprivChain): never "absent".
         // Present exactly when binary reads executable, and required then: a chain beside any other reading throws, since the
         // proof reads none through a binary that is not there to run.
         chain?: Exclude<Reading<readonly ChainLink[]>, { k: "absent" }>;
@@ -408,7 +411,10 @@ export function evaluateStatic(r: StaticReadings, i: StaticInput): readonly Refu
     } else if (b.k === "absent" || (b.k === "ok" && b.v !== "executable")) {
       out.push({
         code: uid ? "setpriv-absent" : "bwrap-absent",
-        values: { path: uid ? SETPRIV : BWRAP, found: b.k === "absent" ? "absent" : b.v },
+        values: {
+          path: p.k === "uid" ? (p.setpriv ?? SETPRIV) : BWRAP,
+          found: b.k === "absent" ? "absent" : b.v,
+        },
       });
     }
     push(out, chainRefusal);

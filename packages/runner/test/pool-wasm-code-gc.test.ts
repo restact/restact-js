@@ -1,6 +1,7 @@
 // Node's V8 13.6 can end the process while wasm code is freed (nodejs/node#66366), so createPool turns wasm code GC off
 // there, before its first worker. These watch the real createPool with v8.setFlagsFromString replaced.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { test } from "node:test";
 import v8 from "node:v8";
@@ -102,6 +103,7 @@ test("a createPool refused for another option sets nothing", async () => {
   const seen = await watched(AFFECTED, async () => {
     await assert.rejects(make({ size: 1, maxRunningPerKey: 2 }), RangeError);
     await assert.rejects(make({ maxQueuedBytes: 1 }), RangeError);
+    await assert.rejects(make({ maxWorkers: Number.POSITIVE_INFINITY }), RangeError);
   });
   assert.deepEqual(seen, []);
 });
@@ -117,14 +119,35 @@ test("child-process slots set no flag in the host", {
   assert.deepEqual(await flagsOf(AFFECTED, { __childSlots: true }), []);
 });
 
-test("on a real V8 13.6 a pool runs a verb with the flag set", {
+// V8 flags cannot be read back, so a child traces the collections V8 starts while a pool runs a verb.
+const collections = (keepV8Flags: boolean) => {
+  const src = new URL("../src/node/index.ts", import.meta.url).href;
+  const r = spawnSync(
+    process.execPath,
+    [
+      "--trace-wasm-code-gc",
+      "--stress-wasm-code-gc",
+      "-e",
+      `const { createPool } = await import(${JSON.stringify(src)});
+const pool = createPool({ size: 1, keepV8Flags: ${keepV8Flags} });
+console.log("pool made");
+for (let i = 0; i < 3; i++) {
+  const out = await pool.invoke("function invoke() { return 'ran'; }", new Uint8Array(), { deadlineMs: ${D} });
+  if (!out.ok) throw new Error(out.error.message);
+}
+await pool.close();
+console.log("pool closed");`,
+    ],
+    { encoding: "utf8", timeout: 60_000 },
+  );
+  assert.equal(r.status, 0, r.stderr);
+  const [, after = ""] = r.stdout.split("pool made");
+  assert.match(after, /pool closed/);
+  return after.match(/Triggering GC/g)?.length ?? 0;
+};
+test("on a real V8 13.6 no wasm code is collected once a pool is made", {
   skip: !process.versions.v8.startsWith("13.6.") && "needs V8 13.6",
-}, async () => {
-  const pool = await make({ size: 1 });
-  try {
-    const out = await pool.invoke(verb("return 'ran'"), bytes(""), { deadlineMs: D });
-    assert.equal(text(ok(out)), "ran");
-  } finally {
-    await pool.close();
-  }
+}, () => {
+  assert.equal(collections(false), 0);
+  assert.ok(collections(true) > 0, "the control saw no collection");
 });

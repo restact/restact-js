@@ -401,7 +401,8 @@ scheduler. A child on another driver of the same tree and an uploaded child belo
 On Node with V8 13.6, which includes Node 24, V8 can end the host process while it frees wasm code
 ([nodejs/node#66366](https://github.com/nodejs/node/issues/66366)). On those versions `createPool` turns wasm code
 garbage collection off with `--no-wasm-code-gc` before it starts its first worker. V8 flags apply to the whole
-process, so wasm code anywhere in your host is then not collected, including code the pool has nothing to do with.
+process: compiled code that V8 has replaced with a faster version stays in memory while its module is in use, for every
+wasm module in your host. A module that nothing uses any more is still freed.
 Other V8 versions, and the pool on Deno and Bun, are left alone. Removing this is tracked in
 [#899](https://github.com/restact/restact-js/issues/899).
 

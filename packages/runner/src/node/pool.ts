@@ -212,8 +212,6 @@ export function createPool(opts: PoolOptions = {}): Pool {
     (!Number.isInteger(maxRunningPerKey) || maxRunningPerKey < 1 || maxRunningPerKey > size)
   )
     throw new RangeError("maxRunningPerKey must be an integer from 1 to size");
-  // After every option check, so a refused call changes nothing, and before anything can start a worker.
-  if (!children && keepV8Flags !== true) turnWasmCodeGcOff();
   const inflight = new Set<Promise<unknown>>();
   let closed = false;
   let modulesReady: Record<string, WebAssembly.Module> | undefined;
@@ -287,6 +285,8 @@ export function createPool(opts: PoolOptions = {}): Pool {
     onEvent,
     onLog: read.onLog,
   });
+  // After the scheduler's own checks, so a refused createPool changes nothing; it starts no worker before a call.
+  if (!children && keepV8Flags !== true) turnWasmCodeGcOff();
 
   const submit = <T = Uint8Array>(
     kind: "run" | "validate",

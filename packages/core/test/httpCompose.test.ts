@@ -123,6 +123,34 @@ describe("the request a composed HTTP child sees (ADR 0011 section 9)", () => {
   }
 });
 
+describe("a composed child's relative Location resolves against its own route", () => {
+  // From a route one segment deep the result begins with "//"; from a deeper one it does not.
+  const value = "../..//evil.example/";
+  const cases = [
+    { root: "p:v", child: "a/b:v", status: 200 },
+    { root: "a/b:v", child: "c:v", status: 500 },
+  ];
+  for (const { root, child, status } of cases) {
+    it(`${root} composing ${child} answers ${status}`, async () => {
+      const r = httpRig();
+      await hput(r, child, [
+        ["res", "status", 201],
+        ["res", "field", "Location", value],
+        ["out", "kid"],
+      ]);
+      await put(r, root, { src: prog(["call", child]), query: calls(child) });
+      const res = await call(r, root);
+      assert.equal(r.runner.calls.length, 2, "the child ran");
+      if (status === 500) {
+        await assertProblem(res, 500, "invalid-verb-response");
+        return;
+      }
+      assert.equal(res.status, 200, await res.clone().text());
+      assert.equal(await res.text(), "kid");
+    });
+  }
+});
+
 describe("what makes a stored record an HTTP verb", () => {
   for (const httpVerb of [true, "x", [], 0]) {
     it(`a stored httpVerb of ${JSON.stringify(httpVerb)} is held 501 and unlisted without the token`, async () => {

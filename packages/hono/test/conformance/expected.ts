@@ -112,10 +112,12 @@ export const HTTPV_PASSES = 19;
 // core does not serve (restact-js#186).
 export const HTTPV_SKIPS = 7;
 
-// The first pass's features and `verb-http-handler`, so a core that loses it fails the pass instead of skipping.
+// The first pass's features and those `httpVerbs` and `webhooks` add, so a core that loses one fails the pass instead of
+// skipping.
 export const HTTPV_REQUIRED_FEATURES: string[] = [
   ...REQUIRED_FEATURES,
   "verb-http-handler",
+  "verb-relative-location",
   "webhook-verification",
 ];
 

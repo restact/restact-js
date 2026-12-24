@@ -52,6 +52,11 @@ const VERBS: Record<string, { kind: "action" | "function"; query: string; src: s
     query: "http=true&redirects=same-origin",
     src: `function handle(i) { return { status: 302, headers: { Location: "//evil.example/" } }; }`,
   },
+  relative: {
+    kind: "action",
+    query: "http=true&produces=text/plain",
+    src: `function handle(i) { return { status: 201, headers: { Location: "orders/17" } }; }`,
+  },
   event: {
     kind: "function",
     query: "http=true&produces=text/plain&request_headers=x-github-event",
@@ -109,6 +114,8 @@ for (const d of drivers) {
       };
       const real = createCore({
         basePath: BASE,
+        // Differs from the routing base, so a reference shows which of the two it was written with.
+        publicBasePath: "/pub",
         runner: runner as never,
         // The in-process runner cannot preempt (ADR 0019); the pool can and needs no opt-in.
         ...(d.name === "createRunner" ? { trustedVerbs: true } : {}),
@@ -162,6 +169,14 @@ for (const d of drivers) {
       assert.equal(res.headers.get("content-type"), "text/plain");
       assert.equal(res.headers.get("cache-control"), "no-store");
       assert.equal(await res.text(), "made");
+      assert.equal(served, before + 1, "the request reached core.fetch");
+    });
+
+    it("a relative Location is sent resolved against the request, with the public base", async () => {
+      const before = served;
+      const res = await call("relative", "POST");
+      assert.equal(res.status, 201, await res.clone().text());
+      assert.equal(res.headers.get("location"), "/pub/act/orders/17");
       assert.equal(served, before + 1, "the request reached core.fetch");
     });
 

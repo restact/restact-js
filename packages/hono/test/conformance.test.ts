@@ -519,10 +519,10 @@ describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11
     });
   }
 
-  test("the second pass requires the first's features, verb-http-handler and webhook-verification", () => {
+  test("the second pass requires the first's features and those httpVerbs and webhooks add", () => {
     assert.deepEqual(
       [...HTTPV_REQUIRED_FEATURES].sort(),
-      [...FEATURES, "verb-http-handler", "webhook-verification"].sort(),
+      [...FEATURES, "verb-http-handler", "verb-relative-location", "webhook-verification"].sort(),
     );
   });
 });

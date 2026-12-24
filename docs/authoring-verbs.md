@@ -405,6 +405,12 @@ function invoke(title) {
 
 That text is sent to whoever called the verb, so put nothing in it that the caller may not read.
 
+A site can also refuse what your verb answers or raises, by a rule it registers on its own server
+([site checks](../packages/core/README.md#site-checks)). The caller then gets `422` `result-refused`, with a `detail` that
+names neither the rule nor the value. The call's buffered writes are dropped, as for a throw. Writes that already went to
+the store, to other paths or through `setAtIf`, stay. A script that returns plain text must be deployed with
+`produces=text/plain`. The default type is JSON, and a checked address refuses an answer that is not JSON.
+
 ### Telling host errors apart
 
 A host error has no `.code` property. The code is inside its message, between `U+0001` characters:

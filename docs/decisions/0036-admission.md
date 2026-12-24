@@ -713,3 +713,8 @@ Each slice writes its failing tests first.
    with tests that a delivery's read charges its sender's key from before step 1, that its run charges the owner's
    webhook account key from after step 6 and before the claim, that a refusal there holds no claim and charges no
    account, and that a forged delivery charges no owner.
+
+## Amendment, 2026-12-23 (#826)
+
+A call's slot is held while its result is judged by a site check, which may take up to `siteCheckTimeMs` past the verb's
+limit ([ADR 0049 section 6](0049-site-checks.md#6-time)).

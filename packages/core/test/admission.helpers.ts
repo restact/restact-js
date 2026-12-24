@@ -135,8 +135,13 @@ export function send(
 
 // The root's refusal of ADR 0036 section 11: the status and code, "nothing ran", Retry-After 1, and nothing that names a
 // principal or a figure.
-export async function refusedRoot(res: Response, status: 429 | 503, code: "quota" | "unavailable") {
-  const b = await verbProblem(res, status, code);
+export async function refusedRoot(
+  res: Response,
+  status: 429 | 503,
+  code: "quota" | "unavailable",
+  verb = ":v",
+) {
+  const b = await verbProblem(res, status, code, verb);
   assert.equal(res.headers.get("retry-after"), "1", "Retry-After: 1");
   const detail = String(b.detail);
   assert.ok(detail.includes(NOTHING_RAN), `detail says nothing ran: ${detail}`);

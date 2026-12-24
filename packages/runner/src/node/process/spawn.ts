@@ -12,6 +12,7 @@ import {
   STATUS_FD,
 } from "../../process/bubblewrap.ts";
 import { createProofChannel, type FromCanary, type ProofChannel } from "../../process/channel.ts";
+import { EXTRA_FD } from "../../process/proof.ts";
 import {
   childArgv,
   type Precompile,
@@ -153,15 +154,17 @@ export function spawnChild(s: SpawnSpec, clock: Clock = REAL_CLOCK): Spawned {
   if (file === undefined) throw new Error("restact: internal error: an empty spawn argv");
 
   const preset = s.launcher.preset?.k === "bubblewrap";
-  // Descriptor 3 is read-only on /dev/null; the host's copy closes once the child has its own.
+  // The proof's extra descriptor is read-only on /dev/null; the host's copy closes once the child has its own.
   const extra = s.extraDescriptor ? openSync("/dev/null", "r") : undefined;
-  // A preset's status stream is descriptor 4. Descriptor 3 is the proof's /dev/null when it is wanted and is left closed
-  // otherwise ("ignore"); the limit shell lists every descriptor it inherits and the child closes them before its first byte.
+  // A preset's status stream is descriptor 4. "ignore" above 2 leaves a number closed. The limit shell lists every
+  // descriptor it inherits and the child closes them before its first byte.
   const stdio: (number | "pipe" | "ignore")[] = ["pipe", "pipe", "pipe"];
-  if (preset) {
-    stdio[3] = extra ?? "ignore";
-    stdio[STATUS_FD] = "pipe";
-  } else if (extra !== undefined) stdio.push(extra);
+  if (preset) stdio.push("ignore", "pipe");
+  if (extra !== undefined) {
+    // No holes: Node skips them, and the descriptor would land on a lower number.
+    while (stdio.length < EXTRA_FD) stdio.push("ignore");
+    stdio.push(extra);
+  }
   let proc: ReturnType<typeof spawn>;
   try {
     // An argv array and no shell: no value is ever interpolated into a command line.

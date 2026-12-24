@@ -315,15 +315,15 @@ for (const [label, payload, want] of STREAM_CASES) {
 }
 
 test(
-  "6b.C01 B1: a preset spawn with extraDescriptor gives the canary descriptor 3 as /dev/null",
+  "6b.C01 B1: a preset spawn with extraDescriptor gives the canary descriptor 100 as /dev/null",
   UNGATED,
   async () => {
     const { launcherFor } = await loadLaunchers();
     const real = launcherFor(checkProcessOptions({}), FAKE_HOST, LAYOUT);
-    const out = join(scratch, "fd3-link");
+    const out = join(scratch, "extra-link");
     const launcher: Launcher = {
       ...real,
-      prefix: ["/bin/sh", "-c", 'readlink /proc/self/fd/3 >"$0"', out],
+      prefix: ["/bin/sh", "-c", 'readlink /proc/self/fd/100 >"$0"', out],
     };
     assert.ok(launcher.preset);
     const sp = await spawnX({
@@ -804,7 +804,7 @@ function fdLinks(pid: number): [number, string][] {
 }
 
 test(
-  "6b.C04 W2, 1 canary: no process in the sandbox holds the status stream, descriptor 3 is closed, the environment is empty as the host reads it, and limits cpu 300, core 0, processes 32, stack 8 MiB, data 896 MiB",
+  "6b.C04 W2, 1 canary: no process in the sandbox holds the status stream, descriptor 100 is closed, the environment is empty as the host reads it, and limits cpu 300, core 0, processes 32, stack 8 MiB, data 896 MiB",
   W2,
   async () => {
     const live: Live[] = [];
@@ -835,7 +835,7 @@ test(
           who + " (pid " + String(pid) + ") holds the status stream " + streamLink,
         );
       }
-      // The preset gives the canary the proof's descriptor 3, and the status stream (4) is not among the listed ones.
+      // The preset gives the canary the proof's descriptor 100, and the status stream (4) is not among the listed ones.
       const cmd = readFileSync(p + "/cmdline", "latin1")
         .split("\0")
         .filter((a) => a !== "");
@@ -845,12 +845,12 @@ test(
         "the last argument lists the descriptors: " + listed,
       );
       const fds = listed.slice("--restact-fds=".length).split(",");
-      assert.ok(fds.includes("3"), "descriptor 3 is listed: " + listed);
+      assert.ok(fds.includes("100"), "descriptor 100 is listed: " + listed);
       assert.ok(!fds.includes("4"), "descriptor 4 is not listed: " + listed);
       assert.throws(
-        () => readlinkSync(p + "/fd/3"),
+        () => readlinkSync(p + "/fd/100"),
         { code: "ENOENT" },
-        "descriptor 3 is closed in the canary once it is ready",
+        "descriptor 100 is closed in the canary once it is ready",
       );
       assert.equal(
         readFileSync(p + "/environ", "latin1"),
@@ -870,11 +870,11 @@ test(
         "the reads are of the process that was found",
       );
       // The canary's own report says the same, so the proof can compare them.
-      const r = await ask(c, { k: "report", fds: [3] });
+      const r = await ask(c, { k: "report", fds: [100] });
       assert.equal(r.k, "state");
       if (r.k !== "state") return;
       assert.deepEqual(r.env, []);
-      assert.deepEqual(plain(r.fds), [{ fd: 3, open: false }]);
+      assert.deepEqual(plain(r.fds), [{ fd: 100, open: false }]);
     });
   },
 );

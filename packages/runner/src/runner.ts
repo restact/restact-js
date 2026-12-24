@@ -83,7 +83,7 @@ export type PropertyValue = { tag: "text"; val: string } | { tag: "json"; val: s
 // Every embedder-suppliable function of the WIT interfaces, typed from the generated declarations (`host` is
 // the runner's own). compose.invoke is the exception: it takes the tree's remaining time as a third argument.
 type Plugin<K extends "event" | "identity" | "llm" | "object" | "request" | "response"> = Partial<
-  ImportObject[`rest-act:plugin/${K}@0.1.0` & keyof ImportObject]
+  ImportObject[`rest-act:plugin/${K}` & keyof ImportObject]
 >;
 export type Imports = {
   compose?: {

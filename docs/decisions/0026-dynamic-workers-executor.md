@@ -318,8 +318,8 @@ Three rules hold for each tree token, so that a frame never runs beside a frame 
 - A nested frame's outcome is delivered to its caller only once its own compose imports have returned, so the caller
   stays suspended while anything the frame started could still run. A frame that opens a tree answers at once. No timer
   bounds the hold, because a release before the import returns could resume the composer beside a descendant the front
-  cannot see. A store call in flight for an orphaned import is bounded only by the store's own timeouts
-  ([#657](https://github.com/restact/restact-js/issues/657)).
+  cannot see. A store call in flight for an orphaned import ends with the request, whose end aborts its signal
+  (ADR 0022, amendment 2026-12-15).
 
 Object writes a child holds for the commit are dropped when its parent's frame ends; writes that committed at their
 call stay (ADR 0023 section 5).
@@ -575,6 +575,12 @@ ancestor keeps its hold, so a tree of depth d can hold d reservations. The guard
 each evicted isolate strands about one call's limit plus 3 s plus one lease unit, and one tenant that keeps its S slots
 busy all day can spend S x 86,400 child-seconds. This is breaking for a host with `budget: { childSecondsPerDay }`, which
 now needs `namespace`. Slices: W7c is done, and section 10's breaker is built.
+
+Amendment, 2026-12-15 (diagnostics only; no limit, budget, backoff or classification changes): `createWorkerdDriver` takes an optional `diagnostics` function that only the hosted test kit sets. The option and its exported types are experimental: the record's shape may change in any release. The function receives one record for each call that opens a frame or that the budget refuses first, made of fixed words and numbers: the cause the call ended on (the three 503 causes of #622, `all-backing-off`, `budget-spent` and `budget-unreachable`, apart from each other and from an executor's own refusals), the CPU limit sent, the front's times, and, when the front sets it, the executor's wall time for the child and its scrubbed end category (#621). The front asks the executor with `diagnose: true` in the run options; the executor classifies the rejection it used to drop and sends no text. Nothing in the record reaches a caller, and without the option the executor's run answers are unchanged. A queued admit refused by a full queue or an aborted wait now always carries `reason` `queue-full` or `aborted`, which a front that does not know the field ignores.
+
+Amendment, 2026-12-23 (diagnostics and memory use only; no limit, budget, backoff, retry or answer changes): the record gains `rejection`, set only for the cause `run-rejected`, that is when the front's run call to the executor itself rejects and the executor reports nothing. It holds a fixed category (`memory-limit`, `cpu-limit`, `code-updated`, `overloaded`, `wall-time`, `connection-lost`, `reset`, `exception` or `other`, the first that the error's message or its `overloaded` or `durableObjectReset` flag matches), one fixed sentence per category, which says what the error names and claims no cause, the language's own error name, the platform's `remote`, `retryable`, `overloaded` and `durableObjectReset` flags when they are booleans, and the message's length, never its text. It is separate from `end`, which is why a child's run rejected as the executor reported it. Without the option the error is not read.
+
+The executor's check of a child bundle decodes each core into a preallocated array with an index loop, not through a list of its characters. Measured in Node with the shipped `js`, `wr` and `cc` bundles, not inside workerd. On Node 22.23.4, over 9 runs of each on one machine, the whole check took a median 1.1 s of CPU (0.96 to 2.8 s) decoding through a list and 0.17 s (0.14 to 0.31 s) with the loop. With no heap limit set, the V8 heap peaked near 190 MB with the list. The smallest old-generation limit at which the check passed was 104 to 112 MB with the list on Node 22.23.4 and 24.24.0 (96 MB on 24.22.2), and 40 MB or less with the loop. A Durable Object isolate is limited to 128 MB: the list decode came close to that and was not shown to exceed it. That memory resets caused the rejected runs of the hosted run of 2026-12-23 is suspected and unconfirmed ([#621](https://github.com/restact/restact-js/issues/621)).
 
 ### 10. Spend guards
 
@@ -898,7 +904,7 @@ guards; no `node:` imports outside `src/node/`; no new dependency. Tracked in #3
   unpacked for the js bundle until W9 drops `gen/js_runner_jspi/` from the package; the wr bundle is about 2.5 MB
   and the cc bundle about 9.2 MB as base64 (W3c). All three are estimated near 4 MB compressed, under 10 MB; The hosted run measured
   the executor script at 13,486.66 KiB, 3,550.37 KiB gzip, and the platform accepted it (2026-12-14, #360). No new npm
-  dependency; jco 1.41.0 is already pinned. The entry has no module-level `cloudflare:` import, and the Node smoke
+  dependency; jco is already pinned. The entry has no module-level `cloudflare:` import, and the Node smoke
   imports every entry (ADR 0023 slice 11).
 - Self-hosted `workerd` has no untrusted path until #319 lands.
 - The unit prices are list price by reading. The creation, request and idle-tail assumptions are checked by the read-back

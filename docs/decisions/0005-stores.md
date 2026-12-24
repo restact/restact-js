@@ -417,3 +417,7 @@ The core refuses a key that no store can hold as text: one with U+0000 or a lone
 - A compose target: `403` `not-declared`. A `core.invoke` route: `400` `invalid-input`.
 
 A U+0000 or a lone surrogate in a member name or a string value of a JSON body is outside this rule: `store-sql` keeps members as JSON text, where both are escaped.
+
+## Amendment, 2026-12-23 (#826)
+
+A site check can refuse the read of a stored object and leave the representation out of the response to a write that has landed ([ADR 0049](0049-site-checks.md) section 11).

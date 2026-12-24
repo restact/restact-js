@@ -540,6 +540,8 @@ An uncaught exception is `500` here and `422` `script-error` for a script. A scr
 and its message is the author's text. A handler's exception is the server's own failure (`internal`, P l.2108), and its
 message may hold host internals such as query text.
 
+Since 2026-12-23 a site check judges a handler's function output and raised errors too ([ADR 0049](0049-site-checks.md)).
+
 ### 7. Composition
 
 A native verb's `callGraph` is its `calls`, each edge's kind stated by the host (restact/restactd#1545), sorted by

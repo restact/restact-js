@@ -120,7 +120,7 @@ export interface VerbStore {
     opts?: CallOpts,
   ): MaybePromise<string | false>;
   delete?(pattern: string, verb: string, ifVersion: string, opts?: CallOpts): MaybePromise<boolean>;
-  // The ObjectStore whose records `putBound` reads and versions; strict object binding needs it to be the very
+  // The ObjectStore whose records `putBound` reads and versions, and `deleteBound` deletes; strict object binding needs it to be the very
   // store the core is given (ADR 0027 section 6), so a pair from two backends cannot pass.
   readonly anchors?: ObjectStore;
   // In one atomic step: writes `rec` when the stored verb has `ifVersion` (null: none stored) and the object at
@@ -133,6 +133,11 @@ export interface VerbStore {
     anchor: { path: string; version: string },
     opts?: CallOpts,
   ): MaybePromise<string | false>;
+  // In one atomic step: deletes the object at `anchor.path` when it has `anchor.version`, with every verb `anchored`
+  // lists there, whatever version each verb has. false when the object is absent or has another version: it removes
+  // nothing. Optional: without it a cascading delete removes the verbs one by one and the object last, so a deploy
+  // that lands in between can leave fewer verbs behind a refused DELETE (ADR 0027 section 7).
+  deleteBound?(anchor: { path: string; version: string }, opts?: CallOpts): MaybePromise<boolean>;
   // The headers whose pattern's deepest concrete ancestor is `path` (pattern form, no leading slash): the patterns
   // `path` and `path/{id}...`. Paged and headers-only like `list`. Required for a writable ObjectStore under strict
   // object binding (the cascading delete, ADR 0027 section 7).
@@ -235,6 +240,51 @@ export type Principal = Readonly<{
   scopes: readonly string[];
   claims: ReadonlyMap<string, string>;
 }>;
+// ADR 0049: the kinds a check may skip, what a hook is given and the two registrations.
+export type SiteCheckKind = "errors" | "objects" | "listings" | "responses" | "actions" | "events";
+export type SiteResult = {
+  readonly kind: "function" | "object" | "error";
+  // The called route, not the definition that answered it; `<path>:get` for a stored object.
+  readonly route: string;
+  // A copy of the request's principal, whatever the verb or a parent ran as.
+  readonly caller: Principal;
+  readonly signal: AbortSignal;
+  // This hook's own copy.
+  readonly bytes: Uint8Array;
+  readonly mediaType: string;
+  // Decoded JSON strings and member names, or the text; null where the bytes are not UTF-8 text.
+  readonly strings: readonly string[] | null;
+  // Frozen; present for a JSON type.
+  readonly value?: unknown;
+  readonly code?: string;
+  readonly message?: string;
+};
+export type SitePrepareCall = {
+  readonly route: string;
+  readonly caller: Principal;
+  readonly signal: AbortSignal;
+  read(ref: { path: string; member: string; owner: string }): Promise<unknown>;
+};
+export type SitePreparation = {
+  // `signal` is judging's; the one given to `prepare` ends with preparation.
+  accept(value: unknown, call: { signal: AbortSignal }): boolean | Promise<boolean>;
+  input?: unknown;
+  maxBytes?: number;
+} | null;
+type SiteScope = { route: string; under?: never } | { under: string; route?: never };
+export type SiteCheck =
+  | (SiteScope & {
+      check: (result: SiteResult) => boolean | Promise<boolean>;
+      skip?: readonly SiteCheckKind[];
+      prepare?: never;
+    })
+  | {
+      route: string;
+      prepare: (call: SitePrepareCall) => SitePreparation | Promise<SitePreparation>;
+      under?: never;
+      check?: never;
+      skip?: never;
+    };
 export interface PrincipalProvider<H = unknown> {
   authenticate(
     request: Request,
@@ -481,6 +531,11 @@ export type CoreOptions<H = unknown> = {
   // The host asserts that every verb the VerbStore can return, and everyone policy lets deploy, is trusted, so a
   // runner that cannot preempt is accepted (ADR 0019). Default false.
   trustedVerbs?: boolean;
+  // The embedding site's rules on what a covered address returns (ADR 0049). Read once by createCore.
+  siteChecks?: readonly SiteCheck[];
+  // Milliseconds a site check may take past the verb's limit, never past the request deadline or what a parent has
+  // left. An integer from 0 to 30000; default 0.
+  siteCheckTimeMs?: number;
   // Host-registered verbs (ADR 0040). They still need a `runner`: uploaded verbs run on it.
   nativeVerbs?: readonly NativeVerb[];
   artifacts?: ArtifactStore;

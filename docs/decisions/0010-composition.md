@@ -178,6 +178,8 @@ Each of these is a refusal the server raises in the tree (l.1714-1715), so its c
 - Per-call logs: the child's sink is bound to `{ route: logSafe(target route), depth: parent depth + 1 }`, and
   `core.invoke`'s `onLog` replaces `log` for every frame of its tree (ADR 0007, ADR 0009 section 3).
 
+Since 2026-12-23 a site check judges a child's result before its parent sees it ([ADR 0049](0049-site-checks.md)).
+
 ### 6. The in-process path
 
 - Composition is not advertised (the ruling). `calls` is `400` and `requires=composition` is `501` through the code

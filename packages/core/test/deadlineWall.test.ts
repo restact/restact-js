@@ -4,7 +4,6 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { act, composeRig, post, prog } from "./compose.helpers.ts";
 import {
-  answered,
   answeredAfter,
   callVerb,
   clock,
@@ -125,8 +124,7 @@ describe("core.invoke", () => {
     const p = r.core.invoke("k:v", new Uint8Array(), { principal: who("alice") });
     await slow.reached("verbs.candidates");
     await c.advance(MS);
-    assert.equal(await isPending(p), false, "invoke returned at the deadline");
-    const out = await p;
+    const out = await answeredAfter(p);
     assert.deepEqual([out.ok, !out.ok && out.status, !out.ok && out.code], [false, 504, "timeout"]);
     assert.equal(!out.ok && out.detail, DETAIL, "the fixed detail");
   });
@@ -144,7 +142,7 @@ describe("a runner that ignores the signal", () => {
     await until(() => r.stub.calls.length === 1, "the runner was called");
     await c.advance(MS);
     finish();
-    const res = await answered(p);
+    const res = await answeredAfter(p);
     assert.equal(res.status, 200);
   });
 });
@@ -161,7 +159,7 @@ describe("a runner that rejects when the signal aborts", () => {
     const p = callVerb(r);
     await until(() => r.stub.calls.length === 1, "the runner was called");
     await c.advance(MS);
-    const res = await answered(p);
+    const res = await answeredAfter(p);
     assert.equal((await assertProblem(res, 504, "timeout")).detail, DETAIL);
   });
 });
@@ -177,7 +175,7 @@ describe("one deadline per request", () => {
     const pb = callVerb(r);
     await slow.reached("verbs.candidates", 2);
     await c.advance(4_000);
-    const resA = await answered(pa);
+    const resA = await answeredAfter(pa);
     assert.equal((await assertProblem(resA, 504, "timeout")).detail, DETAIL);
     assert.equal(await isPending(pb), true, "B has 6 s left");
     await a.release();

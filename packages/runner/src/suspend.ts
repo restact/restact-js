@@ -3,6 +3,7 @@
 // No node: imports, so it loads on any runtime.
 
 import { ABORTED, aborted, failed, type Slot } from "./call.ts";
+import { isObj } from "./own.ts";
 import type { AsyncImports, Outcome } from "./runner.ts";
 import { isAborted, onAbort } from "./signal.ts";
 
@@ -172,17 +173,27 @@ function race(
   });
 }
 
+// An own-property check on a shell answers for the object behind it. Reported configurable, as the shell lacks the key,
+// and without a prototype, whose `value` or `get` the engine would read as the descriptor's.
+const described = (target: object, k: PropertyKey) => {
+  const d = Reflect.getOwnPropertyDescriptor(target, k);
+  return d && Object.assign(Object.create(null), d, { configurable: true });
+};
+
 // The embedder's imports with every function that returns a promise raced against this call's deadline and signal. Read
 // lazily, as the call reads them, and over empty shells so a frozen imports object cannot break a proxy invariant.
+// Which members count is the call's own check (`member`), made through these.
 export function suspendable(
   imports: AsyncImports | undefined,
   slot: Slot,
   deadlineAt: number,
   signal: AbortSignal | undefined,
 ): AsyncImports {
-  if (typeof imports !== "object" || imports === null) return imports ?? {};
-  const iface = (target: Record<string, unknown>) =>
+  if ((typeof imports !== "object" && typeof imports !== "function") || imports === null)
+    return imports ?? {};
+  const iface = (target: object) =>
     new Proxy(Object.create(null) as Record<string, unknown>, {
+      getOwnPropertyDescriptor: (_, fn) => described(target, fn),
       get(_, fn) {
         const f = Reflect.get(target, fn);
         if (typeof f !== "function") return f;
@@ -193,9 +204,10 @@ export function suspendable(
       },
     });
   return new Proxy(Object.create(null) as AsyncImports, {
+    getOwnPropertyDescriptor: (_, name) => described(imports, name),
     get(_, name) {
       const v = Reflect.get(imports, name);
-      return typeof v === "object" && v !== null ? iface(v as Record<string, unknown>) : v;
+      return isObj(v) ? iface(v) : v;
     },
   });
 }

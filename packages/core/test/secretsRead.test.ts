@@ -1,8 +1,8 @@
 // ADR 0030 section 6: GET, MCP get_object and list_objects, and DELETE at a mount path.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { ObjectStore, Stored } from "../src/index.ts";
-import { verbIds } from "./cascade.helpers.ts";
+import type { Stored, VerbStore } from "../src/index.ts";
+import { lateDeploy, verbIds } from "./cascade.helpers.ts";
 import { seed } from "./dataPlane.helpers.ts";
 import { assertProblem, BASE } from "./helpers.ts";
 import { put } from "./invoke.helpers.ts";
@@ -20,6 +20,8 @@ import {
   VALUE,
   VERSION,
 } from "./secrets.helpers.ts";
+
+type DropArgs = Parameters<NonNullable<VerbStore["deleteBound"]>>;
 
 const LEGACY = "legacy-planted-VALUE-55";
 const PUBLIC_READ = { read: ["public"], write: ["owner"], delete: ["owner"] };
@@ -156,40 +158,61 @@ describe("MCP goes through the same representation (section 6)", () => {
 
 describe("DELETE (section 6)", () => {
   it("deletes the backend ref of the stored version first, then the metadata", async () => {
-    const r = mounted();
+    const r = mounted({ trackVerbs: true });
     const v = await born(r);
     assert.equal((await send(r, "DELETE", REF, "alice")).status, 204);
     assert.deepEqual(
       r.b.ops.map((o) => [o.op, o.version]),
       [["delete", v]],
     );
-    assert.deepEqual(r.order, ["backend.delete", "store.delete"]);
+    assert.deepEqual(r.order, ["backend.delete", "store.deleteBound"]);
     assert.equal(r.b.kept.size, 0);
     assert.equal(await r.inner.getObject(REF), undefined);
   });
 
-  it("a backend failure is 503 with the metadata and the version left in place", async () => {
+  it("an owner-run verb that lands during the backend delete is 409, and a DELETE after it is gone completes", async () => {
     const r = mounted();
+    await born(r);
+    const real = r.b.delete.bind(r.b);
+    let calls = 0;
+    r.b.delete = async (...a) => {
+      await real(...a);
+      if (calls++ === 0) {
+        const late = await lateDeploy(r, REF, "guard", { runsAs: "owner", runsAsBy: "alice" });
+        assert.equal(typeof late, "string", "the late deploy committed");
+      }
+    };
+    await assertProblem(await send(r, "DELETE", REF, "alice"), 409, "object-binding");
+    assert.equal(calls, 1);
+    assert.ok(await r.inner.getObject(REF), "the object stays");
+    assert.equal(r.b.kept.size, 0, "its value is already gone");
+    const verb = await send(r, "DELETE", REF + ":guard/code", "alice");
+    assert.ok(verb.status === 200 || verb.status === 204, "deleting the verb: " + verb.status);
+    assert.equal((await send(r, "DELETE", REF, "alice")).status, 204);
+    assert.equal(await r.inner.getObject(REF), undefined);
+  });
+
+  it("a backend failure is 503 with the metadata and the version left in place", async () => {
+    const r = mounted({ trackVerbs: true });
     const v = await born(r);
     r.b.opts.failDelete = true;
     await assertProblem(await send(r, "DELETE", REF, "alice"), 503, "unavailable");
     assert.equal((await members(r))?.version, v);
-    assert.ok(!r.order.includes("store.delete"), "the store was not asked");
+    assert.deepEqual(r.order, ["backend.delete"], "the store was not asked");
   });
 
   it("a store failure after the backend delete is 503, and the retry completes", async () => {
     let fail = true;
     const r = mounted({
-      objects: (i): ObjectStore => ({
-        ...i,
-        deleteObject: (p, v) => {
+      verbs: {
+        deleteBound: (real, ...a: DropArgs) => {
           if (fail) {
             fail = false;
             throw new Error("db down");
           }
-          return i.deleteObject?.(p, v) ?? false;
+          return real.deleteBound?.(...a) ?? false;
         },
-      }),
+      },
     });
     const v = await born(r);
     await assertProblem(await send(r, "DELETE", REF, "alice"), 503, "unavailable");
@@ -210,24 +233,18 @@ describe("DELETE (section 6)", () => {
   it("a lost compare-and-set re-reads and deletes the newer version's ref too", async () => {
     let first = true;
     const r = mounted({
-      objects: (i): ObjectStore => ({
-        ...i,
-        deleteObject: (p, v) => {
+      verbs: {
+        deleteBound: (real, ...a: DropArgs) => {
           if (first) {
             first = false;
             // a concurrent rotation lands between the read and the delete
-            const o = i.getObject(p) as Stored;
-            const { version, ...rest } = o;
-            i.putObject?.(
-              p,
-              { ...rest, members: { ...rest.members, version: "rotated-meanwhile" } },
-              version,
-            );
-            return false;
+            const { version, ...rest } = r.inner.getObject(REF) as Stored;
+            const members = { ...rest.members, version: "rotated-meanwhile" };
+            r.inner.putObject?.(REF, { ...rest, members }, version);
           }
-          return i.deleteObject?.(p, v) ?? false;
+          return real.deleteBound?.(...a) ?? false;
         },
-      }),
+      },
     });
     const v = await born(r);
     assert.equal((await send(r, "DELETE", REF, "alice")).status, 204);
@@ -264,18 +281,32 @@ describe("DELETE under strict binding (section 6, last sentence)", () => {
     return v;
   };
 
-  it("removes the anchored verbs, then the backend ref, then the object", async () => {
-    const r = mounted({ trackVerbs: true });
-    const v = await bornWithVerb(r);
-    assert.equal((await send(r, "DELETE", REF, "alice")).status, 204);
-    assert.deepEqual(r.order, ["verb.delete", "backend.delete", "store.delete"]);
-    assert.deepEqual(
-      r.b.ops.map((o) => [o.op, o.version]),
-      [["delete", v]],
-    );
-    assert.deepEqual(await verbIds(r), []);
-    assert.equal(await r.inner.getObject(REF), undefined);
-  });
+  const orders = [
+    {
+      name: "removes the backend ref, then the verbs and the object together",
+      verbs: {},
+      order: ["backend.delete", "store.deleteBound"],
+    },
+    {
+      name: "without deleteBound: removes the anchored verbs, then the backend ref, then the object",
+      verbs: { deleteBound: undefined },
+      order: ["verb.delete", "backend.delete", "store.delete"],
+    },
+  ];
+  for (const { name, verbs, order } of orders) {
+    it(name, async () => {
+      const r = mounted({ trackVerbs: true, verbs });
+      const v = await bornWithVerb(r);
+      assert.equal((await send(r, "DELETE", REF, "alice")).status, 204);
+      assert.deepEqual(r.order, order);
+      assert.deepEqual(
+        r.b.ops.map((o) => [o.op, o.version]),
+        [["delete", v]],
+      );
+      assert.deepEqual(await verbIds(r), []);
+      assert.equal(await r.inner.getObject(REF), undefined);
+    });
+  }
 
   it("a failing precondition is 412 and reaches no backend, verb or store delete", async () => {
     const r = mounted({ trackVerbs: true });

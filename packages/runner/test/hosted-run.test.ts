@@ -4,7 +4,7 @@
 //
 //   export function planFor(phase: "run" | "burst", checkIds: readonly string[]): { method: "POST"; path: string }[];
 //     // "run": suiteSteps(checkIds) from plan.ts (checks, compose x4, core), then "/w8/probe/g5", then the measurements in
-//     // this order: /w8/measure/m2, /w8/probe/m3, /w8/probe/m4, /w8/measure/m5, m6a, m6b, m7, m8, m9.
+//     // this order: /w8/measure/m2, /w8/probe/m3, /w8/probe/m4, /w8/measure/m5, m6a, m6b, m7, m8, m9, m10.
 //     // "burst": exactly [POST /w8/probe/burst]. The burst is never part of "run".
 //
 //   export async function runPlan(o: {
@@ -78,6 +78,7 @@ const MEASURES = [
   "measure/m7",
   "measure/m8",
   "measure/m9",
+  "measure/m10",
 ];
 
 const dirs: string[] = [];
@@ -296,7 +297,7 @@ test("transport errors that are not in a row do not stop the run", async () => {
     g.calls.map((c) => c.path + "#" + c.attempt).filter((s) => s.endsWith("#2")),
     ["check/c-one#2", "compose/two#2"],
   );
-  assert.equal(g.calls.at(-1)?.path, "measure/m9", "the run did not reach its end");
+  assert.equal(g.calls.at(-1)?.path, "measure/m10", "the run did not reach its end");
   assert.notEqual(g.result.exitCode, 0, "a gate item failed attempt 1");
 });
 

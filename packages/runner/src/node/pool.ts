@@ -327,6 +327,8 @@ export function createPool(opts: PoolOptions = {}): Pool {
       modulesReady === undefined ||
       (wasm !== undefined && !builtReady.has(wasm.build)) ||
       sched.wouldWait(tree);
+    // Asked before the reservation, which counts this call as in transit.
+    const refusal = waits ? undefined : sched.backoffRefusal(tree);
     const wasmBytes = wasm?.bytes.byteLength ?? 0; // read once
     const reservation = sched.reserve(
       (n ?? 0) + wasmBytes + (typeof source === "string" ? 2 * source.length : 0),
@@ -336,6 +338,11 @@ export function createPool(opts: PoolOptions = {}): Pool {
     if (!reservation) {
       startLoads(wasm?.build);
       return Promise.resolve(sched.reserveRefusal());
+    }
+    // After the ceilings, so a call over one still answers for capacity.
+    if (refusal) {
+      reservation.release();
+      return Promise.resolve(refusal);
     }
     // The only references to the copies are in `held`, which the hand-over empties. The closures below use `wasmJob`,
     // not `wasm`, so they do not keep the caller's view of the component alive.

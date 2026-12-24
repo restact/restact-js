@@ -58,6 +58,9 @@ export type FrontDeps = {
 const GATE_TEXT = "the hosted contract job has not passed yet (ADR 0026 section 11)";
 const ADVANCED_MESSAGE = "a driver saw the clock advance, so nothing ran";
 const MAX_EVENTS = 500;
+// One record per driver call, in order, with the core scenario's notes and those of rejected runs between them.
+const MAX_CALLS = 150;
+const MAX_NOTE = 240;
 const SLOTS = 2;
 // One object for every probe call: the heavy-call count is per object.
 const PROBE_OBJECT = "w8-probe";
@@ -98,25 +101,58 @@ function wrapAnswers(ns: unknown, wrap: (answer: unknown) => unknown): unknown {
   };
 }
 
-// A granted session's run waits for the gate, then goes on; the other calls pass at once. The executor refuses any env but
-// LOADER, so the gate sits here, one hop before the loader.
-function gatedNamespace(ns: unknown, gate: Promise<void>): unknown {
+type SessionLike = { run: Fn; cancel: Fn; release: Fn; [Symbol.dispose]?: Fn };
+
+// A granted session's run goes through `run`; the other calls pass at once.
+function wrapRuns(
+  ns: unknown,
+  run: (s: SessionLike, args: unknown[]) => Promise<unknown>,
+): unknown {
   return wrapAnswers(ns, (r) => {
     const a = r as { status?: unknown; session?: unknown };
     if (a?.status !== "admitted" || a.session === undefined) return r;
-    const s = a.session as { run: Fn; cancel: Fn; release: Fn; [Symbol.dispose]?: Fn };
+    const s = a.session as SessionLike;
     return {
       ...a,
       session: {
-        run: async (...args: unknown[]) => {
-          await gate;
-          return s.run(...args);
-        },
+        run: (...args: unknown[]) => run(s, args),
         cancel: (...args: unknown[]) => s.cancel(...args),
         release: () => s.release(),
         [Symbol.dispose]: () => s[Symbol.dispose]?.(),
       },
     };
+  });
+}
+
+// The executor refuses any env but LOADER, so the gate sits here, one hop before the loader.
+function gatedNamespace(ns: unknown, gate: Promise<void>): unknown {
+  return wrapRuns(ns, async (s, args) => {
+    await gate;
+    return s.run(...args);
+  });
+}
+
+// A string field of whatever was thrown, or "". Reading a hostile value never throws.
+const textField = (e: unknown, k: string): string => {
+  try {
+    const v = (e as Json)[k];
+    return typeof v === "string" ? v : "";
+  } catch {
+    return "";
+  }
+};
+
+// Notes why a session's run rejected, which the driver's record leaves out. The text may be shown here because the kit
+// runs only its own fixed verbs behind the gate, so it is the platform's or the kit's. Long hex runs are ids.
+function notedNamespace(ns: unknown, note: (text: string) => void): unknown {
+  return wrapRuns(ns, async (s, args) => {
+    try {
+      return await s.run(...args);
+    } catch (e) {
+      const text = `run rejected: ${textField(e, "name")}: ${textField(e, "message")}`;
+      note(text.replace(/[0-9a-f]{16,}/gi, "[id]"));
+      throw e;
+    }
   });
 }
 
@@ -208,6 +244,19 @@ export function createFrontApp(deps: FrontDeps) {
     ]);
 
     const events: { kind: unknown; classification: unknown }[] = [];
+    // The driver's scrubbed call records (the diagnostics option, #621 and #622), fixed words and numbers, and the kit's
+    // notes. Only the note of a rejected run carries error text; notedNamespace says why it may.
+    const calls: Json[] = [];
+    // A record or note past the cap is counted, not kept, and the answer says so.
+    let dropped = 0;
+    const record = (d: unknown) => {
+      if (typeof d !== "object" || d === null) return;
+      if (calls.length < MAX_CALLS) calls.push(d as Json);
+      else dropped++;
+    };
+    // The core scenario says which deploy answered what, so a call record can be matched to it.
+    const note = (text: string) => record({ note: text.slice(0, MAX_NOTE) });
+    const truncation = () => (dropped > 0 ? { truncated: dropped } : {});
     let n = 0;
     const token = () => `w8-${++n}`;
     let advanced: { reason: string | null } | undefined;
@@ -220,12 +269,13 @@ export function createFrontApp(deps: FrontDeps) {
         slots: { anonymous: slots },
         budget: { childSecondsPerDay: 3600, namespace: env.BUDGET },
         RpcTarget: deps.RpcTarget,
-        executor,
+        executor: notedNamespace(executor, note),
         onEvent: (e: unknown) => {
           const ev = e as { kind?: unknown; classification?: unknown } | null;
           if (events.length < MAX_EVENTS)
             events.push({ kind: ev?.kind, classification: ev?.classification });
         },
+        diagnostics: record,
       });
       built++;
       const frozen = d.preempts === true || d.preemptsReason === GATE_TEXT;
@@ -245,14 +295,17 @@ export function createFrontApp(deps: FrontDeps) {
       const ms = () => Math.round(performance.now() - started);
       const answer = (status: string, message: string, data: unknown) => {
         const clock = clockHeader();
-        return new Response(JSON.stringify({ id: route, status, message, ms: ms(), data }), {
-          status: 200,
-          headers: {
-            "content-type": "application/json",
-            "cache-control": "no-store",
-            ...(clock === undefined ? {} : { "x-w8-clock": clock }),
+        return new Response(
+          JSON.stringify({ id: route, status, message, ms: ms(), data, calls, ...truncation() }),
+          {
+            status: 200,
+            headers: {
+              "content-type": "application/json",
+              "cache-control": "no-store",
+              ...(clock === undefined ? {} : { "x-w8-clock": clock }),
+            },
           },
-        });
+        );
       };
       // A thrown message can carry a binding's text, so a failure answers a fixed line and no data.
       try {
@@ -313,7 +366,7 @@ export function createFrontApp(deps: FrontDeps) {
                   d as unknown as Runner,
                   token,
                 )
-              : await coreDepth8(d, deps.core);
+              : await coreDepth8(d, deps.core, note);
           verdict = { id: route, ...v, ms: Math.round(performance.now() - started) };
         } finally {
           await Promise.resolve(d.close()).catch(() => {});
@@ -347,6 +400,8 @@ export function createFrontApp(deps: FrontDeps) {
         ms: out.ms,
         reason: out.reason,
         events,
+        calls,
+        ...truncation(),
       }),
       {
         status: 200,

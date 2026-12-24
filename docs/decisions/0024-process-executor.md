@@ -339,16 +339,27 @@ the JavaScript heap, to a stop the host plans.
    namespace or one below it, since the host's `/proc` is its own namespace's (below). Within 1 s, and without the
    fallback, the spawned process has exited, `end`, if there is one, counts (section 8), and the process found is gone,
    by its start time in the host's `/proc`, and in the bubblewrap preset the namespace's init is gone too.
-4. Each was given one descriptor too many and reports it closed, by `fstat`. Each reports an empty environment and, once
-   it has used Node's thread pool, so that all its threads are up, CPU and core limits of 300 s and 0 and the task
-   limit, from `/proc/self/limits`, which its permission flags name. The host also compares the data-limit row of its
+4. Each was given one descriptor too many, `/dev/null` on number 100, and reports it closed, by `fstat`; the host then
+   reads that `/proc/<pid>/fd/100` is not there, and a refusal says which of the two reads made it. The number is high
+   because both reads go by number, and a running Node opens files of its own, such as `/proc/stat`, on the lowest free
+   one: on 3, which the child has just closed, such a file reads as a descriptor left open. A host whose hard
+   open-file limit is below 102 cannot start a canary. The child closes what the limit shell listed before Node
+   started (section 2); the planted descriptor tests the list and the close only where the launcher passes it on.
+   Apart from the bubblewrap status stream, which the host knows by its link, no read looks for other descriptors in a
+   running canary, since none could find them all. Node opens files, pipes and event descriptors of its own on the
+   lowest free numbers, and which ones differs by version, so a number does not show that a descriptor was inherited.
+   A link shows it only for a pipe or socket the host holds too. A missing close-on-exec flag shows it only above 16:
+   Node sets the flag on its own descriptors, on inherited ones up to 16, and on those above 16 up to the first free
+   number. An inherited file on a low number shows neither sign. Each reports an empty environment and, once it has
+   used Node's thread pool, so that all its threads are up, CPU and core limits of 300 s and 0 and the task limit,
+   from `/proc/self/limits`, which its permission flags name. The host also compares the data-limit row of its
    own `/proc/<pid>/limits` read with the configured limit, soft and hard (`unlimited` for the control), and the stack
    row with 8 MiB, soft and hard, for every canary, the control's too, and refuses with `proof-limits` when either
    differs. The canary's report and the host's read are each held to the wanted CPU, core, data, stack and, under a task
    limit, process rows; the two tables are not compared whole. Under the uid preset the host cannot read a slot's
    `/proc/<pid>/fd` or `environ`: it lacks `CAP_SYS_PTRACE`, and ptrace's read access needs the reader's ids to equal
    the target's three uids and gids. A short process started as the slot's uid makes those two reads instead, from a
-   fixed text with the canary's pid as its argument, and reports whether `fd/3` is there and whether `environ` holds a
+   fixed text with the canary's pid as its argument, and reports whether `fd/100` is there and whether `environ` holds a
    first byte. A timeout, an output it was not built to print and a start that failed read as denied, never as a pass
    (ruling, Nathan, 2026-12-05). The limits rows are still the host's own read.
 5. In the uid preset the helper (section 8) first reports its uids and capability sets, and makes each end. A shell run

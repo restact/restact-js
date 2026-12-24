@@ -62,7 +62,7 @@ import {
   RESERVED,
   routeKey,
 } from "./path.ts";
-import { admits, parseVerbStored, parseVerbWritten } from "./policy.ts";
+import { admits, fullVerbPolicy, parseVerbStored, parseVerbWritten } from "./policy.ts";
 import { badParam as bad, problem } from "./problem.ts";
 import { type Dim, quotaProblem, usageOf } from "./quota.ts";
 import { serveSeal, withoutStoredSeals } from "./seal.ts";
@@ -629,9 +629,7 @@ const fullAuthorityMark = (p: Principal): { codeFullAuthority?: true } =>
 
 const policyOf = (h: Head) => ({
   ...(h.owner === null ? {} : { owner: h.owner }),
-  read: h.policy?.read ?? "public",
-  execute: h.policy?.execute ?? "public",
-  write: h.policy?.write ?? "owner",
+  ...fullVerbPolicy(h.policy),
 });
 
 // The caller's discovery listing: a verb is listed to whoever may read or execute it, and to its owner.
@@ -723,12 +721,6 @@ function overrideRecord(
   p: Principal,
   r: { pattern: string; name: string },
 ): VerbRecord {
-  // The `write` rule stays behind, so the new definition's is its owner alone.
-  const { read, execute } = from.policy ?? {};
-  const policy = {
-    ...(read === undefined ? {} : { read }),
-    ...(execute === undefined ? {} : { execute }),
-  };
   const { policy: _policy, declBy: _declBy, ...rest } = from;
   return {
     ...rest,
@@ -737,7 +729,8 @@ function overrideRecord(
     pattern: r.pattern,
     owner: p.sub,
     ...(p.sub === null ? {} : { declBy: p.sub }),
-    ...(Object.keys(policy).length ? { policy } : {}),
+    // The `write` rule stays behind, so the new definition's is its owner alone.
+    policy: { ...fullVerbPolicy(from.policy), write: "owner" },
   };
 }
 
@@ -1702,7 +1695,7 @@ async function modules(
     let policy: ObjectPolicy | undefined;
     const cv = cur && ctx.webhooks ? storedVerify(cur.declarations) : undefined;
     if (!cur) {
-      if (exec) policy = { execute: exec };
+      policy = fullVerbPolicy(exec ? { execute: exec } : undefined);
     } else {
       const rules = parseVerbStored(cur.policy);
       if (!rules) return unavailable(ctx.dl);
@@ -1771,7 +1764,7 @@ async function modules(
       if (gate.httpVerb === undefined) delete decl.httpVerb;
     }
     if (built?.http !== undefined && decl.httpVerb === undefined) return httpUndeclared(built.http);
-    // The born policy admits the anonymous principal, so the opt-in would lend the owner's authority to anyone.
+    // An `execute` rule that admits the anonymous principal lends the owner's authority to anyone.
     if (decl.runsAs === "owner") {
       const rules = parseVerbStored(policy);
       if (!rules) return unavailable(ctx.dl);

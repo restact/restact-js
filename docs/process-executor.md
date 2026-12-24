@@ -140,8 +140,10 @@ As another user, with the four as ambient capabilities. The directory is that us
 sudo install -d -m 0700 -o UID -g GID /run/restact-tmp
 sudo env TMPDIR=/run/restact-tmp setpriv --reuid=UID --regid=GID --clear-groups \
   --inh-caps=+setuid,+setgid,+kill,+setpcap --ambient-caps=+setuid,+setgid,+kill,+setpcap \
-  --bounding-set=-all,+setuid,+setgid,+kill,+setpcap node server.js
+  --bounding-set=-all,+setuid,+setgid,+kill,+setpcap /path/to/node server.js
 ```
+
+Give Node by its absolute path, since `sudo` searches its own `PATH`.
 
 This form is not tested on Ubuntu 24.04: the job `presets-2404` runs the uid preset as root only.
 

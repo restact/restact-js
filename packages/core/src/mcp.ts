@@ -1,4 +1,5 @@
 import { chargedRead, enter, openCell, refusalResponse, type Slot } from "./admit.ts";
+import { encodePath } from "./http.ts";
 import {
   contentTypeOf,
   facetInvoke,
@@ -111,12 +112,9 @@ function schemaOk(schema: ReturnType<typeof obj>, args: Record<string, Json>): b
   });
 }
 
-// Percent-encode only what a URL path cannot carry; `:` and `/` stay, so the URL reads as the route does.
 // An emitted reference, so it carries the public base a client uses, not the routing base.
 const pathUri = (ctx: McpCtx, path: string) =>
-  `${ctx.publicOrigin}${ctx.verbs.publicBase}/act/${path
-    .replace(/^\//, "")
-    .replace(/[^A-Za-z0-9\-._~!$&'()*+,;=:@/]/gu, encodeURIComponent)}`;
+  `${ctx.publicOrigin}${ctx.verbs.publicBase}/act/${encodePath(path.replace(/^\//, ""))}`;
 
 const refused = (res: Response, version: string) => toToolResult(res, version, "");
 const JSON_TYPE = { headers: { "content-type": "application/json" } };

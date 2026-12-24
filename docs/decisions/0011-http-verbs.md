@@ -23,6 +23,9 @@ Amended by ADR 0025 (2026-11-25): sections 3, 9 and 10: the `httpVerb` in discov
 Amended 2026-12-22, for #749: section 3's stored shape gains `httpProduces`, the `http_produces` list as sent, which a
 redeploy that keeps the declaration reads (Nathan Byrd's ruling of 2026-12-22).
 
+Amended 2026-12-23, for #706: sections 2, 6 and 10 gain the relative `Location` (form 3) and the token
+`verb-relative-location`. See "Amendment, 2026-12-23 (#706)".
+
 Amended by ADR 0029 (2026-12-03): section 2's fixed deny gains `idempotency-key`.
 
 Amended by [ADR 0035](0035-write-scope.md) (2026-12-04), for #323: section 2's fixed deny of request fields gains `restact-write-scope`, and the response field of that name is outside the allowlist a verb may set. The core owns the field.
@@ -115,7 +118,8 @@ At the re-pin, `@restact/runner` changes in these places and nowhere else:
 H§http-request, H§http-rule-kinds, H§http-reference-defaults.
 
 - `createCore` gains `httpVerbs?: { requestHeaders?: readonly string[]; redirectOrigins?: readonly string[] }`. Without
-  it the core advertises neither token (N5). With it the core advertises `verb-http-handler`, and `createCore` throws a
+  it the core advertises neither token (N5). With it the core advertises `verb-http-handler` and, always beside it,
+  `verb-relative-location` (section 6), and `createCore` throws a
   `TypeError` when `runner.httpFrames !== true`: a runner without the interfaces cannot frame an HTTP verb's call or
   carry its header reads and setters, so the token would promise what no verb could do (H§http-features).
 - The ceiling is the reference default (`accept`, `accept-language`, `content-type`, `x-hub-signature-256`,
@@ -283,7 +287,7 @@ Fields:
 
 - Only `Content-Disposition`, `Cache-Control`, `Content-Language` and `Location`, compared case-insensitively. A value
   is visible ASCII, space and tab. The names and values set total at most 8192 bytes, counted on the verb's values and
-  again on the values the server will send.
+  again on the values the server will send, except that a relative `Location` counts only as the verb wrote it.
 - `Content-Disposition` is parsed into `inline` or `attachment` and an optional file name from `filename` (token or
   quoted string) or `filename*` (RFC 8187, `UTF-8` only; it wins when both are present). Any other or repeated parameter
   is refused, and so is a decoded name over 255 bytes of UTF-8 or holding `/`, `\`, `"`, `%`, a character of category
@@ -299,9 +303,22 @@ Fields:
   path does not begin with `//`. H§http-location allows any fixed `https` origin and says every one gives the same
   result for this form, so the check does not depend on `Host`. Form 2 (an absolute `https` URL) needs the
   `listed-origins` grant, passes the same text rules plus no `userinfo`, and its WHATWG origin must equal a listed one.
-  The value sent is the checked serialization, `pathname + search + hash` for form 1 and `href` for form 2, and it is
-  checked again for 2048 bytes and a leading `//`. A `201` takes form 1 under every grant and form 2 under
-  `listed-origins`; a `302` or `303` takes form 1 under `same-origin` and both forms under `listed-origins`.
+  Form 3 (a relative reference) is a value that is not empty, does not begin with `/`, matches RFC 3986 `relative-ref`,
+  passes the text rules of form 1 and is at most 2048 bytes. It is resolved with the WHATWG parser against the fixed
+  origin followed by the base: the path and query of the request as the client sent it, with the public prefix
+  (`publicBasePath` when set, else `basePath`) in place of the routing prefix. It is accepted when the result keeps the
+  origin and its path does not begin with `//`. The text rules apply to the verb's value only, so a `%2F` or `\` that the
+  base carries in its query refuses nothing. A value whose first segment (up to the first `/`, `?` or `#`) holds `:` is
+  refused, under every grant, and the detail says that such a reference begins with `./`. An `https://` value under
+  `listed-origins` is form 2.
+  The value sent is the checked serialization, `pathname + search + hash` for forms 1 and 3 and `href` for form 2, in the
+  HTTP response and as the `location` of an MCP result. Forms 1 and 2 are checked again for 2048 bytes and a leading
+  `//`. A `201` takes forms 1 and 3 under every grant and form 2 under `listed-origins`; a `302` or `303` takes forms 1
+  and 3 under `same-origin`, all three under `listed-origins` and none under `none`.
+- The base is configuration and the request line; nothing is read from `Host` or a forwarded field. A frame that sees
+  the synthetic request (a composed call, an MCP call, `core.invoke`) uses the URL that a request to its own route would
+  have, `<public prefix>/act/<route pattern, percent-encoded>:<name>`, with no query. An accessor dispatched from a bare
+  object path (ADR 0039) is the root of the request, so its base is the object path the client requested.
 
 Content type: exactly one media type that is a legal header value, whose essence equals the essence of a declared type
 (the `produces` type or one of `http_produces`), parameters kept.
@@ -381,6 +398,7 @@ H§http-discovery, H§http-codes, §errors.
 
 - `service.httpVerbs: { requestHeaders }` while the token is advertised: the ceiling, lowercase and sorted, never a deny
   name. `webhookSchemes` joins it with section 12.
+- `verb-relative-location` is advertised exactly when `verb-http-handler` is (Amendment, 2026-12-23, #706).
 - A verb's descriptor and `meta` carry `httpVerb` from its declarations (section 3).
 - The core serves no OpenAPI document, so the OpenAPI SHOULD has nothing to describe.
 - `settle`'s server-only set gains `invalid-verb-response` and `signature-invalid`. A verb that returns either itself
@@ -618,6 +636,11 @@ Response rules, pure:
   is refused with its reason, and `302` from an action names `303`.
 - Every row of H§http-location's vector table, under each grant; `/a/./b` is sent as `/a/b`; `/a/../..//x` is refused
   after resolution; a value of 2048 bytes passes and 2049 is refused.
+- Form 3, against the base `/restact/act/orders:place`: `orders/17`, `17?x=1#y`, `./orders:view`, `evil.example/x`,
+  `../../x` (sent as `/x`) and `..//evil.example/` are accepted and sent resolved; `orders:view` (the detail names
+  `./`), `../..//evil.example/`, `.\evil.example/` and `%2F%2Fevil.example/` are refused. A `302` or `303` under
+  `none` refuses a relative reference. The 2048 and 8192 byte limits count the verb's text: `#y` on a base with a
+  9000-byte query is accepted.
 - `Content-Disposition`: `attachment; filename="a.txt"` is rebuilt; `inline`; a `filename*` with UTF-8 is sent as
   `filename*`; both forms present takes `filename*`; a `size` parameter, a repeated `filename`, a name with `/`, `\`,
   `"`, `%` or a control character, and a 256-byte name are refused; the refusal never contains the value.
@@ -749,3 +772,18 @@ Hono with signed deliveries for each scheme.
 ## Amendment, 2026-12-23 (#826)
 
 Section 8: a site check judges an HTTP verb's answer at every status before the commit, and a refused, failed or late answer writes nothing ([ADR 0049](0049-site-checks.md) section 12).
+
+## Amendment, 2026-12-23 (#706)
+
+A verb may answer with a reference relative to the request URL (form 3 of H§http-location, restact/restact#343;
+ruling of Nathan Byrd on #706). Sections 2, 6 and 10 and the pure tests state the rules.
+
+The spec leaves open whether the server sends the verb's text or the resolved value. restact-js sends the resolved path,
+query and fragment. The value checked is then the value sent. An MCP client has no request URL of the verb's route to
+resolve a relative reference against. Form 1 already sends its normalized path. The cost is that a wrong
+`publicBasePath` gives a wrong link, where the client would have resolved the verb's own text correctly.
+
+The size limits count what the verb wrote. The resolved value can carry the client's own path and query, and a long
+request must not make the server refuse a short reference.
+
+`request-api-root`, the other half of #706, is not offered.

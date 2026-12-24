@@ -333,7 +333,7 @@ statuses and fields each kind may send.
 | `request.method()`                | string           | The HTTP method.                                                                                                             |
 | `request.header(name)`            | string or `null` | A field the verb declared in `request_headers`; `null` when the request lacks it. An undeclared name throws `invalid-input`. |
 | `response.setStatus(status)`      | nothing          | An integer status the verb's kind may send.                                                                                  |
-| `response.setHeader(name, value)` | nothing          | `Content-Disposition`, `Cache-Control` (functions only), `Content-Language` or `Location`.                                   |
+| `response.setHeader(name, value)` | nothing          | `Content-Disposition`, `Cache-Control` (functions only), `Content-Language` or `Location` (may be relative).                 |
 | `response.setContentType(type)`   | nothing          | One of the verb's `produces` and `http_produces` types.                                                                      |
 
 A refused setter throws `invalid-verb-response`, and the call then ends `500` with the rule in `detail`, even if
@@ -342,7 +342,8 @@ the script catches it, as the spec's HTTP verbs draft requires. On a core with `
 `request.method()` ends the call `501` `unsupported-feature`, and `request.header()` and the setters throw a catchable
 `unsupported-feature`.
 
-An HTTP verb may define `handle(input)` and return the response in one value instead of calling the setters:
+An HTTP verb may define `handle(input)` and return the response in one value instead of calling the setters. This one is
+deployed as `notes:add`:
 
 ```js
 function handle(input) {
@@ -350,11 +351,14 @@ function handle(input) {
   obj.setAt(`notes/${note.id}`, "title", note.title);
   return {
     status: 201,
-    headers: { location: `/restact/act/notes/${note.id}` },
+    headers: { location: `notes/${note.id}` },
     body: { id: note.id },
   };
 }
 ```
+
+A relative `Location` is resolved against the URL of the request, so from `notes:add` under `/restact`, `notes/17` names
+`/restact/act/notes/17`. A reference whose first segment holds `:` starts with `./`, as `./notes:view`.
 
 `status`, `headers` and `body` are each optional, and any other key fails the call with `invalid-verb-response`.
 `detail` is then "the verb returned a response the server cannot send", and the runner's message, which names the key, is

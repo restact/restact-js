@@ -271,3 +271,9 @@ A third option, `publicOrigin`, covers a proxy that rewrites `Host` or ends TLS.
 
 Revisit when a deployment needs a different public origin per request; a function-valued `publicOrigin` is the
 additive path.
+
+## Amendment, 2026-12-23 (#706)
+
+A relative `Location` of an HTTP verb is a URI reference the core writes: it is resolved under `publicBasePath`, else
+`basePath`, and the resolved path is sent ([ADR 0011](0011-http-verbs.md), Amendment, 2026-12-23, #706). A
+`Location` that the verb writes as a path or an absolute URL still gets no prefix.

@@ -56,6 +56,7 @@ import {
   resultRefused,
 } from "./siteChecks.ts";
 import {
+  CREATE_OR_EDIT,
   clientAnswer,
   LENT_CHILD_DELEGATED,
   LENT_CHILD_NOT_OWNER,
@@ -1714,6 +1715,9 @@ async function answerInner(
   }
   const len = req.headers.get("content-length")?.trim();
   const declared = !get && len !== undefined && /^\d{1,15}$/.test(len) ? Number(len) : undefined;
+  // Fixed, so it says nothing of the verb; a read-only store serves neither request it names.
+  const signpost = m === "PUT" && !accessor && ctx.verbsWritable;
+  const putHint = signpost ? { detail: CREATE_OR_EDIT } : {};
   const d = await runVerb(ctx, route, p, {
     request: { method: m, headers: req.headers, url },
     ...(declared === undefined ? {} : { declared }),
@@ -1731,7 +1735,7 @@ async function answerInner(
       if (!accessor) {
         if (m === "OPTIONS") return new Response(null, { status: 204, headers: { allow } });
         if (get !== fn || (!get && m !== "POST"))
-          return problem(405, "method-not-allowed", { allow });
+          return problem(405, "method-not-allowed", { allow }, putHint);
       }
       if (!get) {
         if (url.searchParams.has("input"))
@@ -1746,7 +1750,10 @@ async function answerInner(
         ? Promise.resolve(query.length > MAX_INPUT ? null : query)
         : readBytes(req, MAX_INPUT, ctx.dl, refuse),
   });
-  if (d instanceof Response) return d;
+  // A PUT runs nothing, so its 404 is a route that selects no verb.
+  if (d instanceof Response) {
+    return signpost && d.status === 404 ? notFound(ctx, CREATE_OR_EDIT) : d;
+  }
   // Only a committed success is stored: a plain action's output, or an HTTP verb's status below 400 (its writes committed
   // before the frame returned).
   const keep = async (res: Response, bytes: Uint8Array) => {

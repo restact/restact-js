@@ -76,6 +76,12 @@ export const VERB_RAISED = "the verb raised an error";
 export const RESERVED_CODE = (code: string) =>
   `the verb returned ${code}, a code only the server attests`;
 
+// What a refused PUT that meant to create a verb is told, on the bare verb and on `/code` alike.
+export const CREATE_OR_EDIT =
+  "create a verb with POST /act/modules, and edit an existing one with PUT on its /code";
+export const UPLOAD_PRECONDITION =
+  "an upload takes If-None-Match: *, which creates a verb and never replaces one, and no other If-None-Match or If-Match";
+
 export const withClause = (cause: string, clause: string) => `${cause}; ${clause}`;
 
 // Retry-After is at least a second and at most 30 (the failed-start backoff's ceiling).

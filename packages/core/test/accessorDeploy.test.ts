@@ -25,8 +25,8 @@ const wrong = (k: string) => (k === "function" ? "action" : "function");
 
 const featuresOf = async (r: Rig) => (await serviceOf(r as never)).features as string[];
 
-// A deploy with no `kind` parameter, which the profile defaults to an action.
-const deployDefaultKind = (r: Rig, route: string, as = "alice") =>
+// A deploy with no `kind` parameter, which the profile refuses.
+const deployNoKind = (r: Rig, route: string, as = "alice") =>
   r.call("POST", `/modules?verb=${encodeURIComponent(route)}`, {
     as,
     body: "export default () => 'x'",
@@ -159,12 +159,12 @@ describe("accessors on: the deploy surface (ADR 0039 section 2)", () => {
     assert.deepEqual(r.verbs.calls, [], "the verb store was not touched");
   });
 
-  it("with no kind the default is an action: get is 400 naming kind, create is 201", async () => {
+  it("with no kind every accessor is 400 naming kind: the name does not supply it", async () => {
     const r = rig({ accessors: true });
-    await names(await deployDefaultKind(r, "obj:get"), 400, "invalid-input", "kind");
-    await names(await deployDefaultKind(r, "obj:list"), 400, "invalid-input", "kind");
+    for (const name of Object.keys(KIND)) {
+      await names(await deployNoKind(r, `obj:${name}`), 400, "invalid-input", "kind");
+    }
     assert.deepEqual(await stored(r), []);
-    assert.equal((await deployDefaultKind(r, "obj:create")).status, 201);
   });
 
   it("onCreate and every other hook name stay refused (#533)", async () => {

@@ -45,6 +45,7 @@ import { contractChecks } from "../src/contract/index.ts";
 import { skipNoJspi } from "./workerd-child-helpers.ts";
 import { executorNamespace, ran } from "./workerd-front-fakes.ts";
 import {
+  BUSY,
   type FakeBudget,
   FakeRpcTarget,
   fakeBudgetNamespace,
@@ -1109,25 +1110,25 @@ test("guard: run note: answers pass through unchanged and only a rejected run is
   assert.deepEqual(notes, []);
 });
 
-test("guard: run note: admit answers that grant nothing, and admit's own rejection, pass as they are", async () => {
-  const lost = new Error("admit lost");
-  const answers = [{ status: "busy" }, { status: "unavailable", reason: "backoff" }, "odd", null];
+test("guard: run note: admit answers that grant nothing pass as they are and are not noted", async () => {
+  const answers = [
+    { status: "busy" },
+    { status: "backoff" },
+    { status: "unavailable", reason: "backoff" },
+    "odd",
+    null,
+  ];
   let next: unknown;
-  const executor = fakeExecutor({}, () => {
-    if (next === lost) throw lost;
-    return next;
-  });
+  const executor = fakeExecutor({}, () => next);
   const notes = await throughKit(executor, async (ns) => {
     for (const a of answers)
       for (const op of ["tryAdmit", "admit"] as const) {
         next = a;
         assert.ok((await stubOf(ns)[op](op)) === a, `${op}: ${JSON.stringify(a)}`);
       }
-    next = lost;
-    assert.ok((await thrownBy(() => stubOf(ns).tryAdmit("x"))).e === lost);
     assert.equal(await stubOf(ns).cancelAdmit("ticket-1"), "gone");
   });
-  assert.equal(executor.ops.length, answers.length * 2 + 2, "a call did not reach the namespace");
+  assert.equal(executor.ops.length, answers.length * 2 + 1, "a call did not reach the namespace");
   assert.deepEqual(executor.ops.at(-1), ["cancelAdmit", "ticket-1"]);
   assert.deepEqual(notes, []);
 });
@@ -1236,3 +1237,155 @@ test("run note: with the real driver the note carries the text and the call reco
     "run rejected: Error: Isolate exceeded its memory limit and was reset.",
   ]);
 });
+
+// ---- #621: the kit notes why an admit call rejected ----
+// The driver drops the error of a rejected tryAdmit or admit, so only the kit can say it.
+const ADMITS = ["tryAdmit", "admit"] as const;
+type AdmitOp = (typeof ADMITS)[number];
+
+// The notes of one admit call that rejects with `e`, after checking that the driver's side got that same value.
+async function admitNoteFor(op: AdmitOp, e: unknown): Promise<string[]> {
+  const executor = fakeExecutor({}, () => {
+    throw e;
+  });
+  return throughKit(executor, async (ns) => {
+    const got = await thrownBy(() => stubOf(ns)[op]({ slot: "s" }));
+    assert.ok(got.e === e, "the driver got another rejection");
+    assert.deepEqual(executor.ops, [[op, { slot: "s" }]], "the call never reached the namespace");
+  });
+}
+
+for (const op of ADMITS) {
+  test(`admit note: a rejected ${op} is noted and passed on`, async () => {
+    const notes = await admitNoteFor(op, new TypeError("Network connection lost."));
+    assert.deepEqual(notes, [`admit rejected: ${op}: TypeError: Network connection lost.`]);
+  });
+
+  test(`admit note: a ${op} that throws synchronously is noted and passed on`, async () => {
+    const e = new Error("boom");
+    let calls = 0;
+    const fail = () => {
+      calls++;
+      throw e;
+    };
+    const executor = {
+      idFromName: (name: string) => ({ name }),
+      get: () => ({ tryAdmit: fail, admit: fail, cancelAdmit: () => {} }),
+    };
+    const notes = await throughKit(executor, async (ns) => {
+      assert.ok((await thrownBy(() => stubOf(ns)[op]({}))).e === e);
+    });
+    assert.equal(calls, 1, "the call never reached the namespace");
+    assert.deepEqual(notes, [`admit rejected: ${op}: Error: boom`]);
+  });
+}
+
+test("admit note: every run of 16 or more hex digits reads [id], and 15 stay", async () => {
+  const fifteen = "0123456789abcde";
+  const notes = await admitNoteFor(
+    "tryAdmit",
+    new Error(`a 0123456789abcdef b ${"AB12".repeat(16)} c ${fifteen} d`),
+  );
+  assert.deepEqual(notes, [`admit rejected: tryAdmit: Error: a [id] b [id] c ${fifteen} d`]);
+});
+
+// An id across the limit, as for the run note.
+test("admit note: ids are replaced first, then the note is cut to 240 characters", async () => {
+  const head = "admit rejected: admit: Error: ";
+  const pad = "z".repeat(230 - head.length - 1) + " ";
+  const notes = await admitNoteFor(
+    "admit",
+    new Error(`${pad}${"f0".repeat(16)} ${"y".repeat(100)}`),
+  );
+  assert.deepEqual(notes, [`${head}${pad}[id] ${"y".repeat(100)}`.slice(0, 240)]);
+});
+
+for (const [what, make] of HOSTILE_ERRORS)
+  test(`admit note: a hostile rejection (${what}) is noted and passed on unchanged`, async () => {
+    const notes = await admitNoteFor("tryAdmit", make());
+    assert.equal(notes.length, 1, JSON.stringify(notes));
+    assert.ok(notes[0]?.startsWith("admit rejected: tryAdmit:"), notes[0]);
+    assert.ok((notes[0] as string).length <= 240);
+  });
+
+test("admit note: the gated driver notes a rejected tryAdmit", async () => {
+  const e = new Error("gated boom");
+  const executor = fakeExecutor({}, () => {
+    throw e;
+  });
+  // throughKit leaves the gated driver's namespace last.
+  const notes = await throughKit(
+    executor,
+    async (ns) => {
+      assert.ok((await thrownBy(() => stubOf(ns).tryAdmit({}))).e === e);
+    },
+    new Promise<void>(() => {}),
+  );
+  assert.equal(executor.ops.length, 1, "the call never reached the namespace");
+  assert.deepEqual(notes, ["admit rejected: tryAdmit: Error: gated boom"]);
+});
+
+test("admit note: a measurement's driver notes a rejected tryAdmit", async () => {
+  const e = new Error("measured boom");
+  let rejected = 0;
+  const r = await rig({
+    create: (opts) => ({
+      ...stubDriver().driver,
+      invoke: async () => {
+        assert.ok((await thrownBy(() => stubOf(opts.executor).tryAdmit({}))).e === e);
+        rejected++;
+        return { ok: false, error: { code: "host-error" } };
+      },
+    }),
+  });
+  const executor = fakeExecutor({}, () => {
+    throw e;
+  });
+  const env = guardedEnv({ EXECUTOR: executor, BUDGET: plainNs() }).env;
+  const res = await r.send("/w8/measure/m7", env);
+  assert.equal(res.status, 200, res.text);
+  assert.ok(rejected > 0, "the measurement never ran");
+  assert.deepEqual(
+    notesOf(res.json().calls),
+    Array(rejected).fill("admit rejected: tryAdmit: Error: measured boom"),
+  );
+});
+
+// A busy tryAdmit sends the driver to the queued admit, so both calls are reached through it.
+for (const op of ADMITS)
+  test(`admit note: with the real driver a rejected ${op} is noted and the record's cause stays admit-rpc-failed`, async () => {
+    const create = await loadFront();
+    let rejected = 0;
+    const reject = () => {
+      rejected++;
+      throw new Error("Durable Object reset because its code was updated.");
+    };
+    const fake = fakeNamespace(
+      op === "tryAdmit" ? { tryAdmit: reject } : { tryAdmit: () => BUSY, admit: reject },
+    );
+    let outcome: unknown;
+    const { check } = stubCheck("c1", async (make) => {
+      const d = await make();
+      outcome = await (d.invoke as Fn)("function invoke() {}", new Uint8Array(), {
+        deadlineMs: 5000,
+      });
+      return { id: "c1", status: "pass", message: "ok", ms: 1 };
+    });
+    const r = await rig({
+      checks: [check],
+      create: (opts) => frozenWhileBuilding(() => create(opts)),
+    });
+    const env = guardedEnv({ EXECUTOR: fake.ns, BUDGET: fakeBudgetNamespace().ns }).env;
+    const res = await r.send(goodPath, env);
+    assert.equal(res.status, 200, res.text);
+    assert.equal(rejected, 1, "the rejecting call was never reached");
+    assert.equal((outcome as { error?: { code?: string } }).error?.code, "unavailable");
+    const calls = res.json().calls as Json[];
+    const records = calls.filter((c) => typeof c.note !== "string");
+    assert.equal(records.length, 1);
+    assert.equal(records[0]?.cause, "admit-rpc-failed");
+    assert.ok(!JSON.stringify(records).includes("updated"), "the record carries the error's text");
+    assert.deepEqual(notesOf(calls), [
+      `admit rejected: ${op}: Error: Durable Object reset because its code was updated.`,
+    ]);
+  });

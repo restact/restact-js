@@ -43,6 +43,10 @@ function tapped(kind: "sync" | "async", hold?: (sql: string, n: number) => boole
             calls.push(s);
             return real.run(s, p) as number;
           },
+          batch: (stmts) => {
+            for (const s of stmts) calls.push(s.sql);
+            return real.batch?.(stmts) as number[];
+          },
         }
       : {
           ...(per === undefined ? {} : { chunksPerRead: per }),
@@ -53,6 +57,10 @@ function tapped(kind: "sync" | "async", hold?: (sql: string, n: number) => boole
           run: async (s, p) => {
             await run(s);
             return real.run(s, p);
+          },
+          batch: async (stmts) => {
+            for (const s of stmts) await run(s.sql);
+            return (await real.batch?.(stmts)) as number[];
           },
         };
   return { db, driver, calls, held: () => held, store: sqlStore(driver, sqliteDialect) };
@@ -83,6 +91,8 @@ for (const kind of ["sync", "async"] as const) {
       ["verbs", "get", ["animals/dogs", "noise"]],
       ["verbs", "put", [verb(), null]],
       ["verbs", "delete", ["animals/dogs", "noise", "v"]],
+      ["verbs", "putBound", [verb(), null, { path: "/a", version: "v" }]],
+      ["verbs", "deleteBound", [{ path: "/a", version: "v" }]],
       ["artifacts", "get", [key]],
       ["artifacts", "put", [key, enc("x")]],
     ];

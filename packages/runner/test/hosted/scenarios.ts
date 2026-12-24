@@ -20,6 +20,17 @@ const verb = (body: string) => `function invoke(input) { ${body} }`;
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const pass = (message: string): Verdict => ({ status: "pass", message });
 const fail = (message: string): Verdict => ({ status: "fail", message });
+// The core's own problem body: its code and detail are fixed texts it minted, never a driver's or a tenant's.
+async function problemOf(res: Response): Promise<string> {
+  try {
+    const j = JSON.parse(await res.text()) as { code?: unknown; detail?: unknown };
+    const code = typeof j.code === "string" ? j.code.slice(0, 40) : "";
+    const detail = typeof j.detail === "string" ? j.detail.slice(0, 160) : "";
+    return code || detail ? ` (${code}${detail ? ": " + detail : ""})` : "";
+  } catch {
+    return "";
+  }
+}
 const text = (o: Outcome) => (o.ok ? dec.decode(o.value) : "error " + o.error.code);
 
 type Call = { remainingMs: number };
@@ -190,7 +201,12 @@ export const composeScenarios: Record<
 
 // G3: the core over a memory store, composing through the same driver. Frames at depths 0 to 7 answer 200 with the leaf;
 // a ninth frame is refused 508. A frame's wall spans the frames below it, so each takes the maximum.
-export async function coreDepth8(runner: object, core: CoreDeps): Promise<Verdict> {
+// `note` receives a line per deploy and per call, so a refusal can be matched to the driver's call records (#622).
+export async function coreDepth8(
+  runner: object,
+  core: CoreDeps,
+  note: (text: string) => void = () => {},
+): Promise<Verdict> {
   const m = core.memoryStore() as { objects: unknown; verbs: unknown; artifacts: unknown };
   const c = core.createCore({
     basePath: "/restact",
@@ -237,7 +253,14 @@ export async function coreDepth8(runner: object, core: CoreDeps): Promise<Verdic
         verb(last ? "return 'leaf'" : `return compose('${next}', input)`),
         "text/javascript",
       );
-      if (res.status !== 201) return `deploying ${prefix}${i}:v answered ${res.status}`;
+      const what = `deploy ${prefix}${i}:v`;
+      if (res.status !== 201) {
+        const why = await problemOf(res);
+        note(`${what} answered ${res.status}${why}`);
+        return `deploying ${prefix}${i}:v answered ${res.status}${why}`;
+      }
+      await res.text();
+      note(`${what} answered 201`);
     }
     return undefined;
   };
@@ -247,10 +270,12 @@ export async function coreDepth8(runner: object, core: CoreDeps): Promise<Verdic
   if (nine) return fail(nine);
   const ok = await send("POST", "/e0:v", "x");
   const okText = await ok.text();
+  note(`call e0:v answered ${ok.status}`);
   if (ok.status !== 200 || okText !== "leaf")
     return fail(`a chain of 8 frames answered ${ok.status} ${okText.slice(0, 120)}`);
   const deep = await send("POST", "/n0:v", "x");
   await deep.text();
+  note(`call n0:v answered ${deep.status}`);
   return deep.status === 508
     ? pass("8 frames answered 200 with the leaf and a ninth was refused 508")
     : fail("a chain of 9 frames answered " + deep.status);

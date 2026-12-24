@@ -3,6 +3,15 @@
 
 export { defineBudget } from "./budget-object.ts";
 export type {
+  CallCause,
+  CallDiagnostic,
+  ChildEnd,
+  ChildTiming,
+  EndCategory,
+  RunRefusal,
+  RunRejection,
+} from "./diagnostics.ts";
+export type {
   BudgetNamespace,
   ExecutorNamespace,
   WorkerdDriver,

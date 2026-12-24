@@ -1,4 +1,4 @@
-// putBound needs an atomic two-statement write: a driver without batch gives a store without it (ADR 0027 section 6),
+// putBound and deleteBound need an atomic two-statement write: a driver without batch gives a store without them (ADR 0027 section 6),
 // and sqliteStore's own batch must leave nothing half written.
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
@@ -8,7 +8,7 @@ import { type Driver, sqliteDialect, sqlStore } from "../src/index.ts";
 import { sqliteStore } from "../src/sqlite.ts";
 import { driverFor, freshDb, verb } from "./helpers.ts";
 
-describe("a store without an atomic batch has no putBound", () => {
+describe("a store without an atomic batch has no putBound and no deleteBound", () => {
   it("sqlStore over a Driver with no batch", () => {
     const withBatch = driverFor(freshDb());
     assert.equal(
@@ -18,7 +18,9 @@ describe("a store without an atomic batch has no putBound", () => {
     );
     const { batch: _drop, ...bare } = withBatch;
     const store = sqlStore(bare as Driver, sqliteDialect);
+    assert.equal(typeof sqlStore(withBatch, sqliteDialect).verbs.deleteBound, "function");
     assert.equal(store.verbs.putBound, undefined);
+    assert.equal(store.verbs.deleteBound, undefined);
     assert.equal(typeof store.verbs.put, "function", "the store itself still works");
   });
 
@@ -33,6 +35,8 @@ describe("a store without an atomic batch has no putBound", () => {
   it("d1Store over a D1Like with no batch", () => {
     assert.equal(typeof d1Store(d1(true)).verbs.putBound, "function", "the control has it");
     assert.equal(d1Store(d1(false)).verbs.putBound, undefined);
+    assert.equal(typeof d1Store(d1(true)).verbs.deleteBound, "function");
+    assert.equal(d1Store(d1(false)).verbs.deleteBound, undefined);
   });
 });
 
@@ -69,5 +73,31 @@ describe("sqliteStore putBound: a failed statement rolls the batch back (S4)", (
     assert.equal(typeof v, "string");
     assert.notEqual((await objects.getAccess("/pets"))?.version, before);
     assert.equal((await verbs.get("pets", "feed"))?.version, v);
+  });
+});
+
+describe("sqliteStore deleteBound: a failed statement rolls the batch back", () => {
+  it("leaves the verb and the object, and a later deleteBound succeeds", async () => {
+    const db = new DatabaseSync(":memory:");
+    const { objects, verbs } = sqliteStore(db);
+    const drop = verbs.deleteBound;
+    assert.ok(drop && verbs.put && objects.putObject);
+    const version = (await objects.putObject(
+      "/pets",
+      { owner: "alice", members: {} } as never,
+      null,
+    )) as string;
+    assert.equal(typeof (await verbs.put(verb({ pattern: "pets", name: "feed" }), null)), "string");
+    // The object's delete is the second statement and throws after the verb's has run.
+    db.exec(
+      "CREATE TRIGGER boom BEFORE DELETE ON restact_objects BEGIN SELECT RAISE(ABORT, 'boom'); END",
+    );
+    await assert.rejects(async () => drop({ path: "/pets", version }), /boom/);
+    assert.equal((await verbs.get("pets", "feed"))?.name, "feed", "the verb delete was undone");
+    assert.equal((await objects.getAccess?.("/pets"))?.version, version);
+    db.exec("DROP TRIGGER boom");
+    assert.equal(await drop({ path: "/pets", version }), true);
+    assert.equal(await verbs.get("pets", "feed"), undefined);
+    assert.equal(await objects.getObject("/pets"), undefined);
   });
 });

@@ -76,7 +76,7 @@ export async function createExample(): Promise<Example> {
 
   // The games core serves the host's rows and takes no uploads: its verb store has no write methods.
   const { verbs, artifacts } = memoryStore();
-  const { put, delete: del, putBound, ...readOnlyVerbs } = verbs;
+  const { put, delete: del, putBound, deleteBound, ...readOnlyVerbs } = verbs;
   const games = createCore({
     ...common,
     basePath: BASES.games,

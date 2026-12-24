@@ -41,6 +41,9 @@ export const DELEGATED_CODE =
   "a delegated credential may not replace the code of a verb that runs as its owner";
 export const DELEGATED_POLICY =
   "a delegated credential may not change the policy of a verb that runs as its owner";
+// ADR 0027 section 7.
+export const CASCADE_RUNS_AS =
+  "a verb on this object runs as its owner, so it does not go with the object and sending this request again will not work; delete each verb in restact_blocking_verbs first, then the object";
 // ADR 0038 section 6: a composed child below a switch runs only code its owner wrote with full authority.
 export const LENT_CHILD_NOT_OWNER =
   "a composed verb's code was not written by its owner, so it cannot run with lent authority now";
@@ -66,6 +69,12 @@ export const NATIVE_NO_CODE = "the verb has no code representation";
 export const REVOKED = "the invocation has ended";
 export const NATIVE_NO_QUERY = "object queries are not available here";
 export const NATIVE_FULL = "the verb is running as many calls as the server allows";
+// ADR 0049: fixed, so a refusal or a failed hook says nothing of the rule or the value.
+export const RESULT_REFUSED = "the site's rules refused this result";
+export const CHECK_FAILED = "the server could not check this result";
+export const VERB_RAISED = "the verb raised an error";
+export const RESERVED_CODE = (code: string) =>
+  `the verb returned ${code}, a code only the server attests`;
 
 export const withClause = (cause: string, clause: string) => `${cause}; ${clause}`;
 

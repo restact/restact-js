@@ -1,8 +1,9 @@
 import { anchoredForm, anchorOf, type BindingConfig } from "./binding.ts";
 import { bodyTimeout, type Deadline, requestTimeout } from "./deadline.ts";
+import { carriesRunsAs } from "./frame.ts";
 import { type etagMaker, parseObject } from "./json.ts";
 import type { NativeRegistry } from "./native.ts";
-import { checkedHeaders } from "./path.ts";
+import { checkedHeaders, logSafe, routeKey } from "./path.ts";
 import { admits, parseStored, parseVerbStored, parseWritten, type Rules } from "./policy.ts";
 import { problem } from "./problem.ts";
 import type { Props } from "./props.ts";
@@ -14,6 +15,8 @@ import {
   PUT_VALUE_DETAIL,
   type Secrets,
 } from "./secrets.ts";
+import { judgeObject, type SiteRegistry } from "./siteChecks.ts";
+import { CASCADE_RUNS_AS } from "./texts.ts";
 import type {
   Access,
   Json,
@@ -52,6 +55,9 @@ export type ObjectsCtx = {
   writeScope: WriteScope | undefined;
   // ADR 0040: the host's native verbs, frozen at construction; absent when none were registered.
   native?: NativeRegistry;
+  // Present when the host registered at least one site check (ADR 0049).
+  site?: SiteRegistry;
+  siteCheckTimeMs: number;
 };
 
 export const FAIL = Symbol("store failure");
@@ -409,6 +415,15 @@ async function get(ctx: ObjectsCtx, req: Request, p: Principal, path: string): P
   if (!d.canRead) return notFound(ctx);
   const rep = await represent(ctx, path, o, p, d.owner);
   if (rep === FAIL) return unavailable(ctx.dl);
+  // By the called path, as a verb route is. A covered read is serialized once, so what is judged is what is sent, and
+  // judged before any tag or precondition: a refusal is never a 304 or a 412.
+  const covered = ctx.site?.covering(path.slice(1), "get");
+  let body: Uint8Array<ArrayBuffer> | undefined;
+  if (covered) {
+    body = new TextEncoder().encode(JSON.stringify(rep.members));
+    const rejected = await judgeObject(ctx, covered, { path, caller: p, output: body });
+    if (rejected) return rejected;
+  }
   // The tag covers what this caller receives, so a member it cannot read never moves its tag.
   const etag = await tagOf(ctx, path, rep.members, o.owner, o.policy);
   if (etag === FAIL) return unavailable(ctx.dl);
@@ -418,7 +433,7 @@ async function get(ctx: ObjectsCtx, req: Request, p: Principal, path: string): P
   if (ifNoneMatchHits(req, etag, false)) {
     return new Response(null, { status: 304, headers: { etag, ...extra } });
   }
-  return new Response(JSON.stringify(rep.members), {
+  return new Response(body ?? JSON.stringify(rep.members), {
     headers: { "content-type": "application/json", etag, ...extra },
   });
 }
@@ -833,7 +848,21 @@ async function put(
   if (minted !== undefined) {
     return new Response(JSON.stringify({ version: minted }), { headers });
   }
-  return new Response(JSON.stringify(shown), { status: acc ? 200 : 201, headers });
+  const status = acc ? 200 : 201;
+  const covered = ctx.site?.covering(path.slice(1), "get");
+  if (!covered) return new Response(JSON.stringify(shown), { status, headers });
+  // The write stands whatever the hooks say, so anything but an acceptance drops the representation, never an error.
+  const bare = () => new Response(null, { status: acc ? 204 : 201 });
+  // A `prepare` on `:get` is how the site is set up, not an event, so it is not logged.
+  if (covered.prepares.length > 0) return bare();
+  const sent = new TextEncoder().encode(JSON.stringify(shown));
+  if (await judgeObject(ctx, covered, { path, caller: p, output: sent })) {
+    console.error(
+      `restact: siteChecks withheld the representation in a write's response: ${logSafe(path.slice(1))}`,
+    );
+    return bare();
+  }
+  return new Response(sent, { status, headers });
 }
 
 // The write behind `seal`: the authority, birth policy, quota and backend steps are a PUT's.
@@ -871,6 +900,8 @@ async function discard(ctx: ObjectsCtx, ref: { path: string; version: string }) 
   }
 }
 
+// The most verbs one refused DELETE names; the README states it.
+const MAX_BLOCKING_VERBS = 16;
 async function del(
   ctx: ObjectsCtx,
   req: Request,
@@ -913,9 +944,28 @@ async function del(
     tag = t;
   }
   if (preconditionFails(req, tag, !canRead)) return problem(412, "precondition-failed");
-  // Verbs first: a failure part-way leaves the object with fewer verbs, never a verb on an absent object.
+  // A verb that lends its owner's authority goes only by a request that names it (ADR 0027 section 7).
+  let blocking: VerbHeader[];
+  try {
+    blocking = listed.filter(carriesRunsAs);
+  } catch {
+    return unavailable(ctx.dl);
+  }
+  if (blocking.length > 0)
+    return problem(409, "object-binding", PRIVATE(ctx), {
+      detail: CASCADE_RUNS_AS,
+      restact_blocking_verbs: blocking.slice(0, MAX_BLOCKING_VERBS).map(routeKey),
+    });
+  // In one step where the store has it, so a deploy that lands meanwhile loses nothing: its new anchor version refuses
+  // the whole delete. Else verbs first: a failure part-way leaves the object with fewer verbs, never a verb on an
+  // absent object.
   const { verbs } = ctx.binding;
-  for (const h of listed) {
+  const atOnce =
+    ctx.binding.mode === "strict" &&
+    typeof verbs.deleteBound === "function" &&
+    typeof verbs.delete === "function" &&
+    verbs.anchors === ctx.store;
+  for (const h of atOnce ? [] : listed) {
     const gone = await guard(
       () =>
         ctx.dl.gate((o) =>
@@ -942,7 +992,9 @@ async function del(
   }
   let done: boolean;
   try {
-    done = (await ctx.dl.gate((o) => ctx.store.deleteObject?.(path, acc.version, o))) ?? false;
+    done = atOnce
+      ? (await ctx.dl.gate((o) => verbs.deleteBound?.({ path, version: acc.version }, o))) === true
+      : ((await ctx.dl.gate((o) => ctx.store.deleteObject?.(path, acc.version, o))) ?? false);
   } catch {
     return unavailable(ctx.dl);
   }

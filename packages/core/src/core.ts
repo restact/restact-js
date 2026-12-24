@@ -4,6 +4,7 @@ import { type BindingConfig, markFullAuthority } from "./binding.ts";
 import { coreCors } from "./cors.ts";
 import {
   checkRequestTimeout,
+  checkSiteCheckTime,
   type Deadline,
   RequestTimeout,
   requestTimeout,
@@ -27,6 +28,7 @@ import { makeProps, parseDecls } from "./props.ts";
 import { checkOwnerQuota } from "./quota.ts";
 import { sealEntries } from "./seal.ts";
 import { checkSecrets, SEAL } from "./secrets.ts";
+import { checkSiteChecks } from "./siteChecks.ts";
 import { NOT_STARTED, NOTHING_RAN, RUNS_AS_TOKEN, retryAfterSeconds, withClause } from "./texts.ts";
 import type { Core, CoreOptions, Principal, PrincipalProvider } from "./types.ts";
 import { HEAP, MAX_WALL_MS } from "./verbRecord.ts";
@@ -443,6 +445,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     throw new TypeError('createCore: nativeVerbs cannot name a verb "seal" while secrets is set');
   }
   const requestTimeoutMs = checkRequestTimeout(opts.requestTimeoutMs);
+  const siteCheckTimeMs = checkSiteCheckTime(opts.siteCheckTimeMs);
   // One per core: the slots are fixed lines, never shared between cores.
   const note = createPrincipalNotes(() => performance.now());
   if (opts.runsAsOwner !== undefined && typeof opts.runsAsOwner !== "boolean") {
@@ -473,6 +476,17 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     verbs: opts.verbs,
     verbsWritable,
   });
+  // N5: nothing HTTP is advertised or accepted without the option, and a runner that cannot carry the frame refuses it.
+  let http: VerbsCtx["http"];
+  if (opts.httpVerbs !== undefined) {
+    if (opts.runner.httpFrames !== true) {
+      throw new TypeError("createCore: httpVerbs needs a runner that reports httpFrames");
+    }
+    http = checkHttpVerbs(opts.httpVerbs, provider.identityFields);
+  }
+  // After `http`: a check's `skip` must name `responses` only where HTTP verbs are served (ADR 0049 section 2).
+  const site = checkSiteChecks(opts.siteChecks, maxPathBytes, http !== undefined);
+
   const objectsCtx: Omit<ObjectsCtx, "dl" | "writeScope"> = {
     etag: etagMaker(keyBytes),
     store: opts.objects,
@@ -483,6 +497,8 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     maxPathBytes,
     ...(secrets ? { secrets } : {}),
     ...(native ? { native } : {}),
+    ...(site ? { site } : {}),
+    siteCheckTimeMs,
     props: makeProps(parseDecls(opts.dataProperties, maxPathBytes, maxBytes)),
     writable: objectsWritable,
     quota,
@@ -503,15 +519,6 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       "restact: no etagKey is set; entity tags are per-instance and change on restart, " +
         "and instances sharing one store must share a key",
     );
-  }
-
-  // N5: nothing HTTP is advertised or accepted without the option, and a runner that cannot carry the frame refuses it.
-  let http: VerbsCtx["http"];
-  if (opts.httpVerbs !== undefined) {
-    if (opts.runner.httpFrames !== true) {
-      throw new TypeError("createCore: httpVerbs needs a runner that reports httpFrames");
-    }
-    http = checkHttpVerbs(opts.httpVerbs, provider.identityFields);
   }
 
   const webhookConfig =
@@ -831,7 +838,8 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       }
       const invokes = route?.kind === "verb" && route.prop === undefined && !route.extra;
       const auth = await authenticate(provider, request, host, objectsCtx.vary, dl, note, invokes);
-      if (auth instanceof Response) return auth;
+      if (auth instanceof Response)
+        return route?.kind === "verb" ? tagged(auth, verbTag(route)) : auth;
       // The scoping caller is the authenticated principal, never the owner a verb switches to.
       const { octx, vctx } = contexts(writeScope && { ...writeScope, by: auth.sub });
 
@@ -854,14 +862,29 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       if (route?.kind === "object" && route.path === "/modules") {
         return serveModules(vctx, request, auth);
       }
-      if (route?.kind === "verb") return serveVerb(vctx, request, auth, route);
+      if (route?.kind === "verb") {
+        try {
+          return await serveVerb(vctx, request, auth, route);
+        } catch (e) {
+          // A ledger call that outlasts the deadline throws past serveVerb's own tagging.
+          if (e instanceof RequestTimeout) return tagged(requestTimeout(), verbTag(route));
+          throw e;
+        }
+      }
       if (route?.kind === "object") {
         // A secrets mount is never dispatched: its path holds a secret, not a document an accessor may stand in for.
+        let res: Response | undefined;
         if (accessors && !octx.secrets?.isMount(route.path)) {
-          const res = await serveAccessor(octx, vctx, request, auth, route.path);
-          if (res) return res;
+          res = await serveAccessor(octx, vctx, request, auth, route.path);
         }
-        return serveObject(octx, request, auth, route.path);
+        res ??= await serveObject(octx, request, auth, route.path);
+        // Every answer on a covered path is private to the caller, a skipped kind included (ADR 0049 section 4).
+        if (!site || res.headers.has("cache-control")) return res;
+        if (!site.covering(route.path.slice(1), "get")) return res;
+        const out = new Response(res.body, res);
+        out.headers.set("cache-control", "private");
+        out.headers.set("vary", objectsCtx.vary);
+        return out;
       }
       return problem(404, "not-found");
     }

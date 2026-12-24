@@ -169,7 +169,7 @@ export async function childPoolSmoke(): Promise<string[]> {
     };
     const granted = await probe(true);
     check(
-      "a pool answers with only --allow-env=JCO_DEBUG and --allow-run=<deno binary>",
+      "a pool answers with only --allow-read and --allow-run=<deno binary>",
       granted.r?.ok === true,
       granted,
     );

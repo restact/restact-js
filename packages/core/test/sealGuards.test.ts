@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 import type { ObjectStore } from "../src/index.ts";
 import { isPrivate, rig, seed } from "./dataPlane.helpers.ts";
-import { clock, MS, settle, streamRequest, trickleBody, until } from "./deadline.helpers.ts";
+import { answeredAfter, clock, MS, streamRequest, trickleBody, until } from "./deadline.helpers.ts";
 import { assertProblem, BASE } from "./helpers.ts";
 import { rewrite } from "./object.helpers.ts";
 import {
@@ -87,8 +87,7 @@ describe("a body that does not arrive", () => {
     const res = r.core.fetch(streamRequest(method, url, body.body, HEADERS), {}, url);
     await until(() => body.waiting, "the body read");
     await c.advance(MS);
-    const out = await settle(res);
-    assert.ok(out instanceof Response, "answered at the deadline");
+    const out = await answeredAfter(res);
     assert.deepEqual(r.b.ops, []);
     return { status: out.status, body: await out.json() };
   }

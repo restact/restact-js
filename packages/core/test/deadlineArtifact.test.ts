@@ -132,7 +132,12 @@ describe("a component verb's artifact steps end at the request deadline", () => 
     await assertProblem(await answeredAfter(p), 503, "unavailable");
     const sig = k.slow.calls.find((x) => x.method === "get" && x.store === "artifacts")?.signal;
     assert.ok(sig instanceof AbortSignal, "the artifact read got opts.signal");
-    assert.equal(sig.aborted, false, "the request deadline is 30 s away");
+    // The request's end aborted it once the answer was out; the deadline (30 s away) never did.
+    assert.equal(
+      (sig.reason as Error | undefined)?.name,
+      "AbortError",
+      "the request deadline is 30 s away",
+    );
     k.build.open();
     await flush();
   });

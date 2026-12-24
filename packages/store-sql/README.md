@@ -345,19 +345,22 @@ or the driver's `lostRace` for a failed conditional write, decides it. A driver 
 ## Object binding
 
 Each object or verb operation normally runs as one autocommit statement. For a conditional
-write, the number of rows changed tells the store whether it won. The exception is
-`verbs.putBound` on SQLite and D1, which runs two statements in one atomic batch.
+write, the number of rows changed tells the store whether it won. The exceptions are
+`verbs.putBound` and `verbs.deleteBound` on SQLite and D1, which run two statements in one atomic batch.
 
 Under strict [object binding](../core/README.md#object-binding) the core needs four members that both stores provide
-(`verbs.putBound`, `verbs.anchors`, `verbs.anchored` and `objects.foreignBelow`), and no schema change of its own.
+(`verbs.putBound`, `verbs.anchors`, `verbs.anchored` and `objects.foreignBelow`), and no schema change of its own. They
+also provide the optional `verbs.deleteBound`.
 
 - `putBound` writes a verb and gives its anchor object a new version in one atomic step. On Postgres it is one
   statement, a data-modifying `WITH` that locks the anchor row at the decided version, writes the verb row, and bumps
   the anchor's version only if the verb write returned a row, so a pool needs no pinned client. On SQLite and D1 it is
   two statements sent through `Driver.batch` or `D1Like.batch`: the verb row is written only where the anchor still has
   the decided version, and the anchor is bumped only where the verb row now has the new version.
+- `deleteBound` removes an object, only at the version the core read, and every verb anchored there. On Postgres it is one
+  `WITH` that locks the object's row first, as `putBound` does. On SQLite and D1 it is two statements in one batch.
 - `Driver.batch` and `D1Like.batch` must run their statements atomically and isolated from other statements, or be
-  omitted. A driver or binding that omits `batch` on a two-statement dialect gets a store with no `putBound`, and
+  omitted. A driver or binding that omits `batch` on a two-statement dialect gets a store with no `putBound` or `deleteBound`, and
   `createCore` then refuses `strict` and names the opt-out `objectBinding: "implicit"`. `sqliteStore` supplies a
   `batch` that runs `BEGIN IMMEDIATE` on its connection, so it needs a synchronous connection; `d1Store` passes
   `D1Like.batch` through when the binding has one (D1 runs a batch atomically).
@@ -514,7 +517,7 @@ concurrent build leaves an invalid index that `IF NOT EXISTS` skips and the plan
 
 The object and verb stores declare `atomicConditional: true`, and the object store declares
 `consistency: "conditional"`. All three declare `sync: true` over a synchronous driver. One statement per write
-(two for `putBound` on SQLite and D1) rules out `atomic-invocation`. See [ADR 0016](../../docs/decisions/0016-sql-store.md).
+(two for `putBound` and `deleteBound` on SQLite and D1) rules out `atomic-invocation`. See [ADR 0016](../../docs/decisions/0016-sql-store.md).
 
 ## Key lengths
 

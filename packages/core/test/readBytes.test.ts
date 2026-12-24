@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { chargedRead, chargedRefusals, type Slot } from "../src/admit.ts";
 import { bodyTimeout, type Deadline, startDeadline } from "../src/deadline.ts";
 import { readBytes } from "../src/objects.ts";
-import { clock, isPending, MS, settle, until } from "./deadline.helpers.ts";
+import { answeredAfter, clock, isPending, MS, until } from "./deadline.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { source, TARGET } from "./readBytes.helpers.ts";
 
@@ -97,7 +97,7 @@ describe("readBytes and the cap", () => {
     it(`answers null when ${name} is over it, cancels, and reads no further`, async (t) => {
       const dl = deadline(t);
       const s = source((i) => parts[i], { cancel: hang });
-      assert.equal(await settle(readBytes(s.req, 10, dl)), null);
+      assert.equal(await answeredAfter(readBytes(s.req, 10, dl)), null);
       assert.equal(s.seen.cancelled, true);
       assert.equal(s.seen.pulls, pulls);
       assert.equal(listeners(dl), 0);
@@ -118,7 +118,7 @@ describe("readBytes and refuse", () => {
     const parts = [bytes(2), new Uint8Array(0), bytes(20, 2), bytes(1)];
     const s = source((i) => parts[i], { cancel: hang });
     const seen: number[][] = [];
-    const out = await settle(
+    const out = await answeredAfter(
       readBytes(s.req, 10, dl, (c) => {
         seen.push([...c]);
         return c.length > 10 ? no : undefined;
@@ -199,7 +199,7 @@ describe("readBytes and the deadline", () => {
       assert.equal(await isPending(p), true);
       assert.ok(listeners(dl) > 0, "the read is listening (the check below is not vacuous)");
       await c.advance(MS);
-      await timedOut(await settle(p));
+      await timedOut(await answeredAfter(p));
       assert.equal(s.seen.cancelled, true);
       assert.equal(listeners(dl), 0);
     });
@@ -224,7 +224,7 @@ describe("readBytes and the deadline", () => {
     await until(() => late !== undefined, "the second read");
     await c.skew(MS);
     late?.();
-    await timedOut(await settle(p));
+    await timedOut(await answeredAfter(p));
     assert.deepEqual(seen, [3], "the late chunk is not offered");
     assert.equal(s.seen.cancelled, true);
     assert.equal(listeners(dl), 0);
@@ -235,7 +235,7 @@ describe("readBytes and the deadline", () => {
     const dl = deadline(t, MS);
     await c.advance(MS);
     const s = source(() => bytes(3), { cancel: hang });
-    await timedOut(await settle(readBytes(s.req, 100, dl)));
+    await timedOut(await answeredAfter(readBytes(s.req, 100, dl)));
     assert.equal(s.seen.cancelled, true);
     assert.equal(listeners(dl), 0);
   });
@@ -246,7 +246,7 @@ describe("readBytes and the deadline", () => {
     const dl = deadline(t, MS);
     await c.advance(MS);
     const s = source(() => undefined, { atEnd: hang, cancel: hang });
-    await timedOut(await settle(readBytes(s.req, 100, dl)));
+    await timedOut(await answeredAfter(readBytes(s.req, 100, dl)));
     assert.equal(s.seen.cancelled, true);
     assert.equal(listeners(dl), 0);
   });

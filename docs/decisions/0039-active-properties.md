@@ -337,3 +337,7 @@ Each slice is one test-engineer dispatch that writes the failing tests, then one
 3. A3, conformance and docs: the third pass, the smoke cells and the README. After A2.
 4. X1, with ADR 0038: an accessor that runs as its owner, the write-scope entry refusal on a dispatched accessor of
    another owner, and OPT/WSCOPE-PATCH with OPT/WSCOPE-RUNS-AS-* once #463 lands. After A2 and ADR 0038's R3.
+
+## Amendment, 2026-12-23 (#826)
+
+A `:get` site check covers plain reads whether or not an accessor exists or dispatch is on, and a `prepare` there refuses a read that storage would answer ([ADR 0049](0049-site-checks.md) section 11).

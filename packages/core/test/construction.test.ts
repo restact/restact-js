@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
 import { hostGrants } from "../src/grants.ts";
 import { createCore, memoryStore } from "../src/index.ts";
-import { answered, callVerb, deployed, isPending } from "./deadline.helpers.ts";
+import { answeredAfter, callVerb, deployed, isPending } from "./deadline.helpers.ts";
 import {
   assertProblem,
   BASE,
@@ -666,7 +666,7 @@ describe("the request deadline option (#240)", () => {
       await c.advance(ms - 1);
       assert.equal(await isPending(p), true, `still waiting at ${ms - 1} ms`);
       await c.advance(1);
-      await assertProblem(await answered(p), 504, "timeout");
+      await assertProblem(await answeredAfter(p), 504, "timeout");
     });
   }
 
@@ -678,6 +678,6 @@ describe("the request deadline option (#240)", () => {
     await c.advance(44_999);
     assert.equal(await isPending(p), true, "still waiting at 44,999 ms");
     await c.advance(1);
-    await assertProblem(await answered(p), 504, "timeout");
+    await assertProblem(await answeredAfter(p), 504, "timeout");
   });
 });

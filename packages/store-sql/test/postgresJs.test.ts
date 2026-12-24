@@ -148,6 +148,11 @@ if (!URL) {
     });
   });
 
+  // The deleteBound contract cases return early on a store without it, so each shipped store must have it.
+  it("postgresJs: verbs has deleteBound", async () => {
+    assert.equal(typeof (await make()).verbs.deleteBound, "function");
+  });
+
   // #166: the contract cases for `usage` return early on a store without it, so each shipped store must have it.
   describe("postgres.js store usage", () => {
     it("objects and verbs each have a usage method", async () => {

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { test } from "node:test";
+import { type TestContext, test } from "node:test";
 import { wasmCompiler } from "../gen/integrity.js";
 import { compileModules } from "../src/load.ts";
 import type { Pool } from "../src/node/pool.ts";
@@ -12,21 +12,48 @@ import { makePool } from "./pool-helpers.ts";
 import { fixture, type wasmVerbsOf } from "./wasm-contract.ts";
 
 type Wasm = ReturnType<typeof wasmVerbsOf>;
-const nap = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const LIMIT_MS = 1_500;
-const LOAD_DELAY_MS = 3_000; // past the limit, and the compile itself is a small fraction of it
+const LOAD_MS = 3_000; // past the limit
+
+// The clock and timers of the pool's thread, moved by hand and never by the machine: a compile that waits for CPU spends
+// none of its limit.
+function handClock(t: TestContext) {
+  let now = performance.now();
+  const due = new Map<object, { at: number; fn: () => void }>();
+  t.mock.method(performance, "now", () => now);
+  t.mock.method(globalThis, "setTimeout", ((fn: () => void, ms = 0) => {
+    const id = { ref: () => id, unref: () => id };
+    due.set(id, { at: now + ms, fn });
+    // Nothing left: fires on the next turn, so a limit counted from the call ends the compile even if armed after the load.
+    if (ms <= 1) setImmediate(() => due.delete(id) && fn());
+    return id;
+  }) as unknown as typeof setTimeout);
+  t.mock.method(globalThis, "clearTimeout", ((id: object) => {
+    due.delete(id);
+  }) as unknown as typeof clearTimeout);
+  return {
+    armed: () => due.size,
+    advance(ms: number) {
+      now += ms;
+      for (const [id, x] of [...due].sort(([, a], [, b]) => a.at - b.at))
+        if (x.at <= now && due.delete(id)) x.fn();
+    },
+  };
+}
 
 // A source whose compiler modules arrive late: the cold load alone outlasts the limit. The runner modules are not delayed.
-function slowCompilerLoad() {
+function slowCompilerLoad(clock: ReturnType<typeof handClock>) {
   const gen = ensureGen();
-  const seen = { delayed: 0 };
+  const seen = { delayed: false, armed: 0 };
   return {
     seen,
     source: {
       bytes: async (n: string) => {
-        if (n in wasmCompiler) {
-          seen.delayed++;
-          await nap(LOAD_DELAY_MS);
+        if (n in wasmCompiler && !seen.delayed) {
+          seen.delayed = true;
+          await new Promise((r) => setImmediate(r)); // the call is waiting for the load by now
+          seen.armed = clock.armed();
+          clock.advance(LOAD_MS);
         }
         return new Uint8Array(readFileSync(join(gen, n)));
       },
@@ -34,26 +61,27 @@ function slowCompilerLoad() {
   };
 }
 
-test("pool compile guard: a cold compiler load that outlasts the limit does not end a fast compile timeout", async () => {
-  const slow = slowCompilerLoad();
+test("pool compile guard: a cold compiler load that outlasts the limit does not end a fast compile timeout", {
+  timeout: 120_000, // a hang guard: no timer of the pool fires by itself here
+}, async (t) => {
+  const slow = slowCompilerLoad(handClock(t));
   const p = await makePool({ size: 1, wasm: slow.source, __validateMs: LIMIT_MS });
   try {
-    const t0 = Date.now();
     const o = await (p as unknown as Pool & { wasmVerbs: Wasm }).wasmVerbs.compile(
       fixture("probe"),
-      { recompile: false },
+      { recompile: false, signal: t.signal }, // so the test's timeout ends a hung compile
     );
-    assert.ok(slow.seen.delayed > 0, "the compiler load was not delayed: the test proved nothing");
+    assert.ok(slow.seen.delayed, "the compiler load was not delayed: the test proved nothing");
+    assert.ok(
+      slow.seen.armed > 0,
+      "the pool armed no timer on this clock: the test proved nothing",
+    );
     assert.ok(
       o.ok,
-      "the compile ended " +
-        (o.ok ? "" : o.error.code) +
-        " after " +
-        (Date.now() - t0) +
-        " ms though its own run was fast: the cold load was charged to it",
+      "the compile ended " + (o.ok ? "" : o.error.code) + ": the cold load was charged to it",
     );
-    assert.ok(Date.now() - t0 >= LOAD_DELAY_MS, "the compile did not wait for the delayed load");
   } finally {
+    t.mock.restoreAll();
     await p.close();
   }
 });

@@ -785,6 +785,12 @@ sudo sysctl -w kernel.yama.ptrace_scope=0
 /bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-26.04 user 64 1024 45 \
   env $X $W "$N" $T --test-name-pattern='^8\.X01 ' $F
 )`;
+const D2 = String.raw`(
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-26.04 || exit 1
+set -eu
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-26.04 user 256 4096 480 \
+  env $X $W "$N" $T --test-name-pattern='^8\.X0[267] bubblewrap' $F
+)`;
 const D3 = String.raw`(
 /bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-26.04 || exit 1
 set -eu
@@ -796,6 +802,28 @@ const D4 = String.raw`(
 set -eu
 /bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-26.04 root 96 1024 150 \
   env $X $K "$N" $T --test-name-pattern='^8\.X0[58] uid' $F
+)`;
+const D5 = String.raw`(
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-26.04 || exit 1
+set -eu
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-26.04 root 256 4096 440 \
+  env $X $K RESTACT_PROOF_LIVE=1 "$N" $T --test-name-pattern='^8\.X0[67] uid' $F
+)`;
+const D6 = String.raw`(
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-26.04 || exit 1
+set -eu
+D=$(mktemp -d "$RUNNER_TEMP/b080.XXXXXX")
+curl -fsSL --max-time 60 --max-filesize 1000000 -o "$D/b.deb" \
+  "https://deb.debian.org/debian/pool/main/b/bubblewrap/bubblewrap_0.8.0-2+deb12u1_amd64.deb"
+echo "3cc9134a3286ad01a323dcd924ba123eb634cefaeec82d774257e06308aeaadb  $D/b.deb" | sha256sum -c -
+dpkg-deb -x "$D/b.deb" "$D/x"
+cp /usr/bin/bwrap "$D/image-bwrap"
+trap 'sudo install -m 0755 -o root -g root "$D/image-bwrap" /usr/bin/bwrap; bwrap --version' EXIT
+sudo install -m 0755 -o root -g root "$D/x/usr/bin/bwrap" /usr/bin/bwrap
+bwrap --version
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-26.04 user 256 4096 150 \
+  env $W "$N" $T --test-name-pattern='^6b\.(C03|C04|E03|R17) ' \
+  test/process-bwrap-start.test.ts test/process-bwrap-end.test.ts test/process-proof-live.test.ts
 )`;
 NAMES.X = "RESTACT_DESTRUCTIVE=1";
 NAMES.F = "test/process-destructive.test.ts";
@@ -826,12 +854,15 @@ test("8.C02 the destructive job's steps are the approved lines behind the guard,
   assert.ok(first >= 0, "the job has no setup step");
   // The copies hold gen/ only if it was transpiled before them.
   assert.ok(steps.slice(0, first).some((s) => s.run === "node scripts/ensure-gen.ts"));
-  const [s1, d1, d3, d4, ...more] = steps.slice(first);
+  const [s1, d1, d2, d3, d4, d5, d6, ...more] = steps.slice(first);
   assert.deepEqual(more, [], "a step that is no approved line");
   setup(s1, "ubuntu-26.04");
   approved(d1, D1, "D1", 3, job);
+  approved(d2, D2, "D2", 10, job);
   approved(d3, D3, "D3", 5, job);
   approved(d4, D4, "D4", 4, job);
+  approved(d5, D5, "D5", 9, job);
+  approved(d6, D6, "D6", 5, job);
   assert.match(job, /N=\$\(command -v node\).*GITHUB_ENV/, "the user line's Node");
 
   const line = (minutes: number, more: Record<string, string>) => ({
@@ -848,8 +879,11 @@ test("8.C02 the destructive job's steps are the approved lines behind the guard,
   };
   stepIs(s1, { id: "copies", "timeout-minutes": "5", run: copies("ubuntu-26.04") });
   stepIs(d1, line(3, { "working-directory": "packages/runner" }));
+  stepIs(d2, line(10, { "working-directory": "packages/runner" }));
   stepIs(d3, line(5, root));
   stepIs(d4, line(4, root));
+  stepIs(d5, line(9, root));
+  stepIs(d6, line(5, { "working-directory": "packages/runner" }));
   // A workflow-wide env or a default shell would change how a line runs.
   assert.doesNotMatch(yml, /^["']?env["']? *:/m);
   assert.doesNotMatch(yml, /^(?: {4})?["']?defaults["']? *:/m);
@@ -873,14 +907,38 @@ test("8.C06 the destructive job never runs for a push or a pull request, and eac
   // The discovery itself: a test written another way must not slip past the check.
   assert.equal(names.length, [...tests.matchAll(/^test\(/gm)].length);
   assert.ok(names.length >= 6, names.join("; "));
-  const patterns = stepsOf(job).flatMap((s) =>
-    [...s.run.matchAll(/--test-name-pattern='([^']+)'/g)].map((m) => new RegExp(m[1] ?? "")),
+  const named = stepsOf(job).flatMap((s) =>
+    [...s.run.matchAll(/--test-name-pattern='([^']+)'/g)].map((m) => ({
+      p: new RegExp(m[1] ?? ""),
+      run: s.run,
+    })),
   );
+  const patterns = named.map((n) => n.p);
   for (const name of names)
     assert.equal(patterns.filter((p) => p.test(name)).length, 1, `lines that run: ${name}`);
-  for (const p of patterns)
-    assert.ok(
-      names.some((n) => p.test(n)),
-      `no test for ${p.source}`,
+  // A line runs this file's tests, or names tests of other files, each of which must exist there.
+  for (const { p, run } of named) {
+    if (/ \$F\b/.test(run)) {
+      assert.ok(
+        names.some((n) => p.test(n)),
+        `no test for ${p.source}`,
+      );
+      continue;
+    }
+    const found = [...run.matchAll(/test\/[\w.-]+\.test\.ts/g)].flatMap((f) =>
+      [
+        ...readFileSync(new URL(`../${f[0]}`, import.meta.url), "utf8").matchAll(
+          /^test\(\s*"([^"]+)"/gm,
+        ),
+      ].map((m) => m[1] ?? ""),
     );
+    assert.deepEqual(
+      found
+        .filter((n) => p.test(n))
+        .map((n) => n.split(" ")[0])
+        .sort(),
+      ["6b.C03", "6b.C04", "6b.E03", "6b.R17"],
+      `the tests ${p.source} selects`,
+    );
+  }
 });

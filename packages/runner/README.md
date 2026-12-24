@@ -138,10 +138,18 @@ const fromModules = createRunner({ wasm: { modules } });
 
 Node's `fetch` cannot read `file:` URLs, so the default source fails there; use `@restact/runner/node`.
 
-The runner loads only the build it uses, so a `modules` map must hold that build's modules. Where the engine has JSPI that is
-the JSPI build: the names under `gen/js_runner_jspi/`, and `gen/wasm_runner_jspi/` for wasm verbs, keyed by their
-gen-relative path. A map that holds only the synchronous build's modules there fails every script call with `host-error`
-(a component call is `unavailable`); build the runner with `asyncImports: false` to use it. A map may hold several builds.
+The runner loads only the build it uses, and asks `bytes` for that build's names. A `modules` map must hold all of them,
+keyed by their path under `gen/`. The two builds of a runner share its core modules, which `gen/` holds once:
+
+| Runs       | Synchronous build                    | JSPI build                                    |
+| ---------- | ------------------------------------ | --------------------------------------------- |
+| scripts    | `js_runner.core*.wasm`               | the same, and every `js_runner_jspi/*.wasm`   |
+| wasm verbs | `wasm_runner/wasm_runner.core*.wasm` | the same, and every `wasm_runner_jspi/*.wasm` |
+
+Compiling a wasm verb also needs `wasm_compiler/*.wasm`, on either build. Where the engine has JSPI the runner uses the JSPI
+build. A map that holds only the synchronous build's modules there fails every script call with `host-error`
+(a component call is `unavailable`); build the runner with `asyncImports: false` to use it. A map may hold several builds,
+with one entry for a shared file. A name that is in no build is refused.
 
 ## Wasm verbs
 

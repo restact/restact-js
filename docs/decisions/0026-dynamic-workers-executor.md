@@ -906,6 +906,10 @@ guards; no `node:` imports outside `src/node/`; no new dependency. Tracked in #3
   the executor script at 13,486.66 KiB, 3,550.37 KiB gzip, and the platform accepted it (2026-12-14, #360). No new npm
   dependency; jco is already pinned. The entry has no module-level `cloudflare:` import, and the Node smoke
   imports every entry (ADR 0023 slice 11).
+- Amended 2026-12-24, for #334 (Nathan Byrd): `gen/js_runner_jspi/` and `gen/wasm_runner_jspi/` stay in the package, because the
+  in-process driver loads their glue, without the second copy of the core modules ([ADR 0003](0003-drivers-and-bounds.md),
+  Amendment, 2026-12-24). The js and wr bundles key the shared ones by their one name, such as `gen/js_runner.core.wasm`, and
+  each bundle still embeds its cores as base64 in one file.
 - Self-hosted `workerd` has no untrusted path until #319 lands.
 - The unit prices are list price by reading. The creation, request and idle-tail assumptions are checked by the read-back
   in Cost; the overrun CPU billing was measured on 2026-12-15 (billed, #360).

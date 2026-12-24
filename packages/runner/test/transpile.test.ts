@@ -198,7 +198,7 @@ test("gen/integrity.js holds the pair's core module hashes and the pin, apart fr
   }
   // The default map stays js_runner's alone, so its name check never passes pair modules.
   assert.ok(Object.keys(m.default as object).every((k) => k.startsWith("js_runner")));
-  // Every core module jco emitted is in exactly one map.
+  // Every module in gen/ is in a map (a JSPI build's map repeats the sync build's core modules), and every entry is a file.
   const all = (d: string): string[] =>
     readdirSync(d, { withFileTypes: true }).flatMap((e) =>
       e.isDirectory() ? all(join(d, e.name)).map((f) => join(e.name, f)) : [e.name],
@@ -209,7 +209,7 @@ test("gen/integrity.js holds the pair's core module hashes and the pin, apart fr
   const mapped = ["default", "wasmCompiler", "wasmRunner", "jspiRunner", "wasmRunnerJspi"].flatMap(
     (k) => Object.keys(m[k] as object),
   );
-  assert.deepEqual(mapped.sort(), emitted);
+  assert.deepEqual([...new Set(mapped)].sort(), emitted);
 });
 
 // Each build's typings stay its own: a shared interfaces/ let the last jco run overwrite the others'.

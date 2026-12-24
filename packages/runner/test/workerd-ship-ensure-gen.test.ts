@@ -163,11 +163,11 @@ test("a jsChild that does not match the bundle is rewritten to the digest", asyn
   assert.equal(i1.childBuild, i0.childBuild);
 });
 
-for (const script of ["transpile.ts", "pair.ts"]) {
-  test(`a byte added to scripts/${script} rebuilds gen/ in full`, async (t) => {
+for (const source of ["scripts/transpile.ts", "scripts/pair.ts", "src/coreNames.ts"]) {
+  test(`a byte added to ${source} rebuilds gen/ in full`, async (t) => {
     const { pkg, gen, ensure } = fixture(t);
     const i0 = await integrityOf(gen);
-    appendFileSync(join(pkg, "scripts", script), "\n");
+    appendFileSync(join(pkg, source), "\n");
     const r = ensure();
     assert.equal(r.status, 0, r.stderr);
     assert.ok(

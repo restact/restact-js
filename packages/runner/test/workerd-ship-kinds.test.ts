@@ -113,7 +113,10 @@ for (const [kind, spec] of Object.entries(KINDS)) {
         .sort(),
     );
     for (const k of Object.keys(b.cores))
-      assert.ok(k.startsWith(spec.corePrefix), `${k} is not a ${kind} core`);
+      assert.ok(
+        spec.corePrefixes.some((p) => k.startsWith(p)),
+        `${k} is not a ${kind} core`,
+      );
     for (const [key, b64] of Object.entries(b.cores))
       assert.equal(
         sha256(Buffer.from(b64, "base64")),

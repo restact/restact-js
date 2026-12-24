@@ -117,6 +117,9 @@ for (const [line, names] of [
   ["D1", ["8.X01"]],
   ["D3", ["8.X02", "8.X03", "8.X04"]],
   ["D4", ["8.X05", "8.X08"]],
+  ["D2", ["8.X02", "8.X06", "8.X07"]],
+  ["D5", ["8.X06", "8.X07"]],
+  ["D6", ["6b.C03", "6b.C04", "6b.E03", "6b.R17"]],
 ] as const) {
   test(`${line} fails without a pass of each test it is there to run`, () => {
     const results = names.map((name) => ok(`${name} a test`));
@@ -134,6 +137,18 @@ for (const [line, names] of [
     }
   });
 }
+
+test("D2, D5 and D6 are one run each, and no test of them may skip", () => {
+  for (const [line, names] of [
+    ["D2", ["8.X02", "8.X06", "8.X07"]],
+    ["D5", ["8.X06", "8.X07"]],
+    ["D6", ["6b.C03", "6b.C04", "6b.E03", "6b.R17"]],
+  ] as const) {
+    const results = names.map((name) => ok(`${name} a test`));
+    fails(/does not list: z/, run([...results, ok("z", " # SKIP why")]), line);
+    fails(/expected 1 run/, run([...results, "# fail 0"]), line);
+  }
+});
 
 test("A8 is one run, and no test of it may skip", () => {
   const results = [ok("7h.K01 a test"), ok("8.K02 a test")];

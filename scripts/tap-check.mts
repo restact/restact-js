@@ -58,8 +58,11 @@ export const LINES: Record<string, Line> = {
   A8: { runs: 1, pass: ["7h.K01 ", "8.K02 "] },
   A7: { runs: 2, pass: ["8.H01 ", PROOF, "7h.K01 "] },
   D1: { runs: 1, pass: ["8.X01 "] },
+  D2: { runs: 1, pass: ["8.X02 ", "8.X06 ", "8.X07 "] },
   D3: { runs: 1, pass: ["8.X02 ", "8.X03 ", "8.X04 "] },
   D4: { runs: 1, pass: ["8.X05 ", "8.X08 "] },
+  D5: { runs: 1, pass: ["8.X06 ", "8.X07 "] },
+  D6: { runs: 1, pass: ["6b.C03 ", "6b.C04 ", "6b.E03 ", "6b.R17 "] },
 };
 
 export function faults(tap: string, line: Line, summary: string): string[] {

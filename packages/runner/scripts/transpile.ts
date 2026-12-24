@@ -1,6 +1,6 @@
 // Turns the pinned js_runner.wasm and the wasm-runner pair into gen/ (jco output, the pair's halves in
-// gen/wasm_compiler/ and gen/wasm_runner/, the JSPI builds in gen/js_runner_jspi/ and gen/wasm_runner_jspi/, plus per-core-module
-// and glue hashes). The pin checks run first
+// gen/wasm_compiler/ and gen/wasm_runner/, the JSPI builds in gen/js_runner_jspi/ and gen/wasm_runner_jspi/ without the core
+// modules they share with the sync builds, plus per-core-module and glue hashes). The pin checks run first
 // and write nothing on a mismatch: the runners are vendored bytes, never rebuilt or patched here.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -8,6 +8,7 @@ import { readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { type JspiBuild, jspiCoreFile } from "../src/coreNames.ts";
 import { writeChildren } from "./child-bundle.ts";
 import { generatorDigest, jcoPartFresh } from "./fresh.ts";
 import { checkPair } from "./pair.ts";
@@ -117,6 +118,32 @@ const requireSuspending = (glue: string, listed: readonly string[]) => {
     process.exit(1);
   }
 };
+// jco writes a JSPI build's own copy of each core module. The loader reads the sync build's file for it, so the two must be
+// the same modules with the same bytes; the build stops when they are not, and only then is the copy dropped.
+const isCore = (f: string) => /\.core\d*\.wasm$/.test(f);
+const shareCores = (build: JspiBuild, syncDir: string) => {
+  const own = readdirSync(join(out, build)).filter(isCore);
+  const shared = own.map((f) => jspiCoreFile(build, f));
+  const sync = readdirSync(join(out, syncDir))
+    .filter(isCore)
+    .map((f) => (syncDir === "." ? f : `${syncDir}/${f}`));
+  const odd = [
+    ...sync.filter((f) => !shared.includes(f)),
+    ...shared.filter((f) => !sync.includes(f)),
+  ];
+  if (own.length === 0 || odd.length > 0) {
+    console.error(`${build} and its sync build have different core modules: ${odd.join(", ")}`);
+    process.exit(1);
+  }
+  for (const f of own) {
+    const file = jspiCoreFile(build, f);
+    if (!readFileSync(join(out, build, f)).equals(readFileSync(join(out, file)))) {
+      console.error(`${build}/${f} differs from ${file}, so the two builds cannot share it`);
+      process.exit(1);
+    }
+  }
+  for (const f of own) rmSync(join(out, build, f));
+};
 // The JSPI build is a second transpile of the same pinned bytes. Its async imports are every rest-act:plugin
 // function the component imports (read from the sync glue just built, so a new import cannot be missed) and the
 // monotonic clock's now; invoke is async so a suspended import has a promising export to return through.
@@ -147,6 +174,7 @@ transpile(wasmPath, "js_runner_jspi", join(out, "js_runner_jspi"), [
   "invoke",
 ]);
 requireSuspending(join(out, "js_runner_jspi", "js_runner_jspi.js"), asyncImports);
+shareCores("js_runner_jspi", ".");
 for (const name of ["wasm_compiler", "wasm_runner"]) {
   transpile(join(pairDir, `${name}.wasm`), name, join(out, name));
 }
@@ -174,6 +202,7 @@ transpile(join(pairDir, "wasm_runner.wasm"), "wasm_runner_jspi", join(out, "wasm
   "invoke",
 ]);
 requireSuspending(join(out, "wasm_runner_jspi", "wasm_runner_jspi.js"), wrAsync);
+shareCores("wasm_runner_jspi", "wasm_runner");
 
 // Keys are URL paths under gen/ (always "/", never the OS separator), so the loader can fetch them as is.
 const cores = (dir: string, prefix: string) =>
@@ -183,6 +212,12 @@ const cores = (dir: string, prefix: string) =>
       .sort()
       .map((f) => [dir === "." ? f : `${dir}/${f}`, sha256(readFileSync(join(out, dir, f)))]),
   );
+// A JSPI build needs the shared core modules and its own conditional-host-import ones, so its map lists both.
+const jspiRunner = { ...cores(".", "js_runner"), ...cores("js_runner_jspi", "js_runner_jspi") };
+const wasmRunnerJspi = {
+  ...cores("wasm_runner", "wasm_runner"),
+  ...cores("wasm_runner_jspi", "wasm_runner_jspi"),
+};
 // Shipped as JS, imported by the loader, so the expected hashes travel with the glue and never through
 // the byte source. `component` and `jco` let the pre-build step spot a gen/ built from other bytes or another jco.
 const jcoVersion = (
@@ -192,7 +227,7 @@ const jcoVersion = (
 ).version;
 writeFileSync(
   join(out, "integrity.js"),
-  `export const component = ${JSON.stringify(actual)};\nexport const glue = ${JSON.stringify(sha256(readFileSync(join(out, "js_runner.js"))))};\nexport const jco = ${JSON.stringify(jcoVersion)};\nexport default ${JSON.stringify(cores(".", "js_runner"), null, 2)};\nexport const wasmCompiler = ${JSON.stringify(cores("wasm_compiler", "wasm_compiler"), null, 2)};\nexport const wasmRunner = ${JSON.stringify(cores("wasm_runner", "wasm_runner"), null, 2)};\nexport const wasmCompilerGlue = ${JSON.stringify(sha256(readFileSync(join(out, "wasm_compiler", "wasm_compiler.js"))))};\nexport const wasmRunnerGlue = ${JSON.stringify(sha256(readFileSync(join(out, "wasm_runner", "wasm_runner.js"))))};\nexport const jspiRunner = ${JSON.stringify(cores("js_runner_jspi", "js_runner_jspi"), null, 2)};\nexport const jspiRunnerGlue = ${JSON.stringify(sha256(readFileSync(join(out, "js_runner_jspi", "js_runner_jspi.js"))))};\nexport const wasmRunnerJspi = ${JSON.stringify(cores("wasm_runner_jspi", "wasm_runner_jspi"), null, 2)};\nexport const wasmRunnerJspiGlue = ${JSON.stringify(sha256(readFileSync(join(out, "wasm_runner_jspi", "wasm_runner_jspi.js"))))};\nexport const pin = ${JSON.stringify(pair.pin)};\nexport const generator = ${JSON.stringify(generatorDigest(pkg))};\n`,
+  `export const component = ${JSON.stringify(actual)};\nexport const glue = ${JSON.stringify(sha256(readFileSync(join(out, "js_runner.js"))))};\nexport const jco = ${JSON.stringify(jcoVersion)};\nexport default ${JSON.stringify(cores(".", "js_runner"), null, 2)};\nexport const wasmCompiler = ${JSON.stringify(cores("wasm_compiler", "wasm_compiler"), null, 2)};\nexport const wasmRunner = ${JSON.stringify(cores("wasm_runner", "wasm_runner"), null, 2)};\nexport const wasmCompilerGlue = ${JSON.stringify(sha256(readFileSync(join(out, "wasm_compiler", "wasm_compiler.js"))))};\nexport const wasmRunnerGlue = ${JSON.stringify(sha256(readFileSync(join(out, "wasm_runner", "wasm_runner.js"))))};\nexport const jspiRunner = ${JSON.stringify(jspiRunner, null, 2)};\nexport const jspiRunnerGlue = ${JSON.stringify(sha256(readFileSync(join(out, "js_runner_jspi", "js_runner_jspi.js"))))};\nexport const wasmRunnerJspi = ${JSON.stringify(wasmRunnerJspi, null, 2)};\nexport const wasmRunnerJspiGlue = ${JSON.stringify(sha256(readFileSync(join(out, "wasm_runner_jspi", "wasm_runner_jspi.js"))))};\nexport const pin = ${JSON.stringify(pair.pin)};\nexport const generator = ${JSON.stringify(generatorDigest(pkg))};\n`,
 );
 writeFileSync(
   join(out, "integrity.d.ts"),

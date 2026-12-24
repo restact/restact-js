@@ -102,6 +102,9 @@ jobs:
       - name: Check docs/mounting.md against the cookie-session example
         timeout-minutes: 2
         run: node --test examples/session-provider-node/test/docs.test.ts
+      - name: Check docs/process-executor.md against the refusal texts and the job names
+        timeout-minutes: 2
+        run: node --test packages/runner/test/process-docs.test.ts
       - run: node --test scripts/conformance-pin.test.mts
       - run: node --test scripts/tap-check.test.mts
 

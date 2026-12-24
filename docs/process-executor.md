@@ -97,7 +97,7 @@ On Alpine, install the two packages: `apk add setpriv dash-binsh`.
 
 ### In a container
 
-The `uid` job runs the pool's tests in rootless podman and rootful Docker with `--init`, `--cap-drop=all`, the four capabilities, a read-only root, no network, a private `TMPDIR` mount, and in Docker a memory limit and a pids limit. The command below adapts those flags to a server. It is by reading: no job has run it. `IMAGE` stands for your image.
+The `uid` job runs the pool's tests in rootless podman and rootful Docker with `--init`, `--cap-drop=all`, the four capabilities, a read-only root, no network, a private `TMPDIR` mount, and in Docker a memory limit and a pids limit. The command below adapts those flags to a server. It is by reading: no job has run it. `IMAGE` stands for your image. Its 4 GiB fits `maxProcesses` 3 at the default `memoryLimitBytes`: take the figure for your options from [Sizing](#sizing).
 
 ```sh
 # by reading

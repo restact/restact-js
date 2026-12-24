@@ -34,7 +34,7 @@ import {
 } from "./process-bwrap-helpers.ts";
 import { CANARY_DATA } from "./process-canary-limit.ts";
 import { MIN_MEMORY } from "./process-contract-helpers.ts";
-import { hostFacts } from "./process-proof-helpers.ts";
+import { hostFacts, show } from "./process-proof-helpers.ts";
 import { holdersOfRange, killGroup, needUid, noneOf, SLOTS, until } from "./process-uid-helpers.ts";
 import { fixture } from "./wasm-contract.ts";
 
@@ -378,7 +378,7 @@ test("8.K01 uid: a slot reads another's /dev/shm file, SysV segment and the host
     id: randomBytes(16).toString("hex"),
     setpriv: "/usr/bin/setpriv",
   });
-  assert.ok("kill" in helper, `the helper starts: ${JSON.stringify(helper)}`);
+  assert.ok("kill" in helper, `the helper starts: ${show(helper)}`);
   const name = unique();
   let holder: InSlot | undefined;
   let passed = false;

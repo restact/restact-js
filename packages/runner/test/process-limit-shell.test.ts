@@ -4,7 +4,7 @@
 //
 // Bounds, by construction:
 //  - One shell at a time, and at most 2 processes alive at once: the shell and one short-lived utility (readlink and cat in the
-//    shell, od in the reporter); a bubblewrap run adds bwrap's own one or two. A test spawns at most three times, in
+//    shell, od in the reporter); a bubblewrap run adds bwrap's own one or two, and the absent /dev/null test its wrapper shell. A test spawns at most three times, in
 //    sequence, except where a test loops over a short fixed list: nine at most (6c.N13's rows), still one at a time.
 //  - No allocation loop. The reporter prints its state and exits.
 //  - Every spawn has a 10 s timeout, its own process group, and a finally that sends SIGKILL to that group. The kill
@@ -1891,8 +1891,15 @@ test("6b.L13 a real regular file mounted over /dev/null: dev-null-write refuses 
   writeFileSync(fake, "k");
   const r = await inBwrap(
     ["--dev-bind", "/", "/", "--bind", fake, "/dev/null"],
-    spawnArgv([], script(), shellArgs(skipInput()), CHILD),
+    [
+      "/bin/sh",
+      "-c",
+      '[ -w /dev/null ] && echo "DEVNULL-WRITABLE" >&2; exec "$@"',
+      "x",
+      ...spawnArgv([], script(), shellArgs(skipInput()), CHILD),
+    ],
   );
+  assert.match(r.stderr, /^DEVNULL-WRITABLE$/m, "the test's premise: only the type is wrong");
   assert.equal(reporterState(r.stderr).any, false, "the child never started: " + r.stderr);
   const lines = shellLines(r.stderr);
   assert.match(lines[0] as string, /^restact-limit\/1 refuse dev-null-write( |$)/, r.stderr);

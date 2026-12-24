@@ -2001,10 +2001,11 @@ createCore({
 `mounts` are patterns in the object grammar, written without a leading `/`: literal segments and `{id}`. A path is a
 mount path when it has as many segments as a pattern and every literal segment matches; `{id}` matches any segment but
 an empty one, so the root path is never a mount path. An ancestor or a descendant of a mount path is an ordinary path.
-`/modules` is the deploy route and holds no object, so a mount that matches it has no `seal` there. `createCore` throws a `TypeError` for an empty `mounts`, a pattern the grammar
-refuses (an empty segment, an unterminated or other wildcard), two equal patterns, or a `backend` without `put`,
-`resolve` or `delete`. Without `secrets` nothing here exists: `value` is ordinary data on every path and `seal` is an
-ordinary verb name. Discovery advertises `secrets-management` exactly while the option is set.
+`/modules` is the deploy route and holds no object, so a mount that matches it has no `seal` there. `createCore` throws
+a `TypeError` for an empty `mounts`, a pattern the grammar refuses (an empty segment, an unterminated or other
+wildcard), two equal patterns, or a `backend` without `put`, `resolve` or `delete`. Without `secrets` nothing here
+exists: `value` is ordinary data on every path and `seal` is an ordinary verb name. Discovery advertises
+`secrets-management` exactly while the option is set.
 
 A `SecretsBackend` has three methods, each taking the request's `AbortSignal` as `opts.signal`:
 

@@ -103,6 +103,7 @@ describe("seal at the root path under a one-segment {id} mount", () => {
     assert.equal(res.status, 200, await res.clone().text());
     assert.deepEqual(codes, ["not-found"]);
     assert.deepEqual(b.ops, []);
+    assert.deepEqual(r.spy.calls, [], "no object store call");
   });
 
   it("control: a one-segment path is sealed", async () => {

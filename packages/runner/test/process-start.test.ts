@@ -480,6 +480,7 @@ test("6a.C16 the child's import closure is exactly the note's list", () => {
     "gen/wasm_runner/wasm_runner.js",
     "gen/wasm_runner_jspi/wasm_runner_jspi.js",
     "src/call.ts",
+    "src/coreNames.ts",
     "src/frame.ts",
     "src/integrityError.ts",
     "src/load.ts",

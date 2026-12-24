@@ -35,11 +35,13 @@ function fixture(t: TestContext) {
     spawnSync(process.execPath, [join(pkg, "scripts", "ensure-gen.ts")], { encoding: "utf8" });
   return { gen, ensure };
 }
-const core = (gen: string) => {
+// A module of the JSPI build's own, and one it shares with the sync build.
+const SHARED = "js_runner.core.wasm";
+const own = (gen: string) => {
   const f = existsSync(join(gen, DIR))
-    ? readdirSync(join(gen, DIR)).find((n) => n.endsWith(".wasm"))
+    ? readdirSync(join(gen, DIR)).find((n) => n.includes("conditional-host-import"))
     : undefined;
-  assert.ok(f, "the build emitted no JSPI core module");
+  assert.ok(f, "the build emitted no conditional-host-import module");
   return join(DIR, f);
 };
 
@@ -61,38 +63,30 @@ test("a gen/ without the JSPI directory is rebuilt, and the build comes back", (
   assert.ok(!existsSync(join(gen, "sentinel.txt")));
 });
 
-test("one changed byte in a JSPI core module, or in a conditional-import module, rebuilds gen/", (t) => {
+test("one changed byte in a shared core module, or in a conditional-import module, rebuilds gen/", (t) => {
   const { gen, ensure } = fixture(t);
-  const all = readdirSync(join(gen, DIR)).filter((n) => n.endsWith(".wasm"));
   // The rule is per hashed file, so one core and one conditional module pin it without 11 rebuilds.
-  const names = [
-    all.find((n) => /\.core\.wasm$/.test(n)),
-    all.find((n) => n.includes("conditional-host-import")),
-  ].filter((n): n is string => n !== undefined);
-  assert.equal(names.length, 2, "the build lacks a core or a conditional-import module");
-  for (const n of names) {
-    const f = join(gen, DIR, n);
+  for (const n of [SHARED, own(gen)]) {
+    const f = join(gen, n);
     const b = readFileSync(f);
     b[b.length >> 1] = (b[b.length >> 1] ?? 0) ^ 0x01;
     writeFileSync(f, b);
     writeFileSync(join(gen, "sentinel.txt"), "x");
     assert.equal(ensure().status, 0);
     assert.ok(!existsSync(join(gen, "sentinel.txt")), `a changed byte in ${n} must rebuild`);
-    assert.equal(
-      readFileSync(join(gen, DIR, n)).equals(b),
-      false,
-      `${n} must be regenerated, not kept`,
-    );
+    assert.equal(readFileSync(join(gen, n)).equals(b), false, `${n} must be regenerated, not kept`);
   }
 });
 
-test("a missing JSPI core module is restored by a rebuild", (t) => {
+test("a missing shared core, or a missing conditional-import module, is restored by a rebuild", (t) => {
   const { gen, ensure } = fixture(t);
-  const gone = core(gen);
-  rmSync(join(gen, gone));
-  assert.equal(ensure().status, 0);
-  assert.ok(existsSync(join(gen, gone)), `${gone} must be restored`);
-  assert.ok(!existsSync(join(gen, "sentinel.txt")));
+  for (const gone of [SHARED, own(gen)]) {
+    rmSync(join(gen, gone));
+    writeFileSync(join(gen, "sentinel.txt"), "x");
+    assert.equal(ensure().status, 0);
+    assert.ok(existsSync(join(gen, gone)), `${gone} must be restored`);
+    assert.ok(!existsSync(join(gen, "sentinel.txt")));
+  }
 });
 
 test("a hand-edited JSPI glue rebuilds gen/", (t) => {

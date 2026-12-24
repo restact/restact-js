@@ -6,8 +6,8 @@
 // Contract the tests pin (the implementer may name internals freely, but not this):
 //   createChild({ instantiate, modules }) -> { run(frame, fwd, opts) }
 //     instantiate  the JSPI glue's instantiate(getCoreModule, imports) -> Promise<{ invoke(frame) }>
-//     modules      compiled core modules keyed by the bare name the glue asks for (for example
-//                  "js_runner_jspi.core.wasm"), not by the gen-relative "js_runner_jspi/..." key
+//     modules      compiled core modules keyed by file name, the last part of each jspiRunner key (for example
+//                  "js_runner.core.wasm", which the child gives the glue for "js_runner_jspi.core.wasm")
 //     run          resolves to the runner's Outcome<Uint8Array> and does not reject for a verb's outcome
 //     frame        a complete runner frame as encodeFrame builds it, without a heap cap
 //     fwd          { call(iface, fn, args) -> Promise<Reply>, log(line), poll(seq) -> Promise }; iface is the plain
@@ -59,7 +59,7 @@ export const skipNoJspi = hasJspi
 
 const bare = (key: string) => key.slice(key.lastIndexOf("/") + 1);
 
-// The names the glue may ask for, from the integrity map the child must hold itself to.
+// The file names in the integrity map the child must hold itself to.
 export async function jspiNames(): Promise<string[]> {
   const mod = (await import(join(ensureGen(), "integrity.js"))) as {
     jspiRunner: Record<string, string>;

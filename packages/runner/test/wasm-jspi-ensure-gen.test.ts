@@ -40,9 +40,11 @@ function fixture(t: TestContext) {
   );
   return { gen, ensure };
 }
-const core = (gen: string) => {
-  const f = readdirSync(join(gen, DIR)).find((n) => n.endsWith(".core.wasm"));
-  assert.ok(f, "the build emitted no wasm runner core module");
+// A core module the build shares with the sync one, and a module of its own.
+const SHARED = join("wasm_runner", "wasm_runner.core.wasm");
+const own = (gen: string) => {
+  const f = readdirSync(join(gen, DIR)).find((n) => n.includes("conditional-host-import"));
+  assert.ok(f, "the build emitted no conditional-host-import module");
   return join(DIR, f);
 };
 const rebuilt = (gen: string) => !existsSync(join(gen, "sentinel.txt"));
@@ -62,24 +64,30 @@ test("a gen/ without wasm_runner_jspi/ is rebuilt, and the build comes back", (t
   assert.ok(existsSync(join(gen, DIR, `${DIR}.js`)), "the JSPI build must be restored");
 });
 
-test("one changed byte in a wasm runner JSPI core rebuilds gen/ and restores the pinned bytes", (t) => {
+test("one changed byte in a module of the wasm runner's JSPI build rebuilds gen/ and restores the pinned bytes", (t) => {
   const { gen, ensure } = fixture(t);
-  const f = join(gen, core(gen));
-  const good = readFileSync(f);
-  const bad = Buffer.from(good);
-  bad[bad.length >> 1] = (bad[bad.length >> 1] as number) ^ 1;
-  writeFileSync(f, bad);
-  assert.equal(ensure().status, 0);
-  assert.ok(rebuilt(gen));
-  assert.ok(readFileSync(f).equals(good));
+  for (const n of [SHARED, own(gen)]) {
+    const f = join(gen, n);
+    const good = readFileSync(f);
+    const bad = Buffer.from(good);
+    bad[bad.length >> 1] = (bad[bad.length >> 1] as number) ^ 1;
+    writeFileSync(f, bad);
+    writeFileSync(join(gen, "sentinel.txt"), "x");
+    assert.equal(ensure().status, 0);
+    assert.ok(rebuilt(gen), n);
+    assert.ok(readFileSync(f).equals(good), n);
+  }
 });
 
-test("a missing wasm runner JSPI core is restored by a rebuild", (t) => {
+test("a missing module of the wasm runner's JSPI build is restored by a rebuild", (t) => {
   const { gen, ensure } = fixture(t);
-  rmSync(join(gen, core(gen)));
-  assert.equal(ensure().status, 0);
-  assert.ok(rebuilt(gen));
-  assert.ok(existsSync(join(gen, core(gen))));
+  for (const n of [SHARED, own(gen)]) {
+    rmSync(join(gen, n));
+    writeFileSync(join(gen, "sentinel.txt"), "x");
+    assert.equal(ensure().status, 0);
+    assert.ok(rebuilt(gen), n);
+    assert.ok(existsSync(join(gen, n)), n);
+  }
 });
 
 test("a hand-edited wasm runner JSPI glue rebuilds gen/", (t) => {

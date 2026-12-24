@@ -25,6 +25,9 @@ without JSPI; see Amendment, 2026-12-22 (#796).
 Amended 2026-12-22 for [#820](https://github.com/restact/restact-js/issues/820): a pool worker's young generation is
 capped on a host with more than 1 GiB of memory; see Amendment, 2026-12-22 (#820).
 
+Amended 2026-12-24 for [#334](https://github.com/restact/restact-js/issues/334) (Nathan Byrd): the JSPI builds run the
+synchronous builds' core modules, which the package holds once; see Amendment, 2026-12-24 (#334).
+
 ## Context
 
 The draft requires a wall-clock, a compute and a memory limit per invocation (§limits), one shared budget per
@@ -481,3 +484,32 @@ V8's heap only; wasm linear memory has its own maximum (Memory, above).
 - 4 MB held less memory and cost about 14% more CPU time a call in one run on Node 24.22.3. Lost.
 - Not covered: the in-process runner, whose garbage lands in the host's own isolate, and the child-process slots on Deno and
   Bun, which were not measured.
+
+## Amendment, 2026-12-24 (#334)
+
+Ruled by Nathan Byrd on 2026-12-24, before the first npm publish, because hosts that supply their own bytes or modules
+use these names.
+
+jco writes a core module set beside each glue, so `gen/` had the js runner's and the wasm runner's core modules twice, byte
+for byte: once for the synchronous build and once for the JSPI build. `gen/` now holds each once, under the synchronous
+build's name. A JSPI build's own directory keeps its glue, its typings and its `conditional-host-import` modules, which
+the synchronous build does not have.
+
+- `scripts/transpile.ts` compares the two sets after each JSPI transpile. It exits non-zero when a name has no
+  counterpart or a byte differs, and only then removes the JSPI copies. A later jco that rewrites a core for JSPI therefore
+  stops the build.
+- `jspiRunner` and `wasmRunnerJspi` in `gen/integrity.js` still list every module their build needs, the shared ones
+  under the shared name. Loading is unchanged otherwise: each module is hashed before it is compiled, and a `{ modules }`
+  source with a missing or an unknown name is refused.
+- The JSPI glue still asks for its own names. `src/coreNames.ts` maps them to files, for the generator, the in-process
+  loader and the Dynamic Workers children. A name with no module throws, because the glue would otherwise use its inline bytes.
+- A `{ modules }` source holds the wasm runner's JSPI build when it has one of that build's own modules. The shared ones do
+  not count, so a map with only the synchronous builds still answers `unavailable` for a component call.
+- Ten of the eleven `conditional-host-import` modules are the same bytes in the js and the wasm runner's JSPI builds. They
+  are under 200 bytes each and stay twice, so each build keeps its own names.
+- Measured 2026-12-24 with `pnpm pack`: the `@restact/runner` tarball went from 7,484,295 to about 6.73 million bytes, and
+  its unpacked size from 28,113,251 to about 25.70 million. The three child bundles in `gen/workerd/` still embed their
+  cores and are 13.6 million of those unpacked bytes.
+
+Lost: keeping both names in the integrity maps, with the loader reading one file for two entries. A host's map would then
+need two keys for one module, and a `bytes` source would be asked for a file the package does not hold.

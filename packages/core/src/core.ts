@@ -599,6 +599,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
           "source-languages",
           "verb-owned-by-caller",
           "verb-schemas",
+          "verb-private-default",
         ]
       : []),
     ...(grants.compose === "full" ? ["composition"] : []),

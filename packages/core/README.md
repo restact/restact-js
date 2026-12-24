@@ -50,7 +50,7 @@ The runner also applies its own [limits](../runner/README.md#limits-and-memory).
 | Verbs can read objects                    | `object-data-read`, `object-self-path`                                                                                                                           |
 | Reads plus a store with `scan`            | `verb-object-query`                                                                                                                                              |
 | Full object access                        | `object-data-access`, `object-cas`, `object-remove`                                                                                                              |
-| Writable verb store                       | `code-management`, `verb-reference-deployment`, `source-languages`, `verb-owned-by-caller`, `verb-schemas`                                                       |
+| Writable verb store                       | `code-management`, `verb-reference-deployment`, `source-languages`, `verb-owned-by-caller`, `verb-private-default`, `verb-schemas`                               |
 | Composition granted                       | `composition`                                                                                                                                                    |
 | Strict binding                            | `object-binding`, plus `ancestor-creation-guard` with authentication                                                                                             |
 | `identity` enabled                        | `caller-identity`, `identity-subject-kind`, `caller-groups`, plus `identity-real` with real identity disclosure and `object-set-subject` with full object access |
@@ -1041,13 +1041,37 @@ Content-Type: text/javascript
 With [strict binding](#object-binding), create the object first. For `shelf:fits` that’s
 `shelf`. For `pets/{id}:feed` it’s `pets`.
 
-- **201 Created** means you now own the verb. Its defaults are `read: public`,
-  `execute: public` and `write: owner`. Keep secrets out of uploaded source.
+- **201 Created** means you now own the verb, and only you can read, run or replace it.
+  `exec=public` lets everyone run it. Its source stays yours alone until you open `read` with
+  a [`PUT …:verb/policy`](#verb-properties). Keep secrets out of it all the same. With no
+  authentication configured, every caller is the same anonymous owner and may do all three.
 - **200 OK** means you replaced an existing verb. Its write policy determines who can
   replace it. The owner and policy stay in place. Only the owner can change `execute`
   with `exec`. Anyone else who sends `exec` gets `400`.
 
-To replace just the program, use [`PUT …:verb/code`](#verb-properties).
+Every upload names its `kind`, a replacement included. One that leaves it out gets `400`
+`invalid-input` naming the parameter and its two values, and nothing is deployed.
+
+To create a verb and never replace one, send `If-None-Match: *`:
+
+```http
+POST /restact/act/modules?verb=shelf:fits&kind=function
+Content-Type: text/javascript
+If-None-Match: *
+```
+
+If `shelf:fits` is already defined, the answer is `412` `precondition-failed` and nothing
+changes. A definition that `shelf` only inherits doesn't count. A caller who couldn't replace
+the verb gets that refusal instead (`401`, `403` or `409`). Of several such uploads at once,
+one creates the verb. An upload takes no other precondition: another `If-None-Match` value,
+or any `If-Match`, is `400` `invalid-input`, for a new verb too, and nothing is stored. It is
+decided at the same point as the `412`, so a caller who may not write the verb gets that refusal.
+The core doesn't advertise `verb-conditional-requests`, which also covers entity tags and
+`If-Match` on the verb properties.
+
+To replace just the program, use [`PUT …:verb/code`](#verb-properties). A `PUT` on the verb's
+own address is refused, `405` with `Allow` or `404` where there is no verb, and the `detail`
+names both requests. A read-only registry serves neither, so it sends no such `detail`.
 
 ### Presentation verbs
 
@@ -1062,9 +1086,8 @@ verb listing show `"role": "view"` when the stored kind is `function`, the decla
 is neither an accessor nor a lifecycle hook.
 
 The core computes the role and ignores any stored `role`. An action already in the store
-never gets a view role. A new action, including an HTTP action or a deploy that omits
-`kind`, gets `400 invalid-input` if it declares this type in `produces` or `http_produces`.
-The error names the parameter and the server stores nothing.
+never gets a view role. A new action, including an HTTP action, gets `400 invalid-input`
+if it declares this type in `produces` or `http_produces`. The error names the parameter and the server stores nothing.
 
 ### Deploy parameters
 
@@ -1074,8 +1097,8 @@ Use each parameter at most once. An unknown or repeated parameter gets `400`. Ch
 | Parameter                                               | What to send                                                                       |
 | ------------------------------------------------------- | ---------------------------------------------------------------------------------- |
 | `verb`                                                  | Required route, for example `shelf:fits` or `pets/{id}:feed`.                      |
-| `kind`                                                  | `function` for GET or `action` for POST. Defaults to `action`.                     |
-| `exec`                                                  | `public` or `owner`. This sets who may invoke the verb.                            |
+| `kind`                                                  | Required. `function` for GET or `action` for POST.                                 |
+| `exec`                                                  | `public` or `owner`, who may invoke the verb. A new verb starts as `owner`.        |
 | `produces`                                              | One response media type. Use a legal header value (ASCII 0x20–0x7E and tab).       |
 | `lang`                                                  | Optional source media type. It must agree with `Content-Type`.                     |
 | `description`                                           | Up to 4096 characters for callers and agents.                                      |
@@ -1723,7 +1746,7 @@ Verb properties, at `<base>/act/<path>:<verb>/<property>`:
   the owner alone. The caller must be allowed to define a verb there and to read the inherited code, or gets the answer a
   `GET` of the code gives. `write` on the inherited verb isn't needed, and that verb doesn't change. Each call's kind and
   owner are recorded again, so a function whose callee has become an action is `400` `invalid-call-graph`.
-- **Neither.** `404` `not-found`, and nothing is stored. Create a new name with
+- **Neither.** `404` `not-found`, and nothing is stored. The `detail` says to create a new name with
   [`POST /act/modules`](#verbs-deploy-and-properties).
 
 An override is `409` `conflict` when the inherited verb runs as its owner, verifies webhooks or holds a redirect grant. A
@@ -1753,9 +1776,8 @@ described below. A registry without `put` and `delete` is read-only: writes are 
 `update` or `delete`, and discovery then lists the features `active-properties`, `set-list-accessors` and `bare-path-accessor-dispatch`, with `service.accessorDispatch: true`. The
 default is off, and then the six names stay refused everywhere and every bare object path is served from storage.
 
-- `get` and `list` must be deployed as `kind=function`, the other four as `kind=action`. The kind defaults to
-  `action`, so a `get` deployed without `kind` is `400` naming `kind`, as is any other mismatch. The check runs
-  before any store read.
+- `get` and `list` must be deployed as `kind=function`, the other four as `kind=action`. A mismatch is `400`
+  naming `kind`, as an upload without `kind` is under any name. The check runs before any store read.
 - A redirect grant on an accessor name is `400` naming `redirects`.
 - An accessor answers no `3xx`, `201` only from `create`, and `204` only from `create`, `update`, `set` and
   `delete`. Any other status is `500` `invalid-verb-response`. A record already stored at an accessor name is held
@@ -2175,13 +2197,13 @@ Deploy a verb that runs as its owner with `runs_as=owner`; the call that follows
 
 ```sh
 curl -sS -X POST -H "Authorization: Bearer $ALICE" -H 'Content-Type: text/javascript' \
-  --data-binary @view.js "$BASE/act/modules?verb=alice/notes:view&kind=action&runs_as=owner"
+  --data-binary @view.js "$BASE/act/modules?verb=alice/notes:view&kind=action&exec=public&runs_as=owner"
 curl -sS -X POST -H "Authorization: Bearer $BOB" "$BASE/act/alice/notes:view"
 ```
 
 `view.js` can then write `alice/notes`, which only Alice may write, whichever caller its `execute` policy admits runs
-it. The example sends no `exec`, so Bob may call it, and the deploy response carries the warning described below;
-`exec=owner` avoids the warning but admits only Alice.
+it. The example sends `exec=public`, so Bob may call it, and the deploy response carries the warning described below.
+Without `exec` a new verb admits only Alice and carries no warning.
 
 `runs_as` is `owner` or `caller`; any other value, the empty one included, is `400` `invalid-input` naming
 `runs_as` with the detail "parameter runs_as must be owner or caller". `owner` stores `runsAs: "owner"` and
@@ -2206,7 +2228,8 @@ kept. In order:
    Without it the deployment is `400` naming `runs_as`.
 
 A deployment that leaves a record running as its owner with an `execute` policy that admits the anonymous principal
-carries the warning "anyone may run this verb as its owner" in `warnings`. `exec=owner` avoids it.
+carries the warning "anyone may run this verb as its owner" in `warnings`. A new verb deployed without `exec=public`
+does not.
 
 Discovery, `meta` and `list_verbs` show `runsAs: "owner"` on such a verb and never `runsAsBy`. A verb that runs as
 its caller has no `runsAs` member.
@@ -2347,8 +2370,8 @@ The reference may be written with or without its leading `/`; it is stored with 
 A deployment that sets `verify` is checked in this order, and nothing is written on a refusal:
 
 1. `400` `invalid-input` naming the rule: `http=true` and `verify_secret` are present, the verb is an action at a concrete
-   route, `redirects` is `none`, `exec` is `public` (the signature check is the sender's authentication), the deployer is
-   not anonymous, and the scheme is one the core implements.
+   route, `redirects` is `none`, `execute` admits everyone (a new verb needs `exec=public`; the signature check is the
+   sender's authentication), the deployer is not anonymous, and the scheme is one the core implements.
 2. The deploy authority of [Verbs: deploy and properties](#verbs-deploy-and-properties).
 3. `403` `forbidden` unless the deployer owns the verb, when the deployment sets `verify`, replaces a gated verb or sets
    `verify=none`.

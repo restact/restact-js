@@ -79,10 +79,16 @@ describe("any other request that carries the field is 400 invalid-input with no 
     const r = await wsRig();
     for (const m of ["POST", "GET"]) {
       // a well-formed deploy query, so the only thing wrong with the request is the field
-      const res = await scoped(r, m, `/modules?verb=${encodeURIComponent("ws/a:v")}`, SCOPE, {
-        body: m === "POST" ? "return 1" : undefined,
-        headers: m === "POST" ? { "content-type": "text/javascript" } : {},
-      });
+      const res = await scoped(
+        r,
+        m,
+        `/modules?verb=${encodeURIComponent("ws/a:v")}&kind=action`,
+        SCOPE,
+        {
+          body: m === "POST" ? "return 1" : undefined,
+          headers: m === "POST" ? { "content-type": "text/javascript" } : {},
+        },
+      );
       await assertRouteRefusal(res);
     }
   });

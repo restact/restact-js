@@ -11,8 +11,8 @@ const runsAsOf = (e: { verb: Record<string, unknown> } | undefined) => e?.verb.r
 
 async function made() {
   const r = raRig({ mcp: true });
-  assert.equal((await dep(r, "alice", "runs_as=owner")).status, 201);
-  assert.equal((await dep(r, "alice", "runs_as=caller", OTHER)).status, 201);
+  assert.equal((await dep(r, "alice", "runs_as=owner&exec=public")).status, 201);
+  assert.equal((await dep(r, "alice", "runs_as=caller&exec=public", OTHER)).status, 201);
   return r;
 }
 

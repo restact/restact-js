@@ -10,7 +10,7 @@ import { type Rig, rig } from "./dataPlane.helpers.ts";
 import { flush, until } from "./deadline.helpers.ts";
 import { deploy } from "./deploy.helpers.ts";
 import { BASE, keepStrict, outErr, outOk } from "./helpers.ts";
-import { put, putRaw, who } from "./invoke.helpers.ts";
+import { put, putPublic, putRaw, who } from "./invoke.helpers.ts";
 import { deployWasm, fakeWasm, steerStore } from "./wasm.helpers.ts";
 import { dep, KEY, PATH, putRef, whRig } from "./webhook.helpers.ts";
 import { signed } from "./webhookDelivery.helpers.ts";
@@ -67,7 +67,7 @@ const post = (
   as: string | null = "alice",
   headers: Record<string, string> = {},
 ) => r.call("POST", `/${route}`, { ...(as === null ? {} : { as }), body: "x", headers });
-const ok = (r: Rig, route = "k:v") => put(r, route, { src: prog(["out", "ok"]) });
+const ok = (r: Rig, route = "k:v") => putPublic(r, route, { src: prog(["out", "ok"]) });
 // The tree of the nth runner call, which the test insists exists so a missing call cannot pass as a missing tree.
 const nth = (r: TRig, n: number) => {
   const c = r.stub.calls[n];
@@ -196,7 +196,7 @@ describe("an invocation's tree: the root caller", () => {
 
   it("an open host's composed children carry the root's token, nested, and still no tenant", async () => {
     const r = treeRig({ configured: false });
-    await put(r, "a:v", { src: prog(["call", "c:v"]), query: "calls=c%3Av" });
+    await putPublic(r, "a:v", { src: prog(["call", "c:v"]), query: "calls=c%3Av" });
     await ok(r, "c:v");
     r.stub.calls.length = 0;
     assert.equal((await post(r, "a:v", null)).status, 200);
@@ -302,7 +302,7 @@ describe("a composed child's tree", () => {
 
   it("an anonymous root's children are tenant anon and nested", async () => {
     const r = treeRig();
-    await put(r, "a:v", { src: prog(["call", "c:v"]), query: "calls=c%3Av" });
+    await putPublic(r, "a:v", { src: prog(["call", "c:v"]), query: "calls=c%3Av" });
     await ok(r, "c:v");
     r.stub.calls.length = 0;
     assert.equal((await post(r, "a:v", null)).status, 200);
@@ -362,7 +362,7 @@ describe("a deploy's driver calls carry the deployer, as a root", () => {
 describe("a cold build runs under the tree of the call that leads it", () => {
   it("led by a root call: the build carries that root's tree, nested, and the run the same tree, not nested", async () => {
     const r = treeRig();
-    await deployWasm(r, "w:v");
+    await deployWasm(r, "w:v", { query: "exec=public" });
     r.store.mode = "miss";
     const res = await post(r, "w:v", "bob");
     assert.equal(res.status, 200, await res.clone().text());
@@ -378,8 +378,8 @@ describe("a cold build runs under the tree of the call that leads it", () => {
 
   it("led by a composed call: the root's token and tenant, nested", async () => {
     const r = treeRig();
-    await deployWasm(r, "w:v");
-    await put(r, "p:v", { src: prog(["call", "w:v"]), query: "calls=w%3Av" });
+    await deployWasm(r, "w:v", { query: "exec=public" });
+    await putPublic(r, "p:v", { src: prog(["call", "w:v"]), query: "calls=w%3Av" });
     r.store.mode = "miss";
     r.stub.calls.length = 0;
     const res = await post(r, "p:v", "bob");
@@ -439,7 +439,11 @@ describe("a webhook delivery from an authenticated sender to an owner-run verb",
     assert.equal(gated.status, 201, await gated.clone().text());
     // The verb is owner-run, so a later switch to the owner has something to switch.
     assert.equal((await r.innerVerbs.get("a/b", "v"))?.declarations.runsAs, "owner");
-    const own = await deploy(r, "c/d:v", { as: "alice", src: prog(["out", "ok"]) });
+    const own = await deploy(r, "c/d:v", {
+      as: "alice",
+      src: prog(["out", "ok"]),
+      query: "exec=public",
+    });
     assert.equal(own.status, 201, await own.clone().text());
     r.runner.calls.length = 0;
     // The tenants the two named principals would have, read from their own calls.

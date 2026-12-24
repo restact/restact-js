@@ -6,7 +6,7 @@ import type { ObjectStore } from "../src/index.ts";
 import { calls, IN_PROCESS } from "./compose.helpers.ts";
 import { deploy, discovery } from "./deploy.helpers.ts";
 import { noScan } from "./grants.helpers.ts";
-import { put, putFn, putRaw, verbProblem, who } from "./invoke.helpers.ts";
+import { put, putFn, putPublic, putRaw, verbProblem, who } from "./invoke.helpers.ts";
 import { asyncStore, fail, json, NONE, objectRig, run, seed, text } from "./object.helpers.ts";
 
 const CALLS = [
@@ -195,8 +195,8 @@ describe("read authority is the data plane's (ADR 0013 section 3, O l.490-492)",
     const r = objectRig();
     await seed(r.inner, "/a/b", owner);
     r.use(probe);
-    await put(r, "a/b:v");
-    await put(r, "c/d:v");
+    await putPublic(r, "a/b:v");
+    await putPublic(r, "c/d:v");
     const reader = (await run(r, "a/b:v", "alice")).out;
     assert.deepEqual(reader, [json("1"), NONE, json("1"), NONE], "control: the owner reads it");
     const hidden = await run(r, "a/b:v", "bob");
@@ -211,7 +211,7 @@ describe("read authority is the data plane's (ADR 0013 section 3, O l.490-492)",
     const r = objectRig();
     await seed(r.inner, "/a/b", { ...owner, policy: { read: ["owner"], write: ["public"] } });
     r.use(probe);
-    await put(r, "a/b:v");
+    await putPublic(r, "a/b:v");
     assert.deepEqual((await run(r, "a/b:v", "bob")).out, [NONE, NONE, NONE, NONE]);
   });
 
@@ -219,7 +219,7 @@ describe("read authority is the data plane's (ADR 0013 section 3, O l.490-492)",
     const r = objectRig();
     await seed(r.inner, "/a/b", { ...owner, policy: { read: ["public"] } });
     r.use(probe);
-    await put(r, "a/b:v");
+    await putPublic(r, "a/b:v");
     for (const as of ["bob", null]) {
       assert.deepEqual((await run(r, "a/b:v", as)).out, [json("1"), NONE, json("1"), NONE]);
     }
@@ -229,7 +229,7 @@ describe("read authority is the data plane's (ADR 0013 section 3, O l.490-492)",
     const r = objectRig();
     await seed(r.inner, "/other", owner);
     r.use((o) => [o.getAt?.("other", "n"), o.getAt?.("/other", "n")]);
-    await put(r, "z:v");
+    await putPublic(r, "z:v");
     assert.deepEqual((await run(r, "z:v", "alice")).out, [json("1"), json("1")]);
     assert.deepEqual((await run(r, "z:v", "bob")).out, [NONE, NONE]);
   });
@@ -450,7 +450,7 @@ describe("a store failure is never none (ADR 0013 section 5, ADR 0006)", () => {
     const r = objectRig();
     await seed(r.inner, "/a/b", { policy: { read: [42] } });
     r.use((o) => o.get?.("n"));
-    await put(r, "a/b:v");
+    await putPublic(r, "a/b:v");
     for (const as of ["alice", "bob"]) {
       await verbProblem(await r.call("POST", "/a/b:v", { as, body: "x" }), 503, "unavailable");
     }

@@ -6,7 +6,7 @@ import { describe, it, mock } from "node:test";
 import type { ObjectStore } from "../src/index.ts";
 import { deploy } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
-import { put, putFn, putRaw, verbProblem } from "./invoke.helpers.ts";
+import { put, putFn, putPublic, putRaw, verbProblem } from "./invoke.helpers.ts";
 import { json, NONE, objectRig, refusal, rewrite, run, seed, text } from "./object.helpers.ts";
 
 const WRITES = ["set", "setAt"] as const;
@@ -33,7 +33,7 @@ describe("set creates and keeps (section 3, 7)", () => {
       during = await r.inner.getObject("/a/b");
       return "done";
     });
-    await put(r, "a/b:v");
+    await putPublic(r, "a/b:v");
     const res = await run(r, "a/b:v", "bob");
     assert.deepEqual([res.status, res.out], [200, "done"]);
     assert.equal(during, undefined, "the write waits in the frame's buffer");
@@ -182,7 +182,7 @@ describe("names and paths (section 4)", () => {
       await o.setAt?.("a%2Fb", "v", text("encoded"));
       return mid?.members;
     });
-    await put(r, "z:v");
+    await putPublic(r, "z:v");
     const res = await run(r, "z:v", "bob");
     assert.deepEqual([res.status, res.out], [200, { v: "slash" }]);
     assert.deepEqual(await members(r, "/x/y"), { v: "slash" });
@@ -263,7 +263,7 @@ describe("the frame sees its own buffered writes (section 5)", () => {
       await o.set?.("n", text("z"));
       return o.get?.("n");
     });
-    await put(r, "a/b:v");
+    await putPublic(r, "a/b:v");
     assert.equal((await run(r, "a/b:v", "bob")).out, NONE);
     assert.deepEqual(await members(r), { n: "z" }, "yet the write committed");
   });
@@ -295,7 +295,7 @@ describe("authority is the data plane's, decided at the call (section 3, 6)", ()
         r.use((o) =>
           refusal(() => (f === "set" ? o.set?.("n", text("z")) : o.setAt?.("x/y", "n", text("z")))),
         );
-        await put(r, f === "set" ? "x/y:v" : "z:v");
+        await putPublic(r, f === "set" ? "x/y:v" : "z:v");
         r.spy.calls.length = 0;
         const res = await run(r, f === "set" ? "x/y:v" : "z:v", "bob");
         assert.deepEqual([res.status, (res.out as { code: string }).code], [200, want]);
@@ -311,7 +311,7 @@ describe("authority is the data plane's, decided at the call (section 3, 6)", ()
     const r = objectRig();
     await seed(r.inner, "/x/zzpath", { owner: "carol", policy: HIDDEN });
     r.use((o) => refusal(() => o.setAt?.("x/zzpath", "zzname", text("v"))));
-    await put(r, "z:v");
+    await putPublic(r, "z:v");
     const out = (await run(r, "z:v", "bob")).out as { code: string; message: string };
     assert.equal(out.code, "not-found");
     assert.doesNotMatch(out.message, /zz|carol|owner/);
@@ -320,7 +320,7 @@ describe("authority is the data plane's, decided at the call (section 3, 6)", ()
   it("the owner of an object a write creates is the caller, and a second caller is then refused", async () => {
     const r = objectRig();
     r.use((o) => refusal(() => o.setAt?.("x/y", "n", text("z"))));
-    await put(r, "z:v");
+    await putPublic(r, "z:v");
     assert.equal(((await run(r, "z:v", "bob")).out as { code: string }).code, "ok");
     assert.equal((await r.inner.getObject("/x/y"))?.owner, "bob");
     const second = ((await run(r, "z:v", "carol")).out as { code: string }).code;
@@ -332,7 +332,7 @@ describe("authority is the data plane's, decided at the call (section 3, 6)", ()
     const r = objectRig();
     await seed(r.inner, "/x/y", { owner: "carol", policy: { read: [42] } });
     r.use((o) => refusal(() => o.setAt?.("x/y", "n", text("z"))));
-    await put(r, "z:v");
+    await putPublic(r, "z:v");
     for (const as of ["carol", "bob"]) {
       assert.equal(((await run(r, "z:v", as)).out as { code: string }).code, "unavailable");
     }
@@ -366,7 +366,7 @@ describe("anonymous writes (section 3, l.1446-1454)", () => {
       r.use(async (o) =>
         f === "set" ? o.set?.("n", text("z")) : o.setAt?.("a/b", "n", text("z")),
       );
-      await put(r, "a/b:v");
+      await putPublic(r, "a/b:v");
       r.spy.calls.length = 0;
       const res = await r.call("POST", "/a/b:v", { body: "x" });
       assert.match(res.headers.get("www-authenticate") ?? "", /^Bearer realm="restact"/);
@@ -382,7 +382,7 @@ describe("anonymous writes (section 3, l.1446-1454)", () => {
       await o.set?.("n", text("z"));
       return "done";
     });
-    await put(r, "a/b:v");
+    await putPublic(r, "a/b:v");
     assert.equal((await run(r, "a/b:v", null)).status, 200);
     const s = await r.inner.getObject("/a/b");
     assert.equal(s?.owner, null);
@@ -393,7 +393,7 @@ describe("anonymous writes (section 3, l.1446-1454)", () => {
     const r = objectRig();
     await seed(r.inner, "/a/b", { policy: { read: ["public"] }, members: { n: 1 } });
     r.use((o) => o.get?.("n"));
-    await put(r, "a/b:v");
+    await putPublic(r, "a/b:v");
     assert.deepEqual((await run(r, "a/b:v", null)).out, json("1"));
   });
 });
@@ -580,7 +580,7 @@ describe("the order of section 6, steps 1 to 6, each with no store call", () => 
           src: "x",
         });
       } else if (c.fn) await putFn(r, route);
-      else await put(r, route);
+      else await putPublic(r, route);
       r.spy.calls.length = 0;
       const res = await r.call(c.fn ? "GET" : "POST", `/${route}`, {
         ...(c.anon ? {} : { as: "alice" }),
@@ -635,7 +635,7 @@ describe("the size cap applies to the whole object after the write (section 6 st
       (await refusal(() => o.setAt?.("x/y", "s", text(`${over}${over}`)))).code, // over the cap alone
       (await refusal(() => o.setAt?.("x/y", "s", text(over)))).code, // over only with the stored members: not known
     ]);
-    await putRaw(r, "z:v");
+    await putRaw(r, "z:v", { policy: { execute: "public" } });
     assert.deepEqual((await run(r, "z:v", "bob")).out, ["object-too-large", "not-found"]);
   });
 
@@ -650,7 +650,7 @@ describe("the size cap applies to the whole object after the write (section 6 st
       (await refusal(() => o.setAt?.("x/y", "s", json(bad)))).code,
       (await refusal(() => o.setAt?.("a/b", "s", json(bad)))).code,
     ]);
-    await putRaw(r, "z:v");
+    await putRaw(r, "z:v", { policy: { execute: "public" } });
     assert.deepEqual((await run(r, "z:v", "bob")).out, ["object-too-large", "forbidden"]);
     await rewrite(r.inner, "/a/b", { owner: "bob" });
     assert.deepEqual((await run(r, "z:v", "bob")).out, ["object-too-large", "object-too-large"]);
@@ -661,7 +661,7 @@ describe("the size cap applies to the whole object after the write (section 6 st
     const r = objectRig({ maxObjectBytes: CAP });
     await seed(r.inner, "/a/b", { owner: "bob", members: { n: 1 } });
     r.use((o) => refusal(() => o.setAt?.("a/b", "s", json(bad))));
-    await putRaw(r, "z:v");
+    await putRaw(r, "z:v", { policy: { execute: "public" } });
     const parse = mock.method(JSON, "parse");
     try {
       assert.equal(((await run(r, "z:v", "bob")).out as { code: string }).code, "object-too-large");
@@ -753,7 +753,7 @@ describe("each code of section 9 answers its status when the verb lets it out", 
       r.use((o) => o.setAt?.(c.path ?? "q/zzpath", c.name ?? "zzname", c.value ?? text("v")));
       if (c.fn) await putFn(r, "z:f");
       else if (c.opts?.maxObjectBytes) await putRaw(r, "z:v");
-      else await put(r, "z:v");
+      else await putPublic(r, "z:v");
       const as = c.as === undefined ? "alice" : c.as;
       const res = c.fn
         ? await r.call("GET", "/z:f", { as: "alice" })
@@ -771,7 +771,7 @@ describe("each code of section 9 answers its status when the verb lets it out", 
       (await refusal(() => o.setAt?.("q/@zzpath", "zzname", text("v")))).message,
       (await refusal(() => o.setAt?.("q/zzpath", "zzname", text("v")))).message,
     ]);
-    await put(r, "z:v");
+    await putPublic(r, "z:v");
     const msgs = (await run(r, "z:v", "bob")).out as string[];
     assert.equal(new Set(msgs).size, 1, JSON.stringify(msgs));
     assert.notEqual(msgs[0], "");

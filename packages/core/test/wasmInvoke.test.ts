@@ -597,7 +597,7 @@ describe("a component's objects import on the real drivers", { timeout: 60_000 }
         policy: { read: ["owner"] },
         members: { s: "secret" },
       });
-      await deployed(r, "a/b:v", "", fixture("objects"));
+      await deployed(r, "a/b:v", "exec=public", fixture("objects"));
       await deployed(r, "a/b:d", "object=deny", fixture("objects"));
       const body = async (route: string, as: string) => {
         const res = await send(r, "s", route, as);
@@ -701,7 +701,7 @@ describe("composing a component: the recompile counts against the tree's deadlin
 describe("invoking a component: failure detail", () => {
   const TRAP = "UnreachableCodeReached SECRET-7f3a";
   it("a trap gives the owner the message with no position, and another caller nothing of it", async () => {
-    const r = await ready();
+    const r = await ready({}, "exec=public");
     r.wasm.run = () => runErr("trap", TRAP, true);
     const mine = await assertProblem(await send(r), 500, "trap");
     assert.equal(mine.detail, "the verb's code faulted while it ran");
@@ -714,7 +714,7 @@ describe("invoking a component: failure detail", () => {
   });
 
   it("a script-error the component returns itself stays in detail, for every caller", async () => {
-    const r = await ready();
+    const r = await ready({}, "exec=public");
     r.wasm.run = () => runErr("script-error", "the component's own words", false);
     for (const who of ["alice", "bob"]) {
       const body = await assertProblem(await send(r, "hi", ROUTE, who), 422, "script-error");

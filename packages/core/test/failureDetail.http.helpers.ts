@@ -51,7 +51,7 @@ export function failureDetailSuite(label: string, mount: Mount) {
         });
       const dep = await post(
         "alice",
-        "/modules?verb=a%3Av&kind=action",
+        "/modules?verb=a%3Av&kind=action&exec=public",
         "throws",
         "text/javascript",
       );

@@ -177,6 +177,7 @@ then do items 2 to 4 read the store.
    anonymously; deploy with exec=public (the signature check is its authentication)"; an owner that is not the
    anonymous principal. A `verify` value that names no scheme the core implements is `400` naming `verify`
    (H l.993-994).
+   Amended 2026-12-24 (#897): a new verb is born owner-only, so a first deployment without `exec=public` is this `400`.
 2. The deploy authority of ADR 0027 and the existing owner protections, unchanged.
 3. Owner only (H l.848-852): `403` `forbidden` when the deployment sets `verify` on an existing verb, replaces a
    verify-gated verb keeping `verify` (any deployment interface, `PUT …:verb/code`, a rollback), or sets

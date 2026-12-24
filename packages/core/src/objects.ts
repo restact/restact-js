@@ -281,7 +281,8 @@ async function anchoredVerbs(ctx: ObjectsCtx, path: string): Promise<VerbHeader[
   return undefined;
 }
 
-export const notFound = (ctx: ObjectsCtx) => problem(404, "not-found", PRIVATE(ctx));
+export const notFound = (ctx: ObjectsCtx, detail?: string) =>
+  problem(404, "not-found", PRIVATE(ctx), detail === undefined ? {} : { detail });
 
 export const tagsOf = (h: string | null) => (h === null ? null : h.split(",").map((s) => s.trim()));
 export const weak = (t: string) => t.replace(/^W\//, "");

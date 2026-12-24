@@ -2,12 +2,12 @@
 // maps it back to the frame, so an operator's event can name the route, the owner and the caller.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { act, composeRig, post, prog, put as putC } from "./compose.helpers.ts";
+import { actPublic, composeRig, post, prog } from "./compose.helpers.ts";
 import { rig } from "./dataPlane.helpers.ts";
 import { until } from "./deadline.helpers.ts";
 import { deploy, putPolicy, ROUTE, VERB } from "./deploy.helpers.ts";
 import { makeCore, stubRunner } from "./helpers.ts";
-import { put, who } from "./invoke.helpers.ts";
+import { put, putPublic, who } from "./invoke.helpers.ts";
 import { deployWasm, fakeWasm, wasmRig } from "./wasm.helpers.ts";
 
 // What the call options carry; the types do not name correlationId until the option exists.
@@ -99,7 +99,7 @@ describe("Core.executorContext", () => {
 
   it("maps a live frame's id to its route, depth, owner and caller, and keeps it after the call settles", async () => {
     const r = rig();
-    await put(r, "a:v");
+    await putPublic(r, "a:v");
     let release: () => void = () => {};
     let seen: string | undefined;
     let reached = false;
@@ -146,7 +146,7 @@ describe("Core.executorContext", () => {
 
   it("never carries the caller's credentials or the request body", async () => {
     const r = rig();
-    await put(r, "a:v");
+    await putPublic(r, "a:v");
     const res = await r.call("POST", "/a:v", {
       as: { sub: "bob", claims: { token: CRED } },
       body: BODY,
@@ -178,8 +178,8 @@ describe("Core.executorContext", () => {
 
   it("a composed child's id maps to the child's route and depth, with the root's caller", async () => {
     const r = composeRig();
-    await putC(r, "c:v", { src: prog(["out", "child"]) });
-    await act(r, "p:v", [["call", "c:v"]], ["c:v"]);
+    await putPublic(r, "c:v", { src: prog(["out", "child"]) });
+    await actPublic(r, "p:v", [["call", "c:v"]], ["c:v"]);
     assert.equal((await post(r, "p:v", "bob")).status, 200);
     assert.equal(r.stub.calls.length, 2, "the parent and the child both ran");
     const [root, child] = r.stub.calls.map((c) => lookup(r.core, goodId(idOf(c.opts))));
@@ -322,7 +322,7 @@ describe("Core.executorContext", () => {
   it("covers a wasm frame's invoke id", async () => {
     const w = fakeWasm();
     const r = wasmRig({ wasm: w });
-    assert.equal((await deployWasm(r, "a:w")).status, 201);
+    assert.equal((await deployWasm(r, "a:w", { query: "exec=public" })).status, 201);
     assert.equal((await r.call("POST", "/a:w", { as: "bob", body: "x" })).status, 200);
     assert.equal(w.invokes.length, 1, "the driver ran");
     const ctx = lookup(r.core, goodId(idOf(w.invokes[0]?.opts)));

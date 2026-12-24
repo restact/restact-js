@@ -85,7 +85,7 @@ describe("the run-time check reads codeBy", () => {
 describe("control: the owner's code writes keep the verb running as its owner", () => {
   const ready = async () => {
     const r = raRig();
-    assert.equal((await dep(r, "alice", "runs_as=owner")).status, 201);
+    assert.equal((await dep(r, "alice", "runs_as=owner&exec=public")).status, 201);
     return r;
   };
   const codeBy = async (r: Awaited<ReturnType<typeof ready>>) =>

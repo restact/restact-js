@@ -88,6 +88,7 @@ const FEATURES = [
   "typed-values",
   "verb-object-query",
   "verb-owned-by-caller",
+  "verb-private-default",
   "verb-reference-deployment",
   "verb-schemas",
 ];
@@ -164,7 +165,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
       assert.match(by.get(id)?.reason ?? "", /identity-invoker/);
     }
     assert.match(by.get("ACL/PROP-MATCHER")?.reason ?? "", /prop-matchers/);
-    assert.deepEqual(p.summary, { passed: 136, failed: 2, warned: 1, skipped: 74 });
+    assert.deepEqual(p.summary, { passed: 128, failed: 14, warned: 1, skipped: 70 });
     // The core advertises verb-schemas, so both checks run (ADR 0041).
     for (const id of ["OPT/VERB-SCHEMAS-01", "OPT/VERB-SCHEMAS-02"]) {
       assert.equal(by.get(id)?.outcome, "PASS", id);
@@ -231,7 +232,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     const skipped = pinned.replace(/PASS(\S*) (CORE\/BASE-01) /, "SKIP$1 $2 ");
     assert.match(
       judge(parseOutput(skipped), ok, EXPECTED).join("\n"),
-      /135 checks passed, expected 136/,
+      /127 checks passed, expected 128/,
     );
   });
 
@@ -251,7 +252,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     const passed = pinned.replace(/SKIP(\S*) (IDENT\/INVOKER) /, "PASS$1 $2 ");
     assert.match(
       judge(parseOutput(passed), ok, EXPECTED).join("\n"),
-      /73 checks skipped, expected 74/,
+      /69 checks skipped, expected 70/,
     );
   });
 
@@ -357,11 +358,11 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
   });
 
   // The ROOT-SCOPE checks must never be listed: the gate holds under both binding modes.
-  test("8: expected.ts holds 1 WARN entry and 2 FAIL, each naming an issue", () => {
-    assert.equal(EXPECTED.length, 3);
-    assert.equal(EXPECTED.filter((e) => e.outcome === "FAIL").length, 2);
+  test("8: expected.ts holds 1 WARN entry and 14 FAIL, each naming an issue", () => {
+    assert.equal(EXPECTED.length, 15);
+    assert.equal(EXPECTED.filter((e) => e.outcome === "FAIL").length, 14);
     assert.equal(EXPECTED.filter((e) => e.outcome === "WARN").length, 1);
-    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 3);
+    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 15);
     for (const e of EXPECTED) {
       assert.match(e.issue, /^(#\d+|[\w.-]+\/[\w.-]+#\d+)$/, e.id);
       assert.ok(!e.id.startsWith("AUTHZ/ROOT-SCOPE-"), `${e.id} must pass`);
@@ -377,6 +378,67 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
   test("8: the required features are the 31 the core advertises under strict binding (ADR 0025 adds object-data-read)", () => {
     assert.deepEqual([...REQUIRED_FEATURES].sort(), FEATURES);
   });
+});
+
+// The core pass's reds for #761: the pinned suite uploads without `kind` (restact/restactd#2542). The two with
+// NO_VERB call the verb that AUTHZ/OWNER-01 could not deploy.
+const NO_KIND = (wanted: number) =>
+  `status 400 (wanted ${wanted}); body={"type":"about:blank","title":"Invalid input","status":400,"restact_code":"invalid-input","detail":"parameter kind is required and must be function or action"`;
+const NO_VERB = (wanted: number) =>
+  `status 404 (wanted ${wanted}); body={"type":"about:blank","title":"Not found","status":404,"restact_code":"not-found","restact_verb":":secret"}`;
+const KIND_CAUSES = new Map([
+  ["OPT/CAP-01", NO_KIND(403)],
+  ["OPT/LIM-03", NO_KIND(413)],
+  ["OPT/VERB-OWNED-02", NO_KIND(201)],
+  ["AUTHZ/OWNER-01", NO_KIND(201)],
+  ["AUTHZ/ANON-401", NO_VERB(401)],
+  ["AUTHZ/OTHER-403", NO_VERB(403)],
+  ["AUTHZ/BORN-PRIVATE", NO_KIND(201)],
+  ["AUTHZ/EXEC-PUBLIC", NO_KIND(201)],
+  ["AUTHZ/KEEP-ON-REPLACE", NO_KIND(201)],
+  ["DISCOVERY/FILTERED", NO_KIND(201)],
+  ["DISCOVERY/EXEC-ONLY", NO_KIND(201)],
+  ["DISCOVERY/HIDDEN-INVOKE-403", NO_KIND(201)],
+]);
+
+describe("the core pass's reds for the pinned suite's uploads without kind (#761)", () => {
+  // The pinned core run with one check's line changed; a check that is not a FAIL there must not pass quietly.
+  const withLine = (id: string, to: string) => {
+    const at = new RegExp(`^  FAIL ${id} .*$`, "m");
+    assert.match(pinned, at);
+    return pinned.replace(at, () => to);
+  };
+
+  test("are exactly these twelve, each with its cause", () => {
+    assert.deepEqual(
+      EXPECTED.filter((e) => e.issue === "#761"),
+      [...KIND_CAUSES].map(([id, detail]) => ({ id, outcome: "FAIL", issue: "#761", detail })),
+    );
+  });
+
+  for (const [id, cause] of KIND_CAUSES) {
+    test(`${id} passing is a problem`, () => {
+      const text = withLine(id, `  PASS ${id} core §X [1 ms]`).replace(
+        "128 passed, 14 failed",
+        "129 passed, 13 failed",
+      );
+      const out = judge(parseOutput(text), ok, EXPECTED);
+      assert.ok(out.includes(`${id} is expected FAIL but came out PASS`), out.join("\n"));
+    });
+
+    test(`${id} failing with another status or another refusal is a problem`, () => {
+      const named = cause.includes("parameter kind")
+        ? cause.replace("parameter kind is", "parameter exec is")
+        : cause.replace(":secret", ":other");
+      for (const why of [cause.replace(/status 40\d/, "status 500"), named]) {
+        assert.notEqual(why, cause);
+        const text = withLine(id, `  FAIL ${id} core §X — ${why} [1 ms]`);
+        assert.deepEqual(judge(parseOutput(text), ok, EXPECTED), [
+          `${id} is FAIL and not on the expected list as that: core §X — ${why}`,
+        ]);
+      }
+    });
+  }
 });
 
 // The second pass's listed reds and skips (#761): the pinned binary wants a relative `Location` refused, its MCP checks
@@ -1318,7 +1380,7 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
     const s = await startServer();
     try {
       const define = (token: string) =>
-        fetch(`${s.baseUrl}/act/modules?verb=:rootprobe`, {
+        fetch(`${s.baseUrl}/act/modules?verb=:rootprobe&kind=action`, {
           method: "POST",
           headers: { authorization: `Bearer ${token}`, "content-type": "text/javascript" },
           body: "function invoke() { return 'x'; }",

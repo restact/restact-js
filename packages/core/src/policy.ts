@@ -123,20 +123,27 @@ export const admitsSubjectOnly = (rules: Matcher[], subject: string | null, owne
 // A verb's policy has its own actions (§simple-profile); it carries no `inherit`, and `owner` is not a member
 // of it here either: ownership is the record's.
 const VERB_ACTIONS = ["read", "execute", "write"] as const;
-const VERB_DEFAULTS = { read: ["public"], execute: ["public"], write: ["owner"] } as const;
 export type VerbRules = Record<(typeof VERB_ACTIONS)[number], Matcher[]>;
 
+// Every rule of a verb's policy, an absent one being its owner's alone (§verb-create, §simple-profile). A new record
+// stores this in full. A stored record that lacks a rule reads the same way: nothing shows that its owner opened it.
+export function fullVerbPolicy(p?: ObjectPolicy | null) {
+  const { read = "owner", execute = "owner", write = "owner" } = p ?? {};
+  return { read, execute, write };
+}
+
 export function parseVerbStored(policy: ObjectPolicy | undefined): VerbRules | undefined {
-  const src = policy ?? {};
+  const stored = policy ?? {};
   if (
-    !isPlain(src) ||
-    Object.keys(src).some((k) => !(VERB_ACTIONS as readonly string[]).includes(k))
+    !isPlain(stored) ||
+    Object.keys(stored).some((k) => !(VERB_ACTIONS as readonly string[]).includes(k))
   ) {
     return undefined;
   }
+  const src = fullVerbPolicy(stored as ObjectPolicy);
   const out: Partial<VerbRules> = {};
   for (const a of VERB_ACTIONS) {
-    const l = list(src[a] === undefined ? VERB_DEFAULTS[a] : src[a], true);
+    const l = list(src[a], true);
     if (!l) return undefined;
     out[a] = l;
   }

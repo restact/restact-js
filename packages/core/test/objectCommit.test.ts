@@ -8,7 +8,7 @@ import { after, before, describe, it } from "node:test";
 import { verb } from "../../runner/test/invoke-helpers.ts";
 import type { ObjectStore, Stored } from "../src/index.ts";
 import { calls } from "./compose.helpers.ts";
-import { put, putFn, putRaw, verbProblem } from "./invoke.helpers.ts";
+import { put, putFn, putPublic, putRaw, verbProblem } from "./invoke.helpers.ts";
 import {
   asyncStore,
   fail,
@@ -106,7 +106,7 @@ describe("a bound write commits when the verb returns, and only then (section 7)
       await o.set?.("n", json("1"));
       return "done";
     });
-    await put(r, "a/b:v");
+    await putPublic(r, "a/b:v");
     await run(r, "a/b:v", "carol");
     const s = await r.inner.getObject("/a/b");
     assert.deepEqual([s?.owner, s?.policy, s?.members], ["carol", undefined, { n: 1 }]);
@@ -136,7 +136,7 @@ describe("the commit decides again on a fresh read (section 7)", () => {
       await rewrite(r.inner, "/a/b", { policy: NO_WRITE });
       return "done";
     });
-    await put(r, "a/b:v");
+    await putPublic(r, "a/b:v");
     const res = await r.call("POST", "/a/b:v", { as: "bob", body: "x" });
     await verbProblem(res, 403, "forbidden");
     assert.deepEqual(await members(r), { n: 1 });
@@ -164,7 +164,7 @@ describe("the commit decides again on a fresh read (section 7)", () => {
       await rewrite(r.inner, "/a/b", { policy: HIDDEN });
       return "done";
     });
-    await put(r, "a/b:v");
+    await putPublic(r, "a/b:v");
     await verbProblem(await r.call("POST", "/a/b:v", { as: "bob", body: "x" }), 404, "not-found");
     assert.deepEqual(await members(r), { n: 1 });
   });
@@ -195,7 +195,7 @@ describe("the commit decides again on a fresh read (section 7)", () => {
       assert.equal(await r.inner.deleteObject?.("/a/b", (s as Stored).version), true);
       return "done";
     });
-    await put(r, "a/b:v");
+    await putPublic(r, "a/b:v");
     const res = await run(r, "a/b:v", "bob");
     assert.deepEqual([res.status, res.out], [200, "done"]);
     const s = await r.inner.getObject("/a/b");
@@ -280,7 +280,7 @@ describe("a lost race is decided again, and the third loss is conflict (section 
       const r = objectRig({ objects: losing(1, retarget(policy)) });
       await seed(r.inner, "/x/y", { owner: "carol", policy: OPEN, members: { n: 1 } });
       r.use((o) => refusal(() => o.setAt?.("x/y", "n", json("2"))));
-      await put(r, "z:v");
+      await putPublic(r, "z:v");
       r.spy.calls.length = 0;
       assert.equal(((await run(r, "z:v", "bob")).out as { code: string }).code, want);
       assert.deepEqual(
@@ -301,7 +301,7 @@ describe("a lost race is decided again, and the third loss is conflict (section 
       const r = objectRig({ objects: moving("/x/y", policy) });
       await seed(r.inner, "/x/y", { owner: "carol", policy: OPEN, members: { n: 1 } });
       r.use((o) => refusal(() => o.setAt?.("x/y", "n", json("2"))));
-      await put(r, "z:v");
+      await putPublic(r, "z:v");
       assert.equal(((await run(r, "z:v", "bob")).out as { code: string }).code, want);
       const o = await r.inner.getObject("/x/y");
       assert.deepEqual(o?.members, { n: 1 });
@@ -315,7 +315,7 @@ describe("a lost race is decided again, and the third loss is conflict (section 
         await o.set?.("n", json("2"));
         return "done";
       });
-      await put(r, "a/b:v");
+      await putPublic(r, "a/b:v");
       await verbProblem(
         await r.call("POST", "/a/b:v", { as: "bob", body: "x" }),
         want === "forbidden" ? 403 : 404,
@@ -389,8 +389,8 @@ describe("a composed child's write (section 7)", () => {
       }
       return (await refusal(() => invoke(c))).code;
     });
-    await put(r, "c/d:v", { src: "child" });
-    await put(r, "p/q:v", { src: "parent", query: calls("c/d:v") });
+    await putPublic(r, "c/d:v", { src: "child" });
+    await putPublic(r, "p/q:v", { src: "parent", query: calls("c/d:v") });
     assert.equal((await run(r, "p/q:v", "bob")).out, "forbidden");
     assert.deepEqual(await members(r, "/c/d"), { n: 1 });
   });
@@ -432,7 +432,7 @@ function writes(name: string, mk: () => Pool | Runner, spin: string, pool: boole
 
     it("set, get after set and setAt of another path: plain values in, the object stored after the return", async () => {
       const r = R();
-      await put(r, "a/b:v", {
+      await putPublic(r, "a/b:v", {
         src: verb(
           "obj.set('s', 'hi'); obj.set('n', 5); obj.set('o', {b: 1, a: 2}); obj.setAt('/x/y', 'v', 'z');" +
             "return JSON.stringify([obj.get('s'), obj.get('n'), obj.get('o'), obj.getAt('x/y', 'v')]);",
@@ -452,7 +452,7 @@ function writes(name: string, mk: () => Pool | Runner, spin: string, pool: boole
       const r = R();
       await seed(r.inner, "/x/hidden", { owner: "carol", policy: HIDDEN });
       await seed(r.inner, "/x/shown", { owner: "carol", policy: NO_WRITE });
-      await put(r, "a/b:v", {
+      await putPublic(r, "a/b:v", {
         src: verb(
           "var t = function (f) { try { f(); return 'ok'; } catch (e) { return String(e.message); } };" +
             "return JSON.stringify([t(function () { obj.set('$policy', 'x'); }), t(function () { obj.setAt('x/hidden', 'n', 'x'); }), t(function () { obj.setAt('x/shown', 'n', 'x'); }), t(function () { obj.setAt('a//b', 'n', 'x'); })]);",
@@ -490,7 +490,7 @@ function writes(name: string, mk: () => Pool | Runner, spin: string, pool: boole
       it(`${what} refusal the guest catches still answers ${status} ${code}, drops the buffer, and the host answers`, async () => {
         const r = rig({ runner: mk() as never, dataProperties: [decl] });
         await seed(r.inner, "/a/b", { owner: "carol", policy: OPEN, members: setup });
-        await put(r, "a/b:v", { src: verb(src) });
+        await putPublic(r, "a/b:v", { src: verb(src) });
         await put(r, "ok:v", { src: verb("return 'up'") });
         await verbProblem(await r.call("POST", "/a/b:v", { as: "bob", body: "x" }), status, code);
         assert.deepEqual(await members(r), setup);
@@ -576,7 +576,7 @@ describe("object writes on the Node pool", () => {
       members: {},
       policy: { read: ["public"], write: ["public"] },
     });
-    await put(r, "a/b:v", { src: verb("obj.set('id', 'x'); return 'set'") });
+    await putPublic(r, "a/b:v", { src: verb("obj.set('id', 'x'); return 'set'") });
     const out = await Promise.all([run(r, "a/b:v", "alice"), run(r, "a/b:v", "bob")]);
     assert.deepEqual(out.map((x) => x.status).sort(), [200, 409]);
     await verbProblem(out.find((x) => x.status === 409)?.res as Response, 409, "property-final");

@@ -16,7 +16,7 @@ import { bodyOf, ok, type Rig, rig, seed } from "./dataPlane.helpers.ts";
 import { answeredAfter, clock, MS, until } from "./deadline.helpers.ts";
 import { deploy, discovery, putCode, ROUTE, VERB } from "./deploy.helpers.ts";
 import { assertProblem, makeCore, stubRunner } from "./helpers.ts";
-import { put } from "./invoke.helpers.ts";
+import { put, putPublic } from "./invoke.helpers.ts";
 import { asyncStore, type Obj, objectRig, refusal, run, text } from "./object.helpers.ts";
 import { COMPONENT, deployWasm, envelope, fakeWasm, wasmRig } from "./wasm.helpers.ts";
 
@@ -789,7 +789,7 @@ describe("ownerQuota: the verb tier's object writes (ruling 7)", () => {
     const r = verbRig({ objectBytes: 100 });
     await r.plant("/pets/a", "alice", { s: "x".repeat(52) }); // 60 bytes
     const grow = (n: number) => caught((o) => o.setAt?.("pets/a", "t", text("y".repeat(n))));
-    await put(r, "z:v");
+    await putPublic(r, "z:v");
     // a growth of 67 fits a cap of 100 charged to bob, and alice's total of 127 does not
     r.use(grow(60));
     assert.equal((await run(r, "z:v", "bob")).out, "quota");
@@ -881,7 +881,7 @@ describe("ownerQuota: 429 against 404 tells a hidden object from an absent one b
         await caught((x) => x.setAt?.("pets/a", "k", text("x")))(o),
         await caught((x) => x.setAt?.("pets/zz", "k", text("x")))(o),
       ]);
-      await put(r, "z:v");
+      await putPublic(r, "z:v");
       const res = await run(r, "z:v", "bob");
       assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
       return res.out;

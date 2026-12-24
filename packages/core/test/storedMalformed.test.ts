@@ -123,8 +123,9 @@ describe("a stored record whose owner is neither a string nor null (#747)", () =
   async function owned(owner: unknown, bad: Parameters<typeof putRaw>[2] = {}, over = {}) {
     const hits = { n: 0 };
     const r = composeRig({ mcp: true, verbs: ownedThrough(["bad"], owner, hits), ...over });
-    // bob may write the verb, so a refusal below is not for want of authority.
-    await putRaw(r, "a/b:bad", { src: "x", policy: { write: ["sub:bob"] }, ...bad });
+    // Anyone may read the verb and bob may write it, so a refusal below is not for want of authority.
+    const policy = { read: "public", write: ["sub:bob"] };
+    await putRaw(r, "a/b:bad", { src: "x", policy, ...bad });
     await putRaw(r, "a/b:good", { src: "x" });
     const before = await r.innerVerbs.get("a/b", "bad");
     const unchanged = async () => assert.deepEqual(await r.innerVerbs.get("a/b", "bad"), before);
@@ -228,7 +229,7 @@ describe("a stored record whose owner is neither a string nor null (#747)", () =
 
   it("a code write that would override an inherited one is 500 and writes nothing", async () => {
     const { r } = await owned(42);
-    await putRaw(r, "c/{id}:bad", { src: "x" });
+    await putRaw(r, "c/{id}:bad", { src: "x", policy: { read: "public" } });
     await assertProblem(await putCode(r, "/c/d:bad", { as: "alice" }), 500, "internal");
     assert.equal(await r.innerVerbs.get("c/d", "bad"), undefined);
   });

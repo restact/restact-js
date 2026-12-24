@@ -560,7 +560,7 @@ describe("the order of an HTTP frame's write checks (#130)", () => {
   });
 
   it("an anonymous caller's foreign setAt and its bound set are both unauthorized", async () => {
-    const r = await rigged();
+    const r = await rigged({}, "http=true&exec=public");
     let saw: unknown[] = [];
     r.use(async (o) => {
       saw = [

@@ -2,10 +2,10 @@
 // closed by the first entry that does not fit, and reported by one host-made "dropped" marker at the root's settle.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { act, type CRig, composeRig, post, prog, put, type Step } from "./compose.helpers.ts";
+import { actPublic, type CRig, composeRig, post, prog, type Step } from "./compose.helpers.ts";
 import { clock, MS } from "./deadline.helpers.ts";
 import { outErr, outOk } from "./helpers.ts";
-import { who } from "./invoke.helpers.ts";
+import { putPublic, who } from "./invoke.helpers.ts";
 
 const ASTRAL = String.fromCodePoint(0x1f600); // 4 bytes
 const LONE = String.fromCharCode(0xd800); // 3 bytes, as TextEncoder counts it
@@ -35,15 +35,16 @@ function withStderr(r: CRig) {
   };
 }
 
-// A root t:v that logs its own steps, then calls each child (declared) in order, then its tail steps.
+// A root t:v that logs its own steps, then calls each child (declared) in order, then its tail steps. All are open to
+// every caller, so two principals can each run a tree.
 async function tree(
   r: CRig,
   root: Step[],
   children: { name: string; steps: Step[] }[],
   tail: Step[] = [],
 ) {
-  for (const c of children) await put(r, c.name, { src: prog(...c.steps, ["out", "ok"]) });
-  await act(
+  for (const c of children) await putPublic(r, c.name, { src: prog(...c.steps, ["out", "ok"]) });
+  await actPublic(
     r,
     "t:v",
     [...root, ...children.map((c): Step => ["call", c.name]), ...tail, ["out", "done"]],

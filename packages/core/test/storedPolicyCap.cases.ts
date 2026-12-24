@@ -205,13 +205,13 @@ export function storedPolicyCap(label: string, make: () => Env) {
   });
 
   describe(`${label}: a deploy's exec is measured as stored`, () => {
-    // A stored read and write policy of `size` bytes; `exec=owner` adds `,"execute":"owner"`, 18 bytes.
-    const EXEC = 18;
+    // A stored policy of `size` bytes with `"execute":"owner"`, which `exec=public` makes one byte longer.
+    const EXEC = 1;
     const withPolicy = async (e: Env, size: number) => {
       assert.equal((await deploy(e.rig, ROUTE, { as: "alice" })).status, 201);
       assert.equal(await put2(e, { read: [tok(1500)] }), 200);
       // "owner" stays in write so alice can still deploy over it
-      const base = bytes({ read: [tok(1500)], write: ["owner", "sub:"] });
+      const base = bytes({ read: [tok(1500)], execute: "owner", write: ["owner", "sub:"] });
       assert.equal(await put2(e, { write: ["owner", `sub:${"w".repeat(size - base)}`] }), 200);
       assert.equal(
         bytes((await verbRec(e)).policy),
@@ -224,7 +224,7 @@ export function storedPolicyCap(label: string, make: () => Env) {
       const e = make();
       await withPolicy(e, CAP - EXEC + 1);
       const before = await verbRec(e);
-      const res = await deploy(e.rig, ROUTE, { as: "alice", src: SRC2, query: "exec=owner" });
+      const res = await deploy(e.rig, ROUTE, { as: "alice", src: SRC2, query: "exec=public" });
       await assertProblem(res, 413, "payload-too-large");
       assert.deepEqual(await verbRec(e), before);
     });
@@ -232,10 +232,10 @@ export function storedPolicyCap(label: string, make: () => Env) {
     it("exec that brings the stored policy to exactly the cap is accepted", async () => {
       const e = make();
       await withPolicy(e, CAP - EXEC);
-      const res = await deploy(e.rig, ROUTE, { as: "alice", src: SRC2, query: "exec=owner" });
+      const res = await deploy(e.rig, ROUTE, { as: "alice", src: SRC2, query: "exec=public" });
       assert.equal(res.status, 200);
       const rec = await verbRec(e);
-      assert.equal(rec.policy?.execute, "owner");
+      assert.equal(rec.policy?.execute, "public");
       assert.equal(bytes(rec.policy), CAP);
     });
 

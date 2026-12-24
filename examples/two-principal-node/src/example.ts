@@ -87,8 +87,11 @@ export async function walkthrough(ex: Example): Promise<Step[]> {
   const json = "application/json";
   const js = "text/javascript";
   const list = "/act/notes:mine";
-  const deploy = (name: string, who: string, verb: string, src: string) =>
-    send(ex, name, who, "POST", `/act/modules?verb=${verb}&kind=function`, { body: src, type: js });
+  const deploy = (name: string, who: string, verb: string, src: string, query = "") =>
+    send(ex, name, who, "POST", `/act/modules?verb=${verb}&kind=function${query}`, {
+      body: src,
+      type: js,
+    });
   const steps: Step[] = [];
   steps.push(
     await send(ex, "alice-seeds", "alice", "PUT", "/act/notes/alice", {
@@ -108,7 +111,8 @@ export async function walkthrough(ex: Example): Promise<Step[]> {
       type: json,
     }),
   );
-  steps.push(await deploy("ops-deploys", "ops", ROOT_VERB, LIST_SRC));
+  // Without `exec=public` only ops could run the verb.
+  steps.push(await deploy("ops-deploys", "ops", ROOT_VERB, LIST_SRC, "&exec=public"));
   steps.push(await send(ex, "alice-invokes", "alice", "GET", list));
   steps.push(await send(ex, "bob-invokes", "bob", "GET", list));
   steps.push(await send(ex, "grants", "alice", "GET", "/.well-known/restact"));

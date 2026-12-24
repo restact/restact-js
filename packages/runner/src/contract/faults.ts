@@ -72,15 +72,12 @@ const START_BOUND_MS = 10_000; // an executor that is not up by then is a failed
 const SECOND_BACKSTOP_MS = START_BOUND_MS + BACKSTOP_SLACK_MS; // the second call may wait out a start, then ends
 const GATE_MS = SECOND_BACKSTOP_MS + 3_000; // past that, so a second call that settles never races the gate
 const SECOND_DEADLINE_MS = SECOND_BACKSTOP_MS; // the second call ends long before it
+const LATE_END_DEADLINE_MS = 5_000; // an executor's start counts against it; it ends the call only on a driver that ignores the abort
 const FIRST_DEADLINE_MS = GATE_MS + SECOND_BACKSTOP_MS + 5_000; // the first call only waits in an import
 // Guests that stop on their own: a driver that never ends a call leaves no runaway executor behind. The first compose
 // result is the call's output, so a reply that reached the wrong call shows in it.
 const THREE_COMPOSES =
   "function invoke(input) { var a = compose('v', ''); compose('v', ''); compose('v', ''); return a; }";
-// f5 needs a call that only its deadline ends. The guest stops 5 s after its compose, 3 s past the deadline. The compose
-// is the host call every fault-check guest makes, so the driver's import path is live while the end is asked.
-const OVERRUN =
-  "function invoke(input) { compose('v', ''); var t = Date.now(); while (Date.now() - t < 5000) {} return 'late'; }";
 const COMPOSE = "function invoke(input) { return compose('v', ''); }";
 const ONE_SLOT = "the check needs a driver with exactly one executor slot and no spare";
 
@@ -267,58 +264,78 @@ async function otherCallCompletes(c: Ctx): Promise<Verdict> {
   }
 }
 
-// The first call ends its executor at its deadline, with the end observed LATE_END_MS late. The next call must not reach
-// the executor before that: its first import shows when it did, so a call that waits out the end is the only pass.
+// The driver ends the first call's executor, with the end observed LATE_END_MS late. The next call must not reach the
+// executor before that: its first import shows when it did, so a call that waits out the end is the only pass.
+// The first call waits in an import that is not answered, so only the driver can end it. A guest that runs past its limit
+// can end its own call when the host's thread is late, and then no end was asked. An abort asks for the end once the
+// import has arrived; a driver that ignores the signal asks at the deadline.
 async function lateEnd(c: Ctx): Promise<Verdict> {
   const miss = (observed: Record<string, unknown>) => fail({ ...observed, needs: ONE_SLOT });
-  const first = await observe(
-    () =>
-      c.driver.invoke(OVERRUN, EMPTY, {
-        deadlineMs: 2_000,
-        imports: { compose: { invoke: () => EMPTY } },
-      }),
-    settleBackstop(2_000),
-  );
-  if (!(first.kind === "value" && isTimeout(first.value))) {
-    return miss({
-      firstCall: view(first),
-      note: "the first call did not end as a timeout, so no end was asked",
-    });
-  }
-  const settledAt = first.end;
-  const deadlineMs = 10_000;
-  let firstImportAt: number | undefined;
-  const second = await observe(
-    () =>
-      c.driver.invoke(COMPOSE, EMPTY, {
-        deadlineMs,
-        imports: {
-          compose: {
-            invoke: () => {
-              firstImportAt ??= performance.now();
-              return EMPTY;
+  const stop = new AbortController();
+  let release: () => void = () => {};
+  const parked = new Promise<Uint8Array>((r) => {
+    release = () => r(EMPTY);
+  });
+  try {
+    const first = await observe(
+      () =>
+        c.driver.invoke(COMPOSE, EMPTY, {
+          deadlineMs: LATE_END_DEADLINE_MS,
+          signal: stop.signal,
+          imports: {
+            compose: {
+              invoke: () => {
+                queueMicrotask(() => stop.abort()); // after the driver has the import's promise
+                return parked;
+              },
             },
           },
-        },
-      }),
-    settleBackstop(deadlineMs),
-  );
-  if (firstImportAt === undefined || !(second.kind === "value" && isOk(second.value))) {
-    return miss({
-      secondCall: view(second),
-      note: "the order cannot be judged: the second call made no import or did not settle ok",
-    });
+        }),
+      settleBackstop(LATE_END_DEADLINE_MS),
+    );
+    if (!(first.kind === "value" && isTimeout(first.value))) {
+      return miss({
+        firstCall: view(first),
+        note: "the first call did not end as a timeout, so no end was asked",
+      });
+    }
+    const settledAt = first.end;
+    const deadlineMs = 10_000;
+    let firstImportAt: number | undefined;
+    const second = await observe(
+      () =>
+        c.driver.invoke(COMPOSE, EMPTY, {
+          deadlineMs,
+          imports: {
+            compose: {
+              invoke: () => {
+                firstImportAt ??= performance.now();
+                return EMPTY;
+              },
+            },
+          },
+        }),
+      settleBackstop(deadlineMs),
+    );
+    if (firstImportAt === undefined || !(second.kind === "value" && isOk(second.value))) {
+      return miss({
+        secondCall: view(second),
+        note: "the order cannot be judged: the second call made no import or did not settle ok",
+      });
+    }
+    const after = firstImportAt - settledAt;
+    if (after < LATE_END_MS - SLACK_MS) {
+      return miss({
+        secondCallFirstImportAfterMs: Math.round(after),
+        endObservedAfterMs: LATE_END_MS,
+      });
+    }
+    return pass(
+      `the next call's first import came ${Math.round(after)} ms after the first call settled`,
+    );
+  } finally {
+    release(); // so a driver that never ended the call leaves no guest waiting
   }
-  const after = firstImportAt - settledAt;
-  if (after < LATE_END_MS - SLACK_MS) {
-    return miss({
-      secondCallFirstImportAfterMs: Math.round(after),
-      endObservedAfterMs: LATE_END_MS,
-    });
-  }
-  return pass(
-    `the next call's first import came ${Math.round(after)} ms after the first call settled`,
-  );
 }
 
 // A call posted to a start that fails ran nothing, and is refused with a time to retry; after that time a call runs.

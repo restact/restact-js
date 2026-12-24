@@ -2841,6 +2841,7 @@ before the address is served, such as a `401`, and the version that `:seal` answ
 - A percent escape, such as `club/%72ules`.
 - A control character, a backslash, `?` or `#`.
 - A space at the start or end of a path segment or verb name.
+- An invisible character, such as a zero-width space or a no-break space, which pasted text can carry.
 - A `route` that is not a concrete verb route, or an `under` that is not `/` or an object path.
 
 It also throws for `filter`, for `prepare` with `under` or with `skip`, and for a second `prepare` on one route.

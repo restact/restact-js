@@ -38,6 +38,9 @@ without the option.
 - A percent escape, a control character, a backslash, `?`, `#` and a space at the start or end of a path segment or verb name
   are refused in either scope. No canonical address holds them, or the decoded address differs, so the registration would cover
   nothing.
+- A format character (Unicode category Cf) and any white space other than a plain space are refused in either scope, with a
+  message that says the scope holds an invisible character. Pasted text can carry one unseen, and the rule would then cover
+  another address than the one it shows. An object whose name holds one is covered through an ancestor.
 - `filter` is refused with a message that it is not available yet.
 - An `async` `check` is accepted. `prepare` on a `:get` route is accepted and covers stored reads as section 11 says.
 

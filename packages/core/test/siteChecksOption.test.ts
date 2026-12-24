@@ -132,6 +132,32 @@ describe("siteChecks: construction refusals (ADR 0049 section 1)", () => {
     }
   });
 
+  // Pasted text can carry one unseen, and the rule would then cover another address than the one it shows.
+  const INVISIBLE: [string, string][] = [
+    ["a zero-width space inside", "cl\u{200b}ub"],
+    ["a zero-width space at the end", "club\u{200b}"],
+    ["a byte order mark at the start", "\u{feff}club"],
+    ["a no-break space at the end", "club\u{a0}"],
+    ["a no-break space inside", "the\u{a0}club"],
+    ["a line separator", "cl\u{2028}ub"],
+    ["a right-to-left override", "cl\u{202e}ub"],
+    ["a soft hyphen", "cl\u{ad}ub"],
+    ["a tag character", "club\u{e0041}"],
+    ["a tab", "cl\tub"],
+  ];
+  for (const [label, path] of INVISIBLE) {
+    it(`${label} is refused in either scope, and the message says so`, () => {
+      refused({ under: path, check: yes }, [/\bunder\b/, /invisible character/]);
+      refused({ under: `x/${path}/y`, check: yes }, [/\bunder\b/, /invisible character/]);
+      refused({ route: `${path}:pick`, check: yes }, [/\broute\b/, /invisible character/]);
+      refused({ route: `${path}:pick`, prepare: nothing }, [/\broute\b/, /invisible character/]);
+    });
+  }
+
+  it("control: visible letters outside ASCII are part of the name", () => {
+    rig({ siteChecks: [under("clüb/棋", yes), atRoute("clüb/棋:pick", yes)] });
+  });
+
   it("control: a space inside a segment is part of the name", () => {
     rig({ siteChecks: [under("club/the rules", yes), atRoute("club/the rules:pick", yes)] });
   });

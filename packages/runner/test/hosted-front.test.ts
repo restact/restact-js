@@ -48,6 +48,7 @@ import {
   type FakeBudget,
   FakeRpcTarget,
   fakeBudgetNamespace,
+  fakeNamespace,
   loadFront,
 } from "./workerd-front-helpers.ts";
 
@@ -908,4 +909,330 @@ test("no request field becomes source, input, a deadline, a slot or a key", asyn
   assert.equal(JSON.stringify(r.created).includes("EVIL"), false);
   assert.equal(JSON.stringify(stub.calls.invoke).includes("EVIL"), false);
   assert.equal(r.waits.length, 0, "a route called waitUntil");
+});
+
+// ---- #621, R6: the kit notes why a session's run rejected ----
+// The driver's record carries no text. The kit runs only its own fixed verbs behind the gate, so the text is the
+// platform's or the kit's, and the kit may say it.
+type Fn = (...a: unknown[]) => unknown;
+type Ns = { idFromName: Fn; get(id: unknown): { tryAdmit: Fn; admit: Fn; cancelAdmit: Fn } };
+type Sess = { run: Fn; cancel: Fn; release: Fn; [Symbol.dispose]: Fn };
+
+// A session with private state, so a method called off its object throws, as an RPC stub's would.
+class FakeSession {
+  #log: unknown[][] = [];
+  #run: Fn;
+  constructor(run: Fn) {
+    this.#run = run;
+  }
+  get log() {
+    return this.#log;
+  }
+  run(...a: unknown[]) {
+    this.#log.push(["run", ...a]);
+    return this.#run(...a);
+  }
+  cancel(...a: unknown[]) {
+    this.#log.push(["cancel", ...a]);
+    return "cancelled";
+  }
+  release() {
+    this.#log.push(["release"]);
+    return "released";
+  }
+  [Symbol.dispose]() {
+    this.#log.push(["dispose"]);
+  }
+}
+function fakeExecutor(session: object, answer?: (op: string, arg: unknown) => unknown) {
+  const ops: unknown[][] = [];
+  const reply = (op: string) => async (arg: unknown) => {
+    ops.push([op, arg]);
+    return answer ? answer(op, arg) : { status: "admitted", session };
+  };
+  return {
+    ops,
+    idFromName: (name: string) => ({ name }),
+    get: (_id: unknown) => ({
+      tryAdmit: reply("tryAdmit"),
+      admit: reply("admit"),
+      cancelAdmit: (t: unknown) => {
+        ops.push(["cancelAdmit", t]);
+        return "gone";
+      },
+    }),
+  };
+}
+const stubOf = (ns: unknown) => (ns as Ns).get((ns as Ns).idFromName("s"));
+const granted = async (ns: unknown, op: "tryAdmit" | "admit" = "tryAdmit") =>
+  ((await stubOf(ns)[op]({ slot: "s" })) as { status: string; session: Sess }).session;
+// The rejection is held in a box: returning a hostile one from an async function would look for its "then".
+async function thrownBy(f: () => unknown): Promise<{ e: unknown }> {
+  try {
+    await f();
+  } catch (e) {
+    return { e };
+  }
+  return assert.fail("the run did not reject");
+}
+const notesOf = (calls: unknown) =>
+  (calls as Json[]).filter((c) => typeof c.note === "string").map((c) => c.note as string);
+
+// Runs `body` on the executor namespace the kit handed to a check's driver, inside the request, and returns the notes.
+async function throughKit(
+  executor: unknown,
+  body: (ns: unknown) => Promise<void>,
+  gate?: Promise<void>,
+) {
+  let failure: unknown;
+  const { check } = stubCheck("c1", async (make, o) => {
+    await make();
+    if (gate) await (o.makeGated as (g: Promise<void>) => unknown)(gate);
+    try {
+      await body(r.created.at(-1)?.executor);
+    } catch (e) {
+      failure = e;
+    }
+    return { id: "c1", status: "pass", message: "ok", ms: 1 };
+  });
+  const r: Rig = await rig({ checks: [check] });
+  const env = guardedEnv({ EXECUTOR: executor, BUDGET: plainNs() }).env;
+  const res = await r.send(goodPath, env);
+  if (failure) throw failure;
+  assert.equal(res.status, 200, res.text);
+  return notesOf(res.json().calls);
+}
+const rejectingSession = (e: unknown) => new FakeSession(() => Promise.reject(e));
+async function noteFor(e: unknown): Promise<string[]> {
+  const session = rejectingSession(e);
+  return throughKit(fakeExecutor(session), async (ns) => {
+    const s = await granted(ns);
+    const got = await thrownBy(() => s.run(1));
+    assert.ok(got.e === e, "the driver got another rejection");
+    assert.equal(session.log.length, 1, "the run never reached the session");
+  });
+}
+
+for (const op of ["tryAdmit", "admit"] as const)
+  test(`run note: a session granted by ${op} notes its rejected run beside the call`, async () => {
+    const e = new TypeError("Network connection lost.");
+    const notes = await throughKit(fakeExecutor(rejectingSession(e)), async (ns) => {
+      const s = await granted(ns, op);
+      assert.ok((await thrownBy(() => s.run())).e === e);
+    });
+    assert.deepEqual(notes, ["run rejected: TypeError: Network connection lost."]);
+  });
+
+test("run note: a run that throws synchronously is noted and passed on", async () => {
+  const e = new Error("boom");
+  const session = new FakeSession(() => {
+    throw e;
+  });
+  const notes = await throughKit(fakeExecutor(session), async (ns) => {
+    const s = await granted(ns);
+    assert.ok((await thrownBy(() => s.run())).e === e);
+  });
+  assert.deepEqual(notes, ["run rejected: Error: boom"]);
+});
+
+test("run note: every run of 16 or more hex digits reads [id], in either case, and 15 stay", async () => {
+  const fifteen = "0123456789abcde";
+  const notes = await noteFor(
+    new Error(`a 0123456789abcdef b ${"AB12".repeat(16)} c ${fifteen} d`),
+  );
+  assert.deepEqual(notes, [`run rejected: Error: a [id] b [id] c ${fifteen} d`]);
+});
+
+// An id across the limit: cutting first would leave a piece of it too short to be replaced.
+test("run note: ids are replaced first, then the note is cut to 240 characters", async () => {
+  const head = "run rejected: Error: ";
+  const pad = "z".repeat(230 - head.length - 1) + " ";
+  const notes = await noteFor(new Error(`${pad}${"f0".repeat(16)} ${"y".repeat(100)}`));
+  const want = `${head}${pad}[id] ${"y".repeat(100)}`.slice(0, 240);
+  assert.deepEqual(notes, [want]);
+});
+
+const HOSTILE_ERRORS: [string, () => unknown][] = [
+  [
+    "throwing getters",
+    () => {
+      const e = new Error("x");
+      for (const k of ["name", "message"])
+        Object.defineProperty(e, k, {
+          get: () => {
+            throw new Error("getter");
+          },
+        });
+      return e;
+    },
+  ],
+  [
+    "a revoked Proxy",
+    () => {
+      const p = Proxy.revocable(new Error("x"), {});
+      p.revoke();
+      return p.proxy;
+    },
+  ],
+  [
+    "values that cannot become text",
+    () => {
+      const no = {
+        toString: () => {
+          throw new Error("toString");
+        },
+      };
+      return { name: no, message: no };
+    },
+  ],
+  ["symbols", () => ({ name: Symbol("n"), message: Symbol("m") })],
+  ["null", () => null],
+  ["undefined", () => undefined],
+  ["a string", () => "gone"],
+];
+for (const [what, make] of HOSTILE_ERRORS)
+  test(`run note: a hostile rejection (${what}) is noted and passed on unchanged`, async () => {
+    const notes = await noteFor(make());
+    assert.equal(notes.length, 1, JSON.stringify(notes));
+    assert.ok(notes[0]?.startsWith("run rejected:"), notes[0]);
+    assert.ok((notes[0] as string).length <= 240);
+  });
+
+test("guard: run note: answers pass through unchanged and only a rejected run is noted", async () => {
+  const value = { kind: "result" };
+  const session = new FakeSession(async () => value);
+  const notes = await throughKit(fakeExecutor(session), async (ns) => {
+    const s = await granted(ns);
+    assert.ok((await s.run(1, 2, 3, 4, 5)) === value);
+    assert.deepEqual(session.log, [["run", 1, 2, 3, 4, 5]]);
+  });
+  assert.deepEqual(notes, []);
+});
+
+test("guard: run note: admit answers that grant nothing, and admit's own rejection, pass as they are", async () => {
+  const lost = new Error("admit lost");
+  const answers = [{ status: "busy" }, { status: "unavailable", reason: "backoff" }, "odd", null];
+  let next: unknown;
+  const executor = fakeExecutor({}, () => {
+    if (next === lost) throw lost;
+    return next;
+  });
+  const notes = await throughKit(executor, async (ns) => {
+    for (const a of answers)
+      for (const op of ["tryAdmit", "admit"] as const) {
+        next = a;
+        assert.ok((await stubOf(ns)[op](op)) === a, `${op}: ${JSON.stringify(a)}`);
+      }
+    next = lost;
+    assert.ok((await thrownBy(() => stubOf(ns).tryAdmit("x"))).e === lost);
+    assert.equal(await stubOf(ns).cancelAdmit("ticket-1"), "gone");
+  });
+  assert.equal(executor.ops.length, answers.length * 2 + 2, "a call did not reach the namespace");
+  assert.deepEqual(executor.ops.at(-1), ["cancelAdmit", "ticket-1"]);
+  assert.deepEqual(notes, []);
+});
+
+test("guard: run note: cancel, release and disposal reach the session", async () => {
+  const session = new FakeSession(async () => 1);
+  await throughKit(fakeExecutor(session), async (ns) => {
+    const s = await granted(ns);
+    assert.equal(await s.cancel("t1"), "cancelled");
+    assert.equal(await s.release(), "released");
+    s[Symbol.dispose]();
+  });
+  assert.deepEqual(session.log, [["cancel", "t1"], ["release"], ["dispose"]]);
+});
+
+test("guard: run note: disposing a session that has no disposer does not throw", async () => {
+  await throughKit(fakeExecutor({ run() {}, cancel() {}, release() {} }), async (ns) => {
+    const s = await granted(ns);
+    s[Symbol.dispose]?.();
+  });
+});
+
+test("run note: the gated driver notes a rejected run, after its gate opens", async () => {
+  const e = new Error("gated boom");
+  const session = rejectingSession(e);
+  let open: () => void = () => {};
+  const gate = new Promise<void>((res) => {
+    open = res;
+  });
+  const notes = await throughKit(
+    fakeExecutor(session),
+    async (ns) => {
+      const s = await granted(ns);
+      const got = thrownBy(() => s.run());
+      await new Promise((res) => setTimeout(res, 10));
+      assert.equal(session.log.length, 0, "the run passed a closed gate");
+      open();
+      assert.ok((await got).e === e);
+      assert.equal(await s.cancel("t"), "cancelled");
+      assert.equal(await s.release(), "released");
+      s[Symbol.dispose]();
+    },
+    gate,
+  );
+  assert.deepEqual(notes, ["run rejected: Error: gated boom"]);
+  assert.deepEqual(session.log, [["run"], ["cancel", "t"], ["release"], ["dispose"]]);
+});
+
+test("run note: a measurement's driver notes a rejected run", async () => {
+  const e = new Error("measured boom");
+  let runs = 0;
+  const r = await rig({
+    create: (opts) => ({
+      ...stubDriver().driver,
+      invoke: async () => {
+        const s = await granted(opts.executor);
+        runs++;
+        assert.ok((await thrownBy(() => s.run())).e === e);
+        return { ok: false, error: { code: "host-error" } };
+      },
+    }),
+  });
+  const env = guardedEnv({ EXECUTOR: fakeExecutor(rejectingSession(e)), BUDGET: plainNs() }).env;
+  const res = await r.send("/w8/measure/m7", env);
+  assert.equal(res.status, 200, res.text);
+  assert.ok(runs > 0, "the measurement never ran");
+  assert.deepEqual(
+    notesOf(res.json().calls),
+    Array(runs).fill("run rejected: Error: measured boom"),
+  );
+});
+
+test("run note: with the real driver the note carries the text and the call record does not", async () => {
+  const create = await loadFront();
+  let runs = 0;
+  const fake = fakeNamespace({
+    run: () => {
+      runs++;
+      throw new Error("Isolate exceeded its memory limit and was reset.");
+    },
+  });
+  let outcome: unknown;
+  const { check } = stubCheck("c1", async (make) => {
+    const d = await make();
+    outcome = await (d.invoke as Fn)("function invoke() {}", new Uint8Array(), {
+      deadlineMs: 5000,
+    });
+    return { id: "c1", status: "pass", message: "ok", ms: 1 };
+  });
+  const r = await rig({
+    checks: [check],
+    create: (opts) => frozenWhileBuilding(() => create(opts)),
+  });
+  const env = guardedEnv({ EXECUTOR: fake.ns, BUDGET: fakeBudgetNamespace().ns }).env;
+  const res = await r.send(goodPath, env);
+  assert.equal(res.status, 200, res.text);
+  assert.equal(runs, 1, "the rejecting run was never reached");
+  assert.equal((outcome as { error?: { code?: string } }).error?.code, "host-error");
+  const calls = res.json().calls as Json[];
+  const records = calls.filter((c) => typeof c.note !== "string");
+  assert.equal(records.length, 1);
+  assert.equal(records[0]?.cause, "run-rejected");
+  assert.equal((records[0]?.rejection as Json | undefined)?.category, "memory-limit");
+  assert.ok(!JSON.stringify(records).includes("Isolate"), "the record carries the error's text");
+  assert.deepEqual(notesOf(calls), [
+    "run rejected: Error: Isolate exceeded its memory limit and was reset.",
+  ]);
 });

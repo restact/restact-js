@@ -310,13 +310,15 @@ export function checkProcessOptions(o: unknown): CheckedProcessOptions {
   // A bound that is itself bad gives its default to the checks that depend on it. The default can fail a second check,
   // so one mistake can be named twice (size 12 with maxProcesses 0 names both).
   const mp = POOL_RANGES.maxProcesses;
-  let givenProcesses = readWhole(o, "maxProcesses", mp.min, mp.max, String, problems);
-  // The proof's two growers are up together and each claims a slot, so one slot cannot start (#857).
-  if (launcher === "uid" && givenProcesses !== undefined && givenProcesses < UID_MIN_PROCESSES) {
+  // Under uid the proof's two growers are up together and each claims a slot, so one slot cannot start (#857).
+  const least = launcher === "uid" ? UID_MIN_PROCESSES : mp.min;
+  const range = `from ${least} to ${mp.max}`;
+  let givenProcesses = readWhole(o, "maxProcesses", mp.min, mp.max, String, problems, range);
+  if (givenProcesses !== undefined && givenProcesses < least) {
     problems.push({
       option: "maxProcesses",
       kind: "range",
-      message: `must be at least ${UID_MIN_PROCESSES} with the uid preset, not ${givenProcesses}: the startup proof runs two processes at once, each under its own uid`,
+      message: `must be a whole number ${range} with the uid preset, not ${givenProcesses}: the startup proof runs two processes at once, each under its own uid`,
     });
     givenProcesses = undefined;
   }

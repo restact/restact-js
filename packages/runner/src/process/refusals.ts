@@ -408,9 +408,12 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       " + 1) needs " +
       val(v, "needed"),
     fix: (v) =>
-      "raise the pod's or unit's pids limit (`--pids-limit`, `TasksMax=`); failing that, lower maxProcesses" +
-      fit(v, "fitMaxProcesses", "at most") +
-      " or taskLimit" +
+      "raise the pod's or unit's pids limit (`--pids-limit`, `TasksMax=`); failing that, lower " +
+      // The helper is the uid preset's, whose least maxProcesses is 2.
+      (Object.hasOwn(v, "helper") && yes(v, "helper") && Number(v.maxProcesses) <= 2
+        ? ""
+        : "maxProcesses" + fit(v, "fitMaxProcesses", "at most") + " or ") +
+      "taskLimit" +
       fit(v, "fitTaskLimit", "at most"),
     optOut: "launcher",
   },

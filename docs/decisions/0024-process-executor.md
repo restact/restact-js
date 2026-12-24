@@ -31,6 +31,7 @@ on issue #671: a host that is not uid 0 is allowed if it holds the four capabili
 ambient set, the ambient form is the supported one, and the file-capability form is refused at startup (section 7).
 The uid preset runs `/bin/setpriv` where `/usr/bin/setpriv` does not exist, as on Alpine, ruled by Nathan, 2026-12-23,
 issue #858 (section 7).
+The uid preset's `maxProcesses` is at least 2, ruled by Nathan, 2026-12-23, issue #857 (section 1).
 What setpriv's loader and libraries, and the shell's utilities, leave open is issue #635 (section 4). The
 other details of the uid preset stay proposed (Proposals). The slice's measured runs of 2026-12-06 and its CI job are
 under Evidence.

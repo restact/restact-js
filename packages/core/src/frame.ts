@@ -11,6 +11,7 @@ import {
   checkResponse,
   checkStatus,
   checkTotal,
+  isRelative,
   type Kind,
   label,
   VALUE,
@@ -22,8 +23,9 @@ import { RUNS_AS_TOKEN } from "./texts.ts";
 import type { Principal, VerbHeader, VerbRecord } from "./types.ts";
 import type { VerbsCtx } from "./verbs.ts";
 
-// The request as a frame sees it: null fields is the synthetic request of a composed or core.invoke frame.
-export type View = { method: string; fields: ReadonlyMap<string, string> | null };
+// The request as a frame sees it: null fields is the synthetic request of a composed or core.invoke frame. `base` is
+// the path and query a relative Location resolves against, under the public prefix.
+export type View = { method: string; fields: ReadonlyMap<string, string> | null; base: string };
 export type HttpOutcome = {
   status: number;
   // Canonical name and the value the server will send, in the order set.
@@ -57,7 +59,7 @@ export function entryView(
   method: string,
   headers: Headers,
   skip: readonly string[] = [],
-): Response | View {
+): Response | Omit<View, "base"> {
   const names = decl?.requestHeaders ?? [];
   const fields = new Map<string, string>();
   // Every declared name is judged before any value is read, so a bad value never hides a lowered ceiling.
@@ -175,7 +177,7 @@ export function httpFrame(
               // grant can send with one; the return check pairs it with the final status.
               const tries = [201, 302, 303]
                 .filter((status) => checkStatus(cx.kind, cx.grant, status, rec.name).ok)
-                .map((status) => checkLocation(out, { ...cx, status }));
+                .map((status) => checkLocation(out, { ...cx, status, base: view.base }));
               const good = tries.find((t) => t.ok);
               if (!good?.ok) {
                 return (tries[0] ?? {
@@ -188,7 +190,10 @@ export function httpFrame(
             const key = r.value.name.toLowerCase();
             const given = new Map(st.given).set(key, [r.value.name, value as string]);
             const sent = new Map(st.sent).set(key, [r.value.name, out]);
-            for (const m of [given, sent]) {
+            // A relative Location counts as the verb wrote it, not with the request's path and query it carries.
+            const loc = given.get("location");
+            const counted = loc && isRelative(loc[1]) ? new Map(sent).set("location", loc) : sent;
+            for (const m of [given, counted]) {
               const total = checkTotal([...m.values()]);
               if (!total.ok) return total;
             }
@@ -213,10 +218,11 @@ export function httpFrame(
   const outcome = (bodyLength: number): HttpOutcome | { refused: string } => {
     const status = st.status ?? 200;
     const fields = Object.fromEntries([...st.sent].map(([k, [, v]]) => [k, v]));
-    const loc = st.sent.get("location");
+    // The verb's own value is judged: the resolved one can carry text from the base that a verb may not write.
+    const loc = st.given.get("location");
     const why = [
       checkResponse({ status, fields, bodyLength }),
-      ...(loc ? [checkLocation(loc[1], { ...cx, status })] : []),
+      ...(loc ? [checkLocation(loc[1], { ...cx, status, base: view.base })] : []),
     ].find((c) => !c.ok);
     if (why && !why.ok) return { refused: why.detail };
     return { status, fields: [...st.sent.values()], contentType: st.contentType };

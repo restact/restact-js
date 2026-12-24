@@ -1017,6 +1017,53 @@ test("7h.10 the forwarding pool has the X1 members at run time", async () => {
   );
 });
 
+test("7h.10a the forwarding pool carries its checked maxProcesses and maxQueue", async () => {
+  for (const [given, maxProcesses, maxQueue] of [
+    [{}, 9, 64],
+    [{ maxProcesses: 3, maxQueue: 5 }, 3, 5],
+    [{ maxProcesses: 1, maxQueue: 0 }, 1, 0],
+  ] as const) {
+    await withPool(
+      { ...NONE, ...given },
+      rig(),
+      async (p) => {
+        assert.equal(p.maxProcesses, maxProcesses);
+        assert.equal(p.maxQueue, maxQueue);
+      },
+      "forwarding",
+    );
+  }
+});
+
+test("7h.10b the two values stay as checked when the option getters change their answers", async () => {
+  const reads = { maxProcesses: 0, maxQueue: 0 };
+  const options = {
+    ...NONE,
+    get maxProcesses() {
+      return reads.maxProcesses++ === 0 ? 3 : 7;
+    },
+    get maxQueue() {
+      return reads.maxQueue++ === 0 ? 0 : 5;
+    },
+  };
+  await withPool(
+    options,
+    rig(),
+    async (p) => {
+      for (let i = 0; i < 2; i++) assert.deepEqual([p.maxProcesses, p.maxQueue], [3, 0]);
+      assert.deepEqual(reads, { maxProcesses: 1, maxQueue: 1 });
+    },
+    "forwarding",
+  );
+});
+
+test("7h.10c the plain pool has neither as an own member", async () => {
+  await withPool(NONE, rig(), async (p) => {
+    assert.equal(Object.hasOwn(p, "maxProcesses"), false);
+    assert.equal(Object.hasOwn(p, "maxQueue"), false);
+  });
+});
+
 // ---- 7h.11: close, with real children ------------------------------------------------------------------------------
 
 test("7h.11 close(): a queued call is unavailable, a running call reaches its deadline, no child is left", {

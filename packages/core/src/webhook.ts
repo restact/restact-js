@@ -78,7 +78,7 @@ function fromHex(s: string): Uint8Array {
 }
 
 // Standard base64 with padding only, and only the canonical spelling of the bytes (no stray trailing bits).
-function fromBase64(s: string): Uint8Array | undefined {
+export function fromBase64(s: string): Uint8Array | undefined {
   if (!B64_PADDED.test(s)) return undefined;
   const bin = atob(s);
   if (btoa(bin) !== s) return undefined;

@@ -777,6 +777,21 @@ test("6c.H08 uid pids: with room for only 1, no maxProcesses is offered and the 
   assert.match(t, /raise the pod's or unit's pids limit/);
 });
 
+// Only the uid preset has a least of 2 to protect, so only it stops advising a lower figure there.
+const LOWER_MAX = /failing that, lower maxProcesses\b/;
+
+test("6c.H08 uid pids: the text at maxProcesses 2 does not advise lowering it, and at 3 it does", () => {
+  const atTwo = refuse([oneRefusal(pidsLevel(98), uidOf(2), "cgroup-pids")]).message;
+  assert.match(atTwo, /failing that, lower taskLimit/);
+  assert.doesNotMatch(atTwo, LOWER_MAX);
+  assert.match(refuse([oneRefusal(pidsLevel(99), uidOf(3), "cgroup-pids")]).message, LOWER_MAX);
+});
+
+test("6c.H08 bubblewrap pids: the text at maxProcesses 2 advises lowering it", () => {
+  // 65 pids hold one process of 33 and not two, and bubblewrap may run with one.
+  assert.match(refuse([oneRefusal(pidsLevel(65), bwrapOf(2), "cgroup-pids")]).message, LOWER_MAX);
+});
+
 test("6c.H08 uid memory: with room for 2 processes, 2 is offered", () => {
   const r = oneRefusal(oomAt(TWO_FIT), uidOf(9), "cgroup-oom-group");
   assert.equal(figures(r).fitMaxProcesses, 2);

@@ -31,6 +31,7 @@ import type {
 import type { VerbsCtx } from "./verbs.ts";
 
 const MEMBERS = ["route", "under", "check", "prepare", "filter", "skip"];
+// Every name a `skip` may hold (section 2). `listings` and `events` are not served.
 const KINDS: readonly SiteCheckKind[] = [
   "errors",
   "objects",
@@ -39,9 +40,6 @@ const KINDS: readonly SiteCheckKind[] = [
   "actions",
   "events",
 ];
-// The kinds this host serves and cannot show to a check yet, so every check must skip them (section 2). `listings` and
-// `events` are not served.
-const UNCHECKED: readonly SiteCheckKind[] = ["actions"];
 
 export type SiteHook = {
   // The entry's place in the option, for the log line.
@@ -138,11 +136,6 @@ export function checkSiteChecks(opt: unknown, maxPathBytes: number): SiteRegistr
         throw fail("skip", `may name only ${KINDS.join(", ")}`);
       }
       skips = new Set(skipped);
-      for (const kind of UNCHECKED) {
-        if (!skips.has(kind)) {
-          throw fail("skip", `must name "${kind}": this server cannot check them yet`);
-        }
-      }
     }
     const entry: SiteHook = Object.freeze({
       index: i,
@@ -462,7 +455,7 @@ function contentOf(bytes: Uint8Array, mediaType: string): Content | undefined {
 
 // The result itself: a verb's answer or a stored object. A response also has what is sent beside the body.
 type Answer = { mediaType: string; output: Uint8Array } & (
-  | { kind: "function" | "object" }
+  | { kind: "function" | "object" | "action" }
   | { kind: "response"; status: number; headers: Readonly<Record<string, string>> }
 );
 
@@ -484,10 +477,13 @@ export type Judged = (
 
 const ERROR_TYPE = "text/plain; charset=utf-8";
 
-// No body is no value and no text, whatever the type (section 10). A response's header text follows the body's, and is
-// in no list where the body is not text.
+// An action's or a response's: no body is no value and no text, whatever the type (section 10).
+const bodyContent = (bytes: Uint8Array, mediaType: string): Content | undefined =>
+  bytes.byteLength === 0 ? { strings: Object.freeze([]) } : contentOf(bytes, mediaType);
+
+// A response's header text follows the body's, and is in no list where the body is not text.
 function responseContent(a: Extract<Judged, { kind: "response" }>): Content | undefined {
-  const content = a.output.byteLength === 0 ? { strings: [] } : contentOf(a.output, a.mediaType);
+  const content = bodyContent(a.output, a.mediaType);
   if (!content?.strings) return content;
   const disposition = a.headers["content-disposition"];
   const name = disposition === undefined ? undefined : encodedName(disposition);
@@ -502,7 +498,10 @@ function shown(a: Judged) {
     return {
       output: a.output,
       mediaType: a.mediaType,
-      parse: () => (a.kind === "response" ? responseContent(a) : contentOf(a.output, a.mediaType)),
+      parse: () => {
+        if (a.kind === "response") return responseContent(a);
+        return (a.kind === "action" ? bodyContent : contentOf)(a.output, a.mediaType);
+      },
     };
   }
   const { code, message } = a;
@@ -577,6 +576,7 @@ const SKIPPABLE: Partial<Record<Judged["kind"], SiteCheckKind>> = {
   error: "errors",
   object: "objects",
   response: "responses",
+  action: "actions",
 };
 
 // The hooks that judge a result of this kind; none means it is not judged.

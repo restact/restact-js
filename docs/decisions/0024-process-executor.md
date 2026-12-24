@@ -79,7 +79,9 @@ Amended 2026-12-22 (issue #247; rulings by Nathan of
 follows (`src/process/options.ts`):
 
 - `size` is a whole number from 1 to `maxProcesses`, `maxProcesses` from 1 to 1,024, the uid range's slot bound, and
-  `maxQueue` from 0 to 4,096. Out of range is a `RangeError`.
+  `maxQueue` from 0 to 4,096. Out of range is a `RangeError`. Under the uid preset `maxProcesses` is at least 2 and 1 is
+  refused, since the startup proof runs two processes at once, each under its own uid (ruling by Nathan, 2026-12-23,
+  [#857](https://github.com/restact/restact-js/issues/857)).
 - `maxRunningPerKey` is a whole number from 1 to `size`, `max(1, size − 1)` by default. The four calls take `tree`
   (ADR 0023, Amendment, 2026-12-04).
 - `precompile` is `"none"`, `"js"`, `"wasm-run"` or `"compile"`, and `"js"` by default: what a spare compiles before its
@@ -484,7 +486,9 @@ without file capabilities, so `setpriv`, started by a non-root host, holds what 
 also needs util-linux's `setpriv` and a range of unused ids. Startup refuses and names what is missing; the
 `uid-capabilities` refusal carries `CapEff` and `CapAmb`. The rest of this paragraph is proposed.
 `uidBase` is the first of `maxProcesses` + 1 ids, each a slot's uid and gid and the last the helper's (section 8);
-without `"uid"` it is a `TypeError`, and with it a value that is not a whole number from 1 a `RangeError`. Missing is a
+without `"uid"` it is a `TypeError`, and with it a value that is not a whole number from 1 a `RangeError`. Under
+`"uid"` `maxProcesses` is at least 2, so the range holds at least 3 ids; 1 is a `RangeError` (ruled, Nathan,
+2026-12-23, issue #857; section 1). Missing is a
 capability not in `CapEff` (or, for a host that is not uid 0, not in `CapAmb`), `setpriv` at either path, an option it does
 not know, an id outside `uid_map` or `gid_map`, one that is the host's own uid or gid in any of its four fields or one
 of its supplementary groups (`uid-range`, before the helper starts; the process scan stays behind it), one that

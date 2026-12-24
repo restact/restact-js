@@ -4,7 +4,7 @@
 // the uid preset the id range and the argv that runs a command as one slot's uid.
 import { lstatSync } from "node:fs";
 import { bwrapArgv, INSIDE, STATUS_FD, type SystemLayout } from "../../process/bubblewrap.ts";
-import type { CheckedProcessOptions } from "../../process/options.ts";
+import { type CheckedProcessOptions, UID_MIN_PROCESSES } from "../../process/options.ts";
 import {
   MAX_PROCESSES,
   SETPRIV,
@@ -103,9 +103,11 @@ function chooseSetpriv(lstat: (path: string) => unknown): {
 }
 
 function slotCount(n: number | undefined): number {
-  if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > MAX_PROCESSES) {
+  if (typeof n !== "number" || !Number.isInteger(n) || n < UID_MIN_PROCESSES || n > MAX_PROCESSES) {
     throw new TypeError(
-      "restact: the uid preset needs maxProcesses, a whole number from 1 to " +
+      "restact: the uid preset needs maxProcesses, a whole number from " +
+        String(UID_MIN_PROCESSES) +
+        " to " +
         String(MAX_PROCESSES),
     );
   }

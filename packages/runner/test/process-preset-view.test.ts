@@ -86,8 +86,12 @@ async function inSandbox(look: Record<string, unknown>, env?: NodeJS.ProcessEnv)
   delete process.env.NODE_V8_COVERAGE;
   const running = runArgv(argv, { marker, ...(env && { env }) });
   if (coverage !== undefined) process.env.NODE_V8_COVERAGE = coverage;
-  const r = await running;
-  // No message may carry a detail of the host (8.W01): the look's argv holds its address, and pids are the host's.
+  // No message may carry a detail of the host (8.W01): the look's argv holds its address, and pids are the host's. The
+  // error of a failed spawn holds the argv.
+  const r = await running.catch((e: NodeJS.ErrnoException) => {
+    if (look.mode !== "look") throw e;
+    return assert.fail(`bubblewrap did not start (${e.code ?? "no code"})`);
+  });
   const stderr = look.mode === "look" ? "(stderr withheld, it can name the host)" : r.stderr;
   assert.ok(!r.timedOut, `timed out: ${stderr}`);
   assert.ok(r.code === 0, `the command ended ${r.code}: ${stderr}`);
@@ -239,7 +243,7 @@ test("8.W02 bubblewrap: the file system is read-only, and /dev/shm does not outl
 
 // ---- a real pool at the least task limit ----------------------------------------------------------------------------
 
-// One JS verb, one wasm verb and the 2 MiB compile under taskLimit 16, the least a preset takes (#506), with one child.
+// One JS verb, one wasm verb and the 2 MiB compile under taskLimit 16, the least a preset takes (#506).
 async function atSixteenTasks(options: Record<string, unknown>): Promise<void> {
   const big = await buildBigComponent();
   const { createProcessPool } = await import("../src/node/process/pool.ts");
@@ -415,6 +419,11 @@ test("8.K01 uid: a slot reads another's /dev/shm file, SysV segment and the host
       const gone = await lookFrom(0, helper.pid, { mode: "remove", name, hostUid });
       assert.equal(gone.shm, "ENOENT");
       assert.equal(gone.owned, 0, "slot 0's segments are removed");
+    } catch (e) {
+      // As below, a failure here does not replace the test's first error.
+      const why = `the cleanup failed: ${String(e)}`;
+      if (passed) assert.fail(why);
+      console.error(why);
     } finally {
       loopback?.server.close();
       const closed = await helper.close().catch((e: unknown) => ({ thrown: String(e) }));
@@ -432,6 +441,7 @@ test("8.K02 a uid pool at taskLimit 16 runs a JS verb, a wasm verb and a 2 MiB c
   skip: UID,
   timeout: 240_000,
 }, async () => {
-  // Two slots for the one child: the startup proof runs two growers at once, and each claims a slot (#857).
+  // Two slots: the startup proof runs two growers at once, and each claims a slot (#857). A spare child may run beside
+  // the job's, under a uid and a task limit of its own.
   await atSixteenTasks({ launcher: "uid", uidBase: needUid(), maxProcesses: 2 });
 });

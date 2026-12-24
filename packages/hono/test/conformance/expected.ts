@@ -57,6 +57,12 @@ export const EXPECTED: Expected[] = [
   noKind("AUTHZ/OWNER-01", 201),
   noVerb("AUTHZ/ANON-401", 401),
   noVerb("AUTHZ/OTHER-403", 403),
+  noKind("AUTHZ/BORN-PRIVATE", 201),
+  // AUTHZ/EXEC-STRICT is not listed because it passes, but only by accident: it wants a 400 for a bad `exec` and gets
+  // the one for the missing `kind`. It tests nothing until the pin moves (#761), so check it then.
+  // packages/core/test/verbPrivateDefault.test.ts covers the rule.
+  noKind("AUTHZ/EXEC-PUBLIC", 201),
+  noKind("AUTHZ/KEEP-ON-REPLACE", 201),
   noKind("DISCOVERY/FILTERED", 201),
   noKind("DISCOVERY/EXEC-ONLY", 201),
   noKind("DISCOVERY/HIDDEN-INVOKE-403", 201),
@@ -64,12 +70,12 @@ export const EXPECTED: Expected[] = [
 
 // PASS lines of the pinned run: a pass that becomes a SKIP or disappears shows as fewer, so the count moves with the
 // list.
-export const EXPECTED_PASSES = 127;
+export const EXPECTED_PASSES = 128;
 
 // SKIP lines of the pinned run: a check that starts or stops being skipped (a feature newly advertised, a fixture gone)
 // moves the count. A pin bump (ADR 0008) updates it in the same PR. The strict-binding skips are listed in its
 // 2026-12-05 amendment.
-export const EXPECTED_SKIPS = 74;
+export const EXPECTED_SKIPS = 70;
 
 // The harness runs strict binding (harness.ts), which advertises object-binding and ancestor-creation-guard.
 export const REQUIRED_FEATURES: string[] = [

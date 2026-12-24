@@ -648,6 +648,16 @@ pin or reach a release: [`conformancePinGuard.test.ts`](../../packages/hono/test
 `pnpm test` runs, fails while one is listed and `RESTACT_CONFORMANCE_TAG` is not `v0.1.0-rc.1`, the packages are not at
 `0.0.0`, or one of them is not private.
 
+Amendment line, 2026-12-24 (#897): the pin is unchanged at `v0.1.0-rc.1`. The core advertises `verb-private-default`, so
+four checks of the first pass that were skipped now run. `AUTHZ/BORN-PRIVATE`, `AUTHZ/EXEC-PUBLIC` and
+`AUTHZ/KEEP-ON-REPLACE` upload without `kind` and get the `400` that names it. Nathan Byrd ruled on 2026-12-24 that they
+join the nine above as expected FAILs, each with its exact cause, until
+[#761](https://github.com/restact/restact-js/issues/761) moves the pin. `AUTHZ/EXEC-STRICT` passes, but only because the
+missing `kind` is also a `400`, so it does not test `exec` until then;
+[`verbPrivateDefault.test.ts`](../../packages/core/test/verbPrivateDefault.test.ts) does. The first pass is 128 PASS, 14
+FAIL, 1 WARN and 70 SKIP; `EXPECTED_PASSES` is 128 and `EXPECTED_SKIPS` is 70. The lines in `pinned-run.txt` are the ones
+the CI run of the change printed. The second and third passes are unchanged.
+
 ## Amendment, 2026-12-15: composition under Deno and Bun (#614)
 
 Nathan Byrd's ruling on [#614](https://github.com/restact/restact-js/issues/614) lists composition on the pool over

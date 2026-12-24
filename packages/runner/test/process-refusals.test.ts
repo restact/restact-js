@@ -194,7 +194,7 @@ const CHOOSE_BY_HOST = "; `docs/process-executor.md#choose-by-host` lists what r
 const UID_INIT_FIX = "use the uid preset with an init (`--init`, `initProcessEnabled`)";
 // The package, paths and commands are the ones CI's presets-2404 job runs before the bubblewrap tests pass.
 const PROFILE_FIX =
-  "load Ubuntu's `bwrap-userns-restrict` profile (install the `apparmor-profiles` package, then, as root, " +
+  "on the host itself, not in a container, load Ubuntu's `bwrap-userns-restrict` profile (install the `apparmor-profiles` package from noble-updates, then, as root, " +
   "`install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap-userns-restrict` " +
   "and `apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict`), or " +
   UID_INIT_FIX +
@@ -1084,7 +1084,7 @@ describe("6b.O01 the ten codes of slice 6b sit at their places, with one golden 
   // Negative: advice that weakens containment or names the machine-wide switch must not appear in any new text.
   test("no new text names unconfined or AppArmor's sysctl, and only the 24.04 AppArmor line a profile", () => {
     const WEAKENS =
-      /unconfined|apparmor_restrict_unprivileged_userns|sysctl|aa-disable|aa-complain/i;
+      /unconfined|apparmor_restrict_unprivileged_userns|sysctl|aa-disable|aa-complain|aa-teardown|systemctl/i;
     for (const [code] of PLACE) {
       for (const text of [textOf(code), (golden[code] as Golden).text]) {
         assert.doesNotMatch(text, WEAKENS, code);

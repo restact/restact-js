@@ -333,7 +333,7 @@ const CHOOSE_BY_HOST = "; `" + DOCS_PAGE + "#choose-by-host` lists what runs on 
 const UID_INIT_FIX = "use the uid preset with an init (`--init`, `initProcessEnabled`)";
 // The package, paths and commands are the ones CI's presets-2404 job runs; no other profile is advised.
 const PROFILE_FIX =
-  "load Ubuntu's `bwrap-userns-restrict` profile (install the `apparmor-profiles` package, then, as root, " +
+  "on the host itself, not in a container, load Ubuntu's `bwrap-userns-restrict` profile (install the `apparmor-profiles` package from noble-updates, then, as root, " +
   "`install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap-userns-restrict` " +
   "and `apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict`), or " +
   UID_INIT_FIX +

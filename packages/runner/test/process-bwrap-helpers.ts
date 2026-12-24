@@ -175,13 +175,16 @@ export type Ran = {
 // ends as follows: SIGKILL to the init by start time (its pid is the status stream's child-pid, its start time read when
 // the pid first appears), SIGKILL to the group, then a wait of at most 1 s for each process that carried the marker, by
 // start time. What is still there is signalled by pid after its start time is read again, and is reported in left.
-export async function runArgv(argv: readonly string[], o: { marker?: string } = {}): Promise<Ran> {
+export async function runArgv(
+  argv: readonly string[],
+  o: { marker?: string; env?: NodeJS.ProcessEnv } = {},
+): Promise<Ran> {
   const [cmd, ...args] = argv;
   assert.ok(cmd, "an argv");
   const cap = 65_536;
   const child = spawn(cmd, args, {
     cwd: "/",
-    env: {},
+    env: o.env ?? {},
     detached: true,
     stdio: ["ignore", "pipe", "pipe", "ignore", "pipe"],
     shell: false,

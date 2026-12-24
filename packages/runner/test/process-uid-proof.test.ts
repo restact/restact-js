@@ -155,6 +155,7 @@ const startRealHelper = async (base: number): Promise<Helper> => {
     root: host.root,
     range: { uidBase: base, slots: SLOTS },
     id: randomBytes(16).toString("hex"),
+    setpriv: "/usr/bin/setpriv",
   });
   assert.ok(!("code" in h), "the helper starts: " + show(h));
   if ("code" in h) throw new Error("unreachable");

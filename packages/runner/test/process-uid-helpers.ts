@@ -270,6 +270,7 @@ export async function inRange(body: (c: Ctx) => Promise<void>): Promise<void> {
       root: host.root,
       range: { uidBase: base, slots: SLOTS },
       id: randomBytes(16).toString("hex"),
+      setpriv: "/usr/bin/setpriv",
     });
     assert.ok(!("code" in helper), "the helper starts: " + show(helper));
     const h = helper;

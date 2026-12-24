@@ -24,6 +24,8 @@ import {
   parseHelperLine,
   parseIdFile,
   SETPRIV,
+  SETPRIV_BIN,
+  type SetprivPath,
 } from "../../process/uid.ts";
 import {
   type BinaryIo,
@@ -126,7 +128,7 @@ export function readUidStatics(
 
 /**
  * The path, then each directory above it up to "/", by lstat alone: a link is read as a link and never followed. The
- * path argument is a test seam, never an option. A failed lstat ends the read there.
+ * proof passes the preset's chosen path; no option reaches it. A failed lstat ends the read there.
  */
 export function readSetprivChain(
   io: Pick<UidIo, "lstat"> = realUidIo(),
@@ -135,16 +137,23 @@ export function readSetprivChain(
   return readLinks(io.lstat, path, path, true);
 }
 
-/** The kind of /usr/bin/setpriv, read as the bubblewrap binary's is, less its set-uid refusal. */
+/** The kind of setpriv, read as the bubblewrap binary's is, less its set-uid refusal. */
 export function readSetprivBinary(
-  io: BinaryIo = { path: SETPRIV, stat: statSync, access: accessSync },
+  io: BinaryIo = setprivBinaryIo(SETPRIV),
 ): Reading<"executable" | "not-regular" | "not-executable"> {
   return readBinaryKind(io);
 }
 
+/** readSetprivBinary's real reading of the chosen path. */
+export const setprivBinaryIo = (path: SetprivPath): BinaryIo => ({
+  path,
+  stat: statSync,
+  access: accessSync,
+});
+
 /**
  * Runs the argv (setpriv's options with --version, so setpriv checks them and exits before any id changes) once.
- * Exit 0 gives the version; any other end is setpriv-options. Never rejects, except for an argv that is not SETPRIV,
+ * Exit 0 gives the version; any other end is setpriv-options. Never rejects, except for an argv that is not SETPRIV or SETPRIV_BIN,
  * options that start with "--" (none of them a bare "--") and a final "--version" (a TypeError).
  */
 export async function probeSetpriv(
@@ -154,16 +163,17 @@ export async function probeSetpriv(
   // The probe runs with the host's four capabilities. Setpriv runs the command after its options, so an argv that ends in
   // anything but --version, or holds a word that is not an option, would run that command with the ids the options set.
   const last = argv.length - 1;
+  const program = argv[0];
   if (
-    argv[0] !== SETPRIV ||
+    (program !== SETPRIV && program !== SETPRIV_BIN) ||
     argv[last] !== "--version" ||
     !argv.slice(1, last).every((a) => a.startsWith("--") && a !== "--")
   ) {
     throw new TypeError(
-      "restact: the setpriv argv is SETPRIV, options that start with --, and --version",
+      "restact: the setpriv argv is SETPRIV or SETPRIV_BIN, options that start with --, and --version",
     );
   }
-  return probeRun(argv, SETPRIV, "setpriv-options", io);
+  return probeRun(argv, program, "setpriv-options", io);
 }
 
 // ---- the helper --------------------------------------------------------------------------------------------------
@@ -214,6 +224,8 @@ export type StartHelperOptions = Readonly<{
   root: string;
   range: { uidBase: number; slots: number };
   id: string;
+  /** The preset's chosen setpriv. */
+  setpriv: SetprivPath;
   helloMs?: number;
   /** The wait for one reply, and the base of the close's bound (CLOSE_SLOT_MS more for each slot), in ms. */
   replyMs?: number;
@@ -431,7 +443,7 @@ function helperCommand(o: StartHelperOptions, spare: number): readonly string[] 
   const entry = join(o.root, CODE, "node", "process", "helper" + EXT);
   const pure = join(o.root, CODE, "process", "uid" + EXT);
   return [
-    ...helperArgv(spare),
+    ...helperArgv(spare, o.setpriv),
     o.node,
     "--permission",
     "--allow-fs-read=" + entry,

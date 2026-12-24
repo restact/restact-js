@@ -29,6 +29,8 @@ points were ruled by Nathan, 2026-12-15, issue #247: `launcher` is the only opt-
 (section 7); and the startup proof's helper close has one bound (work #674, section 8). A third was ruled the same day
 on issue #671: a host that is not uid 0 is allowed if it holds the four capabilities in its effective set and in its
 ambient set, the ambient form is the supported one, and the file-capability form is refused at startup (section 7).
+The uid preset runs `/bin/setpriv` where `/usr/bin/setpriv` does not exist, as on Alpine, ruled by Nathan, 2026-12-23,
+issue #858 (section 7).
 What setpriv's loader and libraries, and the shell's utilities, leave open is issue #635 (section 4). The
 other details of the uid preset stay proposed (Proposals). The slice's measured runs of 2026-12-06 and its CI job are
 under Evidence.
@@ -467,6 +469,13 @@ In the uid preset a child runs as the uid of its slot, on the host's own paths, 
 /usr/bin/setpriv --reuid=<uid> --regid=<uid> --clear-groups --no-new-privs --bounding-set=-all --inh-caps=-all
 ```
 
+The program is `/usr/bin/setpriv`. Only where that path does not exist (`lstat` answers `ENOENT`), as on Alpine, is it
+`/bin/setpriv` (ruling, Nathan, 2026-12-23, issue #858). Any other state of `/usr/bin/setpriv` is judged as before, so
+that spoiling it does not pick another program. The pool makes this choice once at its start, from no option or caller
+input, and the checks, the option probe, the helper and every slot start use that one path. With `/bin/setpriv` in use,
+`/usr` and `/usr/bin` are not judged, so who can write `/usr/bin` can remove setpriv there and the pool starts on root's
+`/bin/setpriv`, which gives no choice of program; the libraries it loads are issue #635.
+
 It needs a host that holds `CAP_SETUID`, `CAP_SETGID`, `CAP_KILL` and `CAP_SETPCAP` in its effective set and, where it
 is not uid 0, in its ambient set as well (ruling, Nathan, 2026-12-15, issue #671: a non-root host is allowed, the
 ambient form is the supported one, and startup requires the ambient set). The reason is the kernel's rule
@@ -476,7 +485,7 @@ also needs util-linux's `setpriv` and a range of unused ids. Startup refuses and
 `uid-capabilities` refusal carries `CapEff` and `CapAmb`. The rest of this paragraph is proposed.
 `uidBase` is the first of `maxProcesses` + 1 ids, each a slot's uid and gid and the last the helper's (section 8);
 without `"uid"` it is a `TypeError`, and with it a value that is not a whole number from 1 a `RangeError`. Missing is a
-capability not in `CapEff` (or, for a host that is not uid 0, not in `CapAmb`), `/usr/bin/setpriv`, an option it does
+capability not in `CapEff` (or, for a host that is not uid 0, not in `CapAmb`), `setpriv` at either path, an option it does
 not know, an id outside `uid_map` or `gid_map`, one that is the host's own uid or gid in any of its four fields or one
 of its supplementary groups (`uid-range`, before the helper starts; the process scan stays behind it), one that
 `/etc/passwd`, `/etc/group` or a range in `/etc/subuid` or `/etc/subgid` names, or one that a process has, a zombie
@@ -487,11 +496,12 @@ identical or disjoint and own no files, which is not detected, and give a `uidBa
 container on a kernel without user namespaces (section 5). A slot's id is used again once its child's end is known
 (section 8).
 
-Startup also refuses (`setpriv-writable`) where `/usr/bin/setpriv`, `/usr/bin`, `/usr` or `/` is a symbolic link, is
-owned by a uid other than root (an overflow uid included), or has a group or other write bit, and then does not run the
-option probe, the first run of setpriv: the host runs /usr/bin/setpriv with CAP_SETUID, CAP_SETGID, CAP_KILL and
-CAP_SETPCAP for every slot start and for the helper, and a slot that could write it, or replace a directory above it,
-would run its own program as the host (ruling, Nathan, 2026-12-13, issue #558; the code and its text, 2026-12-14). The
+Startup also refuses (`setpriv-writable`) where the chosen `setpriv` or a directory above it (`/usr/bin`, `/usr` and
+`/`, or `/bin` and `/`) is a symbolic link (a dangling one at `setpriv`'s path included; one that cannot be resolved is
+`host-file-unreadable`), is owned by a uid other than root (an overflow uid included), or has a group or other write
+bit, and then does not run the option probe, the first run of setpriv: the host runs it with CAP_SETUID, CAP_SETGID,
+CAP_KILL and CAP_SETPCAP for every slot start and for the helper, and a slot that could write it, or replace a directory
+above it, would run its own program as the host (ruling, Nathan, 2026-12-13, issue #558; the code and its text, 2026-12-14). The
 check reads each path with `lstat` and follows no link. Only root can change an owner or a mode, so a change after
 startup is the operator's and is not seen. It runs with `uncontained: true` too, as every need of the preset does. Node
 and the package are not judged this way (section 4), and setpriv's loader and libraries, which run as the host with it,

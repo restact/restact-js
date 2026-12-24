@@ -125,8 +125,8 @@ The sandbox has no timers and no `fetch`, so nothing asynchronous arrives from o
 work within it.
 
 A rejected promise fails the call as the same throw would (see [Errors](#errors)). The call's buffered writes are
-discarded, those made before an `await` included. A `setAtIf`, or an action's write to another object, that already
-succeeded stays, as [described below](#obj-the-bound-object-and-others). Also:
+discarded, those made before an `await` included. A `setAtIf`, or a write to another object by an action that is
+not an HTTP verb, stays once it has succeeded, as [described below](#obj-the-bound-object-and-others). Also:
 
 - A rejection nobody handles fails the call even when `invoke` returns a value, and so does a `queueMicrotask` callback
   that throws. This is this package's behavior; the contract does not say it yet
@@ -383,8 +383,8 @@ already [call a verb over MCP](agents.md) without the verb itself needing to cal
 The [pinned QuickJS runner](../packages/runner/vendor/js_runner.json) provides the ECMAScript standard built-ins,
 `eval` and `new Function` included, and the bindings above. `Atomics` is missing, though the contract calls for it
 ([restactd#2470](https://github.com/restact/restactd/issues/2470)). It also has these globals, which are not
-in the contract: `console.log`, `atob`, `btoa`, `performance`, `queueMicrotask`, `DOMException` and `InternalError`. A portable script tests for one with `typeof`
-before it uses it, as in `if (typeof console !== "undefined") console.log("played");`. A `queueMicrotask` callback runs
+in the contract: `console.log`, `atob`, `btoa`, `performance`, `queueMicrotask`, `DOMException` and `InternalError`.
+A portable script tests for one with `typeof` before it uses it, as in `if (typeof console !== "undefined") console.log("played");`. A `queueMicrotask` callback runs
 inside the call (see [The entry point](#the-entry-point)). There’s no module loader, so `import`, `export` and
 `require` won’t work. The sandbox has no `fetch`, timers, `process`, `Buffer`, `TextEncoder`, `TextDecoder`, `URL` or
 `crypto`. Avoid naming a top-level variable after a host global you need to use.

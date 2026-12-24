@@ -559,6 +559,44 @@ const copies = (image: string): string =>
 const guard = (image: string): string =>
   `/bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ${image} || exit 1`;
 
+// The lines under a key of the given indent, comments left out: each "name: value" at that indent, with any deeper line
+// kept in its value, so a folded scalar or a nested map cannot hide from a comparison. A run block is left to Step.run.
+function keysAt(text: string, indent: number): [string, string][] {
+  const found: [string, string][] = [];
+  for (const line of text.split("\n")) {
+    if (line.trim() === "" || line.trim().startsWith("#")) continue;
+    const key = new RegExp(`^ {${indent}}([^ ][^:]*):(.*)$`).exec(line);
+    const last = found.at(-1);
+    if (key) found.push([key[1] ?? "", (key[2] ?? "").trim()]);
+    else {
+      assert.ok(last && line.startsWith(" ".repeat(indent + 1)), `not a key: ${line}`);
+      if (last[1] !== "|") last[1] = `${last[1]}\n${line.trim()}`.trim();
+    }
+  }
+  return found;
+}
+
+// A step's keys and values, apart from the name: a key that is not listed, such as env or continue-on-error, fails.
+function stepIs(step: Step | undefined, want: Record<string, string>): void {
+  assert.ok(step);
+  const got = keysAt(`        ${step.text}`, 8);
+  assert.equal(got[0]?.[0], "name", step.text);
+  assert.deepEqual(got.slice(1).sort(), Object.entries(want).sort(), step.text);
+}
+
+// The names an env at this indent defines; an env written any other way, or twice, fails.
+function envNames(text: string, indent: number): string[] {
+  const at = " ".repeat(indent);
+  const all = [...text.matchAll(new RegExp(`^${at}["']?env["']? *:.*$`, "gm"))];
+  assert.deepEqual(
+    all.map((m) => m[0]),
+    [`${at}env:`],
+  );
+  const rest = text.slice((all[0]?.index ?? 0) + indent + "env:\n".length);
+  const end = new RegExp(`^ {0,${indent}}[^ #\n]`, "m").exec(rest)?.index;
+  return keysAt(rest.slice(0, end), indent + 2).map(([name]) => name);
+}
+
 // The step holds the approved line, word for word, then the check of that line's own output and nothing else, under its
 // own limit, and runs whatever an earlier line did. The whole text is compared: anything added before or after the block,
 // or another status or line name in the check, would let a failed line pass.
@@ -645,7 +683,6 @@ test("8.C02 every new step is an approved line behind the guard, in order", () =
   approved(a3, A3, "A3", 40, job);
   approved(a4, A4_2404, "A4-24.04", 8, job);
   assert.match(job, /N=\$\(command -v node\).*GITHUB_ENV/, "the user lines' Node");
-  for (const s of [a1, a2]) assert.match(s?.text ?? "", /working-directory: packages\/runner$/m);
 
   const uidJob = jobOf(yml, "uid");
   const uidSteps = stepsOf(uidJob);
@@ -665,11 +702,43 @@ test("8.C02 every new step is an approved line behind the guard, in order", () =
   approved(u6, A6, "A6", 8, uidJob);
   approved(u7, A7, "A7", 10, uidJob);
 
-  // A root line runs from the root-owned copies, with their Node.
-  for (const s of [a3, a4, u4, u7]) {
-    assert.match(s?.text ?? "", /working-directory: \/restact-ci\/work\/packages\/runner$/m);
-    assert.match(s?.text ?? "", /^ +N: \/restact-ci\/node\/bin\/node$/m);
-  }
+  // The shell, env and other keys of each step decide how its line runs, so they are compared whole. A root line runs
+  // from the root-owned copies, with their Node.
+  const root = {
+    "working-directory": "/restact-ci/work/packages/runner",
+    env: "N: /restact-ci/node/bin/node",
+  };
+  const runner = { "working-directory": "packages/runner" };
+  const line = (minutes: number, more: Record<string, string> = {}) => ({
+    "timeout-minutes": String(minutes),
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the workflow's own expression
+    if: "${{ !cancelled() && steps.copies.outcome == 'success' }}",
+    shell: "bash {0}",
+    run: "|",
+    ...more,
+  });
+  // The setup step keeps the default shell, so nothing may change the default.
+  const copy = (image: string) => ({ id: "copies", "timeout-minutes": "5", run: copies(image) });
+  stepIs(s1, copy("ubuntu-24.04"));
+  stepIs(a1, line(8, runner));
+  stepIs(a2, line(22, runner));
+  stepIs(a3, line(40, root));
+  stepIs(a4, line(8, root));
+  stepIs(uidCopies[0], copy("ubuntu-26.04"));
+  stepIs(u4, line(8, root));
+  stepIs(u5, line(8, runner));
+  stepIs(u6, line(8));
+  stepIs(u7, line(10, root));
+  assert.doesNotMatch(yml, /^(?: {4})?["']?defaults["']? *:/m);
+  assert.deepEqual(envNames(yml, 0), [
+    "RESTACT_CONFORMANCE_TAG",
+    "RESTACT_CONFORMANCE_ASSET",
+    "RESTACT_CONFORMANCE_SHA256",
+    "SHELLCHECK_VERSION",
+    "SHELLCHECK_SHA256",
+  ]);
+  assert.deepEqual(envNames(job, 4), ["T", "K", "W"]);
+  assert.deepEqual(envNames(uidJob, 4), ["T", "IMG", "K", "W"]);
 
   // The setup script: the guard first, then what the uid job did, and nothing more.
   const script = source("ci-uid-copies.sh")

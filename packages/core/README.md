@@ -2052,6 +2052,7 @@ These answer before the body is read, in this order:
 | anonymous, on a server with authentication           | `401` `unauthorized`                     |
 | a delegated credential (an `act` claim)              | `403` `delegation-bound`                 |
 | a path outside [`Restact-Write-Scope`](#write-scope) | `403` `forbidden`                        |
+| a query parameter, `input` included                  | `400` `invalid-input`                    |
 
 `Allow` is `POST, OPTIONS`, or `OPTIONS` alone on a read-only object store.
 
@@ -2059,15 +2060,19 @@ A body over `maxObjectBytes` is then `413` `payload-too-large`, and a body that 
 `invalid-input`. After that the write is judged as a `PUT` of the object is, so it can answer `403`, `404`, `412`,
 `413` `object-too-large`, `409` (`ancestor-claim`, or `conflict` after three lost races), `429` `quota`, `503` or `504`.
 
-`seal` takes no query parameter, `input` included. A request that carries one is `400` `invalid-input`, with a detail and
-an `errors` entry that name the parameter. That refusal comes last, just before the value would go to the backend, so a
-caller who may not write the object gets the answer it would get without the parameter.
+`seal` takes no query parameter. The `400` for one names it in the detail, cut at 64 characters, and in an `errors`
+entry. It is decided without looking at the reference, so a caller who may not read the reference gets the same
+answer whether or not it exists.
 
 No problem detail repeats the value, a member name from the body or a query parameter's value.
 
-The value goes to the backend and nowhere else: not to a log, the request ledger or a verb. No verb can call `seal`. A
-composed call is `not-found` (`403` `not-declared` first, when the edge is undeclared), `core.invoke` answers `404`,
-the MCP facet neither lists nor calls it, and a verb's `shape` does not list it.
+The value goes to the backend and nowhere else: not to a log, the request ledger or a verb. Only its own HTTP request
+calls `seal`. On a mount path a composed call, an MCP `call_function` or `call_action` and `core.invoke` are `403`
+`forbidden` with the detail `seal is called only by its own HTTP request, never by a verb or a tool call`, for every
+caller. Off a mount path they are `404` `not-found`. A composed call that [composition](#composition) refuses first
+keeps its code: `403` `not-declared` for an undeclared edge, and on a mount path `403` `forbidden-side-effect` when a
+function or an HTTP verb composes it or the edge is declared `function`. MCP `list_verbs` and a verb's `shape` do not
+list `seal`.
 
 A secret sent to any other verb name, `:seals` for example, reaches that verb. A secret in the query string is refused,
 but a proxy in front of the server may already have logged the URL.
@@ -2096,7 +2101,7 @@ While `secrets` is set, the name `seal` belongs to the server at every path, mou
 
 - Every deployment of a verb named `seal` is `403` `forbidden`: `POST /act/modules`, `PUT …:seal/code` and, for a stored
   one, `PUT …:seal/policy`. A native verb named `seal` makes `createCore` throw a `TypeError`.
-- Off a mount path `:seal` is `404`.
+- Off a mount path `:seal` is `404`. On a mount path only [its own HTTP request](#the-seal-verb) calls it.
 - A verb named `seal` stored before the mount existed never runs, is not listed, and its `code`, `meta` and `policy`
   are `404`. Its owner removes it with `DELETE <base>/act/<route>:seal/code`. The core warns once, at the first
   discovery request that finds one, naming up to five routes.
@@ -3210,7 +3215,8 @@ nothing else needs a check. See [ADR 0035](../../docs/decisions/0035-write-scope
 ### Invoking from host code
 
 `core.invoke(route, input, { principal, onLog? })` runs a verb for host code (`a/b:v` or `:v`, never decoded) through
-the same path, so it refuses exactly as HTTP does for that principal. It returns
+the same path, so it refuses exactly as HTTP does for that principal, except for [`seal`](#the-seal-verb), which it
+cannot call. It returns
 `{ ok: true, output, contentType, status? }` (`status` for an HTTP verb) or
 `{ ok: false, status, code, detail?, failure? }`. `failure` is the
 [`restact_failure`](#when-a-verb-fails-while-it-runs) object, present only when `principal` may replace the failed
@@ -3309,7 +3315,7 @@ caller's share (the anonymous bucket for a request with no credential), until it
 `get_object` too, which HTTP serves.
 
 The facet neither lists nor calls the [`seal`](#the-seal-verb) verb of a secrets mount: `list_verbs` has no entry for
-it, and a call of a `:seal` route is a `404` `not-found` tool error.
+it, and a call of a `:seal` route is a tool error, `403` `forbidden` on a mount path and `404` `not-found` off it.
 
 The six tools are the same for every caller:
 

@@ -51,7 +51,13 @@ test("6c.N19 pure: the helper's import closure is exactly the files its argv let
     startTime: () => undefined,
   };
   const r = await startHelper(
-    { node: "/usr/bin/node", root: PKG, range: { uidBase: 2000, slots: 2 }, id: "n19" },
+    {
+      node: "/usr/bin/node",
+      root: PKG,
+      range: { uidBase: 2000, slots: 2 },
+      id: "n19",
+      setpriv: "/usr/bin/setpriv",
+    },
     io as never,
   );
   assert.equal(argvs.length, 1, "the intercept fired: the real builder's argv was captured");

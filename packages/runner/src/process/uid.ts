@@ -7,6 +7,9 @@ import type { IdRange, Mount, Status } from "./procfs.ts";
 import type { Refusal } from "./refusals.ts";
 
 export const SETPRIV = "/usr/bin/setpriv";
+// Alpine's path. launcherFor chooses it only where SETPRIV does not exist.
+export const SETPRIV_BIN = "/bin/setpriv";
+export type SetprivPath = typeof SETPRIV | typeof SETPRIV_BIN;
 // CAP_KILL (5), CAP_SETGID (6), CAP_SETUID (7) and CAP_SETPCAP (8): 0x20 + 0x40 + 0x80 + 0x100.
 export const UID_CAPS = 0x1e0n;
 // The helper keeps CAP_SETUID and nothing else.
@@ -29,10 +32,15 @@ function checkUid(uid: unknown): number {
 }
 
 // Setpriv's options only: the caller appends the command, with no "--" (setpriv's option string is "+dhV").
-function idOptions(uid: number, bounding: string, extra: readonly string[]): readonly string[] {
+function idOptions(
+  program: SetprivPath,
+  uid: number,
+  bounding: string,
+  extra: readonly string[],
+): readonly string[] {
   const id = String(checkUid(uid));
   return Object.freeze([
-    SETPRIV,
+    program,
     "--reuid=" + id,
     "--regid=" + id,
     "--clear-groups",
@@ -43,17 +51,17 @@ function idOptions(uid: number, bounding: string, extra: readonly string[]): rea
   ]);
 }
 
-export function slotArgv(uid: number): readonly string[] {
-  return idOptions(uid, "-all", []);
+export function slotArgv(uid: number, program: SetprivPath = SETPRIV): readonly string[] {
+  return idOptions(program, uid, "-all", []);
 }
 
-export function helperArgv(spare: number): readonly string[] {
-  return idOptions(spare, "-all,+setuid", ["--ambient-caps=-all,+setuid"]);
+export function helperArgv(spare: number, program: SetprivPath = SETPRIV): readonly string[] {
+  return idOptions(program, spare, "-all,+setuid", ["--ambient-caps=-all,+setuid"]);
 }
 
 // The helper's options and --version: setpriv checks the options and exits before any id changes.
-export function setprivProbeArgv(spare: number): readonly string[] {
-  return Object.freeze([...helperArgv(spare), "--version"]);
+export function setprivProbeArgv(spare: number, program: SetprivPath = SETPRIV): readonly string[] {
+  return Object.freeze([...helperArgv(spare, program), "--version"]);
 }
 
 // ---- account files ------------------------------------------------------------------------------------------------
@@ -285,11 +293,17 @@ const S_IFMT = 0o170000;
 const S_IFDIR = 0o040000;
 const S_IFLNK = 0o120000;
 
+// A link at setpriv's own path is judged even where the path is not one to run, so a dangling one is named as a link.
+export const isSetprivLink = (chain: readonly ChainLink[]): boolean =>
+  chain[0] !== undefined && (chain[0].mode & S_IFMT) === S_IFLNK;
+
 // The host runs setpriv with its four capabilities for every start, so a slot that could replace it or a directory above
 // it would run its own code as any uid: each link must be no symbolic link (a link's target is not judged), owned by
 // uid 0 alone (an overflow owner is not root), and have no group or other write bit. The chain is read as
 // judgeSlotWritable's is; the first fault ends the walk, and a chain that is not whole up to / throws.
 export function judgeSetprivChain(chain: readonly ChainLink[]): Refusal | undefined {
+  // The chain starts at the program that runs; the refusal's text names it.
+  const program = chain[0]?.path === SETPRIV_BIN ? { program: SETPRIV_BIN } : {};
   return judgeChain(chain, "the chain of setpriv", "link", (l) => {
     const type = l.mode & S_IFMT;
     if (type !== S_IFLNK && l.uid === 0 && (l.mode & 0o022) === 0) return undefined;
@@ -300,6 +314,7 @@ export function judgeSetprivChain(chain: readonly ChainLink[]): Refusal | undefi
         kind: type === S_IFLNK ? "link" : type === S_IFDIR ? "directory" : "file",
         owner: l.uid,
         mode: (l.mode & 0o7777).toString(8),
+        ...program,
       },
     };
   });

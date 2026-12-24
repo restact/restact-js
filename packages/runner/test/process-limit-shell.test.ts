@@ -2238,3 +2238,62 @@ for (const sh of SHELLS) {
     },
   );
 }
+
+// ---- #409: bash takes BASHOPTS from a wrapper's environment before the script's first line -----------------------------
+
+const BASH = ["/usr/bin/bash", "--posix"];
+const BASH_OPTS = {
+  ...OPTS,
+  skip: LINUX || (existsSync("/usr/bin/bash") ? false : "no /usr/bin/bash"),
+};
+
+// The reach test's lines from a clean environment and from one that carries the option.
+async function withBashopt(option: string, input: ShellInput, text = script()) {
+  const probe = spawnSync("/usr/bin/bash", ["--posix", "-c", "shopt -q " + option], {
+    env: { BASHOPTS: option },
+    timeout: 5_000,
+  });
+  assert.equal(probe.status, 0, "the premise: this bash takes the option from its environment");
+  const argv = argvWith(BASH, [], text, input);
+  const clean = await run(argv);
+  const under = await run(argv, { env: { BASHOPTS: option } });
+  for (const r of [clean, under]) {
+    assert.equal(r.timedOut, false);
+    assert.equal(r.code, 3, r.stderr);
+  }
+  return { clean: shellLines(clean.stderr), under: shellLines(under.stderr) };
+}
+
+test(
+  "#409 an inherited nocasematch does not hide a directory whose name differs from a listed one in case only",
+  BASH_OPTS,
+  async () => {
+    const t = makeTree();
+    const other = join(t.root, "Dist");
+    mkdirSync(other);
+    writeFileSync(join(other, "child.js"), "// fake\n", { mode: 0o644 });
+    const input = reachInput(t, { packageFiles: [...t.files, join(other, "child.js")] });
+    const { clean, under } = await withBashopt("nocasematch", input);
+    for (const d of [join(t.root, "dist"), other]) {
+      assert.ok(clean.includes("restact-limit/1 refuse path-writable path=" + d), clean.join("\n"));
+    }
+    assert.deepEqual(under, clean);
+  },
+);
+
+test(
+  "#409 an inherited failglob does not skip the secret files of a directory with no hidden entry",
+  BASH_OPTS,
+  async () => {
+    // The two secret roots are the test's own: a host's /run/secrets cannot be written here.
+    const secrets = scratchDir();
+    writeFileSync(join(secrets, "token"), "x", { mode: 0o600 });
+    const from = "for sr in /run/secrets /var/run/secrets; do";
+    assert.equal(script().split(from).length, 2, "the line that names the roots");
+    const text = script().replace(from, () => 'for sr in "' + secrets + '"; do');
+    const { clean, under } = await withBashopt("failglob", reachInput(makeTree()), text);
+    const line = "restact-limit/1 refuse secret-readable path=" + join(secrets, "token");
+    assert.ok(clean.includes(line), clean.join("\n"));
+    assert.deepEqual(under, clean);
+  },
+);

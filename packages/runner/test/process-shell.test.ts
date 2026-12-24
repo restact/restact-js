@@ -60,17 +60,20 @@ const INPUT: ShellInput = {
 };
 const ID = "0123456789abcdef0123456789abcdef";
 
-test("6a.L01 limit.sh carries only SC3045 on ulimit -d/-t/-c/-s/-u/-p and SC3067 on test -O, each with a reason", () => {
+test("6a.L01 limit.sh carries only SC3045 on ulimit -d/-t/-c/-s/-u/-p, SC3067 on test -O and SC3044 on its one shopt -u, each with a reason", () => {
   const lines = limitScript().split("\n");
   let seen = 0;
   for (const [i, line] of lines.entries()) {
     const m = /^\s*#\s*shellcheck\s+(.*)$/i.exec(line);
     if (m === null) continue;
     seen += 1;
-    const d = /^disable=(SC3045|SC3067)(?:\s+#\s*(\S.*))?$/.exec((m[1] ?? "").trim());
+    const d = /^disable=(SC3044|SC3045|SC3067)(?:\s+#\s*(\S.*))?$/.exec((m[1] ?? "").trim());
     assert.ok(
       d,
-      "line " + String(i + 1) + ": only one disable=SC3045 or disable=SC3067 is allowed: " + line,
+      "line " +
+        String(i + 1) +
+        ": only one disable of SC3044, SC3045 or SC3067 is allowed: " +
+        line,
     );
     const above = lines[i - 1] ?? "";
     const reasonAbove = /^\s*#\s*(?!shellcheck)\S{3,}/i.test(above);
@@ -86,6 +89,12 @@ test("6a.L01 limit.sh carries only SC3045 on ulimit -d/-t/-c/-s/-u/-p and SC3067
         next,
         /\bulimit\s+-[dtcsup]\b/,
         "line " + String(i + 1) + ": SC3045 is for ulimit -d, -t, -c, -s, -u or -p",
+      );
+    } else if (d[1] === "SC3044") {
+      assert.equal(
+        next,
+        "shopt -u failglob nocasematch 2>&- || :",
+        "line " + String(i + 1) + ": SC3044 is for the one shopt -u",
       );
     } else {
       assert.match(next, /\btest\s+-O\b/, "line " + String(i + 1) + ": SC3067 is for test -O");

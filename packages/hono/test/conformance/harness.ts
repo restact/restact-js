@@ -72,17 +72,18 @@ export type Server = {
 };
 
 // A copy of restactd's setup() at the pin (conformance/src/main.rs), in its order. `conf:slow` leaves out `fuel`, so
-// the wall limit is the only one in play (ADR 0008). Moves with a bump of the nightly pin.
+// the wall limit is the only one in play (ADR 0008), and every port names its `kind`, which has no default. Moves with a
+// bump of the nightly pin.
 const d = (q: string): Port => ({ q, source: "demo" });
 const w = (q: string): Port => ({ q, source: "wc" });
 export const PORTS: Port[] = [
-  d("conf:run&calls=conf:other&wall_ms=2000"),
-  d("conf:other"),
-  d("conf:loop&calls=conf:loop"),
+  d("conf:run&kind=action&calls=conf:other&wall_ms=2000"),
+  d("conf:other&kind=action"),
+  d("conf:loop&kind=action&calls=conf:loop"),
   w("conf:wc&kind=function"),
   w("conf:tmp&kind=function"),
   w("conf:htmlfn&kind=function&produces=text/html"),
-  d("conf:greet"),
+  d("conf:greet&kind=action"),
   w("conf/%7Bid%7D:item&kind=function"),
   d("conf/7:item&kind=function"),
   d("conf/1/%7Bid%7D:crossa&kind=function"),
@@ -90,11 +91,11 @@ export const PORTS: Port[] = [
   w("conf/%7Bid%7D/p:crossb&kind=function"),
   d("conf/1/%7Bid%7D:crossb&kind=function"),
   w("dp-default:carry&kind=function"),
-  d(":rootping"),
-  d("conf:slow&wall_ms=300"),
-  d("conf:fan&calls=conf:other"),
+  d(":rootping&kind=action"),
+  d("conf:slow&kind=action&wall_ms=300"),
+  d("conf:fan&kind=action&calls=conf:other"),
   ...Array.from({ length: 9 }, (_, i) =>
-    d(i < 8 ? `conf:c${i}&calls=conf:c${i + 1}` : `conf:c${i}`),
+    d(`conf:c${i}&kind=action${i < 8 ? `&calls=conf:c${i + 1}` : ""}`),
   ),
 ];
 

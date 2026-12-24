@@ -22,6 +22,9 @@ the note under the interfaces.
 Amended by ADR 0033 (2026-11-30), for #166: `ObjectStore` and `VerbStore` gain an optional `usage(owner, opts?)`, which the
 core's `ownerQuota` caps read.
 
+Amended 2026-12-24, for #896: a deploy with `If-None-Match: *` creates and never replaces; see step 3 of a registration
+under "The verb registry".
+
 Amended 2026-12-04, for #404: a write by a caller who may not read an existing object runs the checks a create at a free
 path runs and is `404` only where that create would succeed (see the threat model's request bullet).
 
@@ -222,6 +225,12 @@ The verb registry:
      holds a redirect grant, and `404` where nothing is inherited. The inherited record is a snapshot: a change to it
      after that read isn't checked at the write. With one, the existing verb's policy decides, as §deployment "Replacement" and
      §verb-properties direct for that interface.
+     Amended 2026-12-24, for #896: a deploy with `If-None-Match: *` is `412` (`precondition-failed`) when step 2 read a
+     definition and the deployer could have replaced it; a deployer who could not gets that refusal. A deploy that loses
+     the race to create is evaluated again from step 2, so it gets the `412` too. A deploy with another `If-None-Match`, or
+     any `If-Match`, is `400` (`invalid-input`) at the same point, with or without a definition there: after the binding
+     and authority decisions, so a deployer who may not write the verb gets that refusal. Both answers come before the
+     checks of what the deployment declares, such as its webhook reference and its calls.
   4. The write, which keeps the existing owner on a replacement (§ownership).
   5. `put` passes the version step 2 read, or `null` (create-only) when no definition was there, and
      `delete` passes that version. A `false` result means the definition changed after the decision, and the

@@ -8,6 +8,7 @@ ADR 0035 section 4 (listed under Consequences). Nathan Byrd ruled the recommende
 Amended 2026-12-05, for #532, and 2026-12-22, for #785: section 2, a code write that creates an accessor.
 Amended 2026-12-06, for #532: section 5, a `GET` or `HEAD` accessor takes `?input=` only; and the known reds under
 Consequences.
+Amended 2026-12-24, for #896: section 2, `kind` has no default.
 
 References: #532, #503 (ADR 0038, an accessor that runs as its owner), #530 (ADR 0040, native verbs, proposed), #533
 (lifecycle hooks, the other reserved names), #463 (the pin bump that brings OPT/WSCOPE-PATCH), #312 (a strict-binding
@@ -96,9 +97,8 @@ With the option on:
 - `parseRoute` (`path.ts:121`) accepts the six accessor names and still refuses hook names (`on` and an uppercase
   letter, #533). Deploy's `verb`, `calls` and `concreteRoute` share it, so an accessor can be deployed, declared as an
   edge and composed (O l.1009-1013).
-- The kind the deployment records, given or defaulted (`kind` defaults to `action`, `verbs.ts:1044`), must match the
-  name. `get` or `list` as an action, or `create`, `update`, `set` or `delete` as a function, is `400`
-  `invalid-input` naming `kind`, with the detail "accessor NAME must be a function" or "... an action", deploying
+- The kind the deployment states must match the name (amended 2026-12-24, for #896: every upload states one). `get` or
+  `list` as an action, or `create`, `update`, `set` or `delete` as a function, is `400` `invalid-input` naming `kind`, with the detail "accessor NAME must be a function" or "... an action", deploying
   nothing (O l.1015-1018). The check sits with the other parameter checks, before any store read, so OPT/ACCESSOR-KIND
   gets its `400` before a binding `409` could arise.
 - HTTP verbs: a redirect grant on an accessor name stays `400` naming `redirects` (`verbs.ts:1026-1039`). H l.450-452's

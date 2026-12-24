@@ -636,8 +636,9 @@ export type HoldersIo = Readonly<{
 
 const STATUS_READS = 3;
 
-// A released task reads as "Threads: 0" just before it is gone, so a status that fails or does not parse is read again at
-// once, with no wait that could stretch END_WAIT_MS. Undefined: the process is gone.
+// Threads is 0 for a task being released and, for a read or two, for a live process whose non-leader thread calls exec,
+// so 0 never means gone. A status that fails or does not parse is read again at once, with no wait that could stretch
+// END_WAIT_MS. Undefined: the process is gone.
 export function scanEntry(pid: number, read: () => Status | undefined): ScanEntry | undefined {
   let unreadable = "malformed";
   for (let n = 0; n < STATUS_READS; n++) {

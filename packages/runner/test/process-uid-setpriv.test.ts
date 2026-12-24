@@ -23,6 +23,12 @@ const BIN = "/bin/setpriv";
 const BARE_BIN = /(?<!\/usr)\/bin\/setpriv/;
 const SLOTS = 2;
 const UNGATED = { skip: LINUX, timeout: 20_000 } as const;
+// The path and what was found there are the refusal's values; the two paths the preset may run are fixed text.
+const absentCause = (path: string): string =>
+  "Cause: the uid preset needs /usr/bin/setpriv, or /bin/setpriv where that does not exist, and " +
+  JSON.stringify(path) +
+  ' is "absent".';
+const causeOf = (r: Refusal): string | undefined => refusalText(r).split("\n")[1];
 
 type Stat = { uid: number; mode: number };
 type Lstat = (path: string) => Stat;
@@ -322,11 +328,37 @@ describe("9.A14 neither path exists", () => {
     const [r] = refusals(d.err);
     assert.equal(r?.code, "setpriv-absent");
     const text = refusalText(r as Refusal);
-    assert.ok(text.includes(USR), text);
-    assert.match(text, BARE_BIN);
+    assert.equal(causeOf(r as Refusal), absentCause(BIN));
     assert.match(text, /apk add setpriv/);
     assert.deepEqual(d.calls, []);
   });
+});
+
+// A dangling link is there for lstat and absent for the binary's stat, so "neither exists" would be false.
+describe("9.A16 a dangling /usr/bin/setpriv", () => {
+  test(
+    "9.A16 nothing falls back to /bin/setpriv, and the text does not say that neither exists",
+    UNGATED,
+    async () => {
+      const fs = fakeFs({ [USR]: { uid: 0, mode: 0o120777 }, [BIN]: FILE });
+      const l = await launcherOver(fs.lstat);
+      const setprivReads: [string, string | undefined][] = [];
+      const d = await driveProve({
+        launcher: () => l,
+        maxProcesses: SLOTS,
+        binary: { k: "absent" },
+        setprivReads,
+      });
+      assert.ok(fs.asked.includes(USR), "the choice asked the injected lstat");
+      assert.deepEqual(chosen(l), { setpriv: USR, run: USR });
+      assert.deepEqual(setprivReads, [["binary", USR]]);
+      const [r] = refusals(d.err);
+      assert.deepEqual([r?.code, r?.values], ["setpriv-absent", { path: USR, found: "absent" }]);
+      assert.doesNotMatch(refusalText(r as Refusal), /neither/);
+      assert.equal(causeOf(r as Refusal), absentCause(USR));
+      assert.deepEqual(d.calls, []);
+    },
+  );
 });
 
 describe("9.A15 the other launchers", () => {

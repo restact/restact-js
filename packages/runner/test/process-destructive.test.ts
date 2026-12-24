@@ -219,7 +219,7 @@ test(
     needBwrap();
     const scope = readFileSync("/proc/sys/kernel/yama/ptrace_scope", "utf8").trim();
     t.diagnostic(`kernel.yama.ptrace_scope: ${scope}`);
-    // Line D1 sets 0. Under another value the attach is refused for that reason, and this test would still pass.
+    // Line D1 sets 0. Under another value the attach is refused, and there is nothing to measure.
     assert.equal(scope, "0", "kernel.yama.ptrace_scope is not 0");
     assert.ok(existsSync(PYTHON), `the fixtures need ${PYTHON}`);
     const host = await hostFacts();

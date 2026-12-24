@@ -1365,7 +1365,7 @@ test("6b.H20 B1 a setpriv version line read after 'exit' is the version, on exit
   }
 });
 
-// ---- readSetprivBinary: bubblewrap's binary reading with the program setpriv ---------------------------------------
+// ---- readSetprivBinary: the binary reading of setpriv, without bubblewrap's set-uid variant ------------------------
 
 test("6c.H03 B0 readSetprivBinary() on this host equals this test's own stat and access of /usr/bin/setpriv", () => {
   let want: Reading<"executable" | "not-regular" | "not-executable">;
@@ -1384,7 +1384,7 @@ test("6c.H03 B0 readSetprivBinary() on this host equals this test's own stat and
     want = { k: "absent" };
   }
   assert.deepEqual(readSetprivBinary(), want);
-  const file = { isFile: () => true };
+  const file = { isFile: () => true, mode: 0o100755 };
   assert.deepEqual(
     readSetprivBinary({
       path: SETPRIV,
@@ -1394,6 +1394,15 @@ test("6c.H03 B0 readSetprivBinary() on this host equals this test's own stat and
       },
     }),
     ok("not-executable"),
+  );
+  // The set-uid refusal is bubblewrap's alone.
+  assert.deepEqual(
+    readSetprivBinary({
+      path: SETPRIV,
+      stat: () => ({ isFile: () => true, mode: 0o104755 }),
+      access: () => {},
+    }),
+    ok("executable"),
   );
 });
 

@@ -366,3 +366,13 @@ describe("883 the proof's claim names no id when its scan read none", () => {
     });
   }
 });
+
+describe("883 the proof's scan of the range drops a holder gone at its second read", () => {
+  test("a holder at the first read, then gone: not busy", PURE, async () => {
+    const s = script(statusText(PROOF_BASE + 1), failure("ENOENT"));
+    const d = await driveProve({ proc: { pids: [HOLDER], status: () => s.read() } });
+    assert.ok(s.reads() >= 2, "the holder was read again: " + String(s.reads()));
+    assert.deepEqual(busyRefusals(d.err), []);
+    assert.ok(d.calls.length >= 1, "a canary was started: " + d.log.join(","));
+  });
+});

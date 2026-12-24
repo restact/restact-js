@@ -941,7 +941,7 @@ const holderPids = (io: ProveIo, lo: number, hi: number): readonly number[] =>
   io.holders(lo, hi).map((h) => (typeof h === "number" ? h : h.pid));
 
 // Step 2: no process but the proof's own helper may hold an id of the range, and the helper only the spare. Any other
-// holder is another pool's or a process a past end left behind. A bare pid's ids are read through the io: a process
+// holder is another pool's or a process a past end left behind. A holder's ids are read through the io: a process
 // that is gone is no holder, one whose status cannot be read is a holder of no known id.
 function scanRange(
   io: ProveIo,
@@ -951,7 +951,11 @@ function scanRange(
   const lo = range.uidBase;
   const hi = range.uidBase + range.slots;
   return judgeRangeBusy(
-    io.holders(lo, hi).flatMap((h) => (typeof h === "number" ? (holderEntry(io, h) ?? []) : h)),
+    io.holders(lo, hi).flatMap((h) => {
+      if (typeof h === "number") return holderEntry(io, h) ?? [];
+      // An entry the scan could not read stays one; a read one is read again, and dropped if gone.
+      return "unreadable" in h ? h : (holderEntry(io, h.pid) ?? []);
+    }),
     Array.from({ length: range.slots + 1 }, (_, n) => lo + n),
     helper.pid,
   );

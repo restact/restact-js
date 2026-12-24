@@ -14,7 +14,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { connect, createServer, type NetConnectOpts, type Server } from "node:net";
 import { networkInterfaces } from "node:os";
 import { test } from "node:test";
@@ -59,7 +59,7 @@ type Seen = any;
 // ---- bubblewrap ----------------------------------------------------------------------------------------------------
 
 // One run of the fixture as the command under the real bubblewrap argv and the limit shell.
-async function inSandbox(look: Record<string, unknown>): Promise<Seen> {
+async function inSandbox(look: Record<string, unknown>, env?: NodeJS.ProcessEnv): Promise<Seen> {
   needBwrap();
   const host = await hostFacts();
   const { launcherFor } = await loadLaunchers();
@@ -84,13 +84,20 @@ async function inSandbox(look: Record<string, unknown>): Promise<Seen> {
   // spawn keeps it out (spawn.ts), so this run does too. spawn() is called before runArgv's first await.
   const coverage = process.env.NODE_V8_COVERAGE;
   delete process.env.NODE_V8_COVERAGE;
-  const running = runArgv(argv, { marker });
+  const running = runArgv(argv, { marker, ...(env && { env }) });
   if (coverage !== undefined) process.env.NODE_V8_COVERAGE = coverage;
   const r = await running;
-  assert.equal(r.timedOut, false, `timed out: ${r.stderr}`);
-  assert.equal(r.code, 0, r.stderr);
-  assert.deepEqual(r.left, [], "a process of the sandbox outlived the run");
-  return JSON.parse(r.stdout);
+  // No message may carry a detail of the host (8.W01): the look's argv holds its address, and pids are the host's.
+  const stderr = look.mode === "look" ? "(stderr withheld, it can name the host)" : r.stderr;
+  assert.ok(!r.timedOut, `timed out: ${stderr}`);
+  assert.ok(r.code === 0, `the command ended ${r.code}: ${stderr}`);
+  assert.ok(r.left.length === 0, `${r.left.length} processes of the sandbox outlived the run`);
+  try {
+    return JSON.parse(r.stdout);
+  } catch {
+    // A SyntaxError quotes its input.
+    return assert.fail(`the command printed no JSON (${r.stdout.length} characters)`);
+  }
 }
 
 type Listener = { server: Server; accepted: () => number; port: number };
@@ -141,7 +148,10 @@ test("8.W01 bubblewrap: no network but lo, no host file trees, and no process bu
     listeners.push(loopback);
     const abstract = await listen({ path: `\0${abstractName}` });
     listeners.push(abstract);
-    const outer = await listen({ host: address });
+    // A listen error names the address.
+    const outer = await listen({ host: address }).catch(() =>
+      assert.fail("the host's address takes no listener"),
+    );
     listeners.push(outer);
     // The controls: all three answer from outside.
     assert.equal(await reach({ host: "127.0.0.1", port: loopback.port }), "connected");
@@ -165,7 +175,11 @@ test("8.W01 bubblewrap: no network but lo, no host file trees, and no process bu
       paths: [...absent, ...present],
     });
 
-    assert.deepEqual(seen.net.interfaces, ["lo"]);
+    const interfaces: string[] = seen.net.interfaces;
+    assert.ok(
+      interfaces.length === 1 && interfaces[0] === "lo",
+      `the sandbox has ${interfaces.length} interfaces, and lo alone is allowed`,
+    );
     // lo is up in the sandbox and nothing of the host's is on it.
     assert.equal(seen.net.loopback, "ECONNREFUSED", "the host's loopback listener");
     assert.equal(seen.net.abstract, "ECONNREFUSED", "the host's abstract socket");
@@ -181,13 +195,21 @@ test("8.W01 bubblewrap: no network but lo, no host file trees, and no process bu
       ...Object.fromEntries(present.map((p) => [p, "present"])),
     });
     // /proc lists processes, not threads: the init and the command.
-    assert.deepEqual(
-      seen.procPids.sort((a: number, b: number) => a - b),
-      [1, seen.pid],
+    const pids: number[] = seen.procPids;
+    assert.ok(
+      pids.length === 2 && pids.includes(1) && pids.includes(seen.pid),
+      `/proc lists ${pids.length} processes, and the init and the command alone are allowed`,
     );
-    // The command line shows pid 1's files are readable, so the empty environment is read and not refused.
-    assert.match(seen.initCommand, /bwrap/);
-    assert.equal(seen.initEnviron, "");
+    // The command line says which process pid 1 is. It needs no ptrace access and environ does, so it says nothing
+    // about that read: a refused one is an error code and not the empty string.
+    assert.ok(/bwrap/.test(seen.initCommand), "pid 1 is not bubblewrap's init");
+    assert.ok(seen.initEnviron === "", "pid 1's environment is not read as empty");
+    // runArgv sets that empty environment itself, so the control: a variable given to bubblewrap shows there. The real
+    // spawn's environment is 6a.C19's and 6a.C20's.
+    const control = `RESTACT_VIEW_CONTROL=${unique()}`;
+    const [key = "", value] = control.split("=");
+    const marked = await inSandbox({ mode: "environ" }, { [key]: value });
+    assert.ok(marked.environ.split("\0").includes(control), "pid 1's environment does not show");
   } finally {
     await Promise.all(listeners.map((l) => new Promise((r) => l.server.close(r))));
   }
@@ -197,33 +219,35 @@ test("8.W02 bubblewrap: the file system is read-only, and /dev/shm does not outl
   skip: WSKIP,
   timeout: 30_000,
 }, async () => {
-  assert.notEqual(
-    process.getuid?.(),
-    0,
-    "a root host would hide a writable bind behind its own mode",
-  );
+  // As root a writable bind would open, and the run would create its files in the host's own directories.
+  assert.notEqual(process.getuid?.(), 0, "8.W02 does not run as root");
   const name = unique();
   const directories = ["/", "/opt", "/opt/restact", "/usr/bin"];
-  const first = await inSandbox({ mode: "write", name, directories });
-  // EROFS and not EACCES: the mount refuses, whatever the file's mode says.
-  assert.deepEqual(first.opens, Object.fromEntries(directories.map((d) => [d, "EROFS"])));
-  assert.equal(first.shm, "x", "the file is there in the sandbox that made it");
-  assert.equal(existsSync(`/dev/shm/${name}`), false, "the host does not see it");
-  const second = await inSandbox({ mode: "check", name });
-  assert.equal(second.shm, "ENOENT", "the next sandbox does not see it");
+  try {
+    const first = await inSandbox({ mode: "write", name, directories });
+    // EROFS and not EACCES: the mount refuses, whatever the file's mode says.
+    assert.deepEqual(first.opens, Object.fromEntries(directories.map((d) => [d, "EROFS"])));
+    assert.equal(first.shm, "x", "the file is there in the sandbox that made it");
+    assert.equal(existsSync(`/dev/shm/${name}`), false, "the host does not see it");
+    const second = await inSandbox({ mode: "check", name });
+    assert.equal(second.shm, "ENOENT", "the next sandbox does not see it");
+  } finally {
+    // Only if isolation broke: this run's own random name.
+    rmSync(`/dev/shm/${name}`, { force: true });
+  }
 });
 
 // ---- a real pool at the least task limit ----------------------------------------------------------------------------
 
-// One JS verb, one wasm verb and the 2 MiB compile under taskLimit 16, the least a preset takes (#506).
+// One JS verb, one wasm verb and the 2 MiB compile under taskLimit 16, the least a preset takes (#506), with one child.
 async function atSixteenTasks(options: Record<string, unknown>): Promise<void> {
   const big = await buildBigComponent();
   const { createProcessPool } = await import("../src/node/process/pool.ts");
   const p = await createProcessPool({
+    maxProcesses: 1,
     ...options,
     taskLimit: 16,
     size: 1,
-    maxProcesses: 1,
     memoryLimitBytes: MIN_MEMORY,
   });
   try {
@@ -353,13 +377,13 @@ test("8.K01 uid: a slot reads another's /dev/shm file, SysV segment and the host
   });
   assert.ok("kill" in helper, `the helper starts: ${JSON.stringify(helper)}`);
   const name = unique();
-  let shmid: number | undefined;
   let holder: InSlot | undefined;
+  let passed = false;
   let loopback: Listener | undefined;
   try {
     loopback = await listen({ host: "127.0.0.1" });
     holder = await inSlot(0, helper.pid, { mode: "leave", name });
-    shmid = holder.seen.shmid as number;
+    const shmid = holder.seen.shmid as number;
     assert.ok(Number.isInteger(shmid), `ipcmk named its segment: ${JSON.stringify(holder.seen)}`);
     const peek = { mode: "peek", name, loopbackPort: loopback.port };
 
@@ -381,16 +405,25 @@ test("8.K01 uid: a slot reads another's /dev/shm file, SysV segment and the host
     const after = await lookFrom(1, helper.pid, peek);
     assert.equal(after.shm, "x", "the file outlives its slot");
     assert.ok(after.segments.includes(shmid), "the segment outlives its slot");
+    passed = true;
   } finally {
     killGroup(holder?.pid);
     try {
       // The owner removes both: a host that is not root cannot unlink another uid's file in /dev/shm.
-      const gone = await lookFrom(0, helper.pid, { mode: "remove", name, shmid });
+      // By owner and not by id, so a segment whose id never reached the test goes too.
+      const hostUid = process.getuid?.();
+      const gone = await lookFrom(0, helper.pid, { mode: "remove", name, hostUid });
       assert.equal(gone.shm, "ENOENT");
-      assert.ok(!gone.segments.includes(shmid), "the segment is removed");
+      assert.equal(gone.owned, 0, "slot 0's segments are removed");
     } finally {
-      await helper.close();
       loopback?.server.close();
+      const closed = await helper.close().catch((e: unknown) => ({ thrown: String(e) }));
+      // After a failure this only logs, so that the first error stays the test's.
+      if (!("ok" in closed)) {
+        const why = `the helper did not close: ${JSON.stringify(closed)}`;
+        if (passed) assert.fail(why);
+        console.error(why);
+      }
     }
   }
 });
@@ -399,5 +432,6 @@ test("8.K02 a uid pool at taskLimit 16 runs a JS verb, a wasm verb and a 2 MiB c
   skip: UID,
   timeout: 240_000,
 }, async () => {
-  await atSixteenTasks({ launcher: "uid", uidBase: needUid() });
+  // Two slots for the one child: the startup proof runs two growers at once, and each claims a slot (#857).
+  await atSixteenTasks({ launcher: "uid", uidBase: needUid(), maxProcesses: 2 });
 });

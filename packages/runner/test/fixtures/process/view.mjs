@@ -1,6 +1,6 @@
 // What a command sees from inside a preset (ADR 0024 slice 8, task 3). It runs as the command under the preset's real
 // argv, does one of a fixed set of looks, and prints one JSON line. It writes nothing but one 1-byte file in /dev/shm and,
-// under uid, one 4 KiB SysV segment.
+// under uid, one 4 KiB SysV segment. It removes the file and, as a slot, the segments that slot owns.
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
@@ -67,6 +67,18 @@ const segments = () =>
     .filter((c) => c[0]?.startsWith("0x"))
     .map((c) => Number(c[1]));
 
+// The ids of the segments this uid owns, by number: ipcs prints account names.
+const ownedBy = (uid) => {
+  const [head, ...rows] = readFileSync("/proc/sysvipc/shm", "utf8")
+    .trim()
+    .split("\n")
+    .map((l) => l.trim().split(/\s+/));
+  const id = head.indexOf("shmid");
+  const owner = head.indexOf("uid");
+  if (id < 0 || owner < 0) throw new Error("/proc/sysvipc/shm has no shmid or uid column");
+  return rows.filter((r) => Number(r[owner]) === uid).map((r) => r[id]);
+};
+
 const looks = {
   async look() {
     const nets = interfaces();
@@ -105,6 +117,7 @@ const looks = {
     return { opens, shm: read(shm(spec.name)) };
   },
   check: () => ({ shm: read(shm(spec.name)) }),
+  environ: () => ({ environ: read("/proc/1/environ") }),
   // Leaves the file and the segment, then stays until it is ended.
   leave() {
     leave(spec.name);
@@ -123,11 +136,16 @@ const looks = {
     };
   },
   remove() {
-    rmSync(shm(spec.name), { force: true });
-    if (spec.shmid !== undefined) {
-      execFileSync("/usr/bin/ipcrm", ["-m", String(spec.shmid)], { timeout: 5_000 });
+    const uid = process.getuid();
+    // As root or as the host this would delete segments that are not the test's.
+    if (!Number.isInteger(spec.hostUid) || uid === 0 || uid === spec.hostUid) {
+      throw new Error("remove runs as a slot's uid only");
     }
-    return { shm: read(shm(spec.name)), segments: segments() };
+    rmSync(shm(spec.name), { force: true });
+    for (const id of ownedBy(uid)) {
+      execFileSync("/usr/bin/ipcrm", ["-m", id], { timeout: 5_000 });
+    }
+    return { shm: read(shm(spec.name)), owned: ownedBy(uid).length };
   },
 };
 

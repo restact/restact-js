@@ -5,7 +5,7 @@ import type { VerbStore } from "../src/index.ts";
 import { aliceOperator } from "./dataPlane.helpers.ts";
 import { deploy, putPolicy, rig, stored } from "./deploy.helpers.ts";
 import { keepStrict } from "./helpers.ts";
-import { put, putFn, verbProblem } from "./invoke.helpers.ts";
+import { put, putFn, putFnPublic, verbProblem } from "./invoke.helpers.ts";
 
 const ran = (r: ReturnType<typeof rig>) => r.stub.calls.map((c) => c.source);
 
@@ -18,7 +18,7 @@ describe("most specific definition wins (l.758-787)", () => {
     it(`counters/2 beats counters/{id} when deployed ${order.join(" then ")}`, async () => {
       const r = rig();
       for (const route of order) {
-        await putFn(r, route, { src: route.includes("{id}") ? "WILD" : "LIT" });
+        await putFnPublic(r, route, { src: route.includes("{id}") ? "WILD" : "LIT" });
       }
       assert.equal((await r.call("GET", "/counters/2:v")).status, 200);
       assert.equal((await r.call("GET", "/counters/3:v")).status, 200);
@@ -29,7 +29,7 @@ describe("most specific definition wins (l.758-787)", () => {
   it("ws/1/{id}/{id} beats ws/{id}/pages/{id} for /ws/1/pages/9:v (l.780)", async () => {
     const r = rig();
     await putFn(r, "ws/{id}/pages/{id}:v", { src: "B" });
-    await putFn(r, "ws/1/{id}/{id}:v", { src: "A" });
+    await putFnPublic(r, "ws/1/{id}/{id}:v", { src: "A" });
     assert.equal((await r.call("GET", "/ws/1/pages/9:v")).status, 200);
     assert.deepEqual(ran(r), ["A"]);
   });
@@ -37,7 +37,7 @@ describe("most specific definition wins (l.758-787)", () => {
   it("a deeper wildcard beats a shallower literal (l.784-787)", async () => {
     const r = rig();
     await putFn(r, "x:v", { src: "SHALLOW" });
-    await putFn(r, "x/{id}:v", { src: "DEEP" });
+    await putFnPublic(r, "x/{id}:v", { src: "DEEP" });
     assert.equal((await r.call("GET", "/x/y:v")).status, 200);
     assert.deepEqual(ran(r), ["DEEP"]);
   });
@@ -46,16 +46,16 @@ describe("most specific definition wins (l.758-787)", () => {
 describe("the walk up (l.758-760, l.769-770)", () => {
   it("a definition on /a runs for /a/b:v", async () => {
     const r = rig();
-    await putFn(r, "a:v", { src: "A" });
+    await putFnPublic(r, "a:v", { src: "A" });
     assert.equal((await r.call("GET", "/a/b:v")).status, 200);
     assert.deepEqual(ran(r), ["A"]);
   });
 
   it("a root definition runs for /a/b:v, and a nearer one beats it", async () => {
     const r = rig({ operator: aliceOperator });
-    await putFn(r, ":v", { src: "ROOT" });
+    await putFnPublic(r, ":v", { src: "ROOT" });
     assert.equal((await r.call("GET", "/a/b:v")).status, 200);
-    await putFn(r, "a:v", { src: "A" });
+    await putFnPublic(r, "a:v", { src: "A" });
     assert.equal((await r.call("GET", "/a/b:v")).status, 200);
     assert.deepEqual(ran(r), ["ROOT", "A"]);
   });
@@ -64,7 +64,7 @@ describe("the walk up (l.758-760, l.769-770)", () => {
     const r = rig({ operator: aliceOperator });
     await putFn(r, "a:v", { src: "A" });
     await verbProblem(await r.call("GET", "/:v"), 404, "not-found");
-    await putFn(r, ":v", { src: "ROOT" });
+    await putFnPublic(r, ":v", { src: "ROOT" });
     assert.equal((await r.call("GET", "/:v")).status, 200);
     assert.deepEqual(ran(r), ["ROOT"]);
   });
@@ -74,7 +74,7 @@ describe("the walk up (l.758-760, l.769-770)", () => {
     await putFn(r, "x/foo:v", { src: "LIT" });
     await verbProblem(await r.call("GET", "/x/%7Bid%7D:v"), 404, "not-found");
     assert.deepEqual(ran(r), [], "the literal definition must not run");
-    await putFn(r, "x/{id}:v", { src: "WILD" });
+    await putFnPublic(r, "x/{id}:v", { src: "WILD" });
     assert.equal((await r.call("GET", "/x/%7Bid%7D:v")).status, 200);
     assert.deepEqual(ran(r), ["WILD"]);
   });
@@ -89,7 +89,7 @@ describe("the walk up (l.758-760, l.769-770)", () => {
 describe("resolution ignores policy (l.763-769)", () => {
   it("a more specific definition the caller may not execute is 403, never skipped for a less specific one", async () => {
     const r = rig();
-    await putFn(r, "counters/{id}:v", { src: "WILD" });
+    await putFnPublic(r, "counters/{id}:v", { src: "WILD" });
     await putFn(r, "counters/2:v", { src: "LIT", query: "exec=owner" });
     await verbProblem(await r.call("GET", "/counters/2:v", { as: "bob" }), 403, "forbidden");
     const anon = await r.call("GET", "/counters/2:v");

@@ -4,7 +4,16 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { CoreOptions } from "../src/index.ts";
-import { adm, arig, MiB, okVerb, post, refusedRoot, until } from "./admission.helpers.ts";
+import {
+  adm,
+  arig,
+  MiB,
+  okVerb,
+  okVerbPublic,
+  post,
+  refusedRoot,
+  until,
+} from "./admission.helpers.ts";
 import { makeCore } from "./helpers.ts";
 
 const mk = (admission: unknown) => makeCore({ admission } as unknown as Partial<CoreOptions>);
@@ -17,7 +26,7 @@ const refused = (admission: unknown, kind: ErrorConstructor) =>
 // Calls held at once from one caller (or from the anonymous bucket) before the next is refused.
 async function capacity(over: Parameters<typeof arig>[0], as: string | null, n = 12) {
   const r = arig(over);
-  await okVerb(r);
+  await okVerbPublic(r);
   const calls = Array.from({ length: n }, () => post(r, "k:v", as));
   // Wait for the runner to hold what it will hold, then count what was refused at once.
   await until(() => r.stub.h.entered >= 8, "eight calls in the runner");
@@ -185,7 +194,7 @@ describe("the admission option: false and an open host", () => {
 
   it("an open host still counts the server's total: a second 10 MiB call over a 16 MiB maxBytes is 503 unavailable", async () => {
     const r = arig({ admission: adm({ maxBytes: 16 * MiB, bytes: 16 * MiB }), configured: false });
-    await okVerb(r);
+    await okVerbPublic(r);
     const first = post(r, "k:v", null, new Uint8Array(10 * MiB));
     await until(() => r.stub.h.entered === 1, "the first call held");
     await refusedRoot(await post(r, "k:v", null, new Uint8Array(10 * MiB)), 503, "unavailable");

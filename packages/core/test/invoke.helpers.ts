@@ -29,8 +29,16 @@ export async function put(
   const res = await deploy(r, route, { as: "alice", kind: o.kind ?? "action", ...o });
   assert.equal(res.status, 201, `deploying ${route}: ${await res.clone().text()}`);
 }
-export const putFn = (r: Rig, route: string, o: Parameters<typeof put>[2] = {}) =>
+type PutOpts = Parameters<typeof put>[2];
+export const putFn = (r: Rig, route: string, o: PutOpts = {}) =>
   put(r, route, { ...o, kind: "function" });
+
+// `put` and `putFn` leave the verb to alice alone, as an upload does. These two open its `execute` to everyone, for a
+// test whose caller is someone else and whose point is what the verb then does.
+export const putPublic = (r: Rig, route: string, o: PutOpts = {}) =>
+  put(r, route, { ...o, query: ["exec=public", o?.query].filter(Boolean).join("&") });
+export const putFnPublic = (r: Rig, route: string, o: PutOpts = {}) =>
+  putPublic(r, route, { ...o, kind: "function" });
 
 // A record the deploy route would refuse (or that a store could hold regardless), written straight to the store.
 export async function putRaw(

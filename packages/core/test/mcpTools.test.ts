@@ -6,7 +6,7 @@ import { type Rig, rig, seed } from "./dataPlane.helpers.ts";
 import { answeredAfter, clock, DETAIL, MS, slowStore } from "./deadline.helpers.ts";
 import { putPolicy } from "./deploy.helpers.ts";
 import { BASE, DISCOVERY, outErr, outOk } from "./helpers.ts";
-import { put, putFn, putRaw } from "./invoke.helpers.ts";
+import { put, putFn, putFnPublic, putPublic, putRaw } from "./invoke.helpers.ts";
 import { fRig, members, OWNER_WRITE, verbAt } from "./runsAsFrame.helpers.ts";
 import { HDR, scopeOf } from "./writeScope.helpers.ts";
 
@@ -86,8 +86,8 @@ describe("mcp tools: list_verbs", () => {
   for (const who of ["alice", null]) {
     it(`structuredContent.verbs equals discovery for ${who ?? "anonymous"}`, async () => {
       const r = mk();
-      await put(r, "pets/fido:noise");
-      await putFn(r, "pets/fido:look");
+      await putPublic(r, "pets/fido:noise");
+      await putFnPublic(r, "pets/fido:look");
       const res = await r.core.fetch(
         new Request(`http://localhost${DISCOVERY}`, { headers: who ? { "x-as": who } : {} }),
         {},
@@ -767,7 +767,7 @@ describe("mcp tools: call_action of a failed verb carries the problem HTTP gives
   ] as const) {
     it(`${who} ${admitted ? "gets" : "does not get"} restact_failure, in both the structured content and the text`, async () => {
       const r = mk();
-      await put(r, "a:v");
+      await putPublic(r, "a:v");
       const message = "Error: SECRET-7f3a\n    at invoke (eval_script:3:10)\n";
       r.stub.handler = () => outErr("script-error", message);
       const http = await r.call("POST", "/a:v", { as: who, body: {} });

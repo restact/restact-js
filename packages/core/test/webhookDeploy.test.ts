@@ -72,14 +72,11 @@ describe("a deployment that passes every check", () => {
     const text = JSON.stringify(meta);
     assert.ok(!text.includes(REF) && !text.includes("acceptedBy") && !text.includes(KEY));
   });
-
-  it("exec defaults to public, so a deployment without exec passes", async () => {
-    const r = await ready();
-    assert.equal((await dep(r, { over: { exec: undefined } })).status, 201);
-  });
 });
 
 describe("item 1: the deployment's own invariants are 400 invalid-input naming the rule", () => {
+  const EXEC_PUBLIC =
+    /a webhook sender calls anonymously; deploy with exec=public \(the signature check is its authentication\)/;
   const cases: [string, Parameters<typeof dep>[1], RegExp][] = [
     ["verify_secret missing", { over: { verify_secret: undefined } }, /verify_secret/],
     ["verify_secret without verify", { over: { verify: undefined } }, /verify/],
@@ -88,10 +85,11 @@ describe("item 1: the deployment's own invariants are 400 invalid-input naming t
     ["a function", { kind: "function" }, /action/],
     ["a route with a pattern segment", { route: "a/{id}:v" }, /route|concrete|pattern/i],
     ["a redirect grant", { over: { redirects: "same-origin" } }, /redirect/],
+    ["an execute policy that is not public", { over: { exec: "owner" } }, EXEC_PUBLIC],
     [
-      "an execute policy that is not public",
-      { over: { exec: "owner" } },
-      /a webhook sender calls anonymously; deploy with exec=public \(the signature check is its authentication\)/,
+      "exec left out, which leaves execute to the owner",
+      { over: { exec: undefined } },
+      EXEC_PUBLIC,
     ],
   ];
   for (const [name, o, detail] of cases) {

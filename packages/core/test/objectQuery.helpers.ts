@@ -6,7 +6,7 @@ import type { ObjectStore, Stored } from "../src/index.ts";
 import { IN_PROCESS } from "./compose.helpers.ts";
 import { jcs } from "./dataPlane.helpers.ts";
 import { assertProblem } from "./helpers.ts";
-import { put, putFn } from "./invoke.helpers.ts";
+import { putFnPublic, putPublic } from "./invoke.helpers.ts";
 import {
   type Fn,
   json,
@@ -93,7 +93,8 @@ export const HOSTS: Host[] = [
 export const FULL = HOSTS.filter((h) => h.tier === "full");
 export const POOL = HOSTS.filter((h) => h.pool);
 
-// A host with the root verbs :v (an action) and :f (a function) deployed, so a query names its prefix itself.
+// A host with the root verbs :v (an action) and :f (a function) deployed, so a query names its prefix itself. Everyone
+// may run them, since what a caller sees of the objects is the point here.
 export async function mk(h: Host, o: RigOpts = {}): Promise<ORig> {
   const wrap = h.tier === "read" ? readOnly : (i: ObjectStore) => i;
   const extra = o.objects ?? ((i: ObjectStore) => i);
@@ -102,8 +103,8 @@ export async function mk(h: Host, o: RigOpts = {}): Promise<ORig> {
     ...o,
     objects: (i: ObjectStore) => extra(wrap(i)),
   } as never);
-  await put(r, ":v");
-  await putFn(r, ":f");
+  await putPublic(r, ":v");
+  await putFnPublic(r, ":f");
   return r;
 }
 

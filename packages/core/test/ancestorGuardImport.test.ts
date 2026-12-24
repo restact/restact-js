@@ -135,7 +135,7 @@ describe("a non-reader's setAt gets the free path's ancestor-claim (#404)", () =
       (await refusal(() => o.setAt?.("w", "k", json("1")))).code, // the free path
       (await refusal(() => o.setAt?.("x", "k", json("1")))).code, // the hidden object
     ]);
-    await putRaw(r, "a:v");
+    await putRaw(r, "a:v", { policy: { execute: "public" } });
     const res = await run(r, "a:v", "bob");
     assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
     assert.deepEqual(res.out, ["ancestor-claim", "ancestor-claim"]);
@@ -150,7 +150,7 @@ describe("a non-reader's setAt gets the free path's ancestor-claim (#404)", () =
       (await refusal(() => o.setAt?.("w", "k", json("1")))).code,
       (await refusal(() => o.setAt?.("x", "k", json("1")))).code,
     ]);
-    await putRaw(r, "a:v");
+    await putRaw(r, "a:v", { policy: { execute: "public" } });
     assert.deepEqual((await run(r, "a:v", "bob")).out, ["ok", "not-found"]);
   });
 });
@@ -169,7 +169,7 @@ describe("a non-reader's import write gets the free path's answer (#404)", () =>
       (await refusal(() => o.setAtIf?.("w", "k", json("1"), undefined))).code, // the free path
       (await refusal(() => o.setAtIf?.("x", "k", json("1"), undefined))).code, // the hidden object
     ]);
-    await putRaw(r, "a:v");
+    await putRaw(r, "a:v", { policy: { execute: "public" } });
     const res = await run(r, "a:v", "bob");
     assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
     assert.deepEqual(res.out, ["ancestor-claim", "ancestor-claim"]);
@@ -183,7 +183,7 @@ describe("a non-reader's import write gets the free path's answer (#404)", () =>
       (await refusal(() => o.setAtIf?.("w", "k", json("1"), undefined))).code,
       (await refusal(() => o.setAtIf?.("x", "k", json("1"), undefined))).code,
     ]);
-    await putRaw(r, "a:v");
+    await putRaw(r, "a:v", { policy: { execute: "public" } });
     assert.deepEqual((await run(r, "a:v", "bob")).out, ["ok", "not-found"]);
   });
 
@@ -197,7 +197,7 @@ describe("a non-reader's import write gets the free path's answer (#404)", () =>
       (await refusal(() => o.setAt?.("w", "k", json("1")))).code,
       (await refusal(() => o.setAt?.("x", "k", json("1")))).code,
     ]);
-    await putRaw(r, "a:v");
+    await putRaw(r, "a:v", { policy: { execute: "public" } });
     const res = await run(r, "a:v", "bob");
     assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
     assert.deepEqual(res.out, ["ancestor-claim", "ancestor-claim"]);

@@ -9,7 +9,7 @@ import { makePool } from "../../runner/test/pool-helpers.ts";
 import { detailOf, MAY_HAVE_WRITTEN, UNAVAILABLE } from "./clientTexts.helpers.ts";
 import { calls } from "./compose.helpers.ts";
 import { rig } from "./deploy.helpers.ts";
-import { put, verbProblem, who } from "./invoke.helpers.ts";
+import { putPublic, verbProblem, who } from "./invoke.helpers.ts";
 
 type Pool = Awaited<ReturnType<typeof makePool>>;
 const WALL = "wall_ms=20000";
@@ -36,8 +36,8 @@ const post = (r: ReturnType<typeof rig>, route: string, as: string) =>
 
 // One parent verb that composes a leaf once, and the leaf; each with the longest wall.
 async function deployParent(r: ReturnType<typeof rig>, parentBody: string) {
-  await put(r, "c:v", { src: verb("return 'leaf'"), query: WALL });
-  await put(r, "p:v", { src: verb(parentBody), query: [calls("c:v"), WALL].join("&") });
+  await putPublic(r, "c:v", { src: verb("return 'leaf'"), query: WALL });
+  await putPublic(r, "p:v", { src: verb(parentBody), query: [calls("c:v"), WALL].join("&") });
 }
 
 describe("a stalled pool through the core", () => {
@@ -131,15 +131,18 @@ describe("a stalled pool through the core", () => {
     try {
       const r = rig({ runner: wrapped as never, requestTimeoutMs: 60_000 });
       for (const n of ["b", "c"]) {
-        await put(r, "h" + n + ":v", { src: verb("return 'held-child-" + n + "'"), query: WALL });
-        await put(r, "r" + n + ":v", {
+        await putPublic(r, "h" + n + ":v", {
+          src: verb("return 'held-child-" + n + "'"),
+          query: WALL,
+        });
+        await putPublic(r, "r" + n + ":v", {
           src: verb("return compose('h" + n + ":v', '')"),
           query: [calls("h" + n + ":v"), WALL].join("&"),
         });
       }
       for (let i = 0; i < 8; i++) {
         const last = i === 7;
-        await put(r, "k" + i + ":v", {
+        await putPublic(r, "k" + i + ":v", {
           src: verb(last ? "return 'chain-leaf'" : "return compose('k" + (i + 1) + ":v', '')"),
           query: [last ? "" : calls("k" + (i + 1) + ":v"), WALL].filter(Boolean).join("&"),
         });

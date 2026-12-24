@@ -8,7 +8,7 @@ import { argsOf, logVerbs } from "./candidates.helpers.ts";
 import { calls, IN_PROCESS } from "./compose.helpers.ts";
 import { deploy, discovery, entryFor, member } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
-import { put, putFn, putRaw, verbProblem } from "./invoke.helpers.ts";
+import { put, putFn, putPublic, putRaw, verbProblem } from "./invoke.helpers.ts";
 import { asyncStore, json, type ORig, objectRig, run as rawRun, seed } from "./object.helpers.ts";
 
 type Shape = { properties: string[]; children: string[]; verbs: string[] };
@@ -62,7 +62,7 @@ async function shapeFor(r: ORig, path: string | undefined, as = "alice", route =
   r.use((o) => (path === undefined ? o.shape?.() : o.shapeAt?.(path)));
   const have = deployed.get(r) ?? new Set<string>();
   deployed.set(r, have);
-  if (!have.has(route)) await put(r, route); // a second call on one rig reuses the verb
+  if (!have.has(route)) await putPublic(r, route); // a second call on one rig reuses the verb
   have.add(route);
   const res = await run(r, route, as);
   return res.out as Shape;
@@ -87,7 +87,7 @@ describe("properties (section 1)", () => {
     const r = objectRig();
     const v = await seed(r.inner, "/p", { owner: "alice", policy: OWN, members: { n: 1 } });
     await seed(r.inner, "/p/a", { policy: PUB });
-    await put(r, "p:x");
+    await putPublic(r, "p:x");
     const before = await shapeFor(r, "p", "bob");
     assert.deepEqual(
       before.children,
@@ -143,7 +143,7 @@ describe("properties equals the names getAt returns (ADR 0018 section 6)", () =>
       free: o.shapeAt?.("pets/free/kid"),
       got: NAMES.map((n) => o.getAt?.("pets/a/b", n)),
     }));
-    await put(r, "z:v");
+    await putPublic(r, "z:v");
     return r;
   };
   for (const [who, want] of [
@@ -321,13 +321,13 @@ describe("children (section 2)", () => {
 
 describe("verbs (section 1)", () => {
   async function deployed(r: ORig) {
-    await put(r, ":u");
-    await put(r, "p:x");
-    await put(r, ":a");
-    await put(r, "p/{id}:y");
+    await putPublic(r, ":u");
+    await putPublic(r, "p:x");
+    await putPublic(r, ":a");
+    await putPublic(r, "p/{id}:y");
     await putRaw(r, "p/q:y", { policy: { read: ["owner"], execute: ["owner"] } });
-    await put(r, "p/q/r:w");
-    await put(r, "o:z");
+    await putPublic(r, "p/q/r:w");
+    await putPublic(r, "o:z");
   }
   for (const [name, flags] of [
     ["the pool", undefined],
@@ -411,7 +411,7 @@ describe("verbs (section 1)", () => {
   // A shape lists the names whose best matching definition the caller may use, on a catalog with every kind of neighbour.
   it("lists exactly the matching names on a mixed catalog, for the owner and for another caller", async () => {
     const r = objectRig();
-    const fn = { declarations: { kind: "function" } };
+    const fn = { declarations: { kind: "function" }, policy: { execute: "public" } };
     await putRaw(r, ":r", fn);
     await putRaw(r, "p:x", fn);
     // deeper than p/q: nothing for it to match
@@ -721,7 +721,7 @@ describe("a failure ends the invocation 503 unavailable (section 3)", () => {
         await seed(r.inner, "/p", { policy: path === "/p" ? BAD : PUB });
         await seed(r.inner, "/p/a", { policy: path === "/p/a" ? BAD : PUB });
         r.use((o) => o.shape?.());
-        await put(r, "p:v");
+        await putPublic(r, "p:v");
         await verbProblem(await r.call("POST", "/p:v", { as, body: "x" }), 503, "unavailable");
       });
     }

@@ -2,7 +2,7 @@
 // a test counts the calls a caller holds at once without a clock.
 import assert from "node:assert/strict";
 import { MAY_HAVE_WRITTEN, NOTHING_RAN } from "./clientTexts.helpers.ts";
-import { act, type CRig, composeStub, type Flags } from "./compose.helpers.ts";
+import { act, actPublic, type CRig, composeStub, type Flags } from "./compose.helpers.ts";
 import { rig } from "./dataPlane.helpers.ts";
 import { streamRequest } from "./deadline.helpers.ts";
 import { BASE, outErr } from "./helpers.ts";
@@ -89,8 +89,10 @@ export function arig(over: Omit<RigOver, "runner"> & { flags?: Flags; hold?: boo
 }
 export type ARig = ReturnType<typeof arig>;
 
-// A verb at `route` that answers "ok".
+// A verb at `route` that answers "ok": `okVerb` for alice alone, `okVerbPublic` for every caller.
 export const okVerb = (r: ARig, route = "k:v") => act(r as unknown as CRig, route, [["out", "ok"]]);
+export const okVerbPublic = (r: ARig, route = "k:v") =>
+  actPublic(r as unknown as CRig, route, [["out", "ok"]]);
 
 export const post = (
   r: ARig,

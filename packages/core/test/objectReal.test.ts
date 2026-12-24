@@ -8,7 +8,7 @@ import type { ObjectStore } from "../src/index.ts";
 import { calls } from "./compose.helpers.ts";
 import { rig, seed } from "./dataPlane.helpers.ts";
 import { noScan } from "./grants.helpers.ts";
-import { put, putFn, verbProblem } from "./invoke.helpers.ts";
+import { put, putFnPublic, putPublic, verbProblem } from "./invoke.helpers.ts";
 import { asyncStore, keepEvidence, run, tracedPool, tracedRunner } from "./object.helpers.ts";
 import { refusedPrefix } from "./objectQuery.helpers.ts";
 
@@ -59,8 +59,8 @@ async function tree(r: ReturnType<typeof rig>) {
   await seed(r.inner, "/p", { policy: PUB, members: { x: 1, y: 2 } });
   await seed(r.inner, "/p/q", { policy: PUB });
   await seed(r.inner, "/p/r", { owner: "alice", policy: { read: ["owner"] } });
-  await put(r, "a/b:v", { src: SHAPES });
-  await put(r, "p:x");
+  await putPublic(r, "a/b:v", { src: SHAPES });
+  await putPublic(r, "p:x");
 }
 
 // What a verb sees, as the same cases run on each driver.
@@ -87,7 +87,7 @@ function reads(name: string, mk: () => { runner: () => Runner | Pool }) {
         policy: { read: ["owner"] },
         members: MEMBERS,
       });
-      await putFn(r, "a/b:f", { src: PROBE });
+      await putFnPublic(r, "a/b:f", { src: PROBE });
       const bob = await run(r, "a/b:f", "bob", "GET");
       assert.deepEqual([bob.status, bob.out], [200, ["a/b", null, null, null, null, null, null]]);
       assert.deepEqual((await run(r, "a/b:f", "alice", "GET")).out, SEEN);
@@ -304,7 +304,7 @@ describe("a shared counter on the Node pool", () => {
     // the barrier lets both frames read the record before either commits
     const r = rig({ runner: p as never, objects: barrier, dataProperties: decl });
     await seed(r.inner, "/a/1", { policy: OPEN });
-    await put(r, "a/1:v", { src: BUMP });
+    await putPublic(r, "a/1:v", { src: BUMP });
     const out = await Promise.all([run(r, "a/1:v", "alice"), run(r, "a/1:v", "bob")]);
     assert.deepEqual(out.map((x) => x.status).sort(), [200, 409]);
     await verbProblem(out.find((x) => x.status === 409)?.res as Response, 409, "conflict");

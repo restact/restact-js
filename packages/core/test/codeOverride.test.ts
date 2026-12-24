@@ -30,6 +30,16 @@ async function made(r: R, route: string, o: Parameters<typeof deploy>[2]) {
   const res = await deploy(r, route, o);
   assert.equal(res.status, 201, await res.clone().text());
 }
+// The same, with its code opened for everyone to read, which an override by someone else needs.
+async function madeReadable(r: R, route: string, o: Parameters<typeof deploy>[2]) {
+  await made(r, route, o);
+  await readable(r, route);
+}
+async function readable(r: R, route: string) {
+  const path = `/${route.replace("{id}", "%7Bid%7D")}`;
+  const res = await putPolicy(r, path, { read: ["public"] });
+  assert.equal(res.status, 200, await res.clone().text());
+}
 const TOP = "offices:holidays";
 const AT = "/offices/paris:holidays";
 const recordOf = (r: R, pattern = "offices/paris", name = "holidays") =>
@@ -68,7 +78,7 @@ describe("a code PUT where the verb is inherited creates a local definition", ()
   it("keeps the kind, the media type and who may run it, and the caller owns it", async () => {
     const r = open();
     const q = "produces=text/plain&description=days&wall_ms=900";
-    await made(r, TOP, { as: "alice", kind: "function", query: q });
+    await madeReadable(r, TOP, { as: "alice", kind: "function", query: q });
     assert.equal((await putCode(r, AT, { as: "bob", src: SRC2 })).status, 201);
     const rec = await recordOf(r);
     assert.equal(rec?.owner, "bob");
@@ -111,7 +121,7 @@ describe("a code PUT where the verb is inherited creates a local definition", ()
 
   it("write on the inherited verb is not asked for, and does not carry", async () => {
     const r = open();
-    await made(r, TOP, { as: "alice", kind: "function" });
+    await madeReadable(r, TOP, { as: "alice", kind: "function" });
     await assertProblem(await putCode(r, "/offices:holidays", { as: "bob" }), 403, "forbidden");
     assert.equal((await putCode(r, AT, { as: "bob" })).status, 201);
     await assertProblem(await putCode(r, AT, { as: "alice" }), 403, "forbidden");
@@ -119,15 +129,15 @@ describe("a code PUT where the verb is inherited creates a local definition", ()
 
   it("a withheld grant stays withheld", async () => {
     const r = open();
-    await made(r, TOP, { as: "alice", kind: "function", query: "compose=deny" });
+    await madeReadable(r, TOP, { as: "alice", kind: "function", query: "compose=deny" });
     assert.equal((await putCode(r, AT, { as: "bob" })).status, 201);
     assert.deepEqual((await declOf(r)).grants, { compose: "deny" });
   });
 
   it("the nearest definition is the one inherited, and a second PUT edits the local one", async () => {
     const r = open();
-    await made(r, TOP, { as: "alice", kind: "function" });
-    await made(r, "offices/{id}:holidays", { as: "alice", kind: "action" });
+    await madeReadable(r, TOP, { as: "alice", kind: "function" });
+    await madeReadable(r, "offices/{id}:holidays", { as: "alice", kind: "action" });
     assert.equal((await putCode(r, AT, { as: "bob" })).status, 201);
     assert.equal((await declOf(r)).kind, "action");
     assert.equal((await putCode(r, AT, { as: "bob", src: SRC2 })).status, 200);
@@ -136,7 +146,7 @@ describe("a code PUT where the verb is inherited creates a local definition", ()
 
   it("an accessor keeps its function kind", async () => {
     const r = open({ accessors: { implicitBinding: "allow" } });
-    await made(r, "offices:get", { as: "alice", kind: "function" });
+    await madeReadable(r, "offices:get", { as: "alice", kind: "function" });
     assert.equal((await putCode(r, "/offices/paris:get", { as: "bob" })).status, 201);
     assert.equal((await declOf(r, "offices/paris", "get")).kind, "function");
   });
@@ -144,7 +154,7 @@ describe("a code PUT where the verb is inherited creates a local definition", ()
   it("strict binding decides it as a creation, before anything of the inherited verb", async () => {
     const r = open({ objectBinding: "strict" });
     await r.call("PUT", "/offices", { as: "alice", body: { a: 1 } });
-    await made(r, TOP, { as: "alice", kind: "function" });
+    await madeReadable(r, TOP, { as: "alice", kind: "function" });
     await assertProblem(await putCode(r, AT, { as: "bob" }), 409, "object-binding");
     await r.call("PUT", "/offices/paris", { as: "bob", body: { a: 1 } });
     await assertProblem(await putCode(r, AT, { as: "alice" }), 403, "forbidden");
@@ -153,7 +163,7 @@ describe("a code PUT where the verb is inherited creates a local definition", ()
 
   it("the new definition counts against its owner's quota", async () => {
     const r = open({ ownerQuota: { verbs: 1 } });
-    await made(r, TOP, { as: "alice", kind: "function" });
+    await madeReadable(r, TOP, { as: "alice", kind: "function" });
     await made(r, "mine:own", { as: "bob" });
     const res = await putCode(r, AT, { as: "bob" });
     await assertProblem(res, 429, "quota");
@@ -164,7 +174,7 @@ describe("a code PUT where the verb is inherited creates a local definition", ()
 describe("an override of a foreign record", () => {
   it("is 503 when a declaration it copies throws", async () => {
     const r = open();
-    await made(r, TOP, { as: "alice", kind: "function" });
+    await madeReadable(r, TOP, { as: "alice", kind: "function" });
     const get = r.innerVerbs.get.bind(r.innerVerbs);
     r.innerVerbs.get = async (p: string, v: string) => {
       const rec = await get(p, v);
@@ -183,7 +193,7 @@ describe("an override of a foreign record", () => {
 
   it("is 500 for an accessor of the wrong kind, and stores nothing", async () => {
     const r = open({ accessors: { implicitBinding: "allow" } });
-    await made(r, "offices:get", { as: "alice", kind: "function" });
+    await madeReadable(r, "offices:get", { as: "alice", kind: "function" });
     await rewrite(r, (d) => ({ ...d, kind: "action" }), "get");
     await assertProblem(await putCode(r, "/offices/paris:get", { as: "bob" }), 500, "internal");
     assert.equal(await recordOf(r, "offices/paris", "get"), undefined);
@@ -194,7 +204,7 @@ describe("an override records the calls again", () => {
   it("takes each callee's kind and owner as they are now", async () => {
     const r = composeRig({ noAnchors: true, objectBinding: "implicit" });
     await made(r, "tools:sum", { as: "alice", kind: "function" });
-    await made(r, TOP, { as: "alice", query: "calls=tools:sum" });
+    await madeReadable(r, TOP, { as: "alice", query: "calls=tools:sum" });
     await r.call("DELETE", "/tools:sum/code", { as: "alice" });
     await made(r, "tools:sum", { as: "carol", kind: "action" });
     assert.equal((await putCode(r, AT, { as: "bob" })).status, 201);
@@ -205,7 +215,7 @@ describe("an override records the calls again", () => {
   it("refuses a function whose callee became an action, as a deployment does", async () => {
     const r = composeRig({ noAnchors: true, objectBinding: "implicit" });
     await made(r, "tools:sum", { as: "alice", kind: "function" });
-    await made(r, TOP, { as: "alice", kind: "function", query: "calls=tools:sum" });
+    await madeReadable(r, TOP, { as: "alice", kind: "function", query: "calls=tools:sum" });
     assert.equal((await deploy(r, "tools:sum", { as: "alice", kind: "action" })).status, 200);
     await assertProblem(await putCode(r, AT, { as: "bob" }), 400, "invalid-call-graph");
     assert.equal(await recordOf(r), undefined);
@@ -215,7 +225,7 @@ describe("an override records the calls again", () => {
 describe("a code PUT cannot override a verb that holds authority", () => {
   it("one that runs as its owner", async () => {
     const r = open({ runsAsOwner: true });
-    await made(r, TOP, { as: "alice", query: "runs_as=owner" });
+    await madeReadable(r, TOP, { as: "alice", query: "runs_as=owner" });
     await conflict(r, await putCode(r, AT, { as: "bob" }), /runs as its owner/);
     // Its own owner is refused too: the opt-in is stated in a deployment, never carried.
     await conflict(r, await putCode(r, AT, { as: "alice" }), /runs as its owner/);
@@ -223,7 +233,7 @@ describe("a code PUT cannot override a verb that holds authority", () => {
 
   it("one whose stored opt-in this server does not run", async () => {
     const r = open();
-    await made(r, TOP, { as: "alice" });
+    await madeReadable(r, TOP, { as: "alice" });
     await rewrite(r, (d) => ({ ...d, runsAs: "other" }));
     await conflict(r, await putCode(r, AT, { as: "bob" }), /runs as its owner/);
   });
@@ -242,7 +252,7 @@ describe("a code PUT cannot override a verb that holds authority", () => {
   it("one with a stored verify where webhooks are off, malformed or not", async () => {
     for (const verify of [{ scheme: "x" }, null]) {
       const r = open();
-      await made(r, TOP, { as: "alice" });
+      await madeReadable(r, TOP, { as: "alice" });
       await rewrite(r, (d) => ({ ...d, httpVerb: { produces: ["text/plain"], verify } }));
       await conflict(r, await putCode(r, AT, { as: "bob" }), /webhook/);
     }
@@ -251,10 +261,10 @@ describe("a code PUT cannot override a verb that holds authority", () => {
   it("one with a redirect grant, while a plain http declaration is kept", async () => {
     const q = "http=true&produces=text/plain";
     const r = httpOpen();
-    await made(r, TOP, { as: "alice", query: `${q}&redirects=same-origin` });
+    await madeReadable(r, TOP, { as: "alice", query: `${q}&redirects=same-origin` });
     await conflict(r, await putCode(r, AT, { as: "bob" }), /redirect/);
     const r2 = httpOpen();
-    assert.equal((await deploy(r2, TOP, { as: "alice", query: q })).status, 201);
+    await madeReadable(r2, TOP, { as: "alice", query: q });
     assert.equal((await putCode(r2, AT, { as: "bob" })).status, 201);
     assert.ok((await declOf(r2)).httpVerb);
     assert.deepEqual((await declOf(r2)).httpVerb, (await declOf(r2, "offices")).httpVerb);
@@ -271,7 +281,7 @@ describe("a code PUT cannot override a verb that holds authority", () => {
 describe("a stored inherited record that cannot be read", () => {
   it("malformed declarations are refused as meta refuses them", async () => {
     const r = open();
-    await made(r, TOP, { as: "alice" });
+    await madeReadable(r, TOP, { as: "alice" });
     await rewrite(r, () => [] as never);
     assert.equal((await r.call("GET", `${AT}/meta`, { as: "bob" })).status, 500);
     await refused(await putCode(r, AT, { as: "bob" }), 500, "internal");
@@ -301,7 +311,7 @@ describe("a code PUT where no verb of that name is defined or inherited", () => 
 describe("a component override", () => {
   it("over a script keeps the declarations and takes its own imports", async () => {
     const r = wasmRig({ noAnchors: true, objectBinding: "implicit" });
-    await deploy(r as never, TOP, { as: "alice", kind: "function", query: "mem_mb=32" });
+    await madeReadable(r, TOP, { as: "alice", kind: "function", query: "mem_mb=32" });
     const res = await putWasm(r, AT, { as: "bob" });
     assert.equal(res.status, 201, await res.clone().text());
     const rec = await r.innerVerbs.get("offices/paris", "holidays");
@@ -315,6 +325,7 @@ describe("a component override", () => {
     const r = wasmRig({ noAnchors: true, objectBinding: "implicit" });
     const made = await deployWasm(r, TOP, { query: "fuel=1000000" });
     assert.equal(made.status, 201, await made.clone().text());
+    await readable(r, TOP);
     const res = await putCode(r as never, AT, { as: "bob", ct: JS });
     await assertProblem(res, 501, "unsupported-feature");
   });

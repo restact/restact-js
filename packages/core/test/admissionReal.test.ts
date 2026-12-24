@@ -7,7 +7,7 @@ import { verb } from "../../runner/test/invoke-helpers.ts";
 import { makePool } from "../../runner/test/pool-helpers.ts";
 import { adm } from "./admission.helpers.ts";
 import { rig } from "./deploy.helpers.ts";
-import { put, verbProblem } from "./invoke.helpers.ts";
+import { put, putPublic, verbProblem } from "./invoke.helpers.ts";
 
 // The rig knows alice, bob and carol by name; any other subject is passed as the JSON the rig's provider reads.
 const who = (sub: string) => JSON.stringify({ sub });
@@ -19,7 +19,7 @@ describe("admission on the real pool", () => {
     const pool = await makePool({ size: 9 });
     try {
       const r = rig({ runner: pool as never, requestTimeoutMs: 120_000 });
-      await put(r, "spin:v", { src: verb("while (true) {}"), query: "wall_ms=4000" });
+      await putPublic(r, "spin:v", { src: verb("while (true) {}"), query: "wall_ms=4000" });
       await put(r, "up:v", { src: verb("return 'up'") });
       const spins = Array.from({ length: 12 }, () => r.call("POST", "/spin:v", { body: "x" }));
       // The refused four answer at once; the admitted eight spin until their wall.
@@ -50,7 +50,7 @@ describe("admission on the real pool", () => {
     const pool = await makePool();
     try {
       const r = rig({ runner: pool as never, requestTimeoutMs: 120_000 });
-      await put(r, "spin:v", { src: verb("while (true) {}"), query: "wall_ms=3000" });
+      await putPublic(r, "spin:v", { src: verb("while (true) {}"), query: "wall_ms=3000" });
       await put(r, "up:v", { src: verb("return 'up'") });
       const ends: number[] = [];
       const spins = [0, 1].map(() =>
@@ -80,8 +80,8 @@ describe("admission on the real pool", () => {
     const pool = await makePool();
     try {
       const r = rig({ runner: pool as never, requestTimeoutMs: 120_000 });
-      await put(r, "spin:v", { src: verb("while (true) {}"), query: "wall_ms=2000" });
-      await put(r, "slow:v", { src: verb("while (true) {}"), query: "wall_ms=5000" });
+      await putPublic(r, "spin:v", { src: verb("while (true) {}"), query: "wall_ms=2000" });
+      await putPublic(r, "slow:v", { src: verb("while (true) {}"), query: "wall_ms=5000" });
       // A long wall of its own: a wall counts from the request, so a slow respawn of the two killed spins under load
       // would time alice out while she waits, and the order assertion below is the only proof wanted.
       await put(r, "up:v", { src: verb("return 'up'"), query: "wall_ms=20000" });
@@ -123,7 +123,7 @@ describe("admission on the real pool", () => {
         admission: adm({ calls: 2 }),
       } as never);
       await put(r, "spin:v", { src: verb("while (true) {}"), query: "wall_ms=3000" });
-      await put(r, "up:v", { src: verb("return 'up'") });
+      await putPublic(r, "up:v", { src: verb("return 'up'") });
       const spins = [0, 1, 2].map(() => r.call("POST", "/spin:v", { as: "alice", body: "x" }));
       await new Promise((f) => setTimeout(f, 1000));
       assert.equal((await r.call("POST", "/up:v", { as: "bob", body: "x" })).status, 200);

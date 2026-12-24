@@ -118,7 +118,7 @@ describe("declBy after a code-only PUT that changes derived declarations", () =>
 
   it("a creating PUT code: both writers name the creator", async () => {
     const r = wasmRig();
-    await putRaw(r, "animals:noise", { owner: "bob" });
+    await putRaw(r, "animals:noise", { owner: "bob", policy: { read: "public" } });
     ok(await putWasm(r, VERB, { as: "alice", src: COMPONENT }));
     const made = await r.innerVerbs.get("animals/dogs/fido", "noise");
     assert.equal(made?.codeBy, "alice");

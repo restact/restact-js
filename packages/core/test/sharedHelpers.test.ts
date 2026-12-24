@@ -87,7 +87,7 @@ describe("listedTo", () => {
     const exec = { ...priv, execute: ["public"] };
     assert.equal(listedTo(head("p", "x", { policy: read }), who("bob"), []), true);
     assert.equal(listedTo(head("p", "x", { policy: exec }), who("bob"), []), true);
-    assert.equal(listedTo(head("p", "x"), who(null), []), true, "default policy is public");
+    assert.equal(listedTo(head("p", "x"), who(null), []), false, "an absent policy opens nothing");
   });
 
   it("omits a verb whose stored policy does not parse, even for its owner", () => {

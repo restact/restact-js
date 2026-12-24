@@ -47,8 +47,8 @@ export const LINES: Record<string, Line> = {
       "6c.R17 K4 (R2-S3): a proof whose steps all pass but whose final kill throws rejects with that error, not a proof",
     ],
   },
-  "A4-24.04": { runs: 1, pass: ["7g.K01 "] },
-  "A4-26.04": { runs: 1, pass: ["7g.K01 ", "8.H02 "] },
+  "A4-24.04": { runs: 1, pass: ["7g.K01 ", "7h.K01 ", "8.K01 ", "8.K02 ", "8.K04 "] },
+  "A4-26.04": { runs: 1, pass: ["7g.K01 ", "7h.K01 ", "8.K01 ", "8.K02 ", "8.K04 ", "8.H02 "] },
   A5: { runs: 1, pass: [PROOF, "7h.K01 "] },
   A6: { runs: 1, pass: [PROOF, "7h.K01 "] },
   A7: { runs: 2, pass: ["8.H01 ", PROOF, "7h.K01 "] },
@@ -104,4 +104,4 @@ function main([status, file, id, summary]: string[]): number {
   return found.length === 0 ? 0 : 1;
 }
 
-if (process.argv[1] === import.meta.filename) process.exitCode = main(process.argv.slice(2));
+if (import.meta.main) process.exitCode = main(process.argv.slice(2));

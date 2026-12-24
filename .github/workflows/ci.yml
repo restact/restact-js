@@ -105,7 +105,7 @@ jobs:
       - run: node --test scripts/conformance-pin.test.mts
       - run: node --test scripts/tap-check.test.mts
 
-  # The five jobs below run unless classify says docs-only. !cancelled() lets them run when classify failed (a skipped
+  # The six jobs below run unless classify says docs-only. !cancelled() lets them run when classify failed (a skipped
   # required job reports as passing, so a failed classifier must not skip them). conformance also must not skip because
   # restactd-asset failed: it then fails at the download, which is red.
   ci:
@@ -487,9 +487,8 @@ jobs:
             /opt/node/bin/node $T --test-name-pattern='^(6c\.R17|7h\.K01) ' test/process-uid-proof.test.ts test/process-pool.test.ts
           ) > "$RUNNER_TEMP/a6.tap"
           node "$GITHUB_WORKSPACE/scripts/tap-check.mts" $? "$RUNNER_TEMP/a6.tap" A6 '# fail 0'
-      # Both commands run the root-owned copies and their Node, the first as the runner user too, so that root runs
-      # nothing the runner user can write. The non-root host and rootless container steps above made the copies
-      # readable to others (chmod a+rX).
+      # For both commands the test code and Node are root's copies; the first command runs as the runner user. The
+      # non-root host and rootless container steps above made the copies readable to others (chmod a+rX).
       - name: Refuse bubblewrap and run the uid proof with user namespaces off
         timeout-minutes: 10
         if: ${{ !cancelled() && steps.copies.outcome == 'success' }}

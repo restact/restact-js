@@ -6,7 +6,7 @@
 import { BWRAP, judgeLayout, type SystemLayout } from "./bubblewrap.ts";
 import { MAX_FRAME_BYTES } from "./frames.ts";
 import type { Reach } from "./options.ts";
-import { MEMORY_LIMIT, TASK_LIMIT } from "./options.ts";
+import { MEMORY_LIMIT, TASK_LIMIT, UID_MIN_PROCESSES } from "./options.ts";
 import type { IdRange, Status } from "./procfs.ts";
 import type { Refusal } from "./refusals.ts";
 import {
@@ -209,6 +209,11 @@ function pidsRoom(l: CgroupLevel): number | undefined {
   return l.pidsMax.v - l.pidsCurrent.v;
 }
 
+// The uid preset's least maxProcesses is 2 (#857), so a smaller figure that fits is not offered.
+function leastProcesses(i: StaticInput): number {
+  return i.preset?.k === "uid" ? UID_MIN_PROCESSES : 1;
+}
+
 function pidsRefusal(r: StaticReadings, i: StaticInput): Refusal | undefined {
   if (i.taskLimit === undefined) return undefined;
   let tight: { l: CgroupLevel; room: number } | undefined;
@@ -235,7 +240,7 @@ function pidsRefusal(r: StaticReadings, i: StaticInput): Refusal | undefined {
       needed: need,
       ...(helper === 1 ? { helper: "yes" } : {}),
       // A figure is shown only inside its option's range.
-      ...(fitProcesses >= 1 ? { fitMaxProcesses: fitProcesses } : {}),
+      ...(fitProcesses >= leastProcesses(i) ? { fitMaxProcesses: fitProcesses } : {}),
       ...(fitTask >= TASK_LIMIT.min ? { fitTaskLimit: fitTask } : {}),
     },
   };
@@ -303,7 +308,7 @@ function oomRefusal(r: StaticReadings, i: StaticInput): Refusal | undefined {
       room: tight?.room ?? avail,
       maxProcesses: i.maxProcesses,
       memoryLimitBytes: i.memoryLimitBytes,
-      ...(fitProcesses >= 1 ? { fitMaxProcesses: fitProcesses } : {}),
+      ...(fitProcesses >= leastProcesses(i) ? { fitMaxProcesses: fitProcesses } : {}),
       ...(fitBytes >= MEMORY_LIMIT.min && fitBytes <= MEMORY_LIMIT.max
         ? { fitMemoryLimitBytes: fitBytes }
         : {}),

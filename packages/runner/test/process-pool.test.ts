@@ -18,8 +18,10 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { integrityDigest, pin } from "../gen/integrity.js";
+import { readSystemLayout } from "../src/node/process/bubblewrap.ts";
 import { bwrapRuntime } from "../src/node/process/bwrapRun.ts";
 import type { RuntimeHelper } from "../src/node/process/helperRuntime.ts";
+import { readHostFacts } from "../src/node/process/host.ts";
 import type { ProofInput } from "../src/node/process/proof.ts";
 import type { Spawned } from "../src/node/process/spawn.ts";
 import type { Helper } from "../src/node/process/uid.ts";
@@ -267,6 +269,46 @@ test("7h.01 an option error rejects with Task 1's TypeError or RangeError, and n
   // The public entry rejects the same way. It is called only with options that fail, so no proof runs.
   await assert.rejects(createProcessPool({ size: 0, uncontained: true }), RangeError);
   await assert.rejects(createProcessPool(5), TypeError);
+});
+
+test("7h.01 the uid preset with maxProcesses 1 is refused before anything is read or run", async () => {
+  await load();
+  const options = { ...UID_OPTIONS, maxProcesses: 1 };
+  const h = fakeRuntimeHelper();
+  const r = rig({ proof: proofUid(300_000, 1), helper: async () => h.helper });
+  const reads: string[] = [];
+  const record = (deps: Deps): void => {
+    deps.readHostFacts = () => {
+      reads.push("host");
+      return readHostFacts();
+    };
+    deps.readSystemLayout = () => {
+      reads.push("layout");
+      return readSystemLayout();
+    };
+  };
+  record(r.deps);
+  // A pool that starts anyway is closed, so the failure does not hang the file.
+  await assert.rejects(
+    start(options, r).then((p) => p.close()),
+    (e: Error) => e instanceof RangeError && /maxProcesses: .*uid/.test(e.message),
+  );
+  assert.equal(r.t.proves.length, 0, "prove ran");
+  assert.equal(r.t.helperStarts.length, 0, "the helper started");
+  assert.equal(r.t.factoryInputs.length, 0, "a factory was built");
+  assert.deepEqual(reads, [], "read before the refusal");
+  // The control: with 2 the same rig sees the proof and the host read, so the zeros above mean something.
+  const two = rig({ proof: proofUid(300_000, 2), helper: async () => h.helper });
+  record(two.deps);
+  await withPool({ ...options, maxProcesses: 2 }, two, async () => {});
+  assert.equal(two.t.proves.length, 1);
+  assert.deepEqual(reads, ["host"]);
+  // Only bubblewrap reads the layout; it shows that read is recorded too.
+  reads.length = 0;
+  const bwrap = rig({ proof: proofBwrap() });
+  record(bwrap.deps);
+  await withPool({ launcher: "bubblewrap", memoryLimitBytes: MIN_MEMORY }, bwrap, async () => {});
+  assert.deepEqual(reads, ["host", "layout"]);
 });
 
 test("7h.02 extraReachTargets is refused until X5, after the options and before the proof", async () => {

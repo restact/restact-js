@@ -3,7 +3,7 @@
 // goes through escapeAndCut and can never add a line that reads like Fix:, Opt-out: or Docs:.
 import { escapeAndCut } from "../stubs.ts";
 import { COST_BASE } from "./cost.ts";
-import { MIB } from "./options.ts";
+import { MIB, UID_MIN_PROCESSES } from "./options.ts";
 import { SETPRIV, SETPRIV_BIN } from "./uid.ts";
 
 export const DOCS_PAGE = "docs/process-executor.md";
@@ -408,9 +408,12 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       " + 1) needs " +
       val(v, "needed"),
     fix: (v) =>
-      "raise the pod's or unit's pids limit (`--pids-limit`, `TasksMax=`); failing that, lower maxProcesses" +
-      fit(v, "fitMaxProcesses", "at most") +
-      " or taskLimit" +
+      "raise the pod's or unit's pids limit (`--pids-limit`, `TasksMax=`); failing that, lower " +
+      // The helper is the uid preset's, so maxProcesses is at its least here.
+      (Object.hasOwn(v, "helper") && yes(v, "helper") && Number(v.maxProcesses) <= UID_MIN_PROCESSES
+        ? ""
+        : "maxProcesses" + fit(v, "fitMaxProcesses", "at most") + " or ") +
+      "taskLimit" +
       fit(v, "fitTaskLimit", "at most"),
     optOut: "launcher",
   },

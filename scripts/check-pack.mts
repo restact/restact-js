@@ -1,11 +1,13 @@
 // Packs each workspace package and checks the tarball holds what a consumer needs: LICENSE, README, package.json
 // and every built file `main`, `types` and `exports` name. Needs `pnpm build` first: the runner's and core's `prepack`
 // scripts rebuild their dist, so a pass for those two does not prove the build was complete. pnpm adds the workspace root's
-// LICENSE to a package that has none, so the check relies on that rather than keeping a copy per package.
+// LICENSE to a package that has none, so the check relies on that rather than keeping a copy per package. It also refuses a
+// tarball that holds a wasm core module twice.
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { coreCopies } from "./core-copies.mts";
 
 // The string leaves of an `exports` value, through subpaths and conditions.
 const targets = (x: unknown): string[] =>
@@ -65,6 +67,15 @@ try {
         failures.push(
           `${pkg.name}: ${a.packed} is missing from the tarball or differs from ${a.source}`,
         );
+    }
+    if ([...files].some((f) => f.endsWith(".wasm"))) {
+      const unpacked = join(out, `${dir}-unpacked`);
+      mkdirSync(unpacked);
+      const x = spawnSync("tar", ["-xzf", tarball, "-C", unpacked], { encoding: "utf8" });
+      if (x.error || x.status !== 0)
+        failures.push(`${pkg.name}: tar failed: ${x.error ? x.error.message : x.stderr}`);
+      else
+        for (const c of coreCopies(join(unpacked, "package"))) failures.push(`${pkg.name}: ${c}`);
     }
     console.log(`${pkg.name}: ${files.size} files${missing.length > 0 ? ", incomplete" : ""}`);
   }

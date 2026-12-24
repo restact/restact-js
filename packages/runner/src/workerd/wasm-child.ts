@@ -23,7 +23,7 @@ export type WasmChildDeps = {
     get: (name: string) => WebAssembly.Module,
     imports: Imports,
   ): Promise<{ invoke(frame: Uint8Array): Promise<Uint8Array> }>;
-  /** Compiled, integrity-checked core modules keyed by the bare name the glue asks for. */
+  /** Compiled, integrity-checked core modules keyed by file name: the last part of each wasmRunnerJspi key. */
   modules: Record<string, WebAssembly.Module>;
 };
 
@@ -35,7 +35,7 @@ function runFrame(frame: unknown): Uint8Array<ArrayBuffer> | undefined {
 }
 
 export function createWasmChild({ instantiate, modules }: WasmChildDeps) {
-  const getCoreModule = coreGetter(wasmRunnerJspi, modules);
+  const getCoreModule = coreGetter(wasmRunnerJspi, modules, "wasm_runner_jspi");
 
   async function run(frame: Uint8Array, fwd: WrFwd, opts: unknown) {
     try {

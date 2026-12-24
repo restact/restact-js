@@ -14,7 +14,7 @@ export type KindSpec = {
   map: "wasmRunnerJspi" | "wasmCompiler";
   glueField: "wasmRunnerJspiGlue" | "wasmCompilerGlue";
   glue: string;
-  corePrefix: string;
+  corePrefixes: string[];
   entries: string[];
   mustReach: string[];
   mustNotReach: string[];
@@ -43,7 +43,8 @@ export const KINDS: Record<"wr" | "cc", KindSpec> = {
     map: "wasmRunnerJspi",
     glueField: "wasmRunnerJspiGlue",
     glue: "gen/wasm_runner_jspi/wasm_runner_jspi.js",
-    corePrefix: "gen/wasm_runner_jspi/",
+    // The sync build's core modules, which gen/ holds once, and the JSPI build's own.
+    corePrefixes: ["gen/wasm_runner/wasm_runner.core", "gen/wasm_runner_jspi/"],
     entries: ["src/workerd/entry.ts", "src/workerd/wasm-child.ts"],
     mustReach: [
       "src/workerd/entry.ts",
@@ -65,7 +66,7 @@ export const KINDS: Record<"wr" | "cc", KindSpec> = {
     map: "wasmCompiler",
     glueField: "wasmCompilerGlue",
     glue: "gen/wasm_compiler/wasm_compiler.js",
-    corePrefix: "gen/wasm_compiler/",
+    corePrefixes: ["gen/wasm_compiler/"],
     entries: ["src/workerd/entry.ts", "src/workerd/compile-child.ts"],
     mustReach: [
       "src/workerd/entry.ts",

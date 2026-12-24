@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { jspiCoreFile } from "../src/coreNames.ts";
 import { encodeFrame, FRAME_RUN } from "../src/frame.ts";
 import { compileModules, pluginFunctions } from "../src/load.ts";
 import { createWasiStubs } from "../src/stubs.ts";
@@ -36,7 +37,7 @@ async function instantiateJspi(plugin: Imports, clock: () => unknown) {
   clocks.now = clock;
   return glue.instantiate(
     (name) => {
-      const m = compiled[`js_runner_jspi/${name}`];
+      const m = compiled[jspiCoreFile("js_runner_jspi", name)];
       if (!m) throw new Error(`missing core module ${name}`);
       return m;
     },

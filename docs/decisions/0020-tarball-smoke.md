@@ -89,6 +89,10 @@ a package, its manifest or the build.
   integer fails at `install`; entries after a blank or comment line are kept).
 - Two more must-fail cases cover the JSPI builds the runner now ships (#314 W5e, 2026-12-04): a missing
   `gen/js_runner_jspi/` module and a missing `gen/wasm_runner_jspi/` module, each at `import`.
+- Two must-fail cases for a second copy of a core module (#334, 2026-12-24), one per runner: `import` also hashes every
+  `.wasm` in the installed runner and fails when a file repeats a core module's bytes. `pnpm check:pack` makes the same
+  check on each tarball (`scripts/core-copies.mts`). The core modules the JSPI builds share are covered by the cases that
+  remove the synchronous builds' modules; the `gen/*_jspi/` cases remove the `conditional-host-import` ones.
 - Two glue-hash must-fail cases: a changed `gen/js_runner.js` and a changed `gen/wasm_runner_jspi/wasm_runner_jspi.js`
   each fail at `import` with "does not match its hash".
 - A third-party release that is older than the window can turn an unrelated pull request red, because the install

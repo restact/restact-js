@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { CoreOptions } from "../src/index.ts";
 import {
+  MCP_REQUEST_FIELDS,
   METHODS,
   REGISTRY_COMMIT,
   REQUEST_FIELDS,
@@ -92,6 +93,25 @@ describe("core.cors", () => {
     assert.deepEqual(list("access-control-expose-headers"), [...cors.exposeHeaders]);
     assert.match(res.headers.get("vary") ?? "", /\borigin\b/i);
     assert.equal(res.headers.get("access-control-allow-credentials"), null);
+  });
+
+  it("allows the MCP request fields only while the facet is on, and the facet changes nothing else", () => {
+    const answer = (mcp: CoreOptions["mcp"]) => {
+      const { cors } = coreWith({ mcp });
+      const res = cors.preflight(preflight("http://localhost/restact/mcp"));
+      assert.equal(res?.status, 204);
+      const { "access-control-allow-headers": allow, ...rest } = Object.fromEntries(res.headers);
+      assert.equal(allow, cors.allowHeaders.join(", "));
+      return { allow: [...cors.allowHeaders], rest };
+    };
+    const off = answer(false);
+    for (const f of MCP_REQUEST_FIELDS) assert.ok(!off.allow.includes(f), f);
+    assert.deepEqual(answer(undefined), off);
+    for (const mcp of [true, { maxRequestBytes: 256 }]) {
+      const on = answer(mcp);
+      assert.deepEqual(on.allow, [...off.allow, ...MCP_REQUEST_FIELDS]);
+      assert.deepEqual(on.rest, off.rest);
+    }
   });
 
   it("preflight returns null for anything else", () => {

@@ -6,7 +6,7 @@
 //
 //   src/workerd/wasm-child.ts     createWasmChild({ instantiate, modules }) -> { run(frame, fwd, opts) }
 //     instantiate  gen/wasm_runner_jspi/wasm_runner_jspi.js's instantiate(getCoreModule, imports) -> Promise<{ invoke(frame) }>
-//     modules      compiled cores keyed by the bare name the glue asks for ("wasm_runner_jspi.core.wasm")
+//     modules      compiled cores keyed by file name, the last part of each wasmRunnerJspi key ("wasm_runner.core.wasm")
 //     frame        a RUN (0x01) or HTTP (0x03) frame as encodeRun builds it; the header carries hash, fuel and memory
 //     fwd          { call(iface, fn, args) -> Promise<Reply>, log(line) }; no poll: the wasm runner reads no clock (ADR 0026
 //                  section 6). Replies are as in workerd-child-helpers.ts; log lines arrive raw, cut just past 4 KiB.

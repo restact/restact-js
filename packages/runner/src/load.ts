@@ -5,6 +5,7 @@ import integrity, {
   wasmRunnerJspi,
 } from "../gen/integrity.js";
 import { instantiate, type Root } from "../gen/js_runner.js";
+import { jspiCoreFile } from "./coreNames.ts";
 import { RunnerIntegrityError } from "./integrityError.ts";
 import { pluginFunctions } from "./plugin.ts";
 import { createWasiStubs, type LogEntry } from "./stubs.ts";
@@ -82,7 +83,7 @@ export async function compileModules(
   if ("modules" in read) {
     const given = read.modules as Modules;
     // Precompiled modules cannot be hashed, so one source may hold several builds: each build needs every one of
-    // its names, and a key that belongs to no build is refused.
+    // its names (a JSPI build shares its .core names with the sync build), and a key that belongs to no build is refused.
     const known = new Set([
       ...Object.keys(integrity),
       ...Object.keys(wasmCompiler),
@@ -157,7 +158,7 @@ export async function loadJspiRunner(
       const stubs = createWasiStubs(opts);
       const root = await glue.instantiate(
         (name) => {
-          const m = modules[`js_runner_jspi/${name}`];
+          const m = modules[jspiCoreFile("js_runner_jspi", name)];
           if (!m) throw new Error(`missing core module ${name}`);
           return m;
         },

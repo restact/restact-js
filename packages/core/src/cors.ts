@@ -13,6 +13,9 @@ export const REQUEST_ROWS: Rows = [
   ["Prefer", null],
   ["Restact-Write-Scope", "invocation-write-scope"],
   ["Last-Event-ID", "event-subscriptions"],
+  ["MCP-Protocol-Version", "mcp-facet"],
+  ["Mcp-Method", "mcp-facet"],
+  ["Mcp-Name", "mcp-facet"],
 ];
 
 export const RESPONSE_ROWS: Rows = [

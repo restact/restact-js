@@ -3,6 +3,8 @@
 // both.
 // `detail`, when set, must appear in the FAIL, WARN or SKIP line's reason, so only that cause is expected; any other
 // failure of the same check is unexpected.
+// An entry whose issue is #761 goes when the pin moves off v0.1.0-rc.1, and before the packages leave 0.0.0 or
+// `private`; conformancePinGuard.test.ts fails otherwise.
 export type Expected = {
   id: string;
   outcome: "FAIL" | "WARN" | "SKIP";

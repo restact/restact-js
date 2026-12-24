@@ -643,7 +643,10 @@ on 2026-12-24 that the nine are expected FAILs, each with its exact cause, until
 [#761](https://github.com/restact/restact-js/issues/761) moves the pin to a release with
 [restact/restactd#2542](https://github.com/restact/restactd/pull/2542), which states the kind. The first pass is 127 PASS,
 11 FAIL, 1 WARN and 74 SKIP; `EXPECTED_PASSES` is 127 and `EXPECTED_SKIPS` stays 74. The lines in `pinned-run.txt` are
-the ones the CI run of the change printed. The second and third passes are unchanged.
+the ones the CI run of the change printed. The second and third passes are unchanged. No entry under #761 may outlive the
+pin or reach a release: [`conformancePinGuard.test.ts`](../../packages/hono/test/conformancePinGuard.test.ts), which
+`pnpm test` runs, fails while one is listed and `RESTACT_CONFORMANCE_TAG` is not `v0.1.0-rc.1`, the packages are not at
+`0.0.0`, or one of them is not private.
 
 ## Amendment, 2026-12-15: composition under Deno and Bun (#614)
 

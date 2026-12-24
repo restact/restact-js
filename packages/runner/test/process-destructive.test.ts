@@ -495,7 +495,7 @@ async function soak(preset: "uid" | "bubblewrap", t: TestContext): Promise<void>
                 });
                 if (child.ok) childCodes.push("ok");
                 else if (timed && child.error.code === "timeout") childCodes.push("ok-timed");
-                // The one refusal a healthy pool makes is told by its message; any other fails the test by name.
+                // The two refusals a healthy pool makes are told by their messages; any other fails the test by name.
                 else if (
                   child.error.code === "unavailable" &&
                   child.error.message === COMPOSE_STALLED_MESSAGE
@@ -566,6 +566,7 @@ async function soak(preset: "uid" | "bubblewrap", t: TestContext): Promise<void>
 
     // The load took place: calls answered, children composed, deadlines ran out.
     const ok = childCodes.filter((c) => c === "ok").length;
+    t.diagnostic(`load: ${show({ answered, ok, timedOut })}`);
     assert.ok(answered >= 50 && ok >= 30 && timedOut >= 5, show({ answered, ok, timedOut }));
     // With three callers on three processes the pool may refuse a child to free its parent, and says so.
     const other = childCodes.filter((c) => !["ok", "ok-timed", "ended-timed"].includes(c));

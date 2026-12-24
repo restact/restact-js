@@ -31,6 +31,10 @@ Amended by [ADR 0047](0047-mcp-six-tools.md) (2026-12-22), for #701 and #702: on
 `tools/call` of `call_function` or `call_action`, which take the place of `invoke_verb`. What this record says of
 `invoke_verb` holds for both, and every other tool, `get_operation` included, answers the `400` tool error.
 
+Amended 2026-12-24, for [#911](https://github.com/restact/restact-js/issues/911): section 7. The revision and header checks of
+`/mcp` ([ADR 0017](0017-mcp-facet.md) section 3) come before each of its refusals but the one for a request that is not a
+`POST`, with no echo. An unsupported `_meta` protocol version is JSON-RPC `-32022` at HTTP `400`, not `-32602`.
+
 ## Context
 
 A verb acts with its caller's authority (P l.2405-2408). A caller who invokes a verb someone else wrote lets that code

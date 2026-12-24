@@ -3266,10 +3266,10 @@ bounded, which is how a client tells that an intermediary removed the field. The
 
 **MCP.** Only a `tools/call` of `call_function` or `call_action` reads the field, from the HTTP request of `/mcp`, and
 it scopes that call as above. On any other tool the field is a `400` tool error, and on any other message or HTTP
-method, an HTTP `400`. A malformed value on either is a `400` tool error with no echo. Arguments that fail the JSON-RPC
-check (non-object `arguments`, an unsupported `_meta` protocol version) answer that `-32602` error even when the field
-is malformed; nothing runs. A valid field on a property route or on `modules` answers a `404` tool error with the echo,
-where HTTP answers `400`.
+method, an HTTP `400`. A malformed value on either is a `400` tool error with no echo. The
+[revision and header checks](#mcp) of `/mcp` and the JSON-RPC check of `arguments` (`-32602` when it is not an object)
+come first, even when the field is malformed; nothing runs and nothing is echoed. A valid field on a property route or
+on `modules` answers a `404` tool error with the echo, where HTTP answers `400`.
 
 **What it does not bound.** Reads, the caller's compute, and what a verb does with data it may read, including copying
 it inside the scope. A verb can catch the refusal and answer `200`. Every frame runs as the caller, or as its owner when
@@ -3420,8 +3420,39 @@ query; a relative `Location` resolves against the URL of the verb's own route. I
 error.
 
 Revisions `2025-06-18`, `2025-11-25` and `2026-07-28` are supported. `initialize` answers the requested one, else the
-newest. An `MCP-Protocol-Version` header naming another revision is `400`; a request with no header is read as
-`2025-06-18`.
+newest. A request that names no revision is read as `2025-06-18`.
+
+A request names `2026-07-28` in the `MCP-Protocol-Version` header or in
+`params._meta["io.modelcontextprotocol/protocolVersion"]`. It must then carry the header fields of that revision, each
+equal to the body:
+
+```sh
+curl -s "$BASE/mcp" -H 'content-type: application/json' -H "authorization: Bearer $TOKEN" \
+  -H 'MCP-Protocol-Version: 2026-07-28' -H 'Mcp-Method: tools/call' -H 'Mcp-Name: list_verbs' \
+  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_verbs","arguments":{},
+       "_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}'
+```
+
+| Header                 | Equals                  | Required on   |
+| ---------------------- | ----------------------- | ------------- |
+| `MCP-Protocol-Version` | the revision in `_meta` | every request |
+| `Mcp-Method`           | `method`                | every request |
+| `Mcp-Name`             | `params.name`           | `tools/call`  |
+
+Values are compared exactly, case included. A tool name that is not plain ASCII, or that starts or ends with a space, is
+sent as `=?base64?<Base64 of its UTF-8>?=`, and the core decodes it before it compares.
+
+| Request                                                                                        | Answer                                                              |
+| ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| one of these headers is missing, sent twice, malformed or differs                              | HTTP `400`, JSON-RPC `-32020` (`HeaderMismatch`) naming the header  |
+| the header names `2026-07-28` and `_meta` holds no revision                                    | HTTP `400`, JSON-RPC `-32602`                                       |
+| the header or `_meta` names a revision outside the three, on a request other than `initialize` | HTTP `400`, JSON-RPC `-32022` with `data.supported` and `requested` |
+| the header names such a revision, on `initialize` or a notification                            | HTTP `400` `invalid-input` as Problem Details                       |
+
+These checks come after authentication and before the tool, its arguments and `Restact-Write-Scope` are looked at, so a
+refused request runs nothing. A gateway that routes or filters by `Mcp-Method` or `Mcp-Name` must also refuse requests
+whose `MCP-Protocol-Version` is older or absent: under the older revisions the core doesn't compare the headers.
+Notifications need no headers.
 
 `call_function` and `call_action` honor `Restact-Write-Scope` ([Write scope](#write-scope)); every other tool answers
 `400` to it.

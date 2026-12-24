@@ -428,9 +428,13 @@ composed child because no worker can free. A throw or a rejection from it touche
 `createPool` throws a `TypeError`. An event is `{ kind, slot, correlationId, classification, security, dropped, fix?,
 untrustedHead?, pid? }`: `slot` is the 0-based worker slot, or `null` for the whole pool; `correlationId` is the id of
 the call it concerns, or `null`; `classification` is a fixed word and never a worker's own text; `security` is `true`
-for a `protocol-breach`; `dropped` counts events of this kind held back (below). `pid` is set by the process executor
+for a `protocol-breach` (and for the process executor's `host-setting`, below); `dropped` counts events of this kind held back (below). `pid` is set by the process executor
 (not exported yet) on `slot-lost` and `end-rerun` (an attempt to end a child did not count, and the executor tries
-again). `untrustedHead` is the escaped first 4 KiB of the message of a worker lost by `error`. It reaches `onEvent` only
+again). The process executor's bubblewrap preset also emits `host-setting` (`security: true`, always printed) once when
+the pool starts, where `kernel.yama.ptrace_scope` is not 1, 2 or 3: `classification` is `yama-scope-0`, `yama-absent`
+(a kernel without Yama) or `yama-unreadable`, and `fix` says to set the scope to 1. The pool starts all the same, and its
+containment report gains a line. At scope 0 an escaped verb can keep its sandbox's processes past the call
+([#909](https://github.com/restact/restact-js/issues/909)). `untrustedHead` is the escaped first 4 KiB of the message of a worker lost by `error`. It reaches `onEvent` only
 and is never printed.
 
 | `kind`            | `classification`                                                                                                                  | When                                                                                                                                   |

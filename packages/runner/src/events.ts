@@ -13,7 +13,8 @@ export type PoolEventKind =
   | "helper-died"
   | "helper-restarted"
   | "end-rerun"
-  | "reach-failed";
+  | "reach-failed"
+  | "host-setting";
 
 export type ExecutorEvent = {
   readonly kind: PoolEventKind;

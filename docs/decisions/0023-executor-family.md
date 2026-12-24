@@ -1190,6 +1190,15 @@ the text above is kept as decided.
   to `size`, so the next deep tree starts cold. Nathan ruled on 2026-12-22 to leave this: at a 25% CPU quota a cold
   depth-8 tree takes longer than a 2 s wall with or without a refill, and a refill starts executors no call asked for.
 
+## Amendment, 2026-12-24: the `host-setting` event
+
+For ADR 0024 slice 8 ([#247](https://github.com/restact/restact-js/issues/247)), ruled by Nathan. The text above is kept
+as decided.
+
+- The event kind `host-setting` is added: a setting of the host that weakens what a preset contains, emitted once when
+  the pool starts, with a null slot and correlation id, `security: true` and a `fix`. It is never coalesced. The
+  bubblewrap preset emits it for Yama (ADR 0024 section 8).
+
 ## Slices
 
 Each starts with test-engineer's failing tests, keeps `node:` imports under `src/node/` (ADR 0001) and adds no
@@ -1476,3 +1485,4 @@ Proposed in this record and not ruled.
 | the stall refusal's message                              | Amendment, 2026-12-13         | proposed                     |
 | `end-rerun`, `helper-died`, `helper-restarted`: names    | Amendment, 2026-12-22         | proposed                     |
 | `reach-failed`, `ExecutorEvent.pid`: names               | Amendment, 2026-12-22         | proposed                     |
+| `host-setting` and its three classifications: names      | Amendment, 2026-12-24         | proposed                     |

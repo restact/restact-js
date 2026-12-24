@@ -47,6 +47,9 @@ Slices, the Consequences and the Proposals.
 Amended 2026-12-22 for issue #502 (ruled 2026-12-15): a set-uid `/usr/bin/bwrap` is refused at startup, and a namespace
 limit of 0 is named before AppArmor (section 7).
 
+Amended 2026-12-24 (issue #247, ruled by Nathan) after the first hosted run of slice 8: at Yama scope 0 the bubblewrap
+preset starts with a warning, and the survivor stays in the threat model (section 8, Threat model, What slice 8 checks).
+
 Amended by [ADR 0036](0036-admission.md) (2026-12-04), for #248 (its ruling R9): the last line under "Consequences", on
 one caller holding the process pool, is replaced.
 
@@ -651,6 +654,15 @@ manual asks. Every bubblewrap that takes `--disable-userns` (0.8.0 and later) ha
 lacking it. Cost: the host holds one descriptor a child for its life, nine at the default `maxProcesses`, where
 `--info-fd` closes at once. Residual: a pid reused between the re-check and the kill.
 
+Amended 2026-12-24 (issue #247, ruled by Nathan): the sentence above on the kernel source does not hold at Yama scope 0.
+In the
+[first hosted run](https://github.com/restact/restact-js/actions/runs/51661739962) a program in the sandbox that traced pid 1 was
+still there 1 s after the init's kill. At the start of the pool the bubblewrap preset reads
+`/proc/sys/kernel/yama/ptrace_scope` once. Where it is not 1, 2 or 3, the containment report's `notContained` gains a
+line and the pool emits `host-setting` (`security: true`, null slot), classified `yama-scope-0`, `yama-absent` or
+`yama-unreadable`, with the fix; the pool starts. The uid preset, no preset and an operator's launcher read nothing. A
+fix for the survivor is [#909](https://github.com/restact/restact-js/issues/909).
+
 Amended 2026-12-19 (ruling by Nathan, issue #247): a child whose init was never checked is one whose start check
 refused, threw or timed out, so no job was sent. The host sends it only the child's process-group `SIGKILL`, and only
 while the outer process has not exited. A pid the host never checked is never signalled. Its end counts once the outer
@@ -798,6 +810,11 @@ round ran while the load fell from 17 to 6, so its legs do not compare; there to
   the host's memory and load the machine with `taskLimit` processes (section 5). With the init killed first (section 8),
   by reading no survivor is left at Yama scope 0, which is revised once slice 8 has measured it. A kernel bug is open to
   it, with no seccomp filter (section 10). A root host is refused (section 7).
+  Amended 2026-12-24 (issue #247, ruled by Nathan): a survivor is left at Yama scope 0, measured in the
+  [first hosted run](https://github.com/restact/restact-js/actions/runs/51661739962): a program in
+  the sandbox that traces pid 1 outlasts the init's kill. A kernel without Yama behaves as scope 0. The preset starts
+  there with a warning (section 8), and the survivor stays in the threat model until
+  [#909](https://github.com/restact/restact-js/issues/909).
 - In the uid preset it could not signal the host, its helper or another uid's child, read their `environ` or memory, or
   write the package (sections 7 and 8). It exceeds the caller's authority by section 7's limits, where what it leaves
   stays, and by the host's uid and capabilities if the host loads code from `/tmp`. Its processes end with its call.
@@ -960,6 +977,11 @@ start. Each figure has the load around its run:
 | The helper holds against fork chains, killers at the task and pid limits, several slots at once, its death and start at the pid limit, and a host that dies                                    | the uid preset is not exported; back to Nathan                                                  |
 | The uid preset runs in rootful Docker as in rootless podman                                                                                                                                    | the docs do not name Docker                                                                     |
 | `unshare -U true` as a slot uid fails (the exit alone recorded)                                                                                                                                | section 7's limits name a nested user namespace                                                 |
+
+Amended 2026-12-24 (issue #247, ruled by Nathan), on the row on `--json-status-fd` and the init's kill: the
+[first hosted run](https://github.com/restact/restact-js/actions/runs/51661739962) found that at Yama scope 0
+the traced namespace is not empty 1 s after the kill, so the threat model keeps the survivor. The preset warns there and does not refuse to start;
+[#909](https://github.com/restact/restact-js/issues/909) has the fix.
 
 Each probe is bounded, writes nothing, and runs only on an ephemeral VM, inside process and memory limits that it
 verifies first. Five are approved in principle (ruling 24), on a throwaway VM only and never on the development machine:

@@ -4,7 +4,11 @@
 
 Write a plain JavaScript file with a function named `invoke`. The server runs it in
 a fresh QuickJS sandbox on every call. There’s no build step for the file. You get a
-string as input and a few extra globals, including `obj` for the object at the URL.
+string as input and a set of globals, including `obj` for the object at the URL.
+
+The [JavaScript guest contract](https://github.com/restact/restact/blob/main/registries/source-language-javascript.md)
+in the REST:ACT spec defines what every server that accepts `text/javascript` gives a script. This guide shows
+how to write verbs and what restact-js adds: its limits, its host options and its extra globals.
 
 | If you want to…        | Use                                                     | Example                                                               |
 | ---------------------- | ------------------------------------------------------- | --------------------------------------------------------------------- |
@@ -83,7 +87,9 @@ schemas, limits and output types. To change just the script, [PUT the new source
 
 The runner evaluates the script at global scope, then calls `invoke(input)`. For a
 verb deployed with `http=true`, it uses `handle(input)` if present and falls back to
-`invoke`. A missing entry point fails the call with `invalid-input`.
+`invoke`. In such a verb, a global `handle` that is not a function ends the call `422` `invalid-input` here, where the
+contract calls `invoke` ([restactd#2468](https://github.com/restact/restactd/issues/2468)). A script with no entry
+point fails the call with `422` `invalid-input`; the contract does not define that outcome.
 
 `input` is always a string. A function gets the `?input=` query parameter. An action
 gets the request body decoded as UTF-8, with replacement characters for invalid bytes.
@@ -117,18 +123,15 @@ runs before the entry point is called.
 The sandbox has no timers and no `fetch`, so nothing asynchronous arrives from outside the call. `await` only orders
 work within it.
 
-A promise that fails fails the call, as a throw does (see [Errors](#errors)):
+A rejected promise fails the call as the same throw would (see [Errors](#errors)), and the bound object is left unchanged,
+writes made before an `await` included. In this package:
 
-- An async entry point that throws, or one that returns a rejected promise, fails the call as the same throw would:
-  the rejection maps by the [Errors](#errors) table. An `Error` carrying `conflict` answers `409`, one carrying
-  `not-found` answers `404`, one carrying a code only the server may raise answers `422` `invalid-input`, and an
-  ordinary `Error` answers `422` `script-error`.
-- A rejection nobody handles fails the call even when `invoke` returns a value. A rejection handled before the queue
-  empties does not.
+- A rejection nobody handles fails the call even when `invoke` returns a value. The contract does not say this. A
+  rejection handled before the queue empties does not fail the call. The queue also empties before the entry point is
+  called, so a promise rejected at the top level of the script fails the call even if `invoke` handles it.
 - An entry promise that never settles answers `422` `script-error`, with the message "the entry point returned a
   promise that never settled" for those who [may read it](#errors).
 - After a synchronous throw no queued job runs.
-- A rejection leaves the object unchanged, writes made before an `await` included.
 - A loop after an `await`, such as `await null; for (;;) {}`, ends `504` `timeout` like any loop.
 
 ## What a return value becomes
@@ -153,14 +156,19 @@ A [component](../packages/core/README.md#webassembly-components), a
 [native verb](../packages/core/README.md#native-verbs) and a stored record without `produces` answer
 `application/octet-stream`.
 
+A value that `JSON.stringify` throws on, such as a `BigInt` or an object that contains itself, fails the call with
+`422` `script-error`.
+
 Returning an object that looks like an error, such as `{error: "..."}`, is an ordinary `200`. To fail a call, throw from
 the entry point or return a rejected promise (see [Errors](#errors)).
 
 ## Globals
 
-These are the globals the runner adds. Each one calls a host import, and the server decides whether the import is
-supplied and whether a call is allowed. Pass only the arguments a function takes, and leave an optional one out
-rather than passing `undefined`. A wrong-typed argument throws a `TypeError` before the host is asked.
+The [contract](https://github.com/restact/restact/blob/main/registries/source-language-javascript.md#bindings)
+declares each binding and the feature token that covers it. Here each one calls a host import, and the server decides
+whether the import is supplied and whether a call is allowed. Pass only the arguments a function takes, and leave an
+optional one out rather than passing `undefined`. A wrong-typed argument throws a `TypeError` before the host is
+asked.
 
 When the host refuses a call, one of two things happens:
 
@@ -176,6 +184,12 @@ When the host refuses a call, one of two things happens:
 | Global                                 | Returns | Notes                                                                             |
 | -------------------------------------- | ------- | --------------------------------------------------------------------------------- |
 | `log(message)`, `console.log(message)` | nothing | One line to the server's log sink. There is no `console.error` or `console.warn`. |
+
+`log` takes one string here, so pass one string. The contract lets it take any values; a number or an object throws a
+`TypeError`, and arguments after the first are dropped. This difference, the ignored symbol key under
+[HTTP verbs](#http-verbs) and the `script-error` tag under [Errors](#errors) are fixed in the runner's source and
+arrive with the [next runner pin](https://github.com/restact/restact-js/issues/261). `console.log` is not in the
+contract and takes one string too.
 
 A call writes at most 64 lines, each cut to 4096 bytes, and a call tree at most 256 lines and 256 KiB. Lines go to
 the `log` option of `createCore`; without one they are dropped.
@@ -198,7 +212,7 @@ caller's own request.
 | `obj.setSubject(name)`, `obj.setSubjectAt(path, name)` | nothing                         | Stores the caller's real subject as the property's text. Needs `createCore({identity})`; see [Writing the caller's subject](../packages/core/README.md#writing-the-callers-subject). |
 | `obj.shape()`, `obj.shapeAt(path)`                     | `{properties, children, verbs}` | Arrays of the names the caller may read. At most 1000 children are examined (`maxShapeChildren`).                                                                                    |
 | `obj.query(options?)`                                  | `{objects, cursor}`             | One page of objects under a path prefix. See [Query](#query).                                                                                                                        |
-| `obj.getBytes()`, `obj.getBytesAt(path)`               | `undefined`                     | [Binary object values](https://github.com/restact/restact-js/issues/344) are planned for after the first release. Both methods return `undefined` today.                             |
+| `obj.getBytes()`, `obj.getBytesAt(path)`               | `undefined`                     | [Binary object values](https://github.com/restact/restact-js/issues/344) are planned for after the first release. The server does not advertise `object-binary`.                     |
 
 The writes throw these codes:
 
@@ -339,17 +353,19 @@ function handle(input) {
 
 `status`, `headers` and `body` are each optional, and any other key fails the call with `invalid-verb-response`.
 `detail` is then "the verb returned a response the server cannot send", and the runner's message, which names the key, is
-in `restact_failure` for a caller who may replace the verb's code.
+in `restact_failure` for a caller who may replace the verb's code. A symbol key is ignored here, though the contract
+refuses it.
 `headers` maps names to string values; `content-type` sets the content type and the other names go through
 `setHeader`. `body` follows the [return value](#what-a-return-value-becomes) rules. An HTTP verb's writes commit
 only when its status is below 400.
 
 ### Not supplied
 
-These names exist in the shared JavaScript runner. Today, restact-js responds as shown
-below. The [model connector](https://github.com/restact/restact-js/issues/341) is planned
-for after the first release. An agent can already [call a verb over MCP](agents.md)
-without the verb itself needing to call a model.
+These names exist in the shared JavaScript runner. restact-js does not supply them and does not advertise their feature
+tokens (`event-subscriptions`, `llm-connector`, `identity-invoker`, `identity-actor`), so what a script sees here is
+this package's behaviour and not portable. The
+[model connector](https://github.com/restact/restact-js/issues/341) is planned for after the first release. An agent can
+already [call a verb over MCP](agents.md) without the verb itself needing to call a model.
 
 | Global                               | What happens                                                                             |
 | ------------------------------------ | ---------------------------------------------------------------------------------------- |
@@ -359,12 +375,13 @@ without the verb itself needing to call a model.
 
 ### The language
 
-The [pinned QuickJS runner](../packages/runner/vendor/js_runner.json) provides standard
-JavaScript built-ins, `atob`, `btoa`, `performance`, `queueMicrotask` and the globals above.
-A `queueMicrotask` callback runs inside the call (see [The entry point](#the-entry-point)).
-There’s no module loader, so `import`, `export` and `require` won’t work. The sandbox has
-no `fetch`, timers, `process`, `Buffer`, `TextEncoder`, `TextDecoder`, `URL` or `crypto`.
-Avoid naming a top-level variable after a host global you need to use.
+The [pinned QuickJS runner](../packages/runner/vendor/js_runner.json) provides the ECMAScript standard built-ins and the
+bindings above. It also has these globals, which are not in the contract: `console.log`, `atob`, `btoa`,
+`performance`, `queueMicrotask`, `DOMException` and `InternalError`. A portable script tests for one with `typeof`
+before it uses it, as in `if (typeof console !== "undefined") console.log("played");`. A `queueMicrotask` callback runs
+inside the call (see [The entry point](#the-entry-point)). There’s no module loader, so `import`, `export` and
+`require` won’t work. The sandbox has no `fetch`, timers, `process`, `Buffer`, `TextEncoder`, `TextDecoder`, `URL` or
+`crypto`. Avoid naming a top-level variable after a host global you need to use.
 
 ## Errors
 
@@ -378,9 +395,8 @@ An uncaught exception in an entry point fails the call, and so does a rejected p
 | An `Error` carrying any other lower-kebab-case code of at most 64 bytes            | `422` with that code                                       |
 | An `Error` carrying a code only the server may raise, such as `quota` or `timeout` | `422` `invalid-input`, with the code named in `detail`     |
 
-A rejection answers exactly as the throw it stands for: an async entry point that throws, or a returned rejected promise,
-follows the table above, so an ordinary `Error` is `422` `script-error` and a host code keeps its status. An entry
-promise that never settles is `422` `script-error` too.
+A rejection answers exactly as the throw it stands for, so it follows the table above. A tag that carries
+`script-error` is answered `422` `script-error` here, where the contract says `invalid-input`.
 
 For `script-error`, `detail` is "the verb's script failed" whatever was thrown. The thrown message and its line and
 column are in `restact_failure`, which only a caller who may replace the verb's code receives. See
@@ -418,7 +434,8 @@ text that is not JSON.
 
 ### Telling host errors apart
 
-A host error has no `.code` property. The code is inside its message, between `U+0001` characters:
+A host error has no `.code` property. The [contract](https://github.com/restact/restact/blob/main/registries/source-language-javascript.md#errors)
+puts the code inside its message, between `U+0001` characters:
 
 ```text
 \u0001restact-host-error\u0001<code>\u0001<message>
@@ -487,6 +504,8 @@ scopes, groups or claims. It can’t identify the visitor. Only Alice can replac
 See [Runs as owner](../packages/core/README.md#runs-as-owner) for restrictions and audit details.
 
 ## Limits
+
+The contract leaves limits to the server. These are the ones in restact-js.
 
 | Limit       | Default                    | Set by                                                                                                                                 | When exceeded                                   |
 | ----------- | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |

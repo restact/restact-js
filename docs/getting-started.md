@@ -24,13 +24,14 @@ The shelf is an **object**, a collection of properties at a path. The filter is 
 
 ```sh
 curl -sS "$BASE/act/shelf"
-curl -sS "$BASE/act/shelf:fits/meta"
+curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/act/shelf:fits/meta"
 curl -sS "$BASE/act/shelf:fits?input=4"
 ```
 
 The first request returns all three games. The second describes the function, including
-its name, kind and the interfaces it can use. The last runs the function and returns
-`["Kites","Red Moon"]`. A client that doesn’t know the route yet can look it up in
+its name, kind and the interfaces it can use. It needs your token, because only you may read
+the verb you installed. The last runs the function and returns `["Kites","Red Moon"]`. A client
+that doesn’t know the route yet can look it up in
 [discovery](../packages/core/README.md#discovery-document).
 
 ## Remember what you played
@@ -40,7 +41,7 @@ a way to record the choice, and `fits` is a function, so it can’t write. Add a
 called `played` to the same shelf.
 
 ```sh
-curl -sS "$BASE/act/modules?verb=shelf:played&kind=action&exec=owner" \
+curl -sS "$BASE/act/modules?verb=shelf:played&kind=action" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript' \
   --data 'function invoke(title) {
     if (!obj.get("games").some(g => g.title === title)) {
@@ -51,8 +52,9 @@ curl -sS "$BASE/act/modules?verb=shelf:played&kind=action&exec=owner" \
   }'
 ```
 
-`exec=owner` lets only the verb’s owner call this action. The example token identifies you
-as `dev-user`, the owner of both the shelf and the verb. Send the title in a POST body.
+This upload leaves out the `exec=public` you gave `fits`, so only the verb’s owner can call
+this action. The example token identifies you as `dev-user`, the owner of both the shelf and
+the verb. Send the title in a POST body.
 
 ```sh
 curl -sS "$BASE/act/shelf:played" -H "Authorization: Bearer $TOKEN" \
@@ -126,10 +128,18 @@ curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/act/shelf:fits?input=4"
 - With your token the same function sees the games and returns `["Red Moon"]` if Kites
   was the last game played.
 
-Object policies and verb policies are separate. Source is public by default too, so keep
-credentials out of it. See [policy matchers](../packages/core/README.md#the-policy-profile)
-for groups, roles and individual callers. The [two-caller example](../examples/two-principal-node/README.md)
-shows how the same rules apply to a query across many objects.
+Object policies and verb policies are separate. `exec=public` let visitors run `fits`, and
+its source is still yours alone. Keep credentials out of it all the same. To share the
+source, set the verb’s own policy.
+
+```sh
+curl -sS -i -X PUT "$BASE/act/shelf:fits/policy" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' --data '{"read":["public"]}'
+```
+
+See [policy matchers](../packages/core/README.md#the-policy-profile) for groups, roles and
+individual callers. The [two-caller example](../examples/two-principal-node/README.md) shows
+how object policies apply to a query across many objects.
 
 To restore the default policy on this demo shelf, send `null` for `$policy`.
 
@@ -217,6 +227,7 @@ Add `-i` to curl to see the status. Look for `restact_code` and `detail` in the 
 | ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `401 unauthorized`                          | Paste the current server’s entire `TOKEN=...` line into the shell running curl. The token expires after an hour and changes on restart.                                                         |
 | `403 forbidden` on a write                  | Check the owner and [binding rules](../packages/core/README.md#object-binding). Only an operator may install a site-wide verb like `:ping`.                                                     |
+| `401` or `403` on someone else’s call       | A new verb is its owner’s alone. Upload it with `exec=public`, or set its [`policy`](#set-a-policy).                                                                                            |
 | `403` mentioning the host                   | Use `127.0.0.1` locally. For a deployed app, configure the [host allowlist](../packages/core/README.md#host-allowlist).                                                                         |
 | `405`                                       | Call a function with GET and an action with POST. To install a verb, `POST` it to `/act/modules`; to change one, `PUT` to its `/code`.                                                          |
 | `409 object-binding`                        | On a deploy, create the object first; a caller who can’t read the object sees the same error. On an object `DELETE`, delete the verbs in `restact_blocking_verbs` first.                        |

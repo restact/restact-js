@@ -73,7 +73,7 @@ Name the function `fits`. Everything inside `--data` is the program you’re ins
 `obj.get("games")` reads the shelf each time someone calls it.
 
 ```sh
-curl -sS "$BASE/act/modules?verb=shelf:fits&kind=function" \
+curl -sS "$BASE/act/modules?verb=shelf:fits&kind=function&exec=public" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript' \
   --data 'function invoke(input) {
     const n = Number(input);
@@ -81,7 +81,8 @@ curl -sS "$BASE/act/modules?verb=shelf:fits&kind=function" \
   }'
 ```
 
-The server returns a description of `shelf:fits`. Try the new URL as a visitor, with no token.
+The server returns a description of `shelf:fits`. A new verb is yours alone, and `exec=public`
+lets everyone run this one. Try the new URL as a visitor, with no token.
 
 ```sh
 curl -sS "$BASE/act/shelf:fits?input=5"

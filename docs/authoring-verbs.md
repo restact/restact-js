@@ -45,7 +45,7 @@ or [Express](../examples/express-node/README.md#run). Once you’ve set `BASE` a
 ```sh
 curl -sS -X PUT "$BASE/act/games/kites" -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' --data '{"plays":0}'
-curl -sS "$BASE/act/modules?verb=games/kites:tally&kind=action&exec=owner" \
+curl -sS "$BASE/act/modules?verb=games/kites:tally&kind=action" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript' --data-binary @tally.js
 ```
 
@@ -78,6 +78,10 @@ Say what the verb is with `kind=function` or `kind=action`, each time you upload
 default, so an upload without `kind` gets `400`. An upload replaces a verb of yours that has the
 same route. To be sure you only create one, add `-H 'If-None-Match: *'`: if the verb exists you
 get `412` and it stays as it was.
+
+A verb you create is yours alone to call, read and replace. Add `exec=public` to let everyone
+call it. Its source stays private until you open `read` with a `PUT` to `<route>/policy`. Keep
+credentials out of the source all the same. Replacing a verb keeps its policy.
 
 The bundled runner parses the file before storing it. A syntax error gives `422 invalid-source`
 with the parser’s message in `detail`. The previous version stays in place. A script over
@@ -489,7 +493,7 @@ import handed the script during the same call.
 
 By default, a verb uses the caller’s permissions. A host can enable `runsAsOwner: true`
 to let an owner deliberately lend their authority to callers. This is separate from
-`exec=owner`, which restricts who may call a verb.
+`exec`, which sets who may call a verb.
 
 For example, Alice wants visitors to leave a short message on an object she owns.
 On a host with this option enabled, she saves the following as `note.js`. The path and

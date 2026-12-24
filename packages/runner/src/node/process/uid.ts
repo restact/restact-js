@@ -23,6 +23,7 @@ import {
   MAX_PROCESSES,
   parseHelperLine,
   parseIdFile,
+  type ScanEntry,
   SETPRIV,
   SETPRIV_BIN,
   type SetprivPath,
@@ -632,7 +633,36 @@ export type HoldersIo = Readonly<{
   list?: () => readonly string[];
   read?: (name: string) => string;
 }>;
-export function holdersOfIds(lo: number, hi: number, io: HoldersIo = {}): readonly number[] {
+
+const STATUS_READS = 3;
+
+// Threads is 0 for a task being released and, for a read or two, for a live process whose non-leader thread calls exec,
+// so 0 never means gone. A status that fails or does not parse is read again at once, with no wait that could stretch
+// END_WAIT_MS. Undefined: the process is gone.
+export function scanEntry(pid: number, read: () => Status | undefined): ScanEntry | undefined {
+  let unreadable = "malformed";
+  for (let n = 0; n < STATUS_READS; n++) {
+    try {
+      const s = read();
+      if (s !== undefined) return { pid, uid: s.uid, gid: s.gid };
+      unreadable = "malformed";
+    } catch (e) {
+      const code = errnoOf(e);
+      if (code === "ENOENT" || code === "ESRCH") return undefined;
+      unreadable = code ?? "EIO";
+    }
+  }
+  return { pid, unreadable };
+}
+
+// pid 0 stands for a /proc that could not be listed: it has no status, and its ENOENT must not read as gone.
+export const UNLISTED: ScanEntry = { pid: 0, unreadable: "unlisted" };
+
+// A list of pids carries no reading, so each is taken as a holder of the one id that was asked for.
+export const pidEntries = (pids: readonly number[], id: number): readonly ScanEntry[] =>
+  pids.map((pid) => (pid === 0 ? UNLISTED : { pid, uid: [id], gid: [] }));
+
+export function scanIds(lo: number, hi: number, io: HoldersIo = {}): readonly ScanEntry[] {
   const list = io.list ?? (() => readdirSync("/proc"));
   const readStatus =
     io.read ?? ((name: string) => readFileSync("/proc/" + name + "/status", "utf8"));
@@ -640,28 +670,20 @@ export function holdersOfIds(lo: number, hi: number, io: HoldersIo = {}): readon
   try {
     names = list();
   } catch {
-    return [0];
+    return [UNLISTED];
   }
-  const out: number[] = [];
+  const out: ScanEntry[] = [];
   for (const name of names) {
     if (!/^[1-9][0-9]*$/.test(name)) continue;
-    const pid = Number(name);
-    let status: Status | undefined;
-    try {
-      status = parseStatus(readStatus(name));
-    } catch (e) {
-      const code = errnoOf(e);
-      if (code !== "ENOENT" && code !== "ESRCH") out.push(pid);
-      continue;
-    }
-    if (status === undefined) {
-      out.push(pid);
-      continue;
-    }
-    if ([...status.uid, ...status.gid].some((id) => id >= lo && id <= hi)) out.push(pid);
+    const e = scanEntry(Number(name), () => parseStatus(readStatus(name)));
+    if (e === undefined) continue;
+    if ("unreadable" in e || [...e.uid, ...e.gid].some((id) => id >= lo && id <= hi)) out.push(e);
   }
   return out;
 }
+
+export const holdersOfIds = (lo: number, hi: number, io: HoldersIo = {}): readonly number[] =>
+  scanIds(lo, hi, io).map((e) => e.pid);
 
 // A /proc that cannot be read counts as a holder (pid 0), so the check fails closed.
 export const holdersNow = (read: () => readonly number[]): readonly number[] => {

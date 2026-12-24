@@ -498,7 +498,7 @@ set -eu
 sudo chmod -R a+rX /restact-ci
 install -d -m 0700 "$RUNNER_TEMP/xdg"
 /bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-26.04 user 512 4096 360 \
-  env XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg" \
+  env USER="$(id -un)" XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg" \
   podman --cgroup-manager=cgroupfs run --rm --name restact-8 --init --cgroups=disabled --network=none --read-only \
   --cap-drop=all --cap-add=SETUID,SETGID,KILL,SETPCAP --tmpfs /run/restact-tmp:rw,mode=0700,size=16m \
   -v /restact-ci/node:/opt/node:ro -v /restact-ci/work:/work:ro -w /work/packages/runner \

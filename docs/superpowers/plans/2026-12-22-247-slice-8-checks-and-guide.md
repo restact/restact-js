@@ -631,7 +631,7 @@ set -eu
 sudo chmod -R a+rX /restact-ci
 install -d -m 0700 "$RUNNER_TEMP/xdg"
 /bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-26.04 user 512 4096 360 \
-  env XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg" \
+  env USER="$(id -un)" XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg" \
   podman --cgroup-manager=cgroupfs run --rm --name restact-8 --init --cgroups=disabled --network=none --read-only \
   --cap-drop=all --cap-add=SETUID,SETGID,KILL,SETPCAP --tmpfs /run/restact-tmp:rw,mode=0700,size=16m \
   -v /restact-ci/node:/opt/node:ro -v /restact-ci/work:/work:ro -w /work/packages/runner \
@@ -679,7 +679,7 @@ set -eu
 )
 ```
 
-A5's `--cgroups=disabled` and `--cgroup-manager=cgroupfs` are new against `k-gen.sh`, because a CI runner has no user session for `systemd-run --user`. That the container's processes then stay in B's scope is by reading. L inside the container checks it: if the limits it reads there are not the scope's, no test starts. The changed line then comes back here.
+A5 sets `USER`, because `sudo` in B leaves it `root` and podman looks up its subordinate ids by that name (approved by Nathan, 2026-12-24, after run 51533522674). A5's `--cgroups=disabled` and `--cgroup-manager=cgroupfs` are new against `k-gen.sh`, because a CI runner has no user session for `systemd-run --user`. That the container's processes then stay in B's scope is by reading. L inside the container checks it: if the limits it reads there are not the scope's, no test starts. The changed line then comes back here.
 
 ### Destructive lines (Tasks 5a and 5b)
 

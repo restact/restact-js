@@ -2,6 +2,7 @@
 // registration check, the coverage lookup, preparation with its scoped read, and the judging of a result or a stored
 // object.
 import { type Deadline, requestTimeout, startDeadline } from "./deadline.ts";
+import { encodedName } from "./http.ts";
 import { parseJson } from "./json.ts";
 import { frozenCopy, plain } from "./native.ts";
 import { decide, essence, unavailable } from "./objects.ts";
@@ -38,15 +39,9 @@ const KINDS: readonly SiteCheckKind[] = [
   "actions",
   "events",
 ];
-// The kinds this host serves and cannot show to a check yet, so a check whose scope reaches one must skip it
-// (section 2). `listings` and `events` are not served.
-const UNCHECKED: readonly {
-  kind: SiteCheckKind;
-  reaches: (httpVerbs: boolean) => boolean;
-}[] = [
-  { kind: "actions", reaches: () => true },
-  { kind: "responses", reaches: (httpVerbs) => httpVerbs },
-];
+// The kinds this host serves and cannot show to a check yet, so every check must skip them (section 2). `listings` and
+// `events` are not served.
+const UNCHECKED: readonly SiteCheckKind[] = ["actions"];
 
 export type SiteHook = {
   // The entry's place in the option, for the log line.
@@ -82,11 +77,7 @@ function underKey(under: string, maxPathBytes: number): string | undefined {
 }
 
 // The option is read once into frozen copies, as `nativeVerbs` is (section 1).
-export function checkSiteChecks(
-  opt: unknown,
-  maxPathBytes: number,
-  httpVerbs: boolean,
-): SiteRegistry | undefined {
+export function checkSiteChecks(opt: unknown, maxPathBytes: number): SiteRegistry | undefined {
   if (opt === undefined) return undefined;
   if (!Array.isArray(opt)) throw new TypeError("createCore: siteChecks must be an array");
   const list: unknown[] = Array.from(opt);
@@ -147,9 +138,9 @@ export function checkSiteChecks(
         throw fail("skip", `may name only ${KINDS.join(", ")}`);
       }
       skips = new Set(skipped);
-      for (const u of UNCHECKED) {
-        if (u.reaches(httpVerbs) && !skips.has(u.kind)) {
-          throw fail("skip", `must name "${u.kind}": this server cannot check them yet`);
+      for (const kind of UNCHECKED) {
+        if (!skips.has(kind)) {
+          throw fail("skip", `must name "${kind}": this server cannot check them yet`);
         }
       }
     }
@@ -469,8 +460,14 @@ function contentOf(bytes: Uint8Array, mediaType: string): Content | undefined {
   return { value, strings: readable ? Object.freeze(strings) : null };
 }
 
+// The result itself: a verb's answer or a stored object. A response also has what is sent beside the body.
+type Answer = { mediaType: string; output: Uint8Array } & (
+  | { kind: "function" | "object" }
+  | { kind: "response"; status: number; headers: Readonly<Record<string, string>> }
+);
+
 export type Judged = (
-  | { kind: "function" | "object"; mediaType: string; output: Uint8Array }
+  | Answer
   // The code and detail the caller would get.
   | { kind: "error"; code: string; message: string }
 ) & {
@@ -487,13 +484,25 @@ export type Judged = (
 
 const ERROR_TYPE = "text/plain; charset=utf-8";
 
+// No body is no value and no text, whatever the type (section 10). A response's header text follows the body's, and is
+// in no list where the body is not text.
+function responseContent(a: Extract<Judged, { kind: "response" }>): Content | undefined {
+  const content = a.output.byteLength === 0 ? { strings: [] } : contentOf(a.output, a.mediaType);
+  if (!content?.strings) return content;
+  const disposition = a.headers["content-disposition"];
+  const name = disposition === undefined ? undefined : encodedName(disposition);
+  const strings = [...content.strings, ...Object.values(a.headers)];
+  if (name !== undefined) strings.push(name);
+  return { ...content, strings: Object.freeze(strings) };
+}
+
 // The bytes, type and content the hooks share, or undefined for a JSON type whose bytes are not one strict value.
 function shown(a: Judged) {
   if (a.kind !== "error") {
     return {
       output: a.output,
       mediaType: a.mediaType,
-      parse: () => contentOf(a.output, a.mediaType),
+      parse: () => (a.kind === "response" ? responseContent(a) : contentOf(a.output, a.mediaType)),
     };
   }
   const { code, message } = a;
@@ -563,6 +572,21 @@ export function judgeObject(
   });
 }
 
+// The kinds a check may skip. A predicate judges a function's answer alone, which no check can skip.
+const SKIPPABLE: Partial<Record<Judged["kind"], SiteCheckKind>> = {
+  error: "errors",
+  object: "objects",
+  response: "responses",
+};
+
+// The hooks that judge a result of this kind; none means it is not judged.
+export function hooksFor(cov: Covering, kind: Judged["kind"]): readonly SiteHook[] {
+  const skipped = SKIPPABLE[kind];
+  return skipped === undefined
+    ? cov.hooks
+    : cov.hooks.filter((h) => h.hook === "check" && !h.skips.has(skipped));
+}
+
 // The answer that replaces a result, or undefined where every check and predicate accepted it (sections 4 to 6, 10).
 // A promise only where a hook returned one.
 export function judge(
@@ -570,11 +594,7 @@ export function judge(
   a: Judged,
   prepared?: Prepared,
 ): MaybePromise<Response | undefined> {
-  // A predicate judges a function's answer alone. No check can skip that kind.
-  const skipped = a.kind === "error" ? "errors" : a.kind === "object" ? "objects" : undefined;
-  const hooks = cov.hooks.filter(
-    (h) => skipped === undefined || (h.hook === "check" && !h.skips.has(skipped)),
-  );
+  const hooks = hooksFor(cov, a.kind);
   if (hooks.length === 0) return undefined;
   const judging = judgingDeadline(a.end, a.signal);
   const expired = () => a.signal.aborted || judging.passed() || performance.now() >= a.end;
@@ -617,6 +637,7 @@ export function judge(
         mediaType,
         ...content,
         ...(a.kind === "error" ? { code: a.code, message: a.message } : {}),
+        ...(a.kind === "response" ? { status: a.status, headers: a.headers } : {}),
         caller: frozenCopy(a.caller),
         get signal() {
           return judging.signal();

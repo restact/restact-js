@@ -243,7 +243,7 @@ export type Principal = Readonly<{
 // ADR 0049: the kinds a check may skip, what a hook is given and the two registrations.
 export type SiteCheckKind = "errors" | "objects" | "listings" | "responses" | "actions" | "events";
 export type SiteResult = {
-  readonly kind: "function" | "object" | "error";
+  readonly kind: "function" | "object" | "response" | "error";
   // The called route, not the definition that answered it; `<path>:get` for a stored object.
   readonly route: string;
   // A copy of the request's principal, whatever the verb or a parent ran as.
@@ -252,12 +252,17 @@ export type SiteResult = {
   // This hook's own copy.
   readonly bytes: Uint8Array;
   readonly mediaType: string;
-  // Decoded JSON strings and member names, or the text; null where the bytes are not UTF-8 text.
+  // Decoded JSON strings and member names, or the text; null where the bytes are not UTF-8 text. A response's header
+  // values and decoded file name follow. Where this is null they are only in `headers`.
   readonly strings: readonly string[] | null;
   // Frozen; present for a JSON type.
   readonly value?: unknown;
   readonly code?: string;
   readonly message?: string;
+  // A response's alone. Frozen, lower-case names to the verb's values as the server's rules left them, `attachment` where
+  // the server forces it; the content type is in `mediaType`.
+  readonly status?: number;
+  readonly headers?: Readonly<Record<string, string>>;
 };
 export type SitePrepareCall = {
   readonly route: string;

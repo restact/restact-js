@@ -166,6 +166,12 @@ const attr = (s: string) =>
     )
     .join("");
 
+// The decoded name in a `filename*` the server sends, read by the decoder that accepted the verb's.
+export function encodedName(sent: string): string | undefined {
+  const m = /^(?:inline|attachment); filename\*=(.*)$/.exec(sent);
+  return m ? pctDecode(m[1] as string) : undefined;
+}
+
 function contentDisposition(value: string, f: string): Checked<string> {
   const bad = (why: string) => no(`response field ${f}: ${why} (rule http-headers)`);
   const parts = params(value);

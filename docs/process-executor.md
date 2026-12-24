@@ -29,7 +29,7 @@ The names in the last column are jobs of the [CI workflow](../.github/workflows/
 The preset needs:
 
 - Linux where the host's uid may create a user namespace, and a host that is not uid 0 of the initial user namespace.
-- bubblewrap 0.8.0 or later at `/usr/bin/bwrap`, with no set-uid bit. CI runs 0.11.1 on Ubuntu 26.04 and, in the job [`presets-2404`](https://github.com/restact/restact-js/actions/runs/51677060049), 0.9.0 on Ubuntu 24.04. The job `destructive` runs the start, end and live proof tests on 0.8.0.
+- bubblewrap 0.8.0 or later at `/usr/bin/bwrap`, with no set-uid bit. CI runs 0.11.1 on Ubuntu 26.04 and, in the job [`presets-2404`](https://github.com/restact/restact-js/actions/runs/51677060049), 0.9.0 on Ubuntu 24.04. The job `destructive` runs four tests on 0.8.0: two of a child's start, one of its end and the whole startup proof.
 - `/bin`, `/lib` and `/lib64` each a link into `/usr`, or absent.
 - `/bin/sh` that is dash or bash.
 - A Node and a package under paths without white space or a backslash.
@@ -124,7 +124,7 @@ Kubernetes' Restricted level is not supported by either preset, by reading.
 
 Both forms need a `TMPDIR` that the host's uid owns, closed to group and others. The default, `/tmp`, is refused with `uid-tmp-writable`.
 
-As root, the container's or the machine's, with the four capabilities and no others. The `uid` job makes this directory on its machine, and the container command above mounts the same path as a tmpfs that root owns:
+As root, the container's or the machine's. The container flags above leave it the four capabilities. On a machine, root keeps all of its own unless you drop them. The `uid` job makes this directory on its machine, and the container command above mounts the same path as a tmpfs that root owns:
 
 ```sh
 sudo install -d -m 0700 /run/restact-tmp
@@ -147,7 +147,7 @@ Give Node by its absolute path, since `sudo` searches its own `PATH`.
 
 This form is not tested on Ubuntu 24.04: the job `presets-2404` runs the uid preset as root only.
 
-In a container, by reading, keep root as the container's user, make the `setpriv` command above (without `sudo env`) the container's command, and replace the root-owned mount with one the host's user owns: `--tmpfs /run/restact-tmp:rw,mode=0700,uid=UID,gid=GID,size=16m`.
+In a container, by reading, keep root as the container's user, make the command above, from `setpriv` on, the container's command (`-e TMPDIR` already sets the variable), and replace the root-owned mount with one the host's user owns: `--tmpfs /run/restact-tmp:rw,mode=0700,uid=UID,gid=GID,size=16m`.
 
 A systemd unit is the same start, by reading. It sets:
 
@@ -177,20 +177,20 @@ At startup, these checks depend on how the host is started:
 | [`uid-proc-hidden`](#uid-proc-hidden)             | No `hidepid` on `/proc`, so no `ProtectProc=invisible` in a unit                              |
 | [`helper-start`](#helper-start)                   | Node and the package readable by the last id of the range                                     |
 | [`reach-path-writable`](#reach-path-writable)     | Node, the package and the directories above them writable by no id of the range               |
-| [`reach-secret-readable`](#reach-secret-readable) | No file under `/run/secrets` that an id of the range can read                                 |
+| [`reach-secret-readable`](#reach-secret-readable) | No file under `/run/secrets` or `/var/run/secrets` that an id of the range can read           |
 | [`cgroup-pids`](#cgroup-pids)                     | A pids limit, such as `TasksMax=`, with the room [Sizing](#sizing) names                      |
 
 The other checks of the preset, such as those of `setpriv` itself, do not differ between the forms.
 
 ### Choosing uidBase
 
-The range is `maxProcesses` + 1 ids from `uidBase`: one for each slot, and the last for the helper that ends a slot's processes. The pool refuses a range that holds the host's own uid or gid or one of its supplementary groups, an id that `/etc/passwd`, `/etc/group`, `/etc/subuid` or `/etc/subgid` names, an id outside `uid_map` or `gid_map`, or an id a process holds. It does not detect files that an id owns. Choose a range that owns none. Give each pool a range of its own. Do not let two ranges overlap in part, which is not detected either. Of two pools on the same range that see each other's processes, at least one is refused. Containers that share a user namespace, as default Docker containers do, each need a range of their own. Linux counts `taskLimit` per uid in the user namespace, so equal uids in two such containers share one count, and a child of one can then fail to start with [`task-limit`](#task-limit). No check sees this across pid namespaces. The reason is by reading the kernel source ([ADR 0024](decisions/0024-process-executor.md), section 5).
+The range is `maxProcesses` + 1 ids from `uidBase`: one for each slot, and the last for the helper that ends a slot's processes. The pool refuses a range that holds the host's own uid or gid or one of its supplementary groups, an id that `/etc/passwd`, `/etc/group`, `/etc/subuid` or `/etc/subgid` names, an id outside `uid_map` or `gid_map`, or an id a process holds. It does not detect files that an id owns. Choose a range that owns none. Give each pool a range of its own. Do not let two ranges overlap in part, which is not detected either. Of two pools on the same range that see each other's processes, at least one is refused. Containers that share a user namespace each need a range of their own. Default Docker containers do, and so do one user's rootless podman containers, unless each runs with `--userns=auto`. Linux counts `taskLimit` per uid in the user namespace, so equal uids in two such containers share one count, and a child of one can then fail to start with [`task-limit`](#task-limit). No check sees this across pid namespaces. The reason is by reading the kernel source ([ADR 0024](decisions/0024-process-executor.md), section 5).
 
-| Platform                                                           | `uidBase`                                             | Source                                                                                     |
-| ------------------------------------------------------------------ | ----------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| A Linux machine or VM                                              | 300000                                                | The `uid` and `presets-2404` jobs. Their images give subordinate ids from 100000 to 231071 |
-| A container that shares the host's user namespace                  | 2000 for the first, a range of its own for each other | 2000 in the containers of the `uid` job                                                    |
-| A user-namespaced container, such as a pod with `hostUsers: false` | 2000                                                  | By reading: such a pod maps 65,536 ids by default, so 300000 is refused with `uid-range`   |
+| Platform                                                                                | `uidBase`                                             | Source                                                                                     |
+| --------------------------------------------------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| A Linux machine or VM                                                                   | 300000                                                | The `uid` and `presets-2404` jobs. Their images give subordinate ids from 100000 to 231071 |
+| A container that shares its user namespace with others: default Docker, rootless podman | 2000 for the first, a range of its own for each other | 2000 in the containers of the `uid` job                                                    |
+| A user-namespaced container, such as a pod with `hostUsers: false`                      | 2000                                                  | By reading: such a pod maps 65,536 ids by default, so 300000 is refused with `uid-range`   |
 
 Check each figure against your own account files and file owners.
 

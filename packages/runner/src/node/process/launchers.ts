@@ -23,7 +23,8 @@ export type Launcher = Readonly<{
   node: string;
   root: string;
   preset?: BubblewrapPreset | UidPreset;
-  // Uid preset: false only where the choice saw something other than a link at setpriv's path (/bin is not looked at).
+  // Uid preset: whether the one lstat of the choice saw a link at /usr/bin/setpriv, or chose /bin/setpriv, which it does
+  // not look at. The chain is then read even where the program itself is missing or cannot run.
   setprivMayBeLink?: boolean;
 }>;
 

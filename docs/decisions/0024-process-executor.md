@@ -497,10 +497,11 @@ container on a kernel without user namespaces (section 5). A slot's id is used a
 (section 8).
 
 Startup also refuses (`setpriv-writable`) where the chosen `setpriv` or a directory above it (`/usr/bin`, `/usr` and
-`/`, or `/bin` and `/`) is a symbolic link (a dangling one at `setpriv`'s path included), is owned by a uid other than
-root (an overflow uid included), or has a group or other write bit, and then does not run the option probe, the first run of setpriv: the host runs it with CAP_SETUID,
-CAP_SETGID, CAP_KILL and CAP_SETPCAP for every slot start and for the helper, and a slot that could write it, or replace a directory above it,
-would run its own program as the host (ruling, Nathan, 2026-12-13, issue #558; the code and its text, 2026-12-14). The
+`/`, or `/bin` and `/`) is a symbolic link (a dangling one at `setpriv`'s path included; one that cannot be resolved is
+`host-file-unreadable`), is owned by a uid other than root (an overflow uid included), or has a group or other write
+bit, and then does not run the option probe, the first run of setpriv: the host runs it with CAP_SETUID, CAP_SETGID,
+CAP_KILL and CAP_SETPCAP for every slot start and for the helper, and a slot that could write it, or replace a directory
+above it, would run its own program as the host (ruling, Nathan, 2026-12-13, issue #558; the code and its text, 2026-12-14). The
 check reads each path with `lstat` and follows no link. Only root can change an owner or a mode, so a change after
 startup is the operator's and is not seen. It runs with `uncontained: true` too, as every need of the preset does. Node
 and the package are not judged this way (section 4), and setpriv's loader and libraries, which run as the host with it,

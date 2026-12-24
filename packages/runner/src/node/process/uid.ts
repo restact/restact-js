@@ -128,7 +128,7 @@ export function readUidStatics(
 
 /**
  * The path, then each directory above it up to "/", by lstat alone: a link is read as a link and never followed. The
- * path argument is a test seam, never an option. A failed lstat ends the read there.
+ * proof passes the preset's chosen path; no option reaches it. A failed lstat ends the read there.
  */
 export function readSetprivChain(
   io: Pick<UidIo, "lstat"> = realUidIo(),
@@ -224,8 +224,8 @@ export type StartHelperOptions = Readonly<{
   root: string;
   range: { uidBase: number; slots: number };
   id: string;
-  /** The preset's chosen setpriv; SETPRIV when left out. */
-  setpriv?: SetprivPath;
+  /** The preset's chosen setpriv. */
+  setpriv: SetprivPath;
   helloMs?: number;
   /** The wait for one reply, and the base of the close's bound (CLOSE_SLOT_MS more for each slot), in ms. */
   replyMs?: number;

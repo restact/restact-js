@@ -12,6 +12,7 @@ import type { Refusal } from "./refusals.ts";
 import {
   type ChainLink,
   type IdSpan,
+  isSetprivLink,
   judgeProcMount,
   judgeRange,
   judgeSetprivChain,
@@ -94,13 +95,13 @@ export type StaticInput = Readonly<{
       }>
     | Readonly<{
         k: "uid";
-        // The chosen path, which binary, chain and probe are about; SETPRIV when left out.
-        setpriv?: SetprivPath;
+        // The chosen path, which binary, chain and probe are about.
+        setpriv: SetprivPath;
         statics: UidStatics;
         binary: Reading<"executable" | "not-regular" | "not-executable">;
         // setpriv and each directory above it, by lstat (readSetprivChain): never "absent".
-        // Present exactly when binary reads executable, and required then: a chain beside any other reading throws, since the
-        // proof reads none through a binary that is not there to run.
+        // Required when binary reads executable. Beside any other reading only a chain whose path is a link is accepted,
+        // and it takes setpriv-absent's place; any other chain there throws.
         chain?: Exclude<Reading<readonly ChainLink[]>, { k: "absent" }>;
         probe?: { ok: true; version: string } | Refusal;
       }>
@@ -374,9 +375,9 @@ export function evaluateStatic(r: StaticReadings, i: StaticInput): readonly Refu
       // that passes: a missing chain or probe would leave setpriv unchecked, and a probe beside anything else means
       // setpriv was run with the host's four capabilities without the check.
       const runnable = b.k === "ok" && b.v === "executable";
-      if (!runnable && p.chain !== undefined) {
+      if (!runnable && p.chain !== undefined && !(p.chain.k === "ok" && isSetprivLink(p.chain.v))) {
         throw new TypeError(
-          "restact: the uid preset has a chain of setpriv, but its setpriv does not read executable, and the proof reads no chain for one that is not",
+          "restact: the uid preset has a chain of setpriv, but its setpriv does not read executable, and the proof reads none for one that is not unless its path is a link",
         );
       }
       if (runnable && p.chain === undefined) {
@@ -408,10 +409,15 @@ export function evaluateStatic(r: StaticReadings, i: StaticInput): readonly Refu
     if (uid && r.status.k === "ok") push(out, judgeUidHost(r.status.v));
     if (b.k === "ok" && b.v === "set-uid") {
       out.push({ code: "bwrap-setuid", values: { path: BWRAP, mode: b.mode.toString(8) } });
-    } else if (b.k === "absent" || (b.k === "ok" && b.v !== "executable")) {
+    } else if (
+      (b.k === "absent" || (b.k === "ok" && b.v !== "executable")) &&
+      // A link at setpriv's path is refused by the chain's judge instead.
+      !(p.k === "uid" && p.chain !== undefined)
+    ) {
       out.push({
         code: uid ? "setpriv-absent" : "bwrap-absent",
         values: {
+          // SETPRIV also stands in for a caller outside the types.
           path: p.k === "uid" ? (p.setpriv ?? SETPRIV) : BWRAP,
           found: b.k === "absent" ? "absent" : b.v,
         },

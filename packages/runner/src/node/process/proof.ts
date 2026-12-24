@@ -58,6 +58,7 @@ import { ProcessPoolRefusedError, type Refusal, refuse } from "../../process/ref
 import { parseFdList } from "../../process/shell.ts";
 import { classifyStart } from "../../process/start.ts";
 import {
+  isSetprivLink,
   judgeIdState,
   judgeRangeBusy,
   judgeSetprivChain,
@@ -835,13 +836,17 @@ export async function prove(i: ProofInput): Promise<ContainmentProof> {
   if (uidPreset !== undefined) {
     const { range, setpriv } = uidPreset;
     const binary = io.readSetprivBinary(setpriv);
-    // Chain and probe are a read and a run of the file; a binary that is not there to run has neither.
-    const chain =
-      binary.k === "ok" && binary.v === "executable" ? io.readSetprivChain(setpriv) : undefined;
+    const runnable = binary.k === "ok" && binary.v === "executable";
+    // A binary that is not there to run has no probe, and a chain only where its path is a link to be refused as one.
+    const read =
+      runnable || (binary.k !== "unreadable" && i.launcher.setprivMayBeLink === true)
+        ? io.readSetprivChain(setpriv)
+        : undefined;
+    const chain = runnable || (read?.k === "ok" && isSetprivLink(read.v)) ? read : undefined;
     let probe: NonNullable<StaticInput["preset"]>["probe"];
     // The probe is the first run of setpriv with the host's four capabilities, so it waits for a chain that only root
     // can write.
-    if (chain !== undefined && chain.k === "ok" && judgeSetprivChain(chain.v) === undefined) {
+    if (runnable && chain?.k === "ok" && judgeSetprivChain(chain.v) === undefined) {
       probe = await io.probeSetpriv(setprivProbeArgv(range.uidBase + range.slots, setpriv));
       if ("ok" in probe) version = probe.version;
     }

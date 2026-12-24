@@ -15,11 +15,16 @@ import {
 import type { HostFacts } from "./host.ts";
 import { errnoOf } from "./readings.ts";
 
+const S_IFMT = 0o170000;
+const S_IFLNK = 0o120000;
+
 export type Launcher = Readonly<{
   prefix: readonly string[];
   node: string;
   root: string;
   preset?: BubblewrapPreset | UidPreset;
+  // Uid preset: false only where the choice saw something other than a link at setpriv's path (/bin is not looked at).
+  setprivMayBeLink?: boolean;
 }>;
 
 export type BubblewrapPreset = Readonly<{
@@ -59,12 +64,13 @@ export function launcherFor(
       });
     case "uid": {
       const range = Object.freeze({ uidBase: o.wrapper.uidBase, slots: slotCount(maxProcesses) });
-      const setpriv = chooseSetpriv(lstat);
+      const { setpriv, mayBeLink } = chooseSetpriv(lstat);
       // A slot runs on the host's own Node and package: setpriv changes ids and nothing else.
       return Object.freeze({
         prefix: [],
         node: host.node,
         root: host.root,
+        setprivMayBeLink: mayBeLink,
         preset: Object.freeze({
           k: "uid",
           range,
@@ -80,15 +86,19 @@ export function launcherFor(
   }
 }
 
-// Only a path that does not exist moves the preset to /bin. Anything else at /usr/bin/setpriv is judged and refused,
+// Only a path that does not exist moves the preset to /bin. Anything else at /usr/bin/setpriv is judged as before,
 // so that spoiling it cannot pick another program. lstat, so a dangling link counts as present.
-function chooseSetpriv(lstat: (path: string) => unknown): SetprivPath {
+function chooseSetpriv(lstat: (path: string) => unknown): {
+  setpriv: SetprivPath;
+  mayBeLink: boolean;
+} {
   try {
-    lstat(SETPRIV);
+    const found = lstat(SETPRIV) as { mode: number };
+    return { setpriv: SETPRIV, mayBeLink: (found.mode & S_IFMT) === S_IFLNK };
   } catch (e) {
-    if (errnoOf(e) === "ENOENT") return SETPRIV_BIN;
+    if (errnoOf(e) === "ENOENT") return { setpriv: SETPRIV_BIN, mayBeLink: true };
   }
-  return SETPRIV;
+  return { setpriv: SETPRIV, mayBeLink: false };
 }
 
 function slotCount(n: number | undefined): number {

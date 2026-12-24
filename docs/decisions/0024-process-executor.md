@@ -470,9 +470,11 @@ In the uid preset a child runs as the uid of its slot, on the host's own paths, 
 ```
 
 The program is `/usr/bin/setpriv`. Only where that path does not exist (`lstat` answers `ENOENT`), as on Alpine, is it
-`/bin/setpriv` (ruling, Nathan, 2026-12-23, issue #858). Any other state of `/usr/bin/setpriv` is judged and refused, so
+`/bin/setpriv` (ruling, Nathan, 2026-12-23, issue #858). Any other state of `/usr/bin/setpriv` is judged as before, so
 that spoiling it does not pick another program. The pool makes this choice once at its start, from no option or caller
-input, and the checks, the option probe, the helper and every slot start use that one path.
+input, and the checks, the option probe, the helper and every slot start use that one path. With `/bin/setpriv` in use,
+`/usr` and `/usr/bin` are not judged, so who can write `/usr/bin` can remove setpriv there and the pool starts on root's
+`/bin/setpriv`, which gives no choice of program; the libraries it loads are issue #635.
 
 It needs a host that holds `CAP_SETUID`, `CAP_SETGID`, `CAP_KILL` and `CAP_SETPCAP` in its effective set and, where it
 is not uid 0, in its ambient set as well (ruling, Nathan, 2026-12-15, issue #671: a non-root host is allowed, the
@@ -495,8 +497,8 @@ container on a kernel without user namespaces (section 5). A slot's id is used a
 (section 8).
 
 Startup also refuses (`setpriv-writable`) where the chosen `setpriv` or a directory above it (`/usr/bin`, `/usr` and
-`/`, or `/bin` and `/`) is a symbolic link, is owned by a uid other than root (an overflow uid included), or has a group
-or other write bit, and then does not run the option probe, the first run of setpriv: the host runs it with CAP_SETUID,
+`/`, or `/bin` and `/`) is a symbolic link (a dangling one at `setpriv`'s path included), is owned by a uid other than
+root (an overflow uid included), or has a group or other write bit, and then does not run the option probe, the first run of setpriv: the host runs it with CAP_SETUID,
 CAP_SETGID, CAP_KILL and CAP_SETPCAP for every slot start and for the helper, and a slot that could write it, or replace a directory above it,
 would run its own program as the host (ruling, Nathan, 2026-12-13, issue #558; the code and its text, 2026-12-14). The
 check reads each path with `lstat` and follows no link. Only root can change an owner or a mode, so a change after

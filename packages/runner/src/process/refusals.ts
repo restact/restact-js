@@ -526,10 +526,19 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
         " with CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP for every slot start and for the helper"
       );
     },
-    fix: (v) =>
-      "make " +
-      (setprivProgram(v) === SETPRIV ? SETPRIV + ", /usr/bin, /usr" : SETPRIV_BIN + ", /bin") +
-      " and / owned by root and closed to group and others, with no symbolic link among them, as a distribution installs them, or use the bubblewrap preset",
+    fix: (v) => {
+      const usr = setprivProgram(v) === SETPRIV;
+      return (
+        "make " +
+        (usr ? SETPRIV + ", /usr/bin, /usr" : SETPRIV_BIN + ", /bin") +
+        " and / owned by root and closed to group and others, with no symbolic link among them" +
+        // Stock Alpine has a link at /bin/setpriv, so that path gets the package that replaces it.
+        (usr
+          ? ", as a distribution installs them"
+          : " (on Alpine, `apk add setpriv` installs util-linux's file there)") +
+        ", or use the bubblewrap preset"
+      );
+    },
     optOut: "launcher",
   },
   "setpriv-options": {

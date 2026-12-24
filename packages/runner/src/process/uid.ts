@@ -293,6 +293,10 @@ const S_IFMT = 0o170000;
 const S_IFDIR = 0o040000;
 const S_IFLNK = 0o120000;
 
+// A link at setpriv's own path is judged even where the path is not one to run, so a dangling one is named as a link.
+export const isSetprivLink = (chain: readonly ChainLink[]): boolean =>
+  chain[0] !== undefined && (chain[0].mode & S_IFMT) === S_IFLNK;
+
 // The host runs setpriv with its four capabilities for every start, so a slot that could replace it or a directory above
 // it would run its own code as any uid: each link must be no symbolic link (a link's target is not judged), owned by
 // uid 0 alone (an overflow owner is not root), and have no group or other write bit. The chain is read as

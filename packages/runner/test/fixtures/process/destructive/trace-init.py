@@ -10,6 +10,10 @@ import time
 MAX_LIFE_NS = 10 * 10**9
 PTRACE_SEIZE = 0x4206
 PTRACE_O_TRACEEXIT = 0x40
+PTRACE_CONT = 7
+MAX_STOPS = 8
+# Left before the deadline, so that a stuck control is reported before the timer ends the process.
+REPORT_NS = 500 * 10**6
 
 
 def refuse(why):
@@ -61,6 +65,21 @@ def seize(libc, pid):
     return "refused " + errno.errorcode.get(ctypes.get_errno(), "?")
 
 
+# A seized child stops once more on its way out, and stays in the namespace until it is continued or the tracer ends.
+def gone(libc, pid, deadline):
+    stops = 0
+    while stops < MAX_STOPS and time.monotonic_ns() < deadline - REPORT_NS:
+        got, status = os.waitpid(pid, os.WNOHANG)
+        if got == 0:
+            time.sleep(0.01)
+        elif os.WIFEXITED(status) or os.WIFSIGNALED(status):
+            return True
+        else:
+            libc.ptrace(PTRACE_CONT, pid, None, None)
+            stops += 1
+    return False
+
+
 def main():
     deadline = guard()
     arm(deadline)
@@ -76,7 +95,9 @@ def main():
         os._exit(0)
     os.write(1, ("control %s\n" % seize(libc, child)).encode())
     os.kill(child, signal.SIGKILL)
-    os.waitpid(child, 0)
+    if not gone(libc, child, deadline):
+        os.write(1, b"control stuck\n")
+        os._exit(1)
 
     os.write(1, ("init %s\n" % seize(libc, 1)).encode())
     # The tracee is never waited for or continued, so an exit stop of pid 1 stays held.

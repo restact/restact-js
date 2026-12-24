@@ -77,8 +77,8 @@ type Child = {
   out(): string;
   // When the end of stdout was read, on the deadline's clock: every process that held the pipe is gone.
   closedAt(): bigint | undefined;
-  // The first line of stdout with this start; fails with what the child wrote.
-  line(prefix: string, ms?: number): Promise<string>;
+  // The first line of stdout with one of these starts; fails with what the child wrote.
+  line(prefix: string | readonly string[], ms?: number): Promise<string>;
 };
 
 function start(argv: readonly string[], into: ChildProcess[], status?: Buffer[]): Child {
@@ -118,7 +118,7 @@ function start(argv: readonly string[], into: ChildProcess[], status?: Buffer[])
             out
               .split("\n")
               .slice(0, -1)
-              .find((l) => l.startsWith(prefix)),
+              .find((l) => [prefix].flat().some((p) => l.startsWith(p))),
           ms,
           `a line starting "${prefix}"`,
         );
@@ -259,7 +259,8 @@ test(
         "control allowed",
         "the program cannot trace at all",
       );
-      const attach = await child.line("init ");
+      const attach = await child.line(["init ", "control stuck"]);
+      assert.notEqual(attach, "control stuck", "control stuck");
       t.diagnostic(`attach to pid 1: ${attach.slice("init ".length)}`);
 
       const s = parseStatusStream(Buffer.concat(status).toString("utf8"));
@@ -295,10 +296,15 @@ test(
       );
       assert.ok(members.some((m) => m.pid === init));
       const alive = () => members.filter((m) => startOf(m.pid) === m.startTime);
+      // A pid that is gone before its start time is read is not a new member.
       const strangers = () =>
-        inside().filter(
-          (pid) => !members.some((m) => m.pid === pid && m.startTime === startOf(pid)),
-        );
+        inside().filter((pid) => {
+          const startTime = startOf(pid);
+          return (
+            startTime !== undefined &&
+            !members.some((m) => m.pid === pid && m.startTime === startTime)
+          );
+        });
       const empty = () => inside().length === 0 && alive().length === 0;
 
       // An init that exited by itself would make the kill below prove nothing.

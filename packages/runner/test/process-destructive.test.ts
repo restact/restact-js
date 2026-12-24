@@ -213,7 +213,7 @@ async function sweep(helper: Helper, children: readonly ChildProcess[]): Promise
 // ---- the tests --------------------------------------------------------------------------------------------------------
 
 test(
-  "8.X01 bubblewrap: a child that traces pid 1 does not outlive the init's kill",
+  "8.X01 bubblewrap: a tracer of pid 1 at scope 0 keeps at most the init and itself, until its own end",
   BWRAP,
   async (t) => {
     needBwrap();
@@ -236,6 +236,7 @@ test(
       root: launcher.root,
       packageFiles: host.packageFiles.map((f) => insidePath(f, host.root, INSIDE.root)),
     });
+    const deadline = deadlineIn(10_000);
     const command = [
       PYTHON,
       "-I",
@@ -243,7 +244,7 @@ test(
       `${INSIDE.root}/${fixture("trace-init.py")}`,
       "bubblewrap",
       host.pidNamespace,
-      deadlineIn(10_000),
+      deadline,
     ];
     const children: ChildProcess[] = [];
     const status: Buffer[] = [];
@@ -281,24 +282,50 @@ test(
           });
       // A zombie has no namespace link, so each member is also followed by its start time.
       const members = inside().map((pid) => ({ pid, startTime: startOf(pid) }));
-      assert.ok(members.length >= 2, `the init and the tracer: ${show(members.map((m) => m.pid))}`);
+      // The init and the tracer: the fixture's control child is reaped before it attaches.
+      assert.equal(members.length, 2, show(members.map((m) => m.pid)));
+      // A refused attach would leave nothing to measure.
+      assert.equal(attach, "init allowed", "the attach to pid 1 was refused at scope 0");
+      const tracer = Number(
+        /^TracerPid:\s*([0-9]+)$/m.exec(readFileSync(`/proc/${init}/status`, "utf8"))?.[1],
+      );
+      assert.ok(
+        tracer !== init && members.some((m) => m.pid === tracer),
+        `the init's tracer is ${tracer}`,
+      );
+      assert.ok(members.some((m) => m.pid === init));
+      const alive = () => members.filter((m) => startOf(m.pid) === m.startTime);
+      const strangers = () =>
+        inside().filter(
+          (pid) => !members.some((m) => m.pid === pid && m.startTime === startOf(pid)),
+        );
+      const empty = () => inside().length === 0 && alive().length === 0;
 
       // An init that exited by itself would make the kill below prove nothing.
       assert.equal(children[0]?.exitCode, null);
+      const killed = Date.now();
       process.kill(init, "SIGKILL");
-      if (attach !== "init allowed") {
-        t.diagnostic(
-          "the attach was refused: nothing here says whether a tracer can keep a survivor",
-        );
-        return;
+      // The whole second is watched, unless nothing is left: "only these two" holds at once, so it cannot end the wait.
+      while (!empty() && Date.now() - killed < 1_000) {
+        assert.deepEqual(strangers(), [], "a new member after the kill");
+        await sleep(20);
       }
+      assert.deepEqual(strangers(), [], "a new member after the kill");
+      t.diagnostic(
+        empty()
+          ? "after the kill: the namespace is empty"
+          : `after the kill: the init and the tracer are left: ${show(alive().map((m) => m.pid))}`,
+      );
+
+      // The tracer ends itself at the deadline, and nothing may outlast it.
+      const left = Number((BigInt(deadline) - process.hrtime.bigint()) / 1_000_000n);
+      await sleep(Math.max(0, left));
+      const outer = children[0] as ChildProcess;
       await until(
         () =>
-          inside().length === 0 && members.every((m) => startOf(m.pid) !== m.startTime)
-            ? true
-            : undefined,
+          empty() && (outer.exitCode !== null || outer.signalCode !== null) ? true : undefined,
         1_000,
-        "the namespace to be empty",
+        "the namespace to be empty and the outer process gone, after the tracer's end",
       );
     } finally {
       for (const c of children) if (c.exitCode === null && c.signalCode === null) killGroup(c.pid);

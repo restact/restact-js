@@ -74,6 +74,11 @@ a different charset gives `415`. If you include `lang`, it must also name a Java
 type or the server returns `400`. To target both restact-js and restactd, send both
 `Content-Type` and `lang` on `POST /act/modules`.
 
+Say what the verb is with `kind=function` or `kind=action`, each time you upload. There’s no
+default, so an upload without `kind` gets `400`. An upload replaces a verb of yours that has the
+same route. To be sure you only create one, add `-H 'If-None-Match: *'`: if the verb exists you
+get `412` and it stays as it was.
+
 The bundled runner parses the file before storing it. A syntax error gives `422 invalid-source`
 with the parser’s message in `detail`. The previous version stays in place. A script over
 256 KiB gets `413`. A mistake like reading an undefined variable only shows up when

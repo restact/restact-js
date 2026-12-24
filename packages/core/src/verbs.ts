@@ -69,6 +69,7 @@ import { serveSeal, withoutStoredSeals } from "./seal.ts";
 import { RESERVED_DETAIL, SEAL } from "./secrets.ts";
 import { TOKEN } from "./settle.ts";
 import {
+  CREATE_OR_EDIT,
   DELEGATED_CODE,
   DELEGATED_POLICY,
   NATIVE_KEY,
@@ -82,6 +83,7 @@ import {
   RUNS_AS_VALUE,
   RUNS_AS_WARNING,
   UNAVAILABLE,
+  UPLOAD_PRECONDITION,
 } from "./texts.ts";
 import type {
   ArtifactHash,
@@ -695,7 +697,7 @@ async function overrideBase(
   p: Principal,
   r: { pattern: string; name: string },
 ): Promise<VerbRecord | Response> {
-  const from = await readableDefinition(ctx, p, r, "code");
+  const from = await readableDefinition(ctx, p, r, "code", CREATE_OR_EDIT);
   if (from instanceof Response) return from;
   const d = calleeKind(from, ctx);
   if (typeof d === "number") return unread(d, ctx);
@@ -1484,9 +1486,14 @@ async function modules(
     refuseUnanchorable(ctx, route.pattern) ??
     refuseNativeWrite(ctx, route.pattern, route.name);
   if (early) return early;
-  const kind = q.get("kind") ?? "action";
+  // Refused rather than ignored, so a client that asked for a conditional replacement never replaces blindly.
+  const inm = req.headers.get("if-none-match");
+  if (req.headers.has("if-match") || (inm !== null && inm !== "*")) {
+    return problem(400, "invalid-input", {}, { detail: UPLOAD_PRECONDITION });
+  }
+  const kind = q.get("kind");
   if (kind !== "action" && kind !== "function")
-    return bad("kind", "parameter kind must be action or function");
+    return bad("kind", "parameter kind is required and must be function or action");
   if (ACCESSOR.test(route.name)) {
     // Only reachable with `accessors` on: the name is a route then. The kind is checked before any store read, so
     // a binding 409 can never mask it.
@@ -1725,6 +1732,9 @@ async function modules(
       policy = exec ? { ...cur.policy, execute: exec } : cur.policy;
       if (exec && policy && policyBytes(policy) > ctx.maxBytes)
         return problem(413, "payload-too-large");
+      // Create-only. After every authority decision, so a caller who could not replace the verb gets that refusal. An
+      // upload that loses the race to create fails its conditional write and is decided again here.
+      if (inm !== null) return problem(412, "precondition-failed", PRIVATE(ctx));
     }
     // After every authority decision, so a caller who may not write learns nothing of the record's declarations.
     const held =
@@ -2042,10 +2052,12 @@ async function readableDefinition(
   p: Principal,
   r: { pattern: string; name: string },
   prop: keyof typeof PROPS,
+  // The detail of the 404 where no definition is found.
+  missing?: string,
 ): Promise<VerbRecord | Response> {
   const cur = await resolve(ctx, r.pattern, r.name);
   if (cur instanceof Response) return cur;
-  if (!cur) return notFound(ctx);
+  if (!cur) return notFound(ctx, missing);
   const rules = parseVerbStored(cur.policy);
   if (!rules) return unavailable(ctx.dl);
   if (cur.owner !== p.sub && !admits(rules.read, p, cur.owner)) {

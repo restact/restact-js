@@ -16,6 +16,7 @@ type Deploy = {
   query?: string; // further parameters, already encoded
   src?: string | Uint8Array; // bytes for a component
   ct?: string;
+  headers?: Record<string, string>;
 };
 
 // POST <base>/act/modules, the reference profile of the draft's deployment section.
@@ -24,7 +25,7 @@ export function deploy(r: Rig, route: string, o: Deploy = {}): Promise<Response>
   return r.call("POST", `/modules?${q}`, {
     ...(o.as === undefined ? {} : { as: o.as }),
     body: o.src ?? SRC,
-    headers: { "content-type": o.ct ?? JS },
+    headers: { "content-type": o.ct ?? JS, ...o.headers },
   });
 }
 

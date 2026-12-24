@@ -10,6 +10,7 @@ import {
   verbStoreContract,
 } from "@restact/core/contract";
 import pg from "pg";
+import { createOnlyUploads } from "../../core/test/createOnly.cases.ts";
 import { postgresDialect } from "../src/index.ts";
 import { postgresStore } from "../src/postgres.ts";
 import {
@@ -147,6 +148,7 @@ if (!URL) {
       { guard: true },
     );
   }
+  createOnlyUploads("postgresStore", () => make());
 
   describe("postgresStore scan", () => {
     it("defines scan, so the core can serve verb-object-query on it (ADR 0031)", async () => {

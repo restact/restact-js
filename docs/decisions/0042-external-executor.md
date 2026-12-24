@@ -596,7 +596,9 @@ Amended 2026-12-23 (issue #711): the floor of `maxConnections` and its default c
 `maxProcesses` and `maxQueue`, never from a second read of the `pool` option. The type of `maxConnections`, the integer
 rule and the 4,096 cap are checked with the other options, before the pool starts. The `RangeError`s that need the
 floor (a value below it, a default past 4,096, a floor past 4,096) reject after the pool has started and before the
-server listens. Each stands alone in its error, and the server closes the pool first.
+server listens. Each stands alone in its error, and the server closes the pool first. The open-file check of section 9
+needs the accept cap, so it runs at the same point under the same rule: its refusal is the only one in its rejection,
+and the pool closes first.
 
 After the options pass, the start refusals reject the promise. The server imports `ws` when it starts: `ws` is an
 optional peer dependency of `./process/server`, range `^8.23.2` (R1), and without it the start refuses with

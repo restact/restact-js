@@ -2,8 +2,11 @@
 // Texts the plan quotes are pinned exactly; where it names only the class and the option, the test pins those.
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import * as serverOptions from "../src/node/external/options.ts";
-import { checkServerOptions, SERVER_LIMITS } from "../src/node/external/options.ts";
+import {
+  checkServerOptions,
+  connectionLimits,
+  SERVER_LIMITS,
+} from "../src/node/external/options.ts";
 import * as processOptions from "../src/process/options.ts";
 
 const PREFIX = "restact: invalid executor server options: ";
@@ -34,16 +37,6 @@ const expectOpt = (o: unknown, cls: "TypeError" | "RangeError", option: RegExp) 
 };
 
 type PoolLimits = { readonly maxProcesses: number; readonly maxQueue: number };
-type Limits = (
-  given: number | undefined,
-  pool: PoolLimits,
-) => { maxConnections: number; acceptCap: number };
-// Read off the namespace inside each test, so a missing export fails only the tests that need it.
-const connectionLimits: Limits = (given, pool) => {
-  const f = (serverOptions as Record<string, unknown>).connectionLimits;
-  assert.equal(typeof f, "function", "options.ts must export connectionLimits");
-  return (f as Limits)(given, pool);
-};
 const limitsRefuse = (given: number | undefined, pool: PoolLimits, problem: string) =>
   assert.throws(
     () => connectionLimits(given, pool),

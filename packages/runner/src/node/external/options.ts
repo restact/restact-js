@@ -1,7 +1,7 @@
 // The executor server's options (ADR 0042 section 10). Read as process/options.ts reads them: own data properties
 // only, each once, so a getter, a prototype or a Proxy trap cannot change an answer between the check and the use.
 // The unsafe shape, loopback, refuses unless the operator names the opt-out. The connection limits are a second step:
-// their floor is the started pool's, so this file never reads the pool's maxProcesses or maxQueue.
+// their floor is the started pool's, so checkServerOptions never reads maxProcesses or maxQueue from the pool option.
 import type { ExecutorEvent } from "../../events.ts";
 
 export const SERVER_LIMITS = {

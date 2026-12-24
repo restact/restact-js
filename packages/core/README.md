@@ -407,6 +407,13 @@ the two `501` holds; one whose `lang` and `imports` disagree is `500` after them
 a failed store read, `503` `unavailable`. Both are left out of discovery and the MCP tool listing, `meta` on them
 answers `500` or `503`, and a deploy whose `calls` names one is refused with the same answer and writes nothing. `core.fetch`
 does not reject on either. Invocation and a write-policy change on a record with a throwing getter answer `503`.
+A record whose `owner` is neither a string nor null is malformed too and belongs to nobody: it is left out of discovery
+and the MCP tool listing, and `meta`, `policy` and a deploy whose `calls` names it answer `500`. So do a deploy or code
+write over it, which would keep the stored owner, and a code write that would override an inherited one. A caller the
+`write` policy or an owner-only rule refuses gets that refusal instead. The operator can remove one at the root scope;
+elsewhere it is removed in the store. Invocation still runs it as the caller, with two exceptions: a verb that runs as its
+owner answers `503`, and with a pairwise `identity` a signed-in call answers `500` where the verb is a script or imports
+`identity`.
 
 A redeploy (`POST /act/modules` over an existing record) or a code replacement (`PUT …:verb/code`) of a stored record that
 carries `verify` is, on a core without `webhooks`, `501` `unsupported-feature` naming `webhook-verification`, and writes nothing. The check comes after

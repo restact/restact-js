@@ -404,7 +404,8 @@ with `durable: true`. It keeps its entries in two tables that share the store's 
 
 - `<prefix>ledger`, keyed by (`ns`, `kind`, `scope`), holds one row per claim or done entry: `owner`, `holder`,
   `state`, `fingerprint`, `lease_until`, `retain_until`, `bytes`, and for a stored result `status`, `headers` (JSON
-  text) and `body` (a blob column). An index on (`ns`, `owner`, `retain_until`) serves the owner caps.
+  text) and `body` (a blob column). An index on (`ns`, `owner`, `retain_until`) serves the owner caps, and
+  one on (`ns`, `kind`, `retain_until`) the total caps.
 - `<prefix>ledger_charge`, keyed by (`ns`, `owner`, `win`), holds the count of `charge`.
 
 The tables came with schema 2, and `schema()` raises the number to 2 once they exist. A host on Postgres or D1 runs
@@ -428,10 +429,25 @@ more than one instance gives every instance the same database.
   `ledger.sweep(now, limit)` on a schedule too, and on a Cloudflare Worker a Cron Trigger is the only way to be sure it
   runs, because nothing keeps the core's sweep alive after the response. The sweep also deletes
   `ledger_charge` windows that have three newer windows of the same owner; `charge` refuses a window at two, and the
-  extra one covers a Postgres charge whose snapshot predates the window that closed it. Each `claim`
-  reads every row of its namespace, dead ones too, so a table that is never swept slows every claim as it grows. An
-  index on (`ns`, `retain_until`) would remove the dead-row reads but not the live-row reads that the total caps need
-  (#373).
+  extra one covers a Postgres charge whose snapshot predates the window that closed it. For the total
+  caps each `claim`, and each `accept` that stores a result, reads the rows of its kind through the index
+  `<prefix>ledger_retain` on (`ns`, `kind`, `retain_until`). SQLite then reads no expired row, so rows that wait for a
+  sweep do not slow a claim. Postgres skips them when it uses the index and can still scan the whole table when
+  many of its rows are live. The live rows of the kind are read either way. The table gives the median time of an
+  `idempotency` claim that reserves no bytes, before and after the index (24 claims each, one machine, Postgres 17 after `VACUUM ANALYZE`):
+
+  | Live rows | Expired rows | SQLite, no `ANALYZE` | SQLite after `ANALYZE` | Postgres     |
+  | --------- | ------------ | -------------------- | ---------------------- | ------------ |
+  | 1,000     | 0            | 0.28 → 0.21 ms       | 0.18 → 0.22 ms         | 3.2 → 3.4 ms |
+  | 1,000     | 100,000      | 147 → 0.25 ms        | 23 → 0.26 ms           | 10 → 3.7 ms  |
+  | 60,000    | 0            | 86 → 21 ms           | 16 → 21 ms             | 29 → 30 ms   |
+  | 60,000    | 100,000      | 241 → 21 ms          | 40 → 21 ms             | 61 → 37 ms   |
+
+  The index adds one entry to a claim and moves one on an `accept`; D1 bills each as one more row written.
+- The index is part of `schema()` and raises no schema number. Tables installed before it existed keep working without
+  it, only slower; `sqliteStore` adds it when it is constructed, and a host on Postgres or D1 runs the exported schema
+  again. On a large Postgres table, build it with `CREATE INDEX CONCURRENTLY` first, as under
+  [Per-owner usage](#per-owner-usage).
 - A result stored through `accept` that is larger than the claim's `reserveBytes` can exceed the owner's byte cap.
 - On D1 a row is limited to 2,000,000 bytes (see above). The D1 store's `ledger.maxResultBytes` is 1,868,928, which
   leaves 131,072 bytes for the row's other columns (the core counts the headers in the result, as JSON), so

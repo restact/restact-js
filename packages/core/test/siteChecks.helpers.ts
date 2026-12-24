@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
 import type { SitePrepareCall, SiteResult } from "../src/types.ts";
 import { composeRig, fn } from "./compose.helpers.ts";
-import { isPrivate, varyHas } from "./dataPlane.helpers.ts";
+import { aliceOperator, isPrivate, rig, varyHas } from "./dataPlane.helpers.ts";
+import { deploy } from "./deploy.helpers.ts";
+import { BASE, outErr, outOk, type StubCall, stubRunner } from "./helpers.ts";
 import { verbProblem } from "./invoke.helpers.ts";
 
 export const RESULT_REFUSED = "the site's rules refused this result";
@@ -106,3 +108,137 @@ export const lines = (log: ReturnType<typeof logged>) =>
   log.mock.calls
     .map((c) => c.arguments.map(String).join(" "))
     .filter((line) => line.startsWith("restact:"));
+
+export type Rigged = ReturnType<typeof siteRig>;
+export type Answer = {
+  status?: number;
+  type?: string;
+  fields?: [string, string][];
+  body?: string | Uint8Array;
+  // The error the verb raises or passes on, in place of an answer.
+  raise?: { code: string; message: string; minted?: boolean };
+};
+export type Verb = (c: StubCall) => Answer | Promise<Answer>;
+export type RigOver = NonNullable<Parameters<typeof rig>[0]>;
+
+type ResponseImport = {
+  setStatus(n: number): void;
+  setHeader(name: string, value: string): void;
+  setContentType(type: string): void;
+};
+type ObjectImport = {
+  set(name: string, value: unknown): unknown;
+  setAt(path: string, name: string, value: unknown): unknown;
+  setAtIf(path: string, name: string, value: unknown, expected: unknown): unknown;
+  removeAt(path: string, name: string): unknown;
+};
+type Compose = { invoke(route: string, input: Uint8Array, call: { remainingMs: number }): unknown };
+type Imports = { response: ResponseImport; object: ObjectImport; compose: Compose };
+export const imports = (c: StubCall) => c.opts.imports as unknown as Imports;
+
+// A core with HTTP verbs whose stub runner looks the verb up by its source, so a test writes it as a function.
+export function siteRig(over: RigOver = {}) {
+  const verbs = new Map<string, Verb>();
+  const runs: string[] = [];
+  const runner = Object.assign(
+    stubRunner(async (c) => {
+      const verb = verbs.get(c.source);
+      if (!verb) return outErr("boom", `no verb ${c.source}`);
+      runs.push(c.source);
+      const a = await verb(c);
+      const res = () => imports(c).response;
+      try {
+        if (a.status !== undefined) res().setStatus(a.status);
+        if (a.type !== undefined) res().setContentType(a.type);
+        for (const [k, v] of a.fields ?? []) res().setHeader(k, v);
+      } catch {
+        // as a verb that catches a refused setter does: the core has recorded it
+      }
+      if (a.raise) return outErr(a.raise.code, a.raise.message, a.raise.minted ?? false);
+      return outOk(a.body ?? "");
+    }),
+    { preempts: true, asyncImports: true, httpFrames: true },
+  );
+  const r = rig({
+    objectBinding: "implicit",
+    noAnchors: true,
+    operator: aliceOperator,
+    httpVerbs: {},
+    ...over,
+    runner,
+  });
+  return Object.assign(r, { verbs, runs });
+}
+
+// `produces: null` deploys without the parameter.
+export type Deploy = {
+  kind?: "action" | "function";
+  produces?: string | null;
+  query?: string;
+  http?: boolean;
+};
+export async function put(r: Rigged, route: string, verb: Verb | Answer, o: Deploy = {}) {
+  r.verbs.set(route, typeof verb === "function" ? verb : () => verb);
+  const res = await deploy(r, route, {
+    as: "alice",
+    kind: o.kind ?? "action",
+    src: route,
+    query: [
+      o.http === false ? "" : "http=true",
+      o.produces === null ? "" : `produces=${encodeURIComponent(o.produces ?? "application/json")}`,
+      o.query ?? "",
+    ]
+      .filter(Boolean)
+      .join("&"),
+  });
+  assert.equal(res.status, 201, `deploying ${route}: ${await res.clone().text()}`);
+}
+export const post = (
+  r: Pick<Rigged, "call">,
+  route = "a/b:h",
+  headers: Record<string, string> = {},
+) => r.call("POST", `/${route}`, { as: "alice", body: "x", headers });
+export const get = (
+  r: Pick<Rigged, "call">,
+  route = "a/b:h",
+  headers: Record<string, string> = {},
+) => r.call("GET", `/${route}`, { as: "alice", headers });
+
+// A check that keeps what it was given, copied, and answers `verdict`.
+export function watch(verdict: (r: SiteResult) => unknown = () => true) {
+  const seen: (SiteResult & { headersFrozen: boolean })[] = [];
+  const check = (result: SiteResult) => {
+    seen.push({
+      ...result,
+      strings: result.strings === null ? null : [...result.strings],
+      ...(result.headers ? { headers: { ...result.headers } } : {}),
+      headersFrozen: Object.isFrozen(result.headers),
+      bytes: new Uint8Array(result.bytes),
+    });
+    return verdict(result);
+  };
+  return { check, seen };
+}
+
+// One tool call over MCP, as `as`. `sent` is the whole reply, for a search for content.
+export async function mcpCall(r: Pick<Rigged, "core">, tool: string, args: object, as = "alice") {
+  const res = await r.core.fetch(
+    new Request(`http://localhost${BASE}/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-as": as },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: tool, arguments: args },
+      }),
+    }),
+    {},
+    null,
+  );
+  const sent = await res.text();
+  const { result } = JSON.parse(sent) as {
+    result: { isError?: boolean; structuredContent?: { restact_code?: string; status?: number } };
+  };
+  return { res, sent, result };
+}

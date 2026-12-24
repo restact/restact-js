@@ -110,3 +110,26 @@ for (const [line, names] of [
     }
   });
 }
+
+// The destructive lines select by name, so a wrong pattern or a skip would otherwise pass.
+for (const [line, names] of [
+  ["D1", ["8.X01"]],
+  ["D3", ["8.X02", "8.X03", "8.X04"]],
+  ["D4", ["8.X05", "8.X08"]],
+] as const) {
+  test(`${line} fails without a pass of each test it is there to run`, () => {
+    const results = names.map((name) => ok(`${name} a test`));
+    const all = check(run(results), line);
+    assert.equal(all.status, 0, all.stderr);
+    for (const [at, name] of names.entries()) {
+      for (const without of [
+        results.toSpliced(at, 1),
+        results.with(at, `${results[at]} # SKIP x`),
+      ]) {
+        const r = check(run(without), line);
+        assert.equal(r.status, 1, `${line} passed without ${name}`);
+        assert.ok(r.stderr.includes(`no passing test named "${name}"`), r.stderr);
+      }
+    }
+  });
+}

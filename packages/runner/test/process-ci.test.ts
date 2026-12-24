@@ -396,8 +396,10 @@ function gatedOn(variable: string): string[] {
       }
     }
   }
+  // process-destructive.test.ts is left out: it runs only in slow.yml's job destructive, which 8.C06 covers.
+  const elsewhere = ["process-ci.test.ts", "process-destructive.test.ts"];
   return files
-    .filter((f) => f.endsWith(".test.ts") && f !== "process-ci.test.ts")
+    .filter((f) => f.endsWith(".test.ts") && !elsewhere.includes(f))
     .filter((f) => reads.test(code(f)) || visible(f, code(f)).length > 0)
     .sort();
 }
@@ -749,4 +751,118 @@ test("8.C02 every new step is an approved line behind the guard, in order", () =
     "set -eu",
     ...COPIES.split("\n"),
   ]);
+});
+
+// ---- the destructive job (task 5a) ----------------------------------------------------------------------------------
+
+const slow = (): string =>
+  readFileSync(new URL("../../../.github/workflows/slow.yml", import.meta.url), "utf8");
+
+const D1 = String.raw`(
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-26.04 || exit 1
+set -eu
+old=$(cat /proc/sys/kernel/yama/ptrace_scope)
+trap 'sudo sysctl -w kernel.yama.ptrace_scope="$old"' EXIT
+sudo sysctl -w kernel.yama.ptrace_scope=0
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-26.04 user 64 1024 45 \
+  env $X $W "$N" $T --test-name-pattern='^8\.X01 ' $F
+)`;
+const D3 = String.raw`(
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-26.04 || exit 1
+set -eu
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-26.04 root 256 2048 200 \
+  env $X $K "$N" $T --test-name-pattern='^8\.X0[234] uid' $F
+)`;
+const D4 = String.raw`(
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-26.04 || exit 1
+set -eu
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-26.04 root 96 1024 150 \
+  env $X $K "$N" $T --test-name-pattern='^8\.X0[58] uid' $F
+)`;
+NAMES.X = "RESTACT_DESTRUCTIVE=1";
+NAMES.F = "test/process-destructive.test.ts";
+
+function destructiveJob(): string {
+  const found = /^ {2}destructive:\n(?:(?: {4}.*)?\n)+/m.exec(`${slow()}\n`);
+  assert.ok(found, "slow.yml has no job destructive");
+  return found[0];
+}
+
+test("8.C02 the destructive job's steps are the approved lines behind the guard, in order", () => {
+  const yml = slow();
+  const job = destructiveJob();
+  assert.match(job, /^ {4}runs-on: ubuntu-26\.04$/m);
+  assert.match(job, /^ {4}timeout-minutes: 45$/m);
+  assert.match(job, /node-version-file: mise\.toml/);
+  assert.match(job, /persist-credentials: false/);
+  assert.doesNotMatch(job, /secrets\.|permissions:|continue-on-error/);
+  const uses = (text: string) => [...text.matchAll(/uses: (\S+)/g)].map((m) => m[1] ?? "");
+  const elsewhere = new Set(uses(yml.replace(job.trimEnd(), "")));
+  assert.ok(uses(job).length > 0);
+  for (const action of uses(job))
+    assert.ok(elsewhere.has(action), `${action} is not a pin slow.yml already uses`);
+
+  const steps = stepsOf(job);
+  guarded(steps, "ubuntu-26.04");
+  const first = steps.findIndex((s) => s.run === copies("ubuntu-26.04"));
+  assert.ok(first >= 0, "the job has no setup step");
+  // The copies hold gen/ only if it was transpiled before them.
+  assert.ok(steps.slice(0, first).some((s) => s.run === "node scripts/ensure-gen.ts"));
+  const [s1, d1, d3, d4, ...more] = steps.slice(first);
+  assert.deepEqual(more, [], "a step that is no approved line");
+  setup(s1, "ubuntu-26.04");
+  approved(d1, D1, "D1", 3, job);
+  approved(d3, D3, "D3", 5, job);
+  approved(d4, D4, "D4", 4, job);
+  assert.match(job, /N=\$\(command -v node\).*GITHUB_ENV/, "the user line's Node");
+
+  const line = (minutes: number, more: Record<string, string>) => ({
+    "timeout-minutes": String(minutes),
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the workflow's own expression
+    if: "${{ !cancelled() && steps.copies.outcome == 'success' }}",
+    shell: "bash {0}",
+    run: "|",
+    ...more,
+  });
+  const root = {
+    "working-directory": "/restact-ci/work/packages/runner",
+    env: "N: /restact-ci/node/bin/node",
+  };
+  stepIs(s1, { id: "copies", "timeout-minutes": "5", run: copies("ubuntu-26.04") });
+  stepIs(d1, line(3, { "working-directory": "packages/runner" }));
+  stepIs(d3, line(5, root));
+  stepIs(d4, line(4, root));
+  // A workflow-wide env or a default shell would change how a line runs.
+  assert.doesNotMatch(yml, /^["']?env["']? *:/m);
+  assert.doesNotMatch(yml, /^(?: {4})?["']?defaults["']? *:/m);
+  assert.deepEqual(envNames(job, 4).sort(), ["F", "K", "T", "W", "X"]);
+});
+
+test("8.C06 the destructive job never runs for a push or a pull request, and each 8.X test is one line's", () => {
+  const yml = slow();
+  const triggers = /^on:\n(?:(?: .*)?\n)+/m.exec(yml)?.[0];
+  assert.ok(triggers, "slow.yml has an on block");
+  assert.doesNotMatch(triggers, /pull_request|workflow_run|workflow_call|merge_group/);
+  assert.match(triggers, /^ {2}workflow_dispatch:/m);
+  const job = destructiveJob();
+  assert.deepEqual(
+    [...job.matchAll(/^ {4}if: (.*)$/gm)].map((m) => m[1]),
+    ["github.repository == 'restact/restact-js' && github.event_name != 'push'"],
+  );
+
+  const tests = readFileSync(new URL("./process-destructive.test.ts", import.meta.url), "utf8");
+  const names = [...tests.matchAll(/^test\(\s*"(8\.X[^"]+)"/gm)].map((m) => m[1] ?? "");
+  // The discovery itself: a test written another way must not slip past the check.
+  assert.equal(names.length, [...tests.matchAll(/^test\(/gm)].length);
+  assert.ok(names.length >= 6, names.join("; "));
+  const patterns = stepsOf(job).flatMap((s) =>
+    [...s.run.matchAll(/--test-name-pattern='([^']+)'/g)].map((m) => new RegExp(m[1] ?? "")),
+  );
+  for (const name of names)
+    assert.equal(patterns.filter((p) => p.test(name)).length, 1, `lines that run: ${name}`);
+  for (const p of patterns)
+    assert.ok(
+      names.some((n) => p.test(n)),
+      `no test for ${p.source}`,
+    );
 });

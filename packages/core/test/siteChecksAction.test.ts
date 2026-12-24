@@ -304,7 +304,8 @@ describe("what an action may not answer (A6)", () => {
 describe("an Idempotency-Key (A7)", () => {
   const keyed = (r: Rigged) => post(r, H, { "idempotency-key": "k-1" });
   async function keyedRig(check: unknown, led = recordingLedger()) {
-    const r = site(check, { idempotency: { ledger: led.ledger } });
+    // the time is long, so a slow machine cannot turn a held check into a 504
+    const r = site(check, { idempotency: { ledger: led.ledger }, siteCheckTimeMs: 30_000 });
     await action(r, H, () => answer(WORD));
     return Object.assign(r, { led });
   }
@@ -419,7 +420,8 @@ describe("a parent of a refused child action (A8)", () => {
 });
 
 describe("another writer while the check is pending (A9)", () => {
-  // Only the first judged answer is held, so the other writer's own action goes through.
+  // Only the first judged answer is held, so the other writer's own action goes through. The time is long, so a slow
+  // machine cannot turn the held one into a 504.
   function firstHeld() {
     const h = hanging();
     let n = 0;
@@ -428,7 +430,7 @@ describe("another writer while the check is pending (A9)", () => {
 
   it("on the object: both writes are in it", async () => {
     const { h, check } = firstHeld();
-    const r = site(check);
+    const r = site(check, { siteCheckTimeMs: 30_000 });
     await seed(r.inner, "/a/b", { owner: "alice", policy: OPEN, members: {} });
     await action(r, H, async (c) => {
       await imports(c).object.set("mine", text("one"));
@@ -448,7 +450,7 @@ describe("another writer while the check is pending (A9)", () => {
 
   it("on a shared property: 409 conflict", async () => {
     const { h, check } = firstHeld();
-    const r = site(check, { dataProperties: COUNT });
+    const r = site(check, { dataProperties: COUNT, siteCheckTimeMs: 30_000 });
     await seed(r.inner, "/a/b", { owner: "alice", policy: OPEN, members: {} });
     const counting =
       (n: string): Verb =>

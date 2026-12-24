@@ -193,8 +193,15 @@ const ROWS: Row[] = [
 
   {
     exit: "error",
-    name: "a thrown code and text",
+    name: "a thrown text",
     setup: (w) => verb(w, "e/a:f", (x) => ({ raise: { code: "oops", message: x } }), FN),
+    send: (w) => get(w, "/e/a:f"),
+    usual: 422,
+  },
+  {
+    exit: "error",
+    name: "a thrown code",
+    setup: (w) => verb(w, "e/a:f", (x) => ({ raise: { code: x, message: "oops" } }), FN),
     send: (w) => get(w, "/e/a:f"),
     usual: 422,
   },

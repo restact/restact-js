@@ -48,7 +48,7 @@ export type SiteHook = {
   readonly hook: "check" | "prepare";
   readonly fn: (arg: never) => unknown;
   // The kinds a check's own `skip` names.
-  readonly skips: ReadonlySet<unknown>;
+  readonly skips: ReadonlySet<SiteCheckKind>;
 };
 export type Covering = {
   // Deepest path first; at one path `route` before `under`, then registration order (section 3). A `prepare` stands
@@ -123,7 +123,7 @@ export function checkSiteChecks(opt: unknown, maxPathBytes: number): SiteRegistr
       key = routeKey(r);
     }
 
-    let skips: ReadonlySet<unknown> = new Set();
+    let skips: ReadonlySet<SiteCheckKind> = new Set();
     if (hook === "prepare") {
       if (route === undefined) throw fail("prepare", "needs a route, not under");
       if (skip !== undefined) throw fail("skip", "belongs to a check");
@@ -135,7 +135,7 @@ export function checkSiteChecks(opt: unknown, maxPathBytes: number): SiteRegistr
       if (!skipped.every((k) => (KINDS as readonly unknown[]).includes(k))) {
         throw fail("skip", `may name only ${KINDS.join(", ")}`);
       }
-      skips = new Set(skipped);
+      skips = new Set(skipped as SiteCheckKind[]);
     }
     const entry: SiteHook = Object.freeze({
       index: i,

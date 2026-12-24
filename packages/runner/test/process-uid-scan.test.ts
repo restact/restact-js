@@ -11,6 +11,7 @@ import { uidRuntime } from "../src/node/process/uidRun.ts";
 import { ProcessPoolRefusedError, type Refusal } from "../src/process/refusals.ts";
 import {
   driveProve,
+  FAKE_NODE_PID,
   fakeHelper,
   holding,
   RANGE as PROOF_RANGE,
@@ -307,6 +308,55 @@ describe("883 the proof's scan of the range reads a holder's status again", () =
       assert.deepEqual(busyRefusals(d.err), [busy("unreadable", String(HOLDER))]);
       assert.equal(s.reads(), 3);
       assert.equal(d.calls.length, 0, "no canary was started");
+    });
+  }
+});
+
+describe("883 the proof's scan of the range keeps an entry it could not read", () => {
+  // Gone at the next read, so a proof that drops the entry, or reads it again, sees a free range.
+  test("3 EIO, then gone: busy with ids unreadable, after 3 reads", PURE, async () => {
+    const s = script(failure("EIO"), failure("EIO"), failure("EIO"), failure("ENOENT"));
+    const d = await driveProve({ proc: { pids: [HOLDER], status: () => s.read() } });
+    assert.deepEqual(busyRefusals(d.err), [busy("unreadable", String(HOLDER))]);
+    assert.equal(s.reads(), 3);
+    assert.equal(d.calls.length, 0, "no canary was started");
+  });
+});
+
+describe("883 the end of the proof names a holder that is left, read or not", () => {
+  // A pid above pid_max, for the holder that the ends of the proof find.
+  const LEFT = 4_194_311;
+  const appears: [string, string | Error][] = [
+    ["a holder that cannot be read", failure("EIO")],
+    ["a holder of an id of the range", statusText(PROOF_BASE + 1)],
+  ];
+  for (const [name, then] of appears) {
+    // Gone at the range scan and at the claim of slot 0; the helper then exits, so the next scan is an end of the proof.
+    test(name + " is in proof-end with its pid", PURE, async () => {
+      const s = script(failure("ENOENT"), failure("ENOENT"), then);
+      const d = await driveProve({
+        canary: true,
+        helperExitsAtFirstSpawn: true,
+        // The fake canary's pid is listed too, as gone: without io.status its status is read from /proc.
+        proc: {
+          pids: [FAKE_NODE_PID, LEFT],
+          status: (pid) => {
+            if (pid !== LEFT) throw failure("ENOENT");
+            return s.read();
+          },
+        },
+      });
+      assert.ok(s.reads() >= 3, "the scripted /proc was read: " + String(s.reads()));
+      assert.ok(d.err instanceof ProcessPoolRefusedError, String(d.err));
+      const ends = d.err.refusals.filter((r) => r.code === "proof-end").map(plain);
+      assert.ok(
+        ends.some((r) =>
+          Object.values(r?.values ?? {})
+            .join(" ")
+            .includes(String(LEFT)),
+        ),
+        "proof-end names " + String(LEFT) + ": " + JSON.stringify(d.err.refusals),
+      );
     });
   }
 });

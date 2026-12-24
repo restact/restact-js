@@ -555,8 +555,9 @@ function spawnShort(argv: readonly string[], capBytes: number): Short | undefine
         clearTimeout(drain);
         resolve({ code, signal, atMs });
       };
-      // A descendant that holds the pipe cannot hold the caller past the drain.
-      const drain = setTimeout(finish, 200);
+      // A descendant that holds the pipe cannot hold the caller past the drain. The immediate runs after the loop's next
+      // read of the pipe, so an answer that is ready when a held loop wakes is kept.
+      const drain = setTimeout(() => setImmediate(finish), 200);
       proc.once("close", finish);
     });
   });

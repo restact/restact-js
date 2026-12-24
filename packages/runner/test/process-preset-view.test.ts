@@ -376,6 +376,7 @@ test("8.K01 uid: a slot reads another's /dev/shm file, SysV segment and the host
     root: host.root,
     range: { uidBase: base, slots: SLOTS },
     id: randomBytes(16).toString("hex"),
+    setpriv: "/usr/bin/setpriv",
   });
   assert.ok("kill" in helper, `the helper starts: ${JSON.stringify(helper)}`);
   const name = unique();

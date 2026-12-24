@@ -88,6 +88,7 @@ const FEATURES = [
   "typed-values",
   "verb-object-query",
   "verb-owned-by-caller",
+  "verb-private-default",
   "verb-reference-deployment",
   "verb-schemas",
 ];
@@ -164,7 +165,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
       assert.match(by.get(id)?.reason ?? "", /identity-invoker/);
     }
     assert.match(by.get("ACL/PROP-MATCHER")?.reason ?? "", /prop-matchers/);
-    assert.deepEqual(p.summary, { passed: 127, failed: 11, warned: 1, skipped: 74 });
+    assert.deepEqual(p.summary, { passed: 128, failed: 14, warned: 1, skipped: 70 });
     // The core advertises verb-schemas, so both checks run (ADR 0041).
     for (const id of ["OPT/VERB-SCHEMAS-01", "OPT/VERB-SCHEMAS-02"]) {
       assert.equal(by.get(id)?.outcome, "PASS", id);
@@ -231,7 +232,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     const skipped = pinned.replace(/PASS(\S*) (CORE\/BASE-01) /, "SKIP$1 $2 ");
     assert.match(
       judge(parseOutput(skipped), ok, EXPECTED).join("\n"),
-      /126 checks passed, expected 127/,
+      /127 checks passed, expected 128/,
     );
   });
 
@@ -251,7 +252,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     const passed = pinned.replace(/SKIP(\S*) (IDENT\/INVOKER) /, "PASS$1 $2 ");
     assert.match(
       judge(parseOutput(passed), ok, EXPECTED).join("\n"),
-      /73 checks skipped, expected 74/,
+      /69 checks skipped, expected 70/,
     );
   });
 
@@ -357,11 +358,11 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
   });
 
   // The ROOT-SCOPE checks must never be listed: the gate holds under both binding modes.
-  test("8: expected.ts holds 1 WARN entry and 11 FAIL, each naming an issue", () => {
-    assert.equal(EXPECTED.length, 12);
-    assert.equal(EXPECTED.filter((e) => e.outcome === "FAIL").length, 11);
+  test("8: expected.ts holds 1 WARN entry and 14 FAIL, each naming an issue", () => {
+    assert.equal(EXPECTED.length, 15);
+    assert.equal(EXPECTED.filter((e) => e.outcome === "FAIL").length, 14);
     assert.equal(EXPECTED.filter((e) => e.outcome === "WARN").length, 1);
-    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 12);
+    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 15);
     for (const e of EXPECTED) {
       assert.match(e.issue, /^(#\d+|[\w.-]+\/[\w.-]+#\d+)$/, e.id);
       assert.ok(!e.id.startsWith("AUTHZ/ROOT-SCOPE-"), `${e.id} must pass`);
@@ -379,8 +380,8 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
   });
 });
 
-// The core pass's reds for #761: the pinned suite uploads without `kind` (restact/restactd#2542). The last two call the
-// verb that AUTHZ/OWNER-01 could not deploy.
+// The core pass's reds for #761: the pinned suite uploads without `kind` (restact/restactd#2542). The two with
+// NO_VERB call the verb that AUTHZ/OWNER-01 could not deploy.
 const NO_KIND = (wanted: number) =>
   `status 400 (wanted ${wanted}); body={"type":"about:blank","title":"Invalid input","status":400,"restact_code":"invalid-input","detail":"parameter kind is required and must be function or action"`;
 const NO_VERB = (wanted: number) =>
@@ -392,6 +393,9 @@ const KIND_CAUSES = new Map([
   ["AUTHZ/OWNER-01", NO_KIND(201)],
   ["AUTHZ/ANON-401", NO_VERB(401)],
   ["AUTHZ/OTHER-403", NO_VERB(403)],
+  ["AUTHZ/BORN-PRIVATE", NO_KIND(201)],
+  ["AUTHZ/EXEC-PUBLIC", NO_KIND(201)],
+  ["AUTHZ/KEEP-ON-REPLACE", NO_KIND(201)],
   ["DISCOVERY/FILTERED", NO_KIND(201)],
   ["DISCOVERY/EXEC-ONLY", NO_KIND(201)],
   ["DISCOVERY/HIDDEN-INVOKE-403", NO_KIND(201)],
@@ -405,7 +409,7 @@ describe("the core pass's reds for the pinned suite's uploads without kind (#761
     return pinned.replace(at, () => to);
   };
 
-  test("are exactly these nine, each with its cause", () => {
+  test("are exactly these twelve, each with its cause", () => {
     assert.deepEqual(
       EXPECTED.filter((e) => e.issue === "#761"),
       [...KIND_CAUSES].map(([id, detail]) => ({ id, outcome: "FAIL", issue: "#761", detail })),
@@ -415,8 +419,8 @@ describe("the core pass's reds for the pinned suite's uploads without kind (#761
   for (const [id, cause] of KIND_CAUSES) {
     test(`${id} passing is a problem`, () => {
       const text = withLine(id, `  PASS ${id} core §X [1 ms]`).replace(
-        "127 passed, 11 failed",
-        "128 passed, 10 failed",
+        "128 passed, 14 failed",
+        "129 passed, 13 failed",
       );
       const out = judge(parseOutput(text), ok, EXPECTED);
       assert.ok(out.includes(`${id} is expected FAIL but came out PASS`), out.join("\n"));

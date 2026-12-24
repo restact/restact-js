@@ -27,6 +27,9 @@ the outcome rules of ADR 0040 section 6 (steps 14 to 18 of its section 4).
 Amended by [ADR 0045](0045-failure-detail.md) (2026-12-22), for #704: section 5's `trap`, `script-error` and runner-minted
 `invalid-verb-response` rows answer a fixed `detail`, and the runtime's message goes in `restact_failure` to a caller who may replace the failed verb's code.
 
+Amended 2026-12-24, for #897: a new verb is its owner's alone, a stored rule that is absent reads the same way, and
+section 6 advertises `verb-private-default` (see "Amendment, 2026-12-24" at the end).
+
 ## Context
 
 The core resolves, authorizes and runs verbs for HTTP callers and for host code through `core.invoke`. ADR 0007
@@ -114,6 +117,7 @@ trusted.
 - The effective definition's stored policy decides the `execute` action for the request's principal under the
   simple profile (default `public`). The record's owner is the `owner` matcher's subject, and a record with no owner
   belongs to the anonymous identity. A stored policy the core cannot parse is `503` (ADR 0006).
+  Amended 2026-12-24 (#897): the default is `owner`, not `public`.
 - A refused anonymous caller gets `401` (`unauthorized`) with the provider's challenge, and any other caller `403`
   (`forbidden`) (l.1298-1302), never the absent answer (l.767-769). restactd answers the same. The rule applies to
   the effective-definition reads of section 1 as well.
@@ -235,6 +239,8 @@ Since 2026-12-23 a site check judges a frame's settled result, and `result-refus
   and `Prefer: respond-async` are ignored, as l.704-705 and l.1589-1590 allow a server that does not honor them.
   Amended by ADR 0029 (2026-12-03): `Idempotency-Key` is ignored only when `createCore` has no `idempotency` option;
   with it, a signed-in `POST` to an action route honors the key.
+  Amended 2026-12-24 (#897): `verb-private-default` is advertised with `code-management` while the VerbStore is
+  writable.
 - `caller-identity`, `identity-subject-kind` and `caller-groups` while the `identity` option is configured, and
   `identity-real` while that option also sets `discloseRealIdentity: true` (ADR 0028 section 2). Without the option none
   of the four is advertised.
@@ -462,6 +468,7 @@ Features:
 - stub: discovery lists `query-input` always, `conditional-requests` with `data-plane`, `source-languages` with
   `code-management` and `acceptedSourceLanguages: ["text/javascript"]`, and none of `composition`,
   `verb-not-deployed`, `caller-identity`, `runs-as-owner` or `verb-private-default` (l.699-700, l.306).
+  Amended 2026-12-24 (#897): it lists `verb-private-default` with `code-management`.
 - stub: with a read-only VerbStore, neither `source-languages` nor `acceptedSourceLanguages`, and `query-input` still.
 
 Grammar:
@@ -498,3 +505,35 @@ The process pool is built and not exported. On it, sections 4 and 5 read as on t
   67,108,850 bytes.
 - `unavailable` (`503`) also covers a child that failed to start, the uid preset's helper being down and every slot
   lost. A child that dies in `validate`, out of memory included, is `host-error`, which section 4 answers `503` at deploy.
+
+## Amendment, 2026-12-24: a new verb is its owner's alone
+
+For [#897](https://github.com/restact/restact-js/issues/897). Nathan Byrd ruled on 2026-12-24, on
+[restact/restact#377](https://github.com/restact/restact/issues/377), that a new verb starts owner-only on every server.
+The rules are the draft's, under "Creating a verb", "Overriding an inherited verb by saving code" and "Editing an
+existing verb", and the `verb-private-default` row of the feature-token registry.
+
+- `POST /act/modules` creates a verb with `read`, `execute` and `write` each `owner`. `exec=public` sets `execute`
+  alone.
+- A replacement keeps the stored policy, the owner's own replacement included. The owner's `exec` sets `execute` alone.
+- An override through `PUT …:verb/code` keeps the inherited `read` and `execute` rules, in which `owner` now names the
+  new owner. Its `write` rule is its owner's alone.
+- With no authentication configured, the anonymous principal owns every verb and every caller matches `owner`, so a
+  verb there stays usable by everyone.
+- A webhook verb must be deployed with `exec=public` (ADR 0032 section 4). Leaving `exec` out is now that section's
+  `400`.
+
+A create and an override store all three rules, so what a record means does not depend on a default. That leaves a
+stored record that lacks a rule, or the whole policy: one written under the public default, or by something other than
+the core. **An absent rule admits the owner alone.** This is the draft's own reading of a policy that omits an action
+("Complete policies" in the simple profile).
+
+- It never opens a verb that its owner did not open. Nothing in such a record shows that anyone chose `public`.
+- It closes a record stored under the public default to everyone but its owner, until the owner sends
+  `PUT …:verb/policy`. The packages are unreleased, so nothing is migrated.
+- A native verb is not affected. Its registration requires `execute`, `read` falls back to `execute`, and its record
+  states all three rules (ADR 0040).
+
+Rejected: reading an absent rule as `public`, which keeps the old records as they were. A store that loses a policy, or a
+host that seeds a record without one, would then publish the verb and its source, and `exec=owner` records written under
+the old default, which hold `execute` alone, would keep their source public.

@@ -174,6 +174,7 @@ describe("meta is one body for every reader", () => {
   it("is byte for byte the same to the owner, another subject and the anonymous, with discovery's route and verb", async () => {
     const r = composeRig();
     await deployed(await dep(r));
+    assert.equal((await putPolicy(r, "/r:v", { read: ["public"] })).status, 200);
     const doc = (await (await discovery(r, "alice")).json()) as {
       service: { features: string[] };
     };

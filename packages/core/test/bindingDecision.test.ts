@@ -202,6 +202,7 @@ describe("strict: binding belongs to the definition's pattern (section 3)", () =
     await anchor(r, "/a", "alice", { read: ["public"] });
     await anchor(r, "/a/b/c", "bob");
     assert.equal((await deploy(r, "a:v", { as: "alice" })).status, 201);
+    assert.equal((await putPolicy(r, "/a:v", { read: ["public"] })).status, 200);
     assert.equal((await putCode(r, "/a/b/c:v", { as: "bob" })).status, 201);
     await problem(await deploy(r, "a:v", { as: "bob" }), 403, "forbidden");
   });

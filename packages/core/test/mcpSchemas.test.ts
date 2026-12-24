@@ -94,7 +94,7 @@ describe("mcp: verb schemas", () => {
         ["pets/c:wide", `output_schema=${enc('{"maximum":18446744073709551615}')}`],
       ] as const;
       for (const [route, query] of deployed) {
-        const res = await deploy(r, route, { as: "bob", query });
+        const res = await deploy(r, route, { as: "bob", query: `exec=public&${query}` });
         assert.equal(res.status, 201, await res.clone().text());
       }
       const out = await listVerbs(r, "alice", { "mcp-protocol-version": version });

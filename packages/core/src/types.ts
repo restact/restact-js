@@ -76,6 +76,7 @@ export type VerbHeader = {
   name: string;
   declarations: Record<string, Json>;
   owner: string | null;
+  // Who may `read`, `execute` and `write`. A rule that is absent, or the whole policy, admits the owner alone.
   policy?: ObjectPolicy;
   // The principals that last wrote the code and the declarations. Absent when unrecorded, which reads as not owned.
   codeBy?: string;

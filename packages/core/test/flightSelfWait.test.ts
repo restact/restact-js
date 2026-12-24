@@ -6,7 +6,7 @@ import { verb } from "../../runner/test/invoke-helpers.ts";
 import { makePool } from "../../runner/test/pool-helpers.ts";
 import { rig } from "./dataPlane.helpers.ts";
 import { deploy } from "./deploy.helpers.ts";
-import { put } from "./invoke.helpers.ts";
+import { put, putPublic } from "./invoke.helpers.ts";
 import { fixture, steerStore, WASM } from "./wasm.helpers.ts";
 
 const INPUT = new Uint8Array([0, 104, 105]);
@@ -61,10 +61,10 @@ describe("a cold build on the real pool", () => {
         as: "carol",
         ct: WASM,
         src: fixture("probe"),
-        query: "calls=x2%3Av",
+        query: "exec=public&calls=x2%3Av",
       });
       assert.equal(d.status, 201, await d.clone().text());
-      await put(r, "spin:v", { src: verb("while (true) {}"), query: "wall_ms=6000" });
+      await putPublic(r, "spin:v", { src: verb("while (true) {}"), query: "wall_ms=6000" });
       store.mode = "miss";
       const t0 = performance.now();
       const done = async (res: Response) => ({ status: res.status, ms: performance.now() - t0 });

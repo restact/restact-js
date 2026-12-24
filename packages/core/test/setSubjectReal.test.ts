@@ -6,7 +6,7 @@ import { after, before, describe, it } from "node:test";
 import { verb } from "../../runner/test/invoke-helpers.ts";
 import { rig, seed } from "./dataPlane.helpers.ts";
 import { KEY } from "./identity.helpers.ts";
-import { put, verbProblem } from "./invoke.helpers.ts";
+import { put, putPublic, verbProblem } from "./invoke.helpers.ts";
 import { keepEvidence, run, tracedPool, tracedRunner } from "./object.helpers.ts";
 
 keepEvidence();
@@ -46,7 +46,7 @@ function cases(name: string, mk: () => Pool | Runner) {
     for (const call of ["obj.setSubject('for')", "obj.setSubjectAt('/x/y', 'for')"]) {
       it(`a caller of another owner's verb is forbidden by ${call}, and nothing is written`, async () => {
         const r = await world(ID);
-        await put(r, "a/b:v", { src: verb(`${call}; return 'ok'`) });
+        await putPublic(r, "a/b:v", { src: verb(`${call}; return 'ok'`) });
         await verbProblem(
           await r.call("POST", "/a/b:v", { as: "bob", body: "x" }),
           403,

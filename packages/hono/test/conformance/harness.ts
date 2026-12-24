@@ -91,7 +91,8 @@ export const PORTS: Port[] = [
   w("conf/%7Bid%7D/p:crossb&kind=function"),
   d("conf/1/%7Bid%7D:crossb&kind=function"),
   w("dp-default:carry&kind=function"),
-  d(":rootping&kind=action"),
+  // The operator owns this one and the suite's own credential calls it, so it is open, as setup() leaves it.
+  d(":rootping&kind=action&exec=public"),
   d("conf:slow&kind=action&wall_ms=300"),
   d("conf:fan&kind=action&calls=conf:other"),
   ...Array.from({ length: 9 }, (_, i) =>

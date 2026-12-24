@@ -10,7 +10,7 @@ import { tenantOf } from "../src/callTree.ts";
 import type { VerbStore } from "../src/index.ts";
 import { rig } from "./dataPlane.helpers.ts";
 import { keepStrict, outErr, outOk, type StubCall, type StubOutcome } from "./helpers.ts";
-import { putFn } from "./invoke.helpers.ts";
+import { putFn, putFnPublic } from "./invoke.helpers.ts";
 import {
   act,
   type Ctx,
@@ -526,7 +526,7 @@ describe("on the Node pool, at size 2 and one place per key", () => {
     await putFn(r, "s:spin", { src: SPIN, query: WALL });
     // The queued child's job timer runs from submit (ADR 0023), so it gets a wall that outlasts the spin's.
     await putFn(r, "s:qa", { src: QA_SRC, query: "wall_ms=3000" });
-    await putFn(r, "u:plain", { src: QUICK, query: "wall_ms=3000" });
+    await putFnPublic(r, "u:plain", { src: QUICK, query: "wall_ms=3000" });
     // A warm worker, so B's timing is the scheduler's and not a cold start's.
     assert.equal((await r.call("GET", "/u:plain", { as: "bob" })).status, 200);
     log.length = 0;

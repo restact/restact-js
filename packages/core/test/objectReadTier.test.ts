@@ -10,7 +10,7 @@ import { calls, IN_PROCESS } from "./compose.helpers.ts";
 import { deploy, discovery, entryFor, member } from "./deploy.helpers.ts";
 import { noScan, SEVENTEEN } from "./grants.helpers.ts";
 import { assertProblem } from "./helpers.ts";
-import { put, putFn, putRaw, verbProblem } from "./invoke.helpers.ts";
+import { put, putFn, putPublic, putRaw, verbProblem } from "./invoke.helpers.ts";
 import {
   json,
   NONE,
@@ -231,7 +231,7 @@ describe("path, get and getAt answer as on a full host (O l.835-836)", () => {
       o.getAt?.("p/q", "count"),
       o.getAt?.("p/q", "hidden"),
     ]);
-    await put(r, "a/b:v");
+    await putPublic(r, "a/b:v");
     const by = async (as: string | null) => {
       const res = await run(r, "a/b:v", as);
       assert.equal(res.status, 200, JSON.stringify(res.out));
@@ -356,7 +356,7 @@ describe("every write is forbidden and the stored value is unchanged (O l.845-85
         const route = c.kind === "function" ? "a/b:f" : c.kind === "deny" ? "a/b:d" : "a/b:v";
         if (c.kind === "function") await putFn(r, route);
         else if (c.kind === "deny") await put(r, route, { query: "object=deny" });
-        else await put(r, route);
+        else await putPublic(r, route);
         r.spy.calls.length = 0;
         const res = await r.call(c.kind === "function" ? "GET" : "POST", `/${route}`, {
           ...(c.kind === "anon" ? {} : { as: "alice" }),
@@ -430,7 +430,7 @@ describe("shape, shapeAt, the byte reads and query look at nothing (O l.845-858)
       const r = rigFor(h, { objects: noScan });
       await seeded(r);
       r.use(probe as never);
-      await put(r, "a/b:v");
+      await putPublic(r, "a/b:v");
       r.spy.calls.length = 0;
       const res = await run(r, "a/b:v", "bob");
       assert.equal(res.status, 200, JSON.stringify(res.out));
@@ -454,7 +454,7 @@ describe("shape, shapeAt, the byte reads and query look at nothing (O l.845-858)
       const r = rigFor(h);
       await seeded(r);
       r.use(probe as never);
-      await put(r, "a/b:v");
+      await putPublic(r, "a/b:v");
       r.spy.calls.length = 0;
       const res = await run(r, "a/b:v", "bob");
       assert.equal(res.status, 200, JSON.stringify(res.out));
@@ -473,7 +473,7 @@ describe("shape, shapeAt, the byte reads and query look at nothing (O l.845-858)
     const r = objectRig();
     await seeded(r);
     r.use((o) => o.shapeAt?.("other"));
-    await put(r, "a/b:v");
+    await putPublic(r, "a/b:v");
     assert.notDeepEqual((await run(r, "a/b:v", "bob")).out, EMPTY);
   });
 });

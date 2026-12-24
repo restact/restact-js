@@ -60,7 +60,7 @@ alice GET    /act/loans:mine
       200  [{"id":3,"title":"Azul"}]  (with an ETag)
 alice PUT    /act/members/alice
       201  {"name":"alice"}  (with an ETag)
-alice POST   /act/modules?verb=members/alice:titles&kind=function&calls=loans:mine
+alice POST   /act/modules?verb=members/alice:titles&kind=function&calls=loans:mine&exec=public
       201  {"route":"members/alice:titles","verb":{"name":"titles","kind":"function","produces":"application/json","callG
 alice GET    /act/members/alice:titles
       200  ["Azul"]  (with an ETag)

@@ -35,6 +35,12 @@ async function deployed(over: Parameters<typeof rig>[0] = {}) {
   assert.equal((await deploy(r, "animals/dogs/fido:noise", { as: "alice" })).status, 201);
   return r;
 }
+// The same, with the read action opened to everyone.
+async function readable() {
+  const r = await deployed();
+  assert.ok(ok(await putPolicy(r, VERB, { read: ["public"] })));
+  return r;
+}
 
 describe("a 404 at a verb path is private and varies on identity", () => {
   // Each of these is a 404 on an empty registry. Verb answers depend on the caller (a verb's policy can admit one
@@ -117,7 +123,7 @@ describe("a second :verb segment is 501 whatever the method (draft l.566-570)", 
 
 describe("GET /act/<verb>/code", () => {
   it("returns the source as uploaded, labelled with its language, to a caller the policy admits", async () => {
-    const r = await deployed();
+    const r = await readable();
     const res = await r.call("GET", `${VERB}/code`);
     assert.equal(res.status, 200);
     assert.match(res.headers.get("content-type") ?? "", /^text\/javascript/);
@@ -151,7 +157,7 @@ describe("GET /act/<verb>/code", () => {
 
 describe("GET /act/<verb>/meta", () => {
   it("describes the verb as the discovery entry does, to a caller who may read it", async () => {
-    const r = await deployed();
+    const r = await readable();
     const res = await r.call("GET", `${VERB}/meta`, { as: "bob" });
     assert.equal(res.status, 200);
     assert.match(res.headers.get("content-type") ?? "", /json/);
@@ -170,7 +176,7 @@ describe("GET /act/<verb>/meta", () => {
 describe("PUT /act/<verb>/code", () => {
   it("creates a definition over an inherited verb, the writer its owner (ADR 0005 step 3)", async () => {
     const r = rig();
-    await putRaw(r, "animals:noise", { owner: "bob" });
+    await putRaw(r, "animals:noise", { owner: "bob", policy: { read: "public" } });
     const res = await putCode(r, VERB, { as: "alice" });
     assert.equal(res.status, 201);
     assert.equal((await stored(r)).length, 2);
@@ -226,7 +232,7 @@ describe("DELETE /act/<verb>/code", () => {
     // bob creating over alice's anchor is refused by strict binding (ADR 0027 choice 6); the subject here is the
     // verb's ownership, so binding is implicit
     const r = await deployed(IMPLICIT);
-    await putPolicy(r, VERB, { read: ["sub:bob"], execute: ["owner"] });
+    await putPolicy(r, VERB, { read: ["sub:bob"], execute: ["sub:bob"] });
     assert.ok(ok(await r.call("DELETE", `${VERB}/code`, { as: "alice" })));
     assert.deepEqual(await stored(r), []);
     assert.equal((await r.call("GET", `${VERB}/meta`, { as: "alice" })).status, 404);
@@ -237,8 +243,8 @@ describe("DELETE /act/<verb>/code", () => {
     );
     const p = await policyOf(r, VERB, "bob");
     assert.equal(p.owner, "bob");
-    assert.deepEqual(p.read, ["public"]);
-    assert.deepEqual(p.execute, ["public"]);
+    assert.deepEqual(p.read, ["owner"]);
+    assert.deepEqual(p.execute, ["owner"]);
   });
 
   it("is refused 403 to a non-owner who may read the object, including one the policy lets write, and removes nothing", async () => {
@@ -261,11 +267,11 @@ describe("DELETE /act/<verb>/code", () => {
 
 describe("PUT /act/<verb>/policy (draft Simple profile)", () => {
   it("a partial body keeps every action it omits (draft l.1421-1426)", async () => {
-    const r = await deployed();
-    const res = await putPolicy(r, VERB, { execute: "owner" });
+    const r = await readable();
+    const res = await putPolicy(r, VERB, { execute: "sub:bob" });
     assert.ok(ok(res));
     const p = await policyOf(r, VERB);
-    assert.deepEqual(p.execute, ["owner"]);
+    assert.deepEqual(p.execute, ["sub:bob"]);
     assert.deepEqual(p.read, ["public"]);
     assert.deepEqual(p.write, ["owner"]);
     assert.equal(p.owner, "alice");
@@ -390,8 +396,7 @@ describe("OPTIONS on verb-property paths (draft Discovery)", () => {
   });
 
   it("leaves the write methods out of Allow on a read-only registry", async () => {
-    const seed = rig();
-    assert.equal((await deploy(seed, "animals/dogs/fido:noise", { as: "alice" })).status, 201);
+    const seed = await readable();
     const ro = rig({
       verbs: (v) =>
         keepStrict(
@@ -438,7 +443,7 @@ describe("methods a property does not take", () => {
 
 describe("verb-property authority is read from the current policy, not a cache", () => {
   it("a narrowed read action takes effect on the next request", async () => {
-    const r = await deployed();
+    const r = await readable();
     assert.equal((await r.call("GET", `${VERB}/code`, { as: "bob" })).status, 200);
     await putPolicy(r, VERB, { read: ["owner"] });
     assert.equal((await r.call("GET", `${VERB}/code`, { as: "bob" })).status, 403);
@@ -667,8 +672,8 @@ describe("a new verb on a hidden object's path is created as on a free path (dra
     ],
     ["PUT code", (r, who, src) => putCode(r, "/notes:fresh", { as: who, ...(src ? { src } : {}) })],
   ];
-  // A code PUT creates only over an inherited verb.
-  const above = (r: Rig) => putRaw(r, ":fresh", { owner: "bob" });
+  // A code PUT creates only over an inherited verb the writer may read.
+  const above = (r: Rig) => putRaw(r, ":fresh", { owner: "bob", policy: { read: "public" } });
   for (const [name, act] of creates) {
     it(`${name}: 201 and the verb exists, exactly as with no object`, async () => {
       const r = rig({ ...opts, ...IMPLICIT });
@@ -700,7 +705,7 @@ describe("a new verb on a hidden object's path is created as on a free path (dra
       assert.equal((await deploy(r, "notes:sum", { as: "alice" })).status, 201);
       await seed(r.inner, "/notes", hiddenObj);
       assert.ok(ok(await r.call("DELETE", "/notes:sum/code", { as: "alice" })));
-      await putRaw(r, ":sum", { owner: "bob" });
+      await putRaw(r, ":sum", { owner: "bob", policy: { read: "public" } });
       const res =
         name === "PUT code"
           ? await putCode(r, "/notes:sum", { as: "alice" })

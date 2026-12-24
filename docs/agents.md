@@ -36,12 +36,13 @@ The MCP tools that call a verb accept a JSON object as input. Let’s give the a
 a named `players` field and leave the club’s short `?input=5` link alone. The new verb calls `shelf:fits`, so both clients use the same rule.
 
 Run this on the Node example with curl 7.87 or later. `--url-query` handles URL encoding
-for the schemas. The `calls` declaration tells the host which other verb this one uses.
+for the schemas. The `calls` declaration tells the host which other verb this one uses, and
+`exec=public` lets callers other than you run it.
 
 ```sh
 curl -sS "$BASE/act/modules" -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: text/javascript' \
-  --url-query 'verb=shelf:suggest' --url-query 'kind=function' \
+  --url-query 'verb=shelf:suggest' --url-query 'kind=function' --url-query 'exec=public' \
   --url-query 'calls=shelf:fits' \
   --url-query 'description=Find games on the club shelf for this many players.' \
   --url-query 'input_schema={"type":"object","properties":{"players":{"type":"integer","minimum":1}},"required":["players"]}' \
@@ -59,8 +60,8 @@ Your code still has to check the input. Here it also parses the result because
 
 ## See what the agent sees
 
-This example uses the public shelf, so you can leave the token out of the MCP requests.
-Start with a handshake, then ask for the verbs visible to this caller.
+The shelf is public and everyone may run both verbs, so you can leave the token out of the MCP
+requests. Start with a handshake, then ask for the verbs visible to this caller.
 
 ```sh
 curl -sS "$BASE/mcp" -H 'Content-Type: application/json' \

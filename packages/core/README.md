@@ -50,7 +50,7 @@ The runner also applies its own [limits](../runner/README.md#limits-and-memory).
 | Verbs can read objects                    | `object-data-read`, `object-self-path`                                                                                                                           |
 | Reads plus a store with `scan`            | `verb-object-query`                                                                                                                                              |
 | Full object access                        | `object-data-access`, `object-cas`, `object-remove`                                                                                                              |
-| Writable verb store                       | `code-management`, `verb-reference-deployment`, `source-languages`, `verb-owned-by-caller`, `verb-schemas`                                                       |
+| Writable verb store                       | `code-management`, `verb-reference-deployment`, `source-languages`, `verb-owned-by-caller`, `verb-private-default`, `verb-schemas`                               |
 | Composition granted                       | `composition`                                                                                                                                                    |
 | Strict binding                            | `object-binding`, plus `ancestor-creation-guard` with authentication                                                                                             |
 | `identity` enabled                        | `caller-identity`, `identity-subject-kind`, `caller-groups`, plus `identity-real` with real identity disclosure and `object-set-subject` with full object access |
@@ -1041,8 +1041,10 @@ Content-Type: text/javascript
 With [strict binding](#object-binding), create the object first. For `shelf:fits` that’s
 `shelf`. For `pets/{id}:feed` it’s `pets`.
 
-- **201 Created** means you now own the verb. Its defaults are `read: public`,
-  `execute: public` and `write: owner`. Keep secrets out of uploaded source.
+- **201 Created** means you now own the verb, and only you can read, run or replace it.
+  `exec=public` lets everyone run it. Its source stays yours alone until you open `read` with
+  a [`PUT …:verb/policy`](#verb-properties). Keep secrets out of it all the same. With no
+  authentication configured, every caller is the same anonymous owner and may do all three.
 - **200 OK** means you replaced an existing verb. Its write policy determines who can
   replace it. The owner and policy stay in place. Only the owner can change `execute`
   with `exec`. Anyone else who sends `exec` gets `400`.
@@ -1096,7 +1098,7 @@ Use each parameter at most once. An unknown or repeated parameter gets `400`. Ch
 | ------------------------------------------------------- | ---------------------------------------------------------------------------------- |
 | `verb`                                                  | Required route, for example `shelf:fits` or `pets/{id}:feed`.                      |
 | `kind`                                                  | Required. `function` for GET or `action` for POST.                                 |
-| `exec`                                                  | `public` or `owner`. This sets who may invoke the verb.                            |
+| `exec`                                                  | `public` or `owner`, who may invoke the verb. A new verb starts as `owner`.        |
 | `produces`                                              | One response media type. Use a legal header value (ASCII 0x20–0x7E and tab).       |
 | `lang`                                                  | Optional source media type. It must agree with `Content-Type`.                     |
 | `description`                                           | Up to 4096 characters for callers and agents.                                      |
@@ -2195,13 +2197,13 @@ Deploy a verb that runs as its owner with `runs_as=owner`; the call that follows
 
 ```sh
 curl -sS -X POST -H "Authorization: Bearer $ALICE" -H 'Content-Type: text/javascript' \
-  --data-binary @view.js "$BASE/act/modules?verb=alice/notes:view&kind=action&runs_as=owner"
+  --data-binary @view.js "$BASE/act/modules?verb=alice/notes:view&kind=action&exec=public&runs_as=owner"
 curl -sS -X POST -H "Authorization: Bearer $BOB" "$BASE/act/alice/notes:view"
 ```
 
 `view.js` can then write `alice/notes`, which only Alice may write, whichever caller its `execute` policy admits runs
-it. The example sends no `exec`, so Bob may call it, and the deploy response carries the warning described below;
-`exec=owner` avoids the warning but admits only Alice.
+it. The example sends `exec=public`, so Bob may call it, and the deploy response carries the warning described below.
+Without `exec` a new verb admits only Alice and carries no warning.
 
 `runs_as` is `owner` or `caller`; any other value, the empty one included, is `400` `invalid-input` naming
 `runs_as` with the detail "parameter runs_as must be owner or caller". `owner` stores `runsAs: "owner"` and
@@ -2226,7 +2228,8 @@ kept. In order:
    Without it the deployment is `400` naming `runs_as`.
 
 A deployment that leaves a record running as its owner with an `execute` policy that admits the anonymous principal
-carries the warning "anyone may run this verb as its owner" in `warnings`. `exec=owner` avoids it.
+carries the warning "anyone may run this verb as its owner" in `warnings`. A new verb deployed without `exec=public`
+does not.
 
 Discovery, `meta` and `list_verbs` show `runsAs: "owner"` on such a verb and never `runsAsBy`. A verb that runs as
 its caller has no `runsAs` member.
@@ -2367,8 +2370,8 @@ The reference may be written with or without its leading `/`; it is stored with 
 A deployment that sets `verify` is checked in this order, and nothing is written on a refusal:
 
 1. `400` `invalid-input` naming the rule: `http=true` and `verify_secret` are present, the verb is an action at a concrete
-   route, `redirects` is `none`, `exec` is `public` (the signature check is the sender's authentication), the deployer is
-   not anonymous, and the scheme is one the core implements.
+   route, `redirects` is `none`, `execute` admits everyone (a new verb needs `exec=public`; the signature check is the
+   sender's authentication), the deployer is not anonymous, and the scheme is one the core implements.
 2. The deploy authority of [Verbs: deploy and properties](#verbs-deploy-and-properties).
 3. `403` `forbidden` unless the deployer owns the verb, when the deployment sets `verify`, replaces a gated verb or sets
    `verify=none`.

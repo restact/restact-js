@@ -73,6 +73,16 @@ const dep = async (
     `deploying ${route} as ${by}: ${await res.clone().text()}`,
   );
 };
+// The same, open for everyone to run. These cells ask what lent authority reaches, and a callee its owner keeps to itself
+// is 403 before that question comes up (L8).
+const depPublic = (
+  r: FRig,
+  route: string,
+  src: string,
+  by: string,
+  query = "",
+  kind: "action" | "function" = "action",
+) => dep(r, route, src, by, q("exec=public", query), kind);
 // A route's anchor object, owned by whoever deploys there (the ancestor guard wants the object to exist).
 const anchor = (r: FRig, path: string, owner: string) =>
   seed(r.inner, path, { owner, policy: OPEN, members: {} });
@@ -105,15 +115,15 @@ async function shadowWorld(over: Record<string, unknown> = {}, o: Parameters<typ
   const r = world(over, o);
   await seed(r.inner, "/ws", { owner: "alice", policy: OPEN, members: {} });
   await seed(r.inner, "/ws/1", { owner: "carol", policy: OPEN, members: {} });
-  await dep(r, "ws/{id}:render", ALICE_SRC, "alice");
+  await depPublic(r, "ws/{id}:render", ALICE_SRC, "alice");
   await deployCallers(r, "ws/1:render");
   return r;
 }
 const deployCallers = async (r: W, edge: string) => {
-  await dep(r, "a/r:v", `catch:${edge}`, "alice", q(SWITCH, calls(edge)));
-  await dep(r, "a/u:v", `leak:${edge}`, "alice", q(SWITCH, calls(edge)));
+  await depPublic(r, "a/r:v", `catch:${edge}`, "alice", q(SWITCH, calls(edge)));
+  await depPublic(r, "a/u:v", `leak:${edge}`, "alice", q(SWITCH, calls(edge)));
 };
-const carolShadow = (r: W) => dep(r, "ws/1:render", CAROL_SRC, "carol");
+const carolShadow = (r: W) => depPublic(r, "ws/1:render", CAROL_SRC, "carol");
 
 describe("L1: a shadowing definition below a switch", () => {
   it("is refused 503 unavailable with the fixed detail, and carol's code does not run", async () => {
@@ -158,7 +168,7 @@ describe("L2: the calling verb's owner vouches by saving it again", () => {
     const r = await shadowWorld();
     await carolShadow(r);
     assert.equal((await caught(r, "a/r:v")).code, "unavailable");
-    await dep(r, "a/r:v", "catch:ws/1:render", "alice", q(SWITCH, calls("ws/1:render")));
+    await depPublic(r, "a/r:v", "catch:ws/1:render", "alice", q(SWITCH, calls("ws/1:render")));
     assert.deepEqual(await caught(r, "a/r:v"), { code: "ok", message: "" });
     assert.ok(ranIt(r, CAROL_SRC), "carol's ran with alice's lent authority, as alice chose");
   });
@@ -178,13 +188,13 @@ describe("L3: an edge that reached nothing at deploy", () => {
     await seed(r.inner, "/ws2", { owner: "alice", policy: OPEN, members: {} });
     await seed(r.inner, "/ws2/1", { owner: "carol", policy: OPEN, members: {} });
     await deployCallers(r, "ws2/1:render");
-    await dep(r, "ws2/{id}:render", ALICE_SRC, "alice");
+    await depPublic(r, "ws2/{id}:render", ALICE_SRC, "alice");
     assert.deepEqual(await caught(r, "a/r:v"), { code: "ok", message: "" }, "the lender's own");
-    await dep(r, "ws2/1:render", CAROL_SRC, "carol");
+    await depPublic(r, "ws2/1:render", CAROL_SRC, "carol");
     const c = await caught(r, "a/r:v");
     assert.deepEqual([c.code, c.message], ["unavailable", REACH]);
     assert.ok(!ranIt(r, CAROL_SRC));
-    await dep(r, "a/r:v", "catch:ws2/1:render", "alice", q(SWITCH, calls("ws2/1:render")));
+    await depPublic(r, "a/r:v", "catch:ws2/1:render", "alice", q(SWITCH, calls("ws2/1:render")));
     assert.deepEqual(
       await caught(r, "a/r:v"),
       { code: "ok", message: "" },
@@ -198,7 +208,7 @@ describe("L4: a library pinned at deploy", () => {
     const r = world();
     await anchor(r, "/lib/f", "carol");
     await verbAt(r, "lib/f:fmt", [["get", "carol-ran"]], { owner: "carol", codeBy: "carol" });
-    await dep(r, "a/r:v", "catch:lib/f:fmt", "alice", q(SWITCH, calls("lib/f:fmt")));
+    await depPublic(r, "a/r:v", "catch:lib/f:fmt", "alice", q(SWITCH, calls("lib/f:fmt")));
     assert.deepEqual(await caught(r, "a/r:v"), { code: "ok", message: "" });
     assert.ok(ranIt(r, CAROL_SRC));
     assert.deepEqual(await owners(r, "a/r:v"), { "lib/f:fmt": "carol" }, "pinned at r's deploy");
@@ -212,13 +222,13 @@ describe("L4: a library pinned at deploy", () => {
     const r = world();
     await anchor(r, "/lib", "carol");
     await anchor(r, "/lib/f", "carol");
-    await dep(r, "lib/{id}:fmt", CAROL_SRC, "carol");
-    await dep(r, "a/r:v", "catch:lib/f:fmt", "alice", q(SWITCH, calls("lib/f:fmt")));
+    await depPublic(r, "lib/{id}:fmt", CAROL_SRC, "carol");
+    await depPublic(r, "a/r:v", "catch:lib/f:fmt", "alice", q(SWITCH, calls("lib/f:fmt")));
     assert.deepEqual(await owners(r, "a/r:v"), { "lib/f:fmt": "carol" });
     assert.deepEqual(await caught(r, "a/r:v"), { code: "ok", message: "" });
     r.ran.length = 0;
     const DEEPER = JSON.stringify([["get", "carol-deeper"]]);
-    await dep(r, "lib/f:fmt", DEEPER, "carol");
+    await depPublic(r, "lib/f:fmt", DEEPER, "carol");
     assert.deepEqual(await caught(r, "a/r:v"), { code: "ok", message: "" });
     assert.ok(ranIt(r, DEEPER), "the deeper definition ran");
   });
@@ -230,11 +240,11 @@ describe("L5a: a code write drops a pin whose edge now reaches nothing", () => {
     await seed(r.inner, "/ws3", { owner: "alice", policy: OPEN, members: {} });
     await seed(r.inner, "/ws3/1", { owner: "bob", policy: OPEN, members: {} });
     const EDGE = "ws3/1:x";
-    await dep(r, "a/c:v", `leak:${EDGE}`, "alice", calls(EDGE));
-    await dep(r, "a/r:v", "catch:a/c:v", "alice", q(SWITCH, calls("a/c:v")));
+    await depPublic(r, "a/c:v", `leak:${EDGE}`, "alice", calls(EDGE));
+    await depPublic(r, "a/r:v", "catch:a/c:v", "alice", q(SWITCH, calls("a/c:v")));
     const res = await putPolicy(r, "/a/c:v", { execute: ["public"], write: ["owner", "sub:bob"] });
     assert.ok(res.status < 300, await res.clone().text());
-    await dep(r, EDGE, CAROL_SRC, "bob");
+    await depPublic(r, EDGE, CAROL_SRC, "bob");
     await dep(r, "a/c:v", `leak:${EDGE}`, "bob", calls(EDGE));
     assert.deepEqual(
       await owners(r, "a/c:v"),
@@ -245,7 +255,7 @@ describe("L5a: a code write drops a pin whose edge now reaches nothing", () => {
     const put = await putCode(r, "/a/c:v", { as: "alice", src: `leak:${EDGE}` });
     assert.ok(put.status < 300, await put.clone().text());
     assert.deepEqual((await owners(r, "a/c:v")) ?? {}, {}, "the edge reaches nothing now");
-    await dep(r, EDGE, CAROL_SRC, "bob");
+    await depPublic(r, EDGE, CAROL_SRC, "bob");
     const c = await caught(r, "a/r:v");
     assert.deepEqual([c.code, c.message], ["unavailable", REACH]);
     assert.ok(!ranIt(r, CAROL_SRC));
@@ -257,10 +267,10 @@ describe("L5: pins are per record, and they chain through exact edges", () => {
     const r = world();
     await seed(r.inner, "/ws", { owner: "alice", policy: OPEN, members: {} });
     await seed(r.inner, "/ws/1", { owner: "carol", policy: OPEN, members: {} });
-    await dep(r, "ws/{id}:render", ALICE_SRC, "alice");
-    await dep(r, "a/c:v", "catch:ws/1:render", "alice", calls("ws/1:render"));
-    await dep(r, "a/r:v", "catch:a/c:v", "alice", q(SWITCH, calls("a/c:v")));
-    await dep(r, "ws/1:render", CAROL_SRC, "carol");
+    await depPublic(r, "ws/{id}:render", ALICE_SRC, "alice");
+    await depPublic(r, "a/c:v", "catch:ws/1:render", "alice", calls("ws/1:render"));
+    await depPublic(r, "a/r:v", "catch:a/c:v", "alice", q(SWITCH, calls("a/c:v")));
+    await depPublic(r, "ws/1:render", CAROL_SRC, "carol");
     const t = await caught(r, "a/r:v");
     assert.equal(t.code, "ok", "r reaches alice's own c");
     assert.ok(!ranIt(r, CAROL_SRC), "c's call of the shadow was refused");
@@ -274,7 +284,7 @@ describe("L5: pins are per record, and they chain through exact edges", () => {
       codeBy: "alice",
       pins: {},
     });
-    await dep(r, "a/r:v", "catch:a/c:v", "alice", q(SWITCH, calls("a/c:v")));
+    await depPublic(r, "a/r:v", "catch:a/c:v", "alice", q(SWITCH, calls("a/c:v")));
     const res = await run(r, "a/r:v", "bob");
     assert.equal(res.status, 200, JSON.stringify(res.out));
     assert.ok(!ranIt(r, ZED_SRC), "zed's lib was refused at c's call");
@@ -288,7 +298,7 @@ describe("L5: pins are per record, and they chain through exact edges", () => {
       codeBy: "zed",
       pins: { "m:x": "mallory" },
     });
-    await dep(r, "a/r:v", "catch:lib/f:fmt", "alice", q(SWITCH, calls("lib/f:fmt")));
+    await depPublic(r, "a/r:v", "catch:lib/f:fmt", "alice", q(SWITCH, calls("lib/f:fmt")));
     assert.deepEqual(await caught(r, "a/r:v"), { code: "ok", message: "" });
     assert.ok(ranIt(r, MALLORY_SRC), "the pin chains through zed's record");
   });
@@ -297,7 +307,7 @@ describe("L5: pins are per record, and they chain through exact edges", () => {
 describe("L6: exemptions", () => {
   it("a shadow that itself runs as its owner runs as carol, not refused here", async () => {
     const r = await shadowWorld();
-    await dep(r, "ws/1:render", CAROL_SRC, "carol", SWITCH);
+    await depPublic(r, "ws/1:render", CAROL_SRC, "carol", SWITCH);
     assert.deepEqual(await caught(r, "a/r:v"), { code: "ok", message: "" });
     assert.ok(ranIt(r, CAROL_SRC));
   });
@@ -319,20 +329,20 @@ describe("L6: exemptions", () => {
   };
   it("a native callee below the switch runs", async () => {
     const { r, h } = nativeRig();
-    await dep(r, "a/r:v", "catch:a/n:f", "alice", q(SWITCH, calls("a/n:f")));
+    await depPublic(r, "a/r:v", "catch:a/n:f", "alice", q(SWITCH, calls("a/n:f")));
     assert.deepEqual(await caught(r, "a/r:v"), { code: "ok", message: "" });
     assert.equal(h.runs, 1);
   });
   it("carol's upload shadowing a native is refused; alice's own shadow of it runs", async () => {
     const { r, h } = nativeRig();
     await seed(r.inner, "/a/c", { owner: "alice", policy: OPEN, members: {} });
-    await dep(r, "a/r:v", "catch:a/c:f", "alice", q(SWITCH, calls("a/c:f")));
-    await dep(r, "a/c:f", CAROL_SRC, "carol");
+    await depPublic(r, "a/r:v", "catch:a/c:f", "alice", q(SWITCH, calls("a/c:f")));
+    await depPublic(r, "a/c:f", CAROL_SRC, "carol");
     const c = await caught(r, "a/r:v");
     assert.deepEqual([c.code, c.message], ["unavailable", REACH]);
     assert.ok(!ranIt(r, CAROL_SRC));
     await withdraw(r, "a/c", "f");
-    await dep(r, "a/c:f", ALICE_SRC, "alice");
+    await depPublic(r, "a/c:f", ALICE_SRC, "alice");
     assert.deepEqual(await caught(r, "a/r:v"), { code: "ok", message: "" });
     assert.equal(h.runs, 0, "the native handler never ran");
   });
@@ -355,7 +365,7 @@ describe("L7: a native caller pins no one", () => {
     });
     await seed(r.inner, "/a/c", { owner: "alice", policy: OPEN, members: {} });
     await verbAt(r, "a/c:w", [["set", "m", "ran"]], { owner: callee, codeBy: callee });
-    await dep(r, "a/r:v", "catch:a/n:f", "alice", q(SWITCH, calls("a/n:f")));
+    await depPublic(r, "a/r:v", "catch:a/n:f", "alice", q(SWITCH, calls("a/n:f")));
     await run(r, "a/r:v", "bob");
     return got;
   }
@@ -385,7 +395,7 @@ describe("L8: order against the other refusals", () => {
   it("a shadow written under a delegation answers the reach refusal, not delegation-bound", async () => {
     const r = await shadowWorld();
     const delegated = as("carol", { claims: { act: '{"sub":"svc"}' } });
-    await dep(r, "ws/1:render", CAROL_SRC, delegated);
+    await depPublic(r, "ws/1:render", CAROL_SRC, delegated);
     const c = await caught(r, "a/r:v");
     assert.deepEqual([c.code, c.message], ["unavailable", REACH]);
     assert.notEqual(c.message, DELEGATED_CHILD);
@@ -395,7 +405,7 @@ describe("L8: order against the other refusals", () => {
 describe("L9: no lent authority, no check", () => {
   it("a caller-run parent runs carol's shadow", async () => {
     const r = await shadowWorld();
-    await dep(r, "a/p:v", "catch:ws/1:render", "alice", calls("ws/1:render"));
+    await depPublic(r, "a/p:v", "catch:ws/1:render", "alice", calls("ws/1:render"));
     await carolShadow(r);
     assert.deepEqual(await caught(r, "a/p:v"), { code: "ok", message: "" });
     assert.ok(ranIt(r, CAROL_SRC));
@@ -425,8 +435,8 @@ describe("L9: no lent authority, no check", () => {
 describe("L10: callOwners is written beside the edges", () => {
   it("deploy records the owner each resolved edge reached, and nothing for an unresolved one", async () => {
     const r = world();
-    await dep(r, "ws/{id}:render", ALICE_SRC, "alice");
-    await dep(
+    await depPublic(r, "ws/{id}:render", ALICE_SRC, "alice");
+    await depPublic(
       r,
       "a/r:v",
       "catch:ws/1:render",
@@ -438,19 +448,19 @@ describe("L10: callOwners is written beside the edges", () => {
   it("a null-owned callee gets no entry", async () => {
     const r = world();
     await verbAt(r, "n/x:v", [["id"]], { owner: null, codeBy: null });
-    await dep(r, "a/r:v", "catch:n/x:v", "alice", q(SWITCH, calls("n/x:v")));
+    await depPublic(r, "a/r:v", "catch:n/x:v", "alice", q(SWITCH, calls("n/x:v")));
     assert.deepEqual((await owners(r, "a/r:v")) ?? {}, {});
     assert.notEqual(await record(r, "a/r:v"), undefined);
   });
   it("an edge that resolves to the verb being deployed records the deployer", async () => {
     const r = world();
-    await dep(r, "ws/{id}:x", ALICE_SRC, "alice", calls("ws/7:x"));
+    await depPublic(r, "ws/{id}:x", ALICE_SRC, "alice", calls("ws/7:x"));
     assert.deepEqual(await owners(r, "ws/{id}:x"), { "ws/7:x": "alice" });
   });
   it("records are written whether or not runsAsOwner is on", async () => {
     const r = world({ runsAsOwner: false });
-    await dep(r, "ws/{id}:render", ALICE_SRC, "alice");
-    await dep(r, "a/r:v", "catch:ws/1:render", "alice", calls("ws/1:render"));
+    await depPublic(r, "ws/{id}:render", ALICE_SRC, "alice");
+    await depPublic(r, "a/r:v", "catch:ws/1:render", "alice", calls("ws/1:render"));
     assert.deepEqual(await owners(r, "a/r:v"), { "ws/1:render": "alice" });
   });
   it("a policy write keeps it", async () => {
@@ -469,7 +479,7 @@ describe("L10: callOwners is written beside the edges", () => {
   it("a replacement that omits calls drops it", async () => {
     const r = await shadowWorld();
     assert.deepEqual(await owners(r, "a/r:v"), { "ws/1:render": "alice" }, "recorded first");
-    await dep(r, "a/r:v", ALICE_SRC, "alice", SWITCH);
+    await depPublic(r, "a/r:v", ALICE_SRC, "alice", SWITCH);
     assert.deepEqual((await owners(r, "a/r:v")) ?? {}, {});
   });
 });
@@ -498,7 +508,7 @@ describe("L11: a record without usable pins fails closed", () => {
       assert.ok(ranIt(r, CAROL_SRC), "control: direct call still runs");
       // The lender's own callee, with the same record, runs.
       await withdraw(r, "ws/1", "render");
-      await dep(r, "ws/1:render", ALICE_SRC, "alice");
+      await depPublic(r, "ws/1:render", ALICE_SRC, "alice");
       r.ran.length = 0;
       const own = await run(r, "a/old:v", "bob");
       assert.deepEqual(trace(own.out).codes, ["ok"], JSON.stringify(own.out));
@@ -545,6 +555,7 @@ describe("L12: callOwners is shown nowhere", () => {
   it("not in discovery, meta, the deploy body, policy, MCP list_verbs or the executor context", async () => {
     const r = await shadowWorld({ mcp: true });
     await carolShadow(r);
+    assert.equal((await putPolicy(r, "/a/r:v", { read: ["public"] })).status, 200);
     const seen: string[] = [];
     seen.push(JSON.stringify(await listing(r, "alice")));
     seen.push(await (await discovery(r, "bob")).text());
@@ -602,9 +613,9 @@ describe("the message of a verb that failed below a switch further down the tree
     const r = world();
     await anchor(r, "/a", "alice");
     await anchor(r, "/a/g", "carol");
-    await dep(r, "a/g:v", "throws", "carol");
-    await dep(r, "a/m:v", "leak:a/g:v", "alice", q(SWITCH, calls("a/g:v")));
-    await dep(r, "a/root:v", "leak:a/m:v", "alice", calls("a/m:v"));
+    await depPublic(r, "a/g:v", "throws", "carol");
+    await depPublic(r, "a/m:v", "leak:a/g:v", "alice", q(SWITCH, calls("a/g:v")));
+    await depPublic(r, "a/root:v", "leak:a/m:v", "alice", calls("a/m:v"));
     const grant = await putPolicy(
       r,
       "/a/g:v",

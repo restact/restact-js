@@ -74,7 +74,7 @@ describe("verb-owned-by-caller: the token", () => {
 describe("verb-owned-by-caller: creation", () => {
   it("POST deploy: the owner reads true, another listed caller false, the anonymous caller false", async () => {
     const r = rig();
-    assert.equal((await deploy(r, ROUTE, { as: "alice" })).status, 201);
+    assert.equal((await deploy(r, ROUTE, { as: "alice", query: "exec=public" })).status, 201);
     assert.equal(await owned(r, "alice"), true);
     assert.equal(await owned(r, "bob"), false);
     assert.equal(await owned(r, null), false);
@@ -82,7 +82,7 @@ describe("verb-owned-by-caller: creation", () => {
 
   it("PUT code over an inherited verb: the new owner reads true", async () => {
     const r = rig();
-    await putRaw(r, "animals:noise", { owner: "bob", codeBy: "bob" });
+    await putRaw(r, "animals:noise", { owner: "bob", codeBy: "bob", policy: { read: "public" } });
     const res = await putCode(r, VERB, { as: "alice" });
     assert.equal(res.status, 201);
     assert.equal(await owned(r, "alice"), true);
@@ -93,7 +93,7 @@ describe("verb-owned-by-caller: creation", () => {
 describe("verb-owned-by-caller: other writers (restact#242)", () => {
   it("a write-grantee's code PUT turns the owner's member false; the owner's own code PUT turns it true", async () => {
     const r = loose();
-    await deploy(r, ROUTE, { as: "alice" });
+    await deploy(r, ROUTE, { as: "alice", query: "exec=public" });
     assert.equal((await putPolicy(r, VERB, GRANT, "alice")).status, 200);
     assert.equal(await owned(r, "alice"), true, "policy write keeps true");
     const res = await putCode(r, VERB, { as: "bob", src: SRC2 });
@@ -245,7 +245,7 @@ describe("verb-owned-by-caller: artifact repin keeps the writers", () => {
 describe("verb-owned-by-caller: MCP list_verbs", () => {
   it("carries the same ownedByCaller member as discovery, true for the owner and false for another caller", async () => {
     const r = rig({ mcp: true });
-    await deploy(r, ROUTE, { as: "alice" });
+    await deploy(r, ROUTE, { as: "alice", query: "exec=public" });
     for (const [who, want] of [
       ["alice", true],
       ["bob", false],
@@ -316,7 +316,7 @@ describe("verb-owned-by-caller: delegated token", () => {
 
   it("a deploy under a delegated token is owned by the subject", async () => {
     const r = rig();
-    assert.equal((await deploy(r, ROUTE, { as: delegated })).status, 201);
+    assert.equal((await deploy(r, ROUTE, { as: delegated, query: "exec=public" })).status, 201);
     assert.equal(await owned(r, "alice"), true, "subject");
     assert.equal(await owned(r, delegated), true, "delegated listing");
     assert.equal(await owned(r, "bob"), false);

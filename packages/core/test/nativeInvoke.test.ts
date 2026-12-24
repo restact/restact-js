@@ -100,7 +100,11 @@ describe("the handler's context (ADR 0040 section 2)", () => {
 describe("a native frame builds no identity view and no tenant digest", () => {
   it("makes no HMAC sign and no digest call, and answers normally", async (t) => {
     const r = nrig([act("a:nat", () => enc("native"))], { identity: PAIR });
-    await putRaw(r, "a:up", { declarations: { kind: "action" }, src: "up" });
+    await putRaw(r, "a:up", {
+      declarations: { kind: "action" },
+      policy: { execute: "public" },
+      src: "up",
+    });
     let signs = 0;
     let digests = 0;
     const sign = crypto.subtle.sign.bind(crypto.subtle);

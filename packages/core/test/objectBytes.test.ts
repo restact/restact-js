@@ -8,7 +8,7 @@ import type { ObjectStore } from "../src/index.ts";
 import { IN_PROCESS } from "./compose.helpers.ts";
 import { aliceOperator, rig, seed } from "./dataPlane.helpers.ts";
 import { discovery } from "./deploy.helpers.ts";
-import { put, putFn } from "./invoke.helpers.ts";
+import { put, putFnPublic, putPublic } from "./invoke.helpers.ts";
 import {
   keepEvidence,
   NONE,
@@ -101,8 +101,8 @@ describe("getBytes and getBytesAt answer none (ADR 0031 section 1)", () => {
         await seeded(r);
         r.use(probe as never);
         const o = { ...(s.query ? { query: s.query } : {}) };
-        if (s.fn) await putFn(r, s.route, o);
-        else await put(r, s.route, o);
+        if (s.fn) await putFnPublic(r, s.route, o);
+        else await putPublic(r, s.route, o);
         const route = s.route.replace("{id}", "x");
         const res = await run(r, route, "bob", s.method ?? "POST");
         assert.equal(res.status, 200, JSON.stringify(res.out));
@@ -125,7 +125,7 @@ describe("getBytes and getBytesAt answer none (ADR 0031 section 1)", () => {
       const r = h.mk();
       await seeded(r);
       r.use(probe as never);
-      await put(r, "a/b:v");
+      await putPublic(r, "a/b:v");
       for (const who of ["alice", "bob", null]) {
         const res = await run(r, "a/b:v", who);
         assert.equal(res.status, 200, JSON.stringify(res.out));
@@ -187,8 +187,8 @@ function real(name: string, mk: () => Pool | Runner) {
           await seed(r.inner, "/p", { owner: "alice", policy: PUB, members: { k: "v" } });
           await seed(r.inner, "/hidden", { owner: "alice", policy: { read: ["owner"] } });
           const o = { src: PROBE, ...(s.query ? { query: s.query } : {}) };
-          if (s.fn) await putFn(r, s.route, o);
-          else await put(r, s.route, o);
+          if (s.fn) await putFnPublic(r, s.route, o);
+          else await putPublic(r, s.route, o);
           const res = await run(r, s.route.replace("{id}", "x"), "bob", s.method ?? "POST");
           assert.deepEqual([res.status, res.out], [200, NONES]);
         });

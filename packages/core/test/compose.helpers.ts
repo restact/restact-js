@@ -202,6 +202,15 @@ export const fn = (r: CRig, route: string, steps: Step[], edges: string[] = [], 
     query: [edges.length ? calls(...edges) : "", query].filter(Boolean).join("&"),
   });
 
+// `act`, open for everyone to run: for a test whose caller is not alice.
+export const actPublic = (
+  r: CRig,
+  route: string,
+  steps: Step[],
+  edges: string[] = [],
+  query = "",
+) => act(r, route, steps, edges, ["exec=public", query].filter(Boolean).join("&"));
+
 // k0:v calls k1:v ... the last answers "leaf": `n` frames, so depth 0 to n-1.
 export async function chain(r: CRig, n: number) {
   for (let i = 0; i < n; i++) {

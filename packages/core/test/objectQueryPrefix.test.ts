@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { deploy } from "./deploy.helpers.ts";
-import { put } from "./invoke.helpers.ts";
+import { put, putPublic } from "./invoke.helpers.ts";
 import { IN_PROCESS, NONE, objectRig, refusal } from "./object.helpers.ts";
 import {
   answer,
@@ -143,7 +143,7 @@ describe("the refusal of a malformed prefix (ADR 0031 section 3)", () => {
 
     it(`${h.name}: a verb denied the object capability gets the empty page whatever the prefix`, async () => {
       const r = await mk(h);
-      await put(r, "d:v", { query: "object=deny" });
+      await putPublic(r, "d:v", { query: "object=deny" });
       const page = await as<Page>(r, "bob", (o) => ask(o, { prefix: MARK }), "d:v");
       assert.deepEqual(page, EMPTY);
     });

@@ -12,6 +12,7 @@ import {
   eventually,
   MiB,
   okVerb,
+  okVerbPublic,
   passedUp,
   post,
   prog,
@@ -55,7 +56,7 @@ describe("a root over its caller's limit", () => {
   it("is refused for a caller's own limit even while another caller has room (the key is the verified subject)", async (t) => {
     const r = arig({ admission: adm({ calls: 1 }) });
     t.after(() => r.stub.h.release());
-    await okVerb(r);
+    await okVerbPublic(r);
     r.stub.h.when = (_s, i) => new TextDecoder().decode(i) === "hold";
     const held = post(r, "k:v", "alice", "hold");
     await until(() => r.stub.h.entered === 1, "alice's call held");
@@ -71,7 +72,7 @@ describe("the server's total and the order of the two limits", () => {
   it("a full maxBytes is 503 unavailable, nothing ran; a caller over both limits is told about its own (429)", async (t) => {
     const r = arig({ admission: adm({ maxBytes: 16 * MiB, bytes: 16 * MiB }) });
     t.after(() => r.stub.h.release());
-    await okVerb(r);
+    await okVerbPublic(r);
     const first = post(r, "k:v", "alice", new Uint8Array(10 * MiB));
     await until(() => r.stub.h.entered === 1, "alice's call held");
     await refusedRoot(await post(r, "k:v", "bob", new Uint8Array(10 * MiB)), 503, "unavailable");
@@ -102,7 +103,7 @@ describe("the body is charged before it is read (R6, R8)", () => {
   it("a declared Content-Length that cannot fit the server's room is 503, unread", async (t) => {
     const r = arig({ admission: tight() });
     t.after(() => r.stub.h.release());
-    await okVerb(r);
+    await okVerbPublic(r);
     const held = post(r, "k:v", "alice", new Uint8Array(8 * MiB));
     await until(() => r.stub.h.entered === 1, "alice's call held");
     const spy = spyBody([enc("x")]);
@@ -141,7 +142,7 @@ describe("the body is charged before it is read (R6, R8)", () => {
   it("a body with no declared length that the server's room cannot hold is 503 with the nothing-ran clause once", async (t) => {
     const r = arig({ admission: tight() });
     t.after(() => r.stub.h.release());
-    await okVerb(r);
+    await okVerbPublic(r);
     const held = post(r, "k:v", "alice", new Uint8Array(8 * MiB));
     await until(() => r.stub.h.entered === 1, "alice's call held");
     const four = () => new Uint8Array(4 * MiB);
@@ -229,7 +230,7 @@ describe("a composed call past the limit (R4)", () => {
       [["call", "c:v", { size: 7 * MiB, mode: "catch" }]],
       ["c:v"],
     );
-    await okVerb(r, "k:v");
+    await okVerbPublic(r, "k:v");
     // bob holds 10 MiB; alice's root takes 8 and its child 7 (15 of her 16, but 25 of the server's 24).
     r.stub.h.when = (_s, i) => i.length === 10 * MiB;
     const bob = post(r, "k:v", "bob", new Uint8Array(10 * MiB));
@@ -279,7 +280,7 @@ describe("who is charged", () => {
   it("anonymous callers share one bucket and identified callers are untouched by it, and the reverse", async (t) => {
     const r = arig({ admission: adm({ calls: 8, anonCalls: 1 }) });
     t.after(() => r.stub.h.release());
-    await okVerb(r);
+    await okVerbPublic(r);
     r.stub.h.when = (_s, i) => new TextDecoder().decode(i) === "hold";
     const anon = post(r, "k:v", null, "hold");
     await until(() => r.stub.h.entered === 1, "an anonymous call held");
@@ -299,7 +300,7 @@ describe("who is charged", () => {
   it("an identified caller at its limit does not refuse the anonymous bucket", async (t) => {
     const r = arig({ admission: adm({ calls: 1, anonCalls: 8 }) });
     t.after(() => r.stub.h.release());
-    await okVerb(r);
+    await okVerbPublic(r);
     r.stub.h.when = (_s, i) => new TextDecoder().decode(i) === "hold";
     const alice = post(r, "k:v", "alice", "hold");
     await until(() => r.stub.h.entered === 1, "alice's call held");
@@ -367,7 +368,7 @@ describe("core.invoke refuses as HTTP does (R5)", () => {
   it("a full maxBytes is 503 unavailable", async (t) => {
     const r = arig({ admission: adm({ maxBytes: 16 * MiB, bytes: 16 * MiB }) });
     t.after(() => r.stub.h.release());
-    await okVerb(r);
+    await okVerbPublic(r);
     const held = go(r, "alice", new Uint8Array(10 * MiB));
     await until(() => r.stub.h.entered === 1, "the first call held");
     const out = await go(r, "bob", new Uint8Array(10 * MiB));

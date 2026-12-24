@@ -7,7 +7,7 @@ import { makePool } from "../../runner/test/pool-helpers.ts";
 import { detailOf, MAY_HAVE_WRITTEN, UNAVAILABLE } from "./clientTexts.helpers.ts";
 import { type CRig, calls, composeRig, prog, type Step } from "./compose.helpers.ts";
 import { deploy, rig } from "./deploy.helpers.ts";
-import { put, putFn, verbProblem, who } from "./invoke.helpers.ts";
+import { put, putFn, putPublic, verbProblem, who } from "./invoke.helpers.ts";
 import { SCRIPT_TEXT, SECRET } from "./withheld.helpers.ts";
 
 type Pool = Awaited<ReturnType<typeof makePool>>;
@@ -38,8 +38,8 @@ describe("composition on the Node pool", () => {
 
   it("a parent passing up a plain child's method() trap answers 500 trap with the child's detail", async () => {
     const r = rig({ runner: pool as never, httpVerbs: {} });
-    await put(r, "c:v", { src: verb("request.method(); return 'c'") });
-    await put(r, "p:v", { src: verb("return compose('c:v', '')"), query: ROOT_WALL("c:v") });
+    await putPublic(r, "c:v", { src: verb("request.method(); return 'c'") });
+    await putPublic(r, "p:v", { src: verb("return compose('c:v', '')"), query: ROOT_WALL("c:v") });
     const b = await verbProblem(await post(r, "p:v"), 500, "trap");
     assert.equal(b.detail, "the verb is not an HTTP verb; deploy it with http=true");
     // A fixed text of the core, so a caller who may not replace either verb reads it too.
@@ -290,7 +290,7 @@ const scenarios: Scn[] = [
     noPoolChild: true,
     setup: async (r, m) => {
       await put(r, "c:v", { src: src.out(m, "secret"), query: "exec=owner" });
-      await put(r, "k0:v", { src: src.call(m, "c:v"), query: edges("c:v") });
+      await putPublic(r, "k0:v", { src: src.call(m, "c:v"), query: edges("c:v") });
     },
   },
   {
@@ -371,8 +371,10 @@ describe("a composed callee's thrown message on the Node pool (ADR 0045)", () =>
   after(() => pool.close());
 
   const THROWS = verb(`throw new Error('${SECRET}')`);
+  // Open to everyone, so that alice, who owns the callee, can call it.
   const bobsRoot = async (r: ReturnType<typeof pr>, route: string, body: string) => {
-    const res = await deploy(r, route, { as: "bob", src: verb(body), query: ROOT_WALL("c:v") });
+    const query = `exec=public&${ROOT_WALL("c:v")}`;
+    const res = await deploy(r, route, { as: "bob", src: verb(body), query });
     assert.equal(res.status, 201, await res.clone().text());
   };
 
@@ -393,7 +395,7 @@ describe("a composed callee's thrown message on the Node pool (ADR 0045)", () =>
 
   it("uncaught, the callee's owner gets its message and position; the root's owner gets neither", async () => {
     const r = pr(pool);
-    await put(r, "c:v", { src: THROWS });
+    await putPublic(r, "c:v", { src: THROWS });
     await bobsRoot(r, "p:v", "return compose('c:v', '')");
 
     const other = await post(r, "p:v", "bob");
@@ -419,7 +421,7 @@ describe("a composed callee's thrown message on the Node pool (ADR 0045)", () =>
   const UNSENDABLE = "the verb returned a response the server cannot send";
   // The runner quotes the returned key, so the key is the callee's data.
   const malformed = async (r: ReturnType<typeof pr>) => {
-    await put(r, "c:v", {
+    await putPublic(r, "c:v", {
       src: `function handle(i) { return { "${SECRET}": 1 }; }`,
       query: "http=true",
     });

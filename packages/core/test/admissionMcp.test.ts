@@ -3,7 +3,7 @@
 // byte is read. A tools/call holds a slot like an invocation does.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { adm, arig, enc, MiB, okVerb, spyBody, until } from "./admission.helpers.ts";
+import { adm, arig, enc, MiB, okVerb, okVerbPublic, spyBody, until } from "./admission.helpers.ts";
 import { ANON, assertProblem, BASE } from "./helpers.ts";
 
 const MCP = `http://localhost${BASE}/mcp`;
@@ -163,7 +163,7 @@ describe("mcp: the caller's share is charged", () => {
   it("no credential charges the anonymous bucket, not any caller's share", async (t) => {
     const r = mrig({ admission: adm({ calls: 8, anonCalls: 1 }) });
     t.after(() => r.stub.h.release());
-    await okVerb(r);
+    await okVerbPublic(r);
     const first = mcp(r, call("k:v"), null);
     await until(() => r.stub.h.entered === 1, "the anonymous call held");
     await assertProblem(await mcp(r, ping, null), 429, "quota");

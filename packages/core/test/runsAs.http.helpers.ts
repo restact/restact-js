@@ -103,7 +103,7 @@ export function runsAsSuite(label: string, mount: Mount) {
   describe(`${label}: runs as owner (ADR 0038)`, () => {
     it("bob's call of alice's opted-in verb writes the object only alice may write", async (t) => {
       const s = await start(t, mount, true);
-      const dep = await s.deploy("alice", "a/b:w", "write", "runs_as=owner");
+      const dep = await s.deploy("alice", "a/b:w", "write", "runs_as=owner&exec=public");
       assert.equal(dep.status, 201, await dep.clone().text());
       const res = await s.send("bob", "POST", "/a/b:w", { body: "x" });
       assert.equal(res.status, 200, await res.clone().text());
@@ -113,7 +113,10 @@ export function runsAsSuite(label: string, mount: Mount) {
 
     it("control: a verb that runs as its caller is refused bob's write, and nothing is stored", async (t) => {
       const s = await start(t, mount, true);
-      assert.equal((await s.deploy("alice", "a/b:p", "write", "runs_as=caller")).status, 201);
+      assert.equal(
+        (await s.deploy("alice", "a/b:p", "write", "runs_as=caller&exec=public")).status,
+        201,
+      );
       const res = await s.send("bob", "POST", "/a/b:p", { body: "x" });
       assert.equal(s.seen.reached, 1, "the verb ran (the intercept fired)");
       assert.equal(res.status, 403, await res.clone().text());
@@ -122,7 +125,10 @@ export function runsAsSuite(label: string, mount: Mount) {
 
     it("the verb reads alice's identifier, and bob's appears nowhere in the answer", async (t) => {
       const s = await start(t, mount, true);
-      assert.equal((await s.deploy("alice", "a/b:who", "who", "runs_as=owner")).status, 201);
+      assert.equal(
+        (await s.deploy("alice", "a/b:who", "who", "runs_as=owner&exec=public")).status,
+        201,
+      );
       const res = await s.send("bob", "POST", "/a/b:who", { body: "x" });
       const text = await res.text();
       assert.equal(res.status, 200, text);
@@ -132,7 +138,15 @@ export function runsAsSuite(label: string, mount: Mount) {
 
     it("discovery advertises the token and lists runsAs owner, meta agrees, and neither shows the subject that opted in", async (t) => {
       const s = await start(t, mount, true);
-      assert.equal((await s.deploy("alice", "a/b:w", "write", "runs_as=owner")).status, 201);
+      assert.equal(
+        (await s.deploy("alice", "a/b:w", "write", "runs_as=owner&exec=public")).status,
+        201,
+      );
+      const opened = await s.send("alice", "PUT", "/a/b:w/policy", {
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ read: ["public"] }),
+      });
+      assert.equal(opened.status, 200, await opened.clone().text());
       const text = await (await s.discover("bob")).text();
       const doc = JSON.parse(text) as {
         service: { features: string[] };
@@ -172,7 +186,10 @@ export function runsAsSuite(label: string, mount: Mount) {
 
     it("the owner's delegated credential is 403 delegation-bound on :code and :policy, and bob's call still writes", async (t) => {
       const s = await start(t, mount, true);
-      assert.equal((await s.deploy("alice", "a/b:w", "write", "runs_as=owner")).status, 201);
+      assert.equal(
+        (await s.deploy("alice", "a/b:w", "write", "runs_as=owner&exec=public")).status,
+        201,
+      );
       const code = await s.send("alice", "PUT", "/a/b:w/code", {
         headers: { "content-type": "text/javascript", "x-act": "svc" },
         body: "who",

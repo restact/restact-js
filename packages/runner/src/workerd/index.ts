@@ -9,6 +9,7 @@ export type {
   ChildTiming,
   EndCategory,
   RunRefusal,
+  RunRejection,
 } from "./diagnostics.ts";
 export type {
   BudgetNamespace,

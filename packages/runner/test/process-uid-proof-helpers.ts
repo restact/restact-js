@@ -315,6 +315,8 @@ export type Drive = {
   launcher?: (real: Launcher) => Launcher;
   // Gets the path each read and the probe of setpriv were asked for, in order.
   setprivReads?: [string, string | undefined][];
+  // Leaves the two readers of setpriv to the proof's own.
+  realSetprivReads?: boolean;
 };
 
 export type Driven = {
@@ -447,6 +449,11 @@ export async function driveProve(d: Drive = {}): Promise<Driven> {
       return p + " (node) S 1 " + p + " " + p + " 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 1 0 0\n";
     },
   };
+  if (d.realSetprivReads === true) {
+    const own = io as Record<string, unknown>;
+    delete own["readSetprivBinary"];
+    delete own["readSetprivChain"];
+  }
   stub = stubSpawn({
     log,
     ...(d.canary === true ? { hello: { pin: host.pin, integrity: host.integrity } } : {}),

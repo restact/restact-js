@@ -112,6 +112,7 @@ const OPTS: StartHelperOptions = {
   root: "/stand/in/root",
   range: RANGE,
   id: "7g",
+  setpriv: "/usr/bin/setpriv",
 };
 const FAKE = { pid: 4_194_306, startTime: 777n };
 const flush = (): Promise<void> => new Promise((r) => setImmediate(r));
@@ -1286,6 +1287,7 @@ async function kRig() {
     root: host.root,
     range: { uidBase: base, slots: SLOTS },
     id: randomBytes(16).toString("hex"),
+    setpriv: "/usr/bin/setpriv",
     emit: (e) => events.push(e),
   });
   const rt = (await uidRuntimeX())({ range: { uidBase: base, slots: SLOTS }, helper });

@@ -5,11 +5,16 @@
 //   PoolDeps.setprivLstat                                the lstat startPool hands to launcherFor
 //   StartHelperOptions.setpriv, StaticInput.preset.setpriv
 //   ProveIo.readSetprivBinary(path), ProveIo.readSetprivChain(path)
+// The defaults of those seams are node:fs itself, so the tests of them replace node:fs's own functions.
 import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { describe, type TestContext, test } from "node:test";
 import type { ProbeIo } from "../src/node/process/bubblewrap.ts";
 import type { Launcher } from "../src/node/process/launchers.ts";
+import type { StartHelperOptions } from "../src/node/process/uid.ts";
 import { checkProcessOptions } from "../src/process/options.ts";
+import type { StaticInput } from "../src/process/preconditions.ts";
 import { ProcessPoolRefusedError, type Refusal, refusalText } from "../src/process/refusals.ts";
 import { judgeSetprivChain, setprivProbeArgv, slotArgv } from "../src/process/uid.ts";
 import { loadLaunchers } from "./process-bwrap-helpers.ts";
@@ -319,14 +324,64 @@ describe("9.A11 /bin/setpriv is judged as /usr/bin/setpriv is", () => {
   }
 });
 
+// Stock Alpine has a link to busybox there, so the Fix for a link must say what replaces it.
+describe("9.A17 a link at /bin/setpriv", () => {
+  const BUSYBOX = [link(BIN, 0, 0o120777), link("/bin", 0, 0o040755), link("/", 0, 0o040755)];
+  const targets = [
+    ["to busybox", ok("executable" as const)],
+    ["to nothing", { k: "absent" as const }],
+  ] as const;
+  for (const [what, binary] of targets) {
+    test(
+      "9.A17 a link " + what + " is setpriv-writable and the Fix names apk add setpriv",
+      UNGATED,
+      async () => {
+        const l = await launcherOver(alpine().lstat);
+        const d = await driveProve({
+          launcher: () => l,
+          maxProcesses: SLOTS,
+          binary,
+          chain: ok(BUSYBOX),
+        });
+        const found = refusals(d.err);
+        assert.deepEqual(
+          found.map((r) => r.code),
+          ["setpriv-writable"],
+        );
+        const r = found[0] as Refusal;
+        const v = r.values as { path?: string; kind?: string };
+        assert.deepEqual([v.path, v.kind], [BIN, "link"]);
+        const fix = refusalText(r).split("\n")[2] as string;
+        assert.match(fix, /^Fix: /);
+        assert.match(fix, /apk add setpriv/);
+        assert.match(fix, /owned by root/);
+        assert.match(fix, /no symbolic link/);
+        // Alpine installs a link there, so no claim about what a distribution installs.
+        assert.doesNotMatch(fix, /distribution/);
+        assert.deepEqual(d.calls, []);
+        assert.equal(d.log.includes("probe-setpriv"), false);
+      },
+    );
+  }
+});
+
 describe("9.A14 neither path exists", () => {
   test("9.A14 setpriv-absent names both paths and the Alpine package", UNGATED, async () => {
     const fs = fakeFs({});
     const l = await launcherOver(fs.lstat);
-    const d = await driveProve({ launcher: () => l, maxProcesses: SLOTS, binary: { k: "absent" } });
+    const d = await driveProve({
+      launcher: () => l,
+      maxProcesses: SLOTS,
+      binary: { k: "absent" },
+      // What a chain read of a missing path gives, should the proof make one.
+      chain: { k: "unreadable", path: BIN, errno: "ENOENT" },
+    });
     assert.ok(fs.asked.includes(USR), "the choice asked the injected lstat");
+    assert.deepEqual(
+      refusals(d.err).map((r) => r.code),
+      ["setpriv-absent"],
+    );
     const [r] = refusals(d.err);
-    assert.equal(r?.code, "setpriv-absent");
     const text = refusalText(r as Refusal);
     assert.equal(causeOf(r as Refusal), absentCause(BIN));
     assert.match(text, /apk add setpriv/);
@@ -334,10 +389,10 @@ describe("9.A14 neither path exists", () => {
   });
 });
 
-// A dangling link is there for lstat and absent for the binary's stat, so "neither exists" would be false.
+// A dangling link is there for lstat and absent for the binary's stat. It is a link, and refused as one.
 describe("9.A16 a dangling /usr/bin/setpriv", () => {
   test(
-    "9.A16 nothing falls back to /bin/setpriv, and the text does not say that neither exists",
+    "9.A16 it is setpriv-writable as a link, and nothing falls back to /bin/setpriv",
     UNGATED,
     async () => {
       const fs = fakeFs({ [USR]: { uid: 0, mode: 0o120777 }, [BIN]: FILE });
@@ -347,15 +402,28 @@ describe("9.A16 a dangling /usr/bin/setpriv", () => {
         launcher: () => l,
         maxProcesses: SLOTS,
         binary: { k: "absent" },
+        chain: ok([
+          link(USR, 0, 0o120777),
+          link("/usr/bin", 0, 0o040755),
+          link("/usr", 0, 0o040755),
+          link("/", 0, 0o040755),
+        ]),
         setprivReads,
       });
       assert.ok(fs.asked.includes(USR), "the choice asked the injected lstat");
       assert.deepEqual(chosen(l), { setpriv: USR, run: USR });
-      assert.deepEqual(setprivReads, [["binary", USR]]);
-      const [r] = refusals(d.err);
-      assert.deepEqual([r?.code, r?.values], ["setpriv-absent", { path: USR, found: "absent" }]);
-      assert.doesNotMatch(refusalText(r as Refusal), /neither/);
-      assert.equal(causeOf(r as Refusal), absentCause(USR));
+      assert.ok(setprivReads.length > 0, "the proof read setpriv");
+      assert.deepEqual(
+        setprivReads.filter(([what, path]) => what === "probe" || path !== USR),
+        [],
+      );
+      const found = refusals(d.err);
+      assert.deepEqual(
+        found.map((r) => r.code),
+        ["setpriv-writable"],
+      );
+      const v = (found[0] as Refusal).values as { path?: string; kind?: string };
+      assert.deepEqual([v.path, v.kind], [USR, "link"]);
       assert.deepEqual(d.calls, []);
     },
   );
@@ -372,4 +440,156 @@ describe("9.A15 the other launchers", () => {
     assert.deepEqual(l.prefix, []);
     assert.equal(l.preset, undefined);
   });
+});
+
+// A preset that does not run setpriv must not depend on what is at either path.
+describe("9.A18 the bubblewrap preset and a pool with no preset read no setpriv path", () => {
+  test("9.A18 the bubblewrap launcher makes no choice of setpriv", async () => {
+    const fs = alpine();
+    const l = await launcherOver(fs.lstat, checkProcessOptions({ memoryLimitBytes: 939_524_096 }));
+    assert.equal(l.preset?.k, "bubblewrap");
+    assert.deepEqual(fs.asked, []);
+  });
+
+  const pools = [
+    ["the bubblewrap preset", {}],
+    ["no preset", { uncontained: true }],
+  ] as const;
+  for (const [what, extra] of pools) {
+    test("9.A18 a pool with " + what + " never asks for a setpriv path", UNGATED, async () => {
+      const { startPool } = await import("../src/node/process/pool.ts");
+      const fs = alpine();
+      const stop = new Error("restact-test: the pool got as far as the proof");
+      let proofs = 0;
+      const deps = {
+        setprivLstat: fs.lstat,
+        readSystemLayout: () => NO_LAYOUT,
+        prove: async () => {
+          proofs += 1;
+          throw stop;
+        },
+      };
+      const options = { memoryLimitBytes: 939_524_096, size: 1, ...extra };
+      await assert.rejects(
+        startPool(options, { extraReachTargets: [] }, deps as never, "plain"),
+        (e) => e === stop,
+      );
+      assert.equal(proofs, 1);
+      assert.deepEqual(fs.asked, []);
+    });
+  }
+});
+
+// Puts a made-up /usr/bin/setpriv and /bin/setpriv behind node:fs, for the code that no seam reaches: the defaults.
+// Every other path stays real. `asked` records "<function> <path>" for the made-up paths.
+function fakeNodeFs(t: TestContext, entries: Record<string, { lstat?: Stat; stat?: Stat }>) {
+  const asked: string[] = [];
+  const real = { lstatSync: fs.lstatSync, statSync: fs.statSync, accessSync: fs.accessSync };
+  const over = (name: keyof typeof real, give: (path: string) => unknown) => {
+    const impl = real[name] as (...a: unknown[]) => unknown;
+    t.mock.method(fs, name, ((path: unknown, ...rest: unknown[]) => {
+      if (typeof path !== "string" || !Object.hasOwn(entries, path)) return impl(path, ...rest);
+      asked.push(name + " " + path);
+      return give(path);
+    }) as never);
+  };
+  const found = (path: string, s: Stat | undefined) => {
+    if (s === undefined) throw errno("ENOENT");
+    return { ...s, isFile: () => (s.mode & 0o170000) === 0o100000 };
+  };
+  over("lstatSync", (p) => found(p, entries[p]?.lstat));
+  over("statSync", (p) => found(p, entries[p]?.stat));
+  over("accessSync", (p) => void found(p, entries[p]?.stat));
+  // The modules under test hold named imports of node:fs, which follow only after this.
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  return asked;
+}
+
+const LINK = { uid: 0, mode: 0o120777 };
+const DIR = { uid: 0, mode: 0o040755 };
+// lstat sees the link, stat finds nothing behind it: only the two disagree about whether the path exists.
+const DANGLING = { [USR]: { lstat: LINK }, [BIN]: { lstat: FILE, stat: FILE } };
+
+describe("9.A19 the real defaults", () => {
+  test("9.A19 launcherFor's default does not follow a link: a dangling one counts as present", async (t) => {
+    const { launcherFor } = await loadLaunchers();
+    const host = await hostFacts();
+    const asked = fakeNodeFs(t, DANGLING);
+    const l = launcherFor(uidOptions(), host, NO_LAYOUT, SLOTS);
+    assert.ok(asked.length > 0, "the choice went through node:fs");
+    assert.deepEqual(chosen(l), { setpriv: USR, run: USR });
+  });
+
+  test("9.A20 startPool's default does not follow a link either", UNGATED, async (t) => {
+    const { startPool } = await import("../src/node/process/pool.ts");
+    const stop = new Error("restact-test: the pool got as far as the proof");
+    let atProof: ReturnType<typeof chosen> | undefined;
+    const deps = {
+      prove: async (i: { launcher: Launcher }) => {
+        atProof = chosen(i.launcher);
+        throw stop;
+      },
+    };
+    const options = {
+      launcher: "uid" as const,
+      uidBase: UID_BASE,
+      memoryLimitBytes: 939_524_096,
+      maxProcesses: SLOTS,
+      size: 1,
+      taskLimit: 32,
+    };
+    const asked = fakeNodeFs(t, DANGLING);
+    await assert.rejects(
+      startPool(options, { extraReachTargets: [] }, deps as never, "plain"),
+      (e) => e === stop,
+    );
+    assert.ok(asked.length > 0, "the choice went through node:fs");
+    assert.deepEqual(atProof, { setpriv: USR, run: USR });
+  });
+
+  test(
+    "9.A21 the proof's own readers of the binary and its chain read the chosen path",
+    UNGATED,
+    async (t) => {
+      const l = await launcherOver(alpine().lstat);
+      // Nothing at /usr/bin/setpriv: a reader that ignores its path finds no file there.
+      const asked = fakeNodeFs(t, {
+        [USR]: {},
+        [BIN]: { lstat: FILE, stat: FILE },
+        "/bin": { lstat: DIR },
+        "/": { lstat: DIR },
+      });
+      const d = await driveProve({
+        // driveProve builds a launcher of its own first; what that one read does not count.
+        launcher: () => {
+          asked.length = 0;
+          return l;
+        },
+        maxProcesses: SLOTS,
+        realSetprivReads: true,
+      });
+      assert.ok(asked.includes("statSync " + BIN), "the binary was read at " + BIN);
+      assert.ok(asked.includes("lstatSync " + BIN), "the chain was read from " + BIN);
+      assert.deepEqual(
+        asked.filter((a) => a.endsWith(" " + USR)),
+        [],
+      );
+      // The canary ran, so the static readings passed.
+      assert.equal(d.calls[0]?.file, BIN);
+    },
+  );
+});
+
+// Checked by the typecheck, not at run time: a caller that forgets setpriv must not compile.
+type IsRequired<T, K extends keyof T> = Record<never, never> extends Pick<T, K> ? false : true;
+type UidInput = Extract<NonNullable<StaticInput["preset"]>, { k: "uid" }>;
+
+test("9.A22 setpriv is a required member of StartHelperOptions and of the uid preset's input", () => {
+  const helper: IsRequired<StartHelperOptions, "setpriv"> = true;
+  const input: IsRequired<UidInput, "setpriv"> = true;
+  assert.ok(helper && input);
 });

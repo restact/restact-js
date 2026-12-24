@@ -1756,8 +1756,8 @@ describe("6c.N04 the other samples: a closed-up directory, a link and an overflo
     string,
     { code: string; values: Record<string, string | number>; raw?: string; text: string }
   >;
-  test("the file holds the five samples", () => {
-    assert.equal(Object.keys(variants).length, 5);
+  test("the file holds the six samples", () => {
+    assert.equal(Object.keys(variants).length, 6);
   });
   for (const [name, v] of Object.entries(variants)) {
     test(

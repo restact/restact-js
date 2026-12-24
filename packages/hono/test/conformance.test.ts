@@ -88,6 +88,7 @@ const FEATURES = [
   "typed-values",
   "verb-object-query",
   "verb-owned-by-caller",
+  "verb-private-default",
   "verb-reference-deployment",
   "verb-schemas",
 ];

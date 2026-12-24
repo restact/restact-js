@@ -114,6 +114,8 @@ const SRC = {
     "function invoke(i) { compose('a:inner', ''); compose('a:inner', ''); return compose('a:inner', ''); }",
 };
 const Q = "kind=action&produces=text/plain";
+// The same for a verb that callers other than alice, who deploys it, may run.
+const OPEN = `${Q}&exec=public`;
 // The longest wall limit, for a verb whose own answer is asserted on the pool: a worker's start on a loaded machine can
 // take more than the default 2 s.
 const PATIENT = `${Q}&wall_ms=${MAX_WALL_MS}`;
@@ -275,7 +277,7 @@ export function idempotencySuite(a: Adapter) {
     let r: Rig;
     before(async () => {
       r = await rig(a, "runner", { ledger: memoryLedger() });
-      await r.deploy("a:rand", Q, SRC.rand);
+      await r.deploy("a:rand", OPEN, SRC.rand);
       await r.deploy("a:made", `${Q}&http=true`, SRC.http);
       await r.deploy("a:slow", Q, SRC.rand);
     });
@@ -471,7 +473,7 @@ export function idempotencySuite(a: Adapter) {
     before(async () => {
       rec = recordingLedger();
       r = await rig(a, "runner", { ledger: rec.ledger, mcp: true });
-      await r.deploy("a:rand", Q, SRC.rand);
+      await r.deploy("a:rand", OPEN, SRC.rand);
       await r.deploy("a:fn", "kind=function&produces=text/plain", SRC.fn);
     });
     after(() => r.close());
@@ -675,7 +677,7 @@ export function idempotencySuite(a: Adapter) {
     after(() => r.close());
 
     it("a caller whose execute grant was revoked gets the refusal, never the stored result", async () => {
-      await r.deploy("a:rev", Q, SRC.rand);
+      await r.deploy("a:rev", OPEN, SRC.rand);
       const k = key();
       const first = await call(r, "a:rev", { key: k, sub: "bob" });
       assert.equal(first.status, 200, first.text);
@@ -696,7 +698,7 @@ export function idempotencySuite(a: Adapter) {
     });
 
     it("a verb removed since the first request is 404", async () => {
-      await r.deploy("a:gone", Q, SRC.rand);
+      await r.deploy("a:gone", OPEN, SRC.rand);
       const k = key();
       assert.equal((await call(r, "a:gone", { key: k, sub: "bob" })).status, 200);
       const claimed = rec.claims.length;

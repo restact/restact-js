@@ -32,7 +32,9 @@ import {
   type CallDiagnostic,
   type ChildEnd,
   type ChildTiming,
+  classifyRejection,
   type RunRefusal,
+  type RunRejection,
   readAdmitReason,
   readChild,
   readEnd,
@@ -98,8 +100,9 @@ export type WorkerdDriverOptions = {
   onEvent?: (e: ExecutorEvent) => unknown;
   /**
    * Test runs only: called once for each call that opens a frame or that the budget refuses first, with its end as fixed
-   * words and numbers (the cause, the CPU limit sent, the times, the child's scrubbed end reason and the executor's refusal
-   * reason). Off by default, and nothing in it reaches a caller. A production host leaves it unset.
+   * words and numbers (the cause, the CPU limit sent, the times, the child's scrubbed end reason, the scrubbed reason the
+   * run call to the executor rejected and the executor's refusal reason). Off by default, and nothing in it reaches a
+   * caller. A production host leaves it unset.
    *
    * @experimental The record's shape may change in any release.
    */
@@ -311,6 +314,7 @@ type Seen = {
   runMs: number | undefined;
   child: ChildTiming | undefined;
   end: ChildEnd | undefined;
+  rejection: RunRejection | undefined;
   refusal: RunRefusal | undefined;
 };
 
@@ -505,6 +509,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       totalMs: 0,
       child: null,
       end: null,
+      rejection: null,
       refusal: null,
     });
     const text = budgetRefused(r.reason, correlationId as string | undefined);
@@ -703,6 +708,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       runMs: undefined,
       child: undefined,
       end: undefined,
+      rejection: undefined,
       refusal: undefined,
     };
 
@@ -806,6 +812,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
           totalMs: since(),
           child: seen.child ?? null,
           end: seen.end ?? null,
+          rejection: seen.rejection ?? null,
           refusal: seen.refusal ?? null,
         }),
       );
@@ -905,11 +912,12 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
             if (diagnostics !== undefined) readRun(res, seen);
             return bridge.finish(res);
           },
-          () => {
+          (e: unknown) => {
             ended();
             hold?.settle("rejected");
             seen.runMs = Math.round(performance.now() - sentAt);
             seen.cause = "run-rejected";
+            if (diagnostics !== undefined) seen.rejection = classifyRejection(e);
             // The frame may have run, so a rejected run is a host failure, never "nothing ran".
             return bridge.finish({ kind: "error", code: "host-error", message: "" });
           },

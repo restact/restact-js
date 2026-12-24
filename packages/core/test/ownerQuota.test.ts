@@ -13,6 +13,7 @@ import type {
 } from "../src/index.ts";
 import { memoryStore } from "../src/index.ts";
 import { bodyOf, ok, type Rig, rig, seed } from "./dataPlane.helpers.ts";
+import { answeredAfter, clock, MS, until } from "./deadline.helpers.ts";
 import { deploy, discovery, putCode, ROUTE, VERB } from "./deploy.helpers.ts";
 import { assertProblem, makeCore, stubRunner } from "./helpers.ts";
 import { put } from "./invoke.helpers.ts";
@@ -533,15 +534,14 @@ describe("ownerQuota: the usage read (ruling 8)", () => {
     assert.equal(r.objSeen.length + r.verbSeen.length, 0);
   });
   // The read settles only when its signal aborts, so the deadline is what ends it and no wall clock is waited on.
-  it("a read that outlives the request deadline is 504 and nothing is written", {
-    timeout: 10000,
-  }, async () => {
+  it("a read that outlives the request deadline is 504 and nothing is written", async (t) => {
+    const c = clock(t);
     const seen: { signal?: AbortSignal }[] = [];
     const tracked = trackedObjects([]);
     const r = rig({
       objectBinding: "implicit",
       noAnchors: true,
-      requestTimeoutMs: 50,
+      requestTimeoutMs: MS,
       ownerQuota: { objects: 5 },
       objects: (inner) => {
         const base = asyncStore(tracked.wrap(inner));
@@ -557,10 +557,15 @@ describe("ownerQuota: the usage read (ruling 8)", () => {
         });
       },
     });
-    const res = await putObj(r, "/pets/a", 9);
-    assert.equal(res.status, 504);
-    assert.equal(seen.length, 1, "the read was made (the intercept fired)");
-    assert.equal(seen[0]?.signal?.aborted, true, "the signal is the request's, and it fired");
+    const p = putObj(r, "/pets/a", 9);
+    await until(() => seen.length > 0, "the usage read");
+    await c.advance(MS - 1);
+    assert.equal(seen[0]?.signal?.aborted, false, "the read is live until the deadline");
+    await c.advance(1);
+    assert.equal((await answeredAfter(p)).status, 504);
+    assert.equal(seen.length, 1, "one read was made");
+    const why = seen[0]?.signal?.reason as Error | undefined;
+    assert.equal(why?.name, "TimeoutError", "the deadline aborted the read's signal");
     assert.equal(await r.inner.getObject("/pets/a"), undefined, "nothing was written");
   });
 });

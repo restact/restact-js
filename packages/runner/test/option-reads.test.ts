@@ -194,6 +194,7 @@ const POOL = ["size", "maxWorkers", "maxQueue", "maxQueuedBytes", "maxRunningPer
   "maxTicks",
   "wasmMaxMemoryBytes",
   "onEvent",
+  "keepV8Flags",
 );
 test("createPool reads no option from Object.prototype", async () => {
   const o = {};
@@ -216,6 +217,7 @@ test("createPool takes a class instance with getters and reads each option once"
     maxTicks: 1000,
     wasmMaxMemoryBytes: 2 ** 20,
     onEvent: noop,
+    keepV8Flags: false,
   });
   const p = createPool(o.options);
   try {

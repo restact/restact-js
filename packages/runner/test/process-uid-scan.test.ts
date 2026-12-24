@@ -348,3 +348,21 @@ describe("883 the proof's claim of a slot names no id it did not read", () => {
     assert.deepEqual(r, [busy("unreadable", "0")]);
   });
 });
+
+// The claim over the proof's own scan: the range scan finds the holder gone, the claim's scan fails to read it 3 times,
+// and whatever /proc says after that was not what made it a holder, so no id may be named from it.
+describe("883 the proof's claim names no id when its scan read none", () => {
+  const later: [string, string | Error][] = [
+    ["then gone", failure("ENOENT")],
+    ["then a status outside the range", statusText(1000)],
+  ];
+  for (const [name, after] of later) {
+    test("3 EIO in the claim's scan, " + name + ": busy with ids unreadable", PURE, async () => {
+      const s = script(failure("ENOENT"), failure("EIO"), failure("EIO"), failure("EIO"), after);
+      const d = await driveProve({ proc: { pids: [HOLDER], status: () => s.read() } });
+      assert.ok(s.reads() >= 4, "the scripted /proc was read: " + String(s.reads()));
+      assert.deepEqual(busyRefusals(d.err), [busy("unreadable", String(HOLDER))]);
+      assert.equal(d.calls.length, 0, "no canary was started over a held id");
+    });
+  }
+});

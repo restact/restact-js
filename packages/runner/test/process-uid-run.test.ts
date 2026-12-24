@@ -1003,6 +1003,8 @@ test(
     const r = await rig(fakeHelper(log), [], { ...w.io, holders });
     const busy = r.rt.beforeStart?.(1);
     assert.equal(busy?.code, "uid-range-busy", show(busy));
+    // pid 0 had no status read, so the slot's id is not named.
+    assert.deepEqual({ ...busy?.values }, { ids: "unreadable", pids: "0" }, show(busy));
   },
 );
 

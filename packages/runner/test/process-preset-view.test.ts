@@ -243,8 +243,8 @@ test("8.W02 bubblewrap: the file system is read-only, and /dev/shm does not outl
 // ---- a real pool at the least task limit ----------------------------------------------------------------------------
 
 // One JS verb, one wasm verb and its compile under taskLimit 16, the least a preset takes (#506). The component is the
-// small identity fixture: a 2 MiB compile takes about 5 s on a quiet machine, at 16 and at 32 tasks alike, and passes
-// the pool's fixed 10 s in a parallel suite. The child peaks at 6 threads for either component (measured 2026-12-24).
+// small identity fixture: a 2 MiB compile takes about 5 s at machine load 3 to 6, at 16 and at 32 tasks alike, and can
+// exceed the pool's fixed 10 s in a parallel suite (#868). The job's child peaks at 6 threads for either component.
 async function atSixteenTasks(options: Record<string, unknown>): Promise<void> {
   const { createProcessPool } = await import("../src/node/process/pool.ts");
   const p = await createProcessPool({

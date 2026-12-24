@@ -58,7 +58,7 @@ export type FrontDeps = {
 const GATE_TEXT = "the hosted contract job has not passed yet (ADR 0026 section 11)";
 const ADVANCED_MESSAGE = "a driver saw the clock advance, so nothing ran";
 const MAX_EVENTS = 500;
-// One record per driver call, in order, with the core scenario's notes and those of rejected runs between them.
+// One record per driver call, in order, with the core scenario's notes and those of rejected admits and runs between them.
 const MAX_CALLS = 150;
 const MAX_NOTE = 240;
 const SLOTS = 2;
@@ -142,18 +142,31 @@ const textField = (e: unknown, k: string): string => {
   }
 };
 
-// Notes why a session's run rejected, which the driver's record leaves out. The text may be shown here because the kit
-// runs only its own fixed verbs behind the gate, so it is the platform's or the kit's. Long hex runs are ids.
+// Notes why an admit or a session's run rejected, which the driver's record leaves out. The text may be shown here because
+// the kit runs only its own fixed verbs behind the gate, so it is the platform's or the kit's. Long hex runs are ids.
 function notedNamespace(ns: unknown, note: (text: string) => void): unknown {
-  return wrapRuns(ns, async (s, args) => {
+  const noted = async (what: string, call: () => unknown) => {
     try {
-      return await s.run(...args);
+      return await call();
     } catch (e) {
-      const text = `run rejected: ${textField(e, "name")}: ${textField(e, "message")}`;
+      const text = `${what}: ${textField(e, "name")}: ${textField(e, "message")}`;
       note(text.replace(/[0-9a-f]{16,}/gi, "[id]"));
       throw e;
     }
-  });
+  };
+  const space = ns as { idFromName: Fn; get: Fn };
+  const admits = {
+    idFromName: (name: string) => space.idFromName(name),
+    get: (id: unknown) => {
+      const stub = space.get(id) as { tryAdmit: Fn; admit: Fn; cancelAdmit: Fn };
+      return {
+        tryAdmit: (arg: unknown) => noted("admit rejected: tryAdmit", () => stub.tryAdmit(arg)),
+        admit: (arg: unknown) => noted("admit rejected: admit", () => stub.admit(arg)),
+        cancelAdmit: (ticket: unknown) => stub.cancelAdmit(ticket),
+      };
+    },
+  };
+  return wrapRuns(admits, (s, args) => noted("run rejected", () => s.run(...args)));
 }
 
 // Tells the caller when a root call took its slot, so a measurement need not guess how long admission takes.
@@ -245,7 +258,7 @@ export function createFrontApp(deps: FrontDeps) {
 
     const events: { kind: unknown; classification: unknown }[] = [];
     // The driver's scrubbed call records (the diagnostics option, #621 and #622), fixed words and numbers, and the kit's
-    // notes. Only the note of a rejected run carries error text; notedNamespace says why it may.
+    // notes. Only the note of a rejected admit or run carries error text; notedNamespace says why it may.
     const calls: Json[] = [];
     // A record or note past the cap is counted, not kept, and the answer says so.
     let dropped = 0;

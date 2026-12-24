@@ -103,6 +103,7 @@ jobs:
         timeout-minutes: 2
         run: node --test examples/session-provider-node/test/docs.test.ts
       - run: node --test scripts/conformance-pin.test.mts
+      - run: node --test scripts/tap-check.test.mts
 
   # The five jobs below run unless classify says docs-only. !cancelled() lets them run when classify failed (a skipped
   # required job reports as passing, so a failed classifier must not skip them). conformance also must not skip because
@@ -154,8 +155,9 @@ jobs:
           mkdir "$RUNNER_TEMP/shellcheck"
           tar -xJf "$RUNNER_TEMP/$asset" -C "$RUNNER_TEMP/shellcheck" --strip-components=1
           echo "$RUNNER_TEMP/shellcheck" >> "$GITHUB_PATH"
-      # The limit shell's tests run the script under busybox too, and the bubblewrap preset's tests start /usr/bin/bwrap;
-      # the runner image has no bubblewrap and not always busybox (runner-images README, read 2026-12-04).
+      # The limit shell's tests run the script under busybox too, and the bubblewrap preset's tests start /usr/bin/bwrap.
+      # The 26.04 image has bubblewrap 0.11.1 and not always busybox; the step stays so that an image without either
+      # fails here.
       - name: Install busybox and bubblewrap for the process executor's tests
         timeout-minutes: 5
         run: |
@@ -201,6 +203,112 @@ jobs:
       - run: pnpm -r smoke:workerd
         timeout-minutes: 5
 
+  # The presets on Ubuntu 24.04 (ADR 0024 slice 8): bubblewrap refused by the stock AppArmor setting and started under
+  # Ubuntu's own profile, and the uid preset's tests. The blocks and their checks are as in the uid job below.
+  presets-2404:
+    needs: classify
+    if: ${{ !cancelled() && needs.classify.outputs.docs_only != 'true' }}
+    runs-on: ubuntu-24.04
+    # Stops a hang once the job runs; the step limits below sum to 83 minutes.
+    timeout-minutes: 90
+    env:
+      T: "--test --test-concurrency=1 --test-reporter=tap"
+      K: "RESTACT_UID=1 RESTACT_UID_BASE=300000 TMPDIR=/run/restact-tmp"
+      W: "RESTACT_BWRAP=1 RESTACT_PROOF_LIVE=1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: mise.toml
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      # gen/ is transpiled before the setup step copies the workspace.
+      - run: node scripts/ensure-gen.ts
+        working-directory: packages/runner
+      # The Node of the lines that run as the runner user.
+      - run: echo "N=$(command -v node)" >> "$GITHUB_ENV"
+      - name: Copy the workspace and Node to root-owned directories
+        id: copies
+        timeout-minutes: 5
+        run: /bin/sh "$GITHUB_WORKSPACE/scripts/ci-uid-copies.sh" ubuntu-24.04
+      - name: Install the packages; the stock host must be refused
+        timeout-minutes: 8
+        if: ${{ !cancelled() && steps.copies.outcome == 'success' }}
+        working-directory: packages/runner
+        shell: bash {0}
+        run: |
+          (
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-24.04 || exit 1
+          set -eu
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends busybox bubblewrap apparmor-profiles
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-24.04 user 512 4096 60 \
+            env $W RESTACT_EXPECT_REFUSAL=bwrap-apparmor \
+            "$N" $T --test-name-pattern='^8\.H01 ' test/process-host-refusal.test.ts
+          ) > "$RUNNER_TEMP/a1.tap"
+          node "$GITHUB_WORKSPACE/scripts/tap-check.mts" $? "$RUNNER_TEMP/a1.tap" A1 '# fail 0'
+      - name: Run the bubblewrap tests under Ubuntu's AppArmor profile
+        timeout-minutes: 22
+        if: ${{ !cancelled() && steps.copies.outcome == 'success' }}
+        working-directory: packages/runner
+        shell: bash {0}
+        run: |
+          (
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-24.04 || exit 1
+          set -eu
+          P=/etc/apparmor.d/bwrap-userns-restrict
+          trap 'sudo apparmor_parser -R "$P" || true; sudo rm -f "$P"' EXIT
+          sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict "$P"
+          sudo apparmor_parser -r "$P"
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-24.04 user 512 4096 1200 \
+            env $W \
+            "$N" $T --test-name-pattern='^(#608|6a\.W|6a\.L28|6b\.|7d\.L|7f\.L|7h\.L|7j\.L|8\.[WL])' \
+            test/process-bwrap-start.test.ts test/process-bwrap-end.test.ts test/process-bwrap-run.test.ts \
+            test/process-reach-bwrap.test.ts test/process-reach-oracle.test.ts test/process-proof-live.test.ts \
+            test/process-limit-shell.test.ts test/process-limit-overflowuid.test.ts test/process-bubblewrap-host.test.ts \
+            test/process-child-job.test.ts test/process-pool.test.ts test/process-contract.test.ts test/process-preset-view.test.ts
+          ) > "$RUNNER_TEMP/a2.tap"
+          node "$GITHUB_WORKSPACE/scripts/tap-check.mts" $? "$RUNNER_TEMP/a2.tap" A2 '# fail 0'
+      - name: Run the uid tests, live proof and contract suite as root
+        timeout-minutes: 40
+        if: ${{ !cancelled() && steps.copies.outcome == 'success' }}
+        working-directory: /restact-ci/work/packages/runner
+        env:
+          N: /restact-ci/node/bin/node
+        shell: bash {0}
+        run: |
+          (
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-24.04 || exit 1
+          set -eu
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-24.04 root 512 4096 900 \
+            env $K "$N" $T test/process-uid-helper.test.ts test/process-uid-start.test.ts \
+            test/process-uid-end.test.ts test/process-reach-uid.test.ts test/process-uid-proof.test.ts
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-24.04 root 512 4096 360 \
+            env $K RESTACT_PROOF_LIVE=1 "$N" $T --test-name-pattern='^6c\.R1[5-7] ' test/process-uid-proof.test.ts
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-24.04 root 512 4096 900 \
+            env $K RESTACT_PROOF_LIVE=1 "$N" $T test/process-contract-uid.test.ts
+          ) > "$RUNNER_TEMP/a3.tap"
+          node "$GITHUB_WORKSPACE/scripts/tap-check.mts" $? "$RUNNER_TEMP/a3.tap" A3 '# fail 0'
+      - name: Run the uid tests of the other files
+        timeout-minutes: 8
+        if: ${{ !cancelled() && steps.copies.outcome == 'success' }}
+        working-directory: /restact-ci/work/packages/runner
+        env:
+          N: /restact-ci/node/bin/node
+        shell: bash {0}
+        run: |
+          (
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-24.04 || exit 1
+          set -eu
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-24.04 root 512 4096 360 \
+            env $K RESTACT_PROOF_LIVE=1 "$N" $T --test-name-pattern='^(7g\.K|7h\.K|8\.K)' \
+            test/process-uid-run.test.ts test/process-pool.test.ts test/process-preset-view.test.ts test/process-host-refusal.test.ts
+          ) > "$RUNNER_TEMP/a4.tap"
+          node "$GITHUB_WORKSPACE/scripts/tap-check.mts" $? "$RUNNER_TEMP/a4.tap" A4-24.04 '# fail 0'
+
   # The uid preset's K tests (ADR 0024 slice 6c): they start slot processes under other uids by setpriv and need the four
   # capabilities (CAP_SETUID, CAP_SETGID, CAP_KILL, CAP_SETPCAP), so they run under sudo. The helper, start, end, reach
   # and proof files run twice, as root and as a non-root host (uid 299000) that holds the four as ambient capabilities,
@@ -210,14 +318,22 @@ jobs:
   # directory above them (the image's /opt and its tool cache are writable by others, and the reach test refuses them);
   # the copy is not a defence against the runner user, who has passwordless sudo. They skip in the ci job, which sets no
   # RESTACT_UID. The 6c.N17 test needs RESTACT_UID_PASSWD_FIXTURE and a bound /etc/passwd, so it skips here too.
+  # The steps after those are the approved lines of ADR 0024 slice 8 (uid tests, containers, user namespaces off). Each
+  # is one ( ... ) block, kept word for word, whose TAP output scripts/tap-check.mts reads. Their shell has no -e, so
+  # that the check also runs, and prints the output, after a failed block.
   uid:
     needs: classify
     if: ${{ !cancelled() && needs.classify.outputs.docs_only != 'true' }}
     # Pinned as in the ci job: the K tests depend on the image's setpriv, uid_map and subordinate id files.
     runs-on: ubuntu-26.04
-    # Stops a hang once the job runs. The five test steps have their own timeouts below (18, 8, 18, 18 and 8 minutes, 70
-    # in all), and the rest is setup and install.
-    timeout-minutes: 85
+    # Stops a hang once the job runs. The setup step and the nine test steps have their own timeouts below (5, then 18,
+    # 8, 18, 18, 8, 8, 8, 8 and 10 minutes, 109 in all), and the rest is install.
+    timeout-minutes: 120
+    env:
+      T: "--test --test-concurrency=1 --test-reporter=tap"
+      IMG: docker.io/library/debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+      K: "RESTACT_UID=1 RESTACT_UID_BASE=300000 TMPDIR=/run/restact-tmp"
+      W: "RESTACT_BWRAP=1 RESTACT_PROOF_LIVE=1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -231,6 +347,10 @@ jobs:
       # The tests import src/ and gen/ only, so no build: gen/ is what ensure-gen transpiles from the pinned runner.
       - run: node scripts/ensure-gen.ts
         working-directory: packages/runner
+      - name: Copy the workspace and Node to root-owned directories
+        id: copies
+        timeout-minutes: 5
+        run: /bin/sh "$GITHUB_WORKSPACE/scripts/ci-uid-copies.sh" ubuntu-26.04
       # needUid refuses an identity uid_map unless GITHUB_ACTIONS is "true" (the helper's kill(-1) would reach every
       # process of a real root): the runner VM is disposable, and sudo resets the environment, so it is passed on the
       # line. The five files share one uid range (300000 to 300004), so they run one at a time. systemd-run --scope and
@@ -240,23 +360,6 @@ jobs:
       - name: Run the uid preset's K tests as root
         timeout-minutes: 18
         run: |
-          # The image gives packer and runner subordinate spans from 100000 to 231071, so the range starts above them.
-          # Checks that ids 300000 to 300016 are in no subordinate span (/etc/subuid, /etc/subgid; a missing file is
-          # fine): fail here with the reason, not inside a test.
-          /usr/bin/setpriv --version || { echo "::error::/usr/bin/setpriv is absent on this image"; exit 1; }
-          cat /etc/subuid /etc/subgid 2>/dev/null || true
-          for f in /etc/subuid /etc/subgid; do
-            if [ -r "$f" ] && awk -F: '$2 + 0 <= 300016 && $2 + $3 - 1 >= 300000 { found = 1 } END { exit !found }' "$f"; then
-              echo "::error::ids 300000 to 300016 fall in a subordinate span of $f"
-              exit 1
-            fi
-          done
-          sudo install -d -m 0700 /run/restact-tmp
-          sudo install -d -m 0755 /restact-ci
-          sudo cp -a "$GITHUB_WORKSPACE" /restact-ci/work
-          sudo cp -a "$(dirname "$(dirname "$(readlink -f "$(command -v node)")")")" /restact-ci/node
-          sudo chown -R root:root /restact-ci
-          sudo chmod -R go-w /restact-ci
           cd /restact-ci/work/packages/runner || exit 1
           N=/restact-ci/node/bin/node
           sudo env GITHUB_ACTIONS=true RESTACT_UID=1 RESTACT_UID_BASE=300000 TMPDIR=/run/restact-tmp \
@@ -288,7 +391,7 @@ jobs:
       # below the slot range (300000 to 300016) and must be no account and in no subordinate span, or the range check
       # would meet the host's own id. The host's TMPDIR is its own 0700 directory on /run (a tmpfs, which 6c.L06 accepts),
       # and /run/secrets is its own, since 6c.L07 makes /run/secrets/restact-test as the host. The copies under
-      # /restact-ci are made by the root step above; they are made readable and searchable by others here, because the
+      # /restact-ci are made by the setup step above; they are made readable and searchable by others here, because the
       # host is no longer their owner and cp -a keeps the checkout's modes.
       - name: Run the uid preset's K tests as a non-root host
         timeout-minutes: 18
@@ -329,6 +432,86 @@ jobs:
             --inh-caps=+setuid,+setgid,+kill,+setpcap --ambient-caps=+setuid,+setgid,+kill,+setpcap \
             --bounding-set=-all,+setuid,+setgid,+kill,+setpcap \
             "$N" --test --test-concurrency=1 --test-name-pattern='^6c\.R17 ' test/process-uid-proof.test.ts
+      - name: Run the uid tests of the other files, and a root host that must be refused
+        timeout-minutes: 8
+        if: ${{ !cancelled() && steps.copies.outcome == 'success' }}
+        working-directory: /restact-ci/work/packages/runner
+        env:
+          N: /restact-ci/node/bin/node
+        shell: bash {0}
+        run: |
+          (
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-26.04 || exit 1
+          set -eu
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-26.04 root 512 4096 360 \
+            env $K $W "$N" $T --test-name-pattern='^(7g\.K|7h\.K|8\.K|8\.H02)' \
+            test/process-uid-run.test.ts test/process-pool.test.ts test/process-preset-view.test.ts test/process-host-refusal.test.ts
+          ) > "$RUNNER_TEMP/a4.tap"
+          node "$GITHUB_WORKSPACE/scripts/tap-check.mts" $? "$RUNNER_TEMP/a4.tap" A4-26.04 '# fail 0'
+      - name: Run the uid proof and one pool in a rootless container
+        timeout-minutes: 8
+        if: ${{ !cancelled() && steps.copies.outcome == 'success' }}
+        working-directory: packages/runner
+        shell: bash {0}
+        run: |
+          (
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-26.04 || exit 1
+          set -eu
+          sudo chmod -R a+rX /restact-ci
+          install -d -m 0700 "$RUNNER_TEMP/xdg"
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-26.04 user 512 4096 360 \
+            env XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg" \
+            podman --cgroup-manager=cgroupfs run --rm --name restact-8 --init --cgroups=disabled --network=none --read-only \
+            --cap-drop=all --cap-add=SETUID,SETGID,KILL,SETPCAP --tmpfs /run/restact-tmp:rw,mode=0700,size=16m \
+            -v /restact-ci/node:/opt/node:ro -v /restact-ci/work:/work:ro -w /work/packages/runner \
+            -e RESTACT_UID=1 -e RESTACT_UID_BASE=2000 -e RESTACT_PROOF_LIVE=1 -e TMPDIR=/run/restact-tmp --timeout=330 \
+            "$IMG" /bin/sh /work/scripts/ci-own-limits.sh 512 4294967296 \
+            /opt/node/bin/node $T --test-name-pattern='^(6c\.R17|7h\.K01) ' test/process-uid-proof.test.ts test/process-pool.test.ts
+          ) > "$RUNNER_TEMP/a5.tap"
+          node "$GITHUB_WORKSPACE/scripts/tap-check.mts" $? "$RUNNER_TEMP/a5.tap" A5 '# fail 0'
+      - name: Run the uid proof and one pool in rootful Docker
+        timeout-minutes: 8
+        if: ${{ !cancelled() && steps.copies.outcome == 'success' }}
+        shell: bash {0}
+        run: |
+          (
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-26.04 || exit 1
+          set -eu
+          trap 'sudo docker rm -f restact-8d >/dev/null 2>&1 || true' EXIT
+          sudo timeout -k 10 360 docker run --rm --name restact-8d --init --network=none --read-only \
+            --cap-drop=ALL --cap-add=SETUID --cap-add=SETGID --cap-add=KILL --cap-add=SETPCAP \
+            --pids-limit=512 --memory=4g --memory-swap=4g --tmpfs /run/restact-tmp:rw,mode=0700,size=16m \
+            -v /restact-ci/node:/opt/node:ro -v /restact-ci/work:/work:ro -w /work/packages/runner \
+            -e GITHUB_ACTIONS=true -e RESTACT_UID=1 -e RESTACT_UID_BASE=2000 -e RESTACT_PROOF_LIVE=1 -e TMPDIR=/run/restact-tmp \
+            "$IMG" /bin/sh /work/scripts/ci-own-limits.sh 512 4294967296 timeout -k 10 330 \
+            /opt/node/bin/node $T --test-name-pattern='^(6c\.R17|7h\.K01) ' test/process-uid-proof.test.ts test/process-pool.test.ts
+          ) > "$RUNNER_TEMP/a6.tap"
+          node "$GITHUB_WORKSPACE/scripts/tap-check.mts" $? "$RUNNER_TEMP/a6.tap" A6 '# fail 0'
+      # Both commands run the root-owned copies and their Node, the first as the runner user too, so that root runs
+      # nothing the runner user can write. The non-root host and rootless container steps above made the copies
+      # readable to others (chmod a+rX).
+      - name: Refuse bubblewrap and run the uid proof with user namespaces off
+        timeout-minutes: 10
+        if: ${{ !cancelled() && steps.copies.outcome == 'success' }}
+        working-directory: /restact-ci/work/packages/runner
+        env:
+          N: /restact-ci/node/bin/node
+        shell: bash {0}
+        run: |
+          (
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-26.04 || exit 1
+          set -eu
+          old=$(cat /proc/sys/user/max_user_namespaces)
+          trap 'sudo sysctl -w user.max_user_namespaces="$old"' EXIT
+          sudo sysctl -w user.max_user_namespaces=0
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-26.04 user 512 4096 60 \
+            env $W RESTACT_EXPECT_REFUSAL=bwrap-userns \
+            "$N" $T --test-name-pattern='^8\.H01 ' test/process-host-refusal.test.ts
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-26.04 root 512 4096 360 \
+            env $K RESTACT_PROOF_LIVE=1 "$N" $T --test-name-pattern='^(6c\.R17|7h\.K01) ' \
+            test/process-uid-proof.test.ts test/process-pool.test.ts
+          ) > "$RUNNER_TEMP/a7.tap"
+          node "$GITHUB_WORKSPACE/scripts/tap-check.mts" $? "$RUNNER_TEMP/a7.tap" A7 '# fail 0'
 
   # The same tests under Node 24 (ADR 0001): engine behaviour differs between majors. A job of its own so it runs beside
   # the coverage run instead of after it; it takes about 17 minutes on a hosted runner (#499).

@@ -39,6 +39,7 @@ async function run() {
   await show("loans", "alice", "GET", "/act/loans:mine");
 
   // A member's verb hangs off an object the member owns: PUT the object, then deploy the verb at a route under it.
+  // The verb is the member's alone unless `exec=public` lets others run it.
   await show("loans", "alice", "PUT", "/act/members/alice", {
     body: JSON.stringify({ name: "alice", $policy: { read: "owner", write: "owner" } }),
     type: JSON_TYPE,
@@ -47,7 +48,7 @@ async function run() {
     "loans",
     "alice",
     "POST",
-    "/act/modules?verb=members/alice:titles&kind=function&calls=loans:mine",
+    "/act/modules?verb=members/alice:titles&kind=function&calls=loans:mine&exec=public",
     {
       body: TITLES_SOURCE,
       type: "text/javascript",

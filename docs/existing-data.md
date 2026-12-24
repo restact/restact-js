@@ -186,7 +186,8 @@ function invoke() {
 
 A member's verb hangs off an object the member owns, so the member creates that object first. Under strict binding, a deploy
 before that answers `409` `object-binding`. The `calls` parameter
-declares what the script composes. In this excerpt of [`main.ts`](../examples/existing-data-node/src/main.ts), `show` sends
+declares what the script composes. The verb is the member's alone unless the deploy sends `exec=public`, which lets everyone
+run it. In this excerpt of [`main.ts`](../examples/existing-data-node/src/main.ts), `show` sends
 one request through the core as that member and prints the answer.
 
 ```ts
@@ -198,7 +199,7 @@ await show(
   "loans",
   "alice",
   "POST",
-  "/act/modules?verb=members/alice:titles&kind=function&calls=loans:mine",
+  "/act/modules?verb=members/alice:titles&kind=function&calls=loans:mine&exec=public",
   {
     body: TITLES_SOURCE,
     type: "text/javascript",

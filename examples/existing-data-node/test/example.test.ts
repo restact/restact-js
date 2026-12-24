@@ -238,13 +238,16 @@ describe("discovery of the native verbs", () => {
 });
 
 describe("an uploaded verb that composes loans:mine", () => {
-  const deploy = (ex: Example, who: string, calls = "&calls=loans:mine") =>
+  const CALLS = "&calls=loans:mine";
+  // A member's verb is theirs alone until they open it.
+  const OPEN = `${CALLS}&exec=public`;
+  const deploy = (ex: Example, who: string, query = CALLS) =>
     call(
       ex,
       "loans",
       who,
       "POST",
-      `/act/modules?verb=members/${who}:titles&kind=function${calls}`,
+      `/act/modules?verb=members/${who}:titles&kind=function${query}`,
       {
         body: TITLES_SOURCE,
         type: "text/javascript",
@@ -275,7 +278,7 @@ describe("an uploaded verb that composes loans:mine", () => {
   it("gives each caller their own loans, not those of the member who uploaded it", async () => {
     await withExample(async (ex) => {
       await anchor(ex, "alice");
-      assert.equal((await deploy(ex, "alice")).status, 201);
+      assert.equal((await deploy(ex, "alice", OPEN)).status, 201);
       const asBob = await call(ex, "loans", "bob", "GET", "/act/members/alice:titles");
       assert.deepEqual(titles(asBob), ["Wingspan"]);
       assert.doesNotMatch(asBob.text, /Catan|Azul/);
@@ -285,7 +288,7 @@ describe("an uploaded verb that composes loans:mine", () => {
   it("is refused 403 forbidden for an anonymous caller: the composed native verb refuses, and no titles show", async () => {
     await withExample(async (ex) => {
       await anchor(ex, "alice");
-      await deploy(ex, "alice");
+      assert.equal((await deploy(ex, "alice", OPEN)).status, 201);
       const r = await call(ex, "loans", null, "GET", "/act/members/alice:titles");
       assert.equal(r.status, 403, r.text);
       assert.equal(problem(r).restact_code, "forbidden");

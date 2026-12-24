@@ -19,8 +19,9 @@ function invoke() {
 }
 ```
 
-The operator installs it once. Each time it runs, `obj.query` returns only the notes
-the caller may read. That’s why the function can leave out a check for Alice or Bob.
+The operator installs it once, with `exec=public` so that others may run it. Each time
+it runs, `obj.query` returns only the notes the caller may read. That’s why the function
+can leave out a check for Alice or Bob.
 
 ## Run
 
@@ -58,7 +59,7 @@ bob   PUT  /act/notes/bob
       201
 alice PUT  /act/notes/shared
       201
-ops   POST /act/modules?verb=:mine&kind=function
+ops   POST /act/modules?verb=:mine&kind=function&exec=public
       201  deployed :mine
 alice GET  /act/notes:mine
       200  ["notes/alice","notes/shared"]

@@ -24,7 +24,12 @@ import { MAX_OUTPUT_BYTES } from "../../process/frames.ts";
 import { type CheckedProcessOptions, checkProcessOptions } from "../../process/options.ts";
 import { type ContainmentProof, END_WAIT_MS } from "../../process/proof.ts";
 import { refuse } from "../../process/refusals.ts";
-import { type ContainmentReport, containmentReport } from "../../process/report.ts";
+import {
+  type ContainmentReport,
+  containmentReport,
+  YAMA_WARNINGS,
+  yamaWarning,
+} from "../../process/report.ts";
 import { aborted, failed, type Outcome } from "../../runner.ts";
 import {
   createScheduler,
@@ -44,7 +49,7 @@ import { readSystemLayout } from "./bubblewrap.ts";
 import { bwrapRuntime } from "./bwrapRun.ts";
 import { createProcessFactory, type PresetRuntime } from "./executor.ts";
 import { type RuntimeHelper, startRuntimeHelper } from "./helperRuntime.ts";
-import { type HostFacts, readHostFacts } from "./host.ts";
+import { type HostFacts, readHostFacts, readPtraceScope } from "./host.ts";
 import { type Launcher, launcherFor } from "./launchers.ts";
 import { type ProofInput, prove } from "./proof.ts";
 import type { SpawnSpec } from "./spawn.ts";
@@ -74,6 +79,8 @@ export type ProcessPool = Readonly<{
 export type PoolDeps = Readonly<{
   readHostFacts?: () => HostFacts;
   readSystemLayout?: typeof readSystemLayout;
+  // The Yama scope file's text, read under the bubblewrap preset.
+  readPtraceScope?: () => string;
   // What the uid preset's one choice of setpriv reads.
   setprivLstat?: (path: string) => unknown;
   prove?: (i: ProofInput) => Promise<ContainmentProof>;
@@ -150,6 +157,7 @@ export async function startPool(
   const proveFn = dep(deps, "prove", prove);
   const startHelper = dep(deps, "startRuntimeHelper", startRuntimeHelper);
   const makeFactory = dep(deps, "createProcessFactory", createProcessFactory);
+  const readScope = dep(deps, "readPtraceScope", readPtraceScope);
 
   const host = readHost();
   // The layout is the bubblewrap argv's; the other launchers do not read it.
@@ -171,7 +179,8 @@ export async function startPool(
     reach,
     launcher,
   });
-  const containment = containmentReport(o, proof);
+  const yama = launcher.preset?.k === "bubblewrap" ? yamaWarning(readScope) : undefined;
+  const containment = containmentReport(o, proof, yama);
 
   // Events from the helper and the executors go out through the scheduler's emitter, which exists once the factory does.
   let sched: Scheduler | undefined;
@@ -237,6 +246,15 @@ export async function startPool(
     await helper?.close();
     throw e;
   }
+  if (yama !== undefined)
+    emit({
+      kind: "host-setting",
+      slot: null,
+      correlationId: null,
+      classification: yama,
+      security: true,
+      fix: YAMA_WARNINGS[yama].fix,
+    });
   const pool = buildPool(o, containment, sched, helper, mode);
   sched.warm();
   return pool;

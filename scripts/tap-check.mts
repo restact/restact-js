@@ -1,4 +1,5 @@
-// tap-check <status> <tap file> <line> <summary>: the check behind each approved CI line (.github/workflows/ci.yml).
+// tap-check <status> <tap file> <line> <summary>: the check behind each approved CI line
+// (.github/workflows/ci.yml and slow.yml).
 // It prints the TAP file and fails unless the line exited 0, each of its test runs ended with the summary line
 // ("# fail 0"), no result is "not ok", the line's named tests passed and no test skipped that the line does not list.
 import { readFileSync } from "node:fs";
@@ -56,6 +57,9 @@ export const LINES: Record<string, Line> = {
   A6: { runs: 1, pass: [PROOF, "7h.K01 "] },
   A8: { runs: 1, pass: ["7h.K01 ", "8.K02 "] },
   A7: { runs: 2, pass: ["8.H01 ", PROOF, "7h.K01 "] },
+  D1: { runs: 1, pass: ["8.X01 "] },
+  D3: { runs: 1, pass: ["8.X02 ", "8.X03 ", "8.X04 "] },
+  D4: { runs: 1, pass: ["8.X05 ", "8.X08 "] },
 };
 
 export function faults(tap: string, line: Line, summary: string): string[] {

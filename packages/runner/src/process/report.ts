@@ -45,6 +45,46 @@ const NOT_RUN = Object.freeze([
   "The reach test did not run: what an escaped verb can reach was not tested on this host.",
 ]);
 
+export type YamaWarning = "yama-scope-0" | "yama-absent" | "yama-unreadable";
+
+const SURVIVOR = Object.freeze({
+  line: "At Yama scope 0 or with no Yama, an escaped verb can keep its sandbox's processes past the call by tracing the sandbox's init; by the kernel's documentation kernel.yama.ptrace_scope 1 prevents the attach.",
+  attach:
+    "which by the kernel's documentation prevents an escaped verb from tracing its sandbox's init",
+});
+
+// What the bubblewrap preset says at scope 0: the report's line and the host-setting event's fix.
+export const YAMA_WARNINGS: Readonly<Record<YamaWarning, Readonly<{ line: string; fix: string }>>> =
+  Object.freeze({
+    "yama-scope-0": Object.freeze({
+      line: SURVIVOR.line,
+      fix: "set kernel.yama.ptrace_scope to 1, " + SURVIVOR.attach,
+    }),
+    "yama-absent": Object.freeze({
+      line: SURVIVOR.line,
+      fix: "use a kernel with Yama and set kernel.yama.ptrace_scope to 1, " + SURVIVOR.attach,
+    }),
+    "yama-unreadable": Object.freeze({
+      line: "kernel.yama.ptrace_scope could not be read: at scope 0 an escaped verb can keep its sandbox's processes past the call by tracing the sandbox's init.",
+      fix:
+        "let the host read /proc/sys/kernel/yama/ptrace_scope and set kernel.yama.ptrace_scope to 1, " +
+        SURVIVOR.attach,
+    }),
+  });
+
+// Only 1, 2 and 3 are quiet. Anything else warns, and a failed read never throws.
+export function yamaWarning(read: () => string): YamaWarning | undefined {
+  try {
+    const text = read();
+    if (/^[123]\n?$/.test(text)) return undefined;
+    return /^0\n?$/.test(text) ? "yama-scope-0" : "yama-unreadable";
+  } catch (e) {
+    return (e as { code?: unknown } | null | undefined)?.code === "ENOENT"
+      ? "yama-absent"
+      : "yama-unreadable";
+  }
+}
+
 export type ContainmentReport = Containment &
   Readonly<{
     limits: Readonly<{ memoryLimitBytes: number; taskLimit?: number; stackBytes: 8388608 }>;
@@ -60,6 +100,7 @@ const presetVersionOf = (v: string): string =>
 export function containmentReport(
   o: CheckedProcessOptions,
   proof: ContainmentProof,
+  yama?: YamaWarning,
 ): ContainmentReport {
   const preset = proof.preset;
   const name = preset?.name ?? "none";
@@ -68,15 +109,17 @@ export function containmentReport(
     ...(o.taskLimit === undefined ? {} : { taskLimit: o.taskLimit }),
     stackBytes: STACK_LIMIT_BYTES as 8388608,
   });
+  const added = [
+    ...(preset !== undefined && proof.reach !== "tested" ? NOT_RUN : []),
+    ...(yama === undefined ? [] : [YAMA_WARNINGS[yama].line]),
+  ];
   return Object.freeze({
     preset: name,
     presetVersion: preset === undefined ? "none" : presetVersionOf(preset.version),
     reach: proof.reach === "tested" ? "test" : "skip",
     uncontained: o.uncontained,
     notContained:
-      preset !== undefined && proof.reach !== "tested"
-        ? Object.freeze([...NOT_CONTAINED[name], ...NOT_RUN])
-        : NOT_CONTAINED[name],
+      added.length === 0 ? NOT_CONTAINED[name] : Object.freeze([...NOT_CONTAINED[name], ...added]),
     limits,
     wasmMaxMemoryBytes: o.wasmMaxMemoryBytes,
     ...(preset?.name === "uid"

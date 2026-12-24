@@ -13,9 +13,10 @@
 // are skipped unless their gate is set; the orchestrator runs them.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import fs, { existsSync, readdirSync, readFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { integrityDigest, pin } from "../gen/integrity.js";
 import { readSystemLayout } from "../src/node/process/bubblewrap.ts";
@@ -68,6 +69,8 @@ type Deps = {
   prove?: (i: ProofInput) => Promise<ContainmentProof>;
   startRuntimeHelper?: (o: Record<string, unknown>) => Promise<RuntimeHelper>;
   createProcessFactory?: (i: FactoryInput) => ExecutorFactory;
+  // The file's text; an absent or unreadable file throws as node:fs does.
+  readPtraceScope?: () => string;
 };
 type FactoryInput = {
   preset: Record<string, unknown>;
@@ -164,6 +167,8 @@ function rig(
     fake: fakeFactory(o.reusable === undefined ? {} : { reusable: o.reusable }),
   };
   const deps: Deps = {
+    // Quiet, so no other test depends on this machine's scope.
+    readPtraceScope: () => "1\n",
     prove: async (i) => {
       t.proves.push(i);
       if (o.proveError !== undefined) throw o.proveError;
@@ -2004,5 +2009,247 @@ test("7h.K01 the uid pool serves the same calls", { skip: UID_LIVE }, async () =
     await liveCalls(p);
   } finally {
     await p.close();
+  }
+});
+
+// ---- 7h.17: Yama scope under bubblewrap (ADR 0024, the ruling of 2026-12-24) -----------------------------------------
+
+type Seen = {
+  kind: string;
+  slot: unknown;
+  correlationId: unknown;
+  classification: string;
+  security: boolean;
+  dropped: number;
+  fix?: string;
+};
+
+const fsError = (code: string) => (): never => {
+  throw Object.assign(new Error(code + ": ptrace_scope"), { code });
+};
+
+// Starts a pool with the given scope reader, makes one call and closes. Everything an operator sees is returned.
+async function yama(
+  read: () => string,
+  o: {
+    options?: Record<string, unknown>;
+    proof?: ContainmentProof;
+    subscribe?: boolean;
+    mode?: "plain" | "forwarding";
+  } = {},
+) {
+  const r = rig({ proof: o.proof ?? proofBwrap() });
+  let reads = 0;
+  r.deps.readPtraceScope = () => {
+    reads += 1;
+    return read();
+  };
+  const events: Seen[] = [];
+  const printed: string[] = [];
+  const warn = console.warn;
+  console.warn = (...a: unknown[]) => void printed.push(a.join(" "));
+  try {
+    const options = {
+      memoryLimitBytes: MIN_MEMORY,
+      ...o.options,
+      ...(o.subscribe === false ? {} : { onEvent: (e: Seen) => void events.push(e) }),
+    };
+    const p = await start(options, r, o.mode ?? "plain");
+    const report = p.containment as { notContained: readonly string[] };
+    try {
+      if (o.mode !== "forwarding") {
+        const call = p.invoke("a", bytes(""), { deadlineMs: 20_000 });
+        await flush();
+        execOf(r, "a").done();
+        assert.equal(code(await call), "ok", "the warning never stops a call");
+      }
+    } finally {
+      await p.close();
+    }
+    return { reads, events, printed, notContained: report.notContained };
+  } finally {
+    console.warn = warn;
+  }
+}
+
+const baseLines = async (name: "bubblewrap" | "uid" | "none"): Promise<readonly string[]> => {
+  const { NOT_CONTAINED } = (await import(REPORT_PATH)) as {
+    NOT_CONTAINED: Record<string, readonly string[]>;
+  };
+  return NOT_CONTAINED[name] ?? [];
+};
+
+// The one line the report gains over the preset's own, within the wire's caps.
+async function addedLine(notContained: readonly string[], why: string): Promise<string> {
+  const base = await baseLines("bubblewrap");
+  assert.equal(notContained.length, base.length + 1, why + ": one line is added");
+  assert.deepEqual(
+    base.filter((l) => !notContained.includes(l)),
+    [],
+    why + ": the preset's lines stay",
+  );
+  const line = notContained.find((l) => !base.includes(l));
+  assert.ok(line, why);
+  assert.ok(printable(line) && Buffer.byteLength(line) <= 256, why + ": caps: " + line);
+  assert.ok(notContained.length <= 32, why);
+  assert.ok(Object.isFrozen(notContained), why + ": frozen");
+  return line;
+}
+
+const CAN_SURVIVE = [
+  /init/i,
+  /trac|attach/i,
+  /past|after|outliv/i,
+  /kernel\.yama\.ptrace_scope\W+(?:to\W+)?1\b/,
+  /prevent|stop|refus/i,
+  /documentation/i,
+];
+
+const WARNS: [string, () => string, string][] = [
+  ["0", () => "0\n", "yama-scope-0"],
+  ["absent", fsError("ENOENT"), "yama-absent"],
+  ["EACCES", fsError("EACCES"), "yama-unreadable"],
+  ["EIO", fsError("EIO"), "yama-unreadable"],
+  [
+    "a thrown string",
+    () => {
+      throw "no";
+    },
+    "yama-unreadable",
+  ],
+  ["empty", () => "", "yama-unreadable"],
+  ["4", () => "4\n", "yama-unreadable"],
+  ["10", () => "10\n", "yama-unreadable"],
+  ["-1", () => "-1\n", "yama-unreadable"],
+  ["text", () => "off\n", "yama-unreadable"],
+];
+
+for (const [name, read, classification] of WARNS) {
+  test(`7h.17 bubblewrap, Yama scope ${name}: the pool starts and warns in the report, one event and the log`, async () => {
+    const seen = await yama(read);
+    assert.equal(seen.reads, 1, "the scope is read once");
+
+    const line = await addedLine(seen.notContained, name);
+    if (classification === "yama-unreadable") {
+      assert.match(line, /could not (?:be )?read|unreadable|not be read/i);
+      assert.match(line, /scope 0\b/i, "what 0 would mean");
+    } else {
+      for (const re of CAN_SURVIVE) assert.match(line, re, name);
+    }
+
+    const events = seen.events.filter((e) => e.kind === "host-setting");
+    assert.equal(events.length, 1, "one event: " + JSON.stringify(seen.events));
+    const e = events[0] as Seen;
+    assert.equal(e.classification, classification);
+    assert.equal(e.security, true);
+    assert.equal(e.slot, null);
+    assert.equal(e.correlationId, null);
+    assert.equal(e.dropped, 0);
+    assert.match(e.fix ?? "", /kernel\.yama\.ptrace_scope\W+(?:to\W+)?1\b/);
+
+    // A security event is printed even with a subscriber.
+    const logged = seen.printed.filter((l) => l.includes("host-setting"));
+    assert.equal(logged.length, 1, JSON.stringify(seen.printed));
+    assert.ok(logged[0]?.includes("classification=" + classification), logged[0]);
+    assert.ok(logged[0]?.includes(e.fix as string), logged[0]);
+  });
+}
+
+test("7h.17 with no onEvent the warning is one log line", async () => {
+  const seen = await yama(() => "0\n", { subscribe: false });
+  assert.equal(seen.reads, 1);
+  const logged = seen.printed.filter((l) => l.includes("host-setting"));
+  assert.equal(logged.length, 1, JSON.stringify(seen.printed));
+  assert.ok(logged[0]?.includes("classification=yama-scope-0"), logged[0]);
+});
+
+test("7h.17 the forwarding pool warns too", async () => {
+  const seen = await yama(() => "0\n", { mode: "forwarding" });
+  assert.equal(seen.reads, 1);
+  await addedLine(seen.notContained, "forwarding");
+  assert.deepEqual(
+    seen.events.filter((e) => e.kind === "host-setting").map((e) => e.classification),
+    ["yama-scope-0"],
+  );
+});
+
+test("7h.17 with the reach test skipped, the warning and the reach line are both added", async () => {
+  const seen = await yama(() => "0\n", {
+    options: { launcher: "bubblewrap", uncontained: true },
+    proof: { ...proofBwrap(), reach: "skipped" },
+  });
+  const base = await baseLines("bubblewrap");
+  const added = seen.notContained.filter((l) => !base.includes(l));
+  assert.equal(seen.notContained.length, base.length + 2, JSON.stringify(added));
+  assert.ok(added.some((l) => /reach test did not run/i.test(l)));
+  assert.ok(added.some((l) => /ptrace_scope/.test(l)));
+});
+
+for (const scope of ["1", "2", "3"]) {
+  test(`7h.17 bubblewrap, Yama scope ${scope} is read and says nothing`, async () => {
+    const seen = await yama(() => scope + "\n");
+    assert.equal(seen.reads, 1, "the scope is read once");
+    assert.deepEqual(seen.notContained, await baseLines("bubblewrap"));
+    assert.deepEqual(seen.events, []);
+    assert.deepEqual(
+      seen.printed.filter((l) => /host-setting|yama/i.test(l)),
+      [],
+    );
+  });
+}
+
+// An operator's launcher does not start yet (slice 6d), so it has no case here.
+test("7h.17 the uid preset and no launcher read nothing and say nothing new", async () => {
+  const cases = [
+    { name: "uid", options: UID_OPTIONS, proof: proofUid(300_000, 4), base: "uid" },
+    { name: "none", options: NONE, proof: proofNone(), base: "none" },
+  ] as const;
+  for (const c of cases) {
+    const r = rig({ proof: c.proof });
+    let reads = 0;
+    r.deps.readPtraceScope = () => {
+      reads += 1;
+      return "0\n";
+    };
+    const events: Seen[] = [];
+    const options = { ...c.options, onEvent: (e: Seen) => void events.push(e) };
+    await withPool(options, r, async (p) => {
+      const rep = p.containment as { notContained: readonly string[] };
+      const base = await baseLines(c.base);
+      assert.deepEqual(
+        rep.notContained.filter((l) => !base.includes(l) && !/reach test/i.test(l)),
+        [],
+        c.name,
+      );
+    });
+    assert.equal(reads, 0, c.name + ": nothing is read");
+    assert.deepEqual(events, [], c.name);
+  }
+});
+
+// The seam's default is the real file. The read is intercepted, so the verdict does not depend on this machine's scope.
+test("7h.17 without a seam the pool reads /proc/sys/kernel/yama/ptrace_scope once", async () => {
+  const path = "/proc/sys/kernel/yama/ptrace_scope";
+  const real = fs.readFileSync;
+  let reads = 0;
+  const mocked = mock.method(fs, "readFileSync", ((file: unknown, ...rest: unknown[]) => {
+    if (file !== path) return (real as (...a: unknown[]) => unknown)(file, ...rest);
+    reads += 1;
+    return "0\n";
+  }) as typeof fs.readFileSync);
+  syncBuiltinESMExports();
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    const r = rig({ proof: proofBwrap() });
+    delete r.deps.readPtraceScope;
+    await withPool({ memoryLimitBytes: MIN_MEMORY }, r, async (p) => {
+      assert.equal(reads, 1, "the real file was not read");
+      await addedLine((p.containment as { notContained: string[] }).notContained, "default");
+    });
+  } finally {
+    console.warn = warn;
+    mocked.mock.restore();
+    syncBuiltinESMExports();
   }
 });

@@ -246,7 +246,6 @@ export function checkTotal(entries: readonly (readonly [string, string])[]): Che
 
 const ORIGIN = "https://origin.invalid";
 const PCHAR = "A-Za-z0-9\\-._~!$&'()*+,;=:@";
-const PATH = new RegExp(`^(?:/(?:[${PCHAR}]|%[0-9A-Fa-f]{2})*)+$`);
 const TAIL = new RegExp(`^(?:[${PCHAR}/?]|%[0-9A-Fa-f]{2})*$`);
 
 // A URL path with what it cannot carry percent-encoded; `:` and `/` stay, so it reads as the route does.
@@ -256,13 +255,13 @@ export const encodePath = (path: string) =>
 // Whether an accepted Location value is a relative reference, which is sent longer than the verb wrote it.
 export const isRelative = (value: string) => !value.startsWith("/") && !/^https:\/\//i.test(value);
 
-// The characters of a reference's path, as `path` judges them, then of its query and fragment.
-function reference(value: string, path: (p: string) => boolean): boolean {
+// The characters RFC 3986 allows in a path, a query and a fragment. The caller judges how the path begins.
+function reference(value: string): boolean {
   const hash = value.indexOf("#");
   const front = hash < 0 ? value : value.slice(0, hash);
   const q = front.indexOf("?");
   return (
-    path(q < 0 ? front : front.slice(0, q)) &&
+    TAIL.test(q < 0 ? front : front.slice(0, q)) &&
     TAIL.test(q < 0 ? "" : front.slice(q + 1)) &&
     (hash < 0 || TAIL.test(value.slice(hash + 1)))
   );
@@ -286,7 +285,7 @@ export function checkLocation(
   if (local || !/^[^/?#]*:/.test(value)) {
     if (local && value[1] === "/") return bad("begins with two slashes");
     if (redirect && o.grant === "none") return bad("a redirect needs a grant");
-    if (!reference(value, (p) => (local ? PATH : TAIL).test(p))) return bad("not a path");
+    if (!reference(value)) return bad("not a path");
     let u: URL;
     try {
       // The base is appended, never resolved, so it cannot name another origin.
@@ -319,7 +318,7 @@ export function checkLocation(
   if (!o.origins.includes(u.origin)) return bad("origin is not listed");
   // The authority is checked; the rest follows form 1's text rules, on the value as given.
   const rest = value.slice(value.indexOf("/", 8) < 0 ? value.length : value.indexOf("/", 8));
-  if (!reference(rest, (p) => p === "" || PATH.test(p))) return bad("not a path");
+  if (!reference(rest)) return bad("not a path");
   return bytes(u.href) > 2048 ? bad("over 2048 bytes") : ok(u.href);
 }
 

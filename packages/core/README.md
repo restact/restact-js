@@ -1889,7 +1889,8 @@ A `Location` is a path on the server's origin (`/restact/act/orders/17`), a refe
 `verb-relative-location` with `verb-http-handler`. A relative reference is resolved as a client would resolve it, with
 `publicBasePath` (else `basePath`) as the prefix, and the response carries the resulting path, query and fragment:
 from `orders:place` under `/restact`, `orders/17` is sent as `/restact/act/orders/17`. A first segment holding `:` is
-refused, so write `./orders:view`. A composed call, an MCP call and `core.invoke` resolve against the route of the verb
+refused, so write `./orders:view`. The URL the caller used decides, so an inherited verb called at `/a/b/c:w` resolves
+`x` to `/a/b/x`, wherever it is defined. A composed call, an MCP call and `core.invoke` resolve against the route of the verb
 itself, with no query. A relative reference is admitted wherever a path is: on a `201`, and on a `302` or `303` under a
 redirect grant. It is at most 2048 bytes as the verb wrote it; the request's own path and query do not count.
 

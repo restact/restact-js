@@ -854,6 +854,33 @@ describe("a relative Location (H§http-location form 3)", () => {
     });
   }
 
+  it("a field set after it does not count the request's query toward the 8192 bytes", async () => {
+    const r = httpRig();
+    await hput(r, "orders:place", [
+      ["res", "status", 201],
+      ["res", "field", "Location", "#y"],
+      ["res", "field", "Content-Language", "en"],
+      ["out", "x"],
+    ]);
+    const res = await send(r, "POST", `/orders:place?x=${"a".repeat(9000)}`);
+    assert.equal(res.status, 201, await res.clone().text());
+    assert.equal(res.headers.get("content-language"), "en");
+  });
+
+  for (const [route, path, sent] of [
+    ["a:v", "/a:v", "/restact/act/17"],
+    ["a:v", "/a/:v", "/restact/act/a/17"],
+    ["a/b:v", "/a%2Fb:v", "/restact/act/17"],
+  ] as const) {
+    it(`resolves against the path as the client wrote it: ${path}`, async () => {
+      const r = httpRig();
+      await hput(r, route, answer(201, "17"));
+      const res = await send(r, "POST", path);
+      assert.equal(res.status, 201, await res.clone().text());
+      assert.equal(res.headers.get("location"), sent);
+    });
+  }
+
   it("an accessor dispatched from a bare path resolves against the object path requested", async () => {
     const r = httpRig({ accessors: true });
     const made = await r.call("PUT", "/pets", { as: "alice", body: {} });

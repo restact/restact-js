@@ -1,5 +1,6 @@
-// The executor server's start (ADR 0042 sections 7 and 10): options, then the checks, then the pool, then listen, then
-// the socket's mode. Every dependency is injected so the order and each refusal are testable without a real pool.
+// The executor server's start (ADR 0042 sections 7 and 10): options, then the checks, then the pool, then the connection
+// limits from that pool, then listen, then the socket's mode. Every dependency is injected so the order and each refusal
+// are testable without a real pool.
 
 import { chmod, lstat, readlink, unlink } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -8,7 +9,7 @@ import * as gen from "../../../gen/integrity.js";
 import type { StartForwardingPool } from "../../external/pool.ts";
 import type { Containment } from "../../external/wire.ts";
 import { integrityDigestOf } from "../../workerd/digest.ts";
-import { checkServerOptions, type Listen } from "./options.ts";
+import { checkServerOptions, connectionLimits, type Listen } from "./options.ts";
 import { refuseServer, type ServerRefusal } from "./refusals.ts";
 import { checkSocketWalk, gatherSocketWalk, type LstatRecord, type WalkFs } from "./socket-path.ts";
 import { loadWs, type WsLoad } from "./ws.ts";
@@ -99,7 +100,8 @@ export async function startServerWith(options: unknown, deps: ServerDeps): Promi
   });
   let listener: Listener;
   try {
-    listener = await deps.listen(o.listen, o.acceptCap);
+    const { acceptCap } = connectionLimits(o.maxConnections, pool);
+    listener = await deps.listen(o.listen, acceptCap);
   } catch (e) {
     await settle(() => pool.close());
     throw e;

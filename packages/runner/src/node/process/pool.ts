@@ -466,6 +466,8 @@ function buildPool(
     containment,
     memoryLimitBytes: o.memoryLimitBytes,
     maxOutputBytes: MAX_OUTPUT_BYTES,
+    // Only the executor server reads these, so the plain pool gets no member for them.
+    ...(forwarding ? { maxProcesses: o.maxProcesses, maxQueue: o.maxQueue } : {}),
     wasmVerbs,
     httpFrames: true,
     heapCap: true,

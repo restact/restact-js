@@ -787,3 +787,108 @@ describe("core.invoke of an HTTP verb answers as the verb's type and 4xx", () =>
     if (good.ok) assert.equal(good.contentType, "text/plain");
   });
 });
+
+describe("a relative Location (H§http-location form 3)", () => {
+  const answer = (status: number, value: string): Step[] => [
+    ["res", "status", status],
+    ["res", "field", "Location", value],
+    ["out", "x"],
+  ];
+
+  const table: [string, "action" | "function", string, number, string, string][] = [
+    ["an action's 201 with no grant", "action", "", 201, "orders/17", "/restact/act/orders/17"],
+    [
+      "an action's 303",
+      "action",
+      "redirects=same-origin",
+      303,
+      "17?x=1#y",
+      "/restact/act/17?x=1#y",
+    ],
+    ["a function's 302", "function", "redirects=same-origin", 302, "17", "/restact/act/17"],
+  ];
+  for (const [name, kind, query, status, value, sent] of table) {
+    it(`${name} sends it resolved against the request`, async () => {
+      const r = httpRig();
+      await hput(r, "orders:place", answer(status, value), query, kind);
+      const res = await send(r, kind === "action" ? "POST" : "GET", "/orders:place");
+      assert.equal(res.status, status, await res.clone().text());
+      assert.equal(res.headers.get("location"), sent);
+    });
+  }
+
+  it("set before the status, it is judged and sent the same", async () => {
+    const r = httpRig();
+    await hput(r, "orders:place", [
+      ["res", "field", "Location", "orders/17"],
+      ["res", "status", 201],
+      ["out", "x"],
+    ]);
+    const res = await send(r, "POST", "/orders:place");
+    assert.equal(res.status, 201, await res.clone().text());
+    assert.equal(res.headers.get("location"), "/restact/act/orders/17");
+  });
+
+  it('orders:view is 500 naming "./" and not repeating the value', async () => {
+    const r = httpRig();
+    await hput(r, "orders:place", answer(201, "orders:view"));
+    const b = await assertProblem(
+      await send(r, "POST", "/orders:place"),
+      500,
+      "invalid-verb-response",
+    );
+    assert.ok(String(b.detail).includes('"./'), String(b.detail));
+    assert.ok(!String(b.detail).includes("orders:view"), String(b.detail));
+  });
+
+  for (const [name, query] of [
+    ["the request's query", "x=1"],
+    ["a 9000-byte request query", `x=${"a".repeat(9000)}`],
+  ] as const) {
+    it(`"#y" keeps ${name}`, async () => {
+      const r = httpRig();
+      await hput(r, "orders:place", answer(201, "#y"));
+      const res = await send(r, "POST", `/orders:place?${query}`);
+      assert.equal(res.status, 201, await res.clone().text());
+      assert.equal(res.headers.get("location"), `/restact/act/orders:place?${query}#y`);
+    });
+  }
+
+  it("a field set after it does not count the request's query toward the 8192 bytes", async () => {
+    const r = httpRig();
+    await hput(r, "orders:place", [
+      ["res", "status", 201],
+      ["res", "field", "Location", "#y"],
+      ["res", "field", "Content-Language", "en"],
+      ["out", "x"],
+    ]);
+    const res = await send(r, "POST", `/orders:place?x=${"a".repeat(9000)}`);
+    assert.equal(res.status, 201, await res.clone().text());
+    assert.equal(res.headers.get("content-language"), "en");
+  });
+
+  for (const [route, path, sent] of [
+    ["a:v", "/a:v", "/restact/act/17"],
+    ["a:v", "/a/:v", "/restact/act/a/17"],
+    ["a/b:v", "/a%2Fb:v", "/restact/act/17"],
+  ] as const) {
+    it(`resolves against the path as the client wrote it: ${path}`, async () => {
+      const r = httpRig();
+      await hput(r, route, answer(201, "17"));
+      const res = await send(r, "POST", path);
+      assert.equal(res.status, 201, await res.clone().text());
+      assert.equal(res.headers.get("location"), sent);
+    });
+  }
+
+  it("an accessor dispatched from a bare path resolves against the object path requested", async () => {
+    const r = httpRig({ accessors: true });
+    const made = await r.call("PUT", "/pets", { as: "alice", body: {} });
+    assert.ok(made.status < 300, await made.clone().text());
+    await hput(r, "pets:create", answer(201, "#y"));
+    const res = await send(r, "POST", "/pets");
+    assert.equal(r.runner.calls.length, 1, "create was dispatched");
+    assert.equal(res.status, 201, await res.clone().text());
+    assert.equal(res.headers.get("location"), "/restact/act/pets#y");
+  });
+});

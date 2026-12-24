@@ -167,6 +167,75 @@ describe("an HTTP verb's own Location is the verb's, whatever the public base", 
   });
 });
 
+describe("a verb's relative Location carries the public base", () => {
+  const CASES: [string, string | undefined][] = [
+    ["", "/restact"],
+    ["/restact", ""],
+    ["/api", "/pub"],
+    ["/restact", undefined],
+  ];
+  async function placed(base: string, pub: string | undefined) {
+    const runner = Object.assign(composeStub(), { httpFrames: true });
+    const r = rig({
+      runner,
+      httpVerbs: {},
+      mcp: true,
+      basePath: base,
+      ...(pub === undefined ? {} : { publicBasePath: pub }),
+    });
+    await put(r, "orders:place", {
+      src: prog(["res", "status", 201], ["res", "field", "Location", "orders/17"], ["out", "x"]),
+      query: "http=true",
+    });
+    return (path: string, headers: Record<string, string>, body: string) =>
+      r.core.fetch(
+        new Request(`http://localhost${path}`, {
+          method: "POST",
+          headers: { "x-as": "alice", ...headers },
+          body,
+        }),
+        {},
+        path,
+      );
+  }
+  for (const [base, pub] of CASES) {
+    const label = `basePath ${JSON.stringify(base)}, publicBasePath ${JSON.stringify(pub)}`;
+    const want = `${pub ?? base}/act/orders/17`;
+    it(`over HTTP: ${label}`, async () => {
+      const post = await placed(base, pub);
+      for (const headers of [{}, { "x-forwarded-prefix": "/evil" }] as Record<string, string>[]) {
+        const res = await post(`${base}/act/orders:place`, headers, "x");
+        assert.equal(res.status, 201, await res.clone().text());
+        assert.equal(res.headers.get("location"), want);
+      }
+    });
+
+    it(`through MCP call_action: ${label}`, async () => {
+      const post = await placed(base, pub);
+      const res = await post(
+        `${base}/mcp`,
+        { "content-type": "application/json" },
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "call_action", arguments: { route: "orders:place" } },
+        }),
+      );
+      const { result } = (await res.json()) as {
+        result: {
+          content: { text?: string }[];
+          structuredContent?: { location?: string };
+          _meta?: { "restact/http-response"?: { location?: string } };
+        };
+      };
+      assert.equal(result.structuredContent?.location, want, JSON.stringify(result));
+      assert.equal(result._meta?.["restact/http-response"]?.location, want);
+      assert.equal(result.content[0]?.text, `the verb answered 201; Location: ${want}`);
+    });
+  }
+});
+
 describe("MCP stays on the routing base", () => {
   it("tools/call call_action works at <base>/mcp when the public base differs", async () => {
     const runner = Object.assign(composeStub(), { httpFrames: true });

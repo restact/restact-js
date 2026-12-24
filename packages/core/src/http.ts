@@ -246,13 +246,32 @@ export function checkTotal(entries: readonly (readonly [string, string])[]): Che
 
 const ORIGIN = "https://origin.invalid";
 const PCHAR = "A-Za-z0-9\\-._~!$&'()*+,;=:@";
-const PATH = new RegExp(`^(?:/(?:[${PCHAR}]|%[0-9A-Fa-f]{2})*)+$`);
 const TAIL = new RegExp(`^(?:[${PCHAR}/?]|%[0-9A-Fa-f]{2})*$`);
 
-// H§http-location: `status` decides which forms the grant admits (201, 302, 303).
+// A URL path with what it cannot carry percent-encoded; `:` and `/` stay, so it reads as the route does.
+export const encodePath = (path: string) =>
+  path.replace(/[^A-Za-z0-9\-._~!$&'()*+,;=:@/]/gu, encodeURIComponent);
+
+// Whether an accepted Location value is a relative reference, which is sent longer than the verb wrote it.
+export const isRelative = (value: string) => !value.startsWith("/") && !/^https:\/\//i.test(value);
+
+// The characters RFC 3986 allows in a path, a query and a fragment. The caller judges how the path begins.
+function reference(value: string): boolean {
+  const hash = value.indexOf("#");
+  const front = hash < 0 ? value : value.slice(0, hash);
+  const q = front.indexOf("?");
+  return (
+    TAIL.test(q < 0 ? front : front.slice(0, q)) &&
+    TAIL.test(q < 0 ? "" : front.slice(q + 1)) &&
+    (hash < 0 || TAIL.test(value.slice(hash + 1)))
+  );
+}
+
+// H§http-location: `status` decides which forms the grant admits (201, 302, 303), and a relative reference is resolved
+// against `base`, the request's path and query under the public prefix.
 export function checkLocation(
   value: string,
-  o: { grant: Grant; origins: readonly string[]; status: number },
+  o: { grant: Grant; origins: readonly string[]; status: number; base: string },
 ): Checked<string> {
   const bad = (why: string) => no(`Location: ${why} (rule http-location)`);
   if (![201, 302, 303].includes(o.status)) return bad("only a 201, 302 or 303 carries it");
@@ -261,31 +280,31 @@ export function checkLocation(
     return bad("holds a space, control or non-ASCII character, a backslash, %2F or %5C");
   }
   const redirect = o.status !== 201;
-  if (value.startsWith("/")) {
-    if (value[1] === "/") return bad("begins with two slashes");
+  const local = value.startsWith("/");
+  // A ":" in the first segment is a scheme to a URL parser, so such a value is no relative reference.
+  if (local || !/^[^/?#]*:/.test(value)) {
+    if (local && value[1] === "/") return bad("begins with two slashes");
     if (redirect && o.grant === "none") return bad("a redirect needs a grant");
-    const hash = value.indexOf("#");
-    const front = hash < 0 ? value : value.slice(0, hash);
-    const q = front.indexOf("?");
-    if (
-      !PATH.test(q < 0 ? front : front.slice(0, q)) ||
-      !TAIL.test(q < 0 ? "" : front.slice(q + 1)) ||
-      (hash >= 0 && !TAIL.test(value.slice(hash + 1)))
-    ) {
-      return bad("not a path");
-    }
+    if (!reference(value)) return bad("not a path");
     let u: URL;
     try {
-      u = new URL(value, ORIGIN);
+      // The base is appended, never resolved, so it cannot name another origin.
+      u = new URL(value, local ? ORIGIN : ORIGIN + o.base);
     } catch {
       return bad("not a path");
     }
     const sent = u.pathname + u.search + u.hash;
     if (u.origin !== ORIGIN || sent.startsWith("//"))
       return bad("resolves off the server's origin");
-    return bytes(sent) > 2048 ? bad("over 2048 bytes") : ok(sent);
+    // A relative reference is bounded as written: the request's own path and query never refuse it.
+    return local && bytes(sent) > 2048 ? bad("over 2048 bytes") : ok(sent);
   }
-  if (o.grant !== "listed-origins") return bad("an absolute URL needs the listed-origins grant");
+  if (o.grant !== "listed-origins" || !/^https:\/\//i.test(value)) {
+    return bad(
+      'an absolute URL is https:// and needs the listed-origins grant; a relative reference with ":" ' +
+        'in its first segment begins with "./"',
+    );
+  }
   if (!/^https:\/\/[^/?#@]+(?:[/?#]|$)/i.test(value))
     return bad("not an https URL without userinfo");
   let u: URL;
@@ -299,18 +318,7 @@ export function checkLocation(
   if (!o.origins.includes(u.origin)) return bad("origin is not listed");
   // The authority is checked; the rest follows form 1's text rules, on the value as given.
   const rest = value.slice(value.indexOf("/", 8) < 0 ? value.length : value.indexOf("/", 8));
-  const at = rest.search(/[?#]/);
-  const path = at < 0 ? rest : rest.slice(0, at);
-  const tail = at < 0 ? "" : rest.slice(at);
-  const hash = tail.indexOf("#");
-  const query = tail.startsWith("?") ? (hash < 0 ? tail.slice(1) : tail.slice(1, hash)) : "";
-  if (
-    !(path === "" || PATH.test(path)) ||
-    !TAIL.test(query) ||
-    (hash >= 0 && !TAIL.test(tail.slice(hash + 1)))
-  ) {
-    return bad("not a path");
-  }
+  if (!reference(rest)) return bad("not a path");
   return bytes(u.href) > 2048 ? bad("over 2048 bytes") : ok(u.href);
 }
 

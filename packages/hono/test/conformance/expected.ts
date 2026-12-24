@@ -89,8 +89,15 @@ export const HTTPV_ONLY: string[] = ["OPT/HTTPV-", "OPT/WEBHOOK-", "OBJ/READ-TIE
 // skips each webhook check and prints the first 160 bytes of the refusal. #761 moves the pin.
 const KEY_REFUSED = `the secrets mount refused the key (status 400): {"type":"about:blank","title":"Invalid input","status":400,"restact_code":"invalid-input","detail":"a PUT does not write \\"value\\" here; POST it to the seal ver`;
 
-// The pinned binary calls the MCP tool `invoke_verb`, which the facet does not have. #761 moves the pin.
+// The pinned binary calls the MCP tool `invoke_verb`, which the facet does not have, and wants a relative `Location`
+// refused, which a server with `verb-relative-location` accepts (#706). #761 moves the pin.
 export const HTTPV_EXPECTED: Expected[] = [
+  {
+    id: "OPT/HTTPV-LOCATION",
+    outcome: "FAIL",
+    issue: "#761",
+    detail: "a relative reference: status 303 (wanted 500)",
+  },
   ...["OPT/HTTPV-MCP-RESPONSE", "OPT/HTTPV-MCP-BINARY"].map(
     (id): Expected => ({ id, outcome: "FAIL", issue: "#761", detail: '"message":"Unknown tool"' }),
   ),
@@ -105,17 +112,19 @@ export const HTTPV_EXPECTED: Expected[] = [
 ];
 
 // PASS lines of the second pass.
-export const HTTPV_PASSES = 19;
+export const HTTPV_PASSES = 18;
 
 // SKIP lines of the second pass: the five OPT/WEBHOOK- checks above; OPT/HTTPV-ABSENT, which only runs against a server
 // without `verb-http-handler`; and OBJ/READ-TIER-GET, which declares its property through a verb's `/props`, which the
 // core does not serve (restact-js#186).
 export const HTTPV_SKIPS = 7;
 
-// The first pass's features and `verb-http-handler`, so a core that loses it fails the pass instead of skipping.
+// The first pass's features and those `httpVerbs` and `webhooks` add, so a core that loses one fails the pass instead of
+// skipping.
 export const HTTPV_REQUIRED_FEATURES: string[] = [
   ...REQUIRED_FEATURES,
   "verb-http-handler",
+  "verb-relative-location",
   "webhook-verification",
 ];
 

@@ -260,3 +260,21 @@ describe("mcp call tools and an HTTP verb of the other kind", () => {
     });
   }
 });
+
+describe("mcp call_action of an HTTP verb: the base of a relative Location (H§http-location)", () => {
+  it("is the URL a request to the route would have, percent-encoded, with no query", async () => {
+    const r = mk();
+    await hput(r, "café/50%:v", [
+      ["res", "status", 201],
+      ["res", "field", "Location", "#y"],
+      ["out", "x"],
+    ]);
+    const out = await invoke(r, "café/50%:v");
+    assert.equal(r.runner.seen.length, 2, "the verb ran");
+    assert.equal(
+      out.structuredContent?.location,
+      `${BASE}/act/caf%C3%A9/50%25:v#y`,
+      JSON.stringify(out),
+    );
+  });
+});

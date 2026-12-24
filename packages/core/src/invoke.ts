@@ -15,6 +15,7 @@ import { requestTimeout, TIMEOUT_DETAIL } from "./deadline.ts";
 import { type Failure, failureMember } from "./failure.ts";
 import { answered, entryView, type HttpOutcome, httpFrame, type View } from "./frame.ts";
 import { type EffectiveGrants, effectiveGrants, isHttpVerb, verifyGated } from "./grants.ts";
+import { encodePath } from "./http.ts";
 import { acceptClaim, claimKey, commitClaim, type Held, releaseClaim } from "./idempotency.ts";
 import { frameView, identityImport, type PairwiseCache } from "./identity.ts";
 import { framed, sha256Hex } from "./json.ts";
@@ -586,7 +587,7 @@ type FrameOpts = {
   // The tree's deadline on the `performance.now()` clock; the child's limit is measured from it at the runner call.
   until?: number;
   // The root of an HTTP request only: every other frame sees the synthetic request.
-  request?: { method: string; headers: Headers };
+  request?: { method: string; headers: Headers; url: URL };
   // The root of an HTTP action only (ADR 0029): where the claim it makes is left for the caller to settle.
   idem?: { held?: Held };
   // The root of a request or the MCP facet's call, the only entries a verify-gated verb takes (ADR 0032 section 8).
@@ -816,7 +817,12 @@ async function frameBody(
   // (ADR 0025).
   const eff = effectiveGrants(rec, ctx.grants);
   // After authority, so a caller who may not run the verb learns nothing of the names it declared (ADR 0011 section 5).
-  let view: View = { method: declaredKind === "function" ? "GET" : "POST", fields: null };
+  // The synthetic request's URL is that of this frame's own route, with no query.
+  let view: View = {
+    method: declaredKind === "function" ? "GET" : "POST",
+    fields: null,
+    base: `${ctx.publicBase}/act/${encodePath(`${route.pattern}:${route.name}`)}`,
+  };
   // A component needs the driver and the store.
   const wasm = rec.lang === WASM ? ctx.wasm : undefined;
   if (rec.lang === WASM && !wasm) return problem(501, "unsupported-feature");
@@ -849,7 +855,8 @@ async function frameBody(
       typeof sv === "object" ? SCHEME_FIELDS[sv.scheme] : [],
     );
     if (v instanceof Response) return v;
-    view = v;
+    const { url } = o.request;
+    view = { ...v, base: ctx.publicBase + url.pathname.slice(ctx.base.length) + url.search };
   }
   const wall = caps?.maxDurationSeconds;
   // A native verb's limit is the registered wallMs, exactly, and not the stored seconds it is shown as.
@@ -1708,7 +1715,7 @@ async function answerInner(
   const len = req.headers.get("content-length")?.trim();
   const declared = !get && len !== undefined && /^\d{1,15}$/.test(len) ? Number(len) : undefined;
   const d = await runVerb(ctx, route, p, {
-    request: { method: m, headers: req.headers },
+    request: { method: m, headers: req.headers, url },
     ...(declared === undefined ? {} : { declared }),
     // POST only: GET and HEAD ignore the key (ADR 0029 section 2).
     ...(get || accessor ? {} : { idem, hook }),

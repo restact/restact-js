@@ -635,6 +635,16 @@ absolute URL under `same-origin` and an empty value, do not run;
 [`httpRules.test.ts`](../../packages/core/test/httpRules.test.ts) covers both. The second pass requires
 `verb-relative-location` and is 18 PASS, 3 FAIL, 0 WARN and 7 SKIP; `HTTPV_PASSES` is 18.
 
+Amendment line, 2026-12-24 (#896): the pin is unchanged at `v0.1.0-rc.1`. The core requires `kind` on an upload, and that
+binary uploads without it, so nine checks of the first pass fail. `OPT/CAP-01`, `OPT/LIM-03`, `OPT/VERB-OWNED-02`,
+`AUTHZ/OWNER-01`, `DISCOVERY/FILTERED`, `DISCOVERY/EXEC-ONLY` and `DISCOVERY/HIDDEN-INVOKE-403` get the `400` that names
+`kind`. `AUTHZ/ANON-401` and `AUTHZ/OTHER-403` get `404` for the verb `AUTHZ/OWNER-01` could not deploy. Nathan Byrd ruled
+on 2026-12-24 that the nine are expected FAILs, each with its exact cause, until
+[#761](https://github.com/restact/restact-js/issues/761) moves the pin to a release with
+[restact/restactd#2542](https://github.com/restact/restactd/pull/2542), which states the kind. The first pass is 127 PASS,
+11 FAIL, 1 WARN and 74 SKIP; `EXPECTED_PASSES` is 127 and `EXPECTED_SKIPS` stays 74. The lines in `pinned-run.txt` are
+the ones the CI run of the change printed. The second and third passes are unchanged.
+
 ## Amendment, 2026-12-15: composition under Deno and Bun (#614)
 
 Nathan Byrd's ruling on [#614](https://github.com/restact/restact-js/issues/614) lists composition on the pool over

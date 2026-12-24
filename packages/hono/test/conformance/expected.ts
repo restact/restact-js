@@ -10,6 +10,22 @@ export type Expected = {
   detail?: string;
 };
 
+// The pinned suite uploads without `kind`, which the core refuses (#896); restact/restactd#2542 states it, and #761 moves
+// the pin to a release with that. Each detail ends where the refusal names `kind`.
+const noKind = (id: string, wanted: number): Expected => ({
+  id,
+  outcome: "FAIL",
+  issue: "#761",
+  detail: `status 400 (wanted ${wanted}); body={"type":"about:blank","title":"Invalid input","status":400,"restact_code":"invalid-input","detail":"parameter kind is required and must be function or action"`,
+});
+// These two call the verb that AUTHZ/OWNER-01 could not deploy.
+const noVerb = (id: string, wanted: number): Expected => ({
+  id,
+  outcome: "FAIL",
+  issue: "#761",
+  detail: `status 404 (wanted ${wanted}); body={"type":"about:blank","title":"Not found","status":404,"restact_code":"not-found","restact_verb":":secret"}`,
+});
+
 export const EXPECTED: Expected[] = [
   // WARN, a SHOULD the core meets a different way: a runaway loop meets the 2 s deadline (504 timeout) before the
   // runner's tick cap (429 cpu-budget) at its default; the pool's maxTicks could make 429 come first.
@@ -33,11 +49,20 @@ export const EXPECTED: Expected[] = [
     issue: "restact/restactd#2282",
     detail: "parameter event is allow, and this server does not implement",
   },
+  noKind("OPT/CAP-01", 403),
+  noKind("OPT/LIM-03", 413),
+  noKind("OPT/VERB-OWNED-02", 201),
+  noKind("AUTHZ/OWNER-01", 201),
+  noVerb("AUTHZ/ANON-401", 401),
+  noVerb("AUTHZ/OTHER-403", 403),
+  noKind("DISCOVERY/FILTERED", 201),
+  noKind("DISCOVERY/EXEC-ONLY", 201),
+  noKind("DISCOVERY/HIDDEN-INVOKE-403", 201),
 ];
 
 // PASS lines of the pinned run: a pass that becomes a SKIP or disappears shows as fewer, so the count moves with the
 // list.
-export const EXPECTED_PASSES = 136;
+export const EXPECTED_PASSES = 127;
 
 // SKIP lines of the pinned run: a check that starts or stops being skipped (a feature newly advertised, a fixture gone)
 // moves the count. A pin bump (ADR 0008) updates it in the same PR. The strict-binding skips are listed in its

@@ -2,10 +2,11 @@
 // Node-only, so it lives under src/node/ (ADR 0001).
 import { END_POLL_MS, END_WAIT_MS } from "../../process/proof.ts";
 import type { Refusal } from "../../process/refusals.ts";
+import { judgeRangeBusy } from "../../process/uid.ts";
 import { sleepMs } from "./end.ts";
 import type { RuntimeHelper } from "./helperRuntime.ts";
 import type { Spawned } from "./spawn.ts";
-import { endUid, holdersNow, holdersOfIds, type UidEndIo } from "./uid.ts";
+import { endUid, holdersNow, holdersOfIds, pidEntries, scanIds, type UidEndIo } from "./uid.ts";
 
 export type RunningChild = Readonly<{
   slot: number;
@@ -59,12 +60,15 @@ export function uidRuntime(o: {
   return {
     beforeStart(slot) {
       const uid = range.uidBase + slot;
-      const pids = holdersNow(() => holders(uid));
-      if (pids.length === 0) return undefined;
-      return {
-        code: "uid-range-busy",
-        values: { ids: String(uid), pids: [...pids].sort((a, b) => a - b).join(",") },
-      };
+      // The default scan says which holders it could not read; a supplied list of pids cannot.
+      const entries =
+        io.holders === undefined
+          ? scanIds(uid, uid)
+          : pidEntries(
+              holdersNow(() => holders(uid)),
+              uid,
+            );
+      return judgeRangeBusy(entries, [uid]);
     },
     blocked: () => helper.blocked(),
     async end(c, signal?: AbortSignal) {

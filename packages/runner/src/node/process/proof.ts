@@ -92,8 +92,11 @@ import {
   readUidStatics,
   reapUid,
   type StartHelperOptions,
+  scanEntry,
+  scanIds,
   setprivBinaryIo,
   startHelper,
+  UNLISTED,
 } from "./uid.ts";
 
 export type LiveCanary = Readonly<{ spawned: Spawned; started: Started }>;
@@ -124,8 +127,9 @@ export type ProveIo = Readonly<{
   readSetprivChain(path: SetprivPath): ReturnType<typeof readSetprivChain>;
   probeSetpriv(argv: readonly string[]): ReturnType<typeof probeSetpriv>;
   startHelper(o: StartHelperOptions): Promise<Helper | Refusal>;
-  // The pids holding an id from lo to hi (both included) in any uid or gid field.
-  holders(lo: number, hi: number): readonly number[];
+  // The holders of an id from lo to hi (both included) in any uid or gid field: an entry carries the scan's own reading,
+  // and a bare pid carries none.
+  holders(lo: number, hi: number): readonly (number | ScanEntry)[];
   // The host's /proc scan that finds a canary by its hello's pid.
   procEntries(helloPids: readonly number[]): ProcEntry[];
   // One process's /proc/<pid>/status and the start time of its stat, as HelperIo's members read them: a failed read
@@ -147,7 +151,7 @@ const REAL_IO: ProveIo = {
   readSetprivChain: (path) => readSetprivChain(undefined, path),
   probeSetpriv: (argv) => probeSetpriv(argv),
   startHelper: (o) => startHelper(o),
-  holders: (lo, hi) => holdersOfIds(lo, hi),
+  holders: (lo, hi) => scanIds(lo, hi),
   procEntries: (hellos) => readProcEntries(hellos),
   status: (pid) => parseStatus(readFileSync("/proc/" + String(pid) + "/status", "utf8")),
   startTime: (pid) => parseStat(readFileSync("/proc/" + String(pid) + "/stat", "utf8"))?.startTime,
@@ -928,9 +932,17 @@ const helperExit = (x: { code: number | null; signal: string | null }): string =
 const slotsOf = (range: { slots: number }): Set<number> =>
   new Set(Array.from({ length: range.slots }, (_, n) => n));
 
+// pid 0 is a /proc that could not be listed. Undefined: the process is gone.
+const holderEntry = (io: ProveIo, pid: number): ScanEntry | undefined =>
+  pid === 0 ? UNLISTED : scanEntry(pid, () => io.status(pid));
+
+// The ends of a proof wait only for pids to leave.
+const holderPids = (io: ProveIo, lo: number, hi: number): readonly number[] =>
+  io.holders(lo, hi).map((h) => (typeof h === "number" ? h : h.pid));
+
 // Step 2: no process but the proof's own helper may hold an id of the range, and the helper only the spare. Any other
-// holder is another pool's or a process a past end left behind. Each holder's ids are read through the io: a process
-// that is gone is no holder, any other failed read is one.
+// holder is another pool's or a process a past end left behind. A holder's ids are read through the io: a process
+// that is gone is no holder, one whose status cannot be read is a holder of no known id.
 function scanRange(
   io: ProveIo,
   helper: Helper,
@@ -938,20 +950,12 @@ function scanRange(
 ): Refusal | undefined {
   const lo = range.uidBase;
   const hi = range.uidBase + range.slots;
-  const entries: ScanEntry[] = [];
-  for (const pid of io.holders(lo, hi)) {
-    try {
-      const s = io.status(pid);
-      entries.push(
-        s === undefined ? { pid, unreadable: "malformed" } : { pid, uid: s.uid, gid: s.gid },
-      );
-    } catch (e) {
-      if (!vanished(e)) entries.push({ pid, unreadable: errnoOf(e) ?? "EIO" });
-    }
-  }
-  if (entries.length === 0) return undefined;
   return judgeRangeBusy(
-    entries,
+    io.holders(lo, hi).flatMap((h) => {
+      if (typeof h === "number") return holderEntry(io, h) ?? [];
+      // An entry the scan could not read stays one; a read one is read again, and dropped if gone.
+      return "unreadable" in h ? h : (holderEntry(io, h.pid) ?? []);
+    }),
     Array.from({ length: range.slots + 1 }, (_, n) => lo + n),
     helper.pid,
   );
@@ -1132,7 +1136,7 @@ async function reapUidAll(
   try {
     reaped = await reapUid(
       { helper: run.helper, slots, range, spawned, end },
-      { holders: (base, count) => run.io.holders(base, base + count - 1) },
+      { holders: (base, count) => holderPids(run.io, base, base + count - 1) },
     );
   } catch (e) {
     thrown = e;
@@ -1173,10 +1177,15 @@ async function steps(
       throw new Error("restact: internal error: no free slot for a canary");
     }
     const id = u.preset.range.uidBase + slot;
-    const held = io.holders(id, id);
-    if (held.length > 0) {
-      throw refuse([{ code: "uid-range-busy", values: { ids: String(id), pids: held.join(",") } }]);
-    }
+    // The scan's verdict stands, so a holder gone by now still refuses. A bare pid has no reading: it is named as
+    // holding the id unless its status cannot be read.
+    const entries = io.holders(id, id).map((h): ScanEntry => {
+      if (typeof h !== "number") return h;
+      const e = holderEntry(io, h);
+      return e !== undefined && "unreadable" in e ? e : { pid: h, uid: [id], gid: [] };
+    });
+    const busy = judgeRangeBusy(entries, [id]);
+    if (busy !== undefined) throw refuse([busy]);
     u.free.delete(slot);
     return slot;
   };
@@ -1539,7 +1548,7 @@ async function steps(
       launcher: i.launcher,
       helper: uid.helper,
       slot,
-      holders: io.holders,
+      holders: (lo, hi) => holderPids(io, lo, hi),
       readStat: io.readStat,
       onSpawn: (s) => {
         uid.extra.spawned.push(s);

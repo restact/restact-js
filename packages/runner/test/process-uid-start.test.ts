@@ -449,6 +449,24 @@ test(
   },
 );
 
+test(
+  "6c.C02 pure: fewer than 2 slots under uid is a TypeError naming maxProcesses; 2 is taken (#857)",
+  UNGATED,
+  async () => {
+    const { launcherFor } = await loadLaunchers();
+    for (const few of [1, 0]) {
+      assert.throws(
+        () => launcherFor(uidOptions(), FAKE_HOST, NO_LAYOUT, few),
+        (e: unknown) => e instanceof TypeError && /^restact: .*maxProcesses.*\b2\b/.test(e.message),
+        "slots: " + String(few),
+      );
+    }
+    const p = launcherFor(uidOptions(), FAKE_HOST, NO_LAYOUT, 2).preset;
+    assert.ok(p?.k === "uid");
+    assert.equal(p.range.slots, 2);
+  },
+);
+
 // ---- 6c.C03: no bubblewrap step under uid ---------------------------------------------------------------------------------
 
 test(

@@ -2,12 +2,14 @@
 // Node-only, so it lives under src/node/ (ADR 0001).
 import type { PendingEvent } from "../../events.ts";
 import { type Refusal, refuse } from "../../process/refusals.ts";
+import { judgeRangeBusy } from "../../process/uid.ts";
 import type { Clock } from "./spawn.ts";
 import {
   type Helper,
   holdersNow,
-  holdersOfIds,
+  pidEntries,
   type StartHelperOptions,
+  scanIds,
   startHelper,
 } from "./uid.ts";
 
@@ -82,19 +84,26 @@ export async function startRuntimeHelper(
     ...(fix === undefined ? {} : { fix }),
   });
 
-  const scan = deps.holders ?? ((lo: number, hi: number) => holdersOfIds(lo, hi));
+  const { holders } = deps;
   const spare = opts.range.uidBase + opts.range.slots;
   // A process other than the new helper under the spare uid belongs to another pool or a survivor. The helper's kill(-1)
   // as the spare would reach it, so the helper is abandoned (no kill line, no close) and the start is refused.
   const spareBusy = async (h: Helper): Promise<Refusal | undefined> => {
-    const pids = holdersNow(() => scan(spare, spare)).filter((p) => p !== h.pid);
-    if (pids.length === 0) return undefined;
+    const entries =
+      holders === undefined
+        ? scanIds(spare, spare)
+        : pidEntries(
+            holdersNow(() => holders(spare, spare)),
+            spare,
+          );
+    const busy = judgeRangeBusy(
+      entries.filter((e) => e.pid !== h.pid),
+      [spare],
+    );
+    if (busy === undefined) return undefined;
     dead.add(h);
     await h.abandon().catch(() => undefined);
-    return {
-      code: "uid-range-busy",
-      values: { ids: String(spare), pids: [...pids].sort((a, b) => a - b).join(",") },
-    };
+    return busy;
   };
 
   // A helper's death is reported once, whether the refused line or its exit comes first.

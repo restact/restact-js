@@ -92,7 +92,11 @@ async function verifyBundle(kind: string, source: ChildBundle): Promise<Verified
     const decoded: Record<string, Uint8Array> = Object.create(null);
     const hashes: Record<string, string> = Object.create(null);
     for (const name of names) {
-      const bytes = Uint8Array.from(atob(encoded[name] as string), (c) => c.charCodeAt(0));
+      // Filled by index: Uint8Array.from would first list every character, and the check would then need about 100 MB of
+      // heap for the shipped bundles.
+      const binary = atob(encoded[name] as string);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
       decoded[name] = bytes;
       hashes[name] = await sha256Hex(bytes);
     }

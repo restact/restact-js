@@ -313,6 +313,8 @@ export type Drive = {
   maxProcesses?: number;
   // A launcher built from the real one (the test wraps slotPrefix, say).
   launcher?: (real: Launcher) => Launcher;
+  // Gets the path each read and the probe of setpriv were asked for, in order.
+  setprivReads?: [string, string | undefined][];
 };
 
 export type Driven = {
@@ -365,12 +367,17 @@ export async function driveProve(d: Drive = {}): Promise<Driven> {
   const io = {
     readStatic: () => healthyReadings(d.readings),
     readUidStatics: () => goodStatics(range, d.statics),
-    readSetprivBinary: () => d.binary ?? ok("executable" as const),
-    readSetprivChain: () => {
+    readSetprivBinary: (path?: string) => {
+      d.setprivReads?.push(["binary", path]);
+      return d.binary ?? ok("executable" as const);
+    },
+    readSetprivChain: (path?: string) => {
+      d.setprivReads?.push(["chain", path]);
       if (d.chainReads !== undefined) d.chainReads.n += 1;
       return d.chain ?? ok(SETPRIV_CHAIN_OK);
     },
-    probeSetpriv: async () => {
+    probeSetpriv: async (argv: readonly string[]) => {
+      d.setprivReads?.push(["probe", argv[0]]);
       log.push("probe-setpriv");
       return { ok: true as const, version: SETPRIV_VERSION };
     },

@@ -422,7 +422,7 @@ The package owns the bubblewrap preset's argv, and spawns it with an empty envir
   --cap-drop ALL --json-status-fd <fd>
   <system directories>
   --ro-bind <Node> /opt/restact/node --ro-bind <package> /opt/restact/runner
-  --proc /proc --dev /dev --remount-ro / --chdir / --
+  --proc /proc --dev /dev --remount-ro /dev --remount-ro / --chdir / --
 ```
 
 - Node and the package are the host's own: the real paths of `process.execPath` and of the running `@restact/runner`,
@@ -434,6 +434,10 @@ The package owns the bubblewrap preset's argv, and spawns it with an empty envir
   `--disable-userns` is against the mount of section 6 and fails closed: a version before 0.8.0 (release notes) refuses
   the option, and bubblewrap exits unless a nested user namespace is refused, or where the host's `/proc/sys` is
   read-only (source). The path is fixed, so no `PATH` picks the binary.
+
+Amended 2026-12-23 (issue #247, ruled by Nathan): `--remount-ro /dev` follows `--dev /dev`, so no file, empty file or link
+can be made in `/dev` or `/dev/shm`, whose memory no limit counts. The device nodes stay usable. Anonymous and SysV
+shared memory stay uncounted.
 
 Support is found by starting it: no version is compared, since one, 0.13.1, has been run, on one host. `bwrap --version`
 goes into the error, and the README lists the versions CI ran. An absent file, an unknown option and no user namespace
@@ -778,7 +782,7 @@ round ran while the load fell from 17 to 6, so its legs do not compare; there to
   callers. The README says what the option gives up.
 - In the bubblewrap preset an escape reaches what sections 4 and 7 leave it, of the host's files the system directories,
   Node and the package, read-only; a workspace checkout's `.env` in the package is readable. It keeps its own call,
-  `/dev` and `/dev/shm` of its own, any value and any code ADR 0023 section 3 lets it mint for that call. It can exhaust
+  a read-only `/dev` of its own, any value and any code ADR 0023 section 3 lets it mint for that call. It can exhaust
   the host's memory and load the machine with `taskLimit` processes (section 5). With the init killed first (section 8),
   by reading no survivor is left at Yama scope 0, which is revised once slice 8 has measured it. A kernel bug is open to
   it, with no seccomp filter (section 10). A root host is refused (section 7).

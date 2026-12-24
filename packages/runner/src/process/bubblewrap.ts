@@ -113,6 +113,9 @@ export function bwrapArgv(i: {
     "/proc",
     "--dev",
     "/dev",
+    // --dev is a tmpfs: a file there or in /dev/shm is memory no limit counts. The device nodes are mounts of their own.
+    "--remount-ro",
+    "/dev",
     "--remount-ro",
     "/",
     "--chdir",

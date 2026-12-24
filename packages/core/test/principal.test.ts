@@ -107,7 +107,7 @@ describe("principal provider", () => {
     ["discovery", () => get(DISCOVERY)],
     ["an object", () => get(`${BASE}/act/a`)],
     ["a verb's property", () => get(`${BASE}/act/a:v/meta`)],
-    ["a deploy", () => post("/act/modules")],
+    ["a deploy", () => post("/act/modules?verb=a:v&kind=action")],
   ] as const) {
     it(`a provider that rejects on ${name} has no clause and no Retry-After`, async () => {
       const res = await makeCore({ principal: failing(), mcp: true }).fetch(req(), {}, null);

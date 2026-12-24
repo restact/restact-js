@@ -1318,7 +1318,7 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
     const s = await startServer();
     try {
       const define = (token: string) =>
-        fetch(`${s.baseUrl}/act/modules?verb=:rootprobe`, {
+        fetch(`${s.baseUrl}/act/modules?verb=:rootprobe&kind=action`, {
           method: "POST",
           headers: { authorization: `Bearer ${token}`, "content-type": "text/javascript" },
           body: "function invoke() { return 'x'; }",

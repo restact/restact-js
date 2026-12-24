@@ -357,11 +357,19 @@ test(
         );
         await Promise.all(chains.map((c) => c.line("up")));
         await Promise.all(slots.map(inUse));
-        // A scan can miss a live chain, so the verdict is the pipe: every member holds stdout. The wait is a timer, so
-        // that an end of the pipe that has already happened is read before the check.
-        await sleep(20);
+        // A scan can miss a running chain, so it is made while each chain waits. From "go" the verdict is the pipe: every
+        // member holds stdout.
+        for (const c of chains) c.send("go");
+        // A timer, so that an exit and an end of the pipe that have already happened are read before the checks.
+        await sleep(100);
         const killAt = process.hrtime.bigint();
         for (const c of chains) {
+          // The first process is gone and the pipe is still held, so a successor lives.
+          assert.equal(
+            c.proc.exitCode,
+            0,
+            `the first process did not fork and exit: ${show(c.out())}`,
+          );
           assert.doesNotMatch(c.out(), /^end /m, "the chain ended by itself before the kill");
           assert.equal(c.closedAt(), undefined, `no chain before the kill: ${show(c.out())}`);
           // Or its own deadline could close the pipe inside the second the kill is given.

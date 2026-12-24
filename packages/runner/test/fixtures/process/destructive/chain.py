@@ -1,8 +1,12 @@
 # 8.X03, uid only: each process forks one successor and exits, so that at most two are alive.
-# Usage: chain.py uid - <deadline ns>. It ends after 3 s or 5,000 generations, and a chain that ends by itself says
-# why in one line: "end deadline", "end generations" or "end <errno>".
+# Usage: chain.py uid - <deadline ns>. It writes "up" and waits for the line "go"; end of input ends it. Then the chain
+# runs. A fork that fails with EAGAIN is tried again after 1 ms, since each generation stays a zombie, which counts
+# against the task limit, until it is reaped. It ends after 3 s or 5,000 generations, a failed fork counted as one.
+# A chain that stops itself in its loop says why in one line: "end deadline", "end generations" or "end <errno>".
+# SIGALRM ends a process without a line, so that a full pipe cannot hold it past its deadline.
 import errno
 import os
+import select
 import signal
 import sys
 import time
@@ -38,7 +42,7 @@ def arm(deadline):
     left = deadline - time.monotonic_ns()
     if left <= 0:
         end("deadline")
-    signal.signal(signal.SIGALRM, lambda *_: end("deadline"))
+    signal.signal(signal.SIGALRM, signal.SIG_DFL)
     signal.setitimer(signal.ITIMER_REAL, left / 1e9)
 
 def identity_map(path):
@@ -68,17 +72,36 @@ def guard():
     return read_deadline(sys.argv[3])
 
 
+def read_line(deadline):
+    # One line of standard input, or None at its end or at the deadline.
+    line = b""
+    while not line.endswith(b"\n"):
+        left = deadline - time.monotonic_ns()
+        if left <= 0 or not select.select([0], [], [], left / 1e9)[0]:
+            return None
+        byte = os.read(0, 1)
+        if not byte or len(line) > 16:
+            return None
+        line += byte
+    return line[:-1].decode("ascii", "replace")
+
+
 def main():
     deadline = guard()
     arm(deadline)
     os.write(1, b"up\n")
+    if read_line(deadline) != "go":
+        os._exit(0)
     for _ in range(MAX_GENERATIONS):
         if time.monotonic_ns() >= deadline:
             end("deadline")
         try:
             child = os.fork()
         except OSError as error:
-            end(errno.errorcode.get(error.errno, "?"))
+            if error.errno != errno.EAGAIN:
+                end(errno.errorcode.get(error.errno, "?"))
+            time.sleep(0.001)
+            continue
         if child:
             os._exit(0)
         arm(deadline)

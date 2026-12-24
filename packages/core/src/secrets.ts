@@ -32,6 +32,8 @@ export function mintVersion(): string {
 // The verb a mount provides. While a mount is configured the name is the server's at every path.
 export const SEAL = "seal";
 export const RESERVED_DETAIL = 'the verb name "seal" is reserved on a server with a secrets mount';
+export const SEAL_CALL_DETAIL =
+  "seal is called only by its own HTTP request, never by a verb or a tool call";
 export const PUT_VALUE_DETAIL =
   'a PUT does not write "value" here; POST it to the seal verb at this path';
 
@@ -42,6 +44,10 @@ export type Secrets = {
   // `path` has a leading slash, as an object path does.
   isMount(path: string): boolean;
 };
+
+// Where `seal` is served. The data plane never serves /modules, so nothing sealed there could be read or deleted.
+export const sealServed = (secrets: Secrets, path: string) =>
+  path !== "/modules" && secrets.isMount(path);
 
 const isFn = (v: unknown) => typeof v === "function";
 

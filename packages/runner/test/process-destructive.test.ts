@@ -64,6 +64,7 @@ const BWRAP = { skip: skipFor("RESTACT_BWRAP"), timeout: 30_000 };
 
 const PYTHON = "/usr/bin/python3";
 const fixture = (name: string): string => `test/fixtures/process/destructive/${name}`;
+const SECOND_NS = 1_000_000_000n;
 // CLOCK_MONOTONIC, which the fixtures read too.
 const deadlineIn = (ms: number): string =>
   String(process.hrtime.bigint() + BigInt(ms) * 1_000_000n);
@@ -73,6 +74,9 @@ const deadlineIn = (ms: number): string =>
 type Child = {
   proc: ChildProcess;
   send(line: string): void;
+  out(): string;
+  // When the end of stdout was read, on the deadline's clock: every process that held the pipe is gone.
+  closedAt(): bigint | undefined;
   // The first line of stdout with this start; fails with what the child wrote.
   line(prefix: string, ms?: number): Promise<string>;
 };
@@ -94,10 +98,16 @@ function start(argv: readonly string[], into: ChildProcess[], status?: Buffer[])
   proc.stderr?.on("data", (d: Buffer) => {
     err += d.toString("latin1").slice(0, 4096 - err.length);
   });
+  let closed: bigint | undefined;
+  proc.stdout?.once("end", () => {
+    closed = process.hrtime.bigint();
+  });
   (proc.stdio[4] as Readable | null | undefined)?.on("data", (d: Buffer) => status?.push(d));
   proc.stdin?.on("error", () => {});
   return {
     proc,
+    out: () => out,
+    closedAt: () => closed,
     send: (line) => {
       proc.stdin?.write(`${line}\n`);
     },
@@ -125,10 +135,14 @@ const BASE = 300000;
 const SLOTS = 4;
 
 // The range the fixtures name, and the slots and the spare empty before anything starts.
-function needRange(): void {
+async function needRange(): Promise<void> {
   assert.equal(needUid(), BASE, "the fixtures accept the slots of RESTACT_UID_BASE=300000 only");
   assert.ok(existsSync(PYTHON), `the fixtures need ${PYTHON}`);
-  assert.deepEqual(holdersOfRange(BASE, SLOTS + 1), [], "the range is not clear");
+  // Polled: an exiting process can show a status that does not parse, which this scan counts as a holder.
+  const left = () => holdersOfRange(BASE, SLOTS + 1);
+  await until(() => (left().length === 0 ? true : undefined), 1_000, "a clear range").catch((e) =>
+    assert.fail(`${String(e)}; held ${show(left())}`),
+  );
 }
 
 async function startOneHelper(): Promise<Helper> {
@@ -148,7 +162,7 @@ async function startOneHelper(): Promise<Helper> {
 async function slotChild(
   o: { slot: number; taskLimit: number; name: string; lifeMs: number; helperPid: number },
   into: ChildProcess[],
-): Promise<Child> {
+): Promise<Child & { deadline: bigint }> {
   const host = await hostFacts();
   const uid = BASE + o.slot;
   const shell = shellArgs({
@@ -163,16 +177,10 @@ async function slotChild(
     root: host.root,
     packageFiles: host.packageFiles,
   });
-  const command = [
-    PYTHON,
-    "-I",
-    "-B",
-    `${host.root}/${fixture(o.name)}`,
-    "uid",
-    "-",
-    deadlineIn(o.lifeMs),
-  ];
-  return start(spawnArgv(slotArgv(uid), limitShell(), shell, command), into);
+  const deadline = deadlineIn(o.lifeMs);
+  const command = [PYTHON, "-I", "-B", `${host.root}/${fixture(o.name)}`, "uid", "-", deadline];
+  const child = start(spawnArgv(slotArgv(uid), limitShell(), shell, command), into);
+  return { ...child, deadline: BigInt(deadline) };
 }
 
 // Zombies included, by the test's own scan.
@@ -209,6 +217,10 @@ test(
   BWRAP,
   async (t) => {
     needBwrap();
+    const scope = readFileSync("/proc/sys/kernel/yama/ptrace_scope", "utf8").trim();
+    t.diagnostic(`kernel.yama.ptrace_scope: ${scope}`);
+    // Line D1 sets 0. Under another value the attach is refused for that reason, and this test would still pass.
+    assert.equal(scope, "0", "kernel.yama.ptrace_scope is not 0");
     assert.ok(existsSync(PYTHON), `the fixtures need ${PYTHON}`);
     const host = await hostFacts();
     const { launcherFor } = await loadLaunchers();
@@ -295,7 +307,7 @@ test(
 );
 
 test("8.X02 uid: zombies count against taskLimit", UID, async () => {
-  needRange();
+  await needRange();
   const helper = await startOneHelper();
   const children: ChildProcess[] = [];
   try {
@@ -330,7 +342,7 @@ test(
   "8.X03 uid: the helper's kill ends a fork chain, in one slot and then in four",
   UID,
   async () => {
-    needRange();
+    await needRange();
     const helper = await startOneHelper();
     const children: ChildProcess[] = [];
     try {
@@ -344,8 +356,28 @@ test(
           ),
         );
         await Promise.all(chains.map((c) => c.line("up")));
-        for (const slot of slots) await inUse(slot);
+        await Promise.all(slots.map(inUse));
+        // A scan can miss a live chain, so the verdict is the pipe: every member holds stdout. The wait is a timer, so
+        // that an end of the pipe that has already happened is read before the check.
+        await sleep(20);
+        const killAt = process.hrtime.bigint();
+        for (const c of chains) {
+          assert.doesNotMatch(c.out(), /^end /m, "the chain ended by itself before the kill");
+          assert.equal(c.closedAt(), undefined, `no chain before the kill: ${show(c.out())}`);
+          // Or its own deadline could close the pipe inside the second the kill is given.
+          assert.ok(c.deadline - killAt > SECOND_NS, "the kill came too near the chain's deadline");
+        }
         await clears(helper, slots);
+        await until(
+          () => (chains.every((c) => c.closedAt() !== undefined) ? true : undefined),
+          1_000,
+          "every chain's stdout to close after the kill",
+        );
+        for (const c of chains) {
+          assert.doesNotMatch(c.out(), /^end /m, "the chain ended by itself, not by the kill");
+          const after = (c.closedAt() as bigint) - killAt;
+          assert.ok(after <= SECOND_NS, `the pipe closed ${after} ns after the kill`);
+        }
       }
     } finally {
       await sweep(helper, children);
@@ -370,15 +402,44 @@ async function killers(
   await Promise.all(parents.map((p) => p.line("up")));
   for (const p of parents) p.send("fork");
   const said = await Promise.all(parents.map((p) => p.line("forks ")));
+  const forks = said.map((s) => Number(s.split(" ")[1]));
   for (const [i, slot] of slots.entries()) {
-    const forks = Number(said[i]?.split(" ")[1]);
-    assert.ok(forks <= 31, said[i]);
-    assert.equal(held(slot).length, forks + 1, `slot ${slot} before the go: ${show(held(slot))}`);
+    const n = forks[i] as number;
+    assert.ok(n <= 31, said[i]);
+    // Polled, for a status that does not parse.
+    await until(
+      () => (held(slot).length === n + 1 ? true : undefined),
+      1_000,
+      `${n + 1} processes of slot ${slot} before the go`,
+    ).catch((e) => assert.fail(`${String(e)}; held ${show(held(slot))}`));
   }
+  // Under a pid limit a slot may get no fork, but with none anywhere nothing would be signalled.
+  assert.ok(
+    forks.some((n) => n >= 1),
+    `no slot forked: ${show(said)}`,
+  );
   for (const p of parents) p.send("go");
-  // Time for the kills to start; they go on for 3 s.
-  await sleep(200);
-  for (const slot of slots) await inUse(slot);
+  // The kills go on for 3 s. Before the helper is asked, each slot that forked shows that they are sent: a child's
+  // kill(-1) ended the parent, which nothing else does before its deadline, and spared its caller.
+  await Promise.all(
+    slots.map(async (slot, i) => {
+      if (forks[i] === 0) return inUse(slot);
+      const parent = parents[i] as Child;
+      await until(
+        () => (parent.proc.signalCode === "SIGKILL" ? true : undefined),
+        1_000,
+        `the parent of slot ${slot} to end by SIGKILL`,
+      );
+      return until(
+        () =>
+          held(slot).some((h) => h.ids.includes(BASE + slot) && !/^[XZ]/.test(h.state))
+            ? true
+            : undefined,
+        1_000,
+        `a live process of slot ${slot}`,
+      );
+    }),
+  );
   await clears(helper, slots);
   // The children signalled everything their uid reaches: the helper is the same process and still answers.
   assert.equal(startOf(helper.pid), helper.startTime, "the helper is gone");
@@ -391,13 +452,14 @@ test(
   "8.X04 uid: children that signal their uid do not stop the helper, in one slot and then in four",
   UID,
   async () => {
-    needRange();
+    await needRange();
     const helper = await startOneHelper();
     const children: ChildProcess[] = [];
     try {
       for (const slots of [[0], [0, 1, 2, 3]]) {
         const said = await killers(helper, slots, children);
-        for (const s of said) assert.match(s, / EAGAIN$/, "a fork was to fail at taskLimit");
+        for (const s of said)
+          assert.match(s, /^forks [1-9][0-9]* EAGAIN$/, "a fork was to fail at taskLimit");
       }
     } finally {
       await sweep(helper, children);
@@ -438,7 +500,7 @@ test("8.X05 uid: at the scope's task limit a dead helper blocks the pool until t
   ...UID,
   timeout: 40_000,
 }, async () => {
-  needRange();
+  await needRange();
   needSmallScope();
   const host = await hostFacts();
   const { startRuntimeHelper } = await import("../src/node/process/helperRuntime.ts");
@@ -489,7 +551,7 @@ test(
   "8.X08 uid: the pid limit stops the forks of four slots before taskLimit does",
   UID,
   async () => {
-    needRange();
+    await needRange();
     needSmallScope();
     const helper = await startOneHelper();
     const children: ChildProcess[] = [];

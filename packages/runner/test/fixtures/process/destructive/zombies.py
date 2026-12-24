@@ -38,6 +38,21 @@ def arm(deadline):
     signal.signal(signal.SIGALRM, signal.SIG_DFL)
     signal.setitimer(signal.ITIMER_REAL, left / 1e9)
 
+def identity_map(path):
+    # kill compares kernel ids, and getresuid gives the ids as this user namespace maps them, so only the initial
+    # namespace's map passes. A map is written once and no fixture calls unshare or setns, so one read holds for good.
+    try:
+        with open(path) as ids:
+            lines = ids.read(256).splitlines()
+    except (OSError, ValueError):
+        return False
+    return len(lines) == 1 and lines[0].split() == ["0", "0", "4294967295"]
+
+def require_identity_maps():
+    for name in ("uid_map", "gid_map"):
+        if not identity_map("/proc/self/" + name):
+            refuse(name + "-not-identity")
+
 def guard():
     # Before any fork: not root, a slot's uid or a bubblewrap sandbox, a near deadline.
     if 0 in os.getresuid():
@@ -47,6 +62,7 @@ def guard():
     if sys.argv[1] == "uid":
         if any(uid not in SLOT_UIDS for uid in os.getresuid()):
             refuse("uid-not-a-slot")
+        require_identity_maps()
     elif sys.argv[1] == "bubblewrap":
         host = sys.argv[2]
         if not (host.startswith("pid:[") and host.endswith("]") and host[5:-1].isdigit()):

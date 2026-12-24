@@ -38,6 +38,21 @@ def arm(deadline):
     signal.signal(signal.SIGALRM, signal.SIG_DFL)
     signal.setitimer(signal.ITIMER_REAL, left / 1e9)
 
+def identity_map(path):
+    # kill compares kernel ids, and getresuid gives the ids as this user namespace maps them, so only the initial
+    # namespace's map passes. A map is written once and no fixture calls unshare or setns, so one read holds for good.
+    try:
+        with open(path) as ids:
+            lines = ids.read(256).splitlines()
+    except (OSError, ValueError):
+        return False
+    return len(lines) == 1 and lines[0].split() == ["0", "0", "4294967295"]
+
+def require_identity_maps():
+    for name in ("uid_map", "gid_map"):
+        if not identity_map("/proc/self/" + name):
+            refuse(name + "-not-identity")
+
 def guard():
     # Before any fork or signal: not root, a slot's uid, a near deadline. Anything else runs nothing.
     if 0 in os.getresuid():
@@ -46,6 +61,7 @@ def guard():
         refuse("mode")
     if any(uid not in SLOT_UIDS for uid in os.getresuid()):
         refuse("uid-not-a-slot")
+    require_identity_maps()
     return read_deadline(sys.argv[3])
 
 def read_line(deadline):
@@ -77,7 +93,8 @@ def kill_loop(deadline):
 def main():
     deadline = guard()
     arm(deadline)
-    # One CPU for the slot: the first to run kills the rest and survives. On several, they can all kill each other.
+    # One CPU for the slot: the first child to run kills the rest and survives, so the load the helper meets is one live
+    # killer per slot. On several CPUs the children can all kill each other.
     cpus = sorted(os.sched_getaffinity(0))
     os.sched_setaffinity(0, {cpus[os.getuid() % len(cpus)]})
     os.write(1, b"up\n")

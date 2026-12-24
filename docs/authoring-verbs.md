@@ -94,6 +94,7 @@ point fails the call with `422` `invalid-input`; the contract does not define th
 `input` is always a string. A function gets the `?input=` query parameter. An action
 gets the request body decoded as UTF-8, with replacement characters for invalid bytes.
 Missing input becomes `""`. Even with `Content-Type: application/json`, parse JSON yourself.
+An `?input=` that is not UTF-8 is refused with `400`.
 
 ```js
 function invoke(input) {
@@ -123,12 +124,15 @@ runs before the entry point is called.
 The sandbox has no timers and no `fetch`, so nothing asynchronous arrives from outside the call. `await` only orders
 work within it.
 
-A rejected promise fails the call as the same throw would (see [Errors](#errors)), and the bound object is left unchanged,
-writes made before an `await` included. In this package:
+A rejected promise fails the call as the same throw would (see [Errors](#errors)). The call's buffered writes are
+discarded, those made before an `await` included. A `setAtIf`, or an action's write to another object, that already
+succeeded stays, as [described below](#obj-the-bound-object-and-others). Also:
 
-- A rejection nobody handles fails the call even when `invoke` returns a value. The contract does not say this. A
-  rejection handled before the queue empties does not fail the call. The queue also empties before the entry point is
-  called, so a promise rejected at the top level of the script fails the call even if `invoke` handles it.
+- A rejection nobody handles fails the call even when `invoke` returns a value, and so does a `queueMicrotask` callback
+  that throws. This is this package's behavior; the contract does not say it yet
+  ([restact#373](https://github.com/restact/restact/pull/373)). A rejection handled before the queue
+  empties does not fail the call. The queue also empties before the entry point is called, so a promise rejected at the
+  top level of the script fails the call even if `invoke` handles it.
 - An entry promise that never settles answers `422` `script-error`, with the message "the entry point returned a
   promise that never settled" for those who [may read it](#errors).
 - After a synchronous throw no queued job runs.
@@ -207,7 +211,7 @@ caller's own request.
 | `obj.getAt(path, name)`                                | value or `undefined`            | The same, for the object at `path`. An invalid path also reads as `undefined`.                                                                                                       |
 | `obj.set(name, value)`                                 | nothing                         | A string is stored as text and anything else as JSON. `null`, `undefined` or a value with no JSON form throws `invalid-input`.                                                       |
 | `obj.setAt(path, name, value)`                         | nothing                         | The same, on the object at `path`.                                                                                                                                                   |
-| `obj.setAtIf(path, name, value, expected?)`            | nothing                         | Writes only if the property still equals `expected`; leaving `expected` out means "only if absent". Otherwise it throws `precondition-failed`.                                       |
+| `obj.setAtIf(path, name, value, expected)`             | nothing                         | Writes only if the property still equals `expected`; `null` means "only if absent". Otherwise it throws `precondition-failed`.                                                       |
 | `obj.remove(name)`, `obj.removeAt(path, name)`         | nothing                         | Removes a property. `removeAt` throws `not-found` when no object is stored at `path`.                                                                                                |
 | `obj.setSubject(name)`, `obj.setSubjectAt(path, name)` | nothing                         | Stores the caller's real subject as the property's text. Needs `createCore({identity})`; see [Writing the caller's subject](../packages/core/README.md#writing-the-callers-subject). |
 | `obj.shape()`, `obj.shapeAt(path)`                     | `{properties, children, verbs}` | Arrays of the names the caller may read. At most 1000 children are examined (`maxShapeChildren`).                                                                                    |
@@ -232,7 +236,7 @@ The writes throw these codes:
 | `invalid-input`           | 422      | The value cannot be stored.                                                                                                                                                                                              |
 
 A write refused by a property's ACL, or by a `final` property, ends the call with that refusal even if the script
-catches it, so a verb cannot probe which properties it may write.
+catches it, as the spec's objects draft requires, so a verb cannot probe which properties it may write.
 
 Writes to the bound object are buffered and committed when `invoke` returns. A throw that ends the call discards
 them, and so does a refused commit, which becomes the call's answer. `obj.get` and `obj.getAt` see the call's own
@@ -333,9 +337,10 @@ statuses and fields each kind may send.
 | `response.setContentType(type)`   | nothing          | One of the verb's `produces` and `http_produces` types.                                                                      |
 
 A refused setter throws `invalid-verb-response`, and the call then ends `500` with the rule in `detail`, even if
-the script catches it. On a core with `httpVerbs`, any `request` or `response` call in a verb deployed without
-`http=true` ends the call `500` `trap`. On a core without it, `request.method()` ends the call `501`
-`unsupported-feature`, and `request.header()` and the setters throw a catchable `unsupported-feature`.
+the script catches it, as the spec's HTTP verbs draft requires. On a core with `httpVerbs`, any `request` or
+`response` call in a verb deployed without `http=true` ends the call `500` `trap`. On a core without it,
+`request.method()` ends the call `501` `unsupported-feature`, and `request.header()` and the setters throw a catchable
+`unsupported-feature`.
 
 An HTTP verb may define `handle(input)` and return the response in one value instead of calling the setters:
 
@@ -356,14 +361,14 @@ function handle(input) {
 in `restact_failure` for a caller who may replace the verb's code. A symbol key is ignored here, though the contract
 refuses it.
 `headers` maps names to string values; `content-type` sets the content type and the other names go through
-`setHeader`. `body` follows the [return value](#what-a-return-value-becomes) rules. An HTTP verb's writes commit
-only when its status is below 400.
+`setHeader`. `body` follows the [return value](#what-a-return-value-becomes) rules, except that a promise there is not
+awaited. An HTTP verb's writes commit only when its status is below 400.
 
 ### Not supplied
 
 These names exist in the shared JavaScript runner. restact-js does not supply them and does not advertise their feature
 tokens (`event-subscriptions`, `llm-connector`, `identity-invoker`, `identity-actor`), so what a script sees here is
-this package's behaviour and not portable. The
+this package's behavior and not portable. The
 [model connector](https://github.com/restact/restact-js/issues/341) is planned for after the first release. An agent can
 already [call a verb over MCP](agents.md) without the verb itself needing to call a model.
 
@@ -375,9 +380,10 @@ already [call a verb over MCP](agents.md) without the verb itself needing to cal
 
 ### The language
 
-The [pinned QuickJS runner](../packages/runner/vendor/js_runner.json) provides the ECMAScript standard built-ins and the
-bindings above. It also has these globals, which are not in the contract: `console.log`, `atob`, `btoa`,
-`performance`, `queueMicrotask`, `DOMException` and `InternalError`. A portable script tests for one with `typeof`
+The [pinned QuickJS runner](../packages/runner/vendor/js_runner.json) provides the ECMAScript standard built-ins,
+`eval` and `new Function` included, and the bindings above. `Atomics` is missing, though the contract calls for it
+([restactd#2470](https://github.com/restact/restactd/issues/2470)). It also has these globals, which are not
+in the contract: `console.log`, `atob`, `btoa`, `performance`, `queueMicrotask`, `DOMException` and `InternalError`. A portable script tests for one with `typeof`
 before it uses it, as in `if (typeof console !== "undefined") console.log("played");`. A `queueMicrotask` callback runs
 inside the call (see [The entry point](#the-entry-point)). There’s no module loader, so `import`, `export` and
 `require` won’t work. The sandbox has no `fetch`, timers, `process`, `Buffer`, `TextEncoder`, `TextDecoder`, `URL` or
@@ -451,7 +457,7 @@ function hostCode(e) {
 
 function invoke(input) {
   try {
-    obj.setAtIf("counters/a", "n", 1);
+    obj.setAtIf("counters/a", "n", 1, null);
   } catch (e) {
     if (hostCode(e) !== "precondition-failed") throw e;
     return "already set";

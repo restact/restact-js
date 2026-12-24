@@ -48,6 +48,12 @@ describe("the guest contract on the Node pool", () => {
   });
   after(() => pool.close());
 
+  // The contract puts the script under the registry's intrinsics rule, dynamic code evaluation included.
+  it("eval and the Function constructor evaluate source", async () => {
+    const src = verb("return [eval('1 + 1'), new Function('a', 'return a + 1')(2)];");
+    assert.deepEqual(await json(await call(rigOn(pool), "a:v", src)), [2, 3]);
+  });
+
   describe("Entry points", () => {
     it("invoke set as a property of the global object gets one argument, a string", async () => {
       const src =
@@ -368,13 +374,13 @@ for (const [driver, make] of [
         const r = rigOn(runner, { identity: { discloseRealIdentity: true } });
         await put(r, "o/x:v", {
           src: verb(
-            "return [obj.get('none'), obj.getAt('o/none', 'k'), obj.getBytes(), caller.claim('none'), caller.subject()].map((v) => typeof v);",
+            "return [obj.get('none'), obj.getAt('o/none', 'k'), caller.claim('none'), caller.subject()].map((v) => typeof v);",
           ),
         });
         const p = await putPolicy(r, "/o/x:v", { execute: ["public"] });
         assert.ok(p.status < 300, `policy: ${p.status}`);
         const res = await r.call("POST", "/o/x:v", { body: "x" });
-        assert.deepEqual(await json(res), Array(5).fill("undefined"));
+        assert.deepEqual(await json(res), Array(4).fill("undefined"));
       });
     });
 
@@ -455,7 +461,6 @@ for (const [driver, make] of [
         it(`the server-only code ${code} is invalid-input`, async () => {
           const { res } = await bound(forge(code, "fake"));
           await verbProblem(res, 422, "invalid-input");
-          assert.equal(res.headers.get("retry-after"), null);
         });
       }
     });

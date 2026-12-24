@@ -13,6 +13,8 @@ longer by a `PUT`, and the name `seal` is reserved while a mount is configured. 
 Amended 2026-12-23 (Nathan Byrd), for [#847](https://github.com/restact/restact-js/issues/847): a call of `seal` on a mount
 path from a verb, an MCP tool or `core.invoke` is `403`, and a query parameter on `seal` is refused without looking at
 the reference. See the amendment of 2026-12-23.
+Amended 2026-12-24 (Nathan Byrd), for [#866](https://github.com/restact/restact-js/issues/866): in a mount pattern `{id}`
+matches any segment but an empty one, so the root path is never a mount path.
 Every choice below waits for a maintainer's review.
 
 References: #339, #76 (the features that use a secret reference, ADR 0032), #132 (verb object query, ADR 0031),

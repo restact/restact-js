@@ -33,10 +33,12 @@ const pool = await createProcessPool({
 });
 // Ahead of the hard end, so a host nobody killed leaves through the pool's own close.
 setTimeout(() => void pool.close().finally(() => process.exit(0)), remaining() - 3_000);
+// Each verb logs once and then loops, so its log line says it is running: the test waits for both before the kill.
 for (let i = 0; i < 2; i++)
   void pool
-    .invoke("function invoke(input) { for (;;) {} }", new Uint8Array(), {
+    .invoke("function invoke(input) { console.log('a'); for (;;) {} }", new Uint8Array(), {
       deadlineMs: Math.max(0, remaining() - 5_000),
+      onLog: () => say(`log ${i}`),
     })
     .then((o) => say(`settled ${o.ok ? "ok" : o.error.code}`));
 say("up");

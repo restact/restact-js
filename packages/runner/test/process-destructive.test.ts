@@ -1,14 +1,14 @@
-// Slice 8 Task 5a: hostile children against both presets (ADR 0024 "What slice 8 checks"). These tests run only on a
-// GitHub-hosted runner, by the lines of .github/workflows/slow.yml's job destructive. Without RESTACT_DESTRUCTIVE=1
-// every test skips. With it, the guard below runs first and fails the file anywhere else. Never set it on a developer's
-// machine: killers.py signals every process its uid may signal, and host.ts starts a real pool that is meant to be
-// killed.
+// Slice 8 Tasks 5a and 5b: hostile children, a killed host and a soak against both presets (ADR 0024 "What slice 8
+// checks"). These tests run only on a GitHub-hosted runner, by the lines of
+// .github/workflows/slow.yml's job destructive. Without RESTACT_DESTRUCTIVE=1 every test skips. With it, the guard
+// below runs first and fails the file anywhere else. Never set it on a developer's machine: killers.py signals every
+// process its uid may signal, and host.ts starts a real pool that is meant to be killed.
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
 import type { Readable } from "node:stream";
-import { test } from "node:test";
+import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { ProcessPool } from "../src/node/process/pool.ts";
 import type { Helper } from "../src/node/process/uid.ts";
@@ -16,6 +16,7 @@ import { INSIDE, insidePath, parseStatusStream } from "../src/process/bubblewrap
 import { checkProcessOptions } from "../src/process/options.ts";
 import { shellArgs, spawnArgv } from "../src/process/shell.ts";
 import { SETPRIV, slotArgv } from "../src/process/uid.ts";
+import { COMPOSE_STALLED_MESSAGE } from "../src/scheduler.ts";
 import {
   layoutOf,
   limitShell,
@@ -330,23 +331,27 @@ async function killedHost(preset: "uid" | "bubblewrap"): Promise<void> {
   try {
     const pid = host.pid;
     assert.ok(pid !== undefined, "host.ts did not start");
+    // A verb's log line says that it runs: the pool passes it on while the verb still loops.
+    const lines = () => out.split("\n").filter(Boolean).sort();
     await until(
-      () => (out.includes("up\n") || host.exitCode !== null ? true : undefined),
+      () => (lines().length >= 3 || host.exitCode !== null ? true : undefined),
       30_000,
-      "host.ts to start its pool",
+      "host.ts to start its pool and both verbs to log",
     ).catch((e) => assert.fail(`${String(e)}; ${said()}`));
-    assert.equal(out, "up\n", said());
+    assert.deepEqual(lines(), ["log 0", "log 1", "up"], said());
+    const running = out;
 
-    // Both looping verbs run: two processes of the pool gain CPU time over one window.
+    // Both looping verbs run: two processes of the pool gain 1 s of CPU time in 2 s. Both verbs have logged, so no
+    // start is counted here.
     let busy: Proc[] = [];
-    for (let i = 0; i < 10 && busy.length < 2; i++) {
+    for (let i = 0; i < 5 && busy.length < 2; i++) {
       const was = new Map(descendants(pid).map((p) => [idOf(p), p.ticks]));
-      await sleep(500);
-      busy = descendants(pid).filter((p) => p.ticks - (was.get(idOf(p)) ?? p.ticks) >= 10);
+      await sleep(2_000);
+      busy = descendants(pid).filter((p) => p.ticks - (was.get(idOf(p)) ?? p.ticks) >= 100);
     }
     assert.ok(busy.length >= 2, `no two children loop: ${show(descendants(pid))}; ${said()}`);
     const pool = descendants(pid);
-    assert.equal(out, "up\n", `a looping call ended before the kill; ${said()}`);
+    assert.equal(out, running, `a looping call ended before the kill; ${said()}`);
     assert.equal(host.exitCode, null, said());
 
     assert.ok(host.kill("SIGKILL"), "the kill was not sent");
@@ -430,15 +435,33 @@ async function provesCounter(pool: ProcessPool): Promise<void> {
   }
 }
 
-async function soak(preset: "uid" | "bubblewrap"): Promise<void> {
+// What a healthy pool does not say under this load: a deadline ends a child, the end is observed, and no slot is lost.
+const FATAL_EVENTS = [
+  "executor-lost",
+  "protocol-breach",
+  "helper-died",
+  "start-failed",
+  "slot-lost",
+  "slot-recovered",
+  "backoff-entered",
+  "reach-failed",
+  "all-slots-lost",
+];
+
+async function soak(preset: "uid" | "bubblewrap", t: TestContext): Promise<void> {
   const { createProcessPool } = await import("../src/node/process/pool.ts");
   const events: string[] = [];
+  const reruns: string[] = [];
+  const fatal = () => events.filter((k) => FATAL_EVENTS.includes(k));
   const pool = await createProcessPool({
     ...(preset === "uid" ? { launcher: "uid", uidBase: BASE } : {}),
     size: 2,
     maxProcesses: 3,
     memoryLimitBytes: 896 * 1024 ** 2,
-    onEvent: (e: { kind: string }) => void events.push(e.kind),
+    onEvent: (e: { kind: string; classification: string }) => {
+      events.push(e.kind);
+      if (e.kind === "end-rerun") reruns.push(e.classification);
+    },
   });
   try {
     assert.equal(pool.containment.preset, preset);
@@ -469,8 +492,15 @@ async function soak(preset: "uid" | "bubblewrap"): Promise<void> {
                   deadlineMs: Math.min(o.remainingMs, 10_000),
                   tree: { token: `c${n}`, nested: true },
                 });
-                const code = child.ok ? "ok" : child.error.code;
-                childCodes.push(timed && code === "timeout" ? "ok-timed" : code);
+                if (child.ok) childCodes.push("ok");
+                else if (timed && child.error.code === "timeout") childCodes.push("ok-timed");
+                // The one refusal a healthy pool makes is told by its message; any other fails the test by name.
+                else if (
+                  child.error.code === "unavailable" &&
+                  child.error.message === COMPOSE_STALLED_MESSAGE
+                )
+                  childCodes.push("stalled");
+                else childCodes.push(`${child.error.code}: ${child.error.message}`);
                 return child.ok ? child.value : bytes;
               },
             },
@@ -490,8 +520,9 @@ async function soak(preset: "uid" | "bubblewrap"): Promise<void> {
       clearTimeout(timer);
       if (code !== (timed ? "timeout" : "ok") || composes > 1 || (!timed && composes !== 1))
         wrong.push(`call ${n}: ${code}, composed ${composes} times`);
-      else if (timed) timedOut++;
-      else answered++;
+      else if (!timed) answered++;
+      // A call that reached its deadline before its verb composed does not count: its verb may never have run.
+      else if (composes === 1) timedOut++;
     };
 
     // One call of each kind first: what the pool opens once is open before the count.
@@ -506,6 +537,9 @@ async function soak(preset: "uid" | "bubblewrap"): Promise<void> {
         while (performance.now() - start < LOAD_MS && wrong.length < 5) await call();
       }),
     );
+    t.diagnostic(`end-rerun events: ${reruns.length} ${show([...new Set(reruns)])}`);
+    // Before the calls' own results: an event names the cause of a wrong one.
+    assert.deepEqual(fatal(), []);
     assert.deepEqual(wrong, []);
     assert.ok(performance.now() - start >= LOAD_MS, "the load ran its whole time");
     // A nested call can outlive the parent its deadline ended.
@@ -519,7 +553,7 @@ async function soak(preset: "uid" | "bubblewrap"): Promise<void> {
     assert.deepEqual(
       settled.slice(1).filter((n) => n !== 1),
       [],
-      "a call did not settle exactly once",
+      "a call did not settle",
     );
 
     // The load took place: calls answered, children composed, deadlines ran out.
@@ -528,17 +562,15 @@ async function soak(preset: "uid" | "bubblewrap"): Promise<void> {
     // With three callers on three processes the pool may refuse a child to free its parent, and says so.
     const other = childCodes.filter((c) => c !== "ok" && c !== "ok-timed");
     assert.deepEqual(
-      other.filter((c) => c !== "unavailable"),
+      other.filter((c) => c !== "stalled"),
       [],
     );
     assert.ok(other.length === 0 || events.includes("compose-stalled"), show(other.length));
-    assert.deepEqual(
-      events.filter((k) => k === "executor-lost" || k === "protocol-breach"),
-      [],
-    );
   } finally {
     await pool.close();
   }
+  // Events from after the load, the close's among them.
+  assert.deepEqual(fatal(), [], "after the close");
 }
 
 // ---- the tests --------------------------------------------------------------------------------------------------------
@@ -965,15 +997,15 @@ test("8.X06 uid: a killed host leaves no process of its pool", { ...UID, ...HOST
 test("8.X07 bubblewrap: three minutes of load leave the counts where they began", {
   ...BWRAP,
   ...SOAK,
-}, async () => {
+}, async (t) => {
   needBwrap();
-  await soak("bubblewrap");
+  await soak("bubblewrap", t);
 });
 
 test("8.X07 uid: three minutes of load leave the counts where they began", {
   ...UID,
   ...SOAK,
-}, async () => {
+}, async (t) => {
   await needRange();
-  await soak("uid");
+  await soak("uid", t);
 });

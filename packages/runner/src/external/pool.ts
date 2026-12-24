@@ -22,6 +22,9 @@ export type ForwardingPool = {
   readonly containment: Containment;
   readonly memoryLimitBytes: number;
   readonly maxOutputBytes: number;
+  // The pool's own checked values; the server's connection floor comes from them.
+  readonly maxProcesses: number;
+  readonly maxQueue: number;
   invoke(
     source: string,
     input: Uint8Array,

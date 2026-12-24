@@ -245,7 +245,8 @@ drops it once the frame is built, so a caller that keeps its own reference to a 
   `response` functions can be called in any frame; what a frame's embedder does with them is its own. In mode `0x03`
   the runner calls the script's `handle(input)` when it defines one and applies the `{status, headers, body}` it
   returns through `setStatus`, `setHeader` and, for the content type, `setContentType`; with no `handle` it calls
-  `invoke(input)`, as mode `0x01` does. A verb that returns a forged `invalid-verb-response` is reported as
+  `invoke(input)`, as mode `0x01` does. A global `handle` that is not a function ends the call `invalid-input`
+  ([restactd#2468](https://github.com/restact/restactd/issues/2468)). A verb that returns a forged `invalid-verb-response` is reported as
   `invalid-input`. `heapBytes` lowers this call's QuickJS heap below the 24 MiB default, through the frame's heap-cap
   flag (restactd ADR-0171); a verb that outgrows it gets `memory-limit`. It must be an integer of at least 1 MiB, else
   the call resolves `host-error`; omitted, or at or above 24 MiB, the call gets the 24 MiB heap. `invokeSync` and the

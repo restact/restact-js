@@ -1249,9 +1249,16 @@ async function admitNoteFor(op: AdmitOp, e: unknown): Promise<string[]> {
     throw e;
   });
   return throughKit(executor, async (ns) => {
-    const got = await thrownBy(() => stubOf(ns)[op]({ slot: "s" }));
+    let sentAtOnce = 0;
+    const got = await thrownBy(() => {
+      const p = stubOf(ns)[op]({ slot: "s" });
+      sentAtOnce = executor.ops.length;
+      return p;
+    });
     assert.ok(got.e === e, "the driver got another rejection");
     assert.deepEqual(executor.ops, [[op, { slot: "s" }]], "the call never reached the namespace");
+    // The kit must not shift the timing of the failure it is used to find.
+    assert.equal(sentAtOnce, 1, "the kit delayed the call");
   });
 }
 

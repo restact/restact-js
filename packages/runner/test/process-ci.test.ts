@@ -1,6 +1,6 @@
-// The three scripts hosted-only CI steps go through (ADR 0024 slice 8, task 0b): the guard G, the limits check L and the
-// wrapper B. This file starts /bin/sh on the scripts and on scratch copies of them, and nothing else. It changes nothing
-// outside its own temp directories.
+// The scripts hosted-only CI steps go through (ADR 0024 slice 8, task 0b): the guard G, the limits check L and the
+// wrapper B; and the workflow that calls them (task 4). This file starts /bin/sh on G, L and B and on scratch copies of
+// them, and nothing else. It changes nothing outside its own temp directories.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -8,6 +8,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -319,4 +320,433 @@ test("8.C05 the wrapper starts nothing past a guard that refuses, and sets every
     const at = commands.findIndex((line) => trap.test(line));
     assert.ok(at >= 0 && at < commands.length - 1, `not set before the run: ${trap.source}`);
   }
+});
+
+// ---- the workflow (task 4) ------------------------------------------------------------------------------------------
+// The YAML is read as text, as 6b.C10 reads it. No script named in it is run here.
+
+const workflow = (): string =>
+  readFileSync(new URL("../../../.github/workflows/ci.yml", import.meta.url), "utf8");
+
+function jobOf(yml: string, name: string): string {
+  const found = new RegExp(`^  ${name}:\n(?:(?: {4}.*)?\n)+`, "m").exec(yml);
+  assert.ok(found, `ci.yml has no job ${name}`);
+  return found[0];
+}
+
+interface Step {
+  text: string;
+  run: string;
+}
+
+function stepsOf(job: string): Step[] {
+  const at = job.indexOf("\n    steps:\n");
+  assert.ok(at >= 0, "the job has steps");
+  return job
+    .slice(at)
+    .split(/\n {6}- /)
+    .slice(1)
+    .map((text) => {
+      // A comment above the next step is not this step's.
+      const own = text.replace(/(\n {6}#.*|\n)+$/, "");
+      const body = /(?:^|\n {8})run: \|\n((?:(?: {10}.*)?(?:\n|$))+)/.exec(own)?.[1];
+      const line = /(?:^|\n {8})run: (?!\|)(.*)/.exec(own)?.[1];
+      return { text: own, run: body?.replace(/^ {10}/gm, "").trimEnd() ?? line ?? "" };
+    });
+}
+
+// The test files whose tests are gated on the variable: those that read it, and those that import a name from a helper
+// whose declaration reads it or uses another such name. Comments are left out, so a mention is not a gate.
+function gatedOn(variable: string): string[] {
+  const dir = fileURLToPath(new URL(".", import.meta.url));
+  const code = (name: string): string =>
+    readFileSync(join(dir, name), "utf8").replace(/^\s*\/\/.*$/gm, "");
+  const reads = new RegExp(`env(\\.${variable}\\b|\\[["']${variable}["']\\])`);
+  const files = readdirSync(dir).filter((f) => f.endsWith(".ts"));
+  // A name is a gate only in its own file and in the files that import it from there: short names repeat.
+  const gates = new Map<string, Set<string>>(files.map((f) => [f, new Set<string>()]));
+  const visible = (f: string, text: string): string[] => [
+    ...(gates.get(f) ?? []),
+    ...[...text.matchAll(/import\s*\{([^}]*)\}\s*from\s*["']\.\/([^"']+)["']/g)].flatMap((m) =>
+      (m[1] ?? "")
+        .split(",")
+        .map((n) =>
+          n
+            .trim()
+            .replace(/^type\s+/, "")
+            .split(/\s+as\s+/),
+        )
+        .filter(([from]) => gates.get(m[2] ?? "")?.has(from ?? ""))
+        .map(([from, as]) => as ?? from ?? ""),
+    ),
+  ];
+  const helpers = files.filter((f) => !f.endsWith(".test.ts"));
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const f of helpers) {
+      const text = code(f);
+      for (const part of text.split(/^(?=(?:export )?(?:async )?(?:const|let|function)\b)/m)) {
+        const name = /^(?:export )?(?:async )?(?:const|let|function)\s+(\w+)/.exec(part)?.[1];
+        if (name === undefined || gates.get(f)?.has(name)) continue;
+        const uses = visible(f, text).some((g) => new RegExp(`\\b${g}\\b`).test(part));
+        if (!reads.test(part) && !uses) continue;
+        gates.get(f)?.add(name);
+        grew = true;
+      }
+    }
+  }
+  return files
+    .filter((f) => f.endsWith(".test.ts") && f !== "process-ci.test.ts")
+    .filter((f) => reads.test(code(f)) || visible(f, code(f)).length > 0)
+    .sort();
+}
+
+test("8.C01 each preset's gated test files are named by the jobs that set its gate", () => {
+  const bwrap = gatedOn("RESTACT_BWRAP");
+  const uid = gatedOn("RESTACT_UID");
+  // The discovery itself: files that gate through a helper, and one that only mentions the variable.
+  assert.ok(bwrap.includes("process-bwrap-end.test.ts"), bwrap.join(" "));
+  for (const f of ["process-uid-run.test.ts", "process-host-refusal.test.ts"])
+    assert.ok(uid.includes(f), `${f} not found in ${uid.join(" ")}`);
+  assert.ok(!uid.includes("process-uid-host.test.ts"), "a comment is not a gate");
+
+  const yml = workflow();
+  const job = jobOf(yml, "presets-2404");
+  const uidJob = jobOf(yml, "uid");
+  const named = (j: string): string =>
+    stepsOf(j)
+      .map((s) => s.run)
+      .join("\n");
+  const missing = (j: string, files: string[]) =>
+    files.filter((f) => !new RegExp(`test/${f.replaceAll(".", "\\.")}(?![\\w.-])`).test(named(j)));
+  assert.deepEqual(missing(job, bwrap), [], "bubblewrap files presets-2404 does not name");
+  assert.deepEqual(missing(job, uid), [], "uid files presets-2404 does not name");
+  assert.deepEqual(missing(uidJob, uid), [], "uid files the uid job does not name");
+
+  const condition = /^ {4}if: .*$/m.exec(uidJob)?.[0];
+  assert.ok(condition);
+  assert.ok(job.includes(condition), "presets-2404 skips as the uid job does");
+  assert.match(job, /^ {4}runs-on: ubuntu-24\.04$/m);
+  assert.match(job, /^ {4}needs: classify$/m);
+  assert.match(job, /^ {4}timeout-minutes: 90$/m);
+  assert.match(uidJob, /^ {4}timeout-minutes: 120$/m);
+  assert.match(job, /node-version-file: mise\.toml/);
+  assert.match(job, /persist-credentials: false/);
+  assert.doesNotMatch(job, /secrets\.|permissions:|continue-on-error/);
+  const uses = (text: string) => [...text.matchAll(/uses: (\S+)/g)].map((m) => m[1] ?? "");
+  const elsewhere = new Set(uses(yml.replace(job, "")));
+  assert.ok(uses(job).length > 0);
+  for (const action of uses(job))
+    assert.ok(elsewhere.has(action), `${action} is not a pin ci.yml already uses`);
+});
+
+// The approved lines of docs/superpowers/plans/2026-12-22-247-slice-8-checks-and-guide.md, "Commands for Nathan's
+// approval". User, tasks, memory, seconds, image and flags are all in the text. A difference needs a new approval.
+const A1 = String.raw`(
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-24.04 || exit 1
+set -eu
+sudo apt-get update
+sudo apt-get install -y --no-install-recommends busybox bubblewrap apparmor-profiles
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-24.04 user 512 4096 60 \
+  env $W RESTACT_EXPECT_REFUSAL=bwrap-apparmor \
+  "$N" $T --test-name-pattern='^8\.H01 ' test/process-host-refusal.test.ts
+)`;
+const A2 = String.raw`(
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-24.04 || exit 1
+set -eu
+P=/etc/apparmor.d/bwrap-userns-restrict
+trap 'sudo apparmor_parser -R "$P" || true; sudo rm -f "$P"' EXIT
+sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict "$P"
+sudo apparmor_parser -r "$P"
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-24.04 user 512 4096 1200 \
+  env $W \
+  "$N" $T --test-name-pattern='^(#608|6a\.W|6a\.L28|6b\.|7d\.L|7f\.L|7h\.L|7j\.L|8\.[WL])' \
+  test/process-bwrap-start.test.ts test/process-bwrap-end.test.ts test/process-bwrap-run.test.ts \
+  test/process-reach-bwrap.test.ts test/process-reach-oracle.test.ts test/process-proof-live.test.ts \
+  test/process-limit-shell.test.ts test/process-limit-overflowuid.test.ts test/process-bubblewrap-host.test.ts \
+  test/process-child-job.test.ts test/process-pool.test.ts test/process-contract.test.ts test/process-preset-view.test.ts
+)`;
+const A3 = String.raw`(
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-24.04 || exit 1
+set -eu
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-24.04 root 512 4096 900 \
+  env $K "$N" $T test/process-uid-helper.test.ts test/process-uid-start.test.ts \
+  test/process-uid-end.test.ts test/process-reach-uid.test.ts test/process-uid-proof.test.ts
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-24.04 root 512 4096 360 \
+  env $K RESTACT_PROOF_LIVE=1 "$N" $T --test-name-pattern='^6c\.R1[5-7] ' test/process-uid-proof.test.ts
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-24.04 root 512 4096 900 \
+  env $K RESTACT_PROOF_LIVE=1 "$N" $T test/process-contract-uid.test.ts
+)`;
+const A4_2404 = String.raw`(
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-24.04 || exit 1
+set -eu
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-24.04 root 512 4096 360 \
+  env $K RESTACT_PROOF_LIVE=1 "$N" $T --test-name-pattern='^(7g\.K|7h\.K|8\.K)' \
+  test/process-uid-run.test.ts test/process-pool.test.ts test/process-preset-view.test.ts test/process-host-refusal.test.ts
+)`;
+const A4_2604 = String.raw`(
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-26.04 || exit 1
+set -eu
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-26.04 root 512 4096 360 \
+  env $K $W "$N" $T --test-name-pattern='^(7g\.K|7h\.K|8\.K|8\.H02)' \
+  test/process-uid-run.test.ts test/process-pool.test.ts test/process-preset-view.test.ts test/process-host-refusal.test.ts
+)`;
+const A5 = String.raw`(
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-26.04 || exit 1
+set -eu
+sudo chmod -R a+rX /restact-ci
+install -d -m 0700 "$RUNNER_TEMP/xdg"
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-26.04 user 512 4096 360 \
+  env USER="$(id -un)" XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg" \
+  podman --cgroup-manager=cgroupfs run --rm --name restact-8 --init --cgroups=disabled --network=none --read-only \
+  --cap-drop=all --cap-add=SETUID,SETGID,KILL,SETPCAP --tmpfs /run/restact-tmp:rw,mode=0700,size=16m \
+  -v /restact-ci/node:/opt/node:ro -v /restact-ci/work:/work:ro -w /work/packages/runner \
+  -e RESTACT_UID=1 -e RESTACT_UID_BASE=2000 -e RESTACT_PROOF_LIVE=1 -e TMPDIR=/run/restact-tmp --timeout=330 \
+  "$IMG" /bin/sh /work/scripts/ci-own-limits.sh 512 4294967296 \
+  /opt/node/bin/node $T --test-name-pattern='^(6c\.R17|7h\.K01) ' test/process-uid-proof.test.ts test/process-pool.test.ts
+)`;
+const A6 = String.raw`(
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-26.04 || exit 1
+set -eu
+trap 'sudo docker rm -f restact-8d >/dev/null 2>&1 || true' EXIT
+sudo timeout -k 10 360 docker run --rm --name restact-8d --init --network=none --read-only \
+  --cap-drop=ALL --cap-add=SETUID --cap-add=SETGID --cap-add=KILL --cap-add=SETPCAP \
+  --pids-limit=512 --memory=4g --memory-swap=4g --tmpfs /run/restact-tmp:rw,mode=0700,size=16m \
+  -v /restact-ci/node:/opt/node:ro -v /restact-ci/work:/work:ro -w /work/packages/runner \
+  -e GITHUB_ACTIONS=true -e RESTACT_UID=1 -e RESTACT_UID_BASE=2000 -e RESTACT_PROOF_LIVE=1 -e TMPDIR=/run/restact-tmp \
+  "$IMG" /bin/sh /work/scripts/ci-own-limits.sh 512 4294967296 timeout -k 10 330 \
+  /opt/node/bin/node $T --test-name-pattern='^(6c\.R17|7h\.K01) ' test/process-uid-proof.test.ts test/process-pool.test.ts
+)`;
+const A7 = String.raw`(
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-26.04 || exit 1
+set -eu
+old=$(cat /proc/sys/user/max_user_namespaces)
+trap 'sudo sysctl -w user.max_user_namespaces="$old"' EXIT
+sudo sysctl -w user.max_user_namespaces=0
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-26.04 user 512 4096 60 \
+  env $W RESTACT_EXPECT_REFUSAL=bwrap-userns \
+  "$N" $T --test-name-pattern='^8\.H01 ' test/process-host-refusal.test.ts
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-26.04 root 512 4096 360 \
+  env $K RESTACT_PROOF_LIVE=1 "$N" $T --test-name-pattern='^(6c\.R17|7h\.K01) ' \
+  test/process-uid-proof.test.ts test/process-pool.test.ts
+)`;
+// What the names in those lines stand for.
+const NAMES: Record<string, string> = {
+  T: "--test --test-concurrency=1 --test-reporter=tap",
+  IMG: "docker.io/library/debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
+  K: "RESTACT_UID=1 RESTACT_UID_BASE=300000 TMPDIR=/run/restact-tmp",
+  W: "RESTACT_BWRAP=1 RESTACT_PROOF_LIVE=1",
+};
+// The uid job's setup, as its first step held it inline.
+const COPIES = `/usr/bin/setpriv --version || { echo "::error::/usr/bin/setpriv is absent on this image"; exit 1; }
+cat /etc/subuid /etc/subgid 2>/dev/null || true
+for f in /etc/subuid /etc/subgid; do
+  if [ -r "$f" ] && awk -F: '$2 + 0 <= 300016 && $2 + $3 - 1 >= 300000 { found = 1 } END { exit !found }' "$f"; then
+    echo "::error::ids 300000 to 300016 fall in a subordinate span of $f"
+    exit 1
+  fi
+done
+sudo install -d -m 0700 /run/restact-tmp
+sudo install -d -m 0755 /restact-ci
+sudo cp -a "$GITHUB_WORKSPACE" /restact-ci/work
+sudo cp -a "$(dirname "$(dirname "$(readlink -f "$(command -v node)")")")" /restact-ci/node
+sudo chown -R root:root /restact-ci
+sudo chmod -R go-w /restact-ci`;
+
+const copies = (image: string): string =>
+  `/bin/sh "$GITHUB_WORKSPACE/scripts/ci-uid-copies.sh" ${image}`;
+const guard = (image: string): string =>
+  `/bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ${image} || exit 1`;
+
+// The lines under a key of the given indent, comments left out: each "name: value" at that indent, with any deeper line
+// kept in its value, so a folded scalar or a nested map cannot hide from a comparison. A run block is left to Step.run.
+function keysAt(text: string, indent: number): [string, string][] {
+  const found: [string, string][] = [];
+  for (const line of text.split("\n")) {
+    if (line.trim() === "" || line.trim().startsWith("#")) continue;
+    const key = new RegExp(`^ {${indent}}([^ ][^:]*):(.*)$`).exec(line);
+    const last = found.at(-1);
+    if (key) found.push([key[1] ?? "", (key[2] ?? "").trim()]);
+    else {
+      assert.ok(last && line.startsWith(" ".repeat(indent + 1)), `not a key: ${line}`);
+      if (last[1] !== "|") last[1] = `${last[1]}\n${line.trim()}`.trim();
+    }
+  }
+  return found;
+}
+
+// A step's keys and values, apart from the name: a key that is not listed, such as env or continue-on-error, fails.
+function stepIs(step: Step | undefined, want: Record<string, string>): void {
+  assert.ok(step);
+  const got = keysAt(`        ${step.text}`, 8);
+  assert.equal(got[0]?.[0], "name", step.text);
+  assert.deepEqual(got.slice(1).sort(), Object.entries(want).sort(), step.text);
+}
+
+// The names an env at this indent defines; an env written any other way, or twice, fails.
+function envNames(text: string, indent: number): string[] {
+  const at = " ".repeat(indent);
+  const all = [...text.matchAll(new RegExp(`^${at}["']?env["']? *:.*$`, "gm"))];
+  assert.deepEqual(
+    all.map((m) => m[0]),
+    [`${at}env:`],
+  );
+  const rest = text.slice((all[0]?.index ?? 0) + indent + "env:\n".length);
+  const end = new RegExp(`^ {0,${indent}}[^ #\n]`, "m").exec(rest)?.index;
+  return keysAt(rest.slice(0, end), indent + 2).map(([name]) => name);
+}
+
+// The step holds the approved line, word for word, then the check of that line's own output and nothing else, under its
+// own limit, and runs whatever an earlier line did. The whole text is compared: anything added before or after the block,
+// or another status or line name in the check, would let a failed line pass.
+function approved(
+  step: Step | undefined,
+  line: string,
+  id: string,
+  minutes: number,
+  job: string,
+): void {
+  assert.ok(step, `no step for: ${line.split("\n").at(-2)}`);
+  const tap = `"$RUNNER_TEMP/${id.slice(0, 2).toLowerCase()}.tap"`;
+  assert.equal(
+    step.run,
+    `${line} > ${tap}\nnode "$GITHUB_WORKSPACE/scripts/tap-check.mts" $? ${tap} ${id} '# fail 0'`,
+  );
+  assert.match(step.text, new RegExp(`timeout-minutes: ${minutes}$`, "m"));
+  assert.ok(
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the workflow's own expression
+    step.text.includes("if: ${{ !cancelled() && steps.copies.outcome == 'success' }}"),
+    step.text,
+  );
+  assert.doesNotMatch(step.text, /continue-on-error/);
+  for (const [name, value] of Object.entries(NAMES)) {
+    if (!new RegExp(`\\$${name}\\b`).test(line)) continue;
+    const given = [...job.matchAll(new RegExp(`^ +${name}: (.*)$`, "gm"))].map((m) =>
+      (m[1] ?? "").replace(/^(["'])(.*)\1$/, "$2"),
+    );
+    assert.ok(given.length > 0, `the job does not define ${name}`);
+    for (const g of given) assert.equal(g, value, `${name} differs`);
+  }
+}
+
+function setup(step: Step | undefined, image: string): void {
+  assert.ok(step);
+  assert.match(step.text, /(^| {8})id: copies$/m);
+  assert.match(step.text, /timeout-minutes: 5$/m);
+  assert.equal(step.run, copies(image));
+}
+
+// Every step that can change the machine or start a container begins with the guard, or is the setup script's call.
+function guarded(steps: Step[], image: string): void {
+  for (const { run } of steps) {
+    if (/\bci-bounded\.sh\b/.test(run))
+      assert.equal(
+        run.split(`/bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ${image} `).length,
+        run.split("ci-bounded.sh").length,
+        `a call of the wrapper that is not the literal one for ${image}:\n${run}`,
+      );
+    if (!/\b(sudo|podman|docker)\b|ci-bounded\.sh/.test(run) || run === copies(image)) continue;
+    assert.ok(
+      run.startsWith(`(\n${guard(image)}\nset -eu\n`),
+      `not behind the guard of ${image}:\n${run}`,
+    );
+    const change =
+      /\bsysctl -w\b|\bapparmor_parser\b|(install|cp|mv|tee)\b.*\/usr\/bin\/bwrap\b/.exec(run);
+    if (!change) continue;
+    const trap = /^trap '[^\n]*' EXIT$/m.exec(run);
+    // The trap's own text names the command that undoes the change, so the search starts after it.
+    const after = trap ? run.slice(trap.index + trap[0].length) : "";
+    assert.ok(
+      trap && /\bsysctl -w\b|\bapparmor_parser\b|\/usr\/bin\/bwrap\b|\$P\b/.test(after),
+      `the change is made before the trap that puts it back:\n${run}`,
+    );
+    assert.doesNotMatch(run.slice(0, trap.index), /\bsudo (sysctl -w|apparmor_parser|install)\b/);
+  }
+}
+
+test("8.C02 every new step is an approved line behind the guard, in order", () => {
+  const yml = workflow();
+
+  const job = jobOf(yml, "presets-2404");
+  const steps = stepsOf(job);
+  guarded(steps, "ubuntu-24.04");
+  const first = steps.findIndex((s) => s.run === copies("ubuntu-24.04"));
+  assert.ok(first >= 0, "presets-2404 has no setup step");
+  // The copies hold gen/ only if it was transpiled before them.
+  assert.ok(steps.slice(0, first).some((s) => s.run === "node scripts/ensure-gen.ts"));
+  const [s1, a1, a2, a3, a4, ...more] = steps.slice(first);
+  assert.deepEqual(more, [], "a step that is no approved line");
+  setup(s1, "ubuntu-24.04");
+  approved(a1, A1, "A1", 8, job);
+  approved(a2, A2, "A2", 22, job);
+  approved(a3, A3, "A3", 40, job);
+  approved(a4, A4_2404, "A4-24.04", 8, job);
+  assert.match(job, /N=\$\(command -v node\).*GITHUB_ENV/, "the user lines' Node");
+
+  const uidJob = jobOf(yml, "uid");
+  const uidSteps = stepsOf(uidJob);
+  const uidCopies = uidSteps.filter((s) => s.run === copies("ubuntu-26.04"));
+  assert.equal(uidCopies.length, 1, "the uid job calls the setup script once");
+  setup(uidCopies[0], "ubuntu-26.04");
+  assert.doesNotMatch(uidJob, /sudo cp -a|ids 300000 to 300016 fall/, "the setup is also inline");
+  const old = uidSteps.findIndex((s) =>
+    s.text.startsWith("name: Run the uid proof's whole proof as a non-root host"),
+  );
+  assert.ok(old >= 0, "the uid job's last earlier step");
+  const [u4, u5, u6, u7, ...rest] = uidSteps.slice(old + 1);
+  assert.deepEqual(rest, [], "a step that is no approved line");
+  guarded(uidSteps.slice(old + 1), "ubuntu-26.04");
+  approved(u4, A4_2604, "A4-26.04", 8, uidJob);
+  approved(u5, A5, "A5", 8, uidJob);
+  approved(u6, A6, "A6", 8, uidJob);
+  approved(u7, A7, "A7", 10, uidJob);
+
+  // The shell, env and other keys of each step decide how its line runs, so they are compared whole. A root line runs
+  // from the root-owned copies, with their Node.
+  const root = {
+    "working-directory": "/restact-ci/work/packages/runner",
+    env: "N: /restact-ci/node/bin/node",
+  };
+  const runner = { "working-directory": "packages/runner" };
+  const line = (minutes: number, more: Record<string, string> = {}) => ({
+    "timeout-minutes": String(minutes),
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the workflow's own expression
+    if: "${{ !cancelled() && steps.copies.outcome == 'success' }}",
+    shell: "bash {0}",
+    run: "|",
+    ...more,
+  });
+  // The setup step keeps the default shell, so nothing may change the default.
+  const copy = (image: string) => ({ id: "copies", "timeout-minutes": "5", run: copies(image) });
+  stepIs(s1, copy("ubuntu-24.04"));
+  stepIs(a1, line(8, runner));
+  stepIs(a2, line(22, runner));
+  stepIs(a3, line(40, root));
+  stepIs(a4, line(8, root));
+  stepIs(uidCopies[0], copy("ubuntu-26.04"));
+  stepIs(u4, line(8, root));
+  stepIs(u5, line(8, runner));
+  stepIs(u6, line(8));
+  stepIs(u7, line(10, root));
+  assert.doesNotMatch(yml, /^(?: {4})?["']?defaults["']? *:/m);
+  assert.deepEqual(envNames(yml, 0), [
+    "RESTACT_CONFORMANCE_TAG",
+    "RESTACT_CONFORMANCE_ASSET",
+    "RESTACT_CONFORMANCE_SHA256",
+    "SHELLCHECK_VERSION",
+    "SHELLCHECK_SHA256",
+  ]);
+  assert.deepEqual(envNames(job, 4), ["T", "K", "W"]);
+  assert.deepEqual(envNames(uidJob, 4), ["T", "IMG", "K", "W"]);
+
+  // The setup script: the guard first, then what the uid job did, and nothing more.
+  const script = source("ci-uid-copies.sh")
+    .split("\n")
+    .filter((l) => l.trim() !== "" && !l.startsWith("#"));
+  assert.deepEqual(script, [
+    '/bin/sh "$(dirname "$0")/ci-hosted-only.sh" "$1" || exit 1',
+    "set -eu",
+    ...COPIES.split("\n"),
+  ]);
 });

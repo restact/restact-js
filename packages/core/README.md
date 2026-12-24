@@ -3433,8 +3433,10 @@ over HTTP and is refused over MCP. Raise `maxRequestBytes` to close it; the byte
 they arrive.
 
 Every cross-origin request to `/mcp` is `403` (`forbidden`), safe methods included, unless its origin is in
-`origins`. A browser MCP client served from
-another origin needs that origin in the core's [`origins`](#cross-site-requests).
+`origins`. A browser MCP client served from another origin needs that origin in the core's
+[`origins`](#cross-site-requests) and an application that sends [`core.cors`](#cross-origin-scripts), for example
+through `restactCors`. While `mcp` is on, `allowHeaders` holds the request fields such a client sends:
+`MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name`.
 
 ## Stores
 

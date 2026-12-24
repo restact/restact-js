@@ -4,7 +4,13 @@ import assert from "node:assert/strict";
 import { after, describe, it } from "node:test";
 import type { Core, CoreOptions, Principal, PrincipalProvider } from "../src/index.ts";
 import { createCore, memoryLedger, memoryStore } from "../src/index.ts";
-import { METHODS, REQUEST_FIELDS, RESPONSE_FIELDS, selected } from "./cors.helpers.ts";
+import {
+  MCP_REQUEST_FIELDS,
+  METHODS,
+  REQUEST_FIELDS,
+  RESPONSE_FIELDS,
+  selected,
+} from "./cors.helpers.ts";
 import { DISCOVERY, spyStore } from "./helpers.ts";
 import { enc, fn } from "./native.helpers.ts";
 import { backendOf, MOUNTS } from "./secrets.helpers.ts";
@@ -33,6 +39,7 @@ type Opts = {
   provider?: "refuse" | "throw";
   origins?: string[] | null; // null leaves the option out
   features?: "http" | "webhooks";
+  mcp?: false; // the facet is on by default
 };
 
 // A real core over memoryStore() with spies on the stores and a count of the provider's calls.
@@ -76,7 +83,7 @@ async function coreOf(o: Opts = {}) {
     artifacts: m.artifacts,
     principal: provider,
     objectBinding: "implicit",
-    mcp: { maxRequestBytes: 256 },
+    mcp: o.mcp ?? { maxRequestBytes: 256 },
     nativeVerbs: [fn("pets:feed", () => enc("fed"))],
     ...(o.origins === null ? {} : { origins: o.origins ?? [OK] }),
     ...(http ? { httpVerbs: {} } : {}),
@@ -202,6 +209,28 @@ export function corsSuite(a: CorsAdapter) {
         assert.deepEqual(sorted(expose), sorted(selected(RESPONSE_FIELDS, have)));
       });
     }
+
+    it("the MCP request fields are allowed only while the facet is on, and the facet changes nothing else", async () => {
+      const on = await boot();
+      const off = await boot({ mcp: false });
+      for (const p of [`${BASE}/mcp`, `${BASE}/act/pets`]) {
+        const [a, b] = await Promise.all(
+          [on, off].map(async (s) => {
+            const res = await s.preflight(p, OK, "POST");
+            assert.equal(res.status, 204, p);
+            const {
+              "access-control-allow-headers": allow,
+              date: _,
+              ...rest
+            } = Object.fromEntries(res.headers);
+            return { allow: list(allow ?? null), rest };
+          }),
+        );
+        for (const f of MCP_REQUEST_FIELDS) assert.ok(!b?.allow.includes(f), `${p}: ${f}`);
+        assert.deepEqual(a?.allow, [...(b?.allow ?? []), ...MCP_REQUEST_FIELDS], p);
+        assert.deepEqual(a?.rest, b?.rest, p);
+      }
+    });
 
     it("6: the origin and one expose list are on every status, refusals included", async () => {
       const b = await boot();

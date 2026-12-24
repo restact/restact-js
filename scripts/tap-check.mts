@@ -55,6 +55,7 @@ export const LINES: Record<string, Line> = {
   },
   A5: { runs: 1, pass: [PROOF, "7h.K01 "] },
   A6: { runs: 1, pass: [PROOF, "7h.K01 "] },
+  A8: { runs: 1, pass: ["7h.K01 ", "8.K02 "] },
   A7: { runs: 2, pass: ["8.H01 ", PROOF, "7h.K01 "] },
   D1: { runs: 1, pass: ["8.X01 "] },
   D3: { runs: 1, pass: ["8.X02 ", "8.X03 ", "8.X04 "] },

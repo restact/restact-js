@@ -257,6 +257,125 @@ describe("the guest contract on the Node pool", () => {
     }
   });
 
+  // Not repeated here, packages/runner/test/async-entry.test.ts pins them: a top-level job runs before the entry
+  // point, a synchronous throw runs no job, and a rejection handled in time has no effect.
+  describe("Queued jobs", () => {
+    // Bound to an existing object, to show what a failed call leaves stored.
+    const bound = async (src: string) => {
+      const r = rigOn(pool);
+      await seed(r.inner, "/o/x", { members: { keep: 1 } });
+      const res = await call(r, "o/x:v", src);
+      return { res, members: async () => (await r.inner.getObject("/o/x"))?.members };
+    };
+    // A coded error, so that the answer says which failure won.
+    const coded = (code: string) => forge(code, "m").slice("throw ".length);
+
+    it("a queueMicrotask callback that throws fails a call that returned a value, and drops its writes", async () => {
+      const { res, members } = await bound(
+        verb(
+          `queueMicrotask(() => { throw ${coded("conflict")}; }); obj.set('n', 2); return 'fine';`,
+        ),
+      );
+      await verbProblem(res, 409, "conflict");
+      assert.deepEqual(await members(), { keep: 1 });
+    });
+
+    // setAtIf is stored at once, so the first job's write shows that a later job's write would have stayed.
+    it("no later job runs after a job throws", async () => {
+      const { res, members } = await bound(
+        verb(
+          "queueMicrotask(() => { obj.setAtIf('o/x', 'first', 1, undefined); throw new Error('boom'); });" +
+            " queueMicrotask(() => obj.setAtIf('o/x', 'later', 1, undefined)); return 'fine';",
+        ),
+      );
+      await verbProblem(res, 422, "script-error");
+      assert.deepEqual(await members(), { keep: 1, first: 1 });
+    });
+
+    it("a job queued by a toJSON that then throws does not run", async () => {
+      const { res, members } = await bound(
+        verb(
+          "return { toJSON() { obj.setAtIf('o/x', 'first', 1, undefined);" +
+            " queueMicrotask(() => obj.setAtIf('o/x', 'later', 1, undefined)); throw new Error('boom'); } };",
+        ),
+      );
+      await verbProblem(res, 422, "script-error");
+      assert.deepEqual(await members(), { keep: 1, first: 1 });
+    });
+
+    it("a top-level rejection fails the call even if invoke handles it", async () => {
+      const src = `var p = Promise.reject(${coded("conflict")}); ${verb("p.catch(() => {}); return 'ok';")}`;
+      await verbProblem(await call(rigOn(pool), "a:v", src), 409, "conflict");
+    });
+
+    it("a rejection handled at the top level has no effect", async () => {
+      const src = `Promise.reject(${coded("conflict")}).catch(() => {}); ${verb("return 'ok';")}`;
+      const res = await call(rigOn(pool), "a:v", src);
+      assert.equal(res.status, 200, await res.clone().text());
+      assert.equal(await res.text(), "ok");
+    });
+
+    const stray = (code: string) => `Promise.reject(${coded(code)});`;
+    const job = (code: string) => `queueMicrotask(() => { throw ${coded(code)}; });`;
+    const rejected = (code: string) => `return Promise.reject(${coded(code)});`;
+    const PENDING = "return new Promise(() => {});";
+    for (const [what, body, status, code] of [
+      [
+        "a job that throws over the entry's rejection",
+        `${job("not-found")} ${rejected("conflict")}`,
+        404,
+        "not-found",
+      ],
+      [
+        "a job that throws over an earlier rejection",
+        `${stray("conflict")} ${job("forbidden")} return 'ok';`,
+        403,
+        "forbidden",
+      ],
+      [
+        "a job that throws over an entry promise that never settles",
+        `${job("conflict")} ${PENDING}`,
+        409,
+        "conflict",
+      ],
+      [
+        "the entry's rejection over an earlier one",
+        `${stray("conflict")} ${rejected("not-found")}`,
+        404,
+        "not-found",
+      ],
+      [
+        "a throw in a promise callback as a rejection, not as a job that throws",
+        `Promise.resolve().then(() => { throw ${coded("conflict")}; }); ${rejected("not-found")}`,
+        404,
+        "not-found",
+      ],
+      [
+        "the earlier of two other rejections, forbidden first",
+        `${stray("forbidden")} ${stray("conflict")} return 'ok';`,
+        403,
+        "forbidden",
+      ],
+      [
+        "the earlier of two other rejections, conflict first",
+        `${stray("conflict")} ${stray("forbidden")} return 'ok';`,
+        409,
+        "conflict",
+      ],
+      [
+        "another rejection over an entry promise that never settles",
+        `${stray("conflict")} ${PENDING}`,
+        409,
+        "conflict",
+      ],
+    ] as const) {
+      it(`counts ${what}`, async () => {
+        const res = await call(rigOn(pool), "a:v", verb(body), "wall_ms=5000");
+        await verbProblem(res, status, code);
+      });
+    }
+  });
+
   describe("Bindings", () => {
     it("compose sends and returns UTF-8, ill-formed output as U+FFFD, and no input as empty", async () => {
       const r = rigOn(pool);

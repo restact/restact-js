@@ -282,10 +282,12 @@ MiB in `/dev/shm` (measured).
 
 Amended 2026-12-23 (issue #247, ruled by Nathan): the limit shell sets `-f` 0, soft and hard, after the reach test's
 opens, and the shell and the proof read it back as they do the other limits (`shell-ulimit`, `shell-limits`,
-`proof-limits`). No file can grow, a file in `/tmp` or `/dev/shm` or a memfd included: a write gets `EFBIG`, since Node
-ignores `SIGXFSZ` (by reading). Empty files can still be made where the file system takes them, which is in the uid preset
-and not under bubblewrap (section 7). SysV and anonymous shared memory stay uncounted. In the uid preset SysV segments and
-empty files outlive the kill. Only a cgroup bounds the rest, as an option of a preset, which is not designed here
+`proof-limits`). No file can grow, a file in `/tmp` or `/dev/shm` or a memfd included: a write gets `EFBIG` in Node, which
+ignores `SIGXFSZ` (measured, 22.23.4), and the signal ends a program that does not ignore it. Empty files and symbolic
+links can still be made where the file system takes them, which is in the uid preset and not under bubblewrap (section
+7). A link is not counted by the limit, and one with a 4,000-byte target holds a page on a tmpfs (measured 2026-12-24),
+so the size and inode limits of the mount are what bounds them. SysV and anonymous shared memory stay uncounted. In the
+uid preset SysV segments, empty files and links outlive the kill. Only a cgroup bounds the rest, as an option of a preset, which is not designed here
 (question 4), or in an operator's own argv.
 
 `taskLimit` is `RLIMIT_NPROC`, the threads and processes a uid may have in its user namespace: 32 a child by default, in
@@ -955,12 +957,12 @@ start. Each figure has the load around its run:
 | `unshare -U true` as a slot uid fails (the exit alone recorded)                                                                                                                                | section 7's limits name a nested user namespace                                                 |
 
 Each probe is bounded, writes nothing, and runs only on an ephemeral VM, inside process and memory limits that it
-verifies first. The limit shell sets `-f` 0 (section 5); its row is checked on a hosted VM, and bubblewrap's read-only
-`/dev` refuses a new file in `/dev/shm` with `EROFS` before the limit applies. Five are approved in principle (ruling 24), on a throwaway VM only and never on the development machine:
+verifies first. Five are approved in principle (ruling 24), on a throwaway VM only and never on the development machine:
 the init kill with pid 1 traced at Yama scope 0 (one child, no fork loop), the bubblewrap argv once on Ubuntu 26.04, one
 orphan under bubblewrap reaped within 1 s, `unshare -U true` as a slot uid, and `ulimit -f 0` under Node and the runner.
 Their exact commands are shown to Nathan when slice 8 is written, and any other probe still needs his approval. Nothing
-is exported before slice 8 has run the whole argv.
+is exported before slice 8 has run the whole argv. The limit shell sets `-f` 0 (section 5); under bubblewrap the read-only
+`/dev` refuses a new file in `/dev/shm` with `EROFS` before that limit applies.
 
 ## Slices
 

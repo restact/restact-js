@@ -64,9 +64,10 @@ const ESCAPE = /%[0-9a-f]{2}/i;
 // Spellings no canonical address holds, so a scope with one would start and cover nothing (section 1).
 const NEVER = /[\p{Cc}\\?#]|(?:^|[/:]) | (?:[/:]|$)/u;
 
-// Format characters, and white space other than a plain space. Pasted text can carry one unseen, and the rule would then
-// cover another address than the one it shows (section 1).
-const INVISIBLE = /\p{Cf}|[^\S ]/u;
+// Format characters, white space other than a plain space, and what Unicode says to draw as nothing. Pasted text can carry
+// one unseen, and the rule would then cover another address than the one it shows (section 1). Variation selectors are
+// left out, since ordinary emoji hold them.
+const INVISIBLE = /\p{Cf}|(?!\p{Variation_Selector})\p{Default_Ignorable_Code_Point}|[^\S ]/u;
 
 // An object path or `/` as its canonical key, "" for the root; undefined where it is neither.
 function underKey(under: string, maxPathBytes: number): string | undefined {
@@ -108,8 +109,11 @@ export function checkSiteChecks(opt: unknown, maxPathBytes: number): SiteRegistr
     if (typeof fn !== "function") throw fail(hook, "must be a function");
 
     const scope = route === undefined ? under : route;
-    if (typeof scope === "string" && INVISIBLE.test(scope)) {
-      throw fail(route === undefined ? "under" : "route", "holds an invisible character");
+    const unseen =
+      typeof scope === "string" ? INVISIBLE.exec(scope)?.[0].codePointAt(0) : undefined;
+    if (unseen !== undefined) {
+      const point = `U+${unseen.toString(16).toUpperCase().padStart(4, "0")}`;
+      throw fail(route === undefined ? "under" : "route", `holds an invisible character, ${point}`);
     }
 
     let map = byPath;

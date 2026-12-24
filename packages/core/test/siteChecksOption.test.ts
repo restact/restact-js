@@ -133,29 +133,35 @@ describe("siteChecks: construction refusals (ADR 0049 section 1)", () => {
   });
 
   // Pasted text can carry one unseen, and the rule would then cover another address than the one it shows.
-  const INVISIBLE: [string, string][] = [
-    ["a zero-width space inside", "cl\u{200b}ub"],
-    ["a zero-width space at the end", "club\u{200b}"],
-    ["a byte order mark at the start", "\u{feff}club"],
-    ["a no-break space at the end", "club\u{a0}"],
-    ["a no-break space inside", "the\u{a0}club"],
-    ["a line separator", "cl\u{2028}ub"],
-    ["a right-to-left override", "cl\u{202e}ub"],
-    ["a soft hyphen", "cl\u{ad}ub"],
-    ["a tag character", "club\u{e0041}"],
-    ["a tab", "cl\tub"],
+  const INVISIBLE: [string, string, string][] = [
+    ["a zero-width space inside", "cl\u{200b}ub", "U+200B"],
+    ["a zero-width space at the end", "club\u{200b}", "U+200B"],
+    ["a byte order mark at the start", "\u{feff}club", "U+FEFF"],
+    ["a no-break space at the end", "club\u{a0}", "U+00A0"],
+    ["a no-break space inside", "the\u{a0}club", "U+00A0"],
+    ["a line separator", "cl\u{2028}ub", "U+2028"],
+    ["a right-to-left override", "cl\u{202e}ub", "U+202E"],
+    ["a soft hyphen", "cl\u{ad}ub", "U+00AD"],
+    ["a tag character", "club\u{e0041}", "U+E0041"],
+    ["a tab", "cl\tub", "U+0009"],
+    ["a Hangul filler", "cl\u{3164}ub", "U+3164"],
+    ["an interlinear annotation mark", "cl\u{fff9}ub", "U+FFF9"],
+    ["a combining grapheme joiner", "cl\u{34f}ub", "U+034F"],
   ];
-  for (const [label, path] of INVISIBLE) {
-    it(`${label} is refused in either scope, and the message says so`, () => {
-      refused({ under: path, check: yes }, [/\bunder\b/, /invisible character/]);
-      refused({ under: `x/${path}/y`, check: yes }, [/\bunder\b/, /invisible character/]);
-      refused({ route: `${path}:pick`, check: yes }, [/\broute\b/, /invisible character/]);
-      refused({ route: `${path}:pick`, prepare: nothing }, [/\broute\b/, /invisible character/]);
+  for (const [label, path, point] of INVISIBLE) {
+    it(`${label} is refused in either scope, and the message names it`, () => {
+      const says = new RegExp(`invisible character, U.${point.slice(2)}$`);
+      refused({ under: path, check: yes }, [/\bunder\b/, says]);
+      refused({ under: `x/${path}/y`, check: yes }, [/\bunder\b/, says]);
+      refused({ route: `${path}:pick`, check: yes }, [/\broute\b/, says]);
+      refused({ route: `${path}:pick`, prepare: nothing }, [/\broute\b/, says]);
     });
   }
 
-  it("control: visible letters outside ASCII are part of the name", () => {
-    rig({ siteChecks: [under("clüb/棋", yes), atRoute("clüb/棋:pick", yes)] });
+  it("control: visible letters outside ASCII, and an emoji with its variation selector, are part of the name", () => {
+    for (const path of ["clüb/棋", "club/\u{2764}\u{fe0f}"]) {
+      rig({ siteChecks: [under(path, yes), atRoute(`${path}:pick`, yes)] });
+    }
   });
 
   it("control: a space inside a segment is part of the name", () => {

@@ -5,14 +5,16 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { calls, composeRig, prog } from "./compose.helpers.ts";
-import { deploy, listing, stored } from "./deploy.helpers.ts";
+import { deploy, listing, putCode, putPolicy, stored } from "./deploy.helpers.ts";
 import { assertProblem, BASE } from "./helpers.ts";
 import { putRaw } from "./invoke.helpers.ts";
 import {
   assertFired,
+  BAD_OWNERS,
   MALFORMED,
   type Malformed,
   malformedThrough,
+  ownedThrough,
   routesOf,
 } from "./storedRecords.helpers.ts";
 
@@ -110,5 +112,83 @@ describe("a deploy whose calls names a record with unreadable declarations (#293
       src: prog(["out", "x"]),
     });
     assert.equal(res.status, 201, await res.clone().text());
+  });
+});
+
+// ADR 0028 section 3: an owner that is neither a string nor null is a record this core did not write.
+describe("a stored record whose owner is neither a string nor null (#747)", () => {
+  async function owned(owner: unknown) {
+    const hits = { n: 0 };
+    const r = composeRig({ mcp: true, verbs: ownedThrough(["bad"], owner, hits) });
+    // bob may write the verb, so a refusal below is not for want of authority.
+    await putRaw(r, "a/b:bad", { src: "x", policy: { write: ["sub:bob"] } });
+    await putRaw(r, "a/b:good", { src: "x" });
+    const before = await r.innerVerbs.get("a/b", "bad");
+    const unchanged = async () => assert.deepEqual(await r.innerVerbs.get("a/b", "bad"), before);
+    return { r, hits, unchanged };
+  }
+
+  for (const [what, owner] of BAD_OWNERS) {
+    for (const prop of ["meta", "policy"]) {
+      it(`${what}: ${prop} answers 500 internal, and the other verb's is 200`, async () => {
+        const { r, hits } = await owned(owner);
+        const res = await r.call("GET", `/a/b:bad/${prop}`, { as: "alice" });
+        assertFired(hits);
+        await assertProblem(res, 500, "internal");
+        assert.equal((await r.call("GET", `/a/b:good/${prop}`, { as: "alice" })).status, 200);
+      });
+    }
+
+    it(`${what}: discovery and the MCP listing leave it out and list the other verb`, async () => {
+      const { r, hits } = await owned(owner);
+      for (const routes of [routesOf(await listing(r, "alice")), await mcpVerbs(r)]) {
+        assert.ok(routes.includes("a/b:good"), "the well-formed verb is listed: " + routes);
+        assert.ok(!routes.includes("a/b:bad"), "the malformed verb is left out: " + routes);
+      }
+      assertFired(hits);
+    });
+
+    it(`${what}: a deploy whose calls names it is 500 and writes nothing`, async () => {
+      const { r, hits } = await owned(owner);
+      const res = await deploy(r, "r:v", {
+        as: "alice",
+        query: calls("a/b:bad"),
+        src: prog(["out", "x"]),
+      });
+      assertFired(hits);
+      await assertProblem(res, 500, "internal");
+      assert.equal(await r.innerVerbs.get("r", "v"), undefined, "the refused deploy wrote nothing");
+    });
+
+    // Both writes keep the stored owner, so neither can repair the record.
+    it(`${what}: a write grantee's deploy and code write are 500 and write nothing`, async () => {
+      const { r, hits, unchanged } = await owned(owner);
+      await assertProblem(await deploy(r, "a/b:bad", { as: "bob" }), 500, "internal");
+      await assertProblem(await putCode(r, "/a/b:bad", { as: "bob" }), 500, "internal");
+      assertFired(hits);
+      await unchanged();
+    });
+
+    it(`${what}: it is nobody's, so alice does not manage, remove or replace it`, async () => {
+      const { r, hits, unchanged } = await owned(owner);
+      const as = "alice";
+      // Her own object, so only the verb's owner can refuse her below.
+      assert.equal((await r.call("PUT", "/a/b", { as, body: {} })).status, 201);
+      const policy = await putPolicy(r, "/a/b:bad", { read: ["owner"] }, as);
+      await assertProblem(policy, 403, "forbidden");
+      await assertProblem(await r.call("DELETE", "/a/b:bad/code", { as }), 403, "forbidden");
+      await assertProblem(await deploy(r, "a/b:bad", { as }), 403, "forbidden");
+      assertFired(hits);
+      await unchanged();
+    });
+  }
+
+  it("control: a null owner is the anonymous one, and meta and policy leave the member out", async () => {
+    const { r } = await owned(null);
+    for (const prop of ["meta", "policy"]) {
+      const res = await r.call("GET", `/a/b:bad/${prop}`, { as: "alice" });
+      assert.equal(res.status, 200);
+      assert.ok(!("owner" in ((await res.json()) as object)), prop);
+    }
   });
 });

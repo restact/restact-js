@@ -412,10 +412,15 @@ function declaredOf(h: Head): { decl: Record<string, unknown> } | Unread {
   }
 }
 
+// ADR 0028 section 3: an owner that is neither a string nor null is a malformed record. No caller's subject equals one,
+// so it is nobody's, and a replacement keeps the stored owner, so none repairs it.
+const badOwner = (h: { owner: unknown }) => h.owner !== null && typeof h.owner !== "string";
+
 function descriptor(h: Head, ctx: VerbsCtx): ReturnType<typeof metaOf> | Unread {
   const d = declaredOf(h);
   if (typeof d === "number") return d;
   try {
+    if (badOwner(h)) return 500;
     return metaOf(h, ctx);
   } catch {
     return 503;
@@ -767,6 +772,7 @@ async function codeWriteDecision(
     const rules = parseVerbStored(cur.policy);
     if (!rules) return unavailable(ctx.dl);
     if (!admits(rules.write, p, cur.owner)) return forbidden(ctx);
+    if (badOwner(cur)) return unread(500, ctx);
     const notOwner = runsAsReplacement(cur, p, false, ctx);
     if (notOwner) return notOwner;
     const delegatedCode = delegatedOnOwnerRun(cur, p, DELEGATED_CODE, ctx, true);
@@ -1700,6 +1706,7 @@ async function modules(
       const rules = parseVerbStored(cur.policy);
       if (!rules) return unavailable(ctx.dl);
       if (!admits(rules.write, p, cur.owner)) return forbidden(ctx);
+      if (badOwner(cur)) return unread(500, ctx);
       const notOwner = runsAsReplacement(cur, p, runsAs === "owner", ctx);
       if (notOwner) return notOwner;
       if (cv === "unreadable") return unavailable(ctx.dl);
@@ -2082,5 +2089,5 @@ async function read(
     const d = descriptor(cur, ctx);
     return typeof d === "number" ? unread(d, ctx) : json(d, 200, h);
   }
-  return json(policyOf(cur), 200, h);
+  return badOwner(cur) ? unread(500, ctx) : json(policyOf(cur), 200, h);
 }

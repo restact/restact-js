@@ -33,6 +33,9 @@ For sites that host mutually untrusted tenants, a separate
 [in development for the first release](https://github.com/restact/restact-js/issues/247).
 It’s designed to enforce OS limits during JavaScript validation, WebAssembly
 compilation and execution. Its public `createProcessPool` API isn’t available yet.
+The [process executor guide](../../docs/process-executor.md) says which preset fits
+[which host](../../docs/process-executor.md#choose-by-host), how to set it up and what each
+[startup refusal](../../docs/process-executor.md#refusals) means.
 
 The [release tests](https://github.com/restact/restact-js/issues/249) will check
 that the host can still serve a second tenant when the first hits a limit.
@@ -434,7 +437,8 @@ again). The process executor's bubblewrap preset also emits `host-setting` (`sec
 the pool starts, where `kernel.yama.ptrace_scope` is not 1, 2 or 3: `classification` is `yama-scope-0`, `yama-absent`
 (a kernel without Yama) or `yama-unreadable`, and `fix` says to set the scope to 1. The pool starts all the same, and its
 containment report gains a line. At scope 0 an escaped verb can keep its sandbox's processes past the call
-([#909](https://github.com/restact/restact-js/issues/909)). `createPool` never emits `host-setting`. `untrustedHead` is the escaped first 4 KiB of the message of a worker lost by `error`. It reaches `onEvent` only
+([#909](https://github.com/restact/restact-js/issues/909)); the guide says
+[how to set the scope](../../docs/process-executor.md#set-yama-scope-1). `createPool` never emits `host-setting`. `untrustedHead` is the escaped first 4 KiB of the message of a worker lost by `error`. It reaches `onEvent` only
 and is never printed.
 
 | `kind`            | `classification`                                                                                                                  | When                                                                                                                                   |

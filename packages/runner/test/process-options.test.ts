@@ -515,7 +515,7 @@ describe("slice 7 options", () => {
         "maxProcesses: must be a whole number from 1 to 1024, not 1025",
       ),
     );
-    // The bound is the same for every preset.
+    // The upper bound is the same for every preset.
     for (const o of [U, { launcher: "bubblewrap" }, { launcher: "uid", uidBase: 300000 }]) {
       assert.equal(fields({ ...o, maxProcesses: 1024 }).maxProcesses, 1024);
     }
@@ -531,7 +531,7 @@ describe("slice 7 options", () => {
       assert.ok(m.startsWith("restact: invalid process options: maxProcesses: "), m);
       assert.ok(m.endsWith("."), m);
       assert.equal(m.match(/maxProcesses:/g)?.length, 1, "one problem: " + m);
-      assert.match(m, /(at least|least is|from) 2\b|\b2 is the least/);
+      assert.match(m, /from 2 to 1024\b/);
       assert.match(m, /uid preset/);
       assert.match(m, /startup proof/);
       assert.match(m, /(two|2) processes at once/);
@@ -560,6 +560,32 @@ describe("slice 7 options", () => {
     for (const maxProcesses of [0, -1, 1.5, 1025, "1"]) {
       const m = messageOf({ ...UID, maxProcesses });
       assert.equal(m.match(/maxProcesses:/g)?.length, 1, m);
+    }
+    // A named size is judged against the default bound, not against the refused figure.
+    for (const maxProcesses of [0, 1]) {
+      const m = messageOf({ ...UID, maxProcesses, size: 2 });
+      assert.equal(m.match(/maxProcesses:/g)?.length, 1, m);
+      assert.doesNotMatch(m, /size:/);
+    }
+  });
+
+  // One range under uid: a figure the text names must be one the checker takes.
+  test("7a.03 every bad maxProcesses under uid names the one range, 2 to 1024", () => {
+    for (const maxProcesses of [0, -1, 1, 1.5, 1025]) {
+      assert.throws(() => check({ ...UID, maxProcesses }), isRange);
+      const m = messageOf({ ...UID, maxProcesses });
+      assert.ok(m.includes("from 2 to 1024"), String(maxProcesses) + ": " + m);
+      assert.doesNotMatch(m, /from 1 to 1024/);
+    }
+  });
+
+  test("7a.03 the bubblewrap preset and no preset keep the range 1 to 1024", () => {
+    for (const o of [{}, { launcher: "bubblewrap" }, U]) {
+      for (const maxProcesses of [0, 1025]) {
+        const m = messageOf({ ...o, maxProcesses });
+        assert.ok(m.includes("from 1 to 1024"), JSON.stringify(o) + ": " + m);
+        assert.doesNotMatch(m, /from 2 to/);
+      }
     }
   });
 
@@ -708,7 +734,7 @@ describe("slice 7 options", () => {
     const o = { launcher: "uid", uidBase: 300000, maxProcesses: 1025 };
     assert.throws(() => check(o), isRange);
     assert.ok(
-      messageOf(o).includes("maxProcesses: must be a whole number from 1 to 1024, not 1025"),
+      messageOf(o).includes("maxProcesses: must be a whole number from 2 to 1024, not 1025"),
     );
     assert.equal(UID_MAX_PROCESSES, 1024);
     assert.equal(MAX_PROCESSES, UID_MAX_PROCESSES, "one constant, re-exported");

@@ -162,7 +162,8 @@ function legFor(): Leg {
   }
   const checked = optionsMod.checkProcessOptions({ launcher: "uid", uidBase: UID_BASE });
   // A usr-merged host's layout is not read under uid; an empty one keeps launcherFor's argument list.
-  return { launcher: launchers.launcherFor(checked, host, [], 1), slot: 0, ...taskLimit(checked) };
+  // The uid preset's least range is 2; the bench starts one child, in slot 0.
+  return { launcher: launchers.launcherFor(checked, host, [], 2), slot: 0, ...taskLimit(checked) };
 }
 
 // ---- reading /proc and the numbers ----------------------------------------------------------------------------------------

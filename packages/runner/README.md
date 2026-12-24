@@ -369,7 +369,7 @@ bytes), and a wasm verb call is its input plus its artifact. The pool does not c
 it, so a 12 MiB input with an artifact over 4 MiB is refused on an empty pool at the 16 MiB minimum, and no retry
 succeeds. A host that serves large artifacts sets `maxQueuedBytes` to at least 12 MiB plus its largest artifact. A
 call over either ceiling resolves `unavailable` with the message "the pool is at capacity" and no `retryAfterMs`, or with the operator's message once every slot is lost; a composed child over one is
-`unavailable` and its parent keeps running. `onLog` and `wasm` are the other options, with `onEvent` below. Workers
+`unavailable` and its parent keeps running. `onLog` and `wasm` are the other options, with `onEvent` below and `keepV8Flags` under [Wasm code GC on Node](#wasm-code-gc-on-node). Workers
 start on the first call. A `validate` or a wasm `compile` may run
 for 10 s, counted from the moment it is on a worker that is up, and the whole call, with the first load, the queue and
 the worker's start, ends `timeout` 45 s after it was made. That equals the core's default `requestTimeoutMs`; a host that
@@ -395,6 +395,20 @@ composed frame answers only once its own compose import has returned, so two fra
 ([ADR 0023](../../docs/decisions/0023-executor-family.md), Amendment, 2026-12-15). The pool on Deno and Bun runs the same
 scheduler. A child on another driver of the same tree and an uploaded child below a native frame are not ended early
 ([#646](https://github.com/restact/restact-js/issues/646)).
+
+### Wasm code GC on Node
+
+On Node with V8 13.6, which includes Node 24, V8 can end the host process while it frees wasm code
+([nodejs/node#66366](https://github.com/nodejs/node/issues/66366)). On those versions `createPool` turns wasm code
+garbage collection off with `--no-wasm-code-gc` before it starts its first worker. V8 flags apply to the whole
+process: compiled code that V8 has replaced with a faster version stays in memory while its module is in use, for every
+wasm module in your host. A module that nothing uses any more is still freed.
+Other V8 versions, and the pool on Deno and Bun, are left alone. Removing this is tracked in
+[#899](https://github.com/restact/restact-js/issues/899).
+
+If your host manages V8 flags itself, pass `keepV8Flags: true` and `createPool` changes none. Such a host should still
+turn the collection off before its first worker, with `v8.setFlagsFromString("--no-wasm-code-gc")` from `node:v8` or
+with `node --no-wasm-code-gc`. `NODE_OPTIONS` refuses this flag.
 
 ### Pool events and counts
 

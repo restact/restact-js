@@ -33,6 +33,7 @@ import { checkChildSupport, createChildFactory } from "./childproc.ts";
 import { checkPackageFiles } from "./located.ts";
 import { nodeSource } from "./source.ts";
 import { createThreadFactory } from "./thread.ts";
+import { turnWasmCodeGcOff } from "./wasmCodeGc.ts";
 
 export type PoolOptions = {
   size?: number;
@@ -57,6 +58,9 @@ export type PoolOptions = {
   // Operator events: a worker that failed to start, was lost, or whose end was not observed. A throw or a
   // rejection from it touches no call. Absent, each event is one console.warn line.
   onEvent?: (e: ExecutorEvent) => void;
+  // On Node with V8 13.6, createPool turns wasm code GC off for the whole process (see the README). true leaves V8's
+  // flags alone, for a host that manages them itself.
+  keepV8Flags?: boolean;
 };
 // Imports may be async here: they run on the main thread.
 export type PoolImports = SchedulerImports;
@@ -165,11 +169,14 @@ export function createPool(opts: PoolOptions = {}): Pool {
     "maxQueuedBytes",
     "maxRunningPerKey",
     "onLog",
+    "keepV8Flags",
   );
-  const { maxTicks, wasm, onEvent, maxRunningPerKey } = read;
+  const { maxTicks, wasm, onEvent, maxRunningPerKey, keepV8Flags } = read;
   checkMaxTicks(maxTicks);
   if (onEvent !== undefined && typeof onEvent !== "function")
     throw new TypeError("onEvent must be a function");
+  if (keepV8Flags !== undefined && typeof keepV8Flags !== "boolean")
+    throw new TypeError("keepV8Flags must be a boolean");
   const memoryCeiling = checkMemoryOption(read.wasmMaxMemoryBytes) ?? MAX_MEMORY;
   // Internal test seams, deliberately not in PoolOptions or the docs: __childSlots starts child-process slots on Node;
   // the first worker exits on its first call; the first bridge reply reaches its worker late (the worker also reaches
@@ -278,6 +285,8 @@ export function createPool(opts: PoolOptions = {}): Pool {
     onEvent,
     onLog: read.onLog,
   });
+  // After the scheduler's own checks, so a refused createPool changes nothing; it starts no worker before a call.
+  if (!children && keepV8Flags !== true) turnWasmCodeGcOff();
 
   const submit = <T = Uint8Array>(
     kind: "run" | "validate",

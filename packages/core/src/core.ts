@@ -484,8 +484,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     }
     http = checkHttpVerbs(opts.httpVerbs, provider.identityFields);
   }
-  // After `http`: a check's `skip` must name `responses` only where HTTP verbs are served (ADR 0049 section 2).
-  const site = checkSiteChecks(opts.siteChecks, maxPathBytes, http !== undefined);
+  const site = checkSiteChecks(opts.siteChecks, maxPathBytes);
 
   const objectsCtx: Omit<ObjectsCtx, "dl" | "writeScope"> = {
     etag: etagMaker(keyBytes),

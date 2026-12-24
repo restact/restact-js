@@ -2386,6 +2386,11 @@ A composed call and `core.invoke` to a gated verb are `403` `forbidden` with the
 `call_action` tool answers as a request with no signature fields: `403` `signature-invalid` (`missing-header`) unless an
 earlier step refuses first. A gated verb is always an action, so `call_function` is `405`.
 
+A [site check](#http-responses) that refuses the response, fails or is late releases the claim too, and the sender gets
+`422`, `500` or `504`. A provider may then deliver again, and the verb runs again. A rule that always refuses does that on
+every redelivery, each charged to the owner's account. A delivery verb whose answer the provider does not read can
+answer `204` with no body and no header fields, which leaves a check nothing from the verb to search.
+
 ### Audit
 
 A refusal that carries one of the reasons below produces one record, `{ route, scheme, reason }`: the verb's route as
@@ -2603,8 +2608,8 @@ caller, so under pairwise identity `ctx.objects.setSubject` is refused `403` wit
 
 A site check is a rule your application registers when it creates the core. It decides which answers leave an address,
 whoever uploaded the verb or wrote the object there. No deploy, code edit or policy change alters it. This one refuses a
-word in any function answer, raised error or [stored object](#stored-objects) the site sends. Actions are
-[not checked](#what-a-check-does-not-see).
+word in any function answer, raised error, [HTTP response](#http-responses) or [stored object](#stored-objects) the site
+sends. The answers of actions are [not checked](#what-a-check-does-not-see).
 
 ```ts
 import { createCore, type SiteResult } from "@restact/core";
@@ -2810,23 +2815,43 @@ const repairable = (result: SiteResult) =>
 - A stored value that is not strict JSON for a hook cannot be read at a checked path: one with more than 64 levels,
   counting the object itself, or with a lone surrogate.
 
+### HTTP responses
+
+A `check` judges the response of an [HTTP verb](#http-verbs), whether the verb is a function or an action. Its `kind` is
+`"response"`, and it has two members of its own.
+
+- `status` is the status that will be sent.
+- `headers` maps lower-case names to the values the verb set, after the server's own checks. A forced `attachment` shows in
+  `content-disposition`. The content type is in `mediaType`, not here. `cache-control` holds the verb's directives without
+  the ones the server adds.
+- `strings` holds the body's text, then the header values, then the decoded name of an encoded file name (`filename*`). A
+  percent-encoded `Location` is not decoded. Text in a parameter of the type a verb sets, such as
+  `text/html; note=word`, is only in `mediaType`, so a word check should search that too.
+- An answer with no body has no `value`.
+
+For a body that is not UTF-8 text, `strings` is `null`, so the header text is only in `headers`. A check that lets such
+content through must look at `headers` itself. The word check in the first example refuses it.
+
+An answer of `400` or more that the verb wrote is judged too, and a refusal is `422` whatever status the verb set. A
+refused, failed or late answer writes nothing and sends none of the verb's headers. For a signed delivery, see
+[Deliveries](#deliveries).
+
 ### What a check does not see
 
-**In this version a check sees function answers, raised errors and reads of stored objects, and nothing else.**
-`createCore` refuses to start until each `check` names the other kinds its scope reaches in `skip`:
+**In this version a check does not see the plain answer of an action**, one that is not an HTTP response. `createCore`
+refuses to start until each `check` names that kind in `skip`:
 
-| Name in `skip` | When               | What goes out unchecked      |
-| -------------- | ------------------ | ---------------------------- |
-| `actions`      | always             | The answer of an action      |
-| `responses`    | `httpVerbs` is set | The response of an HTTP verb |
+| Name in `skip` | What goes out unchecked |
+| -------------- | ----------------------- |
+| `actions`      | The answer of an action |
 
 Whoever deploys a verb chooses its kind. **Anyone who can deploy at a covered address can return unchecked content
-through an action**, or through an HTTP verb where those are on. Limit who may deploy there. A
-`prepare` route refuses both, but it covers one verb name and not the others at the same path. A public site that takes
-uploads is not protected until actions, and HTTP responses where those are on, are checked too.
+through an action.** Limit who may deploy there. A `prepare` route refuses actions, but it covers one verb name and not
+the others at the same path. A public site that takes uploads is not protected until actions are checked too.
 
-A later version that can check a kind still honors your `skip`, so remove the name then. This applies to `objects` now:
-while a `skip` names it, anyone who can write an object under the scope can serve content through a plain read.
+A later version that can check a kind still honors your `skip`, so remove the name then. This applies to `objects` and
+`responses` now: while a `skip` names one, anyone who can write an object or deploy an HTTP verb under the scope can serve
+content unchecked.
 
 Errors are checked for every kind of verb. A `check` may name `errors` in `skip` to leave them alone.
 
@@ -2836,11 +2861,12 @@ A `check` returns `true` or `false`, or a promise of one. Its argument is frozen
 
 | Member               | What it holds                                                                                       |
 | -------------------- | --------------------------------------------------------------------------------------------------- |
-| `kind`               | `"function"`, `"object"` or `"error"`.                                                              |
+| `kind`               | `"function"`, `"object"`, `"response"` or `"error"`.                                                |
 | `route`              | The called route, or `<path>:get` for a stored object.                                              |
 | `caller`             | A copy of the request's principal, with the real subject, whatever the verb or a parent runs as.    |
 | `bytes`, `mediaType` | The hook's own copy of the answer, and the type it is sent with. For an error, its message as text. |
 | `value`              | The parsed answer, for a JSON type.                                                                 |
+| `status`, `headers`  | For an [HTTP response](#http-responses).                                                            |
 | `strings`            | The decoded JSON strings and member names, or the text. An error gives its code and message.        |
 | `code`, `message`    | For an error.                                                                                       |
 | `signal`             | Aborts at the time limit of judging, and once the answer is judged.                                 |
@@ -2884,7 +2910,7 @@ the smallest `maxBytes` applies.
 | The target cannot be prepared, `prepare` returns `null`, or `read` finds nothing it may return    | `422` `result-refused`    |
 | A read from storage where a `prepare` covers `:get`                                               | `422` `result-refused`    |
 | A hook throws, rejects or gives the wrong type, `read` is misused, or `input` is not JSON         | `500` `internal`          |
-| A covered function's answer is over 12 MiB                                                        | `500` `internal`          |
+| A covered function's answer or HTTP response is over 12 MiB                                       | `500` `internal`          |
 | `input` is larger than the server's input limit                                                   | `413` `payload-too-large` |
 | The store fails during `read`                                                                     | `503` `unavailable`       |
 | Preparation or the verb passes the verb's time limit, or judging is not done in time              | `504` `timeout`           |
@@ -2906,8 +2932,8 @@ that code itself gets `422` `invalid-input`.
 2. Keep synchronous work bounded. A hook that blocks cannot be interrupted, and it stops every request on the thread.
 3. Preparation, the verb and the checks share the verb's time limit, so a slow read leaves the verb less.
 4. The uploaded verb reads the replacement input. Keep the caller's subject and claims out of it.
-5. A covered function's answer is held to 12 MiB. Parsing a large JSON answer blocks the thread: 12 MiB of small objects took
-   1.4 s on a laptop. Set `maxBytes` where you expect small answers.
+5. A covered function's answer and a covered HTTP response are held to 12 MiB. Parsing a large JSON answer blocks the
+   thread: 12 MiB of small objects took 1.4 s on a laptop. Set `maxBytes` where you expect small answers.
 
 ## Verbs: resolution and invocation
 

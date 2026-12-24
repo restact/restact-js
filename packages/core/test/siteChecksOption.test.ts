@@ -165,9 +165,9 @@ describe("siteChecks: construction refusals (ADR 0049 section 1)", () => {
   describe("O9 (C1): skip must name every kind the scope can cover", () => {
     const cases: [string, object, string[], boolean][] = [
       ["under /", { under: "/" }, ["actions"], false],
-      ["under / with httpVerbs", { under: "/" }, ["actions", "responses"], true],
+      ["under / with httpVerbs", { under: "/" }, ["actions"], true],
       ["a route", { route: "x:pick" }, ["actions"], false],
-      ["a route with httpVerbs", { route: "x:pick" }, ["actions", "responses"], true],
+      ["a route with httpVerbs", { route: "x:pick" }, ["actions"], true],
       ["a :get route", { route: "x:get" }, ["actions"], false],
     ];
     for (const [label, scope, needed, http] of cases) {
@@ -180,7 +180,7 @@ describe("siteChecks: construction refusals (ADR 0049 section 1)", () => {
       });
 
       it(`${label}: the full list starts, extra names included`, () => {
-        for (const skip of [needed, [...needed, "objects", "listings", "events"]]) {
+        for (const skip of [needed, [...needed, "objects", "responses", "listings", "events"]]) {
           const siteChecks = [{ ...scope, check: yes, skip }];
           if (http) composeRig({ siteChecks, httpVerbs: {} });
           else rig({ siteChecks });

@@ -6,6 +6,7 @@ import {
   type ImportObject,
   instantiate as instantiateRunner,
 } from "../gen/wasm_runner/wasm_runner.js";
+import { jspiCoreFile } from "./coreNames.ts";
 import {
   compileModules,
   type Digest,
@@ -153,6 +154,8 @@ export const lazyModules = (
   source: RunnerSource | undefined,
   map: Record<string, string>,
   digest?: Digest,
+  // Modules this build shares with another: holding only those does not count as holding this build.
+  shared: Record<string, string> = {},
 ) => {
   let modules: Promise<Mods> | undefined;
   return {
@@ -160,7 +163,7 @@ export const lazyModules = (
       const read = source && readSource(source);
       if (!read || !("modules" in read)) return true;
       const given = read.modules as Mods;
-      return Object.keys(map).some((n) => Object.hasOwn(given, n));
+      return Object.keys(map).some((n) => !Object.hasOwn(shared, n) && Object.hasOwn(given, n));
     },
     get(): Promise<Mods> {
       if (modules) return modules;
@@ -188,10 +191,11 @@ export function createWasmVerbs(
 ): WasmVerbs {
   const maxComponentBytes = componentCap ?? 1 * MiB;
   const maxMemoryBytes = memoryCeiling;
-  const lazyBuild = (map: Record<string, string>) => lazyModules(source, map, digest);
+  const lazyBuild = (map: Record<string, string>, shared?: Record<string, string>) =>
+    lazyModules(source, map, digest, shared);
   const compiler = lazyBuild(wasmCompiler);
   const runtime = lazyBuild(wasmRunner);
-  const runtimeJspi = lazyBuild(wasmRunnerJspi);
+  const runtimeJspi = lazyBuild(wasmRunnerJspi, wasmRunner);
   const closed = () => fail("unavailable", "the runner is closed");
 
   return {
@@ -288,7 +292,7 @@ export function createWasmVerbs(
           // wire() always supplies compose; the cast narrows the wiring's generic signature.
           const compose = w.plugin["rest-act:plugin/compose"]?.invoke;
           const get = (name: string) => {
-            const m = mods[`${jspi ? "wasm_runner_jspi" : "wasm_runner"}/${name}`];
+            const m = mods[jspi ? jspiCoreFile("wasm_runner_jspi", name) : `wasm_runner/${name}`];
             if (!m) throw new Error(`missing core module ${name}`);
             return m;
           };

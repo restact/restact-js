@@ -23,7 +23,7 @@ export type ChildDeps = {
     get: (name: string) => WebAssembly.Module,
     imports: Imports,
   ): Promise<{ invoke(frame: Uint8Array): Promise<Uint8Array> }>;
-  /** Compiled, integrity-checked core modules keyed by the bare name the glue asks for. */
+  /** Compiled, integrity-checked core modules keyed by file name: the last part of each jspiRunner key. */
   modules: Record<string, WebAssembly.Module>;
 };
 
@@ -59,7 +59,7 @@ function withHeap(frame: unknown, heapBytes: unknown): Uint8Array<ArrayBuffer> |
 }
 
 export function createChild({ instantiate, modules }: ChildDeps) {
-  const getCoreModule = coreGetter(jspiRunner, modules);
+  const getCoreModule = coreGetter(jspiRunner, modules, "js_runner_jspi");
 
   async function run(
     frame: Uint8Array,

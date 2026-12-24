@@ -1,7 +1,7 @@
 // What ensure-gen.ts and transpile.ts --child both need to know about gen/: whether its jco part is whole and built from
 // the pinned bytes by the installed jco, and the digest of the generator itself. Node-only script code.
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { checkPair } from "./pair.ts";
 
@@ -9,10 +9,17 @@ const sha256 = (b: Uint8Array | string) => createHash("sha256").update(b).digest
 const json = (pkg: string, ...p: string[]) =>
   JSON.parse(readFileSync(join(pkg, ...p), "utf8")) as { sha256: string; version: string };
 
-/** SHA-256 over the scripts that decide what jco is asked to build, so a flag change cannot leave a stale gen/. */
+/** SHA-256 over the files that decide what jco is asked to build and which modules gen/ keeps, so a change to either cannot
+ * leave a stale gen/. */
 export const generatorDigest = (pkg: string) =>
   sha256(
-    `${sha256(readFileSync(join(pkg, "scripts", "transpile.ts")))}\n${sha256(readFileSync(join(pkg, "scripts", "pair.ts")))}`,
+    [
+      ["scripts", "transpile.ts"],
+      ["scripts", "pair.ts"],
+      ["src", "coreNames.ts"],
+    ]
+      .map((p) => sha256(readFileSync(join(pkg, ...p))))
+      .join("\n"),
   );
 
 /** The value of `export const name = "..."` in a generated integrity.js text. */
@@ -30,11 +37,28 @@ export function jcoPartFresh(pkg: string, genDir = join(pkg, "gen")): boolean {
     const src = readFileSync(gen("integrity.js"), "utf8");
     const field = (n: string) => integrityField(src, n);
     // Core module paths and hashes come from the integrity maps themselves.
-    const cores = [
-      ...src.matchAll(
-        /"((?:js_runner|wasm_\w+\/wasm_\w+)\.core[^"]*\.wasm|js_runner_jspi\/[^"]+\.wasm|wasm_runner_jspi\/[^"]+\.wasm)":\s*"([0-9a-f]+)"/g,
-      ),
-    ];
+    const map = (decl: string) =>
+      JSON.parse(
+        new RegExp(`^export ${decl} (\\{[^}]*\\});$`, "m").exec(src)?.[1] ?? "{}",
+      ) as Record<string, string>;
+    const sync = map("default");
+    const compiler = map("const wasmCompiler =");
+    const runner = map("const wasmRunner =");
+    // A JSPI build lists the sync build's core modules under their one name, beside modules of its own, and keeps no copy
+    // of a core in its directory: a gen/ that has one was laid out by another generator.
+    const jspiWhole = (build: string, decl: string, shared: Record<string, string>) => {
+      const m = map(decl);
+      return (
+        Object.entries(shared).every(([f, h]) => m[f] === h) &&
+        Object.keys(m).some((f) => f.startsWith(`${build}/`)) &&
+        !Object.keys(m).some((f) => f.startsWith(`${build}/${build}.core`)) &&
+        !readdirSync(gen(build)).some((f) => f.startsWith(`${build}.core`)) &&
+        matches(m)
+      );
+    };
+    const matches = (m: Record<string, string>) =>
+      Object.keys(m).length > 0 &&
+      Object.entries(m).every(([f, h]) => sha256(readFileSync(gen(f))) === h);
     return (
       field("component") === pin &&
       field("jco") === jco &&
@@ -48,15 +72,10 @@ export function jcoPartFresh(pkg: string, genDir = join(pkg, "gen")): boolean {
         sha256(readFileSync(gen("js_runner_jspi", "js_runner_jspi.js"))) &&
       field("wasmRunnerJspiGlue") ===
         sha256(readFileSync(gen("wasm_runner_jspi", "wasm_runner_jspi.js"))) &&
-      // Nor a corrupted or missing core module, from any of the four builds.
-      [
-        "js_runner.core",
-        "wasm_compiler/",
-        "wasm_runner/",
-        "js_runner_jspi/",
-        "wasm_runner_jspi/",
-      ].every((p) => cores.some((m) => (m[1] as string).startsWith(p))) &&
-      cores.every((m) => sha256(readFileSync(gen(m[1] as string))) === m[2]) &&
+      // Nor a corrupted or missing core module, from any build.
+      [sync, compiler, runner].every(matches) &&
+      jspiWhole("js_runner_jspi", "const jspiRunner =", sync) &&
+      jspiWhole("wasm_runner_jspi", "const wasmRunnerJspi =", runner) &&
       [
         "js_runner.d.ts",
         "wasm_compiler/wasm_compiler.d.ts",

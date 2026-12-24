@@ -13,6 +13,7 @@ import {
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { coreCopies } from "./core-copies.mts";
 
 export type App = "hono" | "express";
 export type Stage = "pack" | "manifest" | "install" | "import" | "start" | "deploy" | "invoke";
@@ -286,6 +287,9 @@ for (const name of ${JSON.stringify([...tarballs.keys()])}) {
 }`;
   writeFileSync(join(dir, "import-all.mjs"), script);
   await run("import", process.execPath, ["import-all.mjs"], dir, IMPORT_MS, bareEnv());
+  // The maps say which modules must be there; this says that none of the cores is there twice.
+  const copies = coreCopies(join(dir, "node_modules/@restact/runner"));
+  if (copies.length > 0) throw new SmokeError("import", copies.join("\n"));
 }
 
 const free = (port: number) =>

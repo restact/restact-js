@@ -58,10 +58,12 @@ import { ProcessPoolRefusedError, type Refusal, refuse } from "../../process/ref
 import { parseFdList } from "../../process/shell.ts";
 import { classifyStart } from "../../process/start.ts";
 import {
+  isSetprivLink,
   judgeIdState,
   judgeRangeBusy,
   judgeSetprivChain,
   type ScanEntry,
+  type SetprivPath,
   setprivProbeArgv,
 } from "../../process/uid.ts";
 import type { CodecBreach } from "../../process/wire.ts";
@@ -90,6 +92,7 @@ import {
   readUidStatics,
   reapUid,
   type StartHelperOptions,
+  setprivBinaryIo,
   startHelper,
 } from "./uid.ts";
 
@@ -117,8 +120,8 @@ export type ProveIo = Readonly<{
   readBwrapBinary(): ReturnType<typeof readBwrapBinary>;
   probeBubblewrap(prefix: readonly string[]): ReturnType<typeof probeBubblewrap>;
   readUidStatics(range: { uidBase: number; slots: number }): UidStatics;
-  readSetprivBinary(): ReturnType<typeof readSetprivBinary>;
-  readSetprivChain(): ReturnType<typeof readSetprivChain>;
+  readSetprivBinary(path: SetprivPath): ReturnType<typeof readSetprivBinary>;
+  readSetprivChain(path: SetprivPath): ReturnType<typeof readSetprivChain>;
   probeSetpriv(argv: readonly string[]): ReturnType<typeof probeSetpriv>;
   startHelper(o: StartHelperOptions): Promise<Helper | Refusal>;
   // The pids holding an id from lo to hi (both included) in any uid or gid field.
@@ -140,8 +143,8 @@ const REAL_IO: ProveIo = {
   readBwrapBinary: () => readBwrapBinary(),
   probeBubblewrap: (prefix) => probeBubblewrap(prefix),
   readUidStatics: (range) => readUidStatics(range),
-  readSetprivBinary: () => readSetprivBinary(),
-  readSetprivChain: () => readSetprivChain(),
+  readSetprivBinary: (path) => readSetprivBinary(setprivBinaryIo(path)),
+  readSetprivChain: (path) => readSetprivChain(undefined, path),
   probeSetpriv: (argv) => probeSetpriv(argv),
   startHelper: (o) => startHelper(o),
   holders: (lo, hi) => holdersOfIds(lo, hi),
@@ -831,20 +834,25 @@ export async function prove(i: ProofInput): Promise<ContainmentProof> {
     presetInput = { binary, layout: preset.layout, ...(probe === undefined ? {} : { probe }) };
   }
   if (uidPreset !== undefined) {
-    const { range } = uidPreset;
-    const binary = io.readSetprivBinary();
-    // Chain and probe are a read and a run of the file; a binary that is not there to run has neither.
-    const chain =
-      binary.k === "ok" && binary.v === "executable" ? io.readSetprivChain() : undefined;
+    const { range, setpriv } = uidPreset;
+    const binary = io.readSetprivBinary(setpriv);
+    const runnable = binary.k === "ok" && binary.v === "executable";
+    // A binary that is not there to run has no probe, and a chain only where its path is a link to be refused as one.
+    const read =
+      runnable || (binary.k !== "unreadable" && i.launcher.setprivMayBeLink === true)
+        ? io.readSetprivChain(setpriv)
+        : undefined;
+    const chain = runnable || (read?.k === "ok" && isSetprivLink(read.v)) ? read : undefined;
     let probe: NonNullable<StaticInput["preset"]>["probe"];
     // The probe is the first run of setpriv with the host's four capabilities, so it waits for a chain that only root
     // can write.
-    if (chain !== undefined && chain.k === "ok" && judgeSetprivChain(chain.v) === undefined) {
-      probe = await io.probeSetpriv(setprivProbeArgv(range.uidBase + range.slots));
+    if (runnable && chain?.k === "ok" && judgeSetprivChain(chain.v) === undefined) {
+      probe = await io.probeSetpriv(setprivProbeArgv(range.uidBase + range.slots, setpriv));
       if ("ok" in probe) version = probe.version;
     }
     presetInput = {
       k: "uid",
+      setpriv,
       statics: io.readUidStatics(range),
       binary,
       ...(chain === undefined ? {} : { chain }),
@@ -970,6 +978,7 @@ async function proveUid(
     node: i.launcher.node,
     root: i.launcher.root,
     range,
+    setpriv: c.preset.setpriv,
     id: randomBytes(16).toString("hex"),
     replyMs: END_WAIT_MS,
   });

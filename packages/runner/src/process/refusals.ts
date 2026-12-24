@@ -4,6 +4,7 @@
 import { escapeAndCut } from "../stubs.ts";
 import { COST_BASE } from "./cost.ts";
 import { MIB } from "./options.ts";
+import { SETPRIV, SETPRIV_BIN } from "./uid.ts";
 
 export const DOCS_PAGE = "docs/process-executor.md";
 
@@ -138,7 +139,8 @@ type ValuesByCode = {
   "bwrap-layout": { path: Scalar; found: Scalar };
   "uid-capabilities": { uid: Scalar; missing: Scalar; capEff: Scalar; capAmb: Scalar };
   "setpriv-absent": { path: Scalar; found: Scalar };
-  "setpriv-writable": { path: Scalar; kind: Scalar; owner: Scalar; mode: Scalar };
+  // program is there only where the preset runs SETPRIV_BIN.
+  "setpriv-writable": { path: Scalar; kind: Scalar; owner: Scalar; mode: Scalar; program?: Scalar };
   "setpriv-options": { status: Scalar; version: Scalar };
   "uid-range": { id: Scalar; place: Scalar };
   "uid-proc-hidden": { option: Scalar };
@@ -226,6 +228,12 @@ function show(x: Scalar): string {
 }
 function val<V extends object>(v: V, key: keyof V & string): string {
   return show(scalar(v, key));
+}
+// One of the two constants, so no value of a refusal puts another program into a text.
+function setprivProgram(v: object): string {
+  return Object.hasOwn(v, "program") && scalar(v, "program") === SETPRIV_BIN
+    ? SETPRIV_BIN
+    : SETPRIV;
 }
 function yes<V extends object>(v: V, key: keyof V & string): boolean {
   const x = scalar(v, key);
@@ -486,28 +494,51 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
   },
   "setpriv-absent": {
     cause: (v) =>
-      "the uid preset needs the file " + val(v, "path") + ", which is " + val(v, "found"),
+      "the uid preset needs /usr/bin/setpriv, or /bin/setpriv where that does not exist, and " +
+      val(v, "path") +
+      " is " +
+      val(v, "found"),
     fix: () =>
-      "install util-linux's setpriv so that /usr/bin/setpriv exists, or use the bubblewrap preset",
+      "install util-linux's setpriv so that /usr/bin/setpriv or /bin/setpriv exists (on Alpine, `apk add setpriv`), or use the bubblewrap preset",
     optOut: "launcher",
   },
   "setpriv-writable": {
-    cause: (v) =>
-      (scalar(v, "kind") === "link"
-        ? "the path " + val(v, "path") + " is a symbolic link"
-        : "the path " +
-          val(v, "path") +
-          " is owned by uid " +
-          val(v, "owner") +
-          " and has mode " +
-          val(v, "mode")) +
-      ", and the uid preset wants /usr/bin/setpriv and each directory above it " +
-      (scalar(v, "kind") === "link"
-        ? "to be no link, owned by root, with no group or other write bit"
-        : "owned by root with no group or other write bit") +
-      ": the host runs /usr/bin/setpriv with CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP for every slot start and for the helper",
-    fix: () =>
-      "make /usr/bin/setpriv, /usr/bin, /usr and / owned by root and closed to group and others, with no symbolic link among them, as a distribution installs them, or use the bubblewrap preset",
+    cause: (v) => {
+      const program = setprivProgram(v);
+      const link = scalar(v, "kind") === "link";
+      return (
+        (link
+          ? "the path " + val(v, "path") + " is a symbolic link"
+          : "the path " +
+            val(v, "path") +
+            " is owned by uid " +
+            val(v, "owner") +
+            " and has mode " +
+            val(v, "mode")) +
+        ", and the uid preset wants " +
+        program +
+        " and each directory above it " +
+        (link
+          ? "to be no link, owned by root, with no group or other write bit"
+          : "owned by root with no group or other write bit") +
+        ": the host runs " +
+        program +
+        " with CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP for every slot start and for the helper"
+      );
+    },
+    fix: (v) => {
+      const usr = setprivProgram(v) === SETPRIV;
+      return (
+        "make " +
+        (usr ? SETPRIV + ", /usr/bin, /usr" : SETPRIV_BIN + ", /bin") +
+        " and / owned by root and closed to group and others, with no symbolic link among them" +
+        // Stock Alpine has a link at /bin/setpriv, so that path gets the package that replaces it.
+        (usr
+          ? ", as a distribution installs them"
+          : " (on Alpine, `apk add setpriv` installs util-linux's file there)") +
+        ", or use the bubblewrap preset"
+      );
+    },
     optOut: "launcher",
   },
   "setpriv-options": {
@@ -682,7 +713,7 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
     fix: (v) =>
       scalar(v, "uid") === "unreadable" || scalar(v, "gid") === "unreadable"
         ? "check that no security module or seccomp profile denies a slot its own /proc/self/status, and report this text if none does"
-        : "remove the account that an account source (LDAP, sssd, systemd's userdb, a compat line) names by that decimal, or set a uidBase whose maxProcesses + 1 ids no source names as a user or a group, since setpriv looks --reuid and --regid up as names before numbers; check also that /usr/bin/setpriv is util-linux's and that no wrapper or security module changes a process's ids",
+        : "remove the account that an account source (LDAP, sssd, systemd's userdb, a compat line) names by that decimal, or set a uidBase whose maxProcesses + 1 ids no source names as a user or a group, since setpriv looks --reuid and --regid up as names before numbers; check also that setpriv is util-linux's and that no wrapper or security module changes a process's ids",
     optOut: "launcher",
   },
   "reach-self-signal": {
@@ -1035,7 +1066,7 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       val(v, "want") +
       " is wanted",
     fix: () =>
-      "check that /usr/bin/setpriv is util-linux's and that no security module, seccomp profile or wrapper changes a process's ids or capabilities, and report this text if both hold",
+      "check that setpriv is util-linux's and that no security module, seccomp profile or wrapper changes a process's ids or capabilities, and report this text if both hold",
     optOut: "launcher",
   },
   "proof-end": {

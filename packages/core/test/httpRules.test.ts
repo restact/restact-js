@@ -187,6 +187,16 @@ describe("Location (H§http-location, l.491-547)", () => {
     refused(checkLocation("https://partner.example/a?b c", o));
     refused(checkLocation("https://partner.example/a#b[", o));
     refused(checkLocation("https:partner.example/cb", o));
+    // No path: the text starts at the query or the fragment, also when a "/" comes later in it.
+    for (const v of ['?a="b', "#a[b", '?a="b/c', "#a[b/c", "?a=%zz"]) {
+      refused(checkLocation(`https://partner.example${v}`, o), v);
+    }
+    for (const v of ["?a=b/c", "#a/b", "?a=b#c?d", "?", "#"]) {
+      assert.equal(
+        ok(checkLocation(`https://partner.example${v}`, o)),
+        `https://partner.example/${v}`,
+      );
+    }
     assert.equal(
       ok(checkLocation("HTTPS://PARTNER.example:443/a/./cb", o)),
       "https://partner.example/a/cb",

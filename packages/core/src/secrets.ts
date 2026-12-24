@@ -79,8 +79,11 @@ export function checkSecrets(raw: unknown, maxPathBytes: number): Secrets {
     mounts: patterns.map((p) => p.join("/")),
     isMount(path) {
       const segs = path.replace(/^\//, "").split("/");
+      // The root path splits into one empty segment, which names no object, so {id} never matches an empty one.
       return patterns.some(
-        (p) => p.length === segs.length && p.every((s, i) => s === "{id}" || s === segs[i]),
+        (p) =>
+          p.length === segs.length &&
+          p.every((s, i) => (s === "{id}" ? segs[i] !== "" : s === segs[i])),
       );
     },
   };

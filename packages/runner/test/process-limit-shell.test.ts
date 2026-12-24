@@ -2239,7 +2239,7 @@ for (const sh of SHELLS) {
   );
 }
 
-// ---- #409: bash takes BASHOPTS from a wrapper's environment before the script's first line -----------------------------
+// ---- #409: bash takes options and FUNCNEST from a wrapper's environment before the script's first line -----------------
 
 const BASH = ["/usr/bin/bash", "--posix"];
 const BASH_OPTS = {
@@ -2247,16 +2247,20 @@ const BASH_OPTS = {
   skip: LINUX || (existsSync("/usr/bin/bash") ? false : "no /usr/bin/bash"),
 };
 
-// The reach test's lines from a clean environment and from one that carries the option.
-async function withBashopt(option: string, input: ShellInput, text = script()) {
-  const probe = spawnSync("/usr/bin/bash", ["--posix", "-c", "shopt -q " + option], {
-    env: { BASHOPTS: option },
-    timeout: 5_000,
-  });
-  assert.equal(probe.status, 0, "the premise: this bash takes the option from its environment");
+// The reach test's lines from a clean environment and from env. premise is a command that succeeds only under env.
+async function withEnv(
+  env: Record<string, string>,
+  premise: string,
+  input: ShellInput,
+  text = script(),
+) {
+  const probe = (e: Record<string, string>) =>
+    spawnSync("/usr/bin/bash", ["--posix", "-c", premise], { env: e, timeout: 5_000 }).status;
+  assert.equal(probe(env), 0, "the premise: this bash takes the setting from its environment");
+  assert.notEqual(probe({}), 0, "the premise: a clean environment does not have it");
   const argv = argvWith(BASH, [], text, input);
   const clean = await run(argv);
-  const under = await run(argv, { env: { BASHOPTS: option } });
+  const under = await run(argv, { env });
   for (const r of [clean, under]) {
     assert.equal(r.timedOut, false);
     assert.equal(r.code, 3, r.stderr);
@@ -2273,7 +2277,12 @@ test(
     mkdirSync(other);
     writeFileSync(join(other, "child.js"), "// fake\n", { mode: 0o644 });
     const input = reachInput(t, { packageFiles: [...t.files, join(other, "child.js")] });
-    const { clean, under } = await withBashopt("nocasematch", input);
+    const { clean, under } = await withEnv(
+      // The function would stand in for the shopt that turns the option off.
+      { BASHOPTS: "nocasematch", "BASH_FUNC_shopt%%": "() { return 0; }" },
+      "command shopt -q nocasematch",
+      input,
+    );
     for (const d of [join(t.root, "dist"), other]) {
       assert.ok(clean.includes("restact-limit/1 refuse path-writable path=" + d), clean.join("\n"));
     }
@@ -2291,9 +2300,24 @@ test(
     const from = "for sr in /run/secrets /var/run/secrets; do";
     assert.equal(script().split(from).length, 2, "the line that names the roots");
     const text = script().replace(from, () => 'for sr in "' + secrets + '"; do');
-    const { clean, under } = await withBashopt("failglob", reachInput(makeTree()), text);
+    const { clean, under } = await withEnv(
+      { BASHOPTS: "failglob" },
+      "shopt -q failglob",
+      reachInput(makeTree()),
+      text,
+    );
     const line = "restact-limit/1 refuse secret-readable path=" + join(secrets, "token");
     assert.ok(clean.includes(line), clean.join("\n"));
     assert.deepEqual(under, clean);
   },
 );
+
+test("#409 an inherited FUNCNEST does not end the reach test early", BASH_OPTS, async () => {
+  const { clean, under } = await withEnv(
+    { FUNCNEST: "1" },
+    '[ "${FUNCNEST-}" = 1 ]',
+    reachInput(makeTree()),
+  );
+  assert.ok(clean.length > 1, "the premise: the reach test refuses here");
+  assert.deepEqual(under, clean);
+});

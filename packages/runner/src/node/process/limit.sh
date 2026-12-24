@@ -17,11 +17,12 @@ set -f -u +e +x +v +C
 NL='
 '
 PATH=/usr/bin:/bin
-# bash turns on the options that BASHOPTS names in its environment. nocasematch would list one of two directories whose
-# names differ in case only, and failglob would skip a whole loop when one of its patterns matches nothing. Other shells
-# have no shopt.
+# bash takes options from BASHOPTS and a function depth from FUNCNEST. nocasematch would list one of two directories whose
+# names differ in case only, failglob would skip a loop when one of its patterns matches nothing, and a low FUNCNEST
+# makes bash 5.2 skip the whole reach test and go on. Other shells have no shopt.
 # shellcheck disable=SC3044
 shopt -u failglob nocasematch 2>&- || :
+unset FUNCNEST
 TAB=$(printf '\t')
 IFS=" $TAB$NL"
 

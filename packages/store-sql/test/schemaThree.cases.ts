@@ -1,6 +1,8 @@
-// Schema 3 of the SQL stores: two (ns, owner) indexes for the per-owner caps and nothing else (#166, ADR 0033 sections 1
-// and 9). One set of cells, run against each backend through a small environment.
+// Schema 3 of the SQL stores: two (ns, owner) indexes for the per-owner caps (#166, ADR 0033 sections 1 and 9), and the
+// ledger's total-cap index, which has no step of its own (#373). One set of cells, run against each backend through a
+// small environment.
 import assert from "node:assert/strict";
+import type { RequestLedger } from "@restact/core";
 import { type Dialect, schema } from "../src/index.ts";
 import { MSG } from "./helpers.ts";
 
@@ -8,6 +10,7 @@ type Row = Record<string, unknown>;
 type Stores = {
   objects: { getObject(p: string): unknown; putObject?(p: string, r: object, v: null): unknown };
   verbs: { list(): unknown; put?(r: object, v: null): unknown };
+  ledger: RequestLedger;
 };
 export type SchemaEnv = {
   dialect: Dialect;
@@ -108,6 +111,14 @@ export function pgPlan(
         "SELECT '', 'n', 'v/' || g, 'u' || (g % 2000), NULL, '{}', 'javascript', '\\x00'::bytea, '{}', 'v', 0, 0 FROM generate_series(1, 20000) g",
       [],
     );
+    // Mostly expired, as a table is between sweeps.
+    await query(
+      `INSERT INTO ${p}ledger (ns, kind, scope, owner, holder, state, lease_until, retain_until, bytes) ` +
+        "SELECT '', 'idempotency', 's' || g, 'u' || (g % 2000), 'h', 'done', 0, CASE WHEN g <= 200 THEN 2000 ELSE 1 END, 10 " +
+        "FROM generate_series(1, 20000) g",
+      [],
+    );
+    await query(`ANALYZE ${p}ledger`, []);
     await query(`ANALYZE ${p}objects`, []);
     await query(`ANALYZE ${p}verbs`, []);
     const seen: { sql: string; params: readonly unknown[] }[] = [];
@@ -262,7 +273,62 @@ export function schemaThreeCases(it: Cell, env: SchemaEnv) {
     assert.equal((await meta(p)).schema, 3, "the last statement raises it");
   });
 
+  const retainIndexes = async (p: string) =>
+    (await env.indexes(`${p}ledger`)).filter((c) => c.join() === "ns,kind,retain_until").length;
+
+  it("the ledger's (ns, kind, retain_until) index comes with a fresh install and with the schema run again on older tables, and changes no number", async () => {
+    const fresh = await env.fresh();
+    await install(fresh);
+    assert.equal(await retainIndexes(fresh), 1, "a fresh install");
+    // Tables of schema 3 from before the index existed.
+    const p = await env.fresh();
+    await install(p);
+    await env.exec(`DROP INDEX ${p}ledger_retain`);
+    assert.equal(await retainIndexes(p), 0);
+    await install(p);
+    assert.equal(await retainIndexes(p), 1, "the schema run again");
+    assert.deepEqual(await meta(p), { schema: 3, compat: 1 });
+  });
+
   const planIt = env.plan === undefined ? undefined : it;
+  planIt?.(
+    "a claim and an accept read the total caps through the (ns, kind, retain_until) index, and a claim the owner caps through the owner index",
+    async () => {
+      const p = await env.fresh();
+      await install(p);
+      const plan = await (env.plan as NonNullable<SchemaEnv["plan"]>)(p);
+      const caps = { ownerCount: 10, ownerBytes: 1000, totalCount: 1000, totalBytes: 100_000 };
+      const claimed = await plan.stores.ledger.claim({
+        kind: "idempotency",
+        scope: "one",
+        owner: "u1",
+        holder: "h",
+        now: 1000,
+        leaseUntil: 1500,
+        retainUntil: 2000,
+        reserveBytes: 10,
+        caps,
+      });
+      assert.equal(claimed.state, "claimed");
+      const result = { status: 200, headers: [], body: new Uint8Array(1) };
+      const ledger = plan.stores.ledger;
+      const kept = await ledger.accept("idempotency", "one", "h", 1000, 2000, caps, result);
+      assert.equal(kept, true);
+      // The index names in the plan of the one statement that starts so, one per cap subquery.
+      const used = async (start: string) => {
+        const mine = plan.sent().filter((s) => s.sql.startsWith(`${start} ${p}ledger `));
+        assert.equal(mine.length, 1, `one ${start}`);
+        const { sql, params } = mine[0] as { sql: string; params: unknown[] };
+        const text = await plan.explain(sql, params);
+        const n = (index: string) => text.split(p + index).length - 1;
+        return { retain: n("ledger_retain"), owner: n("ledger_owner"), text };
+      };
+      const claim = await used("INSERT INTO");
+      assert.deepEqual([claim.retain, claim.owner], [2, 2], claim.text);
+      const accept = await used("UPDATE");
+      assert.equal(accept.retain, 1, accept.text);
+    },
+  );
   planIt?.(
     "the usage statements read through the owner indexes, not a scan of the table",
     async () => {

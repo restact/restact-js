@@ -1099,7 +1099,9 @@ export function sqlStore(
         ];
         const fp = c.fingerprint ?? null;
         // Each kind counts only its own rows (ADR 0029 section 1).
-        const mine = `ns = ? AND kind = ? AND owner = ? AND ${alive("")}`;
+        // The cast keeps SQLite on the owner index here: with a bare `kind` it reads the whole kind through
+        // ledger_retain. Postgres drops the cast and picks an index by its statistics.
+        const mine = `ns = ? AND CAST(kind AS TEXT) = ? AND owner = ? AND ${alive("")}`;
         const all_ = `ns = ? AND kind = ? AND ${alive("")}`;
         // A claim that reserves no bytes is decided by the counts alone: the byte sums scan every live row of the owner
         // or the kind (ADR 0029 section 1).

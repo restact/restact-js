@@ -31,7 +31,7 @@ const env: SchemaEnv = {
     const rec = recorder(db, "async");
     return {
       stores: sqlStore(rec.driver, sqliteDialect, { prefix }) as never,
-      sent: () => rec.reads,
+      sent: () => rec.calls,
       explain: async (sql, params) =>
         (
           db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...(params as never[])) as {

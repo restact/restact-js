@@ -326,8 +326,8 @@ jobs:
     if: ${{ !cancelled() && needs.classify.outputs.docs_only != 'true' }}
     # Pinned as in the ci job: the K tests depend on the image's setpriv, uid_map and subordinate id files.
     runs-on: ubuntu-26.04
-    # Stops a hang once the job runs. The setup step and the nine test steps have their own timeouts below (5, then 18,
-    # 8, 18, 18, 8, 8, 8, 8 and 10 minutes, 109 in all), and the rest is install.
+    # Stops a hang once the job runs. The setup step and the ten test steps have their own timeouts below (5, then 18,
+    # 8, 18, 18, 8, 8, 8, 8, 13 and 10 minutes, 122 in all). If nearly all of them hang, this limit ends the job first.
     timeout-minutes: 120
     env:
       T: "--test --test-concurrency=1 --test-reporter=tap"

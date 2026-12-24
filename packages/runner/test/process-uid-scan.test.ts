@@ -288,6 +288,18 @@ describe("883 the proof's scan of the range reads a holder's status again", () =
     assert.equal(s.reads(), 2);
   });
 
+  // pid 0 stands for a /proc that could not be listed. It has no status to read, which must not read as a gone process.
+  test("a /proc that could not be listed is busy, as ids unreadable", PURE, async () => {
+    const d = await driveProve({
+      holders: ({ lo, hi, n }) => (lo === PROOF_BASE && hi === PROOF_TOP && n === 1 ? [0] : []),
+      status: () => {
+        throw failure("ENOENT");
+      },
+    });
+    assert.deepEqual(busyRefusals(d.err), [busy("unreadable", "0")]);
+    assert.equal(d.calls.length, 0, "no canary was started");
+  });
+
   for (const code of ["EACCES", "EIO"]) {
     test(code + " at every read is busy with ids unreadable, after 3 reads", PURE, async () => {
       const s = statusOver([failure(code)]);

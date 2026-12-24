@@ -92,8 +92,10 @@ import {
   readUidStatics,
   reapUid,
   type StartHelperOptions,
+  scanEntry,
   setprivBinaryIo,
   startHelper,
+  UNLISTED,
 } from "./uid.ts";
 
 export type LiveCanary = Readonly<{ spawned: Spawned; started: Started }>;
@@ -928,9 +930,13 @@ const helperExit = (x: { code: number | null; signal: string | null }): string =
 const slotsOf = (range: { slots: number }): Set<number> =>
   new Set(Array.from({ length: range.slots }, (_, n) => n));
 
+// pid 0 is a /proc that could not be listed. Undefined: the process is gone.
+const holderEntry = (io: ProveIo, pid: number): ScanEntry | undefined =>
+  pid === 0 ? UNLISTED : scanEntry(pid, () => io.status(pid));
+
 // Step 2: no process but the proof's own helper may hold an id of the range, and the helper only the spare. Any other
 // holder is another pool's or a process a past end left behind. Each holder's ids are read through the io: a process
-// that is gone is no holder, any other failed read is one.
+// that is gone is no holder, one whose status cannot be read is a holder of no known id.
 function scanRange(
   io: ProveIo,
   helper: Helper,
@@ -938,20 +944,8 @@ function scanRange(
 ): Refusal | undefined {
   const lo = range.uidBase;
   const hi = range.uidBase + range.slots;
-  const entries: ScanEntry[] = [];
-  for (const pid of io.holders(lo, hi)) {
-    try {
-      const s = io.status(pid);
-      entries.push(
-        s === undefined ? { pid, unreadable: "malformed" } : { pid, uid: s.uid, gid: s.gid },
-      );
-    } catch (e) {
-      if (!vanished(e)) entries.push({ pid, unreadable: errnoOf(e) ?? "EIO" });
-    }
-  }
-  if (entries.length === 0) return undefined;
   return judgeRangeBusy(
-    entries,
+    io.holders(lo, hi).flatMap((pid) => holderEntry(io, pid) ?? []),
     Array.from({ length: range.slots + 1 }, (_, n) => lo + n),
     helper.pid,
   );
@@ -1173,10 +1167,13 @@ async function steps(
       throw new Error("restact: internal error: no free slot for a canary");
     }
     const id = u.preset.range.uidBase + slot;
-    const held = io.holders(id, id);
-    if (held.length > 0) {
-      throw refuse([{ code: "uid-range-busy", values: { ids: String(id), pids: held.join(",") } }]);
-    }
+    // The scan's verdict stands, so a holder gone by now still refuses; the status says only which holders are unreadable.
+    const entries = io.holders(id, id).map((pid): ScanEntry => {
+      const e = holderEntry(io, pid);
+      return e !== undefined && "unreadable" in e ? e : { pid, uid: [id], gid: [] };
+    });
+    const busy = judgeRangeBusy(entries, [id]);
+    if (busy !== undefined) throw refuse([busy]);
     u.free.delete(slot);
     return slot;
   };

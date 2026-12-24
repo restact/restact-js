@@ -17,6 +17,7 @@ const CODES = [
   "cgroup-pids",
   "cgroup-oom-group",
   "bwrap-absent",
+  "bwrap-setuid",
   "bwrap-options",
   "bwrap-layout",
   "uid-capabilities",
@@ -132,6 +133,7 @@ type ValuesByCode = {
     fitMemoryLimitBytes?: Scalar;
   };
   "bwrap-absent": { path: Scalar; found: Scalar };
+  "bwrap-setuid": { path: Scalar; mode: Scalar };
   "bwrap-options": { status: Scalar; version: Scalar };
   "bwrap-layout": { path: Scalar; found: Scalar };
   "uid-capabilities": { uid: Scalar; missing: Scalar; capEff: Scalar; capAmb: Scalar };
@@ -434,6 +436,17 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       "the bubblewrap preset needs the file " + val(v, "path") + ", which is " + val(v, "found"),
     fix: () =>
       "install bubblewrap 0.8.0 or later so that /usr/bin/bwrap exists, or use the uid preset",
+    optOut: "launcher",
+  },
+  "bwrap-setuid": {
+    cause: (v) =>
+      "the file " +
+      val(v, "path") +
+      " is set-uid, with mode " +
+      val(v, "mode") +
+      ", and the bubblewrap preset refuses to start a set-uid program",
+    fix: () =>
+      "use the uid preset, or, where the kernel allows user namespaces, put an unprivileged bubblewrap 0.8.0 or later, with no set-uid bit, at /usr/bin/bwrap (on one that is already 0.8.0 or later, `chmod u-s /usr/bin/bwrap` clears the bit)",
     optOut: "launcher",
   },
   "bwrap-options": {
@@ -1115,6 +1128,7 @@ const NO_WRAPPER: readonly RefusalCode[] = [
   "task-limit",
   "host-pid-one",
   "bwrap-absent",
+  "bwrap-setuid",
   "bwrap-options",
   "bwrap-layout",
   "bwrap-userns",

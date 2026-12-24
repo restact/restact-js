@@ -992,3 +992,92 @@ describe("mcp tools: call_function is read-only", () => {
     assert.deepEqual(await members(r), { n: "0" });
   });
 });
+
+describe("mcp tools: what a call keeps of its message", () => {
+  const send = async (r: Rig, body: string) => {
+    const res = await r.core.fetch(
+      new Request(`http://localhost${MCP}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-as": "alice" },
+        body,
+      }),
+      {},
+      null,
+    );
+    return (await res.json()) as Rpc & { id?: unknown };
+  };
+  const msg = (id: unknown, params: string) =>
+    `{"jsonrpc":"2.0","id":${JSON.stringify(id)},"method":"tools/call","params":${params}}`;
+  const action = (rest = "") => `{"name":"call_action","arguments":{"route":"a:v"${rest}}}`;
+
+  for (const id of ["req-é", "", 0, 7, -1.5]) {
+    it(`echoes the id ${JSON.stringify(id)} on a result and on a JSON-RPC error`, async () => {
+      const r = mk();
+      await put(r, "a:v");
+      const ok = await send(r, msg(id, action()));
+      assert.ok(ok.result && !ok.result.isError);
+      assert.equal(ok.id, id);
+      const unknown = await send(r, msg(id, '{"name":"nope"}'));
+      assert.equal(unknown.error?.code, -32602);
+      assert.equal(unknown.id, id);
+    });
+  }
+
+  for (const [name, rest, want] of [
+    ["an absent input is no bytes", "", ""],
+    ["an empty input is {}", ',"input":{}', "{}"],
+    ["a null member stays null", ',"input":{"a":null}', '{"a":null}'],
+    [
+      "the input is the parsed value encoded again, not a slice of the body",
+      ',"input": { "b": 1.0, "a": -0, "s": "é\\/", "n": [ {} ] }',
+      '{"b":1,"a":0,"s":"é/","n":[{}]}',
+    ],
+  ] as const) {
+    it(`what the verb receives: ${name}`, async () => {
+      const r = mk();
+      await put(r, "a:v");
+      const out = await send(r, msg(1, action(rest)));
+      assert.ok(out.result && !out.result.isError, JSON.stringify(out));
+      assert.equal(r.stub.calls.length, 1);
+      assert.equal(new TextDecoder().decode(r.stub.calls[0]?.input), want);
+    });
+  }
+
+  // `input` is an object by the tool's schema, so a null is refused and never sent on as the text `null`.
+  it("a null input is a 400 invalid-input tool error and runs nothing", async () => {
+    const r = mk();
+    await put(r, "a:v");
+    const body = problemOf(await tool(r, "call_action", { route: "a:v", input: null }));
+    assert.equal(body.status, 400);
+    assert.equal(r.stub.calls.length, 0);
+  });
+
+  it("an unknown tool is refused before its arguments are read", async () => {
+    const out = await rpc(mk(), "tools/call", {
+      name: "nope",
+      arguments: { route: "a/./b:v", input: [1] },
+    });
+    assert.deepEqual(out.error, { code: -32602, message: "Unknown tool" });
+  });
+
+  it("the arguments' schema is refused before the route's grammar", async () => {
+    const body = problemOf(await tool(mk(), "call_action", { route: "a:v/b:w", input: [1] }));
+    assert.equal(body.status, 400, "not the 501 of a second verb");
+  });
+
+  // The input's own size cap is met where HTTP meets it: after the route's grammar and the verb's lookup.
+  it("an input over the runner's cap is refused after the route is", async () => {
+    const r = rig({ mcp: { maxRequestBytes: 14 * 1024 * 1024 } });
+    await put(r, "a:v");
+    const input = { s: "x".repeat(12 * 1024 * 1024) };
+    for (const [route, status] of [
+      ["a:v/b:w", 501],
+      ["a:nope", 404],
+      ["a:v", 413],
+    ] as const) {
+      const body = problemOf(await tool(r, "call_action", { route, input }));
+      assert.equal(body.status, status, route);
+    }
+    assert.equal(r.stub.calls.length, 0);
+  });
+});

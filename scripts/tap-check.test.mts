@@ -94,10 +94,11 @@ test("called through a symbolic link it still checks", () => {
   }
 });
 
-// The A4 line's tests skip or vanish silently when its pattern or its files are wrong, so each is required by name.
+// These lines' tests skip or vanish silently when a pattern or a file is wrong, so each is required by name.
 for (const [line, names] of [
   ["A4-24.04", ["7g.K01", "7h.K01", "8.K01", "8.K02", "8.K03", "8.K04"]],
   ["A4-26.04", ["7g.K01", "7h.K01", "8.K01", "8.K02", "8.K03", "8.K04", "8.H02"]],
+  ["A8", ["7h.K01", "8.K02"]],
 ] as const) {
   test(`${line} fails without a pass of each test it is there to run`, () => {
     const results = names.map((name) => ok(`${name} a test`));
@@ -110,3 +111,11 @@ for (const [line, names] of [
     }
   });
 }
+
+test("A8 is one run, and no test of it may skip", () => {
+  const results = [ok("7h.K01 a test"), ok("8.K02 a test")];
+  const all = check(run(results), "A8");
+  assert.equal(all.status, 0, all.stderr);
+  fails(/does not list: z/, run([...results, ok("z", " # SKIP why")]), "A8");
+  fails(/expected 1 run/, run([...results, "# fail 0"]), "A8");
+});

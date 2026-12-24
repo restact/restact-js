@@ -486,3 +486,7 @@ The D1 row limit (#369). D1 refuses a row over 2,000,000 bytes, and a done entry
 - The owner is the caller's subject, which has no length cap. On D1 a subject longer than about 120 KiB can make its
   own results too large to store, which holds that caller's key until the lease ends; no other caller is affected.
 - `requestLedgerContract` checks that a ledger which sets `maxResultBytes` stores a result of that size.
+
+## Amendment, 2026-12-23 (#826)
+
+Section 4: a plain action whose answer a site check refuses, or where the check fails or is late, releases its claim, and a replay is not judged ([ADR 0049](0049-site-checks.md) section 13).

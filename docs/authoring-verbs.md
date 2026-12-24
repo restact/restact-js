@@ -407,10 +407,14 @@ That text is sent to whoever called the verb, so put nothing in it that the call
 
 A site can also refuse what your verb answers or raises, by a rule it registers on its own server
 ([site checks](../packages/core/README.md#site-checks)). The caller then gets `422` `result-refused`, with a `detail` that
-names neither the rule nor the value. The call's buffered writes are dropped, as for a throw. Writes that already went to
-the store, to other paths or through `setAtIf`, stay. For an HTTP verb all writes are dropped and none of your response
-header fields is sent. A script that returns plain text must be deployed with `produces=text/plain`. The default type is
-JSON, and a checked address refuses an answer that is not JSON.
+names neither the rule nor the value. The call's buffered writes are dropped, as for a throw. Writes to other paths,
+every `setAtIf` and what a composed action wrote stay, and the answer does not say so. A retry runs your verb again, with
+the same `Idempotency-Key` too, so make those writes safe to repeat. For an HTTP verb all writes are dropped and none of
+your response header fields is sent.
+
+An action that returns nothing is judged too, and a site's rule may refuse an answer that has no value. A script that
+returns plain text must be deployed with `produces=text/plain`. The default type is JSON, and a checked address refuses
+text that is not JSON.
 
 ### Telling host errors apart
 

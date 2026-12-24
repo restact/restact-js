@@ -59,7 +59,7 @@ describe("siteChecks: construction refusals (ADR 0049 section 1)", () => {
 
   it("O2: no hook, two hooks, or a hook that is not a function", () => {
     refused({ under: "club", skip: SKIP }, [/check|prepare|hook/]);
-    // no skip: a refusal for a missing kind names check alone, so both hooks or "hook" must be named
+    // both hooks or "hook" must be named, since "check" alone would not say what is wrong
     refused({ route: PICK, check: yes, prepare: nothing }, [/hook|check.*prepare|prepare.*check/i]);
     refused({ under: "club", check: true, skip: SKIP }, [/check/]);
     refused({ route: PICK, prepare: {} }, [/prepare/]);
@@ -162,26 +162,19 @@ describe("siteChecks: construction refusals (ADR 0049 section 1)", () => {
     rig({ siteChecks: [{ route: "club:get", prepare: nothing }] });
   });
 
-  describe("O9 (C1): skip must name every kind the scope can cover", () => {
-    const cases: [string, object, string[], boolean][] = [
-      ["under /", { under: "/" }, ["actions"], false],
-      ["under / with httpVerbs", { under: "/" }, ["actions"], true],
-      ["a route", { route: "x:pick" }, ["actions"], false],
-      ["a route with httpVerbs", { route: "x:pick" }, ["actions"], true],
-      ["a :get route", { route: "x:get" }, ["actions"], false],
+  describe("O9 (C1): no kind the server serves has to be named in skip", () => {
+    const cases: [string, object, boolean][] = [
+      ["under /", { under: "/" }, false],
+      ["under / with httpVerbs", { under: "/" }, true],
+      ["a route", { route: "x:pick" }, false],
+      ["a route with httpVerbs", { route: "x:pick" }, true],
+      ["a :get route", { route: "x:get" }, false],
     ];
-    for (const [label, scope, needed, http] of cases) {
-      it(`${label}: refused one name short, naming the missing kind`, () => {
-        for (const missing of needed) {
-          const skip = needed.filter((k) => k !== missing);
-          refused({ ...scope, check: yes, skip }, [new RegExp(missing)], http);
-        }
-        refused({ ...scope, check: yes }, [/skip|objects|actions|responses/], http);
-      });
-
-      it(`${label}: the full list starts, extra names included`, () => {
-        for (const skip of [needed, [...needed, "objects", "responses", "listings", "events"]]) {
-          const siteChecks = [{ ...scope, check: yes, skip }];
+    const KINDS = ["errors", "objects", "listings", "responses", "actions", "events"];
+    for (const [label, scope, http] of cases) {
+      it(`${label}: starts without skip, with an empty one and with every name`, () => {
+        for (const skip of [undefined, [], KINDS]) {
+          const siteChecks = [{ ...scope, check: yes, ...(skip ? { skip } : {}) }];
           if (http) composeRig({ siteChecks, httpVerbs: {} });
           else rig({ siteChecks });
         }

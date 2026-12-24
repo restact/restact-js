@@ -1074,15 +1074,14 @@ async function frameBody(
       late: () => treeTimeout(ctx),
     };
   };
-  // An HTTP verb's answer is a response, whatever the verb's kind. An action's plain output is not judged, and no
-  // check covers it without naming `actions` in `skip`.
+  // An HTTP verb's answer is a response, whatever the verb's kind. A result no hook judges gets no extra time.
   const judged = (output: Uint8Array, end: number, h?: HttpOutcome) => {
-    if (!covered || (h ? hooksFor(covered, "response").length === 0 : declaredKind === "action"))
-      return undefined;
+    const plainKind = declaredKind === "action" ? ("action" as const) : ("function" as const);
+    if (!covered || hooksFor(covered, h ? "response" : plainKind).length === 0) return undefined;
     const sent = outputHeaders(h?.contentType ?? contentTypeOf(rec));
     const kind = h
       ? { kind: "response" as const, status: h.status, headers: verbHeaders(h, sent) }
-      : { kind: "function" as const };
+      : { kind: plainKind };
     const mediaType = sent["content-type"] as string;
     return judge(covered, { ...judging(end), ...kind, mediaType, output }, prepared);
   };

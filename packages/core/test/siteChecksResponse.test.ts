@@ -4,122 +4,39 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { MAX_INPUT } from "../src/invoke.ts";
 import { calls } from "./compose.helpers.ts";
-import { aliceOperator, rig, seed } from "./dataPlane.helpers.ts";
+import { seed } from "./dataPlane.helpers.ts";
 import { answeredAfter, clock, isPending, until } from "./deadline.helpers.ts";
-import { deploy } from "./deploy.helpers.ts";
-import { assertProblem, BASE, outErr, outOk, type StubCall, stubRunner } from "./helpers.ts";
+import { assertProblem, BASE } from "./helpers.ts";
 import { who } from "./invoke.helpers.ts";
 import { recordingLedger } from "./ledgerFakes.ts";
 import { json, text } from "./object.helpers.ts";
 import { backendOf, MOUNTS } from "./secrets.helpers.ts";
 import {
+  type Answer,
   CHECK_FAILED,
+  type Deploy,
+  get,
   hanging,
+  imports,
   lines,
   logged,
   MARKER,
+  type RigOver as Over,
+  post,
+  put,
   RESULT_REFUSED,
+  type Rigged,
   refusedResult,
   type SiteResult,
   SKIP_HTTP,
+  siteRig,
   under,
+  type Verb,
+  watch,
 } from "./siteChecks.helpers.ts";
 import { dep, KEY, putRef } from "./webhook.helpers.ts";
 import { signed } from "./webhookDelivery.helpers.ts";
 
-type Rigged = ReturnType<typeof siteRig>;
-type Answer = {
-  status?: number;
-  type?: string;
-  fields?: [string, string][];
-  body?: string | Uint8Array;
-};
-type Verb = (c: StubCall) => Answer | Promise<Answer>;
-type Over = NonNullable<Parameters<typeof rig>[0]>;
-
-type ResponseImport = {
-  setStatus(n: number): void;
-  setHeader(name: string, value: string): void;
-  setContentType(type: string): void;
-};
-type ObjectImport = {
-  set(name: string, value: unknown): unknown;
-  setAt(path: string, name: string, value: unknown): unknown;
-};
-type Compose = { invoke(route: string, input: Uint8Array, call: { remainingMs: number }): unknown };
-type Imports = { response: ResponseImport; object: ObjectImport; compose: Compose };
-const imports = (c: StubCall) => c.opts.imports as unknown as Imports;
-
-// A core with HTTP verbs whose stub runner looks the verb up by its source, so a test writes it as a function.
-function siteRig(over: Over = {}) {
-  const verbs = new Map<string, Verb>();
-  const runs: string[] = [];
-  const runner = Object.assign(
-    stubRunner(async (c) => {
-      const verb = verbs.get(c.source);
-      if (!verb) return outErr("boom", `no verb ${c.source}`);
-      runs.push(c.source);
-      const a = await verb(c);
-      const res = () => imports(c).response;
-      try {
-        if (a.status !== undefined) res().setStatus(a.status);
-        if (a.type !== undefined) res().setContentType(a.type);
-        for (const [k, v] of a.fields ?? []) res().setHeader(k, v);
-      } catch {
-        // as a verb that catches a refused setter does: the core has recorded it
-      }
-      return outOk(a.body ?? "");
-    }),
-    { preempts: true, asyncImports: true, httpFrames: true },
-  );
-  const r = rig({
-    objectBinding: "implicit",
-    noAnchors: true,
-    operator: aliceOperator,
-    httpVerbs: {},
-    ...over,
-    runner,
-  });
-  return Object.assign(r, { verbs, runs });
-}
-
-type Deploy = { kind?: "action" | "function"; produces?: string; query?: string; http?: boolean };
-async function put(r: Rigged, route: string, verb: Verb | Answer, o: Deploy = {}) {
-  r.verbs.set(route, typeof verb === "function" ? verb : () => verb);
-  const res = await deploy(r, route, {
-    as: "alice",
-    kind: o.kind ?? "action",
-    src: route,
-    query: [
-      o.http === false ? "" : "http=true",
-      `produces=${encodeURIComponent(o.produces ?? "application/json")}`,
-      o.query ?? "",
-    ]
-      .filter(Boolean)
-      .join("&"),
-  });
-  assert.equal(res.status, 201, `deploying ${route}: ${await res.clone().text()}`);
-}
-const post = (r: Rigged, route = "a/b:h", headers: Record<string, string> = {}) =>
-  r.call("POST", `/${route}`, { as: "alice", body: "x", headers });
-const get = (r: Rigged, route = "a/b:h", headers: Record<string, string> = {}) =>
-  r.call("GET", `/${route}`, { as: "alice", headers });
-
-// A check that keeps what it was given, copied, and answers `verdict`.
-function watch(verdict: (r: SiteResult) => unknown = () => true) {
-  const seen: (SiteResult & { headersFrozen: boolean })[] = [];
-  const check = (result: SiteResult) => {
-    seen.push({
-      ...result,
-      strings: result.strings === null ? null : [...result.strings],
-      ...(result.headers ? { headers: { ...result.headers } } : {}),
-      headersFrozen: Object.isFrozen(result.headers),
-      bytes: new Uint8Array(result.bytes),
-    });
-    return verdict(result);
-  };
-  return { check, seen };
-}
 const noMarker = ({ strings }: SiteResult) => !strings?.some((s) => s.includes(MARKER));
 const site = (check: unknown, over: Over = {}) =>
   siteRig({ ...over, siteChecks: [under("a", check)] });

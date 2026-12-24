@@ -204,6 +204,28 @@ export function siteChecksSuite(a: SiteChecksAdapter) {
       });
     }
 
+    it("an action's answer is sent when accepted and refused with the marker", async () => {
+      const s = await boot(undefined, [{ under: "open", check: noBannedWords, skip: ["objects"] }]);
+      const deploy = async (word: string) => {
+        const res = await fetch(
+          `${s.origin}${BASE}/act/modules?verb=${encodeURIComponent("open:act")}&kind=action`,
+          {
+            method: "POST",
+            headers: { "content-type": "application/javascript" },
+            body: JSON.stringify([word]),
+          },
+        );
+        assert.ok(res.status === 200 || res.status === 201, await res.clone().text());
+      };
+      const run = () => s.send("open:act", { method: "POST", body: "x" });
+      await deploy("a heron");
+      const res = await run();
+      assert.equal(res.status, 200, await res.clone().text());
+      assert.equal(await res.text(), '["a heron"]');
+      await deploy(`a ${MARKER}`);
+      await refused(await run());
+    });
+
     it("an accepted object is written and read with its body and tag", async () => {
       const s = await notes();
       const created = await s.save("notes/one", { text: "a heron" });

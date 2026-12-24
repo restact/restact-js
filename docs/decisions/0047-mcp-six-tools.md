@@ -9,6 +9,10 @@ Amended 2026-12-22, for [#696](https://github.com/restact/restact-js/issues/696)
 `seal` verb of a secrets mount. `list_verbs` has no entry for it, and `call_function` and `call_action` answer its route
 `404` `not-found` ([ADR 0030](0030-secrets-mount.md), amendment of 2026-12-22).
 
+Amended 2026-12-23 (Nathan Byrd), for [#847](https://github.com/restact/restact-js/issues/847): on a mount path both tools
+answer a `:seal` route with a `403` `forbidden` tool error, not the `404` of the line above, and `call_function` gives no
+`405` there. Off a mount path the answer is `404` ([ADR 0030](0030-secrets-mount.md), amendment of 2026-12-23).
+
 References: Nathan Byrd's ruling of 2026-12-17 on [restact/restact#305](https://github.com/restact/restact/issues/305)
 and [restact/restact#307](https://github.com/restact/restact/issues/307), Chris Byrd's ruling of 2026-12-21 on the
 argument of `get_operation` ([restact/restact#347](https://github.com/restact/restact/pull/347)), the "Write scope",

@@ -8,9 +8,9 @@ import { composeRig } from "./compose.helpers.ts";
 import { type Rig, rig, seed } from "./dataPlane.helpers.ts";
 import { discovery, listing, routeOf } from "./deploy.helpers.ts";
 import { assertProblem, BASE } from "./helpers.ts";
-import { put, putRaw, who } from "./invoke.helpers.ts";
+import { put, putFn, putRaw, who } from "./invoke.helpers.ts";
 import { recordingLedger } from "./ledgerFakes.ts";
-import { act, type Ctx, enc, post } from "./native.helpers.ts";
+import { act, type Ctx, enc, fn } from "./native.helpers.ts";
 import { implicitRig, objectRig, readOnly } from "./object.helpers.ts";
 import {
   backendOf,
@@ -26,31 +26,46 @@ import { signed } from "./webhookDelivery.helpers.ts";
 
 const secrets = (backend = backendOf()) => ({ mounts: MOUNTS, backend });
 const input = JSON.stringify({ value: VALUE });
+const DETAIL = "seal is called only by its own HTTP request, never by a verb or a tool call";
 
 // A core with a mount and a verb stored under "seal", off it and on it.
-async function planted() {
+async function planted(mounts: string[] = MOUNTS) {
   const b = backendOf();
-  const r = rig({ secrets: secrets(b), mcp: true });
+  const r = rig({ secrets: { mounts, backend: b }, mcp: true });
   for (const route of ["pets/{id}:seal", "vault/{id}:seal"]) {
     await putRaw(r, route, { policy: { execute: ["public"] } });
   }
   await put(r, "pets/rex:v");
   r.stub.calls.length = 0;
+  r.spy.calls.length = 0;
+  r.verbs.calls.length = 0;
   return { r, b };
 }
 
 describe("core.invoke", () => {
-  for (const route of ["pets/fido:seal", "vault/db:seal"]) {
-    it(`${route} is not found, and nothing runs`, async (t) => {
+  // [mounts, route, whether the route is on a mount path]; /modules is never one, whatever the pattern matches.
+  const cases: [string[], string, boolean][] = [
+    [MOUNTS, "vault/db:seal", true],
+    [MOUNTS, "pets/fido:seal", false],
+    [["{id}"], "db:seal", true],
+    [["{id}"], "modules:seal", false],
+  ];
+  for (const [mounts, route, on] of cases) {
+    const want = on
+      ? { ok: false, status: 403, code: "forbidden", detail: DETAIL }
+      : { ok: false, status: 404, code: "not-found" };
+    it(`${route} with mounts ${mounts} is ${want.status}, and nothing is touched`, async (t) => {
       const logs = captureLogs(t);
-      const { r, b } = await planted();
-      const out = await r.core.invoke(route, enc(input), { principal: who("alice") });
-      assert.deepEqual(
-        { ok: out.ok, status: out.ok ? 200 : out.status, code: out.ok ? "" : out.code },
-        { ok: false, status: 404, code: "not-found" },
-      );
+      const { r, b } = await planted(mounts);
+      for (const sub of ["alice", null]) {
+        const out = await r.core.invoke(route, enc(input), { principal: who(sub) });
+        assert.ok(!out.ok, `${sub}: it ran`);
+        const { detail, ...rest } = out;
+        assert.deepEqual(on ? { ...rest, detail } : rest, want, String(sub));
+      }
       assert.equal(r.stub.calls.length, 0);
       assert.deepEqual(b.ops, []);
+      assert.deepEqual([...r.spy.calls, ...r.verbs.calls], []);
       assert.ok(!logs.join("\n").includes(VALUE));
     });
   }
@@ -64,37 +79,53 @@ describe("core.invoke", () => {
 });
 
 describe("a native verb composing a seal route", () => {
-  it("gets not-found, and the stored verb does not run", async () => {
-    const codes: string[] = [];
-    const b = backendOf();
-    const r = composeRig({
-      nativeVerbs: [
-        act(
-          "n:a",
-          async (c: Ctx) => {
-            try {
-              await c.compose("vault/db:seal", enc(input));
-              codes.push("ran");
-            } catch (e) {
-              codes.push((e as { code: string }).code);
-            }
-            return enc("done");
-          },
-          { calls: [{ route: "vault/db:seal", kind: "action" }] },
-        ),
-      ],
-      secrets: secrets(b),
+  // [the parent's kind, the edge's kind, the target, the code it catches]
+  const cases = [
+    [act, "action", "vault/db:seal", "forbidden"],
+    [act, "action", "pets/fido:seal", "not-found"],
+    [act, "function", "vault/db:seal", "forbidden-side-effect"],
+    [fn, "function", "vault/db:seal", "forbidden-side-effect"],
+  ] as const;
+  for (const [parent, edge, target, code] of cases) {
+    it(`${parent === act ? "action" : "function"} parent, ${edge} edge, ${target}: ${code}`, async () => {
+      const caught: { code: string; message: string }[] = [];
+      const b = backendOf();
+      const r = composeRig({
+        nativeVerbs: [
+          parent(
+            "n:a",
+            async (c: Ctx) => {
+              try {
+                await c.compose(target, enc(input));
+              } catch (e) {
+                const { code, message } = e as { code: string; message: string };
+                caught.push({ code, message });
+              }
+              return enc("done");
+            },
+            { calls: [{ route: target, kind: edge }] },
+          ),
+        ],
+        secrets: secrets(b),
+      });
+      await putRaw(r, target, {
+        policy: { execute: ["public"] },
+        src: JSON.stringify([["out", "stored-ran"]]),
+      });
+      const res = await r.call(parent === act ? "POST" : "GET", "/n:a", {
+        as: "alice",
+        ...(parent === act ? { body: "x" } : {}),
+      });
+      assert.equal(res.status, 200, await res.clone().text());
+      assert.deepEqual(
+        caught.map((x) => x.code),
+        [code],
+      );
+      if (code === "forbidden") assert.equal(caught[0]?.message, DETAIL);
+      assert.equal(r.stub.calls.length, 0);
+      assert.deepEqual(b.ops, []);
     });
-    await putRaw(r, "vault/{id}:seal", {
-      policy: { execute: ["public"] },
-      src: JSON.stringify([["out", "stored-ran"]]),
-    });
-    const res = await post(r, "n:a");
-    assert.equal(res.status, 200, await res.clone().text());
-    assert.deepEqual(codes, ["not-found"]);
-    assert.equal(r.stub.calls.length, 0);
-    assert.deepEqual(b.ops, []);
-  });
+  }
 });
 
 describe("shape", () => {
@@ -127,18 +158,29 @@ describe("accessors", () => {
 
 type ToolResult = {
   isError?: boolean;
-  structuredContent?: { status?: number; restact_code?: string; verbs?: { route: string }[] };
+  structuredContent?: {
+    status?: number;
+    restact_code?: string;
+    detail?: string;
+    restact_verb?: string;
+    verbs?: { route: string }[];
+  };
 };
 async function tool(
   core: Core,
   name: string,
   args: unknown,
   headers: Record<string, string> = {},
+  as: string | null = "alice",
 ): Promise<{ result: ToolResult; text: string }> {
   const res = await core.fetch(
     new Request(`http://localhost${BASE}/mcp`, {
       method: "POST",
-      headers: { "content-type": "application/json", "x-as": "alice", ...headers },
+      headers: {
+        "content-type": "application/json",
+        ...(as === null ? {} : { "x-as": as }),
+        ...headers,
+      },
       body: JSON.stringify({
         jsonrpc: "2.0",
         id: 1,
@@ -156,27 +198,47 @@ async function tool(
 }
 
 describe("the MCP facet", () => {
-  for (const route of ["vault/db:seal", "pets/fido:seal"]) {
+  const callers = ["alice", "bob", DELEGATED, null];
+  const cases: [string[], string, boolean][] = [
+    [MOUNTS, "vault/db:seal", true],
+    [MOUNTS, "pets/fido:seal", false],
+    [["{id}"], "modules:seal", false],
+  ];
+  for (const [mounts, route, on] of cases) {
+    const want = {
+      status: on ? 403 : 404,
+      restact_code: on ? "forbidden" : "not-found",
+      restact_verb: ":seal",
+    };
     for (const [name, headers] of [
       ["call_action", {}],
       ["call_function", {}],
       ["call_action", { prefer: "respond-async" }],
+      // a scope that leaves the path out gives no other answer
+      ["call_action", { "restact-write-scope": '"/pets/rex"' }],
     ] as const) {
-      it(`${name} of ${route}${"prefer" in headers ? " asked to answer later" : ""} is a 404 tool error`, async (t) => {
+      const extra = Object.keys(headers).join();
+      it(`${name} of ${route}${extra ? ` with ${extra}` : ""} is a ${want.status} tool error for every caller`, async (t) => {
         const logs = captureLogs(t);
-        const { r, b } = await planted();
-        const { result, text } = await tool(
-          r.core,
-          name,
-          { route, input: { value: VALUE } },
-          headers,
-        );
-        assert.equal(result.isError, true);
-        assert.equal(result.structuredContent?.status, 404);
-        assert.equal(result.structuredContent?.restact_code, "not-found");
+        const { r, b } = await planted(mounts);
+        for (const as of callers) {
+          const { result, text } = await tool(
+            r.core,
+            name,
+            { route, input: { value: VALUE } },
+            headers,
+            as,
+          );
+          assert.equal(result.isError, true, text);
+          const { status, restact_code, restact_verb, detail } = result.structuredContent ?? {};
+          assert.deepEqual({ status, restact_code, restact_verb }, want, String(as));
+          if (on) assert.equal(detail, DETAIL);
+          assert.ok(!text.includes(VALUE));
+        }
         assert.equal(r.stub.calls.length, 0);
         assert.deepEqual(b.ops, []);
-        assert.ok(!text.includes(VALUE) && !logs.join("\n").includes(VALUE));
+        assert.deepEqual([...r.spy.calls, ...r.verbs.calls], []);
+        assert.ok(!logs.join("\n").includes(VALUE));
       });
     }
   }
@@ -194,6 +256,25 @@ describe("the MCP facet", () => {
     const { result } = await tool(r.core, "call_action", { route: "pets/rex:v" });
     assert.notEqual(result.isError, true);
     assert.equal(r.stub.calls.length, 1);
+  });
+});
+
+describe("with no secrets mount, a stored seal is called like any verb", () => {
+  it("by call_action, call_function and core.invoke", async () => {
+    const r = rig({ mcp: true });
+    await put(r, "vault/db:seal");
+    await putFn(r, "vault/other:seal");
+    r.stub.calls.length = 0;
+    for (const [name, route] of [
+      ["call_action", "vault/db:seal"],
+      ["call_function", "vault/other:seal"],
+    ] as const) {
+      const { result, text } = await tool(r.core, name, { route });
+      assert.notEqual(result.isError, true, text);
+    }
+    const out = await r.core.invoke("vault/db:seal", enc("{}"), { principal: who("alice") });
+    assert.equal(out.ok, true);
+    assert.equal(r.stub.calls.length, 3);
   });
 });
 

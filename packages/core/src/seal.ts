@@ -5,7 +5,7 @@ import { parseObject } from "./json.ts";
 import { methodNotAllowed, readBytes, refuseAnon, sealValue, utf8 } from "./objects.ts";
 import { logSafe } from "./path.ts";
 import { badParam, problem } from "./problem.ts";
-import { SEAL, type Secrets } from "./secrets.ts";
+import { SEAL, type Secrets, sealServed } from "./secrets.ts";
 import type { Principal, VerbHeader } from "./types.ts";
 import type { VerbsCtx } from "./verbs.ts";
 import { inScope, SCOPE_DETAIL } from "./writeScope.ts";
@@ -13,9 +13,8 @@ import { inScope, SCOPE_DETAIL } from "./writeScope.ts";
 const invalid = (detail: string, headers: Record<string, string> = {}) =>
   problem(400, "invalid-input", headers, { detail });
 
-// Every step up to the body reads the request and the configuration alone, so none depends on anything stored.
-// A query parameter is refused last, by the write itself: a caller it would not admit gets the answer it would get
-// without the parameter (core draft, query parameters).
+// Every step up to the body reads the request and the configuration alone, so none depends on anything stored. A query
+// parameter is refused among them, so the answer to it never tells whether an object exists.
 export async function serveSeal(
   ctx: VerbsCtx,
   req: Request,
@@ -27,8 +26,7 @@ export async function serveSeal(
   const own: Record<string, string> =
     m === "GET" || m === "HEAD" ? { "cache-control": "private", vary: ctx.vary } : {};
   const path = `/${r.pattern}`;
-  // The data plane never serves /modules, so nothing sealed there could be read or deleted.
-  if (!ctx.secrets?.isMount(path) || path === "/modules") return problem(404, "not-found", own);
+  if (!ctx.secrets || !sealServed(ctx.secrets, path)) return problem(404, "not-found", own);
   const allow = ctx.writable ? "POST, OPTIONS" : "OPTIONS";
   if (m === "OPTIONS") return new Response(null, { status: 204, headers: { allow } });
   if (m !== "POST" || !ctx.writable) {
@@ -63,6 +61,11 @@ export async function serveSeal(
   if (!inScope(ctx.writeScope, path)) {
     return problem(403, "forbidden", {}, { detail: SCOPE_DETAIL.outside });
   }
+  // An ignored `?ifVersion=` would turn a conditional write into an overwrite. The name only: a value may be a secret.
+  const [param] = new URL(req.url).searchParams.keys();
+  if (param !== undefined) {
+    return badParam(param, `seal takes no query parameter ${JSON.stringify(param.slice(0, 64))}`);
+  }
   const unreadable = () => invalid("the body must be one JSON object with no member name repeated");
   let bytes: Awaited<ReturnType<typeof readBytes>>;
   try {
@@ -85,13 +88,7 @@ export async function serveSeal(
   if (Object.keys(obj).some((k) => k !== "value" && k !== "ifVersion")) {
     return invalid('the body takes only "value" and "ifVersion"');
   }
-  // An ignored `?ifVersion=` would turn a conditional write into an overwrite. The name only: a value may be a secret.
-  const [param] = new URL(req.url).searchParams.keys();
-  const refusal =
-    param === undefined
-      ? undefined
-      : badParam(param, `seal takes no query parameter ${JSON.stringify(param.slice(0, 64))}`);
-  return sealValue(ctx, req, p, path, value, ifVersion, refusal);
+  return sealValue(ctx, req, p, path, value, ifVersion);
 }
 
 // One discovery entry per mount pattern, to a caller who could call it: never the anonymous or a delegated one.

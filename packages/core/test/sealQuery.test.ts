@@ -1,13 +1,11 @@
-// A query parameter on seal is refused only once the write is authorized and every check before the backend call has
-// passed (core draft, "comes only after the server has authorized the request"). Any other request answers as it would
-// without the parameter, so the refusal tells an unauthorized caller nothing.
+// A query parameter on seal is refused on the request alone: after the refusals the request's own head decides, and
+// before the body, any store read and any backend call. So the answer is the same whatever is stored at the path.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { seed } from "./dataPlane.helpers.ts";
-import { assertProblem } from "./helpers.ts";
+import { assertProblem, BASE } from "./helpers.ts";
 import {
   DELEGATED,
-  LEAK,
   type MRig,
   mounted,
   OWNER_ONLY,
@@ -21,6 +19,8 @@ import { scopeOf } from "./writeScope.helpers.ts";
 type Case = {
   name: string;
   setup?: () => Promise<MRig> | MRig;
+  method?: string;
+  path?: string;
   as?: string | null;
   body?: unknown;
   headers?: Record<string, string>;
@@ -39,13 +39,16 @@ async function request(c: Case, query: string) {
   const was = await r.inner.getObject(REF);
   r.b.ops.length = 0;
   r.writes.length = 0;
+  r.spy.calls.length = 0;
+  r.verbs.calls.length = 0;
   const as = c.as === undefined ? "alice" : c.as;
+  const method = c.method ?? "POST";
   const res = await send(
     r,
-    "POST",
-    `${REF}:seal${query}`,
+    method,
+    `${c.path ?? REF}:seal${query}`,
     as,
-    c.body ?? { value: VALUE },
+    method === "GET" ? undefined : (c.body ?? { value: VALUE }),
     c.headers,
   );
   return { r, was, res };
@@ -72,9 +75,46 @@ async function refusedByName(res: Response, name: string) {
   assert.ok(!JSON.stringify(body).includes(VALUE), "the parameter's value is not echoed");
 }
 
-describe("seal with a query parameter answers as without it until the backend would be called", () => {
+describe("the refusals of the request's head come before a query parameter", () => {
   const cases: Case[] = [
+    { name: "a path off the mount", path: "/pets/fido", status: 404 },
+    { name: "a path off the mount, anonymous", path: "/pets/fido", as: null, status: 404 },
+    { name: "a GET", method: "GET", status: 405 },
+    { name: "If-Match", headers: { "if-match": "*" }, status: 400 },
+    { name: "If-None-Match", headers: { "if-none-match": "*" }, status: 400 },
+    { name: "Idempotency-Key", headers: { "idempotency-key": "k" }, status: 400 },
+    { name: "Prefer: respond-async", headers: { prefer: "respond-async" }, status: 400 },
     { name: "an anonymous caller", as: null, status: 401 },
+    { name: "a delegated token", as: DELEGATED, status: 403 },
+    {
+      name: "a path outside the write scope",
+      headers: { "restact-write-scope": scopeOf("/pets") },
+      status: 403,
+    },
+  ];
+
+  for (const c of cases) {
+    it(`${c.name}: ${c.status} with or without ?x`, async () => {
+      const plain = await request(c, "");
+      assert.equal(plain.res.status, c.status, "control: the answer without the parameter");
+      const asked = await request(c, `?x=${VALUE}`);
+      assert.deepEqual(await answer(asked.res), await answer(plain.res));
+      await nothingLanded(asked);
+    });
+  }
+});
+
+describe("a query parameter is 400 before anything stored or sent is consulted", () => {
+  const cases: Case[] = [
+    { name: "the owner on a free path", status: 200 },
+    { name: "the owner on a reference", setup: () => reference(), status: 200 },
+    { name: "a matching ifVersion", body: { value: VALUE, ifVersion: "0" }, status: 200 },
+    {
+      name: "an anonymous caller on a server with no authentication",
+      setup: () => mounted({ configured: false }),
+      as: null,
+      status: 200,
+    },
     { name: "a stranger to a reference", setup: () => reference(), as: "bob", status: 404 },
     {
       name: "a reader who may not write",
@@ -82,23 +122,10 @@ describe("seal with a query parameter answers as without it until the backend wo
       as: "bob",
       status: 403,
     },
-    { name: "a delegated token", as: DELEGATED, status: 403 },
-    {
-      name: "a path outside the write scope",
-      headers: { "restact-write-scope": scopeOf("/pets") },
-      status: 403,
-    },
     {
       name: "a mismatched ifVersion",
       setup: () => reference(),
       body: { value: VALUE, ifVersion: "wrong" },
-      status: 412,
-    },
-    {
-      name: "a caller who may write and not read, sending ifVersion",
-      setup: () => reference({ ...OWNER_ONLY, write: ["owner", "sub:bob"] }),
-      as: "bob",
-      body: { value: VALUE, ifVersion: "0" },
       status: 412,
     },
     { name: "a body that is not JSON", body: "nope", status: 400 },
@@ -135,33 +162,6 @@ describe("seal with a query parameter answers as without it until the backend wo
       setup: () => mounted({ ownerQuota: { objectBytes: 10 } }),
       status: 429,
     },
-    { name: "If-Match", headers: { "if-match": "*" }, status: 400 },
-    { name: "Idempotency-Key", headers: { "idempotency-key": "k" }, status: 400 },
-    { name: "Prefer: respond-async", headers: { prefer: "respond-async" }, status: 400 },
-  ];
-
-  for (const c of cases) {
-    it(`${c.name}: ${c.status} with or without ?x`, async () => {
-      const plain = await request(c, "");
-      assert.equal(plain.res.status, c.status, "control: the answer without the parameter");
-      const asked = await request(c, `?x=${VALUE}`);
-      assert.deepEqual(await answer(asked.res), await answer(plain.res));
-      await nothingLanded(asked);
-    });
-  }
-});
-
-describe("seal refuses a query parameter where the write would reach the backend", () => {
-  const cases: Case[] = [
-    { name: "the owner on a free path", status: 200 },
-    { name: "the owner on a reference", setup: () => reference(), status: 200 },
-    { name: "a matching ifVersion", body: { value: VALUE, ifVersion: "0" }, status: 200 },
-    {
-      name: "an anonymous caller on a server with no authentication",
-      setup: () => mounted({ configured: false }),
-      as: null,
-      status: 200,
-    },
     {
       name: "a backend that fails",
       setup: () => mounted({ backend: { failPut: true } }),
@@ -170,19 +170,62 @@ describe("seal refuses a query parameter where the write would reach the backend
   ];
 
   for (const c of cases) {
-    it(`${c.name}: 400 naming the parameter, nothing forwarded or stored`, async () => {
+    it(`${c.name}: ${c.status} without ?x, 400 with it`, async () => {
       const plain = await request(c, "");
       assert.equal(plain.res.status, c.status, "control: the answer without the parameter");
-      assert.ok(
-        plain.r.b.ops.some((o) => o.op === "put"),
-        "control: it reaches the backend",
-      );
       const asked = await request(c, `?x=${VALUE}`);
       await refusedByName(asked.res, "x");
+      assert.deepEqual(asked.r.spy.calls, [], "the object store is not touched");
+      assert.deepEqual(asked.r.verbs.calls, [], "the verb store is not touched");
       await nothingLanded(asked);
-      assert.ok(!asked.r.seen.join().includes(LEAK));
     });
   }
+
+  it("a caller who may not read the reference gets one answer at an existing and a free path", async () => {
+    const free = "/vault/free";
+    const c = { name: "bob", as: "bob", setup: () => reference(), status: 400 };
+    const existing = await request(c, "?x=1");
+    const absent = await request({ ...c, path: free }, "?x=1");
+    const got = await answer(existing.res);
+    assert.equal(got.status, 400);
+    assert.deepEqual(got, await answer(absent.res));
+    // the control: without the parameter the two paths differ, so there was something to tell
+    assert.equal((await request(c, "")).res.status, 404);
+    assert.equal((await request({ ...c, path: free }, "")).res.status, 200);
+  });
+
+  it("the body is not read", async () => {
+    // A body that records whether anything asked for it, and fails the read if something did.
+    const pulled = async (query: string) => {
+      const r = mounted();
+      let read = false;
+      const body = new ReadableStream<Uint8Array>(
+        {
+          pull(c) {
+            read = true;
+            c.error(new Error("the body was read"));
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      const target = `${BASE}/act${REF}:seal${query}`;
+      const res = await r.core.fetch(
+        new Request(`http://localhost${target}`, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-as": "alice" },
+          body,
+          duplex: "half",
+        } as RequestInit),
+        {},
+        target,
+      );
+      return { res, read };
+    };
+    assert.equal((await pulled("")).read, true, "control: a seal reads its body");
+    const asked = await pulled("?x=1");
+    assert.equal(asked.read, false);
+    await refusedByName(asked.res, "x");
+  });
 
   // [query, the decoded name of its first parameter]
   const names: [string, string][] = [

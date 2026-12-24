@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { calls, composeRig, prog } from "./compose.helpers.ts";
+import { aliceOperator } from "./dataPlane.helpers.ts";
 import { deploy, listing, putCode, putPolicy, stored } from "./deploy.helpers.ts";
 import { assertProblem, BASE } from "./helpers.ts";
 import { putRaw } from "./invoke.helpers.ts";
@@ -117,11 +118,11 @@ describe("a deploy whose calls names a record with unreadable declarations (#293
 
 // ADR 0028 section 3: an owner that is neither a string nor null is a record this core did not write.
 describe("a stored record whose owner is neither a string nor null (#747)", () => {
-  async function owned(owner: unknown) {
+  async function owned(owner: unknown, bad: Parameters<typeof putRaw>[2] = {}, over = {}) {
     const hits = { n: 0 };
-    const r = composeRig({ mcp: true, verbs: ownedThrough(["bad"], owner, hits) });
+    const r = composeRig({ mcp: true, verbs: ownedThrough(["bad"], owner, hits), ...over });
     // bob may write the verb, so a refusal below is not for want of authority.
-    await putRaw(r, "a/b:bad", { src: "x", policy: { write: ["sub:bob"] } });
+    await putRaw(r, "a/b:bad", { src: "x", policy: { write: ["sub:bob"] }, ...bad });
     await putRaw(r, "a/b:good", { src: "x" });
     const before = await r.innerVerbs.get("a/b", "bad");
     const unchanged = async () => assert.deepEqual(await r.innerVerbs.get("a/b", "bad"), before);
@@ -182,6 +183,57 @@ describe("a stored record whose owner is neither a string nor null (#747)", () =
       await unchanged();
     });
   }
+
+  // bob may write the verb and not read it, so a 500 in place of these answers would tell him the record is malformed.
+  describe("an owner-only refusal comes before the 500", () => {
+    const policy = { read: ["sub:carol"], write: ["sub:bob"] };
+    const lent = { kind: "action", runsAs: "owner" };
+    const redeploy = (query?: string) => (r: Awaited<ReturnType<typeof owned>>["r"]) =>
+      deploy(r, "a/b:bad", { as: "bob", ...(query ? { query } : {}) });
+    const rows = [
+      ["a deploy over a verb that runs as its owner", lent, redeploy(), 403, "forbidden"],
+      [
+        "a code write over a verb that runs as its owner",
+        lent,
+        (r) => putCode(r, "/a/b:bad", { as: "bob" }),
+        403,
+        "forbidden",
+      ],
+      ["a deploy with runs_as=owner", undefined, redeploy("runs_as=owner"), 403, "forbidden"],
+      ["a deploy with exec=public", undefined, redeploy("exec=public"), 400, "invalid-input"],
+    ] as [
+      string,
+      Record<string, unknown> | undefined,
+      ReturnType<typeof redeploy>,
+      number,
+      string,
+    ][];
+    for (const [what, declarations, write, status, code] of rows) {
+      it(what, async () => {
+        const bad = { policy, ...(declarations ? { declarations } : {}) };
+        const { r, hits, unchanged } = await owned(42, bad, { runsAsOwner: true });
+        await assertProblem(await write(r), status, code);
+        assertFired(hits);
+        await unchanged();
+      });
+    }
+  });
+
+  it("a code write that would override an inherited one is 500 and writes nothing", async () => {
+    const { r } = await owned(42);
+    await putRaw(r, "c/{id}:bad", { src: "x" });
+    await assertProblem(await putCode(r, "/c/d:bad", { as: "alice" }), 500, "internal");
+    assert.equal(await r.innerVerbs.get("c/d", "bad"), undefined);
+  });
+
+  it("the operator removes one at the root scope", async () => {
+    const { r } = await owned(42, {}, { operator: aliceOperator });
+    await putRaw(r, ":bad", { src: "x" });
+    const as = (who: string) => r.call("DELETE", "/:bad/code", { as: who });
+    await assertProblem(await as("bob"), 403, "forbidden");
+    assert.equal((await as("alice")).status, 204);
+    assert.equal(await r.innerVerbs.get("", "bad"), undefined);
+  });
 
   it("control: a null owner is the anonymous one, and meta and policy leave the member out", async () => {
     const { r } = await owned(null);

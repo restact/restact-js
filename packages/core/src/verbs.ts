@@ -772,7 +772,6 @@ async function codeWriteDecision(
     const rules = parseVerbStored(cur.policy);
     if (!rules) return unavailable(ctx.dl);
     if (!admits(rules.write, p, cur.owner)) return forbidden(ctx);
-    if (badOwner(cur)) return unread(500, ctx);
     const notOwner = runsAsReplacement(cur, p, false, ctx);
     if (notOwner) return notOwner;
     const delegatedCode = delegatedOnOwnerRun(cur, p, DELEGATED_CODE, ctx, true);
@@ -796,6 +795,8 @@ async function codeWriteDecision(
     if (checked instanceof Response) return checked;
     keptOnPut = ["http", "verify", "verify_secret"];
   }
+  // After the owner-only refusals above, so a write grantee who may not read the record does not learn it is malformed.
+  if (cur && badOwner(cur)) return unread(500, ctx);
   return { bound, cv, keptOnPut };
 }
 
@@ -1706,7 +1707,6 @@ async function modules(
       const rules = parseVerbStored(cur.policy);
       if (!rules) return unavailable(ctx.dl);
       if (!admits(rules.write, p, cur.owner)) return forbidden(ctx);
-      if (badOwner(cur)) return unread(500, ctx);
       const notOwner = runsAsReplacement(cur, p, runsAs === "owner", ctx);
       if (notOwner) return notOwner;
       if (cv === "unreadable") return unavailable(ctx.dl);
@@ -1741,6 +1741,7 @@ async function modules(
     if (held) return held;
     const raHeld = cur ? runsAsHeld(cur, ctx) : undefined;
     if (raHeld) return raHeld;
+    if (cur && badOwner(cur)) return unread(500, ctx);
     // A flag the request omits keeps what the record holds, so a replacement never adds or drops a grant silently.
     // Whatever withholds the grant when the verb runs counts as held, so a record this core did not write is never
     // widened. `allow` stores nothing: a verb with every grant has no `grants` member.

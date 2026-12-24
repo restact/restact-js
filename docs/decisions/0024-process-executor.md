@@ -118,7 +118,7 @@ setpriv is given from one value. The shell takes no slot id when it is given no 
 under ids that are no slot's. The contract number of the limit shell stays 1: nothing is exported, and the host passes the
 shell its own copy of the text, so no other shell reads the argument list.
 It makes the reach test (section 4), sets `ulimit -d`, `-t` 300, `-c` 0, `-s` 8192, in a preset the task limit (section
-5) and, if slice 8 passes it, `-f` 0 after the reach test's writes, raises `oom_score_adj` where it can, and execs Node
+5) and `-f` 0 after the reach test's opens, raises `oom_score_adj` where it can, and execs Node
 through `/usr/bin/env -i`, so no variable of the host or a wrapper reaches it, under `--permission`, `--no-addons`,
 `--disallow-code-generation-from-strings`, `--max-old-space-size=128` and `--openssl-config=/dev/null`, which do not
 hold native code. Without the last, Node reads `/etc/ssl/openssl.cnf`, and where `/etc/ssl` stays writable a library one
@@ -277,11 +277,16 @@ its check.
 `RLIMIT_DATA`, always set, counts one process's private writable mappings. A refused growth leaves the child alive, but
 a refusal of V8's own memory ends it, as 896 MiB of `SharedArrayBuffer` under 512 MiB did (exit 134, measured). That
 bounds a verb in its engine. An escape's processes each have a limit of their own, and shared mappings, SysV shared
-memory and files in `/dev/shm` and `/tmp` are not counted: under 512 MiB, three forks held 400 MiB each, and a child 896
-MiB in `/dev/shm` (measured). In the uid preset what is left in those outlives the kill. Only a cgroup bounds the rest,
-as an option of a preset, which is not designed here (question 4), or in an operator's own argv. `-f` 0, if slice 8
-adopts it, stops files in `/tmp` and `/dev/shm` and memfds growing (`EFBIG`, since Node ignores `SIGXFSZ`), not SysV or
-anonymous shared memory (by reading).
+memory and files are not counted: under 512 MiB, three forks held 400 MiB each, and, with no file size limit, a child 896
+MiB in `/dev/shm` (measured).
+
+Amended 2026-12-23 (issue #247, ruled by Nathan): the limit shell sets `-f` 0, soft and hard, after the reach test's
+opens, and the shell and the proof read it back as they do the other limits (`shell-ulimit`, `shell-limits`,
+`proof-limits`). No file can grow, a file in `/tmp` or `/dev/shm` or a memfd included: a write gets `EFBIG`, since Node
+ignores `SIGXFSZ` (by reading). Empty files can still be made where the file system takes them, which is in the uid preset
+and not under bubblewrap (section 7). SysV and anonymous shared memory stay uncounted. In the uid preset SysV segments and
+empty files outlive the kill. Only a cgroup bounds the rest, as an option of a preset, which is not designed here
+(question 4), or in an operator's own argv.
 
 `taskLimit` is `RLIMIT_NPROC`, the threads and processes a uid may have in its user namespace: 32 a child by default, in
 both presets (ruling 13). Its name stays (ruling 22), and the docs say of it "processes and threads, not jobs". It is
@@ -944,13 +949,14 @@ start. Each figure has the load around its run:
 | A root host is refused by section 4's privilege attempts                                                                                                                                       | refuse uid 0 of the initial user namespace by `uid_map` at startup                              |
 | The real runner starts at a `taskLimit` of 16 and 32, and forks with zombies stop at it                                                                                                        | raise the floor                                                                                 |
 | dash's `ulimit -p` works                                                                                                                                                                       | refuse dash                                                                                     |
-| `-f` 0, set after the reach test's writes, leaves Node and the compile working, and writes fail with `EFBIG`                                                                                   | leave it out                                                                                    |
+| `-f` 0, set after the reach test's opens, leaves Node and the compile working, and writes fail with `EFBIG`                                                                                    | leave it out                                                                                    |
 | The helper holds against fork chains, killers at the task and pid limits, several slots at once, its death and start at the pid limit, and a host that dies                                    | the uid preset is not exported; back to Nathan                                                  |
 | The uid preset runs in rootful Docker as in rootless podman                                                                                                                                    | the docs do not name Docker                                                                     |
 | `unshare -U true` as a slot uid fails (the exit alone recorded)                                                                                                                                | section 7's limits name a nested user namespace                                                 |
 
 Each probe is bounded, writes nothing, and runs only on an ephemeral VM, inside process and memory limits that it
-verifies first. Five are approved in principle (ruling 24), on a throwaway VM only and never on the development machine:
+verifies first. The limit shell sets `-f` 0 (section 5); its row is checked on a hosted VM, and bubblewrap's read-only
+`/dev` refuses a new file in `/dev/shm` with `EROFS` before the limit applies. Five are approved in principle (ruling 24), on a throwaway VM only and never on the development machine:
 the init kill with pid 1 traced at Yama scope 0 (one child, no fork loop), the bubblewrap argv once on Ubuntu 26.04, one
 orphan under bubblewrap reaped within 1 s, `unshare -U true` as a slot uid, and `ulimit -f 0` under Node and the runner.
 Their exact commands are shown to Nathan when slice 8 is written, and any other probe still needs his approval. Nothing
@@ -1126,7 +1132,6 @@ Proposed here and not ruled. Questions 2 and 4 carry this record's own recommend
 | `uidBase`, `containment`: names; `taskLimit` from 16 to 1024 | sections 1, 4, 5 |
 | `"uid"` by name, no fallback between presets                 | section 4        |
 | refusal `code`s and catalogue                                | section 4        |
-| `-f` 0 in the limit shell, if slice 8 passes it              | sections 2, 5    |
 | the uid range and the helper's details (ruling 15)           | sections 7, 8    |
 | `docs/process-executor.md`, `RESTACT_DESTRUCTIVE`: names     | slice 8          |
 | `RESTACT_BWRAP`: name                                        | slice 6b         |

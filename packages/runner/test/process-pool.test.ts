@@ -269,6 +269,25 @@ test("7h.01 an option error rejects with Task 1's TypeError or RangeError, and n
   await assert.rejects(createProcessPool(5), TypeError);
 });
 
+test("7h.01 the uid preset with maxProcesses 1 is refused before anything is read or run", async () => {
+  await load();
+  const options = { ...UID_OPTIONS, maxProcesses: 1 };
+  const h = fakeRuntimeHelper();
+  const r = rig({ proof: proofUid(300_000, 1), helper: async () => h.helper });
+  // A pool that starts anyway is closed, so the failure does not hang the file.
+  await assert.rejects(
+    start(options, r).then((p) => p.close()),
+    (e: Error) => e instanceof RangeError && /maxProcesses: .*uid/.test(e.message),
+  );
+  assert.equal(r.t.proves.length, 0, "prove ran");
+  assert.equal(r.t.helperStarts.length, 0, "the helper started");
+  assert.equal(r.t.factoryInputs.length, 0, "a factory was built");
+  // The control: with 2 the same rig sees the proof, so the zeros above mean something.
+  const two = rig({ proof: proofUid(300_000, 2), helper: async () => h.helper });
+  await withPool({ ...options, maxProcesses: 2 }, two, async () => {});
+  assert.equal(two.t.proves.length, 1);
+});
+
 test("7h.02 extraReachTargets is refused until X5, after the options and before the proof", async () => {
   await load();
   const text = "restact: extra reach targets need ADR 0042 X5, which is not built";

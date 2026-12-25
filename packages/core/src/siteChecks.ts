@@ -241,9 +241,10 @@ const UTF8_CHARSET = /^[ \t]*charset=(?:utf-8|"utf-8")[ \t]*$/i;
 const onlyUtf8 = (mediaType: string) =>
   mediaType.split(";").every((p) => !/charset/i.test(p) || UTF8_CHARSET.test(p));
 
-// Whether a function of this media type can be prepared (section 7).
-export const preparable = (mediaType: string) =>
-  essence(mediaType) === "application/json" && onlyUtf8(mediaType);
+// Whether a function of this media type can be prepared (section 7). Callers receive the type and a predicate never sees
+// it, so no parameter but the plain charset is allowed.
+const PREPARABLE = /^[ \t]*application\/json[ \t]*(?:;[ \t]*charset=utf-8[ \t]*)?$/i;
+export const preparable = (mediaType: string) => PREPARABLE.test(mediaType);
 
 const failed = (h: SiteHook, e: unknown) => {
   console.error(`restact: siteChecks[${h.index}] (${h.scope}, ${h.hook}) failed: ${quoted(e)}`);

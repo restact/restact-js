@@ -126,7 +126,7 @@ judging.
 ### 7. Preparation
 
 A target is eligible when it is an uploaded function that is not an HTTP verb, does not run as its owner and declares
-`application/json`, with `charset=utf-8` as the only parameter allowed. Callers receive the type and a predicate never sees it,
+`application/json`, with an unquoted `charset=utf-8` as the only parameter allowed. Callers receive the type and a predicate never sees it,
 so another parameter could carry text past the rule. The test runs after the execute check and the composition limits.
 
 `read({ path, member, owner })` makes one `getObject` call and decides on that record alone: the owner equals `owner`, the object's

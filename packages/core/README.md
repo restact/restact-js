@@ -2953,8 +2953,8 @@ call, or `{ accept, input?, maxBytes? }`. `accept(value, { signal })` returns `t
 for the parsed answer and never sees an error.
 
 The target must be an uploaded function that is not an HTTP verb, does not run as its owner and declares
-`application/json`, alone or with `charset=utf-8`. Any other parameter is refused too, since callers receive the type and
-`accept` never sees it. Anything else at the address, a native verb included, answers `422` before the input is read.
+`application/json`, alone or with an unquoted `charset=utf-8`. Any other parameter is refused too, since callers receive the
+type and `accept` never sees it. Anything else at the address, a native verb included, answers `422` before the input is read.
 
 A `:get` route can be prepared too. A read that storage would answer is then `422` and the hook is not called. An eligible
 `:get` accessor, or an eligible `:list` one that answers a bare read, is prepared like any function. A write's response

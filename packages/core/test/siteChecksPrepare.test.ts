@@ -10,7 +10,7 @@ import { CALLER_FULL, FAILED, MAY_HAVE_WRITTEN, WEBHOOK_FULL } from "./clientTex
 import { act, type CRig, composeRig, fn, prog, type Step } from "./compose.helpers.ts";
 import { isPrivate, type Rig, snapshot } from "./dataPlane.helpers.ts";
 import { answeredAfter, clock, until } from "./deadline.helpers.ts";
-import { deploy, MAX_INPUT, put, verbProblem } from "./invoke.helpers.ts";
+import { deploy, MAX_INPUT, put, putRaw, verbProblem } from "./invoke.helpers.ts";
 import { fn as nativeFn } from "./native.helpers.ts";
 import {
   at,
@@ -291,6 +291,9 @@ describe("the target of a prepare (P7, P8)", () => {
     "application/json; note=x; charset=utf-8",
     "application/json; charset=utf-8; charset=utf-8",
     'application/json; charset="utf-8"',
+    "application/json; charset=utf8",
+    "application/json; lang=utf-8",
+    "xapplication/json",
     "text/json",
     "application/problem+json",
   ]) {
@@ -306,6 +309,7 @@ describe("the target of a prepare (P7, P8)", () => {
     "application/json",
     "Application/JSON;charset=UTF-8",
     "application/json ; charset=utf-8",
+    "\tapplication/json\t;\tcharset=utf-8\t",
   ]) {
     it(`P7: a function that declares ${type} is prepared`, async () => {
       const { r, p } = prepared();
@@ -315,6 +319,18 @@ describe("the target of a prepare (P7, P8)", () => {
       assert.equal(p.calls.length, 1);
     });
   }
+
+  it("P7: a stored type with an empty parameter, which no deploy accepts, is refused", async () => {
+    const { r, p } = prepared();
+    const src = JSON.stringify([["out", PICKED]]);
+    const stored = (produces: string) => ({ src, declarations: { kind: "function", produces } });
+    await putRaw(r, "open:ok", stored("application/json"));
+    await putRaw(r, PLAN, stored("application/json;"));
+    await refusedBeforeAnything(await get(r), r, p);
+    const res = await get(r, "open:ok");
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal(p.calls.length, 1, "control: the plain type, stored alike, is prepared");
+  });
 
   it("P7: a native function is refused", async () => {
     let ran = 0;

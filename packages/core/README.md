@@ -3363,8 +3363,8 @@ curl -s "$BASE/mcp" -H 'content-type: application/json' -H "authorization: Beare
 
 The endpoint is stateless JSON-RPC over `POST`: one JSON response per request, no session. Any other method is `405`.
 Every `POST` is authenticated once, from its header fields, before its body is read, with the same provider as the
-equivalent HTTP request. A request with no credential is the anonymous caller, so `initialize`, `ping` and `tools/list`
-need none. A credential the provider refuses is an HTTP `401` with the provider's challenge, for every message and
+equivalent HTTP request. A request with no credential is the anonymous caller, so `initialize`, `ping`,
+`tools/list` and `server/discover` need none. A credential the provider refuses is an HTTP `401` with the provider's challenge, for every message and
 before any byte of the body is read, and not a tool error. Once authenticated, a refusal of a tool call comes back as a
 tool error (`isError: true`) whose structured content is the Problem Details object HTTP would have sent. The
 principal provider sees the `POST <base>/mcp` request for every message, so a provider that scopes authority by path
@@ -3419,12 +3419,13 @@ query; a relative `Location` resolves against the URL of the verb's own route. I
 `_meta["restact/http-response"]` holding `status`, `location` and `contentType`. A status of `400` or more is a tool
 error.
 
-Revisions `2025-06-18`, `2025-11-25` and `2026-07-28` are supported. `initialize` answers the requested one, else the
-newest. A request that names no revision is read as `2025-06-18`.
+Revisions `2025-06-18`, `2025-11-25` and `2026-07-28` are supported. A request that names no revision is read as
+`2025-06-18`. `initialize` belongs to the older two: it answers the one the client asks for, and `2025-11-25` to a
+client that asks for `2026-07-28` or a revision the core does not know.
 
 A request names `2026-07-28` in the `MCP-Protocol-Version` header or in
 `params._meta["io.modelcontextprotocol/protocolVersion"]`. It must then carry the header fields of that revision, each
-equal to the body:
+equal to the body, and its `_meta` must hold the client's capabilities, `{}` for none:
 
 ```sh
 curl -s "$BASE/mcp" -H 'content-type: application/json' -H "authorization: Bearer $TOKEN" \
@@ -3446,13 +3447,27 @@ sent as `=?base64?<Base64 of its UTF-8>?=`, and the core decodes it before it co
 | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
 | one of these headers is missing, sent twice, malformed or differs                              | HTTP `400`, JSON-RPC `-32020` (`HeaderMismatch`) naming the header  |
 | the header names `2026-07-28` and `_meta` holds no revision                                    | HTTP `400`, JSON-RPC `-32602`                                       |
+| `_meta["io.modelcontextprotocol/clientCapabilities"]` is missing or not an object              | HTTP `400`, JSON-RPC `-32602`                                       |
+| a method that `2026-07-28` does not have or the core does not serve                            | HTTP `404`, JSON-RPC `-32601`                                       |
 | the header or `_meta` names a revision outside the three, on a request other than `initialize` | HTTP `400`, JSON-RPC `-32022` with `data.supported` and `requested` |
 | the header names such a revision, on `initialize` or a notification                            | HTTP `400` `invalid-input` as Problem Details                       |
 
 These checks come after authentication and before the tool, its arguments and `Restact-Write-Scope` are looked at, so a
-refused request runs nothing. A gateway that routes or filters by `Mcp-Method` or `Mcp-Name` must also refuse requests
+refused request runs nothing. The `404` is the exception in order: it follows the refusal of a `Restact-Write-Scope` on a
+request that is not a `tools/call`. A gateway that routes or filters by `Mcp-Method` or `Mcp-Name` must also refuse requests
 whose `MCP-Protocol-Version` is older or absent: under the older revisions the core doesn't compare the headers.
 Notifications need no headers.
+
+Under `2026-07-28` the core serves `server/discover`, `tools/list` and `tools/call`. There is no handshake: a client may
+call a tool with its first request, or ask `server/discover` for the supported revisions, the capabilities
+(`{ "tools": {} }`) and the server's name and version. `server/discover` is authenticated as every method is, answers
+every caller the same and says nothing about verbs or objects. `initialize` and `ping` are `404` with `-32601`; under the
+older revisions an unknown method is `-32601` at HTTP `200`.
+
+Every `2026-07-28` result has `resultType: "complete"`. The answers to `server/discover` and `tools/list` also carry
+`ttlMs: 300000` and `cacheScope: "public"`: they are the same for every caller and change only when the server runs
+another version of the core, so a client or a shared gateway may reuse one for five minutes. A tool result carries no
+cache hint, `list_verbs` and `get_object` included, because it depends on the caller. Do not add one in a gateway.
 
 `call_function` and `call_action` honor `Restact-Write-Scope` ([Write scope](#write-scope)); every other tool answers
 `400` to it.

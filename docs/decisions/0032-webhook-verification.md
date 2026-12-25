@@ -51,6 +51,8 @@ Amended 2026-12-22, for #700, by the ruling on restact/restact#302 (Nathan Byrd,
 still in flight is `409` `request-in-flight` with `Retry-After: 1`, not `conflict`, and the code is one only the server
 attests, so a verb that returns it gets `422` `invalid-input` (ADR 0009). The audit reason stays `in-flight`.
 
+Amended 2026-12-25, for #689: section 5, a signed delivery whose URL carries a query parameter is `400`.
+
 ## Context
 
 The draft (H l.805-1132): a verb deployed with `verify=<scheme>` and `verify_secret=<reference>` runs only as the
@@ -251,6 +253,11 @@ another method is not an invocation of the verb.
    evaluated on every delivery, so revoking either stops deliveries at once.
 6. Signature (H l.939-942). Section 2's MAC and compare. Otherwise `403` `signature-invalid`, "does not match".
    Audit `mismatch` (or `rate-limited`, section 3).
+   Amended 2026-12-25, for #689: a delivery that passes and whose URL carries a query parameter is `400` `invalid-input`
+   naming it, before the claim of step 7, so the same delivery without it still runs. The draft requires it: no
+   registered scheme signs the query, so a parameter is nothing the sender signed, and a deployer who wants to tell
+   sources apart uses a route for each. `access_token` and a `_` name are refused from the request alone, before step 1
+   (ADR 0009 section 2).
 7. Replay: section 6.
 8. Cost: section 7.
 9. Invocation (H l.946). The verb runs as the root of a verified delivery with the anonymous principal's authority,

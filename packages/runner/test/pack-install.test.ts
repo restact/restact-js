@@ -20,7 +20,8 @@ import { closure, loadScan } from "./workerd-ship-helpers.ts";
 
 // Catches "works from src, not from the package": one tarball is packed and installed into a fresh project, and every
 // case below reads or drives that install by package name. Slow (prepack runs the full build), so it is built once.
-// Safety: only the local-workerd test starts workerd, bounded to 60 s, with one tenant tree and plain verbs; nothing
+// Safety: only the two local-workerd tests start workerd, each bounded to 60 s; one runs one tenant tree of plain
+// verbs and the other only builds drivers; nothing
 // here calls retire, a hosted service or npm publish.
 const slow = { timeout: 300_000 };
 const NAME = "@restact/runner";
@@ -405,6 +406,101 @@ export default {
   },
 };
 `;
+
+// #843: workerd's clock stands still at module scope, so a driver built there would probe a frozen clock and every later
+// one in the isolate would keep that answer. The core is the workspace source; the driver is the installed one.
+const SCOPE_REFUSAL =
+  "createWorkerdDriver: build the driver inside a request handler, not at module scope: the clock stands still there, so the driver cannot tell whether a loop can be ended.";
+const SCOPE = `
+import { RpcTarget } from "cloudflare:workers";
+import { createCore, memoryStore } from "./core/index.ts";
+import { createWorkerdDriver } from "./dist/workerd/index.js";
+const build = (statement) => {
+  const executor = { idFromName: () => ({}), get: () => ({}) };
+  try {
+    return { driver: createWorkerdDriver({ executor, RpcTarget, budget: false, ...statement }) };
+  } catch (e) {
+    return { error: { type: e.constructor.name, message: e.message } };
+  }
+};
+const report = ({ driver, error }) =>
+  error ?? { preempts: driver.preempts, reason: driver.preemptsReason ?? null };
+const atModule = {
+  uncontained: build({ uncontained: true }),
+  externallyContained: build({ externallyContained: true, tenantKey: "k".repeat(32) }),
+};
+export default {
+  fetch() {
+    const later = build({ uncontained: true });
+    let core = "createCore accepted the runner";
+    try {
+      createCore({
+        basePath: "/restact",
+        runner: later.driver,
+        ...memoryStore(),
+        etagKey: "k".repeat(32),
+        principal: {
+          configured: false,
+          identityFields: [],
+          challenge: 'Bearer realm="restact"',
+          authenticate: () => Promise.resolve({ principal: { sub: null, roles: [], groups: [], scopes: [], claims: new Map() } }),
+        },
+      });
+    } catch (e) {
+      core = e.message;
+    }
+    return Response.json({
+      uncontained: report(atModule.uncontained),
+      externallyContained: report(atModule.externallyContained),
+      inHandler: report(later),
+      core,
+    });
+  },
+};
+`;
+
+test("local workerd refuses a driver built at module scope, and a later build in a handler fails closed", {
+  timeout: 150_000,
+}, async () => {
+  const front = [...(await packedWalk("dist/workerd/index.js")).files.keys()];
+  const coreSrc = join(PKG, "..", "core", "src");
+  const core = readdirSync(coreSrc).filter((f) => f.endsWith(".ts") && f !== "bearer.ts");
+  const asm = join(root, "asm-scope");
+  for (const f of front) {
+    mkdirSync(dirname(join(asm, f)), { recursive: true });
+    cpSync(join(pkgDir, f), join(asm, f));
+  }
+  cpSync(coreSrc, join(asm, "core"), { recursive: true });
+  writeFileSync(join(asm, "worker.js"), SCOPE);
+
+  let body = "";
+  const code = await withWorkerd(
+    asm,
+    ["worker.js", ...front, ...core.map((f) => `core/${f}`)].map(
+      (f) => [f, "esModule"] as [string, "esModule"],
+    ),
+    async (port, signal) => {
+      const res = await fetch(`http://127.0.0.1:${port}/`, { signal });
+      body = await res.text();
+      return res.ok;
+    },
+    { timeoutMs: 60_000 },
+  );
+  assert.equal(code, 0, body);
+  const got = JSON.parse(body) as Record<string, unknown> & { core: string };
+  const refused = { type: "TypeError", message: SCOPE_REFUSAL };
+  assert.deepEqual(
+    { ...got, core: undefined },
+    {
+      uncontained: refused,
+      externallyContained: refused,
+      inHandler: { preempts: false, reason: CLOCK_ADVANCED },
+      core: undefined,
+    },
+  );
+  assert.ok(got.core.includes("cannot preempt"), got.core);
+  assert.ok(got.core.endsWith(`The runner says: ${CLOCK_ADVANCED}.`), got.core);
+});
 
 test("local workerd runs a verb through the front and the executor built only from installed files", {
   timeout: 150_000,

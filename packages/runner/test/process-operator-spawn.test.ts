@@ -221,7 +221,9 @@ const POLLUTED = "RESTACT_OPERATOR_POLLUTED";
 
 // The names the stand-in's own shell adds to an empty environment.
 function shellOwnNames(): Set<string> {
-  const r = spawnSync(PRINT_ENV, [], { env: {}, encoding: "utf8", timeout: 10_000 });
+  // Under coverage Node adds NODE_V8_COVERAGE to an empty env by itself; the undefined key keeps it out of the baseline.
+  const env = { NODE_V8_COVERAGE: undefined };
+  const r = spawnSync(PRINT_ENV, [], { env, encoding: "utf8", timeout: 10_000 });
   assert.equal(r.status, 0, r.stderr);
   return new Set(r.stderr.split("\n").filter((n) => n !== ""));
 }

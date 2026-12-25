@@ -842,28 +842,34 @@ describe("a relative Location (H§http-location form 3)", () => {
   });
 
   for (const [name, query] of [
-    ["the request's query", "x=1"],
-    ["a 9000-byte request query", `x=${"a".repeat(9000)}`],
+    ["the request's query", "input=1"],
+    ["a 9000-byte request query", `input=${"a".repeat(9000)}`],
   ] as const) {
     it(`"#y" keeps ${name}`, async () => {
       const r = httpRig();
-      await hput(r, "orders:place", answer(201, "#y"));
-      const res = await send(r, "POST", `/orders:place?${query}`);
-      assert.equal(res.status, 201, await res.clone().text());
+      await hput(r, "orders:place", answer(302, "#y"), "redirects=same-origin", "function");
+      const res = await send(r, "GET", `/orders:place?${query}`);
+      assert.equal(res.status, 302, await res.clone().text());
       assert.equal(res.headers.get("location"), `/restact/act/orders:place?${query}#y`);
     });
   }
 
   it("a field set after it does not count the request's query toward the 8192 bytes", async () => {
     const r = httpRig();
-    await hput(r, "orders:place", [
-      ["res", "status", 201],
-      ["res", "field", "Location", "#y"],
-      ["res", "field", "Content-Language", "en"],
-      ["out", "x"],
-    ]);
-    const res = await send(r, "POST", `/orders:place?x=${"a".repeat(9000)}`);
-    assert.equal(res.status, 201, await res.clone().text());
+    await hput(
+      r,
+      "orders:place",
+      [
+        ["res", "status", 302],
+        ["res", "field", "Location", "#y"],
+        ["res", "field", "Content-Language", "en"],
+        ["out", "x"],
+      ],
+      "redirects=same-origin",
+      "function",
+    );
+    const res = await send(r, "GET", `/orders:place?input=${"a".repeat(9000)}`);
+    assert.equal(res.status, 302, await res.clone().text());
     assert.equal(res.headers.get("content-language"), "en");
   });
 

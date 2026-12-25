@@ -91,7 +91,7 @@ describe("a component's header (ADR 0015 sections 4 step 5 and 5)", () => {
   it("nothing in the request reaches the header", async () => {
     const r = limitRig("in process");
     await deployed(r, "fuel=1000&mem_mb=8", new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 2, 3, 4]));
-    const res = await r.call("POST", `/${ROUTE}?fuel=99999&mem_mb=999&wall_ms=1`, {
+    const init = {
       as: "alice",
       body: "hi",
       headers: {
@@ -99,7 +99,11 @@ describe("a component's header (ADR 0015 sections 4 step 5 and 5)", () => {
         "x-restact-memory": "999999999",
         "x-sha256": "00".repeat(32),
       },
-    });
+    };
+    const query = await r.call("POST", `/${ROUTE}?fuel=99999&mem_mb=999&wall_ms=1`, init);
+    assert.equal(query.status, 400, await query.clone().text());
+    assert.equal(r.wasm.invokes.length, 0);
+    const res = await r.call("POST", `/${ROUTE}`, init);
     assert.equal(res.status, 200, await res.clone().text());
     const o = r.wasm.invokes[0]?.opts;
     assert.equal(r.wasm.invokes.length, 1);

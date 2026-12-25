@@ -151,7 +151,7 @@ for (const kind of ["wr", "cc"] as const) {
         );
         return true;
       });
-      await assert.rejects(cc.verify(), RunnerIntegrityError, `${what}: verify()`);
+      await assert.rejects(cc.verify(kind), RunnerIntegrityError, `${what}: verify()`);
     }
   });
 
@@ -165,7 +165,7 @@ for (const kind of ["wr", "cc"] as const) {
       assert.ok(once > 0, "the first call hashed nothing through crypto.subtle.digest");
       const cb = ok.code(kind);
       await Promise.all([cb(), cb(), cb()]);
-      await ok.verify();
+      await ok.verify(kind);
       assert.equal(digest.mock.callCount(), once, "later calls verified again");
       const [, bad] = mutations(kind, bundle)[0] as [string, Bundle, string];
       const broken = childCode({ [kind]: bad });
@@ -201,7 +201,7 @@ for (const kind of ["wr", "cc"] as const) {
       const cc = childCode(bundles as never);
       const target = Object.keys(bundles)[0] as string;
       await assert.rejects(cc.code(target)(), RunnerIntegrityError, label);
-      await assert.rejects(cc.verify(), RunnerIntegrityError, `${label}: verify()`);
+      await assert.rejects(cc.verify(target), RunnerIntegrityError, `${label}: verify()`);
     }
   });
 
@@ -209,7 +209,7 @@ for (const kind of ["wr", "cc"] as const) {
     const { bundle, childCode } = await setup(kind);
     const live = cloneBundle(bundle);
     const cc = childCode({ [kind]: live });
-    await cc.verify();
+    await cc.verify(kind);
     const glue = KINDS[kind].glue;
     const text = live.modules[glue] as string;
     live.modules["src/evil.js"] = "export const SECRET_LATE_MODULE = 1;";
@@ -237,17 +237,71 @@ test("build equals the childBuild recorded in gen/integrity.js whichever kinds a
   assert.equal(childCode({ wr: bad }).build, integrity.childBuild);
 });
 
-test("verify() over all three bundles passes, and one tampered kind fails it without hiding the others' code", async () => {
+test("verify(kind) passes each shipped bundle, and a tampered kind fails its own check alone", async () => {
   const { bundle: wr, childCode } = await setup("wr");
   const cc = await loadKindBundle("cc");
   const js = await loadBundle();
-  await childCode({ js, wr, cc }).verify();
+  const good = childCode({ js, wr, cc });
+  for (const k of ["js", "wr", "cc"]) await good.verify(k);
   const [, badCc] = mutations("cc", cc)[1] as [string, Bundle, string];
   const mixed: ChildCode = childCode({ js, wr, cc: badCc });
-  await assert.rejects(mixed.verify(), RunnerIntegrityError);
+  await mixed.verify("js");
+  await mixed.verify("wr");
+  await assert.rejects(mixed.verify("cc"), RunnerIntegrityError);
   // A sound kind still loads: the refusal is per kind, never a reason to run another kind's unverified code.
   await mixed.code("wr")();
   await assert.rejects(mixed.code("cc")(), RunnerIntegrityError);
+});
+
+test("verify(kind) reads and decodes no other kind's bundle", async () => {
+  const { bundle: wr, childCode } = await setup("wr");
+  const shipped: Record<string, Bundle> = {
+    js: await loadBundle(),
+    wr,
+    cc: await loadKindBundle("cc"),
+  };
+  for (const kind of ["js", "wr", "cc"]) {
+    const reads: string[] = [];
+    const bundles = Object.fromEntries(
+      Object.entries(shipped).map(([name, b]) => [
+        name,
+        new Proxy(b, {
+          get(t, p, r) {
+            reads.push(name);
+            return Reflect.get(t, p, r);
+          },
+        }),
+      ]),
+    );
+    const decode = mock.method(globalThis, "atob");
+    try {
+      await childCode(bundles).verify(kind);
+      assert.equal(
+        decode.mock.callCount(),
+        Object.keys((shipped[kind] as Bundle).cores).length,
+        kind + ": cores decoded",
+      );
+    } finally {
+      decode.mock.restore();
+    }
+    assert.deepEqual([...new Set(reads)], [kind]);
+  }
+});
+
+test("a kind the host left out is no integrity failure: verify resolves and code() throws", async () => {
+  const { childCode } = await setup("wr");
+  const js = await loadBundle();
+  const badJs = cloneBundle(js);
+  badJs.modules[badJs.mainModule] += "\n// edited";
+  const only = childCode({ js: badJs });
+  for (const k of ["wr", "cc"]) {
+    await only.verify(k);
+    assert.throws(
+      () => only.code(k),
+      (e: unknown) => !(e instanceof RunnerIntegrityError),
+    );
+  }
+  await assert.rejects(only.verify("js"), RunnerIntegrityError);
 });
 
 // A loader that records what the executor asks it for, and a child that answers at once.

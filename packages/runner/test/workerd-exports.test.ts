@@ -84,7 +84,7 @@ function fakeLoader() {
     },
   };
 }
-const ADMIT = { slot: "acme:L2:0", level: "L2", wire: WIRE_VERSION };
+const ADMIT = { slot: "acme:L2:0", level: "L2", wire: WIRE_VERSION, kind: "js" };
 const bridge = {
   call: () => ({ k: "ok" }),
   log: () => undefined,
@@ -233,6 +233,87 @@ test("a bundle with one module string changed is refused at admit with the fixed
     assert.equal(r.session, undefined);
   }
   assert.deepEqual(fake.gets, [], "a refused bundle must never reach the loader");
+});
+
+test("a damaged compiler or wasm runner is refused at its first use alone; js is served (#854)", async () => {
+  const define = await loadDefine();
+  const ns = await namespaces();
+  const marker = "TAMPERED_NESTED_BYTES";
+  for (const kind of ["wr", "cc"] as const) {
+    const edited = cloneBundle({ ...ns[kind] });
+    edited.modules[edited.mainModule] += `\n// ${marker}`;
+    const Cls = define({
+      DurableObject: FakeBase,
+      RpcTarget: FakeRpc,
+      bundles: { ...ns, [kind]: edited },
+    });
+    const fake = fakeLoader();
+    const exec = new Cls({}, { LOADER: fake.loader });
+    const admitted = await exec.tryAdmit(ADMIT);
+    assert.equal(admitted.status, "admitted", kind + ": " + JSON.stringify(admitted));
+    const s = admitted.session;
+
+    const r = await s.run(new Uint8Array([1]), bridge, 1000, kind, { token: "n" });
+    assert.equal(r.code, "unavailable", JSON.stringify(r));
+    assert.equal(r.reason, "bundle-refused", JSON.stringify(r));
+    assert.ok(!JSON.stringify(r).includes(marker), "the refusal leaked bundle bytes");
+    assert.deepEqual(fake.gets, [], "a damaged bundle reached LOADER.get");
+
+    const js = s.run(new Uint8Array([1]), bridge, 1000, "js", { token: "j" });
+    await settle();
+    assert.equal(fake.gets.length, 1);
+    assert.equal(typeof ((await (fake.codes[0] as () => Promise<unknown>)()) as object), "object");
+    fake.children[0]?.done(new Uint8Array());
+    assert.equal((await js).kind, "result");
+    s.release();
+
+    // As a root it is refused at admit, like a damaged js.
+    const root = await exec.tryAdmit({ ...ADMIT, kind });
+    assert.equal(root.status, "unavailable", JSON.stringify(root));
+    assert.match(root.message, /child bundle failed its integrity check/);
+    assert.ok(!root.message.includes(marker));
+  }
+});
+
+test("an executor reads no bundle but the kinds its calls need (#854)", async () => {
+  const define = await loadDefine();
+  const ns = await namespaces();
+  const reads = new Set<string>();
+  const watched = Object.fromEntries(
+    Object.entries(ns).map(([name, b]) => [
+      name,
+      new Proxy(cloneBundle({ ...b }), {
+        get(t, p, r) {
+          reads.add(name);
+          return Reflect.get(t, p, r);
+        },
+      }),
+    ]),
+  );
+  const Cls = define({ DurableObject: FakeBase, RpcTarget: FakeRpc, bundles: watched });
+  const exec = new Cls({}, { LOADER: fakeLoader().loader });
+  assert.equal((await exec.tryAdmit(ADMIT)).status, "admitted");
+  assert.deepEqual([...reads], ["js"]);
+});
+
+test("a kind the host left out is admitted and then unavailable as a child that did not start", async () => {
+  const define = await loadDefine();
+  const Cls = define({
+    DurableObject: FakeBase,
+    RpcTarget: FakeRpc,
+    bundles: { js: await loadBundle() },
+  });
+  const fake = fakeLoader();
+  const exec = new Cls({}, { LOADER: fake.loader });
+  const admitted = await exec.tryAdmit({ ...ADMIT, kind: "cc" });
+  assert.equal(admitted.status, "admitted", JSON.stringify(admitted));
+  const r = await admitted.session.run(new Uint8Array([1]), bridge, 1000, "cc", {
+    token: "t",
+    diagnose: true,
+  });
+  assert.equal(r.code, "unavailable", JSON.stringify(r));
+  assert.equal(r.reason, "child-start-failed", JSON.stringify(r));
+  assert.deepEqual(fake.gets, []);
 });
 
 test("host-passed build, code and verify are ignored: the integrity check and the build id stay the wrapper's", async () => {

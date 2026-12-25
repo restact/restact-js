@@ -14,7 +14,7 @@
 //   stub.tryAdmit(arg) / stub.admit(arg) -> { status: "admitted", session } | { status: "busy" } | { status: "unavailable", message }
 //   stub.cancelAdmit(ticket)
 //   session.run(frame, bridge, cpuMs, kind, opts) -> RunResult   session.cancel(token)   session.release()   session[Symbol.dispose]()
-//   arg is { slot, level, wire } for tryAdmit and { ticket, slot, level, wire } for admit.
+//   arg is { slot, level, wire, kind } for tryAdmit and { ticket, slot, level, wire, kind } for admit.
 import assert from "node:assert/strict";
 
 export class FakeRpcTarget {}
@@ -104,7 +104,13 @@ export type SessionRec = {
   // The session calls in arrival order: "run", "cancel", "release", "dispose".
   order: string[];
 };
-export type AdmitArg = { ticket?: unknown; slot?: unknown; level?: unknown; wire?: unknown };
+export type AdmitArg = {
+  ticket?: unknown;
+  slot?: unknown;
+  level?: unknown;
+  wire?: unknown;
+  kind?: unknown;
+};
 export type Op = {
   op: "idFromName" | "get" | "tryAdmit" | "admit" | "cancelAdmit";
   slot: string;

@@ -158,15 +158,14 @@ test("the executor's text cannot name a backoff: only the reason field does", as
   }
 });
 
-test("the wire version stays 1, and a slot in backoff is not a wire mismatch", async () => {
-  assert.equal(WIRE_VERSION, 1);
+test("a slot in backoff is not a wire mismatch", async () => {
   const { driver, fake, events } = await mk(
     { tryAdmit: () => BACKOFF },
     { slots: { anonymous: 1 } },
   );
   await driver.invoke(SRC, IN, opts());
   const wires = new Set(fake.ops("tryAdmit").map((o) => (o.arg as { wire?: unknown }).wire));
-  assert.deepEqual([...wires], [1]);
+  assert.deepEqual([...wires], [WIRE_VERSION]);
   assert.ok(
     failed(events).every((e) => e.classification !== "wire-mismatch"),
     JSON.stringify(events),

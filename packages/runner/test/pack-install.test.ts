@@ -307,10 +307,10 @@ import * as js from "@restact/runner/workerd/js-child";
 import * as wr from "@restact/runner/workerd/wr-child";
 import * as cc from "@restact/runner/workerd/cc-child";
 const good = childCode({ js, wr, cc });
-await good.verify();
+for (const kind of ["js", "wr", "cc"]) await good.verify(kind);
 const edited = { mainModule: js.mainModule, compatibilityDate: js.compatibilityDate, cores: js.cores,
   modules: { ...js.modules, [js.mainModule]: js.modules[js.mainModule] + "\\n// edited" } };
-const bad = await childCode({ js: edited, wr, cc }).verify().then(() => null, (e) => e);
+const bad = await childCode({ js: edited, wr, cc }).verify("js").then(() => null, (e) => e);
 console.log(JSON.stringify({
   buildMatches: good.build === childBuild,
   rejected: bad !== null,

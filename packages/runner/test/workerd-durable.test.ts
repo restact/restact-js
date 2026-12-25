@@ -6,8 +6,10 @@
 //
 //   src/workerd/durable.ts   export defineExecutor(Base, RpcTarget, { build, code(kind) }) -> class extends Base
 //     new Cls(ctx, env)      calls super(ctx, env); env must own LOADER and nothing else, else it throws at construction.
-//     tryAdmit({ slot, level, wire })          -> { status: "admitted", session } | { status: "busy" } | { status: "unavailable", message, reason? }
-//     admit({ ticket, slot, level, wire })     queues FIFO; same answers but never busy
+//     tryAdmit({ slot, level, wire, kind })          -> { status: "admitted", session } | { status: "busy" } | { status: "unavailable", message, reason? }
+//     admit({ ticket, slot, level, wire, kind })     queues FIFO; same answers but never busy
+//     kind is the call that opens the tree. verify(kind) checks that kind's bundle: at admit for the request's kind,
+//     and before a frame of another kind runs.
 //     cancelAdmit(ticket)                      ends a waiting admit, which answers unavailable
 //     The first admit fixes slot and level; the Executor is built then. Another slot or level is unavailable.
 //     level "L1" retires each isolate after its call (retire.ts); "L2" never does.
@@ -75,7 +77,7 @@ type Cls = new (ctx: unknown, env: unknown) => Exec;
 type DefineExecutor = (
   Base: unknown,
   Rpc: unknown,
-  o: { build: string; code(kind: string): unknown; verify?: () => Promise<void> },
+  o: { build: string; code(kind: string): unknown; verify?: (kind: string) => Promise<void> },
 ) => Cls;
 type CreateRetire = (o: {
   loader: unknown;
@@ -223,9 +225,9 @@ const bridge = () => ({
   log: () => undefined,
   poll: () => ({ stop: false, k: 256 }),
 });
-const A = { slot: "acme:L2:0", level: "L2", wire: WIRE_VERSION };
+const A = { slot: "acme:L2:0", level: "L2", wire: WIRE_VERSION, kind: "js" };
 
-async function rig(env?: Record<string, unknown>, verify?: () => Promise<void>) {
+async function rig(env?: Record<string, unknown>, verify?: (kind: string) => Promise<void>) {
   const define = await loadDefine();
   const fake = fakeLoader();
   const bases: { ctx: unknown; env: unknown }[] = [];
@@ -327,18 +329,63 @@ test("a refused admit does not fix the slot or level", async () => {
     null,
     "slot",
     {},
-    { slot: 1, level: "L2", wire: WIRE_VERSION },
-    { slot: "a:L2:0", level: "L3", wire: WIRE_VERSION },
-    { slot: "a:L2:0", level: "L2", wire: "1" },
-    { slot: "", level: "L2", wire: WIRE_VERSION },
-    { slot: "a:L2:0", level: "L2", wire: WIRE_VERSION + 1 },
+    { slot: 1, level: "L2", wire: WIRE_VERSION, kind: "js" },
+    { slot: "a:L2:0", level: "L3", wire: WIRE_VERSION, kind: "js" },
+    { slot: "a:L2:0", level: "L2", wire: "1", kind: "js" },
+    { slot: "", level: "L2", wire: WIRE_VERSION, kind: "js" },
+    { slot: "a:L2:0", level: "L2", wire: WIRE_VERSION + 1, kind: "js" },
   ];
   for (const a of bad) {
     const r = await stub.tryAdmit(a);
     assert.equal(r.status, "unavailable", JSON.stringify(a) + " -> " + JSON.stringify(r));
   }
-  const r = await stub.tryAdmit({ slot: "b:L2:3", level: "L2", wire: WIRE_VERSION });
+  const r = await stub.tryAdmit({ slot: "b:L2:3", level: "L2", wire: WIRE_VERSION, kind: "js" });
   assert.equal(r.status, "admitted", "a bad admit fixed the executor's slot: " + JSON.stringify(r));
+});
+
+test("a missing or unknown kind is a bad admit request: nothing checked, fixed or loaded", async () => {
+  const v = kindVerifier(["js", "wr", "cc"]);
+  const { stub, fake } = await rig(undefined, v.verify);
+  const { kind: _, ...bare } = A;
+  const kinds = [undefined, null, "", "JS", "xx", "-", "__proto__", "constructor", 1, {}, ["js"]];
+  for (const a of [bare, ...kinds.map((kind) => ({ ...A, kind }))]) {
+    for (const op of ["tryAdmit", "admit"] as const) {
+      const r = await stub[op]({ ...a, slot: "bad:L1:9", level: "L1", ticket: "t" });
+      if (r.session) asSession(r.session).release();
+      assert.equal(r.status, "unavailable", op + " " + JSON.stringify(a));
+      assert.equal(r.message, "bad admit request", op + " " + JSON.stringify(a));
+    }
+  }
+  assert.deepEqual(v.calls, [], "a refused request reached the bundle check");
+  assert.equal(fake.gets.length, 0);
+  assert.equal((await stub.tryAdmit(A)).status, "admitted", "a bad kind fixed the slot or level");
+});
+
+test("a front on wire 1 is a wire mismatch, and the kind is not read", async () => {
+  const v = kindVerifier(["js"]);
+  const { exec } = await rig(undefined, v.verify);
+  assert.equal(WIRE_VERSION, 2);
+  let reads = 0;
+  const hostile = (wire: number) => ({
+    slot: "acme:L2:0",
+    level: "L2",
+    wire,
+    ticket: "t",
+    get kind(): string {
+      reads++;
+      throw new Error("kind read before the wire version");
+    },
+  });
+  for (const wire of [1, WIRE_VERSION + 1]) {
+    for (const op of ["tryAdmit", "admit"] as const) {
+      // Straight to the object: a structuredClone would read the getter itself.
+      const r = await exec[op](hostile(wire));
+      assert.equal(r.status, "unavailable", op + " wire " + wire);
+      assert.equal(r.reason, "wire-mismatch", op + " wire " + wire + ": " + JSON.stringify(r));
+    }
+  }
+  assert.equal(reads, 0);
+  assert.deepEqual(v.calls, []);
 });
 
 test("a wire mismatch is refused with a machine reason and the fix, on tryAdmit and on admit, and runs nothing", async () => {
@@ -836,7 +883,7 @@ async function l1Round(dies: "now" | "never") {
   const { stub, fake } = await rig();
   fake.dies = dies;
   mock.timers.enable({ apis: ["setTimeout", "Date"] });
-  const L1 = { slot: "acme:L1:0", level: "L1", wire: WIRE_VERSION };
+  const L1 = { slot: "acme:L1:0", level: "L1", wire: WIRE_VERSION, kind: "js" };
   const first = await stub.tryAdmit(L1);
   assert.equal(first.status, "admitted", JSON.stringify(first));
   const s1 = asSession(first.session);
@@ -1020,36 +1067,84 @@ test("the probe is made in the retired id's own kind, wr and cc included", async
 // The bundle check at the first admit
 
 const REJECTED = "bundle-mismatch-secret-5e1d";
-function verifier(fail?: unknown) {
-  const gate = deferred<void>();
+// Fails every kind alike.
+function verifier(fail: unknown) {
   const v = {
-    calls: 0,
-    gate,
-    verify: () => {
-      v.calls++;
-      return fail === undefined ? gate.promise : Promise.reject(fail);
+    calls: [] as unknown[],
+    verify: (kind: string) => {
+      v.calls.push(kind);
+      return Promise.reject(fail);
     },
   };
   return v;
 }
+// One gate per kind: a check stays pending until the test passes or fails it. Kinds in `open` pass at once.
+function kindVerifier(open: string[] = []) {
+  const gates = new Map<string, Deferred<void>>();
+  const gate = (kind: string) => {
+    let g = gates.get(kind);
+    if (!g) {
+      g = deferred<void>();
+      g.promise.catch(() => {});
+      gates.set(kind, g);
+    }
+    return g;
+  };
+  for (const k of open) gate(k).resolve();
+  const v = {
+    calls: [] as unknown[],
+    verify: (kind: string) => {
+      v.calls.push(kind);
+      // A call with no kind passes at once, so the test fails on its assertion and not by hanging.
+      return typeof kind === "string" ? gate(kind).promise : Promise.resolve();
+    },
+    pass: (kind: string) => gate(kind).resolve(),
+    fail: (kind: string, e: unknown = new Error(REJECTED)) => gate(kind).reject(e),
+  };
+  return v;
+}
 
-test("verify is not called at construction and runs once, at the first admit, awaited before any answer", async () => {
-  const v = verifier();
+test("verify is not called at construction and runs once per kind, at the first admit, awaited before any answer", async () => {
+  const v = kindVerifier();
   const { stub } = await rig(undefined, v.verify);
-  assert.equal(v.calls, 0, "verify ran at construction");
+  assert.deepEqual(v.calls, [], "verify ran at construction");
   const first = stub.tryAdmit(A);
   const second = stub.admit({ ...A, ticket: "t1" });
   await settle();
-  assert.equal(v.calls, 1, "verify must be called once even for concurrent first admits");
+  assert.deepEqual(v.calls, ["js"], "concurrent first admits share one check of their kind");
   assert.equal(await isSettled(first), false, "an admit answered before verify settled");
-  v.gate.resolve();
+  v.pass("js");
   assert.equal((await first).status, "admitted");
   // The second waits for the slot, which the first holds; ending its wait is enough here.
   await stub.cancelAdmit("t1");
   assert.equal((await second).status, "unavailable");
   const again = await stub.tryAdmit({ ...A, slot: "other:L2:1" });
   assert.equal(again.status, "unavailable");
-  assert.equal(v.calls, 1, "verify was called again by a later admit");
+  assert.deepEqual(v.calls, ["js"], "verify was called again by a later admit");
+});
+
+test("an admit checks the request's kind and no other, and each kind once for the object's life", async () => {
+  for (const kind of ["js", "wr", "cc"]) {
+    const v = kindVerifier();
+    const { stub } = await rig(undefined, v.verify);
+    const p = stub.tryAdmit({ ...A, kind });
+    await settle();
+    assert.deepEqual(v.calls, [kind]);
+    assert.equal(await isSettled(p), false, kind + ": admitted before its check settled");
+    v.pass(kind);
+    const r = await p;
+    assert.equal(r.status, "admitted", JSON.stringify(r));
+    asSession(r.session).release();
+
+    const other = kind === "cc" ? "js" : "cc";
+    v.pass(other);
+    for (const k of [other, kind, other]) {
+      const n = await stub.tryAdmit({ ...A, kind: k });
+      assert.equal(n.status, "admitted", JSON.stringify(n));
+      asSession(n.session).release();
+    }
+    assert.deepEqual(v.calls, [kind, other]);
+  }
 });
 
 test("a failed verify answers unavailable with a fixed text, on tryAdmit and admit, with no child text", async () => {
@@ -1070,6 +1165,7 @@ test("a failed verify answers unavailable with a fixed text, on tryAdmit and adm
       assert.notEqual(r.message, ABORT);
       texts.add(r.message);
     }
+    assert.deepEqual(v.calls, ["js"]);
   }
   assert.equal(
     texts.size,
@@ -1098,17 +1194,45 @@ test("a failed verify fixes neither slot nor level, and is not retried by a late
       "a later admit got another refusal: " + JSON.stringify(r),
     );
   }
-  assert.equal(v.calls, 1, "verify was called again after it failed");
+  assert.deepEqual(v.calls, ["js"], "verify was called again after it failed");
   assert.equal(fake.gets.length, 0, "a refused executor reached the loader");
 });
 
+test("a damaged root kind is refused at admit and stays refused, and the other kinds still serve", async () => {
+  const v = kindVerifier(["js"]);
+  const { stub, fake } = await rig(undefined, v.verify);
+  const refused = stub.tryAdmit({ ...A, slot: "no:L1:1", level: "L1", kind: "cc" });
+  await settle();
+  assert.deepEqual(v.calls, ["cc"]);
+  v.fail("cc");
+  const first = await refused;
+  assert.equal(first.status, "unavailable", JSON.stringify(first));
+  assert.match(first.message, /child bundle failed its integrity check/);
+  assert.equal(first.reason, undefined);
+  assert.ok(!first.message.includes(REJECTED));
+  const later = await stub.admit({ ...A, kind: "cc", ticket: "t" });
+  assert.equal(later.message, first.message);
+
+  const r = await stub.tryAdmit(A);
+  assert.equal(
+    r.status,
+    "admitted",
+    "cc's failure fixed a slot or refused js: " + JSON.stringify(r),
+  );
+  const s = asSession(r.session);
+  const out_ = run(s, 1);
+  await settle();
+  fake.children[0]?.done.resolve(out());
+  assert.equal((await out_).kind, "result");
+  assert.deepEqual(v.calls, ["cc", "js"], "the failed check was retried");
+});
+
 test("a verify that passes leaves the executor admitting as before", async () => {
-  const v = verifier();
-  v.gate.resolve();
+  const v = kindVerifier(["js"]);
   const { stub } = await rig(undefined, v.verify);
   const r = await stub.tryAdmit(A);
   assert.equal(r.status, "admitted", JSON.stringify(r));
-  assert.equal(v.calls, 1);
+  assert.deepEqual(v.calls, ["js"]);
 });
 
 // The front's side of the same refusal: a start-failed event, and nothing ran.
@@ -1129,8 +1253,42 @@ test("a front over an executor whose verify fails reports unavailable with a sta
     "executor-unavailable",
     JSON.stringify(e),
   );
+  assert.match(e.untrustedHead ?? "", /child bundle failed its integrity check/);
+  assert.equal(e.fix, undefined);
   assert.ok(!JSON.stringify(out).includes(REJECTED), "the verify error text reached the caller");
   assert.ok(!JSON.stringify(events).includes(REJECTED), "the verify error text reached an event");
+});
+
+test("a front over an executor that refuses a frame's bundle at run reports unavailable with start-failed", async () => {
+  const v = kindVerifier(["js"]);
+  v.fail("cc");
+  const { exec, fake } = await rig(undefined, v.verify);
+  const stub = asStub(exec);
+  const { loadFront, FakeRpcTarget, isErr } = await import("./workerd-front-helpers.ts");
+  // The tree is admitted as js, so the compile's kind is first checked at its run.
+  const asJs = (a: unknown) => ({ ...(a as object), kind: "js" });
+  const events: { kind: string }[] = [];
+  const driver = (await loadFront())({
+    executor: {
+      idFromName: (name: string) => ({ name }),
+      get: () => ({
+        tryAdmit: (a: unknown) => stub.tryAdmit(asJs(a)),
+        admit: (a: unknown) => stub.admit(asJs(a)),
+        cancelAdmit: stub.cancelAdmit,
+      }),
+    },
+    RpcTarget: FakeRpcTarget,
+    uncontained: true,
+    budget: false,
+    onEvent: (e: { kind: string }) => events.push(e),
+  });
+  const out = await driver.wasmVerbs.compile(new Uint8Array(8), { recompile: false });
+  assert.deepEqual(v.calls, ["js", "cc"]);
+  assert.ok(isErr(out, "unavailable"), JSON.stringify(out));
+  assert.equal(events.filter((e) => e.kind === "start-failed").length, 1, JSON.stringify(events));
+  assert.ok(!JSON.stringify([out, events]).includes(REJECTED), "the check's error text got out");
+  assert.equal(fake.gets.length, 0);
+  await driver.close();
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1189,7 +1347,7 @@ test("an admit with a bad ticket fixes neither the slot nor the level", async ()
     const { stub } = await rig();
     const bad = await stub.admit({ ...A, ticket });
     assert.equal(bad.status, "unavailable", "ticket " + JSON.stringify(ticket));
-    const r = await stub.tryAdmit({ slot: "b:L1:3", level: "L1", wire: WIRE_VERSION });
+    const r = await stub.tryAdmit({ slot: "b:L1:3", level: "L1", wire: WIRE_VERSION, kind: "js" });
     assert.equal(
       r.status,
       "admitted",
@@ -1315,4 +1473,280 @@ test("the slot admits again once the backoff has ended", async () => {
   assert.equal((await stub.tryAdmit(A)).reason, "backoff", "ended early");
   mock.timers.tick(1);
   assert.equal((await stub.tryAdmit(A)).status, "admitted");
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The check of another kind, before its first frame (#854)
+
+const runAs = (s: Sess, kind: string, token: string, opts: object = {}, frame = Uint8Array.of(1)) =>
+  s.run(frame, bridge(), 1000, kind, { token, ...opts });
+const diag = { diagnose: true };
+const childKinds = (fake: Fake) => fake.children.map((c) => c.id.split(":")[0]);
+
+// A refusal that does not come means the frame reached a child, which would never end here.
+async function prompt(p: Promise<unknown>): Promise<any> {
+  await settle();
+  assert.equal(await isSettled(p), true, "the frame was not refused");
+  return p;
+}
+
+// A js tree admitted, with its own check done; every later check is the test's to settle.
+async function pending(open: string[] = ["js"]) {
+  const v = kindVerifier(open);
+  const r = await rig(undefined, v.verify);
+  const s = await r.admit();
+  return { ...r, v, s };
+}
+
+test("a frame of a kind not yet checked leases and loads nothing until its check passes", async () => {
+  const { v, s, fake } = await pending();
+  const a = runAs(s, "cc", "a");
+  const b = runAs(s, "cc", "b");
+  await settle();
+  assert.deepEqual(v.calls, ["js", "cc"], "the two frames must share one check");
+  assert.equal(fake.gets.length, 0, "the loader was asked before the check settled");
+  assert.equal(await isSettled(a), false);
+  v.pass("cc");
+  await settle();
+  assert.deepEqual(
+    fake.children.map((c) => c.id),
+    ["cc:b1:acme:L2:0:0", "cc:b1:acme:L2:0:1"],
+  );
+  endAll(fake);
+  assert.deepEqual([(await a).kind, (await b).kind], ["result", "result"]);
+});
+
+test("a kind already checked starts with no added turn", async () => {
+  const { v, s, fake } = await pending();
+  const go = (kind: string, token: string) =>
+    s.raw.run(Uint8Array.of(1), bridge(), 1000, kind, { token });
+  const first = go("js", "a");
+  assert.equal(fake.children.length, 1, "the admitted kind did not start synchronously");
+  v.pass("cc");
+  const second = go("cc", "b");
+  await settle();
+  assert.equal(fake.children.length, 2);
+  const third = go("cc", "c");
+  assert.equal(fake.children.length, 3, "a checked kind did not start synchronously");
+  assert.deepEqual(v.calls, ["js", "cc"]);
+  endAll(fake);
+  await Promise.all([first, second, third]);
+});
+
+test("a damaged nested kind is refused at run with reason bundle-refused, diagnostics on or off", async () => {
+  const messages = new Set<string>();
+  for (const fail of [new Error(REJECTED), "another " + REJECTED]) {
+    for (const opts of [{}, diag]) {
+      const { v, s, fake } = await pending();
+      const p = runAs(s, "cc", "a", opts);
+      await settle();
+      assert.deepEqual(v.calls, ["js", "cc"]);
+      assert.equal(fake.gets.length, 0);
+      v.fail("cc", fail);
+      const r: any = await p;
+      assert.equal(r.kind, "error", JSON.stringify(r));
+      assert.equal(r.code, "unavailable");
+      assert.equal(r.reason, "bundle-refused", JSON.stringify(r));
+      assert.match(r.message, /nothing ran/);
+      assert.ok(!JSON.stringify(r).includes(REJECTED), "the check's error text reached the front");
+      messages.add(r.message);
+      const later: any = await runAs(s, "cc", "b", opts);
+      assert.equal(later.reason, "bundle-refused");
+      assert.equal(later.message, r.message);
+      assert.deepEqual(v.calls, ["js", "cc"], "a failed check was retried");
+      assert.equal(fake.gets.length, 0, "a refused bundle reached LOADER.get");
+    }
+  }
+  assert.equal(messages.size, 1, "the text varies: " + [...messages].join(" | "));
+});
+
+test("a bundle refusal is no kill and leaves no lease, token or quarantine behind", async () => {
+  mock.timers.enable({ apis: ["Date"], now: 9_000_000 });
+  const v = kindVerifier(["js"]);
+  const { stub, admit, fake } = await rig(undefined, v.verify);
+  const L1 = { ...A, slot: "acme:L1:0", level: "L1" };
+  const s = await admit(L1);
+  v.fail("cc");
+  // Past both the kill count that backs a slot off and the quarantine cap.
+  for (let i = 0; i < 20; i++) {
+    const r = await prompt(runAs(s, "cc", "same-token"));
+    assert.equal(r.reason, "bundle-refused", i + ": " + JSON.stringify(r));
+  }
+  assert.equal(fake.gets.length, 0);
+  assert.equal(fake.retires.length, 0, "a refused frame retired an isolate");
+  const js = Array.from({ length: 10 }, (_, i) => runAs(s, "js", "j" + i));
+  assert.equal(fake.children.length, 10, "a refused frame still holds a place");
+  s.release();
+  endAll(fake);
+  // L1 retires each id before the slot frees.
+  await Promise.all(js);
+  await settle();
+  const again = await stub.tryAdmit(L1);
+  assert.notEqual(again.reason, "backoff", "a bundle refusal counted as a kill");
+  assert.notEqual(again.status, "unavailable", JSON.stringify(again));
+});
+
+test("the slot is free at once after a tree whose only frame was refused", async () => {
+  const { v, s, stub } = await pending();
+  v.fail("cc");
+  assert.equal((await prompt(runAs(s, "cc", "a"))).reason, "bundle-refused");
+  s.release();
+  assert.equal((await stub.tryAdmit(A)).status, "admitted", "the refused frame kept the slot");
+});
+
+test("cancel ends a frame waiting for its check, which never starts", async () => {
+  const { v, s, fake } = await pending();
+  const p = runAs(s, "cc", "a", diag);
+  await settle();
+  assert.equal(await isSettled(p), false);
+  s.cancel("a");
+  assert.equal(await isSettled(p), true, "cancel waited for the check");
+  const r: any = await p;
+  assert.equal(r.code, "unavailable");
+  assert.equal(r.reason, "cancelled");
+  v.pass("cc");
+  await settle();
+  assert.equal(fake.gets.length, 0, "a cancelled frame started");
+  void runAs(s, "cc", "a");
+  assert.equal(fake.children.length, 1, "the cancelled frame kept its token or place");
+});
+
+test("release or dispose ends a frame waiting for its check and frees the slot", async () => {
+  for (const end of ["release", "dispose"] as const) {
+    for (const verdict of ["pass", "fail"] as const) {
+      const { v, s, fake, stub } = await pending();
+      const p = runAs(s, "cc", "a", diag);
+      await settle();
+      assert.equal(await isSettled(p), false);
+      s[end]();
+      assert.equal(await isSettled(p), true, end + " waited for the check");
+      assert.equal(((await p) as any).reason, "released");
+      const next = await stub.tryAdmit(A);
+      assert.equal(next.status, "admitted", end + ": " + JSON.stringify(next));
+      v[verdict]("cc");
+      await settle();
+      assert.equal(fake.gets.length, 0, "a released frame started");
+    }
+  }
+});
+
+test("the token of a frame waiting for its check is taken", async () => {
+  const { v, s, fake } = await pending();
+  const p = runAs(s, "cc", "a");
+  for (const kind of ["cc", "js"]) {
+    const dup: any = await runAs(s, kind, "a", diag);
+    assert.equal(dup.reason, "duplicate-token", kind + ": " + JSON.stringify(dup));
+  }
+  v.pass("cc");
+  await settle();
+  assert.equal(fake.children.length, 1);
+  endAll(fake);
+  await p;
+});
+
+test("frames behind one waiting for its check keep their order", async () => {
+  for (const verdict of ["pass", "fail"] as const) {
+    const { v, s, fake } = await pending();
+    const all = ["cc", "js", "wr", "cc"].map((k, i) => runAs(s, k, "t" + i));
+    v.pass("wr");
+    await settle();
+    assert.equal(fake.gets.length, 0, "a later frame overtook the waiting one");
+    v[verdict]("cc");
+    await settle();
+    assert.deepEqual(
+      childKinds(fake),
+      verdict === "pass" ? ["cc", "js", "wr", "cc"] : ["js", "wr"],
+    );
+    endAll(fake);
+    await Promise.all(all);
+  }
+});
+
+test("a frame queued on a full slot still waits for its kind's check once an id frees", async () => {
+  for (const verdict of ["pass", "fail"] as const) {
+    const { v, s, fake } = await pending();
+    const { running } = await saturate(s, fake, "s");
+    const cc = runAs(s, "cc", "cc");
+    const js = runAs(s, "js", "js");
+    fake.children[0]?.done.resolve(out());
+    await settle();
+    assert.equal(fake.children.length, 10, "a frame started past the unchecked head");
+    v[verdict]("cc");
+    await settle();
+    // One id is free: the head takes it, or is refused and the next one does.
+    assert.equal(fake.children.length, 11);
+    assert.equal(childKinds(fake)[10], verdict === "pass" ? "cc" : "js");
+    endAll(fake);
+    await settle();
+    endAll(fake);
+    await Promise.all([...running, cc, js]);
+  }
+});
+
+test("frames waiting for a check count against the slot's 16 places, shared with waiting admits", async () => {
+  const { v, s, fake, stub } = await pending();
+  const admits = [0, 1, 2].map((i) => stub.admit({ ...A, ticket: "w" + i }));
+  await settle();
+  const held = Array.from({ length: 13 }, (_, i) => runAs(s, "cc", "c" + i));
+  await settle();
+  for (const h of held) assert.equal(await isSettled(h), false);
+  const over = runAs(s, "cc", "over", diag);
+  assert.equal(await isSettled(over), true, "a frame past the cap waited");
+  assert.equal(((await over) as any).reason, "queue-full");
+  const late = await stub.admit({ ...A, ticket: "late" });
+  assert.equal(late.reason, "queue-full", JSON.stringify(late));
+  v.pass("cc");
+  await settle();
+  assert.equal(fake.children.length, 10);
+  endAll(fake);
+  await settle();
+  endAll(fake);
+  await Promise.all(held);
+  for (const i of [0, 1, 2]) await stub.cancelAdmit("w" + i);
+  await Promise.all(admits);
+});
+
+test("bytes of frames waiting for a check count against the 32 MiB cap and come back", async () => {
+  for (const how of ["cancel", "fail", "release"] as const) {
+    const { v, s, fake, stub } = await pending();
+    const held = Array.from({ length: 4 }, (_, i) => runAs(s, "cc", "q" + i, {}, bigFrame()));
+    await settle();
+    const over = runAs(s, "cc", "over", diag);
+    assert.equal(await isSettled(over), true, how + ": the waiting bytes did not count");
+    assert.equal(((await over) as any).reason, "byte-cap");
+    if (how === "fail") v.fail("cc");
+    else if (how === "cancel") for (let i = 0; i < 4; i++) s.cancel("q" + i);
+    else s.release();
+    await Promise.all(held);
+    let next = s;
+    if (how === "release") {
+      const r = await stub.tryAdmit(A);
+      assert.equal(r.status, "admitted");
+      next = asSession(r.session);
+    }
+    // The whole 32 MiB fits behind a full slot again.
+    const { running } = await saturate(next, fake, how);
+    const queued = queueBig(next, how, 4);
+    await settle();
+    for (const q of queued) assert.equal(await isSettled(q), false, how + ": bytes still held");
+    endAll(fake);
+    await settle();
+    endAll(fake);
+    await Promise.all([...running, ...queued]);
+  }
+});
+
+test("a slot that backs off while a frame waits for its check starts it not", async () => {
+  mock.timers.enable({ apis: ["Date"], now: 9_000_000 });
+  const { v, s, fake } = await pending();
+  const running = [0, 1, 2, 3].map((i) => runAs(s, "js", "j" + i));
+  const p = runAs(s, "cc", "c", diag);
+  await settle();
+  assert.equal(fake.children.length, 4, "the unchecked frame started");
+  for (const c of fake.children) c.done.reject(new Error(SECRET));
+  await Promise.all(running);
+  v.pass("cc");
+  const r: any = await p;
+  assert.equal(r.reason, "backing-off", JSON.stringify(r));
+  assert.equal(fake.children.length, 4);
 });

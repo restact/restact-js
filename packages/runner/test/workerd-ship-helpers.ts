@@ -7,7 +7,7 @@
 //   scripts/scan.ts            exports scan(src) -> { specs, code }, the scanner now in test/entry.test.ts
 //   gen/workerd/js-child.js    exports mainModule, compatibilityDate, modules (path -> JS text), cores (path -> base64)
 //   gen/integrity.js           gains jsChild (64 hex), childBuild (16 hex) and generator (64 hex)
-//   src/workerd/code.ts        exports childCode(bundles) -> { build, code(kind), verify() }
+//   src/workerd/code.ts        exports childCode(bundles) -> { build, code(kind), verify(kind) }
 //   src/workerd/entry.ts       exports defineRunner(Base, child, getAbort)
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -40,7 +40,7 @@ export type WorkerCode = {
 export type ChildCode = {
   build: string;
   code(kind: string): () => Promise<WorkerCode>;
-  verify(): Promise<unknown>;
+  verify(kind: string): Promise<unknown>;
 };
 
 export const sha256 = (b: Uint8Array | string) => createHash("sha256").update(b).digest("hex");

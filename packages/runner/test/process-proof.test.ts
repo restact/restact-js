@@ -1905,6 +1905,23 @@ test("6d.C14 startProof given no preset plans no reap canary, whatever Object.pr
   assert.equal(polluted("preset", "bubblewrap", plan).reap, undefined);
 });
 
+// A time the host never measured is a process it never saw leave, so none may be supplied from a prototype.
+const END_K = 50_000;
+const ended = { pid: 4242, killedAtMs: END_K, exitedAtMs: END_K + 400, goneAtMs: END_K + 450 };
+for (const [name, member, judge] of [
+  ["6d.C15", "exitedAtMs", () => judgeEnd({ pid: 4242, killedAtMs: END_K, goneAtMs: END_K + 450 })],
+  ["6d.C16", "goneAtMs", () => judgeEnd({ pid: 4242, killedAtMs: END_K, exitedAtMs: END_K + 400 })],
+  ["6d.C17", "initGoneAtMs", () => judgeEnd({ ...ended, initPid: 4243 })],
+  ["6d.C18", "uidClearAtMs", () => judgeEnd({ ...ended, uid: true })],
+  ["6d.C19", "initGoneAtMs", () => judgeReap({ pid: 4243, killedAtMs: END_K })],
+] as const) {
+  test(`${name} an absent ${member} is refused alike, whatever Object.prototype holds`, () => {
+    const clean = judge();
+    assert.ok(clean !== undefined, "the control: a clean Object.prototype refuses");
+    assert.deepEqual(polluted(member, END_K + 400, judge), clean);
+  });
+}
+
 const loadUidProofHelpers = () => import("./process-uid-proof-helpers.ts");
 const UNGATED_6C = { skip: LINUX, timeout: 20_000 } as const;
 // A refusal's values as a plain record, whatever its code.

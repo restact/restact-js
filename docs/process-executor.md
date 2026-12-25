@@ -22,7 +22,7 @@ The names in the last column are jobs of the [CI workflow](../.github/workflows/
 - under bubblewrap, a tracer of the sandbox's init at Yama scope 0, zombies against `taskLimit`, a killed host, and three minutes of load;
 - under uid, zombies against `taskLimit`, the helper's kill of fork chains, children that signal their own uid, a dead helper at the task limit of its scope, a killed host, three minutes of load, and a pids limit that stops forks before `taskLimit` does.
 
-"A uid per slot" leaves these open: the host's network, SysV and anonymous shared memory, `/tmp` and `/dev/shm`, and every file and socket that others may read, write or connect to. Send mutually hostile tenants to a host where bubblewrap runs.
+"A uid per slot" leaves these open: the host's network, SysV and anonymous shared memory, `/tmp` and `/dev/shm`, and every file and socket that others may read, write or connect to. Where the kernel allows it, a slot can also create a user namespace of its own, as it did in CI on Ubuntu 26.04 and 24.04, which opens more of the kernel to an escaped verb. Send mutually hostile tenants to a host where bubblewrap runs.
 
 ## Bubblewrap
 

@@ -29,7 +29,8 @@ test("verify() of the shipped js, wr and cc bundles fits in a small heap", {
        parentPort.postMessage("loaded");
        const { heap_size_limit } = require("node:v8").getHeapStatistics();
        parentPort.postMessage({ heapSizeLimit: heap_size_limit });
-       await childCode(bundles).verify();
+       const code = childCode(bundles);
+       await Promise.all(workerData.bundles.map(([kind]) => code.verify(kind)));
        parentPort.postMessage("verified");
      })();`,
     {
@@ -95,7 +96,7 @@ test("guard: a core that is not base64 is refused with the fixed RunnerIntegrity
     const m = cloneBundle(bundle);
     m.cores[name] = text;
     await assert.rejects(
-      childCode({ js: m }).verify(),
+      childCode({ js: m }).verify("js"),
       (e: unknown) => {
         assert.ok(e instanceof RunnerIntegrityError, `${what}: ${String(e)}`);
         assert.equal(e.message, "the child bundle does not match gen/integrity.js", what);

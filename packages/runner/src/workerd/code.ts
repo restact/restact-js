@@ -124,13 +124,12 @@ export function childCode(bundles: Readonly<Record<string, ChildBundle>>) {
     }
     return p;
   };
-  const kinds = () => Object.keys(bundles).filter((k) => Object.hasOwn(EXPECTED, k));
+  const shipped = (kind: string) => Object.hasOwn(EXPECTED, kind) && Object.hasOwn(bundles, kind);
   return {
     build: childBuild,
     // Synchronous for a kind with no bundle, so the executor answers unavailable with nothing run.
     code(kind: string): () => Promise<WorkerCode> {
-      if (!Object.hasOwn(EXPECTED, kind) || !Object.hasOwn(bundles, kind))
-        throw new Error("no child bundle for this kind");
+      if (!shipped(kind)) throw new Error("no child bundle for this kind");
       return async () => {
         const v = await verifyKind(kind);
         return {
@@ -148,9 +147,12 @@ export function childCode(bundles: Readonly<Record<string, ChildBundle>>) {
         };
       };
     },
-    /** Rejects with RunnerIntegrityError when any shipped bundle fails; the same verdict every call. */
-    async verify(): Promise<void> {
-      await Promise.all(kinds().map(verifyKind));
+    /**
+     * Rejects with RunnerIntegrityError when the kind's bundle fails; the same verdict every call. A kind with no
+     * bundle resolves: it is no integrity failure, and code() refuses it.
+     */
+    async verify(kind: string): Promise<void> {
+      if (shipped(kind)) await verifyKind(kind);
     },
   };
 }

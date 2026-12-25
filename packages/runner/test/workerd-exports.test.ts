@@ -84,7 +84,7 @@ function fakeLoader() {
     },
   };
 }
-const ADMIT = { slot: "acme:L2:0", level: "L2", wire: WIRE_VERSION };
+const ADMIT = { slot: "acme:L2:0", level: "L2", wire: WIRE_VERSION, kind: "js" };
 const bridge = {
   call: () => ({ k: "ok" }),
   log: () => undefined,
@@ -93,6 +93,22 @@ const bridge = {
 const settle = async () => {
   for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
 };
+
+// A frame the executor must refuse: one that reaches the loader instead would leave its child pending for good, so the
+// wait ends on either. The bound covers a real bundle check.
+async function refusedRun<T>(run: Promise<T>, fake: { gets: string[] }, why: string): Promise<T> {
+  const before = fake.gets.length;
+  let settled = false;
+  const done = () => {
+    settled = true;
+  };
+  run.then(done, done);
+  const giveUp = performance.now() + 20_000;
+  while (!settled && fake.gets.length === before && performance.now() < giveUp) await settle();
+  assert.equal(fake.gets.length, before, why);
+  assert.ok(settled, "the run never settled");
+  return run;
+}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // What each entry exports
@@ -235,6 +251,90 @@ test("a bundle with one module string changed is refused at admit with the fixed
   assert.deepEqual(fake.gets, [], "a refused bundle must never reach the loader");
 });
 
+test("a damaged compiler or wasm runner is refused at its first use alone; js is served (#854)", async () => {
+  const define = await loadDefine();
+  const ns = await namespaces();
+  const marker = "TAMPERED_NESTED_BYTES";
+  for (const kind of ["wr", "cc"] as const) {
+    const edited = cloneBundle({ ...ns[kind] });
+    edited.modules[edited.mainModule] += `\n// ${marker}`;
+    const Cls = define({
+      DurableObject: FakeBase,
+      RpcTarget: FakeRpc,
+      bundles: { ...ns, [kind]: edited },
+    });
+    const fake = fakeLoader();
+    const exec = new Cls({}, { LOADER: fake.loader });
+    const admitted = await exec.tryAdmit(ADMIT);
+    assert.equal(admitted.status, "admitted", kind + ": " + JSON.stringify(admitted));
+    const s = admitted.session;
+
+    const r: any = await refusedRun(
+      s.run(new Uint8Array([1]), bridge, 1000, kind, { token: "n" }),
+      fake,
+      `a damaged ${kind} bundle reached LOADER.get`,
+    );
+    assert.equal(r.code, "unavailable", JSON.stringify(r));
+    assert.equal(r.reason, "bundle-refused", JSON.stringify(r));
+    assert.ok(!JSON.stringify(r).includes(marker), "the refusal leaked bundle bytes");
+
+    const js = s.run(new Uint8Array([1]), bridge, 1000, "js", { token: "j" });
+    await settle();
+    assert.equal(fake.gets.length, 1);
+    assert.equal(typeof ((await (fake.codes[0] as () => Promise<unknown>)()) as object), "object");
+    fake.children[0]?.done(new Uint8Array());
+    assert.equal((await js).kind, "result");
+    s.release();
+
+    // As a root it is refused at admit, like a damaged js.
+    const root = await exec.tryAdmit({ ...ADMIT, kind });
+    assert.equal(root.status, "unavailable", JSON.stringify(root));
+    assert.match(root.message, /child bundle failed its integrity check/);
+    assert.ok(!root.message.includes(marker));
+  }
+});
+
+test("an executor reads no bundle but the kinds its calls need (#854)", async () => {
+  const define = await loadDefine();
+  const ns = await namespaces();
+  const reads = new Set<string>();
+  const watched = Object.fromEntries(
+    Object.entries(ns).map(([name, b]) => [
+      name,
+      new Proxy(cloneBundle({ ...b }), {
+        get(t, p, r) {
+          reads.add(name);
+          return Reflect.get(t, p, r);
+        },
+      }),
+    ]),
+  );
+  const Cls = define({ DurableObject: FakeBase, RpcTarget: FakeRpc, bundles: watched });
+  const exec = new Cls({}, { LOADER: fakeLoader().loader });
+  assert.equal((await exec.tryAdmit(ADMIT)).status, "admitted");
+  assert.deepEqual([...reads], ["js"]);
+});
+
+test("a kind the host left out is admitted and then unavailable as a child that did not start", async () => {
+  const define = await loadDefine();
+  const Cls = define({
+    DurableObject: FakeBase,
+    RpcTarget: FakeRpc,
+    bundles: { js: await loadBundle() },
+  });
+  const fake = fakeLoader();
+  const exec = new Cls({}, { LOADER: fake.loader });
+  const admitted = await exec.tryAdmit({ ...ADMIT, kind: "cc" });
+  assert.equal(admitted.status, "admitted", JSON.stringify(admitted));
+  const r = await admitted.session.run(new Uint8Array([1]), bridge, 1000, "cc", {
+    token: "t",
+    diagnose: true,
+  });
+  assert.equal(r.code, "unavailable", JSON.stringify(r));
+  assert.equal(r.reason, "child-start-failed", JSON.stringify(r));
+  assert.deepEqual(fake.gets, []);
+});
+
 test("host-passed build, code and verify are ignored: the integrity check and the build id stay the wrapper's", async () => {
   const define = await loadDefine();
   const ns = await namespaces();
@@ -294,7 +394,9 @@ test("every id handed to LOADER.get starts with the kind and the child build of 
   for (const kind of KINDS) {
     const before = fake.gets.length;
     const p = session.run(new Uint8Array([++n]), bridge, 1000, kind, { token: `t${n}` });
-    await settle();
+    // A kind's first frame waits for the real check of its bundle, which takes longer than a few turns.
+    const giveUp = performance.now() + 20_000;
+    while (fake.gets.length === before && performance.now() < giveUp) await settle();
     assert.equal(fake.gets.length, before + 1, `no LOADER.get for ${kind}`);
     assert.ok(
       fake.gets[before]?.startsWith(`${kind}:${childBuild}:`),
@@ -367,11 +469,11 @@ test("a kind added to the bundles map after defineExecutor stays unavailable", a
   const exec = new Cls({}, { LOADER: fake.loader });
   const admitted = await exec.tryAdmit(ADMIT);
   assert.equal(admitted.status, "admitted", JSON.stringify(admitted));
-  const p = admitted.session.run(new Uint8Array([1]), bridge, 1000, "wr", { token: "t1" });
-  // A regression would start a child that stays pending; check the loader before awaiting the run.
-  await settle();
-  assert.deepEqual(fake.gets, [], "a kind added after definition reached the loader");
-  const r = await p;
+  const r: any = await refusedRun(
+    admitted.session.run(new Uint8Array([1]), bridge, 1000, "wr", { token: "t1" }),
+    fake,
+    "a kind added after definition reached the loader",
+  );
   assert.equal(r.code, "unavailable", JSON.stringify(r));
   admitted.session.release();
 });

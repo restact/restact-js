@@ -113,6 +113,27 @@ test("admission carries one wire version, the leaf constant, on every call", asy
   assert.ok(Object.values(leaf).includes(wire), "the wire sent is not the leaf's constant");
 });
 
+test("tryAdmit and admit carry the kind of the call that opens the tree, on wire 2", async () => {
+  const calls: [
+    string,
+    string,
+    (d: Awaited<ReturnType<typeof mk>>["driver"]) => Promise<unknown>,
+  ][] = [
+    ["invoke", "js", (d) => d.invoke(SRC, IN, opts())],
+    ["validate", "js", (d) => d.validate(SRC)],
+    ["wasm invoke", "wr", (d) => d.wasmVerbs.invoke(new Uint8Array(8), IN, wasmCall())],
+    ["compile", "cc", (d) => d.wasmVerbs.compile(new Uint8Array(8), { recompile: false })],
+  ];
+  for (const [label, kind, call] of calls) {
+    const { driver, fake } = await mk({ tryAdmit: () => BUSY });
+    await call(driver);
+    const sent = [...fake.ops("tryAdmit"), ...fake.ops("admit")].map(argOf);
+    assert.equal(fake.ops("admit").length, 1, label + ": no queued admit");
+    assert.ok(sent.length >= 2, label);
+    for (const a of sent) assert.deepEqual([a.kind, a.wire], [kind, 2], label);
+  }
+});
+
 test("all slots busy: tryAdmit on each slot in turn, then one blocking admit at the start slot", async () => {
   const gate = deferred<unknown>();
   const { driver, fake } = await mk(

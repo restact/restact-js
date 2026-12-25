@@ -218,6 +218,18 @@ either of two signals as "outside a request": the platform refuses to generate r
 A refusal caches nothing, so a build in a handler afterwards probes afresh. Once a build in a request has cached the answer, later builds in that isolate use it and are not refused. No hosted run has used this check; the hosted kit
 builds its drivers in a handler.
 
+Amendment, 2026-12-25 (Nathan Byrd approved on 2026-12-24, [#854](https://github.com/restact/restact-js/issues/854)
+step 1): the executor checks only the bundle a call needs, where it checked all three at the first admit. The `cc`
+bundle is about 73% of the core data and most calls never use it. Section 2: `tryAdmit` and `admit` carry the kind of the
+call that opens the tree, `WIRE_VERSION` is 2, and a frame of an unchecked kind waits for its check before anything is
+leased. Section 8: such a frame counts as a queued one. Section 9: one kind is checked at admit and each other kind
+before its first frame, so a damaged compiler bundle no longer stops `js` calls, and the operator hears of it at the
+first compile. Nathan approved that change to section 9. Measured in Node 22.23.4 at main 3cbdef07, not inside workerd,
+over 9 runs of each on one busy machine: the check takes a median 285 ms of CPU for all three bundles, 83 ms for `js`,
+88 ms for `wr` and 159 ms for `cc`. The decoded bytes it keeps are about 8.5 MB for all three and 1, 1.3 and 6.2 MB for
+`js`, `wr` and `cc`. No hosted run has used this. Binary cores are
+[#927](https://github.com/restact/restact-js/issues/927).
+
 ## Context
 
 ADR 0023 section 6 left the Dynamic Workers driver to a spike (#16) and gave question 1: what the driver reports if the
@@ -293,7 +305,8 @@ child died. In process the same compile kills the front isolate.
    arms a timer at `deadlineAt` and listens to `signal`.
 3. For a root frame the front picks a random start among the tenant's S slots and tries each with a non-blocking
    `tryAdmit`. If all are busy it calls a blocking `admit` at the start slot, which queues under the deadline (ADR 0023
-   section 8: executors are not a ceiling). Both carry the slot name, the level and the wire version (below); `admit`
+   section 8: executors are not a ceiling). Both carry the slot name, the level, the wire version (below) and the kind of
+   the call that opens the tree, whose bundle the executor checks before it answers (section 9); `admit`
    also carries a ticket, and the front ends a waiting admit with `cancelAdmit(ticket)` because no `AbortSignal`
    crosses RPC. `admit` returns a session RpcTarget; calls on it are not new Durable Object requests (by reading; M12
    measured 8 calls on one session stub). Section 8 has the slot rules.
@@ -303,6 +316,12 @@ child died. In process the same compile kills the front isolate.
    with the token stripped from the opts and `kind` set to the checked one. `fwd` is the executor's forwarder around
    the front's bridge, an RpcTarget. It is revoked at the child's end, or at once by `cancel(token)`, after which its
    `call` and `poll` reject and its `log` does nothing.
+   A frame whose kind is not yet checked (a composed call of another kind) has the bundle checked first: no id is
+   leased and `LOADER.get` is not called until it passes. While it waits it is a queued frame: it takes one of the
+   queue's places and holds its bytes even when an id is free, its token is taken, `cancel(token)` or the session's
+   release ends it so that it never starts, and the frames behind it wait too, so frames start in order. A frame of a
+   checked kind with nothing queued ahead and an id free starts at once, with no added turn. A failed check answers
+   `unavailable`, nothing ran (section 9).
 5. The child instantiates a fresh component and runs `runner.ts`'s `Call` behind an import adapter under which an import
    may suspend. Each `rest-act:plugin` import becomes an awaited `fwd.call(iface, fn, args)`; JSPI suspends the wasm
    stack while it waits. Log lines go to `fwd.log`, cut just past 4 KiB. The child returns only after each `fwd.log`
@@ -324,11 +343,11 @@ child died. In process the same compile kills the front isolate.
    `cancel(token)` to the session, so a queued frame never starts and a running frame loses its forwarder. A late
    child result is dropped; its arrival at the executor frees the id (promise 5).
 
-**Wire version.** The front and the executor script deploy separately. `WIRE_VERSION` (`src/workerd/wireVersion.ts`, 1
+**Wire version.** The front and the executor script deploy separately. `WIRE_VERSION` (`src/workerd/wireVersion.ts`, 2
 now) travels on every `tryAdmit` and `admit`, and a format change to the replies or the admit bumps it. The executor
-refuses a different one with `status: "unavailable"`, `reason: "wire-mismatch"` and a fixed fix text (deploy the front
-and the executor script from one `@restact/runner` version). The front classifies a mismatch only from that `reason`
-field and reports its own fix text, never the executor's.
+refuses a different one, before it reads the kind, with `status: "unavailable"`, `reason: "wire-mismatch"` and a
+fixed fix text (deploy the front and the executor script from one `@restact/runner` version). The front classifies a
+mismatch only from that `reason` field and reports its own fix text, never the executor's.
 
 ### 3. A composed tree
 
@@ -543,8 +562,8 @@ abort signal (#336).
   most 16 tickets (`too many waiting admits`); a ticket that is still waiting, empty or not a string is
   refused (one whose admit has ended may be used again), and `cancelAdmit(ticket)` ends a waiting one.
 - Caps: T = 1 tree per slot, held until all the tree's children have ended; 10 ids per slot; a per-slot queue of 16
-  waiters, counting both frames waiting for an id and trees waiting in admit, each under its own deadline, beyond which
-  the call is `unavailable` (503, "nothing ran", `Retry-After: 1`); byte admission per slot (#248), which keeps the
+  waiters, counting both frames waiting for an id or for their kind's bundle check (section 2) and trees waiting in
+  admit, each under its own deadline, beyond which the call is `unavailable` (503, "nothing ran", `Retry-After: 1`); byte admission per slot (#248), which keeps the
   executor's own isolate, which carries frames up to the 32 MiB RPC cap, under its memory limit. The cap is 32 MiB of
   frames held in the slot's queue. A frame over 32 MiB, or one that is not a byte array, is refused `unavailable` with
   nothing run, and a queued frame that would take the held total past the cap is refused the same way.
@@ -566,15 +585,24 @@ refuses, and the front reports:
 
 - The executor's Durable Object checks its `env` in its constructor: `LOADER` and nothing else, with a fixed text that
   names no bound key.
-- It checks the child bundles through `verify()` once, at the first admit, and keeps the verdict for the life of the
-  object. A failure answers every admit `unavailable` with a fixed text, and the front reports `unavailable`, "nothing
-  ran", with a `start-failed` event. The event carries the executor's text only as `untrustedHead`.
+- It checks each kind's child bundle through `verify(kind)` once and keeps the verdict for the life of the object;
+  concurrent uses share one check. An admit checks the kind it carries, and any other kind is checked before its first
+  frame (section 2). A missing or unknown kind is `bad admit request`. A failure at admit answers `unavailable` with a
+  fixed text and fixes neither slot nor level. A failure at a frame answers `unavailable`, nothing ran, with the same
+  text and `reason: "bundle-refused"`, sent whether or not diagnostics are on; it is not a kill, counts toward no
+  backoff or quarantine, and frees the frame's place and token. In both cases the front reports `unavailable`, "nothing
+  ran", with a `start-failed` event classified `executor-unavailable`, one for each refused call, which carries the
+  executor's text only as `untrustedHead`.
+- A bundle the host omitted is not an integrity failure: the kind is admitted and its frames answer `unavailable`
+  (section 1).
+- A damaged bundle of one kind leaves the other kinds served. With a damaged compiler bundle, `js` calls run and the
+  operator hears of it at the first compile.
 - A wire mismatch (section 2) is refused with `reason: "wire-mismatch"` and the fix text; the front reports a
   `start-failed` event classified `wire-mismatch` and classifies only from that field.
 
 An optional async `driver.verify()`, which would run one admit as a deploy smoke, is recommended and not built
 ([#449](https://github.com/restact/restact-js/issues/449), under
-[#314](https://github.com/restact/restact-js/issues/314)).
+[#314](https://github.com/restact/restact-js/issues/314)). One admit checks one kind's bundle.
 
 Per call:
 

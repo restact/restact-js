@@ -723,6 +723,21 @@ one store must share the key, and each store should have its own. Without the op
 `If-Match` gets `412` and an `If-None-Match` gets a full re-read. Each Cloudflare Workers isolate is its own instance,
 so the random default gives each isolate its own tags; set `etagKey` there.
 
+### Query parameters on an object path
+
+An object path takes no query parameter but the [`_cascade`](#refuse-the-cascade) of a `DELETE`. Any other is `400`
+`invalid-input`, with the name, cut at 64 characters, in the `detail` and in an `errors` entry, and nothing changes. The
+value is never repeated.
+
+- `access_token`, and a name starting with `_` that the protocol doesn't define, get the same answer whatever is at the
+  path, on every method but `OPTIONS`. Only an anonymous write (`401`) and a write outside its
+  [write scope](#write-scope) (`403`) are refused before it. Send a credential in the `Authorization` header.
+- Any other name is refused once the caller may make the request, before `If-Match` and `If-None-Match` are evaluated. A
+  caller who may not read the object, or may not write it, gets the `404` or `403` it gets without the parameter. A `PUT`
+  to an object the caller may not read gets the `400` that a free path gives. `PATCH` and `POST` stay `405`.
+- Where an [accessor](#bare-path-dispatch) serves the request, the rule is that of a verb's route: `get` and `list` take
+  `input`, and the others take nothing.
+
 ### Size and path limits
 
 `maxObjectBytes` (default 1 MiB) caps a request body, the object a `PUT` leaves after the merge, and an object's policy
@@ -1766,6 +1781,11 @@ Verb properties, at `<base>/act/<path>:<verb>/<property>`:
 | `policy` | `GET`, `HEAD`, `PUT`           | `PUT` is owner-only; omitted actions keep their value                                        |
 | `meta`   | `GET`, `HEAD`                  | the verb's discovery entry, its owner and its grants (see [Verb metadata](#verb-metadata))   |
 
+No property takes a query parameter. A request with one, `access_token` included, is `400` `invalid-input`, with the first
+parameter named in the `detail` and in an `errors` entry, and nothing changes. This is decided before authentication, so
+the answer doesn't show whether the verb exists, and it comes before the `405` of a method the property lacks. `OPTIONS`
+ignores the query.
+
 `PUT …:verb/code` does one of three things:
 
 - **Edit.** A definition exists at the exact path. Only its code changes: the record's declarations stay, `produces`
@@ -1839,7 +1859,8 @@ resolves the request is served from storage as it is with the option off.
   challenge for the anonymous caller, `403` otherwise, never passing over to a less specific accessor), admission
   charged to the caller, the deadline. `path()` reads the requested object. A verify-gated accessor answers `403`.
 - `GET` and `HEAD` take their input from `?input=` only. A request that announces content (a `Content-Length` other
-  than `0`, or `Transfer-Encoding`) is `400` `invalid-input` before the frame. `If-None-Match` and `If-Match` are evaluated against the output's
+  than `0`, or `Transfer-Encoding`) is `400` `invalid-input` before the frame. No accessor takes another query parameter
+  (see [Query parameters on a verb's route](#query-parameters-on-a-verbs-route)). `If-None-Match` and `If-Match` are evaluated against the output's
   tag. `HEAD` runs the function and sends `GET`'s header fields without a body.
 - `PUT`, `PATCH`, `POST` and `DELETE` pass the content as it arrived, with its media type. `If-Match` or
   `If-None-Match` is `400` before the body is read. The stored `PUT`'s rules do not run. `Idempotency-Key` is
@@ -2436,7 +2457,9 @@ step 1's length check, and the run to the verb owner from after step 6:
 4. The scheme's fields: `403` `signature-invalid` with `missing-header`, `malformed-header`, `stale-timestamp` or
    `future-timestamp`.
 5. The key: one `503` `unavailable` for every cause on the receiver's side.
-6. The signature: `403` `signature-invalid`, "does not match".
+6. The signature: `403` `signature-invalid`, "does not match". A signed delivery whose URL carries a query parameter is
+   then `400` `invalid-input` naming it, with no claim taken: no scheme signs the query. To tell sources apart, give each
+   its own route. `access_token` and a name starting with `_` are refused before step 1.
 7. Replay: the delivery claims an identity on the ledger (kind `webhook`, scope a digest of the route, the reference and
    the MAC). A duplicate in flight is `409` `request-in-flight` with `Retry-After: 1`, a
    finished one is `200` with an empty body and `Restact-Webhook-Replay: 1` and does not run, and a full ledger is
@@ -3063,6 +3086,28 @@ carries a weak `ETag`, with `If-None-Match` (`304`) and `If-Match` (`412`) evalu
 outcome is settled by the table in ADR 0009: a code only the server attests is never passed on from a verb. Every
 problem the core builds on a verb path carries `restact_verb`: `:v` on the bare path, `:v/code`, `:v/meta` or
 `:v/policy` on a property path. A verb's own `application/problem+json` output is its result and is passed on unchanged.
+
+### Query parameters on a verb's route
+
+A function takes `input` and an action takes no query parameter. Any other name is `400` `invalid-input` and the verb does
+not run. The name, cut at 64 characters, is in the `detail` and in an `errors` entry; the value is never repeated.
+
+```http
+GET /restact/act/shelf:fits?players=5
+
+400 {"restact_code":"invalid-input","detail":"unrecognized query parameter players",
+     "errors":[{"detail":"unrecognized query parameter players","source":{"parameter":"players"}}], …}
+```
+
+- `access_token`, and a name starting with `_` that the protocol doesn't define, are refused on `GET`, `HEAD` and `POST`
+  before the verb is looked up, so the answer is the same for every caller and at a route with no verb. A credential that
+  fails is still `401` first.
+- Any other name, `input` on an action included, is refused once the caller may run the verb and
+  [admission](#admission) has taken the call. Without `execute`, at a route with no verb, with the wrong method or over a
+  limit, the answer is the one the request gets without the parameter.
+- The refusal comes before the body is read and before an `Idempotency-Key` is claimed, so a repeat that adds a parameter
+  is `400` and not a replay.
+- `OPTIONS` reads no query. The MCP facet, composed calls and `core.invoke` have none.
 
 ### When a verb fails while it runs
 

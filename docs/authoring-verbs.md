@@ -103,7 +103,7 @@ point fails the call with `422` `invalid-input`; the contract does not define th
 `input` is always a string. A function gets the `?input=` query parameter. An action
 gets the request body decoded as UTF-8, with replacement characters for invalid bytes.
 Missing input becomes `""`. Even with `Content-Type: application/json`, parse JSON yourself.
-An `?input=` that is not UTF-8 is refused with `400`.
+An `?input=` that is not UTF-8 is refused with `400`, and so is any other query parameter, before the verb runs.
 
 ```js
 function invoke(input) {

@@ -6,6 +6,7 @@ import { resolveHead, serveInvoke } from "./invoke.ts";
 import { methodNotAllowed, type ObjectsCtx } from "./objects.ts";
 import type { ACCESSOR_KIND } from "./path.ts";
 import { problem } from "./problem.ts";
+import { refuseReserved } from "./queryParams.ts";
 import type { Principal } from "./types.ts";
 import type { VerbsCtx } from "./verbs.ts";
 import { inScope, SCOPE_DETAIL } from "./writeScope.ts";
@@ -85,6 +86,14 @@ export async function serveAccessor(
     return allow instanceof Response
       ? allow
       : new Response(null, { status: 204, headers: { allow } });
+  }
+  // Before a definition is looked up, so the answer is the same at every path. A write outside the scope is refused for
+  // that first, as it is without a parameter.
+  const reserved = refuseReserved(new URL(request.url));
+  if (reserved) {
+    const outside =
+      (m === "PUT" || m === "PATCH" || m === "DELETE") && !inScope(octx.writeScope, path);
+    return outside ? problem(403, "forbidden", {}, { detail: SCOPE_DETAIL.outside }) : reserved;
   }
   for (const name of ROW.get(m) ?? []) {
     const head = await resolveHead(ctx, pattern, name);

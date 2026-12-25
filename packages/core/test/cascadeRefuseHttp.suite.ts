@@ -6,7 +6,7 @@ import { createCore, memoryStore } from "../src/index.ts";
 import { assertProblem } from "./helpers.ts";
 
 export const BASE = "/restact";
-type Mount = (core: Core) => Promise<{ origin: string; close(): Promise<void> }>;
+export type Mount = (core: Core) => Promise<{ origin: string; close(): Promise<void> }>;
 
 const who = (sub: string | null): Principal => ({
   sub,
@@ -16,7 +16,7 @@ const who = (sub: string | null): Principal => ({
   claims: new Map(),
 });
 
-async function start(t: TestContext, mount: Mount, objectBinding: "strict" | "implicit") {
+export async function start(t: TestContext, mount: Mount, objectBinding: "strict" | "implicit") {
   t.mock.method(console, "warn", () => {});
   const m = memoryStore();
   const core = createCore({

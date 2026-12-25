@@ -27,6 +27,9 @@ the outcome rules of ADR 0040 section 6 (steps 14 to 18 of its section 4).
 Amended by [ADR 0045](0045-failure-detail.md) (2026-12-22), for #704: section 5's `trap`, `script-error` and runner-minted
 `invalid-verb-response` rows answer a fixed `detail`, and the runtime's message goes in `restact_failure` to a caller who may replace the failed verb's code.
 
+Amended 2026-12-25, for #689: section 2, a query parameter the draft does not admit on a verb's route is `400`, and
+`?input=` on an action is judged after `execute`.
+
 Amended 2026-12-24, for #897: a new verb is its owner's alone, a stored rule that is absent reads the same way, and
 section 6 advertises `verb-private-default` (see "Amendment, 2026-12-24" at the end).
 
@@ -74,6 +77,10 @@ trusted.
   path segment (`{id}` as `%7Bid%7D`). Writes keep targeting the exact pattern (l.789-790). On the verb-property
   plane a segment whose decoded text is `{id}` names the wildcard, however it was spelled (§grammar at
   restact/restact 69adc27, restact/restact#141), so `PUT …/pets/%7Bid%7D:feed/code` writes `pets/{id}:feed`.
+- Amended 2026-12-25 (ruling by Nathan Byrd), for #925: no property defines a query parameter, so a request on one that
+  carries any is `400` (`invalid-input`) naming it, on every method but `OPTIONS`. It is judged from the request alone,
+  before authentication and before the `405` of a method the property lacks. A name that is no property, and a further
+  segment, keep their `404` (`_cascade` is `400` there too, ADR 0027 section 7).
 
 ### 2. Method taxonomy and input
 
@@ -94,7 +101,8 @@ trusted.
   that names `?input=` (N2): the core cannot read the content, and running without it would discard input the
   client sent (l.696-697). An HTTP/2 or HTTP/3 request with DATA frames and neither field is not detected.
 - An action's input is the request body. A `POST` whose query has an `input` parameter is refused `400` naming it;
-  the draft is silent, and the refusal keeps a client's input from being dropped. A `POST` to an action with
+  the draft is silent, and the refusal keeps a client's input from being dropped. Amended 2026-12-25, for #689: the draft
+  now requires it. A `POST` to an action with
   `If-Match` or `If-None-Match` is refused `400` and the verb does not run (l.1551-1553).
 - A function's output gets the weak entity tag `W/"<hex SHA-256 of the output>"` (l.677). After the run, an
   `If-None-Match` that lists that tag (weak comparison) or `*` gives `304`; an `If-Match` of `*` passes and any
@@ -106,11 +114,23 @@ trusted.
   2. resolution (`404`);
   3. the method against the kind (`405`), where `OPTIONS` is also answered, as restactd checks the kind before
      execute;
-  4. for a `POST`, the `input` parameter and the preconditions (`400`);
+  4. for a `POST`, the preconditions (`400`);
   5. the `execute` decision (`401`, `403`, section 3);
   6. the features the verb requires (`501`, section 3);
   7. the input size (`413`), the body read stopping at the cap;
   8. the run and `settle` (section 5).
+- Amended 2026-12-25, for #689, by the ruling on restact/restact#289 (Nathan Byrd, 2026-12-17): a query parameter the draft
+  does not admit on a verb's route is `400` (`invalid-input`) naming it, and the verb does not run. No verb declares a
+  parameter yet, so a function takes `input` and an action takes nothing. The refusal is in two places:
+  - `access_token` and a `_` name the draft does not define depend on the request alone. They are refused on `GET`, `HEAD`
+    and `POST` before step 1, after the `401` of a credential that fails. The draft leaves the place open; this is
+    restactd's (its ADR-0207), and the other methods keep their `405` and `404` as there. `_cascade` is judged earlier
+    (ADR 0027 section 7).
+  - Any other name, and `input` on an action, depends on the verb. It is refused after steps 2 to 6 and admission, and
+    before the body is read, an `Idempotency-Key` is claimed or replayed, and the run. A caller refused earlier gets the
+    answer it gets without the parameter. `input` on an action was judged at step 4, before `execute`, which told a caller
+    without `execute` that the verb is an action.
+  - A name in the refusal is cut at 64 characters, as restactd cuts it, and a value is never repeated.
 
 ### 3. Authority
 
@@ -401,6 +421,9 @@ Methods and input:
   called (l.693-695); with `Content-Length: 0` it runs.
 - stub: `GET` with `Content-Length: 5` and no `input` parameter is `400` with a detail naming `?input=`.
 - stub: `POST` to an action with `?input=x` is `400` naming `input`.
+- stub (#689): on a function, an action, an HTTP, a native and an inherited verb, a plain, encoded, repeated or empty name,
+  `access_token` and a `_` name are `400` naming the parameter, and nothing runs, is claimed or is read; a caller without
+  `execute`, an absent verb, the wrong method and a full admission share answer as without a plain name.
 - stub: `POST` to an action with `If-Match` or `If-None-Match` is `400`, and the runner is not called (l.1551-1553).
 - stub: a function answered with `ETag: W/"…"`: `If-None-Match` with it, or `*`, gives `304` with `ETag`,
   `Cache-Control` and `Vary`; `If-Match` with it gives `412`; `If-Match: *` gives `200` (l.676-682).

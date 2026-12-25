@@ -46,6 +46,9 @@ Amended 2026-12-22, for [#696](https://github.com/restact/restact-js/issues/696)
 refuses `Idempotency-Key` with `400`, with the option on or off, and never reaches the ledger ([ADR 0030](0030-secrets-mount.md),
 amendment of 2026-12-22).
 
+Amended 2026-12-24, for #373: section 7, the index that serves the total caps. Tables without it give the same answers,
+only slower, so the schema number does not change.
+
 ## Context
 
 What the draft requires of a server that honors `Idempotency-Key`:
@@ -311,7 +314,7 @@ this feature, and none is added: `Restact-Webhook-Replay` belongs to `webhook-ve
 One table, `{prefix}ledger`, keyed by (`ns`, `kind`, `scope`), with `owner`, `holder`, `state`,
 `fingerprint`, `lease_until`, `retain_until`, `bytes`, `status`, `headers` (JSON text) and `body` (a blob
 column of its own, as ADR 0016's extension path requires for binary). An index on (`ns`, `owner`,
-`retain_until`) serves the owner caps, and the key's (`ns`, `kind`) prefix the total caps. A second table,
+`retain_until`) serves the owner caps, and one on (`ns`, `kind`, `retain_until`) the total caps. A second table,
 `{prefix}ledger_charge`, keyed by (`ns`, `owner`,
 `win`), holds the counts of `charge`. The column is `win` because `window` is reserved on Postgres. The schema
 number in `meta` steps from 1 to 2 (ADR 0016 section 5); both tables are created with `IF NOT EXISTS`, so the step is

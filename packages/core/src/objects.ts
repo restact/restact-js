@@ -7,6 +7,7 @@ import { checkedHeaders, logSafe, routeKey } from "./path.ts";
 import { admits, parseStored, parseVerbStored, parseWritten, type Rules } from "./policy.ts";
 import { badParam, problem } from "./problem.ts";
 import type { Props } from "./props.ts";
+import { refuseReserved, refuseUnknown } from "./queryParams.ts";
 import { type Dim, type Quota, quotaProblem, usageOf } from "./quota.ts";
 import {
   mintVersion,
@@ -164,16 +165,21 @@ export async function serveObject(
   noCascade = false,
 ): Promise<Response> {
   const m = request.method;
-  if (m === "GET" || m === "HEAD") return get(ctx, request, principal, path);
   if (m === "OPTIONS")
     return new Response(null, { status: 204, headers: { allow: allowFor(ctx) } });
-  if ((m === "PUT" || m === "DELETE") && ctx.writable) {
+  const writes = (m === "PUT" || m === "DELETE") && ctx.writable;
+  // A write is refused for its caller and its scope first (below), as it is without a parameter.
+  const reserved = refuseReserved(new URL(request.url));
+  if (reserved && !writes) return reserved;
+  if (m === "GET" || m === "HEAD") return get(ctx, request, principal, path);
+  if (writes) {
     // Every refusal that depends on nothing stored comes before any store call (ADR 0005 step 1).
     const anon = refuseAnon(ctx, principal);
     if (anon) return anon;
     // Decided from the path alone, before the body or any store call, so it is the same for every stored state.
     if (!inScope(ctx.writeScope, path))
       return problem(403, "forbidden", {}, { detail: SCOPE_DETAIL.outside });
+    if (reserved) return reserved;
     if (m === "DELETE") return retrying(() => del(ctx, request, principal, path, noCascade));
     const body = await readPut(ctx, request, ctx.maxBytes, !!ctx.secrets?.isMount(path));
     if (body instanceof Response) return body;
@@ -425,6 +431,9 @@ function representMembers(
   return walk(path);
 }
 
+// The server's own handling of an object takes no parameter.
+const refuseStray = (req: Request) => refuseUnknown(new URL(req.url), "object");
+
 async function get(ctx: ObjectsCtx, req: Request, p: Principal, path: string): Promise<Response> {
   let o: Stored | undefined;
   try {
@@ -437,6 +446,12 @@ async function get(ctx: ObjectsCtx, req: Request, p: Principal, path: string): P
   if (!d) return unavailable(ctx.dl);
   const { rules } = d;
   if (!d.canRead) return notFound(ctx);
+  const stray = refuseStray(req);
+  if (stray) {
+    // Another caller may get a 404 here, so no shared cache may replay it.
+    for (const [k, v] of Object.entries(PRIVATE(ctx))) stray.headers.set(k, v);
+    return stray;
+  }
   const rep = await represent(ctx, path, o, p, d.owner);
   if (rep === FAIL) return unavailable(ctx.dl);
   // By the called path, as a verb route is. A covered read is serialized once, so what is judged is what is sent, and
@@ -726,6 +741,10 @@ async function put(
     !acc || (!policyOnly && !canRead && (!canWrite || (claims && !isOwner) || refuses(owner)));
   // At a free path, and for a refused non-reader, the caller would be the owner.
   if (refuses(asFree ? p.sub : owner)) return problem(403, "forbidden");
+  // After the authority above and before the preconditions. A refused non-reader gets it too, as a free path would give
+  // it, so the answer says nothing of the object.
+  const stray = refuseStray(req);
+  if (stray) return stray;
   // One read of the stored members serves the precondition's tag, `final`, the size and the merge. A refused
   // precondition or a body over the cap is answered without it unless the tag needs it.
   let kept: Record<string, Json> = {};
@@ -956,6 +975,8 @@ async function del(
       return canRead ? problem(403, "forbidden") : notFound(ctx);
     listed = heads;
   }
+  const stray = refuseStray(req);
+  if (stray) return stray;
   let tag: string | null = null;
   if (hasPrecondition(req)) {
     const t = canRead ? await currentTag(ctx, path, acc, p) : "";

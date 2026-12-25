@@ -211,7 +211,7 @@ const isNormalAbsolute = (p: string): boolean =>
     .every((part) => part !== "" && part !== "." && part !== "..");
 
 // The env's own names and values, copied into an object with no prototype. A message holds a name, never a value, and
-// stops a name at "=", after which a mistaken entry may carry one.
+// stops a name at "=" or NUL, after which a mistaken entry may carry one.
 function readEnv(o: object, wrong: (message: string) => void): Record<string, string> {
   const env = Object.create(null) as Record<string, string>;
   const r = readMember(o, "env");
@@ -222,8 +222,13 @@ function readEnv(o: object, wrong: (message: string) => void): Record<string, st
       wrong("env must be an object of strings");
       return env;
     }
+    // By tag: a Map or a Date has no own names and would pass as an empty env.
+    if (Object.prototype.toString.call(v) !== "[object Object]") {
+      wrong("env must be an object of strings");
+      return env;
+    }
     for (const name of Object.keys(v)) {
-      const shown = JSON.stringify(name.split("=", 1)[0]);
+      const shown = JSON.stringify(name.split(/[=\0]/, 1)[0]);
       if (name === "" || name.includes("=") || name.includes("\0")) {
         wrong(`env has a name that is empty or holds "=" or NUL: ${shown}`);
         continue;
@@ -231,7 +236,7 @@ function readEnv(o: object, wrong: (message: string) => void): Record<string, st
       const read = readMember(v, name);
       const value = typeof read === "string" ? undefined : read.value;
       if (typeof value !== "string" || value.includes("\0")) {
-        wrong(`env.${name} must be a string with no NUL`);
+        wrong(`env value of ${shown} must be a string with no NUL`);
         continue;
       }
       env[name] = value;
@@ -276,7 +281,9 @@ function readOperator(o: object, argv: readonly string[], problems: Problem[]): 
   const env = readEnv(o, wrong);
   const node = readPath(o, "node", wrong);
   const root = readPath(o, "root", wrong);
+  // No prototype, here and on what carries it: an absent member must not be read from Object.prototype.
   return Object.freeze({
+    __proto__: null,
     argv,
     ...(endWords === undefined ? {} : { end: endWords }),
     env: Object.freeze(env),
@@ -484,15 +491,20 @@ export function checkProcessOptions(o: unknown): CheckedProcessOptions {
   if (problems.length > 0) throw assemble(sortByOption(problems));
 
   const wrapper: Wrapper = operator
-    ? { k: "operator", launcher: (launcher as { operator: OperatorLauncher }).operator }
+    ? Object.freeze({
+        __proto__: null,
+        k: "operator",
+        launcher: (launcher as { operator: OperatorLauncher }).operator,
+      })
     : bare
-      ? { k: "none" }
+      ? Object.freeze({ __proto__: null, k: "none" })
       : launcher === "uid"
-        ? { k: "uid", uidBase }
-        : { k: "bubblewrap" };
+        ? Object.freeze({ __proto__: null, k: "uid", uidBase })
+        : Object.freeze({ __proto__: null, k: "bubblewrap" });
   const reach: Reach = uncontained ? (operator ? "floor" : "skip") : "test";
   return Object.freeze({
-    wrapper: Object.freeze(wrapper),
+    __proto__: null,
+    wrapper,
     reach,
     uncontained,
     trustedLauncher: trusted,

@@ -65,25 +65,32 @@ export function launcherFor(
 ): Launcher {
   switch (o.wrapper.k) {
     case "none":
-      return Object.freeze({ prefix: [], node: host.node, root: host.root });
+      return Object.freeze({ __proto__: null, prefix: [], node: host.node, root: host.root });
     case "bubblewrap":
       // The layout the argv is built from is the one step 0 judges, so what is judged is what is bound.
       return Object.freeze({
+        __proto__: null,
         prefix: bwrapArgv({ node: host.node, root: host.root, layout }),
         node: INSIDE.node,
         root: INSIDE.root,
-        preset: Object.freeze({ k: "bubblewrap", statusFd: STATUS_FD, layout }),
+        preset: Object.freeze({ __proto__: null, k: "bubblewrap", statusFd: STATUS_FD, layout }),
       });
     case "uid": {
-      const range = Object.freeze({ uidBase: o.wrapper.uidBase, slots: slotCount(maxProcesses) });
+      const range = Object.freeze({
+        __proto__: null,
+        uidBase: o.wrapper.uidBase,
+        slots: slotCount(maxProcesses),
+      });
       const { setpriv, mayBeLink } = chooseSetpriv(lstat);
       // A slot runs on the host's own Node and package: setpriv changes ids and nothing else.
       return Object.freeze({
+        __proto__: null,
         prefix: [],
         node: host.node,
         root: host.root,
         setprivMayBeLink: mayBeLink,
         preset: Object.freeze({
+          __proto__: null,
           k: "uid",
           range,
           setpriv,
@@ -94,10 +101,16 @@ export function launcherFor(
     case "operator": {
       const { argv, end, env, node, root } = o.wrapper.launcher;
       return Object.freeze({
+        __proto__: null,
         prefix: argv,
         node: node ?? host.node,
         root: root ?? host.root,
-        preset: Object.freeze({ k: "operator", ...(end === undefined ? {} : { end }), env }),
+        preset: Object.freeze({
+          __proto__: null,
+          k: "operator",
+          ...(end === undefined ? {} : { end }),
+          env,
+        }),
       });
     }
     default:

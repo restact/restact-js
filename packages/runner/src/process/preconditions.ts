@@ -350,9 +350,10 @@ export function evaluateStatic(r: StaticReadings, i: StaticInput): readonly Refu
   out.push(...fileRefusals(r));
   if (i.preset !== undefined) {
     // A program's read can fail like any host file; that is its own refusal, and no absent code is made from it.
+    // argv and end may name one program, which is refused as unreadable once.
     const binaries =
       i.preset.k === "operator"
-        ? operatorPrograms(i.preset).map(([, p]) => p.binary)
+        ? new Map(operatorPrograms(i.preset).map(([, p]) => [p.path, p.binary])).values()
         : [i.preset.binary];
     for (const b of binaries) push(out, unusable(b));
     if (i.preset.k === "uid") {

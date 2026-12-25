@@ -15,6 +15,7 @@ import {
 import { MAX_PROCESSES as UID_MAX_PROCESSES } from "../src/process/uid.ts";
 import { importClosure } from "./helpers.ts";
 import { polluted } from "./pollute.ts";
+import { plain } from "./process-proof-helpers.ts";
 
 const OPERATOR = { argv: ["/usr/local/bin/operator-launch"] };
 const check = (o: unknown) => checkProcessOptions(o);
@@ -37,7 +38,7 @@ test("the limits are section 5's, in bytes", () => {
 
 test("6a.O01 section 4's table gives each row its wrapper, reach mode and task limit", () => {
   const d = check({});
-  assert.deepEqual(d.wrapper, { k: "bubblewrap" });
+  assert.deepEqual(plain(d.wrapper), { k: "bubblewrap" });
   assert.equal(d.reach, "test");
   assert.equal(d.uncontained, false);
   assert.equal(d.trustedLauncher, false);
@@ -45,22 +46,22 @@ test("6a.O01 section 4's table gives each row its wrapper, reach mode and task l
   assert.equal(d.memoryLimitBytes, 1024 * MIB);
 
   const bare = check({ uncontained: true });
-  assert.deepEqual(bare.wrapper, { k: "none" });
+  assert.deepEqual(plain(bare.wrapper), { k: "none" });
   assert.equal(bare.reach, "skip");
   assert.equal(bare.uncontained, true);
   assert.equal(bare.taskLimit, undefined, "no task limit without a preset");
 
   const bwrap = check({ launcher: "bubblewrap" });
-  assert.deepEqual(bwrap.wrapper, { k: "bubblewrap" });
+  assert.deepEqual(plain(bwrap.wrapper), { k: "bubblewrap" });
   assert.equal(bwrap.reach, "test");
   assert.equal(bwrap.taskLimit, 32);
   const bwrapSkip = check({ launcher: "bubblewrap", uncontained: true });
-  assert.deepEqual(bwrapSkip.wrapper, { k: "bubblewrap" });
+  assert.deepEqual(plain(bwrapSkip.wrapper), { k: "bubblewrap" });
   assert.equal(bwrapSkip.reach, "skip");
   assert.equal(bwrapSkip.taskLimit, 32, "a preset applies, so the task limit stays");
 
   const uid = check({ launcher: "uid", uidBase: 100000 });
-  assert.deepEqual(uid.wrapper, { k: "uid", uidBase: 100000 });
+  assert.deepEqual(plain(uid.wrapper), { k: "uid", uidBase: 100000 });
   assert.equal(uid.reach, "test");
   assert.equal(uid.taskLimit, 32);
   assert.equal(check({ launcher: "uid", uidBase: 100000, uncontained: true }).reach, "skip");
@@ -349,7 +350,7 @@ test("an inherited property sets no option, an opt-out least of all", () => {
     assert.equal(r.uncontained, false);
     assert.equal(r.trustedLauncher, false);
     assert.equal(r.reach, "test");
-    assert.deepEqual(r.wrapper, { k: "bubblewrap" });
+    assert.deepEqual(plain(r.wrapper), { k: "bubblewrap" });
     assert.equal(r.taskLimit, 32);
     assert.equal(r.memoryLimitBytes, 1024 * MIB);
   } finally {

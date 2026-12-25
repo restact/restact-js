@@ -891,13 +891,15 @@ export async function prove(i: ProofInput): Promise<ContainmentProof> {
       const path = words[0] as string;
       return { path, binary: io.readProgram(path) };
     };
-    presetInput = {
-      k: "operator",
+    presetInput = Object.freeze({
+      __proto__: null,
+      k: "operator" as const,
       argv: program(i.launcher.prefix),
       ...(launcherPreset.end === undefined ? {} : { end: program(launcherPreset.end) }),
-    };
+    });
   }
-  const staticInput: StaticInput = {
+  const staticInput: StaticInput = Object.freeze({
+    __proto__: null,
     memoryLimitBytes: i.memoryLimitBytes,
     maxProcesses: i.maxProcesses,
     ...(i.taskLimit === undefined ? {} : { taskLimit: i.taskLimit }),
@@ -906,7 +908,7 @@ export async function prove(i: ProofInput): Promise<ContainmentProof> {
     node: i.launcher.node,
     root: i.launcher.root,
     ...(presetInput === undefined ? {} : { preset: presetInput }),
-  };
+  });
   const plan = startProof({
     // An operator's launcher has no step of its own in the plan.
     ...(launcherPreset === undefined || launcherPreset.k === "operator"

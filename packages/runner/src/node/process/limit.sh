@@ -166,7 +166,7 @@ cd / 2>&- || {
   finish
 }
 # A /dev/null that does not open to write ends a non-interactive shell at its first redirection (a special builtin's
-# redirection error, POSIX 2.8.1), so it is checked before any other use of it, in both modes, with stderr closed.
+# redirection error, POSIX 2.8.1), so it is checked before any other use of it, in every mode, with stderr closed.
 # [ -w ] is its own system call: one that a filter blocks would make every later -w test false, so it is a control in
 # reach mode; no other mode's test uses -w, and a host whose filter blocks it must still start, so the open alone decides.
 # attempt: dev-null-write
@@ -510,22 +510,15 @@ floor_test() {
 # inherited variable is no answer.
 tested=
 case $mode in
-  reach)
-    reach_test
-    [ "$tested" = 1 ] || {
-      refuse shell-unfinished mode=reach
-      finish
-    }
-    ;;
-  floor*)
-    floor_test
-    [ "$tested" = 1 ] || {
-      refuse shell-unfinished mode=floor
-      finish
-    }
-    ;;
+  reach) reach_test ;;
+  floor*) floor_test ;;
   *) ;;
 esac
+# A command of its own: a discard in bash drops the whole case around the test and reads on.
+[ "$mode" = skip ] || [ "$tested" = 1 ] || {
+  refuse shell-unfinished "mode=${mode%%+*}"
+  finish
+}
 
 # ---- Step 4: the limits ----
 # Soft and hard are both set, so the child cannot raise them. A failed limit is not read back in step 5.

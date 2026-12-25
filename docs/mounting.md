@@ -202,7 +202,8 @@ Keep the request body unread. Check that header middleware preserves the core’
 [Content Security Policy](../packages/hono/README.md#mount-rule), then [check the mount](#check-the-mount).
 
 For Workers, use [the D1 setup](../packages/hono/README.md#cloudflare-workers) for
-your own verbs. For user uploads, follow the [Dynamic Workers release work](../packages/runner/README.md#untrusted-verbs-on-workerd).
+your own verbs. For user uploads, use [Dynamic Workers](../packages/runner/README.md#hosted-cloudflare) on hosted
+Cloudflare.
 
 ## Express
 

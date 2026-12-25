@@ -680,6 +680,12 @@ exported.
   needs more memory than this host allows (memoryLimitBytes = 1024 MiB)", with the pool's own limit. The thread pool's
   text, which names `RESTACT_COMPILE_MAX_MEMORY_MB`, is unchanged. A recompile that does so is `internal`.
 
+## Amendment, 2026-12-24: hosted Cloudflare
+
+For [#843](https://github.com/restact/restact-js/issues/843). The Dynamic Workers driver's gate is open, so hosted Cloudflare serves untrusted wasm
+verbs as the 2026-11-29 amendment describes. The fuel clamp is unchanged. The hosted fuel rate has since been measured;
+the figures are in [ADR 0026](0026-dynamic-workers-executor.md) (amendment 2026-12-24).
+
 ## Revisit when
 
 - restactd#485 ships a release: re-pin to it and point the evidence at it.

@@ -239,9 +239,9 @@ The [runner README](../runner/README.md#any-runtime) shows the in-process runner
   The in-process runner used here can’t interrupt a script on Workers. The platform’s CPU
   limit can end the request without a `504`. For WebAssembly, `wall_ms` caps fuel during
   execution, but the platform limit still governs compilation and escaped code.
-- User uploads on hosted Workers are [planned through Dynamic Workers](../runner/README.md#untrusted-verbs-on-workerd).
-  That driver still reports `preempts: false`. Keep [`trustedVerbs: true`](../core/README.md#trusted-verbs)
-  and restrict who can write verbs until you have a runner that can stop untrusted code.
+- For user uploads on hosted Workers, use the [Dynamic Workers driver](../runner/README.md#hosted-cloudflare) as the
+  runner. It needs no [`trustedVerbs`](../core/README.md#trusted-verbs) there. With the in-process runner above, keep
+  `trustedVerbs: true` and restrict who can write verbs.
 - Pass the binding itself, not a `withSession()` session: a session may read from a replica, which breaks
   `consistency: "conditional"`.
 - Before this Worker moves to a `@restact/runner` with a new pin, list the pin from the writable deployment; see the

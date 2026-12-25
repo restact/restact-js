@@ -12,11 +12,12 @@ inside the sandbox, start with [Authoring JavaScript verbs](../../docs/authoring
 
 ## Choose a runner
 
-| Who supplies the code?          | Use                                                                                                                                                                           |
-| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Users or their agents           | [Node worker pool](#node-worker-pool) or [Deno and Bun process pool](#the-pool-on-deno-and-bun)                                                                               |
-| Only your own team              | A pool, or [in-process execution](#node-in-process) if an overrun can’t harm other requests                                                                                   |
-| Your team on Cloudflare Workers | [Precompiled modules](#any-runtime) or [Dynamic Workers](#hosted-cloudflare) for trusted verbs today. Support for user uploads is [in progress](#untrusted-verbs-on-workerd). |
+| Who supplies the code?          | Use                                                                                                               |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| Users or their agents           | [Node worker pool](#node-worker-pool) or [Deno and Bun process pool](#the-pool-on-deno-and-bun)                   |
+| Only your own team              | A pool, or [in-process execution](#node-in-process) if an overrun can’t harm other requests                       |
+| Your team on Cloudflare Workers | [Precompiled modules](#any-runtime) or [Dynamic Workers](#hosted-cloudflare)                                      |
+| Users on hosted Cloudflare      | [Dynamic Workers](#hosted-cloudflare). The [bound on hostile code](#hosted-cloudflare) is weaker than the pool's. |
 
 The [runtime matrix](#runtime-matrix) gives the limits and test coverage. For the embedding
 API, see [options and methods](#api), [errors](#error-codes) and [memory limits](#limits-and-memory).
@@ -44,22 +45,16 @@ To see how the core already keeps each caller’s private data separate, run the
 
 ### Untrusted verbs on workerd
 
-The [first-release plan](../../docs/decisions/0023-executor-family.md#context) covers
-two ways to run code uploaded by users on workerd.
+Which runner takes uploaded code depends on where workerd runs.
 
-- **Hosted Cloudflare Workers.** The [Dynamic Workers driver](#hosted-cloudflare) is
-  available for trusted code. The [hosted tests](https://github.com/restact/restact-js/issues/318)
-  found problems with [first calls on a fresh executor](https://github.com/restact/restact-js/issues/621)
-  and [deploying a chain of verbs](https://github.com/restact/restact-js/issues/622).
-  Untrusted execution depends on fixes and a passing run on Cloudflare.
-- **Self-hosted workerd.** The plan is to send work to a
-  [separate process on the same machine](https://github.com/restact/restact-js/issues/319).
-  An executor on [another machine](https://github.com/restact/restact-js/issues/607)
-  is a question for after the first release.
+- **Hosted Cloudflare Workers.** The [Dynamic Workers driver](#hosted-cloudflare) takes untrusted verbs.
+- **Self-hosted workerd and `wrangler dev`.** The Dynamic Workers driver refuses untrusted verbs there, because
+  nothing ends a loop. The plan is to send work to a
+  [separate process on the same machine](https://github.com/restact/restact-js/issues/319). An executor on
+  [another machine](https://github.com/restact/restact-js/issues/607) is a question for after the first release.
 
-Until those paths are ready, use only trusted verbs on workerd, including under
-`wrangler dev`. The in-process runner will still require trusted code. Changing
-`trustedVerbs` can’t add isolation or make a runner interruptible.
+The in-process runner takes trusted verbs only, on hosted Cloudflare too. Changing `trustedVerbs` can’t add
+isolation or make a runner interruptible.
 
 ## Node, worker pool
 
@@ -299,7 +294,7 @@ drops it once the frame is built, so a caller that keeps its own reference to a 
 - `asyncImports`: `true` on the pool, and on the in-process runner where the engine has JSPI (imports may return
   promises); `false` on the in-process runner's synchronous build (imports must return synchronously). The pool has no
   `invokeSync`.
-- `preempts`: `true` on the pool, which ends the call's worker thread at the deadline on Node and kills the call's child process on Deno and Bun, and `false` in process, where a pure-JS
+- `preempts`: `true` on the pool, which ends the call's worker thread at the deadline on Node and kills the call's child process on Deno and Bun; `true` on the [Dynamic Workers driver](#hosted-cloudflare) where the clock stands still, as on hosted Cloudflare; and `false` in process, where a pure-JS
   loop is ended at the first interrupt tick after the deadline (not on workerd, whose clock is frozen during a run), and
   so is nearly every native builtin, since the runner's builtins poll the interrupt (restactd ADR-0182); the few it
   does not poll, such as a very long prototype chain, can run past it. `@restact/core` throws for a runner that does not report `true` unless its host sets
@@ -771,11 +766,11 @@ by 12 to 13 s on the x86-64 machine at `nightly-20261215`, measured (restactd#16
 177.1M instructions (`func_ctor`), about 10 ms on Node, measured at `nightly-20261123`; restactd#2134 tracks one CPU
 meter for them. On workerd `performance.now()` and `Date.now()` are frozen during
 synchronous code, so the in-process deadline does not fire at all, and the platform's CPU limit ends the request with
-no `504`. `maxTicks` lowers the runner's tick cap (see below). Untrusted verbs, wasm included, belong on the
-pool only, whose wall-clock deadline preempts a native builtin call, a loop and a hung import alike; `createCore`
-requires `trustedVerbs: true` for an in-process runner. See [untrusted verbs on workerd](#untrusted-verbs-on-workerd)
-for the hosted and self-hosted plans. Across a composition tree in
-process the overrun is a native builtin call per frame (ADR 0003).
+no `504`. `maxTicks` lowers the runner's tick cap (see below). Untrusted verbs, wasm included, belong on a runner
+that preempts: the pool, whose wall-clock deadline ends a native builtin call, a loop and a hung import alike, or the
+[Dynamic Workers driver](#hosted-cloudflare) on hosted Cloudflare, with its weaker bound. `createCore` requires
+`trustedVerbs: true` for an in-process runner. See [untrusted verbs on workerd](#untrusted-verbs-on-workerd). Across a
+composition tree in process the overrun is a native builtin call per frame (ADR 0003).
 
 Deno needs one permission, and none on the environment:
 
@@ -851,17 +846,22 @@ watchdog's parent check and the smoke's `ps` counts are untested there.
 
 ## Hosted Cloudflare
 
-**Today, use this driver only for code you control.** Running untrusted verbs on
-Dynamic Workers is [planned for the first release](#untrusted-verbs-on-workerd).
-The in-process Worker setup uses a different runner and will remain trusted-only.
+This driver takes untrusted verbs on hosted Cloudflare, with no `trustedVerbs`. The in-process Worker setup uses a
+different runner and takes [trusted verbs](../core/README.md#trusted-verbs) only.
+
+The bound on hostile code is weak. The front answers `timeout` at the limit, but code that reaches no deadline poll
+keeps running until the platform ends it: up to about twice the limit plus 2.3 s
+([ADR 0026](../../docs/decisions/0026-dynamic-workers-executor.md), section 14). Verbs are separated by V8 isolates, so
+code that escapes its isolate can reach other callers' frames in the executor. If your tenants are mutually hostile, see
+[isolation for shared hosts](#isolation-for-shared-hosts).
 
 `@restact/runner/workerd` exports `createWorkerdDriver`, the front half of the Dynamic Workers driver
 ([ADR 0026](../../docs/decisions/0026-dynamic-workers-executor.md), tracked in
 [#314](https://github.com/restact/restact-js/issues/314)). `@restact/runner/workerd/executor` exports
 `defineExecutor`, the Durable Object class of the executor script, and
 `@restact/runner/workerd/js-child`, `wr-child` and `cc-child` are the child bundles it loads. Two scripts deploy from
-one installed version, the executor first, because the front's binding names its class. The examples below illustrate that deployment. Follow
-[the hosted test results](https://github.com/restact/restact-js/issues/318) for the current status.
+one installed version, the executor first, because the front's binding names its class. The examples below illustrate that deployment. The
+[hosted contract job](https://github.com/restact/restact-js/issues/318) records what was run against it.
 
 Executor script:
 
@@ -928,7 +928,7 @@ app.all("/restact/*", (c) => {
   handler ??= restact(
     createCore({
       basePath: "/restact",
-      // Built inside a handler, never at global scope: the probe reads the clock.
+      // Built inside a handler: createWorkerdDriver throws at module scope, where the clock stands still.
       runner: createWorkerdDriver({
         executor: c.env.EXECUTOR,
         RpcTarget,
@@ -936,7 +936,6 @@ app.all("/restact/*", (c) => {
         tenantKey: c.env.RESTACT_TENANT_KEY, // a Workers secret of at least 32 bytes
         budget: { childSecondsPerDay: 86_400, namespace: c.env.BUDGET }, // see the sizing rule below
       }),
-      trustedVerbs: true, // required until the hosted contract job passes
       // objects, verbs, artifacts, principal, etagKey as in the Hono README
     }),
   );
@@ -944,9 +943,11 @@ app.all("/restact/*", (c) => {
 });
 ```
 
-The driver reports `preempts: false` with `preemptsReason` "the hosted contract job has not passed yet (ADR 0026
-section 11)". `createCore` refuses it unless `trustedVerbs: true`, which asserts that every verb the store can return
-is your own. See [the workerd release plan](#untrusted-verbs-on-workerd) for what still needs to pass.
+On hosted Cloudflare, where the clock stands still during synchronous work, the driver reports `preempts: true` with no
+`preemptsReason`, provided you state containment (`externallyContained` or `uncontained`). `createCore` then takes
+untrusted verbs and advertises composition. Where the clock advances (local workerd, `wrangler dev`, self-hosted
+workerd) the driver reports `preempts: false` with the reason, and `createCore` refuses it unless
+`trustedVerbs: true`, which asserts that every verb the store can return is your own.
 
 `tenantKey` is a string or `Uint8Array` of at least 32 bytes, required with `externallyContained: true` and optional
 with `uncontained: true`. Keep it in a Workers secret, one key per deployment. The front names a tenant's slots by an
@@ -1021,17 +1022,18 @@ A deploy smoke that admits once against the bound executor, and
 
 What refuses a wrong setup:
 
-| Mistake                                                                  | What happens                                                                             |
-| ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------- |
-| `defineExecutor` without the bases, or a bad `bundles` map               | `TypeError` at the executor's module scope; the deploy fails to start                    |
-| A variable, secret or other binding on the executor                      | the constructor throws; the front answers `unavailable` with a `start-failed` event      |
-| A bundle that is not this version's                                      | `verify()` rejects; every admit answers `unavailable`                                    |
-| Front and executor from different wire versions                          | `unavailable` with `wire-mismatch` and the fix text                                      |
-| Neither or both containment statements, or no `budget`                   | `TypeError` from `createWorkerdDriver`                                                   |
-| `budget` without `namespace`, or a figure that is not a positive integer | `TypeError` from `createWorkerdDriver` naming `budget.namespace` or `childSecondsPerDay` |
-| The `BUDGET` object unreachable or out of version                        | `unavailable` (503, nothing ran) with `Retry-After`; a `start-failed` event              |
-| `externallyContained` without a `tenantKey` of 32 bytes                  | `TypeError` from `createWorkerdDriver` naming `tenantKey`                                |
-| `createCore` without `trustedVerbs: true`                                | `TypeError` from `createCore` ([ADR 0019](../../docs/decisions/0019-trusted-verbs.md))   |
+| Mistake                                                                                                          | What happens                                                                             |
+| ---------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `defineExecutor` without the bases, or a bad `bundles` map                                                       | `TypeError` at the executor's module scope; the deploy fails to start                    |
+| A variable, secret or other binding on the executor                                                              | the constructor throws; the front answers `unavailable` with a `start-failed` event      |
+| A bundle that is not this version's                                                                              | `verify()` rejects; every admit answers `unavailable`                                    |
+| Front and executor from different wire versions                                                                  | `unavailable` with `wire-mismatch` and the fix text                                      |
+| Neither or both containment statements, or no `budget`                                                           | `TypeError` from `createWorkerdDriver`                                                   |
+| `budget` without `namespace`, or a figure that is not a positive integer                                         | `TypeError` from `createWorkerdDriver` naming `budget.namespace` or `childSecondsPerDay` |
+| The `BUDGET` object unreachable or out of version                                                                | `unavailable` (503, nothing ran) with `Retry-After`; a `start-failed` event              |
+| `externallyContained` without a `tenantKey` of 32 bytes                                                          | `TypeError` from `createWorkerdDriver` naming `tenantKey`                                |
+| `createWorkerdDriver` as an isolate's first build at module scope, a lazily imported module's top level included | `TypeError` from `createWorkerdDriver`                                                   |
+| `createCore` without `trustedVerbs: true` where the clock advances                                               | `TypeError` from `createCore` ([ADR 0019](../../docs/decisions/0019-trusted-verbs.md))   |
 
 ## Limits and memory
 

@@ -12,8 +12,8 @@
 // tests were written. If a third check cannot pass in process, the implementer lists it here with its reason; the
 // set below is asserted, so a change is a visible edit.
 //
-// The suite skips a driver whose preempts is not true. On Node the front reports preempts: false (the gate is closed and
-// the clock advances), which is correct, so the wrapper below reports true to the suite and the test asserts the front
+// The suite skips a driver whose preempts is not true. On Node the front reports preempts: false (the clock advances),
+// which is correct, so the wrapper below reports true to the suite and the test asserts the front
 // itself said false. The checks then measure the deadline behaviour, which is what this file is for.
 import assert from "node:assert/strict";
 import { after, test } from "node:test";

@@ -16,7 +16,6 @@ import {
   TENANT_KEY,
 } from "./workerd-front-helpers.ts";
 
-const GATE_CLOSED = "the hosted contract job has not passed yet (ADR 0026 section 11)";
 const NEITHER =
   "createWorkerdDriver: set externallyContained: true on Cloudflare's hosted platform. On self-hosted workerd it asserts only that your sandbox keeps an escape off the machine, and never keeps callers in this process apart; untrusted verbs belong on the Node process executor, and trusted code sets uncontained: true.";
 const BOTH =
@@ -38,7 +37,19 @@ const without = (k: string) => {
   return o;
 };
 
-test("the probe reads a frozen clock once per isolate and reports the closed gate", async () => {
+// ADR 0026 section 11 (ruling 25): the hosted job has passed, so a frozen clock and a containment statement are enough.
+const reports = (d: { preempts?: boolean; preemptsReason?: string }, what: string) => {
+  assert.equal(d.preempts, true, what);
+  assert.equal(d.preemptsReason, undefined, what);
+};
+const hosted = () => ({
+  ...base(),
+  uncontained: false,
+  externallyContained: true,
+  tenantKey: TENANT_KEY,
+});
+
+test("a frozen clock reports preempts true with no reason, probed once per isolate", async () => {
   let reads = 0;
   const perf = mock.method(globalThis.performance, "now", () => {
     reads++;
@@ -50,23 +61,15 @@ test("the probe reads a frozen clock once per isolate and reports the closed gat
   });
   try {
     const create = await loadFront();
-    const d1 = create({
-      ...base(),
-      uncontained: false,
-      externallyContained: true,
-      tenantKey: TENANT_KEY,
-    });
-    assert.equal(d1.preempts, false, "the gate is closed until the hosted job passes (ruling 25)");
-    assert.equal(d1.preemptsReason, GATE_CLOSED);
+    const d1 = create(hosted());
     // The intercept fired: a probe that never read the clock would leave both mocks unused.
     assert.ok(
       reads > 0 && perf.mock.callCount() > 0 && date.mock.callCount() > 0,
       "the probe read no clock",
     );
+    reports(d1, "externallyContained");
     const afterFirst = reads;
-    const d2 = create(base());
-    assert.equal(d2.preempts, false);
-    assert.equal(d2.preemptsReason, GATE_CLOSED);
+    reports(create(base()), "uncontained");
     assert.equal(reads, afterFirst, "a second driver in the isolate probed again");
   } finally {
     perf.mock.restore();
@@ -74,16 +77,21 @@ test("the probe reads a frozen clock once per isolate and reports the closed gat
   }
 });
 
-test("no option opens the gate: a caller cannot set preempts", async () => {
+test("on a frozen clock no option turns preempts off or leaves a reason", async () => {
   const create = await loadFront();
   for (const extra of [
-    { preempts: true },
-    { gateOpen: true },
-    { GATE_OPEN: true },
-    { assumePreempts: true },
+    { preempts: false },
+    { preemptsReason: "injected" },
+    { gateOpen: false },
+    { GATE_OPEN: false },
+    { assumePreempts: false },
+    { clockFrozen: false },
+    { freshIsolatePerCall: true },
+    { slots: { identified: 1, anonymous: 1 } },
+    { maxTicks: 1, wasmMaxMemoryBytes: 8 * 1024 * 1024 },
+    { budget: { childSecondsPerDay: 1, namespace: BUDGET_NS } },
   ]) {
-    const d = create({ ...base(), ...extra });
-    assert.equal(d.preempts, false, JSON.stringify(extra));
+    for (const o of [base(), hosted()]) reports(create({ ...o, ...extra }), JSON.stringify(extra));
   }
 });
 
@@ -228,7 +236,8 @@ test("the driver advertises what the core reads (section 1)", async () => {
     Number.isSafeInteger(d.wasmVerbs.maxComponentBytes) && d.wasmVerbs.maxComponentBytes > 0,
   );
   assert.ok(Number.isSafeInteger(d.wasmVerbs.maxMemoryBytes) && d.wasmVerbs.maxMemoryBytes > 0);
-  assert.equal(typeof d.preemptsReason, "string");
+  assert.equal(d.preempts, true);
+  assert.equal(d.preemptsReason, undefined);
 });
 
 test("wasmMaxMemoryBytes sets the memory ceiling the driver reports", async () => {

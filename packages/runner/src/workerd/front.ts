@@ -86,7 +86,7 @@ export type WorkerdDriverOptions = {
   RpcTarget: new () => object;
   /** Hosted Cloudflare: the platform keeps an escape off the machine and callers' isolates apart. */
   externallyContained?: boolean;
-  /** Trusted code only. Exactly one of the two statements is true. */
+  /** No containment is claimed: for trusted code and development. Exactly one of the two statements is true. */
   uncontained?: boolean;
   /** The day's child-time cap and the namespace that counts it, or false to run without the breaker. */
   budget: { childSecondsPerDay: number; namespace: BudgetNamespace } | false;
@@ -156,9 +156,6 @@ export type WorkerdDriver = {
   close(): Promise<void>;
 };
 
-// ADR 0026 section 11: closed until the hosted contract job has passed.
-const GATE_OPEN: boolean = false;
-const GATE_CLOSED = "the hosted contract job has not passed yet (ADR 0026 section 11)";
 const CLOCK_ADVANCED =
   "the clock advanced during 5 ms of synchronous work, so nothing here ends a loop (self-hosted workerd or wrangler dev, #319); run untrusted verbs on hosted Cloudflare or the Node process executor";
 const WIRE_FIX = "deploy the front and the executor script from one @restact/runner version";
@@ -418,10 +415,10 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
   const fresh = freshIsolatePerCall === true;
   const ns = executor;
 
-  // Once per isolate. preempts needs a containment statement (checked above), an open gate and a frozen clock.
+  // Once per isolate. preempts needs a containment statement (checked above) and a frozen clock (ADR 0026 section 11).
   const frozen = clockFrozen();
-  const preempts = GATE_OPEN && frozen;
-  const preemptsReason = preempts ? undefined : frozen ? GATE_CLOSED : CLOCK_ADVANCED;
+  const preempts = frozen;
+  const preemptsReason = frozen ? undefined : CLOCK_ADVANCED;
 
   const emitter = createEmitter({
     onEvent,

@@ -53,9 +53,7 @@ export type FrontDeps = {
   component?: Uint8Array;
 };
 
-// The driver's own text while its gate is closed (front.ts): the clock probe passed and only the hosted contract job is
-// missing. Any other reason means the clock advanced, and then no deadline here would end a loop.
-const GATE_TEXT = "the hosted contract job has not passed yet (ADR 0026 section 11)";
+// The driver reports preempts false only when its clock probe saw the clock advance; no deadline here would then end a loop.
 const ADVANCED_MESSAGE = "a driver saw the clock advance, so nothing ran";
 const MAX_EVENTS = 500;
 // One record per driver call, in order, with the core scenario's notes and those of rejected admits and runs between them.
@@ -177,9 +175,8 @@ function watchedNamespace(ns: unknown, onAdmit: () => void): unknown {
   });
 }
 
-// The suite and the core see preempts true only because the front checked the clock itself; invoke and the wasm invoke get a
-// root tree when the caller names none, as the suite's own calls carry none. Tokens count up per request, so a request's
-// calls do not depend on a random value.
+// invoke and the wasm invoke get a root tree when the caller names none, as the suite's own calls carry none. Tokens count
+// up per request, so a request's calls do not depend on a random value.
 function wrapDriver(d: DriverLike, token: () => string): DriverLike {
   const bound = (t: object, k: string | symbol) => {
     const v = Reflect.get(t, k);
@@ -198,13 +195,11 @@ function wrapDriver(d: DriverLike, token: () => string): DriverLike {
         });
   return new Proxy(d, {
     get: (t, k) =>
-      k === "preempts"
-        ? true
-        : k === "invoke"
-          ? (s: string, i: Uint8Array, o: unknown) => t.invoke(s, i, add(o))
-          : k === "wasmVerbs"
-            ? wasm
-            : bound(t, k),
+      k === "invoke"
+        ? (s: string, i: Uint8Array, o: unknown) => t.invoke(s, i, add(o))
+        : k === "wasmVerbs"
+          ? wasm
+          : bound(t, k),
   });
 }
 
@@ -291,8 +286,7 @@ export function createFrontApp(deps: FrontDeps) {
         diagnostics: record,
       });
       built++;
-      const frozen = d.preempts === true || d.preemptsReason === GATE_TEXT;
-      if (!frozen) {
+      if (d.preempts !== true) {
         advanced = { reason: d.preemptsReason ?? null };
         void Promise.resolve(d.close()).catch(() => {});
         throw new ClockAdvanced(ADVANCED_MESSAGE);

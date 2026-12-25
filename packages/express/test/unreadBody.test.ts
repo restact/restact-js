@@ -21,8 +21,8 @@ for (const [label, ex] of MAJORS) {
       `Content-Length: ${n}`,
     ];
 
-    // The upload stops after 3 bytes, so the server's own close is what ends the exchange; it must not wait for
-    // discard's 500 ms, under which a second request on the connection would be lost.
+    // The upload stops after 3 bytes, so the server's own close is what ends the exchange. The header tells the client
+    // not to send a second request on a connection that is about to close.
     it("a 415 to an unfinished upload says connection: close and closes the socket", async () => {
       const res = await raw(srv.port, put(MIB, "application/octet-stream"), "abc", 3000);
       assert.equal(res.status, 415, res.head);
@@ -45,6 +45,20 @@ for (const [label, ex] of MAJORS) {
         );
         assert.equal(res.status, 599, res.head);
         assert.match(res.head, CLOSE);
+      } finally {
+        await s.close();
+      }
+    });
+
+    it("an app error handler's answer to a body that came with its head keeps the connection", async () => {
+      const failing = rig(ex, "base", { stub: () => Promise.reject(new Error("store down")) });
+      const s = await listen(failing.app);
+      try {
+        const req = `PUT ${BASE}/act/pets/one HTTP/1.1\r\nHost: 127.0.0.1:${s.port}\r\nContent-Length: 2\r\n\r\n{}`;
+        for (const x of await exchange(s.port, [req, req])) {
+          assert.equal(x.status, 599, x.head);
+          assert.doesNotMatch(x.head, CLOSE);
+        }
       } finally {
         await s.close();
       }

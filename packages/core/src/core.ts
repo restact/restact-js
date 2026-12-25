@@ -20,7 +20,7 @@ import { DEFAULT_WALL_MS, handOver, invokeRoute, MAX_INPUT, tagged, verbTag } fr
 import { etagMaker } from "./json.ts";
 import { type McpCtx, serveMcp } from "./mcp.ts";
 import { checkNativeVerbs } from "./native.ts";
-import { legalHeader, type ObjectsCtx, PRIVATE, serveObject } from "./objects.ts";
+import { asksNoCascade, legalHeader, type ObjectsCtx, PRIVATE, serveObject } from "./objects.ts";
 import { concreteRoute, grammarRefusal, parseObjectPath, storable } from "./path.ts";
 import { createPrincipalNotes } from "./principalNotes.ts";
 import { problem } from "./problem.ts";
@@ -587,6 +587,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
           "data-properties",
           "put-null-removes",
           "property-inheritance",
+          "delete-refuse-cascade",
         ]
       : []),
     ...(grants.object === "none" ? [] : ["object-data-read", "object-self-path"]),
@@ -836,6 +837,13 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         writeScope = read.scope;
         applied.text = read.scope.echo;
       }
+      // From the request alone too. An upload judges its own parameters.
+      const noCascade =
+        (route?.kind === "object" && route.path !== "/modules") || route?.kind === "verb"
+          ? asksNoCascade(request.method, url, route.kind === "object", objectsCtx.writable)
+          : false;
+      if (noCascade instanceof Response)
+        return route?.kind === "verb" ? tagged(noCascade, verbTag(route)) : noCascade;
       const invokes = route?.kind === "verb" && route.prop === undefined && !route.extra;
       const auth = await authenticate(provider, request, host, objectsCtx.vary, dl, note, invokes);
       if (auth instanceof Response)
@@ -877,7 +885,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         if (accessors && !octx.secrets?.isMount(route.path)) {
           res = await serveAccessor(octx, vctx, request, auth, route.path);
         }
-        res ??= await serveObject(octx, request, auth, route.path);
+        res ??= await serveObject(octx, request, auth, route.path, noCascade);
         // Every answer on a covered path is private to the caller, a skipped kind included (ADR 0049 section 4).
         if (!site || res.headers.has("cache-control")) return res;
         if (!site.covering(route.path.slice(1), "get")) return res;

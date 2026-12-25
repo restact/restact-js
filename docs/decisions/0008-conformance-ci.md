@@ -658,6 +658,12 @@ missing `kind` is also a `400`, so it does not test `exec` until then;
 FAIL, 1 WARN and 70 SKIP; `EXPECTED_PASSES` is 128 and `EXPECTED_SKIPS` is 70. The lines in `pinned-run.txt` are the ones
 the CI run of the change printed. The second and third passes are unchanged.
 
+Amendment line, 2026-12-24 (#840): the pin is unchanged at `v0.1.0-rc.1`. The core advertises `delete-refuse-cascade`, and
+`REQUIRED_FEATURES` has it. That binary has no check for the token, so no count moves. restactd's
+`OPT/DELETE-REFUSE-CASCADE` and `AUTHZ/CASCADE-REFUSE-PARITY` run once
+[#761](https://github.com/restact/restact-js/issues/761) moves the pin; until then
+[`cascadeRefuse.test.ts`](../../packages/core/test/cascadeRefuse.test.ts) covers the rule.
+
 ## Amendment, 2026-12-15: composition under Deno and Bun (#614)
 
 Nathan Byrd's ruling on [#614](https://github.com/restact/restact-js/issues/614) lists composition on the pool over

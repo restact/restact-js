@@ -159,7 +159,13 @@ describe("restact_verb on every problem of a bare verb path (l.1658-1660)", () =
     await verbProblem(await asBob("POST", "/a/b/c:v", "x"), 403, "forbidden");
     await verbProblem(await asBob("GET", "/a/b:v"), 405, "method-not-allowed");
     await verbProblem(await asBob("GET", "/nothing:v"), 404, "not-found");
-    await verbProblem(await asBob("POST", "/a/b:v?input=1", "x"), 400, "invalid-input");
+    await verbProblem(await asBob("POST", "/a/b:v?input=1", "x"), 403, "forbidden");
+    await verbProblem(await asBob("POST", "/a/b:v?_x=1", "x"), 400, "invalid-input");
+    await verbProblem(
+      await r.call("POST", "/a/b:v?input=1", { as: "alice", body: "x" }),
+      400,
+      "invalid-input",
+    );
     await verbProblem(await r.call("POST", "/a/b:v", { body: "x" }), 401, "unauthorized");
     r.stub.handler = () => outErr("timeout", "m", true);
     await verbProblem(await r.call("POST", "/a/b:v", { as: "alice", body: "x" }), 504, "timeout");

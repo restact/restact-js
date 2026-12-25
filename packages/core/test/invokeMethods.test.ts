@@ -92,7 +92,6 @@ describe("the input query parameter (l.689-698)", () => {
     ["?input", ""],
     ["?input=", ""],
     ["", ""],
-    ["?other=1", ""],
   ] as const) {
     it(`${JSON.stringify(q)} hands the verb ${JSON.stringify(want)}`, async () => {
       const { r, res } = await run(q);
@@ -107,7 +106,7 @@ describe("the input query parameter (l.689-698)", () => {
     assert.deepEqual([...(r.stub.calls[0]?.input ?? [])], [0, 1, 0x61]);
   });
 
-  for (const q of ["?input=%FF", "?input=a&input=b", "?input&input"]) {
+  for (const q of ["?input=%FF", "?input=a&input=b", "?input&input", "?other=1"]) {
     it(`${q} is 400 invalid-input and the runner is not called`, async () => {
       const { r, res } = await run(q);
       await verbProblem(res, 400, "invalid-input");

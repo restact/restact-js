@@ -238,7 +238,7 @@ const ROWS: Row[] = [
         (w: World) => get(w, OBJ, { "if-none-match": "*" }),
         { usual: 304, mute: true },
       ],
-      ["?meta=policy", (w: World) => get(w, `${OBJ}?meta=policy`), {}],
+      ["an empty query", (w: World) => get(w, `${OBJ}?&`), {}],
       ["get_object", (w: World) => tool(w, "get_object", { path: OBJ }), {}],
     ] as const
   ).map(

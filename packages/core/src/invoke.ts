@@ -44,6 +44,7 @@ import {
 } from "./path.ts";
 import { admits, parseVerbStored } from "./policy.ts";
 import { problem } from "./problem.ts";
+import { refuseReserved, refuseUnknown } from "./queryParams.ts";
 import { SEAL, SEAL_CALL_DETAIL, sealServed } from "./secrets.ts";
 import { type Settled, settle } from "./settle.ts";
 import {
@@ -593,6 +594,9 @@ type FrameOpts = {
   idem?: { held?: Held };
   // The root of a request or the MCP facet's call, the only entries a verify-gated verb takes (ADR 0032 section 8).
   hook?: Hook;
+  // HTTP only: the refusal of a query parameter the verb does not take. Asked once the request is authorized and
+  // admitted, and before a claim, so a caller who may not run the verb learns nothing of it.
+  query?: () => Response | undefined;
   // Set when a bare object path dispatched to an accessor (ADR 0039): site checks then look up `:get` too.
   accessor?: AccessorName;
   // A composed call only: the owner the calling verb's record pinned for the edge that admitted it (ADR 0043). No root
@@ -893,6 +897,9 @@ async function frameBody(
   // The execute check above already ran against the incoming principal. A verified delivery switches at step 9 below,
   // after its signature and claim.
   const delivery = wh !== undefined && gated && o.hook !== undefined && pre !== undefined;
+  // A delivery's waits for its signature, which authorizes it.
+  const stray = delivery ? undefined : o.query?.();
+  if (stray) return stray;
   // The owner's principal has nothing but the subject: no roles, groups, scopes or claims (P l.1757-1758).
   if (optedIn && !delivery) {
     p = ownerPrincipal(rec.owner as string);
@@ -925,6 +932,10 @@ async function frameBody(
       slot = hold.slot = s;
       cell = ownerCell;
     }
+    // No scheme signs the query, so a parameter is nothing the sender vouched for. Before the claim, so the same
+    // delivery without it still runs.
+    const unsigned = o.query?.();
+    if (unsigned) return unsigned;
     const answer = await admitDelivery(wh, ctx.dl, rec, v, o.hook);
     if (answer) return answer;
     // The verb's owner when it opted in, else anonymous. The caller-tree tenant stays anonymous either way.
@@ -1701,6 +1712,9 @@ async function answerInner(
   const m = req.method;
   const get = m === "GET" || m === "HEAD";
   const url = new URL(req.url);
+  // The other methods run nothing here, so they keep their 405 and OPTIONS reads no query.
+  const reserved = get || m === "POST" ? refuseReserved(url) : undefined;
+  if (reserved) return reserved;
   let query: Uint8Array = new Uint8Array();
   if (get) {
     const q = queryInput(url);
@@ -1724,6 +1738,8 @@ async function answerInner(
     // POST only: GET and HEAD ignore the key (ADR 0029 section 2).
     ...(get || accessor ? {} : { idem, hook }),
     ...(accessor ? { accessor } : {}),
+    // By the method, which `check` holds to the verb's kind.
+    query: () => refuseUnknown(url, get ? "function" : "action"),
     check(rec) {
       // Before authority, so a record stored with null declarations reads as an action and meets the authority refusal.
       const fn = rec.declarations?.kind === "function";
@@ -1737,12 +1753,8 @@ async function answerInner(
         if (get !== fn || (!get && m !== "POST"))
           return problem(405, "method-not-allowed", { allow }, putHint);
       }
-      if (!get) {
-        if (url.searchParams.has("input"))
-          return bad("an action's input is the request body, not ?input=");
-        if (req.headers.has("if-match") || req.headers.has("if-none-match")) {
-          return bad("an action takes no If-Match or If-None-Match");
-        }
+      if (!get && (req.headers.has("if-match") || req.headers.has("if-none-match"))) {
+        return bad("an action takes no If-Match or If-None-Match");
       }
     },
     input: (refuse) =>

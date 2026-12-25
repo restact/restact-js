@@ -34,6 +34,9 @@ Amended 2026-12-22, for #783: a replacement that keeps the `http` declaration is
 (section 4). A component importing `request` or `response` is accepted, and `calls` naming a deployed action is `400`
 `invalid-call-graph`.
 
+Amended 2026-12-24, for #373: section 6 and the consequence on the rows a claim reads. store-sql has the index on
+(`ns`, `kind`, `retain_until`) this record planned for, so its total counts can skip expired rows.
+
 References: #76, #339, #265, restact/restactd#1940 (Q3), ADR 0011 (sections 5 and 8 to 12), ADR 0013 section 7 (the
 commit), ADR 0015 section 3 (VALIDATE), ADR 0029 (request ledger), ADR 0030 (secrets mount, drafted beside this
 record), ADR 0023 section 5, ADR 0025 section 7 (the 501 hold), ADR 0027 (deploy order).
@@ -50,6 +53,8 @@ owner's attenuated principal, and for a verify-gated root the delivery preflight
 Amended 2026-12-22, for #700, by the ruling on restact/restact#302 (Nathan Byrd, 2026-12-17): a delivery whose identity is
 still in flight is `409` `request-in-flight` with `Retry-After: 1`, not `conflict`, and the code is one only the server
 attests, so a verb that returns it gets `422` `invalid-input` (ADR 0009). The audit reason stays `in-flight`.
+
+Amended 2026-12-25, for #689: section 5, a signed delivery whose URL carries a query parameter is `400`.
 
 ## Context
 
@@ -251,6 +256,11 @@ another method is not an invocation of the verb.
    evaluated on every delivery, so revoking either stops deliveries at once.
 6. Signature (H l.939-942). Section 2's MAC and compare. Otherwise `403` `signature-invalid`, "does not match".
    Audit `mismatch` (or `rate-limited`, section 3).
+   Amended 2026-12-25, for #689: a delivery that passes and whose URL carries a query parameter is `400` `invalid-input`
+   naming it, before the claim of step 7, so the same delivery without it still runs. The draft requires it: no
+   registered scheme signs the query, so a parameter is nothing the sender signed, and a deployer who wants to tell
+   sources apart uses a route for each. `access_token` and a `_` name are refused from the request alone, before step 1
+   (ADR 0009 section 2).
 7. Replay: section 6.
 8. Cost: section 7.
 9. Invocation (H l.946). The verb runs as the root of a verified delivery with the anonymous principal's authority,
@@ -292,8 +302,8 @@ that get `503` until its entries expire. An entry of a scheme with a timestamp l
 bounds an owner first: at a steady full account it holds about 65,536 / 240 = 273 live entries. ADR 0029's
 `ownerCount` of 1024 would hold an owner's `github` routes to about 341 deliveries a day (1024 over three days), the
 bound Q7 was raised for; for a scheme with a timestamp it allows about 245,760 a day. A `totalCount` of 65,536 is one
-owner's account for a single day, the size the index of #373 is planned for, and a claim on it costs 13 to 23 ms where a
-million rows cost about 300 ms (Rulings, 2026-12-05). A `github` entry lives 72 hours, so at 65,536 the total holds the
+owner's account for a single day, the size the index of #373 was planned for, and a claim on it costs 13 to 23 ms where
+a million rows cost about 300 ms (Rulings, 2026-12-05). A `github` entry lives 72 hours, so at 65,536 the total holds the
 whole host's `github` traffic to about 21,845 deliveries a day (65,536 over three days), a third of one owner's account;
 a scheme with a timestamp (360 seconds) is barely affected. Four owners each at `ownerCount` (4 × 16,384 = 65,536
 live entries) fill the total, and every owner's deliveries then get `503` until entries expire, up to 72 hours (Threat
@@ -303,7 +313,7 @@ and `webhooks.caps.ownerCount` together.
 A core with `webhooks` set starts the ledger's `sweep` from a delivery that reaches step 7, as ADR 0029's amendment of
 2026-12-03 has a keyed request start it: at most once per 60 seconds for that core, not awaited, under a 5 second
 signal, its failure ignored. Without it a core with only this option would never delete an expired entry, and
-store-sql's counts read the expired rows that remain.
+store-sql's table would keep growing.
 
 By the answer: `claimed` continues; `in-flight` is `409` `conflict` at once (audit `in-flight`); `done` is
 `200` with an empty body and `Restact-Webhook-Replay: 1`, and the verb does not run (audit `replay`); `full` is
@@ -483,16 +493,15 @@ The options the rulings of 2026-12-04 did not take:
 - ADR 0029 sections 1, 5 and 7 are amended: a claim counts only the live entries of its own kind, and `memoryLedger`
   and store-sql's `claim` gain a `kind` term in their counts. Deliveries never refuse a keyed request, and the two
   options' caps are tuned apart.
-- At the defaults the live webhook entries can reach 65,536 rows (dead rows add to the rows read until a sweep).
-  store-sql checks the caps inside each `claim` statement with subqueries: a delivery's claim runs the two count
-  subqueries, the owner's and the total, and a claim reads every row of its namespace and kind, dead ones included until
-  a sweep deletes them (store-sql README, #373). So a claim's cost grows with the rows held at any fill, not only when
-  the ledger is full. SQLite and D1 serialise writers, so a slow claim holds up every write to the database, and D1
-  bills each row read. A claim that reserves no bytes, as every delivery's does, is decided by the count caps alone, so
-  `memoryLedger` and store-sql's statement carry no byte check or `SUM(bytes)` subquery for it (ADR 0029 section 1). The
-  other lever is the index of #373 on `retain_until` (after `kind`, since the counts filter by kind), which removes the
-  dead-row reads. The measurement (Rulings, 2026-12-05) found a million rows too slow for the request path, so
-  `totalCount` is 65,536, where a claim costs about 13 to 23 ms.
+- At the defaults the live webhook entries can reach 65,536 rows. store-sql checks the caps inside each `claim`
+  statement with subqueries: a delivery's claim runs the two count subqueries, the owner's and the total, and the total
+  reads every live row of its namespace and kind. The index on (`ns`, `kind`, `retain_until`) lets it skip expired rows,
+  though Postgres can still scan the table when many rows are live (store-sql README, #373). So a claim's cost grows
+  with the live rows held at any fill, not only when the ledger is full. SQLite and D1 serialise writers, so a slow
+  claim holds up every write to the database, and D1 bills each row read. A claim that reserves no bytes, as every
+  delivery's does, is decided by the count caps alone, so `memoryLedger` and store-sql's statement carry no byte check
+  or `SUM(bytes)` subquery for it (ADR 0029 section 1). The measurement (Rulings, 2026-12-05) found a million rows too
+  slow for the request path, so `totalCount` is 65,536, where a claim costs about 13 to 23 ms.
 - A replacement that keeps a gate answers with `kept`, a member restactd does not send; a client that compares the two
   servers' deploy answers ignores it.
 

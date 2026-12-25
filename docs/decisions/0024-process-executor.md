@@ -473,6 +473,9 @@ it, never an unconfined profile or the machine-wide sysctl. Where by reading the
 before 0.8.0 (Ubuntu 22.04, Debian 11, RHEL 9) or in default Docker, the line names the uid preset (with `--init`) or a
 newer distribution, never an `unconfined` security option.
 
+Amended 2026-12-24 (issue #247, ruled by Nathan): `docs/process-executor.md` lists the bubblewrap versions CI ran, not the
+README.
+
 Amended 2026-12-22 (issue #502, ruled 2026-12-15): a set-uid `/usr/bin/bwrap` is refused at startup as `bwrap-setuid`,
 read from the file's mode before any probe, and `uncontained` with the preset does not waive it. The file is read once,
 when the pool starts: a later change to it is not seen. On a file that root owns, as distributions install it, only root

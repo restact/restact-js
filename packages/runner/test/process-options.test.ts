@@ -825,3 +825,284 @@ describe("slice 7 options", () => {
     );
   });
 });
+
+// ---- 6d.O: an operator's launcher is read once, copied and frozen (ADR 0024 sections 4 and 7, slice 6d, task 2) -------
+
+type AnyLauncher = Record<string, unknown> & {
+  argv: string[];
+  end?: string[];
+  env: Record<string, string>;
+  node?: string;
+  root?: string;
+};
+const launcherOf = (launcher: unknown): AnyLauncher =>
+  (check({ launcher, trustedLauncher: true }).wrapper as unknown as { launcher: AnyLauncher })
+    .launcher;
+const thrownBy = (launcher: unknown): unknown => {
+  try {
+    check({ launcher, trustedLauncher: true });
+  } catch (e) {
+    return e;
+  }
+  return undefined;
+};
+// A TypeError that says which launcher and which member, so the operator knows what to change.
+const namesMember = (e: unknown, member: string, what: string): string => {
+  assert.ok(e !== undefined, what + ": checkProcessOptions did not throw");
+  assert.ok(isType(e), what + ": not a TypeError: " + String(e));
+  const m = (e as Error).message;
+  assert.match(m, /launcher/, what);
+  assert.match(m, new RegExp("\\b" + member + "\\b"), what + ": " + m);
+  return m;
+};
+const full = () => ({
+  argv: ["/usr/bin/wrap", "--name={id}"],
+  end: ["/usr/bin/wrap-end", "{id}"],
+  env: { WRAP_HOME: "/var/lib/wrap", EMPTY: "" } as Record<string, string>,
+  node: "/opt/in/node",
+  root: "/opt/in/runner",
+});
+
+test("6d.O01 a launcher with all five members gives equal, frozen copies that a later write does not reach", () => {
+  const given = full();
+  const got = launcherOf(given);
+  const want = full();
+  assert.deepEqual([...got.argv], want.argv);
+  assert.deepEqual([...(got.end ?? [])], want.end);
+  assert.deepEqual({ ...got.env }, want.env);
+  assert.equal(got.node, want.node);
+  assert.equal(got.root, want.root);
+  assert.equal(Object.getPrototypeOf(got.env), null, "env has no prototype");
+  for (const [name, v] of [
+    ["launcher", got],
+    ["argv", got.argv],
+    ["end", got.end],
+    ["env", got.env],
+  ] as const) {
+    assert.ok(Object.isFrozen(v), name + " is frozen");
+  }
+  given.argv[0] = "/changed";
+  given.argv.push("more");
+  given.end[0] = "/changed";
+  given.env.WRAP_HOME = "/changed";
+  given.env.LATER = "x";
+  given.node = "/changed";
+  given.root = "/changed";
+  assert.deepEqual([...got.argv], want.argv);
+  assert.deepEqual([...(got.end ?? [])], want.end);
+  assert.deepEqual({ ...got.env }, want.env);
+  assert.equal(got.node, want.node);
+  assert.equal(got.root, want.root);
+
+  const bare = launcherOf({ argv: ["/usr/bin/wrap"] });
+  assert.deepEqual(Object.keys(bare.env), [], "env is empty when absent");
+  assert.equal(Object.getPrototypeOf(bare.env), null);
+  assert.equal(bare.end, undefined);
+  assert.equal(bare.node, undefined);
+  assert.equal(bare.root, undefined);
+});
+
+describe("6d.O02 each bad value is a TypeError naming launcher and the member", () => {
+  const A = "/usr/bin/wrap";
+  const E = "/usr/bin/wrap-end";
+  const rows: [string, "argv" | "end" | "env" | "node" | "root", unknown][] = [
+    ["an empty argv", "argv", []],
+    ["a string argv", "argv", "x"],
+    ["an argv entry that is not a string", "argv", [A, 7]],
+    ["a NUL in an argv word", "argv", [A, "a\0b"]],
+    ["a NUL in the first argv word", "argv", [A + "\0"]],
+    ["a relative first argv word", "argv", ["wrap"]],
+    ["a first argv word starting with ./", "argv", ["./wrap"]],
+    ["an empty first argv word", "argv", [""]],
+    ["an empty end", "end", []],
+    ["a string end", "end", "x"],
+    ["end null", "end", null],
+    ["an end entry that is not a string", "end", [E, 5, "{id}"]],
+    ["a NUL in an end word", "end", [E, "{id}\0"]],
+    ["a relative first end word", "end", ["wrap-end", "{id}"]],
+    ["an end without {id}", "end", [E, "--all"]],
+    ["an end with a pattern in place of {id}", "end", [E, "{ID}", "{i d}", "*"]],
+    ["env null", "env", null],
+    ["env an array", "env", []],
+    ["env a string", "env", "A=1"],
+    ["an env value that is a number", "env", { A: 1 }],
+    ["an env value that is undefined", "env", { A: undefined }],
+    ["a NUL in an env value", "env", { A: "a\0" }],
+    ["an empty env name", "env", { "": "v" }],
+    ["an env name with =", "env", { "A=B": "v" }],
+    ["an env name with NUL", "env", { "A\0": "v" }],
+    ...(["node", "root"] as const).flatMap((m) =>
+      (
+        [
+          ["a number", 5],
+          ["empty", ""],
+          ["relative", "opt/x"],
+          ["with an empty segment", "/opt//x"],
+          ["with a . segment", "/opt/./x"],
+          ["with a .. segment", "/opt/../x"],
+          ["with a final /", "/opt/x/"],
+          ["with a space", "/opt/a x"],
+          ["with a tab", "/opt/a\tx"],
+          ["with a newline", "/opt/a\nx"],
+          ["with a backslash", "/opt/a\\x"],
+          ["with a NUL", "/opt/x\0"],
+        ] as const
+      ).map(([what, v]): [string, "node" | "root", unknown] => [m + " " + what, m, v]),
+    ),
+  ];
+  for (const [what, member, value] of rows) {
+    test(what, () => {
+      namesMember(thrownBy({ argv: [A], [member]: value }), member, what);
+    });
+  }
+  // The control of the table: the nearest valid forms pass, an unknown member included.
+  test("the valid neighbours of the rows pass", () => {
+    assert.equal(thrownBy({ argv: [A, ""] }), undefined, "an empty later argv word");
+    assert.equal(thrownBy({ argv: [A], end: [E, "--name=x-{id}"] }), undefined);
+    assert.equal(thrownBy({ argv: [A], end: ["/opt/{id}/end"] }), undefined);
+    assert.equal(thrownBy({ argv: [A], env: { A: "" }, node: "/n", root: "/r..x/.y" }), undefined);
+    assert.equal(thrownBy({ argv: [A], unknown: 1 }), undefined, "an unknown member is ignored");
+  });
+});
+
+test("6d.O03 a bad env value is told by its name, and no message holds the value", () => {
+  const rows: [string, object, string][] = [
+    ["a NUL", { env: { DB_PASSWORD: "s3cret\0" } }, "DB_PASSWORD"],
+    ["an array", { env: { DB_PASSWORD: ["s3cret"] } }, "DB_PASSWORD"],
+    ["an object", { env: { DB_PASSWORD: { v: "s3cret" } } }, "DB_PASSWORD"],
+    ["a bad name", { env: { "DB=PASSWORD": "s3cret" } }, "DB"],
+    ["another member is bad", { env: { DB_PASSWORD: "s3cret" }, root: "rel" }, "root"],
+  ];
+  for (const [what, over, name] of rows) {
+    const e = thrownBy({ argv: ["/usr/bin/wrap"], ...over });
+    assert.ok(e !== undefined && isType(e), what + ": not a TypeError: " + String(e));
+    const m = (e as Error).message;
+    assert.ok(m.includes(name), what + " names " + name + ": " + m);
+    assert.equal(m.includes("s3cret"), false, what + " prints the value: " + m);
+  }
+});
+
+describe("6d.O04 each member is read once, a throwing read is a TypeError, and prototypes are not read", () => {
+  // Every get by name, so a second read is a count of 2 and a member never read is absent.
+  const counted = <T extends object>(t: T, counts: Map<string, number>, at: string): T =>
+    new Proxy(t, {
+      get(o, k, r) {
+        const key = at + "." + String(k);
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+        return Reflect.get(o, k, r);
+      },
+    });
+
+  test("one read of each member and of each entry", () => {
+    const counts = new Map<string, number>();
+    const f = full();
+    const got = launcherOf(
+      counted(
+        {
+          argv: counted(f.argv, counts, "argv"),
+          end: counted(f.end, counts, "end"),
+          env: counted(f.env, counts, "env"),
+          node: f.node,
+          root: f.root,
+        },
+        counts,
+        "launcher",
+      ),
+    );
+    for (const k of [
+      ...["argv", "end", "env", "node", "root"].map((m) => "launcher." + m),
+      "argv.0",
+      "argv.1",
+      "end.0",
+      "end.1",
+      "env.WRAP_HOME",
+      "env.EMPTY",
+    ]) {
+      assert.equal(counts.get(k), 1, "reads of " + k);
+    }
+    assert.deepEqual([...got.argv], full().argv);
+  });
+
+  const trap = (o: object, key: string): object =>
+    Object.defineProperty(o, key, {
+      enumerable: true,
+      get() {
+        throw new Error("trap");
+      },
+    });
+  const A = ["/usr/bin/wrap"];
+  const rows: [string, "argv" | "end" | "env" | "node" | "root", () => object][] = [
+    ["argv", "argv", () => trap({}, "argv")],
+    ["end", "end", () => trap({ argv: A }, "end")],
+    ["env", "env", () => trap({ argv: A }, "env")],
+    ["node", "node", () => trap({ argv: A }, "node")],
+    ["root", "root", () => trap({ argv: A }, "root")],
+    ["an end entry", "end", () => ({ argv: A, end: trap(["/e", "{id}"], "1") })],
+    ["an env entry", "env", () => ({ argv: A, env: trap({}, "TOKEN") })],
+  ];
+  for (const [what, member, make] of rows) {
+    test(`a getter of ${what} that throws`, () => {
+      namesMember(thrownBy(make()), member, what);
+    });
+  }
+
+  test("a member on the launcher's prototype, and a name on env's, is not read", () => {
+    const own = Object.assign(
+      Object.create({ end: ["/e", "{id}"], env: { LEAK: "1" }, node: "/n", root: "/r" }),
+      { argv: ["/usr/bin/wrap"] },
+    );
+    const got = launcherOf(own);
+    assert.equal(got.end, undefined);
+    assert.deepEqual(Object.keys(got.env), []);
+    assert.equal(got.env.LEAK, undefined);
+    assert.equal(got.node, undefined);
+    assert.equal(got.root, undefined);
+    const env = Object.assign(Object.create({ LEAK: "1" }), { OWN: "2" });
+    const copy = launcherOf({ argv: ["/usr/bin/wrap"], env }).env;
+    assert.deepEqual(Object.keys(copy), ["OWN"]);
+    assert.equal(copy.LEAK, undefined);
+  });
+});
+
+test("6d.O05 section 4's table: every combination of launcher, trustedLauncher and uncontained", () => {
+  const argv = { argv: ["/usr/bin/wrap"] };
+  // [launcher options, trustedLauncher, uncontained, wrapper and reach; absent is a TypeError]
+  const table: [string, object, boolean, boolean, [string, string]?][] = [
+    ["none", {}, false, false, ["bubblewrap", "test"]],
+    ["none", {}, false, true, ["none", "skip"]],
+    ["none", {}, true, false],
+    ["none", {}, true, true],
+    ["bubblewrap", { launcher: "bubblewrap" }, false, false, ["bubblewrap", "test"]],
+    ["bubblewrap", { launcher: "bubblewrap" }, false, true, ["bubblewrap", "skip"]],
+    ["bubblewrap", { launcher: "bubblewrap" }, true, false],
+    ["bubblewrap", { launcher: "bubblewrap" }, true, true],
+    ["uid", { launcher: "uid", uidBase: 100000 }, false, false, ["uid", "test"]],
+    ["uid", { launcher: "uid", uidBase: 100000 }, false, true, ["uid", "skip"]],
+    ["uid", { launcher: "uid", uidBase: 100000 }, true, false],
+    ["uid", { launcher: "uid", uidBase: 100000 }, true, true],
+    ["argv", { launcher: argv }, false, false],
+    ["argv", { launcher: argv }, false, true],
+    ["argv", { launcher: argv }, true, false, ["operator", "test"]],
+    ["argv", { launcher: argv }, true, true, ["operator", "floor"]],
+  ];
+  assert.equal(table.length, 16);
+  for (const [name, o, trustedLauncher, uncontained, want] of table) {
+    const what = `${name}, trustedLauncher ${trustedLauncher}, uncontained ${uncontained}`;
+    const given = { ...o, trustedLauncher, uncontained };
+    if (want === undefined) {
+      assert.throws(() => check(given), isType, what);
+      continue;
+    }
+    const r = check(given);
+    assert.deepEqual([r.wrapper.k, r.reach], want, what);
+  }
+  for (const uncontained of [false, true]) {
+    for (const beside of [{ taskLimit: 32 }, { uidBase: 100000 }]) {
+      assert.throws(
+        () => check({ launcher: argv, trustedLauncher: true, uncontained, ...beside }),
+        isType,
+        JSON.stringify(beside) + " beside an argv",
+      );
+    }
+  }
+});

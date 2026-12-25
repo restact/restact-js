@@ -36,6 +36,7 @@ const CATALOGUE: readonly string[] = [
   "uid-range",
   "uid-proc-hidden",
   "uid-tmp-writable",
+  "launcher-absent",
   "bwrap-userns",
   "bwrap-apparmor",
   "bwrap-setup",
@@ -135,6 +136,8 @@ const IDS_CODES = ["setpriv-writable", "uid-slot-ids"];
 const EXECUTOR_CODES = ["preset-check-failed"];
 // The two codes of slice 6d: the floor's refusal and a shell test that did not finish.
 const FLOOR_CODES = ["launcher-floor", "shell-unfinished"];
+// Slice 6d's static code of an operator's launcher: cleared by dropping the launcher.
+const OPERATOR_CODES = ["launcher-absent"];
 const OFFERS_UNCONTAINED = CATALOGUE.filter(
   (c) =>
     (c.startsWith("reach-") && c !== "reach-dev-null-write") ||
@@ -147,7 +150,8 @@ const OFFERS_UNCONTAINED = CATALOGUE.filter(
     UID_LAUNCHER.includes(c) ||
     IDS_CODES.includes(c) ||
     EXECUTOR_CODES.includes(c) ||
-    FLOOR_CODES.includes(c),
+    FLOOR_CODES.includes(c) ||
+    OPERATOR_CODES.includes(c),
 );
 // The codes whose opt-out names no launcher or a preset: under an operator's argv `uncontained: true` keeps the
 // privilege floor and its test (ADR 0024 section 4, ruling 16).
@@ -182,6 +186,7 @@ const NO_WRAPPER = [
   ...UID_LAUNCHER,
   ...IDS_CODES,
   ...EXECUTOR_CODES,
+  ...OPERATOR_CODES,
 ];
 // One base cost, plus one sentence on the codes below.
 const COST_BASE =
@@ -286,6 +291,7 @@ const FIX: Record<string, string[]> = {
   "uid-range": ["uidBase", "maxProcesses + 1", "uid_map", "gid_map", "4294967294"],
   "uid-proc-hidden": ["/proc", "hidepid"],
   "uid-tmp-writable": ["TMPDIR", "NODE_COMPILE_CACHE"],
+  "launcher-absent": ["install that program", "absolute path"],
   "helper-start": ["Raw"],
   "uid-range-busy": ["container", "not the host process", "range"],
   "uid-state": ["setpriv", "util-linux", "seccomp"],
@@ -330,7 +336,7 @@ test("6a.O09 REFUSAL_CODES is frozen, unique, kebab-case and the catalogue in it
   assert.equal(new Set(REFUSAL_CODES).size, REFUSAL_CODES.length);
   for (const c of REFUSAL_CODES) assert.match(c, /^[a-z]+(-[a-z]+)*$/);
   assert.deepEqual([...REFUSAL_CODES], CATALOGUE);
-  assert.equal(CATALOGUE.length, 75);
+  assert.equal(CATALOGUE.length, 76);
   assert.equal(REFUSAL_CODES.filter((c) => c.startsWith("reach-")).length, 24);
   assert.equal(DOCS_PAGE, "docs/process-executor.md");
 });
@@ -487,7 +493,7 @@ describe("6a.O13 the opt-outs", () => {
   });
   test("every other code has the none line and no uncontained", () => {
     const rest = CATALOGUE.filter((c) => !OFFERS_UNCONTAINED.includes(c));
-    assert.equal(rest.length, 25); // 75 codes less the 50 that offer uncontained
+    assert.equal(rest.length, 25); // 76 codes less the 51 that offer uncontained
     for (const code of rest) {
       assert.deepEqual(optOuts(code), ["Opt-out: none clears this."], code);
       assert.ok(!textOf(code).includes("uncontained"), code);
@@ -1038,7 +1044,7 @@ describe("6b.O01 the ten codes of slice 6b sit at their places, with one golden 
     ["bwrap-absent", "cgroup-oom-group"],
     ["bwrap-options", "bwrap-setuid"], // slice 8 puts bwrap-setuid after bwrap-absent; 6a.O09 pins it
     ["bwrap-layout", "bwrap-options"],
-    ["bwrap-userns", "uid-tmp-writable"],
+    ["bwrap-userns", "launcher-absent"], // 6d puts launcher-absent after uid-tmp-writable
     ["bwrap-apparmor", "bwrap-userns"],
     ["bwrap-setup", "bwrap-apparmor"],
     ["bwrap-init", "proof-identity"],
@@ -1451,17 +1457,18 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
       assert.equal(REFUSAL_CODES[at - 1], after);
     });
   }
-  test("the code count moves from 60 to 75 (69 with 6c's nine, 71 with task 8's two, 72 with preset-check-failed, 73 with bwrap-setuid, 75 with 6d's two) and the codes are those and no other new one", () => {
+  test("the code count moves from 60 to 75 (69 with 6c's nine, 71 with task 8's two, 72 with preset-check-failed, 73 with bwrap-setuid, 75 with 6d's two, 76 with launcher-absent) and the codes are those and no other new one", () => {
     assert.deepEqual(PLACE.map(([c]) => c).sort(), [...UID_LAUNCHER].sort());
     assert.equal(UID_LAUNCHER.length, 9);
-    assert.equal(REFUSAL_CODES.length, 75);
+    assert.equal(REFUSAL_CODES.length, 76);
     assert.equal(
       REFUSAL_CODES.length -
         UID_LAUNCHER.length -
         IDS_CODES.length -
         EXECUTOR_CODES.length -
         SETUID_CODES.length -
-        FLOOR_CODES.length,
+        FLOOR_CODES.length -
+        OPERATOR_CODES.length,
       60,
     );
     // Reach codes stay 24: none of the nine is one.

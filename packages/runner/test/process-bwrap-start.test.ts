@@ -45,7 +45,7 @@
 // Choices where the ADR is silent (an implementer follows them, or changes the test with a reason):
 //  - launcherFor(o, host, layout): none gives { prefix: [], node: host.node, root: host.root } with no preset; bubblewrap gives
 //    { prefix: bwrapArgv({ node: host.node, root: host.root, layout }), node: INSIDE.node, root: INSIDE.root,
-//    preset: { k: "bubblewrap", statusFd: 4, layout } }; uid throws naming 6c and operator throws naming 6d.
+//    preset: { k: "bubblewrap", statusFd: 4, layout } }; uid throws naming 6c; operator gives its argv as the prefix and { k: "operator", env }.
 //  - classifyStart(o, c) takes c.preset?: { status: BwrapStatus; host: HostUserns }. It applies only to an exited outcome
 //    (a first start that exits before its hello); ready, not-started, breach and timeout read as they do without a preset.
 //  - Spawned.status() resolves once the outer has exited and the stream is read to its end; statusNow() is the parse of what
@@ -205,7 +205,7 @@ test("8.S03 pure: max_user_namespaces 0 is bwrap-userns whatever AppArmor reads;
 // ---- 6b.C01: launcherFor and the argv a preset spawn gives its launcher -----------------------------------------
 
 test(
-  "6b.C01 pure: launcherFor gives none the host's paths, bubblewrap the inside paths and a preset, and operator throws",
+  "6b.C01 pure: launcherFor gives none the host's paths, bubblewrap the inside paths and a preset, and operator its argv",
   UNGATED,
   async () => {
     const { launcherFor } = await loadLaunchers();
@@ -222,15 +222,17 @@ test(
     assert.deepEqual(plain(bw.preset), { k: "bubblewrap", statusFd: 4, layout: plain(LAYOUT) });
     assert.equal(bw.prefix[0], BWRAP);
 
-    assert.throws(
-      () =>
-        launcherFor(
-          checkProcessOptions({ launcher: { argv: ["/usr/bin/true"] }, trustedLauncher: true }),
-          FAKE_HOST,
-          LAYOUT,
-        ),
-      /6d/,
+    const op = launcherFor(
+      checkProcessOptions({ launcher: { argv: ["/usr/bin/true"] }, trustedLauncher: true }),
+      FAKE_HOST,
+      LAYOUT,
     );
+    assert.deepEqual(plain(op), {
+      prefix: ["/usr/bin/true"],
+      node: FAKE_HOST.node,
+      root: FAKE_HOST.root,
+      preset: { k: "operator", env: {} },
+    });
   },
 );
 
@@ -1085,5 +1087,41 @@ test(
       false,
       "the status descriptor is closed in the sandbox",
     );
+  },
+);
+
+// ---- 6d.W01: the reference argv, given as an operator's own (ADR 0024 slice 6d, task 2) ------------------------------
+
+test(
+  "6d.W01 W2, 1 canary: the reference bubblewrap argv as an operator's launcher, with node and root inside, passes the reach test and says hello",
+  W2,
+  async () => {
+    needBwrap();
+    const host = await hostFacts();
+    const argv = [...bwrapArgv({ node: host.node, root: host.root, layout: await layoutOf() })];
+    // An operator's launcher has no status descriptor.
+    const at = argv.indexOf("--json-status-fd");
+    assert.ok(at > 0, "the reference argv has the status descriptor to take out");
+    argv.splice(at, 2);
+    const checked = checkProcessOptions({
+      launcher: { argv, node: INSIDE.node, root: INSIDE.root },
+      trustedLauncher: true,
+    });
+    const { launcherFor } = await loadLaunchers();
+    const spec: SpawnSpec = {
+      launcher: launcherFor(checked, host, []),
+      host,
+      mode: "test",
+      dataBytes: CANARY_DATA,
+      extraDescriptor: true,
+    };
+    const live: Live[] = [];
+    await guarded(live, async () => {
+      const spawned = await spawnX(spec);
+      const { awaitStart } = await loadSpawn();
+      const c: Live = { spawned, started: awaitStart(spawned, host), host, spec, taken: 0 };
+      live.push(c);
+      await readyPid(c);
+    });
   },
 );

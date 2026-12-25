@@ -35,6 +35,7 @@ type Preset = {
   afterHello?(c: Running): Promise<Refusal | undefined>;
   end?(c: Running, signal: AbortSignal): Promise<Verdict>;
   blocked?(): { message: string; fix: string } | undefined;
+  classifyExit?(c: { slot: number }): Refusal | undefined;
 };
 type Ctx = { clk: ReturnType<typeof fakeClock>; fake: ReturnType<typeof fakeSpawned> };
 type Step = (n: number, ctx: Ctx, signal: AbortSignal) => Promise<Verdict> | Verdict;
@@ -2112,3 +2113,61 @@ test("7e.L03 (B3) a child that fills V8's old space under --max-old-space-size=1
     await reapAll(spawned);
   }
 });
+
+// ---- 6d.S10: which refused starts are reach refusals, and so security events (ADR 0024 slice 6d, task 1) -------------
+
+const STARTS_6D = [
+  { line: "shell-unfinished mode=reach", code: "shell-unfinished", reach: true },
+  {
+    line: "launcher-floor check=core-pattern got=opened host=refused",
+    code: "launcher-floor",
+    reach: true,
+  },
+  // The control: a limit that does not hold says nothing about the child's reach.
+  { line: "shell-limits limit=data want=1 soft=2 hard=2", code: "shell-limits", reach: false },
+];
+
+for (const c of STARTS_6D) {
+  test(
+    "6d.S10 an exit 3 with a " +
+      c.code +
+      " line " +
+      (c.reach ? "is" : "is not") +
+      " a reach start failure",
+    async () => {
+      const t = await setup();
+      t.fake.stderr(Buffer.from("restact-limit/1 refuse " + c.line + "\nrestact-limit/1 end 1\n"));
+      t.fake.exit(3, null);
+      await micro();
+      assert.deepEqual(t.exits, [
+        {
+          cause: "exit",
+          start: { classification: c.code, ...(c.reach ? { reach: true } : {}) },
+        },
+      ]);
+      assert.equal(t.ready.done, false);
+    },
+  );
+}
+
+// The preset's own answer for an exit takes the same rule.
+for (const code of ["shell-unfinished", "launcher-floor"] as const) {
+  test(
+    "6d.S10 a preset that classifies an exit as " + code + " gives a reach start failure",
+    async () => {
+      let asked = 0;
+      const t = await setup({
+        preset: {
+          classifyExit: () => {
+            asked += 1;
+            return { code, values: {} } as unknown as Refusal;
+          },
+        },
+      });
+      t.fake.exit(3, null);
+      await micro();
+      assert.equal(asked, 1, "the preset was asked");
+      assert.deepEqual(t.exits, [{ cause: "exit", start: { classification: code, reach: true } }]);
+    },
+  );
+}

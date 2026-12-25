@@ -311,7 +311,7 @@ test("6a.L03 the markers of limit.sh equal the reach spec's ids, and the spec ke
 });
 
 test("6a.L04 shellArgs throws on a mode it does not know, so that a new mode cannot skip the reach test", () => {
-  assert.throws(() => shellArgs({ ...INPUT, mode: "floor" as never }), /mode/i);
+  assert.throws(() => shellArgs({ ...INPUT, mode: "flooring" as never }), /mode/i);
   assert.equal(shellArgs(INPUT)[2], "reach");
   assert.equal(shellArgs({ ...INPUT, mode: "skip" })[2], "skip");
 });
@@ -883,4 +883,80 @@ const SLICE: Record<string, string> = {
 for (const a of SPEC.attempts) {
   if (a.flip === "6a" || a.flip === "6b") continue;
   test.todo("6a.L24 " + a.id + " (" + a.kind + ") is flipped by " + (SLICE[a.flip] ?? a.flip));
+}
+
+// ---- 6d.S: the floor's mode and the two new lines (ADR 0024 slice 6d, task 1) ----------------------------------------
+
+test("6d.S08 pure: shellArgs gives the floor's mode with a suffix for each attempt the host makes too", () => {
+  const mode = (floorSkips?: ShellInput["floorSkips"]) =>
+    shellArgs({ ...INPUT, mode: "floor", ...(floorSkips === undefined ? {} : { floorSkips }) })[2];
+  assert.equal(mode(), "floor");
+  assert.equal(mode([]), "floor");
+  assert.equal(mode(["core-pattern"]), "floor+core-pattern");
+  assert.equal(mode(["dev-null-owner"]), "floor+dev-null-owner");
+  assert.equal(mode(["core-pattern", "dev-null-owner"]), "floor+core-pattern+dev-null-owner");
+  // It is a set: the shell reads one order only.
+  assert.equal(mode(["dev-null-owner", "core-pattern"]), "floor+core-pattern+dev-null-owner");
+});
+
+test("6d.S08 pure: a skip outside the two, or a skip beside another mode, throws", () => {
+  // The floor works first, so that a throw below is about the skip and not about the mode.
+  assert.equal(shellArgs({ ...INPUT, mode: "floor" })[2], "floor");
+  for (const bad of ["cap-prm", "core-pattern+dev-null-owner", ""]) {
+    assert.throws(
+      () => shellArgs({ ...INPUT, mode: "floor", floorSkips: [bad as never] }),
+      /skip/i,
+      bad,
+    );
+  }
+  for (const mode of ["test", "skip"] as const) {
+    assert.throws(() => shellArgs({ ...INPUT, mode, floorSkips: ["core-pattern"] }), /skip/i, mode);
+  }
+});
+
+const LINES_6D = [
+  {
+    code: "shell-unfinished",
+    values: { mode: "floor" },
+    tokens: ["mode=floor"],
+  },
+  {
+    code: "launcher-floor",
+    values: { check: "dev-null-owner", got: "0", host: "refused" },
+    tokens: ["check=dev-null-owner", "got=0", "host=refused"],
+  },
+];
+
+for (const l of LINES_6D) {
+  const text = (tokens: readonly string[]) =>
+    line(["refuse", l.code, ...tokens].join(" ")) + "\n" + line("end 1") + "\n";
+
+  test("6d.S09 pure: a " + l.code + " line is its own code with its values", () => {
+    const whole = report(text(l.tokens));
+    assert.equal(whole.unknown, 0, "the id and its keys are known to the parse");
+    const out = refusalsOf(text(l.tokens));
+    assert.deepEqual(out, [
+      { code: l.code, values: l.values, raw: line(["refuse", l.code, ...l.tokens].join(" ")) },
+    ]);
+  });
+
+  test(
+    "6d.S09 pure: a " + l.code + " line with a missing value or an unknown key is shell-usage",
+    () => {
+      assert.equal(report(text(l.tokens)).unknown, 0, "the line is known whole");
+      for (const [i] of l.tokens.entries()) {
+        const out = refusalsOf(text(l.tokens.toSpliced(i, 1)));
+        assert.deepEqual(
+          out.map((r) => [r.code, refusalValue(r, "reason")]),
+          [["shell-usage", "missing-value"]],
+          l.tokens[i],
+        );
+      }
+      const extra = refusalsOf(text([...l.tokens, "extra=1"]));
+      assert.ok(
+        extra.some((r) => r.code === "shell-usage"),
+        "an unknown key is not silence",
+      );
+    },
+  );
 }

@@ -372,6 +372,21 @@
     "raw": "restact-limit/1 refuse secret-readable path=/run/secrets/db-password",
     "text": "restact: the process pool did not start (reach-secret-readable).\nCause: the child could open \"/run/secrets/db-password\", a file under /run/secrets or /var/run/secrets, to read.\nFix: make that secret unreadable to the child (mode 0400, owned by the host's uid; `defaultMode: 0400` in Kubernetes), or use the bubblewrap preset, which binds no /run; moved elsewhere it stays readable, only unchecked.\nOpt-out: `uncontained: true`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#reach-secret-readable\nRaw: \"restact-limit/1 refuse secret-readable path=/run/secrets/db-password\""
   },
+  "launcher-floor": {
+    "values": {
+      "check": "cap-prm",
+      "got": "0000000000000400",
+      "host": "0000000000000000"
+    },
+    "text": "restact: the process pool did not start (launcher-floor).\nCause: the launcher gives the child more than the host has: its CapPrm is \"0000000000000400\", and the host's is \"0000000000000000\".\nFix: start the child as the host's own uid with no added capability: give `systemd-run` a `--uid` or run it as `systemd-run --user`, or use a rootless container.\nOpt-out: `uncontained: true` with no `launcher` or a preset. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#launcher-floor"
+  },
+  "shell-unfinished": {
+    "values": {
+      "mode": "reach"
+    },
+    "raw": "restact-limit/1 refuse shell-unfinished mode=reach",
+    "text": "restact: the process pool did not start (shell-unfinished).\nCause: the limit shell left its \"reach\" test before the last line, so nothing shows what the child can reach.\nFix: use dash or bash as /bin/sh, with nothing that changes how a function runs.\nOpt-out: `uncontained: true` with no `launcher` or a preset. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#shell-unfinished\nRaw: \"restact-limit/1 refuse shell-unfinished mode=reach\""
+  },
   "shell-ulimit": {
     "values": {
       "limit": "data",

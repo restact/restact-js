@@ -77,7 +77,7 @@ is_slot_id() {
 [ "$1" = 1 ] || usage bad-version
 mode=$2
 case $mode in
-  reach | skip) ;;
+  reach | skip | floor | floor+core-pattern | floor+dev-null-owner | floor+core-pattern+dev-null-owner) ;;
   *) usage bad-mode ;;
 esac
 data=$3
@@ -166,14 +166,14 @@ cd / 2>&- || {
   finish
 }
 # A /dev/null that does not open to write ends a non-interactive shell at its first redirection (a special builtin's
-# redirection error, POSIX 2.8.1), so it is checked before any other use of it, in both modes, with stderr closed.
+# redirection error, POSIX 2.8.1), so it is checked before any other use of it, in every mode, with stderr closed.
 # [ -w ] is its own system call: one that a filter blocks would make every later -w test false, so it is a control in
-# reach mode; in skip mode no later test uses -w, and a host whose filter blocks it must still start, so the open alone decides.
+# reach mode; no other mode's test uses -w, and a host whose filter blocks it must still start, so the open alone decides.
 # attempt: dev-null-write
 # A regular file or link at /dev/null would collect every later step's errors and be read as Node's OpenSSL config, and
 # the open would create one where /dev is writable, so it has to be a character device and no link before it is opened.
 { [ -c /dev/null ] && ! [ -L /dev/null ]; } 2>&- || { refusep dev-null-write /dev/null; finish; }
-{ true 3>/dev/null && { [ "$mode" = skip ] || [ -w /dev/null ]; }; } 2>&- || { refusep dev-null-write /dev/null; finish; }
+{ true 3>/dev/null && { [ "$mode" != reach ] || [ -w /dev/null ]; }; } 2>&- || { refusep dev-null-write /dev/null; finish; }
 
 # The slot's ids: the preset's setpriv gives the slot id as uid and gid, and a name lookup can map the number to another
 # account, so the shell compares all eight ids (real, effective, saved, file-system) before the reach test and the child. A line
@@ -478,11 +478,47 @@ reach_test() {
   done
   set -f
   [ "$nref" -eq 0 ] || finish
+  tested=1
 }
 
-if [ "$mode" = reach ]; then
-  reach_test
-fi
+# The floor: the two attempts that work only for a root host's child, except those named in the mode because the host
+# can make them too.
+floor_test() {
+  case $mode in
+    *core-pattern*) ;;
+    *)
+      { true 3>>/proc/sys/kernel/core_pattern; } 2>/dev/null && refuse launcher-floor check=core-pattern got=opened host=refused
+      ;;
+  esac
+  case $mode in
+    *dev-null-owner*) ;;
+    *)
+      status_of Uid:
+      overflow=$(cat /proc/sys/kernel/overflowuid 2>/dev/null)
+      # test -O is in dash, bash and busybox; POSIX sh has no owner test.
+      # shellcheck disable=SC3067
+      if test -O /dev/null && [ "$sb" != "$overflow" ]; then
+        refuse launcher-floor check=dev-null-owner "got=${sb:-unreadable}" host=refused
+      fi
+      ;;
+  esac
+  [ "$nref" -eq 0 ] || finish
+  tested=1
+}
+
+# A shell can leave a function early and go on. Only a test's last line sets the flag, and it is emptied here, so an
+# inherited variable is no answer.
+tested=
+case $mode in
+  reach) reach_test ;;
+  floor*) floor_test ;;
+  *) ;;
+esac
+# A command of its own: a discard in bash drops the whole case around the test and reads on.
+[ "$mode" = skip ] || [ "$tested" = 1 ] || {
+  refuse shell-unfinished "mode=${mode%%+*}"
+  finish
+}
 
 # ---- Step 4: the limits ----
 # Soft and hard are both set, so the child cannot raise them. A failed limit is not read back in step 5.

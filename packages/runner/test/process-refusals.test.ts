@@ -467,8 +467,8 @@ describe("6a.O13 the opt-outs", () => {
       .filter((l) => l.startsWith("Opt-out: "));
   test("the codes that offer uncontained are the reach codes but reach-dev-null-write, path-chars, cgroup-pids, task-limit and the nine of 6b", () => {
     // 24 reach codes less reach-dev-null-write, plus path-chars, cgroup-pids, task-limit, the nine of 6b, the nine of 6c,
-    // the two of 6c task 8, preset-check-failed, bwrap-setuid and the two of 6d: 50.
-    assert.equal(OFFERS_UNCONTAINED.length, 50);
+    // the two of 6c task 8, preset-check-failed, bwrap-setuid, the two of 6d and launcher-absent: 51.
+    assert.equal(OFFERS_UNCONTAINED.length, 51);
     assert.ok(!OFFERS_UNCONTAINED.includes("reach-dev-null-write"));
   });
   test("reach-dev-null-write has the none line, and its text does not mention uncontained", () => {
@@ -1548,7 +1548,8 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
         IDS_CODES.length -
         EXECUTOR_CODES.length -
         SETUID_CODES.length -
-        FLOOR_CODES.length,
+        FLOOR_CODES.length -
+        OPERATOR_CODES.length,
       35,
     );
     assert.equal(CATALOGUE.length - OFFERS_UNCONTAINED.length, 25);

@@ -73,6 +73,12 @@ export type UidStatics = Readonly<{
   compileCache: Exclude<Reading<readonly ChainLink[]>, { k: "absent" }> | undefined;
 }>;
 
+// One program of an operator's launcher: the first word of argv or end, and what the host reads of it.
+export type Program = Readonly<{
+  path: string;
+  binary: Reading<"executable" | "not-regular" | "not-executable">;
+}>;
+
 export type StaticInput = Readonly<{
   memoryLimitBytes: number;
   maxProcesses: number;
@@ -82,7 +88,8 @@ export type StaticInput = Readonly<{
   node: string;
   root: string;
   // Present for a preset: the launcher binary's kind and the probe's result (a refusal joins the list, a pass adds
-  // nothing), with the system layout the argv was built from (bubblewrap) or the host's statics (uid, marked by k).
+  // nothing), with the system layout the argv was built from (bubblewrap) or the host's statics (uid, marked by k). An
+  // operator's launcher has its programs alone.
   preset?:
     | Readonly<{
         k?: undefined;
@@ -105,6 +112,7 @@ export type StaticInput = Readonly<{
         chain?: Exclude<Reading<readonly ChainLink[]>, { k: "absent" }>;
         probe?: { ok: true; version: string } | Refusal;
       }>
+    | Readonly<{ k: "operator"; argv: Program; end?: Program }>
     | undefined;
 }>;
 
@@ -341,9 +349,12 @@ export function evaluateStatic(r: StaticReadings, i: StaticInput): readonly Refu
   }
   out.push(...fileRefusals(r));
   if (i.preset !== undefined) {
-    // The binary's read can fail like any host file; that is its own refusal, and no bwrap-absent is made from it.
-    const bad = unusable(i.preset.binary);
-    if (bad) out.push(bad);
+    // A program's read can fail like any host file; that is its own refusal, and no absent code is made from it.
+    const binaries =
+      i.preset.k === "operator"
+        ? operatorPrograms(i.preset).map(([, p]) => p.binary)
+        : [i.preset.binary];
+    for (const b of binaries) push(out, unusable(b));
     if (i.preset.k === "uid") {
       out.push(...uidFileRefusals(i.preset.statics));
       if (i.preset.chain !== undefined) push(out, unusable(i.preset.chain));
@@ -367,7 +378,9 @@ export function evaluateStatic(r: StaticReadings, i: StaticInput): readonly Refu
   if (pids) out.push(pids);
   const oom = oomRefusal(r, i);
   if (oom) out.push(oom);
-  if (i.preset !== undefined) {
+  if (i.preset?.k === "operator") {
+    out.push(...operatorRefusals(i.preset));
+  } else if (i.preset !== undefined) {
     const p = i.preset;
     const uid = p.k === "uid";
     const b = p.binary;
@@ -434,6 +447,29 @@ export function evaluateStatic(r: StaticReadings, i: StaticInput): readonly Refu
     else out.push(...judgeLayout(p.layout));
   }
   return out;
+}
+
+type OperatorStatics = Extract<NonNullable<StaticInput["preset"]>, { k: "operator" }>;
+
+const operatorPrograms = (p: OperatorStatics): readonly (readonly ["argv" | "end", Program])[] => [
+  ["argv", p.argv],
+  ...(p.end === undefined ? [] : [["end", p.end] as const]),
+];
+
+function operatorRefusals(p: OperatorStatics): Refusal[] {
+  return operatorPrograms(p).flatMap(([member, { path, binary: b }]): Refusal[] => {
+    const found =
+      b.k === "absent"
+        ? "absent"
+        : b.k !== "ok" || b.v === "executable"
+          ? undefined
+          : b.v === "not-regular"
+            ? "not a regular file"
+            : "not executable";
+    return found === undefined
+      ? []
+      : [{ code: "launcher-absent", values: { member, path, found } }];
+  });
 }
 
 function push(out: Refusal[], x: Refusal | undefined): void {

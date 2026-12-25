@@ -420,6 +420,14 @@ Fix: point TMPDIR and NODE_COMPILE_CACHE at a directory that the host's uid or r
 
 Opt-out: `uncontained: true` with no `launcher`.
 
+### launcher-absent
+
+Cause: the first word of `launcher.argv` or `launcher.end` names a program that is absent, is not a regular file or cannot be run by the host. A symbolic link is followed. The host reads the word as it is written, before `{id}` is replaced.
+
+Fix: install that program, or give its absolute path.
+
+Opt-out: `uncontained: true` with no `launcher`.
+
 ### bwrap-userns
 
 Cause: bubblewrap could not create a user namespace.

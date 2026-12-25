@@ -1,5 +1,5 @@
 // The spawn of one child (ADR 0024 sections 2, 3 and 8, slice 6a): the limit shell with the child entry as its command,
-// started with no shell of the host's, an empty environment, "/" as its directory and a process group of its own, and
+// started with no shell of the host's, an empty environment (an operator's launcher gets the one it names), "/" as its directory and a process group of its own, and
 // the start window that turns what the host sees of it into one outcome. Everything a child writes is hostile data.
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -89,18 +89,24 @@ function limitShellText(): string {
 
 const noop = (): void => {};
 
-// A host path under the package root, as the child names it: the same path under the launcher's root for a preset.
+// A host path under the package root, as the child names it: the same path under the launcher's root for bubblewrap and
+// an operator's launcher.
 function childPath(s: SpawnSpec, hostPath: string): string {
-  return s.launcher.preset?.k === "bubblewrap"
+  const k = s.launcher.preset?.k;
+  return k === "bubblewrap" || k === "operator"
     ? insidePath(hostPath, s.host.root, s.launcher.root)
     : hostPath;
 }
 
 // The argv before the limit shell. The uid preset's id comes from the slot, checked here: the spare, uidBase + slots, is
 // the helper's, and a spawn of the wrong slot must start nothing. An unknown kind never falls back to no wrapper.
-function wrapperPrefix(s: SpawnSpec): readonly string[] {
+function wrapperPrefix(s: SpawnSpec, id: string): readonly string[] {
   const p = s.launcher.preset;
   if (p === undefined || p.k === "bubblewrap") return s.launcher.prefix;
+  // env -i empties what the operator's wrapper or its image exports before the limit shell reads any of it.
+  if (p.k === "operator") {
+    return [...s.launcher.prefix.map((w) => w.replaceAll("{id}", id)), "/usr/bin/env", "-i"];
+  }
   if (p.k !== "uid") throw new Error("restact: internal error: an unknown launcher preset");
   return uidPrefix(p, s.slot);
 }
@@ -138,9 +144,19 @@ export function shellInputOf(s: SpawnSpec): ShellInput {
   };
 }
 
+// No prototype: Node copies inherited names into a child's environment too. An undefined NODE_V8_COVERAGE keeps Node
+// from adding the variable itself; an operator's env may name it.
+function spawnEnv(s: SpawnSpec): NodeJS.ProcessEnv {
+  return Object.assign(
+    Object.create(null) as NodeJS.ProcessEnv,
+    { NODE_V8_COVERAGE: undefined },
+    s.launcher.preset?.k === "operator" ? s.launcher.preset.env : {},
+  );
+}
+
 export function spawnChild(s: SpawnSpec, clock: Clock = REAL_CLOCK): Spawned {
   const id = randomBytes(16).toString("hex");
-  const prefix = wrapperPrefix(s);
+  const prefix = wrapperPrefix(s, id);
   const child = childArgv({
     node: s.launcher.node,
     root: s.launcher.root,
@@ -170,8 +186,7 @@ export function spawnChild(s: SpawnSpec, clock: Clock = REAL_CLOCK): Spawned {
     // An argv array and no shell: no value is ever interpolated into a command line.
     proc = spawn(file, args, {
       cwd: "/",
-      // An undefined key keeps Node from adding NODE_V8_COVERAGE itself; an empty object would let it copy the variable in.
-      env: { NODE_V8_COVERAGE: undefined },
+      env: spawnEnv(s),
       detached: true,
       stdio,
       shell: false,

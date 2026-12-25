@@ -720,17 +720,17 @@ Both drivers apply the runner's 256 KiB source cap and 12 MiB input cap.
 
 ## Runtime matrix
 
-| Driver                  | CPU bound                              | Async imports           | Integrity at load                      | Tested in CI                      |
-| ----------------------- | -------------------------------------- | ----------------------- | -------------------------------------- | --------------------------------- |
-| Node pool               | `terminate()` at the deadline          | yes, through the bridge | yes                                    | Node 22 and 24                    |
-| Node in process         | deadline at interrupt ticks            | Node 24 and later       | yes                                    | Node 22 and 24                    |
-| Deno pool               | SIGKILL of the slot's process          | yes, through the bridge | yes                                    | smoke                             |
-| Deno in process         | deadline at interrupt ticks            | yes                     | yes                                    | smoke                             |
-| Bun pool                | SIGKILL of the slot's process          | yes, through the bridge | yes                                    | smoke                             |
-| Bun in process          | deadline at interrupt ticks            | yes                     | yes                                    | smoke                             |
-| workerd in process      | platform CPU limit                     | yes                     | module names only                      | smoke                             |
-| workerd driver (hosted) | deadline poll, then `cpuMs` (ADR 0026) | yes                     | bundle and cores hashed at first admit | Node, local workerd; hosted: #318 |
-| browser                 | deadline at interrupt ticks            | with JSPI               | yes                                    | no                                |
+| Driver                  | CPU bound                              | Async imports           | Integrity at load                                  | Tested in CI                      |
+| ----------------------- | -------------------------------------- | ----------------------- | -------------------------------------------------- | --------------------------------- |
+| Node pool               | `terminate()` at the deadline          | yes, through the bridge | yes                                                | Node 22 and 24                    |
+| Node in process         | deadline at interrupt ticks            | Node 24 and later       | yes                                                | Node 22 and 24                    |
+| Deno pool               | SIGKILL of the slot's process          | yes, through the bridge | yes                                                | smoke                             |
+| Deno in process         | deadline at interrupt ticks            | yes                     | yes                                                | smoke                             |
+| Bun pool                | SIGKILL of the slot's process          | yes, through the bridge | yes                                                | smoke                             |
+| Bun in process          | deadline at interrupt ticks            | yes                     | yes                                                | smoke                             |
+| workerd in process      | platform CPU limit                     | yes                     | module names only                                  | smoke                             |
+| workerd driver (hosted) | deadline poll, then `cpuMs` (ADR 0026) | yes                     | bundle and cores hashed per kind, before first use | Node, local workerd; hosted: #318 |
+| browser                 | deadline at interrupt ticks            | with JSPI               | yes                                                | no                                |
 
 The in-process runner uses the same clock stubs on Deno, Bun and browsers. A dedicated
 [browser host with Web Workers](https://github.com/restact/restact-js/issues/155) is
@@ -893,8 +893,10 @@ export default { fetch: () => new Response(null, { status: 404 }) };
 
 The executor script holds the loader and nothing else: give it no route, no variable, no secret and no other binding.
 Its Durable Objects are reachable only through the front's binding. The bundles reach it through the host's bundler,
-which resolves the subpaths through the export map, and `verify()` checks them against the package's integrity map at
-the first admit of each Durable Object and keeps its verdict.
+which resolves the subpaths through the export map. Each Durable Object checks a kind's bundle against the package's
+integrity map before that kind's first use, and keeps the verdict: the kind of the call that opens a tree at admit, and
+any other kind before its first frame. A damaged bundle refuses only its own kind, so with a damaged compiler bundle
+`js` calls still run and the first compile reports it.
 
 Front Worker:
 
@@ -977,6 +979,7 @@ reports `preempts: false` there, so `createCore` needs `trustedVerbs: true`. On 
 `freshIsolatePerCall: true` also puts identified tenants at the first level, whose retire hook calls `abortIsolate`; on an
 advancing clock the option leaves them at the second.
 
+The front and the executor script deploy separately: upgrade and deploy both from one `@restact/runner` version.
 Between the two deploys of an upgrade that changes the wire version, admits answer `unavailable` (503, nothing ran)
 with a `start-failed` event classified `wire-mismatch`.
 
@@ -1018,7 +1021,8 @@ the anonymous bucket by default. A figure below that lets one tenant, or anyone 
 breaker for every tenant until 00:00 UTC. The example figure of 86,400 s is one child-second per second for a day, which a busy deployment can exceed. See [ADR 0026](../../docs/decisions/0026-dynamic-workers-executor.md).
 
 A deploy smoke that admits once against the bound executor, and
-`driver.verify()`, are planned ([#449](https://github.com/restact/restact-js/issues/449)).
+`driver.verify()`, are planned ([#449](https://github.com/restact/restact-js/issues/449)). One admit checks one kind's
+bundle.
 
 What refuses a wrong setup:
 
@@ -1026,7 +1030,7 @@ What refuses a wrong setup:
 | ---------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
 | `defineExecutor` without the bases, or a bad `bundles` map                                                       | `TypeError` at the executor's module scope; the deploy fails to start                    |
 | A variable, secret or other binding on the executor                                                              | the constructor throws; the front answers `unavailable` with a `start-failed` event      |
-| A bundle that is not this version's                                                                              | `verify()` rejects; every admit answers `unavailable`                                    |
+| A bundle that is not this version's                                                                              | calls that need that kind answer `unavailable`; a `start-failed` event                   |
 | Front and executor from different wire versions                                                                  | `unavailable` with `wire-mismatch` and the fix text                                      |
 | Neither or both containment statements, or no `budget`                                                           | `TypeError` from `createWorkerdDriver`                                                   |
 | `budget` without `namespace`, or a figure that is not a positive integer                                         | `TypeError` from `createWorkerdDriver` naming `budget.namespace` or `childSecondsPerDay` |

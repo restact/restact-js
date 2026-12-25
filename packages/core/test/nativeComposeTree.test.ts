@@ -32,6 +32,7 @@ import {
   type TreeRec,
   treeStub,
 } from "./nativeCompose.helpers.ts";
+import { FRONT_NOTHING_RAN, front, HOSTED } from "./workerdFront.helpers.ts";
 
 type Behave = Record<string, (c: StubCall, rec: TreeRec) => StubOutcome | Promise<StubOutcome>>;
 // A core over a stub driver that records each call's tree; a verb's source is the name of its behaviour.
@@ -356,16 +357,90 @@ describe("a stub driver that applies the workerd front's tree rule", () => {
     assert.deepEqual(x.r.s.reopened, []);
     assert.deepEqual(x.r.s.refused, ["GC1"], "the front refused it");
   });
+});
 
-  // ADR 0026's gate (GATE_OPEN in packages/runner/src/workerd/front.ts) is false, so the front itself cannot run
-  // this; the loss of C1's session is faked in the harness as wrapSession does (packages/runner/test/
-  // workerd-front-contract.test.ts:103-105). Until it opens, the stub above carries the rule.
-  it("the late grandchild on the workerd driver", {
-    skip: "ADR 0026's gate is closed: GATE_OPEN is false in packages/runner/src/workerd/front.ts",
-  }, async () => {
-    const x = await lateGrandchild(true);
-    assert.equal(await x.res.text(), "c2 bytes");
-    assert.deepEqual(x.r.s.refused, ["GC1"]);
+// The same scenario with no stub rule: the front's own tree table refuses. Its executor is the runner tests' fake, which
+// answers by source, and a lost session is a rejected run.
+describe("the real workerd front under a native root", () => {
+  it("the late grandchild on the workerd driver", async () => {
+    const g = gate();
+    const seen = { held: 0 };
+    const ran: string[] = [];
+    const calls: { source: string; tree: { token: string }; out?: unknown }[] = [];
+    const { driver, fake } = await front(HOSTED, {
+      frozen: true,
+      behave: {
+        async run(rec) {
+          const len = new DataView(rec.frame.buffer, rec.frame.byteOffset).getUint32(3, true);
+          const source = dec(rec.frame.subarray(7, 7 + len));
+          ran.push(source);
+          if (source === "C1") {
+            // Not awaited: the compose call outlives C1's frame, which ends once the grandchild's read is held.
+            void rec.bridge.call("compose", "invoke", ["g:gcone", new Uint8Array()]);
+            await until(() => seen.held >= 1, "the late grandchild's record read was held");
+            throw new Error("the session was lost");
+          }
+          if (source === "C2") {
+            g.open();
+            await until(
+              () => calls.some((c) => c.source === "GC1" && c.out !== undefined),
+              "the late grandchild was answered",
+            );
+            return { kind: "result", value: { ok: true, value: enc("c2 bytes") } };
+          }
+          return { kind: "result", value: { ok: true, value: enc("gc1 ran") } };
+        },
+      },
+    });
+    assert.equal(driver.preempts, true, `the front, unaltered: ${driver.preemptsReason}`);
+    // Passes every call through; it only records what the core asked and what the front answered.
+    const spied = {
+      ...driver,
+      async invoke(...[source, input, opts]: Parameters<typeof driver.invoke>) {
+        const call: (typeof calls)[number] = { source, tree: opts.tree as { token: string } };
+        calls.push(call);
+        call.out = await driver.invoke(source, input, opts);
+        return call.out as Awaited<ReturnType<typeof driver.invoke>>;
+      },
+    };
+    const r = rig({
+      runner: spied as never,
+      verbs: holding("gcone", g, seen),
+      nativeVerbs: [
+        act(
+          "n:r",
+          async (c: Ctx) => {
+            await c.compose("c:one").catch(() => undefined);
+            return c.compose("c:two");
+          },
+          edges("c:one", "c:two"),
+        ),
+      ],
+    });
+    await stored(r, "c:one", "function", "C1", [["g:gcone", "function"]]);
+    await stored(r, "c:two", "function", "C2");
+    await stored(r, "g:gcone", "function", "GC1");
+    const res = await post(r, "n:r");
+
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal(await res.text(), "c2 bytes");
+    const of = (source: string) => {
+      const c = calls.find((x) => x.source === source);
+      assert.ok(c, `the core asked the front to run ${source}`);
+      return c;
+    };
+    assert.deepEqual(of("GC1").tree, { ...of("C1").tree, nested: true }, "C1's token, nested");
+    assert.notEqual(of("C2").tree.token, of("C1").tree.token, "C2 must not reuse C1's token");
+    assert.deepEqual(of("GC1").out, {
+      ok: false,
+      error: { code: "unavailable", message: FRONT_NOTHING_RAN, minted: true },
+    });
+    assert.deepEqual(ran, ["C1", "C2"], "nothing of the late grandchild reached an executor");
+    assert.equal(fake.ops("tryAdmit").length, 2, "the refused frame took no slot");
+    assert.deepEqual(
+      fake.sessions.map((s) => s.released),
+      [1, 1],
+    );
   });
 });
 

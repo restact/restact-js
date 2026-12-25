@@ -330,7 +330,6 @@ console.log(JSON.stringify({
 
 const NEITHER_START =
   "createWorkerdDriver: set externallyContained: true on Cloudflare's hosted platform.";
-const GATE_CLOSED = "the hosted contract job has not passed yet (ADR 0026 section 11)";
 const CLOCK_ADVANCED =
   "the clock advanced during 5 ms of synchronous work, so nothing here ends a loop (self-hosted workerd or wrangler dev, #319); run untrusted verbs on hosted Cloudflare or the Node process executor";
 
@@ -351,11 +350,29 @@ console.log(JSON.stringify({ preempts: d.preempts, reason: d.preemptsReason, nei
     );
     const got = JSON.parse(node("front.mjs").trim().split("\n").pop() ?? "");
     assert.equal(got.preempts, false);
-    assert.ok([GATE_CLOSED, CLOCK_ADVANCED].includes(got.reason), `reason: ${got.reason}`);
+    assert.equal(got.reason, CLOCK_ADVANCED);
     assert.equal(got.neither?.type, "TypeError");
     assert.ok(String(got.neither?.message).startsWith(NEITHER_START), String(got.neither?.message));
   },
 );
+
+// Node's clocks are replaced before the probe runs, standing in for the hosted platform's frozen ones.
+test("the packed front reports preempts true with no reason when neither clock moves", slow, () => {
+  writeFileSync(
+    join(proj, "frozen.mjs"),
+    `import { createWorkerdDriver } from "@restact/runner/workerd";
+let reads = 0;
+performance.now = () => (reads++, 1000);
+Date.now = () => (reads++, 1_700_000_000_000);
+const executor = { idFromName: () => ({}), get: () => ({}) };
+class RpcTarget {}
+const d = createWorkerdDriver({ executor, RpcTarget, uncontained: true, budget: false });
+console.log(JSON.stringify({ read: reads > 0, preempts: d.preempts, reason: d.preemptsReason ?? null }));
+`,
+  );
+  const got = JSON.parse(node("frozen.mjs").trim().split("\n").pop() ?? "");
+  assert.deepEqual(got, { read: true, preempts: true, reason: null });
+});
 
 // The executor main module a host writes, with all three bundles.
 const EXECUTOR_MAIN = `

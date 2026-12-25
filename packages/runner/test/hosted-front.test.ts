@@ -31,8 +31,8 @@
 //   "check/<id>", "compose/<name>" or "core/<name>".
 //   Driver. createDriver gets externallyContained: true, that tenantKey, slots with anonymous: 2 on check routes,
 //   budget { childSecondsPerDay: 3600, namespace: env.BUDGET }, RpcTarget, an executor namespace and an onEvent. The
-//   object a check receives reports preempts true when the driver does or when its preemptsReason is exactly the closed
-//   gate's text; any other reason answers status "clock-advanced" and nothing runs.
+//   object a check receives reports preempts true. A driver that does not say preempts true, whatever its reason,
+//   answers status "clock-advanced" and nothing runs.
 //   Answer. 200 with JSON { id, status, message, ms, reason, events, calls }: status is the check's, or "clock-advanced"; reason
 //   is the driver's preemptsReason in that case and null otherwise; events is [{ kind, classification }] and nothing else
 //   of an event; calls is the driver diagnostics: fixed words and numbers, one record per call. No route calls ctx.waitUntil. No body or header carries W8_GATE, W8_TENANT_ROOT or an account id.
@@ -58,7 +58,8 @@ type Ctx = { waitUntil(p: Promise<unknown>): void };
 type App = { fetch(req: Request, env: unknown, ctx: Ctx): Promise<Response> };
 type CheckLike = { id: string; run(make: () => unknown, opts: Json): Promise<Json> };
 
-const GATE_TEXT = "the hosted contract job has not passed yet (ADR 0026 section 11)";
+// What a driver built before the hosted gate opened says; no reason text stands in for preempts true.
+const STALE_TEXT = "the hosted contract job has not passed yet (ADR 0026 section 11)";
 const ADVANCED_TEXT =
   "the clock advanced during 5 ms of synchronous work, so nothing here ends a loop";
 // Two checks need the executor's cpuMs, which an in-process loader lacks (see workerd-front-contract.test.ts).
@@ -591,9 +592,9 @@ const wrapperCases: {
     runs: true,
   },
   {
-    name: "the reason is exactly the gate text",
-    driver: { preempts: false, preemptsReason: GATE_TEXT },
-    runs: true,
+    name: "the reason is the old closed-gate text",
+    driver: { preempts: false, preemptsReason: STALE_TEXT },
+    runs: false,
   },
   {
     name: "the reason is the clock-advanced text",
@@ -601,16 +602,6 @@ const wrapperCases: {
     runs: false,
   },
   { name: "there is no reason", driver: { preempts: false }, runs: false },
-  {
-    name: "the reason is the gate text with a suffix",
-    driver: { preempts: false, preemptsReason: GATE_TEXT + "." },
-    runs: false,
-  },
-  {
-    name: "the reason is the gate text in other case",
-    driver: { preempts: false, preemptsReason: GATE_TEXT.toUpperCase() },
-    runs: false,
-  },
 ];
 for (const c of wrapperCases) {
   test("preempts wrapper: " + c.name, async () => {
@@ -646,9 +637,9 @@ for (const c of wrapperCases) {
 for (const c of [
   { name: "a frozen clock", driver: { preempts: true }, header: "frozen" },
   {
-    name: "the gate text as the reason",
-    driver: { preempts: false, preemptsReason: GATE_TEXT },
-    header: "frozen",
+    name: "preempts false with the old closed-gate text",
+    driver: { preempts: false, preemptsReason: STALE_TEXT },
+    header: "advanced",
   },
   {
     name: "an advancing clock",

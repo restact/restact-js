@@ -94,6 +94,22 @@ const settle = async () => {
   for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
 };
 
+// A frame the executor must refuse: one that reaches the loader instead would leave its child pending for good, so the
+// wait ends on either. The bound covers a real bundle check.
+async function refusedRun<T>(run: Promise<T>, fake: { gets: string[] }, why: string): Promise<T> {
+  const before = fake.gets.length;
+  let settled = false;
+  const done = () => {
+    settled = true;
+  };
+  run.then(done, done);
+  const giveUp = performance.now() + 20_000;
+  while (!settled && fake.gets.length === before && performance.now() < giveUp) await settle();
+  assert.equal(fake.gets.length, before, why);
+  assert.ok(settled, "the run never settled");
+  return run;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // What each entry exports
 
@@ -253,11 +269,14 @@ test("a damaged compiler or wasm runner is refused at its first use alone; js is
     assert.equal(admitted.status, "admitted", kind + ": " + JSON.stringify(admitted));
     const s = admitted.session;
 
-    const r = await s.run(new Uint8Array([1]), bridge, 1000, kind, { token: "n" });
+    const r: any = await refusedRun(
+      s.run(new Uint8Array([1]), bridge, 1000, kind, { token: "n" }),
+      fake,
+      `a damaged ${kind} bundle reached LOADER.get`,
+    );
     assert.equal(r.code, "unavailable", JSON.stringify(r));
     assert.equal(r.reason, "bundle-refused", JSON.stringify(r));
     assert.ok(!JSON.stringify(r).includes(marker), "the refusal leaked bundle bytes");
-    assert.deepEqual(fake.gets, [], "a damaged bundle reached LOADER.get");
 
     const js = s.run(new Uint8Array([1]), bridge, 1000, "js", { token: "j" });
     await settle();
@@ -450,11 +469,11 @@ test("a kind added to the bundles map after defineExecutor stays unavailable", a
   const exec = new Cls({}, { LOADER: fake.loader });
   const admitted = await exec.tryAdmit(ADMIT);
   assert.equal(admitted.status, "admitted", JSON.stringify(admitted));
-  const p = admitted.session.run(new Uint8Array([1]), bridge, 1000, "wr", { token: "t1" });
-  // A regression would start a child that stays pending; check the loader before awaiting the run.
-  await settle();
-  assert.deepEqual(fake.gets, [], "a kind added after definition reached the loader");
-  const r = await p;
+  const r: any = await refusedRun(
+    admitted.session.run(new Uint8Array([1]), bridge, 1000, "wr", { token: "t1" }),
+    fake,
+    "a kind added after definition reached the loader",
+  );
   assert.equal(r.code, "unavailable", JSON.stringify(r));
   admitted.session.release();
 });

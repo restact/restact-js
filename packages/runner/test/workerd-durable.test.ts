@@ -1267,7 +1267,8 @@ test("a front over an executor that refuses a frame's bundle at run reports unav
   const { loadFront, FakeRpcTarget, isErr } = await import("./workerd-front-helpers.ts");
   // The tree is admitted as js, so the compile's kind is first checked at its run.
   const asJs = (a: unknown) => ({ ...(a as object), kind: "js" });
-  const events: { kind: string }[] = [];
+  type Seen = { kind: string; dropped?: number; classification?: string; untrustedHead?: string };
+  const events: Seen[] = [];
   const driver = (await loadFront())({
     executor: {
       idFromName: (name: string) => ({ name }),
@@ -1280,15 +1281,20 @@ test("a front over an executor that refuses a frame's bundle at run reports unav
     RpcTarget: FakeRpcTarget,
     uncontained: true,
     budget: false,
-    onEvent: (e: { kind: string }) => events.push(e),
+    onEvent: (e: Seen) => events.push(e),
   });
   const out = await driver.wasmVerbs.compile(new Uint8Array(8), { recompile: false });
   assert.deepEqual(v.calls, ["js", "cc"]);
   assert.ok(isErr(out, "unavailable"), JSON.stringify(out));
-  assert.equal(events.filter((e) => e.kind === "start-failed").length, 1, JSON.stringify(events));
+  // The emitter holds a repeat for a second; close() releases it, so a second event shows here.
+  await driver.close();
+  const seen = events.filter((e) => e.kind === "start-failed");
+  assert.equal(seen.length, 1, JSON.stringify(events));
+  assert.equal(seen[0]?.dropped, 0);
+  assert.equal(seen[0]?.classification, "executor-unavailable");
+  assert.match(seen[0]?.untrustedHead ?? "", /child bundle failed its integrity check/);
   assert.ok(!JSON.stringify([out, events]).includes(REJECTED), "the check's error text got out");
   assert.equal(fake.gets.length, 0);
-  await driver.close();
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1609,6 +1615,21 @@ test("cancel ends a frame waiting for its check, which never starts", async () =
   assert.equal(fake.gets.length, 0, "a cancelled frame started");
   void runAs(s, "cc", "a");
   assert.equal(fake.children.length, 1, "the cancelled frame kept its token or place");
+});
+
+test("cancelling the head that waits for its check starts the frame behind it at once", async () => {
+  const { v, s, fake } = await pending();
+  const head = runAs(s, "cc", "head", diag);
+  const next = runAs(s, "js", "next");
+  await settle();
+  assert.equal(fake.children.length, 0, "a later frame overtook the waiting one");
+  s.cancel("head");
+  await settle();
+  assert.deepEqual(v.calls, ["js", "cc"]);
+  assert.deepEqual(childKinds(fake), ["js"], "the frame behind waited on a cancelled head's check");
+  assert.equal(((await head) as any).reason, "cancelled");
+  endAll(fake);
+  assert.equal(((await next) as any).kind, "result");
 });
 
 test("release or dispose ends a frame waiting for its check and frees the slot", async () => {

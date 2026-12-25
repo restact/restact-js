@@ -168,14 +168,16 @@ describe("mcp facet: initialize", () => {
     return (await json(res)).result as Deep;
   };
 
-  for (const v of ["2025-06-18", "2025-11-25", "2026-07-28"]) {
+  for (const v of ["2025-06-18", "2025-11-25"]) {
     it(`requested ${v} answers ${v}`, async () => {
       assert.equal((await init(v)).protocolVersion, v);
     });
   }
 
-  it("an unsupported revision answers the newest, 2026-07-28", async () => {
-    assert.equal((await init("1999-01-01")).protocolVersion, "2026-07-28");
+  it("2026-07-28, which has no handshake, and an unsupported revision answer 2025-11-25", async () => {
+    for (const v of ["2026-07-28", "1999-01-01"]) {
+      assert.equal((await init(v)).protocolVersion, "2025-11-25", v);
+    }
   });
 
   it("result has capabilities.tools and serverInfo.name restact-js", async () => {

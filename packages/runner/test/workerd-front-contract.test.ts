@@ -20,6 +20,7 @@ import { after, test } from "node:test";
 import { type ContractDriver, contractChecks } from "../src/contract/index.ts";
 import { encodeFrame, FRAME_RUN } from "../src/frame.ts";
 import { createFrameBridge } from "../src/workerd/bridge.ts";
+import { WIRE_VERSION } from "../src/workerd/wireVersion.ts";
 import { skipNoJspi } from "./workerd-child-helpers.ts";
 import { addTree, executorNamespace, ran } from "./workerd-front-fakes.ts";
 import {
@@ -93,7 +94,12 @@ test("harness: the fake loader runs the real js child behind the executor and a 
 }, async () => {
   const ns = executorNamespace();
   const stub = ns.get(ns.idFromName("anon:L1:0"));
-  const r = (await stub.tryAdmit({ slot: "anon:L1:0", level: "L1", wire: 1 })) as {
+  const r = (await stub.tryAdmit({
+    slot: "anon:L1:0",
+    level: "L1",
+    wire: WIRE_VERSION,
+    kind: "js",
+  })) as {
     status: string;
     session: { run(...a: unknown[]): Promise<unknown>; release(): void };
   };

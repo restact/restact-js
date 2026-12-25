@@ -5,7 +5,7 @@
 // front's own fix text. executor-lost and protocol-breach are the only other kinds this path may use.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BUSY, type Ev, IN, isErr, mk, SRC } from "./workerd-front-helpers.ts";
+import { BUSY, type Ev, IN, isErr, mk, okRun, SRC, until } from "./workerd-front-helpers.ts";
 
 const opts = () => ({ deadlineMs: 5000 });
 const FIX = "deploy the front and the executor script from one @restact/runner version";
@@ -79,4 +79,79 @@ test("another reason, or a reason of another type, is not a wire mismatch", asyn
     assert.equal(e?.classification, "executor-unavailable", "reason " + JSON.stringify(reason));
     assert.equal(e?.fix, undefined);
   }
+});
+
+// The executor refuses one frame's bundle (#854): nothing ran, and the operator must hear of it.
+const EXEC_TEXT = "EXECUTOR-BUNDLE-TEXT";
+const refusedRun = (reason: unknown) => () => ({
+  kind: "error",
+  code: "unavailable",
+  message: EXEC_TEXT,
+  reason,
+});
+
+test("a run refused for its bundle is unavailable to the caller and emits start-failed", async () => {
+  const { driver, events } = await mk({ run: refusedRun("bundle-refused") });
+  const o = await driver.invoke(SRC, IN, { ...opts(), correlationId: "c-854" });
+  assert.ok(isErr(o, "unavailable"), JSON.stringify(o));
+  // The emitter holds a repeat for a second; close() releases it, so a second event shows here.
+  await driver.close();
+  const seen = started(events);
+  assert.equal(seen.length, 1, JSON.stringify(events));
+  assert.equal(seen[0]?.dropped, 0);
+  assert.equal(seen[0]?.classification, "executor-unavailable");
+  assert.equal(seen[0]?.untrustedHead, EXEC_TEXT);
+  assert.equal(seen[0]?.correlationId, "c-854");
+  assert.ok(!JSON.stringify(o).includes(EXEC_TEXT), "the executor's text reached the caller");
+  const { untrustedHead: _, ...trusted } = seen[0] as Ev;
+  assert.ok(!JSON.stringify(trusted).includes(EXEC_TEXT), "executor text outside untrustedHead");
+});
+
+test("no other executor run refusal emits start-failed", async () => {
+  for (const reason of [
+    undefined,
+    "child-start-failed",
+    "queue-full",
+    "BUNDLE-REFUSED",
+    ["bundle-refused"],
+  ]) {
+    const { driver, events } = await mk({ run: refusedRun(reason) });
+    const o = await driver.invoke(SRC, IN, opts());
+    assert.ok(isErr(o, "unavailable"), JSON.stringify(o));
+    assert.deepEqual(started(events), [], JSON.stringify(reason));
+  }
+});
+
+test("only an unavailable error that carries bundle-refused emits start-failed", async () => {
+  const marked = { code: "unavailable", reason: "bundle-refused", message: EXEC_TEXT };
+  for (const [label, res] of [
+    ["a result", { ...okRun(), ...marked }],
+    ["another code", { kind: "error", ...marked, code: "host-error" }],
+  ] as const) {
+    let runs = 0;
+    const { driver, events } = await mk({
+      run: () => {
+        runs++;
+        return res;
+      },
+    });
+    await driver.invoke(SRC, IN, opts());
+    await driver.close();
+    assert.equal(runs, 1, label + ": the marked answer was never given");
+    assert.deepEqual(started(events), [], label);
+  }
+});
+
+test("a test run's record names the bundle refusal", async () => {
+  const records: { cause?: unknown; refusal?: unknown }[] = [];
+  const { driver } = await mk(
+    { run: refusedRun("bundle-refused") },
+    { diagnostics: (r: { cause?: unknown; refusal?: unknown }) => records.push(r) },
+  );
+  await driver.invoke(SRC, IN, opts());
+  await until(() => records.length === 1, "the diagnostic record");
+  assert.deepEqual(
+    [records[0]?.cause, records[0]?.refusal],
+    ["executor-refused", "bundle-refused"],
+  );
 });

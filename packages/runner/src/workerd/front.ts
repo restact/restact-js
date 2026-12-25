@@ -544,6 +544,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
   // Admission of one tree: a try on each slot in turn from a random start, then one queued admit at the first slot that answered busy.
   // Returns undefined when the call settled meanwhile or the executor could not take it (the event is emitted here).
   async function admitRoot(
+    kind: FrameKind,
     tenant: string,
     level: Level,
     deploy: boolean,
@@ -601,7 +602,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
         if (isGone()) return undefined;
         const name = slotName(label, level, (start + k) % count, deploy);
         const r = await raceGone(
-          stubOf(name).tryAdmit({ slot: name, level, wire: WIRE_VERSION }),
+          stubOf(name).tryAdmit({ slot: name, level, wire: WIRE_VERSION, kind }),
           gone,
         );
         if (r === GONE) return undefined;
@@ -622,7 +623,10 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       const name = slotName(label, level, waitAt, deploy);
       const stub = stubOf(name);
       const ticket = newTicket();
-      const r = await raceGone(stub.admit({ ticket, slot: name, level, wire: WIRE_VERSION }), gone);
+      const r = await raceGone(
+        stub.admit({ ticket, slot: name, level, wire: WIRE_VERSION, kind }),
+        gone,
+      );
       if (r === GONE) {
         quietly(() => stub.cancelAdmit(ticket));
         return undefined;
@@ -831,6 +835,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       try {
         if (owner) {
           r.sessionP = admitRoot(
+            req.kind,
             tenant,
             levelFor(tenant, fresh, frozen, req.deploy !== undefined),
             req.deploy !== undefined,
@@ -907,6 +912,19 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
             hold?.settle("answered");
             seen.runMs = Math.round(performance.now() - sentAt);
             if (diagnostics !== undefined) readRun(res, seen);
+            // A damaged bundle needs the operator. As at admit, only the reason field classifies it.
+            if (
+              isObj(res) &&
+              own(res, "kind") === "error" &&
+              own(res, "code") === "unavailable" &&
+              own(res, "reason") === "bundle-refused"
+            )
+              startFailed(
+                req.correlationId,
+                "executor-unavailable",
+                undefined,
+                own(res, "message"),
+              );
             return bridge.finish(res);
           },
           (e: unknown) => {

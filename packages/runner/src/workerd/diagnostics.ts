@@ -128,6 +128,7 @@ export const RUN_REFUSALS = [
   "byte-cap",
   "cancelled",
   "child-start-failed",
+  "bundle-refused",
 ] as const;
 /**
  * The executor's own reason for an unavailable run: nothing ran.

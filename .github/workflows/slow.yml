@@ -131,8 +131,8 @@ jobs:
     if: github.repository == 'restact/restact-js' && github.event_name != 'push'
     # Pinned as in ci.yml: the K tests depend on the image's setpriv, uid_map and subordinate id files.
     runs-on: ubuntu-26.04
-    # Stops a hang once the job runs. The setup step and the three test steps have their own timeouts below (5, then 3,
-    # 5 and 4 minutes), and the rest is install.
+    # Stops a hang once the job runs. The setup step and the six test steps have their own timeouts below (5, then 3,
+    # 10, 5, 4, 9 and 5 minutes, 41 in all), and the rest is install.
     timeout-minutes: 45
     env:
       T: "--test --test-concurrency=1 --test-reporter=tap"
@@ -175,6 +175,19 @@ jobs:
             env $X $W "$N" $T --test-name-pattern='^8\.X01 ' $F
           ) > "$RUNNER_TEMP/d1.tap"
           node "$GITHUB_WORKSPACE/scripts/tap-check.mts" $? "$RUNNER_TEMP/d1.tap" D1 '# fail 0'
+      - name: Count zombies, kill a host and load a pool under bubblewrap
+        timeout-minutes: 10
+        if: ${{ !cancelled() && steps.copies.outcome == 'success' }}
+        working-directory: packages/runner
+        shell: bash {0}
+        run: |
+          (
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-26.04 || exit 1
+          set -eu
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-26.04 user 256 4096 480 \
+            env $X $W "$N" $T --test-name-pattern='^8\.X0[267] bubblewrap' $F
+          ) > "$RUNNER_TEMP/d2.tap"
+          node "$GITHUB_WORKSPACE/scripts/tap-check.mts" $? "$RUNNER_TEMP/d2.tap" D2 '# fail 0'
       - name: Run zombies, fork chains and signalling children under uid
         timeout-minutes: 5
         if: ${{ !cancelled() && steps.copies.outcome == 'success' }}
@@ -205,3 +218,41 @@ jobs:
             env $X $K "$N" $T --test-name-pattern='^8\.X0[58] uid' $F
           ) > "$RUNNER_TEMP/d4.tap"
           node "$GITHUB_WORKSPACE/scripts/tap-check.mts" $? "$RUNNER_TEMP/d4.tap" D4 '# fail 0'
+      - name: Kill a host and load a pool under uid
+        timeout-minutes: 9
+        if: ${{ !cancelled() && steps.copies.outcome == 'success' }}
+        working-directory: /restact-ci/work/packages/runner
+        env:
+          N: /restact-ci/node/bin/node
+        shell: bash {0}
+        run: |
+          (
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-26.04 || exit 1
+          set -eu
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-26.04 root 256 4096 440 \
+            env $X $K RESTACT_PROOF_LIVE=1 "$N" $T --test-name-pattern='^8\.X0[67] uid' $F
+          ) > "$RUNNER_TEMP/d5.tap"
+          node "$GITHUB_WORKSPACE/scripts/tap-check.mts" $? "$RUNNER_TEMP/d5.tap" D5 '# fail 0'
+      - name: Run the start, end and live proof tests on bubblewrap 0.8.0
+        timeout-minutes: 5
+        if: ${{ !cancelled() && steps.copies.outcome == 'success' }}
+        working-directory: packages/runner
+        shell: bash {0}
+        run: |
+          (
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-26.04 || exit 1
+          set -eu
+          D=$(mktemp -d "$RUNNER_TEMP/b080.XXXXXX")
+          curl -fsSL --max-time 60 --max-filesize 1000000 -o "$D/b.deb" \
+            "https://deb.debian.org/debian/pool/main/b/bubblewrap/bubblewrap_0.8.0-2+deb12u1_amd64.deb"
+          echo "3cc9134a3286ad01a323dcd924ba123eb634cefaeec82d774257e06308aeaadb  $D/b.deb" | sha256sum -c -
+          dpkg-deb -x "$D/b.deb" "$D/x"
+          cp /usr/bin/bwrap "$D/image-bwrap"
+          trap 'sudo install -m 0755 -o root -g root "$D/image-bwrap" /usr/bin/bwrap; bwrap --version' EXIT
+          sudo install -m 0755 -o root -g root "$D/x/usr/bin/bwrap" /usr/bin/bwrap
+          bwrap --version
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-26.04 user 256 4096 150 \
+            env $W "$N" $T --test-name-pattern='^6b\.(C03|C04|E03|R17) ' \
+            test/process-bwrap-start.test.ts test/process-bwrap-end.test.ts test/process-proof-live.test.ts
+          ) > "$RUNNER_TEMP/d6.tap"
+          node "$GITHUB_WORKSPACE/scripts/tap-check.mts" $? "$RUNNER_TEMP/d6.tap" D6 '# fail 0'

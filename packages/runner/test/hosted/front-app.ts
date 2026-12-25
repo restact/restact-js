@@ -175,9 +175,8 @@ function watchedNamespace(ns: unknown, onAdmit: () => void): unknown {
   });
 }
 
-// The suite and the core see preempts true only because the front checked the clock itself; invoke and the wasm invoke get a
-// root tree when the caller names none, as the suite's own calls carry none. Tokens count up per request, so a request's
-// calls do not depend on a random value.
+// invoke and the wasm invoke get a root tree when the caller names none, as the suite's own calls carry none. Tokens count
+// up per request, so a request's calls do not depend on a random value.
 function wrapDriver(d: DriverLike, token: () => string): DriverLike {
   const bound = (t: object, k: string | symbol) => {
     const v = Reflect.get(t, k);
@@ -196,13 +195,11 @@ function wrapDriver(d: DriverLike, token: () => string): DriverLike {
         });
   return new Proxy(d, {
     get: (t, k) =>
-      k === "preempts"
-        ? true
-        : k === "invoke"
-          ? (s: string, i: Uint8Array, o: unknown) => t.invoke(s, i, add(o))
-          : k === "wasmVerbs"
-            ? wasm
-            : bound(t, k),
+      k === "invoke"
+        ? (s: string, i: Uint8Array, o: unknown) => t.invoke(s, i, add(o))
+        : k === "wasmVerbs"
+          ? wasm
+          : bound(t, k),
   });
 }
 

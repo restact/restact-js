@@ -86,7 +86,7 @@ export type WorkerdDriverOptions = {
   RpcTarget: new () => object;
   /** Hosted Cloudflare: the platform keeps an escape off the machine and callers' isolates apart. */
   externallyContained?: boolean;
-  /** Trusted code only. Exactly one of the two statements is true. */
+  /** No containment is claimed: for trusted code and development. Exactly one of the two statements is true. */
   uncontained?: boolean;
   /** The day's child-time cap and the namespace that counts it, or false to run without the breaker. */
   budget: { childSecondsPerDay: number; namespace: BudgetNamespace } | false;

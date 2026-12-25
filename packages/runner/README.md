@@ -294,7 +294,7 @@ drops it once the frame is built, so a caller that keeps its own reference to a 
 - `asyncImports`: `true` on the pool, and on the in-process runner where the engine has JSPI (imports may return
   promises); `false` on the in-process runner's synchronous build (imports must return synchronously). The pool has no
   `invokeSync`.
-- `preempts`: `true` on the pool, which ends the call's worker thread at the deadline on Node and kills the call's child process on Deno and Bun, and `false` in process, where a pure-JS
+- `preempts`: `true` on the pool, which ends the call's worker thread at the deadline on Node and kills the call's child process on Deno and Bun; `true` on the [Dynamic Workers driver](#hosted-cloudflare) where the clock stands still, as on hosted Cloudflare; and `false` in process, where a pure-JS
   loop is ended at the first interrupt tick after the deadline (not on workerd, whose clock is frozen during a run), and
   so is nearly every native builtin, since the runner's builtins poll the interrupt (restactd ADR-0182); the few it
   does not poll, such as a very long prototype chain, can run past it. `@restact/core` throws for a runner that does not report `true` unless its host sets
@@ -928,7 +928,7 @@ app.all("/restact/*", (c) => {
   handler ??= restact(
     createCore({
       basePath: "/restact",
-      // Built inside a handler, never at global scope: the probe reads the clock.
+      // Built inside a handler: createWorkerdDriver throws at module scope, where the clock stands still.
       runner: createWorkerdDriver({
         executor: c.env.EXECUTOR,
         RpcTarget,
@@ -1032,6 +1032,7 @@ What refuses a wrong setup:
 | `budget` without `namespace`, or a figure that is not a positive integer | `TypeError` from `createWorkerdDriver` naming `budget.namespace` or `childSecondsPerDay` |
 | The `BUDGET` object unreachable or out of version                        | `unavailable` (503, nothing ran) with `Retry-After`; a `start-failed` event              |
 | `externallyContained` without a `tenantKey` of 32 bytes                  | `TypeError` from `createWorkerdDriver` naming `tenantKey`                                |
+| `createWorkerdDriver` called at module scope                             | `TypeError` from `createWorkerdDriver`                                                   |
 | `createCore` without `trustedVerbs: true` where the clock advances       | `TypeError` from `createCore` ([ADR 0019](../../docs/decisions/0019-trusted-verbs.md))   |
 
 ## Limits and memory

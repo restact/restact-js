@@ -210,6 +210,13 @@ Paid account with wrangler 4.172.1 ([#318](https://github.com/restact/restact-js
 
 The bound on hostile code is unchanged and weak: up to about twice the limit plus 2.3 s (section 14).
 
+The driver also refuses to be built outside a request, with a `TypeError`. On workerd both clocks stand still while a
+script loads, on self-hosted workerd and `wrangler dev` too (measured on workerd 1.20261029.1, where both read 0), so a
+probe there passes where nothing ends a loop, and its cached answer would hold for the whole isolate. The driver takes
+either of two signals as "outside a request": the platform refuses to generate random values, or `Date.now()` reads 0.
+Nothing is cached, so a build in a handler afterwards probes afresh. No hosted run has used this check; the hosted kit
+builds its drivers in a handler.
+
 ## Context
 
 ADR 0023 section 6 left the Dynamic Workers driver to a spike (#16) and gave question 1: what the driver reports if the
@@ -552,7 +559,7 @@ abort signal (#336).
 
 At construction the front refuses without exactly one of `externallyContained` or `uncontained` (ADR 0023 ruling 22),
 without `budget` (or the named `budget: false`), and for any option out of range, and it reports `preempts: true` only
-if the probe of section 11 found a clock that stood still and the gate is open. The front cannot check the executor's
+if the probe of section 11 found a clock that stood still. It refuses to be built outside a request (amendment 2026-12-24). The front cannot check the executor's
 `env` or its bundles at construction, because both live in another script and reading them is I/O. So the executor
 refuses, and the front reports:
 
@@ -842,14 +849,14 @@ polled, the upper end that it is adversarial.
 
 ## Remaining unknowns and M22 results
 
-| Unknown                                               | Matters for                             | How to settle it                                                    |
-| ----------------------------------------------------- | --------------------------------------- | ------------------------------------------------------------------- |
-| Whether `abortIsolate()` re-creation bills a creation | L1 as a default or host option          | Resolved by the read-back: apparently not (tally, not proof)        |
-| Hosted fuel rate against the 1e8 per second clamp     | Wasm verbs ending `429` before the wall | Resolved: about 1.15e8 per second, measured 2026-12-14 (#360)       |
-| M18's read-back                                       | Every cost figure                       | Resolved: confirmed, see Cost                                       |
-| Whether overrun CPU is billed                         | The overrun rows of the cost table      | Resolved: billed, 8.40 s for four spins, measured 2026-12-15 (#360) |
-| An executor reset with children in flight             | The promise 4 corner, accepted (#320)   | Cloudflare: whether a reset cancels a child past its limit          |
-| The overrun's maximum                                 | Promise 2's second part                 | Largest seen 2.27 s (2026-12-15, #360); Cloudflare sets the bound   |
+| Unknown                                               | Matters for                             | How to settle it                                                                                         |
+| ----------------------------------------------------- | --------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| Whether `abortIsolate()` re-creation bills a creation | L1 as a default or host option          | Resolved by the read-back: apparently not (tally, not proof)                                             |
+| Hosted fuel rate against the 1e8 per second clamp     | Wasm verbs ending `429` before the wall | About 1.15e8 per second on 2026-12-14 (#360); 0.25e8 to 1.94e8 in four later runs (amendment 2026-12-24) |
+| M18's read-back                                       | Every cost figure                       | Resolved: confirmed, see Cost                                                                            |
+| Whether overrun CPU is billed                         | The overrun rows of the cost table      | Resolved: billed, 8.40 s for four spins, measured 2026-12-15 (#360)                                      |
+| An executor reset with children in flight             | The promise 4 corner, accepted (#320)   | Cloudflare: whether a reset cancels a child past its limit                                               |
+| The overrun's maximum                                 | Promise 2's second part                 | Largest seen 2.27 s (2026-12-15, #360); Cloudflare sets the bound                                        |
 
 M22 ran on 2026-11-29 under batch 2's guards (#16), with the executor as its own script holding only `LOADER` and
 bound from the front by `script_name` (M22e: the shape works, and the executor's env keys were exactly `LOADER`):

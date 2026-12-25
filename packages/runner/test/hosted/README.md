@@ -3,8 +3,7 @@
 [Documentation](../../../../docs/README.md) · [Runner contract suite](../../README.md#driver-contract-suite)
 
 Use this kit to test the runner, verb composition and the core on Cloudflare Dynamic Workers.
-The [first run](https://github.com/restact/restact-js/issues/318) fell short of the release criteria
-in [ADR 0026](../../../../docs/decisions/0026-dynamic-workers-executor.md). [#609](https://github.com/restact/restact-js/issues/609)
+[ADR 0026](../../../../docs/decisions/0026-dynamic-workers-executor.md) records the runs and their verdicts. [#609](https://github.com/restact/restact-js/issues/609)
 tracks recurring runs. The kit lives in this checkout and is excluded from the runner tarball.
 
 ## Local checks
@@ -86,7 +85,7 @@ Set `W8_RUN_DATE=YYYY-MM-DD` for `build` and `deploy` to override the UTC date t
 | G4   | every G1 to G3 answer, and each measurement that built a driver, carries the frozen-clock header |
 | G5   | a retired child is replaced by a fresh isolate, for three ids                                    |
 
-A gate item holds only when it passed on attempt 1. The exit code is 0 only when G1 to G5 all pass and the run was not stopped; it is 1 otherwise, including when an item ran only once as attempt 2 or never ran (reported as `unknown`). A gate item that passes on attempt 2 still needs its cause in an issue before the gate PR.
+A gate item holds only when it passed on attempt 1. The exit code is 0 only when G1 to G5 all pass and the run was not stopped; it is 1 otherwise, including when an item ran only once as attempt 2 or never ran (reported as `unknown`). A gate item that passes on attempt 2 still needs its cause in an issue.
 
 The measurements (M2 to M10) record numbers and do not decide a gate item. M10 repeats a cold first call on eight tenants no slot has seen, each followed by a warm call.
 

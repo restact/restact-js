@@ -10,9 +10,27 @@ let memo: boolean | undefined;
 // Keeps the loop's result alive so an optimiser cannot drop the work.
 let kept = 2463534242;
 
-/** True when neither clock moved during the work. Runs once per isolate. */
+const MODULE_SCOPE =
+  "createWorkerdDriver: build the driver inside a request handler, not at module scope: the clock stands still there, so the driver cannot tell whether a loop can be ended.";
+
+// At module scope workerd's clocks stand still on every platform, so the probe would pass where nothing ends a loop.
+// workerd refuses random values there, and its Date.now() reads 0.
+function insideRequest(): boolean {
+  try {
+    crypto.getRandomValues(new Uint8Array(1));
+  } catch {
+    return false;
+  }
+  return Date.now() > 0;
+}
+
+/**
+ * True when neither clock moved during the work. Probes once per isolate, and throws a TypeError outside a request, so
+ * the cached answer always comes from inside one.
+ */
 export function clockFrozen(): boolean {
   if (memo !== undefined) return memo;
+  if (!insideRequest()) throw new TypeError(MODULE_SCOPE);
   const p0 = performance.now();
   const d0 = Date.now();
   let x = kept;

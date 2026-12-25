@@ -126,7 +126,8 @@ judging.
 ### 7. Preparation
 
 A target is eligible when it is an uploaded function that is not an HTTP verb, does not run as its owner and declares
-`application/json` with no charset other than UTF-8. The test runs after the execute check and the composition limits.
+`application/json`, with `charset=utf-8` as the only parameter allowed. Callers receive the type and a predicate never sees it,
+so another parameter could carry text past the rule. The test runs after the execute check and the composition limits.
 
 `read({ path, member, owner })` makes one `getObject` call and decides on that record alone: the owner equals `owner`, the object's
 policy admits the original caller, the member is stored on the record, and a declaration of that member admits the caller. A
@@ -297,3 +298,6 @@ the contract through https://github.com/restact/restact/pull/367. The 12 MiB cap
 Nathan Byrd approved the answers to Q9 to Q15 and C3 to C6 of the plan for steps 2 to 5 on 2026-12-23. Q9 to Q15 are in the
 contract through https://github.com/restact/restact/pull/368. C3 to C6 are this host's own. Sections 5, 6 and 11 to 13 state
 them.
+
+Christopher Byrd merged https://github.com/restact/restact/pull/390 on 2026-12-25. It limits the type of a prepared function
+(section 7) and says that a check gets a header as the host sends it (section 12).

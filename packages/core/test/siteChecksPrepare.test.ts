@@ -283,6 +283,39 @@ describe("the target of a prepare (P7, P8)", () => {
     });
   }
 
+  // Callers receive the type and a predicate never sees it, so a parameter could carry text past the rule.
+  for (const type of [
+    'application/json; note="any text"',
+    "application/json; profile=x",
+    "application/json; charset=utf-8; note=x",
+    "application/json; note=x; charset=utf-8",
+    "application/json; charset=utf-8; charset=utf-8",
+    'application/json; charset="utf-8"',
+    "text/json",
+    "application/problem+json",
+  ]) {
+    it(`P7: a function that declares ${type} is refused`, async () => {
+      const { r, p } = prepared();
+      await fn(r, PLAN, [["out", PICKED]], [], `produces=${encodeURIComponent(type)}`);
+      await refusedBeforeAnything(await get(r), r, p);
+      await control(r, p);
+    });
+  }
+
+  for (const type of [
+    "application/json",
+    "Application/JSON;charset=UTF-8",
+    "application/json ; charset=utf-8",
+  ]) {
+    it(`P7: a function that declares ${type} is prepared`, async () => {
+      const { r, p } = prepared();
+      await fn(r, PLAN, [["out", PICKED]], [], `produces=${encodeURIComponent(type)}`);
+      const res = await get(r);
+      assert.equal(res.status, 200, await res.clone().text());
+      assert.equal(p.calls.length, 1);
+    });
+  }
+
   it("P7: a native function is refused", async () => {
     let ran = 0;
     const handler = () => {

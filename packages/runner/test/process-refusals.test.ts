@@ -1886,6 +1886,17 @@ describe("6d.S golden: launcher-floor names what the launcher gives beyond the h
       "uid",
     ]);
   });
+  // The host sends no other check; a name it does not know must still give a text.
+  test("an unknown check shows its values and does not throw", () => {
+    const text = refusalText({
+      code: "launcher-floor",
+      values: { check: "seccomp", got: "2", host: "0" },
+    } as unknown as Refusal);
+    assert.equal(
+      text.split("\n")[1],
+      'Cause: the launcher gives the child more than the host has: its "seccomp" reads "2", and the host\'s reads "0".',
+    );
+  });
   for (const [name, v] of Object.entries(variants)) {
     test(name, () => {
       const text = refusalText({

@@ -2366,26 +2366,31 @@ function assertOnly(r: Run, lines: readonly string[]): void {
   assert.equal(reporterState(r.stderr).any, false, "the child never started");
 }
 
-// The reach test returns after its controls, as a shell that leaves a function early would.
-const reachCutShort = (): string => {
+// The reach test with `command` run after its controls.
+const reachStopped = (command: string): string => {
   const controls = '  [ "$nref" -eq 0 ] || finish\n\n  # attempt: limit-shell';
   assert.equal(script().split(controls).length, 2, "the line that ends the reach test's controls");
   return changed(
     script(),
     controls,
-    '  [ "$nref" -eq 0 ] || finish\n  return 0\n\n  # attempt: limit-shell',
+    '  [ "$nref" -eq 0 ] || finish\n  ' + command + "\n\n  # attempt: limit-shell",
   );
 };
 
-// The floor's test returns just before its last line. The function's name follows reach_test's.
-const floorCutShort = (): string => {
+// The reach test returns after its controls, as a shell that leaves a function early would.
+const reachCutShort = (): string => reachStopped("return 0");
+
+// The floor's test with `command` run just before its last line. The function's name follows reach_test's.
+const floorStopped = (command: string): string => {
   const body = /^floor_test\(\) \{\n[\s\S]*?^\}$/m.exec(script())?.[0];
   assert.ok(body, "limit.sh has a floor_test() function");
   const lines = body.split("\n");
   let last = lines.length - 2;
   while (last > 0 && /^\s*(#.*)?$/.test(lines[last] as string)) last -= 1;
-  return changed(script(), body, lines.toSpliced(last, 0, "  return 0").join("\n"));
+  return changed(script(), body, lines.toSpliced(last, 0, "  " + command).join("\n"));
 };
+
+const floorCutShort = (): string => floorStopped("return 0");
 
 for (const sh of FINISHERS) {
   test(
@@ -2423,6 +2428,55 @@ for (const sh of FINISHERS) {
     async () => {
       const r = await runTest(sh.cmd, floorInput(makeTree()), floorCutShort());
       assertOnly(r, ["shell-unfinished mode=floor"]);
+    },
+  );
+
+  // A command that bash abandons with a discard: an expansion error that drops the whole top-level command it is in,
+  // the `case` that called the test included, and reads on. A shell without failglob ends at ${name?} instead.
+  const discard = (): string =>
+    "if command -v shopt >/dev/null 2>&1; then set +f; shopt -s failglob; : '" +
+    scratchDir() +
+    '\'/*; else : "${restact_6d_unset?}"; fi';
+
+  // The discard itself, or the shell's end: never the refusal of a shell that went on to set the limits.
+  const assertUnfinished = async (r: Run, cause: string, mode: string): Promise<void> => {
+    const probe = await run([
+      ...sh.cmd,
+      "-c",
+      "case x in x)\n" + cause + "\n;; esac\necho went-on",
+    ]);
+    if (probe.stdout.includes("went-on")) {
+      assert.match(r.stderr, /no match/, "the discard happened");
+      assertOnly(r, ["shell-unfinished mode=" + mode]);
+      return;
+    }
+    assert.equal(r.timedOut, false, "timed out");
+    assert.notEqual(r.code, 0, r.stderr);
+    assert.equal(r.stdout, "");
+    assert.equal(reporterState(r.stderr).any, false, "the child never started");
+  };
+
+  test(
+    "6d.S12 under " +
+      sh.label +
+      ": a reach test that bash discards is shell-unfinished, and nothing starts",
+    OPTS,
+    async () => {
+      const cause = discard();
+      const r = await runTest(sh.cmd, reachInput(makeTree()), reachStopped(cause));
+      await assertUnfinished(r, cause, "reach");
+    },
+  );
+
+  test(
+    "6d.S12 under " +
+      sh.label +
+      ": a floor test that bash discards is shell-unfinished, and nothing starts",
+    FLOOR,
+    async () => {
+      const cause = discard();
+      const r = await runTest(sh.cmd, floorInput(makeTree()), floorStopped(cause));
+      await assertUnfinished(r, cause, "floor");
     },
   );
 

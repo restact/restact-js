@@ -32,7 +32,14 @@ import { checkSiteChecks } from "./siteChecks.ts";
 import { NOT_STARTED, NOTHING_RAN, RUNS_AS_TOKEN, retryAfterSeconds, withClause } from "./texts.ts";
 import type { Core, CoreOptions, Principal, PrincipalProvider } from "./types.ts";
 import { HEAP, MAX_WALL_MS } from "./verbRecord.ts";
-import { mayReplaceCode, serveModules, serveVerb, type VerbsCtx, verbEntries } from "./verbs.ts";
+import {
+  mayReplaceCode,
+  refusePropertyQuery,
+  serveModules,
+  serveVerb,
+  type VerbsCtx,
+  verbEntries,
+} from "./verbs.ts";
 import { SCHEMES } from "./webhook.ts";
 import { createDeliveryVerifier } from "./webhookDelivery.ts";
 import { checkWebhooks, type WebhooksCtx } from "./webhookDeploy.ts";
@@ -844,6 +851,10 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
           : false;
       if (noCascade instanceof Response)
         return route?.kind === "verb" ? tagged(noCascade, verbTag(route)) : noCascade;
+      if (route?.kind === "verb") {
+        const res = refusePropertyQuery(request.method, url, route);
+        if (res) return tagged(res, verbTag(route));
+      }
       const invokes = route?.kind === "verb" && route.prop === undefined && !route.extra;
       const auth = await authenticate(provider, request, host, objectsCtx.vary, dl, note, invokes);
       if (auth instanceof Response)

@@ -196,7 +196,8 @@ Paid account with wrangler 4.172.1 ([#318](https://github.com/restact/restact-js
   attempt 1: the first call after the deploy, cause `admit-rpc-failed` after 285 ms, answered `unavailable` with nothing
   run. Attempt 2 passed. G2 to G5 passed. The error text was not captured and the cause is unknown.
   [#862](https://github.com/restact/restact-js/pull/862) then made the kit note that error.
-- RULING PENDING: the unexplained first call of the 2026-12-24 run.
+- **Ruling.** The kit asks for the cause of a pass on attempt 2 before the gate opens. On 2026-12-24 Nathan Byrd accepted that
+  first call as an exception, with its cause unknown. It is tracked in [#923](https://github.com/restact/restact-js/issues/923).
 - **2026-12-24, kit from 467fc265.** 45 requests. G1 to G5 all passed on attempt 1.
 - **2026-12-24, kit from main 58153db0.** 45 requests. G1 to G5 all passed on attempt 1. In this run and the one before
   it, 64 of 64 driver calls were answered and none was rejected.

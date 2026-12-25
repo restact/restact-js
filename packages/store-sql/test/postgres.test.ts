@@ -10,6 +10,7 @@ import {
   verbStoreContract,
 } from "@restact/core/contract";
 import pg from "pg";
+import { cascadeRefuseCases } from "../../core/test/cascadeRefuse.cases.ts";
 import { createOnlyUploads } from "../../core/test/createOnly.cases.ts";
 import { postgresDialect } from "../src/index.ts";
 import { postgresStore } from "../src/postgres.ts";
@@ -149,6 +150,7 @@ if (!URL) {
     );
   }
   createOnlyUploads("postgresStore", () => make());
+  cascadeRefuseCases("postgresStore", () => make());
 
   describe("postgresStore scan", () => {
     it("defines scan, so the core can serve verb-object-query on it (ADR 0031)", async () => {
@@ -285,10 +287,10 @@ if (!URL) {
     });
   });
 
-  // Each write below holds its row while deleteBound waits on it, then commits, so deleteBound decides on state that
-  // its own snapshot did not see.
-  describe("postgresStore deleteBound behind a concurrent write", () => {
-    async function behind(sql: (prefix: string) => string[]) {
+  // Each write below holds its row while the delete waits on it, then commits, so the delete decides on state that its
+  // own snapshot did not see.
+  describe("postgresStore deleteBound and deleteObject behind a concurrent write", () => {
+    async function behind(sql: (prefix: string) => string[], how: "bound" | "object" = "bound") {
       const { prefix, objects, verbs } = await make();
       const version = won(
         await objects.putObject("/pets", { owner: "alice", members: {} } as never, null),
@@ -300,17 +302,20 @@ if (!URL) {
       try {
         await holder.query("BEGIN");
         for (const s of sql(prefix)) await holder.query(s);
-        pending = verbs.deleteBound({ path: "/pets", version });
+        pending =
+          how === "bound"
+            ? verbs.deleteBound({ path: "/pets", version })
+            : objects.deleteObject("/pets", version);
         let waiting = 0;
         for (let i = 0; i < 100 && waiting === 0; i++) {
           const { rows } = await pool.query(
             "SELECT count(*)::int AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE $1",
-            [`%${prefix}verbs%`],
+            [how === "bound" ? `%${prefix}verbs%` : `DELETE FROM ${prefix}objects%`],
           );
           waiting = Number(rows[0]?.n);
           if (waiting === 0) await new Promise((r) => setTimeout(r, 50));
         }
-        assert.ok(waiting >= 1, "deleteBound waited on the held row (the intercept fired)");
+        assert.ok(waiting >= 1, "the delete waited on the held row (the intercept fired)");
         await holder.query("COMMIT");
       } catch (e) {
         await holder.query("ROLLBACK").catch(() => {});
@@ -327,6 +332,19 @@ if (!URL) {
         `UPDATE ${p}objects SET version = 'rival' WHERE path = '/pets'`,
         `INSERT INTO ${p}verbs SELECT * FROM (SELECT ns, 'late' AS name, pattern, owner, policy, declarations, lang, code, extra, version, created_at, updated_at FROM ${p}verbs WHERE name = 'feed') v`,
       ]);
+      assert.equal(done, false);
+      assert.deepEqual(await names(), ["feed", "late", "walk"]);
+      assert.equal((await objects.getAccess("/pets"))?.version, "rival");
+    });
+
+    it("deleteObject, as _cascade=refuse calls it, behind a deploy that commits first: false, and all stay", async () => {
+      const { objects, done, names } = await behind(
+        (p) => [
+          `UPDATE ${p}objects SET version = 'rival' WHERE path = '/pets'`,
+          `INSERT INTO ${p}verbs SELECT * FROM (SELECT ns, 'late' AS name, pattern, owner, policy, declarations, lang, code, extra, version, created_at, updated_at FROM ${p}verbs WHERE name = 'feed') v`,
+        ],
+        "object",
+      );
       assert.equal(done, false);
       assert.deepEqual(await names(), ["feed", "late", "walk"]);
       assert.equal((await objects.getAccess("/pets"))?.version, "rival");

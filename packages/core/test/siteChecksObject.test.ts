@@ -162,7 +162,7 @@ describe("an accepted read (G1)", () => {
 });
 
 describe("a refused read (G2)", () => {
-  for (const path of [OBJ, `${OBJ}?meta=policy`]) {
+  for (const path of [OBJ, `${OBJ}?&`]) {
     it(`GET ${path} is refused and private`, async () => {
       const s = seeing(() => false);
       const r = await checked(s.check);
@@ -170,6 +170,16 @@ describe("a refused read (G2)", () => {
       assert.equal(s.seen.length, 1);
     });
   }
+
+  it("GET with ?meta=policy is 400 before the check, private, and holds no content", async () => {
+    const s = seeing(() => false);
+    const r = await checked(s.check);
+    const res = await get(r, { path: `${OBJ}?meta=policy` });
+    await clean(res);
+    assert.ok(isPrivate(res), res.headers.get("cache-control") ?? "no cache-control");
+    await assertProblem(res, 400, "invalid-input");
+    assert.equal(s.seen.length, 0);
+  });
 
   it("HEAD is refused without a body", async () => {
     const s = seeing(() => false);

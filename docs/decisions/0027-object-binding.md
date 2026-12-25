@@ -27,6 +27,9 @@ Amended 2026-12-24, for [#840](https://github.com/restact/restact-js/issues/840)
 release: sections 7, 11 and 12, a `DELETE` of an object with `_cascade=refuse` removes no verb (feature
 `delete-refuse-cascade`, restact/restact#365).
 
+Amended 2026-12-25, for [#689](https://github.com/restact/restact-js/issues/689): section 7, an object path refuses every
+other query parameter.
+
 ## Context
 
 What the draft requires:
@@ -393,10 +396,20 @@ the request gets without it, and a caller who does not own every listed verb lea
   `refuse` is `400` `invalid-input`. The draft refuses "two different values", so `refuse` twice is accepted.
 - On another method of an object path, on a verb and on a verb property the name is `400` too. The draft requires it on
   the first two. It does not say for a verb property; ignoring the parameter on `DELETE …:verb/code` would remove a verb
-  for a client that asked for the opposite. `OPTIONS` reads no query. Other unknown names on an object path and on a verb
-  are [#689](https://github.com/restact/restact-js/issues/689). Amended 2026-12-25, for
+  for a client that asked for the opposite. `OPTIONS` reads no query. Amended 2026-12-25, for
   [#925](https://github.com/restact/restact-js/issues/925): the draft now requires the refusal on a verb property too, and
   any other name there is `400` as well (ADR 0009 section 1).
+- Amended 2026-12-25, for [#689](https://github.com/restact/restact-js/issues/689), by the ruling on restact/restact#289
+  (Nathan Byrd, 2026-12-17): any other name on an object path is `400` `invalid-input` naming it, and nothing changes. The
+  core advertises no feature that defines `meta`, `raw`, `scope`, `after` or a listing's names, so those are refused too. A
+  verb's route is ADR 0009 section 2.
+  - `access_token` and a `_` name the draft does not define are refused from the request alone, before the object is read,
+    on every method but `OPTIONS`. The `401` of an anonymous write and the write-scope `403` come before it.
+  - Any other name is refused after the authority decision and before the preconditions, so a `DELETE` answers it
+    between steps 3 and 4. The place is restactd's (its ADR-0216). A caller who may not make the
+    request gets the answer it gets without the parameter. A `PUT` to an object the caller may not read is judged as the
+    create it would be at a free path (ADR 0005, #404), and so gets the `400` a free path gives.
+  - An accessor takes what its verb route takes (ADR 0039 section 5). At a secrets mount the backend is not called.
 - An accessor has no interface that shows it the query, so it does not receive the parameter.
 
 Under `implicit` a `DELETE` removes data only (O l.307-308). A verb's

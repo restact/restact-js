@@ -459,10 +459,10 @@ describe("mcp tools: non-object JSON is structured only on 2026-07-28", () => {
     _meta: revisionMeta(version),
   });
 
-  it("2026-07-28 after an initialize that settled on it carries structuredContent [1]", async () => {
+  it("2026-07-28 after an initialize that settled on 2025-11-25 carries structuredContent [1]", async () => {
     const r = await rigWithArray();
     const init = await rpc(r, "initialize", { protocolVersion: "2026-07-28" });
-    assert.equal(init.error, undefined, JSON.stringify(init.error));
+    assert.equal((init.result as { protocolVersion?: string }).protocolVersion, "2025-11-25");
     const out = await rpc(
       r,
       "tools/call",

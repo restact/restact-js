@@ -8,6 +8,8 @@ import { rig } from "./dataPlane.helpers.ts";
 import { BASE, outOk } from "./helpers.ts";
 import { type HRig, hput, send } from "./http.helpers.ts";
 import { putRaw } from "./invoke.helpers.ts";
+import { mirrored, revisionMeta } from "./mcpHeaders.suite.ts";
+import { callToolResult } from "./mcpSchema.helpers.ts";
 
 const MCP = `${BASE}/mcp`;
 
@@ -36,6 +38,7 @@ async function invoke(
   route: string,
   headers: Record<string, string> = {},
   name = "call_action",
+  _meta?: Record<string, unknown>,
 ): Promise<ToolResult> {
   const res = await r.core.fetch(
     new Request(`http://localhost${MCP}`, {
@@ -45,7 +48,7 @@ async function invoke(
         jsonrpc: "2.0",
         id: 1,
         method: "tools/call",
-        params: { name, arguments: { route } },
+        params: { name, arguments: { route }, _meta },
       }),
     }),
     {},
@@ -96,6 +99,28 @@ describe("mcp call_action of an HTTP verb: the result (H§http-entries l.695-718
     // l.717-718: status always, contentType when the response carries one.
     assert.equal(metaOf(out)?.status, 201);
     assert.match(String(metaOf(out)?.contentType), /^application\/json/);
+  });
+
+  it("under 2026-07-28 the result is that of the older revisions with resultType, in the schema's shape", async () => {
+    const r = mk();
+    const forms: Record<string, Step[]> = {
+      "a:made": [
+        ["res", "status", 201],
+        ["res", "type", "application/json"],
+        ["out", '{"made":true}'],
+      ],
+      "a:gone": [
+        ["res", "status", 410],
+        ["out", "gone"],
+      ],
+    };
+    for (const [route, steps] of Object.entries(forms)) {
+      await hput(r, route, steps, "http_produces=application/json,text/plain");
+      const fields = mirrored("tools/call", "call_action");
+      const now = await invoke(r, route, fields, "call_action", revisionMeta("2026-07-28"));
+      callToolResult(now);
+      assert.deepEqual(now, { resultType: "complete", ...(await invoke(r, route)) }, route);
+    }
   });
 
   it("a text body is structuredContent.body as text, status 200 by default (l.703-705)", async () => {

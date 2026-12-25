@@ -20,6 +20,14 @@ export const overHttp = (s: { origin: string; close(): Promise<void> }): Served 
   close: () => s.close(),
 });
 
+export const overFetch: Adapter = {
+  name: "core.fetch",
+  serve: async (core) => ({
+    fetch: (path, init) => core.fetch(new Request(`http://localhost${path}`, init), {}, null),
+    close: async () => {},
+  }),
+};
+
 const MODERN = "2026-07-28";
 const OLD = ["2025-06-18", "2025-11-25"] as const;
 const SUPPORTED = [...OLD, MODERN];
@@ -62,16 +70,22 @@ const without = (f: Fields, name: string) =>
 const CALL: Params = { name: "call_action", arguments: { route: "a:v" } };
 const CALL_FIELDS = mirrored("tools/call", "call_action");
 type Case = [method: string, params: Params, fields: Fields];
-// Each method the facet serves, then ones it does not, with the headers the revision requires of a request.
+// Each method the facet serves under the revision, then ones it does not, with the headers the revision requires.
 const INIT: Case = ["initialize", { protocolVersion: MODERN }, mirrored("initialize")];
 const LIST: Case = ["tools/list", {}, mirrored("tools/list")];
-const REST: Case[] = [["ping", {}, mirrored("ping")], LIST, ["tools/call", CALL, CALL_FIELDS]];
-const SERVED: Case[] = [INIT, ...REST];
+const SERVED: Case[] = [
+  ["server/discover", {}, mirrored("server/discover")],
+  LIST,
+  ["tools/call", CALL, CALL_FIELDS],
+];
 const UNSERVED: Case[] = [
+  ["ping", {}, mirrored("ping")],
   ["no/such/method", {}, mirrored("no/such/method")],
   ["prompts/get", { name: "p" }, mirrored("prompts/get", "p")],
   ["resources/read", { uri: "file:///x" }, mirrored("resources/read", "file:///x")],
 ];
+const REST: Case[] = [...SERVED, ...UNSERVED];
+const ALL: Case[] = [INIT, ...REST];
 
 export function mcpHeaderSuite(a: Adapter) {
   describe(`mcp header rules through ${a.name}`, () => {
@@ -135,9 +149,10 @@ export function mcpHeaderSuite(a: Adapter) {
           assert.notEqual(out.rpc.result.isError, true, out.text);
         });
       }
-      for (const [method, params, fields] of UNSERVED) {
-        it(`${method} is still -32601`, async () => {
+      for (const [method, params, fields] of [INIT, ...UNSERVED]) {
+        it(`${method} is -32601 at 404`, async () => {
           const out = await send(method, params, fields);
+          assert.equal(out.status, 404, out.text);
           assert.equal(out.rpc.error?.code, -32601, out.text);
         });
       }
@@ -150,7 +165,7 @@ export function mcpHeaderSuite(a: Adapter) {
     });
 
     describe("a missing header is 400 with -32020 and nothing runs", () => {
-      for (const [method, params, fields] of [...SERVED, ...UNSERVED]) {
+      for (const [method, params, fields] of ALL) {
         for (const name of Object.keys(fields)) {
           it(`${method} without ${name}`, async () => {
             mismatch(await untouched(() => send(method, params, without(fields, name))), name);
@@ -161,7 +176,7 @@ export function mcpHeaderSuite(a: Adapter) {
 
     describe("a differing header is 400 with -32020 and nothing runs", () => {
       const WRONG: Fields = { [V]: "2025-11-25", [M]: "tools/other", [N]: "list_verbs" };
-      for (const [method, params, fields] of [...SERVED, ...UNSERVED]) {
+      for (const [method, params, fields] of ALL) {
         for (const name of Object.keys(fields)) {
           it(`${method} with another ${name}`, async () => {
             const h = { ...fields, [name]: WRONG[name] as string };
@@ -258,7 +273,7 @@ export function mcpHeaderSuite(a: Adapter) {
 
     describe("the revision in _meta", () => {
       it("a 2026-07-28 header with no revision in _meta is -32602 at 400", async () => {
-        for (const [method, params, fields] of SERVED) {
+        for (const [method, params, fields] of ALL) {
           invalid(await untouched(() => post(message(method, params), fields)));
         }
       });
@@ -281,7 +296,7 @@ export function mcpHeaderSuite(a: Adapter) {
       ];
       for (const [what, fields, revision, requested] of cases) {
         it(`named by ${what}`, async () => {
-          for (const [method, params] of [...REST, ...UNSERVED]) {
+          for (const [method, params] of REST) {
             const out = await untouched(() => post(message(method, params, revision), fields));
             assert.equal(out.status, 400, out.text);
             assert.equal(out.rpc.id, 7);
@@ -359,7 +374,12 @@ export function mcpHeaderSuite(a: Adapter) {
           const old = await post(message(method, params), scope);
           assert.match(old.text, /invalid-input/);
           assert.equal(now.status, old.status);
-          assert.equal(now.text, old.text);
+          // The one difference is the member that every result of the revision has.
+          const { result } = old.rpc;
+          assert.deepEqual(
+            now.rpc,
+            result ? { ...old.rpc, result: { resultType: "complete", ...result } } : old.rpc,
+          );
         }
       });
     });
@@ -370,7 +390,7 @@ export function mcpHeaderSuite(a: Adapter) {
       for (const revision of [undefined, ...OLD]) {
         const v: Fields = revision === undefined ? {} : { [V]: revision };
         it(`${revision ?? "no revision"}: Mcp-Method and Mcp-Name are not read`, async () => {
-          for (const [method, params] of [...SERVED, ...UNSERVED]) {
+          for (const [method, params] of ALL) {
             const body = message(method, params);
             const plain = await post(body);
             for (const out of [await post(body, v), await post(body, { ...v, ...odd })]) {

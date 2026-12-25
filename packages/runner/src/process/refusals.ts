@@ -3,7 +3,8 @@
 // goes through escapeAndCut and can never add a line that reads like Fix:, Opt-out: or Docs:.
 import { escapeAndCut } from "../stubs.ts";
 import { COST_BASE } from "./cost.ts";
-import { MIB } from "./options.ts";
+import { MIB, UID_MIN_PROCESSES } from "./options.ts";
+import { SETPRIV, SETPRIV_BIN } from "./uid.ts";
 
 export const DOCS_PAGE = "docs/process-executor.md";
 
@@ -17,6 +18,7 @@ const CODES = [
   "cgroup-pids",
   "cgroup-oom-group",
   "bwrap-absent",
+  "bwrap-setuid",
   "bwrap-options",
   "bwrap-layout",
   "uid-capabilities",
@@ -132,11 +134,13 @@ type ValuesByCode = {
     fitMemoryLimitBytes?: Scalar;
   };
   "bwrap-absent": { path: Scalar; found: Scalar };
+  "bwrap-setuid": { path: Scalar; mode: Scalar };
   "bwrap-options": { status: Scalar; version: Scalar };
   "bwrap-layout": { path: Scalar; found: Scalar };
   "uid-capabilities": { uid: Scalar; missing: Scalar; capEff: Scalar; capAmb: Scalar };
   "setpriv-absent": { path: Scalar; found: Scalar };
-  "setpriv-writable": { path: Scalar; kind: Scalar; owner: Scalar; mode: Scalar };
+  // program is there only where the preset runs SETPRIV_BIN.
+  "setpriv-writable": { path: Scalar; kind: Scalar; owner: Scalar; mode: Scalar; program?: Scalar };
   "setpriv-options": { status: Scalar; version: Scalar };
   "uid-range": { id: Scalar; place: Scalar };
   "uid-proc-hidden": { option: Scalar };
@@ -191,7 +195,7 @@ type ValuesByCode = {
   "uid-state": { process: Scalar; pid: Scalar; check: Scalar; want: Scalar; got: Scalar };
   "proof-end": { pid: Scalar; waitMs: Scalar; check: Scalar };
   "proof-reap": { pid: Scalar; waitMs: Scalar };
-  "proof-descriptors": { descriptor: Scalar };
+  "proof-descriptors": { descriptor: Scalar; read: "child" | "host" };
   "proof-environment": { count: Scalar; names: Scalar };
   "proof-limits": { limit: Scalar; wanted: Scalar; soft: Scalar; hard: Scalar };
   "preset-check-failed": Record<string, never>;
@@ -224,6 +228,12 @@ function show(x: Scalar): string {
 }
 function val<V extends object>(v: V, key: keyof V & string): string {
   return show(scalar(v, key));
+}
+// One of the two constants, so no value of a refusal puts another program into a text.
+function setprivProgram(v: object): string {
+  return Object.hasOwn(v, "program") && scalar(v, "program") === SETPRIV_BIN
+    ? SETPRIV_BIN
+    : SETPRIV;
 }
 function yes<V extends object>(v: V, key: keyof V & string): boolean {
   const x = scalar(v, key);
@@ -270,10 +280,10 @@ const WRITE_FIX =
   "make Node and the package read-only to the child, by every name it can reach: the bubblewrap preset binds both read-only; " +
   "in the uid preset, use files the slot uid neither owns nor can write";
 const ULIMIT_FIX =
-  "use a /bin/sh whose ulimit sets -d, -t, -c, -s, and -u or -p as dash, bash and busybox ash do; if the host's hard limit is below the value, " +
+  "use a /bin/sh whose ulimit sets -d, -t, -c, -s, and -u or -p as dash, bash and busybox ash do, and -f; if the host's hard limit is below the value, " +
   "raise the hard limit where the host starts (`LimitDATA=`, `LimitCPU=`, `LimitNPROC=`, `LimitSTACK=`, `--ulimit`)";
 const SHELL_LIMITS_FIX =
-  "use a /bin/sh whose ulimit sets -d in KiB, -t in seconds, -c, -s in KiB, and -u or -p as dash, bash and busybox ash do";
+  "use a /bin/sh whose ulimit sets -d in KiB, -t in seconds, -c, -s in KiB, -f, and -u or -p as dash, bash and busybox ash do";
 const PROOF_LIMITS_FIX =
   "use a launcher that leaves the shell's limits in force, the stack limit included: nothing may change the child's limits after the shell has read them back";
 const PROOF_MEMORY_START_FIX =
@@ -317,6 +327,17 @@ function hostFileReason(v: object): HostFileReason {
 
 const INIT_FIX =
   "start the host under an init that reaps its children, such as tini, Docker's `--init` or `initProcessEnabled`";
+
+// A refusal that sends the operator elsewhere ends with the table of hosts.
+const CHOOSE_BY_HOST = "; `" + DOCS_PAGE + "#choose-by-host` lists what runs on each host";
+const UID_INIT_FIX = "use the uid preset with an init (`--init`, `initProcessEnabled`)";
+// The package, paths and commands are the ones CI's presets-2404 job runs; no other profile is advised.
+const PROFILE_FIX =
+  "on the host itself, not in a container, load Ubuntu's `bwrap-userns-restrict` profile (install the `apparmor-profiles` package from noble-updates, then, as root, " +
+  "`install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap-userns-restrict` " +
+  "and `apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict`), or " +
+  UID_INIT_FIX +
+  ", or Ubuntu 26.04";
 
 const hasErrno = (r: HostFileReason): boolean => r === "permission" || r === "io-error";
 
@@ -398,9 +419,12 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       " + 1) needs " +
       val(v, "needed"),
     fix: (v) =>
-      "raise the pod's or unit's pids limit (`--pids-limit`, `TasksMax=`); failing that, lower maxProcesses" +
-      fit(v, "fitMaxProcesses", "at most") +
-      " or taskLimit" +
+      "raise the pod's or unit's pids limit (`--pids-limit`, `TasksMax=`); failing that, lower " +
+      // The helper is the uid preset's, so maxProcesses is at its least here.
+      (Object.hasOwn(v, "helper") && yes(v, "helper") && Number(v.maxProcesses) <= UID_MIN_PROCESSES
+        ? ""
+        : "maxProcesses" + fit(v, "fitMaxProcesses", "at most") + " or ") +
+      "taskLimit" +
       fit(v, "fitTaskLimit", "at most"),
     optOut: "launcher",
   },
@@ -433,7 +457,20 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
     cause: (v) =>
       "the bubblewrap preset needs the file " + val(v, "path") + ", which is " + val(v, "found"),
     fix: () =>
-      "install bubblewrap 0.8.0 or later so that /usr/bin/bwrap exists, or use the uid preset",
+      "install bubblewrap 0.8.0 or later so that /usr/bin/bwrap exists, or use the uid preset" +
+      CHOOSE_BY_HOST,
+    optOut: "launcher",
+  },
+  "bwrap-setuid": {
+    cause: (v) =>
+      "the file " +
+      val(v, "path") +
+      " is set-uid, with mode " +
+      val(v, "mode") +
+      ", and the bubblewrap preset refuses to start a set-uid program",
+    fix: () =>
+      "use the uid preset, or, where the kernel allows user namespaces, put an unprivileged bubblewrap 0.8.0 or later, with no set-uid bit, at /usr/bin/bwrap (on one that is already 0.8.0 or later, `chmod u-s /usr/bin/bwrap` clears the bit)" +
+      CHOOSE_BY_HOST,
     optOut: "launcher",
   },
   "bwrap-options": {
@@ -443,7 +480,8 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       ", and its version reads " +
       val(v, "version"),
     fix: () =>
-      "install bubblewrap 0.8.0 or later; Ubuntu 22.04, Debian 11 and RHEL 9 ship an older one, where the uid preset with an init (`--init`) or a newer distribution serves instead",
+      "install bubblewrap 0.8.0 or later; Ubuntu 22.04, Debian 11 and RHEL 9 ship an older one, where the uid preset with an init (`--init`) or a newer distribution serves instead" +
+      CHOOSE_BY_HOST,
     optOut: "launcher",
   },
   "bwrap-layout": {
@@ -473,28 +511,51 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
   },
   "setpriv-absent": {
     cause: (v) =>
-      "the uid preset needs the file " + val(v, "path") + ", which is " + val(v, "found"),
+      "the uid preset needs /usr/bin/setpriv, or /bin/setpriv where that does not exist, and " +
+      val(v, "path") +
+      " is " +
+      val(v, "found"),
     fix: () =>
-      "install util-linux's setpriv so that /usr/bin/setpriv exists, or use the bubblewrap preset",
+      "install util-linux's setpriv so that /usr/bin/setpriv or /bin/setpriv exists (on Alpine, `apk add setpriv`), or use the bubblewrap preset",
     optOut: "launcher",
   },
   "setpriv-writable": {
-    cause: (v) =>
-      (scalar(v, "kind") === "link"
-        ? "the path " + val(v, "path") + " is a symbolic link"
-        : "the path " +
-          val(v, "path") +
-          " is owned by uid " +
-          val(v, "owner") +
-          " and has mode " +
-          val(v, "mode")) +
-      ", and the uid preset wants /usr/bin/setpriv and each directory above it " +
-      (scalar(v, "kind") === "link"
-        ? "to be no link, owned by root, with no group or other write bit"
-        : "owned by root with no group or other write bit") +
-      ": the host runs /usr/bin/setpriv with CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP for every slot start and for the helper",
-    fix: () =>
-      "make /usr/bin/setpriv, /usr/bin, /usr and / owned by root and closed to group and others, with no symbolic link among them, as a distribution installs them, or use the bubblewrap preset",
+    cause: (v) => {
+      const program = setprivProgram(v);
+      const link = scalar(v, "kind") === "link";
+      return (
+        (link
+          ? "the path " + val(v, "path") + " is a symbolic link"
+          : "the path " +
+            val(v, "path") +
+            " is owned by uid " +
+            val(v, "owner") +
+            " and has mode " +
+            val(v, "mode")) +
+        ", and the uid preset wants " +
+        program +
+        " and each directory above it " +
+        (link
+          ? "to be no link, owned by root, with no group or other write bit"
+          : "owned by root with no group or other write bit") +
+        ": the host runs " +
+        program +
+        " with CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP for every slot start and for the helper"
+      );
+    },
+    fix: (v) => {
+      const usr = setprivProgram(v) === SETPRIV;
+      return (
+        "make " +
+        (usr ? SETPRIV + ", /usr/bin, /usr" : SETPRIV_BIN + ", /bin") +
+        " and / owned by root and closed to group and others, with no symbolic link among them" +
+        // Stock Alpine has a link at /bin/setpriv, so that path gets the package that replaces it.
+        (usr
+          ? ", as a distribution installs them"
+          : " (on Alpine, `apk add setpriv` installs util-linux's file there)") +
+        ", or use the bubblewrap preset"
+      );
+    },
     optOut: "launcher",
   },
   "setpriv-options": {
@@ -514,11 +575,12 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       " of the uid preset's range is " +
       (scalar(v, "place") === "past 4294967294" ||
       scalar(v, "place") === "the host's own uid" ||
-      scalar(v, "place") === "the host's own gid"
+      scalar(v, "place") === "the host's own gid" ||
+      scalar(v, "place") === "one of the host's supplementary groups"
         ? String(scalar(v, "place"))
         : (/_map$/.test(String(scalar(v, "place"))) ? "not in " : "in ") + val(v, "place")),
     fix: () =>
-      "set a uidBase whose maxProcesses + 1 ids are all at most 4294967294, mapped in uid_map and gid_map, none of them the host's own uid or gid, and named by no account file (as an id, a primary gid or a decimal account name) and no subordinate range",
+      "set a uidBase whose maxProcesses + 1 ids are all at most 4294967294, mapped in uid_map and gid_map, none of them the host's own uid or gid or one of its supplementary groups, and named by no account file (as an id, a primary gid or a decimal account name) and no subordinate range",
     optOut: "launcher",
   },
   "uid-proc-hidden": {
@@ -568,7 +630,8 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       "), and the host's limit of user namespaces is " +
       val(v, "maxUserNamespaces"),
     fix: () =>
-      "run where the host's uid may create a user namespace, or use the uid preset (with `--init` in default Docker, which refuses a nested user namespace)",
+      "run where the host's uid may create a user namespace, or use the uid preset (with `--init` in default Docker, which refuses a nested user namespace)" +
+      CHOOSE_BY_HOST,
     optOut: "launcher",
   },
   "bwrap-apparmor": {
@@ -576,10 +639,9 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       "bubblewrap exited before its command ran, and the host's AppArmor restriction on unprivileged user namespaces " +
       (scalar(v, "sysctl") === "unreadable" ? "could not be read" : "is " + val(v, "sysctl")) +
       (scalar(v, "release") === "other" ? "" : " on " + val(v, "release")),
-    // Ubuntu 26.04 is named only where the release is 24.04; no profile is advised.
+    // The profile and Ubuntu 26.04 are named only where the release is 24.04.
     fix: (v) =>
-      "use the uid preset with an init (`--init`, `initProcessEnabled`)" +
-      (scalar(v, "release") === "ubuntu 24.04" ? ", or Ubuntu 26.04" : ""),
+      (scalar(v, "release") === "ubuntu 24.04" ? PROFILE_FIX : UID_INIT_FIX) + CHOOSE_BY_HOST,
     optOut: "launcher",
   },
   "bwrap-setup": {
@@ -668,7 +730,7 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
     fix: (v) =>
       scalar(v, "uid") === "unreadable" || scalar(v, "gid") === "unreadable"
         ? "check that no security module or seccomp profile denies a slot its own /proc/self/status, and report this text if none does"
-        : "remove the account that an account source (LDAP, sssd, systemd's userdb, a compat line) names by that decimal, or set a uidBase whose maxProcesses + 1 ids no source names as a user or a group, since setpriv looks --reuid and --regid up as names before numbers; check also that /usr/bin/setpriv is util-linux's and that no wrapper or security module changes a process's ids",
+        : "remove the account that an account source (LDAP, sssd, systemd's userdb, a compat line) names by that decimal, or set a uidBase whose maxProcesses + 1 ids no source names as a user or a group, since setpriv looks --reuid and --regid up as names before numbers; check also that setpriv is util-linux's and that no wrapper or security module changes a process's ids",
     optOut: "launcher",
   },
   "reach-self-signal": {
@@ -1021,7 +1083,7 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       val(v, "want") +
       " is wanted",
     fix: () =>
-      "check that /usr/bin/setpriv is util-linux's and that no security module, seccomp profile or wrapper changes a process's ids or capabilities, and report this text if both hold",
+      "check that setpriv is util-linux's and that no security module, seccomp profile or wrapper changes a process's ids or capabilities, and report this text if both hold",
     optOut: "launcher",
   },
   "proof-end": {
@@ -1059,7 +1121,9 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
   },
   "proof-descriptors": {
     cause: (v) =>
-      "the child reports descriptor " +
+      (scalar(v, "read") === "host"
+        ? "the host's own read of /proc finds the child's descriptor "
+        : "the child reports descriptor ") +
       val(v, "descriptor") +
       " open, where only descriptors 0 to 2 may be open",
     fix: () =>
@@ -1112,6 +1176,7 @@ const NO_WRAPPER: readonly RefusalCode[] = [
   "task-limit",
   "host-pid-one",
   "bwrap-absent",
+  "bwrap-setuid",
   "bwrap-options",
   "bwrap-layout",
   "bwrap-userns",

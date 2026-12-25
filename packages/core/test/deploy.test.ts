@@ -142,25 +142,28 @@ describe("POST /act/modules: who may deploy", () => {
 });
 
 describe("POST /act/modules: born policy (draft Born policy, simple profile)", () => {
-  it("is read public, execute public, write owner, the owner the deployer", async () => {
+  it("is read, execute and write owner, the owner the deployer", async () => {
     const r = rig();
     await deploy(r, ROUTE, { as: "alice" });
-    const p = await policyOf(r, VERB, null);
-    assert.equal(p.status, 200, "read: public lets anyone read the policy");
+    assert.equal((await r.call("GET", `${VERB}/policy`, { as: "bob" })).status, 403);
+    const p = await policyOf(r, VERB);
+    assert.equal(p.status, 200, "the owner reads the policy");
     assert.equal(p.owner, "alice");
-    assert.deepEqual(p.read, ["public"]);
-    assert.deepEqual(p.execute, ["public"]);
+    assert.deepEqual(p.read, ["owner"]);
+    assert.deepEqual(p.execute, ["owner"]);
     assert.deepEqual(p.write, ["owner"]);
   });
 
-  it("exec=owner sets the execute action alone", async () => {
-    const r = rig();
-    await deploy(r, ROUTE, { as: "alice", query: "exec=owner" });
-    const p = await policyOf(r, VERB);
-    assert.deepEqual(p.execute, ["owner"]);
-    assert.deepEqual(p.read, ["public"]);
-    assert.deepEqual(p.write, ["owner"]);
-  });
+  for (const exec of ["owner", "public"]) {
+    it(`exec=${exec} sets the execute action alone`, async () => {
+      const r = rig();
+      await deploy(r, ROUTE, { as: "alice", query: `exec=${exec}` });
+      const p = await policyOf(r, VERB);
+      assert.deepEqual(p.execute, [exec]);
+      assert.deepEqual(p.read, ["owner"]);
+      assert.deepEqual(p.write, ["owner"]);
+    });
+  }
 });
 
 describe("POST /act/modules: replacement (draft Replacement, Ownership is fixed)", () => {

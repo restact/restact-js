@@ -22,6 +22,10 @@ that shadows one is checked.
 Amendment by [ADR 0043](0043-lent-reach.md) (2026-12-15), for #634, accepted by Nathan Byrd 2026-12-15:
 section 6, before the writer check a composed child below a switch must belong to the lender or to the owner the calling
 verb's record pinned for that edge.
+Amended 2026-12-22, for #767: section 11, an object `DELETE` under `strict` binding does not remove a verb that runs as
+its owner (restact/restact#357, ADR 0027 section 7).
+Amended 2026-12-24, for #897: section 2, a new verb is its owner's alone, so the anonymous-caller warning needs
+`exec=public` or a policy the owner opened.
 
 References: #503, #532 (ADR 0039, accessors, which may run as their owner), #530 (ADR 0040, native verbs),
 #463 (the pin bump that brings the `OPT/WSCOPE-RUNS-AS-` cells), restact/restact#159 and restact/restact#155
@@ -84,7 +88,7 @@ it.
   feature this core does not run. Every entry to it is `501` `unsupported-feature` with the detail "the stored verb
   needs runs-as-owner, which this server does not run", after the `execute` check, so a caller who may not run it
   learns nothing. Discovery does not list it (`listedTo`, `frame.ts:35`). A replacement or `PUT …:verb/code` of it is
-  refused the same way, as `verifyHeld` refuses a held `verify` (`verbs.ts:349`). `DELETE` still removes it.
+  refused the same way, as `verifyHeld` refuses a held `verify` (`verbs.ts:349`). `DELETE …:verb/code` still removes it.
 
 Any other value than a boolean throws at construction. The option needs no other option. `identity`, `webhooks`,
 `httpVerbs`, composition and ADR 0039's accessors each meet it as sections 5 to 9 say when they are also on.
@@ -124,6 +128,8 @@ With the option on, `POST /act/modules` recognizes `runs_as` (P l.1126-1129 lets
   the `warnings` array that ADR 0032's shared-secret warning uses (`verbs.ts:1248-1288`). H l.866-868 asks for it on
   the `runs_as=owner` deployment of a verb that admits the anonymous principal; restact-js gives it on every
   deployment that leaves such a record (choice 4).
+  Amended 2026-12-24 (#897): the born policy admits the owner alone, so a new verb carries the warning only with
+  `exec=public`. A replacement carries it when the policy it keeps admits the anonymous principal.
 
 Order: the value `400` sits with the other parameter parses, before any store read. The anonymous `400` and the
 full-authority `403` follow, still before any store read. The owner `403` and the `verify=none` `400` need the
@@ -354,6 +360,8 @@ Amended 2026-12-13, for #503: S1 was approved on 2026-12-05, and the delivery-wr
 - Data-property ACLs and `readers:` (ADR 0018) are evaluated for the frame's principal, as for any frame.
 - A switched frame deploys nothing, and its principal has no full-authority mark, so ADR 0027's root-scope rule is
   untouched.
+- Under `strict` binding an object `DELETE` is `409` `object-binding` while a record anchored there carries `runsAs`, on a
+  host without the option too, and names the verbs to delete first (ADR 0027 section 7).
 - An accessor that ADR 0039 dispatches switches in `frameBody` like any frame, and section 7 applies to it.
 
 ## Threat model

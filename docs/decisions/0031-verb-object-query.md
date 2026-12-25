@@ -13,6 +13,7 @@ Byrd's ruling of 2026-12-15 on restact/restactd#2202 and the text of restact/res
 is inside the grammar, and a prefix over `maxPathBytes` is refused.
 Amended 2026-12-22, for #697: sections 4 and 6, the threat model, the test list of slice 4 and the alternatives. Rows
 are read from committed state; see the amendment at the end of section 4.
+Amended 2026-12-22 (ruled by Nathan), for #743: section 3. A prefix is judged by its form and never by its length.
 
 References: #132, #344 (binary-values, post-release), #345 (a store-side ordered query, post-release), #304 (a prefix
 index for the memory store), #162 (refusing U+0000 and ill-formed text), #15 (JSPI async imports in process),
@@ -126,7 +127,7 @@ The contract the suite in `packages/core/src/contract/objectStore.ts` checks:
 Implementations:
 
 - `memoryStore` filters its keys by prefix and sorts them with a code-point comparator, not the default sort. Each
-  call costs a pass over every key; #304 tracks a prefix index.
+  call reads and sorts the keys below the prefix, found through the index of ADR 0027 (#304).
 - store-sql runs one range query per call: `ns = ? AND path >= prefix AND path < upper AND path > after ORDER BY path
   LIMIT ?`. Since `prefix` ends in `/` (U+002F), `upper` is `prefix` with its last character replaced by `0`
   (U+0030), which bounds the range exactly under byte order. SQLite and D1 compare TEXT with `BINARY`, which is UTF-8
@@ -172,6 +173,13 @@ would let any writer of `posts/{x}` end a shared verb that queries each row's pa
 refused, because no object key holds one. A prefix over `maxPathBytes` bytes stays refused, since no object path can
 begin with it. A verb that builds one from a row's path at the limit gets the `422`, and a writer of a path at the
 limit can cause that in a shared verb; #743 tracks it.
+
+Amended 2026-12-22 (ruled by Nathan), for #743. A prefix is judged by its form alone (restact/restact#360), which replaces
+the length rule above and in the first paragraph of this section. No stored path can be longer than a prefix of
+`maxPathBytes` bytes or more, counted without a leading `/`, so nothing lies under one: the call answers a page with no
+rows and no cursor and makes no store call. A malformed prefix is still the `422` at any length. The path of any row
+with `/` added is therefore a prefix the next call accepts, and the calls that name an object by path accept that path
+too (ADR 0013, amended the same day).
 
 ### 4. Rows and the gate
 
@@ -340,7 +348,7 @@ dependency is added.
 - Paging has no snapshot. Under path order no object that stays put is skipped or repeated; under property order an
   object whose ordered value changes between pages may be skipped or repeated.
 - An empty object, or one whose values are all hidden from the caller, is never a row.
-- `memoryStore`'s `scan` passes over every key per call, as its `children` does.
+- `memoryStore`'s `scan` reads and sorts every key below the prefix per call, whatever the limit.
 - store-sql on Postgres may gain an index on `(ns, path COLLATE "C")`.
 - A script under `full` that calls `getBytes` gets none where it ended `501`.
 - ADR 0013 section 1 and ADR 0025 sections 2 and 3 are amended (slice 5).

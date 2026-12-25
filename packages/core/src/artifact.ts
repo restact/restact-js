@@ -78,8 +78,8 @@ function trustedHash(rec: VerbRecord, pin: string): string | undefined | null {
 export async function artifactOf(
   ctx: WasmCtx,
   rec: VerbRecord,
-  until?: number,
-  root = true, // false in a composed child's frame
+  until: number | undefined, // undefined: the 30 s bound alone
+  root: boolean, // false in a composed child's frame, whose parent may have written already
   slot?: Slot, // the frame's admission slot: a build it leads is charged to it
   tree: { tree?: DriverTree } = {}, // the call's tree option: a build it leads runs under it
 ): Promise<{ art: Uint8Array; sha: string } | Response> {

@@ -282,8 +282,8 @@ The description's lifecycle (§deployment):
   refused for any reason leaves both as they were.
 - A caller the verb's `write` action admits may set and clear them, as with `description`. `exec` stays the owner's
   alone. The deploy records the caller in `declBy`, as for every declaration (ADR 0034).
-- `PUT …:verb/code`, a component repin and `PUT …:verb/policy` keep them, through `replaced`. A verb that
-  `PUT …:verb/code` creates has none.
+- `PUT …:verb/code`, a component repin and `PUT …:verb/policy` keep them, through `replaced`. A
+  `PUT …:verb/code` that overrides an inherited verb keeps the inherited ones (#785).
 - The core has no rollback (`verb-history` is not advertised), so §deployment's rollback rule binds nothing here.
 
 ### 8. Reflection

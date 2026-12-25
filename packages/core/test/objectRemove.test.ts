@@ -9,7 +9,7 @@ import { makePool } from "../../runner/test/pool-helpers.ts";
 import type { ObjectStore, Stored } from "../src/index.ts";
 import { deploy } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
-import { put, putFn, putRaw, verbProblem } from "./invoke.helpers.ts";
+import { put, putFn, putPublic, putRaw, verbProblem } from "./invoke.helpers.ts";
 import {
   fail,
   json,
@@ -223,7 +223,7 @@ describe("the frame's buffer and committed state (section 7, 8)", () => {
       await o.set?.("a", json("1"));
       return (await refusal(() => o.remove?.("b"))).code;
     });
-    await put(r, "a/b:v");
+    await putPublic(r, "a/b:v");
     assert.equal((await run(r, "a/b:v", "bob")).out, "ok");
     const s = await r.inner.getObject("/a/b");
     assert.deepEqual([s?.owner, s?.members], ["bob", { a: 1 }]);
@@ -236,7 +236,7 @@ describe("the frame's buffer and committed state (section 7, 8)", () => {
       await o.set?.("n", json("1"));
       return (await refusal(() => o.remove?.("n"))).code;
     });
-    await put(r, "a/b:v");
+    await putPublic(r, "a/b:v");
     assert.equal((await run(r, "a/b:v", "bob")).out, "ok");
     assert.equal(await r.inner.getObject("/a/b"), undefined);
   });
@@ -248,7 +248,7 @@ describe("the frame's buffer and committed state (section 7, 8)", () => {
       await o.remove?.("n");
       return [(await refusal(() => o.remove?.("n"))).code, o.get?.("n")];
     });
-    await put(r, "a/b:v");
+    await putPublic(r, "a/b:v");
     assert.deepEqual((await run(r, "a/b:v", "bob")).out, ["not-found", NONE]);
     assert.equal(await r.inner.getObject("/a/b"), undefined);
   });
@@ -260,7 +260,7 @@ describe("the frame's buffer and committed state (section 7, 8)", () => {
       await o.set?.("a", json("1"));
       return (await refusal(() => o.removeAt?.("x/free", "n"))).code;
     });
-    await put(r, "a/b:v");
+    await putPublic(r, "a/b:v");
     assert.deepEqual((await run(r, "a/b:v", "bob")).out, "not-found");
     assert.equal(await r.inner.getObject("/x/free"), undefined);
     assert.deepEqual(await members(r, "/a/b"), { a: 1 });
@@ -321,7 +321,7 @@ describe("step 8: nothing stored is not-found, before authority, and writes noth
       assert.equal(await r.inner.deleteObject?.("/a/b", s.version), true);
       return "done";
     });
-    await put(r, "a/b:v");
+    await putPublic(r, "a/b:v");
     r.spy.calls.length = 0;
     const res = await run(r, "a/b:v", "bob");
     assert.deepEqual([res.status, res.out], [200, "done"]);
@@ -360,7 +360,7 @@ describe("authority is the data plane's (section 3, 6 step 9)", () => {
         const r = objectRig();
         await seed(r.inner, "/x/y", { owner: "carol", policy, members: { n: 1, k: 2 } });
         r.use((o) => call(o, f));
-        await put(r, route(f));
+        await putPublic(r, route(f));
         r.spy.calls.length = 0;
         const res = await run(r, route(f), "bob");
         assert.deepEqual([res.status, code(res.out)], [200, want]);
@@ -383,7 +383,7 @@ describe("authority is the data plane's (section 3, 6 step 9)", () => {
       await refusal(() => o.removeAt?.("x/free", "n")), // no object
       await refusal(() => o.removeAt?.("x/free", "unset")),
     ]);
-    await put(r, "z:v");
+    await putPublic(r, "z:v");
     const [a, b, c, d] = (await run(r, "z:v", "bob")).out as { code: string; message: string }[];
     assert.equal(c?.code, "not-found");
     assert.notEqual(c?.message, "");
@@ -397,7 +397,7 @@ describe("authority is the data plane's (section 3, 6 step 9)", () => {
     const r = objectRig();
     await seed(r.inner, "/x/zzpath", { owner: "carol", policy: HIDDEN });
     r.use((o) => refusal(() => o.removeAt?.("x/zzpath", "zzname")));
-    await put(r, "z:v");
+    await putPublic(r, "z:v");
     const out = (await run(r, "z:v", "bob")).out as { code: string; message: string };
     assert.equal(out.code, "not-found");
     assert.doesNotMatch(out.message, /zz|carol|owner/);
@@ -407,7 +407,7 @@ describe("authority is the data plane's (section 3, 6 step 9)", () => {
     const r = objectRig();
     await seed(r.inner, "/x/y", { owner: "carol", policy: { read: [42] }, members: { n: 1 } });
     r.use((o) => call(o, "removeAt"));
-    await put(r, "z:v");
+    await putPublic(r, "z:v");
     for (const as of ["carol", "bob"]) {
       assert.equal(code((await run(r, "z:v", as)).out), "unavailable");
     }
@@ -525,7 +525,7 @@ describe("a frame that may not write, and the order of steps 1 to 5 (section 6)"
       const r = objectRig();
       await seed(r.inner, "/x/y", { policy: OPEN, members: { n: 1 } });
       r.use((o) => (f === "remove" ? o.remove?.("n") : o.removeAt?.("x/y", "n")));
-      await put(r, route(f));
+      await putPublic(r, route(f));
       r.spy.calls.length = 0;
       const res = await r.call("POST", `/${route(f)}`, { body: "x" });
       assert.match(res.headers.get("www-authenticate") ?? "", /^Bearer realm="restact"/);
@@ -591,7 +591,7 @@ describe("a frame that may not write, and the order of steps 1 to 5 (section 6)"
           src: "x",
         });
       } else if (c.fn) await putFn(r, rt);
-      else await put(r, rt);
+      else await putPublic(r, rt);
       r.spy.calls.length = 0;
       const res = await r.call(c.fn ? "GET" : "POST", `/${rt}`, {
         ...(c.anon ? {} : { as: "alice" }),
@@ -621,21 +621,8 @@ describe("names and paths (section 4)", () => {
     }
   }
 
-  it("removeAt paths that are empty, dotted, @-prefixed, or hold : { or } are forbidden with no store call", async () => {
-    const bad = [
-      "",
-      "/",
-      "a//b",
-      "a/./b",
-      "a/../b",
-      "@x",
-      "a/@x",
-      "a:b",
-      "a/{id}",
-      "a/}",
-      "a/b/",
-      "//a/b",
-    ];
+  it("removeAt paths that are empty, dotted, @-prefixed, or hold : are forbidden with no store call", async () => {
+    const bad = ["", "/", "a//b", "a/./b", "a/../b", "@x", "a/@x", "a:b", "a/b/", "//a/b"];
     const r = objectRig();
     r.use(async (o) => Promise.all(bad.map((p) => refusal(() => o.removeAt?.(p, "n")))));
     await put(r, "z:v");
@@ -709,7 +696,7 @@ describe("the version the decision read is the version the write sends (section 
       const r = objectRig({ objects: moving("/x/y", policy) });
       await seed(r.inner, "/x/y", { owner: "carol", policy: OPEN, members: { n: 1 } });
       r.use((o) => call(o, "removeAt"));
-      await put(r, "z:v");
+      await putPublic(r, "z:v");
       assert.equal(code((await run(r, "z:v", "bob")).out), want);
       const o = await r.inner.getObject("/x/y");
       assert.deepEqual(o?.members, { n: 1 });
@@ -723,7 +710,7 @@ describe("the version the decision read is the version the write sends (section 
         await o.remove?.("n");
         return "done";
       });
-      await put(r, "a/b:v");
+      await putPublic(r, "a/b:v");
       await verbProblem(
         await r.call("POST", "/a/b:v", { as: "bob", body: "x" }),
         want === "forbidden" ? 403 : 404,
@@ -796,7 +783,7 @@ describe("the commit decides again on a fresh read (section 7)", () => {
       await r.inner.putObject?.("/a/b", { ...s, policy: NO_WRITE }, s.version);
       return "done";
     });
-    await put(r, "a/b:v");
+    await putPublic(r, "a/b:v");
     await verbProblem(await r.call("POST", "/a/b:v", { as: "bob", body: "x" }), 403, "forbidden");
     assert.deepEqual(await members(r, "/a/b"), { n: 1 });
   });
@@ -865,7 +852,7 @@ describe("each code of section 9 answers its status when the verb lets it out", 
       );
       const rt = c.f === "remove" ? "q/zzpath" : "z";
       if (c.fn) await putFn(r, `${rt}:f`);
-      else await put(r, `${rt}:v`);
+      else await putPublic(r, `${rt}:v`);
       const as = c.as === undefined ? "alice" : c.as;
       const res = c.fn
         ? await r.call("GET", `/${rt}:f`, { as: "alice" })
@@ -911,7 +898,7 @@ function real(name: string, mk: () => Pool | Runner, spin: string, pool: boolean
       const r = R();
       await seed(r.inner, "/x/hidden", { owner: "carol", policy: HIDDEN, members: { n: 1 } });
       await seed(r.inner, "/x/shown", { owner: "carol", policy: NO_WRITE, members: { n: 1 } });
-      await put(r, "a/b:v", {
+      await putPublic(r, "a/b:v", {
         src: verb(
           "var t = function (f) { try { f(); return 'ok'; } catch (e) { return String(e.message); } };" +
             "return JSON.stringify([t(function () { obj.remove('$policy'); }), t(function () { obj.removeAt('x/hidden', 'n'); }), t(function () { obj.removeAt('x/shown', 'n'); }), t(function () { obj.removeAt('x/free', 'n'); }), t(function () { obj.removeAt('a//b', 'n'); })]);",

@@ -15,9 +15,6 @@ import jspi_7 from "../../../runner/gen/js_runner_jspi/js_runner_jspi.conditiona
 import jspi_8 from "../../../runner/gen/js_runner_jspi/js_runner_jspi.conditional-host-import-8.wasm";
 import jspi_9 from "../../../runner/gen/js_runner_jspi/js_runner_jspi.conditional-host-import-9.wasm";
 import jspi_10 from "../../../runner/gen/js_runner_jspi/js_runner_jspi.conditional-host-import-10.wasm";
-import jspi_11 from "../../../runner/gen/js_runner_jspi/js_runner_jspi.core.wasm";
-import jspi_12 from "../../../runner/gen/js_runner_jspi/js_runner_jspi.core2.wasm";
-import jspi_13 from "../../../runner/gen/js_runner_jspi/js_runner_jspi.core3.wasm";
 import { handler } from "./serve.ts";
 
 const h = handler({
@@ -25,7 +22,7 @@ const h = handler({
     "js_runner.core.wasm": c1,
     "js_runner.core2.wasm": c2,
     "js_runner.core3.wasm": c3,
-    // The JSPI build, which workerd selects: a modules source must hold the chosen build's modules.
+    // The JSPI build, which workerd selects, runs the core modules above and needs these of its own.
     "js_runner_jspi/js_runner_jspi.conditional-host-import-0.wasm": jspi_0,
     "js_runner_jspi/js_runner_jspi.conditional-host-import-1.wasm": jspi_1,
     "js_runner_jspi/js_runner_jspi.conditional-host-import-2.wasm": jspi_2,
@@ -37,9 +34,6 @@ const h = handler({
     "js_runner_jspi/js_runner_jspi.conditional-host-import-8.wasm": jspi_8,
     "js_runner_jspi/js_runner_jspi.conditional-host-import-9.wasm": jspi_9,
     "js_runner_jspi/js_runner_jspi.conditional-host-import-10.wasm": jspi_10,
-    "js_runner_jspi/js_runner_jspi.core.wasm": jspi_11,
-    "js_runner_jspi/js_runner_jspi.core2.wasm": jspi_12,
-    "js_runner_jspi/js_runner_jspi.core3.wasm": jspi_13,
   },
 });
 export default { fetch: (req) => h(req) };

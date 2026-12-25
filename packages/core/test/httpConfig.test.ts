@@ -40,6 +40,7 @@ describe("the switch: nothing is advertised or accepted without httpVerbs (N5, H
     const on = httpRig();
     const s = await serviceOf(on);
     assert.ok((s.features as string[]).includes("verb-http-handler"));
+    assert.ok((s.features as string[]).includes("verb-relative-location"));
     assert.ok(s.httpVerbs, "service.httpVerbs is present (l.707-714)");
     for (const off of [
       httpRig({ httpVerbs: null }),
@@ -47,6 +48,7 @@ describe("the switch: nothing is advertised or accepted without httpVerbs (N5, H
     ]) {
       const t = await serviceOf(off);
       assert.ok(!(t.features as string[]).includes("verb-http-handler"));
+      assert.ok(!(t.features as string[]).includes("verb-relative-location"));
       assert.equal(t.httpVerbs, undefined, "no discovery member the token covers (l.213)");
     }
   });
@@ -83,6 +85,15 @@ describe("the switch: nothing is advertised or accepted without httpVerbs (N5, H
     );
     const on = httpRig();
     assert.equal((await dep(on, "a:v", "requires=verb-http-handler")).status, 201);
+  });
+
+  it("requires=verb-relative-location is 501 without httpVerbs and 201 with it", async () => {
+    const q = "requires=verb-relative-location";
+    const off = httpRig({ httpVerbs: null });
+    await assertProblem(await dep(off, "a:v", q), 501, "unsupported-feature");
+    const on = httpRig();
+    const res = await dep(on, "a:v", q);
+    assert.equal(res.status, 201, await res.clone().text());
   });
 });
 
@@ -476,8 +487,8 @@ describe("discovery and meta carry httpVerb (H§http-discovery l.707-735)", () =
     assert.deepEqual(member(meta, "httpVerb"), want);
     assert.deepEqual(
       (await stored(r))[0]?.declarations.httpVerb,
-      want,
-      "the record stores the same",
+      { ...want, httpProduces: ["image/png", "text/plain"] },
+      "the record stores the same, and http_produces as sent",
     );
   });
   it("deduplicates produces on the essence without case", async () => {

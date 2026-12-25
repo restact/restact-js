@@ -51,6 +51,11 @@ describe("sqliteStore scan", () => {
   });
 });
 
+// The deleteBound contract cases return early on a store without it, so each shipped store must have it.
+it("sqlite: verbs has deleteBound", () => {
+  assert.equal(typeof sqliteStore(new DatabaseSync(":memory:")).verbs.deleteBound, "function");
+});
+
 // #166: the contract cases for `usage` return early on a store without it, so each shipped store must have it.
 describe("sqliteStore usage", () => {
   it("objects and verbs each have a usage method", () => {

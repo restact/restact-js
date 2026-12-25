@@ -167,8 +167,77 @@ describe("an HTTP verb's own Location is the verb's, whatever the public base", 
   });
 });
 
+describe("a verb's relative Location carries the public base", () => {
+  const CASES: [string, string | undefined][] = [
+    ["", "/restact"],
+    ["/restact", ""],
+    ["/api", "/pub"],
+    ["/restact", undefined],
+  ];
+  async function placed(base: string, pub: string | undefined) {
+    const runner = Object.assign(composeStub(), { httpFrames: true });
+    const r = rig({
+      runner,
+      httpVerbs: {},
+      mcp: true,
+      basePath: base,
+      ...(pub === undefined ? {} : { publicBasePath: pub }),
+    });
+    await put(r, "orders:place", {
+      src: prog(["res", "status", 201], ["res", "field", "Location", "orders/17"], ["out", "x"]),
+      query: "http=true",
+    });
+    return (path: string, headers: Record<string, string>, body: string) =>
+      r.core.fetch(
+        new Request(`http://localhost${path}`, {
+          method: "POST",
+          headers: { "x-as": "alice", ...headers },
+          body,
+        }),
+        {},
+        path,
+      );
+  }
+  for (const [base, pub] of CASES) {
+    const label = `basePath ${JSON.stringify(base)}, publicBasePath ${JSON.stringify(pub)}`;
+    const want = `${pub ?? base}/act/orders/17`;
+    it(`over HTTP: ${label}`, async () => {
+      const post = await placed(base, pub);
+      for (const headers of [{}, { "x-forwarded-prefix": "/evil" }] as Record<string, string>[]) {
+        const res = await post(`${base}/act/orders:place`, headers, "x");
+        assert.equal(res.status, 201, await res.clone().text());
+        assert.equal(res.headers.get("location"), want);
+      }
+    });
+
+    it(`through MCP call_action: ${label}`, async () => {
+      const post = await placed(base, pub);
+      const res = await post(
+        `${base}/mcp`,
+        { "content-type": "application/json" },
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "call_action", arguments: { route: "orders:place" } },
+        }),
+      );
+      const { result } = (await res.json()) as {
+        result: {
+          content: { text?: string }[];
+          structuredContent?: { location?: string };
+          _meta?: { "restact/http-response"?: { location?: string } };
+        };
+      };
+      assert.equal(result.structuredContent?.location, want, JSON.stringify(result));
+      assert.equal(result._meta?.["restact/http-response"]?.location, want);
+      assert.equal(result.content[0]?.text, `the verb answered 201; Location: ${want}`);
+    });
+  }
+});
+
 describe("MCP stays on the routing base", () => {
-  it("tools/call invoke_verb works at <base>/mcp when the public base differs", async () => {
+  it("tools/call call_action works at <base>/mcp when the public base differs", async () => {
     const runner = Object.assign(composeStub(), { httpFrames: true });
     const r = rig({ runner, mcp: true, basePath: "", publicBasePath: "/restact" });
     await put(r, "a:v", { src: prog(["out", "ok"]) });
@@ -181,7 +250,7 @@ describe("MCP stays on the routing base", () => {
             jsonrpc: "2.0",
             id: 1,
             method: "tools/call",
-            params: { name: "invoke_verb", arguments: { route: "a:v" } },
+            params: { name: "call_action", arguments: { route: "a:v" } },
           }),
         }),
         {},
@@ -191,7 +260,7 @@ describe("MCP stays on the routing base", () => {
     assert.equal(ok.status, 200);
     const out = (await ok.json()) as { result?: { isError?: boolean }; error?: unknown };
     assert.equal(out.error, undefined);
-    assert.ok(out.result, "invoke_verb through the internal request reached the verb");
+    assert.ok(out.result, "call_action through the internal request reached the verb");
     assert.notEqual(out.result.isError, true);
     // The public base is not a route: /restact/mcp is no endpoint here.
     assert.notEqual((await call("/restact/mcp")).status, 200);
@@ -228,7 +297,7 @@ async function mcp(r: Rig, name: string, args: Record<string, string>) {
 describe("the core emits no other URI reference", () => {
   it("no response header or body string names a route without the public base", async () => {
     const r = rig({ mcp: true, basePath: "", publicBasePath: "/restact" });
-    // A binary non-image output makes invoke_verb answer an embedded resource, the one MCP reference carrier.
+    // A binary non-image output makes call_action answer an embedded resource, the one MCP reference carrier.
     await put(r, "a:v", { src: "S", query: "produces=application%2Fx-thing" });
     r.stub.handler = () => outOk(new Uint8Array([0xff, 0xfe, 0x89, 0x00]));
     const reads: [string, string][] = [
@@ -271,7 +340,7 @@ describe("the core emits no other URI reference", () => {
       ["list_verbs", {}],
       ["get_object", { path: "/a" }],
       ["get_object", { path: "/nope" }],
-      ["invoke_verb", { route: "a:v" }],
+      ["call_action", { route: "a:v" }],
     ] as [string, Record<string, string>][]) {
       const out = await mcp(r, name, args);
       assert.ok(out.result, `${name} answered a result`);
@@ -298,7 +367,7 @@ describe("the core emits no other URI reference", () => {
 });
 
 describe("MCP resource uri is an emitted reference and carries the public base", () => {
-  it("invoke_verb with a binary non-image output names the public base", async () => {
+  it("call_action with a binary non-image output names the public base", async () => {
     const r = rig({ mcp: true, basePath: "", publicBasePath: "/restact" });
     await put(r, "a:v", { query: "produces=application%2Fx-thing" });
     let ran = 0;
@@ -306,7 +375,7 @@ describe("MCP resource uri is an emitted reference and carries the public base",
       ran++;
       return outOk(new Uint8Array([0xff, 0xfe, 0x89, 0x00]));
     };
-    const out = await mcp(r, "invoke_verb", { route: "a:v" });
+    const out = await mcp(r, "call_action", { route: "a:v" });
     assert.equal(ran, 1, "the verb ran");
     const item = out.result?.content[0];
     assert.ok(item?.resource, "a binary non-image output is an embedded resource");
@@ -367,14 +436,14 @@ function binRig(over: Parameters<typeof rig>[0] = {}) {
 async function binaryUri(r: Rig, headers: Record<string, string> = {}, url = UP) {
   await put(r, "a:v", BIN);
   r.stub.handler = () => outOk(new Uint8Array([0xff, 0xfe, 0x89, 0x00]));
-  const out = await mcpAt(r, url, "invoke_verb", { route: "a:v" }, headers);
+  const out = await mcpAt(r, url, "call_action", { route: "a:v" }, headers);
   const item = out.result?.content[0];
   assert.ok(item?.resource, "a binary non-image output is an embedded resource");
   return item.resource.uri;
 }
 
 describe("publicOrigin names the origin of an emitted uri", () => {
-  it("invoke_verb: the public origin and base, not the upstream authority", async () => {
+  it("call_action: the public origin and base, not the upstream authority", async () => {
     const uri = await binaryUri(binRig({ publicOrigin: PUB }));
     assert.equal(uri, `${PUB}/restact/act/a:v`);
     assert.doesNotMatch(uri, /upstream|3000/);
@@ -391,7 +460,7 @@ describe("publicOrigin names the origin of an emitted uri", () => {
     );
     const r = binRig({ runner, httpVerbs: {}, publicOrigin: PUB });
     await putRaw(r, "a/b:h", { declarations: { kind: "action", httpVerb: HTTP_BIN } });
-    const out = await mcpAt(r, UP, "invoke_verb", { route: "a/b:h" });
+    const out = await mcpAt(r, UP, "call_action", { route: "a/b:h" });
     const item = out.result?.content.find((c) => c.resource);
     assert.ok(item?.resource, "the HTTP verb's binary body is an embedded resource");
     assert.equal(item.resource.uri, `${PUB}/restact/act/a/b:h`);

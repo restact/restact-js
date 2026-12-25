@@ -181,6 +181,43 @@ way two uploaded invocations of a tree could run at once. A child on a second dr
 child below a native frame are not ended early ([#646](https://github.com/restact/restact-js/issues/646)); rule 3 holds
 there through the native frame's held answer (ADR 0040 section 7) and the third rule below.
 
+Amendment, 2026-12-24 (#843, part of #314 W8): the gate is open. `GATE_OPEN` is removed. The driver reports
+`preempts: true`, with no `preemptsReason`, when the host states containment and the frozen-clock probe passes. Where
+the clock advances it still reports `preempts: false` with the reason. Nathan Byrd made all the runs below on a Workers
+Paid account with wrangler 4.172.1 ([#318](https://github.com/restact/restact-js/issues/318)).
+
+- **2026-12-23, from main dca14b26.** 54 requests. G1 (22 of 29 on attempt 1) and G2 failed; G3 to G5 passed. All 14
+  recorded failures were the front's run call to the executor being rejected after 11 to 16 ms, with no record of a
+  child end. The admits before them took 1,251 to 2,868 ms.
+- **Fix.** [#853](https://github.com/restact/restact-js/pull/853) makes the executor's bundle check decode into a
+  preallocated array. Memory pressure in the executor's 128 MB isolate is the suspected cause of
+  [#621](https://github.com/restact/restact-js/issues/621). It is not proven: no error named memory, and the fix also cut CPU use.
+- **2026-12-24, from main 4e4be908 (with the fix).** No run call was rejected. G1 failed on one check, 28 of 29 on
+  attempt 1: the first call after the deploy, cause `admit-rpc-failed` after 285 ms, answered `unavailable` with nothing
+  run. Attempt 2 passed. G2 to G5 passed. The error text was not captured and the cause is unknown.
+  [#862](https://github.com/restact/restact-js/pull/862) then made the kit note that error.
+- **Ruling.** The kit asks for the cause of a pass on attempt 2 before the gate opens. On 2026-12-24 Nathan Byrd accepted that
+  first call as an exception, with its cause unknown. It is tracked in [#923](https://github.com/restact/restact-js/issues/923).
+- **2026-12-24, kit from 467fc265.** 45 requests. G1 to G5 all passed on attempt 1.
+- **2026-12-24, kit from main 58153db0.** 45 requests. G1 to G5 all passed on attempt 1. In this run and the one before
+  it, 64 of 64 driver calls were answered and none was rejected.
+- [#622](https://github.com/restact/restact-js/issues/622), the 503 while deploying a chain, did not recur in any of these four runs.
+- **Measured.** Slow admits took 295 to 657 ms and 221 to 655 ms in the last two runs. M10's cold first calls took 386
+  to 601 ms and 230 to 856 ms in the same two runs.
+- **Hosted fuel rate.** Each run gives a rate from two wall timings: 2e8 fuel divided by their difference, so admission
+  and placement noise are in it. The four runs, in order, gave about 1.94e8, 1.25e8, 0.25e8 and 1.36e8 per second,
+  against about 1.15e8 on 2026-12-14. One is below the 1e8 clamp. No cause is given here, and the clamp is unchanged.
+- Executor memory is followed up in [#854](https://github.com/restact/restact-js/issues/854).
+
+The bound on hostile code is unchanged and weak: up to about twice the limit plus 2.3 s (section 14).
+
+The driver also refuses to be built outside a request, with a `TypeError`. On workerd both clocks stand still while a
+script loads, on self-hosted workerd and `wrangler dev` too (measured on workerd 1.20261029.1, where both read 0), so a
+probe there passes where nothing ends a loop, and its cached answer would hold for the whole isolate. The driver takes
+either of two signals as "outside a request": the platform refuses to generate random values, or `Date.now()` reads 0.
+A refusal caches nothing, so a build in a handler afterwards probes afresh. Once a build in a request has cached the answer, later builds in that isolate use it and are not refused. No hosted run has used this check; the hosted kit
+builds its drivers in a handler.
+
 ## Context
 
 ADR 0023 section 6 left the Dynamic Workers driver to a spike (#16) and gave question 1: what the driver reports if the
@@ -318,8 +355,8 @@ Three rules hold for each tree token, so that a frame never runs beside a frame 
 - A nested frame's outcome is delivered to its caller only once its own compose imports have returned, so the caller
   stays suspended while anything the frame started could still run. A frame that opens a tree answers at once. No timer
   bounds the hold, because a release before the import returns could resume the composer beside a descendant the front
-  cannot see. A store call in flight for an orphaned import is bounded only by the store's own timeouts
-  ([#657](https://github.com/restact/restact-js/issues/657)).
+  cannot see. A store call in flight for an orphaned import ends with the request, whose end aborts its signal
+  (ADR 0022, amendment 2026-12-15).
 
 Object writes a child holds for the commit are dropped when its parent's frame ends; writes that committed at their
 call stay (ADR 0023 section 5).
@@ -523,7 +560,7 @@ abort signal (#336).
 
 At construction the front refuses without exactly one of `externallyContained` or `uncontained` (ADR 0023 ruling 22),
 without `budget` (or the named `budget: false`), and for any option out of range, and it reports `preempts: true` only
-if the probe of section 11 found a clock that stood still and the gate is open. The front cannot check the executor's
+if the probe of section 11 found a clock that stood still. It refuses to be built outside a request (amendment 2026-12-24). The front cannot check the executor's
 `env` or its bundles at construction, because both live in another script and reading them is I/O. So the executor
 refuses, and the front reports:
 
@@ -576,6 +613,12 @@ each evicted isolate strands about one call's limit plus 3 s plus one lease unit
 busy all day can spend S x 86,400 child-seconds. This is breaking for a host with `budget: { childSecondsPerDay }`, which
 now needs `namespace`. Slices: W7c is done, and section 10's breaker is built.
 
+Amendment, 2026-12-15 (diagnostics only; no limit, budget, backoff or classification changes): `createWorkerdDriver` takes an optional `diagnostics` function that only the hosted test kit sets. The option and its exported types are experimental: the record's shape may change in any release. The function receives one record for each call that opens a frame or that the budget refuses first, made of fixed words and numbers: the cause the call ended on (the three 503 causes of #622, `all-backing-off`, `budget-spent` and `budget-unreachable`, apart from each other and from an executor's own refusals), the CPU limit sent, the front's times, and, when the front sets it, the executor's wall time for the child and its scrubbed end category (#621). The front asks the executor with `diagnose: true` in the run options; the executor classifies the rejection it used to drop and sends no text. Nothing in the record reaches a caller, and without the option the executor's run answers are unchanged. A queued admit refused by a full queue or an aborted wait now always carries `reason` `queue-full` or `aborted`, which a front that does not know the field ignores.
+
+Amendment, 2026-12-23 (diagnostics and memory use only; no limit, budget, backoff, retry or answer changes): the record gains `rejection`, set only for the cause `run-rejected`, that is when the front's run call to the executor itself rejects and the executor reports nothing. It holds a fixed category (`memory-limit`, `cpu-limit`, `code-updated`, `overloaded`, `wall-time`, `connection-lost`, `reset`, `exception` or `other`, the first that the error's message or its `overloaded` or `durableObjectReset` flag matches), one fixed sentence per category, which says what the error names and claims no cause, the language's own error name, the platform's `remote`, `retryable`, `overloaded` and `durableObjectReset` flags when they are booleans, and the message's length, never its text. It is separate from `end`, which is why a child's run rejected as the executor reported it. Without the option the error is not read.
+
+The executor's check of a child bundle decodes each core into a preallocated array with an index loop, not through a list of its characters. Measured in Node with the shipped `js`, `wr` and `cc` bundles, not inside workerd. On Node 22.23.4, over 9 runs of each on one machine, the whole check took a median 1.1 s of CPU (0.96 to 2.8 s) decoding through a list and 0.17 s (0.14 to 0.31 s) with the loop. With no heap limit set, the V8 heap peaked near 190 MB with the list. The smallest old-generation limit at which the check passed was 104 to 112 MB with the list on Node 22.23.4 and 24.24.0 (96 MB on 24.22.2), and 40 MB or less with the loop. A Durable Object isolate is limited to 128 MB: the list decode came close to that and was not shown to exceed it. That memory resets caused the rejected runs of the hosted run of 2026-12-23 is suspected and unconfirmed ([#621](https://github.com/restact/restact-js/issues/621)).
+
 ### 10. Spend guards
 
 - `cpuMs` on every child call; `requestTimeoutMs` stays the host's ceiling.
@@ -604,7 +647,7 @@ now needs `namespace`. Slices: W7c is done, and section 10's breaker is built.
 section 1). Untrusted verbs and, by ruling 8, composition follow once the hosted contract job passes depth 8, provided
 spec question S2 is accepted (restact/restact#221). If it is refused, a fact `boundsGuest` (proposed name) is added to
 ADR 0019 with its own amendment, the driver ships under it without composition, and `preempts` stays `false`. The flip to
-`preempts: true` is in W8, and not before.
+`preempts: true` is in W8, and not before. The gate is open since 2026-12-24 (amendment 2026-12-24).
 
 **Probe (ruling 28).** The driver reports `preempts: true` only when the host states containment (`externallyContained` or
 `uncontained`) and a frozen-clock probe at construction passes: about 5 ms of synchronous counted work in the front, and
@@ -807,14 +850,14 @@ polled, the upper end that it is adversarial.
 
 ## Remaining unknowns and M22 results
 
-| Unknown                                               | Matters for                             | How to settle it                                                    |
-| ----------------------------------------------------- | --------------------------------------- | ------------------------------------------------------------------- |
-| Whether `abortIsolate()` re-creation bills a creation | L1 as a default or host option          | Resolved by the read-back: apparently not (tally, not proof)        |
-| Hosted fuel rate against the 1e8 per second clamp     | Wasm verbs ending `429` before the wall | Resolved: about 1.15e8 per second, measured 2026-12-14 (#360)       |
-| M18's read-back                                       | Every cost figure                       | Resolved: confirmed, see Cost                                       |
-| Whether overrun CPU is billed                         | The overrun rows of the cost table      | Resolved: billed, 8.40 s for four spins, measured 2026-12-15 (#360) |
-| An executor reset with children in flight             | The promise 4 corner, accepted (#320)   | Cloudflare: whether a reset cancels a child past its limit          |
-| The overrun's maximum                                 | Promise 2's second part                 | Largest seen 2.27 s (2026-12-15, #360); Cloudflare sets the bound   |
+| Unknown                                               | Matters for                             | How to settle it                                                                                         |
+| ----------------------------------------------------- | --------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| Whether `abortIsolate()` re-creation bills a creation | L1 as a default or host option          | Resolved by the read-back: apparently not (tally, not proof)                                             |
+| Hosted fuel rate against the 1e8 per second clamp     | Wasm verbs ending `429` before the wall | About 1.15e8 per second on 2026-12-14 (#360); 0.25e8 to 1.94e8 in four later runs (amendment 2026-12-24) |
+| M18's read-back                                       | Every cost figure                       | Resolved: confirmed, see Cost                                                                            |
+| Whether overrun CPU is billed                         | The overrun rows of the cost table      | Resolved: billed, 8.40 s for four spins, measured 2026-12-15 (#360)                                      |
+| An executor reset with children in flight             | The promise 4 corner, accepted (#320)   | Cloudflare: whether a reset cancels a child past its limit                                               |
+| The overrun's maximum                                 | Promise 2's second part                 | Largest seen 2.27 s (2026-12-15, #360); Cloudflare sets the bound                                        |
 
 M22 ran on 2026-11-29 under batch 2's guards (#16), with the executor as its own script holding only `LOADER` and
 bound from the front by `script_name` (M22e: the shape works, and the executor's env keys were exactly `LOADER`):
@@ -872,7 +915,8 @@ guards; no `node:` imports outside `src/node/`; no new dependency. Tracked in #3
 - W8: the hosted contract job (#318), a one-time run by ruling of 2026-12-13. Run on 2026-12-14: G1, G2 and G3 failed, G4
   and G5 passed, and the gate stays closed (amendment 2026-12-15). The flip to `preempts: true` waits for the fix of
   [#621](https://github.com/restact/restact-js/issues/621) and a second hosted run that passes, which needs Nathan's approval. S2 is accepted
-  ([restact/restact#247](https://github.com/restact/restact/pull/247)).
+  ([restact/restact#247](https://github.com/restact/restact/pull/247)). Amended 2026-12-24: later hosted runs passed and the
+  flip is made ([#843](https://github.com/restact/restact-js/issues/843), amendment 2026-12-24).
 - W9: runner README driver row, Cloudflare quickstart, cost section, refusal texts and CHANGELOG (docs-keeper).
 
 ## Issues
@@ -889,7 +933,8 @@ guards; no `node:` imports outside `src/node/`; no new dependency. Tracked in #3
 
 ## Consequences
 
-- Hosted Cloudflare gets an untrusted-verb path once a hosted run is green (the run of 2026-12-14 was not). Until then it needs `trustedVerbs: true`.
+- Hosted Cloudflare gets an untrusted-verb path once a hosted run is green (the run of 2026-12-14 was not). Until then it needs `trustedVerbs: true`. Amended
+  2026-12-24: the gate is open, and hosted Cloudflare takes untrusted verbs without `trustedVerbs` (amendment 2026-12-24).
 - Promise 2 is kept in two parts there. The adversarial bound is weak: up to about twice the limit plus 2.3 s, and only a
   Cloudflare change narrows it. The docs state that bound.
 - A host deploys two scripts and binds the executor by `script_name`. The package grows by about 1.7 MB (the JSPI glue plus a
@@ -898,8 +943,12 @@ guards; no `node:` imports outside `src/node/`; no new dependency. Tracked in #3
   unpacked for the js bundle until W9 drops `gen/js_runner_jspi/` from the package; the wr bundle is about 2.5 MB
   and the cc bundle about 9.2 MB as base64 (W3c). All three are estimated near 4 MB compressed, under 10 MB; The hosted run measured
   the executor script at 13,486.66 KiB, 3,550.37 KiB gzip, and the platform accepted it (2026-12-14, #360). No new npm
-  dependency; jco 1.41.0 is already pinned. The entry has no module-level `cloudflare:` import, and the Node smoke
+  dependency; jco is already pinned. The entry has no module-level `cloudflare:` import, and the Node smoke
   imports every entry (ADR 0023 slice 11).
+- Amended 2026-12-24, for #334 (Nathan Byrd): `gen/js_runner_jspi/` and `gen/wasm_runner_jspi/` stay in the package, because the
+  in-process driver loads their glue, without the second copy of the core modules ([ADR 0003](0003-drivers-and-bounds.md),
+  Amendment, 2026-12-24). The js and wr bundles key the shared ones by their one name, such as `gen/js_runner.core.wasm`, and
+  each bundle still embeds its cores as base64 in one file.
 - Self-hosted `workerd` has no untrusted path until #319 lands.
 - The unit prices are list price by reading. The creation, request and idle-tail assumptions are checked by the read-back
   in Cost; the overrun CPU billing was measured on 2026-12-15 (billed, #360).

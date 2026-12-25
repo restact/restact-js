@@ -4,7 +4,7 @@
 
 Status: Accepted, 2026-11-10. Amended 2026-11-23, for #246 (the `act` claim). Amended 2026-11-30 by ADR 0028: the `identity`
 imports read the frame's own frozen view, derived from the frozen copy. Amended 2026-12-15, for #679: the host is told
-why a provider's answer was refused.
+why a provider's answer was refused. Amended 2026-12-24, for #897: a new verb's `execute` rule is its owner's alone.
 
 ## Context
 
@@ -80,6 +80,9 @@ Checks before authentication:
   change state. A configured server is one of those whenever an action's `execute` policy admits `public`,
   the born policy on a server without `verb-private-default` (§deployment "Born policy"), and the core cannot
   rule that out ahead of a request. Everywhere else, running the check meets the SHOULD.
+  Amended 2026-12-24 (#897): the core advertises `verb-private-default`, so an action admits `public` only once its
+  owner says so (ADR 0009, amendment of 2026-12-24). Any owner may, so the core still cannot rule it out ahead of a
+  request, and the check still runs for every provider.
 
 The anonymous principal:
 

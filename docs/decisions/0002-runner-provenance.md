@@ -46,13 +46,15 @@ The bytes are checked twice:
   test and pack, first refuses a vendored wasm that fails its pin, then rebuilds `gen/` when the component hash, the
   glue hash, a core module's hash or the jco version differs (a hand-edited glue among them) or a listed file is
   missing, or when the `generator` digest (SHA-256 of `scripts/transpile.ts` and `scripts/pair.ts`, where the jco flags
-  live) differs. The Dynamic Workers child bundle (`gen/workerd/js-child.js`, [ADR
+  live, and since 2026-12-24 of `src/coreNames.ts`, which names the shared core modules) differs. The Dynamic Workers child bundle (`gen/workerd/js-child.js`, [ADR
   0026](0026-dynamic-workers-executor.md)) has its own entries, `jsChild` and `childBuild`, and so do the wr and cc
   bundles (`wrChild`, `ccChild`; `childBuild` is taken over every digest present). The wr kind runs a second JSPI build
   of the pinned `wasm_runner`, `gen/wasm_runner_jspi/`, made by `transpile.ts` from the same pinned bytes, with entries
   `wasmRunnerJspi` and `wasmRunnerJspiGlue`; the cc kind reuses the sync compiler glue (`wasmCompiler`,
   `wasmCompilerGlue`). `ensure-gen` regenerates the three child bundles on their own with `transpile.ts --child`, which
-  leaves the jco part of `gen/` as it is and refuses to run if that part is missing or stale. The expected hashes
+  leaves the jco part of `gen/` as it is and refuses to run if that part is missing or stale. A JSPI build has no core
+  modules of its own in `gen/`: `transpile.ts` checks that jco's copies equal the synchronous build's and drops them, and a
+  `gen/` that still has one is stale ([ADR 0003](0003-drivers-and-bounds.md), Amendment, 2026-12-24). The expected hashes
   therefore ship with the glue and never come through the byte source; `bytes(name)` serves `.wasm` files only.
 - At load, in one of two forms. With bytes (`{bytes(name)}`, by default fetched next to the module through
   `import.meta.url`), each core module is hashed with `crypto.subtle` and compared with `gen/integrity.js`
@@ -128,7 +130,11 @@ Revisit when:
 
 ## JCO_DEBUG
 
-jco's glue, the js runner's and the wasm compiler's each, reads `globalThis?.process?.env?.JCO_DEBUG` and, when it is
-set, logs through `console.debug`, which bypasses the caps `onLog` applies to line length and count. We leave the
-generated glue as it is. `JCO_DEBUG` must stay unset in production. Deno embedders need `--allow-env=JCO_DEBUG`, or
-the reads prompt or throw. The entry test allowlists these two reads of a Node global and fails on any other.
+The glue of jco 1.41.0, the version before 1.44.0 here, read `globalThis?.process?.env?.JCO_DEBUG` on every call and,
+when it was set, logged through `console.debug`, past the caps `onLog` applies to line length and count. Deno embedders
+needed `--allow-env=JCO_DEBUG`.
+
+Amended 2026-12-23 ([#799](https://github.com/restact/restact-js/issues/799)): the glue jco 1.44.0 generates has neither
+the read nor the logging, so the variable does nothing and Deno needs no access to the environment. The glue's one read
+of a Node global is `globalThis.process?.versions?.node`, behind the `nodejsCompat` flag that `--no-nodejs-compat`
+turns off. The entry test allows that read and fails on any other.

@@ -15,6 +15,7 @@ export const FIXTURES: Record<string, string | null> = {
   objects: "objects",
   bytes: "bytes",
   "subject-writer": "subject-writer",
+  "byte-writer": "byte-writer",
   identity: "identity-reader",
   sockets: "sockets",
   http: "http",

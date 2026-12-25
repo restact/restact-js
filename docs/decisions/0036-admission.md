@@ -48,6 +48,13 @@ Amendment, 2026-12-15): a late grandchild no longer runs past the key's share. T
 the same token when it settles and refuses a nested job composed after that, so the Consequences line for the window is
 removed. The rulings of this record are unchanged.
 
+Amended 2026-12-22, for [#247](https://github.com/restact/restact-js/issues/247), with ADR 0024 slice 7: the Consequences
+line on the process executor states that it takes `tree` and `maxRunningPerKey`. The rulings are unchanged.
+
+Amended 2026-12-24, for [#911](https://github.com/restact/restact-js/issues/911): the `MCP-Protocol-Version` `400` in step 1
+of section 16 now follows the body read, since its JSON-RPC answer carries the request's id. A request with an
+unsupported revision is therefore authenticated and admitted first ([ADR 0017](0017-mcp-facet.md) section 3).
+
 ## Context
 
 #248 asks for global and per-tenant limits on retained bytes and outstanding work, reserved before a large buffer is
@@ -630,8 +637,8 @@ code and the detail; and `core.invoke`, which answers `{ ok: false, status, code
     2026-12-13, [#586](https://github.com/restact/restact-js/issues/586)). The pool's last free executor goes to a
     queued child of a tree that holds one before any root, so one key's composing trees can keep it from other keys'
     roots until those trees end (ruling 35).
-  - The process executor (ADR 0024) does not take `tree` or `maxRunningPerKey` until its slice 7, so the share is
-    not there yet.
+  - The process executor (ADR 0024) takes `tree` on its four calls and `maxRunningPerKey` on `createProcessPool`, and
+    passes both to the shared scheduler, so the share holds there too. `createProcessPool` is not exported yet.
 - `maxBytes` defaults to the runner's `maxQueuedBytes` default, 256 MiB. The two count different bytes, those of
   admitted calls and those of queued jobs, and both hold.
 - Three answers share `429` `quota`: admission's root refusal carries `Retry-After` and "nothing ran", while ADR 0033's
@@ -710,3 +717,8 @@ Each slice writes its failing tests first.
    with tests that a delivery's read charges its sender's key from before step 1, that its run charges the owner's
    webhook account key from after step 6 and before the claim, that a refusal there holds no claim and charges no
    account, and that a forged delivery charges no owner.
+
+## Amendment, 2026-12-23 (#826)
+
+A call's slot is held while its result is judged by a site check, which may take up to `siteCheckTimeMs` past the verb's
+limit ([ADR 0049 section 6](0049-site-checks.md#6-time)).

@@ -41,7 +41,8 @@ export function callFrameFor(
 
 // A raw log line, cut as the thread path cuts it so that a line as long as a component's memory still fits a frame.
 export function logFrameFor(e: LogEntry): Uint8Array | undefined {
-  const f = encodeLog({ stream: e.stream, level: e.level, line: cutRaw(e.line).line });
+  const level = Object.hasOwn(e, "level") ? e.level : undefined;
+  const f = encodeLog({ stream: e.stream, level, line: cutRaw(e.line).line });
   return f.ok ? f.bytes : undefined;
 }
 

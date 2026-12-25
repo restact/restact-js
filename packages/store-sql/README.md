@@ -239,9 +239,9 @@ The [runner README](../runner/README.md#any-runtime) shows the in-process runner
   The in-process runner used here can’t interrupt a script on Workers. The platform’s CPU
   limit can end the request without a `504`. For WebAssembly, `wall_ms` caps fuel during
   execution, but the platform limit still governs compilation and escaped code.
-- User uploads on hosted Workers are [planned through Dynamic Workers](../runner/README.md#untrusted-verbs-on-workerd).
-  That driver still reports `preempts: false`. Keep [`trustedVerbs: true`](../core/README.md#trusted-verbs)
-  and restrict who can write verbs until you have a runner that can stop untrusted code.
+- For user uploads on hosted Workers, use the [Dynamic Workers driver](../runner/README.md#hosted-cloudflare) as the
+  runner. It needs no [`trustedVerbs`](../core/README.md#trusted-verbs) there. With the in-process runner above, keep
+  `trustedVerbs: true` and restrict who can write verbs.
 - Pass the binding itself, not a `withSession()` session: a session may read from a replica, which breaks
   `consistency: "conditional"`.
 - Before this Worker moves to a `@restact/runner` with a new pin, list the pin from the writable deployment; see the
@@ -345,19 +345,22 @@ or the driver's `lostRace` for a failed conditional write, decides it. A driver 
 ## Object binding
 
 Each object or verb operation normally runs as one autocommit statement. For a conditional
-write, the number of rows changed tells the store whether it won. The exception is
-`verbs.putBound` on SQLite and D1, which runs two statements in one atomic batch.
+write, the number of rows changed tells the store whether it won. The exceptions are
+`verbs.putBound` and `verbs.deleteBound` on SQLite and D1, which run two statements in one atomic batch.
 
 Under strict [object binding](../core/README.md#object-binding) the core needs four members that both stores provide
-(`verbs.putBound`, `verbs.anchors`, `verbs.anchored` and `objects.foreignBelow`), and no schema change of its own.
+(`verbs.putBound`, `verbs.anchors`, `verbs.anchored` and `objects.foreignBelow`), and no schema change of its own. They
+also provide the optional `verbs.deleteBound`.
 
 - `putBound` writes a verb and gives its anchor object a new version in one atomic step. On Postgres it is one
   statement, a data-modifying `WITH` that locks the anchor row at the decided version, writes the verb row, and bumps
   the anchor's version only if the verb write returned a row, so a pool needs no pinned client. On SQLite and D1 it is
   two statements sent through `Driver.batch` or `D1Like.batch`: the verb row is written only where the anchor still has
   the decided version, and the anchor is bumped only where the verb row now has the new version.
+- `deleteBound` removes an object, only at the version the core read, and every verb anchored there. On Postgres it is one
+  `WITH` that locks the object's row first, as `putBound` does. On SQLite and D1 it is two statements in one batch.
 - `Driver.batch` and `D1Like.batch` must run their statements atomically and isolated from other statements, or be
-  omitted. A driver or binding that omits `batch` on a two-statement dialect gets a store with no `putBound`, and
+  omitted. A driver or binding that omits `batch` on a two-statement dialect gets a store with no `putBound` or `deleteBound`, and
   `createCore` then refuses `strict` and names the opt-out `objectBinding: "implicit"`. `sqliteStore` supplies a
   `batch` that runs `BEGIN IMMEDIATE` on its connection, so it needs a synchronous connection; `d1Store` passes
   `D1Like.batch` through when the binding has one (D1 runs a batch atomically).
@@ -401,7 +404,8 @@ with `durable: true`. It keeps its entries in two tables that share the store's 
 
 - `<prefix>ledger`, keyed by (`ns`, `kind`, `scope`), holds one row per claim or done entry: `owner`, `holder`,
   `state`, `fingerprint`, `lease_until`, `retain_until`, `bytes`, and for a stored result `status`, `headers` (JSON
-  text) and `body` (a blob column). An index on (`ns`, `owner`, `retain_until`) serves the owner caps.
+  text) and `body` (a blob column). An index on (`ns`, `owner`, `retain_until`) serves the owner caps, and
+  one on (`ns`, `kind`, `retain_until`) the total caps.
 - `<prefix>ledger_charge`, keyed by (`ns`, `owner`, `win`), holds the count of `charge`.
 
 The tables came with schema 2, and `schema()` raises the number to 2 once they exist. A host on Postgres or D1 runs
@@ -425,10 +429,25 @@ more than one instance gives every instance the same database.
   `ledger.sweep(now, limit)` on a schedule too, and on a Cloudflare Worker a Cron Trigger is the only way to be sure it
   runs, because nothing keeps the core's sweep alive after the response. The sweep also deletes
   `ledger_charge` windows that have three newer windows of the same owner; `charge` refuses a window at two, and the
-  extra one covers a Postgres charge whose snapshot predates the window that closed it. Each `claim`
-  reads every row of its namespace, dead ones too, so a table that is never swept slows every claim as it grows. An
-  index on (`ns`, `retain_until`) would remove the dead-row reads but not the live-row reads that the total caps need
-  (#373).
+  extra one covers a Postgres charge whose snapshot predates the window that closed it. For the total
+  caps each `claim`, and each `accept` that stores a result, reads the rows of its kind through the index
+  `<prefix>ledger_retain` on (`ns`, `kind`, `retain_until`). SQLite then reads no expired row, so rows that wait for a
+  sweep do not slow a claim. Postgres skips them when it uses the index and can still scan the whole table when
+  many of its rows are live. The live rows of the kind are read either way. The table gives the median time of an
+  `idempotency` claim that reserves no bytes, before and after the index (24 claims each, one machine, Postgres 17 after `VACUUM ANALYZE`):
+
+  | Live rows | Expired rows | SQLite, no `ANALYZE` | SQLite after `ANALYZE` | Postgres     |
+  | --------- | ------------ | -------------------- | ---------------------- | ------------ |
+  | 1,000     | 0            | 0.28 → 0.21 ms       | 0.18 → 0.22 ms         | 3.2 → 3.4 ms |
+  | 1,000     | 100,000      | 147 → 0.25 ms        | 23 → 0.26 ms           | 10 → 3.7 ms  |
+  | 60,000    | 0            | 86 → 21 ms           | 16 → 21 ms             | 29 → 30 ms   |
+  | 60,000    | 100,000      | 241 → 21 ms          | 40 → 21 ms             | 61 → 37 ms   |
+
+  The index adds one entry to a claim and moves one on an `accept`; D1 bills each as one more row written.
+- The index is part of `schema()` and raises no schema number. Tables installed before it existed keep working without
+  it, only slower; `sqliteStore` adds it when it is constructed, and a host on Postgres or D1 runs the exported schema
+  again. On a large Postgres table, build it with `CREATE INDEX CONCURRENTLY` first, as under
+  [Per-owner usage](#per-owner-usage).
 - A result stored through `accept` that is larger than the claim's `reserveBytes` can exceed the owner's byte cap.
 - On D1 a row is limited to 2,000,000 bytes (see above). The D1 store's `ledger.maxResultBytes` is 1,868,928, which
   leaves 131,072 bytes for the row's other columns (the core counts the headers in the result, as JSON), so
@@ -514,7 +533,7 @@ concurrent build leaves an invalid index that `IF NOT EXISTS` skips and the plan
 
 The object and verb stores declare `atomicConditional: true`, and the object store declares
 `consistency: "conditional"`. All three declare `sync: true` over a synchronous driver. One statement per write
-(two for `putBound` on SQLite and D1) rules out `atomic-invocation`. See [ADR 0016](../../docs/decisions/0016-sql-store.md).
+(two for `putBound` and `deleteBound` on SQLite and D1) rules out `atomic-invocation`. See [ADR 0016](../../docs/decisions/0016-sql-store.md).
 
 ## Key lengths
 

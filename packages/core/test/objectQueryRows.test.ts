@@ -237,7 +237,7 @@ describe("a withheld object grant (ADR 0031 section 7)", () => {
       it(`${h.name}, ${name}: a page with no rows and no cursor, and no store read`, async () => {
         const r = await mk(h);
         await seed(r.inner, "/g/a", { owner: "alice", policy: PUB, members: { n: 1 } });
-        const d = await deploy(r, "g:d", { as: "alice", kind, query: "object=deny" });
+        const d = await deploy(r, "g:d", { as: "alice", kind, query: "exec=public&object=deny" });
         assert.equal(d.status, 201, await d.clone().text());
         r.use(async (o) => ask(o, { prefix: "g/" }));
         r.spy.calls.length = 0;
@@ -250,7 +250,7 @@ describe("a withheld object grant (ADR 0031 section 7)", () => {
         assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
         assert.ok(!r.spy.calls.includes("scan"), "no scan");
         // premise: the same query without the withheld grant sees the object
-        const ok = await deploy(r, "g:ok", { as: "alice", kind, query: "" });
+        const ok = await deploy(r, "g:ok", { as: "alice", kind, query: "exec=public" });
         assert.equal(ok.status, 201, await ok.clone().text());
         const open = await r.call(kind === "action" ? "POST" : "GET", "/g:ok", {
           as: "bob",

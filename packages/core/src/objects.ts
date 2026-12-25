@@ -1,13 +1,22 @@
 import { anchoredForm, anchorOf, type BindingConfig } from "./binding.ts";
 import { bodyTimeout, type Deadline, requestTimeout } from "./deadline.ts";
+import { carriesRunsAs } from "./frame.ts";
 import { type etagMaker, parseObject } from "./json.ts";
 import type { NativeRegistry } from "./native.ts";
-import { checkedHeaders } from "./path.ts";
+import { checkedHeaders, logSafe, routeKey } from "./path.ts";
 import { admits, parseStored, parseVerbStored, parseWritten, type Rules } from "./policy.ts";
-import { problem } from "./problem.ts";
+import { badParam, problem } from "./problem.ts";
 import type { Props } from "./props.ts";
 import { type Dim, type Quota, quotaProblem, usageOf } from "./quota.ts";
-import { mintVersion, OWNER_ONLY, ownerOnlyOrNarrower, type Secrets } from "./secrets.ts";
+import {
+  mintVersion,
+  OWNER_ONLY,
+  ownerOnlyOrNarrower,
+  PUT_VALUE_DETAIL,
+  type Secrets,
+} from "./secrets.ts";
+import { judgeObject, type SiteRegistry } from "./siteChecks.ts";
+import { CASCADE_REFUSED, CASCADE_RUNS_AS } from "./texts.ts";
 import type {
   Access,
   Json,
@@ -46,6 +55,9 @@ export type ObjectsCtx = {
   writeScope: WriteScope | undefined;
   // ADR 0040: the host's native verbs, frozen at construction; absent when none were registered.
   native?: NativeRegistry;
+  // Present when the host registered at least one site check (ADR 0049).
+  site?: SiteRegistry;
+  siteCheckTimeMs: number;
 };
 
 export const FAIL = Symbol("store failure");
@@ -122,11 +134,34 @@ function allowFor(ctx: ObjectsCtx): string {
 
 export const methodNotAllowed = (allow: string) => problem(405, "method-not-allowed", { allow });
 
+// `_cascade` on an object, verb or verb property path (Objects draft, "Object Binding"): true when the DELETE of an object
+// asks that no verb go with it. Decided from the request alone. Dropping the name anywhere else would ignore a guard the
+// client relies on, so it is refused there; OPTIONS reads no query.
+export function asksNoCascade(
+  method: string,
+  url: URL,
+  onObject: boolean,
+  writable: boolean,
+): boolean | Response {
+  const sent = url.searchParams.getAll("_cascade");
+  if (sent.length === 0 || method === "OPTIONS") return false;
+  const refuse = (detail: string) => badParam("_cascade", detail);
+  // The token is advertised with a writable object store alone.
+  if (!writable) return refuse("unrecognized query parameter _cascade");
+  if (!onObject || method !== "DELETE")
+    return refuse("query parameter _cascade applies only to the DELETE of an object");
+  return (
+    sent.every((v) => v === "refuse") ||
+    refuse("query parameter _cascade takes only the value refuse")
+  );
+}
+
 export async function serveObject(
   ctx: ObjectsCtx,
   request: Request,
   principal: Principal,
   path: string,
+  noCascade = false,
 ): Promise<Response> {
   const m = request.method;
   if (m === "GET" || m === "HEAD") return get(ctx, request, principal, path);
@@ -139,7 +174,7 @@ export async function serveObject(
     // Decided from the path alone, before the body or any store call, so it is the same for every stored state.
     if (!inScope(ctx.writeScope, path))
       return problem(403, "forbidden", {}, { detail: SCOPE_DETAIL.outside });
-    if (m === "DELETE") return retrying(() => del(ctx, request, principal, path));
+    if (m === "DELETE") return retrying(() => del(ctx, request, principal, path, noCascade));
     const body = await readPut(ctx, request, ctx.maxBytes, !!ctx.secrets?.isMount(path));
     if (body instanceof Response) return body;
     // A shared name depends on configuration alone, so it is refused before any store call, readable or not.
@@ -269,7 +304,8 @@ async function anchoredVerbs(ctx: ObjectsCtx, path: string): Promise<VerbHeader[
   return undefined;
 }
 
-export const notFound = (ctx: ObjectsCtx) => problem(404, "not-found", PRIVATE(ctx));
+export const notFound = (ctx: ObjectsCtx, detail?: string) =>
+  problem(404, "not-found", PRIVATE(ctx), detail === undefined ? {} : { detail });
 
 export const tagsOf = (h: string | null) => (h === null ? null : h.split(",").map((s) => s.trim()));
 export const weak = (t: string) => t.replace(/^W\//, "");
@@ -403,6 +439,15 @@ async function get(ctx: ObjectsCtx, req: Request, p: Principal, path: string): P
   if (!d.canRead) return notFound(ctx);
   const rep = await represent(ctx, path, o, p, d.owner);
   if (rep === FAIL) return unavailable(ctx.dl);
+  // By the called path, as a verb route is. A covered read is serialized once, so what is judged is what is sent, and
+  // judged before any tag or precondition: a refusal is never a 304 or a 412.
+  const covered = ctx.site?.covering(path.slice(1), "get");
+  let body: Uint8Array<ArrayBuffer> | undefined;
+  if (covered) {
+    body = new TextEncoder().encode(JSON.stringify(rep.members));
+    const rejected = await judgeObject(ctx, covered, { path, caller: p, output: body });
+    if (rejected) return rejected;
+  }
   // The tag covers what this caller receives, so a member it cannot read never moves its tag.
   const etag = await tagOf(ctx, path, rep.members, o.owner, o.policy);
   if (etag === FAIL) return unavailable(ctx.dl);
@@ -412,7 +457,7 @@ async function get(ctx: ObjectsCtx, req: Request, p: Principal, path: string): P
   if (ifNoneMatchHits(req, etag, false)) {
     return new Response(null, { status: 304, headers: { etag, ...extra } });
   }
-  return new Response(JSON.stringify(rep.members), {
+  return new Response(body ?? JSON.stringify(rep.members), {
     headers: { "content-type": "application/json", etag, ...extra },
   });
 }
@@ -426,8 +471,9 @@ type PutBody =
       policy?: ObjectPolicy;
       removePolicy: boolean;
       owners: unknown[];
-      // A mount path's `value`: kept apart from the members, which are what the store holds.
+      // A mount path's secret, which only `seal` sets: kept apart from the members, which are what the store holds.
       value?: string;
+      ifVersion?: string;
     };
 
 export const essence = (t: string) => t.split(";", 1)[0]?.trim().toLowerCase() ?? "";
@@ -467,22 +513,32 @@ export async function readBytes(
   dl: Deadline,
   refuse?: (chunk: Uint8Array) => Response | undefined,
 ): Promise<Uint8Array | Response | null> {
-  const chunks: Uint8Array[] = [];
+  // One buffer, grown as bytes arrive and never past `cap`: what is held follows the bytes read, not the number of
+  // chunks, and a small body never reserves a large one. The reserve can be up to twice the bytes read, within `cap`
+  // (#828).
+  let buf = new Uint8Array(0);
   let size = 0;
   const reader = req.body?.getReader();
   const LOST = Symbol("deadline");
-  let onAbort: (() => void) | undefined;
-  const lost = new Promise<typeof LOST>((resolve) => {
-    onAbort = () => resolve(LOST);
-    if (dl.expired()) resolve(LOST);
-    else dl.signal.addEventListener("abort", onAbort, { once: true });
-  });
+  let late = dl.expired();
+  // Ends the read now pending. Each read has its own promise, so nothing collects on a long-lived one.
+  let wake: ((lost: typeof LOST) => void) | undefined;
+  const onAbort = () => {
+    late = true;
+    wake?.(LOST);
+  };
+  if (!late) dl.signal.addEventListener("abort", onAbort, { once: true });
   try {
     while (reader) {
-      const pending = reader.read();
-      // The losing read settles on its own; its outcome is dropped.
-      pending.catch(() => {});
-      const got = await Promise.race([pending, lost]);
+      const got = await new Promise<typeof LOST | Awaited<ReturnType<typeof reader.read>>>(
+        (resolve, reject) => {
+          wake = resolve;
+          // Both outcomes of a losing read are taken here, so its rejection is never unhandled.
+          reader.read().then(resolve, reject);
+          // Queued behind the read, so a read that has already settled is taken first.
+          if (late) Promise.resolve(LOST).then(resolve);
+        },
+      );
       if (got === LOST || dl.expired()) {
         // Never awaited, here or below: a stalled source may never answer a cancel.
         reader.cancel().catch(() => {});
@@ -495,24 +551,25 @@ export async function readBytes(
         reader.cancel().catch(() => {});
         return r;
       }
-      size += value.byteLength;
+      const end = size + value.byteLength;
       // Oversize is answered after authority and preconditions, so stop reading rather than hold it all.
-      if (size > cap) {
+      if (end > cap) {
         reader.cancel().catch(() => {});
         return null;
       }
-      chunks.push(value);
+      if (end > buf.length) {
+        const grown = new Uint8Array(Math.min(cap, Math.max(end, buf.length * 2)));
+        grown.set(buf.subarray(0, size));
+        buf = grown;
+      }
+      // Copied on arrival: the source may reuse the chunk's memory for the next one.
+      buf.set(value, size);
+      size = end;
     }
   } finally {
-    if (onAbort) dl.signal.removeEventListener("abort", onAbort);
+    dl.signal.removeEventListener("abort", onAbort);
   }
-  const out = new Uint8Array(size);
-  let at = 0;
-  for (const c of chunks) {
-    out.set(c, at);
-    at += c.byteLength;
-  }
-  return out;
+  return buf.length === size ? buf : buf.slice(0, size);
 }
 
 async function readPut(
@@ -537,12 +594,15 @@ async function readPut(
   }
   const obj = parseObject(text);
   if (!obj) return bad;
+  // Before the other members, so none of them can change the answer.
+  if (mount && Object.hasOwn(obj, "value")) {
+    return problem(400, "invalid-input", {}, { detail: PUT_VALUE_DETAIL });
+  }
   const members: Record<string, Json> = {};
   const owners: unknown[] = [];
   const removes: string[] = [];
   let policy: ObjectPolicy | undefined;
   let removePolicy = false;
-  let value: string | undefined;
   for (const [k, v] of Object.entries(obj)) {
     if (k === "$policy") {
       removePolicy = v === null;
@@ -556,11 +616,7 @@ async function readPut(
     } else if (k.startsWith("$") || k.startsWith("@")) return bad;
     else if (mount && k === "version")
       return bad; // mediation-owned, refused on every client write
-    else if (mount && k === "value") {
-      // A string only; null, and any other type, never reaches the backend.
-      if (typeof v !== "string") return bad;
-      value = v;
-    } else if (v === null) removes.push(k);
+    else if (v === null) removes.push(k);
     else
       Object.defineProperty(members, k, {
         value: v,
@@ -569,11 +625,8 @@ async function readPut(
         configurable: true,
       });
   }
-  if (mount) {
-    // A value write with a null member, or a policy removal beside no value, is refused before any store read.
-    if (value !== undefined && (removes.length > 0 || removePolicy)) return bad;
-    if (value === undefined && removePolicy) return problem(422, "invalid-input");
-  }
+  // A reference never loses its policy, so the removal is refused before any store read.
+  if (mount && removePolicy) return problem(422, "invalid-input");
   return {
     tooLarge: false,
     members,
@@ -581,7 +634,6 @@ async function readPut(
     ...(policy ? { policy } : {}),
     removePolicy,
     owners,
-    ...(value === undefined ? {} : { value }),
   };
 }
 
@@ -677,9 +729,13 @@ async function put(
   // One read of the stored members serves the precondition's tag, `final`, the size and the merge. A refused
   // precondition or a body over the cap is answered without it unless the tag needs it.
   let kept: Record<string, Json> = {};
+  let loaded = false;
   const load = async () => {
     const m = await membersAt(ctx, path, acc as Access);
-    if (m !== FAIL && m !== null) kept = m;
+    if (m !== FAIL && m !== null) {
+      kept = m;
+      loaded = true;
+    }
     return m;
   };
   const live = !asFree && !!acc;
@@ -696,10 +752,23 @@ async function put(
   if (preconditionFails(req, asFree ? null : tag, !asFree && !canRead)) {
     return problem(412, "precondition-failed");
   }
+  // `seal`'s condition: the reference's `version`, "0" where there is none. The compare-and-set below makes it
+  // atomic with the write. A caller who may write and may not read is refused without the comparison.
+  if (!body.tooLarge && body.ifVersion !== undefined) {
+    let current: unknown = "0";
+    if (!asFree) {
+      if (!canRead) return problem(412, "precondition-failed");
+      const m = await load();
+      if (m === FAIL) return unavailable(ctx.dl);
+      if (m === null) return null;
+      if (Object.hasOwn(kept, "version")) current = kept.version;
+    }
+    if (current !== body.ifVersion) return problem(412, "precondition-failed");
+  }
   if (body.tooLarge) return problem(413, "object-too-large");
   const mount = ctx.secrets?.isMount(path) === true;
-  // A refused non-reader runs the free path's checks below as the creator, in the free path's order, so no refusal
-  // tells an existing object from an absent one; it ends in not-found only where a create would succeed.
+  // A refused non-reader runs the free path's checks below as the creator, in the free path's order, and ends in
+  // not-found only where the free path would go on to the write.
   const phantom = asFree && !!acc;
   const absent = !acc || phantom;
   // A creating policy lets nobody but the owner in: a reference is never born more widely readable than its owner
@@ -707,7 +776,7 @@ async function put(
   if (mount && absent && body.policy && !ownerOnlyOrNarrower(body.policy)) {
     return problem(400, "invalid-input");
   }
-  if (live && !needTag) {
+  if (live && !loaded) {
     const m = await load();
     if (m === FAIL) return unavailable(ctx.dl);
     if (m === null) return null;
@@ -748,7 +817,8 @@ async function put(
   let shown = body.members;
   const written = parseStored(next.policy);
   // A refused non-reader runs it too, for the 503 a free path can give here; its result is discarded.
-  if (!policyOnly && written && admits(written.read, p, next.owner)) {
+  // `seal` answers with the version alone, so it needs neither.
+  if (!policyOnly && minted === undefined && written && admits(written.read, p, next.owner)) {
     const rep = await represent(ctx, path, { ...next, version: "" }, p, next.owner);
     if (rep === FAIL) return unavailable(ctx.dl);
     const t = await tagOf(ctx, path, rep.members, next.owner, next.policy);
@@ -796,8 +866,46 @@ async function put(
   if (minted !== undefined && previous !== undefined)
     await discard(ctx, { path, version: previous });
   if (policyOnly) return new Response(null, { status: 204 });
-  return new Response(JSON.stringify(shown), { status: acc ? 200 : 201, headers });
+  if (minted !== undefined) {
+    return new Response(JSON.stringify({ version: minted }), { headers });
+  }
+  const status = acc ? 200 : 201;
+  const covered = ctx.site?.covering(path.slice(1), "get");
+  if (!covered) return new Response(JSON.stringify(shown), { status, headers });
+  // The write stands whatever the hooks say, so anything but an acceptance drops the representation, never an error.
+  const bare = () => new Response(null, { status: acc ? 204 : 201 });
+  // A `prepare` on `:get` is how the site is set up, not an event, so it is not logged.
+  if (covered.prepares.length > 0) return bare();
+  const sent = new TextEncoder().encode(JSON.stringify(shown));
+  if (await judgeObject(ctx, covered, { path, caller: p, output: sent })) {
+    console.error(
+      `restact: siteChecks withheld the representation in a write's response: ${logSafe(path.slice(1))}`,
+    );
+    return bare();
+  }
+  return new Response(sent, { status, headers });
 }
+
+// The write behind `seal`: the authority, birth policy, quota and backend steps are a PUT's.
+export const sealValue = (
+  ctx: ObjectsCtx,
+  req: Request,
+  p: Principal,
+  path: string,
+  value: string,
+  ifVersion?: string,
+): Promise<Response> =>
+  retrying(() =>
+    put(ctx, req, p, path, {
+      tooLarge: false,
+      members: {},
+      removes: [],
+      removePolicy: false,
+      owners: [],
+      value,
+      ...(ifVersion === undefined ? {} : { ifVersion }),
+    }),
+  );
 
 // Best effort: a failure is dropped, so a backend's message never reaches a response or a log. Past the deadline the
 // call is made without the aborted signal and not awaited.
@@ -811,11 +919,14 @@ async function discard(ctx: ObjectsCtx, ref: { path: string; version: string }) 
   }
 }
 
+// The most verbs one refused DELETE names; the README states it.
+const MAX_BLOCKING_VERBS = 16;
 async function del(
   ctx: ObjectsCtx,
   req: Request,
   p: Principal,
   path: string,
+  noCascade: boolean,
 ): Promise<Response | null> {
   const acc = await readAccess(ctx, path);
   if (acc === FAIL) return unavailable(ctx.dl);
@@ -853,9 +964,31 @@ async function del(
     tag = t;
   }
   if (preconditionFails(req, tag, !canRead)) return problem(412, "precondition-failed");
-  // Verbs first: a failure part-way leaves the object with fewer verbs, never a verb on an absent object.
+  // A verb that lends its owner's authority goes only by a request that names it (ADR 0027 section 7), and with
+  // `_cascade=refuse` no verb goes.
+  let blocking: VerbHeader[];
+  try {
+    blocking = listed.filter((h) => carriesRunsAs(h) || noCascade);
+  } catch {
+    return unavailable(ctx.dl);
+  }
+  if (blocking.length > 0)
+    return problem(409, "object-binding", PRIVATE(ctx), {
+      detail: noCascade ? CASCADE_REFUSED : CASCADE_RUNS_AS,
+      restact_blocking_verbs: blocking.slice(0, MAX_BLOCKING_VERBS).map(routeKey),
+    });
+  // In one step where the store has it, so a deploy that lands meanwhile loses nothing: its new anchor version refuses
+  // the whole delete. Else verbs first: a failure part-way leaves the object with fewer verbs, never a verb on an
+  // absent object. With `_cascade=refuse` nothing is listed here, and deleteObject at the same version refuses that
+  // deploy too and can remove no verb, one stored without moving the version included.
   const { verbs } = ctx.binding;
-  for (const h of listed) {
+  const atOnce =
+    !noCascade &&
+    ctx.binding.mode === "strict" &&
+    typeof verbs.deleteBound === "function" &&
+    typeof verbs.delete === "function" &&
+    verbs.anchors === ctx.store;
+  for (const h of atOnce ? [] : listed) {
     const gone = await guard(
       () =>
         ctx.dl.gate((o) =>
@@ -882,7 +1015,9 @@ async function del(
   }
   let done: boolean;
   try {
-    done = (await ctx.dl.gate((o) => ctx.store.deleteObject?.(path, acc.version, o))) ?? false;
+    done = atOnce
+      ? (await ctx.dl.gate((o) => verbs.deleteBound?.({ path, version: acc.version }, o))) === true
+      : ((await ctx.dl.gate((o) => ctx.store.deleteObject?.(path, acc.version, o))) ?? false);
   } catch {
     return unavailable(ctx.dl);
   }

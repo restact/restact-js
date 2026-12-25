@@ -194,10 +194,13 @@ export function stubSpawn(o: {
 }): {
   calls: Call[];
   probes: number[];
+  // What the proof wrote to the canaries, in order.
+  sent: Buffer[];
   restore: () => void;
 } {
   const calls: Call[] = [];
   const probes: number[] = [];
+  const sent: Buffer[] = [];
   const m = mock.method(cp, "spawn", (file: string, args: string[], options: SpawnOptions) => {
     calls.push({ file, args, options });
     o.log.push("spawn");
@@ -209,9 +212,9 @@ export function stubSpawn(o: {
       stdio: [],
     });
     // Step 4's reader answers the shape READER_OUT parses, then exits 0.
-    if (args.some((a) => a.includes("fd3="))) {
+    if (args.some((a) => a.includes("extra="))) {
       setImmediate(() => {
-        f.stdout.write("fd3=closed\nenv=denied\n");
+        f.stdout.write("extra=closed\nenv=denied\n");
         f.emit("exit", 0, null);
         f.emit("close", 0, null);
       });
@@ -230,8 +233,9 @@ export function stubSpawn(o: {
       const index = calls.length - 1;
       // A proof that never sends the probe (it refused the canary first) still ends the child, 300 ms after the hello.
       const idle = setTimeout(quit, 300);
-      f.stdin.on("data", () => {
+      f.stdin.on("data", (chunk: Buffer) => {
         probes.push(index);
+        sent.push(chunk);
         o.log.push("probe");
         clearTimeout(idle);
         if (o.report !== undefined) {
@@ -257,6 +261,7 @@ export function stubSpawn(o: {
   return {
     calls,
     probes,
+    sent,
     restore: () => {
       m.mock.restore();
       syncBuiltinESMExports();
@@ -288,6 +293,9 @@ export type Drive = {
   // counts the calls with this exact (lo, hi) from 1. The default holds nothing, except that step 5's orphan (the sleep the
   // reap shell leaves) is held by the slot's id from the shell's spawn until the helper's kill of that slot.
   holders?: (q: { lo: number; hi: number; n: number }) => readonly number[] | undefined;
+  // A scripted /proc under the proof's own holders and status, in place of the fakes above (holders, status and
+  // holdersCalls are then unused), so a test does not depend on what the io's holders returns.
+  proc?: { pids: readonly number[]; status: (pid: number) => string };
   // What the proof's status(pid) and startTime(pid) read; the default knows the fake canary (FAKE_NODE_PID) as a process
   // of its slot's id with no capability, and every other pid is gone (ENOENT).
   status?: (pid: number) => Status | undefined;
@@ -308,12 +316,17 @@ export type Drive = {
   maxProcesses?: number;
   // A launcher built from the real one (the test wraps slotPrefix, say).
   launcher?: (real: Launcher) => Launcher;
+  // Gets the path each read and the probe of setpriv were asked for, in order.
+  setprivReads?: [string, string | undefined][];
+  // Leaves the two readers of setpriv to the proof's own.
+  realSetprivReads?: boolean;
 };
 
 export type Driven = {
   err: unknown;
   log: string[];
   calls: Call[];
+  sent: Buffer[];
   startOptions: StartHelperOptions[];
   holdersCalls: { lo: number; hi: number }[];
   // The fs reads of /proc/<pid>/... that went to the real /proc while prove ran; a test of this driver has none.
@@ -359,12 +372,17 @@ export async function driveProve(d: Drive = {}): Promise<Driven> {
   const io = {
     readStatic: () => healthyReadings(d.readings),
     readUidStatics: () => goodStatics(range, d.statics),
-    readSetprivBinary: () => d.binary ?? ok("executable" as const),
-    readSetprivChain: () => {
+    readSetprivBinary: (path?: string) => {
+      d.setprivReads?.push(["binary", path]);
+      return d.binary ?? ok("executable" as const);
+    },
+    readSetprivChain: (path?: string) => {
+      d.setprivReads?.push(["chain", path]);
       if (d.chainReads !== undefined) d.chainReads.n += 1;
       return d.chain ?? ok(SETPRIV_CHAIN_OK);
     },
-    probeSetpriv: async () => {
+    probeSetpriv: async (argv: readonly string[]) => {
+      d.setprivReads?.push(["probe", argv[0]]);
       log.push("probe-setpriv");
       return { ok: true as const, version: SETPRIV_VERSION };
     },
@@ -427,7 +445,23 @@ export async function driveProve(d: Drive = {}): Promise<Driven> {
       if (d.startTime !== undefined) return d.startTime(pid);
       return pid === FAKE_NODE_PID ? 1n : undefined;
     },
+    // The canary's main thread runs, with the start time of its entry.
+    readStat: (pid: number): string => {
+      if (pid !== FAKE_NODE_PID) throw gone(pid);
+      const p = String(pid);
+      return p + " (node) S 1 " + p + " " + p + " 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 1 0 0\n";
+    },
   };
+  if (d.realSetprivReads === true) {
+    const own = io as Record<string, unknown>;
+    delete own["readSetprivBinary"];
+    delete own["readSetprivChain"];
+  }
+  if (d.proc !== undefined) {
+    const own = io as Record<string, unknown>;
+    delete own["holders"];
+    delete own["status"];
+  }
   stub = stubSpawn({
     log,
     ...(d.canary === true ? { hello: { pin: host.pin, integrity: host.integrity } } : {}),
@@ -444,6 +478,13 @@ export async function driveProve(d: Drive = {}): Promise<Driven> {
   const guards = (Object.keys(originals) as (keyof typeof originals)[]).map((name) =>
     mock.method(fs, name, (...a: unknown[]) => {
       const p = a[0];
+      if (d.proc !== undefined && name === "readdirSync" && p === "/proc") {
+        return d.proc.pids.map(String);
+      }
+      const scripted = /^\/proc\/([0-9]+)\/status$/.exec(String(p))?.[1];
+      if (name === "readFileSync" && d.proc?.pids.includes(Number(scripted)) === true) {
+        return d.proc.status(Number(scripted));
+      }
       // The host reads the canary's limits table itself (mode 0444, no io member); the fake canary's pid has none.
       if (p === "/proc/" + String(FAKE_NODE_PID) + "/limits") {
         throw Object.assign(new Error("restact-test: no such process"), { code: "ENOENT" });
@@ -502,6 +543,7 @@ export async function driveProve(d: Drive = {}): Promise<Driven> {
     err,
     log,
     calls: stub.calls,
+    sent: stub.sent,
     startOptions,
     holdersCalls,
     procReads,

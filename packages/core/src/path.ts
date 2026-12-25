@@ -216,3 +216,12 @@ export function bestHead<T extends { pattern: string; name: string }>(
   }
   return best;
 }
+
+// A route comes from a caller or a store, so a log line must not carry its control or non-ASCII bytes: each byte
+// outside 0x21-0x7E, and `%`, is percent-encoded. TextEncoder turns a lone surrogate into U+FFFD, so this never throws.
+export const logSafe = (s: string): string =>
+  Array.from(new TextEncoder().encode(s), (b) =>
+    b > 0x20 && b < 0x7f && b !== 0x25
+      ? String.fromCharCode(b)
+      : `%${b.toString(16).toUpperCase().padStart(2, "0")}`,
+  ).join("");

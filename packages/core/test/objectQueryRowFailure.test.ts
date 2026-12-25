@@ -9,7 +9,7 @@ import type { ObjectStore } from "../src/index.ts";
 import { rig } from "./dataPlane.helpers.ts";
 import { answeredAfter, clock, DETAIL, MS, slowStore, until } from "./deadline.helpers.ts";
 import { assertProblem } from "./helpers.ts";
-import { put, verbProblem } from "./invoke.helpers.ts";
+import { put, putPublic, verbProblem } from "./invoke.helpers.ts";
 import {
   keepEvidence,
   type Obj,
@@ -270,7 +270,7 @@ function guest(name: string, mkRunner: () => Pool | Runner, hows: How[]) {
             ...(sc.fail ? { objects: lost(sc.fail, flag, how) } : {}),
           });
           await sc.setup(r.inner);
-          await put(r, "a/b:v", { src: SRC(sc.prefix) });
+          await putPublic(r, "a/b:v", { src: SRC(sc.prefix) });
           const call = () => r.call("POST", "/a/b:v", { as: sc.who, body: "x" });
           if (sc.rows) {
             const ok = await run(r, "a/b:v", sc.who);

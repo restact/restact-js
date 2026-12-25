@@ -13,9 +13,10 @@ import type {
 } from "../src/index.ts";
 import { memoryStore } from "../src/index.ts";
 import { bodyOf, ok, type Rig, rig, seed } from "./dataPlane.helpers.ts";
+import { answeredAfter, clock, MS, until } from "./deadline.helpers.ts";
 import { deploy, discovery, putCode, ROUTE, VERB } from "./deploy.helpers.ts";
 import { assertProblem, makeCore, stubRunner } from "./helpers.ts";
-import { put } from "./invoke.helpers.ts";
+import { put, putPublic } from "./invoke.helpers.ts";
 import { asyncStore, type Obj, objectRig, refusal, run, text } from "./object.helpers.ts";
 import { COMPONENT, deployWasm, envelope, fakeWasm, wasmRig } from "./wasm.helpers.ts";
 
@@ -533,15 +534,14 @@ describe("ownerQuota: the usage read (ruling 8)", () => {
     assert.equal(r.objSeen.length + r.verbSeen.length, 0);
   });
   // The read settles only when its signal aborts, so the deadline is what ends it and no wall clock is waited on.
-  it("a read that outlives the request deadline is 504 and nothing is written", {
-    timeout: 10000,
-  }, async () => {
+  it("a read that outlives the request deadline is 504 and nothing is written", async (t) => {
+    const c = clock(t);
     const seen: { signal?: AbortSignal }[] = [];
     const tracked = trackedObjects([]);
     const r = rig({
       objectBinding: "implicit",
       noAnchors: true,
-      requestTimeoutMs: 50,
+      requestTimeoutMs: MS,
       ownerQuota: { objects: 5 },
       objects: (inner) => {
         const base = asyncStore(tracked.wrap(inner));
@@ -557,10 +557,15 @@ describe("ownerQuota: the usage read (ruling 8)", () => {
         });
       },
     });
-    const res = await putObj(r, "/pets/a", 9);
-    assert.equal(res.status, 504);
-    assert.equal(seen.length, 1, "the read was made (the intercept fired)");
-    assert.equal(seen[0]?.signal?.aborted, true, "the signal is the request's, and it fired");
+    const p = putObj(r, "/pets/a", 9);
+    await until(() => seen.length > 0, "the usage read");
+    await c.advance(MS - 1);
+    assert.equal(seen[0]?.signal?.aborted, false, "the read is live until the deadline");
+    await c.advance(1);
+    assert.equal((await answeredAfter(p)).status, 504);
+    assert.equal(seen.length, 1, "one read was made");
+    const why = seen[0]?.signal?.reason as Error | undefined;
+    assert.equal(why?.name, "TimeoutError", "the deadline aborted the read's signal");
     assert.equal(await r.inner.getObject("/pets/a"), undefined, "nothing was written");
   });
 });
@@ -784,7 +789,7 @@ describe("ownerQuota: the verb tier's object writes (ruling 7)", () => {
     const r = verbRig({ objectBytes: 100 });
     await r.plant("/pets/a", "alice", { s: "x".repeat(52) }); // 60 bytes
     const grow = (n: number) => caught((o) => o.setAt?.("pets/a", "t", text("y".repeat(n))));
-    await put(r, "z:v");
+    await putPublic(r, "z:v");
     // a growth of 67 fits a cap of 100 charged to bob, and alice's total of 127 does not
     r.use(grow(60));
     assert.equal((await run(r, "z:v", "bob")).out, "quota");
@@ -876,7 +881,7 @@ describe("ownerQuota: 429 against 404 tells a hidden object from an absent one b
         await caught((x) => x.setAt?.("pets/a", "k", text("x")))(o),
         await caught((x) => x.setAt?.("pets/zz", "k", text("x")))(o),
       ]);
-      await put(r, "z:v");
+      await putPublic(r, "z:v");
       const res = await run(r, "z:v", "bob");
       assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
       return res.out;

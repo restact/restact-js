@@ -5,7 +5,16 @@ import { describe, it } from "node:test";
 import { aliceOperator } from "./dataPlane.helpers.ts";
 import { putCode, rig, stored } from "./deploy.helpers.ts";
 import { outOk } from "./helpers.ts";
-import { MAX_SOURCE, put, putFn, putRaw, text, verbProblem, who } from "./invoke.helpers.ts";
+import {
+  MAX_SOURCE,
+  put,
+  putFn,
+  putFnPublic,
+  putRaw,
+  text,
+  verbProblem,
+  who,
+} from "./invoke.helpers.ts";
 
 const PROBLEM_JSON = "produces=application%2Fproblem%2Bjson";
 
@@ -59,7 +68,7 @@ describe("resolution depth, stored produces, the wall ceiling and failure paths"
     // {id}-first patterns have no anchor, so strict binding refuses them; the subject here is resolution depth
     const r = rig({ operator: aliceOperator, objectBinding: "implicit" });
     await putFn(r, "x:v", { src: "SHALLOW" });
-    await putFn(r, "{id}/y:v", { src: "DEEP" });
+    await putFnPublic(r, "{id}/y:v", { src: "DEEP" });
     assert.equal((await r.call("GET", "/x/y:v")).status, 200);
     assert.deepEqual(
       r.stub.calls.map((c) => c.source),

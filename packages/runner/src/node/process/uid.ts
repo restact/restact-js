@@ -23,13 +23,16 @@ import {
   MAX_PROCESSES,
   parseHelperLine,
   parseIdFile,
+  type ScanEntry,
   SETPRIV,
+  SETPRIV_BIN,
+  type SetprivPath,
 } from "../../process/uid.ts";
 import {
   type BinaryIo,
   type ProbeIo,
   probeRun,
-  readBwrapBinary,
+  readBinaryKind,
   realProbeIo,
 } from "./bubblewrap.ts";
 import { goneBy, readStatFile, sleepMs, TIMED_OUT, within, withinOrUndefined } from "./end.ts";
@@ -126,7 +129,7 @@ export function readUidStatics(
 
 /**
  * The path, then each directory above it up to "/", by lstat alone: a link is read as a link and never followed. The
- * path argument is a test seam, never an option. A failed lstat ends the read there.
+ * proof passes the preset's chosen path; no option reaches it. A failed lstat ends the read there.
  */
 export function readSetprivChain(
   io: Pick<UidIo, "lstat"> = realUidIo(),
@@ -135,16 +138,23 @@ export function readSetprivChain(
   return readLinks(io.lstat, path, path, true);
 }
 
-/** The kind of /usr/bin/setpriv, read as the bubblewrap binary's is. */
+/** The kind of setpriv, read as the bubblewrap binary's is, less its set-uid refusal. */
 export function readSetprivBinary(
-  io: BinaryIo = { path: SETPRIV, stat: statSync, access: accessSync },
+  io: BinaryIo = setprivBinaryIo(SETPRIV),
 ): Reading<"executable" | "not-regular" | "not-executable"> {
-  return readBwrapBinary(io);
+  return readBinaryKind(io);
 }
+
+/** readSetprivBinary's real reading of the chosen path. */
+export const setprivBinaryIo = (path: SetprivPath): BinaryIo => ({
+  path,
+  stat: statSync,
+  access: accessSync,
+});
 
 /**
  * Runs the argv (setpriv's options with --version, so setpriv checks them and exits before any id changes) once.
- * Exit 0 gives the version; any other end is setpriv-options. Never rejects, except for an argv that is not SETPRIV,
+ * Exit 0 gives the version; any other end is setpriv-options. Never rejects, except for an argv that is not SETPRIV or SETPRIV_BIN,
  * options that start with "--" (none of them a bare "--") and a final "--version" (a TypeError).
  */
 export async function probeSetpriv(
@@ -154,16 +164,17 @@ export async function probeSetpriv(
   // The probe runs with the host's four capabilities. Setpriv runs the command after its options, so an argv that ends in
   // anything but --version, or holds a word that is not an option, would run that command with the ids the options set.
   const last = argv.length - 1;
+  const program = argv[0];
   if (
-    argv[0] !== SETPRIV ||
+    (program !== SETPRIV && program !== SETPRIV_BIN) ||
     argv[last] !== "--version" ||
     !argv.slice(1, last).every((a) => a.startsWith("--") && a !== "--")
   ) {
     throw new TypeError(
-      "restact: the setpriv argv is SETPRIV, options that start with --, and --version",
+      "restact: the setpriv argv is SETPRIV or SETPRIV_BIN, options that start with --, and --version",
     );
   }
-  return probeRun(argv, SETPRIV, "setpriv-options", io);
+  return probeRun(argv, program, "setpriv-options", io);
 }
 
 // ---- the helper --------------------------------------------------------------------------------------------------
@@ -214,6 +225,8 @@ export type StartHelperOptions = Readonly<{
   root: string;
   range: { uidBase: number; slots: number };
   id: string;
+  /** The preset's chosen setpriv. */
+  setpriv: SetprivPath;
   helloMs?: number;
   /** The wait for one reply, and the base of the close's bound (CLOSE_SLOT_MS more for each slot), in ms. */
   replyMs?: number;
@@ -431,7 +444,7 @@ function helperCommand(o: StartHelperOptions, spare: number): readonly string[] 
   const entry = join(o.root, CODE, "node", "process", "helper" + EXT);
   const pure = join(o.root, CODE, "process", "uid" + EXT);
   return [
-    ...helperArgv(spare),
+    ...helperArgv(spare, o.setpriv),
     o.node,
     "--permission",
     "--allow-fs-read=" + entry,
@@ -620,7 +633,36 @@ export type HoldersIo = Readonly<{
   list?: () => readonly string[];
   read?: (name: string) => string;
 }>;
-export function holdersOfIds(lo: number, hi: number, io: HoldersIo = {}): readonly number[] {
+
+const STATUS_READS = 3;
+
+// Threads is 0 for a task being released and, for a read or two, for a live process whose non-leader thread calls exec,
+// so 0 never means gone. A status that fails or does not parse is read again at once, with no wait that could stretch
+// END_WAIT_MS. Undefined: the process is gone.
+export function scanEntry(pid: number, read: () => Status | undefined): ScanEntry | undefined {
+  let unreadable = "malformed";
+  for (let n = 0; n < STATUS_READS; n++) {
+    try {
+      const s = read();
+      if (s !== undefined) return { pid, uid: s.uid, gid: s.gid };
+      unreadable = "malformed";
+    } catch (e) {
+      const code = errnoOf(e);
+      if (code === "ENOENT" || code === "ESRCH") return undefined;
+      unreadable = code ?? "EIO";
+    }
+  }
+  return { pid, unreadable };
+}
+
+// pid 0 stands for a /proc that could not be listed: it has no status, and its ENOENT must not read as gone.
+export const UNLISTED: ScanEntry = { pid: 0, unreadable: "unlisted" };
+
+// A list of pids carries no reading, so each is taken as a holder of the one id that was asked for.
+export const pidEntries = (pids: readonly number[], id: number): readonly ScanEntry[] =>
+  pids.map((pid) => (pid === 0 ? UNLISTED : { pid, uid: [id], gid: [] }));
+
+export function scanIds(lo: number, hi: number, io: HoldersIo = {}): readonly ScanEntry[] {
   const list = io.list ?? (() => readdirSync("/proc"));
   const readStatus =
     io.read ?? ((name: string) => readFileSync("/proc/" + name + "/status", "utf8"));
@@ -628,28 +670,20 @@ export function holdersOfIds(lo: number, hi: number, io: HoldersIo = {}): readon
   try {
     names = list();
   } catch {
-    return [0];
+    return [UNLISTED];
   }
-  const out: number[] = [];
+  const out: ScanEntry[] = [];
   for (const name of names) {
     if (!/^[1-9][0-9]*$/.test(name)) continue;
-    const pid = Number(name);
-    let status: Status | undefined;
-    try {
-      status = parseStatus(readStatus(name));
-    } catch (e) {
-      const code = errnoOf(e);
-      if (code !== "ENOENT" && code !== "ESRCH") out.push(pid);
-      continue;
-    }
-    if (status === undefined) {
-      out.push(pid);
-      continue;
-    }
-    if ([...status.uid, ...status.gid].some((id) => id >= lo && id <= hi)) out.push(pid);
+    const e = scanEntry(Number(name), () => parseStatus(readStatus(name)));
+    if (e === undefined) continue;
+    if ("unreadable" in e || [...e.uid, ...e.gid].some((id) => id >= lo && id <= hi)) out.push(e);
   }
   return out;
 }
+
+export const holdersOfIds = (lo: number, hi: number, io: HoldersIo = {}): readonly number[] =>
+  scanIds(lo, hi, io).map((e) => e.pid);
 
 // A /proc that cannot be read counts as a holder (pid 0), so the check fails closed.
 export const holdersNow = (read: () => readonly number[]): readonly number[] => {

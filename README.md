@@ -73,7 +73,7 @@ Name the function `fits`. Everything inside `--data` is the program you’re ins
 `obj.get("games")` reads the shelf each time someone calls it.
 
 ```sh
-curl -sS "$BASE/act/modules?verb=shelf:fits&kind=function" \
+curl -sS "$BASE/act/modules?verb=shelf:fits&kind=function&exec=public" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript' \
   --data 'function invoke(input) {
     const n = Number(input);
@@ -81,7 +81,8 @@ curl -sS "$BASE/act/modules?verb=shelf:fits&kind=function" \
   }'
 ```
 
-The server returns a description of `shelf:fits`. Try the new URL as a visitor, with no token.
+The server returns a description of `shelf:fits`. A new verb is yours alone, and `exec=public`
+lets everyone run this one. Try the new URL as a visitor, with no token.
 
 ```sh
 curl -sS "$BASE/act/shelf:fits?input=5"
@@ -154,21 +155,22 @@ The [goal for the first release](docs/decisions/0023-executor-family.md#context)
 let people upload their own verbs on every supported server runtime. Here’s what you
 can run today and what’s still in the works.
 
-| Runtime                   | What you can run today                                                                                                                                 | What’s next                                                                                                                                                                                                                                             |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Node                      | [Worker threads](packages/runner/README.md#node-worker-pool) can stop a verb at its deadline.                                                          | A [Linux process pool](https://github.com/restact/restact-js/issues/247) is in development to enforce memory and time limits during compilation and execution.                                                                                          |
-| Deno and Bun              | The [pool](packages/runner/README.md#the-pool-on-deno-and-bun) stops a child process when a verb reaches its deadline, and verbs can call other verbs. | None open. A slot is a whole process, so a composing tree costs memory: see the [pool's sizing](packages/runner/README.md#the-pool-on-deno-and-bun).                                                                                                    |
-| Hosted Cloudflare Workers | Trusted verbs only for now.                                                                                                                            | The [first hosted run](https://github.com/restact/restact-js/issues/318) found failures on fresh executors. [Dynamic Workers](packages/runner/README.md#untrusted-verbs-on-workerd) need fixes and a passing rerun before they can accept user uploads. |
-| Self-hosted workerd       | Trusted verbs only for now.                                                                                                                            | A [separate executor on the same machine](https://github.com/restact/restact-js/issues/319) is planned for the first release.                                                                                                                           |
+| Runtime                   | What you can run today                                                                                                                                                                  | What’s next                                                                                                                                                                                                                                                   |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Node                      | [Worker threads](packages/runner/README.md#node-worker-pool) can stop a verb at its deadline.                                                                                           | A [Linux process pool](https://github.com/restact/restact-js/issues/247) is in development to enforce memory and time limits during compilation and execution. It is not exported yet. [Which hosts it will run on](docs/process-executor.md#choose-by-host). |
+| Deno and Bun              | The [pool](packages/runner/README.md#the-pool-on-deno-and-bun) stops a child process when a verb reaches its deadline, and verbs can call other verbs.                                  | None open. A slot is a whole process, so a composing tree costs memory: see the [pool's sizing](packages/runner/README.md#the-pool-on-deno-and-bun).                                                                                                          |
+| Hosted Cloudflare Workers | [Dynamic Workers](packages/runner/README.md#hosted-cloudflare) takes user uploads and lets verbs call other verbs. A hostile verb can run late, up to about twice its limit plus 2.3 s. | [Lowering the executor's memory use](https://github.com/restact/restact-js/issues/854) is a follow-up.                                                                                                                                                        |
+| Self-hosted workerd       | Trusted verbs only for now.                                                                                                                                                             | A [separate executor on the same machine](https://github.com/restact/restact-js/issues/319) is planned for the first release.                                                                                                                                 |
 
-For user uploads today, use `createPool` from `@restact/runner/node` on Node, Deno or Bun.
+For user uploads today, use `createPool` from `@restact/runner/node` on Node, Deno or Bun, or
+[Dynamic Workers](packages/runner/README.md#hosted-cloudflare) on hosted Cloudflare.
 The pool supports [composition](packages/core/README.md#composition) on Node, Deno and Bun.
 In-process runners are for code you control. Set [`trustedVerbs: true`](packages/core/README.md#trusted-verbs)
 only if that’s true of **every** verb the store can return.
 
 If you’re hosting customers who don’t trust each other, review the
-[tenant isolation work](packages/runner/README.md#isolation-for-shared-hosts) and
-[security policy](SECURITY.md). Stopping a runaway verb is only one part of keeping
+[tenant isolation work](packages/runner/README.md#isolation-for-shared-hosts), the
+[process executor guide](docs/process-executor.md) and the [security policy](SECURITY.md). Stopping a runaway verb is only one part of keeping
 other customers’ requests running. The project hasn’t had an independent security audit.
 
 ## Beyond the first release

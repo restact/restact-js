@@ -16,7 +16,17 @@ See the amendment at the end.
 Amended 2026-12-15 for [#593](https://github.com/restact/restact-js/issues/593) (Nathan Byrd): a composed child ends no
 later than the frame that composed it. See Amendment, 2026-12-15 (#593) at the end.
 
-Amended 2026-12-16 for [#677](https://github.com/restact/restact-js/issues/677): the runner re-pin to `nightly-20261215`; see the last section.
+Amended 2026-12-16 for [#677](https://github.com/restact/restact-js/issues/677): the runner re-pin to `nightly-20261215`; see Amendment,
+2026-12-16 (#677).
+
+Amended 2026-12-22 for [#796](https://github.com/restact/restact-js/issues/796): the cost of an instantiation on an engine
+without JSPI; see Amendment, 2026-12-22 (#796).
+
+Amended 2026-12-22 for [#820](https://github.com/restact/restact-js/issues/820): a pool worker's young generation is
+capped on a host with more than 1 GiB of memory; see Amendment, 2026-12-22 (#820).
+
+Amended 2026-12-24 for [#334](https://github.com/restact/restact-js/issues/334) (Nathan Byrd): the JSPI builds run the
+synchronous builds' core modules, which the package holds once; see Amendment, 2026-12-24 (#334).
 
 ## Context
 
@@ -161,11 +171,13 @@ named below, string concatenation slowest); what restactd's POLL-INVENTORY lists
 past it. `JSON.stringify` of a long string is charged ticks (restactd#2042): a loop of it ends `cpu-budget` (1.2 s at a
 `maxTicks` of 2000). Two are measured: `TypedArray.prototype.sort` is not charged by the tick cap (restactd#1675), so only the
 deadline ends a loop of it, and a 100,000-deep prototype chain overran a 300 ms deadline by 3.2 s on an earlier machine and by 12 to 13 s on the x86-64
-machine below (restactd#1676). Measured on Node 22.23.4 (x86_64 Linux), 2026-12-16, at `nightly-20261215`, the default
-4,000,000-tick cap on a tight `while` loop took 407.5 s of wall time (322.4 s at the previous pin on the same machine;
-an earlier machine measured 193 s). Over short samples a tick costs about 53 microseconds in a tight loop and 423
-microseconds in a call loop (`Math.abs`); the full-run figure is about 100 microseconds per tick, and the cause of the
-gap is not established. Heavier work runs many minutes. A tick count is not a time bound, only a bound on interrupt polls.
+machine below (restactd#1676). Measured on Node 22.23.4 (x86-64 Linux), the default
+4,000,000-tick cap on a tight `while` loop at `nightly-20261215` took 407.5 s of wall time at a load average of about 1
+(2026-12-16), and 243, 332 and 389 s in three runs beside other work (2026-12-23; 235 to 293 s of CPU time). In those
+three a tick cost about 48 microseconds while the core's other hardware thread was mostly idle and about 94 while it was
+mostly busy. `nightly-20261123` took 322.4 s in the first setting and 236 to 277 s in the second, where its cost per tick
+was the same within the spread (restactd#2250). What made the 2026-12-16 runs longer is not established. In a call loop
+(`Math.abs`) a tick costs about 423 microseconds over short samples. Heavier work runs many minutes. A tick count is not a time bound, only a bound on interrupt polls.
 
 `maxTicks` (#17) is how an embedder lowers it. The runner reads `RESTACT_JS_MAX_TICKS` from its WASI
 environment (restactd#899): lower-only, a plain positive integer, clamped at 4,000,000, and anything malformed or `0`
@@ -228,7 +240,8 @@ code. `onLog` runs on the main thread from a posted message, routed to the sink 
 call's own `onLog`, else the pool's); a job with neither posts nothing. A throwing sink fails that call closed with
 `host-error`, as in `createRunner`: later imports are refused, its later lines are dropped, and the call ends
 `host-error` (a late one, `timeout`), and other calls are unaffected. Any other host failure ends the call in the
-worker at once (`HostAbort`), so nothing after it is logged. `validate` on the pool has a fixed 10 s limit. A deadline
+worker at once (`HostAbort`), so nothing after it is logged. `validate` on the pool has a fixed 10 s limit
+(what it counts: Amendment, 2026-12-22). A deadline
 over about 24.8 days ends at the timer clamp.
 Measured once by hand, not by a test, on Node 22, arm64 macOS: one added worker (instance plus spare) costs about
 12 to 14 MiB of RSS. An internal, untyped `createPool` option, `__crashFirstWorker`, makes its first worker exit on
@@ -411,3 +424,92 @@ The js runner moved to restactd `nightly-20261215` ([ADR 0002](0002-runner-prove
 
 restact-js#261 re-pins again at the first durable release and repeats the
 evidence and the measurements.
+
+## Amendment, 2026-12-22 (#796)
+
+jco's glue for the synchronous builds calls `WebAssembly.promising` twice at every instantiation and reads neither
+result. Without JSPI (Node 22, and Node 24 before 24.20.0) each call throws, at about 5 ms a throw. `src/syncGlue.ts` now
+passes that glue a `promising` that returns its argument, through jco's own `options.shim.globals.WebAssembly`. The files in
+`gen/` stay as jco writes them, and the JSPI builds get the engine's function. jco 1.44.0 has the fix
+(bytecodealliance/jco#2631): its glue calls `promising` only where the engine has it. The bump to it on 2026-12-23
+([#799](https://github.com/restact/restact-js/issues/799)) removed `syncGlue.ts`.
+
+- Measured 2026-12-22 on x86-64 Linux, Node 22.23.4, by `pnpm --filter @restact/runner bench`: a median of 13.02 ms and a p99 of
+  18.56 ms before; a median of 0.86 ms and a p99 of 5.26 ms after (the middle of three runs). The bench now meets its mark.
+- Measured 2026-12-23 on the same machine with jco 1.44.0 and no `syncGlue.ts`, one run each: a median of 0.47 ms and a p99 of
+  3.03 ms on Node 22.23.4, 0.52 ms and 3.54 ms on Node 24.24.0.
+- `createPool` at its defaults, warm medians over two rounds: a single invoke 13.5 and 15.6 ms before, 2.4 and 2.0 ms after; a depth-8
+  chain 1182 and 1151 ms before, 1026 and 901 ms after. The rest of the chain is worker starts ([#619](https://github.com/restact/restact-js/issues/619)).
+- The spare instance stays. Its reason above was a median at or over the mark, which no longer holds on this machine;
+  whether to drop it is a separate decision.
+
+## Amendment, 2026-12-22 (#619)
+
+Nathan Byrd ruled [#619](https://github.com/restact/restact-js/issues/619) on 2026-12-15: executors above `size` that a
+deep tree started stay up idle and are reaped on a timer, and the compile limit starts when the job is on a ready
+executor. ADR 0023, Amendment, 2026-12-22, has the mechanism, the reap time and its memory cost. For the thread pool, at
+the default `maxWorkers` of 9 and a `size` of 2, at most 7 workers of 12 to 14 MiB are kept, 84 to 98 MiB. The peak
+is unchanged.
+
+## Amendment, 2026-12-22 (#820)
+
+On a host with more than 1 GiB of memory a pool worker thread starts with `resourceLimits: { maxYoungGenerationSizeMb: 16 }`,
+which V8 rounds up to 24 MB. A fresh instance per call leaves about 550 KB of short-lived objects in the worker, most of them
+from jco's glue (sampled on Node 24.22.3), and V8 lets the young generation grow on them up to its limit. The default follows
+the host's memory and the Node version, in MB:
+
+| Memory               | 22.23.4 | 24.22.3 and 24.24.0 | 26.13.1 |
+| -------------------- | ------- | ------------------- | ------- |
+| 512 MiB              | 3       | 3                   | 12      |
+| 1 GiB                | 12      | 48                  | 24      |
+| over 1 GiB, to 2 GiB | 24      | 96                  | 48      |
+| over 2 GiB           | 48      | 192                 | 96      |
+
+The host's memory is `process.constrainedMemory()` or `os.totalmem()`, whichever is lower. At 1 GiB or less the worker keeps
+V8's default, because the option would raise it on some versions; Node 24 gives up a gain at 1 GiB for one rule on every
+version. Above 1 GiB the option never raises it. Eight workers in 512 MB are at the edge either way: on Node 24.24.0, over
+3,000 calls, one harness ended at 468 to 488 MB with the option and 394 to 399 MB without it, and in a second the kernel's
+OOM killer ended 8 runs of 8 with the option and 3 of 16 without it.
+
+The old-space limit, the stack size and the code range keep Node's defaults (`test/pool-young-gen.test.ts`). The option bounds
+V8's heap only; wasm linear memory has its own maximum (Memory, above).
+
+- Measured 2026-12-22 on one x86-64 Linux machine, busy at the time: resident memory one second after 10,000 echo calls on 8
+  workers, median of 3 interleaved runs, at the default and with the option: 739 and 615 MB on Node 22.23.4, 1019 and 615 MB on
+  24.22.3, 1016 and 628 MB on 24.24.0, 554 and 487 MB on 26.13.1. One run with the option on 26.13.1 ended at 618 MB, so the
+  gain there is not certain. A second harness ended between 667 and 762 MB with the option, against 787 to 1154 MB.
+- Under a 1966 MB limit, about what a 2 GB virtual machine reports, on Node 24.24.0: 585 to 639 MB with the option, 960 to
+  988 MB without it (8 workers, 5,000 calls, three pairs). Node 26.13.1 showed no clear gain there.
+- CPU time a call: within 2% in the first set of runs, 2% to 5% more with the option in five pairs of the second.
+- 4 MB held less memory and cost about 14% more CPU time a call in one run on Node 24.22.3. Lost.
+- Not covered: the in-process runner, whose garbage lands in the host's own isolate, and the child-process slots on Deno and
+  Bun, which were not measured.
+
+## Amendment, 2026-12-24 (#334)
+
+Ruled by Nathan Byrd on 2026-12-24, before the first npm publish, because hosts that supply their own bytes or modules
+use these names.
+
+jco writes a core module set beside each glue, so `gen/` had the js runner's and the wasm runner's core modules twice, byte
+for byte: once for the synchronous build and once for the JSPI build. `gen/` now holds each once, under the synchronous
+build's name. A JSPI build's own directory keeps its glue, its typings and its `conditional-host-import` modules, which
+the synchronous build does not have.
+
+- `scripts/transpile.ts` compares the two sets after each JSPI transpile. It exits non-zero when a name has no
+  counterpart or a byte differs, and only then removes the JSPI copies. A later jco that rewrites a core for JSPI therefore
+  stops the build.
+- `jspiRunner` and `wasmRunnerJspi` in `gen/integrity.js` still list every module their build needs, the shared ones
+  under the shared name. Loading is unchanged otherwise: each module is hashed before it is compiled, and a `{ modules }`
+  source with a missing or an unknown name is refused.
+- The JSPI glue still asks for its own names. `src/coreNames.ts` maps them to files, for the generator, the in-process
+  loader and the Dynamic Workers children. A name with no module throws, because the glue would otherwise use its inline bytes.
+- A `{ modules }` source holds the wasm runner's JSPI build when it has one of that build's own modules. The shared ones do
+  not count, so a map with only the synchronous builds still answers `unavailable` for a component call.
+- Ten of the eleven `conditional-host-import` modules are the same bytes in the js and the wasm runner's JSPI builds. They
+  are under 200 bytes each and stay twice, so each build keeps its own names.
+- Measured 2026-12-24 with `pnpm pack`: the `@restact/runner` tarball went from 7,484,295 to about 6.73 million bytes, and
+  its unpacked size from 28,113,251 to about 25.70 million. The three child bundles in `gen/workerd/` still embed their
+  cores and are 13.6 million of those unpacked bytes.
+
+Lost: keeping both names in the integrity maps, with the loader reading one file for two entries. A host's map would then
+need two keys for one module, and a `bytes` source would be asked for a file the package does not hold.

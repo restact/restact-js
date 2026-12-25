@@ -31,11 +31,11 @@
 //   "check/<id>", "compose/<name>" or "core/<name>".
 //   Driver. createDriver gets externallyContained: true, that tenantKey, slots with anonymous: 2 on check routes,
 //   budget { childSecondsPerDay: 3600, namespace: env.BUDGET }, RpcTarget, an executor namespace and an onEvent. The
-//   object a check receives reports preempts true when the driver does or when its preemptsReason is exactly the closed
-//   gate's text; any other reason answers status "clock-advanced" and nothing runs.
-//   Answer. 200 with JSON { id, status, message, ms, reason, events }: status is the check's, or "clock-advanced"; reason
+//   object a check receives reports preempts true. A driver that does not say preempts true, whatever its reason,
+//   answers status "clock-advanced" and nothing runs.
+//   Answer. 200 with JSON { id, status, message, ms, reason, events, calls }: status is the check's, or "clock-advanced"; reason
 //   is the driver's preemptsReason in that case and null otherwise; events is [{ kind, classification }] and nothing else
-//   of an event. No route calls ctx.waitUntil. No body or header carries W8_GATE, W8_TENANT_ROOT or an account id.
+//   of an event; calls is the driver diagnostics: fixed words and numbers, one record per call. No route calls ctx.waitUntil. No body or header carries W8_GATE, W8_TENANT_ROOT or an account id.
 import assert from "node:assert/strict";
 import { createHash, timingSafeEqual as nodeTimingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -45,9 +45,11 @@ import { contractChecks } from "../src/contract/index.ts";
 import { skipNoJspi } from "./workerd-child-helpers.ts";
 import { executorNamespace, ran } from "./workerd-front-fakes.ts";
 import {
+  BUSY,
   type FakeBudget,
   FakeRpcTarget,
   fakeBudgetNamespace,
+  fakeNamespace,
   loadFront,
 } from "./workerd-front-helpers.ts";
 
@@ -56,7 +58,8 @@ type Ctx = { waitUntil(p: Promise<unknown>): void };
 type App = { fetch(req: Request, env: unknown, ctx: Ctx): Promise<Response> };
 type CheckLike = { id: string; run(make: () => unknown, opts: Json): Promise<Json> };
 
-const GATE_TEXT = "the hosted contract job has not passed yet (ADR 0026 section 11)";
+// What a driver built before the hosted gate opened says; no reason text stands in for preempts true.
+const STALE_TEXT = "the hosted contract job has not passed yet (ADR 0026 section 11)";
 const ADVANCED_TEXT =
   "the clock advanced during 5 ms of synchronous work, so nothing here ends a loop";
 // Two checks need the executor's cpuMs, which an in-process loader lacks (see workerd-front-contract.test.ts).
@@ -480,9 +483,57 @@ test("the route builds an externally contained driver with the hosted options", 
   assert.equal(bud.childSecondsPerDay, 3600);
   assert.equal(bud.namespace, budget);
   assert.equal(typeof o.onEvent, "function");
+  assert.equal(
+    typeof o.diagnostics,
+    "function",
+    "the hosted front is the one caller that turns it on",
+  );
 });
 
-test("the answer is { id, status, message, ms, reason, events }, events as kinds and classifications only", async () => {
+test("calls past the cap are counted in truncated, and an answer that lost nothing has no truncated", async () => {
+  const { check } = stubCheck("c1");
+  const r0 = stubDriver();
+  const send = async (n: number) => {
+    const r = await rig({
+      checks: [check],
+      create: (opts) => {
+        for (let i = 0; i < n; i++)
+          (opts.diagnostics as (d: unknown) => void)({ cause: "answered" });
+        return r0.driver;
+      },
+    });
+    return (
+      await r.send(goodPath, guardedEnv({ EXECUTOR: plainNs(), BUDGET: plainNs() }).env)
+    ).json();
+  };
+  const full = await send(150);
+  assert.equal((full.calls as unknown[]).length, 150);
+  assert.equal("truncated" in full, false);
+  const over = await send(157);
+  assert.equal((over.calls as unknown[]).length, 150);
+  assert.equal(over.truncated, 7);
+});
+
+test("the route answers the driver's call records in calls and nothing else of a call", async () => {
+  const { check } = stubCheck("c1");
+  const r0 = stubDriver();
+  const r = await rig({
+    checks: [check],
+    create: (opts) => {
+      (opts.diagnostics as (d: unknown) => void)({
+        cause: "child-ended",
+        end: { category: "cpu-limit" },
+      });
+      (opts.diagnostics as (d: unknown) => void)("not a record");
+      return r0.driver;
+    },
+  });
+  const res = await r.send(goodPath, guardedEnv({ EXECUTOR: plainNs(), BUDGET: plainNs() }).env);
+  assert.equal(res.status, 200, res.text);
+  assert.deepEqual(res.json().calls, [{ cause: "child-ended", end: { category: "cpu-limit" } }]);
+});
+
+test("the answer is { id, status, message, ms, reason, events, calls }, events as kinds and classifications only", async () => {
   const body: Body = async (_make) => {
     return { id: "c1", status: "fail", message: "stub says no", ms: 12 };
   };
@@ -508,7 +559,15 @@ test("the answer is { id, status, message, ms, reason, events }, events as kinds
   const res = await r.send(goodPath, guardedEnv({ EXECUTOR: plainNs(), BUDGET: plainNs() }).env);
   assert.equal(res.status, 200, res.text);
   const j = res.json();
-  assert.deepEqual(Object.keys(j).sort(), ["events", "id", "message", "ms", "reason", "status"]);
+  assert.deepEqual(Object.keys(j).sort(), [
+    "calls",
+    "events",
+    "id",
+    "message",
+    "ms",
+    "reason",
+    "status",
+  ]);
   assert.equal(j.id, "c1");
   assert.equal(j.status, "fail");
   assert.equal(j.message, "stub says no");
@@ -533,9 +592,9 @@ const wrapperCases: {
     runs: true,
   },
   {
-    name: "the reason is exactly the gate text",
-    driver: { preempts: false, preemptsReason: GATE_TEXT },
-    runs: true,
+    name: "the reason is the old closed-gate text",
+    driver: { preempts: false, preemptsReason: STALE_TEXT },
+    runs: false,
   },
   {
     name: "the reason is the clock-advanced text",
@@ -543,16 +602,6 @@ const wrapperCases: {
     runs: false,
   },
   { name: "there is no reason", driver: { preempts: false }, runs: false },
-  {
-    name: "the reason is the gate text with a suffix",
-    driver: { preempts: false, preemptsReason: GATE_TEXT + "." },
-    runs: false,
-  },
-  {
-    name: "the reason is the gate text in other case",
-    driver: { preempts: false, preemptsReason: GATE_TEXT.toUpperCase() },
-    runs: false,
-  },
 ];
 for (const c of wrapperCases) {
   test("preempts wrapper: " + c.name, async () => {
@@ -588,9 +637,9 @@ for (const c of wrapperCases) {
 for (const c of [
   { name: "a frozen clock", driver: { preempts: true }, header: "frozen" },
   {
-    name: "the gate text as the reason",
-    driver: { preempts: false, preemptsReason: GATE_TEXT },
-    header: "frozen",
+    name: "preempts false with the old closed-gate text",
+    driver: { preempts: false, preemptsReason: STALE_TEXT },
+    header: "advanced",
   },
   {
     name: "an advancing clock",
@@ -689,7 +738,15 @@ for (const check of contractChecks) {
     bodies.push(res.text);
     assert.equal(res.status, 200, res.text);
     const j = res.json();
-    assert.deepEqual(Object.keys(j).sort(), ["events", "id", "message", "ms", "reason", "status"]);
+    assert.deepEqual(Object.keys(j).sort(), [
+      "calls",
+      "events",
+      "id",
+      "message",
+      "ms",
+      "reason",
+      "status",
+    ]);
     assert.equal(j.id, check.id);
     assert.equal(j.status, "pass", String(j.message));
     assert.ok(Array.isArray(j.events));
@@ -731,7 +788,15 @@ for (const name of COMPOSE) {
     bodies.push(res.text);
     assert.equal(res.status, 200, res.text);
     const j = res.json();
-    assert.deepEqual(Object.keys(j).sort(), ["events", "id", "message", "ms", "reason", "status"]);
+    assert.deepEqual(Object.keys(j).sort(), [
+      "calls",
+      "events",
+      "id",
+      "message",
+      "ms",
+      "reason",
+      "status",
+    ]);
     assert.equal(j.status, "pass", String(j.message));
     assert.equal(realKeys[before], await keyOf("compose/" + name, 1));
     assert.equal(r.waits.length, 0);
@@ -748,8 +813,31 @@ test("core route: depth 8 answers 200 with the leaf at eight frames and 508 at a
   bodies.push(res.text);
   assert.equal(res.status, 200, res.text);
   const j = res.json();
-  assert.deepEqual(Object.keys(j).sort(), ["events", "id", "message", "ms", "reason", "status"]);
+  assert.deepEqual(Object.keys(j).sort(), [
+    "calls",
+    "events",
+    "id",
+    "message",
+    "ms",
+    "reason",
+    "status",
+  ]);
   assert.equal(j.status, "pass", String(j.message));
+  // #622: each deploy is noted and the driver's records sit between the notes.
+  const calls = j.calls as Json[];
+  const notes = calls.filter((c) => typeof c.note === "string").map((c) => c.note);
+  assert.ok(notes.includes("deploy e0:v answered 201"), JSON.stringify(notes));
+  assert.ok(notes.includes("call n0:v answered 508"), JSON.stringify(notes));
+  const records = calls.filter((c) => typeof c.note !== "string");
+  assert.ok(records.length > 0, "the driver made no call record");
+  for (const c of records) {
+    assert.equal(typeof c.cause, "string");
+    assert.equal(typeof c.totalMs, "number");
+  }
+  assert.ok(
+    records.some((c) => c.deploy === true && c.cause === "answered" && c.code === "ok"),
+    "no deploy record",
+  );
   assert.equal(realKeys[before], await keyOf("core/depth8", 1));
   assert.equal(r.waits.length, 0);
 });
@@ -814,3 +902,488 @@ test("no request field becomes source, input, a deadline, a slot or a key", asyn
   assert.equal(JSON.stringify(stub.calls.invoke).includes("EVIL"), false);
   assert.equal(r.waits.length, 0, "a route called waitUntil");
 });
+
+// ---- #621, R6: the kit notes why a session's run rejected ----
+// The driver's record carries no text. The kit runs only its own fixed verbs behind the gate, so the text is the
+// platform's or the kit's, and the kit may say it.
+type Fn = (...a: unknown[]) => unknown;
+type Ns = { idFromName: Fn; get(id: unknown): { tryAdmit: Fn; admit: Fn; cancelAdmit: Fn } };
+type Sess = { run: Fn; cancel: Fn; release: Fn; [Symbol.dispose]: Fn };
+
+// A session with private state, so a method called off its object throws, as an RPC stub's would.
+class FakeSession {
+  #log: unknown[][] = [];
+  #run: Fn;
+  constructor(run: Fn) {
+    this.#run = run;
+  }
+  get log() {
+    return this.#log;
+  }
+  run(...a: unknown[]) {
+    this.#log.push(["run", ...a]);
+    return this.#run(...a);
+  }
+  cancel(...a: unknown[]) {
+    this.#log.push(["cancel", ...a]);
+    return "cancelled";
+  }
+  release() {
+    this.#log.push(["release"]);
+    return "released";
+  }
+  [Symbol.dispose]() {
+    this.#log.push(["dispose"]);
+  }
+}
+function fakeExecutor(session: object, answer?: (op: string, arg: unknown) => unknown) {
+  const ops: unknown[][] = [];
+  const reply = (op: string) => async (arg: unknown) => {
+    ops.push([op, arg]);
+    return answer ? answer(op, arg) : { status: "admitted", session };
+  };
+  return {
+    ops,
+    idFromName: (name: string) => ({ name }),
+    get: (_id: unknown) => ({
+      tryAdmit: reply("tryAdmit"),
+      admit: reply("admit"),
+      cancelAdmit: (t: unknown) => {
+        ops.push(["cancelAdmit", t]);
+        return "gone";
+      },
+    }),
+  };
+}
+const stubOf = (ns: unknown) => (ns as Ns).get((ns as Ns).idFromName("s"));
+const granted = async (ns: unknown, op: "tryAdmit" | "admit" = "tryAdmit") =>
+  ((await stubOf(ns)[op]({ slot: "s" })) as { status: string; session: Sess }).session;
+// The rejection is held in a box: returning a hostile one from an async function would look for its "then".
+async function thrownBy(f: () => unknown): Promise<{ e: unknown }> {
+  try {
+    await f();
+  } catch (e) {
+    return { e };
+  }
+  return assert.fail("the run did not reject");
+}
+const notesOf = (calls: unknown) =>
+  (calls as Json[]).filter((c) => typeof c.note === "string").map((c) => c.note as string);
+
+// Runs `body` on the executor namespace the kit handed to a check's driver, inside the request, and returns the notes.
+async function throughKit(
+  executor: unknown,
+  body: (ns: unknown) => Promise<void>,
+  gate?: Promise<void>,
+) {
+  let failure: unknown;
+  const { check } = stubCheck("c1", async (make, o) => {
+    await make();
+    if (gate) await (o.makeGated as (g: Promise<void>) => unknown)(gate);
+    try {
+      await body(r.created.at(-1)?.executor);
+    } catch (e) {
+      failure = e;
+    }
+    return { id: "c1", status: "pass", message: "ok", ms: 1 };
+  });
+  const r: Rig = await rig({ checks: [check] });
+  const env = guardedEnv({ EXECUTOR: executor, BUDGET: plainNs() }).env;
+  const res = await r.send(goodPath, env);
+  if (failure) throw failure;
+  assert.equal(res.status, 200, res.text);
+  return notesOf(res.json().calls);
+}
+const rejectingSession = (e: unknown) => new FakeSession(() => Promise.reject(e));
+async function noteFor(e: unknown): Promise<string[]> {
+  const session = rejectingSession(e);
+  return throughKit(fakeExecutor(session), async (ns) => {
+    const s = await granted(ns);
+    const got = await thrownBy(() => s.run(1));
+    assert.ok(got.e === e, "the driver got another rejection");
+    assert.equal(session.log.length, 1, "the run never reached the session");
+  });
+}
+
+for (const op of ["tryAdmit", "admit"] as const)
+  test(`run note: a session granted by ${op} notes its rejected run beside the call`, async () => {
+    const e = new TypeError("Network connection lost.");
+    const notes = await throughKit(fakeExecutor(rejectingSession(e)), async (ns) => {
+      const s = await granted(ns, op);
+      assert.ok((await thrownBy(() => s.run())).e === e);
+    });
+    assert.deepEqual(notes, ["run rejected: TypeError: Network connection lost."]);
+  });
+
+test("run note: a run that throws synchronously is noted and passed on", async () => {
+  const e = new Error("boom");
+  const session = new FakeSession(() => {
+    throw e;
+  });
+  const notes = await throughKit(fakeExecutor(session), async (ns) => {
+    const s = await granted(ns);
+    assert.ok((await thrownBy(() => s.run())).e === e);
+  });
+  assert.deepEqual(notes, ["run rejected: Error: boom"]);
+});
+
+test("run note: every run of 16 or more hex digits reads [id], in either case, and 15 stay", async () => {
+  const fifteen = "0123456789abcde";
+  const notes = await noteFor(
+    new Error(`a 0123456789abcdef b ${"AB12".repeat(16)} c ${fifteen} d`),
+  );
+  assert.deepEqual(notes, [`run rejected: Error: a [id] b [id] c ${fifteen} d`]);
+});
+
+// An id across the limit: cutting first would leave a piece of it too short to be replaced.
+test("run note: ids are replaced first, then the note is cut to 240 characters", async () => {
+  const head = "run rejected: Error: ";
+  const pad = "z".repeat(230 - head.length - 1) + " ";
+  const notes = await noteFor(new Error(`${pad}${"f0".repeat(16)} ${"y".repeat(100)}`));
+  const want = `${head}${pad}[id] ${"y".repeat(100)}`.slice(0, 240);
+  assert.deepEqual(notes, [want]);
+});
+
+const HOSTILE_ERRORS: [string, () => unknown][] = [
+  [
+    "throwing getters",
+    () => {
+      const e = new Error("x");
+      for (const k of ["name", "message"])
+        Object.defineProperty(e, k, {
+          get: () => {
+            throw new Error("getter");
+          },
+        });
+      return e;
+    },
+  ],
+  [
+    "a revoked Proxy",
+    () => {
+      const p = Proxy.revocable(new Error("x"), {});
+      p.revoke();
+      return p.proxy;
+    },
+  ],
+  [
+    "values that cannot become text",
+    () => {
+      const no = {
+        toString: () => {
+          throw new Error("toString");
+        },
+      };
+      return { name: no, message: no };
+    },
+  ],
+  ["symbols", () => ({ name: Symbol("n"), message: Symbol("m") })],
+  ["null", () => null],
+  ["undefined", () => undefined],
+  ["a string", () => "gone"],
+];
+for (const [what, make] of HOSTILE_ERRORS)
+  test(`run note: a hostile rejection (${what}) is noted and passed on unchanged`, async () => {
+    const notes = await noteFor(make());
+    assert.equal(notes.length, 1, JSON.stringify(notes));
+    assert.ok(notes[0]?.startsWith("run rejected:"), notes[0]);
+    assert.ok((notes[0] as string).length <= 240);
+  });
+
+test("guard: run note: answers pass through unchanged and only a rejected run is noted", async () => {
+  const value = { kind: "result" };
+  const session = new FakeSession(async () => value);
+  const notes = await throughKit(fakeExecutor(session), async (ns) => {
+    const s = await granted(ns);
+    assert.ok((await s.run(1, 2, 3, 4, 5)) === value);
+    assert.deepEqual(session.log, [["run", 1, 2, 3, 4, 5]]);
+  });
+  assert.deepEqual(notes, []);
+});
+
+test("guard: run note: admit answers that grant nothing pass as they are and are not noted", async () => {
+  const answers = [
+    { status: "busy" },
+    { status: "backoff" },
+    { status: "unavailable", reason: "backoff" },
+    "odd",
+    null,
+  ];
+  let next: unknown;
+  const executor = fakeExecutor({}, () => next);
+  const notes = await throughKit(executor, async (ns) => {
+    for (const a of answers)
+      for (const op of ["tryAdmit", "admit"] as const) {
+        next = a;
+        assert.ok((await stubOf(ns)[op](op)) === a, `${op}: ${JSON.stringify(a)}`);
+      }
+    assert.equal(await stubOf(ns).cancelAdmit("ticket-1"), "gone");
+  });
+  assert.equal(executor.ops.length, answers.length * 2 + 1, "a call did not reach the namespace");
+  assert.deepEqual(executor.ops.at(-1), ["cancelAdmit", "ticket-1"]);
+  assert.deepEqual(notes, []);
+});
+
+test("guard: run note: cancel, release and disposal reach the session", async () => {
+  const session = new FakeSession(async () => 1);
+  await throughKit(fakeExecutor(session), async (ns) => {
+    const s = await granted(ns);
+    assert.equal(await s.cancel("t1"), "cancelled");
+    assert.equal(await s.release(), "released");
+    s[Symbol.dispose]();
+  });
+  assert.deepEqual(session.log, [["cancel", "t1"], ["release"], ["dispose"]]);
+});
+
+test("guard: run note: disposing a session that has no disposer does not throw", async () => {
+  await throughKit(fakeExecutor({ run() {}, cancel() {}, release() {} }), async (ns) => {
+    const s = await granted(ns);
+    s[Symbol.dispose]?.();
+  });
+});
+
+test("run note: the gated driver notes a rejected run, after its gate opens", async () => {
+  const e = new Error("gated boom");
+  const session = rejectingSession(e);
+  let open: () => void = () => {};
+  const gate = new Promise<void>((res) => {
+    open = res;
+  });
+  const notes = await throughKit(
+    fakeExecutor(session),
+    async (ns) => {
+      const s = await granted(ns);
+      const got = thrownBy(() => s.run());
+      await new Promise((res) => setTimeout(res, 10));
+      assert.equal(session.log.length, 0, "the run passed a closed gate");
+      open();
+      assert.ok((await got).e === e);
+      assert.equal(await s.cancel("t"), "cancelled");
+      assert.equal(await s.release(), "released");
+      s[Symbol.dispose]();
+    },
+    gate,
+  );
+  assert.deepEqual(notes, ["run rejected: Error: gated boom"]);
+  assert.deepEqual(session.log, [["run"], ["cancel", "t"], ["release"], ["dispose"]]);
+});
+
+test("run note: a measurement's driver notes a rejected run", async () => {
+  const e = new Error("measured boom");
+  let runs = 0;
+  const r = await rig({
+    create: (opts) => ({
+      ...stubDriver().driver,
+      invoke: async () => {
+        const s = await granted(opts.executor);
+        runs++;
+        assert.ok((await thrownBy(() => s.run())).e === e);
+        return { ok: false, error: { code: "host-error" } };
+      },
+    }),
+  });
+  const env = guardedEnv({ EXECUTOR: fakeExecutor(rejectingSession(e)), BUDGET: plainNs() }).env;
+  const res = await r.send("/w8/measure/m7", env);
+  assert.equal(res.status, 200, res.text);
+  assert.ok(runs > 0, "the measurement never ran");
+  assert.deepEqual(
+    notesOf(res.json().calls),
+    Array(runs).fill("run rejected: Error: measured boom"),
+  );
+});
+
+test("run note: with the real driver the note carries the text and the call record does not", async () => {
+  const create = await loadFront();
+  let runs = 0;
+  const fake = fakeNamespace({
+    run: () => {
+      runs++;
+      throw new Error("Isolate exceeded its memory limit and was reset.");
+    },
+  });
+  let outcome: unknown;
+  const { check } = stubCheck("c1", async (make) => {
+    const d = await make();
+    outcome = await (d.invoke as Fn)("function invoke() {}", new Uint8Array(), {
+      deadlineMs: 5000,
+    });
+    return { id: "c1", status: "pass", message: "ok", ms: 1 };
+  });
+  const r = await rig({
+    checks: [check],
+    create: (opts) => frozenWhileBuilding(() => create(opts)),
+  });
+  const env = guardedEnv({ EXECUTOR: fake.ns, BUDGET: fakeBudgetNamespace().ns }).env;
+  const res = await r.send(goodPath, env);
+  assert.equal(res.status, 200, res.text);
+  assert.equal(runs, 1, "the rejecting run was never reached");
+  assert.equal((outcome as { error?: { code?: string } }).error?.code, "host-error");
+  const calls = res.json().calls as Json[];
+  const records = calls.filter((c) => typeof c.note !== "string");
+  assert.equal(records.length, 1);
+  assert.equal(records[0]?.cause, "run-rejected");
+  assert.equal((records[0]?.rejection as Json | undefined)?.category, "memory-limit");
+  assert.ok(!JSON.stringify(records).includes("Isolate"), "the record carries the error's text");
+  assert.deepEqual(notesOf(calls), [
+    "run rejected: Error: Isolate exceeded its memory limit and was reset.",
+  ]);
+});
+
+// ---- #621: the kit notes why an admit call rejected ----
+// The driver drops the error of a rejected tryAdmit or admit, so only the kit can say it.
+const ADMITS = ["tryAdmit", "admit"] as const;
+type AdmitOp = (typeof ADMITS)[number];
+
+// The notes of one admit call that rejects with `e`, after checking that the driver's side got that same value.
+async function admitNoteFor(op: AdmitOp, e: unknown): Promise<string[]> {
+  const executor = fakeExecutor({}, () => {
+    throw e;
+  });
+  return throughKit(executor, async (ns) => {
+    let sentAtOnce = 0;
+    const got = await thrownBy(() => {
+      const p = stubOf(ns)[op]({ slot: "s" });
+      sentAtOnce = executor.ops.length;
+      return p;
+    });
+    assert.ok(got.e === e, "the driver got another rejection");
+    assert.deepEqual(executor.ops, [[op, { slot: "s" }]], "the call never reached the namespace");
+    // The kit must not shift the timing of the failure it is used to find.
+    assert.equal(sentAtOnce, 1, "the kit delayed the call");
+  });
+}
+
+for (const op of ADMITS) {
+  test(`admit note: a rejected ${op} is noted and passed on`, async () => {
+    const notes = await admitNoteFor(op, new TypeError("Network connection lost."));
+    assert.deepEqual(notes, [`admit rejected: ${op}: TypeError: Network connection lost.`]);
+  });
+
+  test(`admit note: a ${op} that throws synchronously is noted and passed on`, async () => {
+    const e = new Error("boom");
+    let calls = 0;
+    const fail = () => {
+      calls++;
+      throw e;
+    };
+    const executor = {
+      idFromName: (name: string) => ({ name }),
+      get: () => ({ tryAdmit: fail, admit: fail, cancelAdmit: () => {} }),
+    };
+    const notes = await throughKit(executor, async (ns) => {
+      assert.ok((await thrownBy(() => stubOf(ns)[op]({}))).e === e);
+    });
+    assert.equal(calls, 1, "the call never reached the namespace");
+    assert.deepEqual(notes, [`admit rejected: ${op}: Error: boom`]);
+  });
+}
+
+test("admit note: every run of 16 or more hex digits reads [id], and 15 stay", async () => {
+  const fifteen = "0123456789abcde";
+  const notes = await admitNoteFor(
+    "tryAdmit",
+    new Error(`a 0123456789abcdef b ${"AB12".repeat(16)} c ${fifteen} d`),
+  );
+  assert.deepEqual(notes, [`admit rejected: tryAdmit: Error: a [id] b [id] c ${fifteen} d`]);
+});
+
+// An id across the limit, as for the run note.
+test("admit note: ids are replaced first, then the note is cut to 240 characters", async () => {
+  const head = "admit rejected: admit: Error: ";
+  const pad = "z".repeat(230 - head.length - 1) + " ";
+  const notes = await admitNoteFor(
+    "admit",
+    new Error(`${pad}${"f0".repeat(16)} ${"y".repeat(100)}`),
+  );
+  assert.deepEqual(notes, [`${head}${pad}[id] ${"y".repeat(100)}`.slice(0, 240)]);
+});
+
+for (const [what, make] of HOSTILE_ERRORS)
+  test(`admit note: a hostile rejection (${what}) is noted and passed on unchanged`, async () => {
+    const notes = await admitNoteFor("tryAdmit", make());
+    assert.equal(notes.length, 1, JSON.stringify(notes));
+    assert.ok(notes[0]?.startsWith("admit rejected: tryAdmit:"), notes[0]);
+    assert.ok((notes[0] as string).length <= 240);
+  });
+
+test("admit note: the gated driver notes a rejected tryAdmit", async () => {
+  const e = new Error("gated boom");
+  const executor = fakeExecutor({}, () => {
+    throw e;
+  });
+  // throughKit leaves the gated driver's namespace last.
+  const notes = await throughKit(
+    executor,
+    async (ns) => {
+      assert.ok((await thrownBy(() => stubOf(ns).tryAdmit({}))).e === e);
+    },
+    new Promise<void>(() => {}),
+  );
+  assert.equal(executor.ops.length, 1, "the call never reached the namespace");
+  assert.deepEqual(notes, ["admit rejected: tryAdmit: Error: gated boom"]);
+});
+
+test("admit note: a measurement's driver notes a rejected tryAdmit", async () => {
+  const e = new Error("measured boom");
+  let rejected = 0;
+  const r = await rig({
+    create: (opts) => ({
+      ...stubDriver().driver,
+      invoke: async () => {
+        assert.ok((await thrownBy(() => stubOf(opts.executor).tryAdmit({}))).e === e);
+        rejected++;
+        return { ok: false, error: { code: "host-error" } };
+      },
+    }),
+  });
+  const executor = fakeExecutor({}, () => {
+    throw e;
+  });
+  const env = guardedEnv({ EXECUTOR: executor, BUDGET: plainNs() }).env;
+  const res = await r.send("/w8/measure/m7", env);
+  assert.equal(res.status, 200, res.text);
+  assert.ok(rejected > 0, "the measurement never ran");
+  assert.deepEqual(
+    notesOf(res.json().calls),
+    Array(rejected).fill("admit rejected: tryAdmit: Error: measured boom"),
+  );
+});
+
+// A busy tryAdmit sends the driver to the queued admit, so both calls are reached through it.
+for (const op of ADMITS)
+  test(`admit note: with the real driver a rejected ${op} is noted and the record's cause stays admit-rpc-failed`, async () => {
+    const create = await loadFront();
+    let rejected = 0;
+    const reject = () => {
+      rejected++;
+      throw new Error("Durable Object reset because its code was updated.");
+    };
+    const fake = fakeNamespace(
+      op === "tryAdmit" ? { tryAdmit: reject } : { tryAdmit: () => BUSY, admit: reject },
+    );
+    let outcome: unknown;
+    const { check } = stubCheck("c1", async (make) => {
+      const d = await make();
+      outcome = await (d.invoke as Fn)("function invoke() {}", new Uint8Array(), {
+        deadlineMs: 5000,
+      });
+      return { id: "c1", status: "pass", message: "ok", ms: 1 };
+    });
+    const r = await rig({
+      checks: [check],
+      create: (opts) => frozenWhileBuilding(() => create(opts)),
+    });
+    const env = guardedEnv({ EXECUTOR: fake.ns, BUDGET: fakeBudgetNamespace().ns }).env;
+    const res = await r.send(goodPath, env);
+    assert.equal(res.status, 200, res.text);
+    assert.equal(rejected, 1, "the rejecting call was never reached");
+    assert.equal((outcome as { error?: { code?: string } }).error?.code, "unavailable");
+    const calls = res.json().calls as Json[];
+    const records = calls.filter((c) => typeof c.note !== "string");
+    assert.equal(records.length, 1);
+    assert.equal(records[0]?.cause, "admit-rpc-failed");
+    assert.ok(!JSON.stringify(records).includes("updated"), "the record carries the error's text");
+    assert.deepEqual(notesOf(calls), [
+      `admit rejected: ${op}: Error: Durable Object reset because its code was updated.`,
+    ]);
+  });

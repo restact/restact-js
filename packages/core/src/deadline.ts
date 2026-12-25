@@ -19,6 +19,15 @@ export function checkRequestTimeout(v: unknown): number {
   return ms;
 }
 
+// What a site gives its checks past a verb's limit (ADR 0049 section 6).
+export function checkSiteCheckTime(v: unknown): number {
+  const ms = v === undefined ? 0 : v;
+  if (typeof ms !== "number" || !Number.isInteger(ms) || ms < 0 || ms > 30_000) {
+    throw new TypeError("createCore: siteCheckTimeMs must be an integer from 0 to 30000");
+  }
+  return ms;
+}
+
 // Thrown by the gate; every catch that would answer 503 asks the deadline first and answers 504.
 export class RequestTimeout extends Error {
   constructor() {
@@ -55,7 +64,8 @@ export function startDeadline(ms: number): { dl: Deadline; done: () => void } {
     ms,
   );
   const signal = ctl.signal;
-  // A timer can fire a hair before the clock reads `at`, so an abort counts as passed.
+  // A timer can fire a hair before the clock reads `at`, so an abort counts as passed. So does the request's end: a
+  // step an orphaned import starts after the answer is refused as late.
   const expired = () => signal.aborted || performance.now() >= at;
   const dl: Deadline = {
     at,
@@ -84,5 +94,11 @@ export function startDeadline(ms: number): { dl: Deadline; done: () => void } {
       });
     },
   };
-  return { dl, done: () => clearTimeout(timer) };
+  // The request's end aborts what is still in flight for it (an import a verb started and did not wait for), so no
+  // store call or driver outlives the answer; not a TimeoutError, since the deadline did not pass.
+  const done = () => {
+    clearTimeout(timer);
+    ctl.abort(new DOMException("the request ended", "AbortError"));
+  };
+  return { dl, done };
 }

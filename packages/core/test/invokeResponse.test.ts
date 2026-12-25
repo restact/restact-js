@@ -35,7 +35,6 @@ describe("feature tokens (l.299-306, l.699-700)", () => {
       "caller-identity",
       "caller-groups",
       "runs-as-owner",
-      "verb-private-default",
       "operations",
       "verb-conditional-requests",
     ]) {

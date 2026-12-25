@@ -20,7 +20,7 @@ export const NOT_CONTAINED: Readonly<Record<"bubblewrap" | "uid" | "none", reado
       "No wrapper confines the child: only the limit shell's rlimits apply.",
     ]),
     bubblewrap: Object.freeze([
-      "An escaped verb can exhaust the host's memory: each process has its own data limit, and shared memory and /dev/shm are not counted.",
+      "An escaped verb can exhaust the host's memory: each process has its own data limit, and anonymous and SysV shared memory is not counted.",
       "An escaped verb can load the machine with up to taskLimit processes.",
       "No seccomp filter restricts the child's system calls: a kernel bug is open to an escaped verb.",
       "An escaped verb can read the system directories, Node and the package, read-only.",
@@ -29,7 +29,7 @@ export const NOT_CONTAINED: Readonly<Record<"bubblewrap" | "uid" | "none", reado
     uid: Object.freeze([
       "The host's network is open to a slot.",
       "A slot can write wherever its uid may outside the package, and what it leaves stays after the call.",
-      "An escaped verb can exhaust the host's memory: shared memory and files in /dev/shm and /tmp are not counted and outlive the kill.",
+      "An escaped verb can exhaust the host's memory: anonymous and SysV shared memory is not counted, and SysV segments, empty files and symbolic links in /dev/shm and /tmp outlive the kill; a long link holds a page of memory.",
       "No seccomp or Landlock filter restricts a slot's system calls: a kernel bug reaches the helper, the host's equal.",
       "If the host loads code from /tmp, an escaped verb can run its code as the host, with the host's uid and capabilities.",
       "While no helper runs, a slot's processes keep the network, CPU and slot past the deadline; maxProcesses such slots leave every call unavailable.",
@@ -44,6 +44,46 @@ export const NOT_CONTAINED: Readonly<Record<"bubblewrap" | "uid" | "none", reado
 const NOT_RUN = Object.freeze([
   "The reach test did not run: what an escaped verb can reach was not tested on this host.",
 ]);
+
+export type YamaWarning = "yama-scope-0" | "yama-absent" | "yama-unreadable";
+
+const SURVIVOR = Object.freeze({
+  line: "At Yama scope 0 or with no Yama, an escaped verb can keep its sandbox's processes past the call by tracing the sandbox's init; by the kernel's documentation kernel.yama.ptrace_scope 1 prevents the attach.",
+  attach:
+    "which by the kernel's documentation prevents an escaped verb from tracing its sandbox's init",
+});
+
+// What the bubblewrap preset says at scope 0: the report's line and the host-setting event's fix.
+export const YAMA_WARNINGS: Readonly<Record<YamaWarning, Readonly<{ line: string; fix: string }>>> =
+  Object.freeze({
+    "yama-scope-0": Object.freeze({
+      line: SURVIVOR.line,
+      fix: "set kernel.yama.ptrace_scope to 1, " + SURVIVOR.attach,
+    }),
+    "yama-absent": Object.freeze({
+      line: SURVIVOR.line,
+      fix: "use a kernel with Yama and set kernel.yama.ptrace_scope to 1, " + SURVIVOR.attach,
+    }),
+    "yama-unreadable": Object.freeze({
+      line: "kernel.yama.ptrace_scope could not be read: at scope 0 an escaped verb can keep its sandbox's processes past the call by tracing the sandbox's init.",
+      fix:
+        "let the host read /proc/sys/kernel/yama/ptrace_scope and set kernel.yama.ptrace_scope to 1, " +
+        SURVIVOR.attach,
+    }),
+  });
+
+// Only 1, 2 and 3 are quiet. Anything else warns, and a failed read never throws.
+export function yamaWarning(read: () => string): YamaWarning | undefined {
+  try {
+    const text = read();
+    if (/^[123]\n?$/.test(text)) return undefined;
+    return /^0\n?$/.test(text) ? "yama-scope-0" : "yama-unreadable";
+  } catch (e) {
+    return (e as { code?: unknown } | null | undefined)?.code === "ENOENT"
+      ? "yama-absent"
+      : "yama-unreadable";
+  }
+}
 
 export type ContainmentReport = Containment &
   Readonly<{
@@ -60,6 +100,7 @@ const presetVersionOf = (v: string): string =>
 export function containmentReport(
   o: CheckedProcessOptions,
   proof: ContainmentProof,
+  yama?: YamaWarning,
 ): ContainmentReport {
   const preset = proof.preset;
   const name = preset?.name ?? "none";
@@ -68,15 +109,17 @@ export function containmentReport(
     ...(o.taskLimit === undefined ? {} : { taskLimit: o.taskLimit }),
     stackBytes: STACK_LIMIT_BYTES as 8388608,
   });
+  const added = [
+    ...(preset !== undefined && proof.reach !== "tested" ? NOT_RUN : []),
+    ...(yama === undefined ? [] : [YAMA_WARNINGS[yama].line]),
+  ];
   return Object.freeze({
     preset: name,
     presetVersion: preset === undefined ? "none" : presetVersionOf(preset.version),
     reach: proof.reach === "tested" ? "test" : "skip",
     uncontained: o.uncontained,
     notContained:
-      preset !== undefined && proof.reach !== "tested"
-        ? Object.freeze([...NOT_CONTAINED[name], ...NOT_RUN])
-        : NOT_CONTAINED[name],
+      added.length === 0 ? NOT_CONTAINED[name] : Object.freeze([...NOT_CONTAINED[name], ...added]),
     limits,
     wasmMaxMemoryBytes: o.wasmMaxMemoryBytes,
     ...(preset?.name === "uid"

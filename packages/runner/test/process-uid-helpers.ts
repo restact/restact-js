@@ -7,14 +7,14 @@ import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import type { HostFacts } from "../src/node/process/host.ts";
-import type { Launcher } from "../src/node/process/launchers.ts";
+import { type Launcher, launcherFor, type UidPreset } from "../src/node/process/launchers.ts";
 import type { SpawnSpec } from "../src/node/process/spawn.ts";
 import type { Helper } from "../src/node/process/uid.ts";
 import { checkProcessOptions } from "../src/process/options.ts";
 import { parseIdMap, parseStatus } from "../src/process/procfs.ts";
 import { findChild } from "../src/process/proof.ts";
 import { judgeUidHost, SETPRIV, slotArgv } from "../src/process/uid.ts";
-import { type Live, loadLaunchers, loadSpawn, type scan } from "./process-bwrap-helpers.ts";
+import { type Live, loadSpawn, type scan } from "./process-bwrap-helpers.ts";
 import { CANARY_DATA } from "./process-canary-limit.ts";
 import { hostFacts, LINUX, show, sleep } from "./process-proof-helpers.ts";
 
@@ -55,7 +55,10 @@ export function needUid(): number {
     undefined,
     "RESTACT_UID=1 needs a host with the four capabilities in its effective set, and in its ambient set when it is not uid 0 (a failure here fails, not skips)",
   );
-  assert.ok(existsSync(SETPRIV), "RESTACT_UID=1 needs " + SETPRIV);
+  // The preset's own choice: a stock Alpine has /bin/setpriv alone.
+  const preset = launcherFor(uidOptions(), { node: "", root: "" } as HostFacts, NO_LAYOUT, SLOTS)
+    .preset as UidPreset;
+  assert.ok(existsSync(preset.setpriv), "RESTACT_UID=1 needs " + preset.setpriv);
   const raw = process.env.RESTACT_UID_BASE ?? "";
   assert.match(
     raw,
@@ -254,7 +257,6 @@ export type Ctx = {
 export async function inRange(body: (c: Ctx) => Promise<void>): Promise<void> {
   const base = needUid();
   const { startHelper } = await loadUid();
-  const { launcherFor } = await loadLaunchers();
   const { spawnChild, awaitStart } = await loadSpawn();
   const host = await hostFacts();
   const checked = uidOptions({ uidBase: base });
@@ -270,6 +272,7 @@ export async function inRange(body: (c: Ctx) => Promise<void>): Promise<void> {
       root: host.root,
       range: { uidBase: base, slots: SLOTS },
       id: randomBytes(16).toString("hex"),
+      setpriv: "/usr/bin/setpriv",
     });
     assert.ok(!("code" in helper), "the helper starts: " + show(helper));
     const h = helper;

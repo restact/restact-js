@@ -26,6 +26,7 @@ const CATALOGUE: readonly string[] = [
   "cgroup-pids",
   "cgroup-oom-group",
   "bwrap-absent",
+  "bwrap-setuid",
   "bwrap-options",
   "bwrap-layout",
   "uid-capabilities",
@@ -164,7 +165,10 @@ const SLICE_6B_LAUNCHER = [
   "bwrap-init",
   "proof-reap",
 ];
+// Slice 8 (issue 502): the preset refuses a set-uid bwrap, and `uncontained` does not waive it.
+const SETUID_CODES = ["bwrap-setuid"];
 const NO_WRAPPER = [
+  ...SETUID_CODES,
   "cgroup-pids",
   "task-limit",
   ...SLICE_6B_LAUNCHER,
@@ -186,6 +190,15 @@ const optOutKind = (code: string): string =>
       : "`uncontained: true`";
 const expectedOptOut = (code: string): string =>
   `Opt-out: ${optOutKind(code)}. Its cost: ${COST_BASE}${ROOT_HOST.includes(code) ? ` ${COST_ROOT}` : ""}${NO_WRAPPER.includes(code) ? ` ${COST_NO_WRAPPER}` : ""}`;
+const CHOOSE_BY_HOST = "; `docs/process-executor.md#choose-by-host` lists what runs on each host";
+const UID_INIT_FIX = "use the uid preset with an init (`--init`, `initProcessEnabled`)";
+// The package, paths and commands are the ones CI's presets-2404 job runs before the bubblewrap tests pass.
+const PROFILE_FIX =
+  "on the host itself, not in a container, load Ubuntu's `bwrap-userns-restrict` profile (install the `apparmor-profiles` package from noble-updates, then, as root, " +
+  "`install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap-userns-restrict` " +
+  "and `apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict`), or " +
+  UID_INIT_FIX +
+  ", or Ubuntu 26.04";
 // Tokens each Fix must carry, one list per code. Case-insensitive.
 const FIX: Record<string, string[]> = {
   "not-linux": ["Linux", "createPool"],
@@ -232,6 +245,7 @@ const FIX: Record<string, string[]> = {
   "task-limit": ["taskLimit", "1024"],
   "host-pid-one": ["init"],
   "bwrap-absent": ["bubblewrap", "0.8.0", "uid preset"],
+  "bwrap-setuid": ["uid preset", "bubblewrap 0.8.0 or later", "set-uid", "user namespaces"],
   "bwrap-options": ["0.8.0", "uid preset", "Ubuntu 22.04", "Debian 11", "RHEL 9"],
   "bwrap-layout": ["/usr"],
   "bwrap-userns": ["uid preset", "--init", "Docker"],
@@ -254,7 +268,13 @@ const FIX: Record<string, string[]> = {
   "proof-environment": ["env -i"],
   "proof-limits": ["launcher", "limits", "stack"],
   "uid-capabilities": ["CAP_SETUID", "CAP_SETGID", "CAP_KILL", "CAP_SETPCAP", "bubblewrap"],
-  "setpriv-absent": ["util-linux", "/usr/bin/setpriv", "bubblewrap"],
+  "setpriv-absent": [
+    "util-linux",
+    "/usr/bin/setpriv",
+    "/bin/setpriv",
+    "apk add setpriv",
+    "bubblewrap",
+  ],
   "setpriv-options": ["util-linux 2.31", "--ambient-caps", "bubblewrap"],
   "uid-range": ["uidBase", "maxProcesses + 1", "uid_map", "gid_map", "4294967294"],
   "uid-proc-hidden": ["/proc", "hidepid"],
@@ -303,7 +323,7 @@ test("6a.O09 REFUSAL_CODES is frozen, unique, kebab-case and the catalogue in it
   assert.equal(new Set(REFUSAL_CODES).size, REFUSAL_CODES.length);
   for (const c of REFUSAL_CODES) assert.match(c, /^[a-z]+(-[a-z]+)*$/);
   assert.deepEqual([...REFUSAL_CODES], CATALOGUE);
-  assert.equal(CATALOGUE.length, 72);
+  assert.equal(CATALOGUE.length, 73);
   assert.equal(REFUSAL_CODES.filter((c) => c.startsWith("reach-")).length, 24);
   assert.equal(DOCS_PAGE, "docs/process-executor.md");
 });
@@ -432,8 +452,8 @@ describe("6a.O13 the opt-outs", () => {
       .filter((l) => l.startsWith("Opt-out: "));
   test("the codes that offer uncontained are the reach codes but reach-dev-null-write, path-chars, cgroup-pids, task-limit and the nine of 6b", () => {
     // 24 reach codes less reach-dev-null-write, plus path-chars, cgroup-pids, task-limit, the nine of 6b, the nine of 6c,
-    // the two of 6c task 8 and preset-check-failed: 47.
-    assert.equal(OFFERS_UNCONTAINED.length, 47);
+    // the two of 6c task 8, preset-check-failed and bwrap-setuid: 48.
+    assert.equal(OFFERS_UNCONTAINED.length, 48);
     assert.ok(!OFFERS_UNCONTAINED.includes("reach-dev-null-write"));
   });
   test("reach-dev-null-write has the none line, and its text does not mention uncontained", () => {
@@ -458,7 +478,7 @@ describe("6a.O13 the opt-outs", () => {
   });
   test("every other code has the none line and no uncontained", () => {
     const rest = CATALOGUE.filter((c) => !OFFERS_UNCONTAINED.includes(c));
-    assert.equal(rest.length, 25); // 72 codes less the 47 that offer uncontained
+    assert.equal(rest.length, 25); // 73 codes less the 48 that offer uncontained
     for (const code of rest) {
       assert.deepEqual(optOuts(code), ["Opt-out: none clears this."], code);
       assert.ok(!textOf(code).includes("uncontained"), code);
@@ -577,7 +597,7 @@ describe("6a.O17 the Fix texts that need an exact wording", () => {
     "reach-secret-readable":
       "Fix: make that secret unreadable to the child (mode 0400, owned by the host's uid; `defaultMode: 0400` in Kubernetes), or use the bubblewrap preset, which binds no /run; moved elsewhere it stays readable, only unchecked.",
     "shell-limits":
-      "Fix: use a /bin/sh whose ulimit sets -d in KiB, -t in seconds, -c, -s in KiB, and -u or -p as dash, bash and busybox ash do.",
+      "Fix: use a /bin/sh whose ulimit sets -d in KiB, -t in seconds, -c, -s in KiB, -f, and -u or -p as dash, bash and busybox ash do.",
     "proof-limits":
       "Fix: use a launcher that leaves the shell's limits in force, the stack limit included: nothing may change the child's limits after the shell has read them back.",
     "proof-memory-start":
@@ -717,6 +737,18 @@ describe("6a.O17 the Fix texts that need an exact wording", () => {
     assert.match(cause, /maxQueuedBytes[^,;]*8388608 bytes/, "the unit follows the value");
     // The arithmetic's operands (ADR 0024 section 6): maxProcesses and memoryLimitBytes as given.
     assert.ok(cause.includes("1073741824"), cause);
+  });
+  test("proof-descriptors says which read found the descriptor open: the child's report or the host's", () => {
+    const cause = (read: "child" | "host"): string =>
+      refusalText({ code: "proof-descriptors", values: { descriptor: 100, read } }).split(
+        "\n",
+      )[1] as string;
+    const only = " open, where only descriptors 0 to 2 may be open.";
+    assert.equal(cause("child"), "Cause: the child reports descriptor 100" + only);
+    assert.equal(
+      cause("host"),
+      "Cause: the host's own read of /proc finds the child's descriptor 100" + only,
+    );
   });
   test("plain statements replace the quoted yes and no and the odd phrases", () => {
     assert.ok(!textOf("proof-control").includes("(died:"));
@@ -995,7 +1027,7 @@ describe("6b.O01 the ten codes of slice 6b sit at their places, with one golden 
   const PLACE: [string, string][] = [
     ["host-pid-one", "host-file-unreadable"],
     ["bwrap-absent", "cgroup-oom-group"],
-    ["bwrap-options", "bwrap-absent"],
+    ["bwrap-options", "bwrap-setuid"], // slice 8 puts bwrap-setuid after bwrap-absent; 6a.O09 pins it
     ["bwrap-layout", "bwrap-options"],
     ["bwrap-userns", "uid-tmp-writable"],
     ["bwrap-apparmor", "bwrap-userns"],
@@ -1046,36 +1078,47 @@ describe("6b.O01 the ten codes of slice 6b sit at their places, with one golden 
       )
         .split("\n")
         .find((l) => l.startsWith("Fix: "));
-    assert.equal(
-      fixOf("ubuntu 24.04"),
-      "Fix: use the uid preset with an init (`--init`, `initProcessEnabled`), or Ubuntu 26.04.",
-    );
-    assert.equal(
-      fixOf("other"),
-      "Fix: use the uid preset with an init (`--init`, `initProcessEnabled`).",
-    );
+    assert.equal(fixOf("ubuntu 24.04"), `Fix: ${PROFILE_FIX}${CHOOSE_BY_HOST}.`);
+    assert.equal(fixOf("other"), `Fix: ${UID_INIT_FIX}${CHOOSE_BY_HOST}.`);
   });
   // Negative: advice that weakens containment or names the machine-wide switch must not appear in any new text.
-  test("no new text names unconfined, AppArmor's sysctl or a profile", () => {
-    const NEW = PLACE.map(([c]) => c);
-    for (const code of NEW) {
+  test("no new text names unconfined or AppArmor's sysctl, and only the 24.04 AppArmor line a profile", () => {
+    const WEAKENS =
+      /unconfined|apparmor_restrict_unprivileged_userns|sysctl|aa-disable|aa-complain|aa-teardown|systemctl/i;
+    for (const [code] of PLACE) {
       for (const text of [textOf(code), (golden[code] as Golden).text]) {
-        assert.doesNotMatch(
-          text,
-          /unconfined|apparmor_restrict_unprivileged_userns|profile/i,
-          code,
-        );
+        assert.doesNotMatch(text, WEAKENS, code);
+        if (code !== "bwrap-apparmor") assert.doesNotMatch(text, /profile/i, code);
       }
     }
-    for (const release of ["ubuntu 24.04", "other"]) {
-      const t = refusalText(
-        refusalOf("bwrap-apparmor", {
-          values: { sysctl: 1, release },
-        } as unknown as Partial<Refusal>),
-      );
-      assert.doesNotMatch(t, /unconfined|apparmor_restrict_unprivileged_userns|profile/i, release);
+    for (const sysctl of [1, "unreadable"]) {
+      for (const release of ["ubuntu 24.04", "other"]) {
+        const t = refusalText(
+          refusalOf("bwrap-apparmor", {
+            values: { sysctl, release },
+          } as unknown as Partial<Refusal>),
+        );
+        assert.doesNotMatch(t, WEAKENS, release);
+        // Only Ubuntu 24.04 was measured with the profile.
+        if (release === "other") assert.doesNotMatch(t, /profile/i, release);
+      }
     }
   });
+  // Issue 663: a refusal that sends an operator elsewhere points at the table of hosts.
+  for (const code of [
+    "bwrap-absent",
+    "bwrap-options",
+    "bwrap-userns",
+    "bwrap-apparmor",
+    "bwrap-setuid",
+  ]) {
+    test(`8.D05 the Fix of ${code} ends with the table of hosts`, () => {
+      const fix = textOf(code)
+        .split("\n")
+        .find((l) => l.startsWith("Fix: ")) as string;
+      assert.ok(fix.endsWith(`${CHOOSE_BY_HOST}.`), fix);
+    });
+  }
   test("bwrap-userns shows a max_user_namespaces value of absent as well as a number", () => {
     for (const maxUserNamespaces of ["absent", 0, 15000]) {
       const t = refusalText(
@@ -1399,12 +1442,16 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
       assert.equal(REFUSAL_CODES[at - 1], after);
     });
   }
-  test("the code count moves from 60 to 72 (69 with 6c's nine, 71 with task 8's two, 72 with preset-check-failed) and the codes are those and no other new one", () => {
+  test("the code count moves from 60 to 73 (69 with 6c's nine, 71 with task 8's two, 72 with preset-check-failed, 73 with bwrap-setuid) and the codes are those and no other new one", () => {
     assert.deepEqual(PLACE.map(([c]) => c).sort(), [...UID_LAUNCHER].sort());
     assert.equal(UID_LAUNCHER.length, 9);
-    assert.equal(REFUSAL_CODES.length, 72);
+    assert.equal(REFUSAL_CODES.length, 73);
     assert.equal(
-      REFUSAL_CODES.length - UID_LAUNCHER.length - IDS_CODES.length - EXECUTOR_CODES.length,
+      REFUSAL_CODES.length -
+        UID_LAUNCHER.length -
+        IDS_CODES.length -
+        EXECUTOR_CODES.length -
+        SETUID_CODES.length,
       60,
     );
     // Reach codes stay 24: none of the nine is one.
@@ -1479,7 +1526,11 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
     // Counts: 35 codes offered the opt-out before 6c; the nine uid launcher codes and IDS_CODES' two do now; the 25 that
     // offer none are unchanged.
     assert.equal(
-      OFFERS_UNCONTAINED.length - UID_LAUNCHER.length - IDS_CODES.length - EXECUTOR_CODES.length,
+      OFFERS_UNCONTAINED.length -
+        UID_LAUNCHER.length -
+        IDS_CODES.length -
+        EXECUTOR_CODES.length -
+        SETUID_CODES.length,
       35,
     );
     assert.equal(CATALOGUE.length - OFFERS_UNCONTAINED.length, 25);
@@ -1619,15 +1670,23 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
       cause("the host's own gid"),
       "Cause: the id 1000 of the uid preset's range is the host's own gid.",
     );
+    assert.equal(
+      cause("one of the host's supplementary groups"),
+      "Cause: the id 1000 of the uid preset's range is one of the host's supplementary groups.",
+    );
   });
   test("uid-range's Fix says the ids are none of the host's own", () => {
     const fix = (golden["uid-range"] as Golden).text.split("\n")[2];
     assert.equal(
       fix,
-      "Fix: set a uidBase whose maxProcesses + 1 ids are all at most 4294967294, mapped in uid_map and gid_map, none of them the host's own uid or gid, and named by no account file (as an id, a primary gid or a decimal account name) and no subordinate range.",
+      "Fix: set a uidBase whose maxProcesses + 1 ids are all at most 4294967294, mapped in uid_map and gid_map, none of them the host's own uid or gid or one of its supplementary groups, and named by no account file (as an id, a primary gid or a decimal account name) and no subordinate range.",
     );
     // The same Fix for every place, the host's own included.
-    for (const place of ["the host's own uid", "the host's own gid"]) {
+    for (const place of [
+      "the host's own uid",
+      "the host's own gid",
+      "one of the host's supplementary groups",
+    ]) {
       const text = refusalText(
         refusalOf("uid-range", { values: { id: 1000, place } } as unknown as Partial<Refusal>),
       );
@@ -1699,7 +1758,7 @@ describe("6c.N04 setpriv-writable and uid-slot-ids sit at their places, launcher
     );
     assert.ok(
       (lines[2] as string).startsWith(
-        "Fix: remove the account that an account source (LDAP, sssd, systemd's userdb, a compat line) names by that decimal, or set a uidBase whose maxProcesses + 1 ids no source names as a user or a group, since setpriv looks --reuid and --regid up as names before numbers; check also that /usr/bin/setpriv is util-linux's and that no wrapper or security module changes a process's ids",
+        "Fix: remove the account that an account source (LDAP, sssd, systemd's userdb, a compat line) names by that decimal, or set a uidBase whose maxProcesses + 1 ids no source names as a user or a group, since setpriv looks --reuid and --regid up as names before numbers; check also that setpriv is util-linux's and that no wrapper or security module changes a process's ids",
       ),
       lines[2],
     );
@@ -1717,8 +1776,8 @@ describe("6c.N04 the other samples: a closed-up directory, a link and an overflo
     string,
     { code: string; values: Record<string, string | number>; raw?: string; text: string }
   >;
-  test("the file holds the five samples", () => {
-    assert.equal(Object.keys(variants).length, 5);
+  test("the file holds the six samples", () => {
+    assert.equal(Object.keys(variants).length, 6);
   });
   for (const [name, v] of Object.entries(variants)) {
     test(

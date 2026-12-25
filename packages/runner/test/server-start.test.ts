@@ -37,6 +37,7 @@ import {
   gatherSocketWalk,
   type LstatRecord,
 } from "../src/node/external/socket-path.ts";
+import { checkProcessOptions } from "../src/process/options.ts";
 
 const XDG = process.env.XDG_RUNTIME_DIR;
 const SKIP =
@@ -47,7 +48,14 @@ const SKIP =
       : false;
 const uid = process.getuid?.() ?? -1;
 
-type PoolSpy = { starts: { options: unknown; reach: readonly string[] }[]; closed: number };
+type PoolSpy = {
+  starts: {
+    options: unknown;
+    reach: readonly string[];
+    limits: { maxProcesses: number; maxQueue: number };
+  }[];
+  closed: number;
+};
 const okWs = async () => ({
   ok: true as const,
   ws: { WebSocketServer: class {} },
@@ -75,8 +83,12 @@ function fixture(t: TestContext) {
     loadWs: okWs,
     ownDigest: sameDigest,
     startPool: async (options, internal) => {
-      pool.starts.push({ options, reach: internal.extraReachTargets });
+      // The pool's own checked values, read as the real pool reads them.
+      const { maxProcesses, maxQueue } = checkProcessOptions(options);
+      const limits = { maxProcesses, maxQueue };
+      pool.starts.push({ options, reach: internal.extraReachTargets, limits });
       return {
+        ...limits,
         containment: {
           preset: "none",
           presetVersion: "0",
@@ -527,5 +539,180 @@ describe("X4a2 server start (live)", { skip: SKIP }, () => {
     assert.deepEqual(v.refusals, []);
     assert.equal(v.existing, "none");
     assert.equal(existsSync(name), false, "the walk creates nothing");
+  });
+
+  const LOOPBACK = { loopback: { host: "127.0.0.1", port: 0 }, trustedLocalUsers: true } as const;
+  // Records each accept cap on its way to the real listen.
+  const listenSpy = () => {
+    const caps: number[] = [];
+    const listen: ServerDeps["listen"] = (at, cap) => {
+      caps.push(cap);
+      return defaultServerDeps.listen(at, cap);
+    };
+    return { caps, listen };
+  };
+  // A pool whose maxProcesses getter answers `first` once and `later` from then on.
+  const shifting = (first: number, later: number) => {
+    let reads = 0;
+    const pool = {
+      maxQueue: 1,
+      get maxProcesses() {
+        return reads++ === 0 ? first : later;
+      },
+    };
+    return { pool, reads: () => reads };
+  };
+  const floorText = (p: number, q: number) =>
+    "restact: invalid executor server options: maxConnections: must be at least maxProcesses + maxQueue (" +
+    p +
+    " + " +
+    q +
+    " = " +
+    (p + q) +
+    ").";
+  const floorError = (p: number, q: number) => (e: unknown) => {
+    assert.ok(e instanceof RangeError, "a RangeError, got " + String(e));
+    assert.equal(e.message, floorText(p, q));
+    return true;
+  };
+
+  test("X4a2.21 maxQueue 0 starts with maxConnections equal to maxProcesses", async (t) => {
+    const f = fixture(t);
+    const spy = listenSpy();
+    await f.start(
+      {
+        socketPath: join(f.base, "x.sock"),
+        pool: { maxProcesses: 4, maxQueue: 0 },
+        maxConnections: 4,
+      },
+      { listen: spy.listen },
+    );
+    assert.deepEqual(spy.caps, [8]);
+  });
+
+  test("X4a2.22 the default limit follows what the pool got from a shifting getter", async (t) => {
+    const f = fixture(t);
+    const spy = listenSpy();
+    const g = shifting(50, 2);
+    await f.start({ socketPath: join(f.base, "x.sock"), pool: g.pool }, { listen: spy.listen });
+    const got = f.pool.starts[0]?.limits;
+    assert.ok(got, "the pool started");
+    assert.deepEqual(spy.caps, [2 * (got.maxProcesses + got.maxQueue + 64)]);
+    assert.equal(g.reads(), 1, "only the pool reads the getter");
+  });
+
+  test("X4a2.23 a floor refusal follows what the pool got from a shifting getter", async (t) => {
+    const f = fixture(t);
+    const spy = listenSpy();
+    const g = shifting(50, 2);
+    await assert.rejects(
+      f.start(
+        { socketPath: join(f.base, "x.sock"), pool: g.pool, maxConnections: 10 },
+        { listen: spy.listen },
+      ),
+      floorError(50, 1),
+    );
+    assert.equal(f.pool.starts.length, 1, "the floor came from a started pool");
+    assert.equal(f.pool.closed, 1);
+    assert.deepEqual(spy.caps, []);
+    assert.equal(g.reads(), 1, "only the pool reads the getter");
+  });
+
+  test("X4a2.24 a limit under a shifting getter's later answer is never paired with that pool", async (t) => {
+    const f = fixture(t);
+    const g = shifting(2, 50);
+    await f.start({ socketPath: join(f.base, "x.sock"), pool: g.pool, maxConnections: 10 });
+    const got = f.pool.starts[0]?.limits;
+    assert.ok(got, "the pool started");
+    assert.ok(
+      got.maxProcesses + got.maxQueue <= 10,
+      "the server runs with maxConnections 10 over a pool of " + got.maxProcesses + " processes",
+    );
+  });
+
+  for (const [id, name] of [
+    ["X4a2.25a", "a Unix path"],
+    ["X4a2.25b", "loopback"],
+  ] as const) {
+    test(
+      id + " a floor refusal on " + name + " closes the started pool and never listens",
+      async (t) => {
+        const f = fixture(t);
+        const spy = listenSpy();
+        const path = join(f.base, "x.sock");
+        const at = name === "loopback" ? LOOPBACK : { socketPath: path };
+        await assert.rejects(
+          f.start(
+            { ...at, pool: { maxProcesses: 4, maxQueue: 8 }, maxConnections: 11 },
+            { listen: spy.listen },
+          ),
+          floorError(4, 8),
+        );
+        assert.equal(f.pool.starts.length, 1, "the pool started");
+        assert.equal(f.pool.closed, 1, "the pool closes exactly once");
+        assert.deepEqual(spy.caps, [], "listen was called");
+        assert.equal(existsSync(path), false, "no socket file");
+      },
+    );
+  }
+
+  test("X4a2.26 a floor refusal surfaces though the pool's close rejects", async (t) => {
+    const f = fixture(t);
+    const spy = listenSpy();
+    const base = f.deps();
+    let closes = 0;
+    await assert.rejects(
+      f.start(
+        {
+          socketPath: join(f.base, "x.sock"),
+          pool: { maxProcesses: 4, maxQueue: 8 },
+          maxConnections: 11,
+        },
+        {
+          listen: spy.listen,
+          startPool: async (o, i) => {
+            const p = await base.startPool(o, i);
+            return {
+              ...p,
+              close: async () => {
+                closes++;
+                throw new Error("the pool would not close");
+              },
+            } as never;
+          },
+        },
+      ),
+      floorError(4, 8),
+    );
+    assert.equal(closes, 1);
+    assert.deepEqual(spy.caps, []);
+  });
+
+  test("X4a2.27 a type, integer or cap error rejects before the pool starts", async (t) => {
+    const f = fixture(t);
+    for (const maxConnections of ["1", 100.5, 4_097]) {
+      await assert.rejects(
+        f.start({ socketPath: join(f.base, "x.sock"), maxConnections }),
+        /^(Type|Range)Error: restact: invalid executor server options: maxConnections: /,
+      );
+    }
+    assert.equal(f.pool.starts.length, 0);
+  });
+
+  test("X4a2.28a unset, the accept cap is 2 * (floor + 64) of the pool's own values", async (t) => {
+    const f = fixture(t);
+    const spy = listenSpy();
+    await f.start({ ...LOOPBACK, pool: { maxProcesses: 4, maxQueue: 0 } }, { listen: spy.listen });
+    assert.deepEqual(spy.caps, [2 * (4 + 0 + 64)]);
+  });
+
+  test("X4a2.28b set, the accept cap is twice maxConnections", async (t) => {
+    const f = fixture(t);
+    const spy = listenSpy();
+    await f.start(
+      { ...LOOPBACK, pool: { maxProcesses: 4, maxQueue: 8 }, maxConnections: 100 },
+      { listen: spy.listen },
+    );
+    assert.deepEqual(spy.caps, [200]);
   });
 });

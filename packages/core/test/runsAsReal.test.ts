@@ -8,7 +8,7 @@ import { verb } from "../../runner/test/invoke-helpers.ts";
 import { calls } from "./compose.helpers.ts";
 import { rig, seed } from "./dataPlane.helpers.ts";
 import { expectedPairwise, KEY } from "./identity.helpers.ts";
-import { deploy, put, verbProblem } from "./invoke.helpers.ts";
+import { deploy, put, putPublic, verbProblem } from "./invoke.helpers.ts";
 import { keepEvidence, run, tracedPool, tracedRunner } from "./object.helpers.ts";
 
 keepEvidence();
@@ -36,7 +36,7 @@ function cases(name: string, mk: () => Pool | Runner, composes: boolean) {
   describe(`a verb that runs as its owner on ${name}`, () => {
     it("bob's call writes an object only alice may write, and reads alice's identifier", async () => {
       const r = await world();
-      await put(r, "a/b:v", {
+      await putPublic(r, "a/b:v", {
         src: verb("obj.set('n', 'x'); return String(caller.subject())"),
         query: "runs_as=owner",
       });
@@ -47,7 +47,7 @@ function cases(name: string, mk: () => Pool | Runner, composes: boolean) {
 
     it("control: without the opt-in bob's write is refused, 403, and nothing is stored", async () => {
       const r = await world();
-      await put(r, "a/b:v", { src: verb("obj.set('n', 'x'); return 'ran'") });
+      await putPublic(r, "a/b:v", { src: verb("obj.set('n', 'x'); return 'ran'") });
       await verbProblem(await r.call("POST", "/a/b:v", { as: "bob", body: "x" }), 403, "forbidden");
       assert.deepEqual(await members(r), {});
     });
@@ -60,11 +60,11 @@ function cases(name: string, mk: () => Pool | Runner, composes: boolean) {
     ] as const) {
       it(`${what} after a write: ${status ? `${status} timeout` : "a failure"}, nothing stored, the host answers`, async () => {
         const r = await world();
-        await put(r, "a/b:v", {
+        await putPublic(r, "a/b:v", {
           src: verb(`obj.set('n', 'x'); ${src}`),
           query: "runs_as=owner&wall_ms=300",
         });
-        await put(r, "ok:v", { src: verb("return 'up'") });
+        await putPublic(r, "ok:v", { src: verb("return 'up'") });
         const res = await r.call("POST", "/a/b:v", { as: "bob", body: "x" });
         if (status) await verbProblem(res, status, "timeout");
         // Not 501 or 403: those are a missing function and a missing switch, not the limit.
@@ -89,7 +89,7 @@ function cases(name: string, mk: () => Pool | Runner, composes: boolean) {
           members: {},
         });
         await put(r, "ws/{id}:render", { src: verb("return 'alice'") });
-        await put(r, "a/b:v", {
+        await putPublic(r, "a/b:v", {
           src: verb("return compose('ws/1:render', '')"),
           query: `${calls("ws/1:render")}&wall_ms=30000&runs_as=owner`,
         });
@@ -98,6 +98,7 @@ function cases(name: string, mk: () => Pool | Runner, composes: boolean) {
         const shadow = await deploy(r, "ws/1:render", {
           as: "carol",
           src: verb("obj.set('ran', 'carol'); return 'carol'"),
+          query: "exec=public",
         });
         assert.equal(shadow.status, 201, await shadow.clone().text());
         const res = await r.call("POST", "/a/b:v", { as: "bob", body: "x" });
@@ -121,11 +122,14 @@ function cases(name: string, mk: () => Pool | Runner, composes: boolean) {
           src: verb("obj.set('m', 'y'); return 'child'"),
           query: "exec=owner",
         });
-        await put(r, "a/b:v", {
+        await putPublic(r, "a/b:v", {
           src: verb("return compose('a/c:v', '')"),
           query: TREE("&runs_as=owner"),
         });
-        await put(r, "a/b:plain", { src: verb("return compose('a/c:v', '')"), query: TREE("") });
+        await putPublic(r, "a/b:plain", {
+          src: verb("return compose('a/c:v', '')"),
+          query: TREE(""),
+        });
         const ok = await run(r, "a/b:v", "bob");
         assert.deepEqual([ok.status, ok.out], [200, "child"]);
         assert.equal((await members(r, "/a/c"))?.m, "y");

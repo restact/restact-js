@@ -193,7 +193,8 @@ random values (measured, research A6).
 
 Any change to a frame's bytes, a record, an enum's cases, a reason, a tag, a check, their meaning, or the WIT tables
 bumps `wire`; an additive change to `rest-act:plugin@0.1.0` changes the WIT tables and bumps it too. X1's golden digest
-of the WIT tables and the tag map fails on a change made without a bump. `pin` and `integrityDigest` do not change with
+of the WIT tables, the tag map, the records, the caps and check limits, and the layouts of the reused `call`, `log`,
+`done` and `result` frames fails on a change made without a bump. `pin` and `integrityDigest` do not change with
 the TypeScript of either half, and `runnerVersion` catches the semantic drift between two releases whose `gen/` is
 identical.
 
@@ -591,6 +592,14 @@ and a number out of range a `RangeError`; one error names every bad option, and 
 refused counts), and `close()`: it stops listening, answers jobs not yet handed to the pool with `refused closed`, lets
 calls in flight run to their deadline as the pool's `close` does, then closes the pool and every socket.
 
+Amended 2026-12-23 (issue #711): the floor of `maxConnections` and its default come from the started pool's own
+`maxProcesses` and `maxQueue`, never from a second read of the `pool` option. The type of `maxConnections`, the integer
+rule and the 4,096 cap are checked with the other options, before the pool starts. The `RangeError`s that need the
+floor (a value below it, a default past 4,096, a floor past 4,096) reject after the pool has started and before the
+server listens. Each stands alone in its error, and the server closes the pool first. The open-file check of section 9
+needs the accept cap, so it runs at the same point under the same rule: its refusal is the only one in its rejection,
+and the pool closes first.
+
 After the options pass, the start refusals reject the promise. The server imports `ws` when it starts: `ws` is an
 optional peer dependency of `./process/server`, range `^8.23.2` (R1), and without it the start refuses with
 `ws-missing`, which names the install command. 8.23.2 fixes two High advisories that 8.23.0 carries, GHSA-w7p6-25gg-jppr
@@ -625,10 +634,11 @@ the sink. ADR 0024 slice 7 builds this mode as part of the slice, not X4 (R6).
 
 The pool interface is what the server calls: `invoke`, `validate`, `wasmVerbs.compile` and `wasmVerbs.invoke` with
 section 3's step 6 options, each in forwarding mode with its forwarder and its raw-line sink, each resolving an ADR 0023
-outcome whose `unavailable` carries the internal reason; `containment`, the report the hello carries; the internal list
-of extra reach targets (section 7); and `close`. X1 commits it as a TypeScript type that slice 7's pool is type-checked
-against, and the scripted servers of X2 and X3 and X4's fakes implement the same type. X1 to X3 and X4a are built
-against it before slice 7 lands, and X4b onward waits for slice 7 (R9).
+outcome whose `unavailable` carries the internal reason; `containment`, the report the hello carries; `maxProcesses`
+and `maxQueue`, the pool's checked values; the internal list of extra reach targets (section 7); and `close`. X1 commits
+it as a TypeScript type that slice 7's pool is type-checked against, and the scripted servers of X2 and X3 and X4's
+fakes implement the same type. X1 to X3 and X4a are built against it before slice 7 lands, and X4b onward waits for
+slice 7 (R9).
 
 The front is `createExternalDriver(options)` from `@restact/runner/workerd/external`, with no `node:`
 or `cloudflare:` import. The entry also exports the construction wrapper of section 1.
@@ -1199,6 +1209,18 @@ ADR 0002 entry took effect with X1c on 2026-12-15.
 - ADR 0026 (X7): section 11's "Self-hosted" paragraph and the Consequences line on #319 point here.
 - ADR 0019 (X7): its Consequences say that on self-hosted workerd the external driver preempts.
 - ADR 0002 (X1): the new export of `gen/integrity.js`.
+
+Amended 2026-12-22 (issue #247; rulings by Nathan of
+[2026-12-17](https://github.com/restact/restact-js/issues/247#issuecomment-7816222482) and
+[2026-12-18](https://github.com/restact/restact-js/issues/247#issuecomment-7849821152)):
+
+- R9: ADR 0024 slice 7 is built, with the pool's forwarding mode, so X4b and X5 can start. The pool refuses a non-empty
+  list of extra reach targets until X5 is built, so a test of the server on a real pool that passes one needs X5.
+- A job's `correlationId` is 1 to 128 printable ASCII characters, matching the pool. This replaces the 256 bytes in
+  sections 2 and 10 and in Proposals. `src/external/wire.ts` still allows 256, and X4b brings the check to 128.
+- A frame composed after its parent ended is refused `parent-ended`, answered as `closed` is: nothing ran, retry after
+  1 s.
+- The wire stays at version 1 and changes in place until a release ships it.
 
 ## Consequences
 

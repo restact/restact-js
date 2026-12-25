@@ -1280,6 +1280,160 @@ function boundVerbCases(t: TestApi, name: string, pair: PairFactory) {
       },
     );
 
+    // deleteBound is optional (ADR 0027 section 7), so these return early on a store without it.
+    const verbsAt = [
+      [BOUND_PATTERN, "noise"],
+      ["counters", "exact"],
+      ["counters/{id}/x/{id}", "deep"],
+    ] as const;
+    const verbsNear = [
+      ["counters/a", "v"],
+      ["counters/a/{id}", "v"],
+      ["counters2", "v"],
+      ["counter", "v"],
+      ["{id}", "v"],
+      ["", "v"],
+    ] as const;
+    async function deletable() {
+      const { s, objects, anchorVersion } = await boundPair(pair);
+      if (!s.deleteBound) return undefined;
+      await seedAll(s, [...verbsAt, ...verbsNear]);
+      const left = async () => (await flat(s)).map(route).sort();
+      const all = [...verbsAt, ...verbsNear].map(([p, n]) => `${p}:${n}`).sort();
+      const near = verbsNear.map(([p, n]) => `${p}:${n}`).sort();
+      const drop = s.deleteBound.bind(s);
+      return { s, objects, version: anchorVersion, left, all, near, drop };
+    }
+
+    t.it("deleteBound removes the object and every verb anchored there, no other", async () => {
+      const d = await deletable();
+      if (!d) return;
+      const { s, objects, version, left, near, drop } = d;
+      await objects.putObject?.("/counters/a", { owner: "alice", members: {} }, null);
+      // A write that leaves the object's version alone does not make a listed verb outlive it.
+      const cur = (await s.get("counters", "exact"))?.version as string;
+      assert.equal(
+        typeof (await s.put?.(rec({ pattern: "counters", name: "exact" }), cur)),
+        "string",
+      );
+      const o = { signal: new AbortController().signal };
+      assert.equal(await drop({ path: ANCHOR, version }, o), true);
+      assert.equal(await objects.getObject(ANCHOR), undefined);
+      assert.ok(await objects.getObject("/counters/a"), "an object below stays");
+      assert.deepEqual(await left(), near);
+      for (const [p, n] of verbsAt) assert.equal(await s.get(p, n), undefined);
+      const found = (await s.candidates("counters", "exact")).map(route);
+      assert.equal(found.includes("counters:exact"), false);
+    });
+
+    t.it("deleteBound removes an object no verb is anchored at", async () => {
+      const { s, objects, anchorVersion } = await boundPair(pair);
+      if (!s.deleteBound) return;
+      assert.equal(await s.deleteBound({ path: ANCHOR, version: anchorVersion }), true);
+      assert.equal(await objects.getObject(ANCHOR), undefined);
+    });
+
+    t.it("deleteBound with a stale version is false and removes nothing", async () => {
+      const d = await deletable();
+      if (!d) return;
+      const { objects, version, left, all, drop } = d;
+      assert.equal(await drop({ path: ANCHOR, version: "stale" }), false);
+      assert.deepEqual(await left(), all);
+      assert.equal((await objects.getObject(ANCHOR))?.version, version);
+    });
+
+    t.it("deleteBound with an absent object is false and removes no verb", async () => {
+      const d = await deletable();
+      if (!d) return;
+      const { objects, version, left, all, drop } = d;
+      assert.equal(await objects.deleteObject?.(ANCHOR, version), true);
+      assert.equal(await drop({ path: ANCHOR, version }), false);
+      assert.deepEqual(await left(), all);
+    });
+
+    t.it("deleteBound after a putBound is false and leaves every verb and the object", async () => {
+      const d = await deletable();
+      if (!d) return;
+      const { s, objects, version, left, all, drop } = d;
+      const late = await s.putBound?.(rec({ pattern: BOUND_PATTERN, name: "late" }), null, {
+        path: ANCHOR,
+        version,
+      });
+      assert.equal(typeof late, "string");
+      assert.equal(await drop({ path: ANCHOR, version }), false);
+      assert.deepEqual(await left(), [...all, `${BOUND_PATTERN}:late`].sort());
+      assert.ok(await objects.getObject(ANCHOR), "the object stays");
+    });
+
+    t.it("a putBound and a deleteBound at one version: exactly one wins", async () => {
+      const d = await deletable();
+      if (!d) return;
+      const { s, objects, version, left, all, near, drop } = d;
+      assert.ok(s.putBound);
+      const put = s.putBound.bind(s);
+      const anchor = { path: ANCHOR, version };
+      const [wrote, gone] = await Promise.all([
+        (async () => put(rec({ pattern: BOUND_PATTERN, name: "late" }), null, anchor))(),
+        (async () => drop(anchor))(),
+      ]);
+      if (gone) {
+        assert.equal(wrote, false);
+        assert.deepEqual(await left(), near, "no verb is left on an absent object");
+        assert.equal(await objects.getObject(ANCHOR), undefined);
+      } else {
+        assert.equal(typeof wrote, "string");
+        assert.deepEqual(await left(), [...all, `${BOUND_PATTERN}:late`].sort());
+        assert.ok(await objects.getObject(ANCHOR), "the object stays");
+      }
+    });
+
+    // What `_cascade=refuse` rests on (ADR 0027 section 7), and a cascade on a store without deleteBound.
+    t.it("a putBound and a deleteObject at one version: exactly one wins", async () => {
+      const { s, objects, anchorVersion: version } = await boundPair(pair);
+      assert.ok(s.putBound && objects.deleteObject);
+      const put = s.putBound.bind(s);
+      const drop = objects.deleteObject.bind(objects);
+      const [wrote, gone] = await Promise.all([
+        (async () => put(rec({ pattern: BOUND_PATTERN }), null, { path: ANCHOR, version }))(),
+        (async () => drop(ANCHOR, version))(),
+      ]);
+      const left = await s.get(BOUND_PATTERN, "noise");
+      if (gone) {
+        assert.equal(wrote, false);
+        assert.equal(left, undefined, "no verb is left on an absent object");
+        assert.equal(await objects.getObject(ANCHOR), undefined);
+      } else {
+        assert.equal(typeof wrote, "string");
+        assert.ok(left);
+        assert.ok(await objects.getObject(ANCHOR), "the object stays");
+      }
+    });
+
+    // The patterns treat {id} as a wildcard, so none of them is anchored at an object whose path spells it.
+    t.it("deleteBound at a path with a literal {id} removes the object and no verb", async () => {
+      const d = await deletable();
+      if (!d) return;
+      const { objects, left, all, drop } = d;
+      const path = "/counters/{id}";
+      const version = await objects.putObject?.(path, { owner: "alice", members: {} }, null);
+      assert.equal(await drop({ path, version: version as string }), true);
+      assert.equal(await objects.getObject(path), undefined);
+      assert.deepEqual(await left(), all);
+    });
+
+    t.it(
+      "usage: a deleteBound takes the verbs and the object off their owner's figures",
+      async () => {
+        const d = await deletable();
+        if (!d) return;
+        const usage = verbUsage(d.s);
+        if (!usage || !d.objects.usage) return;
+        assert.equal(await d.drop({ path: ANCHOR, version: d.version }), true);
+        assert.equal((await usage("alice")).verbs, verbsNear.length);
+        assert.equal((await d.objects.usage("alice")).objects, 0);
+      },
+    );
+
     t.it("putBound keeps the stored header's owner and declarations", async () => {
       const { s, anchorVersion } = await boundPair(pair);
       assert.ok(s.putBound);

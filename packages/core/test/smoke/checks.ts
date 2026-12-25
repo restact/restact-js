@@ -78,14 +78,14 @@ export async function checks(rt: Runtime, port: number, seen: string[] | null): 
   const d = await raw(port, disco, true);
   check("discovery", d.status === 200 && d.body.includes('"service"'), d);
 
-  // ADR 0017: the facet answers on every runtime with four tools. The slice drops any chunked-encoding framing.
+  // ADR 0017: the facet answers on every runtime with six tools. The slice drops any chunked-encoding framing.
   const t = await raw(port, "/restact/mcp", true, '{"jsonrpc":"2.0","id":1,"method":"tools/list"}');
   let tools = 0;
   try {
     const j = t.body.slice(t.body.indexOf("{"), t.body.lastIndexOf("}") + 1);
     tools = (JSON.parse(j) as { result: { tools: unknown[] } }).result.tools.length;
   } catch {}
-  check("mcp tools/list lists four tools", t.status === 200 && tools === 4, t);
+  check("mcp tools/list lists six tools", t.status === 200 && tools === 6, t);
 
   // ADR 0013 amendment (#15): the in-process runner reports asyncImports where the engine has JSPI, and the smoke
   // then serves it a store that answers with promises. The expected value per runtime is pinned here, not assumed.

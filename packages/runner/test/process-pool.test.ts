@@ -13,13 +13,16 @@
 // are skipped unless their gate is set; the orchestrator runs them.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import fs, { existsSync, readdirSync, readFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { integrityDigest, pin } from "../gen/integrity.js";
+import { readSystemLayout } from "../src/node/process/bubblewrap.ts";
 import { bwrapRuntime } from "../src/node/process/bwrapRun.ts";
 import type { RuntimeHelper } from "../src/node/process/helperRuntime.ts";
+import { readHostFacts } from "../src/node/process/host.ts";
 import type { ProofInput } from "../src/node/process/proof.ts";
 import type { Spawned } from "../src/node/process/spawn.ts";
 import type { Helper } from "../src/node/process/uid.ts";
@@ -66,6 +69,8 @@ type Deps = {
   prove?: (i: ProofInput) => Promise<ContainmentProof>;
   startRuntimeHelper?: (o: Record<string, unknown>) => Promise<RuntimeHelper>;
   createProcessFactory?: (i: FactoryInput) => ExecutorFactory;
+  // The file's text; an absent or unreadable file throws as node:fs does.
+  readPtraceScope?: () => string;
 };
 type FactoryInput = {
   preset: Record<string, unknown>;
@@ -162,6 +167,8 @@ function rig(
     fake: fakeFactory(o.reusable === undefined ? {} : { reusable: o.reusable }),
   };
   const deps: Deps = {
+    // Quiet, so no other test depends on this machine's scope.
+    readPtraceScope: () => "1\n",
     prove: async (i) => {
       t.proves.push(i);
       if (o.proveError !== undefined) throw o.proveError;
@@ -269,6 +276,46 @@ test("7h.01 an option error rejects with Task 1's TypeError or RangeError, and n
   await assert.rejects(createProcessPool(5), TypeError);
 });
 
+test("7h.01 the uid preset with maxProcesses 1 is refused before anything is read or run", async () => {
+  await load();
+  const options = { ...UID_OPTIONS, maxProcesses: 1 };
+  const h = fakeRuntimeHelper();
+  const r = rig({ proof: proofUid(300_000, 1), helper: async () => h.helper });
+  const reads: string[] = [];
+  const record = (deps: Deps): void => {
+    deps.readHostFacts = () => {
+      reads.push("host");
+      return readHostFacts();
+    };
+    deps.readSystemLayout = () => {
+      reads.push("layout");
+      return readSystemLayout();
+    };
+  };
+  record(r.deps);
+  // A pool that starts anyway is closed, so the failure does not hang the file.
+  await assert.rejects(
+    start(options, r).then((p) => p.close()),
+    (e: Error) => e instanceof RangeError && /maxProcesses: .*uid/.test(e.message),
+  );
+  assert.equal(r.t.proves.length, 0, "prove ran");
+  assert.equal(r.t.helperStarts.length, 0, "the helper started");
+  assert.equal(r.t.factoryInputs.length, 0, "a factory was built");
+  assert.deepEqual(reads, [], "read before the refusal");
+  // The control: with 2 the same rig sees the proof and the host read, so the zeros above mean something.
+  const two = rig({ proof: proofUid(300_000, 2), helper: async () => h.helper });
+  record(two.deps);
+  await withPool({ ...options, maxProcesses: 2 }, two, async () => {});
+  assert.equal(two.t.proves.length, 1);
+  assert.deepEqual(reads, ["host"]);
+  // Only bubblewrap reads the layout; it shows that read is recorded too.
+  reads.length = 0;
+  const bwrap = rig({ proof: proofBwrap() });
+  record(bwrap.deps);
+  await withPool({ launcher: "bubblewrap", memoryLimitBytes: MIN_MEMORY }, bwrap, async () => {});
+  assert.deepEqual(reads, ["host", "layout"]);
+});
+
 test("7h.02 extraReachTargets is refused until X5, after the options and before the proof", async () => {
   await load();
   const text = "restact: extra reach targets need ADR 0042 X5, which is not built";
@@ -329,7 +376,7 @@ test("7h.05 NOT_CONTAINED holds the threat model's residuals within the wire's c
   const text = (k: string) => (nc[k] ?? []).join("\n").toLowerCase();
   assert.match(text("none"), /network/);
   assert.match(text("none"), /environment/);
-  assert.match(text("bubblewrap"), /\/dev\/shm/);
+  assert.match(text("bubblewrap"), /shared memory/);
   assert.match(text("bubblewrap"), /seccomp/);
   assert.match(text("uid"), /network/);
   assert.match(text("uid"), /setpriv/);
@@ -378,14 +425,14 @@ test("7h.05 NOT_CONTAINED carries the corrected residual lines and none of the l
       "An escaped verb can exhaust the host's memory: each process it starts has its own data limit, no task limit applies, and shared memory is not counted.",
     ],
     bubblewrap: [
-      "An escaped verb can exhaust the host's memory: each process has its own data limit, and shared memory and /dev/shm are not counted.",
+      "An escaped verb can exhaust the host's memory: each process has its own data limit, and anonymous and SysV shared memory is not counted.",
       "An escaped verb can load the machine with up to taskLimit processes.",
       "No seccomp filter restricts the child's system calls: a kernel bug is open to an escaped verb.",
       "An escaped verb can read the system directories, Node and the package, read-only.",
     ],
     uid: [
       "A slot can write wherever its uid may outside the package, and what it leaves stays after the call.",
-      "An escaped verb can exhaust the host's memory: shared memory and files in /dev/shm and /tmp are not counted and outlive the kill.",
+      "An escaped verb can exhaust the host's memory: anonymous and SysV shared memory is not counted, and SysV segments, empty files and symbolic links in /dev/shm and /tmp outlive the kill; a long link holds a page of memory.",
       "No seccomp or Landlock filter restricts a slot's system calls: a kernel bug reaches the helper, the host's equal.",
       "If the host loads code from /tmp, an escaped verb can run its code as the host, with the host's uid and capabilities.",
       "While no helper runs, a slot's processes keep the network, CPU and slot past the deadline; maxProcesses such slots leave every call unavailable.",
@@ -404,6 +451,8 @@ test("7h.05 NOT_CONTAINED carries the corrected residual lines and none of the l
     ],
     bubblewrap: [
       "Memory outside RLIMIT_DATA is not capped: shared memory and /dev/shm.",
+      // A child cannot grow a file, so no file is named as memory it can fill.
+      "An escaped verb can exhaust the host's memory: each process has its own data limit, and shared memory and /dev/shm are not counted.",
       "An escaped verb can exhaust the host's memory.",
       "A child may start up to taskLimit processes.",
       "No seccomp filter restricts the child's system calls.",
@@ -412,6 +461,7 @@ test("7h.05 NOT_CONTAINED carries the corrected residual lines and none of the l
     uid: [
       "A slot can write files outside the package where its uid may.",
       "Memory outside RLIMIT_DATA is not capped.",
+      "An escaped verb can exhaust the host's memory: shared memory and files in /dev/shm and /tmp are not counted and outlive the kill.",
       "No seccomp or Landlock filter restricts a slot's system calls.",
       "The host's uid and capabilities are exceeded if the host loads code from /tmp.",
       "While no helper runs, a slot's processes keep the network, CPU and slot past the deadline.",
@@ -610,6 +660,35 @@ test("7h.06 tree and maxRunningPerKey reach the scheduler: a tenant's second tre
     for (const n of ["a2", "b1"]) execOf(r, n).done();
     const done = await Promise.all([a1, a2, b1]);
     assert.deepEqual(done.map(code), ["ok", "ok", "ok"]);
+  });
+});
+
+test("7h.06b with every slot lost and the byte ceiling held by queued calls, a call gets the operator refusal", async () => {
+  const r = rig();
+  r.t.fake = fakeFactory({ endMode: "manual" }); // a killed executor's end never comes: the slot is lost
+  const options = { ...NONE, size: 1, maxProcesses: 1, maxQueuedBytes: 16 * MIB };
+  await withPool(options, r, async (p) => {
+    const a = p.invoke("a", new Uint8Array(0), { deadlineMs: 100 });
+    await flush();
+    assert.equal(r.t.fake.execs[0]?.sent.length, 1, "the first job never started");
+    const big = new Uint8Array(8 * MIB - 2);
+    const q1 = watch(p.invoke("q", big, { deadlineMs: 60_000 }));
+    const q2 = watch(p.invoke("q", big, { deadlineMs: 60_000 }));
+    const full = await p.invoke("b", new Uint8Array(0), { deadlineMs: 1000 });
+    assert.equal(!full.ok && full.error.message, "the pool is at capacity");
+    assert.equal(code(await a), "timeout");
+    const until = performance.now() + 20_000;
+    while (p.executors.lost !== 1) {
+      assert.ok(performance.now() < until, "the slot was never lost: the test proved nothing");
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.deepEqual([q1.done, q2.done], [false, false], "a queued call ended: its bytes are free");
+    const b = await p.invoke("b", new Uint8Array(0), { deadlineMs: 1000 });
+    assert.equal(
+      !b.ok && b.error.message,
+      "operator: every executor slot is lost; restart the host process",
+    );
+    assert.equal(!b.ok && "retryAfterMs" in b.error, false);
   });
 });
 
@@ -983,6 +1062,53 @@ test("7h.10 the forwarding pool has the X1 members at run time", async () => {
     },
     "forwarding",
   );
+});
+
+test("7h.10a the forwarding pool carries its checked maxProcesses and maxQueue", async () => {
+  for (const [given, maxProcesses, maxQueue] of [
+    [{}, 9, 64],
+    [{ maxProcesses: 3, maxQueue: 5 }, 3, 5],
+    [{ maxProcesses: 1, maxQueue: 0 }, 1, 0],
+  ] as const) {
+    await withPool(
+      { ...NONE, ...given },
+      rig(),
+      async (p) => {
+        assert.equal(p.maxProcesses, maxProcesses);
+        assert.equal(p.maxQueue, maxQueue);
+      },
+      "forwarding",
+    );
+  }
+});
+
+test("7h.10b the two values stay as checked when the option getters change their answers", async () => {
+  const reads = { maxProcesses: 0, maxQueue: 0 };
+  const options = {
+    ...NONE,
+    get maxProcesses() {
+      return reads.maxProcesses++ === 0 ? 3 : 7;
+    },
+    get maxQueue() {
+      return reads.maxQueue++ === 0 ? 0 : 5;
+    },
+  };
+  await withPool(
+    options,
+    rig(),
+    async (p) => {
+      for (let i = 0; i < 2; i++) assert.deepEqual([p.maxProcesses, p.maxQueue], [3, 0]);
+      assert.deepEqual(reads, { maxProcesses: 1, maxQueue: 1 });
+    },
+    "forwarding",
+  );
+});
+
+test("7h.10c the plain pool has neither as an own member", async () => {
+  await withPool(NONE, rig(), async (p) => {
+    assert.equal(Object.hasOwn(p, "maxProcesses"), false);
+    assert.equal(Object.hasOwn(p, "maxQueue"), false);
+  });
 });
 
 // ---- 7h.11: close, with real children ------------------------------------------------------------------------------
@@ -1718,25 +1844,37 @@ const startTimeOf = (pid: number): string => {
     return "gone";
   }
 };
-// The member of `pre` whose tree burns the most CPU between two reads, with every candidate's figures for a failure message.
-const burnerOf = async (
+// The member of `pre` whose tree burned the most CPU until the call settled, with every candidate's figures for a failure
+// message. The highest reading counts, since the child may be gone by the last one.
+const burnerDuring = async (
   pre: readonly number[],
-  firstMs: number,
-  secondMs: number,
-): Promise<{ pid: number | undefined; ticks: number; report: string }> => {
-  await new Promise((r) => setTimeout(r, firstMs));
+  call: Promise<unknown>,
+): Promise<{
+  pid: number | undefined;
+  ticks: number;
+  start: string;
+  settledAt: number;
+  report: string;
+}> => {
   const first = treeTicks();
-  await new Promise((r) => setTimeout(r, secondMs));
-  const second = treeTicks();
-  const rows = pre.map((pid) => ({
-    pid,
-    ticks: (second.get(pid) ?? 0) - (first.get(pid) ?? 0),
-    start: startTimeOf(pid),
-  }));
+  const rows = pre.map((pid) => ({ pid, ticks: 0, start: startTimeOf(pid) }));
+  let settledAt = 0;
+  const done = call.finally(() => {
+    settledAt = performance.now();
+  });
+  while (settledAt === 0) {
+    // Far apart: a scan of /proc blocks the thread that holds the pool's deadline timer.
+    await Promise.race([done, new Promise((r) => setTimeout(r, 200))]);
+    const now = treeTicks();
+    for (const r of rows)
+      r.ticks = Math.max(r.ticks, (now.get(r.pid) ?? 0) - (first.get(r.pid) ?? 0));
+  }
   rows.sort((a, b) => b.ticks - a.ticks);
   return {
     pid: rows[0]?.pid,
     ticks: rows[0]?.ticks ?? 0,
+    start: rows[0]?.start ?? "?",
+    settledAt,
     report: rows.map((r) => "pid " + r.pid + " +" + r.ticks + " ticks start " + r.start).join("; "),
   };
 };
@@ -1772,20 +1910,20 @@ async function liveCalls(p: Pool): Promise<void> {
   const pre = childrenOfThisProcess();
   const t0 = performance.now();
   const looping = p.invoke(verb("for (;;) {}"), bytes(""), { deadlineMs: 2_000 });
-  const burner = await burnerOf(pre, 500, 300);
+  const burner = await burnerDuring(pre, looping);
+  const tookMs = burner.settledAt - t0;
   assert.ok(
     burner.pid !== undefined && burner.ticks >= 10,
     "no child of this process burns CPU while the loop runs: " + burner.report,
   );
   const loop = await looping;
   assert.equal(code(loop), "timeout");
-  assert.ok(performance.now() - t0 < 3_000, "the looping verb ended within 3,000 ms");
+  assert.ok(tookMs < 3_000, "the looping verb ended within 3,000 ms: " + tookMs);
   const end = Date.now() + 1_000;
   // A pid is alive only while its start time is the one read before the loop: a reused pid is another process.
-  const startBefore = startTimeOf(burner.pid as number);
   const aliveNow = () =>
     childrenOfThisProcess().includes(burner.pid as number) &&
-    startTimeOf(burner.pid as number) === startBefore;
+    startTimeOf(burner.pid as number) === burner.start;
   let alive = true;
   do {
     alive = aliveNow();
@@ -1800,7 +1938,7 @@ async function liveCalls(p: Pool): Promise<void> {
       " is still alive 1,000 ms after its timeout (start time " +
       startTimeOf(burner.pid as number) +
       ", read before the loop " +
-      startBefore +
+      burner.start +
       "): " +
       burner.report,
   );
@@ -1841,7 +1979,10 @@ test("7h.L02 the default pool is bubblewrap, serves JS and wasm, and ends a loop
     assert.equal(p.containment.preset, "bubblewrap");
     assert.ok(
       String(p.containment.presetVersion).includes(version),
-      "presetVersion names bwrap's version",
+      "presetVersion names bwrap's version: saw " +
+        JSON.stringify(p.containment.presetVersion) +
+        ", wanted " +
+        version,
     );
     await liveCalls(p);
   } finally {
@@ -1868,5 +2009,247 @@ test("7h.K01 the uid pool serves the same calls", { skip: UID_LIVE }, async () =
     await liveCalls(p);
   } finally {
     await p.close();
+  }
+});
+
+// ---- 7h.17: Yama scope under bubblewrap (ADR 0024, the ruling of 2026-12-24) -----------------------------------------
+
+type Seen = {
+  kind: string;
+  slot: unknown;
+  correlationId: unknown;
+  classification: string;
+  security: boolean;
+  dropped: number;
+  fix?: string;
+};
+
+const fsError = (code: string) => (): never => {
+  throw Object.assign(new Error(code + ": ptrace_scope"), { code });
+};
+
+// Starts a pool with the given scope reader, makes one call and closes. Everything an operator sees is returned.
+async function yama(
+  read: () => string,
+  o: {
+    options?: Record<string, unknown>;
+    proof?: ContainmentProof;
+    subscribe?: boolean;
+    mode?: "plain" | "forwarding";
+  } = {},
+) {
+  const r = rig({ proof: o.proof ?? proofBwrap() });
+  let reads = 0;
+  r.deps.readPtraceScope = () => {
+    reads += 1;
+    return read();
+  };
+  const events: Seen[] = [];
+  const printed: string[] = [];
+  const warn = console.warn;
+  console.warn = (...a: unknown[]) => void printed.push(a.join(" "));
+  try {
+    const options = {
+      memoryLimitBytes: MIN_MEMORY,
+      ...o.options,
+      ...(o.subscribe === false ? {} : { onEvent: (e: Seen) => void events.push(e) }),
+    };
+    const p = await start(options, r, o.mode ?? "plain");
+    const report = p.containment as { notContained: readonly string[] };
+    try {
+      if (o.mode !== "forwarding") {
+        const call = p.invoke("a", bytes(""), { deadlineMs: 20_000 });
+        await flush();
+        execOf(r, "a").done();
+        assert.equal(code(await call), "ok", "the warning never stops a call");
+      }
+    } finally {
+      await p.close();
+    }
+    return { reads, events, printed, notContained: report.notContained };
+  } finally {
+    console.warn = warn;
+  }
+}
+
+const baseLines = async (name: "bubblewrap" | "uid" | "none"): Promise<readonly string[]> => {
+  const { NOT_CONTAINED } = (await import(REPORT_PATH)) as {
+    NOT_CONTAINED: Record<string, readonly string[]>;
+  };
+  return NOT_CONTAINED[name] ?? [];
+};
+
+// The one line the report gains over the preset's own, within the wire's caps.
+async function addedLine(notContained: readonly string[], why: string): Promise<string> {
+  const base = await baseLines("bubblewrap");
+  assert.equal(notContained.length, base.length + 1, why + ": one line is added");
+  assert.deepEqual(
+    base.filter((l) => !notContained.includes(l)),
+    [],
+    why + ": the preset's lines stay",
+  );
+  const line = notContained.find((l) => !base.includes(l));
+  assert.ok(line, why);
+  assert.ok(printable(line) && Buffer.byteLength(line) <= 256, why + ": caps: " + line);
+  assert.ok(notContained.length <= 32, why);
+  assert.ok(Object.isFrozen(notContained), why + ": frozen");
+  return line;
+}
+
+const CAN_SURVIVE = [
+  /init/i,
+  /trac|attach/i,
+  /past|after|outliv/i,
+  /kernel\.yama\.ptrace_scope\W+(?:to\W+)?1\b/,
+  /prevent|stop|refus/i,
+  /documentation/i,
+];
+
+const WARNS: [string, () => string, string][] = [
+  ["0", () => "0\n", "yama-scope-0"],
+  ["absent", fsError("ENOENT"), "yama-absent"],
+  ["EACCES", fsError("EACCES"), "yama-unreadable"],
+  ["EIO", fsError("EIO"), "yama-unreadable"],
+  [
+    "a thrown string",
+    () => {
+      throw "no";
+    },
+    "yama-unreadable",
+  ],
+  ["empty", () => "", "yama-unreadable"],
+  ["4", () => "4\n", "yama-unreadable"],
+  ["10", () => "10\n", "yama-unreadable"],
+  ["-1", () => "-1\n", "yama-unreadable"],
+  ["text", () => "off\n", "yama-unreadable"],
+];
+
+for (const [name, read, classification] of WARNS) {
+  test(`7h.17 bubblewrap, Yama scope ${name}: the pool starts and warns in the report, one event and the log`, async () => {
+    const seen = await yama(read);
+    assert.equal(seen.reads, 1, "the scope is read once");
+
+    const line = await addedLine(seen.notContained, name);
+    if (classification === "yama-unreadable") {
+      assert.match(line, /could not (?:be )?read|unreadable|not be read/i);
+      assert.match(line, /scope 0\b/i, "what 0 would mean");
+    } else {
+      for (const re of CAN_SURVIVE) assert.match(line, re, name);
+    }
+
+    const events = seen.events.filter((e) => e.kind === "host-setting");
+    assert.equal(events.length, 1, "one event: " + JSON.stringify(seen.events));
+    const e = events[0] as Seen;
+    assert.equal(e.classification, classification);
+    assert.equal(e.security, true);
+    assert.equal(e.slot, null);
+    assert.equal(e.correlationId, null);
+    assert.equal(e.dropped, 0);
+    assert.match(e.fix ?? "", /kernel\.yama\.ptrace_scope\W+(?:to\W+)?1\b/);
+
+    // A security event is printed even with a subscriber.
+    const logged = seen.printed.filter((l) => l.includes("host-setting"));
+    assert.equal(logged.length, 1, JSON.stringify(seen.printed));
+    assert.ok(logged[0]?.includes("classification=" + classification), logged[0]);
+    assert.ok(logged[0]?.includes(e.fix as string), logged[0]);
+  });
+}
+
+test("7h.17 with no onEvent the warning is one log line", async () => {
+  const seen = await yama(() => "0\n", { subscribe: false });
+  assert.equal(seen.reads, 1);
+  const logged = seen.printed.filter((l) => l.includes("host-setting"));
+  assert.equal(logged.length, 1, JSON.stringify(seen.printed));
+  assert.ok(logged[0]?.includes("classification=yama-scope-0"), logged[0]);
+});
+
+test("7h.17 the forwarding pool warns too", async () => {
+  const seen = await yama(() => "0\n", { mode: "forwarding" });
+  assert.equal(seen.reads, 1);
+  await addedLine(seen.notContained, "forwarding");
+  assert.deepEqual(
+    seen.events.filter((e) => e.kind === "host-setting").map((e) => e.classification),
+    ["yama-scope-0"],
+  );
+});
+
+test("7h.17 with the reach test skipped, the warning and the reach line are both added", async () => {
+  const seen = await yama(() => "0\n", {
+    options: { launcher: "bubblewrap", uncontained: true },
+    proof: { ...proofBwrap(), reach: "skipped" },
+  });
+  const base = await baseLines("bubblewrap");
+  const added = seen.notContained.filter((l) => !base.includes(l));
+  assert.equal(seen.notContained.length, base.length + 2, JSON.stringify(added));
+  assert.ok(added.some((l) => /reach test did not run/i.test(l)));
+  assert.ok(added.some((l) => /ptrace_scope/.test(l)));
+});
+
+for (const scope of ["1", "2", "3"]) {
+  test(`7h.17 bubblewrap, Yama scope ${scope} is read and says nothing`, async () => {
+    const seen = await yama(() => scope + "\n");
+    assert.equal(seen.reads, 1, "the scope is read once");
+    assert.deepEqual(seen.notContained, await baseLines("bubblewrap"));
+    assert.deepEqual(seen.events, []);
+    assert.deepEqual(
+      seen.printed.filter((l) => /host-setting|yama/i.test(l)),
+      [],
+    );
+  });
+}
+
+// An operator's launcher does not start yet (slice 6d), so it has no case here.
+test("7h.17 the uid preset and no launcher read nothing and say nothing new", async () => {
+  const cases = [
+    { name: "uid", options: UID_OPTIONS, proof: proofUid(300_000, 4), base: "uid" },
+    { name: "none", options: NONE, proof: proofNone(), base: "none" },
+  ] as const;
+  for (const c of cases) {
+    const r = rig({ proof: c.proof });
+    let reads = 0;
+    r.deps.readPtraceScope = () => {
+      reads += 1;
+      return "0\n";
+    };
+    const events: Seen[] = [];
+    const options = { ...c.options, onEvent: (e: Seen) => void events.push(e) };
+    await withPool(options, r, async (p) => {
+      const rep = p.containment as { notContained: readonly string[] };
+      const base = await baseLines(c.base);
+      assert.deepEqual(
+        rep.notContained.filter((l) => !base.includes(l) && !/reach test/i.test(l)),
+        [],
+        c.name,
+      );
+    });
+    assert.equal(reads, 0, c.name + ": nothing is read");
+    assert.deepEqual(events, [], c.name);
+  }
+});
+
+// The seam's default is the real file. The read is intercepted, so the verdict does not depend on this machine's scope.
+test("7h.17 without a seam the pool reads /proc/sys/kernel/yama/ptrace_scope once", async () => {
+  const path = "/proc/sys/kernel/yama/ptrace_scope";
+  const real = fs.readFileSync;
+  let reads = 0;
+  const mocked = mock.method(fs, "readFileSync", ((file: unknown, ...rest: unknown[]) => {
+    if (file !== path) return (real as (...a: unknown[]) => unknown)(file, ...rest);
+    reads += 1;
+    return "0\n";
+  }) as typeof fs.readFileSync);
+  syncBuiltinESMExports();
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    const r = rig({ proof: proofBwrap() });
+    delete r.deps.readPtraceScope;
+    await withPool({ memoryLimitBytes: MIN_MEMORY }, r, async (p) => {
+      assert.equal(reads, 1, "the real file was not read");
+      await addedLine((p.containment as { notContained: string[] }).notContained, "default");
+    });
+  } finally {
+    console.warn = warn;
+    mocked.mock.restore();
+    syncBuiltinESMExports();
   }
 });

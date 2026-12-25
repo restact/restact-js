@@ -10,6 +10,8 @@ import {
   verbStoreContract,
 } from "@restact/core/contract";
 import pg from "pg";
+import { cascadeRefuseCases } from "../../core/test/cascadeRefuse.cases.ts";
+import { createOnlyUploads } from "../../core/test/createOnly.cases.ts";
 import { postgresDialect } from "../src/index.ts";
 import { postgresStore } from "../src/postgres.ts";
 import {
@@ -147,11 +149,18 @@ if (!URL) {
       { guard: true },
     );
   }
+  createOnlyUploads("postgresStore", () => make());
+  cascadeRefuseCases("postgresStore", () => make());
 
   describe("postgresStore scan", () => {
     it("defines scan, so the core can serve verb-object-query on it (ADR 0031)", async () => {
       assert.equal(typeof ((await make()).objects as { scan?: unknown }).scan, "function");
     });
+  });
+
+  // The deleteBound contract cases return early on a store without it, so each shipped store must have it.
+  it("postgres: verbs has deleteBound", async () => {
+    assert.equal(typeof (await make()).verbs.deleteBound, "function");
   });
 
   // #166: the contract cases for `usage` return early on a store without it, so each shipped store must have it.
@@ -275,6 +284,79 @@ if (!URL) {
         "the anchor did not move",
       );
       assert.equal((await verbs.get("pets", "feed"))?.name, "feed", "the plain write's row stands");
+    });
+  });
+
+  // Each write below holds its row while the delete waits on it, then commits, so the delete decides on state that its
+  // own snapshot did not see.
+  describe("postgresStore deleteBound and deleteObject behind a concurrent write", () => {
+    async function behind(sql: (prefix: string) => string[], how: "bound" | "object" = "bound") {
+      const { prefix, objects, verbs } = await make();
+      const version = won(
+        await objects.putObject("/pets", { owner: "alice", members: {} } as never, null),
+      );
+      won(await verbs.put(verb({ pattern: "pets", name: "feed" }), null));
+      won(await verbs.put(verb({ pattern: "pets/{id}", name: "walk" }), null));
+      const holder = await pool.connect();
+      let pending: unknown;
+      try {
+        await holder.query("BEGIN");
+        for (const s of sql(prefix)) await holder.query(s);
+        pending =
+          how === "bound"
+            ? verbs.deleteBound({ path: "/pets", version })
+            : objects.deleteObject("/pets", version);
+        let waiting = 0;
+        for (let i = 0; i < 100 && waiting === 0; i++) {
+          const { rows } = await pool.query(
+            "SELECT count(*)::int AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE $1",
+            [how === "bound" ? `%${prefix}verbs%` : `DELETE FROM ${prefix}objects%`],
+          );
+          waiting = Number(rows[0]?.n);
+          if (waiting === 0) await new Promise((r) => setTimeout(r, 50));
+        }
+        assert.ok(waiting >= 1, "the delete waited on the held row (the intercept fired)");
+        await holder.query("COMMIT");
+      } catch (e) {
+        await holder.query("ROLLBACK").catch(() => {});
+        throw e;
+      } finally {
+        holder.release();
+      }
+      const names = async () => (await verbs.anchored("pets")).items.map((h) => h.name).sort();
+      return { objects, done: await pending, names };
+    }
+
+    it("a deploy that commits first: false, and every verb and the object stay", async () => {
+      const { objects, done, names } = await behind((p) => [
+        `UPDATE ${p}objects SET version = 'rival' WHERE path = '/pets'`,
+        `INSERT INTO ${p}verbs SELECT * FROM (SELECT ns, 'late' AS name, pattern, owner, policy, declarations, lang, code, extra, version, created_at, updated_at FROM ${p}verbs WHERE name = 'feed') v`,
+      ]);
+      assert.equal(done, false);
+      assert.deepEqual(await names(), ["feed", "late", "walk"]);
+      assert.equal((await objects.getAccess("/pets"))?.version, "rival");
+    });
+
+    it("deleteObject, as _cascade=refuse calls it, behind a deploy that commits first: false, and all stay", async () => {
+      const { objects, done, names } = await behind(
+        (p) => [
+          `UPDATE ${p}objects SET version = 'rival' WHERE path = '/pets'`,
+          `INSERT INTO ${p}verbs SELECT * FROM (SELECT ns, 'late' AS name, pattern, owner, policy, declarations, lang, code, extra, version, created_at, updated_at FROM ${p}verbs WHERE name = 'feed') v`,
+        ],
+        "object",
+      );
+      assert.equal(done, false);
+      assert.deepEqual(await names(), ["feed", "late", "walk"]);
+      assert.equal((await objects.getAccess("/pets"))?.version, "rival");
+    });
+
+    it("a verb write that leaves the object's version alone: true, and that verb goes too", async () => {
+      const { objects, done, names } = await behind((p) => [
+        `UPDATE ${p}verbs SET version = 'rival' WHERE name = 'feed'`,
+      ]);
+      assert.equal(done, true);
+      assert.deepEqual(await names(), []);
+      assert.equal(await objects.getObject("/pets"), undefined);
     });
   });
 
@@ -987,6 +1069,22 @@ if (!URL) {
         }
       });
     }
+
+    it("deleteBound leaves another namespace's object and verbs at the same path", async () => {
+      const prefix = freshPrefix();
+      await install(prefix);
+      const one = await storeOn(prefix, query, { namespace: "one" });
+      const two = await storeOn(prefix, query, { namespace: "two" });
+      const version = await one.objects.putObject?.("/p", obj(), null);
+      await two.objects.putObject?.("/p", obj(), null);
+      for (const s of [one, two]) await s.verbs.put?.(verb({ pattern: "p/{id}" }), null);
+      const anchor = { path: "/p", version: version as string };
+      assert.equal(await two.verbs.deleteBound?.(anchor), false, "not at the other's version");
+      assert.equal(await one.verbs.deleteBound?.(anchor), true);
+      assert.equal((await one.verbs.list()).items.length, 0);
+      assert.equal((await two.verbs.list()).items.length, 1);
+      assert.ok(await two.objects.getObject("/p"));
+    });
 
     it("keeps two namespaces on one prefix apart, and compares segments by bytes", async () => {
       const prefix = freshPrefix();

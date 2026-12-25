@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import vm from "node:vm";
 import type { VerbHeader, VerbRecord, VerbStore } from "../src/index.ts";
-import { act, type CRig, composeRig, prog } from "./compose.helpers.ts";
+import { act, actPublic, type CRig, composeRig, prog } from "./compose.helpers.ts";
 import { seed } from "./dataPlane.helpers.ts";
 import { entryFor, listing, member, routeOf } from "./deploy.helpers.ts";
 import { grantRig, grantWasmRig, handedOf, outOk } from "./grants.helpers.ts";
@@ -348,7 +348,7 @@ const ENTRIES: [string, Entry][] = [
     "a composed call",
     async (r, route, as) => {
       const parent = "p:c" + parents++;
-      await act(r, parent, [["call", route, { mode: "pass" }]], [route]);
+      await actPublic(r, parent, [["call", route, { mode: "pass" }]], [route]);
       const res = await r.call("POST", "/" + parent, { as, body: "x" });
       return problemSeen((await res.json()) as Decl, res.status);
     },
@@ -362,7 +362,7 @@ const ENTRIES: [string, Entry][] = [
     },
   ],
   [
-    "MCP invoke_verb",
+    "MCP call_action",
     async (r, route, as) => {
       const res = await r.core.fetch(
         new Request("http://localhost" + BASE + "/mcp", {
@@ -372,7 +372,7 @@ const ENTRIES: [string, Entry][] = [
             jsonrpc: "2.0",
             id: 1,
             method: "tools/call",
-            params: { name: "invoke_verb", arguments: { route } },
+            params: { name: "call_action", arguments: { route } },
           }),
         }),
         {},
@@ -682,7 +682,7 @@ describe("a stored record whose httpVerb getter throws is unavailable, never a c
     const r = composeRig({ mcp: true, httpVerbs: {}, verbs: through(["g"], armed, hits) });
     on.v = false;
     await putRaw(r, "a/b:g", { declarations: { kind: "action" }, policy: OWNER, src: RAN });
-    await act(r, "p:hostilehttp", [["call", "a/b:g", { mode: "pass" }]], ["a/b:g"]);
+    await actPublic(r, "p:hostilehttp", [["call", "a/b:g", { mode: "pass" }]], ["a/b:g"]);
     on.v = true;
     const res = await r.call("POST", "/p:hostilehttp", { as: "alice", body: "x" });
     const got = problemSeen((await res.json()) as Decl, res.status);
@@ -883,7 +883,7 @@ describe("a stored declarations row that is a class instance runs on every entry
         (await r.core.invoke(route, enc.encode("x"), { principal: who("alice") })).ok,
     ],
     [
-      "MCP invoke_verb",
+      "MCP call_action",
       async (r, route) => {
         const res = await r.core.fetch(
           new Request("http://localhost" + BASE + "/mcp", {
@@ -893,7 +893,7 @@ describe("a stored declarations row that is a class instance runs on every entry
               jsonrpc: "2.0",
               id: 1,
               method: "tools/call",
-              params: { name: "invoke_verb", arguments: { route } },
+              params: { name: "call_action", arguments: { route } },
             }),
           }),
           {},

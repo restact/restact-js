@@ -2,7 +2,9 @@ name: Slow
 
 # The tick-cap test of @restact/runner takes minutes, so it stays out of pull request CI (ADR 0001). It runs when the
 # runner, its build scripts or the test and its helpers change on main, which is when an interrupt can stop ending a
-# pure loop, and weekly.
+# pure loop, and weekly. The weekly and manual runs also check that no restactd release is newer than the conformance
+# binary ci.yml pins (ADR 0008), and run the job destructive: hostile children against the runner's two presets
+# (ADR 0024).
 on:
   push:
     branches: [main]
@@ -22,7 +24,8 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}
+  # One group per event, so that a push cannot replace a waiting weekly run.
+  group: ${{ github.workflow }}-${{ github.event_name }}
   cancel-in-progress: false
 
 permissions:
@@ -65,6 +68,27 @@ jobs:
         env:
           RESTACT_SLOW: "1"
 
+  # Red when restactd has published a version release after the pinned one (scripts/conformance-pin.mts). Not on push:
+  # the answer depends on restactd, not on the change.
+  conformance-pin:
+    if: github.repository == 'restact/restact-js' && github.event_name != 'push'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: mise.toml
+          package-manager-cache: false
+      # pipefail, so that a failed gh is red whatever the script makes of its output.
+      - run: |
+          set -o pipefail
+          gh release list -R restact/restactd --limit 100 --json tagName,publishedAt,isDraft | node scripts/conformance-pin.mts
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   # XW of ADR 0042: measures the URL form of the external executor under wrangler dev. Non-gating, a record of how
   # the pinned wrangler behaves; the probe installs wrangler and ws in a scratch directory only.
   wrangler-xw:
@@ -98,3 +122,137 @@ jobs:
       # The job fails when a measurement that gates the URL form fails (plan Task 11 runs only when they are ok).
       - run: |
           jq -e '[.[] | select(.id | IN("M1","M2","M3","M5a","M6","M10")) | .ok] | length == 6 and all' results.json
+
+  # ADR 0024 slice 8: hostile children against the two presets. The lines start programs that trace, fork and signal, so
+  # they run on a throwaway GitHub-hosted runner only, never for a push or a pull request. Each step is an approved line,
+  # one ( ... ) block kept word for word, whose TAP output scripts/tap-check.mts reads; their shell has no -e, so that
+  # the check also runs after a failed block.
+  destructive:
+    if: github.repository == 'restact/restact-js' && github.event_name != 'push'
+    # Pinned as in ci.yml: the K tests depend on the image's setpriv, uid_map and subordinate id files.
+    runs-on: ubuntu-26.04
+    # Stops a hang once the job runs. The setup step and the six test steps have their own timeouts below (5, then 3,
+    # 10, 5, 4, 9 and 5 minutes, 41 in all), and the rest is install.
+    timeout-minutes: 45
+    env:
+      T: "--test --test-concurrency=1 --test-reporter=tap"
+      K: "RESTACT_UID=1 RESTACT_UID_BASE=300000 TMPDIR=/run/restact-tmp"
+      W: "RESTACT_BWRAP=1 RESTACT_PROOF_LIVE=1"
+      X: "RESTACT_DESTRUCTIVE=1"
+      F: test/process-destructive.test.ts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: mise.toml
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      # gen/ is transpiled before the setup step copies the workspace.
+      - run: node scripts/ensure-gen.ts
+        working-directory: packages/runner
+      # The Node of the line that runs as the runner user.
+      - run: echo "N=$(command -v node)" >> "$GITHUB_ENV"
+      - name: Copy the workspace and Node to root-owned directories
+        id: copies
+        timeout-minutes: 5
+        run: /bin/sh "$GITHUB_WORKSPACE/scripts/ci-uid-copies.sh" ubuntu-26.04
+      - name: Trace a sandbox's pid 1 under bubblewrap
+        timeout-minutes: 3
+        if: ${{ !cancelled() && steps.copies.outcome == 'success' }}
+        working-directory: packages/runner
+        shell: bash {0}
+        run: |
+          (
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-26.04 || exit 1
+          set -eu
+          old=$(cat /proc/sys/kernel/yama/ptrace_scope)
+          trap 'sudo sysctl -w kernel.yama.ptrace_scope="$old"' EXIT
+          sudo sysctl -w kernel.yama.ptrace_scope=0
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-26.04 user 64 1024 45 \
+            env $X $W "$N" $T --test-name-pattern='^8\.X01 ' $F
+          ) > "$RUNNER_TEMP/d1.tap"
+          node "$GITHUB_WORKSPACE/scripts/tap-check.mts" $? "$RUNNER_TEMP/d1.tap" D1 '# fail 0'
+      - name: Count zombies, kill a host and load a pool under bubblewrap
+        timeout-minutes: 10
+        if: ${{ !cancelled() && steps.copies.outcome == 'success' }}
+        working-directory: packages/runner
+        shell: bash {0}
+        run: |
+          (
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-26.04 || exit 1
+          set -eu
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-26.04 user 256 4096 480 \
+            env $X $W "$N" $T --test-name-pattern='^8\.X0[267] bubblewrap' $F
+          ) > "$RUNNER_TEMP/d2.tap"
+          node "$GITHUB_WORKSPACE/scripts/tap-check.mts" $? "$RUNNER_TEMP/d2.tap" D2 '# fail 0'
+      - name: Run zombies, fork chains and signalling children under uid
+        timeout-minutes: 5
+        if: ${{ !cancelled() && steps.copies.outcome == 'success' }}
+        working-directory: /restact-ci/work/packages/runner
+        env:
+          N: /restact-ci/node/bin/node
+        shell: bash {0}
+        run: |
+          (
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-26.04 || exit 1
+          set -eu
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-26.04 root 256 2048 200 \
+            env $X $K "$N" $T --test-name-pattern='^8\.X0[234] uid' $F
+          ) > "$RUNNER_TEMP/d3.tap"
+          node "$GITHUB_WORKSPACE/scripts/tap-check.mts" $? "$RUNNER_TEMP/d3.tap" D3 '# fail 0'
+      - name: Fill the pid limit under uid
+        timeout-minutes: 4
+        if: ${{ !cancelled() && steps.copies.outcome == 'success' }}
+        working-directory: /restact-ci/work/packages/runner
+        env:
+          N: /restact-ci/node/bin/node
+        shell: bash {0}
+        run: |
+          (
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-26.04 || exit 1
+          set -eu
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-26.04 root 96 1024 150 \
+            env $X $K "$N" $T --test-name-pattern='^8\.X0[58] uid' $F
+          ) > "$RUNNER_TEMP/d4.tap"
+          node "$GITHUB_WORKSPACE/scripts/tap-check.mts" $? "$RUNNER_TEMP/d4.tap" D4 '# fail 0'
+      - name: Kill a host and load a pool under uid
+        timeout-minutes: 9
+        if: ${{ !cancelled() && steps.copies.outcome == 'success' }}
+        working-directory: /restact-ci/work/packages/runner
+        env:
+          N: /restact-ci/node/bin/node
+        shell: bash {0}
+        run: |
+          (
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-26.04 || exit 1
+          set -eu
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-26.04 root 256 4096 440 \
+            env $X $K RESTACT_PROOF_LIVE=1 "$N" $T --test-name-pattern='^8\.X0[67] uid' $F
+          ) > "$RUNNER_TEMP/d5.tap"
+          node "$GITHUB_WORKSPACE/scripts/tap-check.mts" $? "$RUNNER_TEMP/d5.tap" D5 '# fail 0'
+      - name: Run the start, end and live proof tests on bubblewrap 0.8.0
+        timeout-minutes: 5
+        if: ${{ !cancelled() && steps.copies.outcome == 'success' }}
+        working-directory: packages/runner
+        shell: bash {0}
+        run: |
+          (
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-26.04 || exit 1
+          set -eu
+          D=$(mktemp -d "$RUNNER_TEMP/b080.XXXXXX")
+          curl -fsSL --max-time 60 --max-filesize 1000000 -o "$D/b.deb" \
+            "https://deb.debian.org/debian/pool/main/b/bubblewrap/bubblewrap_0.8.0-2+deb12u1_amd64.deb"
+          echo "3cc9134a3286ad01a323dcd924ba123eb634cefaeec82d774257e06308aeaadb  $D/b.deb" | sha256sum -c -
+          dpkg-deb -x "$D/b.deb" "$D/x"
+          cp /usr/bin/bwrap "$D/image-bwrap"
+          trap 'sudo install -m 0755 -o root -g root "$D/image-bwrap" /usr/bin/bwrap; bwrap --version' EXIT
+          sudo install -m 0755 -o root -g root "$D/x/usr/bin/bwrap" /usr/bin/bwrap
+          bwrap --version
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-26.04 user 256 4096 150 \
+            env $W "$N" $T --test-name-pattern='^6b\.(C03|C04|E03|R17) ' \
+            test/process-bwrap-start.test.ts test/process-bwrap-end.test.ts test/process-proof-live.test.ts
+          ) > "$RUNNER_TEMP/d6.tap"
+          node "$GITHUB_WORKSPACE/scripts/tap-check.mts" $? "$RUNNER_TEMP/d6.tap" D6 '# fail 0'

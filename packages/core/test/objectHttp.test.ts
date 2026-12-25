@@ -381,8 +381,12 @@ describe("an HTTP verb's writes to other paths are held and commit below 400 (#2
   });
 
   describe("a refused or late commit of a later path", () => {
-    const setup = async (objects: (i: ObjectStore) => ObjectStore, query = "http=true") => {
-      const r = await rigged({ objects }, query);
+    const setup = async (
+      objects: (i: ObjectStore) => ObjectStore,
+      query = "http=true",
+      siteCheckTimeMs = 0,
+    ) => {
+      const r = await rigged({ objects, siteCheckTimeMs }, query);
       await seed(r.inner, "/x/y", { members: OTHER });
       await seed(r.inner, "/z/w", { members: { c: "d" } });
       r.use(async (o, c) => {
@@ -421,6 +425,8 @@ describe("an HTTP verb's writes to other paths are held and commit below 400 (#2
           },
         }),
         "http=true&wall_ms=300",
+        // The time a site gives its checks is no time for a frame that none of them judged (ADR 0049 section 6).
+        5000,
       );
       await assertProblem(await post(r), 504, "timeout");
       assert.deepEqual(await members(r), { n: 2, keep: "k" });
@@ -443,7 +449,7 @@ describe("what an HTTP verb's frame cannot hold (#130)", () => {
       saw = [
         await refusal(() => o.setAt?.("a/../b", "n", json("2"))),
         await refusal(() => o.removeAt?.("a/./b", "n")),
-        await refusal(() => o.setAt?.("x/{id}", "n", json("2"))),
+        await refusal(() => o.setAt?.("x/a:b", "n", json("2"))),
       ];
       used = r.spy.calls.length - before;
       return "x";
@@ -486,7 +492,7 @@ describe("what an HTTP verb's frame cannot hold (#130)", () => {
     const letOut: [string, (o: Obj) => unknown, string][] = [
       ["an invalid path", (o) => o.setAt?.("a/../b", "n", json("2")), "a/b:h"],
       ["a dot segment in a removal's path", (o) => o.removeAt?.("a/./b", "n"), "a/b:h"],
-      ["a path with an {id} segment", (o) => o.setAt?.("x/{id}", "n", json("2")), "a/b:h"],
+      ["a path with a colon", (o) => o.setAt?.("x/a:b", "n", json("2")), "a/b:h"],
       [
         "set by an unbound verb, which has no object of its own",
         (o) => o.set?.("n", json("2")),
@@ -514,6 +520,13 @@ describe("what an HTTP verb's frame cannot hold (#130)", () => {
         assert.deepEqual(await members(r), SEEDED);
       });
     }
+
+    it("a held write to a path with braces commits to the object of that name", async () => {
+      const r = await rigged();
+      r.use((o: Obj) => o.setAt?.("x/{id}", "n", json("2")));
+      assert.equal((await post(r)).status, 200);
+      assert.deepEqual((await r.inner.getObject("/x/{id}"))?.members, { n: 2 });
+    });
 
     it("the control: a write to another real path, let out, is 200 and commits", async () => {
       const r = await rigged();
@@ -547,7 +560,7 @@ describe("the order of an HTTP frame's write checks (#130)", () => {
   });
 
   it("an anonymous caller's foreign setAt and its bound set are both unauthorized", async () => {
-    const r = await rigged();
+    const r = await rigged({}, "http=true&exec=public");
     let saw: unknown[] = [];
     r.use(async (o) => {
       saw = [

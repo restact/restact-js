@@ -39,14 +39,14 @@
 //    to kill the slot; within 1 s (END_WAIT_MS) a zombie of the slot's id is proof-reap, a live process of it proof-end with
 //    check "uid" and its pid; otherwise it resolves undefined. It never closes the helper.
 //  - Question 1, option b: readHostStateAsSlot(f: { pid, startTime }, o: { launcher, slot, timeoutMs? }): Promise<HostState>,
-//    exported by src/node/process/proof.ts, returns what readHostState returns, in the same shapes (limits, fd3, environ),
+//    exported by src/node/process/proof.ts, returns what readHostState returns, in the same shapes (limits, extraFd, environ),
 //    and makes the reads of /proc/<pid>/fd and environ by a process it starts with launcher.preset.slotPrefix(uidBase + slot)
 //    then /bin/sh -c and a fixed text. The wire of that process: no standard input, an empty environment, its own
 //    process group, standard output a pipe bounded to 256 bytes, standard error ignored, timeoutMs 5000 by default, and the
-//    group SIGKILLed at the timeout. The limits row is the host's own read (0444, readable by the host). fd3 is "open",
+//    group SIGKILLed at the timeout. The limits row is the host's own read (0444, readable by the host). extraFd is "open",
 //    "closed" or "gone" (the host re-reads the start time after, as readHostState does), and environ is the file's bytes
 //    or at least one byte of it as a non-empty string (the tests assert empty or non-empty, never the text). A reader
-//    that cannot run, times out, or prints anything else gives { denied: <errno string> } for fd3 and environ: a read that
+//    that cannot run, times out, or prints anything else gives { denied: <errno string> } for extraFd and environ: a read that
 //    cannot be made refuses (the ruling). No capability beyond the four is needed: the reader's uid is the canary's own.
 //  - 6c.R07 kills the helper at the control's spawn, not at the first grower's: a proof that does not watch the helper would
 //    let two growers run on to about 1.7 GiB. The note's "step exit" is the step a watched helper's end names; a kill
@@ -55,7 +55,7 @@
 import assert from "node:assert/strict";
 import cp, { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { mock, test } from "node:test";
 import type { Launcher } from "../src/node/process/launchers.ts";
@@ -155,6 +155,7 @@ const startRealHelper = async (base: number): Promise<Helper> => {
     root: host.root,
     range: { uidBase: base, slots: SLOTS },
     id: randomBytes(16).toString("hex"),
+    setpriv: "/usr/bin/setpriv",
   });
   assert.ok(!("code" in h), "the helper starts: " + show(h));
   if ("code" in h) throw new Error("unreachable");
@@ -789,10 +790,18 @@ async function shellAs(
   uid: number,
   script: string,
   env: Record<string, string>,
+  fd100?: number,
 ): Promise<Shell> {
   const argv = [...slotArgv(uid), "/bin/sh", "-c", script];
   const child = spawn(argv[0] ?? SETPRIV, argv.slice(1), {
-    stdio: ["ignore", "pipe", "ignore"],
+    stdio: [
+      "ignore",
+      "pipe",
+      "ignore",
+      ...(fd100 === undefined
+        ? []
+        : [...Array.from({ length: 97 }, () => "ignore" as const), fd100]),
+    ],
     detached: true,
     env,
   });
@@ -818,7 +827,7 @@ test(
       const live = await c.start(0);
       const hello = await readyPid(live);
       const node = await found(live, hello, await scan([hello]));
-      const report = await ask(live, { k: "report", fds: [3] });
+      const report = await ask(live, { k: "report", fds: [100] });
       assert.equal(
         (report as { k?: unknown }).k,
         "state",
@@ -826,8 +835,8 @@ test(
       );
       const direct = readHostState(node);
       t.diagnostic(
-        "the host's own read: fd3 " +
-          show(direct.fd3) +
+        "the host's own read: extraFd " +
+          show(direct.extraFd) +
           ", environ " +
           show(typeof direct.environ === "string" ? "string" : direct.environ),
       );
@@ -835,8 +844,8 @@ test(
       const launcher = watched(c.launcher, asked);
       const read = await readHostStateAsSlot(node, { launcher, slot: 0 });
       t.diagnostic(
-        "the read as the slot: fd3 " +
-          show(read.fd3) +
+        "the read as the slot: extraFd " +
+          show(read.extraFd) +
           ", environ " +
           show(
             typeof read.environ === "string"
@@ -853,12 +862,12 @@ test(
       );
       assert.equal(read.pid, node.pid);
       assert.notEqual(read.limits, "unreadable", "the limits row is the host's own read");
-      assert.equal(read.fd3, "closed", "descriptor 3 is closed, as the reader saw it");
+      assert.equal(read.extraFd, "closed", "descriptor 100 is closed, as the reader saw it");
       assert.equal(read.environ, "", "the environment is empty, as the reader saw it");
       // The host compares what it read with the canary's own report, and they agree.
       const refusal = judgeCanaryState(
         report as never,
-        { fds: [3], dataLimit: CANARY_DATA, taskLimit: c.checked.taskLimit as number },
+        { fds: [100], dataLimit: CANARY_DATA, taskLimit: c.checked.taskLimit as number },
         read,
       );
       assert.equal(refusal, undefined, "report and host reads agree: " + show(refusal));
@@ -867,20 +876,23 @@ test(
 );
 
 test(
-  "6c.R08 K1: a slot's shell with descriptor 3 open and one environment name reads open and non-empty; the reader is the slot's own",
+  "6c.R08 K1: a slot's shell with descriptor 100 open and one environment name reads open and non-empty; the reader is the slot's own",
   K1,
   async () => {
     // Bounds: class K1, 1 shell as slot 1 (setpriv, sh, one sleep 30), 1 reader at a time; 20 s.
     await inRange(async (c) => {
       const { readHostStateAsSlot } = await loadProof();
       const uid = c.base + 1;
+      // Planted by the spawn, as the proof does: dash redirects no descriptor above 9.
+      const nul = openSync("/dev/null", "r");
       const sh = await shellAs(
         c,
         1,
         uid,
-        "exec 3</dev/null; echo up; sleep 30 </dev/null >/dev/null 2>&1",
+        "echo up; sleep 30 </dev/null >/dev/null 2>&1",
         { RESTACT_R08: "x" },
-      );
+        nul,
+      ).finally(() => closeSync(nul));
       const start = startOf(sh.pid);
       assert.ok(start !== undefined, "the shell's start time is readable");
       const asked: number[] = [];
@@ -892,7 +904,7 @@ test(
         asked.length >= 1 && asked.every((u) => u === uid),
         "the reader's uid is the shell's: " + show(asked),
       );
-      assert.equal(read.fd3, "open", "a descriptor left open is not read as closed");
+      assert.equal(read.extraFd, "open", "a descriptor left open is not read as closed");
       assert.ok(
         typeof read.environ === "string" && read.environ.length > 0,
         "an environment with a name is not read as empty: " + show(read.environ),
@@ -920,7 +932,7 @@ test(
         { pid: sh.pid, startTime: start ?? 0n },
         { launcher: c.launcher, slot: 1 },
       );
-      assert.equal(read.fd3, "gone");
+      assert.equal(read.extraFd, "gone");
     });
   },
 );
@@ -967,8 +979,8 @@ test(
       assert.ok(calls.length >= 1, "the stand-in reader was started through the launcher");
       assert.ok(took < 3_000, "the read ended after " + String(took) + " ms");
       assert.ok(
-        typeof read.fd3 === "object" && "denied" in read.fd3,
-        "descriptor 3 is denied: " + show(read.fd3),
+        typeof read.extraFd === "object" && "denied" in read.extraFd,
+        "descriptor 100 is denied: " + show(read.extraFd),
       );
       assert.ok(
         typeof read.environ === "object" && "denied" in read.environ,
@@ -1056,7 +1068,7 @@ test(
       const nodes = await Promise.all(lives.map((l, i) => found(l, hellos[i] as number, entries)));
       // The state report comes first, as in prove: it starts the pool threads that count in VmData, so V0 is read after it.
       for (const l of lives) {
-        const st = (await ask(l, { k: "report", fds: [3] })) as { k?: unknown };
+        const st = (await ask(l, { k: "report", fds: [100] })) as { k?: unknown };
         assert.equal(
           st.k,
           "state",

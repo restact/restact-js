@@ -2,10 +2,10 @@
 // PresetRuntime that Task 5's executor calls: afterHello reads the init from descriptor 4's stream and checks it, end
 // kills the init first.
 //
-// Pure tests (7f.01 to 7f.24) run against a fake child and a fake /proc. The seam the tests fix, which the plan left open:
+// Pure tests (7f.01 to 7f.25) run against a fake child and a fake /proc. The seam the tests fix, which the plan left open:
 // bwrapRuntime(io) takes a RunIo: the EndIo of bubblewrap.ts plus one optional member.
 //   procEntries?(pids: readonly number[]): ProcEntry[]   the one scan afterHello judges (default: readProcEntries)
-// endBubblewrap takes the EndIo (readStat, kill) and "{ spawned }" in place of a LiveCanary:
+// endBubblewrap takes the EndIo (readStat, kill, now) and "{ spawned }" in place of a LiveCanary:
 //   kill?(pid: number, signal: "SIGKILL"): void          how the init is signalled (default: process.kill)
 // Every pid below is above the kernel's pid_max (4,194,304), so a signal that escapes the seam reaches nothing; the tests
 // also wrap process.kill for the span of a test and fail when a fake pid is signalled through it.
@@ -46,6 +46,7 @@ type RunIo = {
   readStat?: (pid: number) => string;
   procEntries?: (pids: readonly number[]) => ProcEntry[];
   kill?: (pid: number, signal: "SIGKILL") => void;
+  now?: () => number;
 };
 
 // The module is read inside each test, so a missing file fails the test that needs it and not the whole file.
@@ -337,7 +338,7 @@ test("7f.06 a child-pid naming a stranger is refused by afterHello and never sig
   assert.deepEqual(stray, []);
   // With no checked init only the child's own group is signalled, once, and the end is not counted.
   assert.equal(v?.counted, false);
-  assert.equal(v?.why, "no checked init");
+  assert.equal(v?.why, "init-unchecked");
   assert.equal(w.groupKills(), 1);
   assert.ok(v?.fallbackAt !== undefined && v.fallbackAt >= t0, "fallbackAt names the group kill");
 });
@@ -460,7 +461,7 @@ for (const [i, [name, read]] of unreadable.entries()) {
     const { value: v, stray } = await guarded(async () => rt.end?.(w.child));
     assert.ok(probed > 0, "the seam was read for found.pid");
     assert.equal(v?.counted, false, JSON.stringify(v));
-    assert.equal(v?.why, "no checked init");
+    assert.equal(v?.why, "init-unchecked");
     assert.deepEqual(w.kills, []);
     assert.deepEqual(stray, []);
   });
@@ -505,6 +506,26 @@ test("7f.09 an init that survives its kill gets one group kill at 1,000 ms, name
     v?.fallbackAt !== undefined && v.fallbackAt >= t0 + 1_000,
     "the group kill is at 1,000 ms",
   );
+});
+
+// The executor reads fallbackAt on its own clock. The clock here stands far from the wall clock, so a wall-clock stamp is
+// a different number; 7f.09 holds when the kill goes out.
+test("7f.25 fallbackAt is the group kill's time on the clock the runtime is given, with and without a checked init", {
+  timeout: 10_000,
+}, async () => {
+  const cases = [
+    { name: "no checked init", o: { childPid: STRANGER }, init: "bwrap-init" },
+    { name: "an init that survives its kill", o: { initDiesOnKill: false }, init: undefined },
+  ];
+  for (const { name, o, init } of cases) {
+    const w = world(o);
+    const rt = await runtimeOf({ ...w.io, now: () => 700 });
+    assert.equal(codeOf(await rt.afterHello?.(w.child)), init, name);
+    const { value: v } = await guarded(async () => rt.end?.(w.child));
+    assert.equal(w.groupKills(), 1, name);
+    assert.equal(v?.counted, false, name);
+    assert.equal(v?.fallbackAt, 700, name);
+  }
 });
 
 test("7f.10 a child-pid that arrives on a later status read is accepted", {

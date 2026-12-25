@@ -33,6 +33,8 @@ import {
   wire2Hello,
 } from "./external-helpers.ts";
 import { importClosure, PKG } from "./helpers.ts";
+import { inheritedReads, instanceOf } from "./option-reads.ts";
+import { pollutedAsync } from "./pollute.ts";
 import { FakeClock, flush } from "./scheduler-helpers.ts";
 
 const KEY = "k".repeat(32);
@@ -561,6 +563,108 @@ test("X3b.09 a tenant other than anon is replaced by the keyed name", async () =
   assert.equal(a.server.jobs[3]?.tree, undefined, "a tree is optional");
 });
 
+// An inherited tree field must not reach the job frame. The keyed tree is a copy, so it is checked with an own tenant too.
+const COMPONENT = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]);
+const treeVerbs: [string, ServerScript, (d: any, tree: object) => Promise<any>][] = [
+  ["invoke", {}, (d, tree) => call(d, { tree })],
+  ["validate", {}, (d, tree) => d.validate("src", { tree })],
+  [
+    "compile",
+    // The job frame is all this reads; the server hangs up instead of compiling.
+    { onJob: (conn) => conn.close() },
+    (d, tree) => d.wasmVerbs.compile(COMPONENT, { recompile: false, tree }),
+  ],
+];
+for (const [name, value, tenant] of [
+  ["tenant", "a1".repeat(8), undefined],
+  ["nested", true, undefined],
+  ["nested", true, "0123456789abcdef"],
+] as const)
+  for (const [verb, script, run] of treeVerbs) {
+    const whose = tenant === undefined ? "a tree with no tenant" : "a tree with a tenant";
+    test(`own tree: ${verb} of ${whose} sends no inherited ${name}`, async () => {
+      const { driver, server } = await built({ ...script });
+      const tree = { token: "t", ...(tenant === undefined ? {} : { tenant }) };
+      const out = await pollutedAsync(name, value, () => run(driver, tree));
+      assert.equal(server.jobs.length, 1, "no job was sent: " + JSON.stringify(out));
+      if (verb !== "compile") assert.equal(out.ok, true, JSON.stringify(out));
+      const named =
+        tenant === undefined ? undefined : await tenantNamer(checkTenantKey(KEY))(tenant);
+      const sent = { ...server.jobs[0]?.tree };
+      assert.deepEqual(sent, { token: "t", ...(named === undefined ? {} : { tenant: named }) });
+    });
+  }
+
+// The driver leaves an absent option off the call it builds, so the job must not take one from Object.prototype (#760).
+for (const [verb, script, run] of [
+  ["invoke", {}, (d) => call(d, {})],
+  ["validate", {}, (d) => d.validate("src", {})],
+  [
+    "compile",
+    { onJob: (conn) => conn.close() },
+    (d) => d.wasmVerbs.compile(COMPONENT, { recompile: false }),
+  ],
+] as [string, ServerScript, (d: any) => Promise<any>][])
+  for (const [name, value] of [
+    ["tree", { token: "evil", tenant: "anon" }],
+    ["heapBytes", 4_194_304],
+    ["correlationId", "evil"],
+  ] as const)
+    test(`own call: ${verb} with no ${name} sends no inherited one`, async () => {
+      const { driver, server } = await built({ ...script });
+      const out = await pollutedAsync(name, value, () => run(driver));
+      assert.equal(server.jobs.length, 1, "no job was sent: " + JSON.stringify(out));
+      if (verb !== "compile") assert.equal(out.ok, true, JSON.stringify(out));
+      assert.equal(server.jobs[0]?.[name], undefined);
+    });
+
+// A validate takes neither, so what the server sends for them must not reach an inherited one (#760).
+for (const name of ["onLog", "imports", "correlationId"] as const)
+  test(`own call: validate serves no inherited ${name}`, async () => {
+    let used = 0;
+    const inherited = {
+      onLog: () => used++,
+      imports: { identity: { subject: () => used++ } },
+      correlationId: "evil",
+    }[name];
+    const replies: string[] = [];
+    const { driver, events } = await built({
+      onJob: async (conn) => {
+        await conn.sendLog("line");
+        replies.push((await conn.call("identity", "subject", [])).k);
+        // A skipped id: the breach event names the call's own correlation id.
+        await conn.sendCall(9, "identity", "subject", []);
+      },
+    });
+    await pollutedAsync(name, inherited, () => driver.validate("src", {}));
+    assert.deepEqual(replies, ["unsupported"]);
+    assert.equal(used, 0);
+    const breaches = events.filter((e) => e.kind === "protocol-breach");
+    assert.deepEqual(
+      breaches.map((e) => e.correlationId),
+      [null],
+    );
+  });
+
+test("a driver built with no onEvent takes no inherited one", async () => {
+  const script: ServerScript = {};
+  const r = rig(script, { options: { onEvent: undefined } });
+  let called = 0;
+  await pollutedAsync(
+    "onEvent",
+    () => {
+      called++;
+    },
+    async () => {
+      const driver = await r.make();
+      script.upgrade = "reject";
+      const out = await driver.validate("src", {});
+      assert.equal(out.ok, false);
+    },
+  );
+  assert.equal(called, 0);
+});
+
 // ---- X3b.10 calls ----
 
 test("X3b.10 invoke sends the deadline, http, heapBytes and correlationId as given", async () => {
@@ -909,3 +1013,50 @@ test("X3b.15 the workerd entry's closure holds no node: or cloudflare: specifier
     [],
   );
 });
+
+// The options of a call come from the object and then its class, each once (#760).
+const signalOf = () => new AbortController().signal;
+const optionVerbs: [string, ServerScript, Record<string, unknown>, (d: any, o: any) => any][] = [
+  [
+    "invoke",
+    {},
+    { deadlineMs: 1000, onLog: () => {}, imports: {}, heapBytes: 2 ** 21, http: false },
+    (d, o) => d.invoke("src", new Uint8Array(1), o),
+  ],
+  ["validate", {}, {}, (d, o) => d.validate("src", o)],
+  [
+    "wasm invoke",
+    {},
+    {
+      deadlineMs: 1000,
+      onLog: () => {},
+      imports: {},
+      http: false,
+      expectedSha256: "0".repeat(64),
+      fuel: 1e9,
+      memoryBytes: 2 ** 24,
+    },
+    (d, o) => d.wasmVerbs.invoke(COMPONENT, new Uint8Array(1), o),
+  ],
+  [
+    "compile",
+    { onJob: (conn) => conn.close() },
+    { recompile: false },
+    (d, o) => d.wasmVerbs.compile(COMPONENT, o),
+  ],
+];
+for (const [verb, script, values, run] of optionVerbs) {
+  const all = { ...values, signal: signalOf(), correlationId: "c-1", tree: { token: "t" } };
+  test(`own options: ${verb} reads none from Object.prototype`, async () => {
+    const { driver } = await built({ ...script });
+    const o = {};
+    assert.deepEqual(await inheritedReads(o, Object.keys(all), () => run(driver, o)), []);
+  });
+  test(`own options: ${verb} takes a class instance with getters and reads each once`, async () => {
+    const { driver, server } = await built({ ...script });
+    const o = instanceOf(all);
+    await run(driver, o.options);
+    assert.equal(server.jobs.length, 1, "the job was sent");
+    assert.deepEqual(o.reads, o.once);
+  });
+}

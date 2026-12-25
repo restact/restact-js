@@ -7,7 +7,15 @@ Amended 2026-11-30, for #339: section 4 step 6 keeps the minted ref when the sto
 and deletes it only on a lost compare-and-set (Nathan's ruling).
 Amended 2026-12-01 (Nathan), for #339: section 4 step 2 gives a non-reader at a mount path the free path's answer, and
 step 4 follows the quota check.
-Every choice below waits for a maintainer's review, and sections 5 and 6 wait on spec questions 1 and 2.
+Amended 2026-12-22 (Nathan Byrd), for [#696](https://github.com/restact/restact-js/issues/696), by the rulings on
+[restact/restact#294](https://github.com/restact/restact/issues/294#issuecomment-7829500672) and [restact/restact#348](https://github.com/restact/restact/issues/348#issuecomment-7960169143): the value is written by the server verb `seal` and no
+longer by a `PUT`, and the name `seal` is reserved while a mount is configured. See the amendment of 2026-12-22.
+Amended 2026-12-23 (Nathan Byrd), for [#847](https://github.com/restact/restact-js/issues/847): a call of `seal` on a mount
+path from a verb, an MCP tool or `core.invoke` is `403`, and a query parameter on `seal` is refused without looking at
+the reference. See the amendment of 2026-12-23.
+Amended 2026-12-24 (Nathan Byrd), for [#866](https://github.com/restact/restact-js/issues/866): in a mount pattern `{id}`
+matches any segment but an empty one, so the root path is never a mount path.
+Every choice below waits for a maintainer's review.
 
 References: #339, #76 (the features that use a secret reference, ADR 0032), #132 (verb object query, ADR 0031),
 restact/restactd ADR-0087 (its backend trait and mount).
@@ -189,8 +197,12 @@ new object and could have written that policy itself.
   compare-and-set on the access version. A backend failure is `503`
   with nothing removed. A lost compare-and-set re-reads and repeats, deleting the newer version's ref. A store failure
   after the backend delete is `503`; the reference then names a deleted value until a retry, which completes because
-  a backend delete of an absent ref succeeds. Under strict binding the cascade of ADR 0027 section 7 removes the
-  anchored verbs first, then the backend ref, then the object.
+  a backend delete of an absent ref succeeds. Under strict binding the backend ref goes first, then the
+  object and its anchored verbs in one step (`deleteBound`, ADR 0027 section 7); a store without that member has the
+  verbs removed before the ref. A verb that runs as its owner refuses that `DELETE`; one
+  deployed while the backend delete runs refuses it after the value is gone. The object then stays, its reference names
+  a deleted value, and a `DELETE` completes once that verb is deleted. With `_cascade=refuse` (ADR 0027 section 7) the same
+  holds for any verb.
 
 ### 7. Object imports
 
@@ -340,3 +352,91 @@ Each slice starts with test-engineer writing failing tests, then ts-engineer, th
 5. Documentation (docs-keeper): this record's status, a core README section (the option, the backend contract,
    `memorySecrets` as development only, the legacy-value note, the orphan residual), the CHANGELOG under Unreleased,
    and the D10 note on #339 for the coordinator.
+
+## Amendment, 2026-12-22: the seal verb (#696)
+
+The rulings are on [restact/restact#294](https://github.com/restact/restact/issues/294#issuecomment-7829500672) and [restact/restact#348](https://github.com/restact/restact/issues/348#issuecomment-7960169143). The draft citations here are
+draft-byrd-restact-connectors-00.md at restact/restact 0a74498. Where the sections above differ, this section is what
+the code does, except where it is marked as amended on 2026-12-23.
+
+A secret travels only as the input of `POST <mount path>:seal`, with the body `{"value", "ifVersion"?}`. A `PUT`
+that names `value` had two meanings, a secret on a mount path and plain data elsewhere, so a client that missed the
+mount stored a secret without an error. A verb that does not exist stores nothing. The request, its refusals and the
+reserved name are described in the [core README](../../packages/core/README.md#secrets-mount).
+
+- Context and section 1. The mount patterns are advertised, as the routes of the `seal` entries. `createCore` also
+  throws a `TypeError` when `secrets` is set and a native verb is named `seal`.
+- Section 3. `ifVersion` is compared with this version; `"0"` stands for an object with none.
+- Section 4. The `value` steps are `seal`'s. A `PUT` that names `value`, of any type and beside any member, is `400`
+  `invalid-input` before any store or backend call. `seal` answers `200` `{"version"}` for a create and a rotation,
+  with no representation and no entity tag. It calls the same `put` for authorization, birth policy, quota, size and
+  backend steps.
+- Section 4, step 4. A `seal` with a query parameter is refused `400` here, after the authorization, the size caps and the
+  quota and before the backend call. The core draft wants the refusal only after the server has authorized the request
+  ("Query parameters"), and for `seal` that decision is made from the reference's own policy, inside `put`.
+  Amended 2026-12-23: superseded. The parameter is refused before the body is read (amendment of 2026-12-23).
+- Section 4, step 6. The `ifVersion` comparison and the compare-and-set read one access version, so no new store method
+  is needed. A lost race under `ifVersion` has already forwarded its value; the retry answers `412` and the value is
+  deleted best effort.
+- Section 5. The `value` write onto an object with no policy of its own is `seal`'s.
+- Section 7. `shape` does not list `seal`, and no verb can call it. Amended 2026-12-23: a composed call of it on a mount
+  path is `403`.
+- Section 8. Discovery lists one `seal` entry per mount pattern to a signed-in, undelegated caller while the object
+  store is writable. MCP `list_verbs` has none.
+- Section 9. `seal.ts` is added; `verbs.ts`, `invoke.ts` and `core.ts` route, reserve and list the name. The sentence
+  "No fenced file is touched" no longer holds: `invoke.ts` resolves no verb named `seal` while a mount is configured.
+  Amended 2026-12-23: `invoke.ts` also refuses a call of the name before it resolves a verb.
+- Reserved name. While a mount is configured, no verb named `seal` is deployed, run, listed or read, on any path. An
+  owner can still remove one stored earlier with `DELETE`. Without `secrets` it is an ordinary name.
+- `/modules` is the deploy route and holds no object, so a mount pattern that matches it has no `seal` there: `404`.
+- Threat model. A verb cannot call, shadow, deploy or see `seal`, and a stored `seal` is never resolved, so a secret
+  sent to it reaches no code. Residuals: a secret sent to another verb name reaches that verb; a secret in a query
+  string is refused but a proxy may have logged it; a lost race or a failed delete can leave an unreferenced value. A
+  signed-in caller who sends a query parameter gets `404` where a reference it may not read exists and `400` at a free
+  path, so it learns that the name is taken without a write. Without the parameter it learns the same by creating the
+  object. The core draft's order requires both answers.
+  Amended 2026-12-23: the residual about the query parameter is gone. That caller gets the same `400` at both paths.
+- Consequences. The conformance binary pinned at restactd v0.1.0-rc.1 seeds its webhook key with a `PUT` of `value`,
+  so five webhook checks are expected skips ([ADR 0008](0008-conformance-ci.md), amendment line of 2026-12-22).
+- Open questions 1 to 3 are answered by the draft.
+
+Alternatives considered:
+
+- A second write path for `seal`. Lost: it copies the authorization rules of `put`, and the two would drift.
+- Splitting `put` into phases. Lost: a refactor of the most security-sensitive function for no change in behaviour.
+- A `403` for a composed `seal`, as restactd answers. Lost: property reads would need a second check, and it tells a
+  verb more. Resolving the name to nothing covers every caller of the resolver with one line.
+  Amended 2026-12-23: the `403` is chosen (amendment of 2026-12-23).
+
+## Amendment, 2026-12-23: how a refused `seal` call answers (#847)
+
+Nathan Byrd's ruling is on [restact/restact#361](https://github.com/restact/restact/issues/361#issuecomment-8009080908),
+and [restact/restact#369](https://github.com/restact/restact/pull/369) puts it in the drafts. Where the sections above
+differ, this section is what the code does. The requests are described in the
+[core README](../../packages/core/README.md#the-seal-verb).
+
+**A call that is not `seal`'s own HTTP request.** While `secrets` is set, a composed call, MCP `call_function` or
+`call_action`, and `core.invoke` answer a verb named `seal` in the same way:
+
+- On a mount path: `403` `forbidden`, with the detail `seal is called only by its own HTTP request, never by a verb or a
+  tool call`. The answer is the same for every caller, and both MCP tools give it in place of the `405` for the wrong
+  kind.
+- Off a mount path, and at `/modules` when a mount pattern matches it: `404` `not-found`.
+- A composed call that composition refuses first keeps that code: `403` `not-declared` for an undeclared edge, `413` for an
+  input over the limit, `508` past the frame's fan-out, and on a mount path `403` `forbidden-side-effect` where the call
+  is a side effect for its parent (a function or an HTTP verb composes it, or the edge is declared `function`).
+
+No stored verb named `seal` runs, the store and the backend are not touched, and the input reaches no code, log or
+ledger. Property reads (`/code`, `/meta`, `/policy`) keep the `404`. The `403` tells a caller that the path is a mount
+path. Discovery lists the mount patterns to a signed-in caller, and the HTTP answer of `:seal` already shows the same to
+an anonymous one (`401` on a mount path, `404` off it).
+
+The alternative turned down is resolving the name to nothing for every caller, which answers `404`. Discovery lists
+`seal`, so `not-found` for a listed verb misleads the caller.
+
+**A query parameter.** `serveSeal` refuses it, `400` `invalid-input`, after the refusals that read only the request and
+its credential (the anonymous `401`, `delegation-bound` and the write scope among them) and before the body is read, any
+store read and any backend call. The answer therefore tells nothing about the reference: it is the same at an existing
+and at a free path, whoever may read it. It wins over every refusal of the body, size, policy, `ifVersion`, ancestor
+claim and quota. The core draft lets an extension that fixes a server-provided verb's parameters have the others refused
+before authorization ("Query parameters").

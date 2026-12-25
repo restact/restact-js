@@ -35,7 +35,8 @@ export type Driver = {
   all(sql: string, params: readonly unknown[]): MaybePromise<Record<string, unknown>[]>;
   run(sql: string, params: readonly unknown[]): MaybePromise<number>; // rows changed
   // Runs the statements in order as one transaction, atomic and isolated, and returns the rows each changed. A driver
-  // that cannot promise that must not provide batch; without it a store on a two-statement dialect has no putBound.
+  // that cannot promise that must not provide batch; without it a store on a two-statement dialect has no putBound or
+  // deleteBound.
   batch?(stmts: readonly { sql: string; params: readonly unknown[] }[]): MaybePromise<number[]>;
   lostRace?(error: unknown): boolean; // true: this error from a conditional write means it lost the race
   // `get` reads this many chunk rows per query (through miniflare, 32 MiB in one query fails)
@@ -581,6 +582,55 @@ export function sqlStore(
         }
       : undefined;
 
+  // The patterns P and P/{id}..., the ones anchored at P: a range scan of verbs_pattern, never a LIKE, so _ and % in a
+  // path stay literal. The stored patterns treat {id} as a wildcard, so none is anchored at a path that spells it.
+  const ANCHORED = "(pattern = ? OR pattern = ? OR (pattern >= ? AND pattern < ?))";
+  const anchoredArgs = (path: string): string[] | undefined => {
+    if (path.split("/").includes("{id}")) return undefined;
+    const idp = path === "" ? "{id}" : `${path}/{id}`;
+    return [path, idp, `${idp}/`, `${idp}0`];
+  };
+
+  // The tied delete of ADR 0027 section 7: the object and every verb anchored there go together or not at all.
+  const deleteBound: VerbStore["deleteBound"] | undefined =
+    dialect.boundWrite === "with" || driver.batch
+      ? (anchor, o) => {
+          objPath(anchor.path);
+          const at = [ns, anchor.path, anchor.version];
+          const here = "ns = ? AND path = ? AND version = ?";
+          const dropObject = `DELETE FROM ${objs} WHERE ${here}`;
+          const bound = anchoredArgs(anchor.path.slice(1));
+          return ready(() => {
+            if (!bound) return wrote(dropObject, at);
+            const dropVerbs = `DELETE FROM ${verbs} WHERE ns = ? AND ${ANCHORED}`;
+            if (dialect.boundWrite === "with") {
+              // One statement. a locks the object's row at the decided version before any verb row is touched, the
+              // order putBound locks in, so the two queue and never deadlock. The final DELETE's row count is the result.
+              const have = "EXISTS (SELECT 1 FROM a)";
+              return wrote(
+                `WITH a AS (SELECT 1 FROM ${objs} WHERE ${here} FOR UPDATE), v AS (${dropVerbs} AND ${have}) ` +
+                  `${dropObject} AND ${have}`,
+                [...at, ns, ...bound, ...at],
+              );
+            }
+            // Two statements in one transaction: the verbs only where the object still has the decided version, then it.
+            const stmts = [
+              {
+                sql: `${dropVerbs} AND EXISTS (SELECT 1 FROM ${objs} WHERE ${here})`,
+                params: [ns, ...bound, ...at],
+              },
+              { sql: dropObject, params: at },
+            ];
+            return then(
+              (driver.batch as NonNullable<Driver["batch"]>)(
+                stmts.map((s) => ({ sql: fix(s.sql), params: s.params })),
+              ),
+              (n) => n.length === 2 && Number(n[1]) === 1,
+            );
+          }, o?.signal);
+        }
+      : undefined;
+
   // A list cursor is the last (name, pattern) returned, as JSON.
   const cursorPos = (cursor: string | undefined): unknown[] => {
     if (cursor === undefined) return [];
@@ -602,27 +652,24 @@ export function sqlStore(
     atomicConditional: true,
     anchors: objects,
     ...(putBound ? { putBound } : {}),
-    // The patterns P and P/{id}...: a range scan of verbs_pattern, never a LIKE, so _ and % in a path stay literal.
+    ...(deleteBound ? { deleteBound } : {}),
     anchored: (path, cursor, o) => {
       key(path, "path");
       if (path.startsWith("/")) {
         throw new TypeError('@restact/store-sql: anchored path must not start with "/"');
       }
       const pos = cursorPos(cursor);
-      // The stored patterns treat {id} as a wildcard, so a path that spells it literally is anchored by none of them.
-      if (path.split("/").includes("{id}")) {
-        return ready(() => page([], header, () => ""), o?.signal);
-      }
-      const idp = path === "" ? "{id}" : `${path}/{id}`;
+      const bound = anchoredArgs(path);
+      if (!bound) return ready(() => page([], header, () => ""), o?.signal);
       return ready(
         () =>
           then(
             all(
               `SELECT pattern, name, declarations, owner, policy, version, extra FROM ${verbs} WHERE ns = ? ` +
-                "AND (pattern = ? OR pattern = ? OR (pattern >= ? AND pattern < ?)) " +
+                `AND ${ANCHORED} ` +
                 (cursor === undefined ? "" : "AND (name, pattern) > (?, ?) ") +
                 "ORDER BY name, pattern LIMIT ?",
-              [ns, path, idp, `${idp}/`, `${idp}0`, ...pos, pageSize + 1],
+              [ns, ...bound, ...pos, pageSize + 1],
             ),
             (rows) => page(rows, header, (r) => JSON.stringify([r.name, r.pattern])),
           ),
@@ -1052,7 +1099,9 @@ export function sqlStore(
         ];
         const fp = c.fingerprint ?? null;
         // Each kind counts only its own rows (ADR 0029 section 1).
-        const mine = `ns = ? AND kind = ? AND owner = ? AND ${alive("")}`;
+        // The cast keeps SQLite on the owner index here: with a bare `kind` it reads the whole kind through
+        // ledger_retain. Postgres drops the cast and picks an index by its statistics.
+        const mine = `ns = ? AND CAST(kind AS TEXT) = ? AND owner = ? AND ${alive("")}`;
         const all_ = `ns = ? AND kind = ? AND ${alive("")}`;
         // A claim that reserves no bytes is decided by the counts alone: the byte sums scan every live row of the owner
         // or the kind (ADR 0029 section 1).

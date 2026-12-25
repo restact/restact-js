@@ -32,6 +32,9 @@ export function schema(dialect: Dialect, opts: { prefix?: string } = {}): string
       `lease_until BIGINT NOT NULL, retain_until BIGINT NOT NULL, bytes BIGINT NOT NULL, status INTEGER, ` +
       `headers TEXT, body ${b}, PRIMARY KEY (ns, kind, scope))`,
     `CREATE INDEX IF NOT EXISTS ${p}ledger_owner ON ${p}ledger (ns, owner, retain_until)`,
+    // Lets the total caps skip expired rows and the other kind's (ADR 0032). Additive, so it takes no schema step:
+    // tables without it answer the same, only slower.
+    `CREATE INDEX IF NOT EXISTS ${p}ledger_retain ON ${p}ledger (ns, kind, retain_until)`,
     `CREATE TABLE IF NOT EXISTS ${p}ledger_charge (ns ${k} NOT NULL, owner ${k} NOT NULL, win BIGINT NOT NULL, ` +
       `n INTEGER NOT NULL, PRIMARY KEY (ns, owner, win))`,
     // The ledger tables stand, so the ledger may run. An UPDATE because the insert above keeps an existing row, and

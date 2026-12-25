@@ -30,7 +30,7 @@ and `componentOver`).
 The write compares the declarations before and after, by value. When they are equal, `declBy` is kept. When they
 differ, `declBy` is kept only if it already names the writer; otherwise it is unset, which counts as another
 principal's. Only a write that sets every declaration (a full deploy) names its writer again, so only the owner's full
-deploy returns `ownedByCaller` to the owner. Creating a verb by PUT code sets both writers to the caller. This follows
+deploy returns `ownedByCaller` to the owner. Overriding an inherited verb by PUT code sets both writers to the caller. This follows
 restact/restact#249.
 
 ### 3. The props writer is not stored
@@ -48,13 +48,13 @@ and an artifact repin keep both writers.
 
 ## Writes
 
-| Write                                           | codeBy | declBy                                                                       |
-| ----------------------------------------------- | ------ | ---------------------------------------------------------------------------- |
-| Create (POST deploy or PUT code to a new route) | p.sub  | p.sub                                                                        |
-| Full deploy (POST) of an existing verb          | p.sub  | p.sub                                                                        |
-| Code-only replacement (PUT `.../code`)          | p.sub  | kept, or none when it changes a derived declaration the caller did not write |
-| Policy write                                    | kept   | kept                                                                         |
-| Artifact repin                                  | kept   | kept                                                                         |
+| Write                                            | codeBy | declBy                                                                       |
+| ------------------------------------------------ | ------ | ---------------------------------------------------------------------------- |
+| Create (POST deploy, or PUT code as an override) | p.sub  | p.sub                                                                        |
+| Full deploy (POST) of an existing verb           | p.sub  | p.sub                                                                        |
+| Code-only replacement (PUT `.../code`)           | p.sub  | kept, or none when it changes a derived declaration the caller did not write |
+| Policy write                                     | kept   | kept                                                                         |
+| Artifact repin                                   | kept   | kept                                                                         |
 
 Here `p.sub` is the authenticated principal's subject; for a delegated token it is the grant's subject. An anonymous
 write leaves the writer unset instead of writing `p.sub`.

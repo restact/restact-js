@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import { type Rig, rig } from "./dataPlane.helpers.ts";
 import { deploy, putPolicy } from "./deploy.helpers.ts";
 import { BASE, DISCOVERY } from "./helpers.ts";
+import { mirrored, revisionMeta } from "./mcpHeaders.suite.ts";
 
 const MCP = `${BASE}/mcp`;
 const MARK = "schema-marker-5f3a9c";
@@ -27,8 +28,19 @@ async function rpc(r: Rig, method: string, params: unknown, as: string | null, h
   );
   return { text: await res.text() };
 }
-const listVerbs = async (r: Rig, as: string | null, headers = {}) => {
-  const { text } = await rpc(r, "tools/call", { name: "list_verbs", arguments: {} }, as, headers);
+const listVerbs = async (r: Rig, as: string | null, version?: string) => {
+  const modern = version === "2026-07-28";
+  const { text } = await rpc(
+    r,
+    "tools/call",
+    { name: "list_verbs", arguments: {}, ...(modern ? { _meta: revisionMeta(version) } : {}) },
+    as,
+    modern
+      ? mirrored("tools/call", "list_verbs")
+      : version === undefined
+        ? {}
+        : { "mcp-protocol-version": version },
+  );
   return { text, rpc: JSON.parse(text) as Rpc };
 };
 const toolsList = async (r: Rig) => (await rpc(r, "tools/list", {}, "alice")).text;
@@ -71,7 +83,7 @@ describe("mcp: verb schemas", () => {
       const want = (await discoveryVerbs(r, "alice")).find((e) => e.route.endsWith("fido:noise"));
       const wantVerb = want?.verb ?? (want as Record<string, unknown>);
       assert.deepEqual(wantVerb.inputSchema, IN, "discovery has the schema");
-      const out = await listVerbs(r, "alice", { "mcp-protocol-version": version });
+      const out = await listVerbs(r, "alice", version);
       const got = out.rpc.result?.structuredContent?.verbs.find((e) =>
         e.route.endsWith("fido:noise"),
       );
@@ -94,10 +106,10 @@ describe("mcp: verb schemas", () => {
         ["pets/c:wide", `output_schema=${enc('{"maximum":18446744073709551615}')}`],
       ] as const;
       for (const [route, query] of deployed) {
-        const res = await deploy(r, route, { as: "bob", query });
+        const res = await deploy(r, route, { as: "bob", query: `exec=public&${query}` });
         assert.equal(res.status, 201, await res.clone().text());
       }
-      const out = await listVerbs(r, "alice", { "mcp-protocol-version": version });
+      const out = await listVerbs(r, "alice", version);
       const sc = out.rpc.result?.structuredContent;
       assert.ok(sc, `structuredContent is present: ${out.text.slice(0, 300)}`);
       const disc = await discoveryVerbs(r, "alice");

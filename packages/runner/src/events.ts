@@ -13,7 +13,8 @@ export type PoolEventKind =
   | "helper-died"
   | "helper-restarted"
   | "end-rerun"
-  | "reach-failed";
+  | "reach-failed"
+  | "host-setting";
 
 export type ExecutorEvent = {
   readonly kind: PoolEventKind;
@@ -72,9 +73,12 @@ export type EmitterOptions = {
   clearTimeout?: (t: unknown) => void;
 };
 
-type Window = { start: number; held?: PendingEvent; count: number; timer?: unknown };
+// No field is optional, so none is read from Object.prototype.
+type Window = { start: number; held: PendingEvent | undefined; count: number; timer: unknown };
 
-export function createEmitter(o: EmitterOptions) {
+export function createEmitter(given: EmitterOptions) {
+  // Callers leave absent options off. With no prototype, the reads below find nothing on Object.prototype.
+  const o: EmitterOptions = Object.assign(Object.create(null), given);
   const windows = new Map<string, Window>();
 
   const deliver = (p: PendingEvent, dropped: number) => {
@@ -122,7 +126,7 @@ export function createEmitter(o: EmitterOptions) {
         const dropped = w?.held ? w.count : 0;
         // A stale callback must find nothing to release.
         if (w) w.held = undefined;
-        windows.set(p.kind, { start: t, count: 0 });
+        windows.set(p.kind, { start: t, held: undefined, count: 0, timer: undefined });
         return deliver(p, dropped);
       }
       // Inside the window: the newest replaces the held one, and it goes out when the window ends.

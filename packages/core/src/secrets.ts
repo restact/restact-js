@@ -29,11 +29,25 @@ export function mintVersion(): string {
     .replace(/=+$/, "");
 }
 
+// The verb a mount provides. While a mount is configured the name is the server's at every path.
+export const SEAL = "seal";
+export const RESERVED_DETAIL = 'the verb name "seal" is reserved on a server with a secrets mount';
+export const SEAL_CALL_DETAIL =
+  "seal is called only by its own HTTP request, never by a verb or a tool call";
+export const PUT_VALUE_DETAIL =
+  'a PUT does not write "value" here; POST it to the seal verb at this path';
+
 export type Secrets = {
   backend: SecretsBackend;
+  // The configured patterns, as discovery advertises them.
+  mounts: readonly string[];
   // `path` has a leading slash, as an object path does.
   isMount(path: string): boolean;
 };
+
+// Where `seal` is served. The data plane never serves /modules, so nothing sealed there could be read or deleted.
+export const sealServed = (secrets: Secrets, path: string) =>
+  path !== "/modules" && secrets.isMount(path);
 
 const isFn = (v: unknown) => typeof v === "function";
 
@@ -68,10 +82,14 @@ export function checkSecrets(raw: unknown, maxPathBytes: number): Secrets {
   }
   return {
     backend: b as SecretsBackend,
+    mounts: patterns.map((p) => p.join("/")),
     isMount(path) {
       const segs = path.replace(/^\//, "").split("/");
+      // The root path splits into one empty segment, which names no object, so {id} never matches an empty one.
       return patterns.some(
-        (p) => p.length === segs.length && p.every((s, i) => s === "{id}" || s === segs[i]),
+        (p) =>
+          p.length === segs.length &&
+          p.every((s, i) => (s === "{id}" ? segs[i] !== "" : s === segs[i])),
       );
     },
   };

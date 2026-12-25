@@ -5,9 +5,10 @@
 Status: Accepted, 2026-12-05, for #532. It amends ADR 0011 section 9 and its accessor notes, ADR 0029 section 2 and
 ADR 0035 section 4 (listed under Consequences). Nathan Byrd ruled the recommended option for each choice under
 "Choices for a maintainer" on 2026-12-05. It raises no spec escalation.
-Amended 2026-12-05, for #532: section 2, a code write that would create `get` or `list`.
+Amended 2026-12-05, for #532, and 2026-12-22, for #785: section 2, a code write that creates an accessor.
 Amended 2026-12-06, for #532: section 5, a `GET` or `HEAD` accessor takes `?input=` only; and the known reds under
 Consequences.
+Amended 2026-12-24, for #896: section 2, `kind` has no default.
 
 References: #532, #503 (ADR 0038, an accessor that runs as its owner), #530 (ADR 0040, native verbs, proposed), #533
 (lifecycle hooks, the other reserved names), #463 (the pin bump that brings OPT/WSCOPE-PATCH), #312 (a strict-binding
@@ -96,17 +97,16 @@ With the option on:
 - `parseRoute` (`path.ts:121`) accepts the six accessor names and still refuses hook names (`on` and an uppercase
   letter, #533). Deploy's `verb`, `calls` and `concreteRoute` share it, so an accessor can be deployed, declared as an
   edge and composed (O l.1009-1013).
-- The kind the deployment records, given or defaulted (`kind` defaults to `action`, `verbs.ts:1044`), must match the
-  name. `get` or `list` as an action, or `create`, `update`, `set` or `delete` as a function, is `400`
-  `invalid-input` naming `kind`, with the detail "accessor NAME must be a function" or "... an action", deploying
+- The kind the deployment states must match the name (amended 2026-12-24, for #896: every upload states one). `get` or
+  `list` as an action, or `create`, `update`, `set` or `delete` as a function, is `400` `invalid-input` naming `kind`, with the detail "accessor NAME must be a function" or "... an action", deploying
   nothing (O l.1015-1018). The check sits with the other parameter checks, before any store read, so OPT/ACCESSOR-KIND
   gets its `400` before a binding `409` could arise.
 - HTTP verbs: a redirect grant on an accessor name stays `400` naming `redirects` (`verbs.ts:1026-1039`). H l.450-452's
   status rule applies at every entry, explicit or dispatched: no `3xx`, `201` only from `create`, `204` only from
   `create`, `update`, `set` and `delete`. Any other status is `500` `invalid-verb-response` through ADR 0011's status
   filter.
-- Amended 2026-12-05, for #532: a `PUT …/code` that would create `get` or `list` is `400` `invalid-input` naming `kind`, since a code write can only
-  create an action (O l.1015-1018).
+- Amended 2026-12-22, for #785: a `PUT …/code` creates an accessor only over an inherited one and keeps its kind, and an
+  inherited record of the wrong kind is `500`, as a dispatch to it is. Where none is inherited it is `404` (restact/restact#344).
 - `runs_as` (ADR 0038), `exec`, `verify` and every other parameter apply to an accessor as to any verb.
 
 With the option off, a deployment at an accessor name keeps today's answer.
@@ -337,3 +337,7 @@ Each slice is one test-engineer dispatch that writes the failing tests, then one
 3. A3, conformance and docs: the third pass, the smoke cells and the README. After A2.
 4. X1, with ADR 0038: an accessor that runs as its owner, the write-scope entry refusal on a dispatched accessor of
    another owner, and OPT/WSCOPE-PATCH with OPT/WSCOPE-RUNS-AS-* once #463 lands. After A2 and ADR 0038's R3.
+
+## Amendment, 2026-12-23 (#826)
+
+A `:get` site check covers plain reads whether or not an accessor exists or dispatch is on, and a `prepare` there refuses a read that storage would answer ([ADR 0049](0049-site-checks.md) section 11).

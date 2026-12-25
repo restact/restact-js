@@ -12,6 +12,7 @@ import {
   FROM_CHILD,
   FROM_HOST,
   HEADER_BYTES,
+  LAYOUTS,
   MAX_LIST_ITEMS,
 } from "../process/frames.ts";
 import type { Reach } from "../process/options.ts";
@@ -170,12 +171,13 @@ const SHARED_FIELDS = [
 const SHARED_TYPE = record(...SHARED_FIELDS);
 const JOB_TYPE = record(...SHARED_FIELDS, ["op", { k: "variant", cases: OP_CASES }]);
 
-// Reviewed input of the golden digest: a change to any record or tag changes it. The wire changes in place at 1 until a
-// release ships it (ADR 0042).
+// Reviewed input of the golden digest: a change to any record or tag, or to a reused frame's layout, changes it. The
+// wire changes in place at 1 until a release ships it (ADR 0042).
 export const WIRE_SHAPE: Readonly<Record<string, unknown>> = {
   wire: WIRE,
   tags: TAGS,
   reused: REUSED,
+  reusedLayouts: LAYOUTS,
   cap: CAP,
   hello: HELLO_TYPE,
   job: JOB_TYPE,

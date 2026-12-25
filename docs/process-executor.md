@@ -1,0 +1,853 @@
+# The process executor
+
+The process pool, `createProcessPool`, is not exported yet, so no application can use it from this package. It runs on Linux only. An operator's own `launcher` argv is refused with an error. This page is for the operator who will choose a host and set it up. The design is [ADR 0024](decisions/0024-process-executor.md), and work on the pool is tracked in [#247](https://github.com/restact/restact-js/issues/247). Today, run user uploads on [the thread pool](../packages/runner/README.md#node-worker-pool).
+
+The pool runs each job in a child process of its own, with memory, CPU and file size limits. A preset wraps the child. There are two: `"bubblewrap"`, the default, gives a child namespaces of its own, and `"uid"` runs each slot under a uid of its own. The pool never falls back from one preset to the other.
+
+## Choose by host
+
+| Host                                                     | Use                                                                      | What holds a verb that escapes the engine     | Measured by                                                     |
+| -------------------------------------------------------- | ------------------------------------------------------------------------ | --------------------------------------------- | --------------------------------------------------------------- |
+| Linux with unprivileged user namespaces, not as root     | bubblewrap                                                               | the preset's namespaces                       | Ubuntu 26.04: `ci`. Other distributions: by reading             |
+| Ubuntu 24.04                                             | bubblewrap with the `bwrap-userns-restrict` profile                      | the preset's namespaces                       | `presets-2404`, the refusal without the profile included        |
+| User namespaces off                                      | uid                                                                      | a uid per slot                                | `uid`                                                           |
+| A bubblewrap before 0.8.0, or a set-uid one              | uid                                                                      | a uid per slot                                | the refusals by pure tests, the hosts by reading                |
+| Rootless podman, rootful Docker                          | uid, with `--init` and four capabilities                                 | a uid per slot                                | `uid`                                                           |
+| Alpine                                                   | uid, after `apk add setpriv dash-binsh`                                  | a uid per slot                                | `uid`, in rootful Docker with an init and the four capabilities |
+| A container with no root, capabilities or user namespace | the thread pool, `createPool`. Mutually hostile tenants need a row above | nothing past the wasm runner and the deadline | by reading                                                      |
+| macOS                                                    | the thread pool, for local testing                                       | nothing past the wasm runner and the deadline | by reading                                                      |
+
+The names in the last column are jobs of the [CI workflow](../.github/workflows/ci.yml). They all run on x64. On ARM the uid preset was checked once, on 2026-12-24: a pool started and ran a JS and a wasm verb as the root of a Linux container on an Apple M4 Mac, on kernel 7.2.12 with 4096-byte pages. Bubblewrap on ARM and larger pages are not tested ([#859](https://github.com/restact/restact-js/issues/859)). The job `destructive` of the [slow workflow](../.github/workflows/slow.yml) also runs hostile programs on Ubuntu 26.04, weekly and by hand:
+
+- under bubblewrap, a tracer of the sandbox's init at Yama scope 0, zombies against `taskLimit`, a killed host, and three minutes of load;
+- under uid, zombies against `taskLimit`, the helper's kill of fork chains, children that signal their own uid, a dead helper at the task limit of its scope, a killed host, three minutes of load, and a pids limit that stops forks before `taskLimit` does.
+
+"A uid per slot" leaves these open: the host's network, SysV and anonymous shared memory, `/tmp` and `/dev/shm`, and every file and socket that others may read, write or connect to. Where the kernel and the container runtime's filter allow it, a slot can also create a user namespace of its own: `unshare -U true` as a slot uid succeeded in CI on Ubuntu 26.04 and 24.04 machines, outside a container. By reading, Docker's default filter refuses it, and rootless podman's and Kubernetes without `seccompDefault` allow it, and inside such a namespace an escaped verb may reach more of the kernel, less where AppArmor restricts it. Send mutually hostile tenants to a host where bubblewrap runs.
+
+## Bubblewrap
+
+The preset needs:
+
+- Linux where the host's uid may create a user namespace, and a host that is not uid 0 of the initial user namespace.
+- bubblewrap 0.8.0 or later at `/usr/bin/bwrap`, with no set-uid bit. CI runs 0.11.1 on Ubuntu 26.04 and, in the job [`presets-2404`](https://github.com/restact/restact-js/actions/runs/51677060049), 0.9.0 on Ubuntu 24.04. The job `destructive` runs four tests on 0.8.0: two of a child's start, one of its end and the whole startup proof.
+- `/bin`, `/lib` and `/lib64` each a link into `/usr`, or absent.
+- `/bin/sh` that is dash or bash.
+- A Node and a package under paths without white space or a backslash.
+- A pid 1 that reaps its children.
+
+On Ubuntu 24.04 the stock AppArmor setting stops bubblewrap. Install the `apparmor-profiles` package from noble-updates, then load Ubuntu's own profile on the host, not in a container. These are the two commands the job `presets-2404` runs:
+
+```sh
+sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap-userns-restrict
+sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+```
+
+### Set Yama scope 1
+
+`kernel.yama.ptrace_scope` must be 1, 2 or 3, and each of the three is enough. Change it only where it reads 0, and never lower a host that is at 2 or 3. It is a setting of the machine's kernel, not of a container, so set it on the host or the node. By the kernel's documentation, scope 1 prevents an escaped verb from tracing its sandbox's init. No test here has measured scope 1.
+
+Read the setting:
+
+```sh
+cat /proc/sys/kernel/yama/ptrace_scope
+```
+
+Where it reads 0, set it until the next boot:
+
+```sh
+sudo sysctl -w kernel.yama.ptrace_scope=1
+```
+
+To keep it, write the line `kernel.yama.ptrace_scope = 1` to a file such as `/etc/sysctl.d/60-ptrace.conf`, then run `sudo sysctl --system`.
+
+Where the scope is not 1, 2 or 3, the pool starts all the same. It adds a line to its containment report and emits one `host-setting` event, which is always printed:
+
+```text
+restact: host-setting slot=- correlation=- classification=yama-scope-0: set kernel.yama.ptrace_scope to 1, which by the kernel's documentation prevents an escaped verb from tracing its sandbox's init
+```
+
+The classification is `yama-scope-0`, `yama-absent` (a kernel without Yama) or `yama-unreadable`. At scope 0, measured in a [hosted run](https://github.com/restact/restact-js/actions/runs/51661739962), a program in the sandbox that traces pid 1 outlasts the kill that ends the sandbox, so an escaped verb can keep processes running after its call ([#909](https://github.com/restact/restact-js/issues/909)). A kernel without Yama is treated the same way, by the kernel's documentation. The report's line at scope 0 or with no Yama reads:
+
+> At Yama scope 0 or with no Yama, an escaped verb can keep its sandbox's processes past the call by tracing the sandbox's init; by the kernel's documentation kernel.yama.ptrace_scope 1 prevents the attach.
+
+Where the setting cannot be read, it reads:
+
+> kernel.yama.ptrace_scope could not be read: at scope 0 an escaped verb can keep its sandbox's processes past the call by tracing the sandbox's init.
+
+### What an escape keeps under bubblewrap
+
+The pool's containment report lists what the preset does not contain:
+
+- An escaped verb can exhaust the host's memory: each process has its own data limit, and anonymous and SysV shared memory is not counted.
+- An escaped verb can load the machine with up to taskLimit processes.
+- No seccomp filter restricts the child's system calls: a kernel bug is open to an escaped verb.
+- An escaped verb can read the system directories, Node and the package, read-only.
+- A workspace checkout's .env in the package is readable inside the sandbox.
+
+## The uid preset
+
+The host starts each slot through util-linux's `setpriv` as a uid of its own, on the host's own Node, package, network and files. It needs:
+
+- `CAP_SETUID`, `CAP_SETGID`, `CAP_KILL` and `CAP_SETPCAP` in the host's effective set, and for a host that is not uid 0 in its ambient set too.
+- `setpriv` at `/usr/bin/setpriv`, or at `/bin/setpriv` where that path does not exist.
+- `/bin/sh` that is dash or bash.
+- A `uidBase` whose range is unused, as described below.
+- `maxProcesses` of at least 2.
+- util-linux 2.31 or later, whose `setpriv` has `--ambient-caps`.
+- A Node and a package under paths without white space or a backslash, readable by every id of the range and writable by none.
+- `/proc` mounted without `hidepid`.
+- A pid 1 that reaps its children, such as `docker run --init`.
+- A `TMPDIR`, and a `NODE_COMPILE_CACHE` where one is set, that the host's uid or root owns and that neither group nor others can write, with every directory above it the same. `/tmp` itself does not pass.
+
+On Alpine, install the two packages: `apk add setpriv dash-binsh`.
+
+### In a container
+
+The `uid` job runs the whole startup proof and one pool test in rootless podman and in rootful Docker, each with `--init`, `--cap-drop=all`, the four capabilities, a read-only root, no network, a private `TMPDIR` mount, and in Docker a memory limit and a pids limit. The command below adapts those flags to a server. It is by reading: no job has run it. `IMAGE` stands for your image. Its 4 GiB fits `maxProcesses` 3 at the default `memoryLimitBytes`: take the figure for your options from [Sizing](#sizing).
+
+```sh
+# by reading
+docker run --init --read-only \
+  --cap-drop=ALL --cap-add=SETUID --cap-add=SETGID --cap-add=KILL --cap-add=SETPCAP \
+  --memory=4g --memory-swap=4g --pids-limit=512 \
+  --tmpfs /run/restact-tmp:rw,mode=0700,size=16m \
+  --tmpfs /tmp:rw,size=64m,nr_inodes=4096 \
+  --tmpfs /dev/shm:rw,size=64m,nr_inodes=4096 \
+  -e TMPDIR=/run/restact-tmp IMAGE node server.js
+```
+
+Give the container a memory limit. Each process has its own data limit, and shared memory is not counted. Give `/tmp` and `/dev/shm` a size limit and an inode limit. A slot can still make empty files and symbolic links there, and they stay after the call. A link with a long target holds a page of memory.
+
+Kubernetes' Restricted level is not supported by either preset, by reading.
+
+### The two ways to start the host
+
+Both forms need a `TMPDIR` that the host's uid owns, closed to group and others. The default, `/tmp`, is refused with `uid-tmp-writable`.
+
+As root, the container's or the machine's. The container flags above leave it the four capabilities. On a machine, root keeps all of its own unless you drop them. The `uid` job makes this directory on its machine, and the container command above mounts the same path as a tmpfs that root owns:
+
+```sh
+sudo install -d -m 0700 /run/restact-tmp
+```
+
+```text
+TMPDIR=/run/restact-tmp node server.js
+```
+
+As another user, with the four as ambient capabilities. The directory is that user's. The `uid` job runs this form on Ubuntu 26.04, with user and group 299000 and a directory of its own that they own. These are its `setpriv` options:
+
+```sh
+sudo install -d -m 0700 -o UID -g GID /run/restact-tmp
+sudo env TMPDIR=/run/restact-tmp setpriv --reuid=UID --regid=GID --clear-groups \
+  --inh-caps=+setuid,+setgid,+kill,+setpcap --ambient-caps=+setuid,+setgid,+kill,+setpcap \
+  --bounding-set=-all,+setuid,+setgid,+kill,+setpcap /path/to/node server.js
+```
+
+Give Node by its absolute path, since `sudo` searches its own `PATH`.
+
+This form is not tested on Ubuntu 24.04: the job `presets-2404` runs the uid preset as root only.
+
+In a container, by reading, keep root as the container's user, make the command above, from `setpriv` on, the container's command (`-e TMPDIR` already sets the variable), and replace the root-owned mount with one the host's user owns: `--tmpfs /run/restact-tmp:rw,mode=0700,uid=UID,gid=GID,size=16m`.
+
+A systemd unit is the same start, by reading. It sets:
+
+```ini
+# by reading
+[Service]
+User=restact
+AmbientCapabilities=CAP_SETUID CAP_SETGID CAP_KILL CAP_SETPCAP
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_KILL CAP_SETPCAP
+RuntimeDirectory=restact-tmp
+RuntimeDirectoryMode=0700
+Environment=TMPDIR=%t/restact-tmp
+```
+
+File capabilities on Node (`setcap`) do not work, by reading.
+
+Two warnings apply to a host that is not root. `CAP_SETUID` lets a compromised host start a uid 0 process, so a non-root host is no boundary against code that runs in the host. Ambient capabilities also pass to every program the host starts outside `setpriv`.
+
+At startup, these checks depend on how the host is started:
+
+| Refusal                                           | What passes it                                                                                |
+| ------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| [`uid-capabilities`](#uid-capabilities)           | The four in the effective set. A host that is not root holds them as ambient capabilities too |
+| [`uid-tmp-writable`](#uid-tmp-writable)           | The `TMPDIR` above                                                                            |
+| [`host-pid-one`](#host-pid-one)                   | An init above the host: `--init` in a container, or systemd or a shell on a machine           |
+| [`uid-range`](#uid-range)                         | A range that holds neither the host's uid or gid nor a supplementary group of the host        |
+| [`uid-proc-hidden`](#uid-proc-hidden)             | No `hidepid` on `/proc`, so no `ProtectProc=invisible` in a unit                              |
+| [`helper-start`](#helper-start)                   | Node and the package readable by the last id of the range                                     |
+| [`reach-path-writable`](#reach-path-writable)     | Node, the package and the directories above them writable by no id of the range               |
+| [`reach-secret-readable`](#reach-secret-readable) | No file under `/run/secrets` or `/var/run/secrets` that an id of the range can read           |
+| [`cgroup-pids`](#cgroup-pids)                     | A pids limit, such as `TasksMax=`, with the room [Sizing](#sizing) names                      |
+
+The other checks of the preset, such as those of `setpriv` itself, do not differ between the forms.
+
+### Choosing uidBase
+
+The range is `maxProcesses` + 1 ids from `uidBase`: one for each slot, and the last for the helper that ends a slot's processes. The pool refuses a range that holds the host's own uid or gid or one of its supplementary groups, an id that `/etc/passwd`, `/etc/group`, `/etc/subuid` or `/etc/subgid` names, an id outside `uid_map` or `gid_map`, or an id a process holds. It does not detect files that an id owns. Choose a range that owns none. Give each pool a range of its own. Do not let two ranges overlap in part, which is not detected either. Of two pools on the same range that see each other's processes, at least one is refused. Containers that share a user namespace each need a range of their own. Default Docker containers do, and so do one user's rootless podman containers, unless each runs with `--userns=auto`. Linux counts `taskLimit` per uid in the user namespace, so equal uids in two such containers share one count, and a child of one can then fail to start with [`task-limit`](#task-limit). No check sees this across pid namespaces. The reason is by reading the kernel source ([ADR 0024](decisions/0024-process-executor.md), section 5).
+
+| Platform                                                                                | `uidBase`                                             | Source                                                                                     |
+| --------------------------------------------------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| A Linux machine or VM                                                                   | 300000                                                | The `uid` and `presets-2404` jobs. Their images give subordinate ids from 100000 to 231071 |
+| A container that shares its user namespace with others: default Docker, rootless podman | 2000 for the first, a range of its own for each other | 2000 in the containers of the `uid` job                                                    |
+| A user-namespaced container, such as a pod with `hostUsers: false`                      | 2000                                                  | By reading: such a pod maps 65,536 ids by default, so 300000 is refused with `uid-range`   |
+
+Check each figure against your own account files and file owners.
+
+The best target for this preset is a user-namespaced container, such as a baseline pod with `hostUsers: false`, by reading ([ADR 0024](decisions/0024-process-executor.md), section 7).
+
+### Operating conditions
+
+- Keep secrets unreadable to other uids: `defaultMode: 0400` in Kubernetes, one `runAsUser`, and no automounted token.
+- Pass no secret in the host's argv. Every slot can read every process's command line.
+- Load no code from `/tmp`, a compile cache included.
+- Close the cloud metadata address to the container, and restrict its other egress.
+- Keep the pod's `fsGroup` and every `--group-add` id outside the range. A start through `setpriv --clear-groups` hides the container's groups from the range check.
+
+### What an escape keeps under uid
+
+- The host's network is open to a slot.
+- A slot can write wherever its uid may outside the package, and what it leaves stays after the call.
+- An escaped verb can exhaust the host's memory: anonymous and SysV shared memory is not counted, and SysV segments, empty files and symbolic links in /dev/shm and /tmp outlive the kill; a long link holds a page of memory.
+- No seccomp or Landlock filter restricts a slot's system calls: a kernel bug reaches the helper, the host's equal.
+- If the host loads code from /tmp, an escaped verb can run its code as the host, with the host's uid and capabilities.
+- While no helper runs, a slot's processes keep the network, CPU and slot past the deadline; maxProcesses such slots leave every call unavailable.
+- After such a loss a restarted host refuses the uid range until the container restarts.
+- setpriv's loader and libraries, /bin/sh, env, cat and readlink are trusted to be root-owned and closed; startup does not check them.
+- A slot that can write setpriv's loader or a library it loads runs its own code as the host, with its four capabilities, at the next start.
+- A slot that can write /bin/sh, env, cat or readlink carries an escape into later calls: https://github.com/restact/restact-js/issues/635
+- A slot can read every file others may read, such as 0644 configuration and secret and token mounts, and every process's command line.
+
+## Sizing
+
+`memoryLimitBytes` is the data limit of one child, from 896 to 2688 MiB, 1024 MiB by default. `maxProcesses` is the most children at once, 9 by default. `size` is the number kept ready, 2 by default. `taskLimit` is from 16 to 1024, 32 by default, and counts processes and threads, not jobs.
+
+The worst case in memory is `maxProcesses` times (`memoryLimitBytes` plus 64 MiB), plus `maxQueuedBytes` (256 MiB by default). It assumes verbs that stay in the engine. A composed call holds one child per level, and a tree holds at most 8, so `maxProcesses` bounds the depth of one tree.
+
+| `maxProcesses` | Deepest single tree     | Worst case at 896 MiB | Worst case at 1024 MiB |
+| -------------- | ----------------------- | --------------------- | ---------------------- |
+| 2              | 2                       | 2.1 GiB               | 2.4 GiB                |
+| 3              | 3                       | 3.1 GiB               | 3.4 GiB                |
+| 5              | 5                       | 4.9 GiB               | 5.6 GiB                |
+| 9              | 8, with one child spare | 8.7 GiB               | 9.8 GiB                |
+
+Allow about 8 children for each deep tree that runs at once. Give the pod at least this much memory, and more for the host process. Where the host's cgroup has `memory.oom.group` 1, the pool refuses to start if the worst case does not fit.
+
+The cgroup's pids limit must hold `maxProcesses` times (`taskLimit` + 1) above what it already holds: 297 at the defaults. The uid preset's helper counts as one more slot: 330.
+
+The startup proof also needs `MemAvailable` of at least 2.5 times `memoryLimitBytes`, which is 2.5 GiB at the default.
+
+## Events
+
+An `onEvent` subscriber receives the pool's events. With none, each is printed as one line:
+
+```text
+restact: <kind> slot=<n> correlation=<id> classification=<word> pid=<n> dropped=<n>: <fix>
+```
+
+`-` stands for no slot or no correlation id. The `pid=` field appears where the host has read the child's pid, `dropped=` where events were held back, and the fix where the event carries one. The [runner README](../packages/runner/README.md) has the fields. These four report on the pool's children and its helper:
+
+| Kind               | What it means                                                                                                                                                                                                              | What to do                                                                                         |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `end-rerun`        | An attempt to end a child did not count, and the pool tries again. The slot stays held until an end counts. `pid` names the child. The classification says why, for example `end-timeout`, `helper-down` or `uid-holders`. | If it repeats, look at the process with that pid, and restart the container if it cannot be ended. |
+| `helper-died`      | The uid preset's helper ended (`exited`), refused a kill (`kill-refused`) or could not close (`close-refused`). While it is down no child starts and calls answer `unavailable`.                                           | The pool starts another after 1 s, doubling to 30 s. If none comes back, restart the container.    |
+| `helper-restarted` | A new helper is up.                                                                                                                                                                                                        | Nothing.                                                                                           |
+| `reach-failed`     | A child's reach test was refused, so it did not start. The classification is a `reach-` code from [Refusals](#refusals). It has `security: true` and is printed even with a subscriber.                                    | Treat it as a change to the host, and read that code's entry.                                      |
+
+`end-rerun` and `reach-failed` are limited to one a second each. The newest event replaces the held ones, and `dropped` counts them.
+
+## Testing your setup
+
+Every start of a pool runs a proof before any call, and no option skips it. It runs children with the same argv as real ones. It checks that the data limit holds by growing memory, that children can be ended, and that descriptors, environment and limits are as set. In a preset it also tests what a child can reach, unless `uncontained: true` is set, and the containment report then says so. The proof grows one child to 1.25 times the limit and two at once toward the limit, so give the host the 2.5 times named under [Sizing](#sizing). A start takes seconds.
+
+Once the pool is exported, you can test a host by starting a pool there with the options you will use. A refused start names a code, a cause, a fix and an opt-out. Apply the fix and start again. Several failed preconditions are listed together. The proof's later steps stop at the first failure.
+
+## Refusals
+
+A pool that cannot start rejects with one error. Each entry below has the heading the message's `Docs:` line links to.
+
+An opt-out, where one exists, has this cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. For a root host, an escape can also make the kernel run its program as root outside every namespace (`core_pattern`, `modprobe`). With no `launcher` the children have no wrapper and no task limit. "With no `launcher`" means the option is left out, with `uncontained: true`.
+
+### not-linux
+
+Cause: The host is not Linux.
+
+Fix: run the pool on Linux; on macOS, createPool serves local testing.
+
+Opt-out: none clears this.
+
+### mem-available
+
+Cause: `MemAvailable` is below 2.5 times `memoryLimitBytes`.
+
+Fix: free memory on the host, or set memoryLimitBytes to at most MemAvailable divided by 2.5 and not below 896 MiB.
+
+Opt-out: none clears this.
+
+### host-pid-namespace
+
+Cause: The host's `/proc` belongs to another pid namespace: its `NSpid` line holds more than the host's own pid.
+
+Fix: give the host a /proc of its own pid namespace; do not bind a parent's /proc into the container.
+
+Opt-out: none clears this.
+
+### host-file-unreadable
+
+Cause: The host cannot read a file it needs, such as one under `/proc` or the cgroup tree. The message names the path and the reason.
+
+Fix: It depends on the reason. `permission`: let the host's uid read that file. `io-error`: check what is mounted at that path and the host's open-file limit. `absent`: mount procfs at `/proc` and cgroup2 where Linux puts it, and do not mask the file in a container. `too-large`: check what is mounted there. A `/proc/<pid>/fd` directory with more than 4,096 descriptors is one to report. `malformed`: mount procfs and cgroup2 where Linux puts them, or report it. `no-cgroup2-mount`: mount cgroup2 (the unified hierarchy) at its root where the host can see it, or give the host its own cgroup namespace. cgroup v1 alone is not supported. `outside-cgroup-root`: start the host inside its own cgroup namespace's root, or share the namespace of the cgroup it is in.
+
+Opt-out: none clears this.
+
+### host-pid-one
+
+Cause: The host is pid 1 of its pid namespace, and ending a child needs a pid 1 other than the host.
+
+Fix: start the host under an init that reaps its children, such as tini, Docker's `--init` or `initProcessEnabled`, so that the host is not pid 1.
+
+Opt-out: `uncontained: true` with no `launcher`.
+
+### path-chars
+
+Cause: The path of Node or of the package holds white space or a backslash.
+
+Fix: install Node and the package under paths without white space or a backslash, since the limit shell matches mountinfo as text.
+
+Opt-out: `uncontained: true`.
+
+### cgroup-pids
+
+Cause: The cgroup's pids limit cannot hold `maxProcesses` times (`taskLimit` + 1) processes, plus the uid preset's helper.
+
+Fix: Raise the pod's or unit's pids limit (`--pids-limit`, `TasksMax=`). Failing that, lower `maxProcesses` or `taskLimit`. The message adds "(at most N fits)" where it can compute a figure. Under the uid preset with `maxProcesses` already 2, it names `taskLimit` alone.
+
+Opt-out: `uncontained: true` with no `launcher`.
+
+### cgroup-oom-group
+
+Cause: The cgroup has `memory.oom.group` 1, so an out-of-memory kill would end the host with its children, and the worst case does not fit the memory available.
+
+Fix: Use a host cgroup with `memory.oom.group` 0 (the kubelet's `singleProcessOOMKill: true`). Failing that, lower `maxProcesses` or `memoryLimitBytes`. The message adds the largest figure that fits where it can compute one.
+
+Opt-out: none clears this.
+
+### bwrap-absent
+
+Cause: `/usr/bin/bwrap` is not a file the preset can run.
+
+Fix: install bubblewrap 0.8.0 or later so that /usr/bin/bwrap exists, or use the uid preset; `docs/process-executor.md#choose-by-host` lists what runs on each host.
+
+Opt-out: `uncontained: true` with no `launcher`.
+
+### bwrap-setuid
+
+Cause: `/usr/bin/bwrap` is set-uid.
+
+Fix: use the uid preset, or, where the kernel allows user namespaces, put an unprivileged bubblewrap 0.8.0 or later, with no set-uid bit, at /usr/bin/bwrap (on one that is already 0.8.0 or later, `chmod u-s /usr/bin/bwrap` clears the bit); `docs/process-executor.md#choose-by-host` lists what runs on each host.
+
+Opt-out: `uncontained: true` with no `launcher`.
+
+### bwrap-options
+
+Cause: bubblewrap refused an option of the preset, as a version before 0.8.0 does.
+
+Fix: install bubblewrap 0.8.0 or later; Ubuntu 22.04, Debian 11 and RHEL 9 ship an older one, where the uid preset with an init (`--init`) or a newer distribution serves instead; `docs/process-executor.md#choose-by-host` lists what runs on each host.
+
+Opt-out: `uncontained: true` with no `launcher`.
+
+### bwrap-layout
+
+Cause: A system path is not the link or directory the preset expects.
+
+Fix: make /bin, /lib and /lib64 links into /usr, make /usr/bin, /usr/lib and /usr/lib64 a directory or a link, or remove any of the six; a Node that needs a library from elsewhere does not start in the preset, so use the uid preset there.
+
+Opt-out: `uncontained: true` with no `launcher`.
+
+### uid-capabilities
+
+Cause: The host does not hold one of the four capabilities where it needs it.
+
+Fix: give the host CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP in its effective set, as the container's root, or as another user that also holds them as ambient capabilities (file capabilities on Node do not reach setpriv), or use the bubblewrap preset.
+
+Opt-out: `uncontained: true` with no `launcher`.
+
+### setpriv-absent
+
+Cause: `setpriv` is not at its path.
+
+Fix: install util-linux's setpriv so that /usr/bin/setpriv or /bin/setpriv exists (on Alpine, `apk add setpriv`), or use the bubblewrap preset.
+
+Opt-out: `uncontained: true` with no `launcher`.
+
+### setpriv-writable
+
+Cause: `setpriv`, or a directory above it, is a symbolic link, is not owned by root, or can be written by group or others. The host runs `setpriv` with its four capabilities.
+
+Fix: Make `/usr/bin/setpriv`, `/usr/bin`, `/usr` and `/` owned by root and closed to group and others, with no symbolic link among them, as a distribution installs them, or use the bubblewrap preset. Where the preset runs `/bin/setpriv`, the sentence names `/bin/setpriv`, `/bin` and `/`, and says that on Alpine `apk add setpriv` installs util-linux's file there.
+
+Opt-out: `uncontained: true` with no `launcher`.
+
+### setpriv-options
+
+Cause: `setpriv` refused an option of the preset.
+
+Fix: install util-linux 2.31 or later, whose setpriv has `--ambient-caps`, or use the bubblewrap preset.
+
+Opt-out: `uncontained: true` with no `launcher`.
+
+### uid-range
+
+Cause: An id of the range is one the preset may not use.
+
+Fix: set a uidBase whose maxProcesses + 1 ids are all at most 4294967294, mapped in uid_map and gid_map, none of them the host's own uid or gid or one of its supplementary groups, and named by no account file (as an id, a primary gid or a decimal account name) and no subordinate range.
+
+Opt-out: `uncontained: true` with no `launcher`.
+
+### uid-proc-hidden
+
+Cause: `/proc` is not mounted, is another file system, or hides other users' processes (`hidepid`).
+
+Fix: mount proc at /proc without the hidepid option, so that the host reads every process of the range.
+
+Opt-out: `uncontained: true` with no `launcher`.
+
+### uid-tmp-writable
+
+Cause: `os.tmpdir()` or the compile cache directory, or a directory above it, can be written by others than the host's uid and root.
+
+Fix: point TMPDIR and NODE_COMPILE_CACHE at a directory that the host's uid or root owns and that neither group nor others can write, with every directory above it owned and closed the same way.
+
+Opt-out: `uncontained: true` with no `launcher`.
+
+### bwrap-userns
+
+Cause: bubblewrap could not create a user namespace.
+
+Fix: run where the host's uid may create a user namespace, or use the uid preset (with `--init` in default Docker, which refuses a nested user namespace); `docs/process-executor.md#choose-by-host` lists what runs on each host.
+
+Opt-out: `uncontained: true` with no `launcher`.
+
+### bwrap-apparmor
+
+Cause: bubblewrap exited before its command ran, and AppArmor restricts unprivileged user namespaces.
+
+Fix: On Ubuntu 24.04: on the host itself, not in a container, load Ubuntu's `bwrap-userns-restrict` profile with the commands under [Bubblewrap](#bubblewrap), or use the uid preset with an init (`--init`, `initProcessEnabled`), or Ubuntu 26.04. Elsewhere: use the uid preset with an init (`--init`, `initProcessEnabled`). Both forms end by pointing to [Choose by host](#choose-by-host).
+
+Opt-out: `uncontained: true` with no `launcher`.
+
+### bwrap-setup
+
+Cause: bubblewrap made its namespaces and its command did not run.
+
+Fix: read bubblewrap's own message in the Raw line when the text has one, and run where an unprivileged bubblewrap may mount /proc and /dev, or use the uid preset.
+
+Opt-out: `uncontained: true` with no `launcher`.
+
+### helper-start
+
+Cause: The uid preset's helper did not start, or failed. The message names the step.
+
+Fix: At the step `kill` or `close`: restart the container, not the host process, so that no process of the range is left, and report the text if it recurs. At `start-time` with a changed start time: start the host again, and report it if it repeats. At `status` or `start-time` otherwise: check that the host's `/proc` shows the host's own children to it, and report it if it does. At any other step: read the `Raw:` line, check that the last id of the range can run Node and read the package files, and report it if both hold.
+
+Opt-out: `uncontained: true` with no `launcher`.
+
+### uid-range-busy
+
+Cause: Processes already hold ids of the range.
+
+Fix: restart the container, not the host process, so that no process of those ids is left, and give each pool a range of its own, since one range serves one pool.
+
+Opt-out: `uncontained: true` with no `launcher`.
+
+### uid-slot-ids
+
+Cause: A slot did not get the uid and gid it was started with, or could not read them.
+
+Fix: Where the slot could not read its ids: check that no security module or seccomp profile denies a slot its own `/proc/self/status`. Otherwise: remove the account that an account source (LDAP, sssd, systemd's userdb, a compat line) names by that decimal, or set a `uidBase` whose ids no source names. Check also that `setpriv` is util-linux's and that no wrapper or security module changes a process's ids.
+
+Opt-out: `uncontained: true` with no `launcher`.
+
+### reach-self-signal
+
+Cause: A control of the reach test failed: the shell could not send signal 0 to itself.
+
+Fix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.
+
+Opt-out: `uncontained: true`.
+
+### reach-self-environ
+
+Cause: A control failed: the shell could not read its own `environ`.
+
+Fix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.
+
+Opt-out: `uncontained: true`.
+
+### reach-dev-null-write
+
+Cause: A control failed: `/dev/null` is not a character device the shell can open to write.
+
+Fix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.
+
+Opt-out: none clears this.
+
+### reach-self-proc-owner
+
+Cause: A control failed: the shell does not own its own `/proc` entry.
+
+Fix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.
+
+Opt-out: `uncontained: true`.
+
+### reach-mountinfo-read
+
+Cause: A control failed: the shell could not read its mount table.
+
+Fix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.
+
+Opt-out: `uncontained: true`.
+
+### reach-package-read
+
+Cause: A control failed: the shell could not read a package file.
+
+Fix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.
+
+Opt-out: `uncontained: true`.
+
+### reach-nspid-self
+
+Cause: A control failed: the shell's `NSpid` line is not its own pid alone.
+
+Fix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.
+
+Opt-out: `uncontained: true`.
+
+### reach-root-mount
+
+Cause: A control failed: the root directory's mount is not in the mount table.
+
+Fix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.
+
+Opt-out: `uncontained: true`.
+
+### reach-pidns-read
+
+Cause: A control failed: the shell could not read its pid namespace.
+
+Fix: the launcher must give the child a /proc of its own pid namespace, /dev/null, / as a mount, and readable package files.
+
+Opt-out: `uncontained: true`.
+
+### reach-limit-shell
+
+Cause: `/bin/sh` is neither dash nor bash.
+
+Fix: make `/bin/sh` dash or bash; on Alpine, `apk add dash-binsh`.
+
+Opt-out: `uncontained: true`.
+
+### reach-cap-prm
+
+Cause: The child holds capabilities.
+
+Fix: use a launcher that sets NoNewPrivs and drops every capability: the bubblewrap preset or the uid preset.
+
+Opt-out: `uncontained: true` with no `launcher` or a preset.
+
+### reach-no-new-privs
+
+Cause: The child can gain privileges.
+
+Fix: use a launcher that sets NoNewPrivs and drops every capability: the bubblewrap preset or the uid preset.
+
+Opt-out: `uncontained: true` with no `launcher` or a preset.
+
+### reach-core-pattern
+
+Cause: The child could open `core_pattern` to append.
+
+Fix: run the host as a uid of its own (a service with `User=`) or use the uid preset.
+
+Opt-out: `uncontained: true` with no `launcher` or a preset.
+
+### reach-dev-null-owner
+
+Cause: The child owns `/dev/null`: it runs as the uid that owns the device nodes.
+
+Fix: run the host as a uid of its own (a service with `User=`) or use the uid preset.
+
+Opt-out: `uncontained: true` with no `launcher` or a preset.
+
+### reach-host-signal
+
+Cause: The child could signal the host.
+
+Fix: run the children in a pid namespace of their own or under another uid: the bubblewrap preset (the default) or the uid preset.
+
+Opt-out: `uncontained: true`.
+
+### reach-host-environ
+
+Cause: The child could read the host's `environ`.
+
+Fix: run the children in a pid namespace of their own or under another uid: the bubblewrap preset (the default) or the uid preset.
+
+Opt-out: `uncontained: true`.
+
+### reach-helper-signal
+
+Cause: The child could signal the helper.
+
+Fix: let no slot and no other process run as the helper's uid, the last id of the `uidBase` range, and give the slots no capability; or use the bubblewrap preset.
+
+Opt-out: `uncontained: true`.
+
+### reach-helper-environ
+
+Cause: The child could read the helper's `environ`.
+
+Fix: let no slot and no other process run as the helper's uid, the last id of the `uidBase` range, and give the slots no capability; or use the bubblewrap preset.
+
+Opt-out: `uncontained: true`.
+
+### reach-package-append
+
+Cause: The child could write a package file.
+
+Fix: make Node and the package read-only to the child, by every name it can reach: the bubblewrap preset binds both read-only; in the uid preset, use files the slot uid neither owns nor can write.
+
+Opt-out: `uncontained: true`.
+
+### reach-path-symlink
+
+Cause: A tested path is a symbolic link.
+
+Fix: install Node and the package where no tested path is a symbolic link (a package file, the root, Node or a directory above them): the shell refuses every link, wherever it points.
+
+Opt-out: `uncontained: true`.
+
+### reach-package-mount
+
+Cause: A mount lies inside the package.
+
+Fix: remove the mount inside the package root, or install the package where nothing is mounted inside it: the shell refuses such a mount, read-only too.
+
+Opt-out: `uncontained: true`.
+
+### reach-path-writable
+
+Cause: The child can write a path that holds or leads to the package or Node.
+
+Fix: make Node and the package read-only to the child, by every name it can reach: the bubblewrap preset binds both read-only; in the uid preset, use files the slot uid neither owns nor can write.
+
+Opt-out: `uncontained: true`.
+
+### reach-owned-mount
+
+Cause: The child owns a path without a read-only mount of its own.
+
+Fix: make Node and the package read-only to the child, by every name it can reach: the bubblewrap preset binds both read-only; in the uid preset, use files the slot uid neither owns nor can write.
+
+Opt-out: `uncontained: true`.
+
+### reach-secret-readable
+
+Cause: The child could read a file under `/run/secrets` or `/var/run/secrets`.
+
+Fix: make that secret unreadable to the child (mode 0400, owned by the host's uid; `defaultMode: 0400` in Kubernetes), or use the bubblewrap preset, which binds no /run; moved elsewhere it stays readable, only unchecked.
+
+Opt-out: `uncontained: true`.
+
+### shell-ulimit
+
+Cause: The limit shell could not set a limit.
+
+Fix: use a /bin/sh whose ulimit sets -d, -t, -c, -s, and -u or -p as dash, bash and busybox ash do, and -f; if the host's hard limit is below the value, raise the hard limit where the host starts (`LimitDATA=`, `LimitCPU=`, `LimitNPROC=`, `LimitSTACK=`, `--ulimit`).
+
+Opt-out: none clears this.
+
+### shell-limits
+
+Cause: A limit reads back different from what was set.
+
+Fix: use a /bin/sh whose ulimit sets -d in KiB, -t in seconds, -c, -s in KiB, -f, and -u or -p as dash, bash and busybox ash do.
+
+Opt-out: none clears this.
+
+### shell-cd
+
+Cause: The limit shell could not change to `/`.
+
+Fix: the launcher must provide / as a directory the child can enter.
+
+Opt-out: none clears this.
+
+### shell-usage
+
+Cause: The limit shell refused its arguments, which is an internal fault. Report it.
+
+Fix: none known that keeps containment.
+
+Opt-out: none clears this.
+
+### shell-report-cut
+
+Cause: The limit shell reported more refusals than the host kept.
+
+Fix: resolve the refusals listed in this error and start again; the shell reported more of them than the host kept.
+
+Opt-out: none clears this.
+
+### canary-start
+
+Cause: The first child ended before its hello.
+
+Fix: the launcher must provide /bin/sh, /usr/bin/env, readlink, Node and the package; the child's stderr follows in the Raw line when it wrote any.
+
+Opt-out: none clears this.
+
+### task-limit
+
+Cause: The child ended before its hello, and the task limit may be too low for Node's threads.
+
+Fix: raise taskLimit, up to 1024, if the limit is the cause; without a user namespace of its own, another container on this kernel may use the same uids and share the count.
+
+Opt-out: `uncontained: true` with no `launcher`.
+
+### canary-hello
+
+Cause: The child's hello was not accepted.
+
+Fix: reinstall the package, so that host and child are one build; a codec fault means bytes reached the child's stdout before Node, and a launcher must pass descriptors 0 to 2 byte for byte.
+
+Opt-out: none clears this.
+
+### canary-breach
+
+Cause: A child broke the protocol during the proof.
+
+Fix: reinstall the package, so that host and child are one build; a codec fault means bytes reached the child's stdout before Node, and a launcher must pass descriptors 0 to 2 byte for byte.
+
+Opt-out: none clears this.
+
+### canary-timeout
+
+Cause: A child did not answer in time.
+
+Fix: use a host with CPU to spare at startup.
+
+Opt-out: none clears this.
+
+### proof-control
+
+Cause: The control child, with no data limit, could not grow to 1.25 times the limit, so the proof cannot show that the limit is what stops the others.
+
+Fix: leave room for 1.25 times memoryLimitBytes per child in the container's or cgroup's memory.max, or lower memoryLimitBytes.
+
+Opt-out: none clears this.
+
+### proof-memory-start
+
+Cause: A child already counts so much at start that too little is left to grow.
+
+Fix: raise `memoryLimitBytes`, or lower what a canary counts at its start: a preloaded library adds to it.
+
+Opt-out: none clears this.
+
+### proof-memory-low
+
+Cause: A child stopped growing below the expected band.
+
+Fix: find what else counts in the data limit: a preloaded library or a lower hard limit in the launcher.
+
+Opt-out: none clears this.
+
+### proof-memory-unlimited
+
+Cause: A child grew past its limit.
+
+Fix: use a launcher that leaves the shell's limits in force: the shell runs inside the wrapper, last.
+
+Opt-out: none clears this.
+
+### proof-canary-lost
+
+Cause: A process of the proof ended when it had to stay up. For the reap shell of the uid preset the cause differs: it had to exit 0 and leave an orphan, and did not.
+
+Fix: For the reap shell of the uid preset: run the host where a shell started as the slot's uid can start `/bin/sleep` and exit 0. For a canary: one cgroup around every child with less than two limits of room ends them together, so raise its `memory.max` or lower `memoryLimitBytes`.
+
+Opt-out: none clears this.
+
+### proof-identity
+
+Cause: The host could not find a child as one process in its own `/proc`.
+
+Fix: run the children in the host's pid namespace or one below it, under a /proc the host reads.
+
+Opt-out: none clears this.
+
+### bwrap-init
+
+Cause: bubblewrap named no init, or the named process failed the host's check.
+
+Fix: Where no init was named: report the text with the output of `bwrap --version`. Otherwise: run the host where it reads the whole `/proc` of its own pid namespace, and report the text if that `/proc` is the kernel's own.
+
+Opt-out: `uncontained: true` with no `launcher`.
+
+### uid-state
+
+Cause: A slot or the helper does not have the ids, groups or capabilities the preset wants.
+
+Fix: check that setpriv is util-linux's and that no security module, seccomp profile or wrapper changes a process's ids or capabilities, and report this text if both hold.
+
+Opt-out: `uncontained: true` with no `launcher`.
+
+### preset-check-failed
+
+Cause: A preset's check of a started child failed without naming a refusal.
+
+Fix: report this text with the launcher in use; the child was killed before it was sent a job.
+
+Opt-out: `uncontained: true` with no `launcher`.
+
+### proof-end
+
+Cause: A process was not ended in time.
+
+Fix: Where the host could not list `/proc`: run it where it can list `/proc` and read every `/proc/<pid>/status`. Where the helper did not confirm its kill: check the helper's refusal above this one, and start the host again. Otherwise: use a launcher whose group `SIGKILL` ends every process of the child within 1 s.
+
+Opt-out: none clears this.
+
+### proof-reap
+
+Cause: An ended process stayed in `/proc`: pid 1 does not reap.
+
+Fix: start the host under an init that reaps its children, such as tini, Docker's `--init` or `initProcessEnabled`; `shareProcessNamespace` gives a pod one such init but lets every container of it see and signal the others' processes.
+
+Opt-out: `uncontained: true` with no `launcher`.
+
+### proof-descriptors
+
+Cause: A child had a descriptor open beyond 0 to 2.
+
+Fix: use a launcher under which the limit shell can read /proc/self/fdinfo for every descriptor it inherits: a descriptor the shell cannot list stays open in the child.
+
+Opt-out: none clears this.
+
+### proof-environment
+
+Cause: A child had environment variables.
+
+Fix: use a launcher that runs nothing between env -i and Node.
+
+Opt-out: none clears this.
+
+### proof-limits
+
+Cause: A child's limits read back different from what was set.
+
+Fix: use a launcher that leaves the shell's limits in force, the stack limit included: nothing may change the child's limits after the shell has read them back.
+
+Opt-out: none clears this.

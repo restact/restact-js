@@ -54,7 +54,7 @@ const pinnedHttp = readFileSync(`${here}conformance/pinned-run-http-verbs.txt`, 
 // The third pass's table as the binary printed it against the core: twelve PASS.
 const pinnedAccessors = readFileSync(`${here}conformance/pinned-run-accessors.txt`, "utf8");
 const ok = { code: 1, signal: null } as const;
-// The exit of a run with no FAIL line, as the second and third pinned runs are.
+// The exit of a run with no FAIL line, as the third pinned run is.
 const pass = { code: 0, signal: null } as const;
 
 const FEATURES = [
@@ -67,6 +67,7 @@ const FEATURES = [
   "conditional-requests",
   "data-plane",
   "data-properties",
+  "delete-refuse-cascade",
   "idempotency-key",
   "identity-subject-kind",
   "invocation-write-scope",
@@ -88,6 +89,7 @@ const FEATURES = [
   "typed-values",
   "verb-object-query",
   "verb-owned-by-caller",
+  "verb-private-default",
   "verb-reference-deployment",
   "verb-schemas",
 ];
@@ -164,7 +166,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
       assert.match(by.get(id)?.reason ?? "", /identity-invoker/);
     }
     assert.match(by.get("ACL/PROP-MATCHER")?.reason ?? "", /prop-matchers/);
-    assert.deepEqual(p.summary, { passed: 136, failed: 2, warned: 1, skipped: 74 });
+    assert.deepEqual(p.summary, { passed: 128, failed: 14, warned: 1, skipped: 70 });
     // The core advertises verb-schemas, so both checks run (ADR 0041).
     for (const id of ["OPT/VERB-SCHEMAS-01", "OPT/VERB-SCHEMAS-02"]) {
       assert.equal(by.get(id)?.outcome, "PASS", id);
@@ -231,7 +233,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     const skipped = pinned.replace(/PASS(\S*) (CORE\/BASE-01) /, "SKIP$1 $2 ");
     assert.match(
       judge(parseOutput(skipped), ok, EXPECTED).join("\n"),
-      /135 checks passed, expected 136/,
+      /127 checks passed, expected 128/,
     );
   });
 
@@ -251,7 +253,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     const passed = pinned.replace(/SKIP(\S*) (IDENT\/INVOKER) /, "PASS$1 $2 ");
     assert.match(
       judge(parseOutput(passed), ok, EXPECTED).join("\n"),
-      /73 checks skipped, expected 74/,
+      /69 checks skipped, expected 70/,
     );
   });
 
@@ -357,11 +359,11 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
   });
 
   // The ROOT-SCOPE checks must never be listed: the gate holds under both binding modes.
-  test("8: expected.ts holds 1 WARN entry and 2 FAIL, each naming an issue", () => {
-    assert.equal(EXPECTED.length, 3);
-    assert.equal(EXPECTED.filter((e) => e.outcome === "FAIL").length, 2);
+  test("8: expected.ts holds 1 WARN entry and 14 FAIL, each naming an issue", () => {
+    assert.equal(EXPECTED.length, 15);
+    assert.equal(EXPECTED.filter((e) => e.outcome === "FAIL").length, 14);
     assert.equal(EXPECTED.filter((e) => e.outcome === "WARN").length, 1);
-    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 3);
+    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 15);
     for (const e of EXPECTED) {
       assert.match(e.issue, /^(#\d+|[\w.-]+\/[\w.-]+#\d+)$/, e.id);
       assert.ok(!e.id.startsWith("AUTHZ/ROOT-SCOPE-"), `${e.id} must pass`);
@@ -379,14 +381,96 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
   });
 });
 
+// The core pass's reds for #761: the pinned suite uploads without `kind` (restact/restactd#2542). The two with
+// NO_VERB call the verb that AUTHZ/OWNER-01 could not deploy.
+const NO_KIND = (wanted: number) =>
+  `status 400 (wanted ${wanted}); body={"type":"about:blank","title":"Invalid input","status":400,"restact_code":"invalid-input","detail":"parameter kind is required and must be function or action"`;
+const NO_VERB = (wanted: number) =>
+  `status 404 (wanted ${wanted}); body={"type":"about:blank","title":"Not found","status":404,"restact_code":"not-found","restact_verb":":secret"}`;
+const KIND_CAUSES = new Map([
+  ["OPT/CAP-01", NO_KIND(403)],
+  ["OPT/LIM-03", NO_KIND(413)],
+  ["OPT/VERB-OWNED-02", NO_KIND(201)],
+  ["AUTHZ/OWNER-01", NO_KIND(201)],
+  ["AUTHZ/ANON-401", NO_VERB(401)],
+  ["AUTHZ/OTHER-403", NO_VERB(403)],
+  ["AUTHZ/BORN-PRIVATE", NO_KIND(201)],
+  ["AUTHZ/EXEC-PUBLIC", NO_KIND(201)],
+  ["AUTHZ/KEEP-ON-REPLACE", NO_KIND(201)],
+  ["DISCOVERY/FILTERED", NO_KIND(201)],
+  ["DISCOVERY/EXEC-ONLY", NO_KIND(201)],
+  ["DISCOVERY/HIDDEN-INVOKE-403", NO_KIND(201)],
+]);
+
+describe("the core pass's reds for the pinned suite's uploads without kind (#761)", () => {
+  // The pinned core run with one check's line changed; a check that is not a FAIL there must not pass quietly.
+  const withLine = (id: string, to: string) => {
+    const at = new RegExp(`^  FAIL ${id} .*$`, "m");
+    assert.match(pinned, at);
+    return pinned.replace(at, () => to);
+  };
+
+  test("are exactly these twelve, each with its cause", () => {
+    assert.deepEqual(
+      EXPECTED.filter((e) => e.issue === "#761"),
+      [...KIND_CAUSES].map(([id, detail]) => ({ id, outcome: "FAIL", issue: "#761", detail })),
+    );
+  });
+
+  for (const [id, cause] of KIND_CAUSES) {
+    test(`${id} passing is a problem`, () => {
+      const text = withLine(id, `  PASS ${id} core §X [1 ms]`).replace(
+        "128 passed, 14 failed",
+        "129 passed, 13 failed",
+      );
+      const out = judge(parseOutput(text), ok, EXPECTED);
+      assert.ok(out.includes(`${id} is expected FAIL but came out PASS`), out.join("\n"));
+    });
+
+    test(`${id} failing with another status or another refusal is a problem`, () => {
+      const named = cause.includes("parameter kind")
+        ? cause.replace("parameter kind is", "parameter exec is")
+        : cause.replace(":secret", ":other");
+      for (const why of [cause.replace(/status 40\d/, "status 500"), named]) {
+        assert.notEqual(why, cause);
+        const text = withLine(id, `  FAIL ${id} core §X — ${why} [1 ms]`);
+        assert.deepEqual(judge(parseOutput(text), ok, EXPECTED), [
+          `${id} is FAIL and not on the expected list as that: core §X — ${why}`,
+        ]);
+      }
+    });
+  }
+});
+
+// The second pass's listed reds and skips (#761): the pinned binary wants a relative `Location` refused, its MCP checks
+// call `invoke_verb`, and its webhook checks write the key with a PUT that the secrets mount refuses.
+const MCP_CAUSE = '"message":"Unknown tool"';
+const RED_CAUSES = new Map([
+  ["OPT/HTTPV-LOCATION", "a relative reference: status 303 (wanted 500)"],
+  ["OPT/HTTPV-MCP-RESPONSE", MCP_CAUSE],
+  ["OPT/HTTPV-MCP-BINARY", MCP_CAUSE],
+]);
+const REDS = [...RED_CAUSES.keys()];
+const WEBHOOKS = ["GITHUB", "STRIPE", "SLACK", "STANDARD", "METHOD"].map((c) => `OPT/WEBHOOK-${c}`);
+// What the binary prints for each: the refusal's status and the start of its body, cut at 160 bytes.
+const KEY_CAUSE = `the secrets mount refused the key (status 400): {"type":"about:blank","title":"Invalid input","status":400,"restact_code":"invalid-input","detail":"a PUT does not write \\"value\\" here; POST it to the seal ver`;
+const redLine = (id: string) => new RegExp(`^  FAIL ${id} .*\\n`, "m");
+// The pinned second run with one part changed; a pattern that no longer matches must not pass quietly.
+const rewrite = (part: RegExp, to: string) => {
+  assert.match(pinnedHttp, part);
+  return pinnedHttp.replace(part, to);
+};
+const judgeHttp = (text: string) =>
+  judge(parseOutput(text), ok, HTTPV_EXPECTED, HTTPV_PASSES, HTTPV_SKIPS);
+
 describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11-21)", () => {
   test("the pinned second run parses to its OPT/HTTPV- results", () => {
     const p = parseOutput(pinnedHttp);
-    assert.equal(p.results.length, HTTPV_EXPECTED.length + HTTPV_PASSES + HTTPV_SKIPS);
+    assert.equal(p.results.length, REDS.length + HTTPV_PASSES + HTTPV_SKIPS);
     assert.ok(p.results.every((r) => /^(OPT\/(HTTPV|WEBHOOK)-|OBJ\/READ-TIER-GET$)/.test(r.id)));
     assert.deepEqual(p.summary, {
       passed: HTTPV_PASSES,
-      failed: HTTPV_EXPECTED.length,
+      failed: 3,
       warned: 0,
       skipped: HTTPV_SKIPS,
     });
@@ -399,18 +483,32 @@ describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11
       p.results.find((r) => r.id === "OBJ/READ-TIER-GET")?.reason ?? "",
       /does not expose props/,
     );
-    // The MCP facet's checks are inside the prefix and deploy a verb; they pass under strict binding.
-    assert.equal(by.get("OPT/HTTPV-MCP-RESPONSE"), "PASS");
-    assert.equal(by.get("OPT/HTTPV-MCP-BINARY"), "PASS");
+    // The MCP facet's checks are inside the prefix.
+    assert.deepEqual(
+      p.results.filter((r) => r.outcome === "FAIL").map((r) => r.id),
+      REDS,
+    );
+    for (const r of p.results.filter((x) => x.outcome === "FAIL")) {
+      assert.ok(r.reason.includes(RED_CAUSES.get(r.id) as string), r.reason);
+    }
   });
 
-  test("the second pass has no FAIL lines, with its own counts", () => {
+  test("the second pass lists the three reds and the five webhook skips, with its own counts", () => {
     assert.deepEqual(
-      judge(parseOutput(pinnedHttp), pass, HTTPV_EXPECTED, HTTPV_PASSES, HTTPV_SKIPS),
-      [],
+      HTTPV_EXPECTED.toSorted((a, b) => a.id.localeCompare(b.id)),
+      [
+        ...REDS.map((id) => ({
+          id,
+          outcome: "FAIL",
+          issue: "#761",
+          detail: RED_CAUSES.get(id),
+        })),
+        ...WEBHOOKS.map((id) => ({ id, outcome: "SKIP", issue: "#761", detail: KEY_CAUSE })),
+      ].sort((a, b) => a.id.localeCompare(b.id)),
     );
-    assert.equal(HTTPV_PASSES, 26);
-    assert.equal(HTTPV_SKIPS, 2);
+    assert.equal(HTTPV_PASSES, 18);
+    assert.equal(HTTPV_SKIPS, 7);
+    assert.deepEqual(judgeHttp(pinnedHttp), []);
   });
 
   test("the second list stays out of the first's judgement, and the first's out of the second's", () => {
@@ -418,45 +516,86 @@ describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11
     assert.ok(judge(parseOutput(pinned), ok, HTTPV_EXPECTED, HTTPV_PASSES, HTTPV_SKIPS).length > 0);
   });
 
-  test("an unexpected pass of a listed check is a problem, and the counts move with it", () => {
-    // A synthetic entry stands in for a listed check that starts to pass.
-    const listed: Expected[] = [
-      { id: "OPT/HTTPV-DISCOVERY-SERVICE", outcome: "FAIL", issue: "restact/restact-js#1" },
-    ];
-    const out = judge(parseOutput(pinnedHttp), pass, listed, HTTPV_PASSES - 1, HTTPV_SKIPS).join(
-      "\n",
-    );
-    assert.match(out, /OPT\/HTTPV-DISCOVERY-SERVICE is expected FAIL but came out PASS/);
-    assert.match(out, new RegExp(`${HTTPV_PASSES} checks passed, expected ${HTTPV_PASSES - 1}`));
-  });
+  // Negative: a red is tolerated only as listed, so a pin that starts to pass, or moves, is noticed.
+  for (const id of REDS) {
+    test(`${id} passing is a problem, and the counts move with it`, () => {
+      const text = rewrite(redLine(id), `  PASS ${id} http-verbs §Other entries [1 ms]\n`).replace(
+        "18 passed, 3 failed",
+        "19 passed, 2 failed",
+      );
+      const out = judgeHttp(text);
+      assert.ok(out.includes(`${id} is expected FAIL but came out PASS`), out.join("\n"));
+      assert.match(out.join("\n"), /19 checks passed, expected 18/);
+    });
 
-  test("the second pass expects no reds and selects the webhook checks", () => {
-    assert.deepEqual(HTTPV_EXPECTED, []);
-    const by = new Map(parseOutput(pinnedHttp).results.map((r) => [r.id, r.outcome]));
-    for (const c of ["GITHUB", "STRIPE", "SLACK", "STANDARD", "METHOD"]) {
-      assert.equal(by.get(`OPT/WEBHOOK-${c}`), "PASS", c);
+    test(`${id} failing for another cause is a problem`, () => {
+      const why = "http-verbs §Other entries — status 500 (wanted 200)";
+      const out = judgeHttp(rewrite(redLine(id), `  FAIL ${id} ${why} [1 ms]\n`));
+      assert.deepEqual(out, [`${id} is FAIL and not on the expected list as that: ${why}`]);
+    });
+
+    test(`${id} vanishing is a problem`, () => {
+      const text = rewrite(redLine(id), "").replace("3 failed", "2 failed");
+      assert.deepEqual(judgeHttp(text), [`${id} is expected FAIL but is absent`]);
+    });
+  }
+
+  test("the second pass selects the webhook checks, which skip for the refused key", () => {
+    const by = new Map(parseOutput(pinnedHttp).results.map((r) => [r.id, r]));
+    for (const id of WEBHOOKS) {
+      assert.equal(by.get(id)?.outcome, "SKIP", id);
+      assert.ok(by.get(id)?.reason.includes(KEY_CAUSE), by.get(id)?.reason);
     }
     assert.deepEqual(HTTPV_ONLY, ["OPT/HTTPV-", "OPT/WEBHOOK-", "OBJ/READ-TIER-GET"]);
   });
 
-  test("a webhook check that turns FAIL or SKIP in the pinned second run is a problem", () => {
-    const failed = pinnedHttp.replace(/PASS (OPT\/WEBHOOK-GITHUB) /, "FAIL $1 ");
-    const skipped = pinnedHttp.replace(/PASS (OPT\/WEBHOOK-GITHUB) /, "SKIP $1 ");
-    assert.notEqual(failed, pinnedHttp);
-    assert.notEqual(skipped, pinnedHttp);
-    const f = judge(parseOutput(failed), ok, HTTPV_EXPECTED, HTTPV_PASSES, HTTPV_SKIPS).join("\n");
-    assert.match(f, /OPT\/WEBHOOK-GITHUB is FAIL and not on the expected list/);
-    const s = judge(parseOutput(skipped), pass, HTTPV_EXPECTED, HTTPV_PASSES, HTTPV_SKIPS).join(
-      "\n",
-    );
-    assert.match(s, /\b3 checks skipped, expected 2\b/);
-    assert.match(s, /\b25 checks passed, expected 26\b/);
+  // The guard on the listed skips, over a table of its own: a skip is tolerated only as listed.
+  const listed = HTTPV_EXPECTED.filter((e) => e.outcome === "SKIP");
+  const skipLine = (id: string, why = KEY_CAUSE) =>
+    `  SKIP ${id} http-verbs §Scheme rules (${why}…) [1 ms]`;
+  const judgeSkips = (lines: string[]) => {
+    const n = (o: string) => lines.filter((l) => l.startsWith(`  ${o} `)).length;
+    const table = `${lines.join("\n")}\n\n${n("PASS")} passed, ${n("FAIL")} failed, 0 warned, ${n("SKIP")} skipped\n`;
+    const exit = { code: n("FAIL") > 0 ? 1 : 0, signal: null };
+    return judge(parseOutput(table), exit, listed, 0, listed.length);
+  };
+  const asListed = () => WEBHOOKS.map((id) => skipLine(id));
+
+  test("a listed skip with its cause is not a problem", () => {
+    assert.equal(listed.length, 5);
+    assert.deepEqual(judgeSkips(asListed()), []);
   });
 
-  test("the second pass requires the first's features, verb-http-handler and webhook-verification", () => {
+  for (const [i, id] of WEBHOOKS.entries()) {
+    const swap = (to: string[]) => asListed().toSpliced(i, 1, ...to);
+
+    test(`${id} skipping for another cause is a problem`, () => {
+      const why = "the secrets mount refused the key (status 403): forbidden";
+      const out = judgeSkips(swap([skipLine(id, why)])).join("\n");
+      assert.match(out, new RegExp(`${id} is SKIP and not on the expected list as that`));
+    });
+
+    test(`${id} passing is a problem`, () => {
+      const out = judgeSkips(swap([`  PASS ${id} http-verbs §Scheme rules [1 ms]`]));
+      assert.ok(out.includes(`${id} is expected SKIP but came out PASS`), out.join("\n"));
+    });
+
+    test(`${id} failing is a problem, even for the listed cause`, () => {
+      const out = judgeSkips(swap([`  FAIL ${id} http-verbs §Scheme rules — ${KEY_CAUSE} [1 ms]`]));
+      assert.ok(out.includes(`${id} is expected SKIP but came out FAIL`), out.join("\n"));
+      assert.match(out.join("\n"), new RegExp(`${id} is FAIL and not on the expected list`));
+    });
+
+    test(`${id} being absent is a problem`, () => {
+      const out = judgeSkips(swap([]));
+      assert.ok(out.includes(`${id} is expected SKIP but is absent`), out.join("\n"));
+    });
+  }
+
+  test("the second pass requires the first's features and those httpVerbs and webhooks add", () => {
     assert.deepEqual(
       [...HTTPV_REQUIRED_FEATURES].sort(),
-      [...FEATURES, "verb-http-handler", "webhook-verification"].sort(),
+      [...FEATURES, "verb-http-handler", "verb-relative-location", "webhook-verification"].sort(),
     );
   });
 });
@@ -524,7 +663,7 @@ describe("the third pass: accessor checks (ADR 0039)", () => {
       [],
     );
     assert.ok(
-      judge(parseOutput(pinnedHttp), pass, ACCESSOR_EXPECTED, ACCESSOR_PASSES, ACCESSOR_SKIPS)
+      judge(parseOutput(pinnedHttp), ok, ACCESSOR_EXPECTED, ACCESSOR_PASSES, ACCESSOR_SKIPS)
         .length > 0,
     );
   });
@@ -1242,7 +1381,7 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
     const s = await startServer();
     try {
       const define = (token: string) =>
-        fetch(`${s.baseUrl}/act/modules?verb=:rootprobe`, {
+        fetch(`${s.baseUrl}/act/modules?verb=:rootprobe&kind=action`, {
           method: "POST",
           headers: { authorization: `Bearer ${token}`, "content-type": "text/javascript" },
           body: "function invoke() { return 'x'; }",

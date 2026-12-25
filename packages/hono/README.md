@@ -62,11 +62,9 @@ This example uses the in-process runner for **operator-written verbs only**. The
 runner can’t interrupt a running script on Workers. The platform’s CPU limit can end
 a runaway request without a REST:ACT `504`.
 
-For user uploads, the first-release plan is to run verbs in
-[Dynamic Workers](../runner/README.md#hosted-cloudflare). That driver currently
-requires [trusted verbs](../core/README.md#trusted-verbs) too, pending
-[fixes and another hosted run](../runner/README.md#untrusted-verbs-on-workerd). Enabling uploads
-will require switching runners and configuring the executor.
+For user uploads on hosted Cloudflare, run verbs in
+[Dynamic Workers](../runner/README.md#hosted-cloudflare), which needs no
+[trusted verbs](../core/README.md#trusted-verbs) there. That means switching runners and configuring the executor.
 
 [Pack the local modules](../../docs/mounting.md#use-the-packages-outside-this-checkout)
 and install the Hono set plus `@restact/store-sql` in your Worker project.

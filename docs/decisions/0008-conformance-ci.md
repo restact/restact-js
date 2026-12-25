@@ -606,6 +606,64 @@ it, and the core, which does not serve `/props` (#186), answers `404`, so the re
 source-languages leg never run. Its line in `pinned-run.txt` is the one the CI
 run of the change printed. The counts are unchanged: 136 PASS, 2 FAIL, 1 WARN and 74 SKIP. `CORE/VPROP-HEAD` passes.
 
+Amendment line, 2026-12-22 (#701): the pin is unchanged at `v0.1.0-rc.1`. The second pass is 24 PASS, 2 FAIL and 2
+SKIP; `HTTPV_PASSES` is 24 and `HTTPV_SKIPS` stays 2. `OPT/HTTPV-MCP-RESPONSE` and `OPT/HTTPV-MCP-BINARY` call the
+MCP tool `invoke_verb`, which the facet no longer has ([ADR 0047](0047-mcp-six-tools.md)), so both are listed with the
+cause `Unknown tool` against #761. Nathan Byrd ruled on 2026-12-22 that they are listed on the condition that a stale
+pin cannot stay unseen. Two things carry it. The weekly job `conformance-pin` in `slow.yml` fails when restactd has a
+version release, release candidates included, newer than the pinned one, or when the pinned release is gone. #261,
+before the first npm publish, requires the pin to move. Drafts and nightlies do not count: restactd's release workflow
+schedules nightlies weekly, and a job that is always red is not read. The pin is still bumped by hand and nothing bumps
+it automatically; the job reports a stale one.
+
+Amendment line, 2026-12-22 (#696): the pin is unchanged at `v0.1.0-rc.1`. That binary seeds its webhook key with a
+`PUT` of `value`, which a secrets mount refuses in favour of `seal` ([ADR 0030](0030-secrets-mount.md)), so
+`OPT/WEBHOOK-GITHUB`, `-STRIPE`, `-SLACK`, `-STANDARD` and `-METHOD` are skipped. Nathan Byrd ruled on 2026-12-22 that
+they are expected skips, each with its exact cause, `the secrets mount refused the key (status 400)` and the refusal's
+text, until [#761](https://github.com/restact/restact-js/issues/761) moves the pin. An expected entry may name `SKIP`;
+another cause, a pass or a missing line fails the run. The second pass is 19 PASS, 2 FAIL (the two MCP checks above), 0
+WARN and 7 SKIP; `HTTPV_PASSES` is 19 and `HTTPV_SKIPS` is 7. No black-box check of webhook deliveries runs until the pin
+moves; the core's [delivery tests over HTTP](../../packages/core/test/webhookHttp.suite.ts) cover them.
+
+Amendment line, 2026-12-23 (#706): the pin is unchanged at `v0.1.0-rc.1`. That binary's `OPT/HTTPV-LOCATION` wants a
+relative `Location` refused with `500`, which holds only for a server that does not advertise
+`verb-relative-location`; the core advertises it ([ADR 0011](0011-http-verbs.md)) and answers `303`. restactd's main
+leaves that case out for a server with the token, and no release holds the change. Nathan Byrd ruled on 2026-12-23 that
+the check is an expected FAIL with the cause `a relative reference: status 303 (wanted 500)`, until
+[#761](https://github.com/restact/restact-js/issues/761) moves the pin. The check stops there, so its last two cases, an
+absolute URL under `same-origin` and an empty value, do not run;
+[`httpRules.test.ts`](../../packages/core/test/httpRules.test.ts) covers both. The second pass requires
+`verb-relative-location` and is 18 PASS, 3 FAIL, 0 WARN and 7 SKIP; `HTTPV_PASSES` is 18.
+
+Amendment line, 2026-12-24 (#896): the pin is unchanged at `v0.1.0-rc.1`. The core requires `kind` on an upload, and that
+binary uploads without it, so nine checks of the first pass fail. `OPT/CAP-01`, `OPT/LIM-03`, `OPT/VERB-OWNED-02`,
+`AUTHZ/OWNER-01`, `DISCOVERY/FILTERED`, `DISCOVERY/EXEC-ONLY` and `DISCOVERY/HIDDEN-INVOKE-403` get the `400` that names
+`kind`. `AUTHZ/ANON-401` and `AUTHZ/OTHER-403` get `404` for the verb `AUTHZ/OWNER-01` could not deploy. Nathan Byrd ruled
+on 2026-12-24 that the nine are expected FAILs, each with its exact cause, until
+[#761](https://github.com/restact/restact-js/issues/761) moves the pin to a release with
+[restact/restactd#2542](https://github.com/restact/restactd/pull/2542), which states the kind. The first pass is 127 PASS,
+11 FAIL, 1 WARN and 74 SKIP; `EXPECTED_PASSES` is 127 and `EXPECTED_SKIPS` stays 74. The lines in `pinned-run.txt` are
+the ones the CI run of the change printed. The second and third passes are unchanged. No entry under #761 may outlive the
+pin or reach a release: [`conformancePinGuard.test.ts`](../../packages/hono/test/conformancePinGuard.test.ts), which
+`pnpm test` runs, fails while one is listed and `RESTACT_CONFORMANCE_TAG` is not `v0.1.0-rc.1`, the packages are not at
+`0.0.0`, or one of them is not private.
+
+Amendment line, 2026-12-24 (#897): the pin is unchanged at `v0.1.0-rc.1`. The core advertises `verb-private-default`, so
+four checks of the first pass that were skipped now run. `AUTHZ/BORN-PRIVATE`, `AUTHZ/EXEC-PUBLIC` and
+`AUTHZ/KEEP-ON-REPLACE` upload without `kind` and get the `400` that names it. Nathan Byrd ruled on 2026-12-24 that they
+join the nine above as expected FAILs, each with its exact cause, until
+[#761](https://github.com/restact/restact-js/issues/761) moves the pin. `AUTHZ/EXEC-STRICT` passes, but only because the
+missing `kind` is also a `400`, so it does not test `exec` until then;
+[`verbPrivateDefault.test.ts`](../../packages/core/test/verbPrivateDefault.test.ts) does. The first pass is 128 PASS, 14
+FAIL, 1 WARN and 70 SKIP; `EXPECTED_PASSES` is 128 and `EXPECTED_SKIPS` is 70. The lines in `pinned-run.txt` are the ones
+the CI run of the change printed. The second and third passes are unchanged.
+
+Amendment line, 2026-12-24 (#840): the pin is unchanged at `v0.1.0-rc.1`. The core advertises `delete-refuse-cascade`, and
+`REQUIRED_FEATURES` has it. That binary has no check for the token, so no count moves. restactd's
+`OPT/DELETE-REFUSE-CASCADE` and `AUTHZ/CASCADE-REFUSE-PARITY` run once
+[#761](https://github.com/restact/restact-js/issues/761) moves the pin; until then
+[`cascadeRefuse.test.ts`](../../packages/core/test/cascadeRefuse.test.ts) covers the rule.
+
 ## Amendment, 2026-12-15: composition under Deno and Bun (#614)
 
 Nathan Byrd's ruling on [#614](https://github.com/restact/restact-js/issues/614) lists composition on the pool over

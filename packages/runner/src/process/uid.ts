@@ -7,6 +7,9 @@ import type { IdRange, Mount, Status } from "./procfs.ts";
 import type { Refusal } from "./refusals.ts";
 
 export const SETPRIV = "/usr/bin/setpriv";
+// Alpine's path. launcherFor chooses it only where SETPRIV does not exist.
+export const SETPRIV_BIN = "/bin/setpriv";
+export type SetprivPath = typeof SETPRIV | typeof SETPRIV_BIN;
 // CAP_KILL (5), CAP_SETGID (6), CAP_SETUID (7) and CAP_SETPCAP (8): 0x20 + 0x40 + 0x80 + 0x100.
 export const UID_CAPS = 0x1e0n;
 // The helper keeps CAP_SETUID and nothing else.
@@ -29,10 +32,15 @@ function checkUid(uid: unknown): number {
 }
 
 // Setpriv's options only: the caller appends the command, with no "--" (setpriv's option string is "+dhV").
-function idOptions(uid: number, bounding: string, extra: readonly string[]): readonly string[] {
+function idOptions(
+  program: SetprivPath,
+  uid: number,
+  bounding: string,
+  extra: readonly string[],
+): readonly string[] {
   const id = String(checkUid(uid));
   return Object.freeze([
-    SETPRIV,
+    program,
     "--reuid=" + id,
     "--regid=" + id,
     "--clear-groups",
@@ -43,17 +51,17 @@ function idOptions(uid: number, bounding: string, extra: readonly string[]): rea
   ]);
 }
 
-export function slotArgv(uid: number): readonly string[] {
-  return idOptions(uid, "-all", []);
+export function slotArgv(uid: number, program: SetprivPath = SETPRIV): readonly string[] {
+  return idOptions(program, uid, "-all", []);
 }
 
-export function helperArgv(spare: number): readonly string[] {
-  return idOptions(spare, "-all,+setuid", ["--ambient-caps=-all,+setuid"]);
+export function helperArgv(spare: number, program: SetprivPath = SETPRIV): readonly string[] {
+  return idOptions(program, spare, "-all,+setuid", ["--ambient-caps=-all,+setuid"]);
 }
 
 // The helper's options and --version: setpriv checks the options and exits before any id changes.
-export function setprivProbeArgv(spare: number): readonly string[] {
-  return Object.freeze([...helperArgv(spare), "--version"]);
+export function setprivProbeArgv(spare: number, program: SetprivPath = SETPRIV): readonly string[] {
+  return Object.freeze([...helperArgv(spare, program), "--version"]);
 }
 
 // ---- account files ------------------------------------------------------------------------------------------------
@@ -123,10 +131,13 @@ const CAP_NAMES: readonly (readonly [string, bigint])[] = [
   ["CAP_SETPCAP", 0x100n],
 ];
 
-// The host holds the four capabilities in its effective set. Where the host's effective uid is 0 the kernel's root rule
-// gives setpriv the bounding and inheritable sets, and the effective set stands in for them; where it is not 0, setpriv
-// gets the ambient set alone (capabilities(7)), so the four must be there too. A host with real uid 0 and another
-// effective uid is judged by the stricter reading: the ambient set is required.
+// The host holds the four capabilities in its effective set. Where the host's effective uid is 0 that set is exact for a
+// host started by an exec: the kernel rule that will give setpriv its set (the root rule over the bounding and
+// inheritable sets, or the ambient set alone under SECBIT_NOROOT) gave the host its own. Only a process that cuts its own
+// bounding set later differs, which Node cannot do without a native add-on: setpriv then fails (helper-start), or, for
+// CAP_KILL, never needed it. Where the effective uid is not 0, setpriv gets the ambient set alone (capabilities(7)), so
+// the four must be there too. A host with real uid 0 and another effective uid is judged by the stricter reading: the
+// ambient set is required.
 export function judgeUidHost(status: Status): Refusal | undefined {
   const ambient = status.uid[1] !== 0;
   const missing = CAP_NAMES.filter(
@@ -159,15 +170,16 @@ const inSpans = (spans: readonly IdSpan[], id: number): boolean =>
 
 // slots is maxProcesses: the range is uidBase to uidBase + slots, the last the spare. Every id must be mapped in both
 // maps, be none of the host's own ids (a slot holding the host's uid could signal it, and the helper's kill(-1) for that
-// slot would reach it; one holding its gid gets its group's files), and be named by no account file and no subordinate
-// span. The loop runs slots + 1 times; 1024 bounds it.
+// slot would reach it; one holding its gid or a supplementary group gets that group's files, and /etc/group need not name
+// a group a container runtime added), and be named by no account file and no subordinate span. The loop runs slots + 1
+// times; 1024 bounds it.
 export const MAX_PROCESSES = 1024;
 
 export function judgeRange(
   range: { uidBase: number; slots: number },
   maps: IdMaps,
   files: IdFiles,
-  host: { uid: readonly number[]; gid: readonly number[] },
+  host: { uid: readonly number[]; gid: readonly number[]; groups: readonly number[] },
 ): readonly Refusal[] {
   const { uidBase, slots } = range;
   if (!Number.isSafeInteger(uidBase) || uidBase < 1 || !Number.isSafeInteger(slots) || slots < 0) {
@@ -190,15 +202,17 @@ export function judgeRange(
           ? "the host's own uid"
           : host.gid.includes(id)
             ? "the host's own gid"
-            : inSpans(files.passwd, id)
-              ? "/etc/passwd"
-              : inSpans(files.group, id)
-                ? "/etc/group"
-                : inSpans(files.subuid, id)
-                  ? "/etc/subuid"
-                  : inSpans(files.subgid, id)
-                    ? "/etc/subgid"
-                    : undefined;
+            : host.groups.includes(id)
+              ? "one of the host's supplementary groups"
+              : inSpans(files.passwd, id)
+                ? "/etc/passwd"
+                : inSpans(files.group, id)
+                  ? "/etc/group"
+                  : inSpans(files.subuid, id)
+                    ? "/etc/subuid"
+                    : inSpans(files.subgid, id)
+                      ? "/etc/subgid"
+                      : undefined;
     if (place !== undefined) out.push({ code: "uid-range", values: { id, place } });
   }
   return out;
@@ -279,11 +293,17 @@ const S_IFMT = 0o170000;
 const S_IFDIR = 0o040000;
 const S_IFLNK = 0o120000;
 
+// A link at setpriv's own path is judged even where the path is not one to run, so a dangling one is named as a link.
+export const isSetprivLink = (chain: readonly ChainLink[]): boolean =>
+  chain[0] !== undefined && (chain[0].mode & S_IFMT) === S_IFLNK;
+
 // The host runs setpriv with its four capabilities for every start, so a slot that could replace it or a directory above
 // it would run its own code as any uid: each link must be no symbolic link (a link's target is not judged), owned by
 // uid 0 alone (an overflow owner is not root), and have no group or other write bit. The chain is read as
 // judgeSlotWritable's is; the first fault ends the walk, and a chain that is not whole up to / throws.
 export function judgeSetprivChain(chain: readonly ChainLink[]): Refusal | undefined {
+  // The chain starts at the program that runs; the refusal's text names it.
+  const program = chain[0]?.path === SETPRIV_BIN ? { program: SETPRIV_BIN } : {};
   return judgeChain(chain, "the chain of setpriv", "link", (l) => {
     const type = l.mode & S_IFMT;
     if (type !== S_IFLNK && l.uid === 0 && (l.mode & 0o022) === 0) return undefined;
@@ -294,6 +314,7 @@ export function judgeSetprivChain(chain: readonly ChainLink[]): Refusal | undefi
         kind: type === S_IFLNK ? "link" : type === S_IFDIR ? "directory" : "file",
         owner: l.uid,
         mode: (l.mode & 0o7777).toString(8),
+        ...program,
       },
     };
   });

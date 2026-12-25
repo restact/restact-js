@@ -4,6 +4,7 @@ import { type BindingConfig, markFullAuthority } from "./binding.ts";
 import { coreCors } from "./cors.ts";
 import {
   checkRequestTimeout,
+  checkSiteCheckTime,
   type Deadline,
   RequestTimeout,
   requestTimeout,
@@ -19,17 +20,26 @@ import { DEFAULT_WALL_MS, handOver, invokeRoute, MAX_INPUT, tagged, verbTag } fr
 import { etagMaker } from "./json.ts";
 import { type McpCtx, serveMcp } from "./mcp.ts";
 import { checkNativeVerbs } from "./native.ts";
-import { legalHeader, type ObjectsCtx, PRIVATE, serveObject } from "./objects.ts";
+import { asksNoCascade, legalHeader, type ObjectsCtx, PRIVATE, serveObject } from "./objects.ts";
 import { concreteRoute, grammarRefusal, parseObjectPath, storable } from "./path.ts";
 import { createPrincipalNotes } from "./principalNotes.ts";
 import { problem } from "./problem.ts";
 import { makeProps, parseDecls } from "./props.ts";
 import { checkOwnerQuota } from "./quota.ts";
-import { checkSecrets } from "./secrets.ts";
-import { RUNS_AS_TOKEN } from "./texts.ts";
+import { sealEntries } from "./seal.ts";
+import { checkSecrets, SEAL } from "./secrets.ts";
+import { checkSiteChecks } from "./siteChecks.ts";
+import { NOT_STARTED, NOTHING_RAN, RUNS_AS_TOKEN, retryAfterSeconds, withClause } from "./texts.ts";
 import type { Core, CoreOptions, Principal, PrincipalProvider } from "./types.ts";
 import { HEAP, MAX_WALL_MS } from "./verbRecord.ts";
-import { mayReplaceCode, serveModules, serveVerb, type VerbsCtx, verbEntries } from "./verbs.ts";
+import {
+  mayReplaceCode,
+  refusePropertyQuery,
+  serveModules,
+  serveVerb,
+  type VerbsCtx,
+  verbEntries,
+} from "./verbs.ts";
 import { SCHEMES } from "./webhook.ts";
 import { createDeliveryVerifier } from "./webhookDelivery.ts";
 import { checkWebhooks, type WebhooksCtx } from "./webhookDeploy.ts";
@@ -437,7 +447,12 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   }
   const native = checkNativeVerbs(opts.nativeVerbs, maxPathBytes);
   const secrets = opts.secrets === undefined ? undefined : checkSecrets(opts.secrets, maxPathBytes);
+  // A silent shadow would drop a verb the embedder wrote.
+  if (secrets && native && native.named(SEAL).length > 0) {
+    throw new TypeError('createCore: nativeVerbs cannot name a verb "seal" while secrets is set');
+  }
   const requestTimeoutMs = checkRequestTimeout(opts.requestTimeoutMs);
+  const siteCheckTimeMs = checkSiteCheckTime(opts.siteCheckTimeMs);
   // One per core: the slots are fixed lines, never shared between cores.
   const note = createPrincipalNotes(() => performance.now());
   if (opts.runsAsOwner !== undefined && typeof opts.runsAsOwner !== "boolean") {
@@ -468,6 +483,16 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     verbs: opts.verbs,
     verbsWritable,
   });
+  // N5: nothing HTTP is advertised or accepted without the option, and a runner that cannot carry the frame refuses it.
+  let http: VerbsCtx["http"];
+  if (opts.httpVerbs !== undefined) {
+    if (opts.runner.httpFrames !== true) {
+      throw new TypeError("createCore: httpVerbs needs a runner that reports httpFrames");
+    }
+    http = checkHttpVerbs(opts.httpVerbs, provider.identityFields);
+  }
+  const site = checkSiteChecks(opts.siteChecks, maxPathBytes);
+
   const objectsCtx: Omit<ObjectsCtx, "dl" | "writeScope"> = {
     etag: etagMaker(keyBytes),
     store: opts.objects,
@@ -478,6 +503,8 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     maxPathBytes,
     ...(secrets ? { secrets } : {}),
     ...(native ? { native } : {}),
+    ...(site ? { site } : {}),
+    siteCheckTimeMs,
     props: makeProps(parseDecls(opts.dataProperties, maxPathBytes, maxBytes)),
     writable: objectsWritable,
     quota,
@@ -498,15 +525,6 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       "restact: no etagKey is set; entity tags are per-instance and change on restart, " +
         "and instances sharing one store must share a key",
     );
-  }
-
-  // N5: nothing HTTP is advertised or accepted without the option, and a runner that cannot carry the frame refuses it.
-  let http: VerbsCtx["http"];
-  if (opts.httpVerbs !== undefined) {
-    if (opts.runner.httpFrames !== true) {
-      throw new TypeError("createCore: httpVerbs needs a runner that reports httpFrames");
-    }
-    http = checkHttpVerbs(opts.httpVerbs, provider.identityFields);
   }
 
   const webhookConfig =
@@ -576,6 +594,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
           "data-properties",
           "put-null-removes",
           "property-inheritance",
+          "delete-refuse-cascade",
         ]
       : []),
     ...(grants.object === "none" ? [] : ["object-data-read", "object-self-path"]),
@@ -588,10 +607,11 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
           "source-languages",
           "verb-owned-by-caller",
           "verb-schemas",
+          "verb-private-default",
         ]
       : []),
     ...(grants.compose === "full" ? ["composition"] : []),
-    ...(http ? ["verb-http-handler"] : []),
+    ...(http ? ["verb-http-handler", "verb-relative-location"] : []),
     ...(mcp !== undefined ? ["mcp-facet"] : []),
     "invocation-write-scope",
     "presentation-verbs",
@@ -780,8 +800,8 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         // Every method: the check above skips safe ones, and no cross-origin page has business here.
         if (isCrossSite(request, url, allowedOrigins, true)) return problem(403, "forbidden");
         const mctx: McpCtx = {
-          // The facet reads the field itself: only a tools/call of invoke_verb takes it, and it sets the scope on a
-          // copy of this context, so the verbs here run unscoped until then.
+          // The facet reads the field itself: only a tools/call of call_function or call_action takes it, and it sets
+          // the scope on a copy of this context, so the verbs here run unscoped until then.
           verbs: contexts(undefined).vctx,
           scopeField: request.headers.get(WRITE_SCOPE_HEADER),
           applied,
@@ -790,7 +810,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
           publicOrigin: publicOrigin ?? url.origin,
         };
         return serveMcp(mctx, request, () =>
-          authenticate(provider, request, host, objectsCtx.vary, dl, note),
+          authenticate(provider, request, host, objectsCtx.vary, dl, note, true),
         );
       }
 
@@ -824,8 +844,21 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         writeScope = read.scope;
         applied.text = read.scope.echo;
       }
-      const auth = await authenticate(provider, request, host, objectsCtx.vary, dl, note);
-      if (auth instanceof Response) return auth;
+      // From the request alone too. An upload judges its own parameters.
+      const noCascade =
+        (route?.kind === "object" && route.path !== "/modules") || route?.kind === "verb"
+          ? asksNoCascade(request.method, url, route.kind === "object", objectsCtx.writable)
+          : false;
+      if (noCascade instanceof Response)
+        return route?.kind === "verb" ? tagged(noCascade, verbTag(route)) : noCascade;
+      if (route?.kind === "verb") {
+        const res = refusePropertyQuery(request.method, url, route);
+        if (res) return tagged(res, verbTag(route));
+      }
+      const invokes = route?.kind === "verb" && route.prop === undefined && !route.extra;
+      const auth = await authenticate(provider, request, host, objectsCtx.vary, dl, note, invokes);
+      if (auth instanceof Response)
+        return route?.kind === "verb" ? tagged(auth, verbTag(route)) : auth;
       // The scoping caller is the authenticated principal, never the owner a verb switches to.
       const { octx, vctx } = contexts(writeScope && { ...writeScope, by: auth.sub });
 
@@ -838,6 +871,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
             verbs.headers.set("vary", objectsCtx.vary);
             return verbs;
           }
+          verbs.push(...sealEntries(vctx, auth));
           return new Response(JSON.stringify({ service, verbs }), {
             headers: { "content-type": "application/json", ...PRIVATE(octx) },
           });
@@ -847,14 +881,29 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       if (route?.kind === "object" && route.path === "/modules") {
         return serveModules(vctx, request, auth);
       }
-      if (route?.kind === "verb") return serveVerb(vctx, request, auth, route);
+      if (route?.kind === "verb") {
+        try {
+          return await serveVerb(vctx, request, auth, route);
+        } catch (e) {
+          // A ledger call that outlasts the deadline throws past serveVerb's own tagging.
+          if (e instanceof RequestTimeout) return tagged(requestTimeout(), verbTag(route));
+          throw e;
+        }
+      }
       if (route?.kind === "object") {
         // A secrets mount is never dispatched: its path holds a secret, not a document an accessor may stand in for.
+        let res: Response | undefined;
         if (accessors && !octx.secrets?.isMount(route.path)) {
-          const res = await serveAccessor(octx, vctx, request, auth, route.path);
-          if (res) return res;
+          res = await serveAccessor(octx, vctx, request, auth, route.path);
         }
-        return serveObject(octx, request, auth, route.path);
+        res ??= await serveObject(octx, request, auth, route.path, noCascade);
+        // Every answer on a covered path is private to the caller, a skipped kind included (ADR 0049 section 4).
+        if (!site || res.headers.has("cache-control")) return res;
+        if (!site.covering(route.path.slice(1), "get")) return res;
+        const out = new Response(res.body, res);
+        out.headers.set("cache-control", "private");
+        out.headers.set("vary", objectsCtx.vary);
+        return out;
       }
       return problem(404, "not-found");
     }
@@ -876,6 +925,7 @@ async function authenticate<H>(
   vary: string,
   dl: Deadline,
   note: (line: string) => void,
+  invokes: boolean,
 ): Promise<Principal | Response> {
   // A refusal depends on the credential like the answer it stands in for, so a cache must key it on the same fields.
   const refusal = (status: number, code: string, headers: Record<string, string> = {}) =>
@@ -885,10 +935,17 @@ async function authenticate<H>(
     // Raced only: the provider is not handed the signal.
     out = await dl.gate(() => provider.authenticate(request, host));
   } catch {
-    // No detail: a provider's error text can carry backend internals.
     if (dl.expired()) return requestTimeout({ vary });
     note(UNAVAILABLE);
-    return refusal(503, "unavailable");
+    // The provider's error text can carry backend internals, so the detail is fixed. No frame has run yet, and an
+    // invocation says so like any other 503 raised before its frame (ADR 0023 section 5).
+    if (!invokes) return refusal(503, "unavailable");
+    return problem(
+      503,
+      "unavailable",
+      { "retry-after": retryAfterSeconds(undefined), vary },
+      { detail: withClause(NOT_STARTED, NOTHING_RAN) },
+    );
   }
   // The provider is untrusted: a throwing getter or an illegal header value is a 500, not a rejected fetch. `stage`
   // names what was under way if one throws; the lines hold no value from the answer.

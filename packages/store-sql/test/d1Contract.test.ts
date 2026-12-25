@@ -37,6 +37,11 @@ describe("d1Store scan", () => {
   });
 });
 
+// The deleteBound contract cases return early on a store without it, so each shipped store must have it.
+it("d1: verbs has deleteBound", async () => {
+  assert.equal(typeof (await make()).verbs.deleteBound, "function");
+});
+
 // #166: the contract cases for `usage` return early on a store without it, so each shipped store must have it.
 describe("d1Store usage", () => {
   it("objects and verbs each have a usage method", async () => {

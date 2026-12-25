@@ -5,7 +5,6 @@ import type { ProcEntry } from "./proof.ts";
 import type { Refusal } from "./refusals.ts";
 
 export const BWRAP = "/usr/bin/bwrap";
-// Descriptor 3 stays the proof's extra one.
 export const STATUS_FD = 4;
 export const INSIDE = { node: "/opt/restact/node", root: "/opt/restact/runner" } as const;
 
@@ -113,6 +112,9 @@ export function bwrapArgv(i: {
     "--proc",
     "/proc",
     "--dev",
+    "/dev",
+    // --dev is a tmpfs: a file there or in /dev/shm is memory no limit counts. The device nodes are mounts of their own.
+    "--remount-ro",
     "/dev",
     "--remount-ro",
     "/",
@@ -277,11 +279,9 @@ export function classifyPresetStart(s: BwrapStatus, h: HostUserns, raw: string):
   const exitCode = s.k === "ok" ? s.exitCode : undefined;
   if (exitCode !== undefined) return "ran";
   const childPid = s.k === "ok" ? s.childPid : undefined;
-  // A setting that cannot be read is taken as a restriction, so the refusal is never weaker than the host's own file.
-  if (h.apparmorRestrict === 1 || h.apparmorRestrict === "unreadable") {
-    return { code: "bwrap-apparmor", values: { sysctl: h.apparmorRestrict, release: h.release } };
-  }
-  if (childPid === undefined) {
+  // With no child-pid and a limit of 0, user namespaces are off, so AppArmor is not named as the cause.
+  const restricted = h.apparmorRestrict === 1 || h.apparmorRestrict === "unreadable";
+  if (childPid === undefined && (h.maxUserNamespaces === 0 || !restricted)) {
     return {
       code: "bwrap-userns",
       values: {
@@ -289,6 +289,10 @@ export function classifyPresetStart(s: BwrapStatus, h: HostUserns, raw: string):
         maxUserNamespaces: h.maxUserNamespaces,
       },
     };
+  }
+  // A setting that cannot be read is taken as a restriction, so the refusal is never weaker than the host's own file.
+  if (restricted) {
+    return { code: "bwrap-apparmor", values: { sysctl: h.apparmorRestrict, release: h.release } };
   }
   return {
     code: "bwrap-setup",

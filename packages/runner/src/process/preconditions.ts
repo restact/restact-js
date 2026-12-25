@@ -6,12 +6,13 @@
 import { BWRAP, judgeLayout, type SystemLayout } from "./bubblewrap.ts";
 import { MAX_FRAME_BYTES } from "./frames.ts";
 import type { Reach } from "./options.ts";
-import { MEMORY_LIMIT, TASK_LIMIT } from "./options.ts";
+import { MEMORY_LIMIT, TASK_LIMIT, UID_MIN_PROCESSES } from "./options.ts";
 import type { IdRange, Status } from "./procfs.ts";
 import type { Refusal } from "./refusals.ts";
 import {
   type ChainLink,
   type IdSpan,
+  isSetprivLink,
   judgeProcMount,
   judgeRange,
   judgeSetprivChain,
@@ -19,6 +20,7 @@ import {
   judgeUidHost,
   type ProcMount,
   SETPRIV,
+  type SetprivPath,
 } from "./uid.ts";
 
 export type Reading<T> =
@@ -84,17 +86,22 @@ export type StaticInput = Readonly<{
   preset?:
     | Readonly<{
         k?: undefined;
-        binary: Reading<"executable" | "not-regular" | "not-executable">;
+        // A set-uid file has its own variant, with the mode to print; the option probe never runs it.
+        binary:
+          | Reading<"executable" | "not-regular" | "not-executable">
+          | Readonly<{ k: "ok"; v: "set-uid"; mode: number }>;
         layout: SystemLayout;
         probe?: { ok: true; version: string } | Refusal;
       }>
     | Readonly<{
         k: "uid";
+        // The chosen path, which binary, chain and probe are about.
+        setpriv: SetprivPath;
         statics: UidStatics;
         binary: Reading<"executable" | "not-regular" | "not-executable">;
-        // /usr/bin/setpriv and each directory above it, by lstat (readSetprivChain): never "absent".
-        // Present exactly when binary reads executable, and required then: a chain beside any other reading throws, since the
-        // proof reads none through a binary that is not there to run.
+        // setpriv and each directory above it, by lstat (readSetprivChain): never "absent".
+        // Required when binary reads executable. Beside any other reading only a chain whose path is a link is accepted,
+        // and it takes setpriv-absent's place; any other chain there throws.
         chain?: Exclude<Reading<readonly ChainLink[]>, { k: "absent" }>;
         probe?: { ok: true; version: string } | Refusal;
       }>
@@ -202,6 +209,11 @@ function pidsRoom(l: CgroupLevel): number | undefined {
   return l.pidsMax.v - l.pidsCurrent.v;
 }
 
+// The uid preset's least maxProcesses is 2 (#857), so a smaller figure that fits is not offered.
+function leastProcesses(i: StaticInput): number {
+  return i.preset?.k === "uid" ? UID_MIN_PROCESSES : 1;
+}
+
 function pidsRefusal(r: StaticReadings, i: StaticInput): Refusal | undefined {
   if (i.taskLimit === undefined) return undefined;
   let tight: { l: CgroupLevel; room: number } | undefined;
@@ -228,7 +240,7 @@ function pidsRefusal(r: StaticReadings, i: StaticInput): Refusal | undefined {
       needed: need,
       ...(helper === 1 ? { helper: "yes" } : {}),
       // A figure is shown only inside its option's range.
-      ...(fitProcesses >= 1 ? { fitMaxProcesses: fitProcesses } : {}),
+      ...(fitProcesses >= leastProcesses(i) ? { fitMaxProcesses: fitProcesses } : {}),
       ...(fitTask >= TASK_LIMIT.min ? { fitTaskLimit: fitTask } : {}),
     },
   };
@@ -296,7 +308,7 @@ function oomRefusal(r: StaticReadings, i: StaticInput): Refusal | undefined {
       room: tight?.room ?? avail,
       maxProcesses: i.maxProcesses,
       memoryLimitBytes: i.memoryLimitBytes,
-      ...(fitProcesses >= 1 ? { fitMaxProcesses: fitProcesses } : {}),
+      ...(fitProcesses >= leastProcesses(i) ? { fitMaxProcesses: fitProcesses } : {}),
       ...(fitBytes >= MEMORY_LIMIT.min && fitBytes <= MEMORY_LIMIT.max
         ? { fitMemoryLimitBytes: fitBytes }
         : {}),
@@ -368,9 +380,9 @@ export function evaluateStatic(r: StaticReadings, i: StaticInput): readonly Refu
       // that passes: a missing chain or probe would leave setpriv unchecked, and a probe beside anything else means
       // setpriv was run with the host's four capabilities without the check.
       const runnable = b.k === "ok" && b.v === "executable";
-      if (!runnable && p.chain !== undefined) {
+      if (!runnable && p.chain !== undefined && !(p.chain.k === "ok" && isSetprivLink(p.chain.v))) {
         throw new TypeError(
-          "restact: the uid preset has a chain of setpriv, but its setpriv does not read executable, and the proof reads no chain for one that is not",
+          "restact: the uid preset has a chain of setpriv, but its setpriv does not read executable, and the proof reads none for one that is not unless its path is a link",
         );
       }
       if (runnable && p.chain === undefined) {
@@ -400,10 +412,20 @@ export function evaluateStatic(r: StaticReadings, i: StaticInput): readonly Refu
       }
     }
     if (uid && r.status.k === "ok") push(out, judgeUidHost(r.status.v));
-    if (b.k === "absent" || (b.k === "ok" && b.v !== "executable")) {
+    if (b.k === "ok" && b.v === "set-uid") {
+      out.push({ code: "bwrap-setuid", values: { path: BWRAP, mode: b.mode.toString(8) } });
+    } else if (
+      (b.k === "absent" || (b.k === "ok" && b.v !== "executable")) &&
+      // A link at setpriv's path is refused by the chain's judge instead.
+      !(p.k === "uid" && p.chain !== undefined)
+    ) {
       out.push({
         code: uid ? "setpriv-absent" : "bwrap-absent",
-        values: { path: uid ? SETPRIV : BWRAP, found: b.k === "absent" ? "absent" : b.v },
+        values: {
+          // SETPRIV also stands in for a caller outside the types.
+          path: p.k === "uid" ? (p.setpriv ?? SETPRIV) : BWRAP,
+          found: b.k === "absent" ? "absent" : b.v,
+        },
       });
     }
     push(out, chainRefusal);
@@ -453,7 +475,7 @@ function uidJudgements(r: StaticReadings, s: UidStatics): Refusal[] {
           subuid: spansOf(s.files.subuid),
           subgid: spansOf(s.files.subgid),
         },
-        { uid: r.status.v.uid, gid: r.status.v.gid },
+        { uid: r.status.v.uid, gid: r.status.v.gid, groups: r.status.v.groups },
       ),
     );
   }

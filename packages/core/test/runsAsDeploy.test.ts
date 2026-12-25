@@ -296,25 +296,28 @@ describe("with webhooks on: clearing verify on a verb that runs as its owner", (
 describe("the warning", () => {
   const warningsOf = async (res: Response) =>
     ((await res.json()) as { warnings?: string[] }).warnings ?? [];
-  it("runs_as=owner under the born policy warns that anyone may run it as its owner", async () => {
+  it("runs_as=owner with exec=public warns that anyone may run it as its owner", async () => {
     const r = raRig();
-    const res = await dep(r, "alice", "runs_as=owner");
+    const res = await dep(r, "alice", "runs_as=owner&exec=public");
     assert.equal(res.status, 201);
     assert.ok((await warningsOf(res)).includes(WARN));
   });
-  it("exec=owner does not warn", async () => {
-    const r = raRig();
-    const res = await dep(r, "alice", "runs_as=owner&exec=owner");
-    assert.equal(res.status, 201, await res.clone().text());
-    assert.ok(!(await warningsOf(res)).includes(WARN));
-  });
+  for (const exec of ["", "&exec=owner"]) {
+    it(`${exec ? "exec=owner" : "the born policy"} does not warn`, async () => {
+      const r = raRig();
+      const res = await dep(r, "alice", `runs_as=owner${exec}`);
+      assert.equal(res.status, 201, await res.clone().text());
+      assert.ok(!(await warningsOf(res)).includes(WARN));
+    });
+  }
   it("a verb that runs as its caller does not warn", async () => {
     const r = raRig();
-    assert.ok(!(await warningsOf(await dep(r, "alice", "runs_as=caller"))).includes(WARN));
+    const res = await dep(r, "alice", "runs_as=caller&exec=public");
+    assert.ok(!(await warningsOf(res)).includes(WARN));
   });
   it("a replacement that leaves such a record warns too", async () => {
     const r = raRig();
-    assert.equal((await dep(r, "alice", "runs_as=owner")).status, 201);
+    assert.equal((await dep(r, "alice", "runs_as=owner&exec=public")).status, 201);
     const res = await dep(r, "alice", "runs_as=owner");
     assert.equal(res.status, 200);
     assert.ok((await warningsOf(res)).includes(WARN));

@@ -97,9 +97,9 @@ describe("a stored kind=action record producing the UI type", () => {
 });
 
 describe("a deploy producing the UI type must be kind=function (draft §Conformance requirements)", () => {
-  const refused = async (res: Response, r: ReturnType<typeof rig>) => {
+  const refused = async (res: Response, r: ReturnType<typeof rig>, param = "produces") => {
     const body = await assertProblem(res, 400, "invalid-input");
-    assert.match(JSON.stringify(body), /produces/, "the problem names the parameter");
+    assert.match(JSON.stringify(body), new RegExp(param), "the problem names the parameter");
     assert.deepEqual(await stored(r), [], "nothing was stored");
   };
 
@@ -111,14 +111,14 @@ describe("a deploy producing the UI type must be kind=function (draft §Conforma
     );
   });
 
-  it("refuses a deploy that names no kind (the default is action)", async () => {
+  it("refuses a deploy that names no kind, for want of the kind", async () => {
     const r = rig();
     const res = await r.call("POST", `/modules?verb=library%3AhomeView&${q(UI)}`, {
       as: "alice",
       body: "export default () => 'x'",
       headers: { "content-type": "text/javascript" },
     });
-    await refused(res, r);
+    await refused(res, r, "kind");
   });
 
   // A parameter or a case change must not slip an action past the rule.
@@ -192,7 +192,7 @@ describe("HTTP verbs are not exempt from the kind rule", () => {
 
   it("refuses http=true with no kind", async () => {
     const r = httpRig();
-    await refusedDeploy(r, await post(r, `http=true&${q(UI)}`), "produces");
+    await refusedDeploy(r, await post(r, `http=true&${q(UI)}`), "kind");
   });
 
   it("accepts http=true with kind=function, and tags it a view", async () => {

@@ -3,7 +3,7 @@
 // written through the mount appears nowhere the core can show it.
 import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
-import type { ObjectStore, VerbStore } from "../src/index.ts";
+import type { CoreOptions, ObjectStore, VerbStore } from "../src/index.ts";
 import { over } from "./cascade.helpers.ts";
 import { type Rig, rig } from "./dataPlane.helpers.ts";
 
@@ -67,7 +67,7 @@ export type MRig = Rig & {
   seen: string[];
   // Every record written to the object store, as JSON.
   writes: string[];
-  // "backend.delete" and "store.delete" in the order they happened.
+  // "backend.delete" and "store.delete" in the order they happened, and what trackVerbs adds.
   order: string[];
 };
 
@@ -81,8 +81,13 @@ export function mounted(
     dataProperties?: unknown;
     maxObjectBytes?: number;
     ownerQuota?: unknown;
-    // Records "verb.delete" in `order`, so a test can pin the cascade before the backend delete.
+    idempotency?: unknown;
+    configured?: boolean;
+    log?: CoreOptions["log"];
+    // Records "verb.delete" and "store.deleteBound" in `order`, so a test can pin them against the backend delete.
     trackVerbs?: true;
+    // Replaces verb-store members, as `over` does: `{ deleteBound: undefined }` is a store without it.
+    verbs?: Parameters<typeof over<VerbStore>>[1];
   } = {},
 ): MRig {
   const order: string[] = [];
@@ -101,14 +106,23 @@ export function mounted(
   });
   const r = rig({
     objects: (i) => (o.objects ? o.objects(record(i)) : record(i)),
-    ...(o.trackVerbs
+    ...(o.trackVerbs || o.verbs
       ? {
           verbs: (i: VerbStore) =>
             over(i, {
-              delete: (real, ...a: never[]) => {
-                order.push("verb.delete");
-                return (real.delete as (...x: unknown[]) => unknown)(...a);
-              },
+              ...(o.trackVerbs
+                ? {
+                    delete: (real, ...a: never[]) => {
+                      order.push("verb.delete");
+                      return (real.delete as (...x: unknown[]) => unknown)(...a);
+                    },
+                    deleteBound: (real, ...a: never[]) => {
+                      order.push("store.deleteBound");
+                      return (real.deleteBound as (...x: unknown[]) => unknown)(...a);
+                    },
+                  }
+                : {}),
+              ...o.verbs,
             }),
         }
       : {}),
@@ -118,6 +132,9 @@ export function mounted(
     ...(o.dataProperties === undefined ? {} : { dataProperties: o.dataProperties }),
     ...(o.maxObjectBytes === undefined ? {} : { maxObjectBytes: o.maxObjectBytes }),
     ...(o.ownerQuota === undefined ? {} : { ownerQuota: o.ownerQuota }),
+    ...(o.idempotency === undefined ? {} : { idempotency: o.idempotency }),
+    ...(o.configured === undefined ? {} : { configured: o.configured }),
+    ...(o.log === undefined ? {} : { log: o.log }),
   });
   return Object.assign(r, { b, seen: [] as string[], writes, order });
 }
@@ -142,6 +159,33 @@ export async function send(
 }
 export const PUT = (r: MRig, as: string | null, body: unknown, path = REF, h = {}) =>
   send(r, "PUT", path, as, body, h);
+
+export const SEAL = (r: MRig, as: string | null, body: unknown, path = REF, h = {}) =>
+  send(r, "POST", `${path}:seal`, as, body, h);
+// The two fixed details a client meets: a PUT of value, and a deploy of the reserved name.
+export const PUT_VALUE_DETAIL =
+  'a PUT does not write "value" here; POST it to the seal verb at this path';
+export const RESERVED_DETAIL = 'the verb name "seal" is reserved on a server with a secrets mount';
+
+// Seals and insists on the whole success shape, so a later assertion never runs against a write that did not land.
+export async function sealed(
+  r: MRig,
+  as: string | null = "alice",
+  value: string = VALUE,
+  path = REF,
+  extra: Record<string, unknown> = {},
+): Promise<string> {
+  const res = await SEAL(r, as, { value, ...extra }, path);
+  const text = await res.text();
+  assert.equal(res.status, 200, text);
+  const { version, ...rest } = JSON.parse(text) as { version: string };
+  assert.deepEqual(rest, {}, "the answer is the version alone");
+  assert.match(version, VERSION);
+  return version;
+}
+
+// A delegated credential: the provider's principal carries an `act` claim.
+export const DELEGATED = JSON.stringify({ sub: "alice", claims: { act: "agent" } });
 
 export const members = async (r: Rig, path = REF) => (await r.inner.getObject(path))?.members;
 

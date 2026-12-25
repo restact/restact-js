@@ -1,4 +1,4 @@
-// Task 6c.4: a start under a slot uid (ADR 0024 sections 4, 7 and 8, slice 6c). Ids 6c.C01 to 6c.C07 name the cases; each
+// Task 6c.4: a start under a slot uid (ADR 0024 sections 4, 7 and 8, slice 6c). Ids 6c.C01 to 6c.C08 name the cases; each
 // test name starts with its id and class.
 //
 // SAFETY. The K tests start slot processes under other uids and the helper, whose program calls kill(-1, SIGKILL). Each
@@ -25,6 +25,9 @@
 //    process of the range. Until task 6c.5 a canary ends by that group SIGKILL (a canary does not fork) and the uid is
 //    checked clear after.
 //
+// 6c.C08 K0 (#693): one Node at a time, started as uid 0 by setpriv, that reads its own status and exits; no helper, no
+// slot. It also runs without RESTACT_UID under RESTACT_UNSHARE=1, as the root of a user namespace.
+//
 // Choices where the note leaves room:
 //  - launcherFor(o, host, layout, maxProcesses): a fourth argument, the number of slots, which the pool passes
 //    from the checked options' maxProcesses; the note makes range.slots the proof's maxProcesses. Under uid a missing,
@@ -39,7 +42,7 @@
 //    error: " and names the slot; no process starts, no descriptor stays open, and slotPrefix is not called. The other
 //    internal errors of spawn.ts are plain Errors, so the test does not require a TypeError.
 //  - Under uid spawn gives the child stdio ["pipe", "pipe", "pipe"] and, when extraDescriptor is set, the proof's
-//    descriptor 3 as a number; nothing sits at index 4 or above. Spawned.status() and statusNow() read {k: "ok"} with no
+//    descriptor 100 as a number; nothing else sits above index 2. Spawned.status() and statusNow() read {k: "ok"} with no
 //    child-pid or exit-code, as for no preset.
 //  - The canary is found as in 6a (command line, NSpid) with the hello's pid. The slot's ids and capability sets are read
 //    from the host's /proc/<pid>/status and judged by judgeIdState with caps 0 and ppid the host's pid: setpriv, the
@@ -49,7 +52,7 @@
 //    records each outcome in a t.diagnostic line, and checks that no process of the range is left.
 //  - Not checked here: NSS sources beyond files (issue 557) and setpriv's file chain (issue 558).
 //  - 6a.C04's uid half ("a canary under the uid preset reaches ready with the report's descriptors and environment
-//    matching /proc") is 6c.C04, which takes descriptor 3 and the environment from the canary's own report, and 6c.R08
+//    matching /proc") is 6c.C04, which takes descriptor 100 and the environment from the canary's own report, and 6c.R08
 //    (the host's reads made as the slot, task 6c.6), in process-uid-proof.test.ts.
 //  - The proof's kind checks in src/node/process/proof.ts (no init, no endBubblewrap under uid) are observed by task
 //    6c.6's tests (6c.R11 in process-proof.test.ts), which drive prove() under the preset; here 6c.C03 covers the spawn side of the same rule.
@@ -69,7 +72,7 @@ import { checkProcessOptions } from "../src/process/options.ts";
 import { parseLimits } from "../src/process/procfs.ts";
 import { type ShellInput, shellArgs, spawnArgv } from "../src/process/shell.ts";
 import { classifyStart, type StartOutcome } from "../src/process/start.ts";
-import { judgeIdState, slotArgv } from "../src/process/uid.ts";
+import { judgeIdState, SETPRIV, slotArgv } from "../src/process/uid.ts";
 import {
   ask,
   type Live,
@@ -92,6 +95,7 @@ import {
   K3,
   killGroup,
   NO_LAYOUT,
+  needUid,
   noneOf,
   ownCapEff,
   SLOTS,
@@ -242,17 +246,13 @@ test(
       }
       assert.ok(sp.argv.includes(FAKE_HOST.entry), "the child runs the host's entry path");
       assert.equal(sp.argv[0], FAKE_HOST.node, "and the host's Node");
-      assert.deepEqual(call.options.stdio, [
-        "pipe",
-        "pipe",
-        "pipe",
-        (call.options.stdio as unknown[])[3],
+      const stdio = call.options.stdio as unknown[];
+      assert.deepEqual(stdio, [
+        ...["pipe", "pipe", "pipe"],
+        ...Array.from({ length: 97 }, () => "ignore"),
+        stdio[100],
       ]);
-      assert.equal(
-        typeof (call.options.stdio as unknown[])[3],
-        "number",
-        "descriptor 3 is the proof's",
-      );
+      assert.equal(typeof stdio[100], "number", "descriptor 100 is the proof's");
       assert.equal(call.options.detached, true, "a process group of its own");
       assert.equal(call.options.cwd, "/");
       assert.deepEqual(
@@ -350,7 +350,7 @@ test(
     assert.ok(Object.isFrozen(l), "the launcher is frozen");
     const preset = l.preset as unknown as Record<string, unknown> | undefined;
     assert.ok(preset, "uid has a preset");
-    assert.deepEqual(Object.keys(preset ?? {}).sort(), ["k", "range", "slotPrefix"]);
+    assert.deepEqual(Object.keys(preset ?? {}).sort(), ["k", "range", "setpriv", "slotPrefix"]);
     assert.equal(preset?.k, "uid");
     assert.deepEqual(plain(preset?.range), { uidBase: UID_BASE, slots: SLOTS });
     assert.equal(typeof preset?.slotPrefix, "function");
@@ -449,6 +449,24 @@ test(
   },
 );
 
+test(
+  "6c.C02 pure: fewer than 2 slots under uid is a TypeError naming maxProcesses; 2 is taken (#857)",
+  UNGATED,
+  async () => {
+    const { launcherFor } = await loadLaunchers();
+    for (const few of [1, 0]) {
+      assert.throws(
+        () => launcherFor(uidOptions(), FAKE_HOST, NO_LAYOUT, few),
+        (e: unknown) => e instanceof TypeError && /^restact: .*maxProcesses.*\b2\b/.test(e.message),
+        "slots: " + String(few),
+      );
+    }
+    const p = launcherFor(uidOptions(), FAKE_HOST, NO_LAYOUT, 2).preset;
+    assert.ok(p?.k === "uid");
+    assert.equal(p.range.slots, 2);
+  },
+);
+
 // ---- 6c.C03: no bubblewrap step under uid ---------------------------------------------------------------------------------
 
 test(
@@ -465,14 +483,15 @@ test(
       const a = (i.calls[0] as Call).options.stdio as unknown[];
       const b = (i.calls[1] as Call).options.stdio as unknown[];
       // The status stream is descriptor 4 under bubblewrap; nothing sits there or above under uid.
-      assert.ok(a.length <= 4 && typeof a[3] === "number", "descriptor 3 only: " + show(a));
+      assert.ok(a.length === 101 && typeof a[100] === "number", "descriptor 100: " + show(a));
       assert.ok(
-        b.length === 3 || (b.length === 4 && b[3] === "ignore"),
-        "no descriptor 3 by the proof: " + show(b),
+        a.slice(3, 100).every((s) => s === "ignore"),
+        "and no other: " + show(a),
       );
+      assert.equal(b.length, 3, "no descriptor by the proof: " + show(b));
       for (const s of [a, b]) {
         assert.deepEqual(s.slice(0, 3), ["pipe", "pipe", "pipe"]);
-        assert.equal(s[4], undefined, "no status descriptor");
+        assert.notEqual(s[4], "pipe", "no status descriptor");
       }
       // insidePath: every package file and the entry stay host paths on the command line.
       const args = (i.calls[0] as Call).args;
@@ -513,7 +532,7 @@ function idState(c: Live & { slot: number }, base: number, pid: number) {
 // ---- 6c.C04 -----------------------------------------------------------------------------------------------------------
 
 test(
-  "6c.C04 K3, 1 canary in slot 0, reach mode, the helper's pid passed: ready, judgeIdState passes, descriptor 3 closed, the environment empty, limits cpu 300, core 0, processes 32, stack 8 MiB, data 896 MiB",
+  "6c.C04 K3, 1 canary in slot 0, reach mode, the helper's pid passed: ready, judgeIdState passes, descriptor 100 closed, the environment empty, limits cpu 300, core 0, processes 32, stack 8 MiB, data 896 MiB",
   K3,
   async () => {
     await inRange(async (r) => {
@@ -531,18 +550,18 @@ test(
       assert.deepEqual(limits?.data, { soft: BigInt(CANARY_DATA), hard: BigInt(CANARY_DATA) });
       // A host without CAP_SYS_PTRACE (bit 19) is refused both reads with EACCES. A host with it (CI's job runs as
       // full root) gets ENOENT for the descriptor link and an empty environ, as the canary has neither. The canary's
-      // own report below is the evidence for descriptor 3 and the environment either way.
+      // own report below is the evidence for descriptor 100 and the environment either way.
       const ptrace = (ownCapEff() & (1n << 19n)) !== 0n;
       if (ptrace) {
         assert.throws(
-          () => readlinkSync(p + "/fd/3"),
+          () => readlinkSync(p + "/fd/100"),
           { code: "ENOENT" },
-          "descriptor 3 is not open",
+          "descriptor 100 is not open",
         );
         assert.equal(readFileSync(p + "/environ", "latin1"), "", "the environment is empty");
       } else {
         assert.throws(
-          () => readlinkSync(p + "/fd/3"),
+          () => readlinkSync(p + "/fd/100"),
           { code: "EACCES" },
           "the host cannot read a slot's descriptors",
         );
@@ -557,11 +576,11 @@ test(
         node.startTime,
         "the reads are of the process that was found",
       );
-      const rep = await ask(c, { k: "report", fds: [3] });
+      const rep = await ask(c, { k: "report", fds: [100] });
       assert.equal(rep.k, "state");
       if (rep.k !== "state") return;
       assert.deepEqual(rep.env, []);
-      assert.deepEqual(plain(rep.fds), [{ fd: 3, open: false }]);
+      assert.deepEqual(plain(rep.fds), [{ fd: 100, open: false }]);
     });
   },
 );
@@ -897,5 +916,90 @@ test(
           four(r.base),
       );
     });
+  },
+);
+
+// ---- 6c.C08: a uid 0 host whose own start left it without the capabilities (#693) ------------------------------------------
+
+// The uid job's host holds the four capabilities, so setpriv starts a uid 0 host from it; elsewhere a user namespace gives
+// the uid 0. The gate is process-reach-bwrap.test.ts's: Ubuntu refuses unshare's uid map.
+const IN_UID_JOB = process.env.RESTACT_UID === "1";
+const K0 = {
+  skip:
+    process.platform !== "linux"
+      ? LINUX
+      : IN_UID_JOB || process.env.RESTACT_UNSHARE === "1"
+        ? false
+        : "set RESTACT_UID=1 (CI's uid job) or RESTACT_UNSHARE=1: this test starts a host as uid 0",
+  timeout: 15_000,
+};
+const JUDGE_SELF = `
+import { readStatic } from ${JSON.stringify(new URL("../src/node/process/readings.ts", import.meta.url).href)};
+import { judgeUidHost } from ${JSON.stringify(new URL("../src/process/uid.ts", import.meta.url).href)};
+const { status } = readStatic();
+if (status.k !== "ok") throw new Error("the status is " + status.k);
+const { uid, capBnd } = status.v;
+console.log(JSON.stringify({ uid, capBnd: capBnd.toString(16), refusal: judgeUidHost(status.v) ?? null }));
+`;
+type Judged = {
+  uid: number[];
+  capBnd: string;
+  refusal: { code: string; values: { missing: string } } | null;
+};
+
+// Starts Node as uid 0 with setpriv's options and gives what that host reads and judges of itself. The inheritable and
+// ambient sets are emptied first: the job's non-root leg holds the four in both.
+function judgedAsRoot(options: readonly string[]): Judged {
+  if (IN_UID_JOB) needUid();
+  const toRoot = IN_UID_JOB
+    ? [SETPRIV, "--reuid=0", "--regid=0", "--clear-groups"]
+    : ["/usr/bin/unshare", "--user", "--map-root-user", SETPRIV];
+  const [program = "", ...args] = [
+    ...toRoot,
+    "--inh-caps=-all",
+    "--ambient-caps=-all",
+    ...options,
+    process.execPath,
+    "--input-type=module",
+    "-e",
+    JUDGE_SELF,
+  ];
+  const r = cp.spawnSync(program, args, { env: {}, timeout: 10_000, encoding: "utf8" });
+  assert.equal(r.status, 0, "the uid 0 host ran: " + String(r.error ?? r.stderr));
+  const judged = JSON.parse(r.stdout) as Judged;
+  assert.deepEqual(judged.uid, [0, 0, 0, 0]);
+  return judged;
+}
+const FOUR = 0x1e0n;
+
+test(
+  "6c.C08 K0 a uid 0 host whose bounding set is the four capabilities is not refused",
+  K0,
+  () => {
+    const j = judgedAsRoot(["--bounding-set=-all,+setuid,+setgid,+kill,+setpcap"]);
+    assert.equal(j.capBnd, "1e0");
+    assert.equal(j.refusal, null);
+  },
+);
+
+test(
+  "6c.C08 K0 a uid 0 host started with no CAP_KILL in its bounding set is refused uid-capabilities",
+  K0,
+  () => {
+    const j = judgedAsRoot(["--bounding-set=-kill"]);
+    assert.equal(BigInt("0x" + j.capBnd) & FOUR, 0x1c0n, "the bounding set lacks CAP_KILL alone");
+    assert.equal(j.refusal?.code, "uid-capabilities");
+    assert.equal(j.refusal?.values.missing, "CAP_KILL");
+  },
+);
+
+test(
+  "6c.C08 K0 a uid 0 host started under SECBIT_NOROOT with nothing ambient is refused uid-capabilities",
+  K0,
+  () => {
+    const j = judgedAsRoot(["--securebits=+noroot"]);
+    assert.equal(BigInt("0x" + j.capBnd) & FOUR, FOUR, "the bounding set still holds the four");
+    assert.equal(j.refusal?.code, "uid-capabilities");
+    assert.equal(j.refusal?.values.missing, "CAP_KILL,CAP_SETGID,CAP_SETUID,CAP_SETPCAP");
   },
 );

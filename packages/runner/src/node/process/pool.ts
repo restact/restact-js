@@ -6,6 +6,7 @@
 // Every call goes through the scheduler, and every child starts only after the proof passed: there is no option, call
 // field or environment variable that skips it.
 import { randomBytes } from "node:crypto";
+import { lstatSync } from "node:fs";
 import { pin } from "../../../gen/integrity.js";
 import type { ExecutorCounts, PendingEvent } from "../../events.ts";
 import type { ForwardingPool } from "../../external/pool.ts";
@@ -16,13 +17,19 @@ import {
   checkInvokeCall,
   checkValidateCall,
   checkWasmInvokeCall,
+  VALIDATE_CEILING_MS,
   VALIDATE_MS,
 } from "../../poolCalls.ts";
 import { MAX_OUTPUT_BYTES } from "../../process/frames.ts";
 import { type CheckedProcessOptions, checkProcessOptions } from "../../process/options.ts";
 import { type ContainmentProof, END_WAIT_MS } from "../../process/proof.ts";
 import { refuse } from "../../process/refusals.ts";
-import { type ContainmentReport, containmentReport } from "../../process/report.ts";
+import {
+  type ContainmentReport,
+  containmentReport,
+  YAMA_WARNINGS,
+  yamaWarning,
+} from "../../process/report.ts";
 import { aborted, failed, type Outcome } from "../../runner.ts";
 import {
   createScheduler,
@@ -42,7 +49,7 @@ import { readSystemLayout } from "./bubblewrap.ts";
 import { bwrapRuntime } from "./bwrapRun.ts";
 import { createProcessFactory, type PresetRuntime } from "./executor.ts";
 import { type RuntimeHelper, startRuntimeHelper } from "./helperRuntime.ts";
-import { type HostFacts, readHostFacts } from "./host.ts";
+import { type HostFacts, readHostFacts, readPtraceScope } from "./host.ts";
 import { type Launcher, launcherFor } from "./launchers.ts";
 import { type ProofInput, prove } from "./proof.ts";
 import type { SpawnSpec } from "./spawn.ts";
@@ -72,6 +79,10 @@ export type ProcessPool = Readonly<{
 export type PoolDeps = Readonly<{
   readHostFacts?: () => HostFacts;
   readSystemLayout?: typeof readSystemLayout;
+  // The Yama scope file's text, read under the bubblewrap preset.
+  readPtraceScope?: () => string;
+  // What the uid preset's one choice of setpriv reads.
+  setprivLstat?: (path: string) => unknown;
   prove?: (i: ProofInput) => Promise<ContainmentProof>;
   startRuntimeHelper?: (o: Parameters<typeof startRuntimeHelper>[0]) => Promise<RuntimeHelper>;
   createProcessFactory?: (i: Parameters<typeof createProcessFactory>[0]) => ExecutorFactory;
@@ -146,11 +157,18 @@ export async function startPool(
   const proveFn = dep(deps, "prove", prove);
   const startHelper = dep(deps, "startRuntimeHelper", startRuntimeHelper);
   const makeFactory = dep(deps, "createProcessFactory", createProcessFactory);
+  const readScope = dep(deps, "readPtraceScope", readPtraceScope);
 
   const host = readHost();
   // The layout is the bubblewrap argv's; the other launchers do not read it.
   const layout = o.wrapper.k === "bubblewrap" ? readLayout() : [];
-  const launcher: Launcher = launcherFor(o, host, layout, o.maxProcesses);
+  const launcher: Launcher = launcherFor(
+    o,
+    host,
+    layout,
+    o.maxProcesses,
+    dep(deps, "setprivLstat", lstatSync),
+  );
   const reach = o.reach === "test" ? "test" : "skip";
   const proof = await proveFn({
     memoryLimitBytes: o.memoryLimitBytes,
@@ -161,7 +179,8 @@ export async function startPool(
     reach,
     launcher,
   });
-  const containment = containmentReport(o, proof);
+  const yama = launcher.preset?.k === "bubblewrap" ? yamaWarning(readScope) : undefined;
+  const containment = containmentReport(o, proof, yama);
 
   // Events from the helper and the executors go out through the scheduler's emitter, which exists once the factory does.
   let sched: Scheduler | undefined;
@@ -175,6 +194,7 @@ export async function startPool(
         node: launcher.node,
         root: launcher.root,
         range: { uidBase: uid.range.uidBase, slots: uid.range.slots },
+        setpriv: uid.setpriv,
         id: randomBytes(16).toString("hex"),
         // A helper reply must not outlast the end's own wait.
         replyMs: END_WAIT_MS,
@@ -226,6 +246,15 @@ export async function startPool(
     await helper?.close();
     throw e;
   }
+  if (yama !== undefined)
+    emit({
+      kind: "host-setting",
+      slot: null,
+      correlationId: null,
+      classification: yama,
+      security: true,
+      fix: YAMA_WARNINGS[yama].fix,
+    });
   const pool = buildPool(o, containment, sched, helper, mode);
   sched.warm();
   return pool;
@@ -261,6 +290,7 @@ function buildPool(
       correlationId?: string;
       tree?: Tree;
       forwarding?: Forwarding;
+      runMs?: number; // the job's own limit, see SchedulerJob
     } = {},
   ): Promise<Outcome<T>> => {
     if (closed) return Promise.resolve(settle(gone()) as Outcome<T>);
@@ -277,10 +307,7 @@ function buildPool(
       sched.wouldWait(x.tree),
       x.tree,
     );
-    if (!reservation)
-      return Promise.resolve(
-        settle(unavailable("the pool is at capacity", "queue-full")) as Outcome<T>,
-      );
+    if (!reservation) return Promise.resolve(settle(sched.reserveRefusal()) as Outcome<T>);
     let copy: Uint8Array | undefined;
     let wasmCopy: Uint8Array | undefined;
     try {
@@ -301,6 +328,7 @@ function buildPool(
       correlationId: x.correlationId,
       tree: x.tree,
       deadlineMs: ms,
+      runMs: x.runMs,
       signal: x.signal,
       onLog: x.onLog as never,
       http: x.http,
@@ -338,14 +366,22 @@ function buildPool(
         const f = forward(opts);
         if (f.fail) return f.fail;
         // A compile is a validate job with its own limit: ending the child ends a runaway compile.
-        const pending = submit<Envelope>("validate", "", undefined, undefined, VALIDATE_MS, {
-          http: false,
-          wasm: { job: { op: "compile", cap: maxComponentBytes, recompile }, bytes: component },
-          signal,
-          correlationId,
-          tree,
-          forwarding: f.fw,
-        });
+        const pending = submit<Envelope>(
+          "validate",
+          "",
+          undefined,
+          undefined,
+          VALIDATE_CEILING_MS,
+          {
+            runMs: VALIDATE_MS,
+            http: false,
+            wasm: { job: { op: "compile", cap: maxComponentBytes, recompile }, bytes: component },
+            signal,
+            correlationId,
+            tree,
+            forwarding: f.fw,
+          },
+        );
         // submit has copied the bytes: this frame must not keep the caller's view alive until the call ends.
         component = undefined as unknown as Uint8Array;
         return await pending;
@@ -403,7 +439,8 @@ function buildPool(
     try {
       const f = forward(opts);
       if (f.fail) return f.fail;
-      const r = await submit("validate", source, undefined, undefined, VALIDATE_MS, {
+      const r = await submit("validate", source, undefined, undefined, VALIDATE_CEILING_MS, {
+        runMs: VALIDATE_MS,
         signal,
         correlationId,
         tree,
@@ -447,6 +484,8 @@ function buildPool(
     containment,
     memoryLimitBytes: o.memoryLimitBytes,
     maxOutputBytes: MAX_OUTPUT_BYTES,
+    // Only the executor server reads these, so the plain pool gets no member for them.
+    ...(forwarding ? { maxProcesses: o.maxProcesses, maxQueue: o.maxQueue } : {}),
     wasmVerbs,
     httpFrames: true,
     heapCap: true,

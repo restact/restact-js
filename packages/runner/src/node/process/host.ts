@@ -58,6 +58,11 @@ function walk(root: string, code: "dist" | "src"): Entry[] {
   return out;
 }
 
+// Absent on a kernel without Yama. The caller judges the text and the error.
+export function readPtraceScope(): string {
+  return readFileSync("/proc/sys/kernel/yama/ptrace_scope", "utf8");
+}
+
 export function readHostFacts(): HostFacts {
   const root = realpathSync(fileURLToPath(new URL("../../..", import.meta.url)));
   const code = import.meta.url.endsWith(".ts") ? "src" : "dist";

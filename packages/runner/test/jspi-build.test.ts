@@ -1,6 +1,7 @@
 // #314 (ADR 0026 components, ADR 0002): a second generated build of the pinned js_runner.wasm, made with
 // jco's JSPI async mode, in gen/js_runner_jspi/ with its own entries in gen/integrity.js:
-//   jspiRunner      { "js_runner_jspi/<core>.wasm": sha256 }, keyed gen-relative like the pair's maps
+//   jspiRunner      every module the JSPI build needs, keyed gen-relative like the pair's maps: the sync build's core
+//                   modules under their own names (gen/ has one copy, #334) and js_runner_jspi/<module>.wasm for the rest
 //   jspiRunnerGlue  sha256 of gen/js_runner_jspi/js_runner_jspi.js
 // The layout mirrors the wasm-runner pair (own subdirectory, own map, own glue hash). The sync build stays as it is.
 import assert from "node:assert/strict";
@@ -22,6 +23,7 @@ import { compileModules, RunnerIntegrityError, type RunnerSource } from "../src/
 import { ensureGen, PKG, pristineGen, TRANSPILE } from "./helpers.ts";
 
 const DIR = "js_runner_jspi";
+const SHARED = ["js_runner.core.wasm", "js_runner.core2.wasm", "js_runner.core3.wasm"];
 const sha = (f: string) => createHash("sha256").update(readFileSync(f)).digest("hex");
 
 function transpile(vendor: string, out: string) {
@@ -58,50 +60,48 @@ async function integrityOf(out: string) {
 test("the transpile emits a JSPI build under gen/js_runner_jspi/, beside the unchanged sync build", () => {
   const out = pristineGen().gen;
   assert.ok(existsSync(join(out, DIR, "js_runner_jspi.js")), "no JSPI glue");
-  assert.ok(cores(out).length > 0, "jco emitted no JSPI core modules");
+  assert.ok(cores(out).length > 0, "jco emitted no conditional-host-import modules");
   assert.ok(existsSync(join(out, "js_runner.js")), "the sync build must stay");
   // A copy of the sync glue would pass every check above; the behaviour tests (jspi-run, jspi-workerd) show it is
   // the JSPI one, but jspi-run skips where JSPI is absent, so the bytes must differ here too.
   assert.notEqual(sha(join(out, DIR, "js_runner_jspi.js")), sha(join(out, "js_runner.js")));
 });
 
-test("gen/integrity.js has the JSPI build's own map and glue hash, apart from every other build's", async () => {
+test("gen/integrity.js lists every module the JSPI build needs under the name its file has, and the glue hash", async () => {
   const out = pristineGen().gen;
   const m = await integrityOf(out);
   const map = m.jspiRunner as Record<string, string> | undefined;
   const names = cores(out);
-  assert.ok(names.length > 0, "jco emitted no JSPI core modules");
+  assert.ok(names.length > 0, "jco emitted no conditional-host-import modules");
+  assert.ok(
+    names.every((n) => n.includes("conditional-host-import")),
+    `gen/${DIR}/ holds a copy of a core module: ${names.join(", ")}`,
+  );
   assert.deepEqual(
     Object.keys(map ?? {}).sort(),
-    names.map((n) => `${DIR}/${n}`),
+    [...SHARED, ...names.map((n) => `${DIR}/${n}`)].sort(),
   );
-  for (const n of names) assert.equal(map?.[`${DIR}/${n}`], sha(join(out, DIR, n)), n);
+  for (const [n, h] of Object.entries(map ?? {})) assert.equal(h, sha(join(out, n)), n);
   assert.equal(m.jspiRunnerGlue, sha(join(out, DIR, "js_runner_jspi.js")));
   // The default map stays js_runner's alone, so the sync build's check never passes JSPI modules.
   assert.ok(Object.keys(m.default as object).every((k) => k.startsWith("js_runner.")));
-  // Every core module jco emitted, in every directory, is in exactly one map.
+  // Every module in gen/ is in a map, and every map entry is a file.
   const emitted = files(out)
     .filter((f) => f.endsWith(".wasm"))
     .sort();
   const mapped = ["default", "wasmCompiler", "wasmRunner", "jspiRunner", "wasmRunnerJspi"].flatMap(
     (k) => Object.keys((m[k] as object | undefined) ?? {}),
   );
-  assert.deepEqual(mapped.sort(), emitted);
+  assert.deepEqual([...new Set(mapped)].sort(), emitted);
 });
 
-test("each JSPI core module is byte-identical to the matching pinned sync core", async () => {
+test("the JSPI map gives each shared core the hash the sync map gives it", async () => {
   const out = pristineGen().gen;
   const m = await integrityOf(out);
   const jspi = (m.jspiRunner ?? {}) as Record<string, string>;
   const sync = m.default as Record<string, string>;
-  let compared = 0;
-  for (const [k, h] of Object.entries(jspi)) {
-    const twin = k.replace(`${DIR}/${DIR}.`, "js_runner.");
-    if (!(twin in sync)) continue; // the conditional-import modules have no sync twin
-    assert.equal(h, sync[twin], `${k} differs from ${twin}: the runner must not be rewritten`);
-    compared++;
-  }
-  assert.equal(compared, 3, "expected the three core modules to pair up");
+  assert.deepEqual(Object.keys(sync).sort(), SHARED);
+  for (const [k, h] of Object.entries(sync)) assert.equal(jspi[k], h, k);
 });
 
 test("regenerating from the pinned bytes gives identical files, integrity.js included", (t) => {
@@ -195,12 +195,13 @@ test("one changed byte in any JSPI core module is refused with RunnerIntegrityEr
 
 test("the sync build's modules are refused against the JSPI map, and the reverse", async () => {
   const { gen, names } = await jspiMap();
+  const own = names.find((n) => n.startsWith(`${DIR}/`)) as string;
   const sync = readdirSync(gen).filter((f) => f.startsWith("js_runner") && f.endsWith(".wasm"));
   assert.ok(sync.length > 0);
   const { map } = await jspiMap();
   const bytes = async () => new Uint8Array(readFileSync(join(gen, sync[0] as string)));
   await assert.rejects(compile({ bytes }, map), RunnerIntegrityError);
-  const jbytes = async () => new Uint8Array(readFileSync(join(gen, names[0] as string)));
+  const jbytes = async () => new Uint8Array(readFileSync(join(gen, own)));
   await assert.rejects(compile({ bytes: jbytes }), RunnerIntegrityError); // default map: the sync build's
 });
 
@@ -217,8 +218,10 @@ test("{modules} holding every build's modules is accepted for the JSPI and the s
   const modules = Object.fromEntries(entries);
   assert.deepEqual(Object.keys(await compile({ modules }, map)).sort(), names);
   assert.deepEqual(Object.keys(await compile({ modules })).sort(), [...all].sort());
-  const missing = Object.fromEntries(entries.filter(([n]) => n !== names[0]));
-  await assert.rejects(compile({ modules: missing }, map), RunnerIntegrityError);
+  for (const gone of names) {
+    const missing = Object.fromEntries(entries.filter(([n]) => n !== gone));
+    await assert.rejects(compile({ modules: missing }, map), RunnerIntegrityError, gone);
+  }
   const extra = { ...modules, "extra.core.wasm": entries[0]?.[1] as WebAssembly.Module };
   await assert.rejects(compile({ modules: extra }, map), RunnerIntegrityError);
 });

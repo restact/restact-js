@@ -8,7 +8,7 @@ import { makePool } from "../../runner/test/pool-helpers.ts";
 import type { ObjectStore, Stored } from "../src/index.ts";
 import { rig } from "./dataPlane.helpers.ts";
 import { assertProblem } from "./helpers.ts";
-import { put, putFn, putRaw, verbProblem } from "./invoke.helpers.ts";
+import { put, putFn, putPublic, putRaw, verbProblem } from "./invoke.helpers.ts";
 import {
   asyncStore,
   fail,
@@ -59,7 +59,7 @@ describe("a non-reader never has `expected` compared (section 8, #43)", () => {
       const r = objectRig();
       await seed(r.inner, "/x/y", { owner: "carol", policy: BOX, members: { n: "x" } });
       r.use((o) => cas(o, "x/y", "n", text("z"), exp));
-      await put(r, "z:v");
+      await putPublic(r, "z:v");
       r.spy.calls.length = 0;
       const res = await run(r, "z:v", "bob");
       assert.deepEqual(
@@ -80,7 +80,7 @@ describe("a non-reader never has `expected` compared (section 8, #43)", () => {
     const r = objectRig({ objects: ({ getAccess: _g, ...rest }) => rest });
     await seed(r.inner, "/x/y", { owner: "carol", policy: BOX, members: { n: "x" } });
     r.use((o) => cas(o, "x/y", "n", text("z"), text("x")));
-    await put(r, "z:v");
+    await putPublic(r, "z:v");
     r.spy.calls.length = 0;
     const res = await run(r, "z:v", "bob");
     assert.equal((res.out as { code: string }).code, "precondition-failed");
@@ -96,7 +96,7 @@ describe("a non-reader never has `expected` compared (section 8, #43)", () => {
       await cas(o, "x/zzpath", "zzname", text("z"), text("x")),
       await cas(o, "x/open", "zzname", text("z"), text("nope")),
     ]);
-    await put(r, "z:v");
+    await putPublic(r, "z:v");
     const [a, b] = (await run(r, "z:v", "bob")).out as { code: string; message: string }[];
     assert.deepEqual([a?.code, b?.code], ["precondition-failed", "precondition-failed"]);
     assert.equal(a?.message, b?.message);
@@ -107,7 +107,7 @@ describe("a non-reader never has `expected` compared (section 8, #43)", () => {
     const r = objectRig();
     await seed(r.inner, "/x/y", { owner: "carol", policy: BOX, members: { n: "x" } });
     r.use((o) => o.setAtIf?.("x/y", "n", text("z"), text("x")));
-    await put(r, "z:v");
+    await putPublic(r, "z:v");
     const body = await assertProblem(
       await r.call("POST", "/z:v", { as: "bob", body: "x" }),
       412,
@@ -138,7 +138,7 @@ describe("a member acl that hides the property is the same rule (ADR 0018 sectio
     it(`bob's expected ${what} is precondition-failed and the value stays`, async () => {
       const r = await setup();
       r.use((o) => cas(o, "x/y", "n", text("z"), exp));
-      await put(r, "z:v");
+      await putPublic(r, "z:v");
       r.spy.calls.length = 0;
       const res = await run(r, "z:v", "bob");
       assert.equal((res.out as { code: string }).code, "precondition-failed");
@@ -156,7 +156,7 @@ describe("a member acl that hides the property is the same rule (ADR 0018 sectio
     const r = objectRig({ dataProperties: decls });
     await seed(r.inner, "/x/y", { owner: "alice", policy: NO_WRITE, members: { n: "x" } });
     r.use((o) => cas(o, "x/y", "n", text("z"), text("x")));
-    await put(r, "z:v");
+    await putPublic(r, "z:v");
     r.spy.calls.length = 0;
     const res = await run(r, "z:v", "bob");
     assert.equal((res.out as { code: string }).code, "forbidden");
@@ -171,7 +171,7 @@ describe("a member acl that hides the property is the same rule (ADR 0018 sectio
       await cas(o, "x/y", "n", text("z"), text("x")),
       await cas(o, "x/y", "m", text("z"), text("nope")),
     ]);
-    await put(r, "z:v");
+    await putPublic(r, "z:v");
     const [a, b] = (await run(r, "z:v", "bob")).out as { code: string; message: string }[];
     assert.deepEqual([a?.code, b?.code], ["precondition-failed", "precondition-failed"]);
     assert.equal(a?.message, b?.message);
@@ -185,7 +185,7 @@ describe("a member acl that hides the property is the same rule (ADR 0018 sectio
         (await cas(o, "x/y", "n", text("z"))).code,
         (await cas(o, "x/y", "n", text("z"), text("x"))).code,
       ]);
-      await put(r, "z:v");
+      await putPublic(r, "z:v");
       assert.deepEqual((await run(r, "z:v", who)).out, [
         "precondition-failed",
         "precondition-failed",
@@ -218,7 +218,7 @@ describe("a set final property that bob may write and not read (ADR 0018 section
       (await cas(o, "x/y", "n", text("z"), text("y"))).code,
       (await cas(o, "x/y", "n", text("z"))).code,
     ]);
-    await put(r, "z:v");
+    await putPublic(r, "z:v");
     const res = await run(r, "z:v", "bob");
     assert.deepEqual(res.out, Array(3).fill("precondition-failed"));
     assert.deepEqual(await members(r), { n: "x" });
@@ -265,7 +265,7 @@ describe("write authority is decided before the rule (section 6 steps 9 and 10)"
         const r = objectRig();
         await seed(r.inner, "/x/y", { owner: "carol", policy, members: { n: "x" } });
         r.use((o) => cas(o, "x/y", "n", text("z"), exp));
-        await put(r, "z:v");
+        await putPublic(r, "z:v");
         r.spy.calls.length = 0;
         const res = await run(r, "z:v", "bob");
         assert.deepEqual([res.status, (res.out as { code: string }).code], [200, want]);
@@ -328,8 +328,8 @@ describe("a non-reader without write gets the answer the same call gets at a fre
       await seed(r.inner, "/x/y", { owner: "carol", policy: HIDDEN, members: { n: "x" } });
       let at = "x/y";
       r.use((o) => refusal(() => call(o, at)));
-      await putRaw(r, "x/y:v");
-      await putRaw(r, "x/free:v");
+      await putRaw(r, "x/y:v", { policy: { execute: "public" } });
+      await putRaw(r, "x/free:v", { policy: { execute: "public" } });
       r.spy.calls.length = 0;
       const hidden = (await run(r, "x/y:v", "bob")).out as { code: string; message: string };
       assert.ok(!r.spy.calls.includes("getObject"), "no stored member is read");
@@ -367,8 +367,8 @@ describe("the free-path answer counts the frame's buffer as the free path would 
         return "x";
       });
     };
-    await putRaw(r, "x/y:v");
-    await putRaw(r, "x/free:v");
+    await putRaw(r, "x/y:v", { policy: { execute: "public" } });
+    await putRaw(r, "x/free:v", { policy: { execute: "public" } });
     go("hidden", true);
     await run(r, "x/y:v", "bob"); // the commit may be refused; the answers above are what is pinned
     go("free", false);
@@ -393,7 +393,7 @@ describe("an expected over the cap is never parsed and never matches (section 8)
       const r = objectRig({ maxObjectBytes: 40 });
       await seed(r.inner, "/x/y", { owner: "carol", policy, members: { n: "x" } });
       r.use((o) => cas(o, "x/y", "n", text("z"), NEVER));
-      await putRaw(r, "z:v");
+      await putRaw(r, "z:v", { policy: { execute: "public" } });
       r.spy.calls.length = 0;
       const res = await run(r, "z:v", "bob");
       assert.deepEqual([res.status, (res.out as { code: string }).code], [200, want]);
@@ -414,7 +414,7 @@ describe("no object at the path (section 8)", () => {
       const second = await cas(o, "x/y", "n", text("again"));
       return [first.code, second.code];
     });
-    await put(r, "z:v");
+    await putPublic(r, "z:v");
     const res = await run(r, "z:v", "bob");
     assert.deepEqual(res.out, ["ok", "precondition-failed"]);
     assert.deepEqual(mid, { n: "z" }, "committed at the call, not at return");
@@ -427,7 +427,7 @@ describe("no object at the path (section 8)", () => {
   it("a non-none expected at a free path is a mismatch: precondition-failed and nothing is created", async () => {
     const r = objectRig();
     r.use((o) => cas(o, "x/y", "n", text("z"), text("x")));
-    await put(r, "z:v");
+    await putPublic(r, "z:v");
     const res = await run(r, "z:v", "bob");
     assert.equal((res.out as { code: string }).code, "precondition-failed");
     assert.equal(await members(r), undefined);
@@ -454,7 +454,7 @@ describe("a reader gets an ordinary compare-and-set (section 8)", () => {
       const seeded = stored === undefined ? { other: 1 } : { n: stored };
       await seed(r.inner, "/x/y", { owner: "carol", policy: OPEN, members: seeded as never });
       r.use((o) => cas(o, "x/y", "n", text("new"), exp));
-      await put(r, "z:v");
+      await putPublic(r, "z:v");
       r.spy.calls.length = 0;
       const res = await run(r, "z:v", "bob");
       assert.equal((res.out as { code: string }).code, want);
@@ -490,7 +490,7 @@ describe("the size cap comes after the rule and the comparison (section 6 steps 
         (await cas(o, "x/y", "n", over, text("x"))).code,
         (await cas(o, "x/y", "n", over, text("y"))).code,
       ]);
-      await putRaw(r, "z:v");
+      await putRaw(r, "z:v", { policy: { execute: "public" } });
       const res = await run(r, "z:v", "bob");
       assert.deepEqual(res.out, [
         "precondition-failed",
@@ -568,7 +568,7 @@ describe("a frame that may not write, and the grant (section 6 steps 1 to 4)", (
   it("the anonymous principal on an authenticated server is 401 with the challenge, no store call", async () => {
     const r = objectRig();
     r.use((o) => o.setAtIf?.("x/y", "n", text("z"), undefined));
-    await put(r, "z:v");
+    await putPublic(r, "z:v");
     r.spy.calls.length = 0;
     const res = await r.call("POST", "/z:v", { body: "x" });
     assert.match(res.headers.get("www-authenticate") ?? "", /^Bearer realm="restact"/);
@@ -589,7 +589,7 @@ describe("the read decision and the write share one store version (section 6 ste
     const r = objectRig({ objects: moving("/x/y", BOX) });
     await seed(r.inner, "/x/y", next(OPEN));
     r.use((o) => cas(o, "x/y", "n", text("z"), text("x")));
-    await put(r, "z:v");
+    await putPublic(r, "z:v");
     const res = await run(r, "z:v", "bob");
     assert.equal((res.out as { code: string }).code, "precondition-failed");
     const o = await r.inner.getObject("/x/y");
@@ -601,7 +601,7 @@ describe("the read decision and the write share one store version (section 6 ste
     const r = objectRig({ objects: moving("/x/y", HIDDEN) });
     await seed(r.inner, "/x/y", next(OPEN));
     r.use((o) => cas(o, "x/y", "n", text("z"), text("x")));
-    await put(r, "z:v");
+    await putPublic(r, "z:v");
     // The free path's empty state never matches an expected that is set.
     assert.equal(
       ((await run(r, "z:v", "bob")).out as { code: string }).code,
@@ -745,7 +745,7 @@ describe("a lost race is decided again, and the third loss is conflict (section 
     const r = objectRig({ objects: losing(2) });
     await seedReader(r);
     r.use((o) => cas(o, "x/y", "n", text("new"), text("old")));
-    await put(r, "z:v");
+    await putPublic(r, "z:v");
     r.spy.calls.length = 0;
     assert.equal(((await run(r, "z:v", "bob")).out as { code: string }).code, "ok");
     assert.deepEqual(await members(r), { n: "new" });
@@ -756,7 +756,7 @@ describe("a lost race is decided again, and the third loss is conflict (section 
     const r = objectRig({ objects: losing(3) });
     await seedReader(r);
     r.use((o) => cas(o, "x/y", "n", text("new"), text("old")));
-    await put(r, "z:v");
+    await putPublic(r, "z:v");
     r.spy.calls.length = 0;
     assert.equal(((await run(r, "z:v", "bob")).out as { code: string }).code, "conflict");
     assert.deepEqual(await members(r), { n: "old" });
@@ -767,7 +767,7 @@ describe("a lost race is decided again, and the third loss is conflict (section 
     const r = objectRig({ objects: losing(1, change({ members: { n: "other" } })) });
     await seedReader(r);
     r.use((o) => cas(o, "x/y", "n", text("new"), text("old")));
-    await put(r, "z:v");
+    await putPublic(r, "z:v");
     r.spy.calls.length = 0;
     assert.equal(
       ((await run(r, "z:v", "bob")).out as { code: string }).code,
@@ -808,7 +808,7 @@ function real(name: string, mk: () => Pool | Runner) {
     it("a drop-box refusal is a catchable precondition-failed for a match, a mismatch and none, and the value stays", async () => {
       const r = R();
       await seed(r.inner, "/x/y", { owner: "carol", policy: BOX, members: { n: "x" } });
-      await put(r, "a/b:v", {
+      await putPublic(r, "a/b:v", {
         src: verb(
           `${TRY} return JSON.stringify([t(function () { obj.setAtIf('x/y', 'n', 'z', 'x'); }), t(function () { obj.setAtIf('x/y', 'n', 'z', 'y'); }), t(function () { obj.setAtIf('x/y', 'n', 'z', null); })]);`,
         ),
@@ -824,7 +824,7 @@ function real(name: string, mk: () => Pool | Runner) {
     it("a reader's compare-and-set: a match writes, a mismatch is refused, none on a set property is refused, none on an unset one writes", async () => {
       const r = R();
       await seed(r.inner, "/x/y", { owner: "carol", policy: OPEN, members: { n: "x", c: 5 } });
-      await put(r, "a/b:v", {
+      await putPublic(r, "a/b:v", {
         src: verb(
           `${TRY} return JSON.stringify([t(function () { obj.setAtIf('x/y', 'n', 'z', 'nope'); }), t(function () { obj.setAtIf('x/y', 'n', 'z', null); }), t(function () { obj.setAtIf('x/y', 'n', 'z', 'x'); }), t(function () { obj.setAtIf('x/y', 'fresh', 'f', null); }), t(function () { obj.setAtIf('x/y', 'c', 6, 5); })]);`,
         ),
@@ -840,7 +840,7 @@ function real(name: string, mk: () => Pool | Runner) {
       const r = R();
       await seed(r.inner, "/x/shown", { owner: "carol", policy: NO_WRITE });
       await seed(r.inner, "/x/hidden", { owner: "carol", policy: HIDDEN });
-      await put(r, "a/b:v", {
+      await putPublic(r, "a/b:v", {
         src: verb(
           `${TRY} return JSON.stringify([t(function () { obj.setAtIf('x/shown', 'n', 'z', 1); }), t(function () { obj.setAtIf('x/hidden', 'n', 'z', 1); })]);`,
         ),

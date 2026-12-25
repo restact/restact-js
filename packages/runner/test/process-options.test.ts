@@ -515,9 +515,77 @@ describe("slice 7 options", () => {
         "maxProcesses: must be a whole number from 1 to 1024, not 1025",
       ),
     );
-    // The bound is the same for every preset.
+    // The upper bound is the same for every preset.
     for (const o of [U, { launcher: "bubblewrap" }, { launcher: "uid", uidBase: 300000 }]) {
       assert.equal(fields({ ...o, maxProcesses: 1024 }).maxProcesses, 1024);
+    }
+  });
+
+  // The startup proof runs two processes at once, each under its own uid (#857).
+  const UID = { launcher: "uid", uidBase: 300000 } as const;
+
+  test("7a.03 maxProcesses 1 is refused with the uid preset, saying 2 is the least and why", () => {
+    for (const o of [UID, { ...UID, uncontained: true }]) {
+      assert.throws(() => check({ ...o, maxProcesses: 1 }), isRange);
+      const m = messageOf({ ...o, maxProcesses: 1 });
+      assert.ok(m.startsWith("restact: invalid process options: maxProcesses: "), m);
+      assert.ok(m.endsWith("."), m);
+      assert.equal(m.match(/maxProcesses:/g)?.length, 1, "one problem: " + m);
+      assert.match(m, /from 2 to 1024\b/);
+      assert.match(m, /uid preset/);
+      assert.match(m, /startup proof/);
+      assert.match(m, /(two|2) processes at once/);
+      assert.match(m, /own uid/);
+    }
+  });
+
+  test("7a.03 the uid refusal is collected with the other problems, in option order", () => {
+    const o = { ...UID, maxQueue: -1, maxProcesses: 1 };
+    assert.throws(() => check(o), isRange);
+    const m = messageOf(o);
+    assert.ok(m.indexOf("maxProcesses: ") >= 0, m);
+    assert.ok(m.indexOf("maxProcesses: ") < m.indexOf("maxQueue: "), m);
+    assert.throws(() => check({ ...o, onLog: 1 }), isType);
+    assert.match(messageOf({ ...o, onLog: 1 }), /maxProcesses: /);
+  });
+
+  test("7a.03 the uid preset takes 2 and the default; the other presets take 1", () => {
+    assert.equal(fields(UID).maxProcesses, 9);
+    assert.equal(fields({ ...UID, maxProcesses: 2 }).maxProcesses, 2);
+    for (const o of [{}, { launcher: "bubblewrap" }, U])
+      assert.equal(fields({ ...o, maxProcesses: 1 }).maxProcesses, 1, JSON.stringify(o));
+  });
+
+  test("7a.03 a bad maxProcesses under uid gives one problem, not two", () => {
+    for (const maxProcesses of [0, -1, 1.5, 1025, "1"]) {
+      const m = messageOf({ ...UID, maxProcesses });
+      assert.equal(m.match(/maxProcesses:/g)?.length, 1, m);
+    }
+    // A named size is judged against the default bound, not against the refused figure.
+    for (const maxProcesses of [0, 1]) {
+      const m = messageOf({ ...UID, maxProcesses, size: 2 });
+      assert.equal(m.match(/maxProcesses:/g)?.length, 1, m);
+      assert.doesNotMatch(m, /size:/);
+    }
+  });
+
+  // One range under uid: a figure the text names must be one the checker takes.
+  test("7a.03 every bad maxProcesses under uid names the one range, 2 to 1024", () => {
+    for (const maxProcesses of [0, -1, 1, 1.5, 1025]) {
+      assert.throws(() => check({ ...UID, maxProcesses }), isRange);
+      const m = messageOf({ ...UID, maxProcesses });
+      assert.ok(m.includes("from 2 to 1024"), String(maxProcesses) + ": " + m);
+      assert.doesNotMatch(m, /from 1 to 1024/);
+    }
+  });
+
+  test("7a.03 the bubblewrap preset and no preset keep the range 1 to 1024", () => {
+    for (const o of [{}, { launcher: "bubblewrap" }, U]) {
+      for (const maxProcesses of [0, 1025]) {
+        const m = messageOf({ ...o, maxProcesses });
+        assert.ok(m.includes("from 1 to 1024"), JSON.stringify(o) + ": " + m);
+        assert.doesNotMatch(m, /from 2 to/);
+      }
     }
   });
 
@@ -666,7 +734,7 @@ describe("slice 7 options", () => {
     const o = { launcher: "uid", uidBase: 300000, maxProcesses: 1025 };
     assert.throws(() => check(o), isRange);
     assert.ok(
-      messageOf(o).includes("maxProcesses: must be a whole number from 1 to 1024, not 1025"),
+      messageOf(o).includes("maxProcesses: must be a whole number from 2 to 1024, not 1025"),
     );
     assert.equal(UID_MAX_PROCESSES, 1024);
     assert.equal(MAX_PROCESSES, UID_MAX_PROCESSES, "one constant, re-exported");

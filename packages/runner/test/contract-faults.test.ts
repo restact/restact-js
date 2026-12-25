@@ -806,3 +806,76 @@ test("7i.26 no fault check runs a busy-wait guest past 2,000 ms, and f4 runs non
     );
   }
 });
+
+// A pool with one executor whose main thread is blocked from `stallAt` until 100 ms past the first call's deadline.
+// "deadline" starts 100 ms before the deadline, on a driver that ignores the abort signal, which ADR 0022 allows, so
+// only its own deadline can end the call. "import" starts as the first call's import arrives.
+function stalledPool(stallAt: "deadline" | "import", maxWorkers = 1) {
+  let calls = 0;
+  let settled = false;
+  const stalls: { settledBefore: boolean; pastDeadlineMs: number }[] = [];
+  const make = only("late-end", (fault) => {
+    const pool = createPool({
+      wasm: wasmLoader(),
+      size: 1,
+      maxWorkers,
+      __lateEnd: (fault as { ms: number }).ms,
+    } as never) as ContractDriver;
+    const invoke = pool.invoke.bind(pool);
+    pool.invoke = async (source, input, opts) => {
+      if (calls++ > 0) return invoke(source, input, opts);
+      const deadline = performance.now() + opts.deadlineMs;
+      const stall = () => {
+        const settledBefore = settled;
+        while (performance.now() < deadline + 100) {}
+        stalls.push({ settledBefore, pastDeadlineMs: performance.now() - deadline });
+      };
+      const compose = opts.imports?.compose?.invoke;
+      assert.ok(compose, "the check gives the first call a compose import");
+      let call = opts;
+      if (stallAt === "deadline") {
+        call = { ...opts, signal: undefined };
+        setTimeout(stall, opts.deadlineMs - 100);
+      } else {
+        const stalled: typeof compose = (...args) => {
+          stall();
+          return compose(...args);
+        };
+        call = { ...opts, imports: { compose: { invoke: stalled } } };
+      }
+      const out = await invoke(source, input, call);
+      settled = true;
+      return out;
+    };
+    return pool;
+  });
+  return { make, stalls };
+}
+
+for (const stallAt of ["deadline", "import"] as const) {
+  test(`7i.32 f5-late-end passes a correct pool whose main thread is late at the first deadline (stalled from the ${stallAt})`, {
+    timeout: 60_000,
+  }, async () => {
+    const { make, stalls } = stalledPool(stallAt);
+    const r = await runOne("f5-late-end", make);
+    assert.equal(stalls.length, 1, "the main thread was blocked once");
+    assert.equal(
+      stalls[0]?.settledBefore,
+      false,
+      "the first call was running when the stall began",
+    );
+    assert.ok((stalls[0]?.pastDeadlineMs ?? 0) >= 100, "the stall ran past the deadline");
+    assert.equal(r.status, "pass", r.message);
+  });
+
+  // A second worker lets the pool start the next call's executor before the end of the first one is observed.
+  test(`7i.33 f5-late-end fails a real pool that replaces the executor before its end is observed (stalled from the ${stallAt})`, {
+    timeout: 60_000,
+  }, async () => {
+    const { make, stalls } = stalledPool(stallAt, 2);
+    const r = await runOne("f5-late-end", make);
+    assert.equal(stalls.length, 1, "the main thread was blocked once");
+    assert.equal(r.status, "fail", r.message);
+    assert.match(r.message, /secondCallFirstImportAfterMs/);
+  });
+}

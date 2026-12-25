@@ -410,11 +410,16 @@ function judgeLimits(
     limitRow("core", p.core, 0n) ??
     limitRow("data", p.data, c.dataLimit === "unlimited" ? c.dataLimit : BigInt(c.dataLimit)) ??
     limitRow("stack", p.stack, BigInt(STACK_LIMIT_BYTES)) ??
+    limitRow("file size", p.fileSize, 0n) ??
     (c.taskLimit === undefined
       ? undefined
       : limitRow("processes", p.processes, BigInt(c.taskLimit)))
   );
 }
+
+// The number the proof plants its extra descriptor on: high, since a file the runtime opens takes the lowest free one
+// and a read by number would take that file for the planted one.
+export const EXTRA_FD = 100;
 
 // A canary's state report: descriptors, then environment, then limits. The report and the host's own read of
 // /proc/<pid>/limits must each hold every wanted row; a missing record, an unparseable text, a differing read or no
@@ -431,7 +436,7 @@ export function judgeState(
   for (const fd of c.fds) {
     const record = s.fds.find((f) => f.fd === fd);
     if (record === undefined || record.open) {
-      return { code: "proof-descriptors", values: { descriptor: fd } };
+      return { code: "proof-descriptors", values: { descriptor: fd, read: "child" } };
     }
   }
   if (s.env.length > 0) {
@@ -460,11 +465,11 @@ export function judgeState(
   return judgeLimits(reported, c) ?? judgeLimits(c.hostLimits, c);
 }
 
-// The host's own reads of descriptor 3 and the environment. A read that is denied refuses: a launcher that makes the
-// child non-dumpable would otherwise leave the report as the only word.
+// The host's own reads of the extra descriptor and the environment. A read that is denied refuses: a launcher that
+// makes the child non-dumpable would otherwise leave the report as the only word.
 export function judgeHostState(h: {
   pid: number;
-  fd3: "open" | "closed" | "gone" | { denied: string };
+  extraFd: "open" | "closed" | "gone" | { denied: string };
   environ: string | { denied: string };
 }): Refusal | undefined {
   const unreadable = (file: string, errno: string): Refusal => ({
@@ -475,11 +480,13 @@ export function judgeHostState(h: {
       errno,
     },
   });
-  if (h.fd3 === "gone") {
+  if (h.extraFd === "gone") {
     return { code: "proof-canary-lost", values: { canary: "canary", status: "gone" } };
   }
-  if (typeof h.fd3 === "object") return unreadable("fd/3", h.fd3.denied);
-  if (h.fd3 === "open") return { code: "proof-descriptors", values: { descriptor: 3 } };
+  if (typeof h.extraFd === "object") return unreadable("fd/" + String(EXTRA_FD), h.extraFd.denied);
+  if (h.extraFd === "open") {
+    return { code: "proof-descriptors", values: { descriptor: EXTRA_FD, read: "host" } };
+  }
   if (typeof h.environ === "object") return unreadable("environ", h.environ.denied);
   const names = h.environ
     .split("\0")
@@ -489,11 +496,11 @@ export function judgeHostState(h: {
   return { code: "proof-environment", values: { count: names.length, names: names.join(",") } };
 }
 
-// The host's own reads of a found canary: its limits table, descriptor 3 and its environment.
+// The host's own reads of a found canary: its limits table, the extra descriptor and its environment.
 export type HostState = Readonly<{
   pid: number;
   limits: ProcLimits | "unreadable";
-  fd3: "open" | "closed" | "gone" | { denied: string };
+  extraFd: "open" | "closed" | "gone" | { denied: string };
   environ: string | { denied: string };
 }>;
 
@@ -505,7 +512,7 @@ export function judgeCanaryState(
   ctx: { fds: readonly number[]; dataLimit: number | "unlimited"; taskLimit?: number },
   host: HostState,
 ): Refusal | undefined {
-  if (host.fd3 === "gone") return judgeHostState(host);
+  if (host.extraFd === "gone") return judgeHostState(host);
   return judgeState(report, { ...ctx, hostLimits: host.limits }) ?? judgeHostState(host);
 }
 
@@ -551,7 +558,7 @@ export function judgeStatusStream(h: {
       return unreadable("/proc/" + String(holder.pid) + "/fd", holder.links.denied);
     }
     if (holder.links.includes(h.outer)) {
-      return { code: "proof-descriptors", values: { descriptor: 4 } };
+      return { code: "proof-descriptors", values: { descriptor: 4, read: "host" } };
     }
   }
   const listPath = "/proc/" + String(h.nodePid) + "/cmdline";
@@ -559,7 +566,8 @@ export function judgeStatusStream(h: {
     return { code: "host-file-unreadable", values: { path: listPath, reason: "malformed" } };
   }
   if ("denied" in h.listed) return unreadable(listPath, h.listed.denied);
-  if (h.listed.includes(4)) return { code: "proof-descriptors", values: { descriptor: 4 } };
+  if (h.listed.includes(4))
+    return { code: "proof-descriptors", values: { descriptor: 4, read: "host" } };
   return undefined;
 }
 

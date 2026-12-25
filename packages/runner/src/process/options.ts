@@ -15,7 +15,7 @@ export const MEMORY_LIMIT = { min: 896 * MIB, max: 2688 * MIB, default: 1024 * M
 // follows it and counts in a canary's data size, so the proof compares it as it compares the data limit.
 export const STACK_LIMIT_BYTES = 8 * 1024 * 1024;
 export const TASK_LIMIT = { min: 16, max: 1024, default: 32 } as const;
-// ADR 0024's pool defaults, read by the executor server's connection floor and by the pool's options below.
+// ADR 0024's pool defaults, read by the pool's options below.
 export const POOL_DEFAULTS = { maxProcesses: 9, maxQueue: 64 } as const;
 // maxProcesses and the uid range's slot bound are one number (#555). It lives in uid.ts, which imports nothing at run time: the uid
 // helper loads uid.ts under a read allowlist and must not pull this module's imports in.
@@ -24,6 +24,7 @@ const POOL_RANGES = {
   maxProcesses: { min: 1, max: MAX_PROCESSES },
   maxQueue: { min: 0, max: 4096 },
 } as const;
+export const UID_MIN_PROCESSES = 2;
 const DEFAULT_SIZE = 2;
 const DEFAULT_QUEUED_BYTES = 256 * MIB;
 // The code range (512 MiB) and the share of one child's own memory (128 MiB) that the wasm limit does not cover.
@@ -309,8 +310,19 @@ export function checkProcessOptions(o: unknown): CheckedProcessOptions {
   // A bound that is itself bad gives its default to the checks that depend on it. The default can fail a second check,
   // so one mistake can be named twice (size 12 with maxProcesses 0 names both).
   const mp = POOL_RANGES.maxProcesses;
-  const maxProcesses =
-    readWhole(o, "maxProcesses", mp.min, mp.max, String, problems) ?? POOL_DEFAULTS.maxProcesses;
+  // Under uid the proof's two growers are up together and each claims a slot, so one slot cannot start (#857).
+  const least = launcher === "uid" ? UID_MIN_PROCESSES : mp.min;
+  const range = `from ${least} to ${mp.max}`;
+  let givenProcesses = readWhole(o, "maxProcesses", mp.min, mp.max, String, problems, range);
+  if (givenProcesses !== undefined && givenProcesses < least) {
+    problems.push({
+      option: "maxProcesses",
+      kind: "range",
+      message: `must be a whole number ${range} with the uid preset, not ${givenProcesses}: the startup proof runs two processes at once, each under its own uid`,
+    });
+    givenProcesses = undefined;
+  }
+  const maxProcesses = givenProcesses ?? POOL_DEFAULTS.maxProcesses;
   const size =
     readWhole(
       o,

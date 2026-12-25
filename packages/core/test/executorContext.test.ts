@@ -2,12 +2,12 @@
 // maps it back to the frame, so an operator's event can name the route, the owner and the caller.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { act, composeRig, post, prog, put as putC } from "./compose.helpers.ts";
+import { actPublic, composeRig, post, prog } from "./compose.helpers.ts";
 import { rig } from "./dataPlane.helpers.ts";
 import { until } from "./deadline.helpers.ts";
 import { deploy, putPolicy, ROUTE, VERB } from "./deploy.helpers.ts";
 import { makeCore, stubRunner } from "./helpers.ts";
-import { put, who } from "./invoke.helpers.ts";
+import { put, putPublic, who } from "./invoke.helpers.ts";
 import { deployWasm, fakeWasm, wasmRig } from "./wasm.helpers.ts";
 
 // What the call options carry; the types do not name correlationId until the option exists.
@@ -99,7 +99,7 @@ describe("Core.executorContext", () => {
 
   it("maps a live frame's id to its route, depth, owner and caller, and keeps it after the call settles", async () => {
     const r = rig();
-    await put(r, "a:v");
+    await putPublic(r, "a:v");
     let release: () => void = () => {};
     let seen: string | undefined;
     let reached = false;
@@ -146,7 +146,7 @@ describe("Core.executorContext", () => {
 
   it("never carries the caller's credentials or the request body", async () => {
     const r = rig();
-    await put(r, "a:v");
+    await putPublic(r, "a:v");
     const res = await r.call("POST", "/a:v", {
       as: { sub: "bob", claims: { token: CRED } },
       body: BODY,
@@ -178,8 +178,8 @@ describe("Core.executorContext", () => {
 
   it("a composed child's id maps to the child's route and depth, with the root's caller", async () => {
     const r = composeRig();
-    await putC(r, "c:v", { src: prog(["out", "child"]) });
-    await act(r, "p:v", [["call", "c:v"]], ["c:v"]);
+    await putPublic(r, "c:v", { src: prog(["out", "child"]) });
+    await actPublic(r, "p:v", [["call", "c:v"]], ["c:v"]);
     assert.equal((await post(r, "p:v", "bob")).status, 200);
     assert.equal(r.stub.calls.length, 2, "the parent and the child both ran");
     const [root, child] = r.stub.calls.map((c) => lookup(r.core, goodId(idOf(c.opts))));
@@ -272,10 +272,57 @@ describe("Core.executorContext", () => {
     assert.equal(lookup(r.core, goodId(w.compileIds[1]))?.owner, "alice");
   });
 
+  // The retry decides on fresh reads: the first attempt names the stored owner, and the one that finds the record gone
+  // creates it, so the deployer is the owner.
+  it("a deploy retry that finds the record gone names the deployer the owner", async () => {
+    const validated: unknown[] = [];
+    const runner = Object.assign(stubRunner(), {
+      preempts: true,
+      validate(_src: string, o?: unknown) {
+        validated.push(o);
+        return Promise.resolve({ ok: true as const });
+      },
+    });
+    const holder: { core?: unknown } = {};
+    const atWrite: { named: string | null | undefined; written: unknown }[] = [];
+    let armed = false;
+    const r = rig({
+      runner,
+      objectBinding: "implicit",
+      verbs: (v) => ({
+        ...v,
+        async put(rec, version, o) {
+          if (!armed) return v.put?.(rec, version, o) ?? false;
+          const named = lookup(holder.core, goodId(idOf(validated[1])))?.owner;
+          atWrite.push({ named, written: rec.owner });
+          // The record goes between the attempt's read and its write, so the write loses and the deploy retries.
+          if (atWrite.length === 1) await v.delete?.(rec.pattern, rec.name, version as string);
+          return v.put?.(rec, version, o) ?? false;
+        },
+      }),
+    });
+    holder.core = r.core;
+    assert.equal((await deploy(r, ROUTE, { as: "alice" })).status, 201);
+    assert.equal((await putPolicy(r, VERB, { write: ["sub:bob"] })).status, 200);
+    armed = true;
+    const res = await deploy(r, ROUTE, { as: "bob", src: "export default () => 'meow'" });
+    assert.equal(res.status, 201, "the retry creates the record");
+    assert.equal(validated.length, 2, "the retry does not validate again");
+    assert.deepEqual(
+      atWrite,
+      [
+        { named: "alice", written: "alice" },
+        { named: "bob", written: "bob" },
+      ],
+      "each attempt names the owner its write keeps",
+    );
+    assert.equal(lookup(r.core, goodId(idOf(validated[1])))?.owner, "bob");
+  });
+
   it("covers a wasm frame's invoke id", async () => {
     const w = fakeWasm();
     const r = wasmRig({ wasm: w });
-    assert.equal((await deployWasm(r, "a:w")).status, 201);
+    assert.equal((await deployWasm(r, "a:w", { query: "exec=public" })).status, 201);
     assert.equal((await r.call("POST", "/a:w", { as: "bob", body: "x" })).status, 200);
     assert.equal(w.invokes.length, 1, "the driver ran");
     const ctx = lookup(r.core, goodId(idOf(w.invokes[0]?.opts)));

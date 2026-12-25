@@ -23,6 +23,12 @@ runner's report, and the stub driver that the tests name stands in for one.
 Amendment by [ADR 0043](0043-lent-reach.md) (2026-12-15), for #634, accepted by Nathan Byrd 2026-12-15: a
 native verb is exempt from the lent-reach check too, and a native frame's records pin no owner, so a verb it composes
 below a switch reaches only the lender's own.
+Amended 2026-12-22, for [#696](https://github.com/restact/restact-js/issues/696): while `secrets` is set the name `seal`
+is the server's at every path, so `createCore` throws a `TypeError` for a native verb named `seal` rather than shadow
+it, and no verb of the name is deployed or resolved ([ADR 0030](0030-secrets-mount.md), amendment of 2026-12-22).
+Amended 2026-12-24, for [#897](https://github.com/restact/restact-js/issues/897): an uploaded verb is born owner-only, not
+`public` ([ADR 0009](0009-invocation.md), amendment of 2026-12-24). Native verbs do not change: `policy.execute` is
+still required and `read` still defaults to it (section 1 and Alternatives).
 
 References: #530, #1 (the middleware tracker), restact/restact#261 and restact/restact#280 (server-provided verbs),
 restact/restactd ADR-0052 (a reference, not an authority), restact/restactd#1545 (explicit edge kinds),
@@ -163,6 +169,8 @@ type NativeVerb = {
   verb is listed only to the callers it runs for and to its owner. The born policy's `public` (P l.1196-1199) would list
   a role-restricted native verb, with its description, call graph and owner, to anonymous callers. `write` cannot be set
   (section 9).
+  Amended 2026-12-24 (#897): the born policy is `owner`. As a default for `read` it would hide the verb from the callers
+  it runs for, so the default stays `execute`'s value.
 - `produces` or `description` fails the check the deploy applies to the parameter of the same name, or an action's
   `produces` has the essence `application/vnd.restact.ui+json`, which the deploy refuses on an action
   (verbs.ts:1103-1111, ADR 0037).
@@ -536,6 +544,8 @@ and the MCP facet carry the status, code and detail and no `Retry-After` member,
 An uncaught exception is `500` here and `422` `script-error` for a script. A script's exception is its author's failure
 and its message is the author's text. A handler's exception is the server's own failure (`internal`, P l.2108), and its
 message may hold host internals such as query text.
+
+Since 2026-12-23 a site check judges a handler's function and action output and raised errors too ([ADR 0049](0049-site-checks.md)).
 
 ### 7. Composition
 
@@ -1142,7 +1152,8 @@ and workerd run one.
   output toward admission because each has its own cap. It lost to `MAX_INPUT`, the cap a composed call's input already
   has.
 - `read` defaulting to `public`, the born policy's. A role-restricted native verb would be listed, with its description,
-  call graph and owner, to anonymous callers. It lost to `execute`'s value.
+  call graph and owner, to anonymous callers. It lost to `execute`'s value. (2026-12-24, #897: the born policy is now
+  `owner`.)
 - Handing the handler the core's principal. Its `claims` map is not frozen (core.ts:155-173), so a handler could change
   what a composed child reads. It lost to a copy.
 - `ctx.objects.query` resolving to the import's page unconverted, its values in the tagged form. A handler would parse
@@ -1588,3 +1599,8 @@ starts with test-engineer writing its tests above, failing.
 
 Then code-reviewer, then docs-keeper: amendment lines in ADRs 0009, 0010, 0021, 0023, 0026, 0027, 0029 and 0036, those
 in 0023, 0026, 0029 and 0036 as section "Consequences" words them.
+
+## Amendment, 2026-12-24: the late grandchild runs on the workerd driver
+
+For [#843](https://github.com/restact/restact-js/issues/843). ADR 0026's gate is open, so the late-grandchild test that the Tests section describes as
+skipped now runs, against the real workerd front.

@@ -202,7 +202,8 @@ Keep the request body unread. Check that header middleware preserves the core’
 [Content Security Policy](../packages/hono/README.md#mount-rule), then [check the mount](#check-the-mount).
 
 For Workers, use [the D1 setup](../packages/hono/README.md#cloudflare-workers) for
-your own verbs. For user uploads, follow the [Dynamic Workers release work](../packages/runner/README.md#untrusted-verbs-on-workerd).
+your own verbs. For user uploads, use [Dynamic Workers](../packages/runner/README.md#hosted-cloudflare) on hosted
+Cloudflare.
 
 ## Express
 
@@ -291,13 +292,14 @@ from `core.cors` as above and use it in place of `restactCors`. In Express, `pre
 `Request`, so build one from `req`, with its method, its headers and a URL made of the socket's scheme,
 `req.headers.host` and `req.originalUrl`; do not take the host from `req.host` or an `X-Forwarded-*` field. Build
 it only for `OPTIONS`, and call `next()` if `new Request` throws, as it does on a malformed `Host`. Write the answer
-to `res`, and set the other fields on `res` before `next()`. For example, a browser MCP client sends
-`MCP-Protocol-Version`, which is not in the lists. Add it to the preflight answer:
+to `res`, and set the other fields on `res` before `next()`. For example, a request field that your verbs read
+through [`httpVerbs.requestHeaders`](../packages/core/README.md#cross-origin-scripts), such as `X-Client-Version`, is
+not in the lists. Add it to the preflight answer:
 
 ```ts
 early.headers.set(
   "Access-Control-Allow-Headers",
-  [...core.cors.allowHeaders, "MCP-Protocol-Version"].join(", "),
+  [...core.cors.allowHeaders, "X-Client-Version"].join(", "),
 );
 ```
 
@@ -442,7 +444,7 @@ since that app could launch a process with broader permissions. See
 
 ```sh
 deno run --allow-net=127.0.0.1 --allow-read=../../../packages/runner \
-  --allow-env=JCO_DEBUG --allow-run="$(deno eval 'console.log(Deno.execPath())')" deno.ts
+  --allow-run="$(deno eval 'console.log(Deno.execPath())')" deno.ts
 ```
 
 ### Bun

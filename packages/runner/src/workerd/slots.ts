@@ -16,7 +16,11 @@ export function checkSlots(v: unknown): SlotCounts {
   if (v === undefined) return { ...DEFAULT_SLOTS };
   if (typeof v !== "object" || v === null || Array.isArray(v))
     throw new TypeError("createWorkerdDriver: slots must be { identified?, anonymous? }");
-  const { identified, anonymous } = v as Record<string, unknown>;
+  const { identified, anonymous } = readOptions(
+    v as Record<string, unknown>,
+    "identified",
+    "anonymous",
+  );
   for (const [name, n] of [
     ["identified", identified],
     ["anonymous", anonymous],
@@ -57,11 +61,18 @@ const TENANT = /^[0-9a-f]{16,64}$/;
 /** Ruling 32's id rule; a bad one is the caller's bug, never "nothing ran". */
 export const isId = (v: unknown): v is string => typeof v === "string" && PRINTABLE.test(v);
 
-/** The tree, undefined when none was given, or null when it is malformed. Read once: a getter cannot change it. */
+/** The tree, undefined when none was given, or null when it is malformed. Read once: a getter cannot change it. The
+ * result has no prototype, so a later plain read of an absent tenant or nested never finds an inherited one. */
 export function parseTree(v: unknown): Tree | undefined | null {
   if (v === undefined) return undefined;
   if (typeof v !== "object" || v === null || Array.isArray(v)) return null;
-  const { token, tenant, nested } = v as Record<string, unknown>;
+  // Own properties only: an inherited token is no token, an inherited tenant or nested is absent. An own getter is
+  // the caller's own value and is read, once.
+  const read = (k: keyof Tree): unknown =>
+    Object.hasOwn(v, k) ? (v as Record<string, unknown>)[k] : undefined;
+  const token = read("token");
+  const tenant = read("tenant");
+  const nested = read("nested");
   if (!isId(token)) return null;
   if (nested !== undefined && typeof nested !== "boolean") return null;
   if (
@@ -69,11 +80,24 @@ export function parseTree(v: unknown): Tree | undefined | null {
     (typeof tenant !== "string" || !(tenant === ANON || TENANT.test(tenant)))
   )
     return null;
-  return {
+  return Object.assign(Object.create(null) as Tree, {
     token,
     ...(tenant === undefined ? {} : { tenant }),
     ...(nested === undefined ? {} : { nested }),
-  };
+  });
+}
+
+/** The named options of an options object, each read once into an object that inherits nothing. An option may sit on the
+ * object or on its class, as a getter too, but never on Object.prototype. */
+export function readOptions<T extends object, K extends keyof T>(o: T, ...names: K[]): Pick<T, K> {
+  const out = Object.create(null) as Pick<T, K>;
+  for (const name of names) {
+    let at: object | null = o;
+    while (at !== null && at !== Object.prototype && !Object.hasOwn(at, name))
+      at = Object.getPrototypeOf(at);
+    if (at !== null && at !== Object.prototype) out[name] = o[name];
+  }
+  return out;
 }
 
 const MIN_KEY_BYTES = 32;

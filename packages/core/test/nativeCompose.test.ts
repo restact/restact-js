@@ -3,7 +3,13 @@
 // end of the test.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { type CRig, calls as callsQ, prog, act as upAct } from "./compose.helpers.ts";
+import {
+  type CRig,
+  calls as callsQ,
+  prog,
+  act as upAct,
+  actPublic as upActPublic,
+} from "./compose.helpers.ts";
 import { until as untilBase } from "./deadline.helpers.ts";
 import { outOk } from "./helpers.ts";
 import {
@@ -703,7 +709,7 @@ describe("a native verb composes a script that throws (ADR 0045)", () => {
         [["up:v", "action"]],
       ),
     ]);
-    await upAct(r, "up:v", [["err", "script-error", thrown(), false]]);
+    await upActPublic(r, "up:v", [["err", "script-error", thrown(), false]]);
     await assertWithheld(await post(r, "p:v", { as: "bob" }));
     await assertAdmitted(await post(r, "p:v"), "up:v");
     assert.deepEqual(seen, [

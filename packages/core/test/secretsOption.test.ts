@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { CoreOptions } from "../src/index.ts";
 import { rig, seed } from "./dataPlane.helpers.ts";
-import { DISCOVERY, makeCore } from "./helpers.ts";
+import { assertProblem, DISCOVERY, makeCore } from "./helpers.ts";
 import {
   backendOf,
   MOUNTS,
@@ -11,6 +11,8 @@ import {
   OWNER_ONLY,
   PUT,
   REF,
+  SEAL,
+  sealed,
   send,
   VALUE,
 } from "./secrets.helpers.ts";
@@ -62,9 +64,10 @@ describe("discovery (section 8)", () => {
     assert.ok(!(await features(rig())).list.includes(TOKEN));
   });
 
-  it("does not advertise the mount patterns", async () => {
+  // The patterns are advertised through the seal entries, to a caller who could call one (seal.test.ts).
+  it("shows an anonymous caller no mount pattern", async () => {
     const { text } = await features(mounted());
-    assert.ok(!text.includes("vault/"), "a client knows its own path convention");
+    assert.ok(!text.includes("vault/"));
   });
 });
 
@@ -73,6 +76,8 @@ describe("mount matching (section 1)", () => {
     (await r.inner.getObject(path))?.members;
   const ordinary = async (r: ReturnType<typeof mounted>, path: string) => {
     const calls = r.b.ops.length;
+    // Off the mount there is no seal, and a PUT of value is ordinary data.
+    await assertProblem(await SEAL(r, "alice", { value: VALUE }, path), 404, "not-found");
     const res = await PUT(r, "alice", { value: VALUE }, path);
     assert.equal(res.status, 201, path);
     assert.deepEqual(
@@ -91,7 +96,7 @@ describe("mount matching (section 1)", () => {
 
   it("a path with exactly the pattern's depth, matching its concrete segments, is a mount path", async () => {
     const r = mounted();
-    assert.equal((await PUT(r, "alice", { value: VALUE }, "/vault/anything")).status, 201);
+    await sealed(r, "alice", VALUE, "/vault/anything");
     assert.equal(r.b.ops.filter((o) => o.op === "put").length, 1);
     assert.ok(
       !JSON.stringify(await stored(r, "/vault/anything")).includes(VALUE),
@@ -108,7 +113,7 @@ describe("mount matching (section 1)", () => {
 
   it("a {id} segment matches any one segment, wherever it sits", async () => {
     const r = mounted({ mounts: ["orgs/{id}/keys/{id}"] });
-    assert.equal((await PUT(r, "alice", { value: VALUE }, "/orgs/o1/keys/k1")).status, 201);
+    await sealed(r, "alice", VALUE, "/orgs/o1/keys/k1");
     assert.equal(r.b.ops.filter((o) => o.op === "put").length, 1);
     await ordinary(r, "/orgs/o1/keys"); // an ancestor of the mount path
     await ordinary(r, "/orgs/o1/keys/k1/x"); // a descendant
@@ -116,8 +121,7 @@ describe("mount matching (section 1)", () => {
 
   it("every configured pattern is a mount", async () => {
     const r = mounted({ mounts: ["vault/{id}", "tokens/{id}"] });
-    for (const p of ["/vault/a", "/tokens/b"])
-      assert.equal((await PUT(r, "alice", { value: VALUE }, p)).status, 201);
+    for (const p of ["/vault/a", "/tokens/b"]) await sealed(r, "alice", VALUE, p);
     assert.equal(r.b.ops.filter((o) => o.op === "put").length, 2);
   });
 

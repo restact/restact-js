@@ -1,12 +1,28 @@
 // The thread executor (ADR 0023 section 10): one worker thread, a message channel for bridge replies and a shared flag
 // the worker blocks on. The scheduler sees the Executor seam only. A worker is given no ambient authority here.
-import { MessageChannel, type MessagePort as NodePort, Worker } from "node:worker_threads";
+import { totalmem } from "node:os";
+import {
+  MessageChannel,
+  type MessagePort as NodePort,
+  type ResourceLimits,
+  Worker,
+} from "node:worker_threads";
 import type { Executor, ExecutorExit, ExecutorFactory, WorkerJob } from "../scheduler.ts";
 import { REPLY, STOP } from "./flag.ts";
 import { codeExt, here } from "./located.ts";
 
 // Resolved at start, not at load: a bundled host must reach createPool's named refusal, not fail on import.
 const workerUrl = () => new URL(`./worker${codeExt()}`, here());
+
+// Every call builds a fresh instance and leaves about 550 KB of short-lived objects, and V8 lets a worker's young
+// generation grow on them up to its limit, by default 48 to 192 MB on a host with 4 GB or more. V8 rounds the 16 up to
+// 24 MB. At 1 GiB or less V8's default can be lower than that, so it stays: the option would raise it (ADR 0003).
+function youngGenerationLimit(): ResourceLimits {
+  const total = totalmem();
+  const constrained = process.constrainedMemory(); // 0 or a huge number when there is no limit
+  const memory = constrained > 0 ? Math.min(constrained, total) : total;
+  return memory > 1024 ** 3 ? { maxYoungGenerationSizeMb: 16 } : {};
+}
 
 // Internal test seams, owned by the pool (see __crashFirstWorker and the others there). Each one can only make a worker or
 // a start fail or an end late, never widen what a guest or an import can do.
@@ -53,6 +69,7 @@ export function createThreadFactory(cfg: ThreadConfig): ExecutorFactory {
             maxTicks: cfg.maxTicks,
           },
           transferList: [ch.port2],
+          resourceLimits: youngGenerationLimit(),
         });
       } catch (e) {
         ch.port1.close();

@@ -7,7 +7,7 @@ import type { ObjectStore } from "../src/index.ts";
 import { type CallInit, type Rig, rig } from "./dataPlane.helpers.ts";
 import { putCode, putPolicy } from "./deploy.helpers.ts";
 import { outErr, outOk } from "./helpers.ts";
-import { put, who } from "./invoke.helpers.ts";
+import { put, putPublic, who } from "./invoke.helpers.ts";
 import { spyPuts } from "./wasm.helpers.ts";
 
 const SECRET = "SECRET-7f3a";
@@ -17,7 +17,7 @@ const MEMBER = { message: MESSAGE, source: { name: "a:v" }, line: 3, column: 10 
 
 async function world(o: Parameters<typeof rig>[0] = {}, route = "a:v", message = MESSAGE) {
   const r = rig(o);
-  await put(r, route);
+  await putPublic(r, route);
   r.stub.handler = () => outErr("script-error", message);
   return r;
 }

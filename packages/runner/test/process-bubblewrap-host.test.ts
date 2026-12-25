@@ -27,7 +27,7 @@
 //        the fake child has stdout and stderr undefined (EMFILE), or never exits. The kill grace defaults to 1 s
 //        after the timeout kill; tests pass 20 ms, and an implementation that ignores opts is still under 3 s.
 //      realProbeIo: ProbeIo  = makeProbeIo(node:child_process spawn), exported for tests.
-//      readBwrapBinary(io?: { path: string; stat(p): { isFile(): boolean }; access(p, mode: number): void })
+//      readBwrapBinary(io?: { path: string; stat(p): { isFile(): boolean; mode: number }; access(p, mode: number): void })
 //        the defaults are BWRAP, statSync and accessSync; a throw carries .code; the unreadable reading's path
 //        is io.path.
 //      readHostUserns reads /usr/lib/os-release only when /etc/os-release is absent (ENOENT).
@@ -59,15 +59,19 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { test } from "node:test";
+import { type TestContext, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { bwrapArgv, type SystemLayout } from "../src/process/bubblewrap.ts";
+import { checkProcessOptions } from "../src/process/options.ts";
 import type { Reading, StaticInput, StaticReadings } from "../src/process/preconditions.ts";
 import { evaluateStatic } from "../src/process/preconditions.ts";
 import type { Status } from "../src/process/procfs.ts";
 import type { Refusal } from "../src/process/refusals.ts";
-import { refuse } from "../src/process/refusals.ts";
+import { ProcessPoolRefusedError, refuse } from "../src/process/refusals.ts";
+import { loadLaunchers, loadProof } from "./process-bwrap-helpers.ts";
+import { hostFacts, LINUX } from "./process-proof-helpers.ts";
+import { stubSpawn } from "./process-uid-proof-helpers.ts";
 
 // Loaded in each test: a missing module fails the tests that need it, and the pure tests of the evaluator still run.
 const loadHost = () => import("../src/node/process/bubblewrap.ts");
@@ -238,6 +242,131 @@ test("6b.H02 without a preset, a host at pid 1 and a low MemAvailable give what 
   ]);
   // An explicit undefined is no preset.
   assert.deepEqual(evaluateStatic(pid1(), { ...INPUT, preset: undefined } as StaticInput), []);
+});
+
+// ---- a set-uid bubblewrap (8.S01, 8.S02; ruling of 2026-12-15 on issue 502) ----------------------------------------
+
+test("8.S01 a set-uid reading is exactly bwrap-setuid, contained or not, and needs no option probe", async () => {
+  const { readBwrapBinary } = await loadHost();
+  // The reading comes from the reader over an injected stat, so this test does not fix how the mode travels in it.
+  const setUid = { isFile: () => true, mode: 0o104755 };
+  const binary = readBwrapBinary({ path: BWRAP_BIN, stat: () => setUid, access: () => {} });
+  assert.equal(binary.k === "ok" ? String(binary.v) : binary.k, "set-uid");
+  // reach "skip" is what `uncontained: true` with the preset gives. No probe is passed: a set-uid program is never run.
+  for (const reach of ["test", "skip"] as const) {
+    const input = { ...INPUT, reach, preset: { binary, layout: GOOD } } as StaticInput;
+    assert.deepEqual(
+      evaluateStatic(host(), input),
+      [{ code: "bwrap-setuid", values: { path: BWRAP_BIN, mode: "4755" } }],
+      reach,
+    );
+  }
+});
+
+// The evaluator alone cannot show this: prove must not run the file to learn its options. Both seams are injected, and the
+// launcher's program is a path that does not exist, so a prove that ignores them still starts nothing.
+const proveWithBinary = async (mode: number, reach: "test" | "skip") => {
+  const { readBwrapBinary } = await loadHost();
+  const { prove } = await loadProof();
+  const { launcherFor } = await loadLaunchers();
+  const host_ = await hostFacts();
+  const real = launcherFor(checkProcessOptions({}), host_, GOOD);
+  const launcher = { ...real, prefix: ["/nonexistent/restact-bwrap", ...real.prefix.slice(1)] };
+  const reads = { statics: 0, binary: 0 };
+  const probes: (readonly string[])[] = [];
+  const io = {
+    readStatic: () => {
+      reads.statics++;
+      return host();
+    },
+    readBwrapBinary: () => {
+      reads.binary++;
+      const st = { isFile: () => true, mode };
+      return readBwrapBinary({ path: BWRAP_BIN, stat: () => st, access: () => {} });
+    },
+    // A refusal ends the proof at its statics, so the control starts no canary either.
+    probeBubblewrap: async (prefix: readonly string[]): Promise<Refusal> => {
+      probes.push(prefix);
+      return { code: "bwrap-options", values: { status: "exit 1", version: "bubblewrap 0.6.1" } };
+    },
+  };
+  const stub = stubSpawn({ log: [] });
+  let err: unknown;
+  try {
+    await prove({
+      memoryLimitBytes: INPUT.memoryLimitBytes,
+      maxProcesses: INPUT.maxProcesses,
+      taskLimit: 32,
+      maxQueuedBytes: INPUT.maxQueuedBytes,
+      size: 2,
+      reach,
+      launcher,
+      io,
+    });
+  } catch (e) {
+    err = e;
+  } finally {
+    stub.restore();
+  }
+  assert.ok(err instanceof ProcessPoolRefusedError, "prove rejects: " + String(err));
+  return { refusals: err.refusals, reads, probes, spawns: stub.calls, launcher };
+};
+
+for (const reach of ["test", "skip"] as const) {
+  test(`8.S04 prove, reach ${reach}: a set-uid bwrap is never probed or spawned, and is exactly bwrap-setuid`, {
+    skip: LINUX,
+    timeout: 20_000,
+  }, async () => {
+    const d = await proveWithBinary(0o104755, reach);
+    assert.deepEqual(d.probes, [], "a set-uid program is never run");
+    assert.deepEqual(d.spawns, [], "no spawn");
+    assert.deepEqual(d.refusals, [
+      { code: "bwrap-setuid", values: { path: BWRAP_BIN, mode: "4755" } },
+    ]);
+    assert.deepEqual(d.reads, { statics: 1, binary: 1 }, "the injected readers were used");
+  });
+}
+
+test("8.S05 prove, control: an executable bwrap is probed once with the launcher's prefix", {
+  skip: LINUX,
+  timeout: 20_000,
+}, async () => {
+  const d = await proveWithBinary(0o100755, "test");
+  assert.deepEqual(d.reads, { statics: 1, binary: 1 }, "the injected readers were used");
+  assert.deepEqual(d.probes, [d.launcher.prefix]);
+  assert.deepEqual(codes(d.refusals), ["bwrap-options"]);
+  assert.deepEqual(d.spawns, [], "no spawn");
+});
+
+// Nothing here is ever started: each scratch file is plain text owned by this user, and only its mode is read.
+test("8.S02 B0 a mode with the set-uid bit reads set-uid, through a link too and before the execute bit", async () => {
+  const { readBwrapBinary } = await loadHost();
+  const dir = mkdtempSync(join(tmpdir(), "restact-setuid-"));
+  const real = { stat: statSync, access: accessSync };
+  const made = (name: string, mode: number): string => {
+    const path = join(dir, name);
+    writeFileSync(path, "plain text\n");
+    chmodSync(path, mode);
+    assert.equal(statSync(path).mode & 0o7777, mode, "the file system kept the mode of " + name);
+    return path;
+  };
+  const read = (path: string) => {
+    const r = readBwrapBinary({ path, ...real });
+    return r.k === "ok" ? String(r.v) : r.k;
+  };
+  try {
+    const suid = made("suid", 0o4755);
+    const link = join(dir, "link");
+    symlinkSync(suid, link);
+    assert.equal(read(suid), "set-uid");
+    assert.equal(read(link), "set-uid");
+    assert.equal(read(made("suid-not-executable", 0o4644)), "set-uid");
+    // Controls: only the set-uid bit is refused.
+    assert.equal(read(made("plain", 0o755)), "executable");
+    assert.equal(read(made("sgid", 0o2755)), "executable");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // ---- readSystemLayout (6b.H03, 6b.H04) ----------------------------------------------------------------------------
@@ -741,7 +870,7 @@ test("6b.H10 a version line is cut at 64 characters after its control characters
   assert.deepEqual(await probeBubblewrap(PREFIX, io), { ok: true, version: want });
 });
 
-// ---- the default io over a fake spawn (6b.H12, 6b.H13) -------------------------------------------------------------
+// ---- the default io over a fake spawn (6b.H12 to 6b.H15) -----------------------------------------------------------
 
 type SpawnFn = (file: string, args: readonly string[], options: unknown) => unknown;
 // A child as spawn returns it: an emitter, its streams, kill and unref. With streams false the child is the one Node
@@ -865,8 +994,319 @@ test("6b.H15 a timeout kill that fails with EPERM leaves the run to the grace ti
   assert.ok(child.unrefs >= 1, "the child is unref'd");
 });
 
+// ---- the default io's settling after 'exit' (6b.H16 to 6b.H22) ----------------------------------------------------
+// One SIGCHLD can reap several children, so 'exit' may come before the output is read. Timers are mocked; setImmediate
+// is real and moves the fake pipes.
+
+const VERSION_LINE = "bubblewrap 0.13.1\n";
+const turn = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+// 'exit', then the output two turns later. A destroyed stream takes no write, as a closed pipe read end takes none.
+const exitThenOutput = async (
+  child: FakeChild,
+  status: number | null,
+  signal: string | null,
+  text: string,
+): Promise<void> => {
+  child.emit("exit", status, signal);
+  await turn();
+  await turn();
+  if (!child.stdout?.destroyed) child.stdout?.write(text);
+  await turn();
+};
+const watch = <T>(p: Promise<T>): { value: T | undefined } => {
+  const seen: { value: T | undefined } = { value: undefined };
+  void p.then((v) => {
+    seen.value = v;
+  });
+  return seen;
+};
+
+test("6b.H16 B1 output read after 'exit' is kept, and the run settles on 'close'", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { makeProbeIo, probeBubblewrap } = await loadHost();
+  const child = new FakeChild(true);
+  let spawns = 0;
+  const spawnFn: SpawnFn = () => {
+    spawns++;
+    return child;
+  };
+  const seen = watch(probeBubblewrap(PREFIX, makeProbeIo(spawnFn as never)));
+  await exitThenOutput(child, 0, null, VERSION_LINE);
+  if (!child.stdout?.destroyed) child.stdout?.end();
+  if (!child.stderr?.destroyed) child.stderr?.end();
+  await turn();
+  child.emit("close", 0, null);
+  await turn();
+  assert.equal(spawns, 1, "the fake spawn was the one used");
+  assert.deepEqual(seen.value, { ok: true, version: "bubblewrap 0.13.1" });
+});
+
+test("6b.H17 B1 with no 'close' the run settles 200 ms after 'exit', keeping the status and the output", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { makeProbeIo } = await loadHost();
+  for (const [status, signal, maxBytes] of [
+    [0, null, 4096],
+    [1, null, 4096],
+    [null, "SIGTERM", 4096],
+    [0, null, 10],
+  ] as const) {
+    const name = JSON.stringify({ status, signal, maxBytes });
+    const child = new FakeChild(true);
+    const io = makeProbeIo((() => child) as never);
+    const seen = watch(io.run([BWRAP_BIN, "--version"], { ...LIMITS, maxBytes }));
+    await exitThenOutput(child, status, signal, VERSION_LINE);
+    t.mock.timers.tick(199);
+    await turn();
+    assert.equal(seen.value, undefined, "settled before 200 ms " + name);
+    t.mock.timers.tick(1);
+    await turn();
+    assert.deepEqual(
+      seen.value,
+      { status, signal, timedOut: false, stdout: VERSION_LINE.slice(0, maxBytes), stderr: "" },
+      name,
+    );
+    assert.equal(child.stdout?.destroyed, true, "stdout destroyed " + name);
+    assert.equal(child.stderr?.destroyed, true, "stderr destroyed " + name);
+    t.mock.timers.tick(60_000);
+    assert.deepEqual(child.signals, [], "no timer is left to kill " + name);
+  }
+});
+
+test("6b.H18 B1 a child that exited before the deadline is not timed out or killed while its pipes drain", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { makeProbeIo } = await loadHost();
+  const child = new FakeChild(true);
+  const io = makeProbeIo((() => child) as never);
+  const seen = watch(io.run([BWRAP_BIN, "--version"], LIMITS));
+  t.mock.timers.tick(LIMITS.timeoutMs - 10);
+  child.emit("exit", 0, null);
+  await turn();
+  t.mock.timers.tick(1000);
+  await turn();
+  assert.equal(seen.value?.timedOut, false);
+  assert.equal(seen.value?.status, 0);
+  assert.deepEqual(child.signals, []);
+});
+
+test("6b.H19 B1 an exit after the timeout kill keeps its signal, and the kill grace still bounds the run", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { makeProbeIo } = await loadHost();
+  const child = new FakeChild(true);
+  const io = makeProbeIo((() => child) as never, { killGraceMs: 50 });
+  const seen = watch(io.run([BWRAP_BIN, "--version"], LIMITS));
+  t.mock.timers.tick(LIMITS.timeoutMs);
+  await turn();
+  assert.deepEqual(child.signals, ["SIGKILL"], "the timeout kill fired");
+  child.emit("exit", null, "SIGKILL");
+  await turn();
+  t.mock.timers.tick(50);
+  await turn();
+  assert.deepEqual(seen.value, {
+    status: null,
+    signal: "SIGKILL",
+    timedOut: true,
+    stdout: "",
+    stderr: "",
+  });
+});
+
+test("6b.H21 B1 output ready when the drain ends late is kept", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { makeProbeIo } = await loadHost();
+  const child = new FakeChild(true);
+  const io = makeProbeIo((() => child) as never);
+  const seen = watch(io.run([BWRAP_BIN, "--version"], LIMITS));
+  await turn();
+  // An event loop held past the drain: the timer is due before the ready output is read.
+  child.emit("exit", 0, null);
+  t.mock.timers.tick(200);
+  if (!child.stdout?.destroyed) child.stdout?.write(VERSION_LINE);
+  await turn();
+  await turn();
+  assert.deepEqual(seen.value, {
+    status: 0,
+    signal: null,
+    timedOut: false,
+    stdout: VERSION_LINE,
+    stderr: "",
+  });
+});
+
+// Records every global timer from here on: `left` lists the delays of those neither fired nor cleared.
+const recordTimers = (t: TestContext) => {
+  const set = globalThis.setTimeout;
+  const clear = globalThis.clearTimeout;
+  const live = new Map<unknown, number>();
+  let made = 0;
+  globalThis.setTimeout = ((fn: () => void, ms: number) => {
+    made++;
+    const handle: unknown = set(() => {
+      live.delete(handle);
+      fn();
+    }, ms);
+    live.set(handle, ms);
+    return handle;
+  }) as never;
+  globalThis.clearTimeout = ((handle: never) => {
+    live.delete(handle);
+    clear(handle);
+  }) as never;
+  t.after(() => {
+    globalThis.setTimeout = set;
+    globalThis.clearTimeout = clear;
+  });
+  return { made: () => made, left: () => [...live.values()] };
+};
+
+for (const [name, killed, end] of [
+  ["'close' within the drain", false, "close"],
+  ["'close' after the deadline's kill", true, "close"],
+  ["the drain after the deadline's kill", true, "drain"],
+  ["the kill grace, with 'exit' arriving later", true, "grace"],
+] as const) {
+  test("6b.H22 B1 no timer is left after a run settled by " + name, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const timers = recordTimers(t);
+    const { makeProbeIo } = await loadHost();
+    const child = new FakeChild(true);
+    // The grace outlasts the drain, so it is still pending when 'close' or the drain settles.
+    const io = makeProbeIo((() => child) as never, { killGraceMs: 1000 });
+    const seen = watch(io.run([BWRAP_BIN, "--version"], LIMITS));
+    if (killed) {
+      t.mock.timers.tick(LIMITS.timeoutMs);
+      await turn();
+      assert.deepEqual(child.signals, ["SIGKILL"], "the timeout kill fired");
+    }
+    if (end === "grace") {
+      t.mock.timers.tick(1000);
+      await turn();
+      assert.notEqual(seen.value, undefined, "the grace settled the run");
+    }
+    child.emit("exit", killed ? null : 0, killed ? "SIGKILL" : null);
+    if (end === "close") child.emit("close", null, null);
+    if (end === "drain") t.mock.timers.tick(200);
+    await turn();
+    await turn();
+    assert.equal(seen.value?.timedOut, killed, "the run settled");
+    assert.ok(timers.made() >= 1, "the recorded setTimeout was the one used");
+    assert.deepEqual(timers.left(), [], "delays of the timers still pending");
+  });
+}
+
+test("6b.H23 B1 an 'exit' delivered in the turn after the deadline timer is the run's end, with no kill", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { makeProbeIo } = await loadHost();
+  const child = new FakeChild(true);
+  const io = makeProbeIo((() => child) as never);
+  const seen = watch(io.run([BWRAP_BIN, "--version"], LIMITS));
+  // An event loop held past the deadline: the timer is due before the pending 'exit' is delivered.
+  t.mock.timers.tick(LIMITS.timeoutMs);
+  child.emit("exit", 0, null);
+  child.stdout?.write(VERSION_LINE);
+  await turn();
+  t.mock.timers.tick(200);
+  await turn();
+  assert.deepEqual(seen.value, {
+    status: 0,
+    signal: null,
+    timedOut: false,
+    stdout: VERSION_LINE,
+    stderr: "",
+  });
+  t.mock.timers.tick(60_000);
+  await turn();
+  assert.deepEqual(child.signals, []);
+});
+
+test("6b.H24 B1 a child still running a turn after the deadline is killed, and settled one grace later", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { makeProbeIo } = await loadHost();
+  const child = new FakeChild(true);
+  const io = makeProbeIo((() => child) as never, { killGraceMs: 50 });
+  const seen = watch(io.run([BWRAP_BIN, "--version"], LIMITS));
+  t.mock.timers.tick(LIMITS.timeoutMs - 1);
+  await turn();
+  assert.deepEqual(child.signals, [], "no kill before the deadline");
+  t.mock.timers.tick(1);
+  await turn();
+  assert.deepEqual(child.signals, ["SIGKILL"]);
+  t.mock.timers.tick(49);
+  await turn();
+  assert.deepEqual({ ...seen }, { value: undefined }, "the grace has not ended");
+  t.mock.timers.tick(1);
+  await turn();
+  assert.equal(seen.value?.timedOut, true);
+});
+
+for (const [name, exited] of [
+  ["while the child runs", false],
+  ["after 'exit'", true],
+] as const) {
+  test("6b.H25 B1 a stream error " + name + " rejects the run and ends the child", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const timers = recordTimers(t);
+    const { makeProbeIo } = await loadHost();
+    for (const which of ["stdout", "stderr"] as const) {
+      const child = new FakeChild(true);
+      // The refused kill's own 'error' must not replace the stream's as the reason.
+      child.kill = (signal: string): boolean => {
+        child.signals.push(signal);
+        child.emit("error", errno("EPERM"));
+        return false;
+      };
+      const io = makeProbeIo((() => child) as never);
+      const run = io.run([BWRAP_BIN, "--version"], LIMITS);
+      const rejected = assert.rejects(run, (e) => (e as { code?: string }).code === "EIO", which);
+      if (exited) child.emit("exit", 0, null);
+      // With no listener this emit throws here; a real stream's would be an uncaught exception.
+      child[which]?.emit("error", errno("EIO"));
+      await rejected;
+      if (!exited) {
+        assert.deepEqual(child.signals, ["SIGKILL"], which);
+        assert.equal(child.unrefs, 1, "the child cannot hold the host open");
+      }
+      child[which]?.emit("error", errno("EIO"));
+      assert.deepEqual(timers.left(), [], "delays of the timers still pending");
+    }
+  });
+}
+
+test("6b.H27 B1 a stream error in the turn after the deadline timer ends the run once, with no timer left", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const timers = recordTimers(t);
+  const { makeProbeIo } = await loadHost();
+  const child = new FakeChild(true);
+  const io = makeProbeIo((() => child) as never);
+  const rejected = assert.rejects(
+    io.run([BWRAP_BIN, "--version"], LIMITS),
+    (e) => (e as { code?: string }).code === "EIO",
+  );
+  t.mock.timers.tick(LIMITS.timeoutMs);
+  child.stdout?.emit("error", errno("EIO"));
+  await turn();
+  await rejected;
+  assert.deepEqual(child.signals, ["SIGKILL"], "one kill");
+  assert.deepEqual(timers.left(), [], "delays of the timers still pending");
+});
+
+test("6b.H26 B1 a stream error after the deadline's kill leaves the run timed out", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { makeProbeIo } = await loadHost();
+  const child = new FakeChild(true);
+  const io = makeProbeIo((() => child) as never);
+  const seen = watch(io.run([BWRAP_BIN, "--version"], LIMITS));
+  t.mock.timers.tick(LIMITS.timeoutMs);
+  await turn();
+  child.stdout?.emit("error", errno("EIO"));
+  child.emit("exit", null, "SIGKILL");
+  child.emit("close", null, "SIGKILL");
+  await turn();
+  assert.equal(seen.value?.timedOut, true);
+  assert.equal(seen.value?.signal, "SIGKILL");
+});
+
 // ---- the default io over real children (6b.S1) --------------------------------------------------------------------
-// Each test starts exactly one /bin/sh: 6 in all (a: 2, b, c, d, e). (b), (c) and (d) each leave one "sleep 20": (b) and
+// Each test starts exactly one /bin/sh: 7 in all (a: 2, b, c, d, e, f). (b), (c) and (d) each leave one "sleep 20": (b) and
 // (c) exec it, so the probe's own timeout kill ends it; (d) backgrounds it, so the test kills it. Each records the
 // sleeper's pid in a file and kills it in a finally. No test starts more than that, and each has a 15 s timeout.
 const SH = "/bin/sh";
@@ -891,6 +1331,26 @@ const killSleeper = (pid: number | undefined): void => {
     // gone already
   }
 };
+test("6b.S1f B1 a child that exits 0 while the event loop is held past the deadline is not timed out", {
+  timeout: 15_000,
+}, async () => {
+  const { realProbeIo } = await loadHost();
+  const run = realProbeIo.run([SH, "-c", "echo up"], {
+    env: SH_ENV,
+    timeoutMs: 50,
+    maxBytes: 4096,
+  });
+  // Long enough for the shell to end on a busy machine.
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);
+  assert.deepEqual(await run, {
+    status: 0,
+    signal: null,
+    timedOut: false,
+    stdout: "up\n",
+    stderr: "",
+  });
+});
+
 const pipes = (): number => process.getActiveResourcesInfo().filter((n) => n === "PipeWrap").length;
 
 for (const [name, redirect] of [
@@ -963,7 +1423,7 @@ test("6b.S1c B1 the same holds when the child closes its stdout and stderr first
   }
 });
 
-test("6b.S1d B1 a grandchild that holds the pipes does not delay the result, and no pipe handle stays open", {
+test("6b.S1d B1 a grandchild that holds the pipes does not hold the run open, and no pipe handle stays open", {
   timeout: 15_000,
 }, async () => {
   const { realProbeIo } = await loadHost();
@@ -1041,9 +1501,11 @@ test("6b.S2 B0 readBwrapBinary reads a missing path, a directory, a plain file, 
 
 test("6b.S2 B0 readBwrapBinary() on this host equals this test's own stat and access of /usr/bin/bwrap", async () => {
   const { readBwrapBinary } = await loadHost();
-  let want: Reading<"executable" | "not-regular" | "not-executable">;
+  let want: ReturnType<typeof readBwrapBinary>;
   try {
-    if (!statSync(BWRAP_BIN).isFile()) want = ok("not-regular");
+    const st = statSync(BWRAP_BIN);
+    if (!st.isFile()) want = ok("not-regular");
+    else if ((st.mode & 0o4000) !== 0) want = { k: "ok", v: "set-uid", mode: st.mode & 0o7777 };
     else {
       try {
         accessSync(BWRAP_BIN, 1);
@@ -1061,7 +1523,7 @@ test("6b.S2 B0 readBwrapBinary() on this host equals this test's own stat and ac
 
 test("6b.S2 B0 a stat that fails other than ENOENT is unreadable with its errno, and an access EACCES is not-executable", async () => {
   const { readBwrapBinary } = await loadHost();
-  const file = { isFile: () => true };
+  const file = { isFile: () => true, mode: 0o100755 };
   const path = "/opt/restact-test/bwrap";
   assert.deepEqual(
     readBwrapBinary({

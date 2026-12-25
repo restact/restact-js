@@ -12,6 +12,7 @@ import {
   STATUS_FD,
 } from "../../process/bubblewrap.ts";
 import { createProofChannel, type FromCanary, type ProofChannel } from "../../process/channel.ts";
+import { EXTRA_FD } from "../../process/proof.ts";
 import {
   childArgv,
   type Precompile,
@@ -45,8 +46,9 @@ export type Spawned = Readonly<{
   onStdout(fn: (chunk: Uint8Array) => void): void; // chunks as they arrive, never joined
   stderrHead(): string; // the first 4,096 bytes, raw
   onStderr(fn: (chunk: Uint8Array) => void): void; // every chunk, as it arrives, kept in the head or not
-  // Destroys stdin, stdout and stderr: a descendant that holds the pipes after the exit cannot keep the host reading
-  // them. The exit path takes the exit and the stderr head first; the loss path calls it without. Idempotent.
+  // Destroys stdin, stdout, stderr and a preset's status stream: a descendant that holds the pipes after the exit cannot
+  // keep the host reading them, and a lost child leaves no descriptor open here. The exit path takes the exit and the
+  // stderr head first; the loss path calls it without. Idempotent.
   release(): void;
   stderrBytes(): number; // every stderr byte seen, kept or not
   exited: Promise<Exit>;
@@ -152,15 +154,17 @@ export function spawnChild(s: SpawnSpec, clock: Clock = REAL_CLOCK): Spawned {
   if (file === undefined) throw new Error("restact: internal error: an empty spawn argv");
 
   const preset = s.launcher.preset?.k === "bubblewrap";
-  // Descriptor 3 is read-only on /dev/null; the host's copy closes once the child has its own.
+  // The proof's extra descriptor is read-only on /dev/null; the host's copy closes once the child has its own.
   const extra = s.extraDescriptor ? openSync("/dev/null", "r") : undefined;
-  // A preset's status stream is descriptor 4. Descriptor 3 is the proof's /dev/null when it is wanted and is left closed
-  // otherwise ("ignore"); the limit shell lists every descriptor it inherits and the child closes them before its first byte.
+  // A preset's status stream is descriptor 4. "ignore" above 2 leaves a number closed. The limit shell lists every
+  // descriptor it inherits and the child closes them before its first byte.
   const stdio: (number | "pipe" | "ignore")[] = ["pipe", "pipe", "pipe"];
-  if (preset) {
-    stdio[3] = extra ?? "ignore";
-    stdio[STATUS_FD] = "pipe";
-  } else if (extra !== undefined) stdio.push(extra);
+  if (preset) stdio.push("ignore", "pipe");
+  if (extra !== undefined) {
+    // No holes: Node skips them, and the descriptor would land on a lower number.
+    while (stdio.length < EXTRA_FD) stdio.push("ignore");
+    stdio.push(extra);
+  }
   let proc: ReturnType<typeof spawn>;
   try {
     // An argv array and no shell: no value is ever interpolated into a command line.
@@ -241,7 +245,9 @@ export function spawnChild(s: SpawnSpec, clock: Clock = REAL_CLOCK): Spawned {
         cancel();
         resolve({ code, signal, atMs });
       };
-      const cancel = clock.setTimer(DRAIN_MS, finish);
+      // The immediate runs after the loop's next read of the pipes, so output that is ready when a held loop wakes is
+      // kept.
+      const cancel = clock.setTimer(DRAIN_MS, () => setImmediate(finish));
       proc.once("close", finish);
     });
   });
@@ -263,14 +269,14 @@ export function spawnChild(s: SpawnSpec, clock: Clock = REAL_CLOCK): Spawned {
       stderrListeners.push(fn);
     },
     release() {
-      for (const stream of [stdin, stdout, stderr]) stream.destroy();
+      for (const stream of [stdin, stdout, stderr, statusStream]) stream?.destroy();
     },
     stderrHead: () => Buffer.concat(head).toString("utf8"),
     stderrBytes: () => seen,
     exited,
     status: () =>
       exited.then(() => {
-        // Closed here once the exit is known; on a path that never asks, the outer's exit ends it.
+        // Closed here once the exit is known; release() closes it on a path that never asks, a lost child's included.
         statusStream?.destroy();
         return statusNow();
       }),

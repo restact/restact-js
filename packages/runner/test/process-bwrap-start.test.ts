@@ -81,6 +81,7 @@ import {
   BWRAP,
   type BwrapStatus,
   bwrapArgv,
+  classifyPresetStart,
   type HostUserns,
   INSIDE,
   insidePath,
@@ -160,6 +161,47 @@ const FAKE_HOST: HostFacts = {
   packageFiles: ["/srv/pkg/gen/integrity.js", "/srv/pkg/package.json", "/srv/pkg/src/a.ts"],
   userNamespace: false,
 };
+// ---- 8.S03: user namespaces off is named before AppArmor ----------------------------------------------------------
+
+test("8.S03 pure: max_user_namespaces 0 is bwrap-userns whatever AppArmor reads; any other reading stays bwrap-apparmor", () => {
+  const start = (
+    apparmorRestrict: HostUserns["apparmorRestrict"],
+    maxUserNamespaces: HostUserns["maxUserNamespaces"],
+    status: BwrapStatus = { k: "ok" },
+  ) =>
+    classifyPresetStart(
+      status,
+      { apparmorRestrict, maxUserNamespaces, release: "ubuntu 24.04" },
+      "bwrap: No permissions to create new namespace",
+    );
+  for (const apparmor of [1, "unreadable"] as const) {
+    assert.deepEqual(
+      start(apparmor, 0),
+      { code: "bwrap-userns", values: { status: "no child-pid", maxUserNamespaces: 0 } },
+      String(apparmor),
+    );
+    assert.deepEqual(
+      start(apparmor, 0, { k: "malformed" }),
+      { code: "bwrap-userns", values: { status: "malformed status", maxUserNamespaces: 0 } },
+      String(apparmor),
+    );
+    for (const max of [1, 15000, "absent", "unreadable"] as const) {
+      assert.deepEqual(
+        start(apparmor, max),
+        { code: "bwrap-apparmor", values: { sysctl: apparmor, release: "ubuntu 24.04" } },
+        String(apparmor) + " " + String(max),
+      );
+    }
+  }
+  // A child-pid means a namespace was made, so a limit of 0 read afterwards is not the cause.
+  assert.deepEqual(start(1, 0, { k: "ok", childPid: 4243 }), {
+    code: "bwrap-apparmor",
+    values: { sysctl: 1, release: "ubuntu 24.04" },
+  });
+  // A command that exited ran, whatever the host's files say now.
+  assert.equal(start(1, 0, { k: "ok", childPid: 4243, exitCode: 0 }), "ran");
+});
+
 // ---- 6b.C01: launcherFor and the argv a preset spawn gives its launcher -----------------------------------------
 
 test(
@@ -315,15 +357,15 @@ for (const [label, payload, want] of STREAM_CASES) {
 }
 
 test(
-  "6b.C01 B1: a preset spawn with extraDescriptor gives the canary descriptor 3 as /dev/null",
+  "6b.C01 B1: a preset spawn with extraDescriptor gives the canary descriptor 100 as /dev/null",
   UNGATED,
   async () => {
     const { launcherFor } = await loadLaunchers();
     const real = launcherFor(checkProcessOptions({}), FAKE_HOST, LAYOUT);
-    const out = join(scratch, "fd3-link");
+    const out = join(scratch, "extra-link");
     const launcher: Launcher = {
       ...real,
-      prefix: ["/bin/sh", "-c", 'readlink /proc/self/fd/3 >"$0"', out],
+      prefix: ["/bin/sh", "-c", 'readlink /proc/self/fd/100 >"$0"', out],
     };
     assert.ok(launcher.preset);
     const sp = await spawnX({
@@ -377,6 +419,76 @@ test(
     }
   },
 );
+
+// The descriptors of this process that are sockets: a child's pipes and its status stream are socket pairs.
+function ownSockets(): Set<string> {
+  const out = new Set<string>();
+  for (const fd of readdirSync("/proc/self/fd")) {
+    try {
+      const link = readlinkSync("/proc/self/fd/" + fd);
+      if (link.startsWith("socket:")) out.add(link);
+    } catch {
+      // Closed since the listing.
+    }
+  }
+  return out;
+}
+
+test("7f.26 a lost slot holds none of its child's streams, the status stream included, while the child still runs", {
+  ...UNGATED,
+  timeout: 30_000,
+}, async () => {
+  const { launcherFor } = await loadLaunchers();
+  const { createProcessFactory } = await import("../src/node/process/executor.ts");
+  const real = launcherFor(checkProcessOptions({}), FAKE_HOST, LAYOUT);
+  // A real child that never says hello and holds its descriptors.
+  const launcher: Launcher = { ...real, prefix: ["/bin/sh", "-c", "exec sleep 25"] };
+  assert.ok(launcher.preset);
+  const spec: SpawnSpec = {
+    launcher,
+    host: FAKE_HOST,
+    mode: "test",
+    dataBytes: CANARY_DATA,
+    taskLimit: 32,
+    extraDescriptor: false,
+  };
+  const { spawnChild } = await loadSpawn();
+  const before = ownSockets();
+  let child: ReturnType<typeof spawnChild> | undefined;
+  const factory = createProcessFactory({
+    spec: () => spec,
+    pin: FAKE_HOST.pin,
+    integrity: FAKE_HOST.integrity,
+    preset: {},
+    precompile: "none",
+    memoryCeiling: 64 * 1024 * 1024,
+    emit: () => undefined,
+    // A group SIGKILL that is sent and ends nothing, as for a child in uninterruptible sleep.
+    spawn: (s) => {
+      child = spawnChild(s);
+      return { ...child, killGroup: () => true };
+    },
+  });
+  try {
+    const exec = factory.start(0);
+    const held = [...ownSockets()].filter((s) => !before.has(s));
+    assert.equal(held.length, 4, "stdin, stdout, stderr and the status stream: " + show(held));
+    exec.end();
+    await exec.lost;
+    // A destroyed stream closes its descriptor on a later turn.
+    let open = held;
+    for (let n = 0; n < 200 && open.length > 0; n++) {
+      await sleep(10);
+      const now = ownSockets();
+      open = held.filter((s) => now.has(s));
+    }
+    assert.equal(child?.reaped(), false, "the child is still running");
+    assert.deepEqual(open, [], "descriptors still held for the lost child");
+  } finally {
+    child?.killGroup();
+    await Promise.race([child?.exited, sleep(2_000)]);
+  }
+});
 
 // ---- 6b.C02: classifyStart with a status ---------------------------------------------------------------------------
 
@@ -734,7 +846,7 @@ function fdLinks(pid: number): [number, string][] {
 }
 
 test(
-  "6b.C04 W2, 1 canary: no process in the sandbox holds the status stream, descriptor 3 is closed, the environment is empty as the host reads it, and limits cpu 300, core 0, processes 32, stack 8 MiB, data 896 MiB",
+  "6b.C04 W2, 1 canary: no process in the sandbox holds the status stream, descriptor 100 is closed, the environment is empty as the host reads it, and limits cpu 300, core 0, processes 32, stack 8 MiB, data 896 MiB",
   W2,
   async () => {
     const live: Live[] = [];
@@ -765,7 +877,7 @@ test(
           who + " (pid " + String(pid) + ") holds the status stream " + streamLink,
         );
       }
-      // The preset gives the canary the proof's descriptor 3, and the status stream (4) is not among the listed ones.
+      // The preset gives the canary the proof's descriptor 100, and the status stream (4) is not among the listed ones.
       const cmd = readFileSync(p + "/cmdline", "latin1")
         .split("\0")
         .filter((a) => a !== "");
@@ -775,12 +887,12 @@ test(
         "the last argument lists the descriptors: " + listed,
       );
       const fds = listed.slice("--restact-fds=".length).split(",");
-      assert.ok(fds.includes("3"), "descriptor 3 is listed: " + listed);
+      assert.ok(fds.includes("100"), "descriptor 100 is listed: " + listed);
       assert.ok(!fds.includes("4"), "descriptor 4 is not listed: " + listed);
       assert.throws(
-        () => readlinkSync(p + "/fd/3"),
+        () => readlinkSync(p + "/fd/100"),
         { code: "ENOENT" },
-        "descriptor 3 is closed in the canary once it is ready",
+        "descriptor 100 is closed in the canary once it is ready",
       );
       assert.equal(
         readFileSync(p + "/environ", "latin1"),
@@ -800,11 +912,11 @@ test(
         "the reads are of the process that was found",
       );
       // The canary's own report says the same, so the proof can compare them.
-      const r = await ask(c, { k: "report", fds: [3] });
+      const r = await ask(c, { k: "report", fds: [100] });
       assert.equal(r.k, "state");
       if (r.k !== "state") return;
       assert.deepEqual(r.env, []);
-      assert.deepEqual(plain(r.fds), [{ fd: 3, open: false }]);
+      assert.deepEqual(plain(r.fds), [{ fd: 100, open: false }]);
     });
   },
 );

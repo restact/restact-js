@@ -545,6 +545,11 @@ describe("memoryStore().verbs.candidates named lookup of deep patterns", () => {
   });
 });
 
+// The deleteBound contract cases return early on a store without it, so each shipped store must have it.
+it("memoryStore: verbs has deleteBound", () => {
+  assert.equal(typeof memoryStore().verbs.deleteBound, "function");
+});
+
 // memoryStore keeps per-owner figures, so a host can cap on it (ADR 0033).
 describe("memoryStore() usage", () => {
   it("objects and verbs each have a usage method", () => {
@@ -608,6 +613,12 @@ describe("the usage contract cases", () => {
       delete: async (pattern: string, name: string, v: string) => {
         const out = await inner.delete?.(pattern, name, v);
         if (out === true) held.delete(`${pattern}:${name}`);
+        return out;
+      },
+      deleteBound: async (a: { path: string; version: string }) => {
+        const gone = (await inner.anchored?.(a.path.slice(1)))?.items ?? [];
+        const out = await inner.deleteBound?.(a);
+        if (out === true) for (const h of gone) held.delete(`${h.pattern}:${h.name}`);
         return out;
       },
       usage: async (owner: string | null) => {

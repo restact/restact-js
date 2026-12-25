@@ -42,6 +42,10 @@ section 4. A native verb's handler can run past its frame's end and past the lea
 past it" holds for the core's frames and not for host code. The core README tells handler authors to make host writes
 idempotent across runs of one request that overlap (ADR 0040 section 12, item 10).
 
+Amended 2026-12-22, for [#696](https://github.com/restact/restact-js/issues/696): the `seal` verb of a secrets mount
+refuses `Idempotency-Key` with `400`, with the option on or off, and never reaches the ledger ([ADR 0030](0030-secrets-mount.md),
+amendment of 2026-12-22).
+
 ## Context
 
 What the draft requires of a server that honors `Idempotency-Key`:
@@ -482,3 +486,7 @@ The D1 row limit (#369). D1 refuses a row over 2,000,000 bytes, and a done entry
 - The owner is the caller's subject, which has no length cap. On D1 a subject longer than about 120 KiB can make its
   own results too large to store, which holds that caller's key until the lease ends; no other caller is affected.
 - `requestLedgerContract` checks that a ledger which sets `maxResultBytes` stores a result of that size.
+
+## Amendment, 2026-12-23 (#826)
+
+Section 4: a plain action whose answer a site check refuses, or where the check fails or is late, releases its claim, and a replay is not judged ([ADR 0049](0049-site-checks.md) section 13).

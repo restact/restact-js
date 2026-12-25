@@ -67,6 +67,7 @@ type UidRuntime = {
 type EndIo = {
   readStat?: (pid: number) => string;
   holders?: (uid: number) => readonly number[];
+  now?: () => number;
 };
 type StartFn = (o: StartHelperOptions) => Promise<Helper | Refusal>;
 type SpareScan = (lo: number, hi: number) => readonly number[];
@@ -111,6 +112,7 @@ const OPTS: StartHelperOptions = {
   root: "/stand/in/root",
   range: RANGE,
   id: "7g",
+  setpriv: "/usr/bin/setpriv",
 };
 const FAKE = { pid: 4_194_306, startTime: 777n };
 const flush = (): Promise<void> => new Promise((r) => setImmediate(r));
@@ -940,6 +942,30 @@ test(
   },
 );
 
+// The clock here stands far from the wall clock, so a wall-clock stamp is a different number; 7g.06b holds when the kill
+// goes out.
+test(
+  "7g.06d fallbackAt is the group kill's time on the clock the runtime is given, with the helper down and up",
+  PURE,
+  async () => {
+    for (const mode of ["blocked", "refused"] as const) {
+      const log: string[] = [];
+      const w = world(log, { slot: 3, dieAfterMs: 50 });
+      const h1 = fakeHelper(log, { kill: async () => REFUSED });
+      const r = await rig(h1, [NO_START], { ...w.io, now: () => 700 });
+      if (mode === "blocked") {
+        h1.exit({ code: null, signal: "SIGKILL" });
+        await flush();
+      }
+      const { r: v } = await guarded(() => r.rt.end?.(w.child) as Promise<EndVerdict>);
+      assert.equal(w.groupKills, 1, mode + ": one group kill (the intercept fired)");
+      assert.equal(v.fallbackAt, 700, mode + ": " + show(v));
+      // The wait after the kill runs on the real clock, so it sees the child go.
+      if (mode === "blocked") assert.equal(v.why, "helper-down", show(v));
+    }
+  },
+);
+
 test(
   "7g.12b a refused or missing helper answer is why helper-answer, not uid-holders",
   PURE,
@@ -977,6 +1003,8 @@ test(
     const r = await rig(fakeHelper(log), [], { ...w.io, holders });
     const busy = r.rt.beforeStart?.(1);
     assert.equal(busy?.code, "uid-range-busy", show(busy));
+    // pid 0 had no status read, so the slot's id is not named.
+    assert.deepEqual({ ...busy?.values }, { ids: "unreadable", pids: "0" }, show(busy));
   },
 );
 
@@ -1261,6 +1289,7 @@ async function kRig() {
     root: host.root,
     range: { uidBase: base, slots: SLOTS },
     id: randomBytes(16).toString("hex"),
+    setpriv: "/usr/bin/setpriv",
     emit: (e) => events.push(e),
   });
   const rt = (await uidRuntimeX())({ range: { uidBase: base, slots: SLOTS }, helper });

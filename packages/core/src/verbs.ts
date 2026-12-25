@@ -62,11 +62,14 @@ import {
   RESERVED,
   routeKey,
 } from "./path.ts";
-import { admits, parseVerbStored, parseVerbWritten } from "./policy.ts";
-import { problem } from "./problem.ts";
+import { admits, fullVerbPolicy, parseVerbStored, parseVerbWritten } from "./policy.ts";
+import { badParam as bad, problem } from "./problem.ts";
 import { type Dim, quotaProblem, usageOf } from "./quota.ts";
+import { serveSeal, withoutStoredSeals } from "./seal.ts";
+import { RESERVED_DETAIL, SEAL } from "./secrets.ts";
 import { TOKEN } from "./settle.ts";
 import {
+  CREATE_OR_EDIT,
   DELEGATED_CODE,
   DELEGATED_POLICY,
   NATIVE_KEY,
@@ -80,6 +83,7 @@ import {
   RUNS_AS_VALUE,
   RUNS_AS_WARNING,
   UNAVAILABLE,
+  UPLOAD_PRECONDITION,
 } from "./texts.ts";
 import type {
   ArtifactHash,
@@ -260,6 +264,18 @@ function rawParam(url: string, name: string): string | undefined {
 }
 const SERVER_TYPES = ["application/problem+json", "application/problem+xml", "text/event-stream"];
 const MAX_HTTP_LIST = 16;
+const serverOnly = (produces: string | null) =>
+  produces && SERVER_TYPES.includes(essence(produces))
+    ? bad("produces", "parameter produces is a type only the server sends")
+    : undefined;
+// The list an HTTP verb declares: `lead`, then each of `more` whose essence is not listed yet.
+function typeList(lead: string | null, more: readonly string[]): string[] {
+  const types = [lead || "application/octet-stream"];
+  for (const t of more) {
+    if (!types.some((x) => essence(x) === essence(t))) types.push(t);
+  }
+  return types;
+}
 // restactd's MAX_DECLARED_CALLS (ADR 0010 section 1).
 const MAX_CALLS = 256;
 const MAX_WASM_MEM_MB = MAX_MEMORY / (1024 * 1024);
@@ -273,14 +289,27 @@ const PROPS = {
   meta: ["GET", "HEAD"],
 } as const;
 
+// The property a route names, or null: the bare verb, a name that is no property here, or a further segment.
+const propertyOf = (r: Route) =>
+  !r.extra && r.prop !== undefined && Object.hasOwn(PROPS, r.prop)
+    ? (r.prop as keyof typeof PROPS)
+    : null;
+
+// No verb property defines a query parameter, so any name is refused (§verb-properties): dropping one would ignore what
+// the client asked for. Decided from the request alone, so the answer says nothing of the verb. The name only: a value
+// may be a credential. OPTIONS reads no query.
+export function refusePropertyQuery(method: string, url: URL, r: Route): Response | undefined {
+  if (method === "OPTIONS" || !propertyOf(r)) return undefined;
+  const [name] = url.searchParams.keys();
+  return name === undefined ? undefined : bad(name, `unrecognized query parameter ${name}`);
+}
+
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), {
     status,
     headers: { "content-type": "application/json", ...headers },
   });
 const forbidden = (ctx: ObjectsCtx) => problem(403, "forbidden", PRIVATE(ctx));
-const bad = (param: string, detail: string, status = 400, code = "invalid-input") =>
-  problem(status, code, {}, { detail, errors: [{ detail, source: { parameter: param } }] });
 
 type Head = Omit<VerbHeader, "version">;
 const LIMITS = ["maxDurationSeconds", "maxInputBytes", "maxMemoryBytes"] as const;
@@ -400,10 +429,15 @@ function declaredOf(h: Head): { decl: Record<string, unknown> } | Unread {
   }
 }
 
+// ADR 0028 section 3: an owner that is neither a string nor null is a malformed record. No caller's subject equals one,
+// so it is nobody's, and a replacement keeps the stored owner, so none repairs it.
+const badOwner = (h: { owner: unknown }) => h.owner !== null && typeof h.owner !== "string";
+
 function descriptor(h: Head, ctx: VerbsCtx): ReturnType<typeof metaOf> | Unread {
   const d = declaredOf(h);
   if (typeof d === "number") return d;
   try {
+    if (badOwner(h)) return 500;
     return metaOf(h, ctx);
   } catch {
     return 503;
@@ -534,6 +568,77 @@ async function edgeOwners(
   return Object.keys(pins).length ? { callOwners: pins } : {};
 }
 
+// The call graph of the definition `self`, about to be written with these edges: each callee's kind and owner now.
+async function graphOf(
+  ctx: VerbsCtx,
+  self: VerbHeader,
+  edges: ReadonlyMap<string, { pattern: string; name: string }>,
+): Promise<{ graph: { verb: string; kind: string }[]; pins: Record<string, string> } | Response> {
+  let stored: VerbHeader[];
+  try {
+    stored = await allHeaders(ctx.verbs, undefined, ctx.dl, ctx.native);
+  } catch {
+    return unavailable(ctx.dl);
+  }
+  // The definition being written resolves with its new kind, so an edge to itself is never judged by the old one.
+  // A native verb is a callee as a stored one is (allHeaders merges it, less a stored header at its key).
+  const heads = [...stored.filter((h) => routeKey(h) !== routeKey(self)), self];
+  const graph: { verb: string; kind: string }[] = [];
+  const pins: Record<string, string> = {};
+  const decl = self.declarations as Record<string, unknown>;
+  // The declaration the write stores, stated or kept: an HTTP verb calls functions alone.
+  const functionsOnly = decl.kind === "function" || decl.httpVerb !== undefined;
+  for (const [verb, t] of [...edges].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    const head = bestHead(heads, t.pattern, t.name);
+    // The owner this edge reaches now: the calling verb's owner chooses it by saving the verb (ADR 0043).
+    if (head && typeof head.owner === "string") pins[verb] = head.owner;
+    const read = head && calleeKind(head, ctx);
+    // An unreadable record refuses the write as meta answers it, not by guessing its kind.
+    if (typeof read === "number") return unread(read, ctx);
+    const callee = read?.kind;
+    // Only a deployed action refuses a function's edge; a route that resolves to nothing is a function call.
+    if (functionsOnly && callee !== undefined && callee !== "function") {
+      return bad(
+        "calls",
+        "calls names an action, which a function cannot call",
+        400,
+        "invalid-call-graph",
+      );
+    }
+    graph.push({
+      verb,
+      kind: functionsOnly || callee === "function" ? "function" : "action",
+    });
+  }
+  return { graph, pins };
+}
+
+// An override's inherited edges, recorded again for the new definition as a deploy of it records them.
+async function overrideEdges(ctx: VerbsCtx, rec: Rec): Promise<Rec | Response> {
+  const edges = new Map<string, { pattern: string; name: string }>();
+  try {
+    const graph: unknown = rec.declarations.callGraph;
+    if (graph === undefined) return rec;
+    if (!Array.isArray(graph)) return problem(500, "internal");
+    for (const e of graph) {
+      const verb: unknown = e?.verb;
+      const t = typeof verb === "string" && concreteRoute(verb, ctx.maxPathBytes, ctx.accessors);
+      if (!t) return problem(500, "internal");
+      edges.set(verb as string, t);
+    }
+  } catch {
+    return unavailable(ctx.dl);
+  }
+  if (!edges.size) return rec;
+  const g = await graphOf(ctx, rec as unknown as VerbHeader, edges);
+  if (g instanceof Response) return g;
+  return {
+    ...rec,
+    declarations: { ...rec.declarations, callGraph: g.graph },
+    ...(Object.keys(g.pins).length ? { callOwners: g.pins } : {}),
+  };
+}
+
 // Written beside codeBy in the same store write: only a principal with ADR 0027's full-authority mark wrote this code
 // with its subject's whole authority, and a composed verb below a switch runs nothing else (ADR 0038 section 6).
 const fullAuthorityMark = (p: Principal): { codeFullAuthority?: true } =>
@@ -541,9 +646,7 @@ const fullAuthorityMark = (p: Principal): { codeFullAuthority?: true } =>
 
 const policyOf = (h: Head) => ({
   ...(h.owner === null ? {} : { owner: h.owner }),
-  read: h.policy?.read ?? "public",
-  execute: h.policy?.execute ?? "public",
-  write: h.policy?.write ?? "owner",
+  ...fullVerbPolicy(h.policy),
 });
 
 // The caller's discovery listing: a verb is listed to whoever may read or execute it, and to its owner.
@@ -555,7 +658,7 @@ export async function verbEntries(ctx: VerbsCtx, p: Principal): Promise<unknown[
     return unavailable(ctx.dl);
   }
   // A record whose declarations cannot be read is left out, not a reason to refuse the listing for everyone.
-  return all.flatMap((h) => {
+  return withoutStoredSeals(ctx, all).flatMap((h) => {
     try {
       if (!listedTo(h, p, ctx.features)) return [];
     } catch {
@@ -580,6 +683,8 @@ function refuseNativeKey(ctx: ObjectsCtx, pattern: string, name: string): Respon
   return ctx.native?.has(pattern, name) ? nativeRefusal(ctx, NATIVE_KEY) : null;
 }
 function refuseNativeWrite(ctx: ObjectsCtx, pattern: string, name: string): Response | null {
+  // The server's own name under a secrets mount, refused here with the other routes no deploy may take.
+  if (ctx.secrets && name === SEAL) return nativeRefusal(ctx, RESERVED_DETAIL);
   if (!ctx.native) return null;
   if (ctx.native.has(pattern, name)) return nativeRefusal(ctx, NATIVE_KEY);
   return ctx.native.shadows(pattern, name) ? nativeRefusal(ctx, NATIVE_SHADOW) : null;
@@ -597,6 +702,71 @@ function codeRouteRefusal(
     refuseUnanchorable(ctx, r.pattern) ??
     refuseNativeWrite(ctx, r.pattern, r.name)
   );
+}
+
+// What a code write at a route with no definition starts from: the inherited verb's record moved to the route and to the
+// caller, or why there is nothing to override (restact/restact#344). It runs after the authority to create there is
+// decided, and `write` on the inherited verb is never asked for.
+async function overrideBase(
+  ctx: VerbsCtx,
+  p: Principal,
+  r: { pattern: string; name: string },
+): Promise<VerbRecord | Response> {
+  const from = await readableDefinition(ctx, p, r, "code", CREATE_OR_EDIT);
+  if (from instanceof Response) return from;
+  const d = calleeKind(from, ctx);
+  if (typeof d === "number") return unread(d, ctx);
+  // A foreign record can hold an accessor of the wrong kind, which a dispatch to it answers 500 as well.
+  const want = ACCESSOR.test(r.name) && ACCESSOR_KIND[r.name as keyof typeof ACCESSOR_KIND];
+  if (want && d.kind !== want) return problem(500, "internal");
+  const holds = heldAuthority(from);
+  if (holds === "unreadable") return unavailable(ctx.dl);
+  if (holds) {
+    const detail = `the inherited verb ${holds}; create this definition with POST /act/modules`;
+    return problem(409, "conflict", {}, { detail });
+  }
+  try {
+    return overrideRecord(from, p, r);
+  } catch {
+    // A foreign record's getter that throws is a failed store read.
+    return unavailable(ctx.dl);
+  }
+}
+
+function overrideRecord(
+  from: VerbRecord,
+  p: Principal,
+  r: { pattern: string; name: string },
+): VerbRecord {
+  const { policy: _policy, declBy: _declBy, ...rest } = from;
+  return {
+    ...rest,
+    // Copied here, so a getter among them throws before anything else reads it.
+    declarations: { ...from.declarations },
+    pattern: r.pattern,
+    owner: p.sub,
+    ...(p.sub === null ? {} : { declBy: p.sub }),
+    // The `write` rule stays behind, so the new definition's is its owner alone.
+    policy: { ...fullVerbPolicy(from.policy), write: "owner" },
+  };
+}
+
+// The authority of a stored verb that only a deployment can state, so a code write cannot carry it: the runs-as-owner
+// opt-in, a webhook gate and a redirect grant. Any stored value of the three counts, whatever this server runs. A stored
+// `grants` member is copied, since this core reads each one as withheld.
+function heldAuthority(h: Head): string | undefined {
+  const runsAs = carriesRunsAs(h);
+  if (runsAs) return runsAs === "unreadable" ? runsAs : "runs as its owner";
+  try {
+    const hv = (h.declarations as Record<string, unknown>).httpVerb;
+    if (typeof hv !== "object" || hv === null) return undefined;
+    if ("verify" in hv) return "verifies webhooks";
+    return ((hv as Record<string, unknown>).redirects ?? "none") === "none"
+      ? undefined
+      : "holds a redirect grant";
+  } catch {
+    return "unreadable";
+  }
 }
 
 // And these read the stored record, `cur`. It writes nothing.
@@ -635,6 +805,8 @@ async function codeWriteDecision(
     if (checked instanceof Response) return checked;
     keptOnPut = ["http", "verify", "verify_secret"];
   }
+  // After the owner-only refusals above, so a caller they refuse does not learn that the record is malformed.
+  if (cur && badOwner(cur)) return unread(500, ctx);
   return { bound, cv, keptOnPut };
 }
 
@@ -755,6 +927,10 @@ function register(
     }
     const d = await decide(cur);
     if (d instanceof Response) return d;
+    // The backstop for a write path that skipped refuseNativeWrite; an owner may still remove a stored one.
+    if (d.write !== "delete" && ctx.secrets && name === SEAL) {
+      return nativeRefusal(ctx, RESERVED_DETAIL);
+    }
     if (d.write !== "delete") {
       // Only a create or a code growth is charged, to the record's stored owner; a policy write keeps the code.
       const w = d.write as Rec;
@@ -845,27 +1021,28 @@ function httpDeclaration(ctx: VerbsCtx, q: URLSearchParams, produces: string | n
     }
     names.add(n.toLowerCase());
   }
-  if (produces && SERVER_TYPES.includes(essence(produces))) {
-    return bad("produces", "parameter produces is a type only the server sends");
+  const refused = serverOnly(produces);
+  if (refused) return refused;
+  const extra = q.get("http_produces")?.split(",") ?? [];
+  if (extra.length > MAX_HTTP_LIST) {
+    return bad("http_produces", `parameter http_produces is over ${MAX_HTTP_LIST} types`);
   }
-  const types = [produces || "application/octet-stream"];
-  const extra = q.get("http_produces");
-  if (extra !== null) {
-    const list = extra.split(",");
-    if (list.length > MAX_HTTP_LIST)
-      return bad("http_produces", `parameter http_produces is over ${MAX_HTTP_LIST} types`);
-    for (const t of list) {
-      if (!(MEDIA_TYPE.test(t) && legalHeader(t)) || SERVER_TYPES.includes(essence(t))) {
-        return bad("http_produces", "parameter http_produces must be media types a verb may send");
-      }
-      if (!types.some((x) => essence(x) === essence(t))) types.push(t);
+  for (const t of extra) {
+    if (!(MEDIA_TYPE.test(t) && legalHeader(t)) || SERVER_TYPES.includes(essence(t))) {
+      return bad("http_produces", "parameter http_produces must be media types a verb may send");
     }
   }
   const redirects = q.get("redirects") ?? "none";
   if (!(GRANTS as readonly string[]).includes(redirects)) {
     return bad("redirects", "parameter redirects must be none, same-origin or listed-origins");
   }
-  return { requestHeaders: [...names].sort(), produces: types, redirects };
+  return {
+    requestHeaders: [...names].sort(),
+    produces: typeList(produces, extra),
+    redirects,
+    // As sent, so a later redeploy that keeps the declaration can rebuild `produces`.
+    ...(q.has("http_produces") ? { httpProduces: extra } : {}),
+  };
 }
 
 // The record a code replacement writes: a verify it keeps is accepted by the subject who kept it (ADR 0032 section 4).
@@ -982,7 +1159,7 @@ async function gateOf(
   route: { pattern: string; name: string },
   hook: HookParams,
   cv: ReturnType<typeof storedVerify>,
-  a: { kind: string; http: HttpDecl | Response; httpParam: boolean },
+  a: { kind: string; http: HttpDecl | Response; httpParam: boolean; produces: string | null },
   cur: VerbRecord | undefined,
   policy: ObjectPolicy | undefined,
 ): Promise<
@@ -1016,6 +1193,20 @@ async function gateOf(
         "verb",
         "a webhook verb needs an owner: deploy as an authenticated caller, not anonymously",
       );
+    }
+    if (!a.httpParam) {
+      const refused = serverOnly(a.produces);
+      if (refused) return refused;
+      // Another host may have written the record, so server-only types are dropped here too.
+      const { httpProduces, ...rest } = base ?? {};
+      const more = (Array.isArray(httpProduces) ? httpProduces : []).filter(
+        (t): t is string => typeof t === "string" && !SERVER_TYPES.includes(essence(t)),
+      );
+      base = {
+        ...rest,
+        produces: typeList(a.produces, more),
+        ...(more.length ? { httpProduces: more } : {}),
+      };
     }
   } else {
     return { httpVerb: http, listed: 0 };
@@ -1106,7 +1297,8 @@ const refusedImport = (name: string) =>
 
 // VALIDATE, then the core's own import check (H8), so a component is recorded only on the core's own say. The
 // record's hash and pin come from the envelope and the driver alone.
-// `declared` is whether the write declares `http`; a PUT of code cannot know, so H16's 400 is left to its callback.
+// `declared` is whether the write declares `http`. It is unknown where the write may keep a stored declaration (a PUT of
+// code, a replacement that states neither `http` nor `verify`), so H16's 400 is left to its callback.
 async function validated(
   ctx: VerbsCtx,
   code: Uint8Array,
@@ -1164,7 +1356,8 @@ async function validated(
     if (!name.endsWith("/types")) imports.add(name);
     if (http === undefined && HTTP_IFACES.has(name)) http = full;
   }
-  // H16 without the token, and a POST's 400, need no store read; a PUT's 400 waits for the record (ADR 0015 step 4.2).
+  // H16 without the token, and a POST's 400, need no store read, unless the write may keep a declaration: then
+  // the 400 waits for the record (ADR 0015 step 4.2).
   if (http !== undefined && !ctx.features.includes("verb-http-handler")) {
     return problem(
       403,
@@ -1260,6 +1453,11 @@ async function modules(
   if (anon) return anon;
 
   const q = new URL(req.url).searchParams;
+  // A reserved name is refused whatever the other parameters say, so before they are judged.
+  const reserved = ctx.secrets && parseRoute(q.get("verb") ?? "", ctx.maxPathBytes, ctx.accessors);
+  if (reserved && !("tooLong" in reserved) && reserved.name === SEAL) {
+    return nativeRefusal(ctx, RESERVED_DETAIL);
+  }
   const seen = new Set<string>();
   for (const k of q.keys()) {
     const known =
@@ -1303,9 +1501,9 @@ async function modules(
     refuseUnanchorable(ctx, route.pattern) ??
     refuseNativeWrite(ctx, route.pattern, route.name);
   if (early) return early;
-  const kind = q.get("kind") ?? "action";
+  const kind = q.get("kind");
   if (kind !== "action" && kind !== "function")
-    return bad("kind", "parameter kind must be action or function");
+    return bad("kind", "parameter kind is required and must be function or action");
   if (ACCESSOR.test(route.name)) {
     // Only reachable with `accessors` on: the name is a route then. The kind is checked before any store read, so
     // a binding 409 can never mask it.
@@ -1477,7 +1675,8 @@ async function modules(
   let built: Component | undefined;
   if (wasm) {
     if (code === null) return problem(413, "payload-too-large");
-    const v = await validated(ctx, code, http !== undefined, frame);
+    const mayKeep = ctx.webhooks !== undefined && hook.mode === "absent" && !q.has("http");
+    const v = await validated(ctx, code, mayKeep ? undefined : http !== undefined, frame);
     if (v instanceof Response) return v;
     built = v;
     decl.imports = v.imports;
@@ -1490,45 +1689,16 @@ async function modules(
     pins = {};
     if (!edges.size || code === null) return undefined;
     // After every other 400, 415 and 501, before the write: each edge's kind is fixed now (ruling N3).
-    let stored: VerbHeader[];
-    try {
-      stored = await allHeaders(ctx.verbs, undefined, ctx.dl, ctx.native);
-    } catch {
-      return unavailable(ctx.dl);
-    }
-    // The definition being deployed resolves with its new kind, so an edge to itself is never judged by the old one.
     const self = {
       pattern: route.pattern,
       name: route.name,
       declarations: decl,
       owner: cur ? cur.owner : p.sub,
     } as VerbHeader;
-    // A native verb is a callee as a stored one is (allHeaders merges it, less a stored header at its key).
-    const heads = [...stored.filter((h) => routeKey(h) !== routeKey(route)), self];
-    const graph: { verb: string; kind: string }[] = [];
-    for (const [verb, t] of [...edges].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
-      const head = bestHead(heads, t.pattern, t.name);
-      // The owner this edge reaches now: the calling verb's owner chooses it by saving the verb (ADR 0043).
-      if (head && typeof head.owner === "string") pins[verb] = head.owner;
-      const read = head && calleeKind(head, ctx);
-      // An unreadable record refuses the deploy as meta answers it, not by guessing its kind.
-      if (typeof read === "number") return unread(read, ctx);
-      const callee = read?.kind;
-      // Only a deployed action refuses a function's edge; a route that resolves to nothing is a function call.
-      if ((kind === "function" || http) && callee !== undefined && callee !== "function") {
-        return bad(
-          "calls",
-          "calls names an action, which a function cannot call",
-          400,
-          "invalid-call-graph",
-        );
-      }
-      graph.push({
-        verb,
-        kind: kind === "function" || http || callee === "function" ? "function" : "action",
-      });
-    }
-    decl.callGraph = graph;
+    const g = await graphOf(ctx, self, edges);
+    if (g instanceof Response) return g;
+    decl.callGraph = g.graph;
+    pins = g.pins;
     return undefined;
   };
   if (!built) {
@@ -1542,7 +1712,7 @@ async function modules(
     let policy: ObjectPolicy | undefined;
     const cv = cur && ctx.webhooks ? storedVerify(cur.declarations) : undefined;
     if (!cur) {
-      if (exec) policy = { execute: exec };
+      policy = fullVerbPolicy(exec ? { execute: exec } : undefined);
     } else {
       const rules = parseVerbStored(cur.policy);
       if (!rules) return unavailable(ctx.dl);
@@ -1573,6 +1743,14 @@ async function modules(
       if (exec && policy && policyBytes(policy) > ctx.maxBytes)
         return problem(413, "payload-too-large");
     }
+    // The preconditions, for a new verb and a replacement alike: after every authority decision, so a caller who may not
+    // write the verb gets that refusal. One that is not create-only is refused rather than ignored, so a client that
+    // asked for a conditional replacement never replaces blindly.
+    const inm = req.headers.get("if-none-match");
+    if (req.headers.has("if-match") || (inm !== null && inm !== "*"))
+      return problem(400, "invalid-input", PRIVATE(ctx), { detail: UPLOAD_PRECONDITION });
+    // An upload that loses the race to create fails its conditional write and is decided again here.
+    if (cur && inm !== null) return problem(412, "precondition-failed", PRIVATE(ctx));
     // After every authority decision, so a caller who may not write learns nothing of the record's declarations.
     const held =
       cur && (!ctx.webhooks || (hook.mode === "absent" && cv === "malformed"))
@@ -1581,6 +1759,7 @@ async function modules(
     if (held) return held;
     const raHeld = cur ? runsAsHeld(cur, ctx) : undefined;
     if (raHeld) return raHeld;
+    if (cur && badOwner(cur)) return unread(500, ctx);
     // A flag the request omits keeps what the record holds, so a replacement never adds or drops a grant silently.
     // Whatever withholds the grant when the verb runs counts as held, so a record this core did not write is never
     // widened. `allow` stores nothing: a verb with every grant has no `grants` member.
@@ -1599,7 +1778,7 @@ async function modules(
         route,
         hook,
         cv,
-        { kind, http, httpParam: q.has("http") },
+        { kind, http, httpParam: q.has("http"), produces },
         cur,
         policy,
       );
@@ -1609,7 +1788,8 @@ async function modules(
       keptNames = gate.kept;
       if (gate.httpVerb === undefined) delete decl.httpVerb;
     }
-    // The born policy admits the anonymous principal, so the opt-in would lend the owner's authority to anyone.
+    if (built?.http !== undefined && decl.httpVerb === undefined) return httpUndeclared(built.http);
+    // An `execute` rule that admits the anonymous principal lends the owner's authority to anyone.
     if (decl.runsAs === "owner") {
       const rules = parseVerbStored(policy);
       if (!rules) return unavailable(ctx.dl);
@@ -1669,15 +1849,16 @@ async function verbPath(
   hold: { slot?: Slot },
 ): Promise<Response> {
   const m = req.method;
-  const prop =
-    r.prop !== undefined && Object.hasOwn(PROPS, r.prop) ? (r.prop as keyof typeof PROPS) : null;
-  if (r.extra || (r.prop !== undefined && !prop)) {
+  const prop = propertyOf(r);
+  if (!prop && r.prop !== undefined) {
     // An owner-gated mutation by the anonymous is 401 before an unknown property's or further segment's 404
     // (§grammar).
     const anon = m === "PUT" || m === "POST" || m === "DELETE" ? refuseAnon(ctx, p) : null;
     return anon ?? notFound(ctx);
   }
-  if (!prop) return serveInvoke(ctx, req, p, r);
+  if (!prop) {
+    return ctx.secrets && r.name === SEAL ? serveSeal(ctx, req, p, r) : serveInvoke(ctx, req, p, r);
+  }
   const allowed = allowedMethods(ctx, PROPS[prop] as readonly string[]);
   const allow = allowed.join(", ");
   if (m === "OPTIONS") return new Response(null, { status: 204, headers: { allow } });
@@ -1747,20 +1928,22 @@ async function verbPath(
       const decided = await codeWriteDecision(ctx, p, r, cur);
       if (decided instanceof Response) return decided;
       const { bound, cv, keptOnPut } = decided;
+      const base = cur ?? (await overrideBase(ctx, p, r));
+      if (base instanceof Response) return base;
       if (code === null) return problem(413, "payload-too-large");
       // After the authority check, so a caller who may not write learns nothing of the verb's declaration (H16).
       // A malformed record declares no HTTP verb, so a repair over it is refused the same 400.
       if (built?.http !== undefined) {
-        const dd = cur && declaredOf(cur);
+        const dd = declaredOf(base);
         if (dd === 503) return unavailable(ctx.dl);
-        if (!(cur && typeof dd === "object" && isHttpVerb(cur))) return httpUndeclared(built.http);
+        if (!(typeof dd === "object" && isHttpVerb(base))) return httpUndeclared(built.http);
       }
       // A script never inherits fuel, nor a memory limit below what the runner can hold: the heap without heapCap,
       // and the cap's 1 MiB minimum with it.
       // A record with malformed declarations stores no capabilities; a getter that throws is a failed store read.
       let stored: Record<string, unknown> | null | undefined;
       try {
-        const d = cur && declaredOf(cur);
+        const d = declaredOf(base);
         stored = typeof d === "object" ? (d.decl.capabilities as typeof stored) : undefined;
       } catch {
         return unavailable(ctx.dl);
@@ -1784,16 +1967,15 @@ async function verbPath(
           );
       }
       const wasmOver: Partial<Rec> = built ? { artifactHashes: [built.artifactHash] } : {};
-      let rec: Rec;
+      let rec = replaced(base, {
+        lang,
+        code,
+        ...(p.sub === null ? {} : { codeBy: p.sub }),
+        ...fullAuthorityMark(p),
+        ...wasmOver,
+        ...(built ? { declarations: componentOver(base, built.imports) } : {}),
+      });
       if (cur) {
-        rec = replaced(cur, {
-          lang,
-          code,
-          ...(p.sub === null ? {} : { codeBy: p.sub }),
-          ...fullAuthorityMark(p),
-          ...wasmOver,
-          ...(built ? { declarations: componentOver(cur, built.imports) } : {}),
-        });
         // ADR 0034: a code write that changes a derived declaration keeps declBy only when it names the writer;
         // otherwise it names no principal until a full deploy.
         if (
@@ -1807,27 +1989,9 @@ async function verbPath(
         if (owned instanceof Response) return owned;
         rec = { ...rec, ...owned };
       } else {
-        // A code write carries no kind, so it can only create an action; get and list must be functions.
-        if (
-          ACCESSOR.test(r.name) &&
-          ACCESSOR_KIND[r.name as keyof typeof ACCESSOR_KIND] !== "action"
-        ) {
-          return bad("kind", `accessor ${r.name} must be a function`);
-        }
-        rec = {
-          pattern: r.pattern,
-          name: r.name,
-          declarations: {
-            kind: "action",
-            ...(built ? { imports: built.imports } : { produces: SCRIPT_PRODUCES }),
-          },
-          owner: p.sub,
-          ...(p.sub === null ? {} : { codeBy: p.sub, declBy: p.sub }),
-          ...fullAuthorityMark(p),
-          lang,
-          code,
-          ...wasmOver,
-        };
+        const again = await overrideEdges(ctx, rec);
+        if (again instanceof Response) return again;
+        rec = again;
       }
       return {
         write: kept(rec, cv, p),
@@ -1895,16 +2059,19 @@ async function verbPath(
   });
 }
 
-async function read(
+// The effective definition, which may sit on an ancestor of the request's path (draft l.795-796), or what a `GET` of
+// the property answers a caller who may not have it.
+async function readableDefinition(
   ctx: VerbsCtx,
   p: Principal,
-  r: Route,
+  r: { pattern: string; name: string },
   prop: keyof typeof PROPS,
-): Promise<Response> {
-  // The effective definition, which may sit on an ancestor of the request's path (draft l.795-796).
+  // The detail of the 404 where no definition is found.
+  missing?: string,
+): Promise<VerbRecord | Response> {
   const cur = await resolve(ctx, r.pattern, r.name);
   if (cur instanceof Response) return cur;
-  if (!cur) return notFound(ctx);
+  if (!cur) return notFound(ctx, missing);
   const rules = parseVerbStored(cur.policy);
   if (!rules) return unavailable(ctx.dl);
   if (cur.owner !== p.sub && !admits(rules.read, p, cur.owner)) {
@@ -1913,6 +2080,17 @@ async function read(
   if (prop === "code" && ctx.native?.entryOf(cur)) {
     return problem(404, "not-found", PRIVATE(ctx), { detail: NATIVE_NO_CODE });
   }
+  return cur;
+}
+
+async function read(
+  ctx: VerbsCtx,
+  p: Principal,
+  r: Route,
+  prop: keyof typeof PROPS,
+): Promise<Response> {
+  const cur = await readableDefinition(ctx, p, r, prop);
+  if (cur instanceof Response) return cur;
   const at =
     cur.pattern === "" ? "/" : `/${cur.pattern.split("/").map(encodeURIComponent).join("/")}`;
   const h = {
@@ -1931,5 +2109,5 @@ async function read(
     const d = descriptor(cur, ctx);
     return typeof d === "number" ? unread(d, ctx) : json(d, 200, h);
   }
-  return json(policyOf(cur), 200, h);
+  return badOwner(cur) ? unread(500, ctx) : json(policyOf(cur), 200, h);
 }

@@ -145,7 +145,7 @@ describe("discovery: the service object (draft Discovery)", () => {
   it("does not advertise what it refuses", async () => {
     const f = (await doc(rig())).service.features as string[];
     // composition only for a runner with asyncImports and preempts, and the default stub lacks asyncImports (ADR 0010); deny rules 400 (ADR 0006)
-    for (const t of ["composition", "policy-deny-rules", "verb-private-default"]) {
+    for (const t of ["composition", "policy-deny-rules"]) {
       assert.ok(!f.includes(t), t);
     }
   });
@@ -247,8 +247,8 @@ describe("discovery: the verbs array", () => {
 
   it("is decided against current state: a narrowed policy takes effect on the next request", async () => {
     const r = rig();
-    await deploy(r, "pets/fido:noise", { as: "alice" });
-    assert.ok(await entryFor(r, "pets/fido:noise", "bob"), "public by default");
+    await deploy(r, "pets/fido:noise", { as: "alice", query: "exec=public" });
+    assert.ok(await entryFor(r, "pets/fido:noise", "bob"), "open to everyone");
     await putPolicy(r, "/pets/fido:noise", { read: ["owner"], execute: ["owner"] });
     assert.equal(await entryFor(r, "pets/fido:noise", "bob"), undefined);
   });

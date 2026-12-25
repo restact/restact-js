@@ -1,9 +1,32 @@
 // Data only: the expected reds of restact-conformance from restactd v0.1.0-rc.1 (ADR 0008, "Expected reds"), and the
 // features the core advertises, which the binary must find or fail. A bump of RESTACT_CONFORMANCE_TAG in ci.yml re-checks
 // both.
-// `detail`, when set, must appear in the FAIL or WARN line's reason, so only that cause is expected; any other
+// `detail`, when set, must appear in the FAIL, WARN or SKIP line's reason, so only that cause is expected; any other
 // failure of the same check is unexpected.
-export type Expected = { id: string; outcome: "FAIL" | "WARN"; issue: string; detail?: string };
+// An entry whose issue is #761 goes when the pin moves off v0.1.0-rc.1, and before the packages leave 0.0.0 or
+// `private`; conformancePinGuard.test.ts fails otherwise.
+export type Expected = {
+  id: string;
+  outcome: "FAIL" | "WARN" | "SKIP";
+  issue: string;
+  detail?: string;
+};
+
+// The pinned suite uploads without `kind`, which the core refuses (#896); restact/restactd#2542 states it, and #761 moves
+// the pin to a release with that. Each detail ends where the refusal names `kind`.
+const noKind = (id: string, wanted: number): Expected => ({
+  id,
+  outcome: "FAIL",
+  issue: "#761",
+  detail: `status 400 (wanted ${wanted}); body={"type":"about:blank","title":"Invalid input","status":400,"restact_code":"invalid-input","detail":"parameter kind is required and must be function or action"`,
+});
+// These two call the verb that AUTHZ/OWNER-01 could not deploy.
+const noVerb = (id: string, wanted: number): Expected => ({
+  id,
+  outcome: "FAIL",
+  issue: "#761",
+  detail: `status 404 (wanted ${wanted}); body={"type":"about:blank","title":"Not found","status":404,"restact_code":"not-found","restact_verb":":secret"}`,
+});
 
 export const EXPECTED: Expected[] = [
   // WARN, a SHOULD the core meets a different way: a runaway loop meets the 2 s deadline (504 timeout) before the
@@ -28,16 +51,31 @@ export const EXPECTED: Expected[] = [
     issue: "restact/restactd#2282",
     detail: "parameter event is allow, and this server does not implement",
   },
+  noKind("OPT/CAP-01", 403),
+  noKind("OPT/LIM-03", 413),
+  noKind("OPT/VERB-OWNED-02", 201),
+  noKind("AUTHZ/OWNER-01", 201),
+  noVerb("AUTHZ/ANON-401", 401),
+  noVerb("AUTHZ/OTHER-403", 403),
+  noKind("AUTHZ/BORN-PRIVATE", 201),
+  // AUTHZ/EXEC-STRICT is not listed because it passes, but only by accident: it wants a 400 for a bad `exec` and gets
+  // the one for the missing `kind`. It tests nothing until the pin moves (#761), so check it then.
+  // packages/core/test/verbPrivateDefault.test.ts covers the rule.
+  noKind("AUTHZ/EXEC-PUBLIC", 201),
+  noKind("AUTHZ/KEEP-ON-REPLACE", 201),
+  noKind("DISCOVERY/FILTERED", 201),
+  noKind("DISCOVERY/EXEC-ONLY", 201),
+  noKind("DISCOVERY/HIDDEN-INVOKE-403", 201),
 ];
 
 // PASS lines of the pinned run: a pass that becomes a SKIP or disappears shows as fewer, so the count moves with the
 // list.
-export const EXPECTED_PASSES = 136;
+export const EXPECTED_PASSES = 128;
 
 // SKIP lines of the pinned run: a check that starts or stops being skipped (a feature newly advertised, a fixture gone)
 // moves the count. A pin bump (ADR 0008) updates it in the same PR. The strict-binding skips are listed in its
 // 2026-12-05 amendment.
-export const EXPECTED_SKIPS = 74;
+export const EXPECTED_SKIPS = 70;
 
 // The harness runs strict binding (harness.ts), which advertises object-binding and ancestor-creation-guard.
 export const REQUIRED_FEATURES: string[] = [
@@ -50,6 +88,7 @@ export const REQUIRED_FEATURES: string[] = [
   "conditional-requests",
   "data-plane",
   "data-properties",
+  "delete-refuse-cascade",
   "idempotency-key",
   "identity-subject-kind",
   "invocation-write-scope",
@@ -71,6 +110,7 @@ export const REQUIRED_FEATURES: string[] = [
   "typed-values",
   "verb-object-query",
   "verb-owned-by-caller",
+  "verb-private-default",
   "verb-reference-deployment",
   "verb-schemas",
 ];
@@ -80,20 +120,46 @@ export const REQUIRED_FEATURES: string[] = [
 // core with `httpVerbs` and `webhooks` on. A bump of RESTACT_CONFORMANCE_TAG re-checks the list.
 export const HTTPV_ONLY: string[] = ["OPT/HTTPV-", "OPT/WEBHOOK-", "OBJ/READ-TIER-GET"];
 
-// No expected reds: every check of the second pass passes.
-export const HTTPV_EXPECTED: Expected[] = [];
+// The pinned binary writes its webhook key with a PUT of `value`, which a secrets mount refuses in favour of `seal`. It
+// skips each webhook check and prints the first 160 bytes of the refusal. #761 moves the pin.
+const KEY_REFUSED = `the secrets mount refused the key (status 400): {"type":"about:blank","title":"Invalid input","status":400,"restact_code":"invalid-input","detail":"a PUT does not write \\"value\\" here; POST it to the seal ver`;
 
-// PASS lines of the second pass: the `OPT/HTTPV-` checks.
-export const HTTPV_PASSES = 26;
+// The pinned binary calls the MCP tool `invoke_verb`, which the facet does not have, and wants a relative `Location`
+// refused, which a server with `verb-relative-location` accepts (#706). #761 moves the pin.
+export const HTTPV_EXPECTED: Expected[] = [
+  {
+    id: "OPT/HTTPV-LOCATION",
+    outcome: "FAIL",
+    issue: "#761",
+    detail: "a relative reference: status 303 (wanted 500)",
+  },
+  ...["OPT/HTTPV-MCP-RESPONSE", "OPT/HTTPV-MCP-BINARY"].map(
+    (id): Expected => ({ id, outcome: "FAIL", issue: "#761", detail: '"message":"Unknown tool"' }),
+  ),
+  ...["GITHUB", "STRIPE", "SLACK", "STANDARD", "METHOD"].map(
+    (c): Expected => ({
+      id: `OPT/WEBHOOK-${c}`,
+      outcome: "SKIP",
+      issue: "#761",
+      detail: KEY_REFUSED,
+    }),
+  ),
+];
 
-// SKIP lines of the second pass: OPT/HTTPV-ABSENT, which only runs against a server without `verb-http-handler`, and
-// OBJ/READ-TIER-GET, which declares its property through a verb's `/props`, which the core does not serve (restact-js#186).
-export const HTTPV_SKIPS = 2;
+// PASS lines of the second pass.
+export const HTTPV_PASSES = 18;
 
-// The first pass's features and `verb-http-handler`, so a core that loses it fails the pass instead of skipping.
+// SKIP lines of the second pass: the five OPT/WEBHOOK- checks above; OPT/HTTPV-ABSENT, which only runs against a server
+// without `verb-http-handler`; and OBJ/READ-TIER-GET, which declares its property through a verb's `/props`, which the
+// core does not serve (restact-js#186).
+export const HTTPV_SKIPS = 7;
+
+// The first pass's features and those `httpVerbs` and `webhooks` add, so a core that loses one fails the pass instead of
+// skipping.
 export const HTTPV_REQUIRED_FEATURES: string[] = [
   ...REQUIRED_FEATURES,
   "verb-http-handler",
+  "verb-relative-location",
   "webhook-verification",
 ];
 

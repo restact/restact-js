@@ -239,23 +239,24 @@ for (const [name, ex] of MAJORS) {
       });
     }
 
-    // The core cancels its reader on 415; the whole body must be discarded and the connection stay usable, which a
+    // The core cancels its reader on 415. A body that has arrived in full leaves the connection usable, which a
     // follow-up GET on the same keep-alive socket proves (a leftover body byte would corrupt it).
-    it("a non-JSON 1 MiB object PUT is the core's 415 and the keep-alive socket still serves a GET", async () => {
+    it("a non-JSON object PUT is the core's 415 and the keep-alive socket still serves a GET", async () => {
       const { s } = await setup();
       try {
         const head = [
-          `PUT ${BASE}/act/pets/big HTTP/1.1`,
+          `PUT ${BASE}/act/pets/small HTTP/1.1`,
           `Host: 127.0.0.1:${s.port}`,
           "Content-Type: application/octet-stream",
-          `Content-Length: ${MIB}`,
+          "Content-Length: 16",
         ].join("\r\n");
         const get = `GET ${BASE}/.well-known/restact HTTP/1.1\r\nHost: 127.0.0.1:${s.port}\r\n\r\n`;
         const [put, next] = await exchange(s.port, [
-          Buffer.concat([Buffer.from(`${head}\r\n\r\n`), Buffer.alloc(MIB)]),
+          Buffer.concat([Buffer.from(`${head}\r\n\r\n`), Buffer.alloc(16)]),
           get,
         ]);
         assert.equal(put?.status, 415);
+        assert.doesNotMatch(put?.head ?? "", /^connection: close/im);
         assert.equal(problemCode(put?.body ?? ""), "invalid-input");
         assert.equal(next?.status, 200);
       } finally {
@@ -419,7 +420,7 @@ for (const [name, ex] of MAJORS) {
       }
     });
 
-    it("a data listener mounted before the adapter keeps counting after the response", {
+    it("a data listener mounted before the adapter gets the body bytes that arrive before an early answer", {
       timeout: 6000,
     }, async () => {
       let n = 0;
@@ -432,19 +433,16 @@ for (const [name, ex] of MAJORS) {
         }),
       );
       try {
+        // The head and the first 16 of 116 bytes go in one write, so they are parsed together, before the answer.
+        const head = `POST ${BASE}/.well-known/restact HTTP/1.1\r\nHost: 127.0.0.1:${s.port}\r\nContent-Length: 116\r\n\r\n`;
         const sock = connect(s.port, "127.0.0.1", () => {
-          sock.write(
-            `POST ${BASE}/.well-known/restact HTTP/1.1\r\nHost: 127.0.0.1:${s.port}\r\nContent-Length: 116\r\n\r\n`,
-          );
-          sock.write(Buffer.alloc(16));
+          sock.write(Buffer.concat([Buffer.from(head), Buffer.alloc(16)]));
         });
         sock.on("error", () => {});
-        await new Promise<void>((r) => sock.once("data", () => r()));
-        sock.write(Buffer.alloc(100));
-        const t0 = Date.now();
-        while (n < 116 && Date.now() - t0 < 1000) await new Promise((r) => setTimeout(r, 20));
+        const answer = await new Promise<Buffer>((r) => sock.once("data", r));
         sock.destroy();
-        assert.equal(n, 116);
+        assert.match(answer.toString("latin1"), /^connection: close\r$/im);
+        assert.equal(n, 16);
       } finally {
         await s.close();
       }
@@ -463,20 +461,16 @@ for (const [name, ex] of MAJORS) {
       }
     });
 
-    it("a verb input over 12 MiB is 413 payload-too-large and the keep-alive socket still serves a GET", async () => {
+    it("a verb input over 12 MiB is 413 payload-too-large and says connection: close", async () => {
       const { s } = await setup();
       try {
         await deploy(s.origin, "a:echo");
         const n = 12 * MIB + 1;
         const head = `POST ${ECHO} HTTP/1.1\r\nHost: 127.0.0.1:${s.port}\r\nContent-Type: application/octet-stream\r\nContent-Length: ${n}\r\n\r\n`;
-        const get = `GET ${BASE}/.well-known/restact HTTP/1.1\r\nHost: 127.0.0.1:${s.port}\r\n\r\n`;
-        const [big, next] = await exchange(s.port, [
-          Buffer.concat([Buffer.from(head), Buffer.alloc(n)]),
-          get,
-        ]);
+        const [big] = await exchange(s.port, [Buffer.concat([Buffer.from(head), Buffer.alloc(n)])]);
         assert.equal(big?.status, 413);
         assert.equal(problemCode(big?.body ?? ""), "payload-too-large");
-        assert.equal(next?.status, 200);
+        assert.match(big?.head ?? "", /^connection: close/im);
       } finally {
         await s.close();
       }

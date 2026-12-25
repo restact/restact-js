@@ -2,7 +2,7 @@ import type { IncomingMessage } from "node:http";
 
 // Once the handler settles, the rest of an unread body is drained, so a client that stops uploading on an early
 // answer (415, 413) still gets it. Bounded: past 64 MiB or 500 ms the socket is destroyed, never req ended by hand,
-// so no reader of req sees a cut body as complete.
+// so no reader of req sees a cut body as complete. Node closes sooner once an answer that closeUnread marked is written.
 const DISCARD_MS = 500;
 const DISCARD_BYTES = 64 * 1024 * 1024;
 

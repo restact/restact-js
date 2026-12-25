@@ -5,7 +5,7 @@ import { createCore, memoryStore } from "../../core/src/index.ts";
 import { corsSuite } from "../../core/test/corsHttp.suite.ts";
 // A namespace import, so that a missing restactCors fails the tests that mount it and not the whole file.
 import * as adapter from "../src/index.ts";
-import { BASE, listen, MAJORS, problemCode, raw } from "./harness.ts";
+import { BASE, exchange, listen, MAJORS, problemCode, raw } from "./harness.ts";
 
 const OK = "https://app.example";
 const asks = [`Origin: ${OK}`, "Access-Control-Request-Method: PUT"];
@@ -77,6 +77,27 @@ for (const [name, ex] of MAJORS) {
         );
         assert.equal(res.status, 204, res.head);
         assert.match(res.head, /^access-control-allow-methods:/im);
+        assert.match(res.head, /^connection: close/im);
+      } finally {
+        await s.close();
+      }
+    });
+
+    it("keeps the connection of a preflight with no body", async () => {
+      const s = await boot();
+      try {
+        const ask = [
+          `OPTIONS ${BASE}/act/pets HTTP/1.1`,
+          `Host: 127.0.0.1:${s.port}`,
+          ...asks,
+          "",
+          "",
+        ].join("\r\n");
+        const out = await exchange(s.port, [ask, ask]);
+        for (const x of out) {
+          assert.equal(x.status, 204, x.head);
+          assert.doesNotMatch(x.head, /^connection: close/im);
+        }
       } finally {
         await s.close();
       }

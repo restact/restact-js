@@ -23,10 +23,14 @@ export function restact(
 ): (req: ExpressRequest, res: ServerResponse, next: (err?: unknown) => void) => void {
   return (req, res, next) => {
     const body = { detach: () => {} };
-    const settle = (err?: unknown) => {
+    const settle = async (err?: unknown) => {
       // The wrapper's listener pauses req, so it goes first: finalhandler and the discard both need req flowing.
       body.detach();
-      if (err !== undefined) next(err);
+      if (err !== undefined) {
+        await arrival(req);
+        closeUnread(req, res);
+        next(err);
+      }
       if (!req.readableEnded && !req.destroyed) discard(req);
     };
     handle(core, req, res, body).then(() => settle(), settle);
@@ -170,7 +174,22 @@ function stream(req: IncomingMessage, wrapped: { detach: () => void }): Readable
   );
 }
 
+// Node parses a body that came with its head, and marks a request without one complete, only after the request event and
+// its microtasks. One turn of the event loop keeps those connections.
+async function arrival(req: IncomingMessage): Promise<void> {
+  if (!req.complete) await new Promise<void>((r) => setImmediate(r));
+}
+
+// An answer sent before the HTTP/1.1 body has arrived in full: discard may destroy the socket up to 500 ms later, under
+// a keep-alive client's next request, so Node closes it once the answer is written (RFC 9112 section 9.6). HTTP/2
+// refuses connection-specific fields. Call it after `arrival`.
+function closeUnread(req: IncomingMessage, res: ServerResponse): void {
+  if (res.headersSent || req.httpVersionMajor !== 1 || req.complete) return;
+  res.setHeader("connection", "close");
+}
+
 async function write(res: ServerResponse, response: Response): Promise<void> {
+  await arrival(res.req);
   const vary = res.getHeader("vary");
   res.statusCode = response.status;
   // setHeaders replaces same-named fields, so host middleware cannot weaken the core's Cache-Control or CSP, and
@@ -178,6 +197,7 @@ async function write(res: ServerResponse, response: Response): Promise<void> {
   res.setHeaders(response.headers);
   // Express's res.vary appends without duplicates, case-insensitively.
   if (vary) (res as VaryResponse).vary([vary].flat().join(", "));
+  closeUnread(res.req, res);
   // Never res.send: its ETag and freshness check would answer 304 where the core must not (ADR 0011).
   if (!response.body) return void res.end();
   try {

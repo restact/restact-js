@@ -58,11 +58,11 @@ describe("discard byte cap", () => {
   });
 });
 
-// After the deadline answers a stalled upload, discard drains it for at most 500 ms and then destroys the socket
-// (#240). Bounded, so a test never waits out Node's requestTimeout; the answer's status is only required to exist.
+// After the deadline answers a stalled upload, the socket closes: the answer says connection: close, and discard's
+// 500 ms bound is behind it (#240, #467). Bounded, so a test never waits out Node's requestTimeout; the answer's status is only required to exist.
 for (const [label, ex] of MAJORS) {
   describe(`the unread rest of a timed-out body, ${label}`, () => {
-    it("is cut by discard: the socket closes within its bound after the answer", {
+    it("does not hold the socket open after the answer", {
       timeout: 8000,
     }, async () => {
       const r = rig(ex, "base", { requestTimeoutMs: 100 });

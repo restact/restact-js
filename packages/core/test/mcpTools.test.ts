@@ -7,6 +7,7 @@ import { answeredAfter, clock, DETAIL, MS, slowStore } from "./deadline.helpers.
 import { putPolicy } from "./deploy.helpers.ts";
 import { BASE, DISCOVERY, outErr, outOk } from "./helpers.ts";
 import { put, putFn, putFnPublic, putPublic, putRaw } from "./invoke.helpers.ts";
+import { mirrored, revisionMeta } from "./mcpHeaders.suite.ts";
 import { fRig, members, OWNER_WRITE, verbAt } from "./runsAsFrame.helpers.ts";
 import { HDR, scopeOf } from "./writeScope.helpers.ts";
 
@@ -452,41 +453,40 @@ describe("mcp tools: non-object JSON is structured only on 2026-07-28", () => {
     }
   });
 
-  it("2026-07-28 by header carries structuredContent [1]", async () => {
-    const r = await rigWithArray();
-    const out = await tool(r, "call_action", { route: "a:v" }, "alice", {
-      "mcp-protocol-version": "2026-07-28",
-    });
-    assert.deepEqual(out.structuredContent, [1]);
-    assert.deepEqual(out.content, [{ type: "text", text: "[1]" }]);
+  const call = (version: string) => ({
+    name: "call_action",
+    arguments: { route: "a:v" },
+    _meta: revisionMeta(version),
   });
 
-  const meta = (version: string) => ({
-    "io.modelcontextprotocol/protocolVersion": version,
-    "io.modelcontextprotocol/clientInfo": { name: "t", version: "0" },
-    "io.modelcontextprotocol/clientCapabilities": {},
+  it("2026-07-28 after an initialize that settled on it carries structuredContent [1]", async () => {
+    const r = await rigWithArray();
+    const init = await rpc(r, "initialize", { protocolVersion: "2026-07-28" });
+    assert.equal(init.error, undefined, JSON.stringify(init.error));
+    const out = await rpc(
+      r,
+      "tools/call",
+      call("2026-07-28"),
+      "alice",
+      mirrored("tools/call", "call_action"),
+    );
+    assert.deepEqual(out.result?.structuredContent, [1]);
+    assert.deepEqual(out.result?.content, [{ type: "text", text: "[1]" }]);
   });
 
-  it("2026-07-28 via _meta, with no initialize and no header, carries structuredContent [1]", async () => {
+  it("2026-07-28 with no initialize carries structuredContent [1]", async () => {
     const r = await rigWithArray();
-    const out = await rpc(r, "tools/call", {
-      name: "call_action",
-      arguments: { route: "a:v" },
-      _meta: meta("2026-07-28"),
-    });
+    const headers = mirrored("tools/call", "call_action");
+    const out = await rpc(r, "tools/call", call("2026-07-28"), "alice", headers);
     assert.equal(out.error, undefined, JSON.stringify(out.error));
     assert.deepEqual(out.result?.structuredContent, [1]);
   });
 
   it("_meta naming an unsupported revision is a JSON-RPC error and runs nothing", async () => {
     const r = await rigWithArray();
-    const out = await rpc(r, "tools/call", {
-      name: "call_action",
-      arguments: { route: "a:v" },
-      _meta: meta("2099-01-01"),
-    });
+    const out = await rpc(r, "tools/call", call("2099-01-01"));
     assert.equal(out.result, undefined);
-    assert.equal(out.error?.code, -32602);
+    assert.equal(out.error?.code, -32022);
     assert.equal(r.stub.calls.length, 0);
   });
 });
@@ -600,23 +600,20 @@ describe("mcp tools: fidelity and guards", () => {
     });
   }
 
-  it("_meta wins over the MCP-Protocol-Version header when they disagree", async () => {
+  it("a 2026-07-28 _meta that the MCP-Protocol-Version header disagrees with is -32020 and runs nothing", async () => {
     const r = mk();
     await put(r, "a:v", { query: "produces=application%2Fjson" });
     r.stub.handler = () => outOk("[1]");
-    const meta = {
-      "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-      "io.modelcontextprotocol/clientInfo": { name: "t", version: "0" },
-      "io.modelcontextprotocol/clientCapabilities": {},
-    };
     const out = await rpc(
       r,
       "tools/call",
-      { name: "call_action", arguments: { route: "a:v" }, _meta: meta },
+      { name: "call_action", arguments: { route: "a:v" }, _meta: revisionMeta("2026-07-28") },
       "alice",
-      { "mcp-protocol-version": "2025-06-18" },
+      { ...mirrored("tools/call", "call_action"), "mcp-protocol-version": "2025-06-18" },
     );
-    assert.deepEqual(out.result?.structuredContent, [1]);
+    assert.equal(out.result, undefined);
+    assert.equal(out.error?.code, -32020);
+    assert.equal(r.stub.calls.length, 0);
   });
 
   it("the resource uri of a route sent with a leading slash is the one of the route without it", async () => {

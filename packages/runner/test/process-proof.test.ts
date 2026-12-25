@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
+import { statEntry } from "../src/node/process/end.ts";
 import { fdLinks, listedFds } from "../src/node/process/proof.ts";
 import type { Spawned } from "../src/node/process/spawn.ts";
 import type { SystemLayout } from "../src/process/bubblewrap.ts";
@@ -1070,6 +1071,11 @@ describe("6b.R08 the preset's statics and the option probe give one rejection an
     );
     assert.match(caught.message, /3 preconditions failed/);
   });
+  test("6d.C23 a failed option probe stays refused, whatever ok Object.prototype holds", () => {
+    const codes = (): string[] => refusalsOf().map((r) => r.code);
+    assert.deepEqual(polluted("ok", true, codes), codes());
+    assert.ok(polluted("ok", true, codes).includes("bwrap-options"));
+  });
   // The probe's pass is no refusal: a good host, a good layout and { ok: true } list nothing.
   test("a probe that passed adds nothing", () => {
     const good = readings({ hostPid: 4242, status: ok({ ...ONE, pid: 4242, nspid: [4242] }) });
@@ -1919,6 +1925,37 @@ for (const [name, member, judge] of [
     const clean = judge();
     assert.ok(clean !== undefined, "the control: a clean Object.prototype refuses");
     assert.deepEqual(polluted(member, END_K + 400, judge), clean);
+  });
+}
+
+// A survivor whose stat read was denied has no start time of its own, and an inherited one must not stand in for it.
+for (const [name, end, sandbox] of [
+  ["6d.C20", "bubblewrap end", { initPid: 4243, initGoneAtMs: END_K + 450 }],
+  ["6d.C21", "group-kill end", {}],
+  ["6d.C22", "uid end's Node check", { uid: true, uidClearAtMs: END_K + 450 }],
+] as const) {
+  test(`${name} the ${end} does not take a survivor as gone by an inherited start time`, () => {
+    let reads = 0;
+    const judge = (): Refusal | undefined => {
+      const { entry } = statEntry(4242, () => {
+        reads += 1;
+        throw Object.assign(new Error("denied"), { code: "EACCES" });
+      });
+      assert.ok(entry !== undefined, "a denied read is an entry, not absence");
+      const gone = goneFrom([entry], 4242, 900n);
+      return judgeEnd({
+        pid: 4242,
+        killedAtMs: END_K,
+        exitedAtMs: END_K + 400,
+        ...(gone ? { goneAtMs: END_K + 450 } : {}),
+        ...sandbox,
+      });
+    };
+    for (const r of [judge(), polluted("startTime", 1, judge)]) {
+      assert.equal(r?.code, "proof-end", show(r));
+      assert.equal(vals(r).check, "gone");
+    }
+    assert.equal(reads, 2, "the denied read was made each time");
   });
 }
 

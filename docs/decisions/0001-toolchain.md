@@ -212,3 +212,18 @@ repo's current pin, `ubuntu-26.04`). A `uid` job joins the heavy jobs, from slic
   (6c.R17) runs as that host in a step after it. The non-root steps first ran green on #686, 2026-12-15.
 - It is a required check from 2026-12-15 (Nathan, after its first green run on #656): the required checks are `ci`,
   `test-node24`, `conformance`, `lint` and `uid`.
+
+## Amendment, 2026-12-24 (#247)
+
+The jobs of ADR 0024 slice 8, planned in [the slice's plan](../superpowers/plans/2026-12-22-247-slice-8-checks-and-guide.md)
+and approved by Nathan in [his rulings](https://github.com/restact/restact-js/issues/247#issuecomment-8014183810).
+
+- `presets-2404` in `ci.yml` runs on `ubuntu-24.04`, pinned, on every pull request and push that is not docs-only, with a
+  90 minute limit. It is the only job on that image, where AppArmor stops the stock bubblewrap (ADR 0024 section 7). It
+  is a job of its own and not a matrix on `uid`: a matrix runs as many jobs and would rename a required check.
+- It becomes a required check after three green runs on `main`, and a maintainer changes the setting. On 2026-12-24
+  the `main` ruleset does not require it.
+- The `uid` job's limit goes from 85 to 120 minutes for the container, Alpine and no-user-namespace steps, and the
+  `ci` job's from 30 to 60.
+- `slow.yml` gains the job `destructive` on `ubuntu-26.04`: hostile children against both presets, weekly and by hand,
+  never on a push or a pull request.

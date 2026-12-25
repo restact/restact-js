@@ -6,12 +6,14 @@ import assert from "node:assert/strict";
 import cp, { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import {
+  accessSync,
   chmodSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
@@ -19,6 +21,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { after, mock, test } from "node:test";
+import { readBinaryKind } from "../src/node/process/bubblewrap.ts";
 import type { HostFacts } from "../src/node/process/host.ts";
 import type { Launcher } from "../src/node/process/launchers.ts";
 import type { Spawned, SpawnSpec } from "../src/node/process/spawn.ts";
@@ -26,6 +29,7 @@ import { insidePath } from "../src/process/bubblewrap.ts";
 import { checkProcessOptions } from "../src/process/options.ts";
 import { ProcessPoolRefusedError, refusalText } from "../src/process/refusals.ts";
 import { childArgv, type ShellInput, shellArgs, spawnArgv } from "../src/process/shell.ts";
+import { pollutedAsync, polluted as pollutedName } from "./pollute.ts";
 import { limitShell, loadLaunchers, loadProof, loadSpawn } from "./process-bwrap-helpers.ts";
 import { CANARY_DATA } from "./process-canary-limit.ts";
 import { hostFacts, LINUX, plain, show, sleep } from "./process-proof-helpers.ts";
@@ -382,6 +386,103 @@ test("6d.C05 B2, no child: a program the host cannot read is host-file-unreadabl
     const hit = err.refusals.find((r) => r.code === "host-file-unreadable");
     assert.ok(hit, err.message);
     assert.ok(refusalText(hit).includes(path), refusalText(hit));
+    assert.deepEqual(i.calls, []);
+  } finally {
+    i.restore();
+    chmodSync(closed, 0o755);
+  }
+});
+
+// ---- 6d.C07 -------------------------------------------------------------------------------------------------------
+
+test(
+  "6d.C07 pure: launcherFor takes no member of an operator's launcher from Object.prototype",
+  UNGATED,
+  async () => {
+    const { launcherFor } = await loadLaunchers();
+    // Built and read while polluted: an inherited member is gone again once the name is taken off.
+    const build = (): unknown => {
+      const checked = checkProcessOptions({
+        launcher: { argv: ["/usr/bin/wrap"] },
+        trustedLauncher: true,
+      });
+      const l = launcherFor(checked, FAKE_HOST, []);
+      assert.equal(l.preset?.k, "operator");
+      const p = l.preset as { end?: unknown; env: object };
+      return { node: l.node, root: l.root, end: p.end, env: Object.keys(p.env) };
+    };
+    const seen = pollutedName("node", "/polluted/node", () =>
+      pollutedName("root", "/polluted/root", () =>
+        pollutedName("end", ["/polluted/end", "{id}"], () =>
+          pollutedName("env", { POLLUTED: "1" }, build),
+        ),
+      ),
+    );
+    assert.deepEqual(seen, { node: FAKE_HOST.node, root: FAKE_HOST.root, end: undefined, env: [] });
+  },
+);
+
+// The proof of a launcher whose programs are refused before anything is spawned.
+const PROOF = {
+  memoryLimitBytes: 1024 * 1024 * 1024,
+  size: 2,
+  maxProcesses: 9,
+  maxQueuedBytes: 256 * 1024 * 1024,
+  reach: "test",
+} as const;
+
+test(
+  "6d.C07 B2, no child: with no end of its own, the proof reads no end from Object.prototype",
+  UNGATED,
+  async () => {
+    const host = await hostFacts();
+    const { prove } = await loadProof();
+    const path = join(scratch, "absent-argv");
+    const launcher = await operator({ argv: [path] }, host);
+    const reads: string[] = [];
+    const io = {
+      readProgram: (p: string) => {
+        reads.push(p);
+        return readBinaryKind({ path: p, stat: statSync, access: accessSync });
+      },
+    };
+    const i = interceptSpawn();
+    try {
+      await pollutedAsync("end", ["/polluted/end", "{id}"], () =>
+        assert.rejects(prove({ ...PROOF, launcher, io }), ProcessPoolRefusedError),
+      );
+      assert.deepEqual(reads, [path], "the reader fired, for argv alone");
+      assert.deepEqual(i.calls, []);
+    } finally {
+      i.restore();
+    }
+  },
+);
+
+// ---- 6d.C08 -------------------------------------------------------------------------------------------------------
+
+test("6d.C08 B2, no child: one unreadable program named by argv and end is refused once", {
+  ...UNGATED,
+  skip: LINUX || (process.getuid?.() === 0 ? "root reads every directory" : false),
+}, async () => {
+  const host = await hostFacts();
+  const { prove } = await loadProof();
+  const closed = join(scratch, "closed-twice");
+  mkdirSync(closed);
+  const path = join(closed, "wrap");
+  writeFileSync(path, "#!/bin/sh\n", { mode: 0o755 });
+  const launcher = await operator({ argv: [path], end: [path, "{id}"] }, host);
+  chmodSync(closed, 0o000);
+  const i = interceptSpawn();
+  try {
+    const err = await prove({ ...PROOF, launcher }).then(
+      () => assert.fail("the proof passed"),
+      (e: unknown) => e,
+    );
+    assert.ok(err instanceof ProcessPoolRefusedError, String(err));
+    const hit = err.refusals.filter((r) => r.code === "host-file-unreadable");
+    assert.equal(hit.length, 1, err.message);
+    assert.ok(refusalText(hit[0] as (typeof hit)[number]).includes(path), err.message);
     assert.deepEqual(i.calls, []);
   } finally {
     i.restore();

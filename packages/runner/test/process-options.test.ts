@@ -14,6 +14,7 @@ import {
 } from "../src/process/options.ts";
 import { MAX_PROCESSES as UID_MAX_PROCESSES } from "../src/process/uid.ts";
 import { importClosure } from "./helpers.ts";
+import { polluted } from "./pollute.ts";
 
 const OPERATOR = { argv: ["/usr/local/bin/operator-launch"] };
 const check = (o: unknown) => checkProcessOptions(o);
@@ -1105,4 +1106,86 @@ test("6d.O05 section 4's table: every combination of launcher, trustedLauncher a
       );
     }
   }
+});
+
+// Every member the launcher may carry, as a polluted Object.prototype would supply it.
+const PROTO_MEMBERS: [string, unknown][] = [
+  ["node", "/polluted/node"],
+  ["root", "/polluted/root"],
+  ["end", ["/polluted/end", "{id}"]],
+  ["env", { POLLUTED: "1" }],
+];
+const underProto = <T>(members: [string, unknown][], f: () => T): T =>
+  members.reduceRight<() => T>(
+    (g, [name, v]) =>
+      () =>
+        polluted(name, v, g),
+    f,
+  )();
+
+test("6d.O06 a member the launcher does not have is not taken from Object.prototype", () => {
+  // Read while polluted: an inherited member is gone again once the name is taken off.
+  const seen = underProto(PROTO_MEMBERS, () => {
+    const got = launcherOf({ argv: ["/usr/bin/wrap"] });
+    return { end: got.end, node: got.node, root: got.root, env: Object.keys(got.env) };
+  });
+  assert.deepEqual(seen, { end: undefined, node: undefined, root: undefined, env: [] });
+});
+
+test("6d.O06 a launcher with no argv of its own is refused though Object.prototype has one", () => {
+  const e = underProto([["argv", ["/polluted/argv"]]], () => thrownBy({}));
+  namesMember(e, "argv", "an inherited argv");
+});
+
+// An env name can be a mistaken NAME=value entry or carry a line break, so a message cuts it and quotes it.
+describe("6d.O07 what a message shows of an env name", () => {
+  const messageFor = (env: Record<string, unknown>): string =>
+    namesMember(thrownBy({ argv: ["/usr/bin/wrap"], env }), "env", JSON.stringify(env));
+  const rows: [string, string, unknown, string][] = [
+    ["NUL", "AB\0s3cret", "x", "AB"],
+    ["NUL before =", "AB\0s3cret=x", "x", "AB"],
+    ["= before NUL", "AB=s3cret\0x", "x", "AB"],
+    ["a line break and =", "A\nB=s3cret", "x", "A\nB"],
+    ["a line break, bad value", "A\nFix: B", 5, "A\nFix: B"],
+    ["a carriage return, bad value", "A\rB", 5, "A\rB"],
+    ["a plain name, bad value", "TOKEN", 5, "TOKEN"],
+    ["a plain name, NUL in the value", "TOKEN", "s3cret\0", "TOKEN"],
+  ];
+  for (const [what, name, value, shown] of rows) {
+    test(what, () => {
+      const m = messageFor({ [name]: value });
+      assert.ok(
+        m.includes(JSON.stringify(shown)),
+        "the name, quoted as JSON: " + JSON.stringify(m),
+      );
+      assert.doesNotMatch(m, /s3cret/, what);
+      assert.doesNotMatch(m, /[\0\r\n]/, what);
+    });
+  }
+
+  test("a NAME=value entry with an empty value shows the name alone", () => {
+    const m = messageFor({ "DB_PASSWORD=s3cret": "" });
+    assert.match(m, /"DB_PASSWORD"/);
+    assert.doesNotMatch(m, /s3cret/);
+  });
+});
+
+// A Map or a Date has no own names, so it would pass as an empty env and the variables meant for it would be lost.
+describe("6d.O08 env is a plain object", () => {
+  const rows: [string, () => unknown][] = [
+    ["a Map", () => new Map([["TOKEN", "x"]])],
+    ["a Set", () => new Set(["TOKEN"])],
+    ["a Date", () => new Date(0)],
+    ["an object with its own tag", () => ({ [Symbol.toStringTag]: "Secrets", TOKEN: "x" })],
+  ];
+  for (const [what, make] of rows) {
+    test(what + " is a TypeError naming env", () => {
+      namesMember(thrownBy({ argv: ["/usr/bin/wrap"], env: make() }), "env", what);
+    });
+  }
+
+  test("an object with no prototype is accepted", () => {
+    const env = Object.assign(Object.create(null) as Record<string, string>, { TOKEN: "x" });
+    assert.deepEqual({ ...launcherOf({ argv: ["/usr/bin/wrap"], env }).env }, { TOKEN: "x" });
+  });
 });

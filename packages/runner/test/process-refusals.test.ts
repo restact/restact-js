@@ -1457,7 +1457,7 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
       assert.equal(REFUSAL_CODES[at - 1], after);
     });
   }
-  test("the code count moves from 60 to 75 (69 with 6c's nine, 71 with task 8's two, 72 with preset-check-failed, 73 with bwrap-setuid, 75 with 6d's two, 76 with launcher-absent) and the codes are those and no other new one", () => {
+  test("the code count moves from 60 to 76 (69 with 6c's nine, 71 with task 8's two, 72 with preset-check-failed, 73 with bwrap-setuid, 75 with 6d's two, 76 with launcher-absent) and the codes are those and no other new one", () => {
     assert.deepEqual(PLACE.map(([c]) => c).sort(), [...UID_LAUNCHER].sort());
     assert.equal(UID_LAUNCHER.length, 9);
     assert.equal(REFUSAL_CODES.length, 76);

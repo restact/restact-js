@@ -1766,6 +1766,11 @@ Verb properties, at `<base>/act/<path>:<verb>/<property>`:
 | `policy` | `GET`, `HEAD`, `PUT`           | `PUT` is owner-only; omitted actions keep their value                                        |
 | `meta`   | `GET`, `HEAD`                  | the verb's discovery entry, its owner and its grants (see [Verb metadata](#verb-metadata))   |
 
+No property takes a query parameter. A request with one, `access_token` included, is `400` `invalid-input`, with the first
+parameter named in the `detail` and in an `errors` entry, and nothing changes. This is decided before authentication, so
+the answer doesn't show whether the verb exists, and it comes before the `405` of a method the property lacks. `OPTIONS`
+ignores the query.
+
 `PUT …:verb/code` does one of three things:
 
 - **Edit.** A definition exists at the exact path. Only its code changes: the record's declarations stay, `produces`

@@ -289,6 +289,21 @@ const PROPS = {
   meta: ["GET", "HEAD"],
 } as const;
 
+// The property a route names, or null: the bare verb, a name that is no property here, or a further segment.
+const propertyOf = (r: Route) =>
+  !r.extra && r.prop !== undefined && Object.hasOwn(PROPS, r.prop)
+    ? (r.prop as keyof typeof PROPS)
+    : null;
+
+// No verb property defines a query parameter, so any name is refused (§verb-properties): dropping one would ignore what
+// the client asked for. Decided from the request alone, so the answer says nothing of the verb. The name only: a value
+// may be a credential. OPTIONS reads no query.
+export function refusePropertyQuery(method: string, url: URL, r: Route): Response | undefined {
+  if (method === "OPTIONS" || !propertyOf(r)) return undefined;
+  const [name] = url.searchParams.keys();
+  return name === undefined ? undefined : bad(name, `unrecognized query parameter ${name}`);
+}
+
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), {
     status,
@@ -1834,9 +1849,8 @@ async function verbPath(
   hold: { slot?: Slot },
 ): Promise<Response> {
   const m = req.method;
-  const prop =
-    r.prop !== undefined && Object.hasOwn(PROPS, r.prop) ? (r.prop as keyof typeof PROPS) : null;
-  if (r.extra || (r.prop !== undefined && !prop)) {
+  const prop = propertyOf(r);
+  if (!prop && r.prop !== undefined) {
     // An owner-gated mutation by the anonymous is 401 before an unknown property's or further segment's 404
     // (§grammar).
     const anon = m === "PUT" || m === "POST" || m === "DELETE" ? refuseAnon(ctx, p) : null;

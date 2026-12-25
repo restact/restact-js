@@ -6,13 +6,22 @@
 // path.
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { closeSync, openSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
+import {
+  accessSync,
+  closeSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  statSync,
+} from "node:fs";
 import { type HostUserns, judgeInit } from "../../process/bubblewrap.ts";
 import type { FromCanary } from "../../process/channel.ts";
 import type { Probe, Report } from "../../process/frames.ts";
 import type { Reach } from "../../process/options.ts";
 import {
   evaluateStatic,
+  type Reading,
   type StaticInput,
   type StaticReadings,
   type UidStatics,
@@ -67,7 +76,14 @@ import {
   setprivProbeArgv,
 } from "../../process/uid.ts";
 import type { CodecBreach } from "../../process/wire.ts";
-import { endBubblewrap, probeBubblewrap, readBwrapBinary, readHostUserns } from "./bubblewrap.ts";
+import {
+  type BinaryKind,
+  endBubblewrap,
+  probeBubblewrap,
+  readBinaryKind,
+  readBwrapBinary,
+  readHostUserns,
+} from "./bubblewrap.ts";
 import { readStatFile, sleepMs, statEntry, TIMED_OUT, within } from "./end.ts";
 import { type HostFacts, readHostFacts } from "./host.ts";
 import type { Launcher, UidPreset } from "./launchers.ts";
@@ -101,6 +117,8 @@ import {
 
 export type LiveCanary = Readonly<{ spawned: Spawned; started: Started }>;
 
+type OptionProbe = { ok: true; version: string } | Refusal;
+
 export type ProofInput = Readonly<{
   memoryLimitBytes: number;
   taskLimit?: number;
@@ -121,6 +139,8 @@ export type ProofInput = Readonly<{
 export type ProveIo = Readonly<{
   readStatic(): StaticReadings;
   readBwrapBinary(): ReturnType<typeof readBwrapBinary>;
+  // The kind of the first word of an operator's argv or end.
+  readProgram(path: string): Reading<BinaryKind>;
   probeBubblewrap(prefix: readonly string[]): ReturnType<typeof probeBubblewrap>;
   readUidStatics(range: { uidBase: number; slots: number }): UidStatics;
   readSetprivBinary(path: SetprivPath): ReturnType<typeof readSetprivBinary>;
@@ -145,6 +165,7 @@ export type ProveIo = Readonly<{
 const REAL_IO: ProveIo = {
   readStatic: () => readStatic(),
   readBwrapBinary: () => readBwrapBinary(),
+  readProgram: (path) => readBinaryKind({ path, stat: statSync, access: accessSync }),
   probeBubblewrap: (prefix) => probeBubblewrap(prefix),
   readUidStatics: (range) => readUidStatics(range),
   readSetprivBinary: (path) => readSetprivBinary(setprivBinaryIo(path)),
@@ -831,12 +852,18 @@ export async function prove(i: ProofInput): Promise<ContainmentProof> {
   let version: string | undefined;
   if (preset !== undefined) {
     const binary = io.readBwrapBinary();
-    let probe: NonNullable<StaticInput["preset"]>["probe"];
+    let probe: OptionProbe | undefined;
     if (binary.k === "ok" && binary.v === "executable") {
       probe = await io.probeBubblewrap(i.launcher.prefix);
       if ("ok" in probe) version = probe.version;
     }
-    presetInput = { binary, layout: preset.layout, ...(probe === undefined ? {} : { probe }) };
+    // No prototype: the checks tell the presets apart by k and by which members are there.
+    presetInput = {
+      __proto__: null,
+      binary,
+      layout: preset.layout,
+      ...(probe === undefined ? {} : { probe }),
+    } as StaticInput["preset"];
   }
   if (uidPreset !== undefined) {
     const { range, setpriv } = uidPreset;
@@ -848,7 +875,7 @@ export async function prove(i: ProofInput): Promise<ContainmentProof> {
         ? io.readSetprivChain(setpriv)
         : undefined;
     const chain = runnable || (read?.k === "ok" && isSetprivLink(read.v)) ? read : undefined;
-    let probe: NonNullable<StaticInput["preset"]>["probe"];
+    let probe: OptionProbe | undefined;
     // The probe is the first run of setpriv with the host's four capabilities, so it waits for a chain that only root
     // can write.
     if (runnable && chain?.k === "ok" && judgeSetprivChain(chain.v) === undefined) {
@@ -856,15 +883,30 @@ export async function prove(i: ProofInput): Promise<ContainmentProof> {
       if ("ok" in probe) version = probe.version;
     }
     presetInput = {
+      __proto__: null,
       k: "uid",
       setpriv,
       statics: io.readUidStatics(range),
       binary,
       ...(chain === undefined ? {} : { chain }),
       ...(probe === undefined ? {} : { probe }),
-    };
+    } as StaticInput["preset"];
   }
-  const staticInput: StaticInput = {
+  if (launcherPreset?.k === "operator") {
+    // launcherFor gives the argv as the prefix, and the options refuse an empty one.
+    const program = (words: readonly string[]) => {
+      const path = words[0] as string;
+      return { path, binary: io.readProgram(path) };
+    };
+    presetInput = Object.freeze({
+      __proto__: null,
+      k: "operator" as const,
+      argv: program(i.launcher.prefix),
+      ...(launcherPreset.end === undefined ? {} : { end: program(launcherPreset.end) }),
+    });
+  }
+  const staticInput: StaticInput = Object.freeze({
+    __proto__: null,
     memoryLimitBytes: i.memoryLimitBytes,
     maxProcesses: i.maxProcesses,
     ...(i.taskLimit === undefined ? {} : { taskLimit: i.taskLimit }),
@@ -873,9 +915,12 @@ export async function prove(i: ProofInput): Promise<ContainmentProof> {
     node: i.launcher.node,
     root: i.launcher.root,
     ...(presetInput === undefined ? {} : { preset: presetInput }),
-  };
+  });
   const plan = startProof({
-    ...(launcherPreset === undefined ? {} : { preset: launcherPreset.k }),
+    // An operator's launcher has no step of its own in the plan.
+    ...(launcherPreset === undefined || launcherPreset.k === "operator"
+      ? {}
+      : { preset: launcherPreset.k }),
     memoryLimitBytes: i.memoryLimitBytes,
     size: i.size,
     maxProcesses: i.maxProcesses,

@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
+import { statEntry } from "../src/node/process/end.ts";
 import { fdLinks, listedFds } from "../src/node/process/proof.ts";
 import type { Spawned } from "../src/node/process/spawn.ts";
 import type { SystemLayout } from "../src/process/bubblewrap.ts";
@@ -52,6 +53,7 @@ import {
   refuse,
 } from "../src/process/refusals.ts";
 import { parseFdList } from "../src/process/shell.ts";
+import { polluted } from "./pollute.ts";
 import { spyKills, startOf, until } from "./process-bwrap-helpers.ts";
 import {
   awaitReady,
@@ -1069,6 +1071,11 @@ describe("6b.R08 the preset's statics and the option probe give one rejection an
     );
     assert.match(caught.message, /3 preconditions failed/);
   });
+  test("6d.C23 a failed option probe stays refused, whatever ok Object.prototype holds", () => {
+    const codes = (): string[] => refusalsOf().map((r) => r.code);
+    assert.deepEqual(polluted("ok", true, codes), codes());
+    assert.ok(polluted("ok", true, codes).includes("bwrap-options"));
+  });
   // The probe's pass is no refusal: a good host, a good layout and { ok: true } list nothing.
   test("a probe that passed adds nothing", () => {
     const good = readings({ hostPid: 4242, status: ok({ ...ONE, pid: 4242, nspid: [4242] }) });
@@ -1896,6 +1903,62 @@ test("6a.R13 B1: prove with reach test and no wrapper is refused by the control'
 //  - The pids.max check under the uid preset needs (maxProcesses + 1) x (taskLimit + 1): the helper counts (ruling 4).
 //  - Not covered here: ContainmentProof.preset under uid ({ name: "uid", version, uidBase, slots }) needs a whole proof,
 //    so 6c.R17 asserts it. The rethrow of a reapUid that threw, when the proof itself had no failure, is 6c.R17 K4 (R2-S3).
+// prove() gives no preset for an operator's launcher or for none, and the plan must not find one elsewhere.
+test("6d.C14 startProof given no preset plans no reap canary, whatever Object.prototype holds", () => {
+  const plan = (): ProofPlan =>
+    startProof({ memoryLimitBytes: L, size: 2, maxProcesses: 3, staticRefusals: [] });
+  assert.equal(plan().reap, undefined, "the control: a clean Object.prototype");
+  assert.equal(polluted("preset", "bubblewrap", plan).reap, undefined);
+});
+
+// A time the host never measured is a process it never saw leave, so none may be supplied from a prototype.
+const END_K = 50_000;
+const ended = { pid: 4242, killedAtMs: END_K, exitedAtMs: END_K + 400, goneAtMs: END_K + 450 };
+for (const [name, member, judge] of [
+  ["6d.C15", "exitedAtMs", () => judgeEnd({ pid: 4242, killedAtMs: END_K, goneAtMs: END_K + 450 })],
+  ["6d.C16", "goneAtMs", () => judgeEnd({ pid: 4242, killedAtMs: END_K, exitedAtMs: END_K + 400 })],
+  ["6d.C17", "initGoneAtMs", () => judgeEnd({ ...ended, initPid: 4243 })],
+  ["6d.C18", "uidClearAtMs", () => judgeEnd({ ...ended, uid: true })],
+  ["6d.C19", "initGoneAtMs", () => judgeReap({ pid: 4243, killedAtMs: END_K })],
+] as const) {
+  test(`${name} an absent ${member} is refused alike, whatever Object.prototype holds`, () => {
+    const clean = judge();
+    assert.ok(clean !== undefined, "the control: a clean Object.prototype refuses");
+    assert.deepEqual(polluted(member, END_K + 400, judge), clean);
+  });
+}
+
+// A survivor whose stat read was denied has no start time of its own, and an inherited one must not stand in for it.
+for (const [name, end, sandbox] of [
+  ["6d.C20", "bubblewrap end", { initPid: 4243, initGoneAtMs: END_K + 450 }],
+  ["6d.C21", "group-kill end", {}],
+  ["6d.C22", "uid end's Node check", { uid: true, uidClearAtMs: END_K + 450 }],
+] as const) {
+  test(`${name} the ${end} does not take a survivor as gone by an inherited start time`, () => {
+    let reads = 0;
+    const judge = (): Refusal | undefined => {
+      const { entry } = statEntry(4242, () => {
+        reads += 1;
+        throw Object.assign(new Error("denied"), { code: "EACCES" });
+      });
+      assert.ok(entry !== undefined, "a denied read is an entry, not absence");
+      const gone = goneFrom([entry], 4242, 900n);
+      return judgeEnd({
+        pid: 4242,
+        killedAtMs: END_K,
+        exitedAtMs: END_K + 400,
+        ...(gone ? { goneAtMs: END_K + 450 } : {}),
+        ...sandbox,
+      });
+    };
+    for (const r of [judge(), polluted("startTime", 1, judge)]) {
+      assert.equal(r?.code, "proof-end", show(r));
+      assert.equal(vals(r).check, "gone");
+    }
+    assert.equal(reads, 2, "the denied read was made each time");
+  });
+}
+
 const loadUidProofHelpers = () => import("./process-uid-proof-helpers.ts");
 const UNGATED_6C = { skip: LINUX, timeout: 20_000 } as const;
 // A refusal's values as a plain record, whatever its code.

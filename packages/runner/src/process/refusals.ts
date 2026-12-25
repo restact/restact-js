@@ -28,6 +28,7 @@ const CODES = [
   "uid-range",
   "uid-proc-hidden",
   "uid-tmp-writable",
+  "launcher-absent",
   "bwrap-userns",
   "bwrap-apparmor",
   "bwrap-setup",
@@ -147,6 +148,8 @@ type ValuesByCode = {
   "uid-range": { id: Scalar; place: Scalar };
   "uid-proc-hidden": { option: Scalar };
   "uid-tmp-writable": { kind: Scalar; path: Scalar; owner: Scalar; mode: Scalar };
+  // member is argv or end; found is one of absent, not a regular file and not executable.
+  "launcher-absent": { member: Scalar; path: Scalar; found: Scalar };
   "bwrap-userns": { status: Scalar; maxUserNamespaces: Scalar };
   "bwrap-apparmor": { sysctl: Scalar; release: Scalar };
   "bwrap-setup": { status: Scalar };
@@ -239,6 +242,15 @@ function setprivProgram(v: object): string {
   return Object.hasOwn(v, "program") && scalar(v, "program") === SETPRIV_BIN
     ? SETPRIV_BIN
     : SETPRIV;
+}
+// Fixed words only, so neither value of a refusal puts other text outside the quotes.
+function launcherMember(v: object): string {
+  return scalar(v, "member") === "end" ? "end" : "argv";
+}
+const PROGRAM_FOUND = ["absent", "not a regular file", "not executable"];
+function programFound(v: object): string {
+  const x = scalar(v, "found");
+  return typeof x === "string" && PROGRAM_FOUND.includes(x) ? x : show(x);
 }
 function yes<V extends object>(v: V, key: keyof V & string): boolean {
   const x = scalar(v, key);
@@ -654,6 +666,17 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       ", and the check wants every directory from it up to / owned by the host's uid or root with no group or other write bit",
     fix: () =>
       "point TMPDIR and NODE_COMPILE_CACHE at a directory that the host's uid or root owns and that neither group nor others can write, with every directory above it owned and closed the same way",
+    optOut: "launcher",
+  },
+  "launcher-absent": {
+    cause: (v) =>
+      "`launcher." +
+      launcherMember(v) +
+      "` starts with " +
+      val(v, "path") +
+      ", which is " +
+      programFound(v),
+    fix: () => "install that program, or give its absolute path",
     optOut: "launcher",
   },
   "bwrap-userns": {
@@ -1240,6 +1263,7 @@ const NO_WRAPPER: readonly RefusalCode[] = [
   "uid-range",
   "uid-proc-hidden",
   "uid-tmp-writable",
+  "launcher-absent",
   "helper-start",
   "uid-range-busy",
   "uid-slot-ids",

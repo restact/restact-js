@@ -255,9 +255,12 @@ test(
       assert.equal(typeof stdio[100], "number", "descriptor 100 is the proof's");
       assert.equal(call.options.detached, true, "a process group of its own");
       assert.equal(call.options.cwd, "/");
+      const env = call.options.env as NodeJS.ProcessEnv;
+      // Node copies inherited names into a child's environment, so the object has no prototype (slice 6d).
+      assert.equal(Object.getPrototypeOf(env), null, "the environment has no prototype");
       assert.deepEqual(
-        call.options.env,
-        { NODE_V8_COVERAGE: undefined },
+        Object.entries(env),
+        [["NODE_V8_COVERAGE", undefined]],
         "the environment is the one key set to undefined, as the code gives it",
       );
     });
@@ -336,7 +339,7 @@ test(
 // ---- 6c.C02: launcherFor and the spawn's internal errors -----------------------------------------------------------------
 
 test(
-  "6c.C02 pure: launcherFor gives uid its preset, operator still throws naming 6d, and a uid spawn without a slot in range is an internal error",
+  "6c.C02 pure: launcherFor gives uid its preset, operator its argv, and a uid spawn without a slot in range is an internal error",
   UNGATED,
   async () => {
     const { launcherFor } = await loadLaunchers();
@@ -370,16 +373,19 @@ test(
         "a range needs a whole number of slots: " + String(bad),
       );
     }
-    assert.throws(
-      () =>
-        launcherFor(
-          checkProcessOptions({ launcher: { argv: ["/usr/bin/true"] }, trustedLauncher: true }),
-          FAKE_HOST,
-          NO_LAYOUT,
-          SLOTS,
-        ),
-      /6d/,
+    // A slot count does not make an operator's launcher a uid one.
+    const op = launcherFor(
+      checkProcessOptions({ launcher: { argv: ["/usr/bin/true"] }, trustedLauncher: true }),
+      FAKE_HOST,
+      NO_LAYOUT,
+      SLOTS,
     );
+    assert.deepEqual(plain(op), {
+      prefix: ["/usr/bin/true"],
+      node: FAKE_HOST.node,
+      root: FAKE_HOST.root,
+      preset: { k: "operator", env: {} },
+    });
 
     // A slot that is missing, fractional, negative or the spare's own id starts nothing: the spare is the helper's, and
     // slotPrefix is not called for any of them.

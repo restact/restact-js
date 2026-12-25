@@ -1860,3 +1860,30 @@ test("6a.R19 the helpers build levels that carry their controllers reading", () 
   assert.deepEqual(lvl("/x").controllers, ok(true));
   assert.deepEqual(rootLvl().controllers, ok(true));
 });
+
+// ---- 6d.C06: host-pid-one applies to an operator's launcher too (ADR 0024 slice 6d, task 2, Question 2) ----------------
+
+test("6d.C06 a host that is pid 1 is host-pid-one with an operator's launcher, and not with no launcher", () => {
+  const program = (path: string) => ({ path, binary: ok("executable" as const) });
+  const withOperator: StaticInput = {
+    ...noTask(DEFAULTS),
+    preset: { k: "operator", argv: program("/usr/bin/wrap") },
+  };
+  const at = (pid: number): StaticReadings => ({
+    ...healthy(),
+    hostPid: pid,
+    status: ok(status([pid])),
+  });
+  assert.deepEqual(codes(evaluateStatic(at(1), withOperator)), ["host-pid-one"]);
+  assert.deepEqual(
+    codes(
+      evaluateStatic(at(1), {
+        ...withOperator,
+        preset: { k: "operator", argv: program("/usr/bin/wrap"), end: program("/usr/bin/end") },
+      }),
+    ),
+    ["host-pid-one"],
+  );
+  assert.deepEqual(codes(evaluateStatic(at(HOST_PID), withOperator)), [], "the control");
+  assert.deepEqual(codes(evaluateStatic(at(1), noTask(DEFAULTS))), [], "no launcher");
+});

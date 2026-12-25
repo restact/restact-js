@@ -1,10 +1,15 @@
 // What a launcher gives the spawn (ADR 0024 sections 2 and 7): an argv prefix (empty, or a wrapper that runs the rest), and
 // the Node and package paths the child runs from, as the child sees them. A preset launcher also carries what the host
 // needs to read its start: under bubblewrap the status descriptor and the system layout the argv was built from, under
-// the uid preset the id range and the argv that runs a command as one slot's uid.
+// the uid preset the id range and the argv that runs a command as one slot's uid. An operator's launcher carries its
+// argv as the prefix, with {id} still in it, and the environment and end command it names.
 import { lstatSync } from "node:fs";
 import { bwrapArgv, INSIDE, STATUS_FD, type SystemLayout } from "../../process/bubblewrap.ts";
-import { type CheckedProcessOptions, UID_MIN_PROCESSES } from "../../process/options.ts";
+import {
+  type CheckedProcessOptions,
+  type OperatorLauncher,
+  UID_MIN_PROCESSES,
+} from "../../process/options.ts";
 import {
   MAX_PROCESSES,
   SETPRIV,
@@ -22,7 +27,7 @@ export type Launcher = Readonly<{
   prefix: readonly string[];
   node: string;
   root: string;
-  preset?: BubblewrapPreset | UidPreset;
+  preset?: BubblewrapPreset | UidPreset | OperatorPreset;
   // Uid preset: whether the one lstat of the choice saw a link at /usr/bin/setpriv, or chose /bin/setpriv, which it does
   // not look at. The chain is then read even where the program itself is missing or cannot run.
   setprivMayBeLink?: boolean;
@@ -32,6 +37,12 @@ export type BubblewrapPreset = Readonly<{
   k: "bubblewrap";
   statusFd: typeof STATUS_FD;
   layout: SystemLayout;
+}>;
+
+export type OperatorPreset = Readonly<{
+  k: "operator";
+  end?: readonly string[];
+  env: OperatorLauncher["env"];
 }>;
 
 // slots is the range's slot count (maxProcesses); the spare id, uidBase + slots, is the helper's alone.
@@ -54,25 +65,32 @@ export function launcherFor(
 ): Launcher {
   switch (o.wrapper.k) {
     case "none":
-      return Object.freeze({ prefix: [], node: host.node, root: host.root });
+      return Object.freeze({ __proto__: null, prefix: [], node: host.node, root: host.root });
     case "bubblewrap":
       // The layout the argv is built from is the one step 0 judges, so what is judged is what is bound.
       return Object.freeze({
+        __proto__: null,
         prefix: bwrapArgv({ node: host.node, root: host.root, layout }),
         node: INSIDE.node,
         root: INSIDE.root,
-        preset: Object.freeze({ k: "bubblewrap", statusFd: STATUS_FD, layout }),
+        preset: Object.freeze({ __proto__: null, k: "bubblewrap", statusFd: STATUS_FD, layout }),
       });
     case "uid": {
-      const range = Object.freeze({ uidBase: o.wrapper.uidBase, slots: slotCount(maxProcesses) });
+      const range = Object.freeze({
+        __proto__: null,
+        uidBase: o.wrapper.uidBase,
+        slots: slotCount(maxProcesses),
+      });
       const { setpriv, mayBeLink } = chooseSetpriv(lstat);
       // A slot runs on the host's own Node and package: setpriv changes ids and nothing else.
       return Object.freeze({
+        __proto__: null,
         prefix: [],
         node: host.node,
         root: host.root,
         setprivMayBeLink: mayBeLink,
         preset: Object.freeze({
+          __proto__: null,
           k: "uid",
           range,
           setpriv,
@@ -80,8 +98,21 @@ export function launcherFor(
         }),
       });
     }
-    case "operator":
-      throw new Error("restact: an operator's launcher is not implemented yet (ADR 0024 slice 6d)");
+    case "operator": {
+      const { argv, end, env, node, root } = o.wrapper.launcher;
+      return Object.freeze({
+        __proto__: null,
+        prefix: argv,
+        node: node ?? host.node,
+        root: root ?? host.root,
+        preset: Object.freeze({
+          __proto__: null,
+          k: "operator",
+          ...(end === undefined ? {} : { end }),
+          env,
+        }),
+      });
+    }
     default:
       throw new Error("restact: internal error: an unknown wrapper");
   }

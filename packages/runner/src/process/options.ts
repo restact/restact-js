@@ -39,8 +39,16 @@ export function wasmClamp(memoryLimitBytes: number): number {
 export type Wrapper =
   | { k: "bubblewrap" }
   | { k: "uid"; uidBase: number }
-  | { k: "operator"; launcher: object } // its content is checked in 6d
+  | { k: "operator"; launcher: OperatorLauncher }
   | { k: "none" };
+// An operator's launcher, copied and frozen to the last string: a later write to the caller's object reaches nothing.
+export type OperatorLauncher = Readonly<{
+  argv: readonly string[];
+  end?: readonly string[];
+  env: Readonly<Record<string, string>>; // no prototype, empty when absent
+  node?: string;
+  root?: string;
+}>;
 export type Reach = "test" | "floor" | "skip";
 export type CheckedProcessOptions = Readonly<{
   wrapper: Wrapper;
@@ -109,7 +117,7 @@ function readBoolean(o: object, key: string, problems: Problem[]): boolean {
   return false;
 }
 
-type Launcher = "absent" | "bubblewrap" | "uid" | { operator: object } | "invalid";
+type Launcher = "absent" | "bubblewrap" | "uid" | { operator: OperatorLauncher } | "invalid";
 
 function readLauncher(o: object, trusted: boolean, problems: Problem[]): Launcher {
   const r = readOwn(o, "launcher", problems);
@@ -133,7 +141,9 @@ function readLauncher(o: object, trusted: boolean, problems: Problem[]): Launche
     return v;
   }
   if (typeof v === "object" && v !== null && !isArr(v)) {
-    if (argvShape(v)) {
+    const argv = readWords(v, "argv");
+    if (argv !== undefined && argv !== "absent" && argv !== "threw") {
+      const operator = readOperator(v, argv, problems);
       if (!trusted) {
         problems.push({
           option: "launcher",
@@ -142,7 +152,7 @@ function readLauncher(o: object, trusted: boolean, problems: Problem[]): Launche
         });
         return "invalid";
       }
-      return { operator: v };
+      return { operator };
     }
   }
   problems.push({
@@ -153,22 +163,133 @@ function readLauncher(o: object, trusted: boolean, problems: Problem[]): Launche
   return "invalid";
 }
 
-// The basic shape of an operator's argv: a non-empty array whose every entry is a string. What an argv may contain
-// is slice 6d's. Every read, the length and the entries included, is guarded: a hostile object fails closed.
-function argvShape(launcher: object): boolean {
+// One member of an operator's launcher, an own property read once. Every read is guarded: a hostile object fails closed.
+function readMember(o: object, key: string): { value: unknown } | "absent" | "threw" {
   try {
-    if (!Object.hasOwn(launcher, "argv")) return false;
-    const argv = (launcher as Record<string, unknown>).argv;
-    if (!isArr(argv)) return false;
-    const n = argv.length;
-    if (n === 0) return false;
-    for (let i = 0; i < n; i++) {
-      if (!Object.hasOwn(argv, i) || typeof argv[i] !== "string") return false;
-    }
-    return true;
+    if (!Object.hasOwn(o, key)) return "absent";
+    const value = (o as Record<string, unknown>)[key];
+    return value === undefined ? "absent" : { value };
   } catch {
-    return false;
+    return "threw";
   }
+}
+
+// A non-empty array of strings as a frozen copy, the length and each entry read once; undefined for anything else.
+function readWords(o: object, key: string): readonly string[] | "absent" | "threw" | undefined {
+  const r = readMember(o, key);
+  if (typeof r === "string") return r;
+  try {
+    const v = r.value;
+    if (!isArr(v)) return undefined;
+    const n = v.length;
+    if (n === 0) return undefined;
+    const out: string[] = [];
+    for (let i = 0; i < n; i++) {
+      if (!Object.hasOwn(v, i)) return undefined;
+      const word = v[i];
+      if (typeof word !== "string") return undefined;
+      out.push(word);
+    }
+    return Object.freeze(out);
+  } catch {
+    return "threw";
+  }
+}
+
+// What is wrong with argv or end; no message quotes a word.
+function wordsProblem(words: readonly string[]): string | undefined {
+  if (words.some((w) => w.includes("\0"))) return "must hold no NUL";
+  if (!words[0]?.startsWith("/")) return "must start with an absolute path";
+  return undefined;
+}
+
+const isNormalAbsolute = (p: string): boolean =>
+  p.startsWith("/") &&
+  p
+    .slice(1)
+    .split("/")
+    .every((part) => part !== "" && part !== "." && part !== "..");
+
+// The env's own names and values, copied into an object with no prototype. A message holds a name, never a value, and
+// stops a name at "=" or NUL, after which a mistaken entry may carry one.
+function readEnv(o: object, wrong: (message: string) => void): Record<string, string> {
+  const env = Object.create(null) as Record<string, string>;
+  const r = readMember(o, "env");
+  if (r === "absent") return env;
+  try {
+    const v = r === "threw" ? undefined : r.value;
+    if (typeof v !== "object" || v === null || isArr(v)) {
+      wrong("env must be an object of strings");
+      return env;
+    }
+    // By tag: a Map or a Date has no own names and would pass as an empty env.
+    if (Object.prototype.toString.call(v) !== "[object Object]") {
+      wrong("env must be an object of strings");
+      return env;
+    }
+    for (const name of Object.keys(v)) {
+      const shown = JSON.stringify(name.split(/[=\0]/, 1)[0]);
+      if (name === "" || name.includes("=") || name.includes("\0")) {
+        wrong(`env has a name that is empty or holds "=" or NUL: ${shown}`);
+        continue;
+      }
+      const read = readMember(v, name);
+      const value = typeof read === "string" ? undefined : read.value;
+      if (typeof value !== "string" || value.includes("\0")) {
+        wrong(`env value of ${shown} must be a string with no NUL`);
+        continue;
+      }
+      env[name] = value;
+    }
+  } catch {
+    wrong("env could not be read");
+  }
+  return env;
+}
+
+function readPath(
+  o: object,
+  key: "node" | "root",
+  wrong: (message: string) => void,
+): string | undefined {
+  const r = readMember(o, key);
+  if (r === "absent") return undefined;
+  const v = r === "threw" ? undefined : r.value;
+  if (typeof v === "string" && isNormalAbsolute(v) && !/[\s\\\0]/.test(v)) return v;
+  wrong(`${key} must be an absolute, normalised path with no white space, backslash or NUL`);
+  return undefined;
+}
+
+// An operator's launcher with its argv already read. An unknown member is ignored, as an unknown option is.
+function readOperator(o: object, argv: readonly string[], problems: Problem[]): OperatorLauncher {
+  const wrong = (message: string): void => {
+    problems.push({ option: "launcher", kind: "type", message });
+  };
+  const argvProblem = wordsProblem(argv);
+  if (argvProblem !== undefined) wrong(`argv ${argvProblem}`);
+  const end = readWords(o, "end");
+  let endWords: readonly string[] | undefined;
+  if (end === undefined || end === "threw") {
+    wrong("end must be a non-empty array of strings");
+  } else if (end !== "absent") {
+    endWords = end;
+    const problem = wordsProblem(end);
+    if (problem !== undefined) wrong(`end ${problem}`);
+    // Without the id an end command cannot name one child, and would reach other callers' children.
+    if (!end.some((w) => w.includes("{id}"))) wrong("end must hold {id} in one of its words");
+  }
+  const env = readEnv(o, wrong);
+  const node = readPath(o, "node", wrong);
+  const root = readPath(o, "root", wrong);
+  // No prototype, here and on what carries it: an absent member must not be read from Object.prototype.
+  return Object.freeze({
+    __proto__: null,
+    argv,
+    ...(endWords === undefined ? {} : { end: endWords }),
+    env: Object.freeze(env),
+    ...(node === undefined ? {} : { node }),
+    ...(root === undefined ? {} : { root }),
+  });
 }
 
 function readUidBase(o: object, launcher: Launcher, problems: Problem[]): number {
@@ -370,15 +491,20 @@ export function checkProcessOptions(o: unknown): CheckedProcessOptions {
   if (problems.length > 0) throw assemble(sortByOption(problems));
 
   const wrapper: Wrapper = operator
-    ? { k: "operator", launcher: (launcher as { operator: object }).operator }
+    ? Object.freeze({
+        __proto__: null,
+        k: "operator",
+        launcher: (launcher as { operator: OperatorLauncher }).operator,
+      })
     : bare
-      ? { k: "none" }
+      ? Object.freeze({ __proto__: null, k: "none" })
       : launcher === "uid"
-        ? { k: "uid", uidBase }
-        : { k: "bubblewrap" };
+        ? Object.freeze({ __proto__: null, k: "uid", uidBase })
+        : Object.freeze({ __proto__: null, k: "bubblewrap" });
   const reach: Reach = uncontained ? (operator ? "floor" : "skip") : "test";
   return Object.freeze({
-    wrapper: Object.freeze(wrapper),
+    __proto__: null,
+    wrapper,
     reach,
     uncontained,
     trustedLauncher: trusted,

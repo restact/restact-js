@@ -169,6 +169,9 @@ export async function startPool(
     o.maxProcesses,
     dep(deps, "setprivLstat", lstatSync),
   );
+  // No pool runs one yet: it is refused before the proof, and nothing of it is spawned.
+  if (launcher.preset?.k === "operator")
+    throw new Error("restact: an operator's launcher is not implemented yet (ADR 0024 slice 6d)");
   const reach = o.reach === "test" ? "test" : "skip";
   const proof = await proveFn({
     memoryLimitBytes: o.memoryLimitBytes,

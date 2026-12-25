@@ -226,6 +226,9 @@ line comes last, escaped, never as the fix. Each has a stable `code`, the runner
 this record names with its fix, "unmeasured" until slice 8 runs it, and golden tests pin the code and values. There is
 no warning (ruling 6). The spike on more presets and a fuller test, after the release, is #275.
 
+Amended 2026-12-24 (issue #791, ruled by Nathan): the list of refusals, each with its cause, fix and opt-out, is in
+`docs/process-executor.md`, which the runner README links to, and not in a catalogue in the runner README.
+
 The limit shell makes every attempt, in every child, just before it becomes Node: with the child's uid, capabilities,
 namespaces and mounts, and without Node's permission flags, which hide reach. With no wrapper the child's JavaScript got
 `ERR_ACCESS_DENIED` for the host's `environ` and for a package file, and the shell opened both (measured). JavaScript

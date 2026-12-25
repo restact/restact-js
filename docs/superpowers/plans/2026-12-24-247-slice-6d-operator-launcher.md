@@ -38,7 +38,7 @@ The ADR is silent on the seven points below. The plan decides each, Task 7 write
 
 **One point amends the ADR.** Section 8 defines the end of a child as its exit and an `end` that exited 0. The plan adds a third condition for an operator's `end`: the child's Node process, where the host identified it, is gone from `/proc`. The proof checks that at startup, and the plan checks it after every call. The pull request of this plan names the amendment for Nathan. If he refuses it, `child-left` and its half of 6d.R02 leave Task 5, and nothing else changes.
 
-**One point is open:** a host that is pid 1 of its container, Question 2.
+**One point was put to Nathan:** a host that is pid 1 of its container is refused (Question 2, answered 2026-12-25).
 
 ## Global constraints
 

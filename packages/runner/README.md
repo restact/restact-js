@@ -1022,18 +1022,18 @@ A deploy smoke that admits once against the bound executor, and
 
 What refuses a wrong setup:
 
-| Mistake                                                                  | What happens                                                                             |
-| ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------- |
-| `defineExecutor` without the bases, or a bad `bundles` map               | `TypeError` at the executor's module scope; the deploy fails to start                    |
-| A variable, secret or other binding on the executor                      | the constructor throws; the front answers `unavailable` with a `start-failed` event      |
-| A bundle that is not this version's                                      | `verify()` rejects; every admit answers `unavailable`                                    |
-| Front and executor from different wire versions                          | `unavailable` with `wire-mismatch` and the fix text                                      |
-| Neither or both containment statements, or no `budget`                   | `TypeError` from `createWorkerdDriver`                                                   |
-| `budget` without `namespace`, or a figure that is not a positive integer | `TypeError` from `createWorkerdDriver` naming `budget.namespace` or `childSecondsPerDay` |
-| The `BUDGET` object unreachable or out of version                        | `unavailable` (503, nothing ran) with `Retry-After`; a `start-failed` event              |
-| `externallyContained` without a `tenantKey` of 32 bytes                  | `TypeError` from `createWorkerdDriver` naming `tenantKey`                                |
-| `createWorkerdDriver` called at module scope                             | `TypeError` from `createWorkerdDriver`                                                   |
-| `createCore` without `trustedVerbs: true` where the clock advances       | `TypeError` from `createCore` ([ADR 0019](../../docs/decisions/0019-trusted-verbs.md))   |
+| Mistake                                                                                                          | What happens                                                                             |
+| ---------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `defineExecutor` without the bases, or a bad `bundles` map                                                       | `TypeError` at the executor's module scope; the deploy fails to start                    |
+| A variable, secret or other binding on the executor                                                              | the constructor throws; the front answers `unavailable` with a `start-failed` event      |
+| A bundle that is not this version's                                                                              | `verify()` rejects; every admit answers `unavailable`                                    |
+| Front and executor from different wire versions                                                                  | `unavailable` with `wire-mismatch` and the fix text                                      |
+| Neither or both containment statements, or no `budget`                                                           | `TypeError` from `createWorkerdDriver`                                                   |
+| `budget` without `namespace`, or a figure that is not a positive integer                                         | `TypeError` from `createWorkerdDriver` naming `budget.namespace` or `childSecondsPerDay` |
+| The `BUDGET` object unreachable or out of version                                                                | `unavailable` (503, nothing ran) with `Retry-After`; a `start-failed` event              |
+| `externallyContained` without a `tenantKey` of 32 bytes                                                          | `TypeError` from `createWorkerdDriver` naming `tenantKey`                                |
+| `createWorkerdDriver` as an isolate's first build at module scope, a lazily imported module's top level included | `TypeError` from `createWorkerdDriver`                                                   |
+| `createCore` without `trustedVerbs: true` where the clock advances                                               | `TypeError` from `createCore` ([ADR 0019](../../docs/decisions/0019-trusted-verbs.md))   |
 
 ## Limits and memory
 

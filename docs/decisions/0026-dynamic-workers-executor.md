@@ -214,7 +214,7 @@ The driver also refuses to be built outside a request, with a `TypeError`. On wo
 script loads, on self-hosted workerd and `wrangler dev` too (measured on workerd 1.20261029.1, where both read 0), so a
 probe there passes where nothing ends a loop, and its cached answer would hold for the whole isolate. The driver takes
 either of two signals as "outside a request": the platform refuses to generate random values, or `Date.now()` reads 0.
-Nothing is cached, so a build in a handler afterwards probes afresh. No hosted run has used this check; the hosted kit
+A refusal caches nothing, so a build in a handler afterwards probes afresh. Once a build in a request has cached the answer, later builds in that isolate use it and are not refused. No hosted run has used this check; the hosted kit
 builds its drivers in a handler.
 
 ## Context

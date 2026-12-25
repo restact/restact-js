@@ -1,7 +1,7 @@
 // The clock probe of ADR 0026 section 11 (ruling 28). On Cloudflare's hosted platform the clock stands still during
 // synchronous work, so nothing in the isolate can end a loop; elsewhere (self-hosted workerd, wrangler dev, Node) it
-// advances. Both clocks are read at call time through the globals, with no seam, so a test freezes them itself and a
-// host cannot weaken the check.
+// advances. Both clocks are read at call time through the globals, with no seam, so a test freezes them itself and no
+// option weakens the check.
 
 // About 5 ms of xorshift32 on a current V8; the count was set by measuring on Node 24.
 const STEPS = 1_500_000;
@@ -25,8 +25,8 @@ function insideRequest(): boolean {
 }
 
 /**
- * True when neither clock moved during the work. Probes once per isolate, and throws a TypeError outside a request, so
- * the cached answer always comes from inside one.
+ * True when neither clock moved during the work. Probes once per isolate. The probe throws a TypeError outside a request,
+ * so the cached answer always comes from inside one, and holds wherever a later driver is built.
  */
 export function clockFrozen(): boolean {
   if (memo !== undefined) return memo;

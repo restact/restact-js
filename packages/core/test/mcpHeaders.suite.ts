@@ -20,6 +20,14 @@ export const overHttp = (s: { origin: string; close(): Promise<void> }): Served 
   close: () => s.close(),
 });
 
+export const overFetch: Adapter = {
+  name: "core.fetch",
+  serve: async (core) => ({
+    fetch: (path, init) => core.fetch(new Request(`http://localhost${path}`, init), {}, null),
+    close: async () => {},
+  }),
+};
+
 const MODERN = "2026-07-28";
 const OLD = ["2025-06-18", "2025-11-25"] as const;
 const SUPPORTED = [...OLD, MODERN];

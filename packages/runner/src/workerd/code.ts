@@ -148,8 +148,8 @@ export function childCode(bundles: Readonly<Record<string, ChildBundle>>) {
       };
     },
     /**
-     * Rejects with RunnerIntegrityError when the kind's bundle fails; the same verdict every call. A kind with no bundle
-     * resolves: it is no integrity failure, and code() refuses it.
+     * Rejects with RunnerIntegrityError when the kind's bundle fails; the same verdict every call. A kind with no
+     * bundle resolves: it is no integrity failure, and code() refuses it.
      */
     async verify(kind: string): Promise<void> {
       if (shipped(kind)) await verifyKind(kind);

@@ -35,10 +35,18 @@ export type McpCtx = {
 const VERSIONS = ["2025-06-18", "2025-11-25", "2026-07-28"] as const;
 // The @restact/core package version, reported as serverInfo.version.
 const CORE_VERSION = "0.0.0";
-const NEWEST = "2026-07-28";
-// The revision that has a request repeat its revision, method and target in header fields.
-const MIRRORED = "2026-07-28";
+// The newest revision with an `initialize` handshake.
+const NEWEST_HANDSHAKE = "2025-11-25";
+// The revision with no handshake: each request names its revision and capabilities in `_meta`, and repeats its revision,
+// method and target in header fields.
+const MODERN = "2026-07-28";
 const REVISION_FIELD = "io.modelcontextprotocol/protocolVersion";
+const CAPABILITIES_FIELD = "io.modelcontextprotocol/clientCapabilities";
+const SERVER_INFO = { name: "restact-js", version: CORE_VERSION };
+const CAPABILITIES = { tools: {} };
+// The cache hints of `server/discover` and `tools/list` (ADR 0017 section 3). "public" lets a shared cache serve the
+// answer to another caller, so it belongs only on an answer built from constants, never on one that read the principal.
+const FIXED_ANSWER = { ttlMs: 300_000, cacheScope: "public" };
 // The params member that Mcp-Name repeats, for the methods that require the field.
 const NAMED_BY = new Map([
   ["tools/call", "name"],
@@ -47,9 +55,10 @@ const NAMED_BY = new Map([
 ]);
 const supported = (v: unknown) => VERSIONS.some((s) => s === v);
 
-// The requested revision when supported, else the newest (ADR 0017 section 3).
+// The revision `initialize` settles on (ADR 0017 section 3): a client that settled on MODERN would go on without the
+// `_meta` members and header fields that MODERN requires.
 export function negotiate(requested: unknown): string {
-  return VERSIONS.find((v) => v === requested) ?? NEWEST;
+  return VERSIONS.find((v) => v === requested && v !== MODERN) ?? NEWEST_HANDSHAKE;
 }
 
 const obj = (properties: Record<string, unknown>, required?: string[]) => ({
@@ -212,13 +221,17 @@ async function callTool(
   return toToolResult(res, version, pathUri(ctx, rest));
 }
 
-const reply = (id: Json, body: Record<string, unknown>, status = 200) =>
+// An undefined id leaves the member out.
+const reply = (id: Json | undefined, body: Record<string, unknown>, status = 200) =>
   new Response(JSON.stringify({ jsonrpc: "2.0", id, ...body }), {
     status,
     headers: { "content-type": "application/json" },
   });
-const fail = (id: Json, code: number, message: string, status = 200, data?: unknown) =>
+const fail = (id: Json | undefined, code: number, message: string, status = 200, data?: unknown) =>
   reply(id, { error: { code, message, ...(data === undefined ? {} : { data }) } }, status);
+// Every result under MODERN says that it is final; no tool here asks the client for more input.
+const succeed = (id: string | number, version: string, result: Record<string, unknown>) =>
+  reply(id, { result: version === MODERN ? { resultType: "complete", ...result } : result });
 
 // The text an Mcp-Name field stands for, or undefined when the field is malformed. Decoding is strict and keeps a byte
 // order mark, so a gateway and this server cannot read two names from one value.
@@ -234,7 +247,7 @@ function decodeName(field: string): string | undefined {
   }
 }
 
-// The revision a request runs under, or its refusal (ADR 0017 section 3). Under MIRRORED the header fields must repeat
+// The revision a request runs under, or its refusal (ADR 0017 section 3). Under MODERN the header fields must repeat
 // the body: a gateway may route or filter by them, so a call labelled as another one must not run.
 function revisionOf(
   id: string | number,
@@ -243,13 +256,15 @@ function revisionOf(
   headers: Headers,
 ): string | Response {
   const header = headers.get("mcp-protocol-version");
-  const asked = (params._meta as Record<string, Json> | null | undefined)?.[REVISION_FIELD];
-  const invalid = () => fail(id, -32602, `Invalid params: _meta["${REVISION_FIELD}"]`, 400);
-  if (header === MIRRORED || asked === MIRRORED) {
+  const meta = params._meta as Record<string, Json> | null | undefined;
+  const asked = meta?.[REVISION_FIELD];
+  const invalid = (field = REVISION_FIELD) =>
+    fail(id, -32602, `Invalid params: _meta["${field}"]`, 400);
+  if (header === MODERN || asked === MODERN) {
     // Names the field and repeats no value: a value is the client's, of any length.
     const mismatch = (field: string) =>
       fail(id, -32020, `Header mismatch: ${field} is missing or differs from the body`, 400);
-    if (header !== MIRRORED || (typeof asked === "string" && asked !== MIRRORED)) {
+    if (header !== MODERN || (typeof asked === "string" && asked !== MODERN)) {
       return mismatch("MCP-Protocol-Version");
     }
     if (headers.get("mcp-method") !== method) return mismatch("Mcp-Method");
@@ -260,7 +275,11 @@ function revisionOf(
       if (name === undefined || name !== params[source]) return mismatch("Mcp-Name");
     }
     // The body lacks a member the revision requires, which it answers as invalid params and not as a mismatch.
-    return typeof asked === "string" ? MIRRORED : invalid();
+    if (typeof asked !== "string") return invalid();
+    const able = meta?.[CAPABILITIES_FIELD];
+    return able !== null && typeof able === "object" && !Array.isArray(able)
+      ? MODERN
+      : invalid(CAPABILITIES_FIELD);
   }
   // The handshake belongs to the older revisions, and their clients read its answer, so it keeps the older refusal.
   if (method === "initialize") {
@@ -324,8 +343,8 @@ async function answerMessage(
   const msg = await readMessage(ctx, request, slot);
   if (msg instanceof Response) return msg;
   const { id, version } = msg;
-  if ("refusal" in msg) return reply(id, { result: await refused(msg.refusal, version) });
-  return reply(id, { result: await callTool(ctx, msg.call, version, who, msg.scope, slot) });
+  if ("refusal" in msg) return succeed(id, version, await refused(msg.refusal, version));
+  return succeed(id, version, await callTool(ctx, msg.call, version, who, msg.scope, slot));
 }
 
 // A response that is already the answer, or a tools/call still to be answered.
@@ -347,19 +366,21 @@ async function readMessage(
 
 // Synchronous, so the parsed tree is gone before anything else runs: one at most is alive at a time.
 function parseMessage(ctx: McpCtx, bytes: Uint8Array, headers: Headers): Message {
+  // The id of an error about a message whose own id was not read. MODERN's schema has no null id, so it is left out.
+  const noId = headers.get("mcp-protocol-version") === MODERN ? undefined : null;
   let text: string;
   try {
     text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
-    return fail(null, -32700, "Parse error", 400);
+    return fail(noId, -32700, "Parse error", 400);
   }
   const parsed = parseJson(text); // refuses a repeated member name; own-property copy, so no __proto__ pollution
-  if (parsed === undefined) return fail(null, -32700, "Parse error", 400);
+  if (parsed === undefined) return fail(noId, -32700, "Parse error", 400);
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return fail(null, -32600, "Invalid Request", 400);
+    return fail(noId, -32600, "Invalid Request", 400);
   }
   const msg = parsed as Record<string, Json>;
-  if (msg.jsonrpc !== "2.0") return fail(null, -32600, "Invalid Request", 400);
+  if (msg.jsonrpc !== "2.0") return fail(noId, -32600, "Invalid Request", 400);
   const refuseMessage = () =>
     problem(400, "invalid-input", {}, { detail: SCOPE_DETAIL.mcpMessage });
   // A notification (a response carries an id and is refused below). 2026-07-28 sets no header rules for one.
@@ -370,7 +391,7 @@ function parseMessage(ctx: McpCtx, bytes: Uint8Array, headers: Headers): Message
   }
   const { id, method } = msg;
   if (typeof method !== "string" || (typeof id !== "string" && typeof id !== "number")) {
-    return fail(null, -32600, "Invalid Request", 400);
+    return fail(noId, -32600, "Invalid Request", 400);
   }
   const p = msg.params;
   const params: Record<string, Json> =
@@ -379,19 +400,29 @@ function parseMessage(ctx: McpCtx, bytes: Uint8Array, headers: Headers): Message
   const version = revisionOf(id, method, params, headers);
   if (version instanceof Response) return version;
   if (ctx.scopeField !== null && method !== "tools/call") return refuseMessage();
+  const modern = version === MODERN;
+  // MODERN has no `initialize` and no `ping`, and only MODERN has `server/discover`.
   switch (method) {
     case "initialize":
-      return reply(id, {
-        result: {
-          protocolVersion: negotiate(params.protocolVersion),
-          capabilities: { tools: {} },
-          serverInfo: { name: "restact-js", version: CORE_VERSION },
-        },
+      if (modern) break;
+      return succeed(id, version, {
+        protocolVersion: negotiate(params.protocolVersion),
+        capabilities: CAPABILITIES,
+        serverInfo: SERVER_INFO,
       });
     case "ping":
-      return reply(id, { result: {} });
+      if (modern) break;
+      return succeed(id, version, {});
+    case "server/discover":
+      if (!modern) break;
+      return succeed(id, version, {
+        supportedVersions: VERSIONS,
+        capabilities: CAPABILITIES,
+        _meta: { "io.modelcontextprotocol/serverInfo": SERVER_INFO },
+        ...FIXED_ANSWER,
+      });
     case "tools/list":
-      return reply(id, { result: { tools: TOOLS } });
+      return succeed(id, version, { tools: TOOLS, ...(modern ? FIXED_ANSWER : {}) });
     case "tools/call": {
       if (ctx.scopeField !== null && typeof params.name !== "string") return refuseMessage();
       const args = params.arguments ?? {};
@@ -439,7 +470,6 @@ function parseMessage(ctx: McpCtx, bytes: Uint8Array, headers: Headers): Message
       };
       return { id, version, call, scope };
     }
-    default:
-      return fail(id, -32601, "Method not found");
   }
+  return fail(id, -32601, "Method not found", modern ? 404 : 200);
 }

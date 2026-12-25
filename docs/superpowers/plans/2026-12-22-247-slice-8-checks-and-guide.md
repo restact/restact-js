@@ -133,7 +133,7 @@ Job times are from the 16 latest green runs of `ci.yml` on 2026-12-22, https://g
 
 - The bubblewrap contract suite, 7j.L01, stays in `ci`, because ADR 0024 puts the contract suite in the gating set. It took 242, 243, 343, 414 and 461 s in five `ci` jobs of 2026-12-22 and 369 s in one `test-node24` job. Slice 7's plan moves it to `slow.yml` above 300 s for slice 7 alone, and hands it to this slice's gating set.
 - Both contract suites run on both images: 7j.L01 and the uid preset's 7j.K01 (150 s on 26.04) each once more on 24.04.
-- A new job costs one of the organisation's 20 concurrent jobs per PR run. The repository is public, so minutes are not billed. A matrix on `uid` would save the job and rename a required check, so it lost.
+- A new job costs one of the organisation's 20 concurrent jobs per PR run. The repository is public, so minutes are not billed. A matrix on `uid` would cost the same job and rename a required check, so it lost.
 - The gating legs fail and do not skip: `needBwrap` and `needUid` throw when the gate variable is set and the tool is absent, and the new steps read their TAP output for skips.
 
 ## Threat model
@@ -160,6 +160,8 @@ An attacker controls a verb, an object value or a request, and in the worst case
 
 ### Task 0: the `ci` job's limit is 60 minutes
 
+Merged by 2026-12-24: https://github.com/restact/restact-js/pull/825.
+
 Ruling R29 of 2026-12-05, recorded on 2026-12-15 on https://github.com/restact/restact-js/issues/247: "The `ci` job's limit goes to 60 minutes." `ci.yml` has 30. In 16 green runs on 2026-12-22 the job took 17.6 to 28.1 min; the longest is https://github.com/restact/restact-js/actions/runs/51195413305 and the next, 23.5 min, is https://github.com/restact/restact-js/actions/runs/51195189623.
 
 Files: modify `.github/workflows/ci.yml`.
@@ -168,14 +170,16 @@ Files: modify `.github/workflows/ci.yml`.
 
 Attacker gains: a pull request can hold one runner for 60 minutes instead of 30.
 
-- [ ] Step 1 (ts-engineer): in the job `ci`, set `timeout-minutes: 60` and make the comment above it state the current times and the ruling. No test: the value is the ruling's. Run root `pnpm lint`. Commit. Subject: `ci: the ci job may take 60 minutes (ADR 0024 slice 8, task 0)`.
-- [ ] Step 2 (code-reviewer): one value and one comment change, in the job `ci` only.
+- [x] Step 1 (ts-engineer): in the job `ci`, set `timeout-minutes: 60` and make the comment above it state the current times and the ruling. No test: the value is the ruling's. Run root `pnpm lint`. Commit. Subject: `ci: the ci job may take 60 minutes (ADR 0024 slice 8, task 0)`.
+- [x] Step 2 (code-reviewer): one value and one comment change, in the job `ci` only.
 
 Exit: merged before Task 3.
 
 ---
 
 ### Task 0b: the three scripts (8.C)
+
+Merged by 2026-12-24: https://github.com/restact/restact-js/pull/860.
 
 ADR 0024 "What slice 8 checks": every probe runs "inside process and memory limits that it verifies first". Line F1 of Task 2 and every line of Tasks 4, 5a and 5b go through these scripts, so they merge first. Not pushed before the texts G, L and B are approved.
 
@@ -185,19 +189,21 @@ Interfaces: the scripts are the texts G, L and B under "The scripts", copied as 
 
 Attacker gains: nothing. The scripts are not in a package, and no request reaches them.
 
-- [ ] Step 1 (test-engineer): write `process-ci.test.ts`. It starts no process but `/bin/sh` on the scripts and their copies, and changes nothing outside its own temp directory:
+- [x] Step 1 (test-engineer): write `process-ci.test.ts`. It starts no process but `/bin/sh` on the scripts and their copies, and changes nothing outside its own temp directory:
   - `8.C03`, the guard G: the test writes copies of the script in which the two absolute paths `/usr/bin/systemd-detect-virt` and `/imagegeneration/imagedata.json` are replaced by a scratch program and a scratch file. With all facts right the copy exits 0. With each one wrong or missing in turn (the variable, a container, no virtual machine, no such program, no image file, the other image, the `-arm` image, no argument) it exits 1. The script itself, unchanged and with `RUNNER_ENVIRONMENT=github-hosted` and `GITHUB_ACTIONS=true` set, exits 1 on a workstation; in `ci` and `test-node24` it exits 0 for `ubuntu-26.04` and 1 for `ubuntu-24.04`.
   - `8.C04`, the limits check L: copies in which `/proc/self/cgroup` and `/sys/fs/cgroup` point to scratch files. The command given is `echo ran`. It runs with the three figures right, and never with one that is `max`, higher, lower, missing or unreadable, or with no `0::` line.
   - `8.C05`, the wrapper B: a copy beside a guard that exits 1 starts nothing. The text holds each limit it sets, and its cleanup runs on `EXIT`, `INT` and `TERM`.
-- [ ] Step 2 (test-engineer): run it red: the scripts are absent.
-- [ ] Step 3 (ts-engineer): add the scripts and the lint entry. Run the file green and the root tiers. Commit the five paths. Subject: `ci: a guard, a limits check and a wrapper for hosted-only steps (ADR 0024 slice 8, task 0b)`.
-- [ ] Step 4 (code-reviewer): each script equals its approved text.
+- [x] Step 2 (test-engineer): run it red: the scripts are absent.
+- [x] Step 3 (ts-engineer): add the scripts and the lint entry. Run the file green and the root tiers. Commit the five paths. Subject: `ci: a guard, a limits check and a wrapper for hosted-only steps (ADR 0024 slice 8, task 0b)`.
+- [x] Step 4 (code-reviewer): each script equals its approved text.
 
 Exit: green in `ci` and `test-node24`.
 
 ---
 
 ### Task 1: refuse a set-uid bubblewrap (8.S)
+
+Merged by 2026-12-24: https://github.com/restact/restact-js/pull/827.
 
 Ruling of 2026-12-15 on https://github.com/restact/restact-js/issues/502, point 1. ADR 0024 section 7.
 
@@ -211,17 +217,19 @@ Interfaces:
 
 Attacker gains: nothing. Without the check, a bug in a set-uid bubblewrap is a path from the host's user to root.
 
-- [ ] Step 1 (test-engineer): write `8.S01` (pure: a `set-uid` reading gives exactly `bwrap-setuid`, with and without `uncontained`, and asks for no probe), `8.S02` (B0: a scratch file of the test's own with mode 04755 reads `set-uid`, with 0755 `executable`, and a link to the first `set-uid`), `8.S03` (pure: `maxUserNamespaces` 0 with the AppArmor setting at 1 is `bwrap-userns`; any other number stays `bwrap-apparmor`), and the golden text. Extend the fixed code lists in `process-refusals.test.ts`.
-- [ ] Step 2 (test-engineer): run the three test files. Expected: the new tests fail on the unknown value and code, and on `8.S03`'s order.
-- [ ] Step 3 (ts-engineer): implement. Run the three files, `test/process-preconditions.test.ts`, then root `pnpm -r typecheck` and `pnpm lint`. Expected: green.
-- [ ] Step 4 (ts-engineer): commit the eight paths. Subject: `fix(runner): refuse a set-uid bubblewrap (ADR 0024 slice 8, task 1)`.
-- [ ] Step 5 (code-reviewer): the probe cannot run for a set-uid file; the text matches the ruling.
+- [x] Step 1 (test-engineer): write `8.S01` (pure: a `set-uid` reading gives exactly `bwrap-setuid`, with and without `uncontained`, and asks for no probe), `8.S02` (B0: a scratch file of the test's own with mode 04755 reads `set-uid`, with 0755 `executable`, and a link to the first `set-uid`), `8.S03` (pure: `maxUserNamespaces` 0 with the AppArmor setting at 1 is `bwrap-userns`; any other number stays `bwrap-apparmor`), and the golden text. Extend the fixed code lists in `process-refusals.test.ts`.
+- [x] Step 2 (test-engineer): run the three test files. Expected: the new tests fail on the unknown value and code, and on `8.S03`'s order.
+- [x] Step 3 (ts-engineer): implement. Run the three files, `test/process-preconditions.test.ts`, then root `pnpm -r typecheck` and `pnpm lint`. Expected: green.
+- [x] Step 4 (ts-engineer): commit the eight paths. Subject: `fix(runner): refuse a set-uid bubblewrap (ADR 0024 slice 8, task 1)`.
+- [x] Step 5 (code-reviewer): the probe cannot run for a set-uid file; the text matches the ruling.
 
 Exit: green CI; https://github.com/restact/restact-js/issues/502 stays open for its point 2 (Task 4) and point 3 (Task 7).
 
 ---
 
 ### Task 2: no file growth in a child, `-f` 0 (8.F)
+
+Merged by 2026-12-24: https://github.com/restact/restact-js/pull/882.
 
 ADR 0024 section 5 and "What slice 8 checks". Runs only if Question 2 is yes and line F1 is approved, and after the merges of Tasks 0b and 3. Ruling 24 allows the check on a throwaway VM only, so nobody runs a test that starts a child on this branch locally before F1 is green.
 
@@ -236,16 +244,18 @@ Interfaces:
 
 Attacker gains: less than today. An escaped engine cannot grow a file or a memfd (`EFBIG`); it can still create empty files, and SysV and anonymous shared memory stay uncounted.
 
-- [ ] Step 1 (test-engineer): write `8.F01` (B1: under each shell the row reads 0 and 0), `8.F02` (B1: a `ulimit` that reports success and sets nothing is `shell-limits`, as 6a.L27 does for the stack), `8.F03` (pure: a wrong row is `proof-limits` naming "file size"), and `8.W04` and `8.K03` (one per preset: Node writes one byte to a new file in `/dev/shm` and gets `EFBIG`). A JS run, a small compile and a wasm run need no new test: 8.L01 of Task 3 runs them under the limit. `8.F01` also compiles the 2 MiB component of `test/bench/big-component.ts` in one child under the limit, with a deadline of the test's own and not the pool's 10 s, so that line F1 covers it without a change.
-- [ ] Step 2 (test-engineer): run `8.F03` red, the only pure one.
-- [ ] Step 3 (ts-engineer): implement; run the pure tests and the root tiers; commit, subject `feat(runner): a child cannot grow a file (ADR 0024 slice 8, task 2)`. In a second commit add the job `file-size` with line F1's text.
-- [ ] Step 4 (orchestrator): push the branch with no pull request and run `gh workflow run slow.yml -R restact/restact-js --ref <branch>`. Read the job `file-size`. Green: go on. Red because of Node or the compile: stop, and Task 8 records "left out" with the log's URL, as the ADR's table says.
-- [ ] Step 5 (ts-engineer): drop the second commit and open the draft pull request. Its run in `ci`, `test-node24` and `uid` is an ordinary one.
-- [ ] Step 6 (code-reviewer): the limit is set after the reach test's opens and before the exec; both reads require it; `slow.yml` is unchanged.
+- [x] Step 1 (test-engineer): write `8.F01` (B1: under each shell the row reads 0 and 0), `8.F02` (B1: a `ulimit` that reports success and sets nothing is `shell-limits`, as 6a.L27 does for the stack), `8.F03` (pure: a wrong row is `proof-limits` naming "file size"), and `8.W04` and `8.K03` (one per preset: Node writes one byte to a new file in `/dev/shm` and gets `EFBIG`). A JS run, a small compile and a wasm run need no new test: 8.L01 of Task 3 runs them under the limit. `8.F01` also compiles the 2 MiB component of `test/bench/big-component.ts` in one child under the limit, with a deadline of the test's own and not the pool's 10 s, so that line F1 covers it without a change.
+- [x] Step 2 (test-engineer): run `8.F03` red, the only pure one.
+- [x] Step 3 (ts-engineer): implement; run the pure tests and the root tiers; commit, subject `feat(runner): a child cannot grow a file (ADR 0024 slice 8, task 2)`. In a second commit add the job `file-size` with line F1's text.
+- [x] Step 4 (orchestrator): push the branch with no pull request and run `gh workflow run slow.yml -R restact/restact-js --ref <branch>`. Read the job `file-size`. Green: go on. Red because of Node or the compile: stop, and Task 8 records "left out" with the log's URL, as the ADR's table says.
+- [x] Step 5 (ts-engineer): drop the second commit and open the draft pull request. Its run in `ci`, `test-node24` and `uid` is an ordinary one.
+- [x] Step 6 (code-reviewer): the limit is set after the reach test's opens and before the exec; both reads require it; `slow.yml` is unchanged.
 
 ---
 
 ### Task 3: what a verb sees in each preset (8.W, 8.L, 8.K)
+
+Merged by 2026-12-24: https://github.com/restact/restact-js/pull/861, https://github.com/restact/restact-js/pull/864, https://github.com/restact/restact-js/pull/875.
 
 ADR 0024 Test matrix, bubblewrap row 1 and the uid row's "`/tmp`, `/dev/shm`, IPC"; the `taskLimit` 16 row; the margin question of https://github.com/restact/restact-js/issues/506. Test code only, so there is no ts-engineer step unless a test finds a fault.
 
@@ -255,21 +265,23 @@ Interfaces: `view.mjs` is run as the sandbox's command under the preset's real a
 
 Attacker gains: none; the tests pin what ADR 0024's threat model says an escape sees.
 
-- [ ] Step 1 (test-engineer): write the tests.
+- [x] Step 1 (test-engineer): write the tests.
   - `8.W01`: under the bubblewrap argv the only interface is `lo`; a listener of the test on 127.0.0.1, one on an abstract socket and one on the host's own non-loopback address are refused or unreachable, and the test reaches all three from outside first; a connect to 169.254.169.254 gives `ENETUNREACH` and is not tried from the host; `/home`, `/etc`, `/run`, `/var`, `/sys` and `/tmp` are absent; `/proc` lists pid 1 and the command's own tasks alone; `/proc/1/environ` is empty.
   - `8.W02`: opening to write gives `EROFS` for a new file in `/`, `/opt`, `/opt/restact` and `/usr/bin`; a file left in `/dev/shm` by one sandbox is absent in the next.
   - `8.W03`: done in https://github.com/restact/restact-js/issues/819, so nothing to write here. The two 6b.L13 guards that need a mount are built by `inBwrap` of `process-limit-shell.test.ts` and run in `ci` and `test-node24`.
   - `8.L01` (CI only): a bubblewrap pool with `taskLimit: 16`, `size: 1`, `maxProcesses: 1` and `memoryLimitBytes` 896 MiB runs one JS verb, one compile and one wasm verb. The component is the small identity fixture and not the 2 MiB one of `test/bench/big-component.ts`, whose compile can exceed the pool's fixed 10 s in a parallel suite (https://github.com/restact/restact-js/issues/868); the job's child peaks at 6 threads for both (measured 2026-12-24). `8.K02`: the same under uid.
   - `8.K01`: under uid, slot 1 reads a file slot 0 left in `/dev/shm` and connects to a loopback listener of the host. A 4 KiB SysV segment that slot 0 makes with `/usr/bin/ipcmk` is listed by slot 1's `/usr/bin/ipcs -m` and is still there after the helper has ended slot 0. This pins three limits the guide states. The test removes the file and the segment (`/usr/bin/ipcrm`) in `finally`.
-- [ ] Step 2 (test-engineer): show that the tests bite under slice 7's scope line: `8.W01` fails with `--unshare-net` taken from the argv, `8.W02` with `--ro-bind` of `/usr` made `--bind` (the open is refused by mode instead, so the errno differs). Put both outputs in the PR body.
-- [ ] Step 3 (test-engineer): run the package. Commit the two paths. Subject: `test(runner): what a verb sees in each preset (ADR 0024 slice 8, task 3)`.
-- [ ] Step 4 (code-reviewer): each negative has its positive control; nothing contacts the metadata address from the host; nothing grows.
+- [x] Step 2 (test-engineer): show that the tests bite under slice 7's scope line: `8.W01` fails with `--unshare-net` taken from the argv, `8.W02` with `--ro-bind` of `/usr` made `--bind` (the open is refused by mode instead, so the errno differs). Put both outputs in the PR body.
+- [x] Step 3 (test-engineer): run the package. Commit the two paths. Subject: `test(runner): what a verb sees in each preset (ADR 0024 slice 8, task 3)`.
+- [x] Step 4 (code-reviewer): each negative has its positive control; nothing contacts the metadata address from the host; nothing grows.
 
 Exit: green in `ci` and `test-node24`; `8.K` skips there and runs from Task 4 on. If `taskLimit` 16 fails, the floor rises, as the ADR's table says, in a PR of its own.
 
 ---
 
 ### Task 4: the CI legs (8.H, 8.C)
+
+Merged by 2026-12-24: https://github.com/restact/restact-js/pull/886, https://github.com/restact/restact-js/pull/904.
 
 ADR 0024 Slices item 8, the gating set; ruling 24; point 2 of https://github.com/restact/restact-js/issues/502. After the merges of Tasks 0b, 1 and 3. Not pushed before lines S1 and A1 to A7 are approved.
 
@@ -287,23 +299,25 @@ Interfaces:
 
 Attacker gains: a pull request already runs its code with `sudo` on a throwaway VM; this adds a second such VM and no secret.
 
-- [ ] Step 1 (test-engineer): write `process-host-refusal.test.ts`, and in `process-ci.test.ts`:
+- [x] Step 1 (test-engineer): write `process-host-refusal.test.ts`, and in `process-ci.test.ts`:
   - `8.C01` (reads the YAML as text, as 6b.C10 does): `presets-2404` is on `ubuntu-24.04` and names every test file that gates a test on `RESTACT_BWRAP`; it and the `uid` job each name every test file that gates one on `RESTACT_UID`. Both lists are found by reading the files, so a new file cannot be forgotten as `process-uid-run.test.ts` was.
   - `8.C02`: in `presets-2404`, `destructive` and the `uid` job's steps from A4 on, every step that holds `sudo`, `ci-bounded.sh`, `podman` or `docker` opens with the literal text `(`, then `/bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-26.04 || exit 1`, then `set -eu`, or is the literal call of `ci-uid-copies.sh`; every call of B is the literal `/bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-26.04`; both have `ubuntu-24.04` in `presets-2404`, the job's own image; a step that holds `sysctl`, `apparmor_parser` or a write to `/usr/bin/bwrap` sets its `trap ... EXIT` before it; and each line's user, tasks, memory and seconds equal the approved figures, which the test holds as literals.
-- [ ] Step 2 (test-engineer): run `process-ci.test.ts` red.
-- [ ] Step 3 (ts-engineer): write `ci-uid-copies.sh` and the YAML. Each new step writes TAP to a file and fails unless `# fail 0` is there, a named test of the line passed (`8.H01`, `7j.L01`, `6c.R17`, `7j.K01`, `7g.K01`), and no test skips that the step does not list. The lists, from https://github.com/restact/restact-js/actions/runs/51199630847 on 26.04:
+- [x] Step 2 (test-engineer): run `process-ci.test.ts` red.
+- [x] Step 3 (ts-engineer): write `ci-uid-copies.sh` and the YAML. Each new step writes TAP to a file and fails unless `# fail 0` is there, a named test of the line passed (`8.H01`, `7j.L01`, `6c.R17`, `7j.K01`, `7g.K01`), and no test skips that the step does not list. The lists, from https://github.com/restact/restact-js/actions/runs/51199630847 on 26.04:
   - A2, eight tests: 6b.L10 (needs `RESTACT_UNSHARE`), and one 6b.L12 and six 6b.L13 tests ("this /bin/sh does not take [ as a function name"). The other two 6b.L13 skips of that run are gone: those tests run under `RESTACT_BWRAP` since https://github.com/restact/restact-js/issues/819.
   - A3's first command: 6c.R03 (for a host without the capabilities), 6c.N17 (needs a bound `/etc/passwd`), and 6c.R15, 6c.R16 and the two 6c.R17 tests, which its second command runs.
   - The other lines: none.
-- [ ] Step 4 (ts-engineer): run `process-ci.test.ts` green and the root tiers. Commit. Subject: `ci: the presets on Ubuntu 24.04, in containers and with user namespaces off (ADR 0024 slice 8, task 4)`. Push the draft pull request, which starts the full run.
-- [ ] Step 5 (orchestrator): read each line. A red uid line, on either image or in a container, goes back to Nathan (R33). So does a bubblewrap start that fails under the 24.04 profile, as the ADR's table says. A `proof-descriptors` refusal is a new finding: https://github.com/restact/restact-js/issues/801 removed the known false one. Record per image the versions, the refusal codes, the growers' planned and reported figures (6b.R16 and 6c.R16 print them; for https://github.com/restact/restact-js/issues/484) and the job times.
-- [ ] Step 6 (code-reviewer): every script and line equals its approved text; no step can pass by skipping.
+- [x] Step 4 (ts-engineer): run `process-ci.test.ts` green and the root tiers. Commit. Subject: `ci: the presets on Ubuntu 24.04, in containers and with user namespaces off (ADR 0024 slice 8, task 4)`. Push the draft pull request, which starts the full run.
+- [x] Step 5 (orchestrator): read each line. A red uid line, on either image or in a container, goes back to Nathan (R33). So does a bubblewrap start that fails under the 24.04 profile, as the ADR's table says. A `proof-descriptors` refusal is a new finding: https://github.com/restact/restact-js/issues/801 removed the known false one. Record per image the versions, the refusal codes, the growers' planned and reported figures (6b.R16 and 6c.R16 print them; for https://github.com/restact/restact-js/issues/484) and the job times.
+- [x] Step 6 (code-reviewer): every script and line equals its approved text; no step can pass by skipping.
 
 Exit: green on both images; three green runs of `presets-2404` on `main`, then Question 5.
 
 ---
 
 ### Task 5a: hostile fixtures (8.X01 to 8.X05, 8.X08)
+
+Merged by 2026-12-24: https://github.com/restact/restact-js/pull/905.
 
 ADR 0024 "What slice 8 checks" and Slices item 8. After Task 4's merge. Not pushed before lines D1, D3 and D4 are approved; a refused line's test is not written.
 
@@ -327,18 +341,20 @@ Interfaces:
 
 Attacker gains: none; the job has a read-only token and no pull request starts it.
 
-- [ ] Step 1 (test-engineer): write the tests and fixtures, and `8.C06` in `process-ci.test.ts`: the job never runs on `push` or `pull_request`, and every `8.X` test is named by one line. 8.C02 reads the new job's steps already.
-- [ ] Step 2 (test-engineer): run `process-ci.test.ts` red, and `process-destructive.test.ts` with no variable set. Expected: every `8.X` test skips.
-- [ ] Step 3 (code-reviewer): review the fixtures **before** any push: each bound, each refusal to start, each control, and that a fixture run outside its wrapper exits without a fork or a signal.
-- [ ] Step 4 (ts-engineer): write the job with S1, D1, D3 and D4. Run `process-ci.test.ts` green and the root tiers. Commit. Subject: `test(runner): hostile children, on a hosted runner only (ADR 0024 slice 8, task 5a)`.
-- [ ] Step 5 (orchestrator): push the draft, then `gh workflow run slow.yml -R restact/restact-js --ref <branch>`. Read the run. A test that fails is a finding for its owner in `src/`, with a failing pure or K test of its own where one can show it. A red D3 or D4 goes back to Nathan: the uid preset is then not exported.
-- [ ] Step 6 (code-reviewer): each command equals its approved line.
+- [x] Step 1 (test-engineer): write the tests and fixtures, and `8.C06` in `process-ci.test.ts`: the job never runs on `push` or `pull_request`, and every `8.X` test is named by one line. 8.C02 reads the new job's steps already.
+- [x] Step 2 (test-engineer): run `process-ci.test.ts` red, and `process-destructive.test.ts` with no variable set. Expected: every `8.X` test skips.
+- [x] Step 3 (code-reviewer): review the fixtures **before** any push: each bound, each refusal to start, each control, and that a fixture run outside its wrapper exits without a fork or a signal.
+- [x] Step 4 (ts-engineer): write the job with S1, D1, D3 and D4. Run `process-ci.test.ts` green and the root tiers. Commit. Subject: `test(runner): hostile children, on a hosted runner only (ADR 0024 slice 8, task 5a)`.
+- [x] Step 5 (orchestrator): push the draft, then `gh workflow run slow.yml -R restact/restact-js --ref <branch>`. Read the run. A test that fails is a finding for its owner in `src/`, with a failing pure or K test of its own where one can show it. A red D3 or D4 goes back to Nathan: the uid preset is then not exported.
+- [x] Step 6 (code-reviewer): each command equals its approved line.
 
 Exit: one green run of the job on the branch and one on `main`.
 
 ---
 
 ### Task 5b: pool runs and bubblewrap 0.8.0 (8.X06, 8.X07)
+
+Open on 2026-12-24: https://github.com/restact/restact-js/pull/913.
 
 ADR 0024 "What slice 8 checks" and Slices item 8 (the soak). After Task 5a's merge. Not pushed before lines D2, D5 and D6 are approved.
 
@@ -355,17 +371,19 @@ Each has a bubblewrap and a uid form. This task also adds `8.X02`'s bubblewrap f
 
 Attacker gains: none, as in Task 5a.
 
-- [ ] Step 1 (test-engineer): write the tests and `host.ts`, and the literals of D2, D5 and D6 in 8.C02. Run `process-ci.test.ts` red, and `process-destructive.test.ts` with no variable set: every test skips.
-- [ ] Step 2 (code-reviewer): review `host.ts` and the tests before any push, as in Task 5a.
-- [ ] Step 3 (ts-engineer): add the three steps. Run `process-ci.test.ts` green and the root tiers. Commit. Subject: `test(runner): a killed host, a soak and bubblewrap 0.8.0 (ADR 0024 slice 8, task 5b)`.
-- [ ] Step 4 (orchestrator): push the draft, start `slow.yml` from the branch as in Task 5a and read the run. A red `8.X06` or `8.X07` under uid goes back to Nathan: the uid preset is then not exported.
-- [ ] Step 5 (code-reviewer): each command equals its approved line.
+- [x] Step 1 (test-engineer): write the tests and `host.ts`, and the literals of D2, D5 and D6 in 8.C02. Run `process-ci.test.ts` red, and `process-destructive.test.ts` with no variable set: every test skips.
+- [x] Step 2 (code-reviewer): review `host.ts` and the tests before any push, as in Task 5a.
+- [x] Step 3 (ts-engineer): add the three steps. Run `process-ci.test.ts` green and the root tiers. Commit. Subject: `test(runner): a killed host, a soak and bubblewrap 0.8.0 (ADR 0024 slice 8, task 5b)`.
+- [x] Step 4 (orchestrator): push the draft, start `slow.yml` from the branch as in Task 5a and read the run. A red `8.X06` or `8.X07` under uid goes back to Nathan: the uid preset is then not exported.
+- [x] Step 5 (code-reviewer): each command equals its approved line.
 
 Exit: one green run of the job on the branch and one on `main`.
 
 ---
 
 ### Task 6: the texts that depend on a measurement (8.D)
+
+Merged by 2026-12-24: https://github.com/restact/restact-js/pull/907.
 
 ADR 0024 section 7 (the AppArmor line) and https://github.com/restact/restact-js/issues/663. After Task 1 and Task 4's first green run.
 
@@ -376,11 +394,13 @@ Files: modify `src/process/refusals.ts`, `test/fixtures/process/refusal-texts.js
 
 Attacker gains: none; the texts hold no caller input.
 
-- [ ] Step 1 (test-engineer): change the golden texts; run red. Step 2 (ts-engineer): implement; run `process-refusals.test.ts`, `process-bwrap-start.test.ts` and the root tiers; commit. Subject: `fix(runner): name the 24.04 profile and the host table in the refusals (ADR 0024 slice 8, task 6)`. Step 3 (code-reviewer): the text says only what the run showed.
+- [x] Step 1 (test-engineer): change the golden texts; run red. Step 2 (ts-engineer): implement; run `process-refusals.test.ts`, `process-bwrap-start.test.ts` and the root tiers; commit. Subject: `fix(runner): name the 24.04 profile and the host table in the refusals (ADR 0024 slice 8, task 6)`. Step 3 (code-reviewer): the text says only what the run showed.
 
 ---
 
 ### Task 7: the guide, `docs/process-executor.md` (8.D)
+
+Open on 2026-12-24: https://github.com/restact/restact-js/pull/915.
 
 ADR 0024 Slices item 8; https://github.com/restact/restact-js/issues/663, https://github.com/restact/restact-js/issues/694, https://github.com/restact/restact-js/issues/735. After Task 6, whose texts 8.D02 reads, and Question 4.
 
@@ -411,10 +431,10 @@ The third column is https://github.com/restact/restact-js/issues/663's. Under th
 
 Attacker gains: none from the page; a wrong cell would weaken a host, so each has its source.
 
-- [ ] Step 1 (test-engineer): write `test/process-docs.test.ts`, importing only `src/process/refusals.ts` and `src/process/report.ts`, which need no build: `8.D01` the headings under "Refusals" are `REFUSAL_CODES`, each once and in order; `8.D02` each static fix sentence appears under its heading; `8.D03` every `NOT_CONTAINED` line of both presets is on the page; `8.D04` each row of the table names a job that exists in `ci.yml`, or "by reading". Run red.
-- [ ] Step 2 (docs-keeper): write the page and the links. The README's runtime table and the runner README's "Choose a runner" table agree with it.
-- [ ] Step 3 (ts-engineer): add `node --test packages/runner/test/process-docs.test.ts` to the `lint` job, because a docs-only change skips `ci`. Run it and `pnpm lint`. Commit. Subject: `docs: the process executor's guide (ADR 0024 slice 8, task 7)`.
-- [ ] Step 4 (code-reviewer): each cell against the run it names; the copy rules; nothing says the pool is available.
+- [x] Step 1 (test-engineer): write `test/process-docs.test.ts`, importing only `src/process/refusals.ts` and `src/process/report.ts`, which need no build: `8.D01` the headings under "Refusals" are `REFUSAL_CODES`, each once and in order; `8.D02` each static fix sentence appears under its heading; `8.D03` every `NOT_CONTAINED` line of both presets is on the page; `8.D04` each row of the table names a job that exists in `ci.yml`, or "by reading". Run red.
+- [x] Step 2 (docs-keeper): write the page and the links. The README's runtime table and the runner README's "Choose a runner" table agree with it.
+- [x] Step 3 (ts-engineer): add `node --test packages/runner/test/process-docs.test.ts` to the `lint` job, because a docs-only change skips `ci`. Run it and `pnpm lint`. Commit. Subject: `docs: the process executor's guide (ADR 0024 slice 8, task 7)`.
+- [x] Step 4 (code-reviewer): each cell against the run it names; the copy rules; nothing says the pool is available.
 
 Exit: close https://github.com/restact/restact-js/issues/663, https://github.com/restact/restact-js/issues/502, https://github.com/restact/restact-js/issues/694 and https://github.com/restact/restact-js/issues/735.
 
@@ -430,7 +450,7 @@ restact-js-dev:docs-keeper, then code-reviewer.
 
 ## Commands for Nathan's approval
 
-Nothing here has been run, the scripts included. ShellCheck finds no fault in the three script texts. Every line runs on a GitHub-hosted runner, a virtual machine that is thrown away after the job. **No line runs on a local machine.** Approving a line approves it for each later run of its job: every PR for S1 and the A lines, weekly and by hand for the D lines, by hand on one branch for F1. A changed flag, limit, image, script text or fixture bound is a new line.
+Nathan approved the fifteen lines and the scripts G, L and B on 2026-12-23 (https://github.com/restact/restact-js/issues/247#issuecomment-8014183810), and A8 on 2026-12-24; they run since. ShellCheck finds no fault in the three script texts. Every line runs on a GitHub-hosted runner, a virtual machine that is thrown away after the job. **No line runs on a local machine.** Approving a line approves it for each later run of its job: every PR for S1 and the A lines, weekly and by hand for the D lines, by hand on one branch for F1. A changed flag, limit, image, script text or fixture bound is a new line.
 
 ### Approved already, reused unchanged
 
@@ -770,29 +790,29 @@ bwrap --version
 
 ### What each line may use
 
-Status is "approved" (only A8 is marked so below), "ruling 24, in principle" (the check is approved, its command is not) or "new". Swap is 0 and no file may pass 64 MiB in every line with B. A5 and A6 have a read-only root and a 16 MiB temp directory; A6 has Docker's own limits in place of B's, checked by L; A8 has the same root, temp directory and limits as A6 for its run, and its image build has network and a time limit but no task or memory limit. No line caps the total it writes to the VM's disk; the destructive fixtures write no file.
+Status is the date Nathan approved the line. Swap is 0 and no file may pass 64 MiB in every line with B. A5 and A6 have a read-only root and a 16 MiB temp directory; A6 has Docker's own limits in place of B's, checked by L; A8 has the same root, temp directory and limits as A6 for its run, and its image build has network and a time limit but no task or memory limit. No line caps the total it writes to the VM's disk; the destructive fixtures write no file.
 
-| ID  | Status                                                                                         | Job                                  | Runs as                         | Tasks       | Memory      | Seconds                            | Step limit, minutes |
-| --- | ---------------------------------------------------------------------------------------------- | ------------------------------------ | ------------------------------- | ----------- | ----------- | ---------------------------------- | ------------------- |
-| G   | new                                                                                            | first in every line                  | user                            | none        | none        | under 1                            | the line's          |
-| L   | new                                                                                            | last before every test command       | as the line                     | none        | none        | under 1                            | the line's          |
-| B   | new                                                                                            | every line but S1, A6 and A8         | user, with `sudo` for the scope | as the line | as the line | as the line                        | the line's          |
-| S1  | new; its commands are the `uid` job's, approved with R33                                       | `presets-2404`, `uid`, `destructive` | `sudo`                          | none        | none        | the step limit                     | 5                   |
-| A1  | new                                                                                            | `presets-2404`                       | user                            | 512         | 4 GiB       | 60; apt has the step limit         | 8                   |
-| A2  | new                                                                                            | `presets-2404`                       | user                            | 512         | 4 GiB       | 1,200                              | 22                  |
-| A3  | new; the `uid` job's root commands on another image                                            | `presets-2404`                       | root                            | 512         | 4 GiB       | 900, 360 and 900                   | 40                  |
-| A4  | new; 8.K04 in it is ruling 24, in principle                                                    | `uid`, `presets-2404`                | root                            | 512         | 4 GiB       | 360                                | 8                   |
-| A5  | new; `k-gen.sh`'s container with other flags                                                   | `uid`                                | user                            | 512         | 4 GiB       | 330 inside, 360 outside            | 8                   |
-| A6  | new                                                                                            | `uid`                                | Docker                          | 512         | 4 GiB       | 330 inside, 360 outside            | 8                   |
-| A8  | approved                                                                                       | `uid`                                | Docker                          | 512         | 4 GiB       | 330 inside, 360 outside, build 300 | 13                  |
-| A7  | new; asked for by the ruling of 2026-12-15 on https://github.com/restact/restact-js/issues/502 | `uid`                                | user, then root                 | 512         | 4 GiB       | 60, then 360                       | 10                  |
-| F1  | ruling 24, in principle                                                                        | `file-size`, one branch              | user                            | 512         | 4 GiB       | 300                                | 8                   |
-| D1  | ruling 24, in principle, for the trace; new for the one child its control adds                 | `destructive`                        | user                            | 64          | 1 GiB       | 45                                 | 3                   |
-| D2  | new                                                                                            | `destructive`                        | user                            | 256         | 4 GiB       | 480                                | 10                  |
-| D3  | new                                                                                            | `destructive`                        | root                            | 256         | 2 GiB       | 200                                | 5                   |
-| D4  | new                                                                                            | `destructive`                        | root                            | 96          | 1 GiB       | 150                                | 4                   |
-| D5  | new                                                                                            | `destructive`                        | root                            | 256         | 4 GiB       | 440                                | 9                   |
-| D6  | new                                                                                            | `destructive`                        | user                            | 256         | 4 GiB       | 150                                | 5                   |
+| ID  | Status                                                                   | Job                                  | Runs as                         | Tasks       | Memory      | Seconds                            | Step limit, minutes |
+| --- | ------------------------------------------------------------------------ | ------------------------------------ | ------------------------------- | ----------- | ----------- | ---------------------------------- | ------------------- |
+| G   | approved 2026-12-23                                                      | first in every line                  | user                            | none        | none        | under 1                            | the line's          |
+| L   | approved 2026-12-23                                                      | last before every test command       | as the line                     | none        | none        | under 1                            | the line's          |
+| B   | approved 2026-12-23                                                      | every line but S1, A6 and A8         | user, with `sudo` for the scope | as the line | as the line | as the line                        | the line's          |
+| S1  | approved 2026-12-23; its commands are the `uid` job's, approved with R33 | `presets-2404`, `uid`, `destructive` | `sudo`                          | none        | none        | the step limit                     | 5                   |
+| A1  | approved 2026-12-23                                                      | `presets-2404`                       | user                            | 512         | 4 GiB       | 60; apt has the step limit         | 8                   |
+| A2  | approved 2026-12-23                                                      | `presets-2404`                       | user                            | 512         | 4 GiB       | 1,200                              | 22                  |
+| A3  | approved 2026-12-23                                                      | `presets-2404`                       | root                            | 512         | 4 GiB       | 900, 360 and 900                   | 40                  |
+| A4  | approved 2026-12-23                                                      | `uid`, `presets-2404`                | root                            | 512         | 4 GiB       | 360                                | 8                   |
+| A5  | approved 2026-12-23; its `USER` on 2026-12-24                            | `uid`                                | user                            | 512         | 4 GiB       | 330 inside, 360 outside            | 8                   |
+| A6  | approved 2026-12-23                                                      | `uid`                                | Docker                          | 512         | 4 GiB       | 330 inside, 360 outside            | 8                   |
+| A8  | approved 2026-12-24                                                      | `uid`                                | Docker                          | 512         | 4 GiB       | 330 inside, 360 outside, build 300 | 13                  |
+| A7  | approved 2026-12-23                                                      | `uid`                                | user, then root                 | 512         | 4 GiB       | 60, then 360                       | 10                  |
+| F1  | approved 2026-12-23                                                      | `file-size`, one branch              | user                            | 512         | 4 GiB       | 300                                | 8                   |
+| D1  | approved 2026-12-23                                                      | `destructive`                        | user                            | 64          | 1 GiB       | 45                                 | 3                   |
+| D2  | approved 2026-12-23                                                      | `destructive`                        | user                            | 256         | 4 GiB       | 480                                | 10                  |
+| D3  | approved 2026-12-23                                                      | `destructive`                        | root                            | 256         | 2 GiB       | 200                                | 5                   |
+| D4  | approved 2026-12-23                                                      | `destructive`                        | root                            | 96          | 1 GiB       | 150                                | 4                   |
+| D5  | approved 2026-12-23                                                      | `destructive`                        | root                            | 256         | 4 GiB       | 440                                | 9                   |
+| D6  | approved 2026-12-23                                                      | `destructive`                        | user                            | 256         | 4 GiB       | 150                                | 5                   |
 
 | ID  | What it does                                                                                                                                                                                                                                                                                                     | Worst case if a limit fails                                                                                        | Lost if refused                                                        |
 | --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------- |

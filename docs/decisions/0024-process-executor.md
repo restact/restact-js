@@ -50,6 +50,9 @@ limit of 0 is named before AppArmor (section 7).
 Amended 2026-12-24 (issue #247, ruled by Nathan) after the first hosted run of slice 8: at Yama scope 0 the bubblewrap
 preset starts with a warning, and the survivor stays in the threat model (section 8, Threat model, What slice 8 checks).
 
+Amended 2026-12-24 (issue #247): what slice 8's hosted runs showed (sections 5, 7 and 8, Threat model, What slice 8
+checks, Slices, Test matrix, Consequences).
+
 Amended by [ADR 0036](0036-admission.md) (2026-12-04), for #248 (its ruling R9): the last line under "Consequences", on
 one caller holding the process pool, is replaced.
 
@@ -309,6 +312,10 @@ or `-p` where there is no `-u` (dash, by its manual). The start fails if neither
 start under it, naming the value, what to raise and, without user namespaces, that another container on this kernel may
 use the same uids.
 
+Amended 2026-12-24 (issue #247): in slice 8's runs the real runner ran a JS verb, a compile and a wasm verb at a
+`taskLimit` of 16 under both presets on `ubuntu-26.04` and `ubuntu-24.04`, and under uid on Alpine (What slice 8
+checks). Hosts with more CPUs are not measured ([#506](https://github.com/restact/restact-js/issues/506)).
+
 It counts zombies until they are reaped, and a nested user namespace does not lift it. Up to Linux 5.13 it counts the
 uid in every namespace, so under a busy user bubblewrap's children do not start and startup refuses. Equal uids in
 containers without user namespaces share one count (source). It bounds neither CPU, since a fork renews that limit, nor
@@ -472,6 +479,17 @@ when the pool starts: a later change to it is not seen. On a file that root owns
 can make that change; the preset does not check the owner. Where no child was reported and `max_user_namespaces` is 0,
 the refusal is `bwrap-userns`, whatever the AppArmor setting says or whether it can be read.
 
+Amended 2026-12-24 (issue #247), measured in slice 8 on hosted x64 VMs
+([run](https://github.com/restact/restact-js/actions/runs/51623440579)). On `ubuntu-24.04` with bubblewrap 0.9.0 the
+stock image refuses with `bwrap-apparmor`, and with Ubuntu's `bwrap-userns-restrict` profile loaded the preset starts
+and passes the proof and the contract suite. On stock `ubuntu-26.04` with 0.11.1 it starts with no change to the host.
+On `ubuntu-26.04` a root host is refused by the privilege attempts, and with `user.max_user_namespaces` 0 the preset
+refuses with `bwrap-userns` and the uid preset passes its proof. On ARM the uid preset was
+checked once, by hand, on 2026-12-24: as the root of an arm64 Linux container in Docker mode on an Apple M4 Mac (OrbStack,
+kernel 7.2.12, 4096-byte pages, Node 22.23.4, `setpriv` 2.41.5), the pool started, its startup proof included, and ran a
+JS and a wasm verb (7h.K01, 8.K02). ARM in CI, bubblewrap on ARM and pages of 16 or 64 KiB are not measured
+([#859](https://github.com/restact/restact-js/issues/859)).
+
 A host that is uid 0 of the initial user namespace, such as a system service without `User=`, is refused by section 4's
 two attempts. The kernel grants `core_pattern` by uid alone, and bubblewrap keeps that uid and leaves `/proc/sys`
 uncovered: the child could set a pipe that runs as root outside every namespace, whatever the core limit. Where a
@@ -619,6 +637,18 @@ root leg, a non-root host with file capabilities on Node (refused at startup wit
 exec clears the ambient set, and `setcap` needs `CAP_SETFCAP`, which the container does not grant), and a non-root host
 outside a container other than CI's non-root leg, such as one started by the systemd unit above.
 
+Amended 2026-12-24 (issue #247): Docker leaves the list above, and the docs may name rootful Docker. Slice 8 ran the uid
+preset on hosted x64 VMs ([run](https://github.com/restact/restact-js/actions/runs/51623440579)): the proof and a pool
+as the root of a rootless podman container and of a rootful Docker container on `ubuntu-26.04`, each with `--init`, the
+four capabilities alone, no network and a read-only root; and as root of an `ubuntu-24.04` VM, the contract suite
+included. On Alpine 3.24 (util-linux `setpriv` 2.42.3, dash 0.5.13.1, musl 1.2.6) a pool in rootful Docker served its
+calls ([run](https://github.com/restact/restact-js/actions/runs/51659337735)). The host in every container run is the
+container's root, and no non-root host was run on `ubuntu-24.04`.
+
+Also amended 2026-12-24: the limit above on a nested user namespace is measured for one case. `unshare -U true` as a
+slot uid exited 0 on the `ubuntu-26.04` and `ubuntu-24.04` VMs, outside any container. In a container it is not
+run.
+
 An operator's `launcher` is copied once and frozen: `{ argv, end?, env?, node?, root? }`. `end` is a command that ends
 one child, and exits 0 only when nothing of that child is left or will start, also when it finds none. `{id}`, random
 per child, is replaced in both and is an argument of each child; the argv is otherwise the proven one. `env` is the
@@ -665,6 +695,11 @@ warning. The warning's form is this record's design. At the start of the pool th
 line and the pool emits `host-setting` (`security: true`, null slot), classified `yama-scope-0`, `yama-absent` or
 `yama-unreadable`, with the fix; the pool starts. The uid preset, no preset and an operator's launcher read nothing. A
 fix for the survivor is [#909](https://github.com/restact/restact-js/issues/909).
+
+Amended 2026-12-24 (issue #247): `--json-status-fd` is measured on bubblewrap 0.8.0, Debian 12's binary on an `ubuntu-26.04` VM. There the start of a child, its end
+and the whole proof passed, and no process in the sandbox held the status stream
+([run](https://github.com/restact/restact-js/actions/runs/51685596463), with the tests of pull request
+[#913](https://github.com/restact/restact-js/pull/913)).
 
 Amended 2026-12-19 (ruling by Nathan, issue #247): a child whose init was never checked is one whose start check
 refused, threw or timed out, so no job was sent. The host sends it only the child's process-group `SIGKILL`, and only
@@ -819,6 +854,12 @@ round ran while the load fell from 17 to 6, so its legs do not compare; there to
   kernel's documentation, not run). The preset starts
   there with a warning (section 8), and the survivor stays in the threat model until
   [#909](https://github.com/restact/restact-js/issues/909).
+  Amended 2026-12-24 (issue #247), from slice 8's hostile runs on `ubuntu-26.04`. At scope 0 what is left of the
+  namespace is at most the init and the tracer, until the tracer's own end
+  ([run on main](https://github.com/restact/restact-js/actions/runs/51687165038)). At the image's own scope of 1, zombies
+  count against `taskLimit`, a killed host whose two verbs only looped left no process of its pool, and three minutes of
+  load left the counts where they began ([run](https://github.com/restact/restact-js/actions/runs/51685596463), with the
+  tests of pull request [#913](https://github.com/restact/restact-js/pull/913)).
 - In the uid preset it could not signal the host, its helper or another uid's child, read their `environ` or memory, or
   write the package (sections 7 and 8). It exceeds the caller's authority by section 7's limits, where what it leaves
   stays, and by the host's uid and capabilities if the host loads code from `/tmp`. Its processes end with its call.
@@ -829,6 +870,13 @@ round ran while the load fell from 17 to 6, so its legs do not compare; there to
   start, and one that can write `/bin/sh`, `env`, `cat` or `readlink` carries an escape into later calls; stock images
   hold these root-owned and closed, and startup checks neither (issue #635). The docs point mutually hostile tenants to
   bubblewrap first (ruling 12).
+  Amended 2026-12-24 (issue #247): slice 8 ran hostile programs as slot uids on `ubuntu-26.04`. Zombies count against
+  `taskLimit`; the helper's kill ended fork chains and children that signal their own uid, in one slot and in four; a
+  dead helper at the scope's task limit blocked the pool until tasks were free; and a pids limit stopped the forks of
+  four slots ([run on main](https://github.com/restact/restact-js/actions/runs/51687165038)). The test itself, not a
+  slot, filled that scope and killed the helper. A killed host whose two verbs only looped left no process of its pool, and three minutes of load left the counts where they began
+  ([run](https://github.com/restact/restact-js/actions/runs/51685596463), with the tests of pull request
+  [#913](https://github.com/restact/restact-js/pull/913)).
 - With `trustedLauncher: true` the operator answers for what section 4 does not show. Where the argv leaves one open, an
   escape exceeds the caller's authority.
 - For verbs that stay in the engine, worst-case memory is `maxProcesses` times the limit and a 64 MiB frame, 9.6 GiB by
@@ -987,6 +1035,36 @@ Amended 2026-12-24 (issue #247, ruled by Nathan), on the row on `--json-status-f
 the traced namespace is not empty 1 s after the kill, so the threat model keeps the survivor. The preset warns there and does not refuse to start;
 [#909](https://github.com/restact/restact-js/issues/909) has the fix.
 
+Amended 2026-12-24 (issue #247): the results of the table above, on hosted x64 VMs, where 24.04 and 26.04 are the runner
+images. [F1] is the file size job on Task 2's branch, [T4] the CI legs, [First] the first destructive run, [Soak] the
+destructive job with the tests of pull request [#913](https://github.com/restact/restact-js/pull/913), not merged on
+2026-12-24, and [Main] the destructive job on main. ARM has no row: section 7
+has its one check ([#859](https://github.com/restact/restact-js/issues/859)). The kernel floor stays with
+[#413](https://github.com/restact/restact-js/issues/413).
+
+| Assumption                                                                        | Result                                                  | Run                           |
+| --------------------------------------------------------------------------------- | ------------------------------------------------------- | ----------------------------- |
+| The whole argv starts on 24.04 with the profile and on stock 26.04                | Held: 0.9.0 with the profile, 0.11.1 stock              | [T4]                          |
+| Stock 24.04 refuses with the AppArmor line                                        | Held: `bwrap-apparmor`                                  | [T4]                          |
+| `--json-status-fd` on 0.8.0 does not reach the command                            | Held (6b.C03, C04, E03, R17)                            | [Soak]                        |
+| A child tracing the init at scope 0 leaves nothing 1 s after the kill             | Did not hold: the survivor stays in the threat model    | [First]                       |
+| The pid-1 check works under a reaping pid 1                                       | Held (6b.R04, 6b.E07)                                   | [T4]                          |
+| A root host is refused by the privilege attempts                                  | Held on 26.04 (8.H02); not run on 24.04                 | [T4]                          |
+| The runner starts at a `taskLimit` of 16 and 32                                   | Held, both presets, 24.04 and 26.04                     | [T4]                          |
+| Forks with zombies stop at `taskLimit`                                            | Held, both presets (8.X02)                              | uid [Main], bubblewrap [Soak] |
+| dash's `ulimit -p` works                                                          | Held: 32 read back (6a.L11, 6b.C04, 6c.C04)             | [T4]                          |
+| `-f` 0 leaves Node and the compile working, and writes fail with `EFBIG`          | Held on 26.04: the limit is set                         | [F1]                          |
+| The helper holds against chains, killers at both limits, four slots and its death | Held (8.X03 to X05, X08, 7g.K02)                        | [Main], [T4]                  |
+| The helper holds against a host that dies, and under load                         | Held (8.X06, 8.X07)                                     | [Soak]                        |
+| The uid preset runs in rootful Docker as in rootless podman                       | Held on 26.04                                           | [T4]                          |
+| `unshare -U true` as a slot uid fails                                             | Did not hold: exit 0 on both images; section 7 names it | [T4]                          |
+
+[F1]: https://github.com/restact/restact-js/actions/runs/51507737882
+[T4]: https://github.com/restact/restact-js/actions/runs/51623440579
+[First]: https://github.com/restact/restact-js/actions/runs/51661739962
+[Soak]: https://github.com/restact/restact-js/actions/runs/51685596463
+[Main]: https://github.com/restact/restact-js/actions/runs/51687165038
+
 Each probe is bounded, writes nothing, and runs only on an ephemeral VM, inside process and memory limits that it
 verifies first. Five are approved in principle (ruling 24), on a throwaway VM only and never on the development machine:
 the init kill with pid 1 traced at Yama scope 0 (one child, no fork loop), the bubblewrap argv once on Ubuntu 26.04, one
@@ -1055,6 +1133,23 @@ Nathan, 2026-12-22, [silence checks](https://github.com/restact/restact-js/issue
 `p1-signal-invoke-run` and `p1-signal-wasm-invoke-run` allow 5 s to reach the import instead of 1.5 s and give their
 call 6.5 s instead of 3 s. An abort still has 1 s to end the call.
 
+### As built, slice 8
+
+Built by [#825](https://github.com/restact/restact-js/pull/825), [#860](https://github.com/restact/restact-js/pull/860),
+[#827](https://github.com/restact/restact-js/pull/827), [#882](https://github.com/restact/restact-js/pull/882),
+[#861](https://github.com/restact/restact-js/pull/861), [#864](https://github.com/restact/restact-js/pull/864),
+[#875](https://github.com/restact/restact-js/pull/875), [#886](https://github.com/restact/restact-js/pull/886),
+[#904](https://github.com/restact/restact-js/pull/904), [#905](https://github.com/restact/restact-js/pull/905) and
+[#907](https://github.com/restact/restact-js/pull/907). The destructive set's host, soak, bubblewrap zombie and 0.8.0 tests are
+[#913](https://github.com/restact/restact-js/pull/913) and the guide, `docs/process-executor.md`, is
+[#915](https://github.com/restact/restact-js/pull/915); neither is merged on 2026-12-24. Nothing is exported.
+
+In the [CI legs](https://github.com/restact/restact-js/actions/runs/51623440579) `setpriv` was 2.41.3 on 26.04 and
+2.39.3 on 24.04. In them and in the VM jobs of [a later run](https://github.com/restact/restact-js/actions/runs/51659337735), on
+Node 22.23.4 at 896 MiB, each grower of 6b.R16 and 6c.R16 stopped at its planned 736.0 MiB from a start of 117.3 to
+121.5 MiB, and the controls 6b.R15 and 6c.R15 reached 1184.0 MiB. On Node 24 (26.04) the growers of 6b.R16 stopped at
+their planned 224.0 MiB from a start of 632.6 to 633.9 MiB.
+
 ## Test matrix
 
 Beyond the process column of ADR 0023's:
@@ -1076,6 +1171,11 @@ Beyond the process column of ADR 0023's:
   job (`ubuntu-26.04`, under sudo) runs them as root of the runner's VM and again as a non-root host, and the whole
   proof 6c.R17 as that host too, `RESTACT_UID=1`; the bubblewrap tests need `RESTACT_BWRAP=1` and the `unshare` case
   `RESTACT_UNSHARE=1`, which CI does not set.
+  Amended 2026-12-24 (issue #247): slice 8 adds the job `presets-2404` (`ubuntu-24.04`: the stock refusal, the
+  bubblewrap tests under the profile, the uid tests as root); in the `uid` job, a root host that must be refused, a
+  rootless podman and a rootful Docker container, a pool on Alpine and a host with user namespaces off; and in
+  `slow.yml` the job `destructive`, weekly and by hand, with `RESTACT_DESTRUCTIVE=1`
+  ([ADR 0001](0001-toolchain.md), amendment of 2026-12-24).
 - `taskLimit`: its range (`RangeError`), none without a preset (`TypeError`), a shell without either letter, a
   `pids.max` too small.
 - End: an `end` that fails and then works, one that hangs, one that exits 0 after the fallback, an engine the host
@@ -1134,6 +1234,10 @@ Amended 2026-12-22 (issue #247), from slice 7's measurements:
 - On the admission bullet above: with admission off, the share (`maxRunningPerKey`) still keeps one key's plain calls
   from holding the process pool, and only a composing tree's executors remain (ADR 0023, Amendment, 2026-12-04, Residual
   risk).
+
+Amended 2026-12-24 (issue #247), on the "By reading, not run" bullet above: stock `ubuntu-24.04` is measured and refuses
+the default preset (section 7). The uid preset with `--init` is measured as the root of a rootful Docker container with
+the four capabilities. The refusal in default Docker, Ubuntu 22.04, Debian 11, RHEL 9 and Kubernetes stay by reading.
 
 ## Open questions
 

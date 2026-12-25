@@ -220,8 +220,7 @@ and approved by Nathan in [his rulings](https://github.com/restact/restact-js/is
 
 - `presets-2404` in `ci.yml` runs on `ubuntu-24.04`, pinned, on every pull request and push that is not docs-only, with a
   90 minute limit. It is the only job on that image, where AppArmor stops the stock bubblewrap (ADR 0024 section 7). It
-  is a job of its own and not a matrix on `uid`: a matrix would save one job of the org's 20-concurrent-job cap but
-  rename a required check.
+  is a job of its own and not a matrix on `uid`: a matrix runs as many jobs and would rename a required check.
 - It becomes a required check after three green runs on `main`, and a maintainer changes the setting. On 2026-12-24
   the `main` ruleset does not require it.
 - The `uid` job's limit goes from 85 to 120 minutes for the container, Alpine and no-user-namespace steps, and the

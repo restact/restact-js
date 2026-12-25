@@ -693,7 +693,7 @@ line and the pool emits `host-setting` (`security: true`, null slot), classified
 `yama-unreadable`, with the fix; the pool starts. The uid preset, no preset and an operator's launcher read nothing. A
 fix for the survivor is [#909](https://github.com/restact/restact-js/issues/909).
 
-Amended 2026-12-24 (issue #247): `--json-status-fd` is measured on bubblewrap 0.8.0. There the start of a child, its end
+Amended 2026-12-24 (issue #247): `--json-status-fd` is measured on bubblewrap 0.8.0, Debian 12's binary on an `ubuntu-26.04` VM. There the start of a child, its end
 and the whole proof passed, and no process in the sandbox held the status stream
 ([run](https://github.com/restact/restact-js/actions/runs/51685596463), with the tests of pull request
 [#913](https://github.com/restact/restact-js/pull/913)).
@@ -853,10 +853,10 @@ round ran while the load fell from 17 to 6, so its legs do not compare; there to
   [#909](https://github.com/restact/restact-js/issues/909).
   Amended 2026-12-24 (issue #247), from slice 8's hostile runs on `ubuntu-26.04`. At scope 0 what is left of the
   namespace is at most the init and the tracer, until the tracer's own end
-  ([run on main](https://github.com/restact/restact-js/actions/runs/51687165038)). Zombies count against `taskLimit`, a
-  killed host leaves no process of its pool, and three minutes of load left the counts where they began
-  ([run](https://github.com/restact/restact-js/actions/runs/51685596463); the last two are the tests of pull request
-  [#913](https://github.com/restact/restact-js/pull/913)).
+  ([run on main](https://github.com/restact/restact-js/actions/runs/51687165038)). At the image's own scope of 1, zombies
+  count against `taskLimit`, a killed host whose two verbs only looped left no process of its pool, and three minutes of
+  load left the counts where they began ([run](https://github.com/restact/restact-js/actions/runs/51685596463), with the
+  tests of pull request [#913](https://github.com/restact/restact-js/pull/913)).
 - In the uid preset it could not signal the host, its helper or another uid's child, read their `environ` or memory, or
   write the package (sections 7 and 8). It exceeds the caller's authority by section 7's limits, where what it leaves
   stays, and by the host's uid and capabilities if the host loads code from `/tmp`. Its processes end with its call.
@@ -870,8 +870,8 @@ round ran while the load fell from 17 to 6, so its legs do not compare; there to
   Amended 2026-12-24 (issue #247): slice 8 ran hostile programs as slot uids on `ubuntu-26.04`. Zombies count against
   `taskLimit`; the helper's kill ended fork chains and children that signal their own uid, in one slot and in four; a
   dead helper at the scope's task limit blocked the pool until tasks were free; and a pids limit stopped the forks of
-  four slots ([run on main](https://github.com/restact/restact-js/actions/runs/51687165038)). A killed host left no
-  process of its pool, and three minutes of load left the counts where they began
+  four slots ([run on main](https://github.com/restact/restact-js/actions/runs/51687165038)). The test itself, not a
+  slot, filled that scope and killed the helper. A killed host whose two verbs only looped left no process of its pool, and three minutes of load left the counts where they began
   ([run](https://github.com/restact/restact-js/actions/runs/51685596463), with the tests of pull request
   [#913](https://github.com/restact/restact-js/pull/913)).
 - With `trustedLauncher: true` the operator answers for what section 4 does not show. Where the argv leaves one open, an
@@ -1137,15 +1137,15 @@ Built by [#825](https://github.com/restact/restact-js/pull/825), [#860](https://
 [#861](https://github.com/restact/restact-js/pull/861), [#864](https://github.com/restact/restact-js/pull/864),
 [#875](https://github.com/restact/restact-js/pull/875), [#886](https://github.com/restact/restact-js/pull/886),
 [#904](https://github.com/restact/restact-js/pull/904), [#905](https://github.com/restact/restact-js/pull/905) and
-[#907](https://github.com/restact/restact-js/pull/907). The destructive set's host, soak and 0.8.0 tests are
+[#907](https://github.com/restact/restact-js/pull/907). The destructive set's host, soak, bubblewrap zombie and 0.8.0 tests are
 [#913](https://github.com/restact/restact-js/pull/913) and the guide, `docs/process-executor.md`, is
 [#915](https://github.com/restact/restact-js/pull/915); neither is merged on 2026-12-24. Nothing is exported.
 
 In the [CI legs](https://github.com/restact/restact-js/actions/runs/51623440579) `setpriv` was 2.41.3 on 26.04 and
-2.39.3 on 24.04. In them and in the [Alpine run](https://github.com/restact/restact-js/actions/runs/51659337735), on
+2.39.3 on 24.04. In them and in the VM jobs of [a later run](https://github.com/restact/restact-js/actions/runs/51659337735), on
 Node 22.23.4 at 896 MiB, each grower of 6b.R16 and 6c.R16 stopped at its planned 736.0 MiB from a start of 117.3 to
 121.5 MiB, and the controls 6b.R15 and 6c.R15 reached 1184.0 MiB. On Node 24 (26.04) the growers of 6b.R16 stopped at
-their planned 224.0 MiB from a start of about 634 MiB.
+their planned 224.0 MiB from a start of 632.6 to 633.9 MiB.
 
 ## Test matrix
 

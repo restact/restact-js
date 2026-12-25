@@ -133,7 +133,7 @@ Job times are from the 16 latest green runs of `ci.yml` on 2026-12-22, https://g
 
 - The bubblewrap contract suite, 7j.L01, stays in `ci`, because ADR 0024 puts the contract suite in the gating set. It took 242, 243, 343, 414 and 461 s in five `ci` jobs of 2026-12-22 and 369 s in one `test-node24` job. Slice 7's plan moves it to `slow.yml` above 300 s for slice 7 alone, and hands it to this slice's gating set.
 - Both contract suites run on both images: 7j.L01 and the uid preset's 7j.K01 (150 s on 26.04) each once more on 24.04.
-- A new job costs one of the organisation's 20 concurrent jobs per PR run. The repository is public, so minutes are not billed. A matrix on `uid` would save the job and rename a required check, so it lost.
+- A new job costs one of the organisation's 20 concurrent jobs per PR run. The repository is public, so minutes are not billed. A matrix on `uid` would cost the same job and rename a required check, so it lost.
 - The gating legs fail and do not skip: `needBwrap` and `needUid` throw when the gate variable is set and the tool is absent, and the new steps read their TAP output for skips.
 
 ## Threat model

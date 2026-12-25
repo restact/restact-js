@@ -50,6 +50,8 @@ const SHELL_KEYS = {
   "shell-ulimit": ["limit", "value"],
   "shell-limits": ["limit", "want", "soft", "hard"],
   "shell-cd": [],
+  "shell-unfinished": ["mode"],
+  "launcher-floor": ["check", "got", "host"],
 } as const satisfies Record<string, readonly string[]>;
 
 const KEYS: Readonly<Record<string, readonly string[]>> = {
@@ -78,8 +80,14 @@ const WITH_CONTROL: ReadonlySet<string> = new Set([
   "helper-environ",
 ]);
 
+// The floor attempts the shell can leave out, in the order its mode argument names them.
+const FLOOR_SKIPS = ["core-pattern", "dev-null-owner"] as const;
+export type FloorSkip = (typeof FLOOR_SKIPS)[number];
+
 export type ShellInput = Readonly<{
-  mode: "test" | "skip";
+  mode: "test" | "floor" | "skip";
+  // Floor mode only: the attempts that also work for the host.
+  floorSkips?: readonly FloorSkip[];
   dataBytes: number | "unlimited";
   taskLimit?: number;
   hostPid: number;
@@ -108,8 +116,16 @@ function slotId(n: number): string {
   return positive(n, "slot id");
 }
 
-function shellMode(mode: ShellInput["mode"]): "reach" | "skip" {
+function shellMode({ mode, floorSkips }: ShellInput): string {
+  if (
+    floorSkips !== undefined &&
+    (mode !== "floor" || floorSkips.some((s) => !FLOOR_SKIPS.includes(s)))
+  ) {
+    throw new Error("restact: internal error: the limit shell has no such floor skip");
+  }
   switch (mode) {
+    case "floor":
+      return ["floor", ...FLOOR_SKIPS.filter((s) => floorSkips?.includes(s))].join("+");
     case "test":
       return "reach";
     case "skip":
@@ -131,7 +147,7 @@ export function shellArgs(i: ShellInput): readonly string[] {
   return [
     SHELL_NAME,
     String(SHELL_CONTRACT),
-    shellMode(i.mode),
+    shellMode(i),
     data,
     i.taskLimit === undefined ? "-" : positive(i.taskLimit, "task limit"),
     positive(i.hostPid, "host pid"),
@@ -311,8 +327,7 @@ export function shellRefusals(r: ShellReport, i: ShellInput): readonly Refusal[]
       out.push(usageRefusal("bad-file-index"));
       continue;
     }
-    const code =
-      l.id.startsWith("shell-") || Object.hasOwn(IDS_KEYS, l.id) ? l.id : "reach-" + l.id;
+    const code = Object.hasOwn(REACH_KEYS, l.id) ? "reach-" + l.id : l.id;
     // The code and its value keys come from the tables above, which mirror refusals.ts's ValuesByCode.
     out.push({ code, values, raw: rawOf(l) } as Refusal);
   }

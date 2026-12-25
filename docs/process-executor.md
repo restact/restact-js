@@ -247,12 +247,12 @@ restact: <kind> slot=<n> correlation=<id> classification=<word> pid=<n> dropped=
 
 `-` stands for no slot or no correlation id. The `pid=` field appears where the host has read the child's pid, `dropped=` where events were held back, and the fix where the event carries one. The [runner README](../packages/runner/README.md) has the fields. These four report on the pool's children and its helper:
 
-| Kind               | What it means                                                                                                                                                                                                              | What to do                                                                                         |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `end-rerun`        | An attempt to end a child did not count, and the pool tries again. The slot stays held until an end counts. `pid` names the child. The classification says why, for example `end-timeout`, `helper-down` or `uid-holders`. | If it repeats, look at the process with that pid, and restart the container if it cannot be ended. |
-| `helper-died`      | The uid preset's helper ended (`exited`), refused a kill (`kill-refused`) or could not close (`close-refused`). While it is down no child starts and calls answer `unavailable`.                                           | The pool starts another after 1 s, doubling to 30 s. If none comes back, restart the container.    |
-| `helper-restarted` | A new helper is up.                                                                                                                                                                                                        | Nothing.                                                                                           |
-| `reach-failed`     | A child's reach test was refused, so it did not start. The classification is a `reach-` code from [Refusals](#refusals). It has `security: true` and is printed even with a subscriber.                                    | Treat it as a change to the host, and read that code's entry.                                      |
+| Kind               | What it means                                                                                                                                                                                                                                     | What to do                                                                                         |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `end-rerun`        | An attempt to end a child did not count, and the pool tries again. The slot stays held until an end counts. `pid` names the child. The classification says why, for example `end-timeout`, `helper-down` or `uid-holders`.                        | If it repeats, look at the process with that pid, and restart the container if it cannot be ended. |
+| `helper-died`      | The uid preset's helper ended (`exited`), refused a kill (`kill-refused`) or could not close (`close-refused`). While it is down no child starts and calls answer `unavailable`.                                                                  | The pool starts another after 1 s, doubling to 30 s. If none comes back, restart the container.    |
+| `helper-restarted` | A new helper is up.                                                                                                                                                                                                                               | Nothing.                                                                                           |
+| `reach-failed`     | A child's reach test was refused or did not finish, so it did not start. The classification is a `reach-` code, `shell-unfinished` or `launcher-floor` from [Refusals](#refusals). It has `security: true` and is printed even with a subscriber. | Treat it as a change to the host, and read that code's entry.                                      |
 
 `end-rerun` and `reach-failed` are limited to one a second each. The newest event replaces the held ones, and `dropped` counts them.
 
@@ -659,6 +659,22 @@ Cause: The child could read a file under `/run/secrets` or `/var/run/secrets`.
 Fix: make that secret unreadable to the child (mode 0400, owned by the host's uid; `defaultMode: 0400` in Kubernetes), or use the bubblewrap preset, which binds no /run; moved elsewhere it stays readable, only unchecked.
 
 Opt-out: `uncontained: true`.
+
+### launcher-floor
+
+Cause: The launcher gives the child more than the host has: uid 0 where the host's is not, a capability or a missing NoNewPrivs flag the host does not have, or `core_pattern` or `/dev/null` in reach where the host cannot open or own them.
+
+Fix: start the child as the host's own uid with no added capability: give `systemd-run` a `--uid` or run it as `systemd-run --user`, or use a rootless container.
+
+Opt-out: `uncontained: true` with no `launcher` or a preset.
+
+### shell-unfinished
+
+Cause: The limit shell left its test before the last line, so nothing shows what the child can reach.
+
+Fix: use dash or bash as /bin/sh, with nothing that changes how a function runs.
+
+Opt-out: `uncontained: true` with no `launcher` or a preset.
 
 ### shell-ulimit
 

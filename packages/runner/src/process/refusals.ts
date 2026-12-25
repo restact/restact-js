@@ -58,6 +58,8 @@ const CODES = [
   "reach-path-writable",
   "reach-owned-mount",
   "reach-secret-readable",
+  "launcher-floor",
+  "shell-unfinished",
   "shell-ulimit",
   "shell-limits",
   "shell-cd",
@@ -175,6 +177,9 @@ type ValuesByCode = {
   "reach-path-writable": { path: Scalar };
   "reach-owned-mount": { path: Scalar };
   "reach-secret-readable": { path: Scalar };
+  // check is one of uid, cap-prm, no-new-privs, core-pattern and dev-null-owner.
+  "launcher-floor": { check: Scalar; got: Scalar; host: Scalar };
+  "shell-unfinished": { mode: Scalar };
   "shell-ulimit": { limit: Scalar; value: Scalar };
   "shell-limits": { limit: Scalar; want: Scalar; soft: Scalar; hard: Scalar };
   "shell-cd": Record<string, never>;
@@ -259,6 +264,34 @@ function fit<V extends object>(v: V, key: keyof V & string, what: string, asByte
   if (!Object.hasOwn(v, key) || (v as Record<string, unknown>)[key] === undefined) return "";
   const x = scalar(v, key);
   return " (" + what + " " + (asBytes ? byteText(x) : show(x)) + " fits)";
+}
+
+// What the launcher gives the child beyond the host, by the floor's check.
+function floorCause(v: { check: Scalar; got: Scalar; host: Scalar }): string {
+  switch (scalar(v, "check")) {
+    case "uid":
+      return (
+        "it runs with uid 0 (" + val(v, "got") + "), and the host does not (" + val(v, "host") + ")"
+      );
+    case "cap-prm":
+      return "its CapPrm is " + val(v, "got") + ", and the host's is " + val(v, "host");
+    case "no-new-privs":
+      return "its NoNewPrivs flag is " + val(v, "got") + ", and the host's is " + val(v, "host");
+    case "core-pattern":
+      return "it could open /proc/sys/kernel/core_pattern to append, and the host cannot";
+    case "dev-null-owner":
+      return "it owns /dev/null as uid " + val(v, "got") + ", and the host does not";
+    default:
+      // No check of the host's lands here. The text shows the values and does not throw over a name.
+      return (
+        "its " +
+        val(v, "check") +
+        " reads " +
+        val(v, "got") +
+        ", and the host's reads " +
+        val(v, "host")
+      );
+  }
 }
 
 // ADR 0024 "Threat model" and ruling 21: COST_BASE is the cost of the opt-out, one text for every code that offers it;
@@ -886,6 +919,21 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       "make that secret unreadable to the child (mode 0400, owned by the host's uid; `defaultMode: 0400` in Kubernetes), or use the bubblewrap preset, which binds no /run; moved elsewhere it stays readable, only unchecked",
     optOut: "general",
   },
+  "launcher-floor": {
+    cause: (v) => "the launcher gives the child more than the host has: " + floorCause(v),
+    fix: () =>
+      "start the child as the host's own uid with no added capability: give `systemd-run` a `--uid` or run it as `systemd-run --user`, or use a rootless container",
+    optOut: "privilege",
+  },
+  "shell-unfinished": {
+    cause: (v) =>
+      "the limit shell left its " +
+      val(v, "mode") +
+      " test before the last line, so nothing shows what the child can reach",
+    fix: () => "use dash or bash as /bin/sh, with nothing that changes how a function runs",
+    // Skip mode runs no test. With an operator's argv `uncontained` still runs the floor's.
+    optOut: "privilege",
+  },
   "shell-ulimit": {
     cause: (v) =>
       "the limit shell could not set the " + val(v, "limit") + " limit to " + val(v, "value"),
@@ -1197,6 +1245,11 @@ const NO_WRAPPER: readonly RefusalCode[] = [
   "uid-slot-ids",
   "uid-state",
 ];
+// The codes that say a child had more reach than its test allows, or that the test cannot say.
+export function isReachRefusal(code: RefusalCode): boolean {
+  return code.startsWith("reach-") || code === "shell-unfinished" || code === "launcher-floor";
+}
+
 function optOutLine(code: RefusalCode, o: OptOut): string {
   if (o === "none") return "Opt-out: none clears this.";
   return (

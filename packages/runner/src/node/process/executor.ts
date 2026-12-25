@@ -8,7 +8,7 @@ import { createHostChannel } from "../../process/channel.ts";
 import type { WireJob } from "../../process/frames.ts";
 import { createOomScanner } from "../../process/oom.ts";
 import { findChild } from "../../process/proof.ts";
-import { REFUSAL_CODES, type Refusal } from "../../process/refusals.ts";
+import { isReachRefusal, REFUSAL_CODES, type Refusal } from "../../process/refusals.ts";
 import type { Precompile } from "../../process/shell.ts";
 import { classifyStart } from "../../process/start.ts";
 import type { Executor, ExecutorExit, ExecutorFactory, WorkerJob } from "../../scheduler.ts";
@@ -411,7 +411,7 @@ export function createProcessFactory(
           own = undefined;
         }
         if (own !== undefined) {
-          failStart(own, own.startsWith("reach-") ? true : undefined);
+          failStart(own, isReachRefusal(own) ? true : undefined);
           return;
         }
         const refusals = classifyStart(
@@ -429,7 +429,7 @@ export function createProcessFactory(
         const first = refusals[0];
         if (first !== undefined) {
           classification = first.code;
-          reach = first.code.startsWith("reach-");
+          reach = isReachRefusal(first.code);
         }
       } catch {
         // An unclassifiable exit is still a failed start.

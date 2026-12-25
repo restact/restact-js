@@ -43,20 +43,20 @@ The runner also applies its own [limits](../runner/README.md#limits-and-memory).
 
 ### Feature tokens
 
-| When the server advertises them           | Tokens in `service.features`                                                                                                                                     |
-| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Always                                    | `query-input`, `invocation-write-scope`, `presentation-verbs`                                                                                                    |
-| Writable object store                     | `conditional-requests`, `data-plane`, `atomic-conditional`, `typed-values`, `object-policy`, `data-properties`, `put-null-removes`, `property-inheritance`       |
-| Verbs can read objects                    | `object-data-read`, `object-self-path`                                                                                                                           |
-| Reads plus a store with `scan`            | `verb-object-query`                                                                                                                                              |
-| Full object access                        | `object-data-access`, `object-cas`, `object-remove`                                                                                                              |
-| Writable verb store                       | `code-management`, `verb-reference-deployment`, `source-languages`, `verb-owned-by-caller`, `verb-private-default`, `verb-schemas`                               |
-| Composition granted                       | `composition`                                                                                                                                                    |
-| Strict binding                            | `object-binding`, plus `ancestor-creation-guard` with authentication                                                                                             |
-| `identity` enabled                        | `caller-identity`, `identity-subject-kind`, `caller-groups`, plus `identity-real` with real identity disclosure and `object-set-subject` with full object access |
-| `accessors` enabled                       | `active-properties`, `set-list-accessors`, `bare-path-accessor-dispatch`                                                                                         |
-| `httpVerbs`, `webhooks` or `mcp`          | In turn `verb-http-handler` with `verb-relative-location`, `webhook-verification` or `mcp-facet`                                                                 |
-| `secrets`, `idempotency` or `runsAsOwner` | Respectively `secrets-management`, `idempotency-key` or `runs-as-owner`                                                                                          |
+| When the server advertises them           | Tokens in `service.features`                                                                                                                                                        |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Always                                    | `query-input`, `invocation-write-scope`, `presentation-verbs`                                                                                                                       |
+| Writable object store                     | `conditional-requests`, `data-plane`, `atomic-conditional`, `typed-values`, `object-policy`, `data-properties`, `put-null-removes`, `property-inheritance`, `delete-refuse-cascade` |
+| Verbs can read objects                    | `object-data-read`, `object-self-path`                                                                                                                                              |
+| Reads plus a store with `scan`            | `verb-object-query`                                                                                                                                                                 |
+| Full object access                        | `object-data-access`, `object-cas`, `object-remove`                                                                                                                                 |
+| Writable verb store                       | `code-management`, `verb-reference-deployment`, `source-languages`, `verb-owned-by-caller`, `verb-private-default`, `verb-schemas`                                                  |
+| Composition granted                       | `composition`                                                                                                                                                                       |
+| Strict binding                            | `object-binding`, plus `ancestor-creation-guard` with authentication                                                                                                                |
+| `identity` enabled                        | `caller-identity`, `identity-subject-kind`, `caller-groups`, plus `identity-real` with real identity disclosure and `object-set-subject` with full object access                    |
+| `accessors` enabled                       | `active-properties`, `set-list-accessors`, `bare-path-accessor-dispatch`                                                                                                            |
+| `httpVerbs`, `webhooks` or `mcp`          | In turn `verb-http-handler` with `verb-relative-location`, `webhook-verification` or `mcp-facet`                                                                                    |
+| `secrets`, `idempotency` or `runsAsOwner` | Respectively `secrets-management`, `idempotency-key` or `runs-as-owner`                                                                                                             |
 
 See [grant ceiling](#grant-ceiling) for how the runner, stores and host options determine
 which interfaces a verb gets.
@@ -946,16 +946,17 @@ of the anchor, and a code delete at a `{id}`-first pattern skips the binding ste
 
 ### Refusals
 
-| Case                                                  | Answer                                                     |
-| ----------------------------------------------------- | ---------------------------------------------------------- |
-| Root scope, caller is not an operator                 | `403` `forbidden`                                          |
-| `{id}`-first pattern (not a code delete)              | `409` `object-binding`                                     |
-| Anchor absent                                         | `409` `object-binding`, naming the anchor                  |
-| Anchor the caller may read but may not bind or remove | `403` `forbidden`, naming the anchor and the right needed  |
-| Anchor the caller may not read                        | the absent answer: `409` `object-binding`, identical       |
-| Create above another principal's objects              | `409` `ancestor-claim`                                     |
-| Object `DELETE` while a verb there runs as its owner  | `409` `object-binding`, with `restact_blocking_verbs`      |
-| A read of the anchor, the cascade or the guard fails  | `503` `unavailable`, `504` past the deadline; never a pass |
+| Case                                                   | Answer                                                     |
+| ------------------------------------------------------ | ---------------------------------------------------------- |
+| Root scope, caller is not an operator                  | `403` `forbidden`                                          |
+| `{id}`-first pattern (not a code delete)               | `409` `object-binding`                                     |
+| Anchor absent                                          | `409` `object-binding`, naming the anchor                  |
+| Anchor the caller may read but may not bind or remove  | `403` `forbidden`, naming the anchor and the right needed  |
+| Anchor the caller may not read                         | the absent answer: `409` `object-binding`, identical       |
+| Create above another principal's objects               | `409` `ancestor-claim`                                     |
+| Object `DELETE` while a verb there runs as its owner   | `409` `object-binding`, with `restact_blocking_verbs`      |
+| Object `DELETE` with `_cascade=refuse`, any verb there | `409` `object-binding`, with `restact_blocking_verbs`      |
+| A read of the anchor, the cascade or the guard fails   | `503` `unavailable`, `504` past the deadline; never a pass |
 
 A caller who holds `delete` on an object but may not read it gets the absent body after the cascade's listing reads,
 so that answer takes a little longer than a plain absent one.
@@ -986,6 +987,34 @@ on a host without the option too, where discovery omits it. If such a verb is de
 answer is the same `409` and nothing is removed, with two exceptions. At a [secrets mount](#secrets-mount) the stored
 value may already be gone. On a store without [`deleteBound`](#store-members), ordinary verbs may be gone too.
 
+#### Refuse the cascade
+
+A client that may delete data and not code asks that no verb go with the object:
+
+```http
+DELETE /restact/act/pets/fido?_cascade=refuse
+```
+
+While any verb is anchored at the object, the answer is `409` `object-binding` and nothing is removed.
+`restact_blocking_verbs` then names every kind of verb there, at most 16, and not only those that run as their owner. With
+no verb there the object goes, `204`. A verb deployed during the request is refused in the same way, or its deploy finds no
+object. This holds on every store, with or without `deleteBound`. The one exception is the value at a
+[secrets mount](#secrets-mount): a verb deployed while the backend deletes it leaves the object in place with its value
+gone.
+
+- Every other refusal comes first and is the one the `DELETE` gets without the parameter: `401`, `403`, `404`, and `412`
+  for an `If-Match` that fails. The caller must own every verb there to get the `409`, so it names no verb that is
+  hidden from them.
+- An inherited verb is anchored at its ancestor. It is not listed and does not block.
+- Under `implicit` binding, and where a [`delete` accessor](#accessor-names) serves the request, a `DELETE` removes no verb
+  and the parameter changes nothing. The accessor is not told of it.
+- `refuse` is the only value, and may be repeated. Another value, or two different ones, is `400` `invalid-input` naming
+  `_cascade`, decided before authentication. So is the parameter on any other method of an object path, on a verb and on a
+  verb property. `OPTIONS` ignores it.
+
+The core advertises `delete-refuse-cascade` while the object store is writable. Check for the token before you send the
+parameter: a server without it may ignore the parameter and delete the verbs.
+
 ### The ancestor-creation guard
 
 Under `strict` with a configured provider, creating an object is `409` `ancestor-claim` when an object strictly below
@@ -1010,7 +1039,8 @@ missing one and the opt-out `objectBinding: "implicit"`:
 A `VerbStore` may also have `deleteBound(anchor, opts?)`: one atomic delete of the object at `anchor.path`, only at
 `anchor.version`, with every verb anchored there. It answers `false` on a loss and then removes nothing. Under `strict` the
 core calls it for an object `DELETE` in place of `deleteObject` and `VerbStore.delete`, so a store pair that wraps either of
-those wraps `deleteBound` too, or leaves it out.
+those wraps `deleteBound` too, or leaves it out. A `DELETE` with `_cascade=refuse` has no verb to remove and calls
+`deleteObject`.
 
 `memoryStore()` and `@restact/store-sql` implement all five; `@restact/core/contract` tests them. On `memoryStore` the
 guard reads the keys below the new path; one more than eight segments deep reads the keys below its eighth-segment

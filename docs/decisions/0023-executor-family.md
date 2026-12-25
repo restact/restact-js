@@ -1200,6 +1200,14 @@ decided.
   the pool starts, with a null slot and correlation id, `security: true` and a `fix`. It is never coalesced. The
   bubblewrap preset emits it for Yama (ADR 0024 section 8).
 
+## Amendment, 2026-12-24: the hosted Cloudflare gate is open
+
+For [#843](https://github.com/restact/restact-js/issues/843). The hosted contract job has run, and the Dynamic Workers driver reports `preempts: true`
+on hosted Cloudflare under promise 2's two-part form ([ADR 0026](0026-dynamic-workers-executor.md), amendment 2026-12-24,
+which holds the runs). This replaces what section 6 and slice 11 say about the driver being planned and reporting
+`preempts: false` until that job passes. Self-hosted `workerd` and `wrangler dev` are unchanged. The text above is kept
+as decided.
+
 ## Slices
 
 Each starts with test-engineer's failing tests, keeps `node:` imports under `src/node/` (ADR 0001) and adds no

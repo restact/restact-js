@@ -82,3 +82,11 @@ For #16 (ruled by Nathan Byrd, 2026-11-29; see [ADR 0023](0023-executor-family.m
   name) is added here by a further amendment (ADR 0023 ruling 25).
 - ADR 0015's claim that untrusted wasm verbs belong on "the pool only" gains the Dynamic Workers driver once it passes
   its hosted contract job (ADR 0015, Amendment 2026-11-29).
+
+## Amendment, 2026-12-24
+
+For [#843](https://github.com/restact/restact-js/issues/843). The Dynamic Workers driver's gate is open
+([ADR 0026](0026-dynamic-workers-executor.md), amendment 2026-12-24). On hosted Cloudflare it reports `preempts: true`,
+so a host needs no `trustedVerbs` for it. The in-process runner needs it on every runtime, Cloudflare included, and so
+does the Dynamic Workers driver where the clock advances (local workerd, `wrangler dev`, self-hosted workerd). Item 1 is
+unchanged.

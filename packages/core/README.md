@@ -264,11 +264,11 @@ uses child processes and needs JSPI. Deno also needs `--allow-run`. See
 [pool requirements](../runner/README.md#the-pool-on-deno-and-bun) and the
 [Linux process executor planned for shared hosts](../runner/README.md#isolation-for-shared-hosts).
 
-The in-process runner requires `trustedVerbs: true` everywhere. Untrusted execution
-on workerd is [planned for the first release](../runner/README.md#untrusted-verbs-on-workerd).
-The hosted Dynamic Workers driver (`@restact/runner/workerd`) still reports
-`preempts: false` after the [first hosted run](https://github.com/restact/restact-js/issues/318).
-Self-hosted workerd will use a separate executor.
+The in-process runner requires `trustedVerbs: true` everywhere. On hosted Cloudflare the
+[Dynamic Workers driver](../runner/README.md#hosted-cloudflare) (`@restact/runner/workerd`) preempts, so it takes
+untrusted verbs without the option; its bound on hostile code is weaker than the pool's. Under `wrangler dev` and on
+self-hosted workerd it reports `preempts: false`, and
+[a separate executor](https://github.com/restact/restact-js/issues/319) is planned.
 
 The rule is the same for a writable and a read-only verb store: a read-only store may still hold verbs that
 another host wrote to the same table, and the core cannot see who wrote them. With a writable store,

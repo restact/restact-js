@@ -1599,3 +1599,8 @@ starts with test-engineer writing its tests above, failing.
 
 Then code-reviewer, then docs-keeper: amendment lines in ADRs 0009, 0010, 0021, 0023, 0026, 0027, 0029 and 0036, those
 in 0023, 0026, 0029 and 0036 as section "Consequences" words them.
+
+## Amendment, 2026-12-24: the late grandchild runs on the workerd driver
+
+For [#843](https://github.com/restact/restact-js/issues/843). ADR 0026's gate is open, so the late-grandchild test that the Tests section describes as
+skipped now runs, against the real workerd front.

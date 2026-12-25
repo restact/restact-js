@@ -30,9 +30,22 @@ import { checkProcessOptions } from "../src/process/options.ts";
 import { ProcessPoolRefusedError, refusalText } from "../src/process/refusals.ts";
 import { childArgv, type ShellInput, shellArgs, spawnArgv } from "../src/process/shell.ts";
 import { pollutedAsync, polluted as pollutedName } from "./pollute.ts";
-import { limitShell, loadLaunchers, loadProof, loadSpawn } from "./process-bwrap-helpers.ts";
+import {
+  limitShell,
+  loadLaunchers,
+  loadProof,
+  loadSpawn,
+  spyKills,
+} from "./process-bwrap-helpers.ts";
 import { CANARY_DATA } from "./process-canary-limit.ts";
 import { hostFacts, LINUX, plain, show, sleep } from "./process-proof-helpers.ts";
+import {
+  driveProve,
+  healthyReadings,
+  ok,
+  SETPRIV_CHAIN_OK,
+  stubSpawn,
+} from "./process-uid-proof-helpers.ts";
 
 const UNGATED = { skip: LINUX, timeout: 30_000 };
 const scratch = mkdtempSync(join(realpathSync(tmpdir()), "restact-operator-"));
@@ -96,13 +109,13 @@ const FAKE_HOST: HostFacts = {
   userNamespace: false,
 };
 
-type Call = { file: string; args: readonly string[] };
+type Call = { file: string; args: readonly string[]; options?: { env?: object; stdio?: unknown } };
 
 // Above Linux's largest pid_max, so a signal to it finds nothing.
 function interceptSpawn(): { calls: Call[]; restore(): void } {
   const calls: Call[] = [];
-  const m = mock.method(cp, "spawn", (file: string, args: string[]) => {
-    calls.push({ file, args });
+  const m = mock.method(cp, "spawn", (file: string, args: string[], options: Call["options"]) => {
+    calls.push({ file, args, ...(options === undefined ? {} : { options }) });
     return Object.assign(new EventEmitter(), {
       pid: 4_194_305,
       stdin: new PassThrough(),
@@ -488,4 +501,200 @@ test("6d.C08 B2, no child: one unreadable program named by argv and end is refus
     i.restore();
     chmodSync(closed, 0o755);
   }
+});
+
+// ---- 6d.C09, C10: a preset's static checks read no kind from a prototype -------------------------------------------
+
+// What would turn a preset's statics into an operator's: the kind, and a program that passes.
+const asOperator = <T>(f: () => Promise<T>): Promise<T> =>
+  pollutedAsync("k", "operator", () =>
+    pollutedAsync("argv", { path: "/usr/bin/wrap", binary: ok("executable") }, f),
+  );
+
+const refusedCodes = (err: unknown): string[] =>
+  err instanceof ProcessPoolRefusedError ? err.refusals.map((r) => r.code) : [String(err)];
+
+const LAYOUT = [
+  { path: "/usr/bin", kind: "dir" },
+  { path: "/usr/lib", kind: "dir" },
+  { path: "/usr/lib64", kind: { link: "lib" } },
+  { path: "/bin", kind: { link: "usr/bin" } },
+  { path: "/lib", kind: { link: "usr/lib" } },
+  { path: "/lib64", kind: { link: "usr/lib" } },
+] as const;
+
+test(
+  "6d.C09 B2, no child: a set-uid bwrap is bwrap-setuid and nothing is spawned, with k and argv on Object.prototype as without",
+  UNGATED,
+  async () => {
+    const host = await hostFacts();
+    const { prove } = await loadProof();
+    const launcher = (await loadLaunchers()).launcherFor(checkProcessOptions({}), host, LAYOUT);
+    let binaryReads = 0;
+    const io = {
+      readStatic: () => healthyReadings(),
+      readBwrapBinary: () => {
+        binaryReads += 1;
+        return { k: "ok", v: "set-uid", mode: 0o4755 } as const;
+      },
+      probeBubblewrap: () => assert.fail("a set-uid bwrap was probed"),
+    };
+    const stub = stubSpawn({ log: [] });
+    const kills = spyKills(() => false);
+    const run = async () => {
+      const err = await prove({ ...PROOF, launcher, io }).then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      // The control spawn below is the first; a proof adds none.
+      return { codes: refusedCodes(err), spawned: stub.calls.length - 1 };
+    };
+    try {
+      const good = await operator({ argv: ["/bin/true"] }, host);
+      (await loadSpawn()).spawnChild(specOf(good, host));
+      assert.equal(stub.calls.length, 1, "the intercept fired");
+      const want = { codes: ["bwrap-setuid"], spawned: 0 };
+      assert.deepEqual(await run(), want, "the control: a clean Object.prototype");
+      assert.deepEqual(await asOperator(run), want);
+      assert.equal(binaryReads, 2, "the stubbed reading of bwrap fired");
+    } finally {
+      kills.restore();
+      stub.restore();
+    }
+  },
+);
+
+test(
+  "6d.C10 pure: a setpriv that is not executable is setpriv-absent and nothing starts, whatever names Object.prototype holds",
+  UNGATED,
+  async () => {
+    const reads: [string, string | undefined][] = [];
+    const run = async () => {
+      const d = await driveProve({ binary: ok("not-executable"), setprivReads: reads });
+      return {
+        codes: refusedCodes(d.err),
+        spawned: d.calls.length,
+        started: d.startOptions.length,
+      };
+    };
+    const real = await driveProve();
+    assert.ok(real.calls.length > 0, "the intercept fired: a good setpriv reaches a spawn");
+    const want = { codes: ["setpriv-absent"], spawned: 0, started: 0 };
+    assert.deepEqual(await run(), want, "the control: a clean Object.prototype");
+    assert.deepEqual(
+      {
+        "k and argv": await asOperator(run),
+        chain: await pollutedAsync("chain", ok(SETPRIV_CHAIN_OK), run),
+        probe: await pollutedAsync("probe", { ok: true, version: "polluted" }, run),
+      },
+      { "k and argv": want, chain: want, probe: want },
+    );
+    assert.equal(reads.length, 4, "the stubbed reading of setpriv fired in every run");
+  },
+);
+
+// ---- 6d.C11 to C13: guards -----------------------------------------------------------------------------------------
+
+test("6d.C11 B2, no child: argv and end that name different unreadable programs are refused once each", {
+  ...UNGATED,
+  skip: LINUX || (process.getuid?.() === 0 ? "root reads every directory" : false),
+}, async () => {
+  const host = await hostFacts();
+  const { prove } = await loadProof();
+  const dirs = ["closed-argv", "closed-end"].map((n) => join(scratch, n));
+  const paths = dirs.map((dir) => {
+    mkdirSync(dir);
+    const path = join(dir, "wrap");
+    writeFileSync(path, "#!/bin/sh\n", { mode: 0o755 });
+    return path;
+  });
+  const [argv, end] = paths as [string, string];
+  const launcher = await operator({ argv: [argv], end: [end, "{id}"] }, host);
+  for (const dir of dirs) chmodSync(dir, 0o000);
+  const i = interceptSpawn();
+  try {
+    const err = await prove({ ...PROOF, launcher }).then(
+      () => assert.fail("the proof passed"),
+      (e: unknown) => e,
+    );
+    assert.ok(err instanceof ProcessPoolRefusedError, String(err));
+    const hit = err.refusals.filter((r) => r.code === "host-file-unreadable");
+    assert.equal(hit.length, 2, err.message);
+    const texts = hit.map((r) => refusalText(r)).join("\n");
+    for (const path of paths) assert.ok(texts.includes(path), texts);
+    assert.deepEqual(i.calls, []);
+  } finally {
+    i.restore();
+    for (const dir of dirs) chmodSync(dir, 0o755);
+  }
+});
+
+test(
+  "6d.C12 pure: with no launcher, a preset on Object.prototype changes nothing of the spawn",
+  UNGATED,
+  async () => {
+    const { launcherFor } = await loadLaunchers();
+    const { spawnChild } = await loadSpawn();
+    const i = interceptSpawn();
+    try {
+      const spawned = (): unknown => {
+        const l = launcherFor(checkProcessOptions({ uncontained: true }), FAKE_HOST, []);
+        const sp = spawnChild(specOf(l, FAKE_HOST));
+        const c = i.calls.at(-1) as Call;
+        return plain({
+          argv: [c.file, ...c.args].map((w) => w.replaceAll(sp.id, "ID")),
+          env: Object.keys(c.options?.env ?? {}),
+          stdio: c.options?.stdio,
+        });
+      };
+      const want = spawned();
+      for (const preset of [
+        { k: "operator", env: { POLLUTED: "1" } },
+        { k: "bubblewrap", statusFd: 4, layout: [] },
+      ]) {
+        assert.deepEqual(pollutedName("preset", preset, spawned), want, preset.k);
+      }
+      assert.equal(i.calls.length, 3, "the intercept fired");
+    } finally {
+      i.restore();
+    }
+  },
+);
+
+test("6d.C13 pure: the checked options take no member from Object.prototype", () => {
+  const members: [string, unknown][] = [
+    ["end", ["/polluted/end", "{id}"]],
+    ["env", { POLLUTED: "1" }],
+    ["node", "/polluted/node"],
+    ["root", "/polluted/root"],
+    ["uidBase", 4242],
+    ["taskLimit", 7],
+    ["maxTicks", 7],
+    ["launcher", { argv: ["/polluted/wrap"] }],
+  ];
+  const names = members.map(([n]) => n);
+  // Every member above that the object does not have of its own.
+  const inherited = (o: object): string[] =>
+    names.filter((n) => !Object.hasOwn(o, n) && (o as Record<string, unknown>)[n] !== undefined);
+  const read = (): unknown => {
+    const op = checkProcessOptions({
+      launcher: { argv: ["/usr/bin/wrap"] },
+      trustedLauncher: true,
+    });
+    const bare = checkProcessOptions({ uncontained: true });
+    const w = op.wrapper as { k: string; launcher: object };
+    assert.equal(w.k, "operator");
+    return {
+      operator: inherited(op),
+      wrapper: inherited(bare.wrapper),
+      launcher: inherited(w.launcher),
+      bare: bare.wrapper.k,
+    };
+  };
+  let run = read;
+  for (const [name, value] of members.slice(0, -1)) {
+    const inner = run;
+    run = () => pollutedName(name, value, inner);
+  }
+  assert.deepEqual(run(), { operator: [], wrapper: [], launcher: [], bare: "none" });
 });

@@ -201,7 +201,8 @@ new object and could have written that policy itself.
   object and its anchored verbs in one step (`deleteBound`, ADR 0027 section 7); a store without that member has the
   verbs removed before the ref. A verb that runs as its owner refuses that `DELETE`; one
   deployed while the backend delete runs refuses it after the value is gone. The object then stays, its reference names
-  a deleted value, and a `DELETE` completes once that verb is deleted.
+  a deleted value, and a `DELETE` completes once that verb is deleted. With `_cascade=refuse` (ADR 0027 section 7) the same
+  holds for any verb.
 
 ### 7. Object imports
 

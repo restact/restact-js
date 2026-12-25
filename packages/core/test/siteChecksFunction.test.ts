@@ -110,6 +110,8 @@ describe("coverage (F5)", () => {
     PICK,
     // inherited: there is no object or definition at this address
     "club/rules/unstored:pick",
+    // no scope may name this address, so only one above it covers it
+    "club/rules/x%E2%80%8By:pick",
     "club/rules/x:pick",
     "club/rules:other",
     "club:pick",

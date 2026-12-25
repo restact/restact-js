@@ -64,6 +64,11 @@ const ESCAPE = /%[0-9a-f]{2}/i;
 // Spellings no canonical address holds, so a scope with one would start and cover nothing (section 1).
 const NEVER = /[\p{Cc}\\?#]|(?:^|[/:]) | (?:[/:]|$)/u;
 
+// Format characters, white space other than a plain space, and what Unicode says to draw as nothing. Pasted text can carry
+// one unseen, and the rule would then cover another address than the one it shows (section 1). Variation selectors are
+// left out, since ordinary emoji hold them.
+const INVISIBLE = /\p{Cf}|(?!\p{Variation_Selector})\p{Default_Ignorable_Code_Point}|[^\S ]/u;
+
 // An object path or `/` as its canonical key, "" for the root; undefined where it is neither.
 function underKey(under: string, maxPathBytes: number): string | undefined {
   if (under === "/") return "";
@@ -102,6 +107,14 @@ export function checkSiteChecks(opt: unknown, maxPathBytes: number): SiteRegistr
     const hook = check === undefined ? "prepare" : "check";
     const fn = check === undefined ? prepare : check;
     if (typeof fn !== "function") throw fail(hook, "must be a function");
+
+    const scope = route === undefined ? under : route;
+    const unseen =
+      typeof scope === "string" ? INVISIBLE.exec(scope)?.[0].codePointAt(0) : undefined;
+    if (unseen !== undefined) {
+      const point = `U+${unseen.toString(16).toUpperCase().padStart(4, "0")}`;
+      throw fail(route === undefined ? "under" : "route", `holds an invisible character, ${point}`);
+    }
 
     let map = byPath;
     let key: string;
@@ -228,9 +241,10 @@ const UTF8_CHARSET = /^[ \t]*charset=(?:utf-8|"utf-8")[ \t]*$/i;
 const onlyUtf8 = (mediaType: string) =>
   mediaType.split(";").every((p) => !/charset/i.test(p) || UTF8_CHARSET.test(p));
 
-// Whether a function of this media type can be prepared (section 7).
-export const preparable = (mediaType: string) =>
-  essence(mediaType) === "application/json" && onlyUtf8(mediaType);
+// Whether a function of this media type can be prepared (section 7). Callers receive the type and a predicate never sees
+// it, so no parameter but the plain charset is allowed.
+const PREPARABLE = /^[ \t]*application\/json[ \t]*(?:;[ \t]*charset=utf-8[ \t]*)?$/i;
+export const preparable = (mediaType: string) => PREPARABLE.test(mediaType);
 
 const failed = (h: SiteHook, e: unknown) => {
   console.error(`restact: siteChecks[${h.index}] (${h.scope}, ${h.hook}) failed: ${quoted(e)}`);

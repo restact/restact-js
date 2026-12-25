@@ -1387,6 +1387,28 @@ function boundVerbCases(t: TestApi, name: string, pair: PairFactory) {
       }
     });
 
+    // What `_cascade=refuse` rests on (ADR 0027 section 7), and a cascade on a store without deleteBound.
+    t.it("a putBound and a deleteObject at one version: exactly one wins", async () => {
+      const { s, objects, anchorVersion: version } = await boundPair(pair);
+      assert.ok(s.putBound && objects.deleteObject);
+      const put = s.putBound.bind(s);
+      const drop = objects.deleteObject.bind(objects);
+      const [wrote, gone] = await Promise.all([
+        (async () => put(rec({ pattern: BOUND_PATTERN }), null, { path: ANCHOR, version }))(),
+        (async () => drop(ANCHOR, version))(),
+      ]);
+      const left = await s.get(BOUND_PATTERN, "noise");
+      if (gone) {
+        assert.equal(wrote, false);
+        assert.equal(left, undefined, "no verb is left on an absent object");
+        assert.equal(await objects.getObject(ANCHOR), undefined);
+      } else {
+        assert.equal(typeof wrote, "string");
+        assert.ok(left);
+        assert.ok(await objects.getObject(ANCHOR), "the object stays");
+      }
+    });
+
     // The patterns treat {id} as a wildcard, so none of them is anchored at an object whose path spells it.
     t.it("deleteBound at a path with a literal {id} removes the object and no verb", async () => {
       const d = await deletable();

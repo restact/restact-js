@@ -43,20 +43,20 @@ The runner also applies its own [limits](../runner/README.md#limits-and-memory).
 
 ### Feature tokens
 
-| When the server advertises them           | Tokens in `service.features`                                                                                                                                     |
-| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Always                                    | `query-input`, `invocation-write-scope`, `presentation-verbs`                                                                                                    |
-| Writable object store                     | `conditional-requests`, `data-plane`, `atomic-conditional`, `typed-values`, `object-policy`, `data-properties`, `put-null-removes`, `property-inheritance`       |
-| Verbs can read objects                    | `object-data-read`, `object-self-path`                                                                                                                           |
-| Reads plus a store with `scan`            | `verb-object-query`                                                                                                                                              |
-| Full object access                        | `object-data-access`, `object-cas`, `object-remove`                                                                                                              |
-| Writable verb store                       | `code-management`, `verb-reference-deployment`, `source-languages`, `verb-owned-by-caller`, `verb-private-default`, `verb-schemas`                               |
-| Composition granted                       | `composition`                                                                                                                                                    |
-| Strict binding                            | `object-binding`, plus `ancestor-creation-guard` with authentication                                                                                             |
-| `identity` enabled                        | `caller-identity`, `identity-subject-kind`, `caller-groups`, plus `identity-real` with real identity disclosure and `object-set-subject` with full object access |
-| `accessors` enabled                       | `active-properties`, `set-list-accessors`, `bare-path-accessor-dispatch`                                                                                         |
-| `httpVerbs`, `webhooks` or `mcp`          | In turn `verb-http-handler` with `verb-relative-location`, `webhook-verification` or `mcp-facet`                                                                 |
-| `secrets`, `idempotency` or `runsAsOwner` | Respectively `secrets-management`, `idempotency-key` or `runs-as-owner`                                                                                          |
+| When the server advertises them           | Tokens in `service.features`                                                                                                                                                        |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Always                                    | `query-input`, `invocation-write-scope`, `presentation-verbs`                                                                                                                       |
+| Writable object store                     | `conditional-requests`, `data-plane`, `atomic-conditional`, `typed-values`, `object-policy`, `data-properties`, `put-null-removes`, `property-inheritance`, `delete-refuse-cascade` |
+| Verbs can read objects                    | `object-data-read`, `object-self-path`                                                                                                                                              |
+| Reads plus a store with `scan`            | `verb-object-query`                                                                                                                                                                 |
+| Full object access                        | `object-data-access`, `object-cas`, `object-remove`                                                                                                                                 |
+| Writable verb store                       | `code-management`, `verb-reference-deployment`, `source-languages`, `verb-owned-by-caller`, `verb-private-default`, `verb-schemas`                                                  |
+| Composition granted                       | `composition`                                                                                                                                                                       |
+| Strict binding                            | `object-binding`, plus `ancestor-creation-guard` with authentication                                                                                                                |
+| `identity` enabled                        | `caller-identity`, `identity-subject-kind`, `caller-groups`, plus `identity-real` with real identity disclosure and `object-set-subject` with full object access                    |
+| `accessors` enabled                       | `active-properties`, `set-list-accessors`, `bare-path-accessor-dispatch`                                                                                                            |
+| `httpVerbs`, `webhooks` or `mcp`          | In turn `verb-http-handler` with `verb-relative-location`, `webhook-verification` or `mcp-facet`                                                                                    |
+| `secrets`, `idempotency` or `runsAsOwner` | Respectively `secrets-management`, `idempotency-key` or `runs-as-owner`                                                                                                             |
 
 See [grant ceiling](#grant-ceiling) for how the runner, stores and host options determine
 which interfaces a verb gets.
@@ -946,16 +946,17 @@ of the anchor, and a code delete at a `{id}`-first pattern skips the binding ste
 
 ### Refusals
 
-| Case                                                  | Answer                                                     |
-| ----------------------------------------------------- | ---------------------------------------------------------- |
-| Root scope, caller is not an operator                 | `403` `forbidden`                                          |
-| `{id}`-first pattern (not a code delete)              | `409` `object-binding`                                     |
-| Anchor absent                                         | `409` `object-binding`, naming the anchor                  |
-| Anchor the caller may read but may not bind or remove | `403` `forbidden`, naming the anchor and the right needed  |
-| Anchor the caller may not read                        | the absent answer: `409` `object-binding`, identical       |
-| Create above another principal's objects              | `409` `ancestor-claim`                                     |
-| Object `DELETE` while a verb there runs as its owner  | `409` `object-binding`, with `restact_blocking_verbs`      |
-| A read of the anchor, the cascade or the guard fails  | `503` `unavailable`, `504` past the deadline; never a pass |
+| Case                                                   | Answer                                                     |
+| ------------------------------------------------------ | ---------------------------------------------------------- |
+| Root scope, caller is not an operator                  | `403` `forbidden`                                          |
+| `{id}`-first pattern (not a code delete)               | `409` `object-binding`                                     |
+| Anchor absent                                          | `409` `object-binding`, naming the anchor                  |
+| Anchor the caller may read but may not bind or remove  | `403` `forbidden`, naming the anchor and the right needed  |
+| Anchor the caller may not read                         | the absent answer: `409` `object-binding`, identical       |
+| Create above another principal's objects               | `409` `ancestor-claim`                                     |
+| Object `DELETE` while a verb there runs as its owner   | `409` `object-binding`, with `restact_blocking_verbs`      |
+| Object `DELETE` with `_cascade=refuse`, any verb there | `409` `object-binding`, with `restact_blocking_verbs`      |
+| A read of the anchor, the cascade or the guard fails   | `503` `unavailable`, `504` past the deadline; never a pass |
 
 A caller who holds `delete` on an object but may not read it gets the absent body after the cascade's listing reads,
 so that answer takes a little longer than a plain absent one.
@@ -986,6 +987,34 @@ on a host without the option too, where discovery omits it. If such a verb is de
 answer is the same `409` and nothing is removed, with two exceptions. At a [secrets mount](#secrets-mount) the stored
 value may already be gone. On a store without [`deleteBound`](#store-members), ordinary verbs may be gone too.
 
+#### Refuse the cascade
+
+A client that may delete data and not code asks that no verb go with the object:
+
+```http
+DELETE /restact/act/pets/fido?_cascade=refuse
+```
+
+While any verb is anchored at the object, the answer is `409` `object-binding` and nothing is removed.
+`restact_blocking_verbs` then names every kind of verb there, at most 16, and not only those that run as their owner. With
+no verb there the object goes, `204`. A verb deployed during the request is refused in the same way, or its deploy finds no
+object. This holds on every store, with or without `deleteBound`. The one exception is the value at a
+[secrets mount](#secrets-mount): a verb deployed while the backend deletes it leaves the object in place with its value
+gone.
+
+- Every other refusal comes first and is the one the `DELETE` gets without the parameter: `401`, `403`, `404`, and `412`
+  for an `If-Match` that fails. The caller must own every verb there to get the `409`, so it names no verb that is
+  hidden from them.
+- An inherited verb is anchored at its ancestor. It is not listed and does not block.
+- Under `implicit` binding, and where a [`delete` accessor](#accessor-names) serves the request, a `DELETE` removes no verb
+  and the parameter changes nothing. The accessor is not told of it.
+- `refuse` is the only value, and may be repeated. Another value, or two different ones, is `400` `invalid-input` naming
+  `_cascade`, decided before authentication. So is the parameter on any other method of an object path, on a verb and on a
+  verb property. `OPTIONS` ignores it.
+
+The core advertises `delete-refuse-cascade` while the object store is writable. Check for the token before you send the
+parameter: a server without it may ignore the parameter and delete the verbs.
+
 ### The ancestor-creation guard
 
 Under `strict` with a configured provider, creating an object is `409` `ancestor-claim` when an object strictly below
@@ -1010,7 +1039,8 @@ missing one and the opt-out `objectBinding: "implicit"`:
 A `VerbStore` may also have `deleteBound(anchor, opts?)`: one atomic delete of the object at `anchor.path`, only at
 `anchor.version`, with every verb anchored there. It answers `false` on a loss and then removes nothing. Under `strict` the
 core calls it for an object `DELETE` in place of `deleteObject` and `VerbStore.delete`, so a store pair that wraps either of
-those wraps `deleteBound` too, or leaves it out.
+those wraps `deleteBound` too, or leaves it out. A `DELETE` with `_cascade=refuse` has no verb to remove and calls
+`deleteObject`.
 
 `memoryStore()` and `@restact/store-sql` implement all five; `@restact/core/contract` tests them. On `memoryStore` the
 guard reads the keys below the new path; one more than eight segments deep reads the keys below its eighth-segment
@@ -2841,6 +2871,8 @@ before the address is served, such as a `401`, and the version that `:seal` answ
 - A percent escape, such as `club/%72ules`.
 - A control character, a backslash, `?` or `#`.
 - A space at the start or end of a path segment or verb name.
+- An invisible character, such as a zero-width space or a no-break space, which pasted text can carry. Some real names hold
+  one, such as a Persian word or a joined emoji. Cover such an address with a parent scope.
 - A `route` that is not a concrete verb route, or an `under` that is not `/` or an object path.
 
 It also throws for `filter`, for `prepare` with `under` or with `skip`, and for a second `prepare` on one route.
@@ -2951,8 +2983,8 @@ call, or `{ accept, input?, maxBytes? }`. `accept(value, { signal })` returns `t
 for the parsed answer and never sees an error.
 
 The target must be an uploaded function that is not an HTTP verb, does not run as its owner and declares
-`application/json` with no charset but UTF-8. Anything else at the address, a native verb included, answers `422`
-before the input is read.
+`application/json`, alone or with an unquoted `charset=utf-8`. Any other parameter is refused too, since callers receive the
+type and `accept` never sees it. Anything else at the address, a native verb included, answers `422` before the input is read.
 
 A `:get` route can be prepared too. A read that storage would answer is then `422` and the hook is not called. An eligible
 `:get` accessor, or an eligible `:list` one that answers a bare read, is prepared like any function. A write's response
@@ -3266,10 +3298,10 @@ bounded, which is how a client tells that an intermediary removed the field. The
 
 **MCP.** Only a `tools/call` of `call_function` or `call_action` reads the field, from the HTTP request of `/mcp`, and
 it scopes that call as above. On any other tool the field is a `400` tool error, and on any other message or HTTP
-method, an HTTP `400`. A malformed value on either is a `400` tool error with no echo. Arguments that fail the JSON-RPC
-check (non-object `arguments`, an unsupported `_meta` protocol version) answer that `-32602` error even when the field
-is malformed; nothing runs. A valid field on a property route or on `modules` answers a `404` tool error with the echo,
-where HTTP answers `400`.
+method, an HTTP `400`. A malformed value on either is a `400` tool error with no echo. The
+[revision and header checks](#mcp) of `/mcp` and the JSON-RPC check of `arguments` (`-32602` when it is not an object)
+come first, even when the field is malformed; nothing runs and nothing is echoed. A valid field on a property route or
+on `modules` answers a `404` tool error with the echo, where HTTP answers `400`.
 
 **What it does not bound.** Reads, the caller's compute, and what a verb does with data it may read, including copying
 it inside the scope. A verb can catch the refusal and answer `200`. Every frame runs as the caller, or as its owner when
@@ -3363,8 +3395,8 @@ curl -s "$BASE/mcp" -H 'content-type: application/json' -H "authorization: Beare
 
 The endpoint is stateless JSON-RPC over `POST`: one JSON response per request, no session. Any other method is `405`.
 Every `POST` is authenticated once, from its header fields, before its body is read, with the same provider as the
-equivalent HTTP request. A request with no credential is the anonymous caller, so `initialize`, `ping` and `tools/list`
-need none. A credential the provider refuses is an HTTP `401` with the provider's challenge, for every message and
+equivalent HTTP request. A request with no credential is the anonymous caller, so `initialize`, `ping`,
+`tools/list` and `server/discover` need none. A credential the provider refuses is an HTTP `401` with the provider's challenge, for every message and
 before any byte of the body is read, and not a tool error. Once authenticated, a refusal of a tool call comes back as a
 tool error (`isError: true`) whose structured content is the Problem Details object HTTP would have sent. The
 principal provider sees the `POST <base>/mcp` request for every message, so a provider that scopes authority by path
@@ -3419,9 +3451,55 @@ query; a relative `Location` resolves against the URL of the verb's own route. I
 `_meta["restact/http-response"]` holding `status`, `location` and `contentType`. A status of `400` or more is a tool
 error.
 
-Revisions `2025-06-18`, `2025-11-25` and `2026-07-28` are supported. `initialize` answers the requested one, else the
-newest. An `MCP-Protocol-Version` header naming another revision is `400`; a request with no header is read as
-`2025-06-18`.
+Revisions `2025-06-18`, `2025-11-25` and `2026-07-28` are supported. A request that names no revision is read as
+`2025-06-18`. `initialize` belongs to the older two: it answers the one the client asks for, and `2025-11-25` to a
+client that asks for `2026-07-28` or a revision the core does not know.
+
+A request names `2026-07-28` in the `MCP-Protocol-Version` header or in
+`params._meta["io.modelcontextprotocol/protocolVersion"]`. It must then carry the header fields of that revision, each
+equal to the body, and its `_meta` must hold the client's capabilities, `{}` for none:
+
+```sh
+curl -s "$BASE/mcp" -H 'content-type: application/json' -H "authorization: Bearer $TOKEN" \
+  -H 'MCP-Protocol-Version: 2026-07-28' -H 'Mcp-Method: tools/call' -H 'Mcp-Name: list_verbs' \
+  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_verbs","arguments":{},
+       "_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}'
+```
+
+| Header                 | Equals                  | Required on   |
+| ---------------------- | ----------------------- | ------------- |
+| `MCP-Protocol-Version` | the revision in `_meta` | every request |
+| `Mcp-Method`           | `method`                | every request |
+| `Mcp-Name`             | `params.name`           | `tools/call`  |
+
+Values are compared exactly, case included. A tool name that is not plain ASCII, or that starts or ends with a space, is
+sent as `=?base64?<Base64 of its UTF-8>?=`, and the core decodes it before it compares.
+
+| Request                                                                                        | Answer                                                              |
+| ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| one of these headers is missing, sent twice, malformed or differs                              | HTTP `400`, JSON-RPC `-32020` (`HeaderMismatch`) naming the header  |
+| the header names `2026-07-28` and `_meta` holds no revision                                    | HTTP `400`, JSON-RPC `-32602`                                       |
+| `_meta["io.modelcontextprotocol/clientCapabilities"]` is missing or not an object              | HTTP `400`, JSON-RPC `-32602`                                       |
+| a method that `2026-07-28` does not have or the core does not serve                            | HTTP `404`, JSON-RPC `-32601`                                       |
+| the header or `_meta` names a revision outside the three, on a request other than `initialize` | HTTP `400`, JSON-RPC `-32022` with `data.supported` and `requested` |
+| the header names such a revision, on `initialize` or a notification                            | HTTP `400` `invalid-input` as Problem Details                       |
+
+These checks come after authentication and before the tool, its arguments and `Restact-Write-Scope` are looked at, so a
+refused request runs nothing. The `404` is the exception in order: it follows the refusal of a `Restact-Write-Scope` on a
+request that is not a `tools/call`. A gateway that routes or filters by `Mcp-Method` or `Mcp-Name` must also refuse requests
+whose `MCP-Protocol-Version` is older or absent: under the older revisions the core doesn't compare the headers.
+Notifications need no headers.
+
+Under `2026-07-28` the core serves `server/discover`, `tools/list` and `tools/call`. There is no handshake: a client may
+call a tool with its first request, or ask `server/discover` for the supported revisions, the capabilities
+(`{ "tools": {} }`) and the server's name and version. `server/discover` is authenticated as every method is, answers
+every caller the same and says nothing about verbs or objects. `initialize` and `ping` are `404` with `-32601`; under the
+older revisions an unknown method is `-32601` at HTTP `200`.
+
+Every `2026-07-28` result has `resultType: "complete"`. The answers to `server/discover` and `tools/list` also carry
+`ttlMs: 300000` and `cacheScope: "public"`: they are the same for every caller and change only when the server runs
+another version of the core, so a client or a shared gateway may reuse one for five minutes. A tool result carries no
+cache hint, `list_verbs` and `get_object` included, because it depends on the caller. Do not add one in a gateway.
 
 `call_function` and `call_action` honor `Restact-Write-Scope` ([Write scope](#write-scope)); every other tool answers
 `400` to it.

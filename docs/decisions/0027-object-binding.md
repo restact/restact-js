@@ -23,6 +23,10 @@ Amended 2026-12-22, for #767: sections 7 and 12, a `DELETE` of an object is refu
 cascade would remove a verb that runs as its owner (restact/restact#357). Amended 2026-12-23, for #767, as Nathan Byrd
 ruled on PR #769: sections 7 and 13, the optional store member `deleteBound` removes the verbs and the object together.
 
+Amended 2026-12-24, for [#840](https://github.com/restact/restact-js/issues/840), which Nathan Byrd ruled goes in before the
+release: sections 7, 11 and 12, a `DELETE` of an object with `_cascade=refuse` removes no verb (feature
+`delete-refuse-cascade`, restact/restact#365).
+
 ## Context
 
 What the draft requires:
@@ -375,6 +379,24 @@ it in two cases, both when an owner-run verb lands during the `DELETE` and the r
 - At a secrets mount, on every store, the backend value may be gone. It is outside the store's transaction and is deleted
   before the object (ADR 0030 section 6).
 
+**`_cascade=refuse` (#840).** A `DELETE` that carries it is refused at step 5 while any verb is listed, with every listed
+verb in `restact_blocking_verbs`, at most 16. Steps 1 to 4 do not read the parameter, so each earlier refusal is the one
+the request gets without it, and a caller who does not own every listed verb learns of none.
+
+- With nothing listed, step 6 calls `deleteObject` at the version step 1 read, on every store, and never `deleteBound`.
+  A deploy in between has moved that version, so the delete loses and the next attempt lists the verb. `deleteObject` can
+  remove no verb, so the request removes none even where one was stored with `put`, which moves no version. No store
+  member is added or changed.
+- At a secrets mount the second exception above applies: the backend value goes first (ADR 0030 section 6), so a verb
+  deployed during the backend delete gets the `409` with the value gone.
+- The parameter is judged from the request alone, before authentication, as `Restact-Write-Scope` is. A value other than
+  `refuse` is `400` `invalid-input`. The draft refuses "two different values", so `refuse` twice is accepted.
+- On another method of an object path, on a verb and on a verb property the name is `400` too. The draft requires it on
+  the first two. It does not say for a verb property; ignoring the parameter on `DELETE …:verb/code` would remove a verb
+  for a client that asked for the opposite. `OPTIONS` reads no query. Other unknown names on these paths are
+  [#689](https://github.com/restact/restact-js/issues/689).
+- An accessor has no interface that shows it the query, so it does not receive the parameter.
+
 Under `implicit` a `DELETE` removes data only (O l.307-308). A verb's
 object writes never delete an object (the object import has no delete), so the cascade has no verb-tier path.
 
@@ -428,6 +450,8 @@ policies the cascade parses, and `foreignBelow`. A stored `owner` that is neithe
 
 - Under `strict`, `service.objectBinding` is `"strict"` and `features` carries `object-binding`; with a configured
   provider it also carries `ancestor-creation-guard` (O l.142, O l.299-302). Under `implicit` both are absent.
+- `delete-refuse-cascade` is advertised while the object store is writable, in both modes, since under `implicit` the
+  parameter is accepted and changes nothing. A core with a read-only store refuses the parameter as an unknown one.
 - The verbs list and the MCP listing do not change.
 - The conformance harness keeps its bearer provider, so it runs `strict`. It mints `RESTACT_TOKEN_OPERATOR` for a
   dedicated subject and passes an `operator` that admits that subject alone. `RESTACT_CONFORMANCE_TAG` moves to a
@@ -448,6 +472,7 @@ policies the cascade parses, and `foreignBelow`. A stored `owner` that is neithe
 | Store failure                  | `503` `unavailable`, `504` past the deadline           | any read this record adds                                                                                  | where the read is                                                                                                                           |
 | Cascade not authorized         | `403` to a reader, `404` `not-found` to a non-reader   | `strict` object `DELETE`: the caller does not own every anchored verb or the object's `write` rule refuses | after the object's `delete` policy, before a precondition                                                                                   |
 | Cascade over an owner-run verb | `409` `object-binding`, with `restact_blocking_verbs`  | `strict` object `DELETE`: an anchored verb runs as its owner                                               | after a precondition, before anything is removed                                                                                            |
+| Cascade the request refuses    | `409` `object-binding`, with `restact_blocking_verbs`  | `strict` object `DELETE` with `_cascade=refuse`: any verb is anchored there                                | same place                                                                                                                                  |
 | Ancestor claim                 | `409` `ancestor-claim`                                 | `strict`, configured provider, a create                                                                    | after every other refusal of that write except the owner's quota, which follows it                                                          |
 | Lost race, three times         | `409` `conflict`                                       | any attempt loop                                                                                           | after the third attempt                                                                                                                     |
 

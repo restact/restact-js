@@ -51,6 +51,10 @@ removed. The rulings of this record are unchanged.
 Amended 2026-12-22, for [#247](https://github.com/restact/restact-js/issues/247), with ADR 0024 slice 7: the Consequences
 line on the process executor states that it takes `tree` and `maxRunningPerKey`. The rulings are unchanged.
 
+Amended 2026-12-24, for [#911](https://github.com/restact/restact-js/issues/911): the `MCP-Protocol-Version` `400` in step 1
+of section 16 now follows the body read, since its JSON-RPC answer carries the request's id. A request with an
+unsupported revision is therefore authenticated and admitted first ([ADR 0017](0017-mcp-facet.md) section 3).
+
 ## Context
 
 #248 asks for global and per-tenant limits on retained bytes and outstanding work, reserved before a large buffer is

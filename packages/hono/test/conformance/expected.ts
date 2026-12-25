@@ -88,6 +88,7 @@ export const REQUIRED_FEATURES: string[] = [
   "conditional-requests",
   "data-plane",
   "data-properties",
+  "delete-refuse-cascade",
   "idempotency-key",
   "identity-subject-kind",
   "invocation-write-scope",

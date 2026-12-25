@@ -1,0 +1,157 @@
+{
+  "initialize for 2025-06-18": {
+    "status": 200,
+    "type": "application/json",
+    "text": "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"restact-js\",\"version\":\"<version>\"}}}"
+  },
+  "initialize for 2025-11-25": {
+    "status": 200,
+    "type": "application/json",
+    "text": "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"restact-js\",\"version\":\"<version>\"}}}"
+  },
+  "ping": {
+    "status": 200,
+    "type": "application/json",
+    "text": "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{}}"
+  },
+  "ping with no params and a string id": {
+    "status": 200,
+    "type": "application/json",
+    "text": "{\"jsonrpc\":\"2.0\",\"id\":\"a\",\"result\":{}}"
+  },
+  "tools/list": {
+    "status": 200,
+    "type": "application/json",
+    "text": "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"tools\":[{\"name\":\"call_function\",\"description\":\"Call a function, a verb that only reads: one whose list_verbs entry has kind \\\"function\\\". Takes its concrete route and an optional JSON object as input.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"route\":{\"type\":\"string\"},\"input\":{\"type\":\"object\"}},\"required\":[\"route\"],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":true}},{\"name\":\"call_action\",\"description\":\"Call an action, a verb that may write: one whose list_verbs entry has kind \\\"action\\\". Takes its concrete route and an optional JSON object as input.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"route\":{\"type\":\"string\"},\"input\":{\"type\":\"object\"}},\"required\":[\"route\"],\"additionalProperties\":false}},{\"name\":\"get_operation\",\"description\":\"Read an asynchronous operation by its name, operations/<id>.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}},\"required\":[\"name\"],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":true}},{\"name\":\"list_verbs\",\"description\":\"List the verbs the caller may invoke.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":true}},{\"name\":\"list_objects\",\"description\":\"List the objects the caller may read, optionally under a path prefix.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"prefix\":{\"type\":\"string\"},\"pageSize\":{\"type\":\"integer\",\"minimum\":1},\"pageToken\":{\"type\":\"string\"}},\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":true}},{\"name\":\"get_object\",\"description\":\"Read one object by its path.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":true}}]}}"
+  },
+  "tools/list with a cursor": {
+    "status": 200,
+    "type": "application/json",
+    "text": "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"tools\":[{\"name\":\"call_function\",\"description\":\"Call a function, a verb that only reads: one whose list_verbs entry has kind \\\"function\\\". Takes its concrete route and an optional JSON object as input.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"route\":{\"type\":\"string\"},\"input\":{\"type\":\"object\"}},\"required\":[\"route\"],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":true}},{\"name\":\"call_action\",\"description\":\"Call an action, a verb that may write: one whose list_verbs entry has kind \\\"action\\\". Takes its concrete route and an optional JSON object as input.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"route\":{\"type\":\"string\"},\"input\":{\"type\":\"object\"}},\"required\":[\"route\"],\"additionalProperties\":false}},{\"name\":\"get_operation\",\"description\":\"Read an asynchronous operation by its name, operations/<id>.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}},\"required\":[\"name\"],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":true}},{\"name\":\"list_verbs\",\"description\":\"List the verbs the caller may invoke.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":true}},{\"name\":\"list_objects\",\"description\":\"List the objects the caller may read, optionally under a path prefix.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"prefix\":{\"type\":\"string\"},\"pageSize\":{\"type\":\"integer\",\"minimum\":1},\"pageToken\":{\"type\":\"string\"}},\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":true}},{\"name\":\"get_object\",\"description\":\"Read one object by its path.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":true}}]}}"
+  },
+  "call_function, an object": {
+    "status": 200,
+    "type": "application/json",
+    "text": "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"n\\\":1}\"}],\"structuredContent\":{\"n\":1}}}"
+  },
+  "call_action, an array": {
+    "status": 200,
+    "type": "application/json",
+    "text": "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"[1]\"}]}}"
+  },
+  "call_action, text": {
+    "status": 200,
+    "type": "application/json",
+    "text": "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"text\"}]}}"
+  },
+  "call_action, a raised error": {
+    "status": 200,
+    "type": "application/json",
+    "text": "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"type\\\":\\\"about:blank\\\",\\\"title\\\":\\\"Invalid input\\\",\\\"status\\\":422,\\\"restact_code\\\":\\\"invalid-input\\\",\\\"detail\\\":\\\"no\\\",\\\"restact_verb\\\":\\\":e\\\"}\"}],\"structuredContent\":{\"type\":\"about:blank\",\"title\":\"Invalid input\",\"status\":422,\"restact_code\":\"invalid-input\",\"detail\":\"no\",\"restact_verb\":\":e\"},\"isError\":true}}"
+  },
+  "call_action of a function": {
+    "status": 200,
+    "type": "application/json",
+    "text": "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"type\\\":\\\"about:blank\\\",\\\"title\\\":\\\"Method not allowed\\\",\\\"status\\\":405,\\\"restact_code\\\":\\\"method-not-allowed\\\",\\\"detail\\\":\\\"this verb is a function; call it with call_function\\\",\\\"restact_verb\\\":\\\":o\\\"}\"}],\"structuredContent\":{\"type\":\"about:blank\",\"title\":\"Method not allowed\",\"status\":405,\"restact_code\":\"method-not-allowed\",\"detail\":\"this verb is a function; call it with call_function\",\"restact_verb\":\":o\"},\"isError\":true}}"
+  },
+  "call_action, no such verb": {
+    "status": 200,
+    "type": "application/json",
+    "text": "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"type\\\":\\\"about:blank\\\",\\\"title\\\":\\\"Not found\\\",\\\"status\\\":404,\\\"restact_code\\\":\\\"not-found\\\",\\\"restact_verb\\\":\\\":none\\\"}\"}],\"structuredContent\":{\"type\":\"about:blank\",\"title\":\"Not found\",\"status\":404,\"restact_code\":\"not-found\",\"restact_verb\":\":none\"},\"isError\":true}}"
+  },
+  "get_operation": {
+    "status": 200,
+    "type": "application/json",
+    "text": "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"type\\\":\\\"about:blank\\\",\\\"title\\\":\\\"Not found\\\",\\\"status\\\":404,\\\"restact_code\\\":\\\"not-found\\\"}\"}],\"structuredContent\":{\"type\":\"about:blank\",\"title\":\"Not found\",\"status\":404,\"restact_code\":\"not-found\"},\"isError\":true}}"
+  },
+  "list_verbs": {
+    "status": 200,
+    "type": "application/json",
+    "text": "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"verbs\\\":[{\\\"route\\\":\\\"a:o\\\",\\\"verb\\\":{\\\"name\\\":\\\"o\\\",\\\"kind\\\":\\\"function\\\",\\\"produces\\\":\\\"application/json\\\",\\\"capabilities\\\":{\\\"interfaces\\\":[\\\"rest-act:plugin/host\\\",\\\"rest-act:plugin/object\\\"]}},\\\"ownedByCaller\\\":true},{\\\"route\\\":\\\"a:v\\\",\\\"verb\\\":{\\\"name\\\":\\\"v\\\",\\\"kind\\\":\\\"action\\\",\\\"produces\\\":\\\"application/json\\\",\\\"capabilities\\\":{\\\"interfaces\\\":[\\\"rest-act:plugin/host\\\",\\\"rest-act:plugin/object\\\"]}},\\\"ownedByCaller\\\":true},{\\\"route\\\":\\\"a:t\\\",\\\"verb\\\":{\\\"name\\\":\\\"t\\\",\\\"kind\\\":\\\"action\\\",\\\"produces\\\":\\\"text/plain\\\",\\\"capabilities\\\":{\\\"interfaces\\\":[\\\"rest-act:plugin/host\\\",\\\"rest-act:plugin/object\\\"]}},\\\"ownedByCaller\\\":true},{\\\"route\\\":\\\"a:e\\\",\\\"verb\\\":{\\\"name\\\":\\\"e\\\",\\\"kind\\\":\\\"action\\\",\\\"produces\\\":\\\"application/json\\\",\\\"capabilities\\\":{\\\"interfaces\\\":[\\\"rest-act:plugin/host\\\",\\\"rest-act:plugin/object\\\"]}},\\\"ownedByCaller\\\":true}]}\"}],\"structuredContent\":{\"verbs\":[{\"route\":\"a:o\",\"verb\":{\"name\":\"o\",\"kind\":\"function\",\"produces\":\"application/json\",\"capabilities\":{\"interfaces\":[\"rest-act:plugin/host\",\"rest-act:plugin/object\"]}},\"ownedByCaller\":true},{\"route\":\"a:v\",\"verb\":{\"name\":\"v\",\"kind\":\"action\",\"produces\":\"application/json\",\"capabilities\":{\"interfaces\":[\"rest-act:plugin/host\",\"rest-act:plugin/object\"]}},\"ownedByCaller\":true},{\"route\":\"a:t\",\"verb\":{\"name\":\"t\",\"kind\":\"action\",\"produces\":\"text/plain\",\"capabilities\":{\"interfaces\":[\"rest-act:plugin/host\",\"rest-act:plugin/object\"]}},\"ownedByCaller\":true},{\"route\":\"a:e\",\"verb\":{\"name\":\"e\",\"kind\":\"action\",\"produces\":\"application/json\",\"capabilities\":{\"interfaces\":[\"rest-act:plugin/host\",\"rest-act:plugin/object\"]}},\"ownedByCaller\":true}]}}}"
+  },
+  "list_objects": {
+    "status": 200,
+    "type": "application/json",
+    "text": "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"type\\\":\\\"about:blank\\\",\\\"title\\\":\\\"Unsupported feature\\\",\\\"status\\\":501,\\\"restact_code\\\":\\\"unsupported-feature\\\"}\"}],\"structuredContent\":{\"type\":\"about:blank\",\"title\":\"Unsupported feature\",\"status\":501,\"restact_code\":\"unsupported-feature\"},\"isError\":true}}"
+  },
+  "get_object": {
+    "status": 200,
+    "type": "application/json",
+    "text": "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"n\\\":1}\"}],\"structuredContent\":{\"n\":1}}}"
+  },
+  "arguments the tool does not take": {
+    "status": 200,
+    "type": "application/json",
+    "text": "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"type\\\":\\\"about:blank\\\",\\\"title\\\":\\\"Invalid input\\\",\\\"status\\\":400,\\\"restact_code\\\":\\\"invalid-input\\\"}\"}],\"structuredContent\":{\"type\":\"about:blank\",\"title\":\"Invalid input\",\"status\":400,\"restact_code\":\"invalid-input\"},\"isError\":true}}"
+  },
+  "an unknown tool": {
+    "status": 200,
+    "type": "application/json",
+    "text": "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32602,\"message\":\"Unknown tool\"}}"
+  },
+  "arguments that are an array": {
+    "status": 200,
+    "type": "application/json",
+    "text": "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32602,\"message\":\"Invalid params\"}}"
+  },
+  "tools/call with no name": {
+    "status": 200,
+    "type": "application/json",
+    "text": "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32602,\"message\":\"Invalid params\"}}"
+  },
+  "an unknown method": {
+    "status": 200,
+    "type": "application/json",
+    "text": "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}"
+  },
+  "server/discover": {
+    "status": 200,
+    "type": "application/json",
+    "text": "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}"
+  },
+  "prompts/get": {
+    "status": 200,
+    "type": "application/json",
+    "text": "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}"
+  },
+  "a write scope on ping": {
+    "status": 400,
+    "type": "application/problem+json",
+    "text": "{\"type\":\"about:blank\",\"title\":\"Invalid input\",\"status\":400,\"restact_code\":\"invalid-input\",\"detail\":\"only a tools/call of call_function or call_action takes Restact-Write-Scope\"}"
+  },
+  "a write scope on list_verbs": {
+    "status": 200,
+    "type": "application/json",
+    "text": "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"type\\\":\\\"about:blank\\\",\\\"title\\\":\\\"Invalid input\\\",\\\"status\\\":400,\\\"restact_code\\\":\\\"invalid-input\\\",\\\"detail\\\":\\\"this tool does not take Restact-Write-Scope\\\"}\"}],\"structuredContent\":{\"type\":\"about:blank\",\"title\":\"Invalid input\",\"status\":400,\"restact_code\":\"invalid-input\",\"detail\":\"this tool does not take Restact-Write-Scope\"},\"isError\":true}}"
+  },
+  "a notification": {
+    "status": 202,
+    "type": null,
+    "text": ""
+  },
+  "a batch": {
+    "status": 400,
+    "type": "application/json",
+    "text": "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"Invalid Request\"}}"
+  },
+  "another jsonrpc": {
+    "status": 400,
+    "type": "application/json",
+    "text": "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"Invalid Request\"}}"
+  },
+  "a null id": {
+    "status": 400,
+    "type": "application/json",
+    "text": "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"Invalid Request\"}}"
+  },
+  "no method": {
+    "status": 400,
+    "type": "application/json",
+    "text": "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"Invalid Request\"}}"
+  },
+  "not JSON": {
+    "status": 400,
+    "type": "application/json",
+    "text": "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"Parse error\"}}"
+  }
+}

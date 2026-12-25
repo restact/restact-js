@@ -31,6 +31,15 @@ and `call_action` take the place of `invoke_verb`, with no alias, and `get_opera
 `call_action` is annotated read-only, and a call of the wrong kind is a `405` tool error. Where this record says four
 tools or `invoke_verb`, it describes the facet as first built.
 
+Amended 2026-12-24, for [#911](https://github.com/restact/restact-js/issues/911): a request of revision `2026-07-28` is
+refused unless its header fields repeat its body, and an unsupported revision gets the error that revision defines.
+Section 3 has the rules and their place among the refusals. The `400` for the `MCP-Protocol-Version` header no longer
+comes before authentication, as section 2 says.
+
+Amended 2026-12-24, for [#917](https://github.com/restact/restact-js/issues/917): the facet serves the rest of revision
+`2026-07-28`, and `initialize` settles on `2025-11-25` at most. Section 3 has the rules, the cache hints and their
+reasons. The table in section 2 describes the older revisions.
+
 ## Context
 
 A host that mounts restact-js cannot offer its verbs to a Model Context Protocol client, such as an agent. The MCP
@@ -128,6 +137,82 @@ per-request form; an unsupported `_meta` revision is JSON-RPC `-32602`. A reques
 A request with no `MCP-Protocol-Version` header is accepted (M4). The MCP transport says to assume `2025-03-26`, which
 the draft forbids negotiating; restactd accepts the request and shapes its result by the older rule. Here the request is
 treated as `2025-06-18`: the visible effect is the same, structured content only for a JSON object.
+
+Amended 2026-12-24, for [#911](https://github.com/restact/restact-js/issues/911). This replaces the `_meta` precedence and
+both unsupported-revision answers above. The sources are three texts of `2026-07-28`: its schema, the sections Request
+Metadata and Server Validation of
+[Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http), and its
+[`_meta` rules](https://modelcontextprotocol.io/specification/2026-07-28/basic/index#_meta).
+
+- **What is checked.** When the `MCP-Protocol-Version` header or `_meta` names `2026-07-28`, the header must equal the
+  `_meta` revision and `Mcp-Method` must equal `method`, on every method, `initialize` and unknown ones included.
+  `Mcp-Name` must equal `params.name` on `tools/call` and `prompts/get`, and `params.uri` on `resources/read`. The core
+  serves neither of the last two, and checks them because the revision does.
+- **How values compare.** Exactly and with case, after HTTP removes the whitespace around a field. `Mcp-Name` may be
+  `=?base64?…?=`, with the markers in lowercase, and is decoded first. Unpadded or non-canonical Base64, bytes that are
+  not UTF-8, a character outside ASCII and a field sent twice are refused, so that a gateway and the core cannot read
+  two names from one request. `Mcp-Method` has no encoded form.
+- **The refusal** is HTTP `400` with JSON-RPC `-32020` (`HeaderMismatch`) and the request's id. Its message names the
+  field and repeats no value. A `2026-07-28` header with no revision in `_meta` is `-32602` at HTTP `400` instead, since
+  the revision gives that code to a request without a required `_meta` member. A `_meta` revision that is not a string
+  gets the same.
+- **An unsupported revision,** in the header or in `_meta`, is HTTP `400` with `-32022`
+  (`UnsupportedProtocolVersionError`) on every method, with `supported` and `requested` in `data`. `requested` is cut
+  after 64 characters. When the other place names `2026-07-28`, the two differ and the answer is `-32020`.
+- **`initialize` and notifications.** `2026-07-28` has no handshake and sets no header rules for a notification. Both
+  keep the Problem Details `400` for an unsupported header, and an unsupported `_meta` revision on them is not read, so an
+  older client's `initialize` gets the answer it got.
+- **Older revisions.** A request that names `2025-06-18`, `2025-11-25` or no revision is served as before. `Mcp-Method`
+  and `Mcp-Name` are not read, and `_meta` still wins over the header between the two older revisions.
+- **Order.** The check needs the body, for the values and for the id. So it follows the cross-origin `403`, the `405`,
+  authentication, the size cap, admission and the JSON-RPC envelope. It comes before every refusal about the write
+  scope of a `POST`, the tool lookup and the argument checks. Those answers depend on the method and the tool, which the
+  headers dispute, and a `Restact-Write-Scope` echo would say that a scope was applied. An unsupported revision with a
+  refused credential is now `401`, where it was `400`.
+
+Amended 2026-12-24, for [#917](https://github.com/restact/restact-js/issues/917). This replaces "else the newest" above. The
+sources are the text of `2026-07-28` ([overview](https://modelcontextprotocol.io/specification/2026-07-28/basic/index),
+[versioning](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning),
+[discovery](https://modelcontextprotocol.io/specification/2026-07-28/server/discover),
+[caching](https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/caching)) and its
+[JSON schema](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/schema/2026-07-28/schema.json), which
+decides names and what is required.
+
+- **Methods.** A `2026-07-28` request may call `server/discover`, `tools/list` and `tools/call`. Every other method is
+  HTTP `404` with `-32601`, `initialize` and `ping` among them, which the revision removed. The older revisions keep
+  `-32601` at HTTP `200`, for `server/discover` too.
+- **`_meta`.** A `2026-07-28` request whose `_meta` has no `io.modelcontextprotocol/clientCapabilities`, or one that is not
+  an object, is HTTP `400` with `-32602`. The core never needs a client capability, so it checks only that the member is
+  there. This follows the header checks and the revision's own `-32602`, and precedes the write scope, the method and
+  the tool. `clientInfo` is optional and not checked.
+- **`server/discover`** comes after authentication, admission and the size cap, as every message does. It answers the
+  three revisions, `{ tools: {} }` and, in `_meta`, the server's name and version. All of it is constant: it reads
+  neither the principal nor a store, so it can reveal nothing about verbs or objects. `listChanged` is left out, since
+  the list never changes while the server runs and the facet sends no notification.
+- **`resultType`** is `"complete"` in every `2026-07-28` result, tool errors included. No tool asks the client for input.
+- **Cache hints.** The revision requires `ttlMs` and `cacheScope` on `server/discover` and `tools/list`, and defines them on
+  no result of `tools/call`.
+  - `cacheScope` is `"public"` on both. The word lets a gateway store the answer and give it to any other user, so it is
+    right only where no byte depends on the caller. Both answers are built from constants in `mcp.ts`, and the draft
+    requires `tools/list` to be the same for every caller (M§mcp-facet). A cached copy can reach a caller whose own
+    credential would be refused. It tells them what this repository publishes, and the draft lets a server answer
+    `tools/list` without authenticating. Every `tools/call` still authenticates.
+  - `ttlMs` is five minutes on both, the figure of the revision's own `tools/list` example. The answers change only when
+    the server runs another version of the core, and nothing tells a client that they did, so the figure bounds how
+    long it holds the old one. A client that acts on an old copy gets `-32602` for a tool that is gone or `-32022` with
+    the revisions that remain, and nothing runs.
+  - A tool result carries neither member. `list_verbs` and `get_object` depend on the caller, and a client should read
+    an absent `ttlMs` as `0`. An answer that ever reads the principal must not take these hints: it is `"private"` with `0`.
+  - restactd answers `"private"` with `0` for its own fixed list, to be conservative. Both are allowed.
+- **`initialize`** answers `2025-06-18` or `2025-11-25` when asked for it, and `2025-11-25` for anything else. Both of those
+  revisions say that a server which does not support the requested revision must answer another one it supports, and
+  should answer its latest. `2026-07-28` has no handshake, so for `initialize` the latest is `2025-11-25`. A client that
+  took `2026-07-28` from the handshake would go on with the version header alone and be refused. An `initialize` that
+  itself names `2026-07-28` in the header and `_meta` is a request of that revision, and is `404`.
+- **An error whose id could not be read** leaves `id` out when the `MCP-Protocol-Version` header names `2026-07-28`: the
+  schema has a string, an integer or no member. The older revisions keep `null`, as JSON-RPC 2.0 has it.
+- **Older revisions.** `packages/core/test/mcpOlder.json` holds the answers recorded before this change, and the tests
+  compare them byte for byte through the core and both adapters.
 
 The body is read before authentication, bounded at `maxRequestBytes`, default 4 MiB, restactd's figure (M3). A
 `Content-Length` over the cap, or a body that outgrows it, is HTTP `413 payload-too-large` as a problem response, not a

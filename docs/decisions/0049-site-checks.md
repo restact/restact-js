@@ -38,6 +38,10 @@ without the option.
 - A percent escape, a control character, a backslash, `?`, `#` and a space at the start or end of a path segment or verb name
   are refused in either scope. No canonical address holds them, or the decoded address differs, so the registration would cover
   nothing.
+- A format character (Unicode category Cf), any other default-ignorable character but a variation selector, and any white
+  space other than a plain space are refused in either scope, with a message that names the character. Pasted text can carry
+  one unseen, and the rule would then cover another address than the one it shows. An object whose name holds one is covered
+  through an ancestor. Variation selectors stay legal, since ordinary emoji hold them.
 - `filter` is refused with a message that it is not available yet.
 - An `async` `check` is accepted. `prepare` on a `:get` route is accepted and covers stored reads as section 11 says.
 
@@ -122,7 +126,8 @@ judging.
 ### 7. Preparation
 
 A target is eligible when it is an uploaded function that is not an HTTP verb, does not run as its owner and declares
-`application/json` with no charset other than UTF-8. The test runs after the execute check and the composition limits.
+`application/json`, with an unquoted `charset=utf-8` as the only parameter allowed. Callers receive the type and a predicate never sees it,
+so another parameter could carry text past the rule. The test runs after the execute check and the composition limits.
 
 `read({ path, member, owner })` makes one `getObject` call and decides on that record alone: the owner equals `owner`, the object's
 policy admits the original caller, the member is stored on the record, and a declaration of that member admits the caller. A
@@ -293,3 +298,6 @@ the contract through https://github.com/restact/restact/pull/367. The 12 MiB cap
 Nathan Byrd approved the answers to Q9 to Q15 and C3 to C6 of the plan for steps 2 to 5 on 2026-12-23. Q9 to Q15 are in the
 contract through https://github.com/restact/restact/pull/368. C3 to C6 are this host's own. Sections 5, 6 and 11 to 13 state
 them.
+
+Christopher Byrd merged https://github.com/restact/restact/pull/390 on 2026-12-25. It limits the type of a prepared function
+(section 7) and says that a check gets a header as the host sends it (section 12).

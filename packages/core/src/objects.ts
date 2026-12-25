@@ -5,7 +5,7 @@ import { type etagMaker, parseObject } from "./json.ts";
 import type { NativeRegistry } from "./native.ts";
 import { checkedHeaders, logSafe, routeKey } from "./path.ts";
 import { admits, parseStored, parseVerbStored, parseWritten, type Rules } from "./policy.ts";
-import { problem } from "./problem.ts";
+import { badParam, problem } from "./problem.ts";
 import type { Props } from "./props.ts";
 import { type Dim, type Quota, quotaProblem, usageOf } from "./quota.ts";
 import {
@@ -16,7 +16,7 @@ import {
   type Secrets,
 } from "./secrets.ts";
 import { judgeObject, type SiteRegistry } from "./siteChecks.ts";
-import { CASCADE_RUNS_AS } from "./texts.ts";
+import { CASCADE_REFUSED, CASCADE_RUNS_AS } from "./texts.ts";
 import type {
   Access,
   Json,
@@ -134,11 +134,34 @@ function allowFor(ctx: ObjectsCtx): string {
 
 export const methodNotAllowed = (allow: string) => problem(405, "method-not-allowed", { allow });
 
+// `_cascade` on an object, verb or verb property path (Objects draft, "Object Binding"): true when the DELETE of an object
+// asks that no verb go with it. Decided from the request alone. Dropping the name anywhere else would ignore a guard the
+// client relies on, so it is refused there; OPTIONS reads no query.
+export function asksNoCascade(
+  method: string,
+  url: URL,
+  onObject: boolean,
+  writable: boolean,
+): boolean | Response {
+  const sent = url.searchParams.getAll("_cascade");
+  if (sent.length === 0 || method === "OPTIONS") return false;
+  const refuse = (detail: string) => badParam("_cascade", detail);
+  // The token is advertised with a writable object store alone.
+  if (!writable) return refuse("unrecognized query parameter _cascade");
+  if (!onObject || method !== "DELETE")
+    return refuse("query parameter _cascade applies only to the DELETE of an object");
+  return (
+    sent.every((v) => v === "refuse") ||
+    refuse("query parameter _cascade takes only the value refuse")
+  );
+}
+
 export async function serveObject(
   ctx: ObjectsCtx,
   request: Request,
   principal: Principal,
   path: string,
+  noCascade = false,
 ): Promise<Response> {
   const m = request.method;
   if (m === "GET" || m === "HEAD") return get(ctx, request, principal, path);
@@ -151,7 +174,7 @@ export async function serveObject(
     // Decided from the path alone, before the body or any store call, so it is the same for every stored state.
     if (!inScope(ctx.writeScope, path))
       return problem(403, "forbidden", {}, { detail: SCOPE_DETAIL.outside });
-    if (m === "DELETE") return retrying(() => del(ctx, request, principal, path));
+    if (m === "DELETE") return retrying(() => del(ctx, request, principal, path, noCascade));
     const body = await readPut(ctx, request, ctx.maxBytes, !!ctx.secrets?.isMount(path));
     if (body instanceof Response) return body;
     // A shared name depends on configuration alone, so it is refused before any store call, readable or not.
@@ -903,6 +926,7 @@ async function del(
   req: Request,
   p: Principal,
   path: string,
+  noCascade: boolean,
 ): Promise<Response | null> {
   const acc = await readAccess(ctx, path);
   if (acc === FAIL) return unavailable(ctx.dl);
@@ -940,23 +964,26 @@ async function del(
     tag = t;
   }
   if (preconditionFails(req, tag, !canRead)) return problem(412, "precondition-failed");
-  // A verb that lends its owner's authority goes only by a request that names it (ADR 0027 section 7).
+  // A verb that lends its owner's authority goes only by a request that names it (ADR 0027 section 7), and with
+  // `_cascade=refuse` no verb goes.
   let blocking: VerbHeader[];
   try {
-    blocking = listed.filter(carriesRunsAs);
+    blocking = listed.filter((h) => carriesRunsAs(h) || noCascade);
   } catch {
     return unavailable(ctx.dl);
   }
   if (blocking.length > 0)
     return problem(409, "object-binding", PRIVATE(ctx), {
-      detail: CASCADE_RUNS_AS,
+      detail: noCascade ? CASCADE_REFUSED : CASCADE_RUNS_AS,
       restact_blocking_verbs: blocking.slice(0, MAX_BLOCKING_VERBS).map(routeKey),
     });
   // In one step where the store has it, so a deploy that lands meanwhile loses nothing: its new anchor version refuses
   // the whole delete. Else verbs first: a failure part-way leaves the object with fewer verbs, never a verb on an
-  // absent object.
+  // absent object. With `_cascade=refuse` nothing is listed here, and deleteObject at the same version refuses that
+  // deploy too and can remove no verb, one stored without moving the version included.
   const { verbs } = ctx.binding;
   const atOnce =
+    !noCascade &&
     ctx.binding.mode === "strict" &&
     typeof verbs.deleteBound === "function" &&
     typeof verbs.delete === "function" &&

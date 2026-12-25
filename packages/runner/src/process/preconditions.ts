@@ -443,7 +443,7 @@ export function evaluateStatic(r: StaticReadings, i: StaticInput): readonly Refu
       });
     }
     push(out, chainRefusal);
-    if (p.probe !== undefined && !("ok" in p.probe)) out.push(p.probe);
+    if (p.probe !== undefined && !Object.hasOwn(p.probe, "ok")) out.push(p.probe as Refusal);
     if (p.k === "uid") out.push(...uidJudgements(r, p.statics));
     else out.push(...judgeLayout(p.layout));
   }

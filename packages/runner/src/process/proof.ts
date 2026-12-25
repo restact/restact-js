@@ -83,7 +83,8 @@ export function planProof(i: {
     },
     growers: [grower(), grower()],
     batches,
-    ...(i.preset !== undefined
+    // An inherited preset would plan a step 5 nobody asked for.
+    ...(Object.hasOwn(i, "preset") && i.preset !== undefined
       ? { reap: { role: "reap", dataBytes: limit, loops: false } as CanaryPlan }
       : {}),
   };
@@ -307,7 +308,7 @@ export function goneFrom(entries: Iterable<ProcEntry>, pid: number, startTime: b
 // sent false means no signal reached the sandbox, so the times are read against the call's own time: an end whose parts
 // all fall inside the window is a canary that ended by itself, and anything missing is judged by the order below.
 // sent absent is 6a's group kill.
-export function judgeEnd(e: {
+export function judgeEnd(input: {
   killedAtMs: number;
   exitedAtMs?: number;
   goneAtMs?: number;
@@ -319,6 +320,8 @@ export function judgeEnd(e: {
   uidClearAtMs?: number;
   uidPid?: number;
 }): Refusal | undefined {
+  // No prototype: an inherited time would show as gone what was never seen to leave.
+  const e = Object.assign(Object.create(null) as typeof input, input);
   const within = (at: number | undefined): boolean =>
     at !== undefined && at - e.killedAtMs <= END_WAIT_MS;
   const initEnd = (): Refusal | undefined =>
@@ -369,11 +372,12 @@ export function judgeEnd(e: {
 
 // Step 5: the outer alone was killed, and the init has to leave the host's /proc (a zombie is still there) within
 // END_WAIT_MS. An absent time is an init still there at the deadline.
-export function judgeReap(e: {
+export function judgeReap(input: {
   killedAtMs: number;
   initGoneAtMs?: number;
   pid: number;
 }): Refusal | undefined {
+  const e = Object.assign(Object.create(null) as typeof input, input);
   if (e.initGoneAtMs !== undefined && e.initGoneAtMs - e.killedAtMs <= END_WAIT_MS)
     return undefined;
   return { code: "proof-reap", values: { pid: e.pid, waitMs: END_WAIT_MS } };

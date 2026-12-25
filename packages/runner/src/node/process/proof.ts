@@ -857,7 +857,13 @@ export async function prove(i: ProofInput): Promise<ContainmentProof> {
       probe = await io.probeBubblewrap(i.launcher.prefix);
       if ("ok" in probe) version = probe.version;
     }
-    presetInput = { binary, layout: preset.layout, ...(probe === undefined ? {} : { probe }) };
+    // No prototype: the checks tell the presets apart by k and by which members are there.
+    presetInput = {
+      __proto__: null,
+      binary,
+      layout: preset.layout,
+      ...(probe === undefined ? {} : { probe }),
+    } as StaticInput["preset"];
   }
   if (uidPreset !== undefined) {
     const { range, setpriv } = uidPreset;
@@ -877,13 +883,14 @@ export async function prove(i: ProofInput): Promise<ContainmentProof> {
       if ("ok" in probe) version = probe.version;
     }
     presetInput = {
+      __proto__: null,
       k: "uid",
       setpriv,
       statics: io.readUidStatics(range),
       binary,
       ...(chain === undefined ? {} : { chain }),
       ...(probe === undefined ? {} : { probe }),
-    };
+    } as StaticInput["preset"];
   }
   if (launcherPreset?.k === "operator") {
     // launcherFor gives the argv as the prefix, and the options refuse an empty one.

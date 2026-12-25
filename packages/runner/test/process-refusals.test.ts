@@ -66,6 +66,8 @@ const CATALOGUE: readonly string[] = [
   "reach-path-writable",
   "reach-owned-mount",
   "reach-secret-readable",
+  "launcher-floor",
+  "shell-unfinished",
   "shell-ulimit",
   "shell-limits",
   "shell-cd",
@@ -131,6 +133,8 @@ const UID_LAUNCHER = [
 const IDS_CODES = ["setpriv-writable", "uid-slot-ids"];
 // The executor's code for a preset check that threw (slice 7, task 5): also cleared by dropping the launcher.
 const EXECUTOR_CODES = ["preset-check-failed"];
+// The two codes of slice 6d: the floor's refusal and a shell test that did not finish.
+const FLOOR_CODES = ["launcher-floor", "shell-unfinished"];
 const OFFERS_UNCONTAINED = CATALOGUE.filter(
   (c) =>
     (c.startsWith("reach-") && c !== "reach-dev-null-write") ||
@@ -142,10 +146,13 @@ const OFFERS_UNCONTAINED = CATALOGUE.filter(
     c === "task-limit" ||
     UID_LAUNCHER.includes(c) ||
     IDS_CODES.includes(c) ||
-    EXECUTOR_CODES.includes(c),
+    EXECUTOR_CODES.includes(c) ||
+    FLOOR_CODES.includes(c),
 );
-// The four codes whose opt-out keeps the privilege floor under an operator's argv (ADR 0024 section 4, ruling 16).
+// The codes whose opt-out names no launcher or a preset: under an operator's argv `uncontained: true` keeps the
+// privilege floor and its test (ADR 0024 section 4, ruling 16).
 const PRIVILEGE = [
+  ...FLOOR_CODES,
   "reach-cap-prm",
   "reach-no-new-privs",
   "reach-core-pattern",
@@ -323,7 +330,7 @@ test("6a.O09 REFUSAL_CODES is frozen, unique, kebab-case and the catalogue in it
   assert.equal(new Set(REFUSAL_CODES).size, REFUSAL_CODES.length);
   for (const c of REFUSAL_CODES) assert.match(c, /^[a-z]+(-[a-z]+)*$/);
   assert.deepEqual([...REFUSAL_CODES], CATALOGUE);
-  assert.equal(CATALOGUE.length, 73);
+  assert.equal(CATALOGUE.length, 75);
   assert.equal(REFUSAL_CODES.filter((c) => c.startsWith("reach-")).length, 24);
   assert.equal(DOCS_PAGE, "docs/process-executor.md");
 });
@@ -350,6 +357,8 @@ describe("6a.O11 each text has its parts in order", () => {
       assert.ok(lines[1]?.startsWith("Cause: "), `line 2: ${lines[1]}`);
       for (const [k, v] of Object.entries(g.values)) {
         if (isFitKey(k)) continue; // the Fix names these
+        // launcher-floor's check picks the sentence of its Cause and is not itself shown.
+        if (code === "launcher-floor" && k === "check") continue;
         assert.ok(
           (lines[1] as string).includes(shown(v)),
           `Cause names ${k} ${String(v)}: ${lines[1]}`,
@@ -452,8 +461,8 @@ describe("6a.O13 the opt-outs", () => {
       .filter((l) => l.startsWith("Opt-out: "));
   test("the codes that offer uncontained are the reach codes but reach-dev-null-write, path-chars, cgroup-pids, task-limit and the nine of 6b", () => {
     // 24 reach codes less reach-dev-null-write, plus path-chars, cgroup-pids, task-limit, the nine of 6b, the nine of 6c,
-    // the two of 6c task 8, preset-check-failed and bwrap-setuid: 48.
-    assert.equal(OFFERS_UNCONTAINED.length, 48);
+    // the two of 6c task 8, preset-check-failed, bwrap-setuid and the two of 6d: 50.
+    assert.equal(OFFERS_UNCONTAINED.length, 50);
     assert.ok(!OFFERS_UNCONTAINED.includes("reach-dev-null-write"));
   });
   test("reach-dev-null-write has the none line, and its text does not mention uncontained", () => {
@@ -478,7 +487,7 @@ describe("6a.O13 the opt-outs", () => {
   });
   test("every other code has the none line and no uncontained", () => {
     const rest = CATALOGUE.filter((c) => !OFFERS_UNCONTAINED.includes(c));
-    assert.equal(rest.length, 25); // 73 codes less the 48 that offer uncontained
+    assert.equal(rest.length, 25); // 75 codes less the 50 that offer uncontained
     for (const code of rest) {
       assert.deepEqual(optOuts(code), ["Opt-out: none clears this."], code);
       assert.ok(!textOf(code).includes("uncontained"), code);
@@ -1442,16 +1451,17 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
       assert.equal(REFUSAL_CODES[at - 1], after);
     });
   }
-  test("the code count moves from 60 to 73 (69 with 6c's nine, 71 with task 8's two, 72 with preset-check-failed, 73 with bwrap-setuid) and the codes are those and no other new one", () => {
+  test("the code count moves from 60 to 75 (69 with 6c's nine, 71 with task 8's two, 72 with preset-check-failed, 73 with bwrap-setuid, 75 with 6d's two) and the codes are those and no other new one", () => {
     assert.deepEqual(PLACE.map(([c]) => c).sort(), [...UID_LAUNCHER].sort());
     assert.equal(UID_LAUNCHER.length, 9);
-    assert.equal(REFUSAL_CODES.length, 73);
+    assert.equal(REFUSAL_CODES.length, 75);
     assert.equal(
       REFUSAL_CODES.length -
         UID_LAUNCHER.length -
         IDS_CODES.length -
         EXECUTOR_CODES.length -
-        SETUID_CODES.length,
+        SETUID_CODES.length -
+        FLOOR_CODES.length,
       60,
     );
     // Reach codes stay 24: none of the nine is one.
@@ -1530,7 +1540,8 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
         UID_LAUNCHER.length -
         IDS_CODES.length -
         EXECUTOR_CODES.length -
-        SETUID_CODES.length,
+        SETUID_CODES.length -
+        FLOOR_CODES.length,
       35,
     );
     assert.equal(CATALOGUE.length - OFFERS_UNCONTAINED.length, 25);
@@ -1856,4 +1867,33 @@ describe("6c.O02 cgroup-pids under the uid preset names the helper", () => {
     assert.throws(() => causeOf({ helper: "maybe" }), restactTypeError);
     assert.throws(() => causeOf({ helper: 1 }), restactTypeError);
   });
+});
+
+// The golden file holds one sample a code; launcher-floor's Cause differs by its check.
+describe("6d.S golden: launcher-floor names what the launcher gives beyond the host, for each check", () => {
+  const variants = JSON.parse(
+    readFileSync(new URL("./fixtures/process/refusal-texts-floor.json", import.meta.url), "utf8"),
+  ) as Record<string, Golden & { code: string }>;
+  test("the file and the golden entry hold each check once", () => {
+    const checks = [golden["launcher-floor"], ...Object.values(variants)].map(
+      (v) => v?.values.check,
+    );
+    assert.deepEqual(checks.toSorted(), [
+      "cap-prm",
+      "core-pattern",
+      "dev-null-owner",
+      "no-new-privs",
+      "uid",
+    ]);
+  });
+  for (const [name, v] of Object.entries(variants)) {
+    test(name, () => {
+      const text = refusalText({
+        code: v.code,
+        values: v.values,
+        ...(v.raw === undefined ? {} : { raw: v.raw }),
+      } as unknown as Refusal);
+      assert.equal(text, v.text);
+    });
+  }
 });

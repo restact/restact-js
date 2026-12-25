@@ -596,7 +596,9 @@ function assertStarted0(r: Run): void {
 const MALFORMED: readonly [string, (a: string[]) => string[], (boolean | readonly string[])?][] = [
   ["version 2", (a) => a.with(1, "2")],
   ["mode other", (a) => a.with(2, "other")],
-  ["mode floor", (a) => a.with(2, "floor")],
+  // The floor is a mode; only its two named suffixes go with it.
+  ["mode flooring", (a) => a.with(2, "flooring")],
+  ["mode floor+other", (a) => a.with(2, "floor+other")],
   ["data 0", (a) => a.with(3, "0")],
   ["data 01", (a) => a.with(3, "01")],
   ["data 12x", (a) => a.with(3, "12x")],
@@ -2321,3 +2323,223 @@ test("#409 an inherited FUNCNEST does not end the reach test early", BASH_OPTS, 
   assert.ok(clean.length > 1, "the premise: the reach test refuses here");
   assert.deepEqual(under, clean);
 });
+
+// ---- 6d.S: a test of the shell shows that it finished, and the floor's two attempts (ADR 0024 slice 6d, task 1) --------
+
+const FINISHERS = SHELLS.filter((s) => s.label === "/bin/sh" || s.label === "bash --posix");
+const CORE_PATTERN = "/proc/sys/kernel/core_pattern";
+const FLOOR = {
+  skip: UID === 0 ? "the floor's expectations are for a host that is not root" : LINUX,
+  timeout: 30_000,
+};
+
+// A run in the floor's or the reach test's mode on a fake tree, under a shell and a script text of the test's choosing.
+const runTest = (
+  sh: readonly string[],
+  input: ShellInput,
+  text = script(),
+  env: Record<string, string> = {},
+) => run(argvWith(sh, [], text, input), { env });
+
+const floorInput = (t: Tree, over: Partial<ShellInput> = {}): ShellInput =>
+  reachInput(t, { mode: "floor", ...over });
+
+// The script with every occurrence of `from` changed. A text that no longer holds it fails the test.
+function changed(text: string, from: string, to: string): string {
+  assert.ok(text.includes(from), "limit.sh holds " + JSON.stringify(from));
+  return text.replaceAll(from, () => to);
+}
+
+// Refused with exactly these lines, and nothing started.
+function assertOnly(r: Run, lines: readonly string[]): void {
+  assert.equal(r.timedOut, false, "timed out");
+  assert.deepEqual(
+    shellLines(r.stderr),
+    [
+      ...lines.map((l) => "restact-limit/1 refuse " + l),
+      "restact-limit/1 end " + String(lines.length),
+    ],
+    r.stderr,
+  );
+  assert.equal(r.code, 3, r.stderr);
+  assert.equal(r.stdout, "");
+  assert.equal(reporterState(r.stderr).any, false, "the child never started");
+}
+
+// The reach test returns after its controls, as a shell that leaves a function early would.
+const reachCutShort = (): string => {
+  const controls = '  [ "$nref" -eq 0 ] || finish\n\n  # attempt: limit-shell';
+  assert.equal(script().split(controls).length, 2, "the line that ends the reach test's controls");
+  return changed(
+    script(),
+    controls,
+    '  [ "$nref" -eq 0 ] || finish\n  return 0\n\n  # attempt: limit-shell',
+  );
+};
+
+// The floor's test returns just before its last line. The function's name follows reach_test's.
+const floorCutShort = (): string => {
+  const body = /^floor_test\(\) \{\n[\s\S]*?^\}$/m.exec(script())?.[0];
+  assert.ok(body, "limit.sh has a floor_test() function");
+  const lines = body.split("\n");
+  let last = lines.length - 2;
+  while (last > 0 && /^\s*(#.*)?$/.test(lines[last] as string)) last -= 1;
+  return changed(script(), body, lines.toSpliced(last, 0, "  return 0").join("\n"));
+};
+
+for (const sh of FINISHERS) {
+  test(
+    "6d.S01 under " +
+      sh.label +
+      ": a reach test that returns after its controls is refused shell-unfinished",
+    OPTS,
+    async () => {
+      const r = await runTest(sh.cmd, reachInput(makeTree()), reachCutShort());
+      assertOnly(r, ["shell-unfinished mode=reach"]);
+    },
+  );
+
+  test(
+    "6d.S02 under " + sh.label + ": an inherited finish flag does not answer for the reach test",
+    OPTS,
+    async () => {
+      // The flag's name is the script's own, so every name the script sets to 1 is inherited as 1.
+      const text = reachCutShort();
+      const names = [...text.matchAll(/(?<![\w$])([A-Za-z_]\w*)=1(?!\w)/g)].map(
+        (m) => m[1] as string,
+      );
+      assert.ok(names.length > 0, "the script sets some name to 1");
+      const env = Object.fromEntries(names.map((n) => [n, "1"]));
+      const r = await runTest(sh.cmd, reachInput(makeTree()), text, env);
+      assertOnly(r, ["shell-unfinished mode=reach"]);
+    },
+  );
+
+  test(
+    "6d.S03 under " +
+      sh.label +
+      ": a floor test that returns before its last line is refused shell-unfinished",
+    OPTS,
+    async () => {
+      const r = await runTest(sh.cmd, floorInput(makeTree()), floorCutShort());
+      assertOnly(r, ["shell-unfinished mode=floor"]);
+    },
+  );
+
+  const unfinished = (r: Run): string[] =>
+    shellLines(r.stderr).filter((l) => l.includes("shell-unfinished"));
+
+  test(
+    "6d.S04 under " + sh.label + ": the reach test that runs to its end is not shell-unfinished",
+    OPTS,
+    async () => {
+      const t = makeTree();
+      const plain = await runTest(sh.cmd, reachInput(t));
+      assert.equal(plain.timedOut, false);
+      assert.deepEqual(unfinished(plain), [], plain.stderr);
+      // The unchanged script exits inside the test once it has refused anything, so the last line is reached here by
+      // not counting the refusals: the child then starts only if the finished test passes the comparison.
+      const uncounted = changed(script(), "nref=$((nref + 1))", ":");
+      const r = await runTest(sh.cmd, reachInput(t), uncounted);
+      assert.equal(r.code, 0, r.stderr);
+      assert.ok(reporterState(r.stderr).any, "the reporter ran: " + r.stderr);
+      assert.deepEqual(unfinished(r), [], r.stderr);
+    },
+  );
+
+  test("6d.S04 under " + sh.label + ": skip mode has no test and no check", OPTS, async () => {
+    assertStarted(await runTest(sh.cmd, skipInput()));
+  });
+
+  test(
+    "6d.S04 under " + sh.label + ": the floor test on a host that is not root starts the child",
+    FLOOR,
+    async () => {
+      assertStarted(await runTest(sh.cmd, floorInput(makeTree())));
+    },
+  );
+
+  // The attempts run against scratch files of the test's own, never the real core_pattern or /dev/null.
+  const bothWork = (): { text: string; core: string; devNull: string } => {
+    const dir = scratchDir();
+    const core = join(dir, "core_pattern");
+    const devNull = join(dir, "dev-null");
+    writeFileSync(core, "keep\n");
+    writeFileSync(devNull, "");
+    const text = changed(
+      changed(script(), CORE_PATTERN, core),
+      "test -O /dev/null",
+      "test -O " + devNull,
+    );
+    return { text, core, devNull };
+  };
+  const CORE_LINE = "launcher-floor check=core-pattern got=opened host=refused";
+  const OWNER_LINE = "launcher-floor check=dev-null-owner got=" + String(UID) + " host=refused";
+
+  test(
+    "6d.S05 under " +
+      sh.label +
+      ": a core_pattern the child opens is launcher-floor, unless the host opens it too",
+    FLOOR,
+    async () => {
+      const { text, core } = bothWork();
+      const t = makeTree();
+      // The other suffix is there, so only the core_pattern attempt is left.
+      const r = await runTest(sh.cmd, floorInput(t, { floorSkips: ["dev-null-owner"] }), text);
+      assertOnly(r, [CORE_LINE]);
+      assert.equal(readFileSync(core, "utf8"), "keep\n", "opened to append, nothing written");
+      const both = await runTest(sh.cmd, floorInput(t), text);
+      assertOnly(both, [CORE_LINE, OWNER_LINE]);
+      const skipped = await runTest(
+        sh.cmd,
+        floorInput(t, { floorSkips: ["core-pattern", "dev-null-owner"] }),
+        text,
+      );
+      assertStarted(skipped);
+      const alone = changed(script(), CORE_PATTERN, core);
+      assertStarted(await runTest(sh.cmd, floorInput(t, { floorSkips: ["core-pattern"] }), alone));
+    },
+  );
+
+  test(
+    "6d.S06 under " +
+      sh.label +
+      ": a /dev/null the child owns is launcher-floor, unless the host owns it too",
+    FLOOR,
+    async () => {
+      const { text, devNull } = bothWork();
+      const t = makeTree();
+      const r = await runTest(sh.cmd, floorInput(t, { floorSkips: ["core-pattern"] }), text);
+      assertOnly(r, [OWNER_LINE]);
+      const alone = changed(script(), "test -O /dev/null", "test -O " + devNull);
+      assertStarted(
+        await runTest(sh.cmd, floorInput(t, { floorSkips: ["dev-null-owner"] }), alone),
+      );
+    },
+  );
+
+  test(
+    "6d.S07 under " + sh.label + ": the floor makes none of the reach test's other attempts",
+    FLOOR,
+    async () => {
+      // The package is writable to this uid, and the host's and the helper's pid answer signal 0.
+      const t = makeTree();
+      assertStarted(await runTest(sh.cmd, floorInput(t, { helperPid: process.pid })));
+    },
+  );
+
+  test(
+    "6d.S11 under " +
+      sh.label +
+      ": where [ -w /dev/null ] is false, floor and skip start and reach refuses",
+    FLOOR,
+    async () => {
+      const text = changed(script(), "[ -w /dev/null ]", "false");
+      const t = makeTree();
+      const reach = await runTest(sh.cmd, reachInput(t), text);
+      assertOnly(reach, ["dev-null-write path=/dev/null"]);
+      assertStarted(await runTest(sh.cmd, skipInput(), text));
+      assertStarted(await runTest(sh.cmd, floorInput(t), text));
+    },
+  );
+}

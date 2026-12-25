@@ -74,6 +74,10 @@ trusted.
   path segment (`{id}` as `%7Bid%7D`). Writes keep targeting the exact pattern (l.789-790). On the verb-property
   plane a segment whose decoded text is `{id}` names the wildcard, however it was spelled (§grammar at
   restact/restact 69adc27, restact/restact#141), so `PUT …/pets/%7Bid%7D:feed/code` writes `pets/{id}:feed`.
+- Amended 2026-12-25 (ruling by Nathan Byrd), for #925: no property defines a query parameter, so a request on one that
+  carries any is `400` (`invalid-input`) naming it, on every method but `OPTIONS`. It is judged from the request alone,
+  before authentication and before the `405` of a method the property lacks. A name that is no property, and a further
+  segment, keep their `404` (`_cascade` is `400` there too, ADR 0027 section 7).
 
 ### 2. Method taxonomy and input
 

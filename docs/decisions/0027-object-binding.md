@@ -393,8 +393,10 @@ the request gets without it, and a caller who does not own every listed verb lea
   `refuse` is `400` `invalid-input`. The draft refuses "two different values", so `refuse` twice is accepted.
 - On another method of an object path, on a verb and on a verb property the name is `400` too. The draft requires it on
   the first two. It does not say for a verb property; ignoring the parameter on `DELETE …:verb/code` would remove a verb
-  for a client that asked for the opposite. `OPTIONS` reads no query. Other unknown names on these paths are
-  [#689](https://github.com/restact/restact-js/issues/689).
+  for a client that asked for the opposite. `OPTIONS` reads no query. Other unknown names on an object path and on a verb
+  are [#689](https://github.com/restact/restact-js/issues/689). Amended 2026-12-25, for
+  [#925](https://github.com/restact/restact-js/issues/925): the draft now requires the refusal on a verb property too, and
+  any other name there is `400` as well (ADR 0009 section 1).
 - An accessor has no interface that shows it the query, so it does not receive the parameter.
 
 Under `implicit` a `DELETE` removes data only (O l.307-308). A verb's

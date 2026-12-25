@@ -484,7 +484,10 @@ Amended 2026-12-24 (issue #247), measured in slice 8 on hosted x64 VMs
 stock image refuses with `bwrap-apparmor`, and with Ubuntu's `bwrap-userns-restrict` profile loaded the preset starts
 and passes the proof and the contract suite. On stock `ubuntu-26.04` with 0.11.1 it starts with no change to the host.
 On `ubuntu-26.04` a root host is refused by the privilege attempts, and with `user.max_user_namespaces` 0 the preset
-refuses with `bwrap-userns` and the uid preset passes its proof. ARM is not measured
+refuses with `bwrap-userns` and the uid preset passes its proof. On ARM the uid preset was
+checked once, by hand, on 2026-12-24: as the root of an arm64 Linux container in Docker mode on an Apple M4 Mac (OrbStack,
+kernel 7.2.12, 4096-byte pages, Node 22.23.4, `setpriv` 2.41.5), the pool started, its startup proof included, and ran a
+JS and a wasm verb (7h.K01, 8.K02). ARM in CI, bubblewrap on ARM and pages of 16 or 64 KiB are not measured
 ([#859](https://github.com/restact/restact-js/issues/859)).
 
 A host that is uid 0 of the initial user namespace, such as a system service without `User=`, is refused by section 4's
@@ -1035,8 +1038,8 @@ the traced namespace is not empty 1 s after the kill, so the threat model keeps 
 Amended 2026-12-24 (issue #247): the results of the table above, on hosted x64 VMs, where 24.04 and 26.04 are the runner
 images. [F1] is the file size job on Task 2's branch, [T4] the CI legs, [First] the first destructive run, [Soak] the
 destructive job with the tests of pull request [#913](https://github.com/restact/restact-js/pull/913), not merged on
-2026-12-24, and [Main] the destructive job on main. ARM is not measured
-([#859](https://github.com/restact/restact-js/issues/859)). The kernel floor stays with
+2026-12-24, and [Main] the destructive job on main. ARM has no row: section 7
+has its one check ([#859](https://github.com/restact/restact-js/issues/859)). The kernel floor stays with
 [#413](https://github.com/restact/restact-js/issues/413).
 
 | Assumption                                                                        | Result                                                  | Run                           |

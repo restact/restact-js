@@ -17,7 +17,7 @@ The pool runs each job in a child process of its own, with memory, CPU and file 
 | A container with no root, capabilities or user namespace | the thread pool, `createPool`. Mutually hostile tenants need a row above | nothing past the wasm runner and the deadline | by reading                                                      |
 | macOS                                                    | the thread pool, for local testing                                       | nothing past the wasm runner and the deadline | by reading                                                      |
 
-The names in the last column are jobs of the [CI workflow](../.github/workflows/ci.yml). The job `destructive` of the [slow workflow](../.github/workflows/slow.yml) also runs hostile programs on Ubuntu 26.04, weekly and by hand:
+The names in the last column are jobs of the [CI workflow](../.github/workflows/ci.yml). They all run on x64. On ARM the uid preset was checked once, on 2026-12-24: a pool started and ran a JS and a wasm verb as the root of a Linux container on an Apple M4 Mac, on kernel 7.2.12 with 4096-byte pages. Bubblewrap on ARM and larger pages are not tested ([#859](https://github.com/restact/restact-js/issues/859)). The job `destructive` of the [slow workflow](../.github/workflows/slow.yml) also runs hostile programs on Ubuntu 26.04, weekly and by hand:
 
 - under bubblewrap, a tracer of the sandbox's init at Yama scope 0, zombies against `taskLimit`, a killed host, and three minutes of load;
 - under uid, zombies against `taskLimit`, the helper's kill of fork chains, children that signal their own uid, a dead helper at the task limit of its scope, a killed host, three minutes of load, and a pids limit that stops forks before `taskLimit` does.

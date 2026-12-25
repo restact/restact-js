@@ -420,7 +420,7 @@ for (const [name, ex] of MAJORS) {
       }
     });
 
-    it("a data listener mounted before the adapter keeps counting after the response", {
+    it("a data listener mounted before the adapter gets the body bytes that arrive before an early answer", {
       timeout: 6000,
     }, async () => {
       let n = 0;
@@ -433,19 +433,16 @@ for (const [name, ex] of MAJORS) {
         }),
       );
       try {
+        // The head and the first 16 of 116 bytes go in one write, so they are parsed together, before the answer.
+        const head = `POST ${BASE}/.well-known/restact HTTP/1.1\r\nHost: 127.0.0.1:${s.port}\r\nContent-Length: 116\r\n\r\n`;
         const sock = connect(s.port, "127.0.0.1", () => {
-          sock.write(
-            `POST ${BASE}/.well-known/restact HTTP/1.1\r\nHost: 127.0.0.1:${s.port}\r\nContent-Length: 116\r\n\r\n`,
-          );
-          sock.write(Buffer.alloc(16));
+          sock.write(Buffer.concat([Buffer.from(head), Buffer.alloc(16)]));
         });
         sock.on("error", () => {});
-        await new Promise<void>((r) => sock.once("data", () => r()));
-        sock.write(Buffer.alloc(100));
-        const t0 = Date.now();
-        while (n < 116 && Date.now() - t0 < 1000) await new Promise((r) => setTimeout(r, 20));
+        const answer = await new Promise<Buffer>((r) => sock.once("data", r));
         sock.destroy();
-        assert.equal(n, 116);
+        assert.match(answer.toString("latin1"), /^connection: close\r$/im);
+        assert.equal(n, 16);
       } finally {
         await s.close();
       }

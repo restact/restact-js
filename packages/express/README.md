@@ -74,7 +74,8 @@ gets body-parser's error, not Problem Details.
 refusal, or an error passed to `next`), the adapter drains the rest once the handler settles, up to 64 MiB or 500 ms.
 Past that it destroys the socket. Express's final handler answers an error only once the request ends, so a client still
 uploading at that point gets a closed connection instead of the `500`. An error handler that reads or waits on the body
-works within the same bound. Middleware before the adapter that listens for `data` keeps receiving the body.
+works within the same bound. Middleware before the adapter that listens for `data` keeps receiving the body until an
+early answer is sent.
 
 An answer to an HTTP/1.1 request whose body has not fully arrived, such as a `413` for an oversized upload or an
 answer from `restactCors`, carries `Connection: close`, and Node closes the connection once it is written. Otherwise the

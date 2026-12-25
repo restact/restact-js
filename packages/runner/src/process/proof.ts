@@ -290,7 +290,9 @@ export function findChild(
 export function goneFrom(entries: Iterable<ProcEntry>, pid: number, startTime: bigint): boolean {
   for (const e of entries) {
     if (e.pid !== pid) continue;
-    if (e.startTime === undefined || e.startTime === startTime) return false;
+    // An entry with no start time of its own could not be read, so it is not gone.
+    if (!Object.hasOwn(e, "startTime") || e.startTime === undefined || e.startTime === startTime)
+      return false;
   }
   return true;
 }

@@ -1,9 +1,9 @@
 // The executor core of ADR 0026: one object is one slot. It admits one tree at a time, leases child ids, queues frames,
-// holds a frame until its kind's bundle check passes, forwards the front's bridge and observes each child's end. It has no storage, timers, alarms or waitUntil so the
-// object can hibernate (the retire hook the Durable Object supplies has timers, bounded in retire.ts), and no deadline
-// of its own: the front's clock is the only one trusted (section 4). It counts the children whose run rejects and backs
-// the slot off when they come too fast (killrate.ts). The Durable Object subclass that wraps this class,
-// and the cloudflare:workers import, belong to the shipped script.
+// holds a frame until its kind's bundle check passes, forwards the front's bridge and observes each child's end. It has
+// no storage, timers, alarms or waitUntil so the object can hibernate (the retire hook the Durable Object supplies has
+// timers, bounded in retire.ts), and no deadline of its own: the front's clock is the only one trusted (section 4). It
+// counts the children whose run rejects and backs the slot off when they come too fast (killrate.ts). The Durable Object
+// subclass that wraps this class, and the cloudflare:workers import, belong to the shipped script.
 //
 // A frame token may be reused once its frame has ended; it only has to be unique among the session's live frames.
 

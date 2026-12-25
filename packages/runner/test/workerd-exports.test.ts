@@ -375,7 +375,9 @@ test("every id handed to LOADER.get starts with the kind and the child build of 
   for (const kind of KINDS) {
     const before = fake.gets.length;
     const p = session.run(new Uint8Array([++n]), bridge, 1000, kind, { token: `t${n}` });
-    await settle();
+    // A kind's first frame waits for the real check of its bundle, which takes longer than a few turns.
+    const giveUp = performance.now() + 20_000;
+    while (fake.gets.length === before && performance.now() < giveUp) await settle();
     assert.equal(fake.gets.length, before + 1, `no LOADER.get for ${kind}`);
     assert.ok(
       fake.gets[before]?.startsWith(`${kind}:${childBuild}:`),

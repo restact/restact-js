@@ -49,6 +49,6 @@ export function defineExecutor(
   return defineExecutorObject(DurableObject, RpcTarget, {
     build: code.build,
     code: (kind) => code.code(kind),
-    verify: () => code.verify(),
+    verify: (kind) => code.verify(kind),
   });
 }

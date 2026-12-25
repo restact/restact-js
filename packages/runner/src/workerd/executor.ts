@@ -1,5 +1,5 @@
 // The executor core of ADR 0026: one object is one slot. It admits one tree at a time, leases child ids, queues frames,
-// forwards the front's bridge and observes each child's end. It has no storage, timers, alarms or waitUntil so the
+// holds a frame until its kind's bundle check passes, forwards the front's bridge and observes each child's end. It has no storage, timers, alarms or waitUntil so the
 // object can hibernate (the retire hook the Durable Object supplies has timers, bounded in retire.ts), and no deadline
 // of its own: the front's clock is the only one trusted (section 4). It counts the children whose run rejects and backs
 // the slot off when they come too fast (killrate.ts). The Durable Object subclass that wraps this class,
@@ -18,6 +18,34 @@ import { createKillRate } from "./killrate.ts";
 
 export type ChildKind = "js" | "wr" | "cc";
 const KINDS: ReadonlySet<string> = new Set<ChildKind>(["js", "wr", "cc"]);
+export const isChildKind = (v: unknown): v is ChildKind => typeof v === "string" && KINDS.has(v);
+
+// Fixed: the verify error's text names bundle details that stay out of the front's answer.
+export const BUNDLE_REFUSAL =
+  "the executor's child bundle failed its integrity check; redeploy the executor script with the bundle shipped in the same @restact/runner version";
+
+/** Whether a kind's bundle may load: the verdict once it is known, else a promise of it that never rejects. */
+export type BundleCheck = (kind: ChildKind) => boolean | Promise<boolean>;
+
+/** One check per kind, its verdict kept, so a bad bundle stays refused for as long as this lives. */
+export function createBundleCheck(verify?: (kind: ChildKind) => unknown): BundleCheck {
+  if (!verify) return () => true;
+  const verdicts = new Map<ChildKind, boolean | Promise<boolean>>();
+  return (kind) => {
+    const known = verdicts.get(kind);
+    if (known !== undefined) return known;
+    const keep = (ok: boolean): boolean => {
+      verdicts.set(kind, ok);
+      return ok;
+    };
+    const pending = (async () => verify(kind))().then(
+      () => keep(true),
+      () => keep(false),
+    );
+    verdicts.set(kind, pending);
+    return pending;
+  };
+}
 
 /** Platform limit of concurrent Dynamic Worker invocations per Durable Object, and so ids in flight per slot. */
 const MAX_IN_FLIGHT = 10;
@@ -108,6 +136,8 @@ export type ExecutorOptions = {
   /** The platform's RpcTarget, so the forwarder a child receives crosses RPC by reference. Default: a plain class. */
   RpcTarget?: new () => object;
   code(kind: string): unknown;
+  /** Asked before a frame's id is leased or its code is loaded. Default: every kind passes. */
+  check?: BundleCheck;
   /** "L2" reuses isolates within the slot; "L1" retires the isolate after each call (needs `retire`). */
   reuse?: "L2" | "L1";
   /**
@@ -157,6 +187,8 @@ const unavailable = (why: string, reason: RunRefusal, diag: boolean): RunResult 
   message: `${why}: nothing ran`,
   ...(diag ? { reason } : {}),
 });
+// The reason goes out without diagnostics too: the front needs it to tell the operator.
+const bundleRefused = (): RunResult => unavailable(BUNDLE_REFUSAL, "bundle-refused", true);
 
 type QueuedFrame = {
   frame: Uint8Array;
@@ -181,6 +213,7 @@ type Quarantine = Record<ChildKind, Set<number>>;
 /** What a session may ask of its executor. Held privately by the session; nothing public exposes it. */
 type Host = {
   loader(): Loader;
+  check: BundleCheck;
   options: Readonly<Required<Pick<ExecutorOptions, "build" | "slot" | "code">>> & {
     reuse: "L2" | "L1";
     forwarder: new (bridge: FrontBridge, gate: Gate) => Forwarder;
@@ -218,6 +251,7 @@ export class Executor {
   readonly #started = new Set<string>();
   readonly #kills = createKillRate();
   readonly #now: () => number;
+  readonly #check: BundleCheck;
 
   // ctx is not read: storage, alarms and waitUntil stay unused so the object can hibernate.
   constructor(_ctx: unknown, env: Record<string, unknown>, opts: ExecutorOptions) {
@@ -229,6 +263,7 @@ export class Executor {
       throw new Error("executor reuse L1 needs a retire function");
     }
     this.#env = env;
+    this.#check = opts.check ?? (() => true);
     const now = opts.now;
     this.#now = typeof now === "function" ? now : () => Date.now();
     // Copied so the caller cannot change reuse or retire after construction.
@@ -304,6 +339,7 @@ export class Executor {
   #open(): ExecutorSession {
     const host: Host = {
       loader: () => this.#env.LOADER as Loader,
+      check: this.#check,
       options: this.#o,
       bytes: this.#bytes,
       quarantine: this.#quarantine,
@@ -334,6 +370,8 @@ export class ExecutorSession {
   // Running frames' forwarder gates, by token.
   readonly #gates = new Map<string, Gate>();
   readonly #queue: QueuedFrame[] = [];
+  // The pending check the queue's head waits on, so it is listened to once.
+  #awaiting: Promise<boolean> | undefined;
 
   /** @internal Only the executor can call this; it holds the key. */
   constructor(mint: symbol, host: Host) {
@@ -361,7 +399,7 @@ export class ExecutorSession {
     if (this.#host.backingOff())
       return Promise.resolve(unavailable("executor backing off", "backing-off", diag));
     // The kind becomes part of an isolate id and picks the code, so only the three known values pass.
-    if (typeof kind !== "string" || !KINDS.has(kind))
+    if (!isChildKind(kind))
       return Promise.resolve(unavailable("unknown child kind", "bad-kind", diag));
     // A child without a CPU limit could burn unbounded, and a fraction may truncate to 0 on the platform.
     if (typeof cpuMs !== "number" || !Number.isSafeInteger(cpuMs) || cpuMs < 1) {
@@ -374,7 +412,6 @@ export class ExecutorSession {
       return Promise.resolve(unavailable("no frame token", "bad-token", diag));
     if (this.#tokens.has(token))
       return Promise.resolve(unavailable("duplicate frame token", "duplicate-token", diag));
-    const k = kind as ChildKind;
     // The byte cap counts a byte array's length; any other value has no length the cap can trust.
     if (!(frame instanceof Uint8Array))
       return Promise.resolve(unavailable("frame is not bytes", "bad-frame", diag));
@@ -387,16 +424,21 @@ export class ExecutorSession {
         bytes,
         bridge,
         cpuMs,
-        kind: k,
+        kind,
         opts,
         token,
         diag,
         held: false,
         resolve,
       };
-      if (this.#queue.length === 0 && this.#inFlight < MAX_IN_FLIGHT) {
+      // Only a frame that could start now asks for its verdict here; a queued one is asked when it reaches the head.
+      const free = this.#queue.length === 0 && this.#inFlight < MAX_IN_FLIGHT;
+      const checked = free ? this.#host.check(kind) : undefined;
+      if (checked === true) {
         this.#tokens.add(token);
         this.#start(item);
+      } else if (checked === false) {
+        resolve(bundleRefused());
       } else if (this.#queue.length + this.#host.waiting() >= MAX_WAITING) {
         resolve(unavailable("executor queue full", "queue-full", diag));
       } else if (this.#host.bytes.held + bytes > MAX_HELD_BYTES) {
@@ -407,6 +449,7 @@ export class ExecutorSession {
         item.held = true;
         this.#host.bytes.held += bytes;
         this.#queue.push(item);
+        this.#drain();
       }
     });
   }
@@ -423,6 +466,8 @@ export class ExecutorSession {
     this.#unhold(q);
     this.#tokens.delete(q.token);
     q.resolve(unavailable("frame cancelled", "cancelled", q.diag));
+    // The one cancelled may have been a head waiting for its check, with ids free behind it.
+    this.#drain();
   }
 
   /** The front is done with the tree. The slot frees once every child has ended. */
@@ -470,12 +515,27 @@ export class ExecutorSession {
     this.#inFlight--;
   }
 
+  // Frames start in order, so a head whose kind is not yet checked holds back those behind it.
   #drain(): void {
     while (this.#inFlight < MAX_IN_FLIGHT) {
-      const next = this.#queue.shift();
+      const next = this.#queue[0];
       if (!next) return;
+      const checked = this.#host.check(next.kind);
+      if (typeof checked !== "boolean") {
+        if (this.#awaiting !== checked) {
+          this.#awaiting = checked;
+          // The head may be gone by then, so the queue is read afresh.
+          void checked.then(() => this.#drain());
+        }
+        return;
+      }
+      this.#queue.shift();
       this.#unhold(next);
-      this.#start(next);
+      if (checked) this.#start(next);
+      else {
+        this.#tokens.delete(next.token);
+        next.resolve(bundleRefused());
+      }
     }
   }
 

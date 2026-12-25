@@ -5,10 +5,15 @@
 import type { AdmitReason } from "./diagnostics.ts";
 import {
   BACKOFF_MESSAGE,
+  BUNDLE_REFUSAL,
+  type BundleCheck,
+  type ChildKind,
   checkExecutorEnv,
+  createBundleCheck,
   ENV_REFUSAL,
   Executor,
   type ExecutorSession,
+  isChildKind,
   type RunResult,
 } from "./executor.ts";
 import { createRetire } from "./retire.ts";
@@ -17,9 +22,6 @@ import { WIRE_VERSION } from "./wireVersion.ts";
 /** Tickets waiting in admit, by the front's ticket. The Executor's own queue cap is the same number. */
 const MAX_TICKETS = 16;
 const MAX_NAME = 200;
-// Fixed: the verify error's text names bundle details that stay out of the front's answer.
-const BUNDLE_REFUSAL =
-  "the executor's child bundle failed its integrity check; redeploy the executor script with the bundle shipped in the same @restact/runner version";
 const WIRE_FIX = "deploy the front and the executor script from one @restact/runner version";
 
 type Unavailable = {
@@ -39,8 +41,11 @@ export function defineExecutor(
   o: {
     build: string;
     code(kind: string): unknown;
-    /** The bundle check, called once at the first admit; a rejection makes every admit unavailable. */
-    verify?: () => Promise<void>;
+    /**
+     * One kind's bundle check, called once per kind, before the kind is first admitted or run. After a rejection every
+     * use of that kind is unavailable.
+     */
+    verify?: (kind: ChildKind) => Promise<void>;
   },
 ): new (
   ctx: unknown,
@@ -80,7 +85,8 @@ export function defineExecutor(
     #slot = "";
     #level: Level = "L2";
     readonly #tickets = new Map<string, AbortController>();
-    #verified: Promise<boolean> | undefined;
+    // Shared by admit and the executor's frames: one verdict per kind for the life of the object.
+    readonly #checked: BundleCheck = createBundleCheck(o.verify);
 
     constructor(ctx: unknown, env: unknown) {
       checkExecutorEnv(env);
@@ -90,17 +96,8 @@ export function defineExecutor(
       this.#env = env as { LOADER: unknown };
     }
 
-    // The bundle check runs once and its verdict is kept, so a bad bundle stays refused for the life of the object.
-    #bundleOk(): Promise<boolean> {
-      this.#verified ??= (async () => o.verify?.())().then(
-        () => true,
-        () => false,
-      );
-      return this.#verified;
-    }
-
     // Validates the request without fixing anything.
-    #check(a: unknown): { slot: string; level: Level } | Unavailable {
+    #check(a: unknown): { slot: string; level: Level; kind: ChildKind } | Unavailable {
       if (typeof a !== "object" || a === null) return refuse("bad admit request");
       const { slot, level, wire } = a as Record<string, unknown>;
       if (wire !== WIRE_VERSION) return { ...refuse(`${WIRE_FIX}.`), reason: "wire-mismatch" };
@@ -112,7 +109,10 @@ export function defineExecutor(
       ) {
         return refuse("bad admit request");
       }
-      return { slot, level };
+      // Read after the wire version: another version's request may not have a kind.
+      const { kind } = a as Record<string, unknown>;
+      if (!isChildKind(kind)) return refuse("bad admit request");
+      return { slot, level, kind };
     }
 
     // Builds the Executor on the first good request. Called only after every check has passed, so a refused admit fixes
@@ -129,6 +129,7 @@ export function defineExecutor(
         build: o.build,
         slot,
         code: o.code,
+        check: this.#checked,
         RpcTarget,
         reuse: level,
         ...(level === "L1" ? { retire: createRetire({ loader, code: o.code }) } : {}),
@@ -143,7 +144,7 @@ export function defineExecutor(
     ): Promise<{ status: "admitted"; session: Session } | { status: "busy" } | Unavailable> {
       const c = this.#check(a);
       if ("status" in c) return c;
-      if (!(await this.#bundleOk())) return refuse(BUNDLE_REFUSAL);
+      if (!(await this.#checked(c.kind))) return refuse(BUNDLE_REFUSAL);
       const x = this.#executor(c.slot, c.level);
       if (!(x instanceof Executor)) return x;
       const r = await x.tryAdmit();
@@ -155,7 +156,7 @@ export function defineExecutor(
       const c = this.#check(a);
       if ("status" in c) return c;
       // After the await, so the ticket checks and the map insert below run with no gap between them.
-      if (!(await this.#bundleOk())) return refuse(BUNDLE_REFUSAL);
+      if (!(await this.#checked(c.kind))) return refuse(BUNDLE_REFUSAL);
       // The ticket is checked before the executor is built: a refused admit must not fix the slot or level.
       const ticket = (a as { ticket?: unknown }).ticket;
       if (typeof ticket !== "string" || ticket === "") return refuse("no admit ticket");

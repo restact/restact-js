@@ -79,6 +79,18 @@ describe("an HTTP component on the real drivers", { timeout: 120_000 }, () => {
       await assertProblem(await post(r, ROUTE, Uint8Array.of(7)), 422, "invalid-input");
     });
 
+    it(`on the ${kind}: a component importing api-root deploys with http=true and answers the public path`, async () => {
+      const r = plainRig({
+        runner: (kind === "pool" ? pool : await makeRunner()) as never,
+        httpVerbs: {},
+        publicBasePath: "/pub",
+      });
+      await deployed(r, ROUTE, "api-root", "http=true");
+      const res = await post(r, ROUTE, enc("x"));
+      assert.equal(res.status, 200, await res.clone().text());
+      assert.equal(await res.text(), "/pub/act");
+    });
+
     it(`on the ${kind}: core.invoke sees the synthetic POST of an action, and a 409 comes back as a result`, async () => {
       const r = await make();
       const out = await r.core.invoke(ROUTE, Uint8Array.of(0), { principal: who("alice") });

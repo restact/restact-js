@@ -681,9 +681,12 @@ so its list is empty. The third pass also runs `OPT/ACCESSOR-QUERY-01`, which it
 `OPT/PRES-VIEW-01`, whose verb `get` this core deploys only with accessors on; it is 14 PASS and 0 SKIP. No entry under
 #761 is left, so `conformancePinGuard.test.ts` is removed with it.
 
-Amendment line, 2026-12-26 (#689): the pin is unchanged at `v0.1.0-rc.2`. The core advertises `verb-http-query` with
-`verb-http-handler`, so the six `OPT/HTTPV-QUERY-` checks run in the second pass, which now requires the token. The
-second pass is 60 PASS, 0 FAIL, 0 WARN and 5 SKIP.
+Amendment line, 2026-12-26 (#706): the core advertises `request-api-root`, so `OPT/HTTPV-API-ROOT` runs. The second pass
+is 55 PASS, 0 FAIL, 0 WARN and 10 SKIP. The pin and the other passes are unchanged.
+
+Amendment line, 2026-12-26 (#689): the core advertises `verb-http-query` with `verb-http-handler`, so the six
+`OPT/HTTPV-QUERY-` checks run in the second pass, which now requires the token. The second pass is 61 PASS, 0 FAIL,
+0 WARN and 4 SKIP. The pin and the other passes are unchanged.
 
 ## Amendment, 2026-12-15: composition under Deno and Bun (#614)
 

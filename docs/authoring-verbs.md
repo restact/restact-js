@@ -341,15 +341,16 @@ statuses and fields each kind may send.
 | `request.header(name)`            | string or `null` | A field the verb declared in `request_headers`; `null` when the request lacks it. An undeclared name throws `invalid-input`. |
 | `request.query(name)`             | string or `null` | The first value of a parameter declared in `request_query`. An undeclared name throws `invalid-input`.                       |
 | `request.queryAll(name)`          | array of strings | Every value in the order sent, or `[]`.                                                                                      |
+| `request.apiRoot()`               | string           | The path of the API root, such as `/restact/act`. See the link example below.                                                |
 | `response.setStatus(status)`      | nothing          | An integer status the verb's kind may send.                                                                                  |
 | `response.setHeader(name, value)` | nothing          | `Content-Disposition`, `Cache-Control` (functions only), `Content-Language` or `Location` (may be relative).                 |
 | `response.setContentType(type)`   | nothing          | One of the verb's `produces` and `http_produces` types.                                                                      |
 
 A refused setter throws `invalid-verb-response`, and the call then ends `500` with the rule in `detail`, even if the
 script catches it, as the spec's HTTP verbs draft requires. On a core with `httpVerbs`, any `request` or `response` call
-in a verb deployed without `http=true` ends the call `500` `trap`. On a core without it, `request.method()` ends the
-call `501` `unsupported-feature`, and `request.header()`, `request.query()`, `request.queryAll()` and the setters throw
-a catchable `unsupported-feature`.
+in a verb deployed without `http=true` ends the call `500` `trap`. On a core without it, `request.apiRoot()` ends the
+call `500` `trap`, `request.method()` ends it `501` `unsupported-feature`, and `request.header()`, `request.query()`,
+`request.queryAll()` and the setters throw a catchable `unsupported-feature`.
 
 An HTTP verb may define `handle(input)` and return the response in one value instead of calling the setters. This one is
 deployed as `notes:add`:
@@ -376,11 +377,29 @@ in `restact_failure` for a caller who may replace the verb's code. A symbol key 
 `setHeader`. `body` follows the [return value](#what-a-return-value-becomes) rules, except that a promise there is not
 awaited. An HTTP verb's writes commit only when its status is below 400.
 
+`request.apiRoot()` is for the links a verb writes into a body. It returns the core's `publicBasePath` (else
+`basePath`) followed by `/act`, with no scheme, authority or trailing slash, and `/act` when the prefix is empty. Add a
+path to it as text. This verb is deployed with `http=true`:
+
+```js
+function handle(input) {
+  const id = Number(JSON.parse(input).id);
+  return { body: { order: request.apiRoot() + "/orders/" + id } };
+}
+```
+
+Under `/restact` the link is `/restact/act/orders/17` for the id `17`. The id is the caller's input, and `Number` keeps
+any other text out of the link. Pass an id that is text through `encodeURIComponent`, and refuse `.` and `..`, which it
+leaves as they are and a client resolves to another path.
+
+A relative `Location` follows the URL the caller used. A verb that an object inherits and that names a fixed object
+therefore uses `request.apiRoot()` plus a path in a `Location` too.
+
 ### Not supplied
 
 These names exist in the shared JavaScript runner. restact-js does not supply them and does not advertise their feature
 tokens (`event-subscriptions`, `llm-connector`, `identity-invoker`, `identity-actor`, `object-delete`,
-`object-binary-write`, `request-api-root`), so what a script sees here is
+`object-binary-write`), so what a script sees here is
 this package's behavior and not portable. The
 [model connector](https://github.com/restact/restact-js/issues/341) is planned for after the first release. An agent can
 already [call a verb over MCP](agents.md) without the verb itself needing to call a model.
@@ -390,7 +409,7 @@ already [call a verb over MCP](agents.md) without the verb itself needing to cal
 | `publish(topic, name, data?)`                                                        | Throws `unsupported-feature`, which the script can catch. Uncaught, the call ends `501`.   |
 | `llm.complete(request)`                                                              | Throws `unsupported-feature` in the same way.                                              |
 | `obj.delete()`, `obj.deleteAt(path)`, `obj.removeBytes()`, `obj.removeBytesAt(path)` | The same. On a server with only the read tier they throw `forbidden`, as every write does. |
-| `caller.invoker()`, `caller.actor()`, `request.apiRoot()`                            | End the call with `501` `unsupported-feature`, even inside `try`/`catch`.                  |
+| `caller.invoker()`, `caller.actor()`                                                 | End the call with `501` `unsupported-feature`, even inside `try`/`catch`.                  |
 
 ### The language
 
@@ -548,7 +567,7 @@ When moving a script between hosts, check what each host makes available.
 
 - **Language.** restact-js takes the language from `Content-Type`; restactd takes it from `lang` on
   `POST /act/modules`.
-- **Imports restact-js does not supply.** `publish`, `llm.complete`, `obj.delete`, `request.apiRoot` and the others
+- **Imports restact-js does not supply.** `publish`, `llm.complete`, `obj.delete` and the others
   under [Not supplied](#not-supplied). restact-js stores no binary values, so `obj.getBytes` and `obj.getBytesAt` answer `undefined`.
 - **`runs_as=owner`** is off by default: without `createCore({ runsAsOwner: true })` every verb runs as its caller and the
   parameter is `400`. See [Running as its owner](#running-as-its-owner).

@@ -238,8 +238,8 @@ describe("what the runner is handed", () => {
   const pooled = (o: { httpVerbs?: object; grants?: CoreOptions["grants"] }) =>
     grantRig({ runner: Object.assign(stubRunner(), POOL), ...o });
   const configs: [string, () => Rig, string[]][] = [
-    ["a sync store and a runner that cannot compose", () => rig(), ["object"]],
-    ["a pool-like runner", () => pooled({}), ["compose", "object"]],
+    ["a sync store and a runner that cannot compose", () => rig(), ["object", "request"]],
+    ["a pool-like runner", () => pooled({}), ["compose", "object", "request"]],
     [
       "a pool-like runner and httpVerbs",
       () => pooled({ httpVerbs: {} }),
@@ -259,6 +259,9 @@ describe("what the runner is handed", () => {
       assert.equal(r.stub.calls.length, 1, "the runner was reached");
       const imports = r.stub.calls[0]?.opts.imports as Record<string, unknown> | undefined;
       assert.deepEqual(Object.keys(imports ?? {}).sort(), want);
+      // Without httpVerbs, request.apiRoot alone is supplied, to trap (H§http-features).
+      if (!want.includes("response"))
+        assert.deepEqual(Object.keys((imports?.request as object) ?? {}), ["apiRoot"]);
     });
   }
 
@@ -281,6 +284,7 @@ describe("what the runner is handed", () => {
     assert.deepEqual(Object.keys((imports?.compose as object) ?? {}), ["invoke"]);
     assert.deepEqual(Object.keys((imports?.request as object) ?? {}), [
       "method",
+      "apiRoot",
       "header",
       "query",
       "queryAll",

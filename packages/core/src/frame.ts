@@ -22,6 +22,7 @@ import { ANY_QUERY } from "./queryParams.ts";
 import type { Settled } from "./settle.ts";
 import { RUNS_AS_TOKEN } from "./texts.ts";
 import type { Principal, VerbHeader, VerbRecord } from "./types.ts";
+import { WASM } from "./verbRecord.ts";
 import type { VerbsCtx } from "./verbs.ts";
 
 // The request as a frame sees it: null fields is the synthetic request of a composed or core.invoke frame. `base` is
@@ -167,6 +168,11 @@ export function httpFrame(
         if (!decl) throw trap();
         return view.method;
       },
+      // Configuration only, never the request, so no caller can steer the links a verb writes.
+      apiRoot() {
+        if (!decl) throw trap();
+        return `${ctx.publicBase}/act`;
+      },
       header(name: unknown) {
         if (!decl) throw trap();
         const k = String(name).toLowerCase();
@@ -245,10 +251,22 @@ export function httpFrame(
     if (why && !why.ok) return { refused: why.detail };
     return { status, fields: [...st.sent.values()], contentType: st.contentType };
   };
-  // Only what the bindings supply: a `none` interface is left to the runner's stand-in.
+  // Only what the bindings supply: a `none` interface is left to the runner's stand-in, except a script's apiRoot(),
+  // which is a trap where the token is not advertised (H§http-features). A component that is `none` imports nothing here.
+  const script = rec.lang !== WASM;
+  const noApiRoot = {
+    apiRoot() {
+      st.trap ??= "this server does not offer request.apiRoot()";
+      throw new Error(st.trap);
+    },
+  };
   return {
     imports: {
-      ...(eff.request === "none" ? {} : { request: imports.request }),
+      ...(eff.request !== "none"
+        ? { request: imports.request }
+        : script
+          ? { request: noApiRoot }
+          : {}),
       ...(eff.response === "none" ? {} : { response: imports.response }),
     },
     st,

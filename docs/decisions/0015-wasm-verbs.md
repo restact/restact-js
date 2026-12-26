@@ -197,10 +197,10 @@ type Envelope = {
    3. H15. Each function entry is split at its last `#`. Entries on `wasi:` interfaces are not checked. Any other
       entry whose function restact-js does not implement is `403` (`disallowed-import`), "module imports forbidden
       method '<entry>'". The implemented functions are `log` on `host`, `invoke` on `compose`, and `path`, `get`,
-      `get-at`, `set`, `set-at`, `set-at-if`, `remove`, `remove-at`, `shape` and `shape-at` on `object`, `method`
-      and `header` on `request` (and `query` and `query-all`: see "Amendment, 2026-12-26 (#689)"), `subject`,
-      `subject-kind`, `is-anonymous`, `roles`, `scopes`, `groups` and `claim` on `identity` while the `identity`
-      option is configured, and `set-status`, `set-header` and `set-content-type` on `response`; every other
+      `get-at`, `set`, `set-at`, `set-at-if`, `remove`, `remove-at`, `shape` and `shape-at` on `object`, `method`,
+      `header`, `api-root` (2026-12-26, #706), `query` and `query-all` (see "Amendment, 2026-12-26 (#689)") on
+      `request`, `subject`, `subject-kind`, `is-anonymous`, `roles`, `scopes`, `groups` and `claim` on `identity` while
+      the `identity` option is configured, and `set-status`, `set-header` and `set-content-type` on `response`; every other
       interface, `types` included, has none. A `request` or `response` method entry counts only when the component
       also imports that interface: H16 judges the import list, and VALIDATE never produces an envelope in which the
       two disagree. At this pin the verb world's `object` also declares `get-bytes`,
@@ -708,12 +708,15 @@ The pair's verb world declares `delete`, `delete-at`, `remove-bytes`, `remove-by
 `api-root` beside the functions of the earlier one. The core implements none of the seven, so a component that imports one
 is refused `disallowed-import` at deploy, as section 3 step 4.3 says.
 
+Amendment line, 2026-12-26 (#706): the core implements `api-root`, under `request-api-root`
+([ADR 0011](0011-http-verbs.md)). The other six are refused.
+
 ## Amendment, 2026-12-26 (#689)
 
 The core implements `query` and `query-all` on `request` for declared query parameters
 ([ADR 0011](0011-http-verbs.md), amendment of that date). A component's import of them is accepted or refused where
-its import of `method` and `header` is. Of the seven functions above, `delete`, `delete-at`, `remove-bytes`,
-`remove-bytes-at` and `api-root` stay refused.
+its import of `method` and `header` is. Of the seven functions above, `delete`, `delete-at`, `remove-bytes` and
+`remove-bytes-at` stay refused.
 
 ## Revisit when
 

@@ -34,6 +34,7 @@ export type Step =
   | ["req", "method"]
   | ["req", "header", string]
   | ["req", "query" | "queryAll", string]
+  | ["req", "apiRoot"]
   | ["res", "status", number]
   | ["res", "field", string, string]
   | ["res", "type", string];
@@ -75,6 +76,7 @@ export function composeStub(flags: Flags = BOTH) {
           header: "header",
           query: "query",
           queryAll: "queryAll",
+          apiRoot: "apiRoot",
           status: "setStatus",
           field: "setHeader",
           type: "setContentType",

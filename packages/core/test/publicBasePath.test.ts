@@ -2,10 +2,10 @@
 // "Paths in messages"). The prefix comes from configuration only, never from a request header field.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { composeStub, prog } from "./compose.helpers.ts";
+import { calls, composeStub, prog } from "./compose.helpers.ts";
 import { rig } from "./dataPlane.helpers.ts";
 import { makeCore, outOk, stubRunner } from "./helpers.ts";
-import { put, putRaw } from "./invoke.helpers.ts";
+import { put, putFn, putRaw, who } from "./invoke.helpers.ts";
 
 type McpItem = { resource?: { uri: string } };
 
@@ -232,6 +232,76 @@ describe("a verb's relative Location carries the public base", () => {
       assert.equal(result.structuredContent?.location, want, JSON.stringify(result));
       assert.equal(result._meta?.["restact/http-response"]?.location, want);
       assert.equal(result.content[0]?.text, `the verb answered 201; Location: ${want}`);
+    });
+  }
+});
+
+describe("request.apiRoot() is the public base path followed by /act, in every frame", () => {
+  // [routing base, public base (absent: the routing base), the value]
+  const CASES: [string, string | undefined, string][] = [
+    ["", "/restact", "/restact/act"],
+    ["/restact", "", "/act"],
+    ["", undefined, "/act"],
+    ["/restact", undefined, "/restact/act"],
+    ["/api", "/pub", "/pub/act"],
+  ];
+  const FORGED = {
+    "x-forwarded-prefix": "/evil",
+    "x-forwarded-host": "evil.example",
+    host: "evil.example",
+  };
+  for (const [base, pub, want] of CASES) {
+    it(`basePath ${JSON.stringify(base)}, publicBasePath ${JSON.stringify(pub)}: ${want}`, async () => {
+      const runner = Object.assign(composeStub(), { httpFrames: true });
+      const r = rig({
+        runner,
+        httpVerbs: {},
+        mcp: true,
+        publicOrigin: "https://pub.example",
+        basePath: base,
+        ...(pub === undefined ? {} : { publicBasePath: pub }),
+      });
+      await putFn(r, "a:child", {
+        src: prog(["req", "apiRoot"], ["out", "c"]),
+        query: "http=true",
+      });
+      await put(r, "a:root", {
+        src: prog(["req", "apiRoot"], ["call", "a:child"]),
+        query: `${calls("a:child")}&http=true`,
+      });
+      const post = (path: string, headers: Record<string, string>, body: string) =>
+        r.core.fetch(
+          new Request(`http://localhost${path}`, {
+            method: "POST",
+            headers: { "x-as": "alice", ...headers },
+            body,
+          }),
+          {},
+          path,
+        );
+      const values = () => runner.seen.splice(0).map((s) => s.value);
+
+      for (const headers of [{}, FORGED] as Record<string, string>[]) {
+        for (const path of ["/act/a:root", "/act/a/b:root"]) {
+          assert.equal((await post(`${base}${path}`, headers, "x")).status, 200, path);
+          assert.deepEqual(values(), [want, want], `${path}: the root and the composed call`);
+        }
+        const res = await post(
+          `${base}/mcp`,
+          { "content-type": "application/json", ...headers },
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: { name: "call_action", arguments: { route: "a:root" } },
+          }),
+        );
+        assert.equal(res.status, 200);
+        assert.deepEqual(values(), [want, want], "through MCP call_action");
+      }
+      const out = await r.core.invoke("a:root", new Uint8Array(), { principal: who("alice") });
+      assert.equal(out.ok, true, "core.invoke");
+      assert.deepEqual(values(), [want, want], "through core.invoke");
     });
   }
 });

@@ -574,11 +574,12 @@ describe("each refusal of section 2, passed up unchanged, answers its own status
 
 describe("what the runner is handed and the log of a tree (sections 4 and 5)", () => {
   // ADR 0025 section 3: each interface is imported where the host grants it. Compose needs a full host, so in process
-  // none is given; request and response need `httpVerbs`. The list is exact in each of the four, so a new import or a
-  // grant given where it is not held both fail.
+  // none is given; response needs `httpVerbs`, and without it a script's request holds apiRoot alone, to trap
+  // (H§http-features). The list is exact in each of the four, so a new import or a grant given where it is not held
+  // both fail.
   for (const [name, flags, http, want] of [
-    ["composition is advertised", undefined, false, ["compose", "object"]],
-    ["composition is not advertised", IN_PROCESS, false, ["object"]],
+    ["composition is advertised", undefined, false, ["compose", "object", "request"]],
+    ["composition is not advertised", IN_PROCESS, false, ["object", "request"]],
     [
       "composition is advertised and httpVerbs is set",
       undefined,
@@ -608,6 +609,10 @@ describe("what the runner is handed and the log of a tree (sections 4 and 5)", (
       for (const c of r.stub.calls) {
         // ADR 0013: every frame also carries the `object` import (a sync store, so in process too).
         assert.deepEqual(Object.keys((c.opts.imports ?? {}) as object).sort(), [...want]);
+        if (!http) {
+          const { request } = c.opts.imports as { request?: object };
+          assert.deepEqual(Object.keys(request ?? {}), ["apiRoot"]);
+        }
       }
       // In process there is no compose import, so no call is made and nothing is recorded.
       if (flags === undefined) {

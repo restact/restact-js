@@ -29,6 +29,14 @@ export function mintVersion(): string {
     .replace(/=+$/, "");
 }
 
+// At a mount path no inherited, default or shared value stands in for these names. `value` is never shown at all.
+export const STORED_ONLY: ReadonlySet<string> = new Set([
+  "value",
+  "version",
+  "connectors",
+  "verifiers",
+]);
+
 // The verb a mount provides. While a mount is configured the name is the server's at every path.
 export const SEAL = "seal";
 export const RESERVED_DETAIL = 'the verb name "seal" is reserved on a server with a secrets mount';

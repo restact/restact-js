@@ -33,7 +33,7 @@ import { admits } from "./policy.ts";
 import { problem } from "./problem.ts";
 import type { Decl } from "./props.ts";
 import { type Dim, quotaBody, quotaProblem } from "./quota.ts";
-import { OWNER_ONLY, SEAL } from "./secrets.ts";
+import { OWNER_ONLY, SEAL, STORED_ONLY } from "./secrets.ts";
 import type { Settled } from "./settle.ts";
 import type {
   Json,
@@ -247,6 +247,9 @@ export function objectImport(
           : o;
     return { d, seen };
   };
+  // A name whose shared value no read of the object at `key` shows.
+  const storedOnly = (key: string, name: string) =>
+    ctx.secrets?.isMount(key) === true && STORED_ONLY.has(name);
   const read = (at: string | undefined, name: unknown) => {
     if (denied || at === undefined || !readable(name)) return undefined;
     const key = `/${at}`;
@@ -258,7 +261,7 @@ export function objectImport(
         if (v === FAIL) throw lost();
         if (!v) return undefined;
         const g = ctx.props.at(key).get(name);
-        if (g?.scope === "shared") {
+        if (g?.scope === "shared" && !storedOnly(key, name)) {
           // No stored object, no shared read: a free path answers as an unreadable one (ADR 0018 section 8).
           if (!o) return undefined;
           return after(sharedValue(g, true), (x) => {
@@ -294,7 +297,7 @@ export function objectImport(
       for (const [k, x] of Object.entries(rep.members)) if (readable(k)) out.set(k, x);
       // The shared names in effect with a set value the caller may read.
       const sh = [...ctx.props.at(key).values()].filter(
-        (g) => g.scope === "shared" && admits(g.read, p, NOBODY),
+        (g) => g.scope === "shared" && admits(g.read, p, NOBODY) && !storedOnly(key, g.name),
       );
       const add = (i: number): MaybePromise<Map<string, Json> | undefined | typeof FAIL> => {
         const g = sh[i];
@@ -744,7 +747,7 @@ export function objectImport(
             const names = Object.keys(rep.members).filter(readable);
             // The shared names in effect with a set value the caller may read (section 6).
             const sh = [...ctx.props.at(key).values()].filter(
-              (g) => g.scope === "shared" && admits(g.read, p, NOBODY),
+              (g) => g.scope === "shared" && admits(g.read, p, NOBODY) && !storedOnly(key, g.name),
             );
             const add = (i: number): MaybePromise<string[]> => {
               const g = sh[i];

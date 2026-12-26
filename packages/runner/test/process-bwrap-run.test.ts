@@ -705,3 +705,37 @@ test("7f.L01 W2: a real child under the preset runs a JS job, end counts within 
     spawned.killGroup();
   }
 });
+
+// ---- 6d.L02: a real pool under the reference argv, given as an operator's own (ADR 0024 slice 6d, task 5) ------------
+
+test("6d.L02 B3: a real pool under the bubblewrap argv as an operator's reports operator and test", {
+  skip:
+    W2.skip ||
+    (process.env.RESTACT_PROOF_LIVE === "1"
+      ? false
+      : "set RESTACT_PROOF_LIVE=1: this test starts a real pool, which runs the growing proof"),
+  timeout: 120_000,
+}, async () => {
+  const host = (await import("../src/node/process/host.ts")).readHostFacts();
+  const { bwrapArgv, INSIDE } = await import("../src/process/bubblewrap.ts");
+  const layout = (await import("../src/node/process/bubblewrap.ts")).readSystemLayout();
+  const argv = [...bwrapArgv({ node: host.node, root: host.root, layout })];
+  // An operator's launcher has no status descriptor.
+  const at = argv.indexOf("--json-status-fd");
+  assert.ok(at > 0, "the reference argv has the status descriptor to take out");
+  argv.splice(at, 2);
+  const { createProcessPool } = await import("../src/node/process/pool.ts");
+  const p = await createProcessPool({
+    trustedLauncher: true,
+    memoryLimitBytes: 939_524_096,
+    size: 2,
+    maxProcesses: 3,
+    launcher: { argv, node: INSIDE.node, root: INSIDE.root },
+  });
+  try {
+    assert.equal(p.containment.preset, "operator");
+    assert.equal(p.containment.reach, "test");
+  } finally {
+    await p.close();
+  }
+});

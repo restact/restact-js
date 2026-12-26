@@ -35,6 +35,7 @@ import {
   FROM_CHILD,
   FROM_HOST,
 } from "../src/process/frames.ts";
+import { checkProcessOptions } from "../src/process/options.ts";
 import type { RawFrame } from "../src/process/reader.ts";
 import { cutRaw } from "../src/stubs.ts";
 import { WIT_RESULT_TYPES, WIT_TYPES } from "../src/wit.ts";
@@ -270,6 +271,40 @@ test("X1a.04 every record round-trips through the other half's selector", () => 
       k: "refused",
       reason,
     });
+});
+
+test("6d.R05 the hello takes the report of an operator's launcher, as test and as floor", async () => {
+  const { containmentReport } = await import("../src/process/report.ts");
+  for (const uncontained of [false, true]) {
+    const options = checkProcessOptions({
+      launcher: { argv: ["/usr/bin/env"] },
+      trustedLauncher: true,
+      uncontained,
+    });
+    const report = containmentReport(options, {
+      reach: uncontained ? "floor" : "tested",
+      dataLimitBytes: 1_073_741_824,
+      control: { reachedBytes: 1 },
+      growers: [{ reachedBytes: 1 }, { reachedBytes: 1 }],
+      ended: { count: 3, slowestMs: 5 },
+      host: { pid: 1, pidNamespace: "pid:[4026531836]", oomGroup: false },
+    });
+    const containment = {
+      preset: report.preset,
+      presetVersion: report.presetVersion,
+      reach: report.reach,
+      uncontained: report.uncontained,
+      notContained: report.notContained,
+    };
+    assert.equal(containment.preset, "operator");
+    assert.equal(containment.reach, uncontained ? "floor" : "test");
+    assert.ok(containment.notContained?.length, "the lines are there");
+    const sent = { ...HELLO, containment };
+    assert.deepEqual(plain(selectFromServer(unframe(okBytes(encodeServerHello(sent))))), {
+      k: "hello",
+      hello: plain(sent),
+    });
+  }
 });
 
 test("X1a.05 the hello's wire is read alone first", () => {

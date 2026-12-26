@@ -214,11 +214,26 @@ describe("the process executor's guide", () => {
         if (!own.includes("- " + line)) missing.push(preset + ": " + line);
       }
     }
+    const operator = entry(lines, "What an escape keeps under an operator's launcher");
+    const operatorLines = (NOT_CONTAINED as Record<string, readonly string[]>)["operator"] ?? [];
+    assert.ok(operatorLines.length > 0, "report.ts has no lines for an operator's launcher");
+    for (const line of operatorLines) {
+      if (!operator.includes("- " + line)) missing.push("operator: " + line);
+    }
     const text = page();
     for (const w of Object.values(YAMA_WARNINGS)) {
       if (!text.includes(w.line)) missing.push(w.line);
     }
     assert.deepEqual(missing, []);
+  });
+
+  // A container service can still create the container after its client is gone.
+  test("6d.D01 the guide says that end must not end the client alone and report that nothing is left", () => {
+    const paragraphs = page().split("\n\n");
+    const said = paragraphs.filter(
+      (p) => p.includes("`end`") && /\bclient\b/.test(p) && /(podman|docker) rm\b/.test(p),
+    );
+    assert.ok(said.length > 0, "no paragraph on end names the client and podman rm or docker rm");
   });
 
   test('8.D04 each row under "Choose by host" credits the job that measured it, or says "by reading"', () => {

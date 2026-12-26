@@ -1526,7 +1526,7 @@ list a pin by redeploying while read-only replicas run on another one.
 
 A verb reaches objects through the `object` import: `path`, `get`, `getAt`, `set`, `setAt`, `setAtIf`, `remove`,
 `removeAt`, `delete` and `deleteAt` ([below](#deleting-an-object)). Every call is decided for the caller's principal by the data plane's policy, so a verb never exceeds what
-the caller could do with `GET` and `PUT`. A verb's `set` and a `setAt` of its own bound path wait in a per-frame buffer
+the caller could do with `GET`, `PUT` and `DELETE`. A verb's `set` and a `setAt` of its own bound path wait in a per-frame buffer
 that `get` and `getAt` read back (`query` and `shape` do not) and that commits as one conditional write, decided again, when the verb returns successfully; a
 `setAt` of another path commits at the call (an HTTP verb holds it, below), and `setAtIf`, a compare-and-set of one
 property that reads committed state and never the buffer, always commits at the call. A caller who may write but not
@@ -1551,7 +1551,7 @@ refusal's status, not the verb's. A frame holds a bounded amount: held writes to
 64 paths, and the bound path's held removals have a budget of their own; a call past a limit is a catchable
 `object-too-large`. The commit stops at the frame's deadline with `504` and starts no further write once the request
 deadline has passed. In an HTTP verb a `setAtIf` is `unsupported-consistency` and a path that does not parse is
-`unsupported-feature`, both with no store call. Under the full tier, `getBytes` and `getBytesAt` answer none (no object
+`unsupported-feature`, both with no store call (a delete of such a path is `forbidden`). Under the full tier, `getBytes` and `getBytesAt` answer none (no object
 holds a binary value until `binary-values`, #344), and `setSubject` and `setSubjectAt` are supplied only while
 [`identity`](#caller-identity) is configured (see [Writing the caller's subject](#writing-the-callers-subject)); without
 it they are not supplied (`501`, the runner's), as is `query` where the store has no `scan`. The read tier forbids the
@@ -1595,11 +1595,16 @@ a non-reader or where no object is, `conflict` after the third lost race, `unava
 removes no verb. Under `strict` binding, an object with any verb anchored at it, whoever owns it and a native one
 included, is `object-binding` (`409`); a record under a `{id}` pattern anchors none.
 
+A delete made at the call keeps its path closed for the frame, so each frame has a budget of `maxObjectBytes` for those
+paths (the path's bytes and 32 more for each). A delete past it is a catchable `object-too-large` and removes nothing; the
+authority and binding refusals above come first. A delete that then fails does not give its share back.
+
 `delete()`, and `deleteAt` of the bound path, wait with the bound object's writes, drop what was buffered for it, and are
 decided again when the verb returns; a refusal then is the invocation's answer, and an object already gone is none.
 `deleteAt` of another path deletes at the call and stays if the verb then fails. An HTTP verb holds it with its other
 writes, inside the same 64 paths. At a [secrets mount](#secrets-mount) the backend value goes first, and a runner without
-`asyncImports` holds the delete until the verb returns.
+`asyncImports` holds the delete until the verb returns. As for a [`DELETE`](#the-cascade), a delete refused
+after the backend step leaves the object in place with its value gone.
 
 After a delete, `get` and `getAt` of the path read nothing, `delete` and `remove` of it are `not-found`, and a write of one
 of its own properties is `conflict`, "the object was deleted earlier in this call", for the rest of the frame. A

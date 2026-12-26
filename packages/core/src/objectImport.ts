@@ -210,6 +210,8 @@ export function objectImport(
   // count by their names).
   let heldBytes = 0;
   let boundBytes = 0;
+  // Paths deleted at the call stay closed for the frame, so they have a budget of `maxBytes` too.
+  let closedBytes = 0;
   const enc = new TextEncoder();
   const entryBytes = (k: string, v: Held) =>
     ENTRY_OVERHEAD +
@@ -550,14 +552,15 @@ export function objectImport(
   };
 
   // Steps 1 to 4, shared by every write and delete: nothing here reaches a store.
-  const caller = (at: string | undefined, conditional: boolean) => {
+  const caller = (at: string | undefined, conditional: boolean, deleting = false) => {
     if (denied) throw refuse("forbidden");
     if (rec.declarations.kind === "function") throw refuse("forbidden-side-effect");
     // An HTTP verb's writes are held until its status is known (H§http-commit); no setAtIf there.
     if (eff.httpVerb) {
       if (conditional) throw refuse("unsupported-consistency");
       // An invalid path, and any path of an unbound verb's own, is no object to write.
-      if (at === undefined) throw refuse("unsupported-feature");
+      // A delete of such a path is forbidden in every frame (Objects draft).
+      if (at === undefined && !deleting) throw refuse("unsupported-feature");
     }
     // A verified delivery of a verb that does not run as its owner is anonymous and may not write here.
     if (refuseAnon(ctx, p)) throw refuse("unauthorized");
@@ -737,7 +740,12 @@ export function objectImport(
   // The conditional delete of the object as decided, never one that could remove a verb. false: it moved since.
   const erase = (key: string, acc: Access | Stored): MaybePromise<boolean> => {
     const mount = ctx.secrets?.isMount(key) === true;
-    return after(mount ? dropMounted(ctx, key, acc) : "dropped", (value) => {
+    // A removed backend value stays counted, whatever the object's own delete then does.
+    const dropped = () => {
+      writes++;
+      if (tree) tree.n++;
+    };
+    return after(mount ? dropMounted(ctx, key, acc, dropped) : "dropped", (value) => {
       if (value === "lost") throw down();
       if (value === "moved") return false;
       // Counted as `put` counts a write.
@@ -765,14 +773,21 @@ export function objectImport(
   };
 
   // Decides and deletes the object at `at`, deciding again after a lost race. `gone` answers a path holding none.
-  const destroy = (at: string, gone: () => void, tries = 0): MaybePromise<void> => {
+  // `claim` runs once the delete is authorized and before anything is removed.
+  const destroy = (
+    at: string,
+    gone: () => void,
+    claim?: () => void,
+    tries = 0,
+  ): MaybePromise<void> => {
     const key = `/${at}`;
     return after(deletable(key), (acc) => {
       if (!acc) return gone();
+      claim?.();
       return after(erase(key, acc), (done) => {
         if (done) return;
         if (tries + 1 >= ATTEMPTS) throw refuse("conflict");
-        return destroy(at, gone, tries + 1);
+        return destroy(at, gone, claim, tries + 1);
       });
     });
   };
@@ -793,7 +808,7 @@ export function objectImport(
 
   // delete and delete-at: the steps of a write up to authority, then the object's `delete` rule.
   const del = (at: string | undefined): MaybePromise<void> => {
-    caller(at, false);
+    caller(at, false, true);
     if (at === undefined) throw refuse("forbidden");
     scoped(at, undefined);
     stop();
@@ -813,7 +828,16 @@ export function objectImport(
         holdDelete(at, !!acc);
       });
     }
-    return after(destroy(at, none), () => {
+    // Reserved before the removal, so calls in flight together cannot pass the budget.
+    let claimed = false;
+    const claim = () => {
+      if (claimed) return;
+      const size = ENTRY_OVERHEAD + enc.encode(at).length;
+      if (closedBytes + size > ctx.maxBytes) throw refuse("object-too-large");
+      closedBytes += size;
+      claimed = true;
+    };
+    return after(destroy(at, none, claim), () => {
       deletes.set(at, { held: false, stored: true });
     });
   };

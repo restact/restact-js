@@ -355,6 +355,8 @@ export function dropMounted(
   ctx: ObjectsCtx,
   path: string,
   acc: Access | Stored,
+  // Called as the backend call starts.
+  started?: () => void,
 ): MaybePromise<"dropped" | "moved" | "lost"> {
   return after(membersAt(ctx, path, acc), (m) => {
     if (m === FAIL) return "lost";
@@ -363,7 +365,12 @@ export function dropMounted(
     if (typeof version !== "string") return "dropped";
     const backend = (ctx.secrets as Secrets).backend;
     return after(
-      guard(() => ctx.dl.gate((o) => backend.delete({ path, version }, o))),
+      guard(() =>
+        ctx.dl.gate((o) => {
+          started?.();
+          return backend.delete({ path, version }, o);
+        }),
+      ),
       (v) => (v === FAIL ? "lost" : "dropped"),
     );
   });

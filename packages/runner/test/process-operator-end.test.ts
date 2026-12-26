@@ -49,6 +49,9 @@ import {
 import { healthyReadings } from "./process-uid-proof-helpers.ts";
 
 const UNGATED = { skip: LINUX, timeout: 30_000 };
+// runEnd does not keep the event loop alive, so a test that awaits it alone needs something that does.
+const hold = setInterval(() => {}, 1_000);
+after(() => clearInterval(hold));
 const SESSION = launcherPath("session.sh");
 const END_BY_ID = launcherPath("end-by-id.sh");
 const END_CLIENT = launcherPath("end-client.sh");

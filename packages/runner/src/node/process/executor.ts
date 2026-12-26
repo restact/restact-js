@@ -201,7 +201,7 @@ export function createProcessFactory(
     let ladder = false; // the end is the preset's, with the group SIGKILL as its fallback
     let exitSeen = false;
     let groupKilled = false;
-    let killSent = false; // a group SIGKILL went out (ours or an attempt's)
+    let fellBack = false; // the group SIGKILL was due (ours, sent or not) or an attempt reported one
     let countedOk = false;
     let endedSettled = false;
     let lostSettled = false;
@@ -274,15 +274,21 @@ export function createProcessFactory(
       });
     };
 
+    // A count from before the group SIGKILL is void: the end may have found nothing to end yet.
+    const onFallback = (at: number): void => {
+      fellBack = true;
+      countedOk = false;
+      armLoss(at);
+    };
+
     const killGroupOnce = (): void => {
       if (groupKilled || sp === undefined) return;
       groupKilled = true;
       // killGroup signals nothing once the child was reaped: the pid may be another process's.
       if (gone()) return;
-      if (sp.killGroup()) {
-        killSent = true;
-        armLoss(clock.now());
-      }
+      // Also where the signal cannot be sent, as under sudo: what lives on may still be creating its child.
+      sp.killGroup();
+      onFallback(clock.now());
     };
 
     const deliverExit = (e: ExecutorExit): void => {
@@ -321,14 +327,11 @@ export function createProcessFactory(
         const fallbackAt = ownOf(raw, "fallbackAt");
         const whyRaw = ownOf(raw, "why");
         // The group SIGKILL an attempt reports happened whether or not the attempt was still wanted.
-        if (typeof fallbackAt === "number" && Number.isFinite(fallbackAt)) {
-          killSent = true;
-          armLoss(fallbackAt);
-        }
+        if (typeof fallbackAt === "number" && Number.isFinite(fallbackAt)) onFallback(fallbackAt);
         if (endedSettled) return;
-        // After a group SIGKILL only an attempt that began after the exit counts: one that began earlier may have exited 0
+        // After the group SIGKILL only an attempt that began after the exit counts: one that began earlier may have exited 0
         // while the group's members were still running. An aborted attempt never counts, whatever it answers late.
-        if (counted && !abort.signal.aborted && (!killSent || startedAfterExit)) {
+        if (counted && !abort.signal.aborted && (!fellBack || startedAfterExit)) {
           countedOk = true;
           maybeEnded();
           return;
@@ -351,7 +354,11 @@ export function createProcessFactory(
         });
         const gap = gapBefore(reruns);
         if (gap === 0) startAttempt();
-        else cancels.rerun = clock.setTimer(gap, startAttempt);
+        else
+          cancels.rerun = clock.setTimer(gap, () => {
+            delete cancels.rerun;
+            startAttempt();
+          });
       };
       let p: Promise<unknown>;
       try {
@@ -529,6 +536,10 @@ export function createProcessFactory(
         if (ladder) {
           armLoss(clock.now());
           maybeEnded();
+          // A cleared count leaves nothing running, so the attempt that can count starts here.
+          if (!countedOk && cancels.attempt === undefined && cancels.rerun === undefined) {
+            startAttempt();
+          }
         } else settleEnded();
       } else askEnd();
     };

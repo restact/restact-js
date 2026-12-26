@@ -2589,3 +2589,26 @@ test("6d.X09 a failed, hung or late endSpawned attempt does not free the slot, w
   });
   assert.equal(ended, false);
 });
+
+test("6d.X10 where the group SIGKILL could not be sent an earlier count is cleared too: ended waits for an attempt begun after the exit", async () => {
+  for (const hook of HOOKS) {
+    const m = manual();
+    const t = await setup({ hook, steps: m.steps });
+    refuseKills(t);
+    await t.becomeReady();
+    t.exec.end();
+    await micro();
+    await t.clk.advance(50);
+    await m.answer(0);
+    await t.clk.advance(950);
+    assert.equal(t.fake.kills.length, 1, hook + ": the kill was tried");
+    await t.clk.advance(500);
+    t.fake.exit(0, null);
+    await micro();
+    assert.equal(t.ended.done, false, hook + ": the earlier count does not free the slot");
+    assert.equal(t.calls.length, 2, hook + ": a new attempt");
+    assert.equal(t.calls[1]?.exitedAtStart, true, hook + ": it began after the exit");
+    await m.answer(1);
+    assert.equal(t.ended.done, true, hook);
+  }
+});

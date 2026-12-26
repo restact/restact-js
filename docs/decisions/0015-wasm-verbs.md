@@ -709,7 +709,7 @@ The pair's verb world declares `delete`, `delete-at`, `remove-bytes`, `remove-by
 is refused `disallowed-import` at deploy, as section 3 step 4.3 says.
 
 Amendment line, 2026-12-26 (#706): the core implements `api-root`, under `request-api-root`
-([ADR 0011](0011-http-verbs.md)). The other six are refused.
+([ADR 0011](0011-http-verbs.md)). The amendment below covers `query` and `query-all`; the other four are refused.
 
 ## Amendment, 2026-12-26 (#689)
 

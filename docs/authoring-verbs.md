@@ -189,7 +189,7 @@ When the host refuses a call, one of two things happens:
   `request.header`, `request.query`, `request.queryAll` and the `response` setters) throw a catchable `Error` that
   carries the refusal's code. See [Telling host errors apart](#telling-host-errors-apart).
 - Functions with no error result (`obj.get`, `obj.getAt`, `obj.path`, `obj.query`, `obj.shape`, `obj.shapeAt`,
-  `request.method` and every `caller` function) end the call when the host refuses them. `try`/`catch` cannot
+  `request.method`, `request.apiRoot` and every `caller` function) end the call when the host refuses them. `try`/`catch` cannot
   stop that.
 
 ### `log`

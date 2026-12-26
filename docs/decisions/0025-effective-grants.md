@@ -228,8 +228,8 @@ Amended 2026-12-26 (#706, ruling of Nathan Byrd). `request.apiRoot()` is the exc
 core without `httpVerbs`, the frame of a script is handed a `request` import that holds `apiRoot` alone, and no
 `response` import. A call of `apiRoot` records the trap: the frame ends `500` `trap` with the detail "this server does
 not offer request.apiRoot()", and the verb's `catch` does not run. The reason is that the merged text of the HTTP Verbs
-draft names `api-root` (H§http-features), and the spec is the authority. `method()`, `header()` and the setters keep the
-answer of row C3, so `method()` still ends the invocation `501` there. A component on such a core is handed neither
+draft names `api-root` (H§http-features), and the spec is the authority. `method()`, `header()`, `query()`,
+`queryAll()` and the setters keep the answer of row C3, so `method()` still ends the invocation `501` there. A component on such a core is handed neither
 import. Discovery and `interfaces` are unchanged: `request` is not listed.
 
 Where `withheld` names a kind whose binding is not `none`, the builder refuses as it does on main: every compose call

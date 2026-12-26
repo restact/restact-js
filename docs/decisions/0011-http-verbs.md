@@ -228,8 +228,8 @@ type HttpState = {
   and throws `invalid-verb-response` with the refusal's detail. A later call replaces an earlier value.
 - A frame of a verb that is not an HTTP verb gets the same imports; calling any of them is the trap of the first
   bullet, with the detail "the verb is not an HTTP verb; deploy it with http=true".
-- While the token is not advertised, `method`, `header` and the setters throw `unsupported-feature`, so no code the
-  token covers is emitted (H§http-features). `request.apiRoot()` is the exception: it ends the call `500` `trap`
+- While the token is not advertised, `method`, `header`, `query`, `queryAll` and the setters throw
+  `unsupported-feature`, so no code the token covers is emitted (H§http-features). `request.apiRoot()` is the exception: it ends the call `500` `trap`
   (Amendment, 2026-12-26, #706).
 - The runner call carries `http: true` for an HTTP verb's frame (mode `0x03`) and nothing otherwise (mode `0x01`).
 

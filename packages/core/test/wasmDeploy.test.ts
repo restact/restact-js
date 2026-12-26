@@ -622,6 +622,20 @@ describe("component deploy: H15, methods restact-js does not implement", () => {
     await refusedAfterOneCompile(r);
   });
 
+  // A function a later pair adds (ADR 0015 section 3 step 4.3).
+  for (const entry of [`${REQUEST}#later`, "rest-act:plugin/response@0.1.0#later"]) {
+    it(`refuses ${entry} 403 naming the entry, with http=true`, async () => {
+      const iface = entry.slice(0, entry.lastIndexOf("#"));
+      const r = wasmRig({
+        wasm: fakeWasm(() => envelope({ imports: [...IMPORTS, iface], functions: [entry] })),
+      });
+      const res = await deployWasm(r, ROUTE, { query: "http=true" });
+      const b = await assertProblem(res, 403, "disallowed-import");
+      assert.equal(b.detail, `module imports forbidden method '${entry}'`);
+      await refusedAfterOneCompile(r);
+    });
+  }
+
   it(`refuses ${REQUEST}#api-root 403 when the interface is not imported`, async () => {
     const r = wasmRig({ wasm: apiRoot(IMPORTS) });
     const res = await deployWasm(r, ROUTE, { query: "http=true" });

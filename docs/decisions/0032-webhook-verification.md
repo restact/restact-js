@@ -56,6 +56,8 @@ attests, so a verb that returns it gets `422` `invalid-input` (ADR 0009). The au
 
 Amended 2026-12-25, for #689: section 5, a signed delivery whose URL carries a query parameter is `400`.
 
+Amended 2026-12-26, for #689: section 4, item 1, a verify-gated verb declares no query parameter.
+
 ## Context
 
 The draft (H l.805-1132): a verb deployed with `verify=<scheme>` and `verify_secret=<reference>` runs only as the
@@ -183,6 +185,10 @@ then do items 2 to 4 read the store.
    anonymous principal. A `verify` value that names no scheme the core implements is `400` naming `verify`
    (H l.993-994).
    Amended 2026-12-24 (#897): a new verb is born owner-only, so a first deployment without `exec=public` is this `400`.
+   Amended 2026-12-26 (#689): also no query parameter declared. `request_query` with a name or `*` on a verb that has or
+   keeps `verify` is `400` naming `request_query`, "the signature covers the body and not the query; use one route per
+   source". It applies to `verify` in the same deployment, to a redeployment that keeps the stored gate, and to a stored
+   record from another host that holds both when a write would keep it. An empty value and `verify=none` are accepted.
 2. The deploy authority of ADR 0027 and the existing owner protections, unchanged.
 3. Owner only (H l.848-852): `403` `forbidden` when the deployment sets `verify` on an existing verb, replaces a
    verify-gated verb keeping `verify` (any deployment interface, `PUT …:verb/code`, a rollback), or sets

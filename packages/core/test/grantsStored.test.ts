@@ -239,6 +239,7 @@ describe("an ORM-shaped httpVerb is read: produces and header names come through
       });
       const want = {
         requestHeaders: ["accept"],
+        requestQuery: [],
         produces: ["text/plain"],
         redirects: "same-origin",
       };
@@ -263,7 +264,7 @@ describe("an ORM-shaped httpVerb is read: produces and header names come through
 
 // An httpVerb whose members throw when read declares nothing: the verb is still an HTTP verb, never an exception.
 describe("an httpVerb whose members throw on read declares nothing (ADR 0025 section 7)", () => {
-  const NOTHING = { requestHeaders: [], produces: [], redirects: "none" };
+  const NOTHING = { requestHeaders: [], requestQuery: [], produces: [], redirects: "none" };
   const hostile: [string, () => object][] = [
     [
       "a throwing produces getter",

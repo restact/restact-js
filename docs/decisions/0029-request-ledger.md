@@ -46,6 +46,9 @@ Amended 2026-12-22, for [#696](https://github.com/restact/restact-js/issues/696)
 refuses `Idempotency-Key` with `400`, with the option on or off, and never reaches the ledger ([ADR 0030](0030-secrets-mount.md),
 amendment of 2026-12-22).
 
+Amended 2026-12-26, for #689: section 2 and the threat model, the fingerprint covers the declared query parameters a
+request carries. See "Amendment, 2026-12-26 (#689)".
+
 Amended 2026-12-24, for #373: section 7, the index that serves the total caps. Tables without it give the same answers,
 only slower, so the schema number does not change.
 
@@ -234,7 +237,8 @@ that inherit one verb are two routes (P l.795-797). With #100's pairwise subject
 provider authenticated, never a form derived for a verb.
 
 The fingerprint is SHA-256 over a length-prefixed framing of the method, the `Content-Type` field value as received
-(empty when absent) and the input bytes.
+(empty when absent) and the input bytes. Amended 2026-12-26, for #689: it also covers the declared query parameters the
+request carries (see the amendment of that date).
 
 ### 3. The order at the entry
 
@@ -358,7 +362,7 @@ non-durable ledger is accepted here: the draft allows eviction, and a restart is
 | many keys                                              | `503` for its own keyed requests; with accounts enough to fill the total: other callers' `503`, or, under a burst, their results not stored, so their retry runs again | the owner caps; the total caps bound each kind's entries and stored bytes; reservations bound an owner's bytes           |
 | a verb's code                                          | what its own outcome stores, once, for the caller who ran it                                                                                                           | the verb never sees the key, the scope or the ledger; only a committed success is stored, with the fields the core built |
 | a verb that writes then fails                          | a second run on a repeat                                                                                                                                               | the claim is released (D7); the verb's own idempotency covers it (#243), as without a key                                |
-| a payload swapped under one key                        | `422`                                                                                                                                                                  | the fingerprint covers the method, the content type and the input                                                        |
+| a payload swapped under one key                        | `422`                                                                                                                                                                  | the fingerprint covers the method, the content type, the input and, since 2026-12-26, the declared query parameters      |
 | an object value                                        | nothing                                                                                                                                                                | no object value reaches the ledger                                                                                       |
 
 Stored results sit in the host's store beside object data and need the same protection; a result is the response the
@@ -493,3 +497,16 @@ The D1 row limit (#369). D1 refuses a row over 2,000,000 bytes, and a done entry
 ## Amendment, 2026-12-23 (#826)
 
 Section 4: a plain action whose answer a site check refuses, or where the check fails or is late, releases its claim, and a replay is not judged ([ADR 0049](0049-site-checks.md) section 13).
+
+## Amendment, 2026-12-26 (#689)
+
+An HTTP verb may declare query parameters ([ADR 0011](0011-http-verbs.md), amendment of the same date), so two requests
+with one key, content type and input can ask for different things. Section 2's fingerprint now also frames the decoded
+name and value of each declared parameter the request carries, in the order sent. One key with a changed value, a changed
+order or an added or removed declared parameter is `422`, as a changed body is. The draft allows it: a server MAY treat
+a repeat whose payload differs as `422` `invalid-input`.
+
+With no declared parameter in the request the fingerprint is byte for byte what it was, so a claim held or a result
+stored across the upgrade still matches. A parameter that `*` drops is not framed: the verb cannot read it, so it cannot
+change the result, and a tracking parameter added on a retry still replays. The ledger's interface and the stores are
+unchanged.

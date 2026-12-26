@@ -189,9 +189,8 @@ new object and could have written that policy itself.
 ### 6. `GET`, listing and `DELETE`
 
 - `GET` serves the metadata through the existing representation. At a mount path the representation never holds
-  `value`, even one stored before the mount was configured, and takes `version`, `connectors` and `verifiers` from the
-  stored member alone, never from a declared property's `inherit` or `default` or from a `shared` value (ADR 0018).
-  The entity tag is computed over what is shown.
+  `value`, even one stored before the mount was configured, and takes `version` from the stored member alone, never
+  from a declared property's `inherit` or `default` (ADR 0018). The entity tag is computed over what is shown.
 - The object listing, MCP `get_object` and `list_objects` go through the same representation.
 - `DELETE` keeps today's authorization and non-reader answers. It then deletes the backend ref of the stored version,
   and only then the metadata (the backend-first order is confirmed, Nathan, 2026-11-29) with the existing

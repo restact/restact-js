@@ -425,7 +425,8 @@ function parseMessage(ctx: McpCtx, bytes: Uint8Array, headers: Headers): Message
       return succeed(id, version, { tools: TOOLS, ...(modern ? FIXED_ANSWER : {}) });
     case "tools/call": {
       if (ctx.scopeField !== null && typeof params.name !== "string") return refuseMessage();
-      const args = params.arguments ?? {};
+      // The default is for an absent member only: MCP makes `arguments` optional, and a null is not an object.
+      const { arguments: args = {} } = params;
       const { name } = params;
       if (
         typeof name !== "string" ||

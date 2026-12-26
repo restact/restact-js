@@ -15,7 +15,7 @@ type Deploy = {
   kind?: string; // "action" unless named
   query?: string; // further parameters, already encoded
   src?: string | Uint8Array; // bytes for a component
-  ct?: string;
+  ct?: string | null; // null sends none
   headers?: Record<string, string>;
 };
 
@@ -25,7 +25,8 @@ export function deploy(r: Rig, route: string, o: Deploy = {}): Promise<Response>
   return r.call("POST", `/modules?${q}`, {
     ...(o.as === undefined ? {} : { as: o.as }),
     body: o.src ?? SRC,
-    headers: { "content-type": o.ct ?? JS, ...o.headers },
+    noType: o.ct === null,
+    headers: { ...(o.ct === null ? {} : { "content-type": o.ct ?? JS }), ...o.headers },
   });
 }
 
@@ -34,7 +35,8 @@ export function putCode(r: Rig, path: string, o: Deploy = {}): Promise<Response>
   return r.call("PUT", `${path}/code`, {
     ...(o.as === undefined ? {} : { as: o.as }),
     body: o.src ?? SRC,
-    headers: { "content-type": o.ct ?? JS },
+    noType: o.ct === null,
+    headers: o.ct === null ? {} : { "content-type": o.ct ?? JS },
   });
 }
 export function putPolicy(

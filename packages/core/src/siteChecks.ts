@@ -7,8 +7,8 @@ import { parseJson } from "./json.ts";
 import { frozenCopy, plain } from "./native.ts";
 import { decide, essence, unavailable } from "./objects.ts";
 import { concreteRoute, logSafe, routeKey, splitObjectPath } from "./path.ts";
-import { admits } from "./policy.ts";
 import { problem } from "./problem.ts";
+import { admitsAll } from "./props.ts";
 import type { Settled } from "./settle.ts";
 import {
   CALLER_FULL,
@@ -283,7 +283,7 @@ async function readMember(
       return resultRefused();
     }
     const g = ctx.props.at(path).get(member);
-    if (g && (g.scope === "shared" || !admits(g.read, p, o.owner))) return resultRefused();
+    if (g && (g.scope === "shared" || !admitsAll(g.read, p, o.owner))) return resultRefused();
     // The hook gets its own copy.
     return { value: JSON.parse(JSON.stringify(o.members[member])) };
   } catch {

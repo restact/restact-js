@@ -62,6 +62,7 @@ export type CallInit = {
   as?: Who | Spec;
   body?: unknown; // string is sent as is, anything else as JSON
   headers?: Record<string, string>;
+  noType?: boolean; // sends the body with no Content-Type
   // A deploy by an authenticated caller gets its anchor object created first; this skips that.
   noAnchor?: boolean;
 };
@@ -286,8 +287,10 @@ export function rig(
         : typeof init.body === "string" || init.body instanceof Uint8Array
           ? (init.body as BodyInit)
           : JSON.stringify(init.body);
-    if (body !== undefined) headers["content-type"] ??= "application/json";
-    const req = new Request(`http://localhost${target}`, { method, headers, body });
+    if (body !== undefined && !init.noType) headers["content-type"] ??= "application/json";
+    // A string body would bring its own type.
+    const sent = init.noType && typeof body === "string" ? new TextEncoder().encode(body) : body;
+    const req = new Request(`http://localhost${target}`, { method, headers, body: sent });
     return core.fetch(req, {}, target);
   }
   // `inner` is the store without the spy, so seeding and reading back leave `spy.calls` alone.

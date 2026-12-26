@@ -820,6 +820,8 @@ What is counted:
 - A verb's `set`, `setAt`, `setAtIf`, `remove` and `removeAt` are charged the same way, the caller owning what it
   creates. A verb sees a refused one as the code `quota`; one it does not catch reaches the caller as the `429`. Writes a
   verb holds until it returns are checked at the commit, one at a time, so a refusal stops the commit as any other does.
+  One to an object the caller may neither read nor write is checked at the call, counted with the writes the run
+  already holds, in the order they commit.
 - A deploy that creates a verb adds one verb and the length of its code, and a redeploy adds the difference. The built
   artifact is not counted: its size follows the component's.
 - The core's own `/@shared` records are not counted.
@@ -1148,7 +1150,7 @@ Use each parameter at most once. An unknown or repeated parameter gets `400`. Ch
 | `kind`                                                                   | Required. `function` for GET or `action` for POST.                                 |
 | `exec`                                                                   | `public` or `owner`, who may invoke the verb. A new verb starts as `owner`.        |
 | `produces`                                                               | One response media type. Use a legal header value (ASCII 0x20–0x7E and tab).       |
-| `lang`                                                                   | Optional source media type. It must agree with `Content-Type`.                     |
+| `lang`                                                                   | Source media type. Must agree with `Content-Type`; required when that is absent.   |
 | `description`                                                            | Up to 4096 characters for callers and agents.                                      |
 | `input_schema`, `output_schema`                                          | [JSON Schema declarations](#verb-schemas) for clients.                             |
 | `wall_ms`                                                                | Positive integer milliseconds. The server caps it at 30,000.                       |
@@ -1250,7 +1252,7 @@ the runner reports that overflow as a syntax error, and `@restact/runner` maps i
 
 #### WebAssembly limits and validation
 
-`Content-Type: application/wasm` requires a runner with `wasmVerbs` and an `artifacts`
+A component (`application/wasm`) requires a runner with `wasmVerbs` and an `artifacts`
 store. Without both, deployment gets `501`. The body limit is the smaller of
 `maxObjectBytes` and the driver’s `maxComponentBytes`. The core checks the component
 and its imports before storing anything. It caps stored fuel at 1e11 and memory at
@@ -2073,11 +2075,17 @@ literal segments and `{id}`, no leading `/`) and a `name`, and may have `scope` 
 `shared`), `final`, `inherit`, `default`, `type` and `acl` with `read` and `write` lists of the object-policy
 matchers. `createCore` throws a `TypeError` naming the entry for a member outside that list, so a misspelt `acl`
 cannot leave a property public. It also throws for a `default` without `inherit`, `inherit` on a `shared`
-declaration, an `acl` that uses `readers:` or `prop:`, and two entries with one `pattern` and `name`. `type` is
-advisory and not checked.
+declaration, an `acl` that uses `readers:` or `prop:`, two entries with one `pattern` and `name`, and a `shared`
+entry that overlaps another entry of its name. `type` is advisory and not checked.
 
-For a name on a path, the declaration that governs is the most specific one at the nearest level that has any,
-found as verb resolution finds a verb. A name with no declaration keeps the object's policy alone.
+For a name on a path, the nearest level that declares it governs: the path itself, then each ancestor in turn. Every
+entry that matches at that level applies. A read or write must be admitted by the `acl` of each, and the property is
+`final` if any of them says so. `inherit` and `default` come from the most specific one, chosen as verb resolution
+chooses a verb. So with `notes/{id}` and `notes/1` both declaring `color`, the first one's `acl` still holds on
+`notes/1`. Two entries overlap when they declare one name, have the same number of segments and can match one path;
+`createCore` prints a warning that names each such pair. An entry without an `acl` counts with its defaults, so a
+`notes/{id}` that only sets `final` also limits writes on `notes/1` to the owner. A name with no declaration keeps the
+object's policy alone.
 
 - An omitted `acl.read` is public and an omitted `acl.write` is `owner`, for every scope. A property `acl` narrows the
   object's policy and never widens it: a caller needs both. `owner` matches the object's `$owner`, or the caller at a
@@ -2260,8 +2268,9 @@ While `secrets` is set, the name `seal` belongs to the server at every path, mou
 - A caller who may not read an existing object gets the free path's answer: the birth refusal (`400`), then the size
   cap (`413`), the ancestor-creation guard (`409`) where it is on, and the owner quota (`429`) over the members a create
   would write, `version` included for a `seal`, and only then `404`. The quota check comes before the backend `put`.
-- `GET`, MCP `get_object` and a verb's `get` and `shape` serve metadata only, and `version` comes from the stored
-  member, never from a declared `default` or `inherit`.
+- `GET`, MCP `get_object` and a verb's `get`, `query` and `shape` serve metadata only. `version`, `connectors` and
+  `verifiers` come from the stored member, never from an inherited value, a declared `default` or a `shared` value, so a
+  read shows only the lists the server uses. Outside a mount path the names are ordinary.
 - `DELETE` keeps today's authorization, deletes the stored version's value from the backend, and then the object. A
   backend failure is `503` with the object left in place; a retry completes, since deleting an absent ref succeeds.
 - A verb cannot write `value` or `version` here: `set`, `setAt`, `setAtIf`, `remove` and `removeAt` are

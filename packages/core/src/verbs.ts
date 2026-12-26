@@ -1532,7 +1532,9 @@ async function modules(
   const decl: Record<string, Json> = { kind };
   const caps: Record<string, Json> = {};
   let memTooSmall = false;
-  const wasm = ctx.wasm !== undefined && essence(req.headers.get("content-type") ?? "") === WASM;
+  // An absent Content-Type disagrees with nothing, so `lang` alone names the language.
+  const sourceType = req.headers.get("content-type") ?? q.get("lang");
+  const wasm = ctx.wasm !== undefined && essence(sourceType ?? "") === WASM;
   for (const k of ["wall_ms", "mem_mb"] as const) {
     const v = q.get(k);
     if (v === null) continue;
@@ -1640,7 +1642,7 @@ async function modules(
     }
     edges.set(routeKey(r), r);
   }
-  const lang = languageOf(ctx, req.headers.get("content-type"));
+  const lang = languageOf(ctx, sourceType);
   if (typeof lang !== "string") return lang;
   const asked = q.get("lang");
   if (

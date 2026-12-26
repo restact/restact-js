@@ -15,13 +15,17 @@ import {
 import {
   ATTEMPTS,
   after,
+  anchoredVerbs,
   CLAIM_DETAIL,
   decide,
+  deleteRight,
+  dropMounted,
   FAIL,
   foreignCheck,
   guard,
   isThenable,
   membersAt,
+  nativeAnchored,
   type ObjectsCtx,
   objectsOver,
   readAccess,
@@ -36,6 +40,7 @@ import { type Dim, quotaBody, quotaProblem } from "./quota.ts";
 import { OWNER_ONLY, SEAL } from "./secrets.ts";
 import type { Settled } from "./settle.ts";
 import type {
+  Access,
   Json,
   MaybePromise,
   ObjectStore,
@@ -124,10 +129,12 @@ const SAY = {
   quota: [429, "the owner's quota is full"],
   "property-final": [409, "a final property is already set"],
   "ancestor-claim": [409, CLAIM_DETAIL],
+  "object-binding": [409, "the object has verbs and cannot be deleted"],
   unavailable: [503, "the object store is unavailable"],
   timeout: [504, "the invocation ran out of time"],
 } as const;
 type Code = keyof typeof SAY;
+const DELETED = "the object was deleted earlier in this call";
 
 // The `object` import of one frame (ADR 0013), and the commit of its shared records and held writes. One
 // implementation: it awaits only a promise, so a `sync` store gives a synchronous import. A refusal is recorded like
@@ -176,6 +183,7 @@ export function objectImport(
     ended ??= { code, message: detail ?? SAY[code][1] };
     buffer.clear();
     held.clear();
+    for (const [at, d] of deletes) if (d.held) deletes.delete(at);
     heldBytes = 0;
     boundBytes = 0;
     sbuf.clear();
@@ -194,6 +202,9 @@ export function objectImport(
   // An HTTP frame's writes to other paths wait the same way, one buffer per path, in call order (H§http-commit).
   const held = new Map<string, Map<string, Held>>();
   const NONE: ReadonlyMap<string, Held> = new Map();
+  // The paths this frame deleted, at the call or `held` for the commit; `stored` where an object was decided on, not
+  // only buffered sets. A held path keeps its place in the other paths' map, for the commit order and their bound.
+  const deletes = new Map<string, { held: boolean; stored: boolean }>();
   // What a frame may hold: the names and values of every held write to other paths, and of the bound path's, each
   // within `maxBytes`, and at most MAX_HELD_PATHS other paths, so a verb cannot pile data in the host's heap (removals
   // count by their names).
@@ -248,7 +259,8 @@ export function objectImport(
     return { d, seen };
   };
   const read = (at: string | undefined, name: unknown) => {
-    if (denied || at === undefined || !readable(name)) return undefined;
+    // A deleted object reads as a path holding none, shared names included.
+    if (denied || at === undefined || !readable(name) || deletes.has(at)) return undefined;
     const key = `/${at}`;
     return after(
       guard(() => ctx.dl.gate((o) => ctx.store.getObject(key, o))),
@@ -537,8 +549,8 @@ export function objectImport(
     return { parsed: parsed === null ? undefined : parsed, long };
   };
 
-  // Steps 1 to 5, shared by every write: nothing here reaches a store.
-  const gate = (at: string | undefined, name: unknown, conditional = false) => {
+  // Steps 1 to 4, shared by every write and delete: nothing here reaches a store.
+  const caller = (at: string | undefined, conditional: boolean) => {
     if (denied) throw refuse("forbidden");
     if (rec.declarations.kind === "function") throw refuse("forbidden-side-effect");
     // An HTTP verb's writes are held until its status is known (H§http-commit); no setAtIf there.
@@ -549,6 +561,11 @@ export function objectImport(
     }
     // A verified delivery of a verb that does not run as its owner is anonymous and may not write here.
     if (refuseAnon(ctx, p)) throw refuse("unauthorized");
+  };
+
+  // Steps 1 to 5 of a write.
+  const gate = (at: string | undefined, name: unknown, conditional = false) => {
+    caller(at, conditional);
     if (at === undefined || !readable(name)) throw refuse("forbidden");
     // Decided from the path and the configuration alone, so it is the same whether or not an object exists.
     if (ctx.secrets?.isMount(`/${at}`) && (name === "value" || name === "version")) {
@@ -613,6 +630,11 @@ export function objectImport(
     const { at, name } = gate(at0, name0, cond !== undefined);
     const g = sharedAt(at, name, !!cond);
     scoped(at, g);
+    // A deleted path takes no more of its own writes; a shared name is not the object's own.
+    if (!g && deletes.has(at)) {
+      stop();
+      throw refuse("conflict", DELETED);
+    }
     // A UTF-16 length never exceeds the UTF-8 byte count, so text this long cannot fit: answer object-too-large at
     // step 13, after authority.
     const { parsed, long } = parse(value);
@@ -641,6 +663,10 @@ export function objectImport(
     const g = sharedAt(at, name, false);
     scoped(at, g);
     if (g) return sharedWrite(g, name, REMOVED, false);
+    if (deletes.has(at)) {
+      stop();
+      throw refuse("not-found");
+    }
     return go(at, new Map([[name, REMOVED]]), {
       hold: at === bound || eff.httpVerb !== undefined,
       remove: true,
@@ -689,6 +715,113 @@ export function objectImport(
         });
   };
 
+  // The DELETE decision on a fresh read: the object's delete rule, then under strict binding its anchored verbs.
+  // none: nothing is stored there.
+  const deletable = (key: string): MaybePromise<Access | Stored | undefined> =>
+    after(readAccess(ctx, key), (acc) => {
+      if (acc === FAIL) throw down();
+      if (!acc) return undefined;
+      const right = deleteRight(acc, p);
+      if (!right) throw down();
+      // A non-reader gets the answer a free path gives.
+      if (!right.canDelete) throw refuse(right.canRead ? "forbidden" : "not-found");
+      if (ctx.binding.mode !== "strict") return acc;
+      if (nativeAnchored(ctx, key)) throw refuse("object-binding");
+      return after(anchoredVerbs(ctx, key, true), (heads) => {
+        if (!heads) throw down();
+        if (heads.length > 0) throw refuse("object-binding");
+        return acc;
+      });
+    });
+
+  // The conditional delete of the object as decided, never one that could remove a verb. false: it moved since.
+  const erase = (key: string, acc: Access | Stored): MaybePromise<boolean> => {
+    const mount = ctx.secrets?.isMount(key) === true;
+    return after(mount ? dropMounted(ctx, key, acc) : "dropped", (value) => {
+      if (value === "lost") throw down();
+      if (value === "moved") return false;
+      // Counted as `put` counts a write.
+      const send = (signal: Parameters<NonNullable<ObjectStore["deleteObject"]>>[2]) => {
+        writes++;
+        if (tree) tree.n++;
+        const uncount = (v: boolean) => {
+          if (!v) {
+            writes--;
+            if (tree) tree.n--;
+          }
+          return v;
+        };
+        const r = ctx.store.deleteObject?.(key, acc.version, signal);
+        return r === undefined ? uncount(false) : after(r, uncount);
+      };
+      return after(
+        guard(() => ctx.dl.gate(send)),
+        (v) => {
+          if (v === FAIL) throw down();
+          return v;
+        },
+      );
+    });
+  };
+
+  // Decides and deletes the object at `at`, deciding again after a lost race. `gone` answers a path holding none.
+  const destroy = (at: string, gone: () => void, tries = 0): MaybePromise<void> => {
+    const key = `/${at}`;
+    return after(deletable(key), (acc) => {
+      if (!acc) return gone();
+      return after(erase(key, acc), (done) => {
+        if (done) return;
+        if (tries + 1 >= ATTEMPTS) throw refuse("conflict");
+        return destroy(at, gone, tries + 1);
+      });
+    });
+  };
+
+  // Holds a decided delete for the commit, dropping what the frame had buffered for the object.
+  const holdDelete = (at: string, stored: boolean) => {
+    if (at === bound) {
+      buffer.clear();
+      boundBytes = 0;
+    } else {
+      const sets = held.get(at);
+      if (!sets && held.size >= MAX_HELD_PATHS) throw refuse("object-too-large");
+      for (const [k, v] of sets ?? []) heldBytes -= entryBytes(k, v);
+      held.set(at, new Map());
+    }
+    deletes.set(at, { held: true, stored });
+  };
+
+  // delete and delete-at: the steps of a write up to authority, then the object's `delete` rule.
+  const del = (at: string | undefined): MaybePromise<void> => {
+    caller(at, false);
+    if (at === undefined) throw refuse("forbidden");
+    scoped(at, undefined);
+    stop();
+    if (deletes.has(at)) throw refuse("not-found");
+    // The backend of a mount is asynchronous, so a runner without asyncImports cannot wait for it in the call.
+    const hold =
+      at === bound ||
+      eff.httpVerb !== undefined ||
+      (ctx.secrets?.isMount(`/${at}`) === true && ctx.runner.asyncImports !== true);
+    // A buffered set makes a free path hold an object, which the delete only drops.
+    const none = () => {
+      if (!hasSets(bufOf(at))) throw refuse("not-found");
+    };
+    if (hold) {
+      return after(deletable(`/${at}`), (acc) => {
+        if (!acc) none();
+        holdDelete(at, !!acc);
+      });
+    }
+    return after(destroy(at, none), () => {
+      deletes.set(at, { held: false, stored: true });
+    });
+  };
+
+  // A held delete, decided again. An object already gone leaves nothing to remove.
+  const commitDelete = (at: string) =>
+    deletes.get(at)?.stored ? destroy(at, () => {}) : undefined;
+
   // The shared records at their first-seen versions, then the bound path's buffer and the other held paths, each decided
   // again on a fresh read; a refusal is the frame's answer.
   const commit = async (): Promise<Response | undefined> => {
@@ -706,13 +839,15 @@ export function objectImport(
         if (v === FAIL) throw down();
         if (v === false) throw refuse("conflict");
       }
-      if (buffer.size > 0) await go(bound, new Map(), {});
+      if (deletes.get(bound)?.held) await commitDelete(bound);
+      else if (buffer.size > 0) await go(bound, new Map(), {});
       // The other paths, each decided again on a fresh read, in the order the verb first wrote them. One that is
       // refused leaves the earlier commits in the store: no write spans two objects.
       // Past the frame's deadline the rest is not attempted.
       for (const at of held.keys()) {
         if (performance.now() >= until()) throw refuse("timeout");
-        await go(at, new Map(), {});
+        if (deletes.has(at)) await commitDelete(at);
+        else await go(at, new Map(), {});
       }
     } catch (e) {
       const code = (e as { code?: unknown }).code;
@@ -844,9 +979,9 @@ export function objectImport(
     );
   };
 
-  // Under `full` the functions of ADR 0013, 0014 and 0031 act. Under `read` all twenty-one of the interface are
-  // supplied, so no call reaches the runner's stand-in: reads answer as under `full`, every other function answers
-  // the same for every argument and reaches no store (ADR 0025 section 3). Under `none` nothing is supplied.
+  // Under `full` the functions of ADR 0013, 0014 and 0031 and the two deletes act. Under `read` all twenty-one of the
+  // interface are supplied, so no call reaches the runner's stand-in: reads answer as under `full`, every other function
+  // answers the same for every argument and reaches no store (ADR 0025 section 3). Under `none` nothing is supplied.
   const reads = {
     path,
     get: (name: unknown) => read(path(), name),
@@ -929,6 +1064,8 @@ export function objectImport(
             write(pathOf(at, ctx.maxPathBytes), name, value, { expected }),
           remove: (name: unknown) => unset(path(), name),
           removeAt: (at: unknown, name: unknown) => unset(pathOf(at, ctx.maxPathBytes), name),
+          delete: () => del(path()),
+          deleteAt: (at: unknown) => del(pathOf(at, ctx.maxPathBytes)),
           shape: () => shapeOf(path()),
           shapeAt: (at: unknown) => shapeOf(denied ? undefined : pathOf(at, ctx.maxPathBytes)),
           // Supplied only while identity is configured; otherwise the runner's stand-in answers unsupported-feature.
@@ -984,6 +1121,7 @@ export function objectImport(
     mayHaveLanded: () => writes > 0,
     lostAnswer,
     stop,
-    pending: () => buffer.size > 0 || held.size > 0 || sbuf.size > 0,
+    pending: () =>
+      buffer.size > 0 || held.size > 0 || sbuf.size > 0 || deletes.get(bound)?.held === true,
   };
 }

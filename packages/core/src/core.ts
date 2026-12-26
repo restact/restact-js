@@ -599,7 +599,9 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       : []),
     ...(grants.object === "none" ? [] : ["object-data-read", "object-self-path"]),
     ...(grants.query ? ["verb-object-query"] : []),
-    ...(grants.object === "full" ? ["object-data-access", "object-cas", "object-remove"] : []),
+    ...(grants.object === "full"
+      ? ["object-data-access", "object-cas", "object-remove", "object-delete"]
+      : []),
     ...(verbsWritable
       ? [
           "code-management",

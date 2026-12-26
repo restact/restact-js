@@ -1254,6 +1254,8 @@ const IMPLEMENTED = new Map<string, ReadonlySet<string>>([
       "set-subject-at",
       "remove",
       "remove-at",
+      "delete",
+      "delete-at",
       "shape",
       "shape-at",
     ]),

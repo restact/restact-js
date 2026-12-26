@@ -270,21 +270,23 @@ export function foreignCheck(
 const claimed = () => problem(409, "ancestor-claim", {}, { detail: CLAIM_DETAIL });
 
 // Every verb anchored at `path`, all pages, each checked like a candidates answer. undefined: a read failed or an
-// entry is malformed (503). A store that pages without end is cut off rather than followed.
+// entry is malformed (503). A store that pages without end is cut off rather than followed. With `first` it stops at
+// the first page holding a verb. A sync store gives a synchronous answer.
 const MAX_ANCHORED_PAGES = 10_000;
-async function anchoredVerbs(ctx: ObjectsCtx, path: string): Promise<VerbHeader[] | undefined> {
+export function anchoredVerbs(
+  ctx: ObjectsCtx,
+  path: string,
+  first = false,
+): MaybePromise<VerbHeader[] | undefined> {
   const { verbs } = ctx.binding;
   const out: VerbHeader[] = [];
   const seen = new Set<string>();
   let cursor: string | undefined;
-  for (let n = 0; n < MAX_ANCHORED_PAGES; n++) {
-    const at = cursor;
-    const page = await guard(() =>
-      ctx.dl.gate((o) =>
-        (verbs.anchored as NonNullable<typeof verbs.anchored>)(anchoredForm(path), at, o),
-      ),
-    );
-    if (page === FAIL) return undefined;
+  let pages = 0;
+  // The listing's answer once `page` ends it, else undefined and `cursor` names the next one.
+  const take = (page: unknown): { heads: VerbHeader[] | undefined } | undefined => {
+    const failed = { heads: undefined };
+    if (page === FAIL) return failed;
     try {
       const items = (page as { items?: unknown } | null)?.items;
       const next = (page as { next?: unknown }).next;
@@ -296,18 +298,75 @@ async function anchoredVerbs(ctx: ObjectsCtx, path: string): Promise<VerbHeader[
           typeof h.version !== "string" ||
           !parseVerbStored(h.policy)
         )
-          return undefined;
+          return failed;
       }
       out.push(...heads);
-      if (next === undefined) return out;
-      if (typeof next !== "string" || seen.has(next)) return undefined;
+      if (next === undefined || (first && out.length > 0)) return { heads: out };
+      if (typeof next !== "string" || seen.has(next)) return failed;
       seen.add(next);
       cursor = next;
-    } catch {
       return undefined;
+    } catch {
+      return failed;
     }
-  }
-  return undefined;
+  };
+  // A loop, not recursion, so many synchronous pages do not grow the stack.
+  const walk = (): MaybePromise<VerbHeader[] | undefined> => {
+    while (pages++ < MAX_ANCHORED_PAGES) {
+      const at = cursor;
+      const page = guard(() =>
+        ctx.dl.gate((o) =>
+          (verbs.anchored as NonNullable<typeof verbs.anchored>)(anchoredForm(path), at, o),
+        ),
+      );
+      if (isThenable(page)) {
+        return page.then((v) => {
+          const end = take(v);
+          return end ? end.heads : walk();
+        }) as Promise<VerbHeader[] | undefined>;
+      }
+      const end = take(page);
+      if (end) return end.heads;
+    }
+    return undefined;
+  };
+  return walk();
+}
+
+// No caller may delete a native verb, so one anchored at `path` keeps its object.
+export const nativeAnchored = (ctx: ObjectsCtx, path: string): boolean =>
+  ctx.native?.all().some((h) => anchorOf(h.pattern) === path) ?? false;
+
+// The DELETE decision on the object as read, shared by DELETE and the `object` import. undefined is an unparseable
+// stored policy: fail closed. No access read is a free path, where nothing is admitted and nothing is readable.
+export function deleteRight(acc: Pick<Access, "owner" | "policy"> | undefined, p: Principal) {
+  const rules = acc ? parseStored(acc.policy) : DEFAULT_RULES;
+  if (!rules) return undefined;
+  return {
+    rules,
+    canRead: !!acc && admits(rules.read, p, acc.owner),
+    canDelete: !!acc && admits(rules.delete, p, acc.owner),
+  };
+}
+
+// A mounted reference's backend value goes before its object (ADR 0030 section 6); deleting an absent ref succeeds,
+// so a retry finishes. "moved": the object changed since the access read.
+export function dropMounted(
+  ctx: ObjectsCtx,
+  path: string,
+  acc: Access | Stored,
+): MaybePromise<"dropped" | "moved" | "lost"> {
+  return after(membersAt(ctx, path, acc), (m) => {
+    if (m === FAIL) return "lost";
+    if (m === null) return "moved";
+    const { version } = m;
+    if (typeof version !== "string") return "dropped";
+    const backend = (ctx.secrets as Secrets).backend;
+    return after(
+      guard(() => ctx.dl.gate((o) => backend.delete({ path, version }, o))),
+      (v) => (v === FAIL ? "lost" : "dropped"),
+    );
+  });
 }
 
 export const notFound = (ctx: ObjectsCtx, detail?: string) =>
@@ -949,19 +1008,18 @@ async function del(
 ): Promise<Response | null> {
   const acc = await readAccess(ctx, path);
   if (acc === FAIL) return unavailable(ctx.dl);
-  const rules = acc ? parseStored(acc.policy) : DEFAULT_RULES;
-  if (!rules) return unavailable(ctx.dl);
+  const right = deleteRight(acc, p);
+  if (!right) return unavailable(ctx.dl);
   // An absent path, or one the caller may neither read nor delete, is 404 whatever preconditions it carries.
-  const canRead = !!acc && admits(rules.read, p, acc.owner);
+  const { rules, canRead } = right;
   if (!acc) return notFound(ctx);
-  if (!admits(rules.delete, p, acc.owner))
-    return canRead ? problem(403, "forbidden") : notFound(ctx);
+  if (!right.canDelete) return canRead ? problem(403, "forbidden") : notFound(ctx);
   // Under strict binding the verbs anchored here go with the object (ADR 0027 section 7), so none is left for a
   // later creator of the path to inherit. The caller must own each, as `DELETE …:verb/code` requires.
   let listed: VerbHeader[] = [];
   if (ctx.binding.mode === "strict") {
-    // No caller may delete a native verb, so one anchored here refuses the cascade as an unowned verb does.
-    const nativeHere = ctx.native?.all().some((h) => anchorOf(h.pattern) === path) ?? false;
+    // A native verb anchored here refuses the cascade as an unowned verb does.
+    const nativeHere = nativeAnchored(ctx, path);
     const heads = nativeHere ? [] : await anchoredVerbs(ctx, path);
     if (!heads) return unavailable(ctx.dl);
     // Removing a verb on an existing object needs write authority on it, besides owning the verb.
@@ -1019,20 +1077,11 @@ async function del(
     if (gone === FAIL) return unavailable(ctx.dl);
     if (gone !== true) return null;
   }
-  // A mounted reference's value goes first: a backend failure is 503 with nothing removed, and a retry finishes
-  // because deleting an absent ref succeeds.
+  // A mounted reference's value goes first: a backend failure is 503 with nothing removed.
   if (ctx.secrets?.isMount(path)) {
-    const m = await membersAt(ctx, path, acc);
-    if (m === FAIL) return unavailable(ctx.dl);
-    if (m === null) return null;
-    const version = m.version;
-    if (typeof version === "string") {
-      try {
-        await ctx.dl.gate((o) => (ctx.secrets as Secrets).backend.delete({ path, version }, o));
-      } catch {
-        return unavailable(ctx.dl);
-      }
-    }
+    const gone = await dropMounted(ctx, path, acc);
+    if (gone === "lost") return unavailable(ctx.dl);
+    if (gone === "moved") return null;
   }
   let done: boolean;
   try {

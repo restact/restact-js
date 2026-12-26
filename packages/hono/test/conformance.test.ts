@@ -442,7 +442,7 @@ describe("the second pass: HTTP Verbs, MCP, webhook and secrets checks (ADR 0008
 
   test("the second pass lists nothing, with its own counts", () => {
     assert.deepEqual(HTTPV_EXPECTED, []);
-    assert.equal(HTTPV_PASSES, 41);
+    assert.equal(HTTPV_PASSES, 54);
     assert.equal(HTTPV_SKIPS, 11);
     assert.deepEqual(judgeHttp(pinnedHttp), []);
     assert.deepEqual(HTTPV_ONLY, [

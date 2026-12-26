@@ -798,7 +798,7 @@ describe("component deploy: the host's grants at upload (ADR 0025 section 6)", (
       await refusedAfterOneCompile(r);
     });
 
-    // The eighteen functions of the interface outside the tier, in the WIT's order (Objects draft l.718-752), written out
+    // The eighteen functions of the interface outside the tier, in the order of the Objects draft's WIT block, written out
     // here and not read from the code under test.
     const OUTSIDE_TIER = [
       "set",

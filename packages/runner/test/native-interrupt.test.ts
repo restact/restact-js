@@ -14,7 +14,7 @@ const source = () => {
   const gen = ensureGen();
   return { bytes: async (n: string) => new Uint8Array(readFileSync(join(gen, n))) };
 };
-const LOW = 2000; // ticks; about 0.4 to 9 s for every case below, concatenation slowest
+const LOW = 2000; // ticks; every case below ends within seconds, concatenation slowest
 const READS = 60_000; // far past the 4,008 reads that LOW ticks make
 // CPU time after which the next clock read ends the deadline, for a builtin the cap does not charge: it reads the clock
 // too slowly to reach READS. The slowest case spends about 5 s, and 15 s when memory is contended.

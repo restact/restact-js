@@ -434,11 +434,8 @@ Where the draft is silent and restactd's check is stricter (`OPT/HOOKNAME-01`, `
 
 Revisit when, besides the list above:
 
-- restact/restactd#485 ships a release: the pinned tag, asset and sha256 move from the nightly to it. #59 moved the
-  job to the nightly asset on 2026-11-12.
 - The harness parses `--format json`, which the pinned binary prints, instead of the table.
 - The harness sets a `maxTicks` (#17): `CORE/LIM-02` then leaves the WARN list.
-- The pinned nightly is deleted 90 days after its release: bump it before then.
 - This repository becomes public while restactd is private: the `restact-conformance` artifact is restactd's private
   nightly binary and fixtures, readable for one day by anyone who can read this repository's Actions runs. #59 did not
   end that hand-off; it stops when this repository stays private or the asset is public.
@@ -675,10 +672,10 @@ for features the core does not advertise and for Python, and `CORE/CORS-01` skip
 (`RESTACT_CONFORMANCE_CORS_ORIGIN`).
 
 The second pass also selects `OPT/PRES-`, `OPT/SECRETS-`, `OPT/FAILDETAIL-TRAP`, the ten `OPT/JSG-` checks of the HTTP
-Verbs draft, and `OPT/DELETE-REFUSE-CASCADE` and `AUTHZ/CASCADE-REFUSE-PARITY`, which the Objects draft holds and
+Verbs draft (and `OPT/JSG-JOBS-HANDLED`, which shares a prefix with one of them), and `OPT/DELETE-REFUSE-CASCADE` and `AUTHZ/CASCADE-REFUSE-PARITY`, which the Objects draft holds and
 `--profile core` leaves out. It gets the mount's path in
 `RESTACT_CONFORMANCE_SECRETS_PATH` and the fixture `http_probe_query.wasm` in `RESTACT_FIX_HTTP_QUERY`, and requires
-`secrets-management`. It is 41 PASS, 0 FAIL, 0 WARN and 11 SKIP. The MCP checks call the six tools, the webhook checks
+`secrets-management`. It is 54 PASS, 0 FAIL, 0 WARN and 11 SKIP. The MCP checks call the six tools, the webhook checks
 write their keys through `seal`, and `OPT/HTTPV-LOCATION` leaves the relative reference to `OPT/HTTPV-LOCATION-RELATIVE`,
 so its list is empty. The third pass also runs `OPT/ACCESSOR-QUERY-01`, which its prefix selects, and
 `OPT/PRES-VIEW-01`, whose verb `get` this core deploys only with accessors on; it is 14 PASS and 0 SKIP. No entry under

@@ -74,7 +74,8 @@ export const HTTPV_ONLY: string[] = [
   "OPT/WEBHOOK-",
   // Needs a verb that can trap after it wrote, which the check deploys with http=true.
   "OPT/FAILDETAIL-TRAP",
-  // The guest-contract checks of the HTTP Verbs draft; the first pass runs those of the core draft.
+  // The guest-contract checks of the HTTP Verbs draft; the first pass runs those of the core draft. JOBS-HANDLE also
+  // takes the core draft's JOBS-HANDLED.
   "OPT/JSG-ASYNC-HANDLE",
   "OPT/JSG-HANDLE-",
   "OPT/JSG-HTTP-",
@@ -90,7 +91,7 @@ export const HTTPV_ONLY: string[] = [
 export const HTTPV_EXPECTED: Expected[] = [];
 
 // PASS lines of the second pass.
-export const HTTPV_PASSES = 41;
+export const HTTPV_PASSES = 54;
 
 // SKIP lines of the second pass: OPT/HTTPV-ABSENT, which only runs against a server without `verb-http-handler`;
 // OPT/HTTPV-API-ROOT and the six OPT/HTTPV-QUERY- checks, for `request-api-root` and `verb-http-query`, which the core does
@@ -99,7 +100,8 @@ export const HTTPV_PASSES = 41;
 // property through a verb's `/props`, which the core does not serve (restact-js#186).
 export const HTTPV_SKIPS = 11;
 
-// With those `httpVerbs`, `webhooks` and the mount add, so a core that loses one fails the pass and does not skip.
+// The first pass's features and those `httpVerbs`, `webhooks` and the mount add: a core that loses one fails the pass and
+// does not skip.
 export const HTTPV_REQUIRED_FEATURES: string[] = [
   ...REQUIRED_FEATURES,
   "secrets-management",

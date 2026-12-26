@@ -10,6 +10,7 @@ Amended 2026-12-06, for #532: section 5, a `GET` or `HEAD` accessor takes `?inpu
 Consequences.
 Amended 2026-12-24, for #896: section 2, `kind` has no default.
 Amended 2026-12-25, for #689: section 5, the query parameters of a dispatched request.
+Amended 2026-12-26, for #689: section 5, an HTTP verb accessor takes the parameters it declares.
 
 References: #532, #503 (ADR 0038, an accessor that runs as its owner), #530 (ADR 0040, native verbs, proposed), #533
 (lifecycle hooks, the other reserved names), #463 (the pin bump that brings OPT/WSCOPE-PATCH), #312 (a strict-binding
@@ -174,6 +175,9 @@ definition (O l.1037-1040); the holds; the entry gate's `403` for a verify-gated
   `PUT`, `PATCH`, `POST` and `DELETE` but the `_cascade` of a `DELETE`, at the place a verb's own route refuses it (ADR
   0009 section 2). `access_token` and an undefined `_` name are refused before an accessor is looked up, after the
   write-scope `403`.
+- Amended 2026-12-26, for #689: an accessor that is an HTTP verb also takes the parameters it declares in `request_query`
+  and reads them from the dispatched request, on `GET` and on the action methods; `*` drops the rest. It may declare any
+  name another HTTP verb may, the draft's listing names included ([ADR 0011](0011-http-verbs.md), amendment of that date).
 - `PUT`, `PATCH`, `POST` and `DELETE` (`update`, `set`, `create`, `delete`): `If-Match` or `If-None-Match` is `400`
   `invalid-input` with the detail "an action takes no If-Match or If-None-Match" (`invoke.ts:1174-1175`), before the
   body is read and before the frame (O l.1033-1036, P l.1968-1972). The content passes as it arrived, with its media

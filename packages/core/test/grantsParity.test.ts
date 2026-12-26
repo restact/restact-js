@@ -189,7 +189,7 @@ describe("every combination: discovery, meta, the deploy answer and the imports 
                     // Without it, only request.apiRoot, to trap (H§http-features).
                     if (mode === "absent") expected.request = ["apiRoot"];
                     else {
-                      expected.request = ["apiRoot", "header", "method"];
+                      expected.request = ["apiRoot", "header", "method", "query", "queryAll"];
                       expected.response = ["setContentType", "setHeader", "setStatus"];
                     }
                     assert.deepEqual(
@@ -485,6 +485,8 @@ describe("shipped runners: request and response, row by row (ADR 0025 C1 to C6)"
     { fn: "method", call: "request.method()" },
     { fn: "header", call: "request.header('accept')" },
     { fn: "apiRoot", call: "request.apiRoot()" },
+    { fn: "query", call: "request.query('tag')" },
+    { fn: "queryAll", call: "request.queryAll('tag')" },
     { fn: "setStatus", call: "response.setStatus(200)" },
     { fn: "setHeader", call: "response.setHeader('Content-Language', 'en')" },
     { fn: "setContentType", call: "response.setContentType('application/octet-stream')" },
@@ -524,7 +526,8 @@ describe("shipped runners: request and response, row by row (ADR 0025 C1 to C6)"
             // The type the setContentType probe sets must be declared.
             ...(row.asHttp
               ? {
-                  query: "http=true&request_headers=accept&produces=application%2Foctet-stream",
+                  query:
+                    "http=true&request_headers=accept&request_query=tag&produces=application%2Foctet-stream",
                 }
               : {}),
           });

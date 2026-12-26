@@ -497,6 +497,7 @@ describe("discovery and meta carry httpVerb (H§http-discovery l.707-735)", () =
     assert.equal((await dep(r, "a:v", q)).status, 201);
     const want = {
       requestHeaders: ["accept", "x-github-event"],
+      requestQuery: [],
       produces: ["text/plain", "image/png"],
       redirects: "same-origin",
     };
@@ -529,6 +530,7 @@ describe("discovery and meta carry httpVerb (H§http-discovery l.707-735)", () =
     await dep(r, "a:v", "http=true&http_produces=text/plain");
     assert.deepEqual(member(await entryFor(r, "a:v", "alice"), "httpVerb"), {
       requestHeaders: [],
+      requestQuery: [],
       produces: ["application/json", "text/plain"],
       redirects: "none",
     });

@@ -18,6 +18,7 @@ import {
 } from "./http.ts";
 import { admits, parseVerbStored } from "./policy.ts";
 import { problem } from "./problem.ts";
+import { ANY_QUERY } from "./queryParams.ts";
 import type { Settled } from "./settle.ts";
 import { RUNS_AS_TOKEN } from "./texts.ts";
 import type { Principal, VerbHeader, VerbRecord } from "./types.ts";
@@ -26,7 +27,13 @@ import type { VerbsCtx } from "./verbs.ts";
 
 // The request as a frame sees it: null fields is the synthetic request of a composed or core.invoke frame. `base` is
 // the path and query a relative Location resolves against, under the public prefix.
-export type View = { method: string; fields: ReadonlyMap<string, string> | null; base: string };
+// `query` holds the declared parameters the request carries, and no other.
+export type View = {
+  method: string;
+  fields: ReadonlyMap<string, string> | null;
+  query: ReadonlyMap<string, readonly string[]>;
+  base: string;
+};
 export type HttpOutcome = {
   status: number;
   // Canonical name and the value the server will send, in the order set.
@@ -60,7 +67,7 @@ export function entryView(
   method: string,
   headers: Headers,
   skip: readonly string[] = [],
-): Response | Omit<View, "base"> {
+): Response | Omit<View, "base" | "query"> {
   const names = decl?.requestHeaders ?? [];
   const fields = new Map<string, string>();
   // Every declared name is judged before any value is read, so a bad value never hides a lowered ceiling.
@@ -128,6 +135,15 @@ export function httpFrame(
     return { code: "invalid-input", message };
   };
   const notDeclared = () => refuseInput("the field is not declared in request_headers");
+  const queryNames = new Set(decl?.requestQuery);
+  const queryValues = (name: unknown) => {
+    if (!decl) throw trap();
+    const k = String(name);
+    if (k === ANY_QUERY || !queryNames.has(k)) {
+      throw refuseInput("the query parameter is not declared in request_query");
+    }
+    return view.query.get(k) ?? [];
+  };
   // The first refusal is the one reported, whatever the verb does next.
   const refuse = (detail: string) => {
     st.refused ??= detail;
@@ -163,6 +179,8 @@ export function httpFrame(
         if (!decl.requestHeaders.includes(k)) throw notDeclared();
         return view.fields?.get(k);
       },
+      query: (name: unknown) => queryValues(name)[0],
+      queryAll: (name: unknown) => [...queryValues(name)],
     },
     response: {
       setStatus: (n: unknown) =>

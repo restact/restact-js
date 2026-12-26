@@ -44,7 +44,7 @@ import {
 } from "./path.ts";
 import { admits, parseVerbStored } from "./policy.ts";
 import { problem } from "./problem.ts";
-import { refuseReserved, refuseUnknown } from "./queryParams.ts";
+import { declaredPairs, refuseReserved, refuseUnknown } from "./queryParams.ts";
 import { SEAL, SEAL_CALL_DETAIL, sealServed } from "./secrets.ts";
 import { type Settled, settle } from "./settle.ts";
 import {
@@ -596,7 +596,7 @@ type FrameOpts = {
   hook?: Hook;
   // HTTP only: the refusal of a query parameter the verb does not take. Asked once the request is authorized and
   // admitted, and before a claim, so a caller who may not run the verb learns nothing of it.
-  query?: () => Response | undefined;
+  query?: (declared: readonly string[]) => Response | undefined;
   // Set when a bare object path dispatched to an accessor (ADR 0039): site checks then look up `:get` too.
   accessor?: AccessorName;
   // A composed call only: the owner the calling verb's record pinned for the edge that admitted it (ADR 0043). No root
@@ -826,6 +826,7 @@ async function frameBody(
   let view: View = {
     method: declaredKind === "function" ? "GET" : "POST",
     fields: null,
+    query: new Map(),
     base: `${ctx.publicBase}/act/${encodePath(`${route.pattern}:${route.name}`)}`,
   };
   // A component needs the driver and the store.
@@ -849,6 +850,7 @@ async function frameBody(
     );
   }
   const heapBytes = capped && typeof mem === "number" ? Math.min(mem, HEAP) : undefined;
+  const queryNames = eff.httpVerb?.requestQuery ?? [];
   // Only an HTTP verb reads the request (N11), so only its root frame takes the request's view.
   if (o.request && eff.httpVerb) {
     const sv = gated ? storedVerify(decls) : undefined;
@@ -861,7 +863,13 @@ async function frameBody(
     );
     if (v instanceof Response) return v;
     const { url } = o.request;
-    view = { ...v, base: ctx.publicBase + url.pathname.slice(ctx.base.length) + url.search };
+    const query = new Map<string, string[]>();
+    for (const [name, value] of declaredPairs(url, queryNames)) {
+      const all = query.get(name);
+      if (all) all.push(value);
+      else query.set(name, [value]);
+    }
+    view = { ...v, query, base: ctx.publicBase + url.pathname.slice(ctx.base.length) + url.search };
   }
   const wall = caps?.maxDurationSeconds;
   // A native verb's limit is the registered wallMs, exactly, and not the stored seconds it is shown as.
@@ -898,7 +906,7 @@ async function frameBody(
   // after its signature and claim.
   const delivery = wh !== undefined && gated && o.hook !== undefined && pre !== undefined;
   // A delivery's waits for its signature, which authorizes it.
-  const stray = delivery ? undefined : o.query?.();
+  const stray = delivery ? undefined : o.query?.(queryNames);
   if (stray) return stray;
   // The owner's principal has nothing but the subject: no roles, groups, scopes or claims (P l.1757-1758).
   if (optedIn && !delivery) {
@@ -934,7 +942,7 @@ async function frameBody(
     }
     // No scheme signs the query, so a parameter is nothing the sender vouched for. Before the claim, so the same
     // delivery without it still runs.
-    const unsigned = o.query?.();
+    const unsigned = o.query?.(queryNames);
     if (unsigned) return unsigned;
     const answer = await admitDelivery(wh, ctx.dl, rec, v, o.hook);
     if (answer) return answer;
@@ -1004,6 +1012,7 @@ async function frameBody(
       routeKey(route),
       o.request,
       input,
+      declaredPairs(o.request.url, queryNames),
     );
     if (c !== undefined) {
       if ("held" in c) o.idem.held = c.held;
@@ -1739,7 +1748,7 @@ async function answerInner(
     ...(get || accessor ? {} : { idem, hook }),
     ...(accessor ? { accessor } : {}),
     // By the method, which `check` holds to the verb's kind.
-    query: () => refuseUnknown(url, get ? "function" : "action"),
+    query: (declared) => refuseUnknown(url, get ? "function" : "action", declared),
     check(rec) {
       // Before authority, so a record stored with null declarations reads as an action and meets the authority refusal.
       const fn = rec.declarations?.kind === "function";

@@ -15,6 +15,8 @@ const HOST = "rest-act:plugin/host";
 const COMPOSE = "rest-act:plugin/compose";
 const OBJECT = "rest-act:plugin/object";
 const JS_HTTP = { requestHeaders: [], produces: [], redirects: "none" };
+// As discovery and meta show it.
+const SHOWN = { ...JS_HTTP, requestQuery: [] };
 
 const interfacesOf = async (r: Parameters<typeof entryFor>[0], route: string, as = "alice") => {
   const entry = await entryFor(r, route, as);
@@ -161,6 +163,7 @@ describe("a stored httpVerb is shown as the frame enforces it (ADR 0011 sections
     });
     assert.deepEqual(await shown(r, "a/b:h"), {
       requestHeaders: ["x-foo", "accept"],
+      requestQuery: [],
       produces: ["text/plain", "application/json"],
       redirects: "none",
     });
@@ -171,8 +174,8 @@ describe("a stored httpVerb is shown as the frame enforces it (ADR 0011 sections
     await putRaw(r, "a/b:s", { declarations: { kind: "action", httpVerb: "x" } });
     await putRaw(r, "a/b:t", { declarations: { kind: "action", httpVerb: true } });
     await putRaw(r, "a/b:n", { declarations: { kind: "action", httpVerb: null } });
-    assert.deepEqual(await shown(r, "a/b:s"), JS_HTTP);
-    assert.deepEqual(await shown(r, "a/b:t"), JS_HTTP);
+    assert.deepEqual(await shown(r, "a/b:s"), SHOWN);
+    assert.deepEqual(await shown(r, "a/b:t"), SHOWN);
     assert.equal(await shown(r, "a/b:n"), undefined, "null is no declaration");
   });
 
@@ -185,7 +188,7 @@ describe("a stored httpVerb is shown as the frame enforces it (ADR 0011 sections
           httpVerb: { requestHeaders: [], produces: [], redirects: g },
         },
       });
-      assert.deepEqual(await shown(r, `a/${g}:h`), { ...JS_HTTP, redirects: g });
+      assert.deepEqual(await shown(r, `a/${g}:h`), { ...SHOWN, redirects: g });
     }
   });
 

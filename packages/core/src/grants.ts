@@ -2,6 +2,7 @@
 // verb's own record meet here, and discovery, verb metadata and import binding all read the one answer.
 
 import { GRANTS, type Grant } from "./http.ts";
+import { storedQuery } from "./queryParams.ts";
 import type { VerbHeader, VerbRunner } from "./types.ts";
 
 export type Ceiling = Readonly<{ compose: "allow" | "deny"; object: "allow" | "deny" }>;
@@ -26,7 +27,7 @@ export type EffectiveGrants = Readonly<{
   response: Tri;
   // The record's own `grants`: a withheld kind that is bound still refuses every call.
   withheld: Readonly<{ compose: boolean; object: boolean }>;
-  httpVerb?: Readonly<{ requestHeaders: string[]; produces: string[]; redirects: Grant }>;
+  httpVerb?: Readonly<Declared>;
   interfaces: readonly string[];
 }>;
 
@@ -109,7 +110,18 @@ export function withheld(rec: Pick<VerbHeader, "declarations">, name: string): b
 // Throws on null or undefined declarations, as the plain member read does.
 const httpOf = (decls: unknown): never => (decls as { httpVerb: never }).httpVerb;
 
-type Declared = { requestHeaders: string[]; produces: string[]; redirects: Grant };
+type Declared = {
+  requestHeaders: string[];
+  requestQuery: string[];
+  produces: string[];
+  redirects: Grant;
+};
+const nothing = (): Declared => ({
+  requestHeaders: [],
+  requestQuery: [],
+  produces: [],
+  redirects: "none",
+});
 
 // The stored `httpVerb`, read defensively: a record from another host may hold anything. Any non-null value marks an
 // HTTP verb, so a core without the token holds it; a malformed one, or one whose members throw on read, declares nothing.
@@ -118,7 +130,7 @@ function httpDecl(rec: Pick<VerbHeader, "declarations">): Declared | undefined {
   try {
     decls = rec.declarations;
   } catch {
-    return { requestHeaders: [], produces: [], redirects: "none" };
+    return nothing();
   }
   // Missing declarations are a lost store, not a malformed member, so this read throws; `shape` answers it 503.
   if (decls === null || decls === undefined) return httpOf(decls);
@@ -127,23 +139,27 @@ function httpDecl(rec: Pick<VerbHeader, "declarations">): Declared | undefined {
     h = (decls as Record<string, unknown>).httpVerb;
   } catch {
     // Unreadable, so it may be an HTTP verb: held as one (and gated by verifyGated), declaring nothing.
-    return { requestHeaders: [], produces: [], redirects: "none" };
+    return nothing();
   }
   if (h === undefined || h === null) return undefined;
   const strs = (v: unknown): string[] =>
     Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
   // A member read or an array walk that throws declares nothing, so a trap cannot widen a grant.
   let requestHeaders: string[] = [];
+  let requestQuery: string[] = [];
   let produces: string[] = [];
   let redirects: unknown;
   try {
     if (typeof h === "object" && !Array.isArray(h)) {
       const s = h as Record<string, unknown>;
-      // Locals first, assigned together, so a throw part-way leaves all three empty.
+      // Locals first, assigned together, so a throw part-way leaves all of them empty.
       const rh = strs(s.requestHeaders).map((n) => n.toLowerCase());
+      // No scheme signs the query, so a verify-gated record declares none.
+      const rq = "verify" in s ? [] : storedQuery(s.requestQuery);
       const pr = strs(s.produces);
       const rd = s.redirects;
       requestHeaders = rh;
+      requestQuery = rq;
       produces = pr;
       redirects = rd;
     }
@@ -152,6 +168,7 @@ function httpDecl(rec: Pick<VerbHeader, "declarations">): Declared | undefined {
   }
   return {
     requestHeaders,
+    requestQuery,
     produces,
     // An unknown redirect grant is no grant.
     redirects: (GRANTS as readonly unknown[]).includes(redirects) ? (redirects as Grant) : "none",

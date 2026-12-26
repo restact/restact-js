@@ -939,6 +939,7 @@ describe("a replacement that keeps the gate rebuilds the produces list", () => {
     ]);
     assert.deepEqual((await verbRecord(r))?.declarations.httpVerb, {
       requestHeaders: ["accept"],
+      requestQuery: [],
       produces: ["application/json"],
       redirects: "none",
       verify: { scheme: "github", secret: REF, acceptedBy: "alice" },

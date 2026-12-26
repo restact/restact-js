@@ -1049,6 +1049,21 @@ describe("mcp tools: what a call keeps of its message", () => {
     assert.equal(r.stub.calls.length, 0);
   });
 
+  it("arguments may be absent or an object, and anything else is -32602", async () => {
+    const r = mk();
+    for (const params of [{}, { arguments: {} }]) {
+      const out = await rpc(r, "tools/call", { name: "list_verbs", ...params });
+      assert.equal(out.error, undefined, JSON.stringify(params));
+      assert.ok(out.result && !out.result.isError, JSON.stringify(params));
+    }
+    for (const args of [null, [], "x", 1, false]) {
+      const out = await rpc(r, "tools/call", { name: "list_verbs", arguments: args });
+      const label = JSON.stringify(args);
+      assert.deepEqual(out.error, { code: -32602, message: "Invalid params" }, label);
+      assert.equal(out.result, undefined, label);
+    }
+  });
+
   it("an unknown tool is refused before its arguments are read", async () => {
     const out = await rpc(mk(), "tools/call", {
       name: "nope",

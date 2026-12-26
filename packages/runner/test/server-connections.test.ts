@@ -492,9 +492,7 @@ describe("X4b4 the upgrade and the connections (live)", { skip: SKIP }, () => {
       const pending = await r.call();
 
       const c = await greeted(r);
-      // The server holds at most 4,096 reads of one message; a client past that loses its connection. At most 6,000
-      // one-byte writes on this one connection, with a turn of the loop between two so each is read by itself. The
-      // message announces more than is sent, so it never becomes whole.
+      // The server holds at most 4,096 reads of one message; a client past that loses its connection.
       const WRITES = 6_000;
       const header = maskedFrame(BINARY, new Uint8Array(0), 65_535);
       c.write(header);

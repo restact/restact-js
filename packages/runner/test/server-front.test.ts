@@ -745,4 +745,98 @@ describe("X4b5 the executor server with the shipped front (live)", { skip: SKIP 
     assert.equal(errorOf(refused).message, REFUSED_TEXT["queue-full"]);
     assert.equal(s.pool.calls.length, 0, "the job reached the pool");
   });
+
+  test(
+    "X4b5.22 a burst of twice maxConnections upgrades takes exactly maxConnections",
+    LIMIT,
+    async (t) => {
+      const MAX = 4;
+      const openAfter: number[] = [];
+      let server: ExecutorServer | undefined;
+      const s = await start(t, {
+        pool: { maxProcesses: MAX, maxQueue: 0 },
+        maxConnections: MAX,
+        // Reads open in the upgrade's own turn, so a peak between two polls is not missed.
+        listen: (at, cap, onUpgrade) =>
+          defaultServerDeps.listen(at, cap, (req, socket, head) => {
+            onUpgrade(req, socket, head);
+            openAfter.push(server?.connections.open ?? -1);
+          }),
+      });
+      server = s.s;
+
+      const burst = Array.from({ length: 2 * MAX }, () => s.raw());
+      await Promise.all(burst.map((c) => c.answered()));
+      const status = (c: RawClient) => c.state.head?.slice(9, 12);
+      const taken = burst.filter((c) => status(c) === "101");
+      assert.equal(taken.length, MAX);
+      assert.equal(burst.filter((c) => status(c) === "503").length, MAX);
+      assert.equal(openAfter.length, 2 * MAX, "the upgrades did not pass the wrapper");
+      assert.equal(Math.max(...openAfter), MAX);
+      assert.equal(s.s.connections.open, MAX);
+      assert.equal(s.s.connections.refused, MAX);
+      assert.ok(s.events.some((e) => e.classification === "server-full"));
+
+      (taken[0] as RawClient).destroy();
+      await until("a place to free", () => s.s.connections.open === MAX - 1);
+      const next = s.raw();
+      await next.answered();
+      assert.equal(status(next), "101");
+      assert.equal(s.s.connections.open, MAX);
+      assert.equal(Math.max(...openAfter), MAX);
+    },
+  );
+
+  test(
+    "X4b5.23 a result past maxBufferedBytes ends only its own front's call",
+    LIMIT,
+    async (t) => {
+      const s = await start(t, { maxBufferedBytes: 16 * MIB });
+      const other = await s.driver();
+      const { d, events } = await s.driver();
+      await idle(s);
+      let served = 0;
+      const big = "x".repeat(17 * MIB);
+      const kept = run(other.d, {
+        imports: { object: { get: (key: string) => ({ tag: "text", val: "value of " + key }) } },
+      });
+      const a = await s.call(0);
+      const lost = run(d, {
+        imports: {
+          object: {
+            get: () => {
+              served++;
+              return { tag: "text", val: big };
+            },
+          },
+        },
+      });
+      const b = await s.call(1);
+
+      const reply = await within(
+        "the big result",
+        b.o.forwarding.forward("object", "get", ["big"]),
+        10_000,
+      );
+      assert.deepEqual(plain(reply), { k: "host" });
+      await aborted(b);
+      const outcome = await within("the front's outcome", lost, 10_000);
+      assert.equal(errorOf(outcome).code, "host-error");
+      assert.equal(served, 1, "the result frame was to be sent once");
+      assert.deepEqual(eventsOf(events), [
+        { kind: "executor-lost", classification: "import-served", security: false },
+      ]);
+      assert.deepEqual(eventsOf(s.events), [
+        { kind: "executor-lost", classification: "buffer-full", security: false },
+      ]);
+
+      assert.equal(a.o.signal.aborted, false);
+      const got = await within("the other import", a.o.forwarding.forward("object", "get", ["k"]));
+      assert.deepEqual(plain(got), { k: "ok", v: { tag: "text", val: "value of k" } });
+      a.resolve(ok(enc("kept")));
+      assert.deepEqual(resultOf(await kept), ok(enc("kept")));
+      assert.deepEqual(eventsOf(other.events), []);
+      assert.equal(s.pool.calls.length, 2);
+    },
+  );
 });

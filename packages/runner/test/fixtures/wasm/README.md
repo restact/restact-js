@@ -68,6 +68,10 @@ Imports `wasi:sockets/tcp`. The runner refuses it before compiling.
 
 Imports `request`. VALIDATE accepts it (the envelope lists `request#method`); the core refuses it at deploy unless the write declares `http` (H16), and a mode 0x01 RUN of it is `internal`. Calls `method` and returns it.
 
+## api-root
+
+Imports `request`. Calls `api-root` and returns it. It needs a mode 0x03 RUN.
+
 ## http-handler
 
 Imports `request` and `response`. The first input byte picks the behaviour. It needs a mode 0x03 RUN.

@@ -108,7 +108,7 @@ for (const d of drivers) {
       });
       lines.length = 0;
       const b = await verbProblem(await post(r, "a:v"), 500, "trap");
-      assert.doesNotMatch(String(b.detail), /http=true/);
+      assert.equal(b.detail, "this server does not offer request.apiRoot()");
       assert.ok(
         !lines.some((l) => l.includes("caught")),
         `the catch ran: ${JSON.stringify(lines)}`,

@@ -1959,10 +1959,10 @@ than one field line reaches the verb as the Fetch API combines the lines, joined
 [ADR 0011](../../docs/decisions/0011-http-verbs.md) section 5). There is no `400` for it, and a verb that needs the
 lines apart cannot have them.
 
-A verb that is not an HTTP verb holds neither `request` nor `response`: a call of `request.method()`,
-`request.header()`, `request.apiRoot()` or any setter ends the invocation with `500` `trap` and the detail "the verb is
-not an HTTP verb; deploy it with http=true". The verb's `catch` does not run, and this wins over a later timeout. In an
-HTTP verb, `request.header()` of a name it did not declare throws `invalid-input` ("the field is not declared in
+On a core with `httpVerbs`, a verb that is not an HTTP verb holds neither `request` nor `response`: a call of
+`request.method()`, `request.header()`, `request.apiRoot()` or any setter ends the invocation with `500` `trap` and the
+detail "the verb is not an HTTP verb; deploy it with http=true". The verb's `catch` does not run, and this wins over a
+later timeout. In an HTTP verb, `request.header()` of a name it did not declare throws `invalid-input` ("the field is not declared in
 request_headers"); the verb can catch it, and uncaught it answers `422` `invalid-input` with that detail. A refused
 setter answers `500` `invalid-verb-response` even when the verb catches the throw. A verb that returns
 `invalid-verb-response` or `signature-invalid` itself is `422` `invalid-input`.
@@ -1970,8 +1970,9 @@ setter answers `500` `invalid-verb-response` even when the verb catches the thro
 In an HTTP verb, `request.apiRoot()` returns `publicBasePath` (else `basePath`) followed by `/act`, such as
 `/restact/act`, and `/act` with the empty prefix. The value has no scheme, authority or trailing slash. It is the
 server's value, so every frame reads the same one: a route entry, a composed call, an MCP call and `core.invoke`. It is
-for the links a verb writes into a body, joined as text: `request.apiRoot() + "/orders/17"`. A `Location` does not need
-it, since a relative reference works there. The core advertises `request-api-root` exactly when it advertises
+for the links a verb writes into a body, joined as text: `request.apiRoot() + "/orders/17"`. A relative `Location`
+follows the URL the caller used, so a verb that an object inherits and that names a fixed object uses
+`request.apiRoot()` plus a path in a `Location` too. The core advertises `request-api-root` exactly when it advertises
 `verb-http-handler`. Where it does, a script of a verb that is not an HTTP verb ends `500` `trap` on the call, as for
 `request.method()`, and a component that imports `api-root` deploys with `http=true`: without it the deploy is the `400`
 naming `http`. Without the token the component's deploy is `403` `disallowed-import`.
@@ -2004,8 +2005,9 @@ CORS stays the host's, and the core sends no CORS field. With `httpVerbs`,
 must not vary that list by verb (H§http-caching).
 
 A script of an HTTP verb on a core with `httpVerbs` gets the frame's `request` and `response`. Any other script on such a
-core gets imports that end the invocation as above, and on a core without the option a script gets none, so a call throws
-`unsupported-feature`. The runner calls `handle` only for an HTTP verb; a verb that does not define it, or any other verb, runs
+core gets imports that end the invocation as above. On a core without the option a call of `request.method()`,
+`request.header()` or a setter throws `unsupported-feature`, and a call of `request.apiRoot()` ends the invocation with
+`500` `trap` and the detail "this server does not offer request.apiRoot()". The runner calls `handle` only for an HTTP verb; a verb that does not define it, or any other verb, runs
 `invoke`, which can call `response.setStatus`, `response.setHeader` and `response.setContentType` itself.
 The design is in [ADR 0011](../../docs/decisions/0011-http-verbs.md); the black-box tests are
 `packages/hono/test/httpVerbs.test.ts`.

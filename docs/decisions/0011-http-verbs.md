@@ -26,7 +26,7 @@ redeploy that keeps the declaration reads (Nathan Byrd's ruling of 2026-12-22).
 Amended 2026-12-23, for #706: sections 2, 6 and 10 gain the relative `Location` (form 3) and the token
 `verb-relative-location`. See "Amendment, 2026-12-23 (#706)".
 
-Amended 2026-12-26, for #706: sections 4 and 10 gain `request.apiRoot()` and the token `request-api-root`. See
+Amended 2026-12-26, for #706: sections 2, 4 and 10 gain `request.apiRoot()` and the token `request-api-root`. See
 "Amendment, 2026-12-26 (#706)".
 
 Amended by ADR 0029 (2026-12-03): section 2's fixed deny gains `idempotency-key`.
@@ -121,8 +121,8 @@ At the re-pin, `@restact/runner` changes in these places and nowhere else:
 H§http-request, H§http-rule-kinds, H§http-reference-defaults.
 
 - `createCore` gains `httpVerbs?: { requestHeaders?: readonly string[]; redirectOrigins?: readonly string[] }`. Without
-  it the core advertises neither token (N5). With it the core advertises `verb-http-handler` and, always beside it,
-  `verb-relative-location` (section 6), and `createCore` throws a
+  it the core advertises none of these tokens (N5). With it the core advertises `verb-http-handler` and, always beside it,
+  `verb-relative-location` (section 6) and `request-api-root`, and `createCore` throws a
   `TypeError` when `runner.httpFrames !== true`: a runner without the interfaces cannot frame an HTTP verb's call or
   carry its header reads and setters, so the token would promise what no verb could do (H§http-features).
 - The ceiling is the reference default (`accept`, `accept-language`, `content-type`, `x-hub-signature-256`,
@@ -222,7 +222,8 @@ type HttpState = {
 - A frame of a verb that is not an HTTP verb gets the same imports; calling any of them is the trap of the first
   bullet, with the detail "the verb is not an HTTP verb; deploy it with http=true".
 - While the token is not advertised, `method`, `header` and the setters throw `unsupported-feature`, so no code the
-  token covers is emitted (H§http-features).
+  token covers is emitted (H§http-features). `request.apiRoot()` is the exception: it ends the call `500` `trap`
+  (Amendment, 2026-12-26, #706).
 - The runner call carries `http: true` for an HTTP verb's frame (mode `0x03`) and nothing otherwise (mode `0x01`).
 
 At the frame's boundary the outcome is decided in this order, after a failed object read, which outranks all of
@@ -797,11 +798,16 @@ request must not make the server refuse a short reference.
 ## Amendment, 2026-12-26 (#706)
 
 `request.apiRoot()` returns `publicBasePath` (else `basePath`) followed by `/act`, with no scheme, authority or trailing
-slash (H§http-guest "The API root's path"). It is for the links a verb writes into a body. The core advertises
+slash (H§http-request "The API root's path"). It is for the links a verb writes into a body. The core advertises
 `request-api-root` exactly when it advertises `verb-http-handler`. A component that imports `api-root` deploys with
 `http=true`. Without the token the deploy is `403` `disallowed-import`, and without `http=true` it is `400` naming
 `http`. Where the token is advertised, a script deployed without `http=true` that calls it ends `500` `trap`, as for
 `request.method()`.
+
+Nathan Byrd ruled on 2026-12-26 that on a core without `httpVerbs` a script's call of `request.apiRoot()` ends `500`
+`trap` too, uncatchable, with the detail "this server does not offer request.apiRoot()". The merged text names
+`api-root` (H§http-features), and the spec is the authority. The rule is for that function only: `method()`, `header()`
+and the setters answer as section 4 states. ADR 0025 section 3 records the mechanism.
 
 The value is not a member of the frame's `View` (section 4). The view differs between the root of an HTTP request and
 every other frame, while the API root is the server's and is the same in every frame.

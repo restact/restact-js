@@ -346,8 +346,8 @@ statuses and fields each kind may send.
 A refused setter throws `invalid-verb-response`, and the call then ends `500` with the rule in `detail`, even if
 the script catches it, as the spec's HTTP verbs draft requires. On a core with `httpVerbs`, any `request` or
 `response` call in a verb deployed without `http=true` ends the call `500` `trap`. On a core without it,
-`request.method()` ends the call `501` `unsupported-feature`, and `request.header()` and the setters throw a catchable
-`unsupported-feature`.
+`request.apiRoot()` ends the call `500` `trap`, `request.method()` ends it `501` `unsupported-feature`, and
+`request.header()` and the setters throw a catchable `unsupported-feature`.
 
 An HTTP verb may define `handle(input)` and return the response in one value instead of calling the setters. This one is
 deployed as `notes:add`:
@@ -381,12 +381,15 @@ path to it as text. This verb is deployed with `http=true`:
 ```js
 function handle(input) {
   const { id } = JSON.parse(input);
-  return { body: { order: request.apiRoot() + "/orders/" + id } };
+  return { body: { order: request.apiRoot() + "/orders/" + encodeURIComponent(id) } };
 }
 ```
 
-Under `/restact` the link is `/restact/act/orders/17` for the id `17`. A `Location` does not need it, since a relative
-reference works there.
+Under `/restact` the link is `/restact/act/orders/17` for the id `17`. The id is the caller's input, so
+`encodeURIComponent` keeps a `/`, `?` or `#` in it from adding a path segment, a query or a fragment to the link.
+
+A relative `Location` follows the URL the caller used. A verb that an object inherits and that names a fixed object
+therefore uses `request.apiRoot()` plus a path in a `Location` too.
 
 ### Not supplied
 

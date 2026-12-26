@@ -126,7 +126,7 @@ test("deep recursion is memory-limit, minted by this package, and the host stays
   assert.equal(text(ok(await r.invoke(verb("return 'up'"), bytes(""), { deadlineMs: D }))), "up");
 });
 
-// Heap exhaustion is the runner's own memory-limit (restactd#1239, as pinned at nightly-20261215). A string that doubles
+// Heap exhaustion is the runner's own memory-limit (restactd#1239). A string that doubles
 // until QuickJS's string-length limit is an ordinary script RangeError, so it stays script-error.
 for (const [name, body, code] of [
   [

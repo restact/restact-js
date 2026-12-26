@@ -508,8 +508,8 @@ tick cap, which defaults to 4,000,000 and which the runner never raises; a call 
 must be an integer of at least 1 or the constructor throws a `RangeError`; a value above 4,000,000 is accepted and
 clamped by the runner. The package passes it through the runner's own WASI environment as the one variable
 `RESTACT_JS_MAX_TICKS` (restactd#899) and never forwards `process.env`; unset, the environment stays empty. `createPool`
-takes `maxTicks` too and hands it to every worker. The default cap run on `while (true) {}` took 243 to 407.5 s of wall time over several runs at `nightly-20261215`
-on an x86-64 Linux machine with Node 22.23.4 (December 2026); a tick count bounds interrupt polls, not time. See ADR 0003. Wasm verbs get no environment. A call's own
+takes `maxTicks` too and hands it to every worker. The default cap run on `while (true) {}` took 178 s of wall time on an AMD Ryzen 7 5800X
+with Node 22.23.4, and earlier runners took up to 407.5 s on another x86-64 machine; a tick count bounds interrupt polls, not time. See ADR 0003. Wasm verbs get no environment. A call's own
 `onLog` replaces that one for the call; the runner's is the
 fallback. On the pool the same holds for the pool's `onLog`, and entries are routed to the sink of the call that
 logged them, so concurrent calls never see each other's lines. Each `onLog` entry is
@@ -756,11 +756,11 @@ pure-JS loop ends `timeout` at the deadline: 301 to 304 ms for 300 ms, measured.
 interrupt too (restactd ADR-0182), so a looped sort, `JSON.parse`, `JSON.stringify` of many short values, `repeat`,
 `replace`, a backtracking `RegExp` or a long concatenation ends at the deadline as well. What the runner does not poll
 still runs past it: restactd's `examples/js-runner/quickjs/POLL-INVENTORY.md` lists those,
-a 100,000-deep prototype chain overran a 300 ms deadline by 3.2 s on an Apple Silicon machine at `nightly-20261123` and
-by 12 to 13 s on the x86-64 machine at `nightly-20261215`, measured (restactd#1676), and a looped
+a 100,000-deep prototype chain overran a 300 ms deadline by about 3 s on an AMD Ryzen 7 5800X, and by 12 to 13 s on another
+x86-64 machine with an earlier runner, measured (restactd#1676), and a looped
 `TypedArray.prototype.sort` is not charged by the tick cap (restactd#1675), so only the deadline ends it.
-`JSON.stringify` of a long string is charged ticks (restactd#2042): a loop of it ends `cpu-budget` (1.2 s at a
-`maxTicks` of 2000, measured at `nightly-20261215`). The pinned runner's poll inventory lists 27 builtin families,
+`JSON.stringify` of a long string is charged ticks (restactd#2042): a loop of it ends `cpu-budget` (0.75 s at a
+`maxTicks` of 2000, measured). The pinned runner's poll inventory lists 27 builtin families,
 `JSON.stringify` of a number or an object among them, that charge nothing per call. The worst gap between clock reads is
 177.1M instructions (`func_ctor`), about 10 ms on Node, measured at `nightly-20261123`; restactd#2134 tracks one CPU
 meter for them. On workerd `performance.now()` and `Date.now()` are frozen during

@@ -220,6 +220,7 @@ caller's own request.
 | `obj.setAt(path, name, value)`                         | nothing                         | The same, on the object at `path`.                                                                                                                                                   |
 | `obj.setAtIf(path, name, value, expected)`             | nothing                         | Writes only if the property still equals `expected`; `null` means "only if absent". Otherwise it throws `precondition-failed`.                                                       |
 | `obj.remove(name)`, `obj.removeAt(path, name)`         | nothing                         | Removes a property. `removeAt` throws `not-found` when no object is stored at `path`.                                                                                                |
+| `obj.delete()`, `obj.deleteAt(path)`                   | nothing                         | Removes the object, never a verb. Needs the object's `delete` rule; see [Deleting an object](../packages/core/README.md#deleting-an-object).                                         |
 | `obj.setSubject(name)`, `obj.setSubjectAt(path, name)` | nothing                         | Stores the caller's real subject as the property's text. Needs `createCore({identity})`; see [Writing the caller's subject](../packages/core/README.md#writing-the-callers-subject). |
 | `obj.shape()`, `obj.shapeAt(path)`                     | `{properties, children, verbs}` | Arrays of the names the caller may read. At most 1000 children are examined (`maxShapeChildren`).                                                                                    |
 | `obj.query(options?)`                                  | `{objects, cursor}`             | One page of objects under a path prefix. See [Query](#query).                                                                                                                        |
@@ -230,15 +231,17 @@ The writes throw these codes:
 | Code                      | Status   | When                                                                                                                                                                                                                     |
 | ------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `forbidden`               | 403      | The object's policy refuses the caller, the verb was deployed with `object=deny`, the path or name is invalid, the write falls outside the caller's `Restact-Write-Scope`, or the server has only the read tier (below). |
+| `not-found`               | 404      | `remove` found no object, or the caller may neither read nor write it; `delete` found none, or the caller may neither read nor delete it.                                                                                |
+| `object-binding`          | 409      | Under strict binding, `delete` of an object with a verb anchored at it.                                                                                                                                                  |
 | `forbidden-side-effect`   | 403      | The verb is a `function`. A function may not write.                                                                                                                                                                      |
 | `unauthorized`            | 401      | The caller is anonymous, on a server that authenticates callers.                                                                                                                                                         |
 | `property-final`          | 409      | The property is `final` and already set.                                                                                                                                                                                 |
 | `precondition-failed`     | 412      | `setAtIf` found another value.                                                                                                                                                                                           |
 | `unsupported-consistency` | 501      | `setAtIf` in an HTTP verb, whose writes commit only when it returns.                                                                                                                                                     |
-| `conflict`                | 409      | The write kept losing to concurrent writes.                                                                                                                                                                              |
+| `conflict`                | 409      | The write kept losing to concurrent writes, or it wrote to an object `delete`d earlier in the call.                                                                                                                      |
 | `ancestor-claim`          | 409      | Under strict binding, creating the object would place it above an object another owner holds.                                                                                                                            |
 | `unavailable`, `timeout`  | 503, 504 | The store failed, or the request ran out of time.                                                                                                                                                                        |
-| `object-too-large`        | 413      | The object would exceed `maxObjectBytes` (1 MiB by default).                                                                                                                                                             |
+| `object-too-large`        | 413      | The object would exceed `maxObjectBytes` (1 MiB by default), or a `delete` passed the call's budget for deleted paths.                                                                                                   |
 | `quota`                   | 429      | The owner's quota is spent.                                                                                                                                                                                              |
 | `invalid-input`           | 422      | The value cannot be stored.                                                                                                                                                                                              |
 
@@ -398,18 +401,18 @@ therefore uses `request.apiRoot()` plus a path in a `Location` too.
 ### Not supplied
 
 These names exist in the shared JavaScript runner. restact-js does not supply them and does not advertise their feature
-tokens (`event-subscriptions`, `llm-connector`, `identity-invoker`, `identity-actor`, `object-delete`,
+tokens (`event-subscriptions`, `llm-connector`, `identity-invoker`, `identity-actor`,
 `object-binary-write`), so what a script sees here is
 this package's behavior and not portable. The
 [model connector](https://github.com/restact/restact-js/issues/341) is planned for after the first release. An agent can
 already [call a verb over MCP](agents.md) without the verb itself needing to call a model.
 
-| Global                                                                               | What happens                                                                               |
-| ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------ |
-| `publish(topic, name, data?)`                                                        | Throws `unsupported-feature`, which the script can catch. Uncaught, the call ends `501`.   |
-| `llm.complete(request)`                                                              | Throws `unsupported-feature` in the same way.                                              |
-| `obj.delete()`, `obj.deleteAt(path)`, `obj.removeBytes()`, `obj.removeBytesAt(path)` | The same. On a server with only the read tier they throw `forbidden`, as every write does. |
-| `caller.invoker()`, `caller.actor()`                                                 | End the call with `501` `unsupported-feature`, even inside `try`/`catch`.                  |
+| Global                                         | What happens                                                                               |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `publish(topic, name, data?)`                  | Throws `unsupported-feature`, which the script can catch. Uncaught, the call ends `501`.   |
+| `llm.complete(request)`                        | Throws `unsupported-feature` in the same way.                                              |
+| `obj.removeBytes()`, `obj.removeBytesAt(path)` | The same. On a server with only the read tier they throw `forbidden`, as every write does. |
+| `caller.invoker()`, `caller.actor()`           | End the call with `501` `unsupported-feature`, even inside `try`/`catch`.                  |
 
 ### The language
 
@@ -567,7 +570,7 @@ When moving a script between hosts, check what each host makes available.
 
 - **Language.** restact-js takes the language from `Content-Type`; restactd takes it from `lang` on
   `POST /act/modules`.
-- **Imports restact-js does not supply.** `publish`, `llm.complete`, `obj.delete` and the others
+- **Imports restact-js does not supply.** `publish`, `llm.complete`, `obj.removeBytes` and the others
   under [Not supplied](#not-supplied). restact-js stores no binary values, so `obj.getBytes` and `obj.getBytesAt` answer `undefined`.
 - **`runs_as=owner`** is off by default: without `createCore({ runsAsOwner: true })` every verb runs as its caller and the
   parameter is `400`. See [Running as its owner](#running-as-its-owner).

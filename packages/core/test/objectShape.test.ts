@@ -22,6 +22,7 @@ const OBJECT_TOKENS = [
   "object-self-path",
   "object-cas",
   "object-remove",
+  "object-delete",
 ];
 const READ_TOKENS = ["object-data-read", "object-self-path"];
 
@@ -742,7 +743,7 @@ describe("supply and tokens (section 4)", () => {
     ["the pool over an async verb store", () => objectRig({ verbs: asyncVerbs })],
   ];
   for (const [name, mk] of supplied) {
-    it(`${name}: the five tokens, shape and shapeAt supplied, and requires=object-data-access deploys 201 and runs`, async () => {
+    it(`${name}: the object tokens, shape and shapeAt supplied, and requires=object-data-access deploys 201 and runs`, async () => {
       const r = mk();
       assert.deepEqual(await ownTokens(r), [...OBJECT_TOKENS].sort());
       r.use(() => "ran");

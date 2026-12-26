@@ -468,7 +468,7 @@ describe("discovery: requires and the object tokens (ADR 0025)", () => {
     }
   });
 
-  for (const token of ["object-data-access", "object-cas", "object-remove"]) {
+  for (const token of ["object-data-access", "object-cas", "object-remove", "object-delete"]) {
     it("requires=" + token + " deploys on a full host and is 501 on a read-tier host", async () => {
       const ok = await dep(FULL(), "r:v", "requires=" + token);
       assert.equal(ok.status, 201, "control: the full host grants it");
@@ -557,7 +557,7 @@ describe("discovery: the ceiling drops a kind's tokens (ADR 0025 section 5)", ()
     it(
       '{ object: "deny" } on ' +
         label +
-        ": the five object tokens go, every other token stays, requires=object-data-read is 501",
+        ": the object tokens go, every other token stays, requires=object-data-read is 501",
       async () => {
         const r = mk();
         const f = await features(r);

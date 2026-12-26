@@ -13,6 +13,7 @@ import {
   bindingFunctions,
   expectComposition,
   expectObject,
+  FULL_FNS,
   grantsRig,
   hostRig,
   RUNNERS,
@@ -22,7 +23,6 @@ import {
   STORES,
   type StoreKind,
   type Tier,
-  TWELVE,
   VERBS,
   VERBS_KINDS,
   type VerbsKind,
@@ -261,7 +261,16 @@ function classify(res: Out, working: (v: unknown) => boolean): Class {
   return working(o.ok) ? "working" : "denied";
 }
 
-const OBJECT_FNS: { fn: string; call: string; working: (v: unknown) => boolean }[] = [
+// `route` and `on` name the verb a probe deploys and calls, where it is not `p:x<fn>`: a delete takes an object that
+// anchors no verb and that the other probes do not read.
+type Probe = {
+  fn: string;
+  call: string;
+  working: (v: unknown) => boolean;
+  route?: string;
+  on?: string;
+};
+const OBJECT_FNS: Probe[] = [
   { fn: "path", call: "obj.path()", working: (v) => v === "p" },
   { fn: "get", call: "obj.get('k')", working: (v) => v === "v" },
   { fn: "getAt", call: "obj.getAt('/p', 'k')", working: (v) => v === "v" },
@@ -282,8 +291,14 @@ const OBJECT_FNS: { fn: string; call: string; working: (v: unknown) => boolean }
     call: "obj.shapeAt('/p')",
     working: (v) => ((v as { properties?: string[] })?.properties ?? []).includes("k"),
   },
-  { fn: "delete", call: "obj.delete()", working: () => true },
-  { fn: "deleteAt", call: "obj.deleteAt('/p')", working: () => true },
+  {
+    fn: "delete",
+    call: "obj.delete()",
+    working: () => true,
+    route: "q/{id}:xdelete",
+    on: "q/1:xdelete",
+  },
+  { fn: "deleteAt", call: "obj.deleteAt('/d')", working: () => true },
   { fn: "removeBytes", call: "obj.removeBytes()", working: () => true },
   { fn: "removeBytesAt", call: "obj.removeBytesAt('/p')", working: () => true },
   { fn: "getBytes", call: "obj.getBytes('k')", working: (v) => v === "<none>" },
@@ -318,7 +333,7 @@ function expectClass(tier: Tier, withheld: boolean, fn: string): Class {
   if (fn === "getBytes" || fn === "getBytesAt") return "working";
   // These rigs' stores have scan, so query is supplied under both tiers; a withheld grant answers an empty page.
   if (fn === "query") return withheld ? "denied" : "working";
-  if (tier === "full" && !TWELVE.includes(fn)) return "unsupported";
+  if (tier === "full" && !FULL_FNS.includes(fn)) return "unsupported";
   if (withheld) return "denied";
   if (tier === "full") return "working";
   return READ_FNS.includes(fn) ? "working" : "denied";
@@ -394,14 +409,18 @@ describe("shipped runners: object, row by row (ADR 0025 B1 to B12)", () => {
         policy: { read: ["public"], write: ["owner"] },
         members: { k: "v", k2: "x", k3: "y" },
       });
+      for (const path of ["/q", "/q/1", "/d"]) {
+        await seed(r.inner, path, { owner: "alice", policy: { write: ["owner"] } });
+      }
       for (const f of OBJECT_FNS) {
-        await put(r, "p:x" + f.fn, {
+        await put(r, f.route ?? "p:x" + f.fn, {
           src: probe(f.call),
           ...(row.record ? { query: "object=deny" } : {}),
         });
       }
       const got: Record<string, Class> = {};
-      for (const f of OBJECT_FNS) got[f.fn] = classify(await run(r, "p:x" + f.fn), f.working);
+      for (const f of OBJECT_FNS)
+        got[f.fn] = classify(await run(r, f.on ?? "p:x" + f.fn), f.working);
       const want: Record<string, Class> = {};
       for (const f of OBJECT_FNS) want[f.fn] = expectClass(row.tier, row.record === "deny", f.fn);
       assert.deepEqual(got, want, "what each function does");
@@ -413,13 +432,13 @@ describe("shipped runners: object, row by row (ADR 0025 B1 to B12)", () => {
         "object is listed exactly when get and getAt work",
       );
       assert.equal(listed, row.tier !== "none" && row.record !== "deny");
-      // Under the full tier the twelve and query work, under read exactly path, get, getAt, the byte reads and query.
+      // Under the full tier FULL_FNS and query work, under read exactly path, get, getAt, the byte reads and query.
       const working = Object.keys(got).filter((k) => got[k] === "working");
       if (!row.record) {
         assert.deepEqual(
           working.sort(),
           (row.tier === "full"
-            ? [...TWELVE, "query"]
+            ? [...FULL_FNS, "query"]
             : row.tier === "read"
               ? [...READ_FNS, "getBytes", "getBytesAt", "query"]
               : []

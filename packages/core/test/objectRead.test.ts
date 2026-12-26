@@ -18,6 +18,8 @@ const CALLS = [
   "setAtIf",
   "remove",
   "removeAt",
+  "delete",
+  "deleteAt",
   "shape",
   "shapeAt",
   "getBytes",
@@ -25,7 +27,7 @@ const CALLS = [
 ] as const;
 const OTHERS = ["query"] as const;
 
-// The five object tokens a full host advertises (ADR 0013 Q1, ADR 0014, ADR 0025 section 2): `object-data-read` joins
+// The object tokens a full host advertises (ADR 0013 Q1, ADR 0014, ADR 0025 section 2): `object-data-read` joins
 // the four that shape and shapeAt carried.
 const OBJECT_TOKENS = [
   "object-data-read",
@@ -33,6 +35,7 @@ const OBJECT_TOKENS = [
   "object-self-path",
   "object-cas",
   "object-remove",
+  "object-delete",
 ];
 
 describe("path (O l.477-489)", () => {
@@ -110,7 +113,7 @@ describe("what the runner is handed (ADR 0013 section 2)", () => {
     ["an async store in process", IN_PROCESS, asyncStore, false, false],
   ] as const;
   for (const [name, flags, objects, full, scan] of cases) {
-    it(`${name}: ${full ? `path, get, getAt, set, setAt, setAtIf, remove, removeAt, shape, shapeAt, getBytes and getBytesAt, and ${scan ? "query" : "not query"}` : "no function of the interface"}`, async () => {
+    it(`${name}: ${full ? `path, get, getAt, set, setAt, setAtIf, remove, removeAt, delete, deleteAt, shape, shapeAt, getBytes and getBytesAt, and ${scan ? "query" : "not query"}` : "no function of the interface"}`, async () => {
       const r = objectRig({ ...(flags ? { flags } : {}), ...(objects ? { objects } : {}) });
       r.use(() => "ok");
       await put(r, "a/b:v");
@@ -459,12 +462,12 @@ describe("a store failure is never none (ADR 0013 section 5, ADR 0006)", () => {
 });
 
 describe("discovery advertises the object tokens (ADR 0014, ADR 0025)", () => {
-  // shape and shapeAt are supplied, so the four tokens are advertised together (ADR 0013 Q1).
+  // shape and shapeAt are supplied, so the tokens are advertised together (ADR 0013 Q1).
   for (const [name, flags] of [
     ["the pool", undefined],
     ["in process", IN_PROCESS],
   ] as const) {
-    it(`${name}: the five object tokens, and requires=object-data-access deploys 201 and the verb runs`, async () => {
+    it(`${name}: the object tokens, and requires=object-data-access deploys 201 and the verb runs`, async () => {
       const r = objectRig(flags ? { flags } : {});
       r.use(() => "ran");
       const doc = (await (await discovery(r, "alice")).json()) as {

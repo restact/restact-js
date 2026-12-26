@@ -49,7 +49,7 @@ The runner also applies its own [limits](../runner/README.md#limits-and-memory).
 | Writable object store                     | `conditional-requests`, `data-plane`, `atomic-conditional`, `typed-values`, `object-policy`, `data-properties`, `put-null-removes`, `property-inheritance`, `delete-refuse-cascade` |
 | Verbs can read objects                    | `object-data-read`, `object-self-path`                                                                                                                                              |
 | Reads plus a store with `scan`            | `verb-object-query`                                                                                                                                                                 |
-| Full object access                        | `object-data-access`, `object-cas`, `object-remove`                                                                                                                                 |
+| Full object access                        | `object-data-access`, `object-cas`, `object-remove`, `object-delete`                                                                                                                |
 | Writable verb store                       | `code-management`, `verb-reference-deployment`, `source-languages`, `verb-owned-by-caller`, `verb-private-default`, `verb-schemas`                                                  |
 | Composition granted                       | `composition`                                                                                                                                                                       |
 | Strict binding                            | `object-binding`, plus `ancestor-creation-guard` with authentication                                                                                                                |
@@ -360,7 +360,7 @@ workerd). On Node 22, or with `createRunner({ asyncImports: false })`, the runne
 | any, with `grants.object: "deny"` | any                                  | any       | `none` |
 
 The tokens follow the tier: `object-data-read` and `object-self-path` under `full` and `read`, and `object-data-access`,
-`object-cas` and `object-remove` under `full` alone. `verb-object-query` is advertised under `full` and `read` where the
+`object-cas`, `object-remove` and `object-delete` under `full` alone. `verb-object-query` is advertised under `full` and `read` where the
 ObjectStore has `scan`, and `object-set-subject` under `full` with the `identity` option. `composition` is advertised
 when compose is granted. A verb that
 `requires` a token the host does not advertise is `501`. A verb that writes can declare `requires=object-data-access`,
@@ -820,6 +820,7 @@ What is counted:
 - A verb's `set`, `setAt`, `setAtIf`, `remove` and `removeAt` are charged the same way, the caller owning what it
   creates. A verb sees a refused one as the code `quota`; one it does not catch reaches the caller as the `429`. Writes a
   verb holds until it returns are checked at the commit, one at a time, so a refusal stops the commit as any other does.
+  A verb's `delete` and `deleteAt` are never refused for the quota and take the object off its owner's figures.
 - A deploy that creates a verb adds one verb and the length of its code, and a redeploy adds the difference. The built
   artifact is not counted: its size follows the component's.
 - The core's own `/@shared` records are not counted.
@@ -990,6 +991,8 @@ them and the object's `write` rule must admit the caller; otherwise the answer i
 non-reader, and nothing is removed. The verbs and the object go in one step, and a deploy that lands before it makes the
 cascade start again with everything still in place. On a store without [`deleteBound`](#store-members) the verbs go one
 by one, then the object. Under `implicit` a `DELETE` removes data only.
+
+A verb's [`delete`](#deleting-an-object) never removes a verb: any anchored one refuses it.
 
 A verb that [runs as its owner](#runs-as-owner) never goes with the object. While one is anchored there, the `DELETE` is
 `409` `object-binding` and removes nothing:
@@ -1449,12 +1452,12 @@ and H19 are rules of restactd's
    `disallowed-import` naming each one once, before H15's check below. Then every function entry outside `wasi:` is
    `403` `disallowed-import` unless restact-js implements it (H15): `log` on
    `host`, `invoke` on `compose`, and `path`, `get`, `get-at`, `set`, `set-at`, `set-at-if`, `remove`, `remove-at`,
-   `shape` and `shape-at` on `object` (and `query`, where `verb-object-query` is advertised), `method`, `header`,
+   `shape`, `shape-at`, `delete` and `delete-at` on `object` (and `query`, where `verb-object-query` is advertised), `method`, `header`,
    `api-root`, `query` and `query-all` on `request`, `subject`, `subject-kind`, `is-anonymous`, `roles`, `scopes`, `groups` and `claim` on
    `identity` while `identity` is configured, and `set-status`, `set-header` and `set-content-type` on `response`. A
    `request` or `response` entry counts only when its interface is imported. `types` has none. `set-subject` and
-   `set-subject-at` on `object` are implemented while `object-set-subject` is advertised. `get-bytes`, `set-bytes`,
-   `remove-bytes` and `delete` on `object` and their `-at` forms, `query` on `object` where
+   `set-subject-at` on `object` are implemented while `object-set-subject` is advertised. `get-bytes`, `set-bytes`
+   and `remove-bytes` on `object` and their `-at` forms, `query` on `object` where
    the token is not advertised, and `invoker` and `actor` on `identity`, are refused at deploy. A component's
    `interfaces` in discovery and `meta` are its imports less any kind the host does not grant or its record withholds.
 
@@ -1525,9 +1528,9 @@ list a pin by redeploying while read-only replicas run on another one.
 
 ### The object import
 
-A verb reaches objects through the `object` import: `path`, `get`, `getAt`, `set`, `setAt`, `setAtIf`, `remove` and
-`removeAt`. Every call is decided for the caller's principal by the data plane's policy, so a verb never exceeds what
-the caller could do with `GET` and `PUT`. A verb's `set` and a `setAt` of its own bound path wait in a per-frame buffer
+A verb reaches objects through the `object` import: `path`, `get`, `getAt`, `set`, `setAt`, `setAtIf`, `remove`,
+`removeAt`, `delete` and `deleteAt` ([below](#deleting-an-object)). Every call is decided for the caller's principal by the data plane's policy, so a verb never exceeds what
+the caller could do with `GET`, `PUT` and `DELETE`. A verb's `set` and a `setAt` of its own bound path wait in a per-frame buffer
 that `get` and `getAt` read back (`query` and `shape` do not) and that commits as one conditional write, decided again, when the verb returns successfully; a
 `setAt` of another path commits at the call (an HTTP verb holds it, below), and `setAtIf`, a compare-and-set of one
 property that reads committed state and never the buffer, always commits at the call. A caller who may write but not
@@ -1552,7 +1555,7 @@ refusal's status, not the verb's. A frame holds a bounded amount: held writes to
 64 paths, and the bound path's held removals have a budget of their own; a call past a limit is a catchable
 `object-too-large`. The commit stops at the frame's deadline with `504` and starts no further write once the request
 deadline has passed. In an HTTP verb a `setAtIf` is `unsupported-consistency` and a path that does not parse is
-`unsupported-feature`, both with no store call. Under the full tier, `getBytes` and `getBytesAt` answer none (no object
+`unsupported-feature`, both with no store call (a delete of such a path is `forbidden`). Under the full tier, `getBytes` and `getBytesAt` answer none (no object
 holds a binary value until `binary-values`, #344), and `setSubject` and `setSubjectAt` are supplied only while
 [`identity`](#caller-identity) is configured (see [Writing the caller's subject](#writing-the-callers-subject)); without
 it they are not supplied (`501`, the runner's), as is `query` where the store has no `scan`. The read tier forbids the
@@ -1581,10 +1584,35 @@ status whatever the verb returns. Writes the verb already committed with an earl
 object's own policy is not one of these and stays catchable.
 
 The tokens `object-data-read` and `object-self-path` are advertised wherever a verb can read, and `object-data-access`,
-`object-cas` and `object-remove` only under the full tier, where `shape` and `shapeAt` are served; the tier table is in
+`object-cas`, `object-remove` and `object-delete` only under the full tier, where `shape` and `shapeAt` are served; the tier table is in
 [Grant ceiling](#grant-ceiling). Each verb's `capabilities.interfaces` lists `rest-act:plugin/object` where the host
 grants it, unless the verb was deployed with `object=deny`. See [ADR
 0013](../../docs/decisions/0013-object-imports.md) and [ADR 0014](../../docs/decisions/0014-object-shape.md).
+
+#### Deleting an object
+
+`delete()` removes the verb's bound object and `deleteAt(path)` another; both return nothing. They are supplied under the
+full tier, to actions, and the token is `object-delete`. A delete needs what a `DELETE` of the object needs, its `delete`
+rule, and falls inside the request's write scope; property `acl`s, `final` and the owner quota are not consulted. A
+refusal is catchable and leaves the frame's other writes in place: `forbidden` to a reader without `delete`, `not-found` to
+a non-reader or where no object is, `conflict` after the third lost race, `unavailable` on a store failure. A delete
+removes no verb. Under `strict` binding, an object with any verb anchored at it, whoever owns it and a native one
+included, is `object-binding` (`409`); a record under a `{id}` pattern anchors none.
+
+A delete made at the call keeps its path closed for the frame, so each frame has a budget of `maxObjectBytes` for those
+paths (the path's bytes and 32 more for each). A delete past it is a catchable `object-too-large` and removes nothing; the
+authority and binding refusals above come first. A delete that then fails does not give its share back.
+
+`delete()`, and `deleteAt` of the bound path, wait with the bound object's writes, drop what was buffered for it, and are
+decided again when the verb returns; a refusal then is the invocation's answer, and an object already gone is none.
+`deleteAt` of another path deletes at the call and stays if the verb then fails. An HTTP verb holds it with its other
+writes, inside the same 64 paths. At a [secrets mount](#secrets-mount) the backend value goes first, and a runner without
+`asyncImports` holds the delete until the verb returns. As for a [`DELETE`](#the-cascade), a delete refused
+after the backend step leaves the object in place with its value gone.
+
+After a delete, `get` and `getAt` of the path read nothing, `delete` and `remove` of it are `not-found`, and a write of one
+of its own properties is `conflict`, "the object was deleted earlier in this call", for the rest of the frame. A
+`shared` name can still be written. `query` and `shape` read committed state.
 
 ### Query
 
@@ -1645,7 +1673,7 @@ the caller the verb runs as. It is supplied under the `full` and `read` tiers wh
 A verb's writes do not commit as one unit, and a retry runs the verb again against whatever the first attempt left.
 What is written, and when, is in [The object import](#the-object-import). In short:
 
-- Outside an HTTP verb, a `setAt` or `removeAt` of another path and every `setAtIf` commit at the call. A later trap or
+- Outside an HTTP verb, a `setAt`, `removeAt` or `deleteAt` of another path and every `setAtIf` commit at the call. A later trap or
   refusal does not undo them.
 - The rest wait in buffers and commit only when the verb returns successfully (below `400`, for an HTTP verb); a trap
   discards them. The [`shared`](#declared-data-properties) records come first, one record per declaring pattern in the
@@ -3368,7 +3396,7 @@ A member covers the object at that path and everything below it. `none` covers n
 nothing. The refusal is decided from the target path and the scope alone, before the core reads anything stored at the
 target, so it reveals nothing about what exists. A verb that catches the catchable `forbidden` of its call carries on;
 one that lets it out answers `403`. Every write through the [object import](#the-object-import) is checked (`set`,
-`setAt`, `setAtIf`, `setSubject`, `setSubjectAt`, `remove`, `removeAt`, and a creation), after the path and name check and
+`setAt`, `setAtIf`, `setSubject`, `setSubjectAt`, `remove`, `removeAt`, `delete`, `deleteAt`, and a creation), after the path and name check and
 before the value check. For a `shared` name the target is the object the property is declared on. A scope never admits a
 write that policy refuses.
 

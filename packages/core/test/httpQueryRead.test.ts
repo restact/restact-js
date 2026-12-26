@@ -2,7 +2,7 @@
 // frames no request started, the order against authority and the claim, and the Idempotency-Key fingerprint.
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
-import { calls } from "./compose.helpers.ts";
+import { calls, type Step } from "./compose.helpers.ts";
 import { snapshot } from "./dataPlane.helpers.ts";
 import { assertProblem, BASE } from "./helpers.ts";
 import { type HRig, hput, httpRig } from "./http.helpers.ts";
@@ -27,7 +27,7 @@ const served = async (r: HRig, qs: string) => {
 // U+FEFF, which a TextDecoder drops unless told not to.
 const BOM = String.fromCharCode(0xfeff);
 
-describe("request.query and request.queryAll (H§http-request)", () => {
+describe("request.query and request.queryAll (H§http-query)", () => {
   const cases: [string, string, string | undefined, string[]][] = [
     ["one value", "?tag=a", "a", ["a"]],
     ["repeated, in the order sent", "?tag=b&tag=a&tag=b", "b", ["b", "a", "b"]],
@@ -107,10 +107,10 @@ describe("request.query and request.queryAll (H§http-request)", () => {
   });
 });
 
-describe("request_query=* drops the other names (H§http-request)", () => {
+describe("request_query=* drops the other names (H§http-query)", () => {
   it("a dropped parameter does not refuse the request, whatever its value, a literal * among them", async () => {
     const r = await verb("tag,*");
-    for (const qs of ["?utm=1", "?utm=%FF", "?*=1", "?Tag=1", "?pageSize=5&meta=x"])
+    for (const qs of ["?utm=1", "?utm=%FF", "?*=1", "?*=%FF", "?Tag=1", "?pageSize=5&meta=x"])
       assert.deepEqual(await served(r, qs), got(undefined), qs);
     assert.deepEqual(await served(r, "?utm=1&tag=a&utm=2"), got("a", "a"));
   });
@@ -120,6 +120,22 @@ describe("request_query=* drops the other names (H§http-request)", () => {
     for (const name of ["input", "_x", "access_token"])
       await refused(await post(r, `?${name}=SENT`), name, ":v");
     assert.equal(r.runner.calls.length, 0);
+  });
+
+  // A relative Location resolves against the path and query as the client sent them (H§http-location).
+  it("a relative Location keeps a dropped parameter, which the verb does not read", async () => {
+    const r = httpRig();
+    const steps: Step[] = [
+      ...read("utm"),
+      ["res", "status", 302],
+      ["res", "field", "Location", "#y"],
+      ["out", "x"],
+    ];
+    await hput(r, "a:v", steps, "request_query=tag,*&redirects=same-origin", "function");
+    const res = await r.call("GET", "/a:v?utm=1&tag=a", { as: "alice" });
+    assert.equal(res.status, 302, await res.clone().text());
+    assert.equal(res.headers.get("location"), "/restact/act/a:v?utm=1&tag=a#y");
+    assert.deepEqual(reads(r).slice(0, 2), REFUSED);
   });
 });
 
@@ -139,7 +155,7 @@ describe("a declared value that is not UTF-8 is 400 naming it, never repeating i
   }
 });
 
-describe("order: authority first, the claim after (H§http-request)", () => {
+describe('order: authority first, the claim after (§taxonomy, "Query parameters")', () => {
   const QUERIES = ["?other=SENT", "?tag=SENT", "?tag=SENT%FF"];
   for (const [what, method, kind, as, status] of [
     ["a caller without execute, GET", "GET", "function", "bob", 403],
@@ -183,6 +199,7 @@ describe("Idempotency-Key covers the declared parameters the request carries", (
     ["the same value", "tag", "?tag=a", "?tag=a"],
     ["the name and value encoded otherwise", "tag", "?tag=a+b", "?%74ag=a%20b"],
     ["a parameter * dropped that changed", "tag,*", "?tag=a&utm=1", "?tag=a&utm=2"],
+    ["a parameter named * that changed", "tag,*", "?tag=a&*=1", "?tag=a&*=2"],
     ["a dropped parameter that appeared", "tag,*", "?tag=a", "?utm=1&tag=a"],
   ] as const) {
     it(`${what}: a replay`, async () => {
@@ -228,7 +245,7 @@ describe("Idempotency-Key covers the declared parameters the request carries", (
   }
 });
 
-describe("a frame no HTTP request started reads none (H§http-request)", () => {
+describe("a frame no HTTP request started reads none (H§http-query)", () => {
   it("a composed child reads none, although the parent's request carried the name", async () => {
     const r = httpRig();
     // An HTTP verb composes functions only.

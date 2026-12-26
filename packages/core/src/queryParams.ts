@@ -1,6 +1,6 @@
 // Which query parameters a request on a verb's route or an object path may carry (core draft, "Query parameters" of
 // "Object data (the noun)" and "Verb invocation (the bare verb)"), and the ones an HTTP verb declares with
-// `request_query` (H§http-request). Dropping any other name would ignore what the client asked for. A refusal gives the
+// `request_query` (H§http-query). Dropping any other name would ignore what the client asked for. A refusal gives the
 // name only: a value may be a credential.
 import { badParam } from "./problem.ts";
 

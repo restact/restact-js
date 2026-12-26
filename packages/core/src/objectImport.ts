@@ -19,6 +19,7 @@ import {
   decide,
   FAIL,
   foreignCheck,
+  type Growth,
   guard,
   isThenable,
   membersAt,
@@ -70,6 +71,8 @@ type Held = Json | typeof REMOVED;
 const ENTRY_OVERHEAD = 32;
 // Other paths one HTTP frame may hold writes for.
 const MAX_HELD_PATHS = 64;
+// A measured growth. Built here, so that it holds two numbers and nothing of the write it came from.
+const fixed = (n: number, bytes: number): Growth => ({ n, bytes: () => bytes });
 const hasSets = (b: ReadonlyMap<string, Held>) => [...b.values()].some((v) => v !== REMOVED);
 type Opts = {
   hold?: boolean;
@@ -193,6 +196,8 @@ export function objectImport(
   // An HTTP frame's writes to other paths wait the same way, one buffer per path, in call order (H§http-commit).
   const held = new Map<string, Map<string, Held>>();
   const NONE: ReadonlyMap<string, Held> = new Map();
+  // What the commit of each held path adds to the caller's own figure; no entry where it adds nothing to it.
+  const growth = new Map<string, Growth>();
   // What a frame may hold: the names and values of every held write to other paths, and of the bound path's, each
   // within `maxBytes`, and at most MAX_HELD_PATHS other paths, so a verb cannot pile data in the host's heap (removals
   // count by their names).
@@ -345,27 +350,30 @@ export function objectImport(
     if (big) return "object-too-large";
     const all = !cas ? [...bufOf(at), ...add] : [...add];
     if (anon && hold) return "anon";
-    const size = new TextEncoder().encode(JSON.stringify(Object.fromEntries(all))).length;
+    const size = enc.encode(JSON.stringify(Object.fromEntries(all))).length;
     if (!anon && size > ctx.maxBytes) return "object-too-large";
+    const self: Growth = { n: 1, bytes: () => size };
+    let steps = [self];
     if (hold) {
-      // The frame's budgets, refused before the write is buffered; a held write's quota is checked at its commit.
+      // The frame's budgets, refused before the write is buffered.
       const { target, delta } = holdDelta(at, add);
       if ((at === bound ? boundBytes : heldBytes) + delta > ctx.maxBytes) return "object-too-large";
       if (!target && held.size >= MAX_HELD_PATHS) return "object-too-large";
-      return "not-found";
+      // The commit's order: the bound path, then the others as first written.
+      steps = [...new Set([bound, ...held.keys(), at])].flatMap((x) =>
+        x === at ? self : (growth.get(x) ?? []),
+      );
     }
-    // A free path runs the ancestor-creation guard, then the anonymous refusal, then the quota: so does this.
+    // A free path runs the ancestor-creation guard, then the anonymous refusal, then the quota: so does this. A held
+    // write there meets them at its commit; one that will never be committed meets them here.
     return after(foreignCheck(ctx, p, `/${at}`), (c) => {
       if (c === "lost") throw down();
       if (c === "claimed") return "ancestor-claim";
       if (anon) return "anon";
-      return after(
-        objectsOver(ctx, p.sub, 1, () => size),
-        (dims) => {
-          if (dims === FAIL) throw down();
-          return dims.length > 0 ? dims : "not-found";
-        },
-      );
+      return after(objectsOver(ctx, p.sub, steps), (dims) => {
+        if (dims === FAIL) throw down();
+        return dims.length > 0 ? dims : "not-found";
+      });
     });
   };
 
@@ -381,7 +389,7 @@ export function objectImport(
     stop();
     const { hold, big, cas, remove } = o;
     const key = `/${at}`;
-    const buf = bufOf(at);
+    let buf = bufOf(at);
     const again = () => {
       if (tries + 1 >= ATTEMPTS) throw refuse("conflict");
       return go(at, add, o, tries + 1);
@@ -432,6 +440,8 @@ export function objectImport(
       return after(acc ? membersAt(ctx, key, acc) : {}, (stored) => {
         if (stored === FAIL) throw down();
         if (stored === null) return again();
+        // Read again: an overlapping call of the verb may have made the path's first held write since.
+        buf = bufOf(at);
         if (cas) {
           const cur = Object.hasOwn(stored, cas.name) ? stored[cas.name] : undefined;
           if (!same(cur, cas.expected)) throw refuse("precondition-failed");
@@ -470,6 +480,12 @@ export function objectImport(
         if (grows && new TextEncoder().encode(JSON.stringify(next)).length > ctx.maxBytes) {
           throw refuse("object-too-large");
         }
+        // Charged to the stored owner, or to the caller at a free path (ADR 0033 section 7).
+        const size = (m: Record<string, Json>) => enc.encode(JSON.stringify(m)).length;
+        const grown: Growth = {
+          n: acc ? 0 : 1,
+          bytes: () => (acc ? size(next) - size(stored) : size(next)),
+        };
         if (hold) {
           const { target: found, delta } = holdDelta(at, add);
           let target = found;
@@ -482,6 +498,10 @@ export function objectImport(
             held.set(at, target);
           }
           for (const [k, v] of add) target.set(k, v);
+          // Removals alone commit nothing where no object is stored.
+          if (acc ? d.owner === p.sub : hasSets(target)) {
+            growth.set(at, fixed(grown.n, ctx.quota.objectBytes === undefined ? 0 : grown.bytes()));
+          } else growth.delete(at);
           if (at === bound) boundBytes += delta;
           else heldBytes += delta;
           return;
@@ -496,26 +516,17 @@ export function objectImport(
           if (c === "lost") throw down();
           if (c === "claimed") throw refuse("ancestor-claim");
           if (o.anon) throw refuse("forbidden");
-          // Charged to the stored owner, or to the caller at a free path (ADR 0033 section 7).
-          const size = (m: Record<string, Json>) => enc.encode(JSON.stringify(m)).length;
-          return after(
-            objectsOver(ctx, d.owner, acc ? 0 : 1, () =>
-              acc ? size(next) - size(stored) : size(next),
-            ),
-            (dims) => {
-              if (dims === FAIL) throw down();
-              if (dims.length > 0) throw refuseQuota(dims);
-              return after(
-                guard(
-                  () => ctx.dl.gate((o) => put(key, body, acc ? acc.version : null, o)) ?? false,
-                ),
-                (v) => {
-                  if (v === FAIL) throw down();
-                  if (v === false) return again();
-                },
-              );
-            },
-          );
+          return after(objectsOver(ctx, d.owner, [grown]), (dims) => {
+            if (dims === FAIL) throw down();
+            if (dims.length > 0) throw refuseQuota(dims);
+            return after(
+              guard(() => ctx.dl.gate((o) => put(key, body, acc ? acc.version : null, o)) ?? false),
+              (v) => {
+                if (v === FAIL) throw down();
+                if (v === false) return again();
+              },
+            );
+          });
         });
       });
     });

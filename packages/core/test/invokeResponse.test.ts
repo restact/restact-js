@@ -43,9 +43,15 @@ describe("feature tokens (l.299-306, l.699-700)", () => {
   });
 
   // ADR 0014: advertised together, once shape and shapeAt are supplied (ADR 0013 Q1); memoryStore() is sync with children.
-  it("advertises the four object tokens", async () => {
+  it("advertises the object tokens", async () => {
     const { features } = await service(rig());
-    for (const t of ["object-data-access", "object-self-path", "object-cas", "object-remove"]) {
+    for (const t of [
+      "object-data-access",
+      "object-self-path",
+      "object-cas",
+      "object-remove",
+      "object-delete",
+    ]) {
       assert.ok(features.includes(t), t);
     }
   });

@@ -208,7 +208,7 @@ claim. The sender gets `422`, `500` or `504` and may send the delivery again. `c
 
 An action's output is judged before the commit, on the uploaded and the native path. A refused, failed or late answer discards what
 the frame still holds, which is its writes to its own object and to shared properties. Writes to other objects by `setAt` and
-`removeAt`, every `setAtIf`, a child action that finished and anything a native handler did outside its context stay. The contract
+`removeAt`, every `deleteAt` of another path, every `setAtIf`, a child action that finished and anything a native handler did outside its context stay. The contract
 allows this below the `transactional` level.
 
 A claim under `Idempotency-Key` is released, so a retry runs the action again. A replay repeats the approved answer and is not

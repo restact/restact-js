@@ -36,6 +36,7 @@ import {
   verb,
 } from "./helpers.ts";
 import { pgIndexes, pgPlan, schemaThreeCases } from "./schemaThree.cases.ts";
+import { verbDeleteCases } from "./verbDelete.cases.ts";
 
 const URL = process.env.RESTACT_PG_URL;
 
@@ -151,6 +152,7 @@ if (!URL) {
   }
   createOnlyUploads("postgresStore", () => make());
   cascadeRefuseCases("postgresStore", () => make());
+  verbDeleteCases("postgresStore", () => make());
 
   describe("postgresStore scan", () => {
     it("defines scan, so the core can serve verb-object-query on it (ADR 0031)", async () => {

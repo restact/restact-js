@@ -24,6 +24,8 @@ export type Objects = Record<
   | "setAtIf"
   | "remove"
   | "removeAt"
+  | "delete"
+  | "deleteAt"
   | "shape"
   | "shapeAt"
   | "query"

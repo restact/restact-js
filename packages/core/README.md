@@ -1148,7 +1148,7 @@ Use each parameter at most once. An unknown or repeated parameter gets `400`. Ch
 | `kind`                                                                   | Required. `function` for GET or `action` for POST.                                 |
 | `exec`                                                                   | `public` or `owner`, who may invoke the verb. A new verb starts as `owner`.        |
 | `produces`                                                               | One response media type. Use a legal header value (ASCII 0x20–0x7E and tab).       |
-| `lang`                                                                   | Optional source media type. It must agree with `Content-Type`.                     |
+| `lang`                                                                   | Source media type. Must agree with `Content-Type`; required when that is absent.   |
 | `description`                                                            | Up to 4096 characters for callers and agents.                                      |
 | `input_schema`, `output_schema`                                          | [JSON Schema declarations](#verb-schemas) for clients.                             |
 | `wall_ms`                                                                | Positive integer milliseconds. The server caps it at 30,000.                       |
@@ -1250,7 +1250,7 @@ the runner reports that overflow as a syntax error, and `@restact/runner` maps i
 
 #### WebAssembly limits and validation
 
-`Content-Type: application/wasm` requires a runner with `wasmVerbs` and an `artifacts`
+A component (`application/wasm`) requires a runner with `wasmVerbs` and an `artifacts`
 store. Without both, deployment gets `501`. The body limit is the smaller of
 `maxObjectBytes` and the driver’s `maxComponentBytes`. The core checks the component
 and its imports before storing anything. It caps stored fuel at 1e11 and memory at

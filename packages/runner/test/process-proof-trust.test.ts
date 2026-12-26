@@ -431,12 +431,16 @@ describe("6a.R27 the proof's steps call each decision", () => {
   const floorIo =
     /\nexport const REAL_FLOOR_CHILD_IO: FloorChildIo = \{\n([\s\S]*?)\n\};/.exec(operator)?.[1] ??
     "";
-  // startTime is held by what it returns, in 6d.F28.
+  // 6d.F28 holds what startTime returns; the pin also holds that it drops no state, such as a zombie's.
   for (const [name, member] of [
     ["status", '(pid) => parseStatus(readFileSync("/proc/" + String(pid) + "/status", "utf8")),'],
     ["uidMap", '(pid) => parseIdMap(readBounded("/proc/" + String(pid) + "/uid_map")),'],
     ["nsLink", '(pid) => void readlinkSync("/proc/" + String(pid) + "/ns/mnt"),'],
     ["readFloorHost", "() => readFloorHost(),"],
+    [
+      "startTime",
+      '(pid) => parseStat(readFileSync("/proc/" + String(pid) + "/stat", "utf8"))?.startTime,',
+    ],
   ] as const) {
     test(`the floor's one ${name} is the host's own read, unchanged`, () => {
       assert.ok(!floorIo.includes("..."), "no spread can replace a member");

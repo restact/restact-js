@@ -85,7 +85,7 @@ const PHRASES: Partial<Record<RefusalCode, [object, string][]>> = {
     ],
     [
       { check: "host-read" },
-      "start the child as the host's own uid and gid, from inside the host's own container if it runs in one; for children under another uid use the uid preset",
+      "start the child as the host's own uid and gid, with a Node binary that the host can read, in the host's user namespace or one that the host's uid made; for children under another uid use the uid preset",
     ],
   ],
 };
@@ -199,7 +199,7 @@ describe("the process executor's guide", () => {
     for (const phrase of [
       "another uid or gid",
       "not dumpable",
-      "user namespace outside the host's",
+      "user namespace that is neither the host's nor one that the host's uid made",
     ]) {
       assert.ok(text.includes(phrase), "the entry does not name: " + phrase);
     }

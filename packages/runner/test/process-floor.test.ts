@@ -955,8 +955,9 @@ async function childJudge(): Promise<JudgeChild> {
   return judgeFloorChild;
 }
 
-const CHILD = { pid: 4242, startTime: 77n };
-const NS_MNT = "/proc/4242/ns/mnt";
+// Above the kernel's highest pid_max (4194304), so the state read finds no process of the machine.
+const CHILD = { pid: 4194305, startTime: 77n };
+const NS_MNT = "/proc/4194305/ns/mnt";
 const HOST_UID = [1000, 1000, 1000, 1000] as const;
 
 const errno = (code: string) => (): never => {
@@ -1008,14 +1009,18 @@ const lost = (r: Refusal | undefined, what: string): void =>
 test("6d.F16 pure: a link the host may read passes, and the start time is read last", async () => {
   const p = await judged();
   assert.equal(p.refusal, undefined, show(p.refusal));
-  assert.deepEqual(p.reads.slice(0, -1).toSorted(), ["ns/mnt 4242", "status 4242", "uid_map 4242"]);
-  assert.equal(p.reads.at(-1), "start time 4242", show(p.reads));
+  assert.deepEqual(p.reads.slice(0, -1).toSorted(), [
+    "ns/mnt 4194305",
+    "status 4194305",
+    "uid_map 4194305",
+  ]);
+  assert.equal(p.reads.at(-1), "start time 4194305", show(p.reads));
 });
 
 test("6d.F17 pure: a link the kernel refuses the host, by EACCES or EPERM, is launcher-floor", async () => {
   for (const code of ["EACCES", "EPERM"]) {
     const p = await judged({ nsLink: errno(code) });
-    assert.ok(p.reads.includes("ns/mnt 4242"), "the link was read");
+    assert.ok(p.reads.includes("ns/mnt 4194305"), "the link was read");
     assert.deepEqual(said(p.refusal), floorRefusal("host-read", code, "allowed"), show(p.refusal));
   }
 });

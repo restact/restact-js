@@ -958,11 +958,11 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       scalar(v, "check") === "host-read"
         ? "the kernel refuses the host's read of the child's /proc entry (" +
           val(v, "got") +
-          "), so nothing shows that the child has no more than the host: the child has another uid or gid, is not dumpable, or runs in a user namespace outside the host's"
+          "), so nothing shows that the child has no more than the host: the child has another uid or gid, is not dumpable, or runs in a user namespace that is neither the host's nor one that the host's uid made"
         : "the launcher gives the child more than the host has: " + floorCause(v),
     fix: (v) =>
       scalar(v, "check") === "host-read"
-        ? "start the child as the host's own uid and gid, from inside the host's own container if it runs in one; for children under another uid use the uid preset"
+        ? "start the child as the host's own uid and gid, with a Node binary that the host can read, in the host's user namespace or one that the host's uid made; for children under another uid use the uid preset"
         : "start the child as the host's own uid with no added capability: give `systemd-run` a `--uid` or run it as `systemd-run --user`, or use a rootless container",
     optOut: "privilege",
   },

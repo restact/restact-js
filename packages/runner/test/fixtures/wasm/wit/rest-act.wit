@@ -61,6 +61,7 @@ interface object {
 interface request {
     use types.{invocation-error};
     method: func() -> string;
+    api-root: func() -> string;
     header: func(name: string) -> result<option<string>, invocation-error>;
 }
 

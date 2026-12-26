@@ -186,8 +186,10 @@ describe("every combination: discovery, meta, the deploy answer and the imports 
                     if (composeFull) expected.compose = ["invoke"];
                     if (tier !== "none") expected.object = bindingFunctions(tier, scan);
                     // A verb that is not an HTTP verb is given the trapping pair where the host has httpVerbs.
-                    if (mode !== "absent") {
-                      expected.request = ["header", "method"];
+                    // Without it, only request.apiRoot, to trap (H§http-features).
+                    if (mode === "absent") expected.request = ["apiRoot"];
+                    else {
+                      expected.request = ["apiRoot", "header", "method"];
                       expected.response = ["setContentType", "setHeader", "setStatus"];
                     }
                     assert.deepEqual(
@@ -501,6 +503,7 @@ describe("shipped runners: request and response, row by row (ADR 0025 C1 to C6)"
   const HTTP_FNS: { fn: string; call: string }[] = [
     { fn: "method", call: "request.method()" },
     { fn: "header", call: "request.header('accept')" },
+    { fn: "apiRoot", call: "request.apiRoot()" },
     { fn: "setStatus", call: "response.setStatus(200)" },
     { fn: "setHeader", call: "response.setHeader('Content-Language', 'en')" },
     { fn: "setContentType", call: "response.setContentType('application/octet-stream')" },
@@ -549,7 +552,10 @@ describe("shipped runners: request and response, row by row (ADR 0025 C1 to C6)"
         for (const f of HTTP_FNS) got[f.fn] = classify(await run(r, "p:x" + f.fn), () => true);
         assert.deepEqual(
           got,
-          Object.fromEntries(HTTP_FNS.map((f) => [f.fn, row.want])),
+          // C3 traps for apiRoot alone: a string result has no refusal to hand the verb (H§http-features).
+          Object.fromEntries(
+            HTTP_FNS.map((f) => [f.fn, row.id === "C3" && f.fn === "apiRoot" ? "trap" : row.want]),
+          ),
           "what each function does",
         );
         const ifaces = interfacesOf(await entryFor(r, "p:xmethod", "alice")) ?? [];

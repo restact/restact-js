@@ -304,13 +304,15 @@ describe("the response a verb sets (H§http-guest l.287-296, ADR sections 4 and 
     ["setContentType", ["res", "type", "text/plain"]],
     ["method", ["req", "method"]],
     ["header", ["req", "header", "accept"]],
+    ["apiRoot", ["req", "apiRoot"]],
   ] as [string, Step][]) {
     it(`${name}() in a verb that is not an HTTP verb is 500 trap, even if the verb returns`, async () => {
       const r = httpRig();
       const { deploy } = await import("./deploy.helpers.ts");
       const src = prog(step, ["out", "x"]);
       assert.equal((await deploy(r, "n:v", { as: "alice", src })).status, 201);
-      await assertProblem(await send(r, "POST", "/n:v"), 500, "trap");
+      const b = await assertProblem(await send(r, "POST", "/n:v"), 500, "trap");
+      assert.equal(b.detail, "the verb is not an HTTP verb; deploy it with http=true");
       assert.equal(seenOf(r).length, 1, "the call was reached");
     });
   }
@@ -322,30 +324,36 @@ describe("the response a verb sets (H§http-guest l.287-296, ADR sections 4 and 
     assert.equal((await deploy(r, "n:v", { as: "alice", src })).status, 201);
     await assertProblem(await send(r, "POST", "/n:v"), 500, "trap");
   });
-  // ADR 0025 row C3: without `httpVerbs` the core supplies neither import, and the runner's stand-in answers 501
-  // (grantsParity.test.ts, C3, runs both shipped runners and checks every function). A stub runner has no stand-in, so
-  // what the core owns is asserted here: the runner is handed neither import, and discovery lists neither.
-  it("in a core without the token the runner is handed no request or response import", async () => {
+  // ADR 0025 row C3: without `httpVerbs` a script's frame holds no response import and no method() or header(), so
+  // the runner's stand-in answers 501 for those (grantsParity.test.ts, C3, runs both shipped runners and checks every
+  // function). request.apiRoot() alone is supplied, and traps (H§http-features). A stub runner has no stand-in, so
+  // what the core owns is asserted here: exactly what the runner is handed.
+  it("in a core without the token a script is handed only request.apiRoot, which is 500 trap", async () => {
     const control = httpRig();
     const { deploy } = await import("./deploy.helpers.ts");
-    const src = prog(["out", "x"]);
-    assert.equal((await deploy(control, "n:v", { as: "alice", src })).status, 201);
+    const src = prog(["req", "apiRoot"], ["out", "x"]);
+    assert.equal(
+      (await deploy(control, "n:v", { as: "alice", src: prog(["out", "x"]) })).status,
+      201,
+    );
     await send(control, "POST", "/n:v");
     assert.deepEqual(
       Object.keys(control.runner.calls[0]?.opts.imports as object).sort(),
       ["compose", "object", "request", "response"],
-      "control: with httpVerbs the same verb is handed both",
+      "control: with httpVerbs a script is handed both",
     );
 
     const r = httpRig({ httpVerbs: null });
     assert.equal((await deploy(r, "n:v", { as: "alice", src })).status, 201);
-    await send(r, "POST", "/n:v");
+    const res = await send(r, "POST", "/n:v");
     assert.equal(r.runner.calls.length, 1, "the verb ran");
-    assert.deepEqual(Object.keys(r.runner.calls[0]?.opts.imports as object).sort(), [
-      "compose",
-      "object",
-    ]);
+    const imports = r.runner.calls[0]?.opts.imports as Record<string, object>;
+    assert.deepEqual(Object.keys(imports).sort(), ["compose", "object", "request"]);
+    assert.deepEqual(Object.keys(imports.request ?? {}), ["apiRoot"]);
     assert.equal(r.runner.calls[0]?.opts.http, undefined);
+    const b = await assertProblem(res, 500, "trap");
+    assert.equal(b.detail, "this server does not offer request.apiRoot()");
+    assert.equal(seenOf(r).length, 1, "the import was called");
   });
 
   it("the runner call has http: true for an HTTP verb and none otherwise, and exactly compose, object, request and response", async () => {

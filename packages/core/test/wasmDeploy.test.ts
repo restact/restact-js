@@ -575,7 +575,40 @@ describe("component deploy: H15, methods restact-js does not implement", () => {
   }
 
   const REQUEST = "rest-act:plugin/request@0.1.0";
-  for (const fn of ["query", "query-all", "api-root"]) {
+  const apiRoot = (imports: string[]) =>
+    fakeWasm(() => envelope({ imports, functions: [`${REQUEST}#api-root`] }));
+
+  it(`accepts ${REQUEST}#api-root with http=true on a core with verb-http-handler`, async () => {
+    const r = wasmRig({ wasm: apiRoot([...IMPORTS, REQUEST]) });
+    const res = await deployWasm(r, ROUTE, { query: "http=true" });
+    assert.equal(res.status, 201, await res.clone().text());
+    assert.equal(r.wasm.compiles.length, 1, "the component was compiled and read");
+  });
+
+  it(`without verb-http-handler, ${REQUEST}#api-root is 403 disallowed-import`, async () => {
+    const r = wasmRig({ httpVerbs: undefined, wasm: apiRoot([...IMPORTS, REQUEST]) });
+    await assertProblem(await deployWasm(r, ROUTE), 403, "disallowed-import");
+    await refusedAfterOneCompile(r);
+  });
+
+  it(`without http=true, ${REQUEST}#api-root is 400 invalid-input naming http`, async () => {
+    const r = wasmRig({ wasm: apiRoot([...IMPORTS, REQUEST]) });
+    const b = await assertProblem(await deployWasm(r, ROUTE), 400, "invalid-input");
+    assert.equal(
+      b.detail,
+      `the component imports ${REQUEST} but is deployed without the http parameter (http=true)`,
+    );
+    await refusedAfterOneCompile(r);
+  });
+
+  it(`refuses ${REQUEST}#api-root 403 when the interface is not imported`, async () => {
+    const r = wasmRig({ wasm: apiRoot(IMPORTS) });
+    const res = await deployWasm(r, ROUTE, { query: "http=true" });
+    await assertProblem(res, 403, "disallowed-import");
+    await refusedAfterOneCompile(r);
+  });
+
+  for (const fn of ["query", "query-all"]) {
     it(`refuses ${REQUEST}#${fn} 403 naming the entry, with http=true`, async () => {
       const r = wasmRig({
         wasm: fakeWasm(() =>

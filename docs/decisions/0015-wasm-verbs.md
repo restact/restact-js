@@ -198,8 +198,9 @@ type Envelope = {
    3. H15. Each function entry is split at its last `#`. Entries on `wasi:` interfaces are not checked. Any other
       entry whose function restact-js does not implement is `403` (`disallowed-import`), "module imports forbidden
       method '<entry>'". The implemented functions are `log` on `host`, `invoke` on `compose`, and `path`, `get`,
-      `get-at`, `set`, `set-at`, `set-at-if`, `remove`, `remove-at`, `delete`, `delete-at`, `shape` and `shape-at` on `object`, `method`
-      and `header` on `request`, `subject`, `subject-kind`, `is-anonymous`, `roles`, `scopes`, `groups` and `claim` on
+      `get-at`, `set`, `set-at`, `set-at-if`, `remove`, `remove-at`, `delete`, `delete-at`, `shape` and `shape-at` on `object`,
+      `method`, `header` and `api-root` (2026-12-26, #706) on `request`, `subject`, `subject-kind`, `is-anonymous`, `roles`, `scopes`,
+      `groups` and `claim` on
       `identity` while the `identity` option is configured, and `set-status`, `set-header` and `set-content-type` on `response`; every other
       interface, `types` included, has none. A `request` or `response` method entry counts only when the component
       also imports that interface: H16 judges the import list, and VALIDATE never produces an envelope in which the
@@ -707,6 +708,10 @@ Ryzen 7 5800X), so the two sets do not show how the builds differ:
 The pair's verb world declares `delete`, `delete-at`, `remove-bytes`, `remove-bytes-at`, `query`, `query-all` and
 `api-root` beside the functions of the earlier one. The core implements none of the seven, so a component that imports one
 is refused `disallowed-import` at deploy, as section 3 step 4.3 says.
+
+Amendment line, 2026-12-26 (#706): the core implements `api-root`, under `request-api-root`
+([ADR 0011](0011-http-verbs.md)). It implements `delete` and `delete-at` too (#703, below). The other four are
+refused.
 
 ## Amendment, 2026-12-26 (#703)
 

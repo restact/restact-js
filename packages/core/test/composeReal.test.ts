@@ -48,6 +48,14 @@ describe("composition on the Node pool", () => {
     assert.equal(other.restact_failure, undefined);
   });
 
+  it("without httpVerbs, a parent passing up a child's apiRoot() trap answers 500 trap with the child's detail", async () => {
+    const r = pr(pool);
+    await putPublic(r, "c:v", { src: verb("request.apiRoot(); return 'c'") });
+    await putPublic(r, "p:v", { src: verb("return compose('c:v', '')"), query: ROOT_WALL("c:v") });
+    const b = await verbProblem(await post(r, "p:v"), 500, "trap");
+    assert.equal(b.detail, "this server does not offer request.apiRoot()");
+  });
+
   it("a verb with no edges composing noexist:verb is 403 not-declared (OPT/JS-COMPOSE-DENY)", async () => {
     const r = pr(pool);
     await put(r, "a:v", { src: verb("return compose('noexist:verb', '')") });

@@ -408,6 +408,7 @@ describe("the second pass: HTTP Verbs, MCP, webhook and secrets checks (ADR 0008
       "OPT/HTTPV-DISCOVERY-SERVICE",
       "OPT/HTTPV-LOCATION",
       "OPT/HTTPV-LOCATION-RELATIVE",
+      "OPT/HTTPV-API-ROOT",
       "OPT/HTTPV-MCP-RESPONSE",
       "OPT/HTTPV-MCP-BINARY",
       "OPT/PRES-KIND-01",
@@ -431,7 +432,6 @@ describe("the second pass: HTTP Verbs, MCP, webhook and secrets checks (ADR 0008
     const skips = p.results.filter((r) => r.outcome === "SKIP");
     const why = (id: string) => skips.find((r) => r.id === id)?.reason ?? "";
     assert.match(why("OPT/HTTPV-ABSENT"), /'verb-http-handler' is advertised/);
-    assert.match(why("OPT/HTTPV-API-ROOT"), /request-api-root/);
     assert.match(why("OPT/PRES-VIEW-01"), /did not deploy confpres:get \(answered 400\)/);
     assert.match(why("OPT/SECRETS-SEAL-REGISTRATION"), /schedules or verb-subscriptions/);
     // The core serves no /props for a verb, so the read-tier check skips; its first PASS or FAIL is judged.
@@ -443,8 +443,8 @@ describe("the second pass: HTTP Verbs, MCP, webhook and secrets checks (ADR 0008
 
   test("the second pass lists nothing, with its own counts", () => {
     assert.deepEqual(HTTPV_EXPECTED, []);
-    assert.equal(HTTPV_PASSES, 61);
-    assert.equal(HTTPV_SKIPS, 11);
+    assert.equal(HTTPV_PASSES, 62);
+    assert.equal(HTTPV_SKIPS, 10);
     assert.deepEqual(judgeHttp(pinnedHttp), []);
     assert.deepEqual(HTTPV_ONLY, [
       "OPT/HTTPV-",
@@ -526,6 +526,7 @@ describe("the second pass: HTTP Verbs, MCP, webhook and secrets checks (ADR 0008
       [
         ...FEATURES,
         "secrets-management",
+        "request-api-root",
         "verb-http-handler",
         "verb-relative-location",
         "webhook-verification",

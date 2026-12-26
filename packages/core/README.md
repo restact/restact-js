@@ -2073,11 +2073,17 @@ literal segments and `{id}`, no leading `/`) and a `name`, and may have `scope` 
 `shared`), `final`, `inherit`, `default`, `type` and `acl` with `read` and `write` lists of the object-policy
 matchers. `createCore` throws a `TypeError` naming the entry for a member outside that list, so a misspelt `acl`
 cannot leave a property public. It also throws for a `default` without `inherit`, `inherit` on a `shared`
-declaration, an `acl` that uses `readers:` or `prop:`, and two entries with one `pattern` and `name`. `type` is
-advisory and not checked.
+declaration, an `acl` that uses `readers:` or `prop:`, two entries with one `pattern` and `name`, and a `shared`
+entry that overlaps another entry of its name. `type` is advisory and not checked.
 
-For a name on a path, the declaration that governs is the most specific one at the nearest level that has any,
-found as verb resolution finds a verb. A name with no declaration keeps the object's policy alone.
+For a name on a path, the nearest level that declares it governs: the path itself, then each ancestor in turn. Every
+entry that matches at that level applies. A read or write must be admitted by the `acl` of each, and the property is
+`final` if any of them says so. `inherit` and `default` come from the most specific one, chosen as verb resolution
+chooses a verb. So with `notes/{id}` and `notes/1` both declaring `color`, the first one's `acl` still holds on
+`notes/1`. Two entries overlap when they declare one name, have the same number of segments and can match one path;
+`createCore` prints a warning that names each such pair. An entry without an `acl` counts with its defaults, so a
+`notes/{id}` that only sets `final` also limits writes on `notes/1` to the owner. A name with no declaration keeps the
+object's policy alone.
 
 - An omitted `acl.read` is public and an omitted `acl.write` is `owner`, for every scope. A property `acl` narrows the
   object's policy and never widens it: a caller needs both. `owner` matches the object's `$owner`, or the caller at a

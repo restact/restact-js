@@ -27,7 +27,7 @@ import {
   openConnection,
   type ServerConnection,
 } from "../src/node/external/connection.ts";
-import { encodeCall, encodeResult } from "../src/process/frames.ts";
+import { encodeCall, encodeLog, encodeResult } from "../src/process/frames.ts";
 import { HELLO } from "./external-helpers.ts";
 import {
   FakeEnd,
@@ -1121,4 +1121,202 @@ test("X4b3.30 fuzzed input never throws, ends a connection once and leaves nothi
   }
   // The generator reaches the paths the checks above are about.
   for (const [k, v] of Object.entries(seen)) assert.ok(v > 100, k + " reached only " + v);
+});
+
+// The ledger's add takes the frame's message count. Cast, since the signature gains it with the message limit.
+type Add = (bytes: number, messages: number) => boolean;
+const addOf = (e: { add: unknown }) => e.add as Add;
+const heldEnd = (): FakeEnd => {
+  const end = new FakeEnd();
+  end.hold = true;
+  return end;
+};
+
+test("X4b3.31 unread messages are bounded by number, far below the byte limit", async () => {
+  const r = await running(shared(), INVOKE, {}, { end: heldEnd() });
+  const call = async (id: number) => {
+    const f = forward(r, "object", "path", []);
+    await flush();
+    r.send(resultFrame(id, { k: "unsupported" }, "object", "path"));
+    await flush();
+    return f;
+  };
+  // The hello and 255 call frames are the 256 messages one connection may leave unread.
+  for (let id = 1; id <= 255; id++) await call(id);
+  assert.equal(r.end.terminated, 0, "ended within the limit");
+  assert.equal(r.end.sent.length, 256);
+  assert.ok(r.unsent.total < 20_000, "not small frames: " + r.unsent.total);
+  const over = await call(256);
+  assert.equal(r.end.terminated, 1, "the 257th unread message was queued");
+  assert.equal(r.end.sent.length, 256, "the 257th message was sent");
+  assert.deepEqual(r.events.map(eventOf), [lost()]);
+  assert.equal(callOf(r).o.signal.aborted, true);
+  assert.deepEqual(plain(over.w.value), { k: "host" });
+});
+
+test("X4b3.32 an entry holds at most 256 messages, and sent() takes one off", async () => {
+  const budget: Record<string, unknown> = await import("../src/node/external/budget.ts");
+  const u = createUnsent({ perConnection: 1_000_000, total: 10_000_000 });
+  const e = u.entry();
+  assert.equal(addOf(e)(255, 255), true);
+  assert.equal(addOf(e)(2, 2), false, "257 messages were accepted");
+  assert.equal(u.total, 255, "a refused add was recorded");
+  assert.equal(addOf(e)(1, 1), true, "the 256th message was refused");
+  assert.equal(addOf(e)(1, 1), false);
+  e.sent(1);
+  assert.equal(addOf(e)(1, 1), true, "sent() took no message off");
+  assert.equal(addOf(e)(1, 1), false, "sent() took more than one message off");
+  assert.equal(budget.UNSENT_MESSAGES, 256);
+});
+
+test("X4b3.33 the most an honest exchange leaves unread is accepted", async () => {
+  const r = await running(shared(), INVOKE, {}, { end: heldEnd() });
+  const { rawLog } = callOf(r).o.forwarding;
+  for (let i = 0; i < 64; i++) rawLog({ stream: "log", line: "x".repeat(100) });
+  callOf(r).resolve(ok(new Uint8Array(CAP.done - 14)));
+  await flush();
+  assert.equal(r.end.sent.length, 129, "the hello, 64 log lines and 64 parts");
+  assert.deepEqual(r.end.closes, [1000]);
+  assert.equal(r.end.terminated, 0);
+  assert.deepEqual(r.events, []);
+});
+
+test("X4b3.33 messages the client has read do not count against the limit", async () => {
+  const r = await running(shared(), INVOKE, {}, { end: heldEnd() });
+  for (let id = 1; id <= 300; id++) {
+    const f = forward(r, "object", "path", []);
+    await flush();
+    r.end.release();
+    r.send(resultFrame(id, { k: "unsupported" }, "object", "path"));
+    await flush();
+    assert.deepEqual(plain(f.w.value), { k: "unsupported" }, "call " + id);
+  }
+  assert.equal(r.end.terminated, 0);
+  assert.deepEqual(r.events, []);
+});
+
+test("X4b3.34 add looks again after it evicts, whatever the eviction did", () => {
+  // end() is another connection's terminate and event, which may come back into the ledger.
+  const cases: [string, { perConnection: number; total: number }, "drop" | "own" | "other"][] = [
+    ["the asking entry was dropped", { perConnection: 10, total: 10 }, "drop"],
+    ["the asking entry filled", { perConnection: 10, total: 100 }, "own"],
+    ["the total filled", { perConnection: 10, total: 10 }, "other"],
+  ];
+  for (const [name, limits, what] of cases) {
+    const u = createUnsent(limits);
+    const done = u.entry();
+    const asking = u.entry();
+    const other = u.entry();
+    // Room for "own": a third entry holds the total high enough that the add must evict.
+    if (what === "own") for (let i = 0; i < 9; i++) addOf(u.entry())(10, 1);
+    assert.equal(addOf(done)(10, 1), true, name);
+    done.finished(() => {
+      if (what === "drop") asking.drop();
+      else addOf(what === "own" ? asking : other)(5, 1);
+    });
+    assert.equal(addOf(asking)(8, 1), false, name);
+    asking.drop();
+    other.drop();
+    assert.equal(u.total, what === "own" ? 90 : 0, name + ": bytes are held by no one");
+  }
+});
+
+test("X4b3.34 a connection closed by an eviction's event is sent nothing and holds nothing", async () => {
+  const s = shared({ perConnection: 1_000, total: 2_000 });
+  let asking: Rig | undefined;
+  const first = await running(s, INVOKE, {}, { end: heldEnd(), emit: () => asking?.c.closed() });
+  const second = await running(s, INVOKE, {}, { end: heldEnd() });
+  const third = await running(s, INVOKE, {}, { end: heldEnd() });
+  asking = await running(s);
+  await flush();
+  // The hellos were held; release them so the figures are the frames below.
+  for (const r of [first, second, third]) r.end.release();
+  for (const r of [first, second]) callOf(r).resolve(ok(new Uint8Array(586)));
+  forward(third, "object", "get", [callName(600)]);
+  await flush();
+  assert.equal(s.unsent.total, 1_800);
+  callOf(asking).resolve(ok(new Uint8Array(786)));
+  await flush();
+  assert.equal(first.end.terminated, 1, "nothing was evicted: the case was not reached");
+  assert.equal(asking.end.sent.length, 1, "a frame went to the closed socket");
+  assert.equal(s.unsent.total, 1_200, "bytes are held for a closed connection");
+});
+
+test("X4b3.35 an error code that is not a string is a lost socket", async () => {
+  const r = await running();
+  assert.doesNotThrow(() => r.c.failed(20 as unknown as string));
+  assert.equal(r.end.terminated, 1);
+  assert.deepEqual(r.events, []);
+  assert.equal(callOf(r).o.signal.aborted, true);
+});
+
+test("X4b3.36 a log frame is bounded by the wire's cap", async () => {
+  const empty = encodeLog({ stream: "log", line: "" });
+  assert.ok(empty.ok);
+  const room = CAP.log - empty.bytes.length;
+  const r = await running();
+  const { rawLog } = callOf(r).o.forwarding;
+  rawLog({ stream: "log", line: "x".repeat(room) });
+  assert.equal(r.end.sent.length, 2);
+  assert.equal(r.end.sent[1]?.length, CAP.log);
+  // The sink throws, so the pool fails the call; nothing over the cap goes out.
+  assert.throws(() => rawLog({ stream: "log", line: "x".repeat(room + 1) }));
+  assert.equal(r.end.sent.length, 2, "a frame over the cap was sent");
+});
+
+test("X4b3.37 the bytes of a job are given back once the pool has it", async () => {
+  const r = open();
+  r.send(jobOfSize(50_000));
+  await flush();
+  callOf(r);
+  assert.ok(r.received.total <= 9, "held while the job runs: " + r.received.total);
+});
+
+test("X4b3.38 a lost or unusable socket is terminated, and a throw stays inside", async () => {
+  for (const code of ["ECONNRESET", undefined]) {
+    const r = await running();
+    r.c.failed(code);
+    assert.equal(r.end.terminated, 1, "left open after " + code);
+  }
+  const calling = await running();
+  calling.end.sendThrows = true;
+  forward(calling);
+  await flush();
+  assert.equal(calling.end.terminated, 1, "left open after a failed send");
+
+  const s = shared();
+  const broken: Received = {
+    total: 0,
+    set: () => {
+      throw new Error("ledger failed");
+    },
+    drop: () => {},
+  };
+  const r = open({ ...s, received: broken });
+  assert.doesNotThrow(() => r.send(jobFrame(INVOKE)));
+  assert.equal(r.end.terminated, 1);
+  assert.equal(r.clock.pending, 0);
+});
+
+test("X4b3.38 the job's limit ends the connection with no event", async () => {
+  const r = await running();
+  await r.clock.advance(6_250);
+  assert.equal(r.end.terminated, 1);
+  assert.deepEqual(r.events, []);
+});
+
+test("X4b3.39 eviction takes only what frees room, and an entry may hold exactly its limit", () => {
+  const u = createUnsent({ perConnection: 10, total: 10 });
+  const read = u.entry();
+  const unread = u.entry();
+  let evictedRead = 0;
+  let evictedUnread = 0;
+  addOf(read)(5, 1);
+  read.finished(() => evictedRead++);
+  read.sent(5);
+  addOf(unread)(6, 1);
+  unread.finished(() => evictedUnread++);
+  assert.equal(addOf(u.entry())(10, 1), true, "the exact maximum was refused");
+  assert.equal(evictedUnread, 1);
+  assert.equal(evictedRead, 0, "an entry that held nothing was ended");
 });

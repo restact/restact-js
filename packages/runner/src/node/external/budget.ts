@@ -30,9 +30,13 @@ export function createReceived(max: number): Received {
 // Section 9's lockstep bound: one frame of the largest size and 64 log frames.
 export const UNSENT_PER_CONNECTION = CAP.done + 64 * CAP.log; // 67,372,288
 
+// Bytes alone do not bound memory: each unsent message costs far more than a small frame's bytes. An honest exchange
+// leaves at most 129 unread: the hello, the parts of one largest frame and 64 log lines.
+export const UNSENT_MESSAGES = 256;
+
 export type UnsentEntry = {
-  add(bytes: number): boolean; // false: the frame must not be sent, and nothing was recorded
-  sent(bytes: number): void;
+  add(bytes: number, messages?: number): boolean; // false: the frame must not be sent, and nothing was recorded
+  sent(bytes: number): void; // one message of that size has left
   finished(end: () => void): void; // the last frame is queued; end() is called if its bytes must make room
   drop(): void;
 };
@@ -44,6 +48,7 @@ export function createUnsent(o: { perConnection: number; total: number }): Unsen
   let total = 0;
   const entry = (): UnsentEntry => {
     let held = 0;
+    let unsent = 0; // messages
     let dropped = false;
     let end: (() => void) | undefined;
     const drop = () => {
@@ -51,6 +56,7 @@ export function createUnsent(o: { perConnection: number; total: number }): Unsen
       dropped = true;
       total -= held;
       held = 0;
+      unsent = 0;
       finished.delete(self);
     };
     const self: Finished = {
@@ -62,15 +68,19 @@ export function createUnsent(o: { perConnection: number; total: number }): Unsen
       },
     };
     return {
-      add(bytes) {
-        if (dropped || held + bytes > o.perConnection) return false;
+      add(bytes, messages = 1) {
+        const fits = () =>
+          !dropped && held + bytes <= o.perConnection && unsent + messages <= UNSENT_MESSAGES;
+        if (!fits()) return false;
         for (const f of finished) {
           if (total + bytes <= o.total) break;
           // One whose outcome has been read holds nothing, so ending it would free nothing.
           if (f !== self && f.bytes() > 0) f.evict();
         }
-        if (total + bytes > o.total) return false;
+        // Again: end() is another connection's code, and may have come back into this ledger.
+        if (!fits() || total + bytes > o.total) return false;
         held += bytes;
+        unsent += messages;
         total += bytes;
         return true;
       },
@@ -78,6 +88,7 @@ export function createUnsent(o: { perConnection: number; total: number }): Unsen
         // A callback that runs after drop() must not take from what others hold.
         if (dropped) return;
         held -= bytes;
+        unsent -= 1;
         total -= bytes;
       },
       finished(e) {

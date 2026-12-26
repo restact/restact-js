@@ -4,7 +4,13 @@
 // seam below and owns no thread, so it has no node: import and runs on a fake executor and a fake clock in tests.
 
 import { PARENT_ENDED } from "./call.ts";
-import { createDispatch, type Dispatch, type Reply, WORKER_FAILED } from "./dispatch.ts";
+import {
+  createDispatch,
+  type Dispatch,
+  MAX_HANDED_BYTES,
+  type Reply,
+  WORKER_FAILED,
+} from "./dispatch.ts";
 import {
   createEmitter,
   type ExecutorCounts,
@@ -769,7 +775,10 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     // Own properties: nothing set on Object.prototype may turn a JS job into a wasm one.
     const wasm = own(job, "wasm") as WasmJob | undefined;
     if (wasm?.op === "compile") job.compile = wasm.recompile ? "recompile" : "first";
-    slot.d.begin(wasm?.op === "compile" ? "envelope" : job.kind === "validate" ? "none" : "bytes");
+    slot.d.begin(
+      wasm?.op === "compile" ? "envelope" : job.kind === "validate" ? "none" : "bytes",
+      job[FORWARD] ? MAX_HANDED_BYTES : undefined,
+    );
     try {
       slot.exec.send({
         kind: job.kind,

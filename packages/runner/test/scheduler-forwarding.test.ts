@@ -7,6 +7,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { WORKER_FAILED } from "../src/dispatch.ts";
 import { REFUSED_REASONS } from "../src/external/wire.ts";
 import { FORWARD, unavailableReason } from "../src/scheduler.ts";
 import { cutRaw } from "../src/stubs.ts";
@@ -792,5 +793,142 @@ test("X4b1.02 a line sent although log is false is counted and checked, and neve
     ["bad-log-field"],
   );
   assert.equal(raw, 0, "rawLog was called for a bad line");
+  await r.finish();
+});
+
+// A forwarding job's refusals come from the front, so what the host keeps of them is bounded: each distinct pair costs
+// 2 * (code.length + message.length) + 128 of 4,194,304.
+const HANDED = 4_194_304;
+type Pair = { code: string; message: string };
+const pair = (length: number, mark = "a"): Pair => ({
+  code: "c",
+  message: mark + "x".repeat(length - 1),
+});
+// The message length at which a pair of a one-letter code costs exactly `cost`.
+const costing = (cost: number) => (cost - 128) / 2 - 1;
+
+type Handed = Pair | "unsupported";
+type Run = { code: string; message: string; minted: boolean };
+// One job: each import call is refused with the next pair, then the child's done claims `claim` as minted.
+async function claimAfter(
+  r: Awaited<ReturnType<typeof rig>>,
+  handed: Handed[],
+  claim: Pair,
+  route: "forward" | "import" = "forward",
+): Promise<Run> {
+  let at = 0;
+  const next = () => handed[at++] as Handed;
+  const w = r.submit(
+    route === "forward"
+      ? {
+          [FORWARD]: forwarding(async () => {
+            const h = next();
+            return h === "unsupported" ? { k: "unsupported" } : { k: "refuse", ...h };
+          }),
+        }
+      : {
+          imports: {
+            object: {
+              get() {
+                throw next();
+              },
+            },
+          },
+        },
+  );
+  await flush();
+  const e = r.f.busy();
+  assert.ok(e, "no executor holds a job");
+  const before = e.replies.length;
+  // Request ids count up for the executor's whole life.
+  for (let i = 0; i < handed.length; i++) {
+    e.post({ t: "bridge", id: before + i + 1, iface: "object", fn: "get", args: ["k"] });
+    await flush();
+  }
+  assert.equal(e.replies.length - before, handed.length, "a call was not answered");
+  e.done({ ok: false, error: { ...claim, minted: true } } as never);
+  await flush();
+  const o = w.value;
+  assert.ok(o && !o.ok, "no failed outcome");
+  return o.error as Run;
+}
+async function once(handed: Handed[], claim: Pair, route: "forward" | "import" = "forward") {
+  const r = await rig();
+  const got = await claimAfter(r, handed, claim, route);
+  await r.finish();
+  return got;
+}
+// Booleans and lengths only: a diff of a mebibyte string is unreadable.
+function assertKept(got: Run, claim: Pair, what: string) {
+  assert.equal(got.minted, true, what + ": not minted");
+  assert.equal(got.code, claim.code, what);
+  assert.ok(got.message === claim.message, what + ": the text was not kept");
+}
+function assertDropped(got: Run, claim: Pair, what: string) {
+  assert.equal(got.minted, false, what + ": the pair was still held");
+  assert.equal(got.code, claim.code, what);
+  assert.ok(got.message.length <= 4_096, what + ": the text was not cut");
+}
+
+const five = ["1", "2", "3", "4", "5"].map((m) => pair(MiB, m));
+const lastOfFive = five[4] as Pair;
+
+test("X4b3.41 a forwarding job keeps refusal pairs only up to its budget", async () => {
+  const first = five[0] as Pair;
+  assertKept(await once(five, first), first, "the first pair");
+  assertDropped(await once(five, lastOfFive), lastOfFive, "the last pair");
+});
+
+test("X4b3.42 the budget is 4,194,304, counted per pair", async () => {
+  const a = pair(costing(HANDED / 2), "a");
+  const b = pair(costing(HANDED / 2), "b");
+  const small = pair(1, "s");
+  assertKept(await once([a, b], b), b, "two pairs that fill the budget exactly");
+  assertDropped(await once([a, b, small], small), small, "a pair past a full budget");
+  const longer = pair(costing(HANDED / 2) + 1, "b");
+  assertDropped(await once([a, longer], longer), longer, "a pair one character too long");
+});
+
+test("X4b3.43 only a pair that is recorded costs anything", async () => {
+  const a = pair(MiB, "a");
+  const b = pair(900_000, "b");
+  assertKept(await once([a, a, a, a, a, b], b), b, "a pair after one repeated five times");
+  const big = pair(2 * MiB, "g");
+  const small = pair(100, "s");
+  assertDropped(await once([a, big, small], big), big, "a pair too large for what is left");
+  assertKept(await once([a, big, small], small), small, "a pair that still fits after it");
+});
+
+test("X4b3.44 the unsupported-feature pair the host records is counted", async () => {
+  const claim = { code: "unsupported-feature", message: "object.get is not supplied" };
+  const full = pair(costing(HANDED), "f");
+  assertKept(await once(["unsupported"], claim), claim, "with room");
+  assertDropped(await once([full, "unsupported"], claim), claim, "after a full budget");
+  assertDropped(await once(["unsupported", full], full), full, "it takes room of its own");
+});
+
+test("X4b3.45 a dropped unavailable pair claimed as minted is the fixed host-error", async () => {
+  const claim = { code: "unavailable", message: "later" };
+  const got = await once([pair(costing(HANDED), "f"), claim], claim);
+  assert.deepEqual(got, { code: "host-error", message: WORKER_FAILED, minted: true });
+});
+
+test("X4b3.46 a job without the forwarding field has no budget", async () => {
+  assertKept(await once(five, lastOfFive, "import"), lastOfFive, "the last pair");
+});
+
+test("X4b3.47 the budget starts again with the executor's next job", async () => {
+  const r = await rig();
+  const full = pair(costing(HANDED), "f");
+  const small = pair(100, "s");
+  assertKept(await claimAfter(r, [full], full), full, "the first job");
+  assertKept(await claimAfter(r, [small], small), small, "the next job");
+  assertDropped(await claimAfter(r, [full, small], small), small, "a later job is bounded too");
+  assertKept(
+    await claimAfter(r, five, lastOfFive, "import"),
+    lastOfFive,
+    "a job without it, after",
+  );
+  assert.equal(r.f.execs.length, 1, "the jobs did not share an executor");
   await r.finish();
 });

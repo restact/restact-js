@@ -42,6 +42,9 @@ export type Reply =
 
 export const WORKER_FAILED = "the worker failed during the call";
 const MAX_LINES = 64;
+// What one forwarding job's refusal pairs may cost: its front is not the embedder, so the host bounds what it keeps.
+export const MAX_HANDED_BYTES = 4_194_304;
+const PAIR_BYTES = 128; // one pair's cost beside its text
 const STREAMS: readonly unknown[] = LOG_STREAMS;
 const LEVELS: readonly unknown[] = LOG_LEVELS;
 // Codes the host can attest on its own when an executor claims them: the runner build's, and the two it always mints.
@@ -264,8 +267,9 @@ function checkOutcome(
 export type Expect = "bytes" | "none" | "envelope";
 
 export type Dispatch = {
-  // A job is handed to the executor: its log budget and the pairs handed over start again.
-  begin(expect: Expect): void;
+  // A job is handed to the executor: its log budget and the pairs handed over start again. With maxHanded, a pair that
+  // would pass it is not recorded, so a claim of it falls to checkOutcome's safe side.
+  begin(expect: Expect, maxHanded?: number): void;
   // One raw message; `hasJob` is whether the executor holds a job.
   accept(raw: unknown, hasJob: boolean): Verdict;
   // The reply to the request taken last. A refusal's pair, and the unsupported-feature pair, are then ones the host
@@ -281,9 +285,14 @@ export function createDispatch(): Dispatch {
   let lines = 0;
   let handed = new Map<string, Set<string>>();
   let expect: Expect = "bytes";
+  let room = Infinity;
   const breach = (why: Breach): Verdict => ({ k: "breach", why });
   const hand = (code: string, message: string): void => {
     const messages = handed.get(code);
+    if (messages?.has(message)) return;
+    const cost = 2 * (code.length + message.length) + PAIR_BYTES;
+    if (cost > room) return;
+    room -= cost;
     if (messages) messages.add(message);
     else handed.set(code, new Set([message]));
   };
@@ -333,7 +342,8 @@ export function createDispatch(): Dispatch {
   };
 
   return {
-    begin(e) {
+    begin(e, maxHanded) {
+      room = maxHanded ?? Infinity;
       lines = 0;
       handed = new Map();
       expect = e;

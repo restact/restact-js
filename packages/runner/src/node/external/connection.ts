@@ -12,6 +12,7 @@ import {
   type Phase,
 } from "../../external/stream.ts";
 import {
+  CAP,
   type ExternalJob,
   encodeRefused,
   MAX_JOB_MS,
@@ -134,12 +135,13 @@ export function openConnection(d: ConnectionDeps): ServerConnection {
 
   // The one place that sends. False when the connection ended instead.
   const send = (frame: Uint8Array): boolean => {
-    if (!ledger.add(frame.length)) {
+    const parts = cutMessages(frame);
+    if (!ledger.add(frame.length, parts.length)) {
       end("terminate", lost());
       return false;
     }
     try {
-      for (const part of cutMessages(frame)) d.socket.send(part, () => ledger.sent(part.length));
+      for (const part of parts) d.socket.send(part, () => ledger.sent(part.length));
     } catch {
       end("terminate");
       return false;
@@ -178,7 +180,8 @@ export function openConnection(d: ConnectionDeps): ServerConnection {
 
   const rawLog = (line: LogLine): void => {
     if (over()) return;
-    const log = encodeLog(line);
+    // The front refuses a longer log frame, and LogLine promises no length.
+    const log = encodeLog(line, { maxFrameBytes: CAP.log });
     // The pool fails the call closed when its sink throws.
     if (!log.ok) throw new Error("restact: a log line does not fit its frame");
     spoke = true;
@@ -286,7 +289,7 @@ export function openConnection(d: ConnectionDeps): ServerConnection {
     failed(code) {
       // ws names its own refusals WS_ERR_; any other code is a lost socket.
       if (code === "WS_ERR_UNSUPPORTED_MESSAGE_LENGTH") breach("message-too-large");
-      else if (code?.startsWith("WS_ERR_")) breach("bad-message");
+      else if (typeof code === "string" && code.startsWith("WS_ERR_")) breach("bad-message");
       else end("terminate");
     },
     closed() {

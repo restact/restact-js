@@ -218,7 +218,7 @@ function statusOf(x: Exit): string {
 
 // ---- the host's own reads of /proc ----------------------------------------------------------------------------------
 
-function unreadable(path: string, e: unknown, launcher?: "operator"): Refusal {
+function unreadable(path: string, e: unknown): Refusal {
   const errno = errnoOf(e) ?? "EIO";
   return {
     code: "host-file-unreadable",
@@ -226,7 +226,6 @@ function unreadable(path: string, e: unknown, launcher?: "operator"): Refusal {
       path,
       reason: errno === "EACCES" || errno === "EPERM" ? "permission" : "io-error",
       errno,
-      ...(launcher === undefined ? {} : { launcher }),
     },
   };
 }
@@ -1578,7 +1577,7 @@ async function steps(
       path = "/proc/" + String(f.pid) + "/uid_map";
       uidMap = io.uidMap(f.pid);
     } catch (e) {
-      return vanished(e) ? lostNow : unreadable(path, e, "operator");
+      return vanished(e) ? lostNow : unreadable(path, e);
     }
     // Both hold for the process that was found only while its start time is unchanged, so that is read last.
     if (readEntryVia(io, f.pid)?.startTime !== f.startTime) return lostNow;
@@ -1666,9 +1665,7 @@ async function steps(
       check(judgeCanaryState(r, want, host));
       return;
     }
-    // The proof's seam, the real read by default.
-    const { readHostState } = io;
-    check(judgeCanaryState(r, want, readHostState(f)));
+    check(judgeCanaryState(r, want, io.readHostState(f)));
     if (preset) {
       if (l.init === undefined) {
         throw new Error(

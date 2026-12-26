@@ -778,7 +778,8 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
         wasm,
         http: own(job, "http") as boolean | undefined,
         heapBytes: own(job, "heapBytes") as number | undefined,
-        log: job[FORWARD] !== undefined || (job.onLog ?? o.onLog) !== undefined,
+        // A forwarding job's sink is at the front, so its forwarding says whether there is one.
+        log: job[FORWARD]?.log ?? (job.onLog ?? o.onLog) !== undefined,
         ms: Math.max(0, Math.min(job.deadlineAt - now(), runLimit(job))),
       });
     } catch {
@@ -938,7 +939,12 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       try {
         // Routed by the executor's current job, never by arrival order across executors.
         const fw = job?.[FORWARD];
-        const r: unknown = fw ? fw.rawLog(v.raw) : (job?.onLog ?? o.onLog)?.(v.entry);
+        // A child may send lines it was not asked for; the dispatch has counted them, and they go nowhere.
+        const r: unknown = fw
+          ? fw.log
+            ? fw.rawLog(v.raw)
+            : undefined
+          : (job?.onLog ?? o.onLog)?.(v.entry);
         if (r && typeof (r as PromiseLike<unknown>).then === "function")
           (r as PromiseLike<unknown>).then(undefined, () => {}); // an async sink's rejection must not crash the host
       } catch {

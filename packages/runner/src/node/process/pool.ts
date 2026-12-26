@@ -96,7 +96,7 @@ const dep = <K extends keyof PoolDeps>(deps: PoolDeps, k: K, real: NonNullable<P
   return v as NonNullable<PoolDeps[K]>;
 };
 
-type Internal = { extraReachTargets: readonly string[] };
+type Internal = Parameters<import("../../external/pool.ts").StartForwardingPool>[1];
 type Mode = "plain" | "forwarding";
 type Opts = Record<string, unknown> | undefined;
 
@@ -104,9 +104,9 @@ type Opts = Record<string, unknown> | undefined;
 function forwardingOf(o: Opts): Forwarding | undefined {
   const f = o !== undefined && Object.hasOwn(o, "forwarding") ? o.forwarding : undefined;
   if (typeof f !== "object" || f === null) return undefined;
-  const { forward, rawLog } = f as Partial<Forwarding>;
-  return typeof forward === "function" && typeof rawLog === "function"
-    ? { forward, rawLog }
+  const { forward, rawLog, log } = f as Partial<Forwarding>;
+  return typeof forward === "function" && typeof rawLog === "function" && typeof log === "boolean"
+    ? { forward, rawLog, log }
     : undefined;
 }
 
@@ -150,6 +150,9 @@ export async function startPool(
     ? internal.extraReachTargets
     : undefined; // read once
   if (!Array.isArray(extra) || extra.length > 0) throw new Error(X5_TEXT);
+  // The server's sink, which only the forwarding mode takes.
+  const sink =
+    mode === "forwarding" && Object.hasOwn(internal, "onEvent") ? internal.onEvent : undefined;
   if (process.platform !== "linux")
     throw refuse([{ code: "not-linux", values: { platform: process.platform } }]);
   const readHost = dep(deps, "readHostFacts", readHostFacts);
@@ -242,7 +245,7 @@ export async function startPool(
       maxQueuedBytes: o.maxQueuedBytes,
       maxRunningPerKey: o.maxRunningPerKey,
       memoryLimitBytes: o.memoryLimitBytes,
-      onEvent: o.onEvent,
+      onEvent: sink ?? o.onEvent,
       onLog: o.onLog,
     });
   } catch (e) {
@@ -349,7 +352,7 @@ function buildPool(
       ? {
           fail: failed(
             "host-error",
-            "a forwarded call needs forwarding with forward and rawLog functions",
+            "a forwarded call needs forwarding with forward and rawLog functions and a boolean log",
           ),
         }
       : { fw };

@@ -22,7 +22,7 @@ const MiB = 1024 * 1024;
 type Reply = { k: string; [key: string]: unknown };
 type Forwarder = (iface: string, fn: string, args: readonly unknown[]) => Promise<Reply>;
 type LogLine = { stream: string; level?: string; line: string };
-type Forwarding = { forward: Forwarder; rawLog: (l: LogLine) => void };
+type Forwarding = { forward: Forwarder; rawLog: (l: LogLine) => void; log: boolean };
 type Out = Outcome<Uint8Array>;
 type Tree = { token: string; tenant: string; nested?: boolean };
 
@@ -31,9 +31,14 @@ const reasonOf = (o: Out | undefined): string | undefined => {
   return unavailableReason(o.error);
 };
 
-const forwarding = (forward: Forwarder, rawLog: (l: LogLine) => void = () => {}): Forwarding => ({
+const forwarding = (
+  forward: Forwarder,
+  rawLog: (l: LogLine) => void = () => {},
+  log = true,
+): Forwarding => ({
   forward,
   rawLog,
+  log,
 });
 
 type RigOpts = {
@@ -44,6 +49,7 @@ type RigOpts = {
   endMode?: "auto" | "manual";
   autoReady?: boolean;
   onLog?: (e: unknown) => void;
+  onEvent?: (e: unknown) => void;
 };
 async function rig(o: RigOpts = {}) {
   const clock = new FakeClock();
@@ -57,7 +63,7 @@ async function rig(o: RigOpts = {}) {
     now: clock.now,
     setTimeout: clock.setTimeout,
     clearTimeout: clock.clearTimeout,
-    onEvent: () => {}, // a sink, so no event reaches the default console one
+    onEvent: o.onEvent ?? (() => {}), // a sink, so no event reaches the default console one
   };
   if (o.maxQueue !== undefined) opts.maxQueue = o.maxQueue;
   if (o.maxQueuedBytes !== undefined) opts.maxQueuedBytes = o.maxQueuedBytes;
@@ -710,5 +716,58 @@ test("7b.08 a wasm verb on a closed pool is refused closed, tagged and unchanged
     assert.ok(!o.ok);
     assert.deepEqual(Object.keys(o.error).sort(), ["code", "message", "minted"]);
     assert.equal(reasonOf(o), "closed");
+  }
+});
+
+// ADR 0042 slice X4b: the forwarding says whether the call has a log sink, so nobody frames lines that nobody reads.
+test("X4b1.01 a forwarded job asks its executor for log lines only when its forwarding says so", async () => {
+  for (const [log, onLog] of [
+    [false, () => {}],
+    [true, undefined],
+  ] as const) {
+    const r = await rig(onLog ? { onLog } : {});
+    r.submit({ [FORWARD]: forwarding(async () => ({ k: "host" }), undefined, log) });
+    await flush();
+    const e = r.f.busy();
+    assert.ok(e, "no executor holds the job");
+    assert.equal((e.sent[0] as { log: unknown }).log, log, "forwarding.log " + log);
+    e.done();
+    await r.finish();
+  }
+});
+
+// A hostile child can send lines it was not asked for; they are still counted, and reach no sink.
+test("X4b1.02 a line sent although log is false is counted and checked, and never reaches rawLog", async () => {
+  for (const n of [3, 65]) {
+    const events: { kind?: string; classification?: string }[] = [];
+    let raw = 0;
+    const r = await rig({ onEvent: (e) => void events.push(e as (typeof events)[number]) });
+    const w = r.submit({
+      [FORWARD]: forwarding(
+        async () => ({ k: "host" }),
+        () => void raw++,
+        false,
+      ),
+    });
+    await flush();
+    const e = r.f.busy();
+    assert.ok(e, "no executor holds the job");
+    for (let i = 0; i < n; i++) e.post({ t: "log", e: { stream: "log", line: "l" + i } });
+    await flush();
+    if (n === 3) {
+      e.done({ ok: true, value: bytes("child") });
+      await flush();
+      assert.deepEqual(w.value, { ok: true, value: bytes("child") });
+    }
+    assert.equal(raw, 0, n + " lines: rawLog was called");
+    const breaches = events.filter((x) => x.kind === "protocol-breach");
+    if (n === 65) {
+      assert.equal(code(w.value), "host-error");
+      assert.deepEqual(
+        breaches.map((x) => x.classification),
+        ["log-flood"],
+      );
+    } else assert.deepEqual(breaches, []);
+    await r.finish();
   }
 });

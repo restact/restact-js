@@ -203,7 +203,7 @@ Amended 2026-12-18 (ruling by Nathan): until a release ships the external execut
 The job record: the shared fields and `op`, a variant whose case holds that operation's fields, one driver call per job.
 The shared fields: `http`; `heapBytes` (optional u32); `log` (whether the core gave a sink); `tree` (optional record of
 `token`, `tenant` and `nested`, read by `parseTree` on both sides, with `tenant` keyed by the front's `tenantKey`, never
-the core's unkeyed tenant; section 10); `correlationId` (optional, printable ASCII, at most 256 bytes). The cases:
+the core's unkeyed tenant; section 10); `correlationId` (optional, 1 to 128 printable ASCII characters). The cases:
 `invoke` (`source`, `input`, `ms`), `validate` (`source`), `compile` (`component`, `recompile`), `wasm-invoke`
 (`artifact`, `expectedSha256`, `fuel`, `memoryBytes`, `input`, `ms`). `ms` (f64) is the time left on the front's clock
 when the job is sent. A case out of range is `bad-job`.
@@ -613,8 +613,8 @@ unchanged. One rejection lists every refusal in catalogue order. The pool starts
 it has.
 
 The server checks each job before it calls the pool: the case its `op` names, `ms` finite, above 0 and at most
-2,147,483,647 (the timer ceiling `front.ts` uses), `tree` through `parseTree`, `correlationId` printable ASCII and at
-most 256 bytes. A job that fails is answered `refused bad-job`, and a client that sends anything else out of place, or a frame that does not decode, gets
+2,147,483,647 (the timer ceiling `front.ts` uses), `tree` through `parseTree`, `correlationId` 1 to 128 printable ASCII
+characters. A job that fails is answered `refused bad-job`, and a client that sends anything else out of place, or a frame that does not decode, gets
 a `protocol-breach` event (`security: true`) and its connection closed. No other connection is affected. Each pool
 outcome of code `unavailable` carries an internal reason beside `retryAfterMs`, which the server maps to a `refused`
 reason: `operator` for the pool's operator case (the scheduler's every-slot-lost refusal, a helper that cannot start).
@@ -1113,8 +1113,8 @@ Beyond ADR 0023's and ADR 0024's:
 - Wire: every frame at its cap and one byte over, each refused on its declared length with no more than its header read;
   a hello over 32 KiB; a log frame over its cap; a tag the phase does not allow; `notContained` with 33 items or a
   257-byte item; a job variant case out of range; `ms` of 0, negative, `NaN`, `Infinity` and 2,147,483,648; a `tree`
-  that `parseTree` refuses; a `correlationId` of 257 bytes or outside printable ASCII; ill-formed UTF-8 in every string
-  field; list items past 65,536. From the server, a frame tagged 0x01, 0x02, 0x81, 0x82 or 0xc1, a second hello, and a
+  that `parseTree` refuses; a `correlationId` of 129 characters or outside printable ASCII; ill-formed UTF-8 in every
+  string field; list items past 65,536. From the server, a frame tagged 0x01, 0x02, 0x81, 0x82 or 0xc1, a second hello, and a
   `refused` with an unknown reason, each `protocol-breach`; at the server, 0xa0 to 0xa3 and 0x81 from a connector, and a
   result frame of 65,537 list items, each a `protocol-breach` that closes the connection. A hello of `wire` 2 with a
   different layout gives `external-wire` without reading further; a WIT table or the tag map changed without a `wire`
@@ -1216,8 +1216,8 @@ Amended 2026-12-22 (issue #247; rulings by Nathan of
 
 - R9: ADR 0024 slice 7 is built, with the pool's forwarding mode, so X4b and X5 can start. The pool refuses a non-empty
   list of extra reach targets until X5 is built, so a test of the server on a real pool that passes one needs X5.
-- A job's `correlationId` is 1 to 128 printable ASCII characters, matching the pool. This replaces the 256 bytes in
-  sections 2 and 10 and in Proposals. `src/external/wire.ts` still allows 256, and X4b brings the check to 128.
+- A job's `correlationId` is 1 to 128 printable ASCII characters, matching the pool. `src/external/wire.ts` holds the
+  same limit.
 - A frame composed after its parent ended is refused `parent-ended`, answered as `closed` is: nothing ran, retry after
   1 s.
 - The wire stays at version 1 and changes in place until a release ships it.
@@ -1346,5 +1346,5 @@ Proposed in this record and accepted with it (R14).
 | refusal codes: `external-*`, `external-uncontained` among them, `socket-*`, `socket-group` among them, `reach-socket`, `ws-missing`, `ws-version`, and the open-file refusal of section 9, its code named in X4b; the `refused` reasons, `operator` and `child-start-failed` among them; close code 1013   | sections 2, 6, 7, 9, 10 |
 | event classifications: the front's (`wire-mismatch`, `pin-mismatch`, `server-full`, `refused-<reason>`, `no-import-served`, `import-served` among them) and the server's (`origin`, `host`, `server-full`, `job-wait`, `buffer-full`)                                                                      | sections 8, 9, 10       |
 | the pool interface's members (its form, a committed TypeScript type, is ruled, R9)                                                                                                                                                                                                                         | section 10              |
-| `correlationId` printable ASCII, at most 256 bytes                                                                                                                                                                                                                                                         | sections 2, 10          |
+| `correlationId` 1 to 128 printable ASCII characters                                                                                                                                                                                                                                                        | sections 2, 10          |
 | XW's probe list and its plugin reproduction as a non-gating `slow.yml` job, and wrangler kept out of the devDependencies                                                                                                                                                                                   | Slices                  |

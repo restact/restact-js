@@ -86,11 +86,11 @@ type PoolModule = {
   createProcessPool(o?: unknown): Promise<Pool>;
   startForwardingPool(
     o: unknown,
-    internal: { extraReachTargets: readonly string[] },
+    internal: { extraReachTargets: readonly string[]; onEvent?: (e: never) => unknown },
   ): Promise<Pool>;
   startPool(
     o: unknown,
-    internal: { extraReachTargets: readonly string[] },
+    internal: { extraReachTargets: readonly string[]; onEvent?: (e: never) => unknown },
     deps: Deps,
     mode: "plain" | "forwarding",
   ): Promise<Pool>;
@@ -906,8 +906,8 @@ async function forwardingProbe(
 
 test("7h.08 call options named forwarding, __forwarding and rawLog reach neither the forwarder nor the sink", async () => {
   await forwardingProbe((forward, rawLog) => ({
-    forwarding: { forward, rawLog },
-    __forwarding: { forward, rawLog },
+    forwarding: { forward, rawLog, log: true },
+    __forwarding: { forward, rawLog, log: true },
     rawLog,
   }));
 });
@@ -916,8 +916,8 @@ test("7h.08 a polluted Object.prototype.forwarding reaches neither the forwarder
   const proto = Object.prototype as Record<string, unknown>;
   try {
     await forwardingProbe((forward, rawLog) => {
-      proto.forwarding = { forward, rawLog };
-      proto.__forwarding = { forward, rawLog };
+      proto.forwarding = { forward, rawLog, log: true };
+      proto.__forwarding = { forward, rawLog, log: true };
       proto.rawLog = rawLog;
       return {};
     });
@@ -950,7 +950,7 @@ test("7h.09 a forwarded call logs raw, sends the child's imports to the forwarde
         p.invoke("fw", bytes(""), {
           deadlineMs: 20_000,
           signal: new AbortController().signal,
-          forwarding: { forward, rawLog: () => {} },
+          forwarding: { forward, rawLog: () => {}, log: true },
           // The forwarding pool takes no imports or onLog: a caller's are never used.
           imports: { compose: { invoke: () => bump() } },
           onLog: () => bump(),
@@ -980,7 +980,7 @@ test("7h.09 a closed forwarding pool answers unavailable with reason closed, and
     const o = await p.invoke("late", bytes(""), {
       deadlineMs: 5_000,
       signal: new AbortController().signal,
-      forwarding: { forward: never, rawLog: () => {} },
+      forwarding: { forward: never, rawLog: () => {}, log: true },
     });
     assert.ok(!o.ok, mode);
     assert.equal(o.error.code, "unavailable", mode);
@@ -1001,7 +1001,7 @@ test("7h.09 a refused forwarded call carries the scheduler's reason on a new err
     { ...NONE, size: 1, maxProcesses: 1, maxQueue: 0 },
     r,
     async (p) => {
-      const fwd = { forward: never, rawLog: () => {} };
+      const fwd = { forward: never, rawLog: () => {}, log: true };
       const call = (n: string) =>
         p.invoke(n, bytes(""), {
           deadlineMs: 20_000,
@@ -1628,6 +1628,7 @@ test("7h.20 forwarding pool: a wasm invoke asks for raw logs and sends the child
               return { k: "ok", v: bytes("v") };
             },
             rawLog: (l: unknown) => void raw.push(l),
+            log: true,
           },
           // The forwarding pool uses neither of these.
           imports: { compose: { invoke: bump } },
@@ -1657,9 +1658,11 @@ test("7h.20 forwarding pool: a call without forwarding is host-error and sends n
   const missing: (Record<string, unknown> | undefined)[] = [
     undefined,
     {},
-    { forwarding: { forward: noop } },
-    { forwarding: { forward: noop, rawLog: "not a function" } },
-    { forwarding: { forward: 1, rawLog: () => {} } },
+    { forwarding: { forward: noop, log: true } },
+    { forwarding: { forward: noop, rawLog: "not a function", log: true } },
+    { forwarding: { forward: 1, rawLog: () => {}, log: true } },
+    { forwarding: { forward: noop, rawLog: () => {} } },
+    { forwarding: { forward: noop, rawLog: () => {}, log: 1 } },
     { forwarding: null },
   ];
   const wasm = { expectedSha256: "ab".repeat(32), fuel: 1000, memoryBytes: 65_536 };
@@ -1679,18 +1682,25 @@ test("7h.20 forwarding pool: a call without forwarding is host-error and sends n
       NONE,
       r,
       async (p) => {
+        // Watched, not awaited: a row the pool wrongly serves stays pending, and must fail the test instead of hanging it.
+        const got: string[] = [];
         for (const o of missing) {
-          const out = await call(p, o);
-          assert.equal(code(out), "host-error", name + " " + JSON.stringify(o));
+          const w = watch(call(p, o));
+          await flush();
+          got.push(JSON.stringify(o) + " " + (w.done ? code(w.value as Outcome) : "served"));
         }
-        await flush();
+        assert.deepEqual(
+          got,
+          missing.map((o) => JSON.stringify(o) + " host-error"),
+          name,
+        );
         assert.equal(
           r.t.fake.execs.filter((e) => e.sent.length > 0).length,
           0,
           name + ": a job reached an executor",
         );
         // The same call with a forwarder is served, so the refusals above were about forwarding and nothing else.
-        void call(p, { forwarding: { forward: noop, rawLog: () => {} } });
+        void call(p, { forwarding: { forward: noop, rawLog: () => {}, log: true } });
         await flush();
         assert.equal(r.t.fake.execs.filter((e) => e.sent.length > 0).length, 1, name + ": control");
       },
@@ -1699,8 +1709,94 @@ test("7h.20 forwarding pool: a call without forwarding is host-error and sends n
   }
 });
 
+test("X4b1.03 the forwarding's log flag is the job's, for each of the pool's four calls", async () => {
+  const r = rig();
+  await withPool(
+    NONE,
+    r,
+    async (p) => {
+      const wasm = { expectedSha256: "ab".repeat(32), fuel: 1000, memoryBytes: 65_536 };
+      const calls: [string, (o: Record<string, unknown>) => Promise<unknown>][] = [
+        ["invoke", (o) => p.invoke("x", bytes(""), { deadlineMs: 20_000, ...o })],
+        ["validate", (o) => p.validate("x", o)],
+        ["compile", (o) => p.wasmVerbs.compile(fixture("identity"), { recompile: false, ...o })],
+        [
+          "wasm invoke",
+          (o) =>
+            p.wasmVerbs.invoke(fixture("identity"), bytes(""), {
+              deadlineMs: 20_000,
+              ...wasm,
+              ...o,
+            }),
+        ],
+      ];
+      for (const [name, call] of calls)
+        for (const log of [false, true]) {
+          const w = watch(call({ forwarding: { forward: never, rawLog: () => {}, log } }));
+          await flush();
+          const e = r.t.fake.execs.find((x) => x.busy);
+          assert.ok(e, name + ": no job reached an executor");
+          assert.equal((e.sent.at(-1) as { log: unknown }).log, log, name + " log " + log);
+          // A validate job's outcome carries no value, as the dispatch checks.
+          e.done(name === "validate" ? { ok: true, value: undefined as never } : undefined);
+          await flush();
+          assert.ok(w.done, name + ": the call did not settle");
+        }
+    },
+    "forwarding",
+  );
+});
+
+test("X4b1.04 the forwarding pool's internal onEvent receives the pool's events, and only as an own property", async () => {
+  const mod = await load();
+  type Seen = { kind: string; security: boolean };
+  // One breach on a fresh pool; returns what the internal sink and the option's sink saw.
+  const breach = async (
+    mode: "plain" | "forwarding",
+    internal: (sink: (e: Seen) => void) => { extraReachTargets: readonly string[] },
+    withOption: boolean,
+  ) => {
+    const inner: Seen[] = [];
+    const option: Seen[] = [];
+    const r = rig();
+    const p = await mod.startPool(
+      withOption ? { ...NONE, onEvent: (e: Seen) => void option.push(e) } : NONE,
+      internal((e) => void inner.push(e)),
+      r.deps,
+      mode as "forwarding",
+    );
+    const call = p.invoke("x", bytes(""), {
+      deadlineMs: 20_000,
+      ...{ forwarding: { forward: never, rawLog: () => {}, log: false } },
+    } as never);
+    await flush();
+    const e = r.t.fake.execs.find((x) => x.busy);
+    assert.ok(e, "no job reached an executor");
+    e.post({ t: "nope" });
+    assert.equal(code((await call) as Outcome), "host-error");
+    await p.close();
+    const only = (all: Seen[]) => all.filter((x) => x.kind === "protocol-breach");
+    return { inner: only(inner), option: only(option) };
+  };
+  // Without an own sink, or outside forwarding mode, the option's sink stays; its one event shows the breach happened.
+  const inherited = await breach(
+    "forwarding",
+    (onEvent) =>
+      Object.assign(Object.create({ onEvent }) as object, { extraReachTargets: [] as string[] }),
+    true,
+  );
+  assert.equal(inherited.inner.length, 0, "an onEvent on the prototype was read");
+  assert.equal(inherited.option.length, 1);
+  const plain = await breach("plain", (onEvent) => ({ extraReachTargets: [], onEvent }), true);
+  assert.equal(plain.inner.length, 0, "the plain pool read internal.onEvent");
+  assert.equal(plain.option.length, 1);
+  const own = await breach("forwarding", (onEvent) => ({ extraReachTargets: [], onEvent }), false);
+  assert.equal(own.inner.length, 1, "internal.onEvent received no protocol-breach");
+  assert.equal(own.inner[0]?.security, true);
+});
+
 test("7h.20 forwarding pool: compile, validate and wasm invoke on a closed pool are unavailable with reason closed", async () => {
-  const fwd = { forward: never, rawLog: () => {} };
+  const fwd = { forward: never, rawLog: () => {}, log: true };
   for (const mode of ["forwarding", "plain"] as const) {
     const r = rig();
     const p = await start(NONE, r, mode);

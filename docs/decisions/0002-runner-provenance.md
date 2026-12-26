@@ -25,17 +25,15 @@ runner-reserved code such as `cpu-budget` that this package would report as the 
 descends from `cbc0b19`. If a pinned runner fails the heap guard test (ADR 0003), the floor moves to the restactd
 commit that fixes it.
 
-The current pin is the js runner of restactd prerelease `nightly-20261215`, built from commit
-`a2ce59766fd3eeebef4c643bc38d60e3ef442e75` by release run 49444982485
-(<https://github.com/restact/restactd/actions/runs/49444982485>), asset
-`restactd-runners-v0.0.0-nightly.20261215.tar.gz` (sha256
-`28f4c40105f0539dc1967352b91984c3199c7e26a4373b054385fef737b46b11`, from the release's `checksums.txt`).
-`packages/runner/vendor/js_runner.wasm` has sha256 `f361008769be983cd65f1998db8bcd047415fba1fcdb81c273bfeac244485d62`. `vendor/js_runner.json` records the
-repository, full commit, run URL, release, asset, file, sha256, retrieval date (2026-12-16) and an evidence link, the
-provenance comment on #2 (<https://github.com/restact/restact-js/issues/2#issuecomment-7760319693>). The committed
-bytes are the pin; the release page (<https://github.com/restact/restactd/releases/tag/nightly-20261215>) is where
-they came from, and the comment is the lasting record. The wasm-runner pair keeps its own pin ([ADR
-0015](0015-wasm-verbs.md)).
+The current pin is the js runner of restactd release `v0.1.0-rc.2`, built from commit
+`9060bd7904ddda0e6a4ae8ef7e69197a5e731b60` by release run 51872113225
+(<https://github.com/restact/restactd/actions/runs/51872113225>), asset `restactd-runners-v0.1.0-rc.2.tar.gz` (sha256
+`2ad2f8c43825df678075c513515df4b5c98f595290e3ad9d9a5a44418b81b8dc`, from the release's `checksums.txt`).
+`packages/runner/vendor/js_runner.wasm` has sha256 `06e834111bd53e00b858bef51b92386cbdf18a05129bf09ac6cd10ee82b1ed73`.
+`vendor/js_runner.json` records the repository, full commit, run URL, release, asset, file, sha256, retrieval date
+(2026-12-26) and the release page as evidence (<https://github.com/restact/restactd/releases/tag/v0.1.0-rc.2>). The
+committed bytes are the pin; a version release does not expire, so its page is the lasting record. The wasm-runner pair
+comes from the same asset and keeps its own pin file ([ADR 0015](0015-wasm-verbs.md)).
 
 The bytes are checked twice:
 
@@ -84,8 +82,7 @@ restactd never built or tested, and the pin would no longer say where they came 
 linear-memory maximum is restactd#1238 and not a transpile step here.
 
 A re-pin is one PR that replaces both vendor files, names a commit at or after the floor, and records new evidence;
-the full test suite, the heap guard included, runs on the new bytes. Re-pins are planned at restactd#485 (restact-js#261), when the
-evidence becomes a release asset that does not expire, and at restactd#899, the tight CPU bound ADR 0003 waits on.
+the full test suite, the heap guard included, runs on the new bytes. The next is planned at restactd's `v0.1.0`.
 
 ## jco bumps
 

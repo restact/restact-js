@@ -223,16 +223,16 @@ Where `withheld` names a kind whose binding is not `none`, the builder refuses a
 is `403` `forbidden` before the edge check (ADR 0010 section 7); `path`, `get` and `getAt` return none, `shape` and
 `shapeAt` the empty shape, and every write is `forbidden` (ADR 0013 section 1, O l.513-517, O l.787).
 
-Under `read` the builder supplies all seventeen functions of the interface (O l.693-754), so no call reaches the
+Under `read` the builder supplies all twenty-one functions of the interface (O l.693-754), so no call reaches the
 runner's stand-in, for a script and for a component alike (O l.845-858):
 
-| Functions                                                                                               | Answer                                                                                          |
-| ------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `path`, `get`, `getAt`                                                                                  | as under `full` (O l.835-836), none when withheld                                               |
-| `set`, `setAt`, `setAtIf`, `setSubject`, `setSubjectAt`, `remove`, `removeAt`, `setBytes`, `setBytesAt` | `forbidden`, recorded as every refusal is, so the frame answers `403` when the verb lets it out |
-| `shape`, `shapeAt`                                                                                      | an `object-shape` with three empty lists                                                        |
-| `getBytes`, `getBytesAt`                                                                                | none                                                                                            |
-| `query`                                                                                                 | as under `full` where the token is advertised, else no rows                                     |
+| Functions                                                                                                                                                     | Answer                                                                                          |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `path`, `get`, `getAt`                                                                                                                                        | as under `full` (O l.835-836), none when withheld                                               |
+| `set`, `setAt`, `setAtIf`, `setSubject`, `setSubjectAt`, `remove`, `removeAt`, `setBytes`, `setBytesAt`, `removeBytes`, `removeBytesAt`, `delete`, `deleteAt` | `forbidden`, recorded as every refusal is, so the frame answers `403` when the verb lets it out |
+| `shape`, `shapeAt`                                                                                                                                            | an `object-shape` with three empty lists                                                        |
+| `getBytes`, `getBytesAt`                                                                                                                                      | none                                                                                            |
+| `query`                                                                                                                                                       | as under `full` where the token is advertised, else no rows                                     |
 
 Amended 2026-11-29 (ADR 0031, #132). `getBytes` and `getBytesAt` answer none under `full` as well. `query` is supplied
 under `full` and `read` where the store has `scan`; without `scan`, `read` answers an empty page as the table says and
@@ -243,8 +243,7 @@ The last four rows look at nothing (the `query` row only where `verb-object-quer
 kind of verb or frame, no principal, no earlier failed read, no store. A write is refused before `forbidden-side-effect`, `unsupported-consistency`, `unauthorized` and every check of
 a name, a path or a value. A failed read in the same frame still makes the frame's answer `503`, or `504` once the
 request deadline has passed (ADR 0013 section 5, ADR 0022 section 4).
-The runner needs no change: both drivers already bridge the seventeen names (`pluginFunctions` in `load.ts`). The
-pinned `js_runner.wasm` imports fifteen of them, all but `setBytes` and `setBytesAt`.
+The runner needs no change: both drivers bridge the twenty-one names (`pluginFunctions` in `load.ts`).
 
 For a script:
 
@@ -643,7 +642,7 @@ is given:
    `W, s` without `children`; `W, a` without `children`; `R, s`; `R, a`); the VerbStore (`s`, `a`); the ceiling for
    compose and for object; the record's two flags; and `httpVerbs` absent, or set with an HTTP verb or another verb. For
    each, the discovery entry, the `meta` body and the deploy answer carry the same `interfaces` and `httpVerb`, and the
-   recorded functions equal the row's: ten under `full`, seventeen under `read`, none under `none`. A listed object is
+   recorded functions equal the row's: ten under `full`, twenty-one under `read`, none under `none`. A listed object is
    never withheld.
 2. The shipped runners, `createPool()` and `createRunner()`, for rows A1 to A6, B1 to B12 and C1 to C6. Each function
    of the row's interface that the runner's guest has is probed by a verb that calls it alone, over a seeded object `/p`
@@ -689,7 +688,7 @@ nothing stored and no store call on a refusal:
   `get-at`, and one that imports the interface with no function, is `201` and lists `object`. H16 still comes first, and
   a missing or malformed function list is `500`.
 - On a full host the ten stay accepted and the H15 cases keep their answers.
-- A record written to the store that imports object, on a read-tier host, is handed the seventeen functions a script
+- A record written to the store that imports object, on a read-tier host, is handed the twenty-one functions a script
   gets. One that imports a kind bound `none` runs, does not list it, and a call through that import gets the driver's
   `unsupported-feature`.
 - A component deployed with `compose=deny` lists no compose, and one with `object=deny` no object, in the entry, `meta`

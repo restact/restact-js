@@ -175,10 +175,10 @@ if (out.ok) {
 
 `vendor/wasm-runner/` holds restactd's pair unchanged: `wasm_compiler.wasm` (Wasmtime with Cranelift and Pulley),
 `wasm_runner.wasm` (Wasmtime's runtime and Pulley, no Cranelift), `wasm-runner.json` and `SHA256SUMS`. They come from
-restactd commit `fcb8f2505bcdfd38a812a3b7a890feb5afaf3450`, the
-[`nightly-20261120` release](https://github.com/restact/restactd/releases/tag/nightly-20261120), asset
-`restactd-runners-v0.0.0-nightly.20261120.tar.gz`. `vendor/wasm-runner.pin.json` records the commit, run, asset hash and
-evidence. The pin is the sha256 of `SHA256SUMS`, `410bba7986beeccc8c31ab33fb2ef6b3dc4934b2fd74359abf9ae44c1e77f870`,
+restactd commit `9060bd7904ddda0e6a4ae8ef7e69197a5e731b60`, the
+[`v0.1.0-rc.2` release](https://github.com/restact/restactd/releases/tag/v0.1.0-rc.2), asset
+`restactd-runners-v0.1.0-rc.2.tar.gz`. `vendor/wasm-runner.pin.json` records the commit, run, asset hash and
+evidence. The pin is the sha256 of `SHA256SUMS`, `7df9fa7a8ab3c9e6ce15f18300df84a8ebaf4aa919728af6a58bdd48c3176986`,
 which fixes both builds and the config at once; the build refuses to transpile files that do not match it, and a
 verb record's `artifactHashes` entry for this runner names it. See [ADR 0015](../../docs/decisions/0015-wasm-verbs.md).
 
@@ -201,7 +201,7 @@ refuses an in-process runner unless the host sets `trustedVerbs: true`
 MiB, to it; a value outside 64 KiB to 512 MiB, or not an integer, is `host-error`. `functions` lists each
 `<import>#<function>` the component declares, which the core checks at deploy (restactd's rule H15, in its [wasm-runner
 host
-contract](https://github.com/restact/restactd/blob/fcb8f2505bcdfd38a812a3b7a890feb5afaf3450/docs/reference/wasm-runner.md)).
+contract](https://github.com/restact/restactd/blob/9060bd7904ddda0e6a4ae8ef7e69197a5e731b60/docs/reference/wasm-runner.md)).
 
 A component is also capped by the core's `maxObjectBytes`, so the pool's 2 MiB applies only to a core configured above
 the 1 MiB default. Every compile and every run gets a fresh instance, and there is no `invokeSync` for wasm.
@@ -251,8 +251,7 @@ drops it once the frame is built, so a caller that keeps its own reference to a 
   `response` functions can be called in any frame; what a frame's embedder does with them is its own. In mode `0x03`
   the runner calls the script's `handle(input)` when it defines one and applies the `{status, headers, body}` it
   returns through `setStatus`, `setHeader` and, for the content type, `setContentType`; with no `handle` it calls
-  `invoke(input)`, as mode `0x01` does. A global `handle` that is not a function ends the call `invalid-input`
-  ([restactd#2468](https://github.com/restact/restactd/issues/2468)). A verb that returns a forged `invalid-verb-response` is reported as
+  `invoke(input)`, as mode `0x01` does, also when the global `handle` is not a function. A verb that returns a forged `invalid-verb-response` is reported as
   `invalid-input`. `heapBytes` lowers this call's QuickJS heap below the 24 MiB default, through the frame's heap-cap
   flag (restactd ADR-0171); a verb that outgrows it gets `memory-limit`. It must be an integer of at least 1 MiB, else
   the call resolves `host-error`; omitted, or at or above 24 MiB, the call gets the 24 MiB heap. `invokeSync` and the
@@ -1067,12 +1066,11 @@ What refuses a wrong setup:
 
 ## Provenance
 
-The package ships restactd's `js_runner.wasm` from restactd commit `a2ce59766fd3eeebef4c643bc38d60e3ef442e75`
-([release run 49444982485](https://github.com/restact/restactd/actions/runs/49444982485)), sha256
-`f361008769be983cd65f1998db8bcd047415fba1fcdb81c273bfeac244485d62`. The bytes came from the
-[`nightly-20261215` release](https://github.com/restact/restactd/releases/tag/nightly-20261215), asset
-`restactd-runners-v0.0.0-nightly.20261215.tar.gz`; the lasting record is the
-[provenance comment on #2](https://github.com/restact/restact-js/issues/2#issuecomment-7760319693).
+The package ships restactd's `js_runner.wasm` from restactd commit `9060bd7904ddda0e6a4ae8ef7e69197a5e731b60`
+([release run 51872113225](https://github.com/restact/restactd/actions/runs/51872113225)), sha256
+`06e834111bd53e00b858bef51b92386cbdf18a05129bf09ac6cd10ee82b1ed73`. The bytes came from the
+[`v0.1.0-rc.2` release](https://github.com/restact/restactd/releases/tag/v0.1.0-rc.2), asset
+`restactd-runners-v0.1.0-rc.2.tar.gz`.
 `vendor/js_runner.json` records the pin. The build refuses to transpile bytes that do not match it, and the loader
 checks each core module's hash before compiling. See [ADR 0002](../../docs/decisions/0002-runner-provenance.md).
 

@@ -368,13 +368,13 @@ which a read-tier host refuses.
 
 Under `read` a verb has the whole `object` interface and no write works:
 
-| Functions                                                                                               | Answer                                                    |
-| ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
-| `path`, `get`, `getAt`                                                                                  | as under `full`, for the caller                           |
-| `set`, `setAt`, `setAtIf`, `setSubject`, `setSubjectAt`, `remove`, `removeAt`, `setBytes`, `setBytesAt` | `forbidden`, catchable; uncaught, the frame answers `403` |
-| `shape`, `shapeAt`                                                                                      | an `object-shape` with three empty lists                  |
-| `getBytes`, `getBytesAt`                                                                                | none                                                      |
-| `query`                                                                                                 | as under `full` with the token, else no rows              |
+| Functions                                                                                                                                                     | Answer                                                    |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| `path`, `get`, `getAt`                                                                                                                                        | as under `full`, for the caller                           |
+| `set`, `setAt`, `setAtIf`, `setSubject`, `setSubjectAt`, `remove`, `removeAt`, `setBytes`, `setBytesAt`, `removeBytes`, `removeBytesAt`, `delete`, `deleteAt` | `forbidden`, catchable; uncaught, the frame answers `403` |
+| `shape`, `shapeAt`                                                                                                                                            | an `object-shape` with three empty lists                  |
+| `getBytes`, `getBytesAt`                                                                                                                                      | none                                                      |
+| `query`                                                                                                                                                       | as under `full` with the token, else no rows              |
 
 A write is refused before any other check of the call, and the store sees none of them. A failed read in the same frame
 still ends the invocation `503`, or `504` once the request deadline has passed (ADR 0022 section 4). Under `none` the
@@ -1368,8 +1368,8 @@ is started with a larger `maxHeaderSize`, and Cloudflare Workers documents a 16 
 
 restactd publishes hand-written types for the globals the runner installs in a verb script: `obj`, `caller`, `log`,
 `compose`, `console`, `request`, `response`, `llm` and `publish`. Download
-[`restact.d.ts`](https://raw.githubusercontent.com/restact/restactd/a2ce59766fd3eeebef4c643bc38d60e3ef442e75/sdk/js/restact.d.ts)
-([view](https://github.com/restact/restactd/blob/a2ce59766fd3eeebef4c643bc38d60e3ef442e75/sdk/js/restact.d.ts)) into a verb project, with a `tsconfig.json` that keeps browser and Node names out of reach:
+[`restact.d.ts`](https://raw.githubusercontent.com/restact/restactd/9060bd7904ddda0e6a4ae8ef7e69197a5e731b60/sdk/js/restact.d.ts)
+([view](https://github.com/restact/restactd/blob/9060bd7904ddda0e6a4ae8ef7e69197a5e731b60/sdk/js/restact.d.ts)) into a verb project, with a `tsconfig.json` that keeps browser and Node names out of reach:
 
 ```json
 {
@@ -1394,7 +1394,7 @@ function invoke(name) {
 }
 ```
 
-That link is the copy at restactd commit `a2ce597`, the commit [`@restact/runner`](../runner/README.md#provenance)
+That link is the copy at restactd commit `9060bd7`, the commit [`@restact/runner`](../runner/README.md#provenance)
 pins in `packages/runner/vendor/js_runner.json`, so it matches the runner this host runs. The file on restactd's `main`
 may describe runner behaviour newer than the pinned runner's.
 
@@ -1430,7 +1430,7 @@ A component's imports are checked at deploy in this order, before any store call
 `PUT`, or for a `POST` that may keep a stored declaration, which is decided after the record read and the authority check. Each refusal names the first entry it
 refuses, as the component declares it ([ADR 0015](../../docs/decisions/0015-wasm-verbs.md), section 3 step 4). H15, H16
 and H19 are rules of restactd's
-[wasm-runner host contract](https://github.com/restact/restactd/blob/fcb8f2505bcdfd38a812a3b7a890feb5afaf3450/docs/reference/wasm-runner.md).
+[wasm-runner host contract](https://github.com/restact/restactd/blob/9060bd7904ddda0e6a4ae8ef7e69197a5e731b60/docs/reference/wasm-runner.md).
 
 1. An import outside `wasi:` and the `rest-act:plugin/` interfaces `types`, `host`, `compose`, `object`, `request`,
    `response` and, while the [`identity`](#caller-identity) option is configured, `identity` is `403`

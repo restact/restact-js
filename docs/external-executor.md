@@ -211,7 +211,7 @@ Fix: raise the open-file limit (`LimitNOFILE=` in the systemd unit, `ulimit -n` 
 
 Opt-out: none clears this.
 
-Node raises its soft limit to the hard limit when it starts, so a refusal means that the hard limit is too low.
+Node raises its soft limit to the hard limit when it starts, so a limit below the need means that the hard limit is too low.
 
 ## wrangler-dev
 

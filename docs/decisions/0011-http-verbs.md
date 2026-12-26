@@ -26,6 +26,9 @@ redeploy that keeps the declaration reads (Nathan Byrd's ruling of 2026-12-22).
 Amended 2026-12-23, for #706: sections 2, 6 and 10 gain the relative `Location` (form 3) and the token
 `verb-relative-location`. See "Amendment, 2026-12-23 (#706)".
 
+Amended 2026-12-26, for #706: sections 4 and 10 gain `request.apiRoot()` and the token `request-api-root`. See
+"Amendment, 2026-12-26 (#706)".
+
 Amended by ADR 0029 (2026-12-03): section 2's fixed deny gains `idempotency-key`.
 
 Amended by [ADR 0035](0035-write-scope.md) (2026-12-04), for #323: section 2's fixed deny of request fields gains `restact-write-scope`, and the response field of that name is outside the allowlist a verb may set. The core owns the field.
@@ -204,6 +207,8 @@ type HttpState = {
   fields it read at entry (section 5). Every other frame, a composed child or a `core.invoke` call, gets the synthetic
   view: no fields, and `GET` for a function or `POST` for an action. The view is a parameter of that one `runVerb`
   call and never shared state, so no frame reads another's.
+- `request.apiRoot()` returns the server's API root path in every frame of an HTTP verb. It is not part of the view
+  (Amendment, 2026-12-26, #706).
 - `request.method()` returns the view's method in a frame of an HTTP verb. A frame of a verb that is not an HTTP verb
   holds neither `request` nor `response`: any call to `method`, `header` or a setter ends the invocation (H§http-guest,
   answered in restact#145). The import object stays, because the frame's import set is fixed (N11); its functions
@@ -399,6 +404,7 @@ H§http-discovery, H§http-codes, §errors.
 - `service.httpVerbs: { requestHeaders }` while the token is advertised: the ceiling, lowercase and sorted, never a deny
   name. `webhookSchemes` joins it with section 12.
 - `verb-relative-location` is advertised exactly when `verb-http-handler` is (Amendment, 2026-12-23, #706).
+- `request-api-root` is advertised exactly when `verb-http-handler` is (Amendment, 2026-12-26, #706).
 - A verb's descriptor and `meta` carry `httpVerb` from its declarations (section 3).
 - The core serves no OpenAPI document, so the OpenAPI SHOULD has nothing to describe.
 - `settle`'s server-only set gains `invalid-verb-response` and `signature-invalid`. A verb that returns either itself
@@ -786,4 +792,18 @@ resolve a relative reference against. Form 1 already sends its normalized path. 
 The size limits count what the verb wrote. The resolved value can carry the client's own path and query, and a long
 request must not make the server refuse a short reference.
 
-`request-api-root`, the other half of #706, is not offered.
+`request-api-root`, the other half of #706, is covered by the amendment of 2026-12-26.
+
+## Amendment, 2026-12-26 (#706)
+
+`request.apiRoot()` returns `publicBasePath` (else `basePath`) followed by `/act`, with no scheme, authority or trailing
+slash (H§http-guest "The API root's path"). It is for the links a verb writes into a body. The core advertises
+`request-api-root` exactly when it advertises `verb-http-handler`. A component that imports `api-root` deploys with
+`http=true`. Without the token the deploy is `403` `disallowed-import`, and without `http=true` it is `400` naming
+`http`. Where the token is advertised, a script deployed without `http=true` that calls it ends `500` `trap`, as for
+`request.method()`.
+
+The value is not a member of the frame's `View` (section 4). The view differs between the root of an HTTP request and
+every other frame, while the API root is the server's and is the same in every frame.
+
+`request.query` and `request.queryAll` remain unsupplied.

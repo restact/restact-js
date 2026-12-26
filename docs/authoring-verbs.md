@@ -338,6 +338,7 @@ statuses and fields each kind may send.
 | --------------------------------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | `request.method()`                | string           | The HTTP method.                                                                                                             |
 | `request.header(name)`            | string or `null` | A field the verb declared in `request_headers`; `null` when the request lacks it. An undeclared name throws `invalid-input`. |
+| `request.apiRoot()`               | string           | The path of the API root, such as `/restact/act`. See the link example below.                                                |
 | `response.setStatus(status)`      | nothing          | An integer status the verb's kind may send.                                                                                  |
 | `response.setHeader(name, value)` | nothing          | `Content-Disposition`, `Cache-Control` (functions only), `Content-Language` or `Location` (may be relative).                 |
 | `response.setContentType(type)`   | nothing          | One of the verb's `produces` and `http_produces` types.                                                                      |
@@ -373,11 +374,25 @@ in `restact_failure` for a caller who may replace the verb's code. A symbol key 
 `setHeader`. `body` follows the [return value](#what-a-return-value-becomes) rules, except that a promise there is not
 awaited. An HTTP verb's writes commit only when its status is below 400.
 
+`request.apiRoot()` is for the links a verb writes into a body. It returns the core's `publicBasePath` (else
+`basePath`) followed by `/act`, with no scheme, authority or trailing slash, and `/act` when the prefix is empty. Add a
+path to it as text. This verb is deployed with `http=true`:
+
+```js
+function handle(input) {
+  const { id } = JSON.parse(input);
+  return { body: { order: request.apiRoot() + "/orders/" + id } };
+}
+```
+
+Under `/restact` the link is `/restact/act/orders/17` for the id `17`. A `Location` does not need it, since a relative
+reference works there.
+
 ### Not supplied
 
 These names exist in the shared JavaScript runner. restact-js does not supply them and does not advertise their feature
 tokens (`event-subscriptions`, `llm-connector`, `identity-invoker`, `identity-actor`, `object-delete`,
-`object-binary-write`, `verb-http-query`, `request-api-root`), so what a script sees here is
+`object-binary-write`, `verb-http-query`), so what a script sees here is
 this package's behavior and not portable. The
 [model connector](https://github.com/restact/restact-js/issues/341) is planned for after the first release. An agent can
 already [call a verb over MCP](agents.md) without the verb itself needing to call a model.
@@ -388,7 +403,7 @@ already [call a verb over MCP](agents.md) without the verb itself needing to cal
 | `llm.complete(request)`                                                              | Throws `unsupported-feature` in the same way.                                              |
 | `obj.delete()`, `obj.deleteAt(path)`, `obj.removeBytes()`, `obj.removeBytesAt(path)` | The same. On a server with only the read tier they throw `forbidden`, as every write does. |
 | `request.query(name)`, `request.queryAll(name)`                                      | Throw `unsupported-feature` in the same way.                                               |
-| `caller.invoker()`, `caller.actor()`, `request.apiRoot()`                            | End the call with `501` `unsupported-feature`, even inside `try`/`catch`.                  |
+| `caller.invoker()`, `caller.actor()`                                                 | End the call with `501` `unsupported-feature`, even inside `try`/`catch`.                  |
 
 ### The language
 

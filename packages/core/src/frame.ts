@@ -151,6 +151,11 @@ export function httpFrame(
         if (!decl) throw trap();
         return view.method;
       },
+      // Configuration only, never the request, so no caller can steer the links a verb writes.
+      apiRoot() {
+        if (!decl) throw trap();
+        return `${ctx.publicBase}/act`;
+      },
       header(name: unknown) {
         if (!decl) throw trap();
         const k = String(name).toLowerCase();

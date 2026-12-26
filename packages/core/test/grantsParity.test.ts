@@ -187,7 +187,7 @@ describe("every combination: discovery, meta, the deploy answer and the imports 
                     if (tier !== "none") expected.object = bindingFunctions(tier, scan);
                     // A verb that is not an HTTP verb is given the trapping pair where the host has httpVerbs.
                     if (mode !== "absent") {
-                      expected.request = ["header", "method"];
+                      expected.request = ["apiRoot", "header", "method"];
                       expected.response = ["setContentType", "setHeader", "setStatus"];
                     }
                     assert.deepEqual(

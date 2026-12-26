@@ -1232,7 +1232,7 @@ const PLUGIN = "rest-act:plugin/";
 const HTTP_IFACES = new Set([`${PLUGIN}request`, `${PLUGIN}response`]);
 // H15 allow-list: the methods this core implements; any other non-wasi function entry is refused at deploy.
 const IMPLEMENTED = new Map<string, ReadonlySet<string>>([
-  [`${PLUGIN}request`, new Set(["method", "header"])],
+  [`${PLUGIN}request`, new Set(["method", "header", "api-root"])],
   [`${PLUGIN}response`, new Set(["set-status", "set-header", "set-content-type"])],
   [`${PLUGIN}host`, new Set(["log"])],
   [`${PLUGIN}compose`, new Set(["invoke"])],

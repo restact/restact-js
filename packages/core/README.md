@@ -55,7 +55,7 @@ The runner also applies its own [limits](../runner/README.md#limits-and-memory).
 | Strict binding                            | `object-binding`, plus `ancestor-creation-guard` with authentication                                                                                                                |
 | `identity` enabled                        | `caller-identity`, `identity-subject-kind`, `caller-groups`, plus `identity-real` with real identity disclosure and `object-set-subject` with full object access                    |
 | `accessors` enabled                       | `active-properties`, `set-list-accessors`, `bare-path-accessor-dispatch`                                                                                                            |
-| `httpVerbs`, `webhooks` or `mcp`          | In turn `verb-http-handler` with `verb-relative-location`, `webhook-verification` or `mcp-facet`                                                                                    |
+| `httpVerbs`, `webhooks` or `mcp`          | In turn `verb-http-handler` with `verb-relative-location` and `request-api-root`, `webhook-verification` or `mcp-facet`                                                             |
 | `secrets`, `idempotency` or `runsAsOwner` | Respectively `secrets-management`, `idempotency-key` or `runs-as-owner`                                                                                                             |
 
 See [grant ceiling](#grant-ceiling) for how the runner, stores and host options determine
@@ -502,8 +502,10 @@ request header field such as `X-Forwarded-Prefix`. A request is inside the base 
 `/.well-known/restact` under a prefix.
 
 `publicBasePath` is the prefix clients use, for every URI reference the core writes. Today that is the `Content-Location`
-of a verb property read through an ancestor's definition, the `uri` of an MCP binary resource and a verb's relative
-[`Location`](#http-verbs). It takes the same grammar as `basePath` (`createCore` throws on anything else) and defaults to `basePath`. Set it when a proxy removes the prefix before the request arrives:
+of a verb property read through an ancestor's definition, the `uri` of an MCP binary resource, a verb's relative
+[`Location`](#http-verbs) and the value of [`request.apiRoot()`](#http-verbs). It takes the same grammar as `basePath`
+(`createCore` throws on anything else) and defaults to `basePath`. Set it when a proxy removes the prefix before the
+request arrives:
 with `basePath: ""` and `publicBasePath: "/restact"`, a client at `/restact/act/a/b:v/code` reaches the core as
 `/act/a/b:v/code` and is told `/restact/act/a:v/code`. `basePath` still decides routing, discovery and `/mcp`. Like
 `basePath`, it is configuration only and is never read from a request header field. A `Location` that an HTTP
@@ -1446,12 +1448,12 @@ and H19 are rules of restactd's
    `disallowed-import` naming each one once, before H15's check below. Then every function entry outside `wasi:` is
    `403` `disallowed-import` unless restact-js implements it (H15): `log` on
    `host`, `invoke` on `compose`, and `path`, `get`, `get-at`, `set`, `set-at`, `set-at-if`, `remove`, `remove-at`,
-   `shape` and `shape-at` on `object` (and `query`, where `verb-object-query` is advertised), `method` and `header` on
-   `request`, `subject`, `subject-kind`, `is-anonymous`, `roles`, `scopes`, `groups` and `claim` on `identity` while
-   `identity` is configured, and `set-status`, `set-header` and `set-content-type` on `response`. A `request` or
+   `shape` and `shape-at` on `object` (and `query`, where `verb-object-query` is advertised), `method`, `header` and
+   `api-root` on `request`, `subject`, `subject-kind`, `is-anonymous`, `roles`, `scopes`, `groups` and `claim` on
+   `identity` while `identity` is configured, and `set-status`, `set-header` and `set-content-type` on `response`. A `request` or
    `response` entry counts only when its interface is imported. `types` has none. `set-subject` and `set-subject-at`
    on `object` are implemented while `object-set-subject` is advertised. `get-bytes`, `set-bytes`, `remove-bytes` and `delete`
-   on `object` and their `-at` forms, `query`, `query-all` and `api-root` on `request`, `query` on `object` where the
+   on `object` and their `-at` forms, `query` and `query-all` on `request`, `query` on `object` where the
    token is not advertised, and `invoker` and `actor` on `identity`, are refused at deploy. A component's `interfaces` in discovery and `meta` are its imports less any kind the
    host does not grant or its record withholds.
 
@@ -1958,12 +1960,21 @@ than one field line reaches the verb as the Fetch API combines the lines, joined
 lines apart cannot have them.
 
 A verb that is not an HTTP verb holds neither `request` nor `response`: a call of `request.method()`,
-`request.header()` or any setter ends the invocation with `500` `trap` and the detail "the verb is not an HTTP verb;
-deploy it with http=true". The verb's `catch` does not run, and this wins over a later timeout. In an HTTP verb,
-`request.header()` of a name it did not declare throws `invalid-input` ("the field is not declared in
+`request.header()`, `request.apiRoot()` or any setter ends the invocation with `500` `trap` and the detail "the verb is
+not an HTTP verb; deploy it with http=true". The verb's `catch` does not run, and this wins over a later timeout. In an
+HTTP verb, `request.header()` of a name it did not declare throws `invalid-input` ("the field is not declared in
 request_headers"); the verb can catch it, and uncaught it answers `422` `invalid-input` with that detail. A refused
 setter answers `500` `invalid-verb-response` even when the verb catches the throw. A verb that returns
 `invalid-verb-response` or `signature-invalid` itself is `422` `invalid-input`.
+
+In an HTTP verb, `request.apiRoot()` returns `publicBasePath` (else `basePath`) followed by `/act`, such as
+`/restact/act`, and `/act` with the empty prefix. The value has no scheme, authority or trailing slash. It is the
+server's value, so every frame reads the same one: a route entry, a composed call, an MCP call and `core.invoke`. It is
+for the links a verb writes into a body, joined as text: `request.apiRoot() + "/orders/17"`. A `Location` does not need
+it, since a relative reference works there. The core advertises `request-api-root` exactly when it advertises
+`verb-http-handler`. Where it does, a script of a verb that is not an HTTP verb ends `500` `trap` on the call, as for
+`request.method()`, and a component that imports `api-root` deploys with `http=true`: without it the deploy is the `400`
+naming `http`. Without the token the component's deploy is `403` `disallowed-import`.
 
 A `Location` is a path on the server's origin (`/restact/act/orders/17`), a reference relative to the request URL
 (`orders/17`) or, under `listed-origins`, an `https` URL on a listed origin. The core advertises

@@ -831,6 +831,7 @@ The ruling leaves these to the server.
   type, or a member that throws on read, declares none. Refusing the whole record instead would take a verb offline for
   one bad entry, and reading the entry as written would admit a name the server reserves.
 - **Entries are not trimmed**, as for `request_headers`. A space or an encoded space is not an unreserved character, so
-  the deploy is `400` and the deployer sees the name that was sent, not a repaired one.
+  the deploy is `400` rather than storing a repaired name. The `400` states the rule and names `request_query`; it does
+  not repeat the entry.
 - **A deployed accessor may declare any name a verb may.** The draft bars only names the server answers before it chooses
   an accessor. This core answers none that `request_query` admits.

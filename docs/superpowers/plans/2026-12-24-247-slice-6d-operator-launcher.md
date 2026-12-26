@@ -381,6 +381,7 @@ NOT_CONTAINED.operator: readonly string[];
 **The report's lines**, each at most 256 bytes of printable ASCII:
 
 - "The network is not tested: an escaped verb has what the launcher leaves open."
+- "The child's groups are not compared with the host's: a group that the launcher adds, such as docker, gives an escaped verb its files and sockets."
 - "Other children, processes that outlive the call, and the host's other files and processes are not tested."
 - "An escaped verb can exhaust the host's memory: each process has its own data limit, no task limit applies, and shared memory is not counted."
 - "An escaped verb may read the launcher's env, in /proc/1/environ for one: put no secret in it."

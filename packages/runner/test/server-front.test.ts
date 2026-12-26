@@ -30,6 +30,7 @@ import {
   rawClient,
   until,
   upgradeText,
+  withFetch,
   within,
 } from "./external-server-helpers.ts";
 import { plain } from "./process-helpers.ts";
@@ -60,6 +61,7 @@ const eventsOf = (list: Seen[]) =>
 type StartOptions = {
   pool?: Partial<ForwardingPool>;
   maxConnections?: number;
+  maxBufferedBytes?: number;
   loopback?: boolean;
   listen?: ServerDeps["listen"];
 };
@@ -102,6 +104,7 @@ async function start(t: TestContext, over: StartOptions = {}) {
       ...listen,
       onEvent: (e: Seen) => void events.push(e),
       ...(over.maxConnections === undefined ? {} : { maxConnections: over.maxConnections }),
+      ...(over.maxBufferedBytes === undefined ? {} : { maxBufferedBytes: over.maxBufferedBytes }),
     },
     {
       ...defaultServerDeps,
@@ -609,7 +612,7 @@ describe("X4b5 the executor server with the shipped front (live)", { skip: SKIP 
   });
 
   test(
-    "X4b5.17 loopback takes only its own Host and needs the front's opt-in",
+    "X4b5.17 loopback takes only its own Host, and the front reaches it by url",
     LIMIT,
     async (t) => {
       const s = await start(t, { loopback: true });
@@ -626,14 +629,120 @@ describe("X4b5 the executor server with the shipped front (live)", { skip: SKIP 
       assert.equal(await status("127.0.0.1"), "403");
       assert.equal(await status("restact-executor"), "403");
 
-      await assert.rejects(createExternalDriver({ binding: s.binding(), tenantKey: KEY }), {
+      // The binding form sends its own Host, which is not this server's.
+      const breaches = () => s.events.filter((e) => e.kind === "protocol-breach").length;
+      const before = breaches();
+      await assert.rejects(
+        createExternalDriver({ binding: s.binding(), tenantKey: KEY, trustedLocalUsers: true }),
+        { code: "external-upgrade", message: /status 403/ },
+      );
+      await until("the server to report the Host", () => breaches() > before);
+
+      // Only a forwarder that rewrites the Host gets the binding form in; the front still asks for the opt-in.
+      const seam = s.binding();
+      const rewriting = {
+        fetch: (_url: string, init: Parameters<typeof seam.fetch>[1]) =>
+          seam.fetch("http://127.0.0.1:" + port + "/restact-executor", init),
+      };
+      await assert.rejects(createExternalDriver({ binding: rewriting, tenantKey: KEY }), {
         name: "ExternalExecutorRefusedError",
         code: "external-loopback",
       });
-      const { d } = await s.driver({ trustedLocalUsers: true });
+
+      const d = await withFetch(s.binding().fetch, () =>
+        createExternalDriver({
+          url: "http://127.0.0.1:" + port,
+          tenantKey: KEY,
+          trustedLocalUsers: true,
+        }),
+      );
+      t.after(() => d.close());
       const invoked = run(d);
       (await s.call(0)).resolve(ok(enc("over loopback")));
       assert.deepEqual(resultOf(await invoked), ok(enc("over loopback")));
     },
   );
+
+  test("X4b5.18 close() reports the listener's failure before the pool's", LIMIT, async (t) => {
+    const fromListener = new Error("the listener would not close");
+    const s = await start(t, {
+      pool: { close: () => Promise.reject(new Error("the pool would not close")) },
+      listen: async (at, cap, onUpgrade) => {
+        const l = await defaultServerDeps.listen(at, cap, onUpgrade);
+        return {
+          address: () => l.address(),
+          close: async () => {
+            await l.close();
+            throw fromListener;
+          },
+        };
+      },
+    });
+    await assert.rejects(within("close()", s.s.close(), 12_000), (e) => e === fromListener);
+  });
+
+  test("X4b5.19 close() does not resolve while the listener is closing", LIMIT, async (t) => {
+    let letGo!: () => void;
+    const held = new Promise<void>((r) => {
+      letGo = r;
+    });
+    let reached!: () => void;
+    const closedBelow = new Promise<void>((r) => {
+      reached = r;
+    });
+    const s = await start(t, {
+      listen: async (at, cap, onUpgrade) => {
+        const l = await defaultServerDeps.listen(at, cap, onUpgrade);
+        return {
+          address: () => l.address(),
+          close: async () => {
+            await l.close();
+            reached();
+            await held;
+          },
+        };
+      },
+    });
+    // Released here and not in t.after: the start's own hook waits for close() first.
+    try {
+      let over = false;
+      const closing = s.s.close().then(() => {
+        over = true;
+      });
+      await within("the listener's close", closedBelow);
+      // The pool and the connections have nothing left, so two turns are enough for a close() that does not wait.
+      for (let i = 0; i < 2; i++) await new Promise((r) => setImmediate(r));
+      assert.equal(over, false, "close() resolved with the listener still closing");
+      letGo();
+      await within("close()", closing, 10_000);
+    } finally {
+      letGo();
+    }
+  });
+
+  test("X4b5.20 a held event has arrived when close() resolves", LIMIT, async (t) => {
+    const s = await start(t);
+    for (let i = 0; i < 2; i++) {
+      const c = s.raw({ Origin: "http://elsewhere" });
+      await c.answered();
+    }
+    // One event of a kind goes out at once; the next within the second is held.
+    assert.equal(s.events.length, 1);
+    await within("close()", s.s.close(), 10_000);
+    assert.equal(s.events.length, 2);
+  });
+
+  test("X4b5.21 a job past maxBufferedBytes is refused queue-full", LIMIT, async (t) => {
+    const s = await start(t, { maxBufferedBytes: 16 * MIB });
+    const { d } = await s.driver();
+    const input = new Uint8Array(16 * MIB);
+    const refused = await within(
+      "the refusal",
+      d.invoke("source", input, { deadlineMs: 20_000 }),
+      10_000,
+    );
+    assert.equal(errorOf(refused).code, "unavailable");
+    assert.equal(errorOf(refused).message, REFUSED_TEXT["queue-full"]);
+    assert.equal(s.pool.calls.length, 0, "the job reached the pool");
+  });
 });

@@ -550,9 +550,29 @@ type FrontWs = {
 };
 type SocketEvent = { type: string; ev: { data?: unknown; code?: number; reason?: string } };
 
+// The front's url form takes globalThis.fetch when it is built, so the seam stands in for it only that long.
+export async function withFetch<T>(
+  seam: (url: string, init: UpgradeInit) => Promise<unknown>,
+  build: () => Promise<T>,
+): Promise<T> {
+  const real = globalThis.fetch;
+  let used = false;
+  globalThis.fetch = ((url: string, init: UpgradeInit) => {
+    used = true;
+    return seam(url, init);
+  }) as unknown as typeof fetch;
+  try {
+    const built = await build();
+    assert.ok(used, "the seam's fetch was not the one the front took");
+    return built;
+  } finally {
+    globalThis.fetch = real;
+  }
+}
+
 // The service binding the shipped front calls, over a live socket, with workerd's answer shape. Node's fetch cannot
 // upgrade, so this is the one seam between the halves: it passes every byte, close and error through. The Host is the
-// one a transport to this address would carry, which for a socket path is the front's own.
+// asked URL's on every transport, as workerd and Node's fetch send it, so a server's Host check is not hidden.
 export function frontBinding(address: At | string) {
   const WebSocket = createRequire(import.meta.url)("ws") as new (url: string, o: object) => FrontWs;
   const to: At = typeof address === "string" ? { path: address } : address;
@@ -570,10 +590,7 @@ export function frontBinding(address: At | string) {
             ":" +
             to.port +
             asked.pathname;
-      const ws = new WebSocket(target, {
-        perMessageDeflate: false,
-        ...("path" in to ? { headers: { Host: asked.host } } : {}),
-      });
+      const ws = new WebSocket(target, { perMessageDeflate: false, headers: { Host: asked.host } });
       open.add(ws);
 
       // Events wait for accept(), since the hello comes right behind the 101, and are delivered on a later turn, so

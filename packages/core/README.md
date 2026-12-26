@@ -1685,9 +1685,11 @@ What is written, and when, is in [The object import](#the-object-import). In sho
 - The rest wait in buffers and commit only when the verb returns successfully (below `400`, for an HTTP verb); a trap
   discards them. The [`shared`](#declared-data-properties) records come first, one record per declaring pattern in the
   order the verb first wrote them, each at the version the frame first saw. Then comes the bound object, and in an HTTP
-  verb the other held paths after it. A lost race on the bound object is decided again and is `409` only on the third
-  loss.
-- The commit stops at the first refusal: a record another request moved (`409` `conflict`), a policy that changed
+  verb the other held paths after it. A write that loses a race on the bound object is decided again and is `409` only on
+  the third loss. A held delete is decided again too, and is `409` at once if the object is gone or hidden by then
+  ([Deleting an object](#deleting-an-object)). A `shared` value set in the same call is already written.
+- The commit stops at the first refusal: a record another request moved or an object to delete that is gone (`409`
+  `conflict`), a policy that changed
   against the caller, an owner quota (`429` `quota`), a store failure (`503`) or the frame's deadline (`504`). Every earlier write stays written, the
   later ones are not attempted, and the caller gets the refusal's status with the verb's own body dropped.
 

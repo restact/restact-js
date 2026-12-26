@@ -264,6 +264,30 @@ for (const [store, wrap] of STORES) {
       });
     }
 
+    // The commit's answer for such a caller is "no object", which at the call would drop the buffered set.
+    for (const http of [false, true]) {
+      it(`${http ? "set-at then delete-at of another path in an HTTP frame" : "set then delete"} by a caller who may write but neither read nor delete: not-found, and the set commits`, async () => {
+        const r = objectRig({ objects: wrap, ...(http ? { http } : {}) });
+        const policy = { read: ["owner"], write: ["public"], delete: ["owner"] };
+        await seed(r.inner, "/x/y", { owner: "carol", policy, members: { n: 1 } });
+        r.use(async (o) => [
+          (await refusal(() => (http ? o.setAt?.("x/y", "n", json("2")) : o.set?.("n", json("2")))))
+            .code,
+          await (http ? delAt(o, "x/y") : del(o)),
+        ]);
+        const route = http ? "z:h" : "x/y:v";
+        if (http) {
+          const d = await deploy(r, route, { as: "alice", query: "http=true&exec=public" });
+          assert.equal(d.status, 201, await d.clone().text());
+        } else await put(r, route);
+        r.spy.calls.length = 0;
+        const res = await run(r, route);
+        assert.deepEqual([res.status, res.out], [200, ["ok", "not-found"]]);
+        assert.deepEqual(await members(r, "/x/y"), { n: 2 });
+        assert.equal(count(r, "deleteObject"), 0);
+      });
+    }
+
     it("a set on another path is kept beside a delete", async () => {
       const r = objectRig({ objects: wrap });
       await seed(r.inner, "/x/y", mine);

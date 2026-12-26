@@ -36,7 +36,7 @@ export function cutMessages(bytes: Uint8Array): Uint8Array[] {
   return out;
 }
 
-export type Phase = "front-hello" | "front-call" | "server-job" | "server-result";
+export type Phase = "front-hello" | "front-call" | "server-job" | "server-idle" | "server-result";
 
 // Null-prototype tables so no Object.prototype entry counts as a tag.
 const table = (o: Record<number, number>): Readonly<Record<number, number>> =>
@@ -50,6 +50,7 @@ const CAPS: Readonly<Record<Phase, Readonly<Record<number, number>>>> = {
     [TAGS.refused]: CAP.refused,
   }),
   "server-job": table({ [TAGS.job]: CAP.job }),
+  "server-idle": table({}), // a job runs and no call is outstanding: the client has nothing to say
   "server-result": table({ [REUSED.result]: CAP.result }),
 };
 

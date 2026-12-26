@@ -36,7 +36,16 @@
   },
   "devDependencies": {
     "@bytecodealliance/jco": "1.44.0",
-    "workerd": "1.20261029.1"
+    "workerd": "1.20261029.1",
+    "ws": "8.23.2"
+  },
+  "peerDependencies": {
+    "ws": "^8.23.2"
+  },
+  "peerDependenciesMeta": {
+    "ws": {
+      "optional": true
+    }
   },
   "files": [
     "dist",

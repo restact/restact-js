@@ -274,6 +274,7 @@ export function scriptedServer(script: ServerScript, clock: FakeClock) {
       forwarding: {
         forward: (iface, fn, args) => conn.call(iface, fn, args),
         rawLog: (line) => void conn.sendLog(line.line, line.stream),
+        log: true,
       },
       call(iface, fn, args) {
         const id = ++callId;

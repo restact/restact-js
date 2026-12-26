@@ -196,7 +196,7 @@ test("X1a.01 tags, ranges and caps are the spec's", () => {
     done: 67_108_864,
   });
   assert.equal(MAX_JOB_MS, 2_147_483_647);
-  assert.equal(MAX_CORRELATION_BYTES, 256);
+  assert.equal(MAX_CORRELATION_BYTES, 128);
   // Child-channel tags stay outside 0x40-0x4f and 0xc0-0xcf, so the two protocols cannot be confused.
   for (const t of [...Object.values(FROM_CHILD), ...Object.values(FROM_HOST)])
     assert.ok(t < 0x40 || (t > 0x4f && t < 0xc0) || t > 0xcf, "tag " + t);
@@ -409,10 +409,10 @@ test("X1a.09 a job the server must refuse as bad-job, by checkJob and on the wir
       name,
     );
   }
-  // A job's id is 1 to 256 characters of 0x21 to 0x7e.
+  // A job's id is 1 to 128 characters of 0x21 to 0x7e, the pool's own rule, so no id the server takes ends a call there.
   const ids: [string, string, boolean][] = [
-    ["256 bytes", "a".repeat(256), true],
-    ["257 bytes", "a".repeat(257), false],
+    ["128 bytes", "a".repeat(128), true],
+    ["129 bytes", "a".repeat(129), false],
     ["empty", "", false],
     ["space", "a b", false],
     ["DEL", "a\x7f", false],
@@ -521,7 +521,7 @@ function canonicalJson(v: unknown): string {
 // A change to the wire changes WIRE_SHAPE or the WIT tables and fails this test. Until a release ships the wire, re-pin
 // row 1 in place; after that a change needs a new WIRE number with a new row (ADR 0042).
 const GOLDEN: Record<number, string> = {
-  1: "269760c474717dd5a657dffbef47aa6d2dbae8e739bc47d09c5e46f909af70d2",
+  1: "ec7e804b602300ecb0602c02690f2b6bcb36beb35792473483ace39024643c0c",
 };
 
 test("X1a.14 the wire's shape digest is the golden for its version", () => {

@@ -186,6 +186,18 @@ test("X1b.06 each phase accepts only its own tags", () => {
       "server-result " + t,
     );
   assert.equal(bad("server-result", 0x82).k, "frame");
+
+  // Between a job and its next call the server accepts no tag, so no body byte of any frame is kept.
+  assert.doesNotThrow(() => capFor("server-idle")(0), "phase server-idle is missing");
+  for (let t = 0; t < 256; t++) {
+    const s = createStreamReader("server-idle");
+    const h = header(t, CAP.job);
+    s.push(h.subarray(0, 8));
+    assert.equal(s.next().k, "more", "server-idle " + t + " at eight bytes");
+    s.push(h.subarray(8));
+    assert.deepEqual(s.next(), { k: "breach", why: "bad-frame-type", type: t }, "server-idle " + t);
+    assert.ok(s.allocated <= 9, "server-idle " + t + " kept " + s.allocated + " bytes");
+  }
 });
 
 // The spec's caps by phase and tag (ADR 0042 section 9).
@@ -218,6 +230,13 @@ test("X1b.07 a frame at its cap passes and one byte over is over-cap, for every 
     assert.equal(s.allocated, 0);
   }
   assert.equal(capFor("front-hello")(0x03), 0);
+
+  assert.doesNotThrow(() => capFor("server-idle")(0), "phase server-idle is missing");
+  for (let t = 0; t < 256; t++) {
+    assert.equal(capFor("server-idle")(t), 0, "server-idle " + t + " has a cap");
+    // Even the smallest frame there can be is over it.
+    assert.equal(readOne("server-idle", header(t, 9)).k, "breach", "server-idle " + t);
+  }
 });
 
 test("X1b.08 a hello declaring 64 MiB is refused from the first message, with nothing allocated", () => {

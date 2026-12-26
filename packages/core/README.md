@@ -1447,14 +1447,14 @@ and H19 are rules of restactd's
    `disallowed-import` naming each one once, before H15's check below. Then every function entry outside `wasi:` is
    `403` `disallowed-import` unless restact-js implements it (H15): `log` on
    `host`, `invoke` on `compose`, and `path`, `get`, `get-at`, `set`, `set-at`, `set-at-if`, `remove`, `remove-at`,
-   `shape` and `shape-at` on `object` (and `query`, where `verb-object-query` is advertised), `method` and `header` on
-   `request`, `subject`, `subject-kind`, `is-anonymous`, `roles`, `scopes`, `groups` and `claim` on `identity` while
-   `identity` is configured, and `set-status`, `set-header` and `set-content-type` on `response`. A `request` or
-   `response` entry counts only when its interface is imported. `types` has none. `set-subject` and `set-subject-at`
-   on `object` are implemented while `object-set-subject` is advertised. `get-bytes`, `set-bytes`, `remove-bytes` and `delete`
-   on `object` and their `-at` forms, `query`, `query-all` and `api-root` on `request`, `query` on `object` where the
-   token is not advertised, and `invoker` and `actor` on `identity`, are refused at deploy. A component's `interfaces` in discovery and `meta` are its imports less any kind the
-   host does not grant or its record withholds.
+   `shape` and `shape-at` on `object` (and `query`, where `verb-object-query` is advertised), `method`, `header`, `query`
+   and `query-all` on `request`, `subject`, `subject-kind`, `is-anonymous`, `roles`, `scopes`, `groups` and `claim` on
+   `identity` while `identity` is configured, and `set-status`, `set-header` and `set-content-type` on `response`. A
+   `request` or `response` entry counts only when its interface is imported. `types` has none. `set-subject` and
+   `set-subject-at` on `object` are implemented while `object-set-subject` is advertised. `get-bytes`, `set-bytes`,
+   `remove-bytes` and `delete` on `object` and their `-at` forms, `api-root` on `request`, `query` on `object` where
+   the token is not advertised, and `invoker` and `actor` on `identity`, are refused at deploy. A component's
+   `interfaces` in discovery and `meta` are its imports less any kind the host does not grant or its record withholds.
 
 The driver's `compile` returns the entries as `functions`, each `<import>#<function>`; a driver result without it is
 `500`, so a core never reads a missing list as no methods.
@@ -1885,8 +1885,9 @@ resolves the request is served from storage as it is with the option off.
 
 ## HTTP verbs
 
-A verb deployed with `http=true` reads the request header fields it declared and sets its own status, four response
-header fields and a content type. The feature is off unless `createCore` gets `httpVerbs`:
+A verb deployed with `http=true` reads the request header fields it declared, reads the query parameters it declared
+with `request.query()` and `request.queryAll()`, and sets its own status, four response header fields and a content
+type. The feature is off unless `createCore` gets `httpVerbs`:
 
 ```ts
 createCore({
@@ -1906,7 +1907,7 @@ BASE=http://localhost:8787
 curl -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' --data '{}' "$BASE/act/a"
 curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript' \
   --data 'function handle(i) { return { body: String(request.header("x-github-event")) }; }' \
-  "$BASE/act/modules?verb=a:event&kind=function&http=true&produces=text/plain&request_headers=x-github-event"
+  "$BASE/act/modules?verb=a:event&kind=function&http=true&exec=public&produces=text/plain&request_headers=x-github-event"
 curl -H 'X-GitHub-Event: push' "$BASE/act/a:event"   # 200, body "push"
 ```
 
@@ -1941,10 +1942,10 @@ A replacement of a [verify-gated](#webhook-verification) verb that omits `verify
 replacement's `produces`, or the default above when it sends none, followed by the `http_produces` types the verb was
 deployed with. A type is listed once, ignoring case and media type parameters.
 
-`request_headers`, `request_query`, `http_produces` and `redirects` without `http=true` are `400`. `http_produces`, and `produces` of an
-HTTP verb, may not name `application/problem+json`, `application/problem+xml` or `text/event-stream`, including on a
-replacement that keeps a webhook gate. An HTTP verb's `calls` edges are recorded as a function's; an edge to a deployed
-action is `400` `invalid-call-graph`.
+`request_headers`, `request_query`, `http_produces` and `redirects` without `http=true` are `400`. `http_produces`, and
+`produces` of an HTTP verb, may not name `application/problem+json`, `application/problem+xml` or `text/event-stream`,
+including on a replacement that keeps a webhook gate. An HTTP verb's `calls` edges are recorded as a function's; an edge
+to a deployed action is `400` `invalid-call-graph`.
 
 The ceiling is the reference default (`accept`, `accept-language`, `content-type`, the GitHub, Stripe, Slack and
 Standard Webhooks signature and delivery fields; the list is `DEFAULT_CEILING` in `src/http.ts`) plus `requestHeaders`.
@@ -1962,11 +1963,11 @@ than one field line reaches the verb as the Fetch API combines the lines, joined
 lines apart cannot have them.
 
 A verb that is not an HTTP verb holds neither `request` nor `response`: a call of `request.method()`,
-`request.header()` or any setter ends the invocation with `500` `trap` and the detail "the verb is not an HTTP verb;
-deploy it with http=true". The verb's `catch` does not run, and this wins over a later timeout. In an HTTP verb,
-`request.header()` of a name it did not declare throws `invalid-input` ("the field is not declared in
-request_headers"); the verb can catch it, and uncaught it answers `422` `invalid-input` with that detail. A refused
-setter answers `500` `invalid-verb-response` even when the verb catches the throw. A verb that returns
+`request.header()`, `request.query()`, `request.queryAll()` or any setter ends the invocation with `500` `trap` and the
+detail "the verb is not an HTTP verb; deploy it with http=true". The verb's `catch` does not run, and this wins over a
+later timeout. In an HTTP verb, `request.header()` of a name it did not declare throws `invalid-input` ("the field is
+not declared in request_headers"); the verb can catch it, and uncaught it answers `422` `invalid-input` with that
+detail. A refused setter answers `500` `invalid-verb-response` even when the verb catches the throw. A verb that returns
 `invalid-verb-response` or `signature-invalid` itself is `422` `invalid-input`.
 
 This function declares one query parameter and reads it, with the same `BASE` and `TOKEN` as above:
@@ -1974,7 +1975,7 @@ This function declares one query parameter and reads it, with the same `BASE` an
 ```sh
 curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript' \
   --data 'function handle() { return { body: JSON.stringify({ first: request.query("tag"), all: request.queryAll("tag") }) }; }' \
-  "$BASE/act/modules?verb=a:search&kind=function&http=true&produces=application/json&request_query=tag"
+  "$BASE/act/modules?verb=a:search&kind=function&http=true&exec=public&produces=application/json&request_query=tag"
 curl "$BASE/act/a:search?tag=red&tag=blue"   # 200 {"first":"red","all":["red","blue"]}
 curl "$BASE/act/a:search"                    # 200 {"first":null,"all":[]}
 curl "$BASE/act/a:search?page=2"             # 400 invalid-input, page is not declared
@@ -1982,15 +1983,16 @@ curl "$BASE/act/a:search?page=2"             # 400 invalid-input, page is not de
 
 A name in `request_query` is 1 to 64 characters from `A-Z a-z 0-9 . _ ~ -`, compared case-sensitively; `input`,
 `access_token` and names starting with `_` are reserved. Entries are not trimmed, an empty entry is `400`, a repeated
-name is kept once, and the limit of 16 counts the names as written, not `*`. A request may carry a declared name, any number of times;
-another is `400` `invalid-input` naming it, unless `*` is declared, which drops it. A declared value that is not UTF-8
-is `400`. The verb reads `request.query(name)` (the first value) and `request.queryAll(name)`; a name it did not declare,
-`*` included, throws `invalid-input`. `httpVerb.requestQuery` in discovery and `meta` lists the names in the order
-declared, `*` last when declared, and is `[]` when the verb declares none. A composed call, an MCP call and `core.invoke` carry none. An [accessor](#bare-path-dispatch) that a bare object path dispatched to reads
-the parameters it declared from that request. A redeploy without
-`request_query` declares none, `PUT …:verb/code` keeps it, and a [verify-gated](#webhook-verification) verb may not
-declare any, `*` included, because no scheme signs the query. A function that may send `text/html` and declares no `*` is
-deployed with a warning in `warnings`: a shared link that gains a tracking parameter would be refused.
+name is kept once, and the limit of 16 counts the names as written, not `*`. A request may carry a declared name, any
+number of times; another is `400` `invalid-input` naming it, unless `*` is declared, which drops it. A declared value
+that is not UTF-8 is `400`. The verb reads `request.query(name)` (the first value) and `request.queryAll(name)`; a name
+it did not declare, `*` included, throws `invalid-input`. `httpVerb.requestQuery` in discovery and `meta` lists the
+names in the order declared, `*` last when declared, and is `[]` when the verb declares none. A composed call, an MCP
+call and `core.invoke` carry none. An [accessor](#bare-path-dispatch) that a bare object path dispatched to reads the
+parameters it declared from that request. A redeploy without `request_query` declares none, `PUT …:verb/code` keeps it,
+and a [verify-gated](#webhook-verification) verb may not declare any, `*` included, because no scheme signs the query. A
+function that may send `text/html` and declares no `*` is deployed with a warning in `warnings`: a shared link that
+gains a tracking parameter would be refused.
 
 A `Location` is a path on the server's origin (`/restact/act/orders/17`), a reference relative to the request URL
 (`orders/17`) or, under `listed-origins`, an `https` URL on a listed origin. The core advertises
@@ -2448,9 +2450,10 @@ Deploy parameters, recognized only while `webhooks` is set (otherwise they are `
 The reference may be written with or without its leading `/`; it is stored with it.
 A deployment that sets `verify` is checked in this order, and nothing is written on a refusal:
 
-1. `400` `invalid-input` naming the rule: `http=true` and `verify_secret` are present, the verb is an action at a concrete
-   route, `redirects` is `none`, `request_query` declares nothing, `execute` admits everyone (a new verb needs `exec=public`; the signature check is the
-   sender's authentication), the deployer is not anonymous, and the scheme is one the core implements.
+1. `400` `invalid-input` naming the rule: `http=true` and `verify_secret` are present, the verb is an action at a
+   concrete route, `redirects` is `none`, `request_query` declares nothing, `execute` admits everyone (a new verb
+   needs `exec=public`; the signature check is the sender's authentication), the deployer is not anonymous, and the
+   scheme is one the core implements.
 2. The deploy authority of [Verbs: deploy and properties](#verbs-deploy-and-properties).
 3. `403` `forbidden` unless the deployer owns the verb, when the deployment sets `verify`, replaces a gated verb or sets
    `verify=none`.
@@ -3285,14 +3288,14 @@ as received, so `"abc"` and `abc` are two keys.
 
 **The answers**, for a keyed request that reaches the ledger:
 
-| Situation                                                         | Answer                                                                           |
-| ----------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| a new key                                                         | the verb runs, as it would without a key                                         |
-| the key is repeated with the same request and the first finished  | the stored answer; the verb does not run                                         |
-| the key is repeated while the first request is still running      | `409` `request-in-flight`, at once, with `Retry-After: 1`                        |
-| the key is repeated with another method, content type or body     | `422` `invalid-input`                                                            |
-| the ledger is full for the caller or in total, or the store fails | `503` `unavailable`, "nothing ran", with `Retry-After: 1`; the verb does not run |
-| the store holds a finished entry with no result                   | the same `503`; the verb does not run                                            |
+| Situation                                                                                | Answer                                                                           |
+| ---------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| a new key                                                                                | the verb runs, as it would without a key                                         |
+| the key is repeated with the same request and the first finished                         | the stored answer; the verb does not run                                         |
+| the key is repeated while the first request is still running                             | `409` `request-in-flight`, at once, with `Retry-After: 1`                        |
+| the key is repeated with another method, content type, body or declared query parameters | `422` `invalid-input`                                                            |
+| the ledger is full for the caller or in total, or the store fails                        | `503` `unavailable`, "nothing ran", with `Retry-After: 1`; the verb does not run |
+| the store holds a finished entry with no result                                          | the same `503`; the verb does not run                                            |
 
 A client may repeat a request answered `request-in-flight`, and must not repeat it before the time `Retry-After` gives.
 A `409` `conflict` is the verb's own or a write conflict and says nothing about an earlier attempt, so a client does not

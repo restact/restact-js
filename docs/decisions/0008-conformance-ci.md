@@ -681,6 +681,10 @@ so its list is empty. The third pass also runs `OPT/ACCESSOR-QUERY-01`, which it
 `OPT/PRES-VIEW-01`, whose verb `get` this core deploys only with accessors on; it is 14 PASS and 0 SKIP. No entry under
 #761 is left, so `conformancePinGuard.test.ts` is removed with it.
 
+Amendment line, 2026-12-26 (#689): the pin is unchanged at `v0.1.0-rc.2`. The core advertises `verb-http-query` with
+`verb-http-handler`, so the six `OPT/HTTPV-QUERY-` checks run in the second pass, which now requires the token. The
+second pass is 60 PASS, 0 FAIL, 0 WARN and 5 SKIP.
+
 ## Amendment, 2026-12-15: composition under Deno and Bun (#614)
 
 Nathan Byrd's ruling on [#614](https://github.com/restact/restact-js/issues/614) lists composition on the pool over

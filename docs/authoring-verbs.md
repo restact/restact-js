@@ -186,8 +186,8 @@ asked.
 When the host refuses a call, one of two things happens:
 
 - Functions that return a result (`obj.set` and the other writes, `compose`, `publish`, `llm.complete`,
-  `request.header`, `request.query`, `request.queryAll` and the `response` setters) throw a catchable `Error` that carries the refusal's code. See
-  [Telling host errors apart](#telling-host-errors-apart).
+  `request.header`, `request.query`, `request.queryAll` and the `response` setters) throw a catchable `Error` that
+  carries the refusal's code. See [Telling host errors apart](#telling-host-errors-apart).
 - Functions with no error result (`obj.get`, `obj.getAt`, `obj.path`, `obj.query`, `obj.shape`, `obj.shapeAt`,
   `request.method` and every `caller` function) end the call when the host refuses them. `try`/`catch` cannot
   stop that.
@@ -345,12 +345,11 @@ statuses and fields each kind may send.
 | `response.setHeader(name, value)` | nothing          | `Content-Disposition`, `Cache-Control` (functions only), `Content-Language` or `Location` (may be relative).                 |
 | `response.setContentType(type)`   | nothing          | One of the verb's `produces` and `http_produces` types.                                                                      |
 
-A refused setter throws `invalid-verb-response`, and the call then ends `500` with the rule in `detail`, even if
-the script catches it, as the spec's HTTP verbs draft requires. On a core with `httpVerbs`, any `request` or
-`response` call in a verb deployed without `http=true` ends the call `500` `trap`. On a core without it,
-`request.method()` ends the call `501` `unsupported-feature`, and `request.header()`, `request.query()`,
-`request.queryAll()` and the setters throw a catchable
-`unsupported-feature`.
+A refused setter throws `invalid-verb-response`, and the call then ends `500` with the rule in `detail`, even if the
+script catches it, as the spec's HTTP verbs draft requires. On a core with `httpVerbs`, any `request` or `response` call
+in a verb deployed without `http=true` ends the call `500` `trap`. On a core without it, `request.method()` ends the
+call `501` `unsupported-feature`, and `request.header()`, `request.query()`, `request.queryAll()` and the setters throw
+a catchable `unsupported-feature`.
 
 An HTTP verb may define `handle(input)` and return the response in one value instead of calling the setters. This one is
 deployed as `notes:add`:

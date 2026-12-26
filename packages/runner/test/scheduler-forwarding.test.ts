@@ -797,7 +797,7 @@ test("X4b1.02 a line sent although log is false is counted and checked, and neve
 });
 
 // A forwarding job's refusals come from the front, so what the host keeps of them is bounded: each distinct pair costs
-// 2 * (code.length + message.length) + 128 of 4,194,304.
+// 2 * (code.length + message.length) + 320 of 4,194,304.
 const HANDED = 4_194_304;
 type Pair = { code: string; message: string };
 const pair = (length: number, mark = "a"): Pair => ({
@@ -805,7 +805,7 @@ const pair = (length: number, mark = "a"): Pair => ({
   message: mark + "x".repeat(length - 1),
 });
 // The message length at which a pair of a one-letter code costs exactly `cost`.
-const costing = (cost: number) => (cost - 128) / 2 - 1;
+const costing = (cost: number) => (cost - 320) / 2 - 1;
 
 type Handed = Pair | "unsupported";
 type Run = { code: string; message: string; minted: boolean };
@@ -890,9 +890,11 @@ test("X4b3.42 the budget is 4,194,304, counted per pair", async () => {
 });
 
 test("X4b3.43 only a pair that is recorded costs anything", async () => {
-  const a = pair(MiB, "a");
+  const a = pair(300_000, "a");
   const b = pair(900_000, "b");
-  assertKept(await once([a, a, a, a, a, b], b), b, "a pair after one repeated five times");
+  // Charged each time, 20 copies would pass the budget.
+  const repeated = Array.from({ length: 20 }, () => a);
+  assertKept(await once([...repeated, b], b), b, "a pair after one repeated 20 times");
   const big = pair(2 * MiB, "g");
   const small = pair(100, "s");
   assertDropped(await once([a, big, small], big), big, "a pair too large for what is left");

@@ -860,8 +860,8 @@ test("X4b3.23 bytes the client has read hold nothing", async () => {
 
   const u = createUnsent({ perConnection: 10, total: 100 });
   const e = u.entry();
-  assert.equal(e.add(6), true);
-  assert.equal(e.add(5), false, "the entry's own limit");
+  assert.equal(e.add(6, 1), true);
+  assert.equal(e.add(5, 1), false, "the entry's own limit");
   assert.equal(u.total, 6, "a refused add was recorded");
 });
 
@@ -891,8 +891,8 @@ test("X4b3.24 a closed socket at any point frees everything and emits nothing", 
   const u = createUnsent({ perConnection: 10, total: 100 });
   const gone = u.entry();
   const kept = u.entry();
-  gone.add(5);
-  kept.add(7);
+  gone.add(5, 1);
+  kept.add(7, 1);
   gone.drop();
   gone.sent(5);
   assert.equal(u.total, 7);
@@ -1319,4 +1319,25 @@ test("X4b3.39 eviction takes only what frees room, and an entry may hold exactly
   assert.equal(addOf(u.entry())(10, 1), true, "the exact maximum was refused");
   assert.equal(evictedUnread, 1);
   assert.equal(evictedRead, 0, "an entry that held nothing was ended");
+});
+
+test("X4b3.49 a frame of several parts counts as that many messages", async () => {
+  const r = await running(shared(), INVOKE, {}, { end: heldEnd() });
+  const call = async (id: number, fn = "path", args: unknown[] = []) => {
+    const f = forward(r, "object", fn, args);
+    await flush();
+    r.send(resultFrame(id, { k: "unsupported" }, "object", fn));
+    await flush();
+    return f;
+  };
+  await call(1, "get", [callName(3_500_000)]);
+  assert.equal(r.end.sent.length, 5, "the hello and a call frame of 4 parts");
+  // 251 small frames make 256 unread messages.
+  for (let id = 2; id <= 252; id++) await call(id);
+  assert.equal(r.end.terminated, 0, "ended within the limit");
+  assert.equal(r.end.sent.length, 256);
+  await call(253);
+  assert.equal(r.end.terminated, 1, "the 257th unread message was queued");
+  assert.equal(r.end.sent.length, 256, "the 257th message was sent");
+  assert.deepEqual(r.events.map(eventOf), [lost()]);
 });

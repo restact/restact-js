@@ -44,7 +44,7 @@ export const WORKER_FAILED = "the worker failed during the call";
 const MAX_LINES = 64;
 // What one forwarding job's refusal pairs may cost: its front is not the embedder, so the host bounds what it keeps.
 export const MAX_HANDED_BYTES = 4_194_304;
-const PAIR_BYTES = 128; // one pair's cost beside its text
+const PAIR_BYTES = 320; // one pair's cost beside its text, with a map entry and a set for a new code
 const STREAMS: readonly unknown[] = LOG_STREAMS;
 const LEVELS: readonly unknown[] = LOG_LEVELS;
 // Codes the host can attest on its own when an executor claims them: the runner build's, and the two it always mints.

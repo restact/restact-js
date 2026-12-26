@@ -193,6 +193,9 @@ describe("X4b2.05 the server's ws options on the installed ws", () => {
     assert.equal(options.closeTimeout, 5_000);
     // The most reads of one message that the server holds before it ends the connection.
     assert.equal(options.maxBufferedChunks, 4_096);
+    // Each fragment and each unsent pong costs memory that neither ledger counts.
+    assert.equal(options.maxFragments, 1_024);
+    assert.equal(options.maxPendingAutoPongs, 8);
     // Otherwise ws selects the client's first subprotocol, which the front refuses.
     assert.equal(options.handleProtocols(new Set(["a"])), false);
   });

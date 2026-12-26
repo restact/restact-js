@@ -97,7 +97,8 @@ test("X4b4.03 expectedHost for a Unix path and both loopback addresses", () => {
 });
 
 test("X4b4.03 refusalBytes is a status line, two headers and no body", () => {
-  const text = (status: 403 | 404 | 503) => Buffer.from(refusalBytes(status)).toString("latin1");
+  const text = (status: 403 | 404 | 503): unknown => refusalBytes(status);
+  assert.equal(typeof text(503), "string");
   const rest = "\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
   assert.equal(text(503), "HTTP/1.1 503 Service Unavailable" + rest);
   assert.equal(text(403), "HTTP/1.1 403 Forbidden" + rest);

@@ -3,7 +3,10 @@
 // Run under the safety wrapper: systemd-run --user --scope -q -p TasksMax=512 -p MemoryMax=8G -p MemorySwapMax=0 timeout 300
 import assert from "node:assert/strict";
 import { request } from "node:http";
+import { Duplex } from "node:stream";
 import { describe, type TestContext, test } from "node:test";
+import type { PendingEvent } from "../src/events.ts";
+import { createConnections } from "../src/node/external/connections.ts";
 import { LISTENER } from "../src/node/external/listen.ts";
 import { refusalBytes } from "../src/node/external/upgrade.ts";
 import type { WsServerClass } from "../src/node/external/ws.ts";
@@ -11,6 +14,7 @@ import { encodeResult } from "../src/process/frames.ts";
 import {
   type At,
   doneOf,
+  fakePool,
   HELLO_FRAME,
   jobFrame,
   maskedFrame,
@@ -23,6 +27,7 @@ import {
   within,
 } from "./external-server-helpers.ts";
 import { cat, plain } from "./process-helpers.ts";
+import { FakeClock, flush } from "./scheduler-helpers.ts";
 
 const SKIP =
   process.platform !== "linux"
@@ -32,6 +37,7 @@ const SKIP =
       : false;
 const LIMIT = { timeout: 30_000 };
 
+const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms));
 const TEXT = 1;
 const BINARY = 2;
 const enc = (s: string): Uint8Array => new TextEncoder().encode(s);
@@ -65,6 +71,11 @@ async function greeted(r: Rig): Promise<RawClient> {
   return c;
 }
 const sendJob = (c: RawClient, job = JOB) => c.write(maskedFrame(BINARY, job));
+// refusalBytes as the bytes a client receives.
+const refusal = (status: 403 | 404 | 503) => {
+  const s: string | Uint8Array = refusalBytes(status);
+  return plain(typeof s === "string" ? new TextEncoder().encode(s) : s);
+};
 const drained = (r: Rig) => within("open to return to 0", r.conns.drained(), 10_000);
 const aborted = (call: PoolCall) => until("the call to abort", () => call.o.signal.aborted, 1_000);
 // An exception a socket handler lets out would end the process.
@@ -123,7 +134,7 @@ describe("X4b4 the upgrade and the connections (live)", { skip: SKIP }, () => {
         for (const [i, [headers, why]] of cases.entries()) {
           const c = upgrade(r, headers);
           await c.gone(1_000);
-          assert.deepEqual(plain(c.state.received), plain(refusalBytes(403)));
+          assert.deepEqual(plain(c.state.received), refusal(403));
           // The client has kept its half open. A write fails only once the server has destroyed the socket.
           const poke = setInterval(() => c.write("x"), 10);
           try {
@@ -150,7 +161,7 @@ describe("X4b4 the upgrade and the connections (live)", { skip: SKIP }, () => {
       await greeted(r);
       const third = upgrade(r);
       await third.gone();
-      assert.deepEqual(plain(third.state.received), plain(refusalBytes(503)));
+      assert.deepEqual(plain(third.state.received), refusal(503));
       assert.deepEqual(eventsOf(r), [serverFull]);
       assert.equal(r.conns.counts.open, 2);
       assert.equal(r.conns.counts.refused, 1);
@@ -324,7 +335,7 @@ describe("X4b4 the upgrade and the connections (live)", { skip: SKIP }, () => {
         if (state === "after shut()") r.conns.shut();
         c.write(upgradeText({ Host: r.host }));
         await c.gone();
-        assert.deepEqual(plain(c.state.received), plain(refusalBytes(503)));
+        assert.deepEqual(plain(c.state.received), refusal(503));
         assert.equal(r.seen.onUpgrade, 1);
         assert.equal(r.seen.handleUpgrade, 0);
         assert.equal(r.conns.counts.open, 0);
@@ -334,12 +345,12 @@ describe("X4b4 the upgrade and the connections (live)", { skip: SKIP }, () => {
         const elsewhere = r.raw();
         elsewhere.write(upgradeText({ Host: r.host }, "GET /x HTTP/1.1"));
         await elsewhere.gone();
-        assert.deepEqual(plain(elsewhere.state.received), plain(refusalBytes(404)));
+        assert.deepEqual(plain(elsewhere.state.received), refusal(404));
         const page = upgrade(r, { Origin: "https://example.com" });
         await page.gone();
         // Before open() the expected Host may not be known, so nothing but a 404 is judged.
         const status = state === "before open()" ? 503 : 403;
-        assert.deepEqual(plain(page.state.received), plain(refusalBytes(status)));
+        assert.deepEqual(plain(page.state.received), refusal(status));
       },
     );
   }
@@ -517,6 +528,297 @@ describe("X4b4 the upgrade and the connections (live)", { skip: SKIP }, () => {
       assert.equal(r.seen.onUpgrade, 0);
     });
   }
+
+  test(
+    "X4b4.19 a client that ends its half with bytes unread is closed 5 s to 7 s after the outcome",
+    LIMIT,
+    async (t) => {
+      const r = await rig(t);
+      const c = await greeted(r);
+      sendJob(c);
+      const call = await r.call();
+      c.socket.pause();
+      // A call frame far larger than the socket's buffer stays unread on the server. The client answers it, so no
+      // call is outstanding when the pool settles.
+      const reply = call.o.forwarding.forward("object", "get", ["x".repeat(4 * 1_048_576)]);
+      const answer = encodeResult(1, { k: "unsupported" }, "object", "get").bytes;
+      c.write(maskedFrame(BINARY, answer));
+      assert.deepEqual(plain(await within("the client's answer", reply)), { k: "unsupported" });
+      c.socket.end();
+      // Time for the server to see the end before the pool settles.
+      await sleep(300);
+      assert.equal(r.conns.counts.open, 1);
+      const t0 = performance.now();
+      call.resolve(ok(enc("out")));
+      await until("open to return to 0", () => r.conns.counts.open === 0, 9_000);
+      const ms = performance.now() - t0;
+      assert.ok(ms >= 4_990 && ms <= 7_000, "closed after " + ms + " ms");
+      await within("drained()", r.conns.drained(), 500);
+    },
+  );
+
+  test(
+    "X4b4.21 a request with an Expect header is a 404 with Connection: close",
+    LIMIT,
+    async (t) => {
+      const r = await rig(t);
+      const c = r.raw();
+      c.write("GET / HTTP/1.1\r\nHost: " + r.host + "\r\nExpect: x\r\n\r\n");
+      await c.answered();
+      assert.match(head(c), /^HTTP\/1\.1 404 /);
+      assert.match(head(c), /\r\nConnection: close\r\n/i);
+      await c.gone(1_000);
+      assert.equal(r.seen.onUpgrade, 0);
+    },
+  );
+
+  test("X4b4.22 a 1 MiB message in fragments of 1 KiB is taken", LIMIT, async (t) => {
+    const r = await rig(t);
+    const c = await greeted(r);
+    const probe = jobFrame({
+      k: "invoke",
+      source: "src",
+      input: new Uint8Array(1_048_000),
+      ms: 20_000,
+    });
+    const spare = 1_048_576 - probe.length;
+    const job = jobFrame({
+      k: "invoke",
+      source: "src",
+      input: new Uint8Array(1_048_000 + spare),
+      ms: 20_000,
+    });
+    assert.equal(job.length, 1_048_576);
+    c.write(fragments(job, 1_024));
+    const call = await r.call();
+    assert.equal(call.input?.length, 1_048_000 + spare);
+    assert.deepEqual(r.events, []);
+    call.resolve(ok(enc("out")));
+    await c.frame(1);
+    assert.equal(doneOf(c.frames[1]).ok, true);
+  });
+
+  test("X4b4.22 a message in more than 1,024 fragments ends its connection", LIMIT, async (t) => {
+    const r = await rig(t);
+    const c = await greeted(r);
+    // A whole job, so only the number of fragments can refuse it.
+    const job = jobFrame({ k: "invoke", source: "src", input: new Uint8Array(2_000), ms: 20_000 });
+    c.write(fragments(job, 1, 1_025));
+    await c.gone(2_000);
+    await until("the breach", () => r.events.length > 0);
+    assert.deepEqual(eventsOf(r), [breach("bad-message")]);
+    assert.equal(r.pool.calls.length, 0);
+  });
+
+  test("X4b4.23 a second Host header is refused at the upgrade", LIMIT, async (t) => {
+    const r = await rig(t);
+    // The right one first: Node's headers object would keep only that one.
+    const c = upgrade(r, { host: "attacker.example" });
+    await c.answered();
+    assert.match(head(c), /^HTTP\/1\.1 403 /);
+    assert.equal(r.seen.handleUpgrade, 0);
+    assert.deepEqual(eventsOf(r), [breach("host")]);
+  });
+
+  test(
+    "X4b4.24 a client that leaves before its refusal is written ends nothing",
+    LIMIT,
+    async (t) => {
+      const uncaught = watchUncaught(t);
+      const r = await rig(t);
+      const text = upgradeText({ Host: r.host, Origin: "https://example.com" });
+      for (let i = 0; i < 40; i++) {
+        const c = r.raw();
+        c.socket.write(text, () => c.destroy());
+      }
+      await until("the refused upgrades to arrive", () => r.seen.onUpgrade === 40);
+      await sleep(200);
+      assert.equal(r.conns.counts.refused, 40);
+      assert.deepEqual(uncaught, []);
+      await greeted(r);
+    },
+  );
+
+  test("X4b4.26 an upgrade that is a 404 is not counted as refused", LIMIT, async (t) => {
+    const r = await rig(t);
+    const c = r.raw();
+    c.write(upgradeText({ Host: r.host }, "GET /x HTTP/1.1"));
+    await c.gone();
+    assert.match(head(c), /^HTTP\/1\.1 404 /);
+    assert.equal(r.seen.onUpgrade, 1);
+    assert.equal(r.conns.counts.refused, 0);
+  });
+});
+
+// A binary message cut into frames of `size` bytes. With `count`, the first count - 1 frames take `size` each and the last
+// takes the rest.
+function fragments(bytes: Uint8Array, size: number, count = Math.ceil(bytes.length / size)) {
+  const out: Uint8Array[] = [];
+  for (let i = 0; i < count; i++) {
+    const end = i === count - 1 ? bytes.length : (i + 1) * size;
+    const frame = maskedFrame(i === 0 ? BINARY : 0, bytes.subarray(i * size, end));
+    if (i < count - 1) frame[0] = (frame[0] as number) & 0x7f; // clear FIN
+    out.push(frame);
+  }
+  return cat(...out);
+}
+
+// The connections over a fake ws server and a clock the test moves, for what a real socket cannot show.
+type FakeWs = {
+  sent: number;
+  closes: number[];
+  terminated: number;
+  emit(event: "message" | "close", ...args: unknown[]): void;
+};
+function fakeRig(o: { maxProcesses?: number; emit?: (e: PendingEvent) => void } = {}) {
+  const sockets: FakeWs[] = [];
+  const seen = { handleUpgrade: 0 };
+  class Server {
+    handleUpgrade(...a: Parameters<InstanceType<WsServerClass>["handleUpgrade"]>): void {
+      seen.handleUpgrade++;
+      const on = new Map<string, (...args: unknown[]) => void>();
+      const ws: FakeWs = {
+        sent: 0,
+        closes: [],
+        terminated: 0,
+        emit: (event, ...args) => on.get(event)?.(...args),
+      };
+      sockets.push(ws);
+      // sent() is never called: a client that reads nothing.
+      a[3]({
+        send: (part: Uint8Array) => {
+          ws.sent += part.length;
+        },
+        close: (code: number) => void ws.closes.push(code),
+        terminate: () => void ws.terminated++,
+        on: (event: string, fn: (...args: unknown[]) => void) => on.set(event, fn),
+      } as never);
+    }
+  }
+  const pool = fakePool(o.maxProcesses === undefined ? {} : { maxProcesses: o.maxProcesses });
+  const clock = new FakeClock();
+  const events: PendingEvent[] = [];
+  const conns = createConnections({
+    WebSocketServer: Server,
+    pool,
+    hello: HELLO_FRAME,
+    maxConnections: 8,
+    maxBufferedBytes: 268_435_456,
+    clock,
+    emit: o.emit ?? ((e) => void events.push(e)),
+  });
+  conns.open("restact-executor");
+  return { conns, pool, clock, events, sockets, seen };
+}
+
+// An upgrade handed to onUpgrade on a stream of the test's own. With `stuck`, no write ever completes.
+function handUpgrade(
+  r: ReturnType<typeof fakeRig>,
+  o: { headers?: Record<string, string>; url?: string; stuck?: boolean } = {},
+) {
+  const written: string[] = [];
+  const socket = new Duplex({
+    read() {},
+    write(chunk: Buffer, _enc, done) {
+      written.push(chunk.toString("latin1"));
+      if (!o.stuck) done();
+    },
+  });
+  if (o.stuck) socket.write("an earlier reply");
+  const headers = { Host: "restact-executor", Upgrade: "websocket", ...o.headers };
+  const req = {
+    method: "GET",
+    url: o.url ?? "/restact-executor",
+    rawHeaders: Object.entries(headers).flat(),
+  };
+  r.conns.onUpgrade(req as never, socket, Buffer.alloc(0));
+  return { socket, written };
+}
+
+const INVOKE_JOB = () => jobFrame({ k: "invoke", source: "src", input: enc("in"), ms: 20_000 });
+// Takes one upgrade, gives it a job and settles the pool's call with `value`.
+async function finished(r: ReturnType<typeof fakeRig>, value: Uint8Array): Promise<FakeWs> {
+  const i = r.pool.calls.length;
+  handUpgrade(r);
+  const ws = r.sockets.at(-1);
+  assert.ok(ws, "the upgrade reached ws");
+  ws.emit("message", INVOKE_JOB(), true);
+  await flush();
+  const call = r.pool.calls[i];
+  assert.ok(call, "the job reached the pool");
+  call.resolve(ok(value));
+  await flush();
+  return ws;
+}
+
+describe("X4b4 the connections over a fake ws", () => {
+  test("X4b4.19 the server ends a socket that has not closed 5 s after its close", async () => {
+    const r = fakeRig();
+    const ws = await finished(r, enc("out"));
+    assert.deepEqual(ws.closes, [1000]);
+    await r.clock.advance(4_999);
+    assert.equal(ws.terminated, 0);
+    await r.clock.advance(1);
+    assert.equal(ws.terminated, 1);
+  });
+
+  test("X4b4.19 a socket that closes leaves no timer", async () => {
+    const r = fakeRig();
+    const ws = await finished(r, enc("out"));
+    ws.emit("close");
+    assert.equal(r.clock.pending, 0);
+    await r.clock.advance(10_000);
+    assert.equal(ws.terminated, 0);
+  });
+
+  const HELD: [string, Parameters<typeof handUpgrade>[1]][] = [
+    ["that would be taken", {}],
+    ["that would be a 403", { headers: { Origin: "null" } }],
+    ["that would be a 404", { url: "/x" }],
+  ];
+  for (const [name, o] of HELD) {
+    test(
+      "X4b4.20 an upgrade " + name + ", behind unwritten bytes, is destroyed with no answer",
+      async () => {
+        const r = fakeRig();
+        const { socket, written } = handUpgrade(r, { ...o, stuck: true });
+        assert.ok(socket.destroyed, "the socket was left open");
+        await flush();
+        assert.deepEqual(written, ["an earlier reply"]);
+        assert.equal(socket.writableEnded, false, "an answer was queued");
+        assert.equal(r.seen.handleUpgrade, 0);
+        assert.equal(r.conns.counts.open, 0);
+        assert.deepEqual(r.events, []);
+      },
+    );
+  }
+
+  test("X4b4.25 a sink that throws leaves the refusal as it is", async () => {
+    let emitted = 0;
+    const r = fakeRig({
+      emit: () => {
+        emitted++;
+        throw new Error("sink failed");
+      },
+    });
+    const { written } = handUpgrade(r, { headers: { Origin: "null" } });
+    await flush();
+    assert.equal(emitted, 1, "the sink was called");
+    assert.deepEqual(plain(new TextEncoder().encode(written.join(""))), refusal(403));
+  });
+
+  test("X4b4.27 the unsent total is one connection's share for each of the pool's processes", async () => {
+    // Two unread outcomes of 34 MiB pass one share and fit two.
+    const r = fakeRig({ maxProcesses: 2 });
+    const big = new Uint8Array(34 * 1_048_576);
+    const first = await finished(r, big);
+    const second = await finished(r, big);
+    for (const ws of [first, second]) {
+      assert.ok(ws.sent > big.length, "the outcome was not queued");
+      assert.equal(ws.terminated, 0);
+    }
+    assert.deepEqual(r.events, []);
+  });
 });
 
 function ask(at: At, host: string, method: string, path: string, size: number) {

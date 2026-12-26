@@ -1,6 +1,6 @@
 // The executor server's HTTP listener (ADR 0042 sections 2 and 9): it answers 404 to every plain request and hands an
 // upgrade on.
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { OnUpgrade } from "./connections.ts";
 import type { Listen } from "./options.ts";
 
@@ -19,11 +19,14 @@ export type Listener = {
 
 export function listenAt(at: Listen, acceptCap: number, onUpgrade: OnUpgrade): Promise<Listener> {
   return new Promise((resolve, reject) => {
-    const server = createServer(LISTENER, (_req, res) => {
+    const notFound = (_req: IncomingMessage, res: ServerResponse): void => {
       res.statusCode = 404;
       res.setHeader("Connection", "close");
       res.end();
-    });
+    };
+    const server = createServer(LISTENER, notFound);
+    // Otherwise Node answers an unknown Expect itself and keeps the connection open.
+    server.on("checkExpectation", notFound);
     server.maxConnections = acceptCap;
     server.on("connection", (socket) => socket.on("error", () => socket.destroy()));
     server.on("upgrade", (req, socket, head) => {

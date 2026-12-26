@@ -8,7 +8,7 @@ import type { ForwardingPool } from "../../external/pool.ts";
 import { createReceived, createUnsent, UNSENT_PER_CONNECTION } from "./budget.ts";
 import { openConnection, type ServerConnection } from "./connection.ts";
 import { judgeUpgrade, refusalBytes } from "./upgrade.ts";
-import { WS_OPTIONS, type WsServerClass, type WsSocket } from "./ws.ts";
+import { CLOSE_TIMEOUT_MS, WS_OPTIONS, type WsServerClass, type WsSocket } from "./ws.ts";
 
 export type OnUpgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => void;
 export type Connections = Readonly<{
@@ -64,7 +64,9 @@ export function createConnections(o: {
 
   const taken = (ws: WsSocket): void => {
     let connection: ServerConnection | undefined;
+    let closing: unknown;
     ws.on("close", () => {
+      o.clock.clearTimeout(closing);
       connection?.closed();
       if (--open > 0) return;
       for (const resolve of waiting) resolve();
@@ -76,7 +78,11 @@ export function createConnections(o: {
     connection = openConnection({
       socket: {
         send: (part, sent) => ws.send(part, () => sent()),
-        close: (code) => ws.close(code),
+        // ws's closeTimeout does not start once the client has ended its half, so the server keeps its own.
+        close: (code) => {
+          ws.close(code);
+          closing = o.clock.setTimeout(() => ws.terminate(), CLOSE_TIMEOUT_MS);
+        },
         terminate: () => ws.terminate(),
       },
       pool: o.pool,
@@ -92,6 +98,9 @@ export function createConnections(o: {
     try {
       // First: Node has removed its own listener, and a socket error with none ends the process.
       socket.on("error", () => socket.destroy());
+      // A front sends one request on a connection. An answer behind unwritten bytes may never finish, and nothing else
+      // ends an upgraded socket.
+      if (socket.writableLength > 0) return void socket.destroy();
       const { method, url, rawHeaders } = req;
       const verdict = judgeUpgrade({ method, url, rawHeaders }, host ?? "");
       if (verdict.k === "refuse" && verdict.status === 404) return refuse(socket, 404);

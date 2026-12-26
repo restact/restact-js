@@ -35,7 +35,7 @@ export const UNSENT_PER_CONNECTION = CAP.done + 64 * CAP.log; // 67,372,288
 export const UNSENT_MESSAGES = 256;
 
 export type UnsentEntry = {
-  add(bytes: number, messages?: number): boolean; // false: the frame must not be sent, and nothing was recorded
+  add(bytes: number, messages: number): boolean; // false: the frame must not be sent, and nothing was recorded
   sent(bytes: number): void; // one message of that size has left
   finished(end: () => void): void; // the last frame is queued; end() is called if its bytes must make room
   drop(): void;
@@ -68,7 +68,7 @@ export function createUnsent(o: { perConnection: number; total: number }): Unsen
       },
     };
     return {
-      add(bytes, messages = 1) {
+      add(bytes, messages) {
         const fits = () =>
           !dropped && held + bytes <= o.perConnection && unsent + messages <= UNSENT_MESSAGES;
         if (!fits()) return false;

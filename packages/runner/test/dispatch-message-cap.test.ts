@@ -203,8 +203,8 @@ test("X4b3.48 begin's maxHanded bounds the pairs a job keeps, and without it non
     assert.ok(v.k === "done" && !v.outcome.ok);
     return v.outcome.error.minted;
   };
-  // 2 * (1 + 435) + 128 = 1,000.
-  const full = "a".repeat(435);
+  // 2 * (1 + 339) + 320 = 1,000.
+  const full = "a".repeat(339);
   assert.equal(minted(1_000, [full], full), true, "a pair that fits exactly");
   assert.equal(minted(1_000, [full, "b"], "b"), false, "a pair past the budget was recorded");
   assert.equal(minted(1_000, ["b"], "b"), true, "begin did not start the count again");

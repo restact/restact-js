@@ -51,12 +51,12 @@ export function expectedHost(at: Listen, address: string | { host: string; port:
 
 const PHRASE = { 403: "Forbidden", 404: "Not Found", 503: "Service Unavailable" } as const;
 
-export function refusalBytes(status: 403 | 404 | 503): Uint8Array {
-  return new TextEncoder().encode(
+export function refusalBytes(status: 403 | 404 | 503): string {
+  return (
     "HTTP/1.1 " +
-      status +
-      " " +
-      PHRASE[status] +
-      "\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+    status +
+    " " +
+    PHRASE[status] +
+    "\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
   );
 }

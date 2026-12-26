@@ -41,6 +41,8 @@ export type WsOptions = Readonly<{
   handleProtocols: () => false;
   closeTimeout: number;
   maxBufferedChunks: number;
+  maxFragments: number;
+  maxPendingAutoPongs: number;
 }>;
 export type WsServer = {
   handleUpgrade(
@@ -54,6 +56,8 @@ export type WsServerClass = new (o: WsOptions) => WsServer;
 
 export const CLOSE_TIMEOUT_MS = 5_000;
 export const MAX_BUFFERED_CHUNKS = 4_096;
+export const MAX_FRAGMENTS = 1_024;
+export const MAX_PENDING_AUTO_PONGS = 8;
 export const WS_OPTIONS: WsOptions = Object.freeze({
   noServer: true,
   perMessageDeflate: false,
@@ -61,10 +65,14 @@ export const WS_OPTIONS: WsOptions = Object.freeze({
   clientTracking: false,
   // Otherwise ws selects the client's first subprotocol, which the front refuses.
   handleProtocols: () => false,
-  // Bounds how long a client that never reads keeps unsent bytes after close.
+  // Bounds how long a client that never reads keeps unsent bytes after close. It does not cover a client that has ended
+  // its half; connections.ts does.
   closeTimeout: CLOSE_TIMEOUT_MS,
   // Bounds the separate reads ws holds for one message.
   maxBufferedChunks: MAX_BUFFERED_CHUNKS,
+  // Each fragment and each unsent pong costs memory that neither ledger counts.
+  maxFragments: MAX_FRAGMENTS,
+  maxPendingAutoPongs: MAX_PENDING_AUTO_PONGS,
 });
 
 async function versionOf(pkgPath: string): Promise<string> {

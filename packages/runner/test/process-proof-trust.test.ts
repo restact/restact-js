@@ -374,6 +374,8 @@ describe("6a.R27 the proof's steps call each decision", () => {
   const count = (re: RegExp): number => source.split(re).length - 1;
   // The members of the proof's real reads, one to a line.
   const realIo = /\nconst REAL_IO: ProveIo = \{\n([\s\S]*?)\n\};/.exec(source)?.[1] ?? "";
+  const membersNamed = (object: string, name: string): string[] =>
+    object.split("\n").filter((l) => new RegExp("^\\s*" + name + "\\b").test(l));
   // The judgements are called as check(name(...)): a call whose result is dropped does not match. A definition
   // of readHostState, its member of ProveIo and REAL_IO's entry do not count as a call.
   const calls = (name: string): number =>
@@ -410,18 +412,41 @@ describe("6a.R27 the proof's steps call each decision", () => {
   });
   // Every test that reaches these replaces them or has a canary with nothing to hide, so a real read that changed its
   // answer would pass them all.
+  // The floor's reads stand once, in operator.ts: the proof takes them from there by name.
   for (const [name, member] of [
     ["readHostState", "(f) => readHostState(f),"],
-    ["readFloorHost", "() => readFloorHost(),"],
-    ["uidMap", '(pid) => parseIdMap(readBounded("/proc/" + String(pid) + "/uid_map")),'],
-    ["status", '(pid) => parseStatus(readFileSync("/proc/" + String(pid) + "/status", "utf8")),'],
+    ...["status", "uidMap", "nsLink", "startTime", "readFloorHost"].map(
+      (n) => [n, "REAL_FLOOR_CHILD_IO." + n + ","] as const,
+    ),
   ] as const) {
     test(`REAL_IO's ${name} is the host's own read, unchanged`, () => {
       assert.ok(!realIo.includes("..."), "no spread can replace a member of REAL_IO");
-      assert.deepEqual(
-        realIo.split("\n").filter((l) => new RegExp("^\\s*" + name + "\\b").test(l)),
-        ["  " + name + ": " + member],
-      );
+      assert.deepEqual(membersNamed(realIo, name), ["  " + name + ": " + member]);
     });
   }
+  const operator = readFileSync(
+    new URL("../src/node/process/operator.ts", import.meta.url),
+    "utf8",
+  );
+  const floorIo =
+    /\nexport const REAL_FLOOR_CHILD_IO: FloorChildIo = \{\n([\s\S]*?)\n\};/.exec(operator)?.[1] ??
+    "";
+  // startTime is held by what it returns, in 6d.F28.
+  for (const [name, member] of [
+    ["status", '(pid) => parseStatus(readFileSync("/proc/" + String(pid) + "/status", "utf8")),'],
+    ["uidMap", '(pid) => parseIdMap(readBounded("/proc/" + String(pid) + "/uid_map")),'],
+    ["nsLink", '(pid) => void readlinkSync("/proc/" + String(pid) + "/ns/mnt"),'],
+    ["readFloorHost", "() => readFloorHost(),"],
+  ] as const) {
+    test(`the floor's one ${name} is the host's own read, unchanged`, () => {
+      assert.ok(!floorIo.includes("..."), "no spread can replace a member");
+      assert.deepEqual(membersNamed(floorIo, name), ["  " + name + ": " + member]);
+    });
+  }
+  test("judgeFloorChild's default is that object, unchanged", () => {
+    assert.match(
+      operator.replaceAll(/\s+/g, ""),
+      /Object\.assign\(Object\.create\(null\)asFloorChildIo,REAL_FLOOR_CHILD_IO,io,?\)/,
+    );
+  });
 });

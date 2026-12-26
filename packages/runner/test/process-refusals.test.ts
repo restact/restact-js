@@ -1878,7 +1878,7 @@ describe("6c.O02 cgroup-pids under the uid preset names the helper", () => {
 });
 
 // The golden file holds one sample a code; launcher-floor's Cause differs by its check.
-describe("6d.S golden: launcher-floor names what the launcher gives beyond the host, for each check", () => {
+describe("6d.S golden: launcher-floor says what was found, for each check", () => {
   const variants = JSON.parse(
     readFileSync(new URL("./fixtures/process/refusal-texts-floor.json", import.meta.url), "utf8"),
   ) as Record<string, Golden & { code: string }>;

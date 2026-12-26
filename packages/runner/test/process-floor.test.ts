@@ -922,7 +922,7 @@ test(
 
 // A grower is judged only after the control has grown past the memory limit, which no test here may do. So this check
 // is coupled to the source, as 6a.R27 is: identify judges every canary it finds, with no condition on which one it is,
-// and by the one function that Task 5 calls for each child.
+// and by judgeFloorChild, the one function that judges a child.
 test("6d.F15 pure: every canary that is identified is judged by the floor, not only the control", () => {
   const source = readFileSync(new URL("../src/node/process/proof.ts", import.meta.url), "utf8");
   assert.match(
@@ -1112,19 +1112,142 @@ test(
   },
 );
 
+// ---- 6d.F26 to F28: a child that has exited -------------------------------------------------------------------------
+
+// The stat of a process that has exited stays, with the same start time, until its parent reaps it. So the start time
+// alone does not show that the child still runs.
+test("6d.F26 pure: a child whose state is Z, X or x is proof-canary-lost, however the link's read went", async () => {
+  const judge = await childJudge();
+  const statPath = "/proc/" + String(CHILD.pid) + "/stat";
+  const own = readFileSync("/proc/self/stat", "utf8");
+  const fields = own.slice(own.lastIndexOf(")") + 2).split(" ");
+  const statIn = (state: string): string => {
+    const f = [...fields];
+    f[0] = state;
+    f[19] = String(CHILD.startTime);
+    return String(CHILD.pid) + " (child) " + f.join(" ");
+  };
+  const status = {
+    ...(parseStatus(readFileSync("/proc/self/status", "utf8")) as Status),
+    uid: HOST_UID as unknown as Status["uid"],
+    capPrm: 0n,
+    noNewPrivs: 0 as const,
+  };
+  const real = fs.readFileSync;
+  let state = "S";
+  let read = 0;
+  fs.readFileSync = ((path: fs.PathOrFileDescriptor, o?: BufferEncoding) => {
+    if (path !== statPath) return real(path, o);
+    read++;
+    return statIn(state);
+  }) as typeof fs.readFileSync;
+  syncBuiltinESMExports();
+  // The start time is left to the real read.
+  const run = (nsLink: () => void): Refusal | undefined =>
+    judge(CHILD, "control", {
+      status: () => status,
+      uidMap: () => FULL,
+      nsLink,
+      readFloorHost: () => ({ own: of(), skips: [] }),
+    });
+  try {
+    // A child that runs: the same reads pass, or refuse for the link alone.
+    assert.equal(
+      run(() => {}),
+      undefined,
+    );
+    unreadableLink(run(errno("ENOENT")), "ENOENT", "a child that runs");
+    assert.ok(read >= 2, "the stat's read was intercepted");
+    for (state of ["Z", "X", "x"]) {
+      for (const [what, nsLink] of [
+        ["ENOENT", errno("ENOENT")],
+        ["ESRCH", errno("ESRCH")],
+        ["EACCES", errno("EACCES")],
+        ["the link is read", () => {}],
+      ] as const) {
+        const before: number = read;
+        lost(run(nsLink), "state " + state + ", " + what);
+        assert.ok(read > before, "the stat was read");
+      }
+    }
+  } finally {
+    fs.readFileSync = real;
+    syncBuiltinESMExports();
+  }
+});
+
+test(
+  "6d.F27 B2, 1 child: a child that has exited and is not reaped is proof-canary-lost by the real reads",
+  UNGATED,
+  async () => {
+    const judge = await childJudge();
+    const child = cp.spawn("/usr/bin/true", [], { stdio: "ignore" });
+    const exited = new Promise((resolve, reject) => {
+      child.on("error", reject);
+      child.on("exit", resolve);
+    });
+    try {
+      const pid = child.pid as number;
+      const stat = () => parseStat(readFileSync("/proc/" + String(pid) + "/stat", "utf8"));
+      // No await until the judgement is over: Node reaps a child only when its event loop turns.
+      const pause = new Int32Array(new SharedArrayBuffer(4));
+      for (let n = 0; stat()?.state !== "Z"; n++) {
+        assert.ok(n < 500, "the child did not exit");
+        Atomics.wait(pause, 0, 0, 10);
+      }
+      const startTime = stat()?.startTime as bigint;
+      const refusal = judge({ pid, startTime }, "control");
+      assert.equal(stat()?.state, "Z", "not reaped while it was judged");
+      lost(refusal, "an exited child");
+    } finally {
+      await exited;
+    }
+  },
+);
+
+// The pins of 6a.R27 hold the other members of the real reads by their text.
+test(
+  "6d.F28 B2, no child: the real start time is the one in the process's stat text",
+  UNGATED,
+  async () => {
+    const { REAL_FLOOR_CHILD_IO: real } = await loadOperator();
+    const path = "/proc/" + String(process.pid) + "/stat";
+    const text = readFileSync(path, "utf8");
+    const own = parseStat(text)?.startTime as bigint;
+    assert.equal(real.startTime(process.pid), own);
+    const readReal = fs.readFileSync;
+    let read = 0;
+    fs.readFileSync = ((p: fs.PathOrFileDescriptor, o?: BufferEncoding) => {
+      if (p !== path) return readReal(p, o);
+      read++;
+      return text.replace(" " + String(own) + " ", " " + String(own + 1n) + " ");
+    }) as typeof fs.readFileSync;
+    syncBuiltinESMExports();
+    try {
+      assert.equal(real.startTime(process.pid), own + 1n);
+      assert.equal(read, 1, "the stat's read was intercepted");
+    } finally {
+      fs.readFileSync = readReal;
+      syncBuiltinESMExports();
+    }
+  },
+);
+
 // ---- 6d.F24: a real kernel ------------------------------------------------------------------------------------------
 
 const UNSHARE = "/usr/bin/unshare";
 // The whole chain the row needs, three namespaces deep, each with the id map written: AppArmor may allow a bare
-// `unshare -U true` and still refuse the map.
-const MAPPED = ["-U", "--map-current-user"];
+// `unshare -U true` and still refuse the map. The middle one also reads the /proc entry of the shell above it, as the
+// row's host does: `hidepid=2` on /proc hides that entry from a process in a namespace below.
+const MAPPED = `${UNSHARE} -U --map-current-user`;
+const CHAIN_PROBE = `${MAPPED} /bin/sh -c '${MAPPED} /usr/bin/true && /usr/bin/cat /proc/"$1"/stat /proc/"$1"/status /proc/"$1"/uid_map >/dev/null' probe "$$"; exit $?`;
 const NO_USERNS: false | string =
   LINUX ||
-  (cp.spawnSync(UNSHARE, [...MAPPED, UNSHARE, ...MAPPED, UNSHARE, ...MAPPED, "/usr/bin/true"], {
+  (cp.spawnSync(UNSHARE, ["-U", "--map-current-user", "/bin/sh", "-c", CHAIN_PROBE], {
     timeout: 10_000,
   }).status === 0
     ? false
-    : "nested `unshare -U --map-current-user`, three deep, fails on this host");
+    : "nested `unshare -U --map-current-user`, three deep, or a nested read of the /proc entry above, fails on this host");
 
 // The host of 6d.F24, in a user namespace below the one of the shell whose pid it is given. It starts two idle
 // children, one in its own namespace and one in a namespace below, judges all three and ends its own two.

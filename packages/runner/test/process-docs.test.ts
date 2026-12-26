@@ -40,6 +40,7 @@ const VARYING: Partial<Record<RefusalCode, [object, object]>> = {
   "bwrap-init": [{}, { check: "status" }],
   "proof-canary-lost": [{}, { canary: "reap shell" }],
   "proof-end": [{}, { check: "uid", pid: 0 }],
+  "launcher-floor": [{}, { check: "host-read" }],
 };
 
 // One or two phrases a reader needs from each of those, with the values that make refusals.ts print it, so that a
@@ -75,6 +76,17 @@ const PHRASES: Partial<Record<RefusalCode, [object, string][]>> = {
   "proof-end": [
     [{}, "ends every process of the child within 1 s"],
     [{ check: "end" }, "only once nothing of that child is left"],
+  ],
+  // Both sentences whole: each is short, and the page holds both.
+  "launcher-floor": [
+    [
+      {},
+      "start the child as the host's own uid with no added capability: give `systemd-run` a `--uid` or run it as `systemd-run --user`, or use a rootless container",
+    ],
+    [
+      { check: "host-read" },
+      "start the child as the host's own uid and gid, from inside the host's own container if it runs in one; for children under another uid use the uid preset",
+    ],
   ],
 };
 
@@ -172,6 +184,25 @@ describe("the process executor's guide", () => {
         /(=\s*|\bto\s+)[`"']?0\b(?!\.\d)|\bdisabl|\bturn(ing)? (it )?off\b/i.test(plain(l)),
       );
     assert.deepEqual(advice, []);
+  });
+
+  // The kernel also refuses the read for a child with less than the host, so that case is not told as the launcher
+  // giving more.
+  test("8.D02d the launcher-floor entry names why the host's read is refused, in a sentence of its own", () => {
+    const sentences = plain(entry(section("Refusals"), "launcher-floor").join("\n")).split(
+      /(?<=\.)\s+/,
+    );
+    const refused = sentences.filter((s) => s.includes("refuses the host's read"));
+    assert.ok(refused.length > 0, "the entry names the refused read");
+    for (const s of refused) assert.doesNotMatch(s, /gives the child more/, s);
+    const text = sentences.join(" ");
+    for (const phrase of [
+      "another uid or gid",
+      "not dumpable",
+      "user namespace outside the host's",
+    ]) {
+      assert.ok(text.includes(phrase), "the entry does not name: " + phrase);
+    }
   });
 
   test("8.D03 each preset's heading holds what it does not contain, and the page the Yama report lines", () => {

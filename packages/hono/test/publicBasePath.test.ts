@@ -26,9 +26,20 @@ function splitCore() {
   const real = createCore({
     basePath: "",
     publicBasePath: PUBLIC,
+    // An HTTP verb answers what request.apiRoot() reads; any other verb echoes its input.
+    httpVerbs: {},
     runner: {
       preempts: true,
-      invoke: (_s: string, i: Uint8Array) => Promise.resolve({ ok: true as const, value: i }),
+      httpFrames: true,
+      invoke: (
+        _s: string,
+        i: Uint8Array,
+        o: { http?: boolean; imports?: { request?: { apiRoot?: () => string } } },
+      ) =>
+        Promise.resolve({
+          ok: true as const,
+          value: o.http ? new TextEncoder().encode(String(o.imports?.request?.apiRoot?.())) : i,
+        }),
     },
     etagKey: "k".repeat(32),
     objects: m.objects,
@@ -94,6 +105,25 @@ describe("Hono behind a prefix-stripping proxy", () => {
     const res = await fetch(`${proxy.origin}${PUBLIC}/.well-known/restact`);
     assert.equal(res.status, 200);
     assert.ok(seen.includes("/.well-known/restact"));
+  });
+
+  it("answers request.apiRoot() with the public prefix, whatever the caller forwards", async () => {
+    const send = (path: string, init: RequestInit = {}) =>
+      fetch(`${proxy.origin}${PUBLIC}${path}`, init);
+    await ensureAnchor(send, "a:root");
+    const dep = await send("/act/modules?verb=a%3Aroot&kind=action&http=true", {
+      method: "POST",
+      headers: { "content-type": "text/javascript" },
+      body: "export default () => 1",
+    });
+    assert.equal(dep.status, 201, await dep.clone().text());
+    const res = await send("/act/a:root", {
+      method: "POST",
+      headers: { "x-forwarded-prefix": "/evil", "x-forwarded-host": "evil.example" },
+    });
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal(await res.text(), `${PUBLIC}/act`);
+    assert.ok(proxy.forwarded.includes("/act/a:root"), "the proxy forwarded the stripped path");
   });
 
   it("X-Forwarded-Prefix from the caller changes nothing", async () => {

@@ -87,6 +87,27 @@ describe("the switch: nothing is advertised or accepted without httpVerbs (N5, H
     assert.equal((await dep(on, "a:v", "requires=verb-http-handler")).status, 201);
   });
 
+  it("advertises request-api-root exactly when it advertises verb-http-handler", async () => {
+    for (const [r, want] of [
+      [httpRig(), true],
+      [httpRig({ httpVerbs: null }), false],
+      [httpRig({ httpVerbs: null, httpFrames: false }), false],
+    ] as const) {
+      const features = (await serviceOf(r)).features as string[];
+      assert.equal(features.includes("verb-http-handler"), want, "control");
+      assert.equal(features.includes("request-api-root"), want);
+    }
+  });
+
+  it("requires=request-api-root is 501 without httpVerbs and 201 with it", async () => {
+    const q = "requires=request-api-root";
+    const off = httpRig({ httpVerbs: null });
+    await assertProblem(await dep(off, "a:v", q), 501, "unsupported-feature");
+    const on = httpRig();
+    const res = await dep(on, "a:v", q);
+    assert.equal(res.status, 201, await res.clone().text());
+  });
+
   it("requires=verb-relative-location is 501 without httpVerbs and 201 with it", async () => {
     const q = "requires=verb-relative-location";
     const off = httpRig({ httpVerbs: null });

@@ -68,6 +68,7 @@ for (const d of drivers) {
     // H§http-guest: a verb without http holds neither object, so any call of either is a trap. The catch returns
     // 'caught': a catch that ran would answer 200, so the 500 decides that it did not run.
     for (const call of [
+      "request.apiRoot()",
       "request.method()",
       "request.header('x')",
       "response.setStatus(201)",
@@ -80,13 +81,39 @@ for (const d of drivers) {
           src: verb(`try { ${call} } catch (e) { log('caught'); return 'caught' } return 'ran'`),
         });
         lines.length = 0;
-        await verbProblem(await post(r, "a:v"), 500, "trap");
+        const b = await verbProblem(await post(r, "a:v"), 500, "trap");
+        assert.equal(b.detail, "the verb is not an HTTP verb; deploy it with http=true");
         assert.ok(
           !lines.some((l) => l.includes("caught")),
           `the catch ran: ${JSON.stringify(lines)}`,
         );
       });
     }
+
+    it("an HTTP verb's request.apiRoot() is the public base path followed by /act", async () => {
+      const r = rig({ runner, httpVerbs: {}, publicBasePath: "/pub" });
+      await put(r, "a:v", { src: verb("return request.apiRoot()"), query: "http=true" });
+      const res = await post(r, "a:v");
+      assert.equal(res.status, 200, await res.clone().text());
+      assert.equal(await res.text(), "/pub/act");
+    });
+
+    // The detail must not send the author to http=true, which this core refuses.
+    it("request.apiRoot() on a core without httpVerbs is 500 trap, and the verb's catch does not run", async () => {
+      const r = rig({ runner });
+      await put(r, "a:v", {
+        src: verb(
+          "try { request.apiRoot() } catch (e) { log('caught'); return 'caught' } return 'ran'",
+        ),
+      });
+      lines.length = 0;
+      const b = await verbProblem(await post(r, "a:v"), 500, "trap");
+      assert.doesNotMatch(String(b.detail), /http=true/);
+      assert.ok(
+        !lines.some((l) => l.includes("caught")),
+        `the catch ran: ${JSON.stringify(lines)}`,
+      );
+    });
 
     // #130: the real runner's bound object commits only for a status below 400.
     for (const [status, stored] of [

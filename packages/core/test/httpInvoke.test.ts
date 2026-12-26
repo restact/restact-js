@@ -322,6 +322,15 @@ describe("the response a verb sets (H§http-guest l.287-296, ADR sections 4 and 
     assert.equal((await deploy(r, "n:v", { as: "alice", src })).status, 201);
     await assertProblem(await send(r, "POST", "/n:v"), 500, "trap");
   });
+  it("apiRoot() in a verb that is not an HTTP verb is 500 trap, whatever the verb does next", async () => {
+    const r = httpRig();
+    const { deploy } = await import("./deploy.helpers.ts");
+    const src = prog(["req", "apiRoot"], ["out", "caught"]);
+    assert.equal((await deploy(r, "n:v", { as: "alice", src })).status, 201);
+    const b = await assertProblem(await send(r, "POST", "/n:v"), 500, "trap");
+    assert.equal(b.detail, "the verb is not an HTTP verb; deploy it with http=true");
+    assert.equal(seenOf(r).length, 1, "the import was called");
+  });
   // ADR 0025 row C3: without `httpVerbs` the core supplies neither import, and the runner's stand-in answers 501
   // (grantsParity.test.ts, C3, runs both shipped runners and checks every function). A stub runner has no stand-in, so
   // what the core owns is asserted here: the runner is handed neither import, and discovery lists neither.

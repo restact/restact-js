@@ -38,7 +38,7 @@ export function verbDeleteCases(label: string, make: () => Stores | Promise<Stor
       const [pattern, name] = route.split(":") as [string, string];
       return (await s.verbs.get(pattern, name)) !== undefined;
     };
-    return { r, up, has, verbAt, deletes };
+    return { r, up, has, verbAt, deletes, inner: s.objects };
   };
   // Another writer's change: the version the core read is now stale, and the store itself must refuse it.
   const touch: Race = async (inner, path, n) => {
@@ -140,5 +140,67 @@ export function verbDeleteCases(label: string, make: () => Stores | Promise<Stor
         assert.ok(deletes.length > 1, `retried: ${deletes.length}`);
       });
     }
+  });
+
+  describe(`${label}: an object gone or hidden at a held delete's commit`, () => {
+    const gone = async (inner: ObjectStore, path: string) => {
+      const o = await inner.getObject(path);
+      assert.ok(o);
+      await inner.deleteObject?.(path, o.version);
+    };
+    const hide = async (inner: ObjectStore, path: string) => {
+      const o = await inner.getObject(path);
+      assert.ok(o);
+      const { version, ...rest } = o;
+      const policy = { read: ["owner"], write: ["owner"], delete: ["owner"] };
+      await inner.putObject?.(path, { ...rest, owner: "carol", policy }, version);
+    };
+    for (const [when, atCommit] of [
+      ["during the verb", false],
+      ["at the store's conditional delete", true],
+    ] as const) {
+      it(`changed ${when}: the same 409 conflict for both`, async () => {
+        const answers = [];
+        for (const change of [gone, hide]) {
+          const { r, up, deletes, inner } = await open(
+            atCommit
+              ? async (i, p, n) => {
+                  if (n === 1) await change(i, p);
+                }
+              : undefined,
+          );
+          await up("pets/{id}:rm");
+          r.use(async (o) => {
+            await o.delete?.();
+            if (!atCommit) await change(inner, "/pets/rex");
+            return "done";
+          });
+          const { res } = await run(r, "pets/rex:rm");
+          assert.equal(deletes.length, atCommit ? 1 : 0);
+          await assertProblem(res.clone(), 409, "conflict");
+          answers.push(await res.text());
+        }
+        assert.equal(answers[0], answers[1]);
+      });
+    }
+
+    it("two calls that each delete the same object: exactly one succeeds", async () => {
+      const { r, up, has } = await open();
+      await up("pets/{id}:rm");
+      let held = 0;
+      let release = () => {};
+      const both = new Promise<void>((done) => {
+        release = done;
+      });
+      r.use(async (o) => {
+        await o.delete?.();
+        if (++held === 2) release();
+        await both;
+        return "done";
+      });
+      const answers = await Promise.all([run(r, "pets/rex:rm"), run(r, "pets/rex:rm")]);
+      assert.deepEqual(answers.map((a) => a.status).sort(), [200, 409]);
+      assert.equal(await has("/pets/rex"), false);
+    });
   });
 }

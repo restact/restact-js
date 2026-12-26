@@ -584,8 +584,13 @@ describe("a delete that loses the race is decided again", () => {
 
     for (const [what, onLose, want] of [
       ["a policy that now refuses", (i) => replace(i, "/x/y", { policy: SHOWN }), "forbidden"],
-      ["an object now hidden", (i) => replace(i, "/x/y", { policy: HIDDEN }), "not-found"],
-      ["an object that is gone", (i) => drop(i, "/x/y"), f === "delete" ? "ok" : "not-found"],
+      // A held delete is refused at the commit; one made at the call answers as its own first read would.
+      [
+        "an object now hidden",
+        (i) => replace(i, "/x/y", { policy: HIDDEN }),
+        f === "delete" ? "conflict" : "not-found",
+      ],
+      ["an object that is gone", (i) => drop(i, "/x/y"), f === "delete" ? "conflict" : "not-found"],
       [
         "a replaced object the caller may delete",
         (i) => replace(i, "/x/y", { members: { z: 1 } }),
@@ -693,7 +698,7 @@ describe("the budget of paths a frame has deleted at the call", () => {
     assert.equal(await exists(r, `/${path}`), true);
   });
 
-  it("a secrets mount past it reaches no backend", async () => {
+  it("a secrets mount past it is still forbidden", async () => {
     const b = backendOf();
     const r = objectRig({ maxObjectBytes: CAP, secrets: { mounts: MOUNTS, backend: b } });
     await seed(r.inner, REF, { owner: "alice", policy: OWNER_ONLY, members: { version: "v1" } });
@@ -704,7 +709,7 @@ describe("the budget of paths a frame has deleted at the call", () => {
     });
     await put(r, "z:v");
     await run(r, "z:v");
-    assert.deepEqual(codes, ["ok", "ok", "ok", "ok", "object-too-large"]);
+    assert.deepEqual(codes, ["ok", "ok", "ok", "ok", "forbidden"]);
     assert.equal(b.ops.length, 0);
     assert.equal(await exists(r, REF), true);
   });

@@ -28,6 +28,7 @@ import {
   type UidStatics,
 } from "../../process/preconditions.ts";
 import {
+  type IdRange,
   type ProcLimits,
   parseCmdline,
   parseLimits,
@@ -88,7 +89,15 @@ import {
 import { readStatFile, sleepMs, statEntry, TIMED_OUT, within } from "./end.ts";
 import { type HostFacts, readHostFacts } from "./host.ts";
 import type { Launcher, OperatorPreset, UidPreset } from "./launchers.ts";
-import { type EndRun, type EndsLeft, runEnd } from "./operator.ts";
+import {
+  type EndRun,
+  type EndsLeft,
+  type FloorHost,
+  judgeFloorChild,
+  REAL_FLOOR_CHILD_IO,
+  runEnd,
+  unreadable,
+} from "./operator.ts";
 import { readBounded, readStatic } from "./readings.ts";
 import {
   awaitStart,
@@ -127,7 +136,7 @@ export type ProofInput = Readonly<{
   size: number;
   maxProcesses: number;
   maxQueuedBytes: number;
-  reach: "test" | "skip";
+  reach: Reach;
   launcher: Launcher;
   // Called once per canary and once for step 5's reap shell, right after its spawn: a test's view of the processes the
   // proof keeps. The readers of step 4 are short processes ended by their own timeout and are not reported.
@@ -149,6 +158,12 @@ export type ProveIo = Readonly<{
   readSetprivChain(path: SetprivPath): ReturnType<typeof readSetprivChain>;
   probeSetpriv(argv: readonly string[]): ReturnType<typeof probeSetpriv>;
   startHelper(o: StartHelperOptions): Promise<Helper | Refusal>;
+  // The privilege floor's readings: the host's own, a child's uid_map (undefined: it does not parse) and whether its
+  // ns/mnt link may be read (a failed read of either throws an error with .code), and step 4's reads of a child.
+  readFloorHost(): FloorHost | Refusal;
+  uidMap(pid: number): readonly IdRange[] | undefined;
+  nsLink(pid: number): void;
+  readHostState(f: { pid: number; startTime: bigint }): HostState;
   // The holders of an id from lo to hi (both included) in any uid or gid field: an entry carries the scan's own reading,
   // and a bare pid carries none.
   holders(lo: number, hi: number): readonly (number | ScanEntry)[];
@@ -178,10 +193,14 @@ const REAL_IO: ProveIo = {
   readSetprivChain: (path) => readSetprivChain(undefined, path),
   probeSetpriv: (argv) => probeSetpriv(argv),
   startHelper: (o) => startHelper(o),
+  readFloorHost: REAL_FLOOR_CHILD_IO.readFloorHost,
+  uidMap: REAL_FLOOR_CHILD_IO.uidMap,
+  nsLink: REAL_FLOOR_CHILD_IO.nsLink,
+  readHostState: (f) => readHostState(f),
   holders: (lo, hi) => scanIds(lo, hi),
   procEntries: (hellos) => readProcEntries(hellos),
-  status: (pid) => parseStatus(readFileSync("/proc/" + String(pid) + "/status", "utf8")),
-  startTime: (pid) => parseStat(readFileSync("/proc/" + String(pid) + "/stat", "utf8"))?.startTime,
+  status: REAL_FLOOR_CHILD_IO.status,
+  startTime: REAL_FLOOR_CHILD_IO.startTime,
   readStat: (pid) => readStatFile(pid),
 };
 
@@ -1421,12 +1440,21 @@ async function steps(
     if (uid !== undefined && l.slot !== undefined) uid.free.add(l.slot);
   };
 
+  const floorHost = (): FloorHost => {
+    const h = io.readFloorHost();
+    if (Object.hasOwn(h, "code")) throw refuse([h as Refusal]);
+    return h as FloorHost;
+  };
+
   const begin = (p: CanaryPlan): Live => {
+    // Read before the slot is claimed: a refused reading claims nothing.
+    const floor = i.reach === "floor" ? floorHost() : undefined;
     const slot = uid === undefined ? undefined : claim(uid);
     const spec: SpawnSpec = {
       launcher: i.launcher,
       host,
       mode: i.reach,
+      ...(floor === undefined ? {} : { floorSkips: floor.skips }),
       dataBytes: p.dataBytes,
       ...(i.taskLimit === undefined ? {} : { taskLimit: i.taskLimit }),
       ...(uid === undefined || slot === undefined ? {} : { slot, helperPid: uid.helper.pid }),
@@ -1483,6 +1511,8 @@ async function steps(
       l.found = { pid: f.pid, startTime: f.startTime };
       if (preset) await identifyInit(entries, l, f.pid);
       if (uid !== undefined) check(uidIdentity(l, f));
+      // Before step 4, whose reads the kernel refuses for a child with another uid or more capabilities than the host.
+      if (i.reach === "floor") check(judgeFloorChild(f, l.plan.role, io));
       return;
     }
     throw refuse([
@@ -1503,25 +1533,16 @@ async function steps(
     if (uid === undefined || l.slot === undefined) {
       throw new Error("restact: internal error: a uid identity without its slot");
     }
-    const path = "/proc/" + String(f.pid) + "/status";
     const lostNow: Refusal = {
       code: "proof-canary-lost",
       values: { canary: l.plan.role, status: "gone" },
     };
+    const path = "/proc/" + String(f.pid) + "/status";
     let status: Status | undefined;
     try {
       status = io.status(f.pid);
     } catch (e) {
-      if (vanished(e)) return lostNow;
-      const errno = errnoOf(e) ?? "EIO";
-      return {
-        code: "host-file-unreadable",
-        values: {
-          path,
-          reason: errno === "EACCES" || errno === "EPERM" ? "permission" : "io-error",
-          errno,
-        },
-      };
+      return vanished(e) ? lostNow : unreadable(path, e);
     }
     if (status === undefined) {
       return { code: "host-file-unreadable", values: { path, reason: "malformed" } };
@@ -1616,7 +1637,7 @@ async function steps(
       check(judgeCanaryState(r, want, host));
       return;
     }
-    check(judgeCanaryState(r, want, readHostState(f)));
+    check(judgeCanaryState(r, want, io.readHostState(f)));
     if (preset) {
       if (l.init === undefined) {
         throw new Error(
@@ -1808,7 +1829,7 @@ async function steps(
   if (g1 === undefined || g2 === undefined)
     throw new Error("restact: internal error: a grower did not report");
   return {
-    reach: i.reach === "test" ? "tested" : "skipped",
+    reach: i.reach === "test" ? "tested" : i.reach === "floor" ? "floor" : "skipped",
     dataLimitBytes: limit,
     ...(i.taskLimit === undefined ? {} : { taskLimit: i.taskLimit }),
     control: { reachedBytes: controlBytes },

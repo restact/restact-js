@@ -15,6 +15,7 @@ import { createProofChannel, type FromCanary, type ProofChannel } from "../../pr
 import { EXTRA_FD } from "../../process/proof.ts";
 import {
   childArgv,
+  type FloorSkip,
   type Precompile,
   type ShellInput,
   shellArgs,
@@ -27,7 +28,8 @@ import type { Launcher, UidPreset } from "./launchers.ts";
 export type SpawnSpec = Readonly<{
   launcher: Launcher;
   host: HostFacts;
-  mode: "test" | "skip";
+  mode: "test" | "floor" | "skip";
+  floorSkips?: readonly FloorSkip[]; // floor mode only: the host's reading for this child
   dataBytes: number | "unlimited";
   taskLimit?: number;
   helperPid?: number;
@@ -128,10 +130,15 @@ export function uidPrefix(p: UidPreset, slot: number | undefined): readonly stri
   return p.slotPrefix(slotIdOf(p, slot));
 }
 
+// Own members only: a value on Object.prototype never adds a skip, a slot or a limit.
+const ownSpec = (s: SpawnSpec): SpawnSpec => Object.assign(Object.create(null) as SpawnSpec, s);
+
 // What the limit shell is told for a spawn; the proof gives the same input to classifyStart for a refused start.
-export function shellInputOf(s: SpawnSpec): ShellInput {
+export function shellInputOf(spec: SpawnSpec): ShellInput {
+  const s = ownSpec(spec);
   return {
     mode: s.mode,
+    ...(s.floorSkips === undefined ? {} : { floorSkips: s.floorSkips }),
     dataBytes: s.dataBytes,
     ...(s.taskLimit === undefined ? {} : { taskLimit: s.taskLimit }),
     hostPid: s.host.pid,
@@ -154,7 +161,8 @@ function spawnEnv(s: SpawnSpec): NodeJS.ProcessEnv {
   );
 }
 
-export function spawnChild(s: SpawnSpec, clock: Clock = REAL_CLOCK): Spawned {
+export function spawnChild(spec: SpawnSpec, clock: Clock = REAL_CLOCK): Spawned {
+  const s = ownSpec(spec);
   const id = randomBytes(16).toString("hex");
   const prefix = wrapperPrefix(s, id);
   const child = childArgv({

@@ -66,7 +66,13 @@ import type { Spawned } from "../src/node/process/spawn.ts";
 import { encodeProbe } from "../src/process/frames.ts";
 import { checkProcessOptions, MEMORY_LIMIT, MIB } from "../src/process/options.ts";
 import { parseStat } from "../src/process/procfs.ts";
-import { EXTRA_FD, findChild, growerStop, type ProcEntry } from "../src/process/proof.ts";
+import {
+  EXTRA_FD,
+  findChild,
+  growerStop,
+  type ProcEntry,
+  planProof,
+} from "../src/process/proof.ts";
 import { ProcessPoolRefusedError, type Refusal } from "../src/process/refusals.ts";
 import {
   guardedInitFirst,
@@ -804,9 +810,15 @@ test("6d.E15 B3, the whole proof under session.sh with end-by-id.sh passes, and 
   // Bounds: as 6a.R17: at most 3 canaries alive at once (6 in all), about 2.0 GiB resident on Node 22 in a 3 GiB scope.
   await operatorProof("end-by-id.sh", async ({ run, log, spawns }) => {
     const proof = (await run()) as { ended: { count: number } };
-    assert.equal(spawns.length, 6, "1 control, 2 growers and 3 end canaries");
-    assert.equal(proof.ended.count, 6);
-    assert.ok(readFileSync(log, "utf8").split("\n").filter(Boolean).length >= 6, "end ran");
+    // operatorProof's size and maxProcesses; an operator's launcher has no step 5.
+    const plan = planProof({ memoryLimitBytes: L, size: 2, maxProcesses: 3 });
+    const canaries = 1 + plan.growers.length + plan.batches.flat().length;
+    assert.equal(spawns.length, canaries, "1 control, 2 growers and 3 end canaries");
+    assert.equal(proof.ended.count, canaries);
+    // One end each: a canary whose end counted gets no second one from the clean-up.
+    const runs = readFileSync(log, "utf8").split("\n").filter(Boolean);
+    assert.equal(runs.length, canaries, show(runs));
+    for (const s of spawns) assert.equal(runs.filter((r) => r.includes(s.id)).length, 1, s.id);
     for (const s of spawns)
       assert.deepEqual(holders(s.id), [], `prove left a process holding ${s.id}`);
   });
@@ -816,14 +828,17 @@ test("6d.E16 B3, the whole proof under session.sh with end-client.sh is refused 
   skip: GATE,
   timeout: 120_000,
 }, async () => {
-  // Bounds: as 6d.E15; the proof stops at the first end, so at most 2 canaries are alive at once (3 in all).
-  await operatorProof("end-client.sh", async ({ run, log }) => {
+  // Bounds: as 6d.E15; the proof stops at the first looping canary's end, so at most 2 canaries are alive at once (3 in
+  // all). The idle control exits at the end of its stdin once the client is gone, so its end counts.
+  await operatorProof("end-client.sh", async ({ run, log, spawns }) => {
     const err = await run().then(
       () => assert.fail("the proof passed"),
       (e: unknown) => e,
     );
     assert.ok(err instanceof ProcessPoolRefusedError, String(err));
     assert.ok(readFileSync(log, "utf8").length > 0, "end ran");
+    // A control refused as gone would have spawned one alone.
+    assert.equal(spawns.length, 3, "the control and the 2 growers");
     assert.equal(err.refusals[0]?.code, "proof-end", show(err.refusals));
     const values = err.refusals[0]?.values as Record<string, unknown>;
     assert.equal(values["check"], "gone", show(err.refusals));

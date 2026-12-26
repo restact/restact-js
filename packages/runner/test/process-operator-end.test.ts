@@ -1064,9 +1064,11 @@ test(
   UNGATED,
   async () => {
     const cmd = script('echo "end says no" >&2\nexit 1\n');
-    for (const [failed, want] of [
-      ["exit", 2],
-      ["end", 1],
+    // The last row's step names another canary's pid: two canaries that fail the same way are told apart.
+    for (const [failed, otherPid, want] of [
+      ["exit", 0, 2],
+      ["end", 0, 1],
+      ["end", 1, 2],
     ] as const) {
       const launcher = await operator({ node: SILENT, end: [cmd, "{id}"] });
       const spawned: Spawned[] = [];
@@ -1075,7 +1077,7 @@ test(
           launcher,
           (pid) => ({
             code: "proof-end",
-            values: { pid, waitMs: 1000, check: failed },
+            values: { pid: pid + otherPid, waitMs: 1000, check: failed },
             raw: "end says no\n",
           }),
           spawned,
@@ -1109,7 +1111,7 @@ async function environDenied<T>(f: () => Promise<T>): Promise<{ result: T; denie
   }
 }
 
-// The Fix for a preset and for no launcher, as the golden file of the 6d.E rows has it.
+// The Fix for a child's unreadable file under an operator's launcher, as the golden file of the 6d.E rows has it.
 const OWN_UID_FIX =
   "Fix: run the children as the host's own uid, or in a user namespace that the host's uid made; for children under another uid use the uid preset.";
 const fixOf = (r: Refusal): string =>

@@ -26,6 +26,9 @@ redeploy that keeps the declaration reads (Nathan Byrd's ruling of 2026-12-22).
 Amended 2026-12-23, for #706: sections 2, 6 and 10 gain the relative `Location` (form 3) and the token
 `verb-relative-location`. See "Amendment, 2026-12-23 (#706)".
 
+Amended 2026-12-26, for #689: sections 2, 3, 4 and 10 gain declared query parameters (`request_query`, `request.query`,
+`request.queryAll`) and the token `verb-http-query`. See "Amendment, 2026-12-26 (#689)".
+
 Amended by ADR 0029 (2026-12-03): section 2's fixed deny gains `idempotency-key`.
 
 Amended by [ADR 0035](0035-write-scope.md) (2026-12-04), for #323: section 2's fixed deny of request fields gains `restact-write-scope`, and the response field of that name is outside the allowlist a verb may set. The core owns the field.
@@ -119,7 +122,7 @@ H§http-request, H§http-rule-kinds, H§http-reference-defaults.
 
 - `createCore` gains `httpVerbs?: { requestHeaders?: readonly string[]; redirectOrigins?: readonly string[] }`. Without
   it the core advertises neither token (N5). With it the core advertises `verb-http-handler` and, always beside it,
-  `verb-relative-location` (section 6), and `createCore` throws a
+  `verb-relative-location` (section 6) and `verb-http-query` (Amendment, 2026-12-26, #689), and `createCore` throws a
   `TypeError` when `runner.httpFrames !== true`: a runner without the interfaces cannot frame an HTTP verb's call or
   carry its header reads and setters, so the token would promise what no verb could do (H§http-features).
 - The ceiling is the reference default (`accept`, `accept-language`, `content-type`, `x-hub-signature-256`,
@@ -144,7 +147,8 @@ H§http-request, H§http-rule-kinds, H§http-reference-defaults.
 H§http-deploy, H§http-content-type, H§http-entries, §deployment.
 
 `POST /act/modules` recognizes `http`, `request_headers`, `http_produces` and `redirects` only while `verb-http-handler`
-is advertised. Elsewhere each stays an unrecognized parameter, `400` naming it (H§http-features).
+is advertised. Elsewhere each stays an unrecognized parameter, `400` naming it (H§http-features). `request_query` joins
+them, and the stored shape gains `requestQuery` (Amendment, 2026-12-26, #689).
 
 - `http`: `true` or `false`, exactly.
 - `request_headers`: split on `,`, never trimmed; an empty value declares none. Each entry is a token, compared
@@ -184,6 +188,8 @@ deployed with `http=true` is an HTTP verb and runs in mode `0x03` (ADR 0015 sect
 ### 4. The frame
 
 H§http-guest "Frames" and "Setters", H§http-request "Which frame sees the request".
+
+The `request` interface also has `query` and `queryAll` (Amendment, 2026-12-26, #689).
 
 `runVerb` builds one frame per invocation, holding the request view and the response state, and passes the runner the
 `request` and `response` interfaces beside `compose`. Illustrative only:
@@ -399,6 +405,8 @@ H§http-discovery, H§http-codes, §errors.
 - `service.httpVerbs: { requestHeaders }` while the token is advertised: the ceiling, lowercase and sorted, never a deny
   name. `webhookSchemes` joins it with section 12.
 - `verb-relative-location` is advertised exactly when `verb-http-handler` is (Amendment, 2026-12-23, #706).
+- `verb-http-query` is advertised exactly when `verb-http-handler` is, and `httpVerb` carries `requestQuery`
+  (Amendment, 2026-12-26, #689).
 - A verb's descriptor and `meta` carry `httpVerb` from its declarations (section 3).
 - The core serves no OpenAPI document, so the OpenAPI SHOULD has nothing to describe.
 - `settle`'s server-only set gains `invalid-verb-response` and `signature-invalid`. A verb that returns either itself
@@ -787,3 +795,42 @@ The size limits count what the verb wrote. The resolved value can carry the clie
 request must not make the server refuse a short reference.
 
 `request-api-root`, the other half of #706, is not offered.
+
+## Amendment, 2026-12-26 (#689)
+
+An HTTP verb may declare the query parameters it reads (restact/restact#289; ruled by Nathan Byrd, 2026-12-17,
+[the ruling](https://github.com/restact/restact/issues/289#issuecomment-7821201741)). The core advertises
+`verb-http-query` exactly when it advertises `verb-http-handler`. Without the `httpVerbs` option `request_query` is an
+unrecognized deploy parameter, `400` naming it. The
+[core README](../../packages/core/README.md#http-verbs) states the behavior; what follows is what it adds to this record.
+
+- **Deploy (section 3).** `request_query` needs `http=true`. It is a comma-separated list of at most 16 names, each 1 to
+  64 characters from `A-Z a-z 0-9 . _ ~ -` and never `input`, `access_token` or a name starting with `_`, and may hold
+  the entry `*`, which is not counted. The count is judged first. Each refusal is `400` naming `request_query` and stores
+  nothing. It is stored as `httpVerb.requestQuery`, in the order declared with `*` last, and is `[]` when the verb
+  declares none. A redeploy that leaves it out declares none and `PUT …:verb/code` keeps it. A verb gated by `verify` may
+  not declare a name or `*` ([ADR 0032](0032-webhook-verification.md)).
+- **Request (section 4).** `access_token` and a `_` name are refused from the request alone. Any other name the verb did
+  not declare is refused at the place [ADR 0009](0009-invocation.md) section 2 gives, unless `*` is declared, which
+  drops it. `input` on an action is refused either way. A declared value that is not UTF-8 is `400`. A repeat of a
+  declared name is accepted.
+- **Reading (section 4).** `request.query(name)` gives the first value and `request.queryAll(name)` every value in order.
+  An undeclared name, `*` included, is a catchable `invalid-input` whose detail names `request_query` and repeats
+  neither the name nor a value. Only the root frame of a request, and an accessor a bare object path dispatched to,
+  see values. A composed call, an MCP call and `core.invoke` read none. A verb that is not an HTTP verb traps as for
+  `header()`. The `query` and `query-all` imports of a component are accepted where `header` is.
+- **Discovery (section 10).** `requestQuery` is present on every HTTP verb, including a record stored before this
+  amendment.
+- **Warning.** A deploy of a function that is an HTTP verb, lists `text/html` in `produces` or `http_produces` and
+  declares no `*` carries an entry in `warnings`: a shared link that gains a parameter will be refused.
+
+The ruling leaves these to the server.
+
+- **A stored entry that a deploy would refuse is dropped.** Another host may have written anything, so a stored `input`,
+  `access_token` or `_` name is never declared, and a record with a `verify` member declares none. A value of the wrong
+  type, or a member that throws on read, declares none. Refusing the whole record instead would take a verb offline for
+  one bad entry, and reading the entry as written would admit a name the server reserves.
+- **Entries are not trimmed**, as for `request_headers`. A space or an encoded space is not an unreserved character, so
+  the deploy is `400` and the deployer sees the name that was sent, not a repaired one.
+- **A deployed accessor may declare any name a verb may.** The draft bars only names the server answers before it chooses
+  an accessor. This core answers none that `request_query` admits.

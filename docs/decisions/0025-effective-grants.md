@@ -11,6 +11,8 @@ while the `identity` option is configured. Amended 2026-12-17 for #719, after re
 `event`, `llm` and `webhook` flags, the `imports` member of a deploy answer and a replacement that omits a flag.
 Amended 2026-12-19 for #729 (ruling: Nathan, 2026-12-19): section 5 refuses `compose=allow` and `object=allow` on a
 host that grants none of the kind. Amended 2026-12-22 for #749: section 3, the stored `httpProduces` is never shown.
+Amended 2026-12-26 for #689: `httpVerb` also carries `requestQuery`, the stored query parameter names, read as
+`requestHeaders` is, `[]` where that record declares none ([ADR 0011](0011-http-verbs.md), amendment of that date).
 
 ## Context
 

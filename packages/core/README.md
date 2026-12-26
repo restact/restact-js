@@ -725,9 +725,9 @@ so the random default gives each isolate its own tags; set `etagKey` there.
 
 ### Query parameters on an object path
 
-An object path takes no query parameter but the [`_cascade`](#refuse-the-cascade) of a `DELETE`. Any other is `400`
-`invalid-input`, with the name, cut at 64 characters, in the `detail` and in an `errors` entry, and nothing changes. The
-value is never repeated.
+An object path that no accessor serves takes no query parameter but the [`_cascade`](#refuse-the-cascade) of a `DELETE`.
+Any other is `400` `invalid-input`, with the name, cut at 64 characters, in the `detail` and in an `errors` entry, and
+nothing changes. The value is never repeated.
 
 - `access_token`, and a name starting with `_` that the protocol doesn't define, get the same answer whatever is at the
   path, on every method but `OPTIONS`. Only an anonymous write (`401`) and a write outside its
@@ -735,8 +735,9 @@ value is never repeated.
 - Any other name is refused once the caller may make the request, before `If-Match` and `If-None-Match` are evaluated. A
   caller who may not read the object, or may not write it, gets the `404` or `403` it gets without the parameter. A `PUT`
   to an object the caller may not read gets the `400` that a free path gives. `PATCH` and `POST` stay `405`.
-- Where an [accessor](#bare-path-dispatch) serves the request, the rule is that of a verb's route: `get` and `list` take
-  `input`, and the others take nothing.
+- Where an [accessor](#bare-path-dispatch) serves the request, the rule is that of a
+  [verb's route](#query-parameters-on-a-verbs-route): `get` and `list` take `input`, and an accessor that is an HTTP verb
+  also takes what it declares in `request_query`.
 
 ### Size and path limits
 
@@ -1139,26 +1140,25 @@ if it declares this type in `produces` or `http_produces`. The error names the p
 Use each parameter at most once. An unknown or repeated parameter gets `400`. Check
 [discovery](#discovery-document) for options that depend on a server feature.
 
-| Parameter                                               | What to send                                                                       |
-| ------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `verb`                                                  | Required route, for example `shelf:fits` or `pets/{id}:feed`.                      |
-| `kind`                                                  | Required. `function` for GET or `action` for POST.                                 |
-| `exec`                                                  | `public` or `owner`, who may invoke the verb. A new verb starts as `owner`.        |
-| `produces`                                              | One response media type. Use a legal header value (ASCII 0x20–0x7E and tab).       |
-| `lang`                                                  | Optional source media type. It must agree with `Content-Type`.                     |
-| `description`                                           | Up to 4096 characters for callers and agents.                                      |
-| `input_schema`, `output_schema`                         | [JSON Schema declarations](#verb-schemas) for clients.                             |
-| `wall_ms`                                               | Positive integer milliseconds. The server caps it at 30,000.                       |
-| `mem_mb`                                                | Positive integer MiB. See the language limits below.                               |
-| `fuel`                                                  | Positive integer compute budget for WebAssembly components. JavaScript gets `501`. |
-| `requires`                                              | Comma-separated feature tokens the server must support.                            |
-| `object`, `compose`                                     | `allow` or `deny`. `allow` is `400` where the [host grants none](#grant-ceiling).  |
-| `event`, `llm`, `webhook`                               | `deny` only. This core has none of the three, so `allow` gets `400`.               |
-| `calls`                                                 | Routes the verb may call. Requires [composition](#composition).                    |
-| `runs_as`                                               | `caller` or `owner`. Requires [`runsAsOwner`](#runs-as-owner).                     |
-| `http`, `request_headers`, `http_produces`, `redirects` | Require [HTTP verbs](#http-verbs).                                                 |
-| `request_query`                                         | Require [HTTP verbs](#http-verbs).                                                 |
-| `verify`, `verify_secret`                               | Require [webhook verification](#webhook-verification).                             |
+| Parameter                                                                | What to send                                                                       |
+| ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------- |
+| `verb`                                                                   | Required route, for example `shelf:fits` or `pets/{id}:feed`.                      |
+| `kind`                                                                   | Required. `function` for GET or `action` for POST.                                 |
+| `exec`                                                                   | `public` or `owner`, who may invoke the verb. A new verb starts as `owner`.        |
+| `produces`                                                               | One response media type. Use a legal header value (ASCII 0x20–0x7E and tab).       |
+| `lang`                                                                   | Optional source media type. It must agree with `Content-Type`.                     |
+| `description`                                                            | Up to 4096 characters for callers and agents.                                      |
+| `input_schema`, `output_schema`                                          | [JSON Schema declarations](#verb-schemas) for clients.                             |
+| `wall_ms`                                                                | Positive integer milliseconds. The server caps it at 30,000.                       |
+| `mem_mb`                                                                 | Positive integer MiB. See the language limits below.                               |
+| `fuel`                                                                   | Positive integer compute budget for WebAssembly components. JavaScript gets `501`. |
+| `requires`                                                               | Comma-separated feature tokens the server must support.                            |
+| `object`, `compose`                                                      | `allow` or `deny`. `allow` is `400` where the [host grants none](#grant-ceiling).  |
+| `event`, `llm`, `webhook`                                                | `deny` only. This core has none of the three, so `allow` gets `400`.               |
+| `calls`                                                                  | Routes the verb may call. Requires [composition](#composition).                    |
+| `runs_as`                                                                | `caller` or `owner`. Requires [`runsAsOwner`](#runs-as-owner).                     |
+| `http`, `request_headers`, `request_query`, `http_produces`, `redirects` | Require [HTTP verbs](#http-verbs).                                                 |
+| `verify`, `verify_secret`                                                | Require [webhook verification](#webhook-verification).                             |
 
 A script verb deployed without `produces` declares `application/json`. It is stored as a declaration, so the deploy
 answer, discovery, `meta`, the MCP verb listing, the response's `Content-Type` and `core.invoke`'s `contentType` show
@@ -1861,7 +1861,8 @@ resolves the request is served from storage as it is with the option off.
   challenge for the anonymous caller, `403` otherwise, never passing over to a less specific accessor), admission
   charged to the caller, the deadline. `path()` reads the requested object. A verify-gated accessor answers `403`.
 - `GET` and `HEAD` take their input from `?input=` only. A request that announces content (a `Content-Length` other
-  than `0`, or `Transfer-Encoding`) is `400` `invalid-input` before the frame. No accessor takes another query parameter
+  than `0`, or `Transfer-Encoding`) is `400` `invalid-input` before the frame. An accessor takes another query
+  parameter only if it is an HTTP verb that declares it in `request_query`
   (see [Query parameters on a verb's route](#query-parameters-on-a-verbs-route)). `If-None-Match` and `If-Match` are evaluated against the output's
   tag. `HEAD` runs the function and sends `GET`'s header fields without a body.
 - `PUT`, `PATCH`, `POST` and `DELETE` pass the content as it arrived, with its media type. `If-Match` or
@@ -1900,8 +1901,9 @@ createCore({
 
 ```sh
 # Deploy a function that echoes one declared field, then call it. BASE is the server's base URL and TOKEN a bearer
-# token that may deploy.
+# token that may deploy. The object `a` must exist first, unless the server's object binding is implicit.
 BASE=http://localhost:8787
+curl -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' --data '{}' "$BASE/act/a"
 curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript' \
   --data 'function handle(i) { return { body: String(request.header("x-github-event")) }; }' \
   "$BASE/act/modules?verb=a:event&kind=function&http=true&produces=text/plain&request_headers=x-github-event"
@@ -1967,14 +1969,28 @@ request_headers"); the verb can catch it, and uncaught it answers `422` `invalid
 setter answers `500` `invalid-verb-response` even when the verb catches the throw. A verb that returns
 `invalid-verb-response` or `signature-invalid` itself is `422` `invalid-input`.
 
+This function declares one query parameter and reads it, with the same `BASE` and `TOKEN` as above:
+
+```sh
+curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript' \
+  --data 'function handle() { return { body: JSON.stringify({ first: request.query("tag"), all: request.queryAll("tag") }) }; }' \
+  "$BASE/act/modules?verb=a:search&kind=function&http=true&produces=application/json&request_query=tag"
+curl "$BASE/act/a:search?tag=red&tag=blue"   # 200 {"first":"red","all":["red","blue"]}
+curl "$BASE/act/a:search"                    # 200 {"first":null,"all":[]}
+curl "$BASE/act/a:search?page=2"             # 400 invalid-input, page is not declared
+```
+
 A name in `request_query` is 1 to 64 characters from `A-Z a-z 0-9 . _ ~ -`, compared case-sensitively; `input`,
-`access_token` and names starting with `_` are reserved. A request may carry a declared name, any number of times;
+`access_token` and names starting with `_` are reserved. Entries are not trimmed, an empty entry is `400`, a repeated
+name is kept once, and the limit of 16 counts the names as written, not `*`. A request may carry a declared name, any number of times;
 another is `400` `invalid-input` naming it, unless `*` is declared, which drops it. A declared value that is not UTF-8
 is `400`. The verb reads `request.query(name)` (the first value) and `request.queryAll(name)`; a name it did not declare,
-`*` included, throws `invalid-input`. A composed call, an MCP call and `core.invoke` carry none. A redeploy without
+`*` included, throws `invalid-input`. `httpVerb.requestQuery` in discovery and `meta` lists the names in the order
+declared, `*` last when declared, and is `[]` when the verb declares none. A composed call, an MCP call and `core.invoke` carry none. An [accessor](#bare-path-dispatch) that a bare object path dispatched to reads
+the parameters it declared from that request. A redeploy without
 `request_query` declares none, `PUT …:verb/code` keeps it, and a [verify-gated](#webhook-verification) verb may not
-declare any, because no scheme signs the query. A function that may send `text/html` and declares no `*` is deployed with a
-warning: a shared link that gains a tracking parameter would be refused.
+declare any, `*` included, because no scheme signs the query. A function that may send `text/html` and declares no `*` is
+deployed with a warning in `warnings`: a shared link that gains a tracking parameter would be refused.
 
 A `Location` is a path on the server's origin (`/restact/act/orders/17`), a reference relative to the request URL
 (`orders/17`) or, under `listed-origins`, an `https` URL on a listed origin. The core advertises
@@ -2433,7 +2449,7 @@ The reference may be written with or without its leading `/`; it is stored with 
 A deployment that sets `verify` is checked in this order, and nothing is written on a refusal:
 
 1. `400` `invalid-input` naming the rule: `http=true` and `verify_secret` are present, the verb is an action at a concrete
-   route, `redirects` is `none`, `execute` admits everyone (a new verb needs `exec=public`; the signature check is the
+   route, `redirects` is `none`, `request_query` declares nothing, `execute` admits everyone (a new verb needs `exec=public`; the signature check is the
    sender's authentication), the deployer is not anonymous, and the scheme is one the core implements.
 2. The deploy authority of [Verbs: deploy and properties](#verbs-deploy-and-properties).
 3. `403` `forbidden` unless the deployer owns the verb, when the deployment sets `verify`, replaces a gated verb or sets
@@ -3101,7 +3117,9 @@ problem the core builds on a verb path carries `restact_verb`: `:v` on the bare 
 
 ### Query parameters on a verb's route
 
-A function takes `input` and an action takes no query parameter. Any other name is `400` `invalid-input` and the verb does
+A function takes `input` and an action takes no query parameter. An [HTTP verb](#http-verbs) of either kind also takes
+the names it declares in `request_query`, and with `*` there the core drops every other name instead of refusing it,
+`input` on an action and the reserved names excepted. A refused name is `400` `invalid-input` and the verb does
 not run. The name, cut at 64 characters, is in the `detail` and in an `errors` entry; the value is never repeated.
 
 ```http
@@ -3118,7 +3136,7 @@ GET /restact/act/shelf:fits?players=5
   [admission](#admission) has taken the call. Without `execute`, at a route with no verb, with the wrong method or over a
   limit, the answer is the one the request gets without the parameter.
 - The refusal comes before the body is read and before an `Idempotency-Key` is claimed, so a repeat that adds a parameter
-  is `400` and not a replay.
+  the verb does not take is `400` and not a replay.
 - `OPTIONS` reads no query. The MCP facet, composed calls and `core.invoke` have none.
 
 ### When a verb fails while it runs
@@ -3250,7 +3268,8 @@ own `maxResultBytes` caps the option: `createCore` throws when the option, the d
 store's ledger sets one (see [`@restact/store-sql`](../store-sql#the-request-ledger)).
 
 The request is its method, `Content-Type`, body and, on an HTTP verb, the declared query parameters it carries, names
-and values in order. A parameter that `*` drops is not part of it.
+and values in order. A parameter that `*` drops is not part of it. So a key reused with a changed declared value is
+`422`, as with a changed body.
 
 **Where the key is honored.** On a `POST` to an action route, from a signed-in caller, whether the verb is a plain action
 or an HTTP verb of kind action. The scope is the caller's subject, the request's route and the key, so another caller or

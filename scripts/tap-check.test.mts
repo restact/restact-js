@@ -112,6 +112,25 @@ for (const [line, names] of [
   });
 }
 
+// The operator's launcher lines select by name and list no skip.
+for (const [line, names] of [
+  ["O1", ["6d.P01", "6d.P02", "6d.P03"]],
+  ["O2", ["6d.P04", "6d.P05", "6d.P06", "6d.P07"]],
+] as const) {
+  test(`${line} is one run that fails without a pass of each of its tests, and on any skip`, () => {
+    const results = names.map((name) => ok(`${name} a test`));
+    const all = check(run(results), line);
+    assert.equal(all.status, 0, all.stderr);
+    for (const [at, name] of names.entries()) {
+      const r = check(run(results.toSpliced(at, 1)), line);
+      assert.equal(r.status, 1, `${line} passed without ${name}`);
+      assert.ok(r.stderr.includes(`no passing test named "${name}"`), r.stderr);
+    }
+    fails(/does not list: z/, run([...results, ok("z", " # SKIP why")]), line);
+    fails(/expected 1 run/, run([...results, "# fail 0"]), line);
+  });
+}
+
 // The destructive lines select by name, so a wrong pattern or a skip would otherwise pass.
 for (const [line, names] of [
   ["D1", ["8.X01"]],

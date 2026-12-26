@@ -835,7 +835,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     assert.equal(http.RESTACT_CONFORMANCE_SECRETS_PATH, "ws/1/secrets/conf");
     assert.equal(
       http.RESTACT_CONFORMANCE_ONLY,
-      "OPT/HTTPV-,OPT/PRES-,OPT/SECRETS-,OPT/WEBHOOK-,OPT/FAILDETAIL-TRAP,OBJ/READ-TIER-GET",
+      "OPT/HTTPV-,OPT/PRES-,OPT/SECRETS-,OPT/WEBHOOK-,OPT/FAILDETAIL-TRAP,OPT/JSG-ASYNC-HANDLE,OPT/JSG-HANDLE-,OPT/JSG-HTTP-,OPT/JSG-JOBS-HANDLE,OPT/JSG-PLAIN-HANDLE,OPT/DELETE-REFUSE-CASCADE,AUTHZ/CASCADE-REFUSE-PARITY,OBJ/READ-TIER-GET",
     );
     assert.equal(http.RESTACT_FIX_HTTP, "/f/http_probe.wasm");
     assert.equal(http.RESTACT_FIX_HTTP_QUERY, "/f/http_probe_query.wasm");
@@ -1133,7 +1133,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     assert.match(runs[0] ?? "", /^ARGS=\[--profile core\] ONLY=\[\] HTTP=\[\] WH=\[,\]$/);
     assert.match(
       runs[1] ?? "",
-      /^ARGS=\[\] ONLY=\[OPT\/HTTPV-,OPT\/PRES-,OPT\/SECRETS-,OPT\/WEBHOOK-,OPT\/FAILDETAIL-TRAP,OBJ\/READ-TIER-GET\] HTTP=\[\/.*\/http_probe\.wasm\] WH=\[ws\/1\/secrets,alice\]$/,
+      /^ARGS=\[\] ONLY=\[OPT\/HTTPV-,OPT\/PRES-,OPT\/SECRETS-,OPT\/WEBHOOK-,OPT\/FAILDETAIL-TRAP,OPT\/JSG-ASYNC-HANDLE,OPT\/JSG-HANDLE-,OPT\/JSG-HTTP-,OPT\/JSG-JOBS-HANDLE,OPT\/JSG-PLAIN-HANDLE,OPT\/DELETE-REFUSE-CASCADE,AUTHZ\/CASCADE-REFUSE-PARITY,OBJ\/READ-TIER-GET\] HTTP=\[\/.*\/http_probe\.wasm\] WH=\[ws\/1\/secrets,alice\]$/,
     );
     assert.match(
       runs[2] ?? "",

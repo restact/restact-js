@@ -435,15 +435,15 @@ describe("the second pass: HTTP Verbs, MCP, webhook and secrets checks (ADR 0008
     assert.match(why("OPT/SECRETS-SEAL-REGISTRATION"), /schedules or verb-subscriptions/);
     // The core serves no /props for a verb, so the read-tier check skips; its first PASS or FAIL is judged.
     assert.match(why("OBJ/READ-TIER-GET"), /does not expose props/);
-    const query = skips.filter((r) => r.id.startsWith("OPT/HTTPV-QUERY-"));
-    assert.equal(query.length, 6);
-    for (const r of query) assert.match(r.reason, /verb-http-query/, r.id);
+    for (const c of ["READ", "REFUSE", "STAR", "DEPLOY", "FRAMES", "DISCOVERY"]) {
+      assert.equal(by.get(`OPT/HTTPV-QUERY-${c}`), "PASS", c);
+    }
   });
 
   test("the second pass lists nothing, with its own counts", () => {
     assert.deepEqual(HTTPV_EXPECTED, []);
-    assert.equal(HTTPV_PASSES, 54);
-    assert.equal(HTTPV_SKIPS, 11);
+    assert.equal(HTTPV_PASSES, 60);
+    assert.equal(HTTPV_SKIPS, 5);
     assert.deepEqual(judgeHttp(pinnedHttp), []);
     assert.deepEqual(HTTPV_ONLY, [
       "OPT/HTTPV-",
@@ -525,6 +525,7 @@ describe("the second pass: HTTP Verbs, MCP, webhook and secrets checks (ADR 0008
         ...FEATURES,
         "secrets-management",
         "verb-http-handler",
+        "verb-http-query",
         "verb-relative-location",
         "webhook-verification",
       ].sort(),

@@ -577,7 +577,26 @@ describe("component deploy: H15, methods restact-js does not implement", () => {
   }
 
   const REQUEST = "rest-act:plugin/request@0.1.0";
-  for (const fn of ["query", "query-all", "api-root"]) {
+  for (const fn of ["query", "query-all"]) {
+    it(`accepts ${REQUEST}#${fn} where method and header are: 201 with http=true, 400 without`, async () => {
+      const r = wasmRig({
+        wasm: fakeWasm(() =>
+          envelope({
+            imports: [...IMPORTS, REQUEST],
+            functions: [`${REQUEST}#method`, `${REQUEST}#${fn}`],
+          }),
+        ),
+      });
+      const b = await assertProblem(await deployWasm(r, ROUTE), 400, "invalid-input");
+      assert.match(String(b.detail), /http=true/);
+      const res = await deployWasm(r, ROUTE, { query: "http=true&request_query=tag" });
+      assert.equal(res.status, 201, await res.clone().text());
+      const httpVerb = (await rec(r))?.declarations.httpVerb as { requestQuery?: unknown };
+      assert.deepEqual(httpVerb.requestQuery, ["tag"]);
+    });
+  }
+
+  for (const fn of ["api-root"]) {
     it(`refuses ${REQUEST}#${fn} 403 naming the entry, with http=true`, async () => {
       const r = wasmRig({
         wasm: fakeWasm(() =>

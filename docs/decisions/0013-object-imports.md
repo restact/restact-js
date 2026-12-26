@@ -6,6 +6,8 @@ Status: Accepted, 2026-11-14, for #101. Implemented in dispatches D1 to D4. Ruli
 2026-11-14 and 2026-11-15).
 
 Amended by ADR 0018 section 7 (2026-11-20): the order of checks for an object write is replaced; abort is in section 9.
+Amended 2026-12-26, for #703: section 1 supplies `delete` and `deleteAt` under the `full` grant (see "Amendment,
+2026-12-26").
 Amended 2026-11-23 (Nathan), for #225: an HTTP verb's writes to other paths are held, not refused (see the amendment).
 Amended by ADR 0025 section 5 (2026-12-19, #729): `object=allow` is `400` naming `object` on a host that grants no
 object, and an omitted flag still deploys there.
@@ -65,6 +67,8 @@ is trusted.
 ### 1. Functions, tokens and the grant
 
 - The core supplies `path`, `get`, `getAt`, `set`, `setAt`, `setAtIf`, `remove` and `removeAt`.
+- `delete` and `deleteAt` are supplied under the `full` grant, with the token `object-delete` (amendment of
+  2026-12-26).
 - `setSubject` and `setSubjectAt` are supplied under the `full` grant while the `identity` option is configured (ADR 0028
   section 8). Without it they stay unsupplied and the runner's stand-in answers `unsupported-feature`. Both have result
   types, so a verb can catch that error, and only an uncaught one ends the invocation `501`.
@@ -74,7 +78,8 @@ is trusted.
   under `read` it answers a page with no rows (ADR 0025 section 3). ADR 0014 supplies `shape` and `shapeAt`.
 - ADR 0014 advertises the object tokens. `shape` and `shapeAt` carry no token of their own (O l.546-549), so they
   belong to `object-data-access`, and discovery lists only the tokens a server supports (l.1878). `object-data-access`,
-  `object-self-path`, `object-cas` and `object-remove` are advertised together once `shape` and `shapeAt` are supplied
+  `object-self-path`, `object-cas`, `object-remove` and `object-delete` are advertised together once `shape` and
+  `shapeAt` are supplied
   (Q1). Until then the supplied imports behave as their section says (l.1176-1178), and `requires=object-data-access`
   stays `501`.
 - The reference profile's `object` grant flag (l.1029-1031) is accepted as `compose` is (ADR 0010 section 7, N4):
@@ -478,6 +483,71 @@ amendment's two in-process lines:
   `--experimental-wasm-jspi` (`jspi-run.test.ts`).
 
 Nothing else in that amendment changes, and no code changes with this one.
+
+## Amendment, 2026-12-26 (#703)
+
+Nathan Byrd ruled on 2026-12-17 (restact/restact#308) that a verb can delete an object, and restact/restact#341 has the
+spec text. Under the `full` grant the import supplies `delete` and `delete-at`, which return nothing, and a native verb
+gets `objects.delete()` and `objects.deleteAt(path)` (ADR 0040 section 2). `object-delete` is advertised exactly when
+`object-remove` is. Under `read` both are `forbidden`, under `none` neither is supplied, and a component that imports one
+on a read-tier host is `403` `disallowed-import` (ADR 0025 section 6).
+
+The order of checks for one call:
+
+1. The verb's object grant is withheld: `forbidden`.
+2. The verb is a function: `forbidden-side-effect`.
+3. The caller is anonymous where writes need authentication: `unauthorized`.
+4. The path addresses no object, or `delete` is called by an unbound verb: `forbidden`. This holds in an HTTP verb's
+   frame too, where `setAt` of such a path is `unsupported-feature`, because the draft gives `delete-at` one answer in
+   every frame.
+5. The path is outside the request's write scope (ADR 0035): `forbidden`.
+6. No object is there as the frame sees it, because none is stored or buffered or the frame has deleted it: `not-found`.
+7. The stored object's `delete` rule, as a `DELETE` applies it: a reader gets `forbidden` and a non-reader `not-found`,
+   with the body a free path gives. An unparseable policy or a failed read is `unavailable`. Property ACLs, `final` and
+   the owner quota are not consulted.
+8. Under `strict` binding, if any verb is anchored at the object, whoever owns it and a native one included:
+   `object-binding` (`409`), which names no verb. A listing that fails or is malformed is `unavailable`.
+
+Steps 1 to 5 read no store. Every refusal is catchable and leaves the frame's other writes in place.
+
+Where the delete happens:
+
+- `delete`, and `delete-at` of the bound path, wait with the bound object's writes and drop what was buffered for it.
+- `delete-at` of another path deletes at the call, as `set-at` commits, and stays deleted if the verb then fails. An HTTP
+  verb's frame holds it in call order with its other held paths, inside the same 64 paths, and discards it at `400` or
+  more.
+- At a secrets mount the backend value goes first, and a backend failure is `unavailable` with the object left. A runner
+  without `asyncImports` cannot wait for the backend inside the call, so there a `delete-at` of a mount path is held.
+
+The removal is `ObjectStore.deleteObject` at the version the decision read, never `deleteBound` or a verb delete, so no
+race can remove a verb. A lost race decides steps 6 to 8 again on a fresh read, three attempts in all, then `conflict`.
+A deploy at the object meanwhile moves its version (ADR 0027 section 6), so the delete loses and the next attempt sees
+the verb. A held delete is decided again at the commit, in the order of the other held writes, and a refusal there is
+the frame's answer with its output dropped.
+
+After a delete in the frame, `get` and `get-at` of the path return none, `shared` names included, while `query` and
+`shape` read committed state. `delete` and `remove` of it are `not-found`, a write of one of its own properties is
+`conflict` ("the object was deleted earlier in this call"), and a `shared` name can still be written. A composed child
+is its own frame: its delete commits when it returns and the parent then reads no object, while a parent's held delete is
+not visible to the child.
+
+A path deleted at the call stays closed for the rest of the frame and is held in host memory, so each frame has a budget
+of `maxObjectBytes` for these paths, apart from its held writes, each path counting its UTF-8 bytes and 32 more. Past
+it the call is `object-too-large`, decided after steps 6 to 8 and before the secrets backend and the store are asked to
+remove anything. A delete that then fails keeps its share.
+
+A secrets backend delete counts as a write of the frame and its tree once the call starts, and stays counted if the
+object's own delete then loses or fails, because the value may already be gone.
+
+Three choices go beyond the draft:
+
+- A write of the object's own property after its delete is `conflict`. Letting it through would create a new object,
+  owned by the caller, at the path the same call had just removed.
+- An object already gone when a held delete commits is no refusal, since nothing is left to remove. The draft says this of
+  a buffered removal. In the same way, a delete that only dropped buffered sets at a free path removes nothing, even if
+  another writer has created the object since, because the call was never authorized against that object.
+- At a secrets mount a verb may delete what a `DELETE` may. restactd refuses there. The draft authorizes a verb's delete
+  as a `DELETE` of the object, and this core's `DELETE` removes a mounted object.
 
 ## Tests
 

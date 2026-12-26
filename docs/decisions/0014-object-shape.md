@@ -14,6 +14,9 @@ has passed.
 Amended by ADR 0025 (2026-11-25): section 4: the tokens follow the tier, and a writable store without `children` gets
 the read tier.
 
+Amended 2026-12-26, for #703: section 4: `object-delete` is advertised with the four tokens, under the same condition
+(ADR 0013, amendment of 2026-12-26).
+
 ## Context
 
 ADR 0013 supplies `path`, `get`, `getAt`, `set`, `setAt`, `setAtIf`, `remove` and `removeAt`, and advertises no object
@@ -93,7 +96,7 @@ parent, and the child is one its `GET` would return.
 
 ### 4. Supply and tokens
 
-- The four tokens are advertised, in `core.ts`, when the ObjectStore is writable (ADR 0005, Q2), has `children`, and
+- The four tokens, and with them `object-delete`, are advertised, in `core.ts`, when the ObjectStore is writable (ADR 0005, Q2), has `children`, and
   the runner has `asyncImports` or both the ObjectStore and the VerbStore are `sync`. The VerbStore is in the
   condition because `shape` calls `verbs.list()` inside a synchronous import in process (amended by ADR 0021,
   2026-11-24: it calls `verbs.candidates()`, which a `sync` store answers with a value).

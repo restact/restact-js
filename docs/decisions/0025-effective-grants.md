@@ -11,6 +11,8 @@ while the `identity` option is configured. Amended 2026-12-17 for #719, after re
 `event`, `llm` and `webhook` flags, the `imports` member of a deploy answer and a replacement that omits a flag.
 Amended 2026-12-19 for #729 (ruling: Nathan, 2026-12-19): section 5 refuses `compose=allow` and `object=allow` on a
 host that grants none of the kind. Amended 2026-12-22 for #749: section 3, the stored `httpProduces` is never shown.
+Amended 2026-12-26 for #703: `object-delete` joins the tokens of section 2, and `delete` and `deleteAt` the `full` tier of
+section 3 (ADR 0013, amendment of 2026-12-26).
 
 ## Context
 
@@ -146,16 +148,16 @@ bind. The writes that worked there on main without a token are refused (O l.838-
 
 The features list reads this answer:
 
-| Token                                               | Advertised when                                      |
-| --------------------------------------------------- | ---------------------------------------------------- |
-| `composition`                                       | compose is `full`                                    |
-| `object-data-read`, `object-self-path`              | object is `full` or `read`                           |
-| `object-data-access`, `object-cas`, `object-remove` | object is `full`                                     |
-| `verb-object-query`                                 | object is `full` or `read`, and the store has `scan` |
-| `object-set-subject`                                | object is `full` and `identity` is configured        |
+| Token                                                                | Advertised when                                      |
+| -------------------------------------------------------------------- | ---------------------------------------------------- |
+| `composition`                                                        | compose is `full`                                    |
+| `object-data-read`, `object-self-path`                               | object is `full` or `read`                           |
+| `object-data-access`, `object-cas`, `object-remove`, `object-delete` | object is `full`                                     |
+| `verb-object-query`                                                  | object is `full` or `read`, and the store has `scan` |
+| `object-set-subject`                                                 | object is `full` and `identity` is configured        |
 
 `path` is therefore offered exactly where `object-self-path` is advertised (O l.830-831), and every implication of
-O l.822-834 holds in every configuration: access implies read, self-path implies read, and cas and remove imply access.
+O l.822-834 holds in every configuration: access implies read, self-path implies read, and cas, remove and delete imply access.
 restact-js advertises neither `object-binary` nor `object-binary-write`. Amended 2026-11-29
 (ADR 0031, #132): `verb-object-query` is advertised where object is `full` or `read` and the store has `scan`, and it
 implies `object-data-read` in every configuration. restact-js advertises `object-set-subject` exactly when it
@@ -211,7 +213,7 @@ discovery uses on main.
 
 A binding says what a frame is given for one interface:
 
-- `full`: the core's functions; for object, all ten of ADR 0013 and ADR 0014.
+- `full`: the core's functions; for object, all those of ADR 0013 and ADR 0014, `delete` and `deleteAt` included.
 - `read`: object only, the read tier below.
 - `stub`: compose only. ADR 0010 section 6's synchronous import, which runs no child.
 - `trap`: `request` and `response` of a script that is not an HTTP verb. Any call ends the frame `trap`
@@ -439,6 +441,9 @@ Compose, for a script:
 Object, for a script. "The seven" are the functions named in the Context. On main every function past the ten is
 unsupported, so the read tier's answers for them are new in each row that gets it.
 
+Amended 2026-12-26 (#703): "ten" in these tables and under Tests counts the functions of the `full` tier without
+`delete` and `deleteAt`, which such a frame is given too.
+
 | Row | Runner      | ObjectStore         | VerbStore   | Ceiling | Record | Tier | Listed | Functions given         | On main at d1e82e1                                                      |
 | --- | ----------- | ------------------- | ----------- | ------- | ------ | ---- | ------ | ----------------------- | ----------------------------------------------------------------------- |
 | B1  | P           | W, c, s or a        | any         | allow   | allow  | full | yes    | all ten                 | same, without `object-data-read`                                        |
@@ -624,14 +629,14 @@ Tokens, in `discovery.test.ts`:
 
 - Each row of section 2's host table advertises exactly its tokens. For every combination of the parity test below,
   each implication of O l.822-834 holds over the features list: `object-data-access`, `object-self-path`,
-  `object-binary` and `verb-object-query` imply `object-data-read`, and `object-cas`, `object-remove`,
+  `object-binary` and `verb-object-query` imply `object-data-read`, and `object-cas`, `object-remove`, `object-delete`,
   `object-set-subject` and `object-binary-write` imply `object-data-access`. `path` is given exactly where
   `object-self-path` is advertised.
 - `requires=object-data-read` deploys and runs on a full and on a read-tier host and is `501` elsewhere.
-  `requires=object-data-access`, `object-cas` and `object-remove` are `501` on a read-tier host, at deploy and, for a
-  stored record, at invoke.
+  `requires=object-data-access`, `object-cas`, `object-remove` and `object-delete` are `501` on a read-tier host, at
+  deploy and, for a stored record, at invoke.
 - With `{ compose: "deny" }` on the pool, `composition` is absent, `calls` is `400` naming `calls` and
-  `requires=composition` is `501`. With `{ object: "deny" }` on `memoryStore`, and on a read-tier host, the five object
+  `requires=composition` is `501`. With `{ object: "deny" }` on `memoryStore`, and on a read-tier host, the six object
   tokens are absent, the data-plane tokens stay as they were, and `requires=object-data-read` is `501`.
 
 Parity, in a new `grantsParity.test.ts`, table-driven from section 8, comparing the discovery answer with what a run
@@ -718,7 +723,7 @@ again from the new run:
 - Over `memoryStore()`, a full host: `OBJ/READ-TIER-IMPLIED` passes and `OBJ/READ-TIER-WRITE-REFUSED` skips.
 - Over `memoryStore()` without `children`, a read-tier host that accepts the checks' seeds: `OBJ/READ-TIER-IMPLIED` and
   `OBJ/READ-TIER-WRITE-REFUSED` pass. This pass requires the first pass's features less `object-data-access`,
-  `object-cas` and `object-remove`.
+  `object-cas`, `object-remove` and `object-delete`.
 
 `OBJ/READ-TIER-GET` is expected to skip on both, since it declares its property through `…:verb/props`, which the core
 does not serve. None of the three may join an expected-red list.

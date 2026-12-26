@@ -26,6 +26,9 @@ below a switch reaches only the lender's own.
 Amended 2026-12-22, for [#696](https://github.com/restact/restact-js/issues/696): while `secrets` is set the name `seal`
 is the server's at every path, so `createCore` throws a `TypeError` for a native verb named `seal` rather than shadow
 it, and no verb of the name is deployed or resolved ([ADR 0030](0030-secrets-mount.md), amendment of 2026-12-22).
+Amended 2026-12-26, for [#703](https://github.com/restact/restact-js/issues/703): section 2, `objects` has `delete` and
+`deleteAt` (ADR 0013, amendment of 2026-12-26).
+
 Amended 2026-12-24, for [#897](https://github.com/restact/restact-js/issues/897): an uploaded verb is born owner-only, not
 `public` ([ADR 0009](0009-invocation.md), amendment of 2026-12-24). Native verbs do not change: `policy.execute` is
 still required and `read` still defaults to it (section 1 and Alternatives).
@@ -225,7 +228,7 @@ Each member, and why it is there:
 - `compose`: section 7.
 - `objects`: the frame's object import (ADR 0013, ADR 0014, ADR 0031), built by the same `objectImport` call the frame
   makes for an uploaded verb, each function returning a promise and running through the frame's queue (below). Its names
-  are the import's: `get`, `getAt`, `set`, `setAt`, `setAtIf`, `remove`, `removeAt`, `shape`, `shapeAt`, `query`, and
+  are the import's: `get`, `getAt`, `set`, `setAt`, `setAtIf`, `remove`, `removeAt`, `delete`, `deleteAt`, `shape`, `shapeAt`, `query`, and
   `setSubject` and `setSubjectAt` while identity is configured. A value crosses as a JSON value, a string as text,
   converted to and from the import's tagged form (`wire`, objectImport.ts:96). The tier is the frame's effective grant:
   under `read` every write rejects `403` `forbidden`, as the read tier answers a script, and under `none` every call

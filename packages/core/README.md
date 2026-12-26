@@ -817,6 +817,7 @@ What is counted:
 - A verb's `set`, `setAt`, `setAtIf`, `remove` and `removeAt` are charged the same way, the caller owning what it
   creates. A verb sees a refused one as the code `quota`; one it does not catch reaches the caller as the `429`. Writes a
   verb holds until it returns are checked at the commit, one at a time, so a refusal stops the commit as any other does.
+  A verb's `delete` and `deleteAt` are never refused for the quota and take the object off its owner's figures.
 - A deploy that creates a verb adds one verb and the length of its code, and a redeploy adds the difference. The built
   artifact is not counted: its size follows the component's.
 - The core's own `/@shared` records are not counted.

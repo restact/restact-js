@@ -1,11 +1,11 @@
 {
   "repo": "restact/restactd",
-  "commit": "fcb8f2505bcdfd38a812a3b7a890feb5afaf3450",
-  "workflowRun": "https://github.com/restact/restactd/actions/runs/44666374396",
-  "release": "nightly-20261120",
-  "asset": "restactd-runners-v0.0.0-nightly.20261120.tar.gz",
-  "assetSha256": "11e6b43859e0ce7e573bf0826d497547160a1f42dfad2c8905640a1aa4cb5242",
-  "sha256SUMS": "410bba7986beeccc8c31ab33fb2ef6b3dc4934b2fd74359abf9ae44c1e77f870",
-  "retrieved": "2026-11-20",
-  "evidence": "https://github.com/restact/restact-js/issues/190#issuecomment-7047538988"
+  "commit": "9060bd7904ddda0e6a4ae8ef7e69197a5e731b60",
+  "workflowRun": "https://github.com/restact/restactd/actions/runs/51872113225",
+  "release": "v0.1.0-rc.2",
+  "asset": "restactd-runners-v0.1.0-rc.2.tar.gz",
+  "assetSha256": "2ad2f8c43825df678075c513515df4b5c98f595290e3ad9d9a5a44418b81b8dc",
+  "sha256SUMS": "7df9fa7a8ab3c9e6ce15f18300df84a8ebaf4aa919728af6a58bdd48c3176986",
+  "retrieved": "2026-12-26",
+  "evidence": "https://github.com/restact/restactd/releases/tag/v0.1.0-rc.2"
 }

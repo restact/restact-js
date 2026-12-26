@@ -86,7 +86,7 @@ Expected reds:
 
 - The checks that upload a wasm fixture themselves, until #27.
 - `CORE/LIM-01`, which wants `507` while the JavaScript runner reports heap exhaustion as `script-error`
-  (restactd#1239). The runner pin (nightly-20261215, ADR 0002) answers `memory-limit`, and it passes.
+  (restactd#1239). The runner pin (ADR 0002) answers `memory-limit`, and it passes.
 - `CORE/LIM-04`, which wants `408` for a verb's timeout, and `OPT/COMP-04`, which wants `429` or `408`, while
   the draft (§limits) and restact-js answer `504`, until restactd#1149 is in the pinned release.
 
@@ -122,7 +122,6 @@ skipped, and once #27 lands the runner's own fixtures run.
 
 Revisit when:
 
-- restactd#485 ships: move the pin from the nightly to the release asset.
 - #27 lands: the run uses the runner's own setup and the wasm fixtures, and whether the ports stay as a second
   run over the JavaScript runner is decided then.
 - restactd#1239 is fixed and re-pinned (#17, done 2026-11-25): `CORE/LIM-01` left the list.
@@ -435,11 +434,8 @@ Where the draft is silent and restactd's check is stricter (`OPT/HOOKNAME-01`, `
 
 Revisit when, besides the list above:
 
-- restact/restactd#485 ships a release: the pinned tag, asset and sha256 move from the nightly to it. #59 moved the
-  job to the nightly asset on 2026-11-12.
 - The harness parses `--format json`, which the pinned binary prints, instead of the table.
 - The harness sets a `maxTicks` (#17): `CORE/LIM-02` then leaves the WARN list.
-- The pinned nightly is deleted 90 days after its release: bump it before then.
 - This repository becomes public while restactd is private: the `restact-conformance` artifact is restactd's private
   nightly binary and fixtures, readable for one day by anyone who can read this repository's Actions runs. #59 did not
   end that hand-off; it stops when this repository stays private or the asset is public.
@@ -644,7 +640,7 @@ on 2026-12-24 that the nine are expected FAILs, each with its exact cause, until
 [restact/restactd#2542](https://github.com/restact/restactd/pull/2542), which states the kind. The first pass is 127 PASS,
 11 FAIL, 1 WARN and 74 SKIP; `EXPECTED_PASSES` is 127 and `EXPECTED_SKIPS` stays 74. The lines in `pinned-run.txt` are
 the ones the CI run of the change printed. The second and third passes are unchanged. No entry under #761 may outlive the
-pin or reach a release: [`conformancePinGuard.test.ts`](../../packages/hono/test/conformancePinGuard.test.ts), which
+pin or reach a release: `packages/hono/test/conformancePinGuard.test.ts`, which
 `pnpm test` runs, fails while one is listed and `RESTACT_CONFORMANCE_TAG` is not `v0.1.0-rc.1`, the packages are not at
 `0.0.0`, or one of them is not private.
 
@@ -663,6 +659,27 @@ Amendment line, 2026-12-24 (#840): the pin is unchanged at `v0.1.0-rc.1`. The co
 `OPT/DELETE-REFUSE-CASCADE` and `AUTHZ/CASCADE-REFUSE-PARITY` run once
 [#761](https://github.com/restact/restact-js/issues/761) moves the pin; until then
 [`cascadeRefuse.test.ts`](../../packages/core/test/cascadeRefuse.test.ts) covers the rule.
+
+Amendment line, 2026-12-26 (#261, #761): the asset job pins release `v0.1.0-rc.2` (restactd commit
+`9060bd7904ddda0e6a4ae8ef7e69197a5e731b60`), asset `restact-conformance-v0.1.0-rc.2-x86_64-unknown-linux-gnu.tar.gz`,
+sha256 `c82aac06f0109b89254b1001b8dae8da514de8cbb92c06f4e63682ae9a887a9d`, with the runners of the same release. The first
+pass is 193 PASS, 0 FAIL, 1 WARN and 91 SKIP; `EXPECTED_PASSES` is 193 and `EXPECTED_SKIPS` is 91. That binary states the
+kind of an upload, so the twelve checks listed for it pass and `AUTHZ/EXEC-STRICT` tests `exec`. `CORE/META-ENTRY` asks
+whether the server exposes a verb's `/props` (restact/restactd#2313) and `OPT/LEADSLASH-VERB` no longer needs the event
+capability (restact/restactd#2282), so both pass and leave the list, which holds the WARN of `CORE/LIM-02` alone.
+The 27 `OPT/JSG-` checks of the JavaScript guest contract that the core draft holds are new and pass. The new SKIPs are
+for features the core does not advertise and for Python, and `CORE/CORS-01` skips because the run names no allowed origin
+(`RESTACT_CONFORMANCE_CORS_ORIGIN`).
+
+The second pass also selects `OPT/PRES-`, `OPT/SECRETS-`, `OPT/FAILDETAIL-TRAP`, the ten `OPT/JSG-` checks of the HTTP
+Verbs draft (and `OPT/JSG-JOBS-HANDLED`, which shares a prefix with one of them), and `OPT/DELETE-REFUSE-CASCADE` and `AUTHZ/CASCADE-REFUSE-PARITY`, which the Objects draft holds and
+`--profile core` leaves out. It gets the mount's path in
+`RESTACT_CONFORMANCE_SECRETS_PATH` and the fixture `http_probe_query.wasm` in `RESTACT_FIX_HTTP_QUERY`, and requires
+`secrets-management`. It is 54 PASS, 0 FAIL, 0 WARN and 11 SKIP. The MCP checks call the six tools, the webhook checks
+write their keys through `seal`, and `OPT/HTTPV-LOCATION` leaves the relative reference to `OPT/HTTPV-LOCATION-RELATIVE`,
+so its list is empty. The third pass also runs `OPT/ACCESSOR-QUERY-01`, which its prefix selects, and
+`OPT/PRES-VIEW-01`, whose verb `get` this core deploys only with accessors on; it is 14 PASS and 0 SKIP. No entry under
+#761 is left, so `conformancePinGuard.test.ts` is removed with it.
 
 ## Amendment, 2026-12-15: composition under Deno and Bun (#614)
 

@@ -8,7 +8,8 @@ component can be an HTTP verb and runs in mode `0x03`. Amended 2026-11-23 (Natha
 belong on the pool only (see "Amendment, 2026-11-23"). Rulings A to F (Nathan, 2026-11-15) and G to L (Nathan,
 2026-11-19 and 2026-11-20) are under "Rulings"; the 2026-11-16 ruling on `maxComputeUnits` is in section 5.
 Amended 2026-11-24 (Nathan), for #242 (ruling N): a record holds one trusted hash per runner pin. Amended
-2026-11-24 (Nathan), for #255: `compile` takes `{ recompile }` only.
+2026-11-24 (Nathan), for #255: `compile` takes `{ recompile }` only. Amended 2026-12-26, for #261: the pair from
+restactd `v0.1.0-rc.2` (see "Amendment, 2026-12-26").
 
 Amended by ADR 0025 (2026-11-25): section 3 steps 4.1 and 4.3 refuse at upload an import the host does not grant, and a function outside the read tier; section 4 step 6 builds the bindings from `effectiveGrants`; section 7: a component's `interfaces` are its imports less the kinds not granted or withheld.
 
@@ -49,7 +50,7 @@ accepted 2026-11-11 and amended 2026-11-13; the host contract is restactd `docs/
   `request` and `response`, and in place of `compose` its own `restactd:wasm-runner/fuel@0.1.0`. A verb's `compose.invoke` reaches the host as
   `fuel.compose(verb, input, lent)`, which answers the reply and the fuel the frame resumes with, and a RUN that built
   its store ends with `fuel.settle(left)`. A host binds every one of these imports to instantiate the build.
-- `wasm-runner.json` (Wasmtime 50.0.2, the engine config, frame versions, the worlds, limits, the VALIDATE trap
+- `wasm-runner.json` (Wasmtime 51.0.2, the engine config, frame versions, the worlds, limits, the VALIDATE trap
   mapping) and `SHA256SUMS`, which lists the other three files by bare name in C byte order.
 
 Pulley is a Wasmtime Tier 2 feature, which gets no security advisories. ADR-0162 accepts it on the condition that the
@@ -61,14 +62,12 @@ waited on from restactd have landed: `SHA256SUMS` lists bare names and covers `w
 builds' declared maximums (1024 MiB for the compiler, 2112 MiB for the runner) as the memory bound a JavaScript host
 can rely on, and the calibration is published.
 
-The pinned build is restactd prerelease `nightly-20261120`, main at `fcb8f2505bcdfd38a812a3b7a890feb5afaf3450`,
-release run 44666374396, asset `restactd-runners-v0.0.0-nightly.20261120.tar.gz` (sha256 `11e6b438…cb5242` in the
-release's `checksums.txt`). Its `SHA256SUMS` has sha256
-`410bba7986beeccc8c31ab33fb2ef6b3dc4934b2fd74359abf9ae44c1e77f870` and lists compiler `373196c8…2f8419` and runner
-`b18f26bb…f8b730`. The contract at `3d3c8bea5` gives these two sha256s as the pair its calibration measured, on
-Wasmtime 50.0.2, and the reference does not change between `3d3c8bea5` and the release's commit. One sentence of
-that reference says the pair with the HTTP handler world has not been re-measured; its generated `pair_sha256` is
-the pinned pair, and this record takes the figures as measured on it.
+The pinned build is restactd release `v0.1.0-rc.2`, commit `9060bd7904ddda0e6a4ae8ef7e69197a5e731b60`, release run
+51872113225, asset `restactd-runners-v0.1.0-rc.2.tar.gz` (sha256 `2ad2f8c4…81b8dc` in the release's `checksums.txt`).
+Its `SHA256SUMS` has sha256 `7df9fa7a8ab3c9e6ce15f18300df84a8ebaf4aa919728af6a58bdd48c3176986` and lists compiler
+`f07342f3…9489bb` and runner `a0f46c1a…2610b`. The contract at that commit names these two sha256s as the pair its
+calibration measured, on Wasmtime 51.0.2. The figures in the sections below are from the calibration at `3d3c8bea5`,
+which measured the pair of `nightly-20261120` on another machine; the amendment of 2026-12-26 has the new ones.
 
 Section references are to `draft-byrd-restact-protocol-00.md` at restact/restact `ea711356`; `H§` is
 `draft-byrd-restact-http-verbs-00.md` at the same commit. At `7459e88` H§http-guest also states the `400` for a code
@@ -686,9 +685,29 @@ For [#843](https://github.com/restact/restact-js/issues/843). The Dynamic Worker
 verbs as the 2026-11-29 amendment describes. The fuel clamp is unchanged. The hosted fuel rate has since been measured;
 the figures are in [ADR 0026](0026-dynamic-workers-executor.md) (amendment 2026-12-24).
 
+## Amendment, 2026-12-26 (#261)
+
+The pair moved to restactd `v0.1.0-rc.2`. `wasm-runner.json` differs from the earlier one in the Wasmtime version alone
+(50.0.2 to 51.0.2), so no constant in the source changed. An artifact compiled by the earlier pair is recompiled on its
+first call (section 6).
+
+restactd measured this pair on a slower machine (Intel i7-8665U, 1.90 GHz) than the one its earlier figures came from (AMD
+Ryzen 7 5800X), so the two sets do not show how the builds differ:
+
+- Compile on Node: 295 ms at 64 KiB, 3.71 s at 1 MiB and 6.90 s at the pool's 2 MiB cap, under its 10 s validate limit. On
+  workerd: 292 ms at 64 KiB and 3.87 s at 1 MiB.
+- Fuel: the lowest rate is 1.01e8 per second, on workerd, for a verb that branches to itself. The in-process rate of
+  100,000,000 per second (ruling L) is 0.99 of that, where it was 0.53 of the rate on the faster machine. On a machine
+  slower than this one such a loop can pass its wall limit before its fuel ends. The rate is unchanged.
+- Hashing an artifact: 5 to 7 ms per MiB.
+- Memory peaks are within 10% of the earlier ones for the code-heavy components.
+
+The pair's verb world declares `delete`, `delete-at`, `remove-bytes`, `remove-bytes-at`, `query`, `query-all` and
+`api-root` beside the functions of the earlier one. The core implements none of the seven, so a component that imports one
+is refused `disallowed-import` at deploy, as section 3 step 4.3 says.
+
 ## Revisit when
 
-- restactd#485 ships a release: re-pin to it and point the evidence at it.
 - restactd publishes a calibration for a later pair: re-read the fuel rate, the compile times and the memory figures.
 - In-process composition is advertised (ADR 0007): a synchronous child would need a `sync` ArtifactStore and an
   `invokeSync` for wasm.

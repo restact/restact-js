@@ -96,8 +96,7 @@ schemas, limits and output types. To change just the script, [PUT the new source
 
 The runner evaluates the script at global scope, then calls `invoke(input)`. For a
 verb deployed with `http=true`, it uses `handle(input)` if present and falls back to
-`invoke`. In such a verb, a global `handle` that is not a function ends the call `422` `invalid-input` here, where the
-contract calls `invoke` ([restactd#2468](https://github.com/restact/restactd/issues/2468)). A script with no entry
+`invoke`, also when the global `handle` is not a function. A script with no entry
 point fails the call with `422` `invalid-input`; the contract does not define that outcome.
 
 `input` is always a string. A function gets the `?input=` query parameter. An action
@@ -194,15 +193,13 @@ When the host refuses a call, one of two things happens:
 
 ### `log`
 
-| Global                                 | Returns | Notes                                                                             |
-| -------------------------------------- | ------- | --------------------------------------------------------------------------------- |
-| `log(message)`, `console.log(message)` | nothing | One line to the server's log sink. There is no `console.error` or `console.warn`. |
+| Global                                                            | Returns | Notes                                                                              |
+| ----------------------------------------------------------------- | ------- | ---------------------------------------------------------------------------------- |
+| `log(...values)`                                                  | nothing | One line to the server's log sink at level `info`, the values joined with a space. |
+| `console.log`, `.info`, `.debug`, `.warn`, `.error` (`...values`) | nothing | The same line at the method's own level; `console.log` writes at `info`.           |
 
-`log` takes one string here, so pass one string. The contract lets it take any values; a number or an object throws a
-`TypeError`, and arguments after the first are dropped. This difference, the ignored symbol key under
-[HTTP verbs](#http-verbs) and the `script-error` tag under [Errors](#errors) are fixed in the runner's source and
-arrive with the [next runner pin](https://github.com/restact/restact-js/issues/261). `console.log` is not in the
-contract and takes one string too.
+A string is written as itself, an `Error` as its name, message and stack, and any other object as its JSON. A value that
+cannot be formatted, such as an object with a cycle, throws, and nothing is written. `console` is not in the contract.
 
 A call writes at most 64 lines, each cut to 4096 bytes, and a call tree at most 256 lines and 256 KiB. Lines go to
 the `log` option of `createCore`; without one they are dropped.
@@ -371,8 +368,7 @@ A relative `Location` is resolved against the URL of the request, so from `notes
 
 `status`, `headers` and `body` are each optional, and any other key fails the call with `invalid-verb-response`.
 `detail` is then "the verb returned a response the server cannot send", and the runner's message, which names the key, is
-in `restact_failure` for a caller who may replace the verb's code. A symbol key is ignored here, though the contract
-refuses it.
+in `restact_failure` for a caller who may replace the verb's code. A symbol key is refused the same way.
 `headers` maps names to string values; `content-type` sets the content type and the other names go through
 `setHeader`. `body` follows the [return value](#what-a-return-value-becomes) rules, except that a promise there is not
 awaited. An HTTP verb's writes commit only when its status is below 400.
@@ -380,44 +376,46 @@ awaited. An HTTP verb's writes commit only when its status is below 400.
 ### Not supplied
 
 These names exist in the shared JavaScript runner. restact-js does not supply them and does not advertise their feature
-tokens (`event-subscriptions`, `llm-connector`, `identity-invoker`, `identity-actor`), so what a script sees here is
+tokens (`event-subscriptions`, `llm-connector`, `identity-invoker`, `identity-actor`, `object-delete`,
+`object-binary-write`, `verb-http-query`, `request-api-root`), so what a script sees here is
 this package's behavior and not portable. The
 [model connector](https://github.com/restact/restact-js/issues/341) is planned for after the first release. An agent can
 already [call a verb over MCP](agents.md) without the verb itself needing to call a model.
 
-| Global                               | What happens                                                                             |
-| ------------------------------------ | ---------------------------------------------------------------------------------------- |
-| `publish(topic, name, data?)`        | Throws `unsupported-feature`, which the script can catch. Uncaught, the call ends `501`. |
-| `llm.complete(request)`              | Throws `unsupported-feature` in the same way.                                            |
-| `caller.invoker()`, `caller.actor()` | End the call with `501` `unsupported-feature`, even inside `try`/`catch`.                |
+| Global                                                                               | What happens                                                                               |
+| ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------ |
+| `publish(topic, name, data?)`                                                        | Throws `unsupported-feature`, which the script can catch. Uncaught, the call ends `501`.   |
+| `llm.complete(request)`                                                              | Throws `unsupported-feature` in the same way.                                              |
+| `obj.delete()`, `obj.deleteAt(path)`, `obj.removeBytes()`, `obj.removeBytesAt(path)` | The same. On a server with only the read tier they throw `forbidden`, as every write does. |
+| `request.query(name)`, `request.queryAll(name)`                                      | Throw `unsupported-feature` in the same way.                                               |
+| `caller.invoker()`, `caller.actor()`, `request.apiRoot()`                            | End the call with `501` `unsupported-feature`, even inside `try`/`catch`.                  |
 
 ### The language
 
 The [pinned QuickJS runner](../packages/runner/vendor/js_runner.json) provides the ECMAScript standard built-ins,
-`eval` and `new Function` included, and the bindings above. `Atomics` is missing, though the contract calls for it
-([restactd#2470](https://github.com/restact/restactd/issues/2470)). It also has these globals, which are not
-in the contract: `console.log`, `atob`, `btoa`, `performance`, `queueMicrotask`, `DOMException` and `InternalError`.
+`eval` and `new Function` included, and the bindings above. It also has these globals, which are not
+in the contract: `console`, `TextEncoder`, `TextDecoder` (UTF-8 only), `URL`, `URLSearchParams`, `structuredClone`,
+`crypto.getRandomValues` and `crypto.randomUUID` (there is no `crypto.subtle`), `atob`, `btoa`, `performance`,
+`queueMicrotask`, `reportError`, `navigator.userAgent`, `self`, `DOMException` and `InternalError`.
 A portable script tests for one with `typeof` before it uses it, as in
 `if (typeof console !== "undefined") console.log("played");`. A `queueMicrotask` callback runs inside the call (see
 [The entry point](#the-entry-point)). There’s no module loader, so `import`, `export` and
-`require` won’t work. The sandbox has no `fetch`, timers, `process`, `Buffer`, `TextEncoder`, `TextDecoder`, `URL` or
-`crypto`. Avoid naming a top-level variable after a host global you need to use.
+`require` won’t work. The sandbox has no `fetch`, timers, `process`, `Buffer`, `Intl` or
+`AbortController`. Avoid naming a top-level variable after a host global you need to use.
 
 ## Errors
 
 An uncaught exception in an entry point fails the call, and so does a rejected promise it returns. What the caller sees depends on what was thrown.
 
-| Thrown                                                                             | Answer                                                     |
-| ---------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| An `Error` with no host code, such as `throw new Error("no title")`                | `422` `script-error`, with a fixed `detail`                |
-| A host error the script did not catch, or rethrew unchanged                        | The host's code and status, such as `409` `property-final` |
-| An `Error` carrying `forbidden`, `not-found`, `conflict` or `invalid-input`        | That code, with `403`, `404`, `409` or `422`               |
-| An `Error` carrying any other lower-kebab-case code of at most 64 bytes            | `422` with that code                                       |
-| An `Error` carrying a code only the server may raise, such as `quota` or `timeout` | `422` `invalid-input`, with the code named in `detail`     |
+| Thrown                                                                                             | Answer                                                     |
+| -------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| An `Error` with no host code, such as `throw new Error("no title")`                                | `422` `script-error`, with a fixed `detail`                |
+| A host error the script did not catch, or rethrew unchanged                                        | The host's code and status, such as `409` `property-final` |
+| An `Error` carrying `forbidden`, `not-found`, `conflict` or `invalid-input`                        | That code, with `403`, `404`, `409` or `422`               |
+| An `Error` carrying any other lower-kebab-case code of at most 64 bytes                            | `422` with that code                                       |
+| An `Error` carrying a code only the server may raise, such as `quota`, `timeout` or `script-error` | `422` `invalid-input`, with the code named in `detail`     |
 
-A rejection answers exactly as the throw it stands for, so it follows the table above. A tag that carries
-`script-error` is answered `422` `script-error` here, where the contract says `invalid-input`.
-
+A rejection answers exactly as the throw it stands for, so it follows the table above.
 For `script-error`, `detail` is "the verb's script failed" whatever was thrown. The thrown message and its line and
 column are in `restact_failure`, which only a caller who may replace the verb's code receives. See
 [when a verb fails while it runs](../packages/core/README.md#when-a-verb-fails-while-it-runs).
@@ -548,8 +546,8 @@ When moving a script between hosts, check what each host makes available.
 
 - **Language.** restact-js takes the language from `Content-Type`; restactd takes it from `lang` on
   `POST /act/modules`.
-- **Imports restact-js does not supply.** `publish`, `llm.complete`, `caller.invoker()` and `caller.actor()`
-  (above). restact-js stores no binary values, so `obj.getBytes` and `obj.getBytesAt` answer `undefined`.
+- **Imports restact-js does not supply.** `publish`, `llm.complete`, `obj.delete`, `request.query` and the others
+  under [Not supplied](#not-supplied). restact-js stores no binary values, so `obj.getBytes` and `obj.getBytesAt` answer `undefined`.
 - **`runs_as=owner`** is off by default: without `createCore({ runsAsOwner: true })` every verb runs as its caller and the
   parameter is `400`. See [Running as its owner](#running-as-its-owner).
 - **Optional parts.** Composition needs the pool, `caller` needs `createCore({identity})`, `obj.query` needs a

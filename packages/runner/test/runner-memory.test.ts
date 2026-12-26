@@ -74,7 +74,7 @@ test("every memory the shipped js runner uses declares a maximum", () => {
     for (const l of [...m.imported, ...m.defined]) {
       total++;
       assert.notEqual(l.max, undefined, `${name} declares a memory with no maximum`);
-      // Measured at nightly-20261215 (the same on nightly-20261123): js_runner.core.wasm, min 19 pages, max 2560 pages (160 MiB).
+      // Measured: js_runner.core.wasm, min 19 pages, max 2560 pages (160 MiB).
       assert.ok(
         (l.max as number) <= 2560,
         `${name} max ${l.max} pages is above the recorded 160 MiB`,

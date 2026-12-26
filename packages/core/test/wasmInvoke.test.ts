@@ -7,7 +7,7 @@ import { makePool } from "../../runner/test/pool-helpers.ts";
 import type { ObjectStore } from "../src/index.ts";
 import { rig as plainRig, type Rig, seed } from "./dataPlane.helpers.ts";
 import { deploy, entryFor, member, ROUTE, stored } from "./deploy.helpers.ts";
-import { bindingFunctions, grantWasmRig, noScan, SEVENTEEN, TWELVE } from "./grants.helpers.ts";
+import { bindingFunctions, grantWasmRig, noScan, TWELVE, TWENTY_ONE } from "./grants.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { put, who } from "./invoke.helpers.ts";
 import { asyncStore } from "./object.helpers.ts";
@@ -327,12 +327,12 @@ describe("invoking a stored component: the host's grants decide what it is hande
   const handed = (r: { wasm: ReturnType<typeof fakeWasm> }) =>
     r.wasm.invokes[0]?.opts.imports as Record<string, Record<string, unknown> | undefined>;
 
-  it("D4: on a read-tier host a stored component importing object gets the seventeen functions a script gets", async () => {
+  it("D4: on a read-tier host a stored component importing object gets the twenty-one functions a script gets", async () => {
     const r = wasmRig({ objects: readOnly });
     await putWasmRaw(r, ROUTE);
     const res = await send(r);
     assert.equal(res.status, 200, await res.clone().text());
-    assert.deepEqual(Object.keys(handed(r).object ?? {}).sort(), SEVENTEEN);
+    assert.deepEqual(Object.keys(handed(r).object ?? {}).sort(), TWENTY_ONE);
     assert.ok((await ifacesOf(r)).includes("rest-act:plugin/object"), "and lists object");
   });
 

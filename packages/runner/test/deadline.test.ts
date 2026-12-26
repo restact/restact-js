@@ -189,9 +189,8 @@ test("a pure-JS loop with no import ends in timeout near the deadline, in proces
   assert.ok(performance.now() - t0 < 2000, "ended near the deadline");
 });
 
-// Opt-in. Measured: cpu-budget after 407 s, twice (Node 22.23.4, x86_64, nightly-20261215, load average about 1; the same
-// test took 322 s on nightly-20261123 on the same machine that day). The deadline is set far past the
-// tick cap so only the runner's own interrupt could end the loop. The test sets no maxTicks, so the guest's
+// Opt-in. Measured: cpu-budget after 178 s on a Ryzen 7 5800X (Node 22.23.4); ADR 0003 has slower machines. The deadline is
+// set far past the tick cap so only the runner's own interrupt could end the loop. The test sets no maxTicks, so the guest's
 // environment is empty and the runner's default 4,000,000 ticks apply. Timeout 15 min.
 test("slow: while(true){} ends in cpu-budget from the runner's interrupt", {
   skip: process.env.RESTACT_SLOW !== "1" && "set RESTACT_SLOW=1",

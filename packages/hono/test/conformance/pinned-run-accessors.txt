@@ -1,17 +1,19 @@
-target: http://127.0.0.1:40111/restact
-advertised features: active-properties, ancestor-creation-guard, atomic-conditional, bare-path-accessor-dispatch, caller-groups, caller-identity, code-management, composition, conditional-requests, data-plane, data-properties, idempotency-key, identity-subject-kind, invocation-write-scope, mcp-facet, object-binding, object-cas, object-data-access, object-data-read, object-policy, object-remove, object-self-path, object-set-subject, presentation-verbs, property-inheritance, put-null-removes, query-input, runs-as-owner, set-list-accessors, source-languages, typed-values, verb-object-query, verb-owned-by-caller, verb-reference-deployment, verb-schemas
+target: http://127.0.0.1:34889/restact
+advertised features: active-properties, ancestor-creation-guard, atomic-conditional, bare-path-accessor-dispatch, caller-groups, caller-identity, code-management, composition, conditional-requests, data-plane, data-properties, delete-refuse-cascade, idempotency-key, identity-subject-kind, invocation-write-scope, mcp-facet, object-binding, object-cas, object-data-access, object-data-read, object-policy, object-remove, object-self-path, object-set-subject, presentation-verbs, property-inheritance, put-null-removes, query-input, runs-as-owner, set-list-accessors, source-languages, typed-values, verb-object-query, verb-owned-by-caller, verb-private-default, verb-reference-deployment, verb-schemas
 
-  PASS OPT/QINPUT-ACCESSOR-01 objects §Active Properties (Accessor Verbs) [678 ms]
-  PASS OPT/FNCOND-ACCESSOR-01 objects §Active Properties (Accessor Verbs) [728 ms]
-  PASS OPT/ACCESSOR-GET objects §Active Properties (Accessor Verbs) [586 ms]
-  PASS OPT/ACCESSOR-CREATE objects §Active Properties (Accessor Verbs) [685 ms]
-  PASS OPT/ACCESSOR-FALLBACK objects §Active Properties (Accessor Verbs) [619 ms]
-  PASS OPT/ACCESSOR-LIST objects §Active Properties (Accessor Verbs) [604 ms]
-  PASS OPT/ACCESSOR-PATCH-FALLTHROUGH objects §Active Properties (Accessor Verbs) [659 ms]
-  PASS OPT/ACCESSOR-KIND objects §Active Properties (Accessor Verbs) [15 ms]
-  PASS OPT/WSCOPE-PATCH core §Invocation write scope [64 ms]
-  PASS OPT/WSCOPE-RUNS-AS-OWN core §Invocation write scope [652 ms]
-  PASS OPT/WSCOPE-RUNS-AS-OTHER core §Invocation write scope [665 ms]
-  PASS OPT/WSCOPE-RUNS-AS-OTHER-COMPOSED core §Invocation write scope [813 ms]
+  PASS OPT/PRES-VIEW-01 presentation §Discovery [648 ms]
+  PASS OPT/QINPUT-ACCESSOR-01 objects §Active Properties (Accessor Verbs) [243 ms]
+  PASS OPT/ACCESSOR-QUERY-01 objects §Active Properties (Accessor Verbs) [210 ms]
+  PASS OPT/FNCOND-ACCESSOR-01 objects §Active Properties (Accessor Verbs) [221 ms]
+  PASS OPT/ACCESSOR-GET objects §Active Properties (Accessor Verbs) [205 ms]
+  PASS OPT/ACCESSOR-CREATE objects §Active Properties (Accessor Verbs) [233 ms]
+  PASS OPT/ACCESSOR-FALLBACK objects §Active Properties (Accessor Verbs) [231 ms]
+  PASS OPT/ACCESSOR-LIST objects §Active Properties (Accessor Verbs) [202 ms]
+  PASS OPT/ACCESSOR-PATCH-FALLTHROUGH objects §Active Properties (Accessor Verbs) [228 ms]
+  PASS OPT/ACCESSOR-KIND objects §Active Properties (Accessor Verbs) [7 ms]
+  PASS OPT/WSCOPE-PATCH core §Invocation write scope [14 ms]
+  PASS OPT/WSCOPE-RUNS-AS-OWN core §Invocation write scope [213 ms]
+  PASS OPT/WSCOPE-RUNS-AS-OTHER core §Invocation write scope [216 ms]
+  PASS OPT/WSCOPE-RUNS-AS-OTHER-COMPOSED core §Invocation write scope [302 ms]
 
-12 passed, 0 failed, 0 warned, 0 skipped
+14 passed, 0 failed, 0 warned, 0 skipped

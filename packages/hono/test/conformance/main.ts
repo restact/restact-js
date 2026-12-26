@@ -32,6 +32,7 @@ import {
   type Parsed,
   parseOutput,
   resolveInputs,
+  SECRETS_PATH,
   type Server,
   startServer,
   WEBHOOK_SECRET_PATH,
@@ -191,7 +192,13 @@ const runPass = async (pass: Pass, inputs: Inputs): Promise<number> => {
         only: pass.only,
         requireFeatures: pass.requireFeatures,
         ...(pass.webhooks
-          ? { webhook: { secretPath: WEBHOOK_SECRET_PATH, owner: DEPLOYER_SUBJECT } }
+          ? {
+              webhook: {
+                secretPath: WEBHOOK_SECRET_PATH,
+                owner: DEPLOYER_SUBJECT,
+                secretsPath: SECRETS_PATH,
+              },
+            }
           : {}),
       }),
       stdio: ["ignore", "pipe", "pipe"],

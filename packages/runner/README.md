@@ -175,10 +175,10 @@ if (out.ok) {
 
 `vendor/wasm-runner/` holds restactd's pair unchanged: `wasm_compiler.wasm` (Wasmtime with Cranelift and Pulley),
 `wasm_runner.wasm` (Wasmtime's runtime and Pulley, no Cranelift), `wasm-runner.json` and `SHA256SUMS`. They come from
-restactd commit `fcb8f2505bcdfd38a812a3b7a890feb5afaf3450`, the
-[`nightly-20261120` release](https://github.com/restact/restactd/releases/tag/nightly-20261120), asset
-`restactd-runners-v0.0.0-nightly.20261120.tar.gz`. `vendor/wasm-runner.pin.json` records the commit, run, asset hash and
-evidence. The pin is the sha256 of `SHA256SUMS`, `410bba7986beeccc8c31ab33fb2ef6b3dc4934b2fd74359abf9ae44c1e77f870`,
+restactd commit `9060bd7904ddda0e6a4ae8ef7e69197a5e731b60`, the
+[`v0.1.0-rc.2` release](https://github.com/restact/restactd/releases/tag/v0.1.0-rc.2), asset
+`restactd-runners-v0.1.0-rc.2.tar.gz`. `vendor/wasm-runner.pin.json` records the commit, run, asset hash and
+evidence. The pin is the sha256 of `SHA256SUMS`, `7df9fa7a8ab3c9e6ce15f18300df84a8ebaf4aa919728af6a58bdd48c3176986`,
 which fixes both builds and the config at once; the build refuses to transpile files that do not match it, and a
 verb record's `artifactHashes` entry for this runner names it. See [ADR 0015](../../docs/decisions/0015-wasm-verbs.md).
 
@@ -201,7 +201,7 @@ refuses an in-process runner unless the host sets `trustedVerbs: true`
 MiB, to it; a value outside 64 KiB to 512 MiB, or not an integer, is `host-error`. `functions` lists each
 `<import>#<function>` the component declares, which the core checks at deploy (restactd's rule H15, in its [wasm-runner
 host
-contract](https://github.com/restact/restactd/blob/fcb8f2505bcdfd38a812a3b7a890feb5afaf3450/docs/reference/wasm-runner.md)).
+contract](https://github.com/restact/restactd/blob/9060bd7904ddda0e6a4ae8ef7e69197a5e731b60/docs/reference/wasm-runner.md)).
 
 A component is also capped by the core's `maxObjectBytes`, so the pool's 2 MiB applies only to a core configured above
 the 1 MiB default. Every compile and every run gets a fresh instance, and there is no `invokeSync` for wasm.
@@ -251,8 +251,7 @@ drops it once the frame is built, so a caller that keeps its own reference to a 
   `response` functions can be called in any frame; what a frame's embedder does with them is its own. In mode `0x03`
   the runner calls the script's `handle(input)` when it defines one and applies the `{status, headers, body}` it
   returns through `setStatus`, `setHeader` and, for the content type, `setContentType`; with no `handle` it calls
-  `invoke(input)`, as mode `0x01` does. A global `handle` that is not a function ends the call `invalid-input`
-  ([restactd#2468](https://github.com/restact/restactd/issues/2468)). A verb that returns a forged `invalid-verb-response` is reported as
+  `invoke(input)`, as mode `0x01` does, also when the global `handle` is not a function. A verb that returns a forged `invalid-verb-response` is reported as
   `invalid-input`. `heapBytes` lowers this call's QuickJS heap below the 24 MiB default, through the frame's heap-cap
   flag (restactd ADR-0171); a verb that outgrows it gets `memory-limit`. It must be an integer of at least 1 MiB, else
   the call resolves `host-error`; omitted, or at or above 24 MiB, the call gets the 24 MiB heap. `invokeSync` and the
@@ -323,11 +322,11 @@ when `minted` is `true`.
 
 `imports` is keyed by WIT interface: `compose`, `event`, `llm`, `identity`, `object`, `request`, `response`. Each maps
 the interface's function names (`identity.subject`, `object.get`, `event.publish`) to your functions (`request`:
-`method`, `header`; `response`: `setStatus`, `setHeader`, `setContentType`). To refuse, throw a plain `{ code, message
-}` object. Where the WIT function returns a result (`compose.invoke`, `event.publish`, `llm.complete`, `object.set`,
-`setAt`, `setAtIf`, `remove`, `removeAt`, `request.header`, `response.set*`) the verb receives it as an `err` it can
-catch; for the others (`request.method`, `identity.*`, `object.get` and the other `object` reads) it ends the
-invocation. Any other throw is `host-error` and ends the invocation, as do a deadline and a stack overflow: the verb's
+`method`, `header`, `query`, `queryAll`, `apiRoot`; `response`: `setStatus`, `setHeader`, `setContentType`). To refuse,
+throw a plain `{ code, message }` object. Where the WIT function returns a result (`compose.invoke`, `event.publish`,
+`llm.complete`, every `object` write, `request.header`, `query` and `queryAll`, `response.set*`) the verb receives it
+as an `err` it can catch; for the others (`request.method`, `request.apiRoot`, `identity.*`, `object.get` and the other
+`object` reads) it ends the invocation. Any other throw is `host-error` and ends the invocation, as do a deadline and a stack overflow: the verb's
 `catch` does not run. Functions you do not supply are refused with `unsupported-feature`, catchable on the same terms.
 On every driver, each interface object and each of its functions must be own data properties: an inherited function (a
 class's prototype method) or a getter is refused with `unsupported-feature`, like one you did not supply. Each
@@ -509,8 +508,8 @@ tick cap, which defaults to 4,000,000 and which the runner never raises; a call 
 must be an integer of at least 1 or the constructor throws a `RangeError`; a value above 4,000,000 is accepted and
 clamped by the runner. The package passes it through the runner's own WASI environment as the one variable
 `RESTACT_JS_MAX_TICKS` (restactd#899) and never forwards `process.env`; unset, the environment stays empty. `createPool`
-takes `maxTicks` too and hands it to every worker. The default cap run on `while (true) {}` took 243 to 407.5 s of wall time over several runs at `nightly-20261215`
-on an x86-64 Linux machine with Node 22.23.4 (December 2026); a tick count bounds interrupt polls, not time. See ADR 0003. Wasm verbs get no environment. A call's own
+takes `maxTicks` too and hands it to every worker. The default cap run on `while (true) {}` took 178 s of wall time on an AMD Ryzen 7 5800X
+with Node 22.23.4, and earlier runners took up to 407.5 s on another x86-64 machine; a tick count bounds interrupt polls, not time. See ADR 0003. Wasm verbs get no environment. A call's own
 `onLog` replaces that one for the call; the runner's is the
 fallback. On the pool the same holds for the pool's `onLog`, and entries are routed to the sink of the call that
 logged them, so concurrent calls never see each other's lines. Each `onLog` entry is
@@ -757,11 +756,11 @@ pure-JS loop ends `timeout` at the deadline: 301 to 304 ms for 300 ms, measured.
 interrupt too (restactd ADR-0182), so a looped sort, `JSON.parse`, `JSON.stringify` of many short values, `repeat`,
 `replace`, a backtracking `RegExp` or a long concatenation ends at the deadline as well. What the runner does not poll
 still runs past it: restactd's `examples/js-runner/quickjs/POLL-INVENTORY.md` lists those,
-a 100,000-deep prototype chain overran a 300 ms deadline by 3.2 s on an Apple Silicon machine at `nightly-20261123` and
-by 12 to 13 s on the x86-64 machine at `nightly-20261215`, measured (restactd#1676), and a looped
+a 100,000-deep prototype chain overran a 300 ms deadline by about 3 s on an AMD Ryzen 7 5800X, and by 12 to 13 s on another
+x86-64 machine with an earlier runner, measured (restactd#1676), and a looped
 `TypedArray.prototype.sort` is not charged by the tick cap (restactd#1675), so only the deadline ends it.
-`JSON.stringify` of a long string is charged ticks (restactd#2042): a loop of it ends `cpu-budget` (1.2 s at a
-`maxTicks` of 2000, measured at `nightly-20261215`). The pinned runner's poll inventory lists 27 builtin families,
+`JSON.stringify` of a long string is charged ticks (restactd#2042): a loop of it ends `cpu-budget` (0.75 s at a
+`maxTicks` of 2000, measured). The pinned runner's poll inventory lists 27 builtin families,
 `JSON.stringify` of a number or an object among them, that charge nothing per call. The worst gap between clock reads is
 177.1M instructions (`func_ctor`), about 10 ms on Node, measured at `nightly-20261123`; restactd#2134 tracks one CPU
 meter for them. On workerd `performance.now()` and `Date.now()` are frozen during
@@ -1067,12 +1066,11 @@ What refuses a wrong setup:
 
 ## Provenance
 
-The package ships restactd's `js_runner.wasm` from restactd commit `a2ce59766fd3eeebef4c643bc38d60e3ef442e75`
-([release run 49444982485](https://github.com/restact/restactd/actions/runs/49444982485)), sha256
-`f361008769be983cd65f1998db8bcd047415fba1fcdb81c273bfeac244485d62`. The bytes came from the
-[`nightly-20261215` release](https://github.com/restact/restactd/releases/tag/nightly-20261215), asset
-`restactd-runners-v0.0.0-nightly.20261215.tar.gz`; the lasting record is the
-[provenance comment on #2](https://github.com/restact/restact-js/issues/2#issuecomment-7760319693).
+The package ships restactd's `js_runner.wasm` from restactd commit `9060bd7904ddda0e6a4ae8ef7e69197a5e731b60`
+([release run 51872113225](https://github.com/restact/restactd/actions/runs/51872113225)), sha256
+`06e834111bd53e00b858bef51b92386cbdf18a05129bf09ac6cd10ee82b1ed73`. The bytes came from the
+[`v0.1.0-rc.2` release](https://github.com/restact/restactd/releases/tag/v0.1.0-rc.2), asset
+`restactd-runners-v0.1.0-rc.2.tar.gz`.
 `vendor/js_runner.json` records the pin. The build refuses to transpile bytes that do not match it, and the loader
 checks each core module's hash before compiling. See [ADR 0002](../../docs/decisions/0002-runner-provenance.md).
 

@@ -83,6 +83,12 @@ test("the JSPI map gives each shared core of the wasm runner the hash the sync m
   for (const [k, h] of Object.entries(sync)) assert.equal(jspi[k], h, k);
 });
 
+// The names in a glue as the WIT has them: jco writes a reserved word as _delete and a name two interfaces share as query$1.
+const glueNames = (glue: string) =>
+  [...glue.matchAll(/fnName = ["']([^"']+)["']/g)].map((m) =>
+    (m[1] as string).replace(/#_/, "#").replace(/\$\d+$/, ""),
+  );
+
 // The generator reads the import names out of the glue with a pattern. This compares what the pattern finds with
 // pluginFunctions, which the dispatch test pins to the typings, so a name jco writes in another form fails here.
 test("the names read from the sync glue are the plugin functions, for both runners", () => {
@@ -92,7 +98,7 @@ test("the names read from the sync glue are the plugin functions, for both runne
     [...all.filter((n) => !skip.includes(n)), "host#log"].sort();
   const named = (...p: string[]) => {
     const glue = readFileSync(join(out, ...p), "utf8");
-    const names = [...glue.matchAll(/fnName = ["']([^"']+)["']/g)].map((m) => m[1] as string);
+    const names = glueNames(glue);
     const plugin = names.filter((n) => n.startsWith("rest-act:plugin/"));
     return [
       ...new Set(plugin.map((n) => n.replace(/^rest-act:plugin\/([^@]+)@[^#]+/, "$1"))),
@@ -108,9 +114,7 @@ test("the JSPI build's async imports are exactly the plugin functions and fuel#c
   const out = pristineGen().gen;
   assert.ok(existsSync(join(out, DIR, `${DIR}.js`)), "no JSPI glue for the wasm runner");
   const sync = readFileSync(join(out, "wasm_runner", "wasm_runner.js"), "utf8");
-  const named = [
-    ...new Set([...sync.matchAll(/fnName = ["']([^"']+)["']/g)].map((m) => m[1] as string)),
-  ];
+  const named = [...new Set(glueNames(sync))];
   const plugin = named.filter((n) => n.startsWith("rest-act:plugin/"));
   // jco matches the WIT name (kebab-case); the glue's fnName is camelCase.
   const wit = (n: string) =>

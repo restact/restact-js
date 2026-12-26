@@ -20,7 +20,7 @@ message can quote data that the caller may not read. The draft puts both in one 
 `restact_failure`, requires it for a caller who may replace the code of the verb that failed, and forbids any part of
 either, anywhere in the answer, for everyone else.
 
-Every driver reports a failure as a code, a message and a `minted` flag. The pinned runners (nightly-20261215) report:
+Every driver reports a failure as a code, a message and a `minted` flag. The pinned runners report:
 
 | Failure                                         | `code`                  | `minted` | `message`                                                         |
 | ----------------------------------------------- | ----------------------- | -------- | ----------------------------------------------------------------- |

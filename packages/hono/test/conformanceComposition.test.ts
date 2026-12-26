@@ -30,6 +30,7 @@ const FIXTURES = [
   "counter.js",
   "demo.wasm",
   "http_probe.wasm",
+  "http_probe_query.wasm",
   "netizen.wasm",
   "obj_probe_wscope_sdk.wasm",
   "word_count.wasm",

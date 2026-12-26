@@ -1,5 +1,5 @@
 // ADR 0025 "The read tier": a host that binds object reads and cannot give the full interface (a read-only store, a
-// writable store without children, a sync store beside an async VerbStore in process) hands the guest all seventeen
+// writable store without children, a sync store beside an async VerbStore in process) hands the guest all twenty-one
 // functions of the object interface. Reads answer as on a full host; every write is `forbidden`; shape, bytes and query
 // look at nothing. A stub runner over a real core, as object.helpers.ts sets up; the shipped runners are in
 // grantsParity.test.ts.
@@ -8,7 +8,7 @@ import { describe, it, mock } from "node:test";
 import type { ObjectStore, VerbStore } from "../src/index.ts";
 import { calls, IN_PROCESS } from "./compose.helpers.ts";
 import { deploy, discovery, entryFor, member } from "./deploy.helpers.ts";
-import { noScan, SEVENTEEN } from "./grants.helpers.ts";
+import { noScan, TWENTY_ONE } from "./grants.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { put, putFn, putPublic, putRaw, verbProblem } from "./invoke.helpers.ts";
 import {
@@ -88,6 +88,10 @@ const WRITES: [string, (o: Obj) => unknown][] = [
   ["removeAt", (o) => o.removeAt?.("a/b", "n")],
   ["setBytes", (o) => o.setBytes?.("text/plain", new Uint8Array([1]))],
   ["setBytesAt", (o) => o.setBytesAt?.("a/b", "text/plain", new Uint8Array([1]))],
+  ["removeBytes", (o) => o.removeBytes?.()],
+  ["removeBytesAt", (o) => o.removeBytesAt?.("a/b")],
+  ["delete", (o) => o.delete?.()],
+  ["deleteAt", (o) => o.deleteAt?.("a/b")],
 ];
 
 // A store with write methods and no atomic conditional writes is served read-only (the core says so once), so its
@@ -100,7 +104,7 @@ describe("a store with write methods and atomicConditional false gets the read t
   ] as const) {
     it(
       name +
-        ": advertises the read tokens only, hands seventeen functions and refuses every write forbidden",
+        ": advertises the read tokens only, hands twenty-one functions and refuses every write forbidden",
       async () => {
         const warn = mock.method(console, "warn", () => {});
         try {
@@ -132,7 +136,7 @@ describe("a store with write methods and atomicConditional false gets the read t
             Object.fromEntries(WRITES.map(([fn]) => [fn, "forbidden"])),
           );
           assert.deepEqual((res.out as { read: unknown }).read, json("1"), "the read binds");
-          assert.deepEqual(Object.keys(r.imports()[0] ?? {}).sort(), SEVENTEEN);
+          assert.deepEqual(Object.keys(r.imports()[0] ?? {}).sort(), TWENTY_ONE);
           assert.ok(!r.spy.calls.includes("putObject"), "nothing was written");
         } finally {
           warn.mock.restore();
@@ -153,12 +157,12 @@ describe("what a read-tier host advertises and hands (ADR 0025 section 2, 3)", (
       }
     });
 
-    it(`${h.name}: hands all seventeen functions, so no call reaches the runner's stand-in`, async () => {
+    it(`${h.name}: hands all twenty-one functions, so no call reaches the runner's stand-in`, async () => {
       const r = rigFor(h);
       r.use(() => "ok");
       await put(r, "a/b:v");
       assert.equal((await run(r, "a/b:v")).out, "ok");
-      assert.deepEqual(Object.keys(r.imports()[0] ?? {}).sort(), SEVENTEEN);
+      assert.deepEqual(Object.keys(r.imports()[0] ?? {}).sort(), TWENTY_ONE);
     });
 
     it(`${h.name}: lists the object interface, and requires=object-data-read deploys and runs while requires=object-data-access is 501`, async () => {

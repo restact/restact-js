@@ -186,12 +186,13 @@ The three passes use restactd’s `restact-conformance`. Each link shows the rec
 output for the pinned version.
 
 1. [Core](test/conformance/pinned-run.txt) runs `--profile core`.
-2. [HTTP verbs, MCP and webhooks](test/conformance/pinned-run-http-verbs.txt) enables
-   `httpVerbs` and `webhooks` and runs the full profile filtered to `OPT/HTTPV-`,
-   `OPT/WEBHOOK-` and `OBJ/READ-TIER-GET`.
+2. [HTTP verbs, MCP, webhooks and secrets](test/conformance/pinned-run-http-verbs.txt) enables
+   `httpVerbs`, `webhooks` and a secrets mount and runs the full profile filtered to `OPT/HTTPV-`,
+   `OPT/PRES-`, `OPT/SECRETS-`, `OPT/WEBHOOK-`, `OPT/FAILDETAIL-TRAP` and `OBJ/READ-TIER-GET`.
 3. [Accessors](test/conformance/pinned-run-accessors.txt) enables
    `accessors: { implicitBinding: "allow" }` and filters the full profile to
-   `OPT/ACCESSOR-`, `OPT/QINPUT-ACCESSOR-01` and `OPT/FNCOND-ACCESSOR-01`.
+   `OPT/ACCESSOR-`, `OPT/QINPUT-ACCESSOR-01`, `OPT/FNCOND-ACCESSOR-01`, `OPT/WSCOPE-PATCH`,
+   `OPT/WSCOPE-RUNS-AS-` and `OPT/PRES-VIEW-01`.
    See [the active properties decision](../../docs/decisions/0039-active-properties.md).
 
 The command exits 0 only when all three runs match [the expected results](test/conformance/expected.ts).
@@ -215,21 +216,21 @@ RESTACT_CONFORMANCE_FIXTURES=/abs/dir/share/restact-conformance/fixtures \
 pnpm conformance
 ```
 
-Local mode, on any OS, runs a restactd checkout's debug binary built at `efeb6a871acc9c0c8c0b7218d3e29370553ae6bf`, the
+Local mode, on any OS, runs a restactd checkout's debug binary built at `9060bd7904ddda0e6a4ae8ef7e69197a5e731b60`, the
 commit the pinned release was built from (a pin bump moves it with the tag), against the real fixtures of the same
 asset. Download the asset, check its sha256 against `RESTACT_CONFORMANCE_SHA256` and extract it; the binary inside is
 Linux x86_64 and only its fixtures are used:
 
 ```sh
-RESTACT_CONFORMANCE_TAG=v0.1.0-rc.1
-RESTACT_CONFORMANCE_ASSET=restact-conformance-v0.1.0-rc.1-x86_64-unknown-linux-gnu.tar.gz
-RESTACT_CONFORMANCE_SHA256=04aa30f3a2a6b0e650c7519b434d0440c3d92fad5daf850221f54d6bf16cc522
+RESTACT_CONFORMANCE_TAG=v0.1.0-rc.2
+RESTACT_CONFORMANCE_ASSET=restact-conformance-v0.1.0-rc.2-x86_64-unknown-linux-gnu.tar.gz
+RESTACT_CONFORMANCE_SHA256=c82aac06f0109b89254b1001b8dae8da514de8cbb92c06f4e63682ae9a887a9d
 fx="$(mktemp -d)" && (cd "$fx" \
   && gh release download "$RESTACT_CONFORMANCE_TAG" -R restact/restactd -p "$RESTACT_CONFORMANCE_ASSET" \
   && echo "$RESTACT_CONFORMANCE_SHA256  $RESTACT_CONFORMANCE_ASSET" | shasum -a 256 -c - \
   && mkdir asset \
   && tar -xzf "$RESTACT_CONFORMANCE_ASSET" -C asset --strip-components=1)
-(cd /abs/path/to/restactd && git checkout efeb6a871acc9c0c8c0b7218d3e29370553ae6bf \
+(cd /abs/path/to/restactd && git checkout 9060bd7904ddda0e6a4ae8ef7e69197a5e731b60 \
   && cargo build --locked -p restact-conformance)
 # From the repository root:
 RESTACTD_DIR=/abs/path/to/restactd \

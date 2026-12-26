@@ -167,7 +167,7 @@ export const expectQuery = (tier: Tier, scan: boolean) => tier !== "none" && sca
 // What a features list holds of the one token (the five object tokens are in TOKENS).
 export const queryTokens = (f: string[]) => f.filter((t) => t === "verb-object-query");
 
-// ADR 0013, 0014 and 0031: the twelve functions of the full tier, and the seventeen of the interface (O l.693-754).
+// ADR 0013, 0014 and 0031: the twelve functions of the full tier, and the twenty-one of the interface (O l.693-754).
 export const TWELVE = [
   "get",
   "getAt",
@@ -182,23 +182,27 @@ export const TWELVE = [
   "getBytes",
   "getBytesAt",
 ].sort();
-export const SEVENTEEN = [
+export const TWENTY_ONE = [
   ...TWELVE,
+  "delete",
+  "deleteAt",
   "query",
+  "removeBytes",
+  "removeBytesAt",
   "setBytes",
   "setBytesAt",
   "setSubject",
   "setSubjectAt",
 ].sort();
 // The functions a binding supplies (ADR 0031 section 7): under full, `query` joins the twelve where the store has
-// `scan`; under read all seventeen are supplied either way (query answers an empty page without `scan`).
+// `scan`; under read all twenty-one are supplied either way (query answers an empty page without `scan`).
 export const bindingFunctions = (tier: Tier, scan: boolean): string[] =>
   tier === "full"
     ? scan
       ? [...TWELVE, "query"].sort()
       : TWELVE
     : tier === "read"
-      ? SEVENTEEN
+      ? TWENTY_ONE
       : [];
 
 // What the core hands the runner: interface name ("object", "compose", ...) to its supplied function names, sorted.

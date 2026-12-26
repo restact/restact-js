@@ -396,8 +396,8 @@ reserved name are described in the [core README](../../packages/core/README.md#s
   path, so it learns that the name is taken without a write. Without the parameter it learns the same by creating the
   object. The core draft's order requires both answers.
   Amended 2026-12-23: the residual about the query parameter is gone. That caller gets the same `400` at both paths.
-- Consequences. The conformance binary pinned at restactd v0.1.0-rc.1 seeds its webhook key with a `PUT` of `value`,
-  so five webhook checks are expected skips ([ADR 0008](0008-conformance-ci.md), amendment line of 2026-12-22).
+- Consequences. The conformance run seeds its webhook keys through `seal` from restactd v0.1.0-rc.2 on, and its
+  `OPT/SECRETS-` checks run against the mount ([ADR 0008](0008-conformance-ci.md), amendment line of 2026-12-26).
 - Open questions 1 to 3 are answered by the draft.
 
 Alternatives considered:

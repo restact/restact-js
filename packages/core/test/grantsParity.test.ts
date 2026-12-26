@@ -280,6 +280,10 @@ const OBJECT_FNS: { fn: string; call: string; working: (v: unknown) => boolean }
     call: "obj.shapeAt('/p')",
     working: (v) => ((v as { properties?: string[] })?.properties ?? []).includes("k"),
   },
+  { fn: "delete", call: "obj.delete()", working: () => true },
+  { fn: "deleteAt", call: "obj.deleteAt('/p')", working: () => true },
+  { fn: "removeBytes", call: "obj.removeBytes()", working: () => true },
+  { fn: "removeBytesAt", call: "obj.removeBytesAt('/p')", working: () => true },
   { fn: "getBytes", call: "obj.getBytes('k')", working: (v) => v === "<none>" },
   { fn: "getBytesAt", call: "obj.getBytesAt('/p', 'k')", working: (v) => v === "<none>" },
   // A page with a row in it; a page with none is the withheld and the no-scan answer (ADR 0031 section 7).

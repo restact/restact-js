@@ -17,6 +17,8 @@ export const pluginFunctions = {
   ],
   llm: ["complete"],
   object: [
+    "delete",
+    "deleteAt",
     "get",
     "getAt",
     "getBytes",
@@ -25,6 +27,8 @@ export const pluginFunctions = {
     "query",
     "remove",
     "removeAt",
+    "removeBytes",
+    "removeBytesAt",
     "set",
     "setAt",
     "setAtIf",
@@ -35,6 +39,6 @@ export const pluginFunctions = {
     "shape",
     "shapeAt",
   ],
-  request: ["header", "method"],
+  request: ["apiRoot", "header", "method", "query", "queryAll"],
   response: ["setContentType", "setHeader", "setStatus"],
 } as const;

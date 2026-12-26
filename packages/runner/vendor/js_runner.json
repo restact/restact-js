@@ -1,11 +1,11 @@
 {
   "repo": "restact/restactd",
-  "commit": "a2ce59766fd3eeebef4c643bc38d60e3ef442e75",
-  "workflowRun": "https://github.com/restact/restactd/actions/runs/49444982485",
-  "release": "nightly-20261215",
-  "asset": "restactd-runners-v0.0.0-nightly.20261215.tar.gz",
+  "commit": "9060bd7904ddda0e6a4ae8ef7e69197a5e731b60",
+  "workflowRun": "https://github.com/restact/restactd/actions/runs/51872113225",
+  "release": "v0.1.0-rc.2",
+  "asset": "restactd-runners-v0.1.0-rc.2.tar.gz",
   "file": "js_runner.wasm",
-  "sha256": "f361008769be983cd65f1998db8bcd047415fba1fcdb81c273bfeac244485d62",
-  "retrieved": "2026-12-16",
-  "evidence": "https://github.com/restact/restact-js/issues/2#issuecomment-7760319693"
+  "sha256": "06e834111bd53e00b858bef51b92386cbdf18a05129bf09ac6cd10ee82b1ed73",
+  "retrieved": "2026-12-26",
+  "evidence": "https://github.com/restact/restactd/releases/tag/v0.1.0-rc.2"
 }

@@ -28,6 +28,9 @@ capped on a host with more than 1 GiB of memory; see Amendment, 2026-12-22 (#820
 Amended 2026-12-24 for [#334](https://github.com/restact/restact-js/issues/334) (Nathan Byrd): the JSPI builds run the
 synchronous builds' core modules, which the package holds once; see Amendment, 2026-12-24 (#334).
 
+Amended 2026-12-26 for [#261](https://github.com/restact/restact-js/issues/261): the runner re-pin to `v0.1.0-rc.2`; see
+Amendment, 2026-12-26 (#261).
+
 ## Context
 
 The draft requires a wall-clock, a compute and a memory limit per invocation (§limits), one shared budget per
@@ -79,8 +82,8 @@ returns a result included. Before, such an import handed the verb an `err` it co
 recorded the failure. An embedder throw that is not a `{code, message}` refusal, a deadline and a stack overflow end
 the call through the runner's `HostAbort`, and the recorded failure decides the outcome. A `{code, message}` refusal
 and `unsupported-feature` reach the verb as a catchable `err` only where the WIT function returns a result
-(`compose.invoke`, `event.publish`, `llm.complete`, `object.set`, `setAt`, `setAtIf`, `remove`, `removeAt`,
-`request.header`, `response.set*`); for the others (`request.method`, `identity.*`, `object.get` and the other
+(`compose.invoke`, `event.publish`, `llm.complete`, every `object` write, `request.header`, `query` and `queryAll`,
+`response.set*`); for the others (`request.method`, `request.apiRoot`, `identity.*`, `object.get` and the other
 `object` reads) they end the invocation.
 
 A trailing partial stderr line is emitted when `createRunner` calls `end()` on the WASI stubs after the invocation,
@@ -422,8 +425,7 @@ The js runner moved to restactd `nightly-20261215` ([ADR 0002](0002-runner-prove
   ms over 20 runs: cold single invoke 120.2 and 132.6, cold depth-8 chain 1059 and 1078, warm depth-8 chain 801 and 814,
   warm single invoke 6.2 and 7.0, in-process first invoke 27.3 and 31.5; none differs from the previous pin beyond noise.
 
-restact-js#261 re-pins again at the first durable release and repeats the
-evidence and the measurements.
+Amendment, 2026-12-26 (#261), below, has the same measurements at the release pin.
 
 ## Amendment, 2026-12-22 (#796)
 
@@ -513,3 +515,26 @@ the synchronous build does not have.
 
 Lost: keeping both names in the integrity maps, with the loader reading one file for two entries. A host's map would then
 need two keys for one module, and a `bytes` source would be asked for a file the package does not hold.
+
+## Amendment, 2026-12-26 (#261)
+
+The js runner moved to restactd `v0.1.0-rc.2` ([ADR 0002](0002-runner-provenance.md)). No bound changed. A 25 MiB retainer
+still ends `memory-limit` with 20 MiB allowed, a runaway recursion ends `memory-limit` on Node, Deno, Bun and workerd, and the
+native builtins still end at the tick cap and at the deadline.
+
+- Measured 2026-12-26 on an AMD Ryzen 7 5800X (x86-64 Linux, Node 22.23.4), the earlier pin and this one one after the
+  other. `gen/js_runner.core.wasm` is 1,442,353 bytes (1,080,101 before); the linear memory is unchanged (minimum 19 pages,
+  maximum 2560).
+- Median and p95 in ms over 20 runs, the earlier pin first: pool cold single invoke 86.9 and 103.7, then 91.8 and 103.6;
+  pool warm single invoke 1.3 and 2.5, then 1.4 and 2.0; pool warm depth-8 chain 17.4 and 25.1, then 18.3 and 23.1;
+  in-process first invoke 5.2 and 9.3, then 6.9 and 9.6.
+- One instantiation, two runs each: a median of 0.31 and 0.35 ms before, 0.43 and 0.47 ms now, with no steady growth of
+  resident memory over 1,000 calls.
+- The default 4,000,000-tick cap on `while (true) {}` took 178 s at a load average of 4 to 7.
+- At a 300 ms deadline a 100,000-deep prototype chain ran 3.2 to 3.5 s on both pins. At a `maxTicks` of 2000 a loop of
+  `JSON.stringify` of a long string ended `cpu-budget` in 0.75 s on both, a loop of `Math.abs` in under 0.6 s, and a
+  looped `TypedArray.prototype.sort` ended only at its 30 s deadline.
+
+The component's glue now sets up jco's task classes at each instantiation, with accessor descriptors that inherit from
+`Object.prototype`. While a host has a `value` on `Object.prototype`, no instance can be built: a call that needs a new one,
+as every `invokeSync` does, answers `unavailable` and no verb code runs.

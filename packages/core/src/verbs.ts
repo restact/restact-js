@@ -1260,7 +1260,7 @@ const IMPLEMENTED = new Map<string, ReadonlySet<string>>([
   ],
 ]);
 const SUBJECT_SETTERS = new Set(["set-subject", "set-subject-at"]);
-// The fourteen functions of `object` outside the read tier (path, get, get-at), in WIT order (ADR 0025 section 6).
+// The eighteen functions of `object` outside the read tier (path, get, get-at), in WIT order (ADR 0025 section 6).
 const OUTSIDE_TIER = [
   "set",
   "set-at",
@@ -1269,12 +1269,16 @@ const OUTSIDE_TIER = [
   "set-subject-at",
   "remove",
   "remove-at",
+  "delete",
+  "delete-at",
   "shape",
   "shape-at",
   "get-bytes",
   "get-bytes-at",
   "set-bytes",
   "set-bytes-at",
+  "remove-bytes",
+  "remove-bytes-at",
   "query",
 ];
 // Where the host answers `query`, it is implemented and inside the tier (ADR 0031 section 7).

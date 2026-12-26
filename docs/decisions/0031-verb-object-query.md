@@ -94,8 +94,7 @@ A verb, an object value and a request are untrusted. Host code, the stores among
 - `object-binary`, `object-binary-write` and `binary-values` stay unadvertised.
 - A component that imports `get-bytes` or `get-bytes-at` is still refused `403` `disallowed-import` at upload. l.1229
   lets a server accept it and does not require it; refusing keeps a component's imports equal to what the features
-  list promises. `setBytes` and `setBytesAt` do not change: `forbidden` under `read`, unsupplied under `full` (the
-  pinned runner does not import them).
+  list promises. `setBytes` and `setBytesAt` do not change: `forbidden` under `read`, unsupplied under `full`.
 
 ### 2. The store scan seam
 

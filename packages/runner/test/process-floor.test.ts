@@ -650,6 +650,7 @@ async function proven(o: {
   uidMap?: (pid: number) => readonly IdRange[] | undefined;
   // The answer to the first read of a start time, given the real one; every later read is the real one.
   firstStartTime?: (real: bigint) => bigint | undefined;
+  nsLink?: (pid: number) => void;
 }): Promise<Proven> {
   const { prove, readHostState } = await loadProof();
   const out: Proven = {
@@ -687,6 +688,7 @@ async function proven(o: {
     };
   }
   if (o.host !== undefined) io["readFloorHost"] = () => o.host?.(out.hostReads++);
+  if (o.nsLink !== undefined) io["nsLink"] = o.nsLink;
   if (o.uidMap !== undefined) {
     io["uidMap"] = (pid: number) => {
       out.uidMapPids.push(pid);
@@ -919,14 +921,316 @@ test(
 );
 
 // A grower is judged only after the control has grown past the memory limit, which no test here may do. So this check
-// is coupled to the source, as 6a.R27 is: identify judges every canary it finds, with no condition on which one it is.
+// is coupled to the source, as 6a.R27 is: identify judges every canary it finds, with no condition on which one it is,
+// and by the one function that Task 5 calls for each child.
 test("6d.F15 pure: every canary that is identified is judged by the floor, not only the control", () => {
   const source = readFileSync(new URL("../src/node/process/proof.ts", import.meta.url), "utf8");
-  assert.match(source, /\n {6}if \(i\.reach === "floor"\) check\(floorOf\(l, f\)\);\n/);
-  const body = /\n {2}const floorOf = [\s\S]*?\n {2}};\n/.exec(source)?.[0] ?? "";
-  assert.match(body, /return judgeFloor\(privilegesOf\(status, uidMap\), floorHost\(\)\.own\);/);
-  // The role is only named in the refusal for a canary that left, and nothing returns early with a pass.
-  assert.deepEqual(body.match(/l\.plan[\w.]*|control|return undefined/g), ["l.plan.role"]);
+  assert.match(
+    source,
+    /\n {6}if \(i\.reach === "floor"\) check\(judgeFloorChild\(f, l\.plan\.role, io\)\);\n/,
+  );
+  // No second copy of the judgement stays in the proof.
+  assert.doesNotMatch(source, /judgeFloor\(/);
+});
+
+// ---- 6d.F16 to F23: the kernel's own answer -------------------------------------------------------------------------
+
+// The seam of the one function that reads a child and judges it. Each member left out is the real one.
+type ChildIo = {
+  status(pid: number): Status | undefined;
+  uidMap(pid: number): readonly IdRange[] | undefined;
+  nsLink(pid: number): void;
+  startTime(pid: number): bigint | undefined;
+  readFloorHost(): FloorHost | Refusal;
+};
+type JudgeChild = (
+  f: { pid: number; startTime: bigint },
+  role: string,
+  io?: Partial<ChildIo>,
+) => Refusal | undefined;
+
+async function childJudge(): Promise<JudgeChild> {
+  const { judgeFloorChild } = (await loadOperator()) as unknown as { judgeFloorChild: JudgeChild };
+  assert.equal(typeof judgeFloorChild, "function", "operator.ts exports judgeFloorChild");
+  return judgeFloorChild;
+}
+
+const CHILD = { pid: 4242, startTime: 77n };
+const NS_MNT = "/proc/4242/ns/mnt";
+const HOST_UID = [1000, 1000, 1000, 1000] as const;
+
+const errno = (code: string) => (): never => {
+  throw Object.assign(new Error(code), { code });
+};
+
+async function judged(
+  o: {
+    nsLink?: () => void;
+    startTime?: () => bigint | undefined;
+    status?: Partial<Status>;
+    host?: Partial<Privileges>;
+  } = {},
+): Promise<{ refusal: Refusal | undefined; reads: string[] }> {
+  const real = parseStatus(readFileSync("/proc/self/status", "utf8")) as Status;
+  const reads: string[] = [];
+  const note = <T>(what: string, pid: number, value: () => T): T => {
+    reads.push(what + " " + String(pid));
+    return value();
+  };
+  const refusal = (await childJudge())(CHILD, "control", {
+    status: (pid) =>
+      note("status", pid, () => ({
+        ...real,
+        uid: HOST_UID as unknown as Status["uid"],
+        capPrm: 0n,
+        noNewPrivs: 0 as const,
+        ...o.status,
+      })),
+    uidMap: (pid) => note("uid_map", pid, () => FULL),
+    nsLink: (pid) => note("ns/mnt", pid, o.nsLink ?? (() => {})),
+    startTime: (pid) => note("start time", pid, o.startTime ?? (() => CHILD.startTime)),
+    readFloorHost: () => ({ own: of(o.host), skips: [] }),
+  });
+  return { refusal, reads };
+}
+
+const unreadableLink = (r: Refusal | undefined, code: string, what: string): void => {
+  const v = r?.values as Record<string, unknown> | undefined;
+  assert.deepEqual(
+    [r?.code, v?.["path"], v?.["errno"]],
+    ["host-file-unreadable", NS_MNT, code],
+    what + ": " + show(r),
+  );
+};
+const lost = (r: Refusal | undefined, what: string): void =>
+  assert.deepEqual(said(r), LOST[0], what + ": " + show(r));
+
+test("6d.F16 pure: a link the host may read passes, and the start time is read last", async () => {
+  const p = await judged();
+  assert.equal(p.refusal, undefined, show(p.refusal));
+  assert.deepEqual(p.reads.slice(0, -1).toSorted(), ["ns/mnt 4242", "status 4242", "uid_map 4242"]);
+  assert.equal(p.reads.at(-1), "start time 4242", show(p.reads));
+});
+
+test("6d.F17 pure: a link the kernel refuses the host, by EACCES or EPERM, is launcher-floor", async () => {
+  for (const code of ["EACCES", "EPERM"]) {
+    const p = await judged({ nsLink: errno(code) });
+    assert.ok(p.reads.includes("ns/mnt 4242"), "the link was read");
+    assert.deepEqual(said(p.refusal), floorRefusal("host-read", code, "allowed"), show(p.refusal));
+  }
+});
+
+test("6d.F18 pure: ENOENT or ESRCH with the child gone is proof-canary-lost", async () => {
+  for (const code of ["ENOENT", "ESRCH"]) {
+    for (const [what, startTime] of [
+      ["no start time", () => undefined],
+      ["the stat is gone", errno("ENOENT")],
+    ] as const) {
+      lost((await judged({ nsLink: errno(code), startTime })).refusal, code + ", " + what);
+    }
+  }
+});
+
+test("6d.F19 pure: any other failure of the link's read, ENOENT for a child still there included, is host-file-unreadable", async () => {
+  for (const code of ["ENOENT", "ESRCH", "EIO"]) {
+    unreadableLink((await judged({ nsLink: errno(code) })).refusal, code, code);
+  }
+});
+
+test("6d.F20 pure: a changed start time is proof-canary-lost, whether the link was read or refused", async () => {
+  const startTime = () => CHILD.startTime + 1n;
+  lost((await judged({ startTime })).refusal, "the link was read");
+  // Another process has the pid: its refusal to the host says nothing about the child.
+  lost((await judged({ startTime, nsLink: errno("EACCES") })).refusal, "the link was refused");
+});
+
+test("6d.F21 pure: the three rules are judged first, and their Cause wins when both refuse", async () => {
+  const nsLink = errno("EACCES");
+  for (const [o, want] of [
+    [
+      { status: { uid: [0, 0, 0, 0] as unknown as Status["uid"] } },
+      floorRefusal("uid", "0,0,0,0", "1000,1000,1000,1000"),
+    ],
+    [{ host: { noNewPrivs: 1 as const } }, floorRefusal("no-new-privs", "0", "1")],
+    [{ status: { capPrm: BIT } }, floorRefusal("cap-prm", "0000000000000400", "0000000000000000")],
+  ] as const) {
+    assert.deepEqual(said((await judged({ ...o, nsLink })).refusal), want);
+  }
+});
+
+test(
+  "6d.F22 B2, no child: the real read is of the child's ns/mnt link, and its errno is the answer",
+  UNGATED,
+  async () => {
+    const judge = await childJudge();
+    const stat = readFileSync("/proc/self/stat", "utf8");
+    const self = { pid: process.pid, startTime: parseStat(stat)?.startTime as bigint };
+    const link = "/proc/" + String(process.pid) + "/ns/mnt";
+    const real = fs.readlinkSync;
+    let deny = false;
+    let read = 0;
+    fs.readlinkSync = ((path: fs.PathLike, o?: fs.EncodingOption) => {
+      if (path !== link) return real(path, o);
+      read++;
+      return deny ? errno("EACCES")() : real(path, o);
+    }) as typeof fs.readlinkSync;
+    syncBuiltinESMExports();
+    try {
+      assert.equal(judge(self, "control"), undefined);
+      assert.equal(read, 1, "the link's read was intercepted");
+      deny = true;
+      assert.deepEqual(
+        said(judge(self, "control")),
+        floorRefusal("host-read", "EACCES", "allowed"),
+      );
+      assert.equal(read, 2);
+    } finally {
+      fs.readlinkSync = real;
+      syncBuiltinESMExports();
+    }
+  },
+);
+
+test(
+  "6d.F23 B2, 1 child: the proof judges the canary's link, before step 4's reads",
+  UNGATED,
+  async () => {
+    const pids: number[] = [];
+    const p = await proven({
+      nsLink: (pid) => {
+        pids.push(pid);
+        errno("EACCES")();
+      },
+    });
+    assert.deepEqual(pids, [p.pid], "the canary's link was read");
+    assert.deepEqual(
+      p.refusals.map(said),
+      [floorRefusal("host-read", "EACCES", "allowed")],
+      show(p.refusals),
+    );
+    assert.equal(p.stateReads, 0, "refused at the floor");
+  },
+);
+
+// ---- 6d.F24: a real kernel ------------------------------------------------------------------------------------------
+
+const UNSHARE = "/usr/bin/unshare";
+const NO_USERNS: false | string =
+  LINUX ||
+  (cp.spawnSync(UNSHARE, ["-U", "/usr/bin/true"], { timeout: 10_000 }).status === 0
+    ? false
+    : "`unshare -U true` fails on this host");
+
+// The host of 6d.F24, in a user namespace below the one of the shell whose pid it is given. It starts two idle
+// children, one in its own namespace and one in a namespace below, judges all three and ends its own two.
+const NESTED_HOST = `
+import { spawn } from "node:child_process";
+import { readFileSync, readlinkSync } from "node:fs";
+const [operator, floor, procfs, above] = process.argv.slice(2);
+const { judgeFloorChild, readFloorHost } = await import(operator);
+const { judgeFloor, privilegesOf } = await import(floor);
+const { parseIdMap, parseStat, parseStatus } = await import(procfs);
+const read = (pid, f) => readFileSync("/proc/" + pid + "/" + f, "utf8");
+const userNs = (pid) => readlinkSync("/proc/" + pid + "/ns/user");
+const privileges = (pid) => privilegesOf(parseStatus(read(pid, "status")), parseIdMap(read(pid, "uid_map")));
+const judge = (pid) =>
+  judgeFloorChild({ pid: Number(pid), startTime: parseStat(read(pid, "stat")).startTime }, "control") ?? null;
+const started = [];
+const idle = (file, args) => {
+  const c = spawn(file, args, { stdio: "ignore" });
+  c.on("error", () => {});
+  started.push(c);
+  return c;
+};
+try {
+  const own = idle("/usr/bin/sleep", ["30"]);
+  const below = idle("/usr/bin/unshare", ["-U", "--map-current-user", "/usr/bin/sleep", "30"]);
+  for (let n = 0; read(below.pid, "comm") !== "sleep\\n" || read(own.pid, "comm") !== "sleep\\n"; n++) {
+    if (n === 500) throw new Error("the idle children did not start");
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  const host = readFloorHost().own;
+  let aboveNs = "denied";
+  try {
+    aboveNs = userNs(above);
+  } catch {}
+  process.stdout.write(
+    JSON.stringify(
+      {
+        host,
+        above: privileges(above),
+        threeRules: judgeFloor(privileges(above), host) ?? null,
+        ns: { host: userNs("self"), own: userNs(own.pid), below: userNs(below.pid), above: aboveNs },
+        judged: { above: judge(above), own: judge(own.pid), below: judge(below.pid) },
+      },
+      (k, v) => (typeof v === "bigint" ? String(v) : v),
+    ),
+  );
+} finally {
+  for (const c of started) {
+    if (c.exitCode === null && c.signalCode === null && c.kill("SIGKILL")) {
+      await new Promise((r) => c.once("exit", r));
+    }
+  }
+}
+`;
+
+test("6d.F24 B2, 4 processes: a host in a nested user namespace refuses a child from the one above, and accepts its own and one below", {
+  skip: NO_USERNS,
+  timeout: 30_000,
+}, async () => {
+  const script = join(scratch, "nested-host.mjs");
+  writeFileSync(script, NESTED_HOST);
+  const module = (path: string): string => new URL("../src/" + path, import.meta.url).href;
+  // The outer shell stays, as the process above; its `exit` keeps it from exec'ing the host in its own place.
+  const run = cp.spawn(
+    UNSHARE,
+    [
+      ...["-U", "--map-current-user", "/bin/sh", "-c"],
+      `${UNSHARE} -U --map-current-user "$@" "$$"; exit $?`,
+      "restact-nested",
+      process.execPath,
+      script,
+      module("node/process/operator.ts"),
+      module("process/floor.ts"),
+      module("process/procfs.ts"),
+    ],
+    { stdio: ["ignore", "pipe", "pipe"], detached: true },
+  );
+  let out = "";
+  let err = "";
+  run.stdout.on("data", (b) => {
+    out += String(b);
+  });
+  run.stderr.on("data", (b) => {
+    err += String(b);
+  });
+  let done = false;
+  try {
+    const code = await new Promise((resolve, reject) => {
+      run.on("error", reject);
+      run.on("close", resolve);
+      setTimeout(() => reject(new Error("the nested host did not end: " + err)), 20_000).unref();
+    });
+    done = true;
+    assert.equal(code, 0, err);
+  } finally {
+    // The group is this test's own.
+    if (!done && run.pid !== undefined) process.kill(-run.pid, "SIGKILL");
+  }
+  const got = JSON.parse(out);
+  // What makes the row mean something: nothing but the namespace tells the child above from the host.
+  assert.deepEqual(got.above, got.host, "equal uids, bits and map");
+  assert.equal(got.threeRules, null, "the three rules pass");
+  assert.equal(got.ns.above, "denied");
+  assert.equal(got.ns.own, got.ns.host);
+  assert.notEqual(got.ns.below, got.ns.host);
+  assert.deepEqual(
+    said(got.judged.above ?? undefined),
+    floorRefusal("host-read", "EACCES", "allowed"),
+  );
+  assert.equal(got.judged.own, null, show(got.judged.own));
+  assert.equal(got.judged.below, null, show(got.judged.below));
 });
 
 test(

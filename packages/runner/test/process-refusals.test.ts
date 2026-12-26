@@ -1890,6 +1890,7 @@ describe("6d.S golden: launcher-floor names what the launcher gives beyond the h
       "cap-prm",
       "core-pattern",
       "dev-null-owner",
+      "host-read",
       "no-new-privs",
       "uid",
     ]);

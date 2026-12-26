@@ -49,7 +49,7 @@ const PHRASES: Partial<Record<RefusalCode, [object, string][]>> = {
     [{ reason: "permission" }, "let the host's uid read that file"],
     [{ reason: "no-cgroup2-mount" }, "cgroup v1 alone is not supported"],
     [
-      { reason: "permission", path: "/proc/7733/environ" },
+      { reason: "permission", path: "/proc/7733/environ", launcher: "operator" },
       "for children under another uid use the uid preset",
     ],
   ],

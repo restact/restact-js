@@ -1136,13 +1136,17 @@ test(
         const launcherValue = (r.values as Record<string, unknown>)["launcher"];
         if (what === "none") {
           assert.equal(launcherValue, undefined, show(r));
-          assert.equal(fixOf(r), OWN_UID_FIX);
+          assert.equal(
+            fixOf(r),
+            OWN_UID_FIX.replace(
+              /run the children.*uid preset/,
+              "let the host's uid read that file",
+            ),
+          );
+          assert.notEqual(fixOf(r), OWN_UID_FIX);
         } else {
           assert.equal(launcherValue, "operator", show(r));
-          assert.notEqual(fixOf(r), OWN_UID_FIX);
-          // The operator's own launcher is what has to change.
-          assert.match(fixOf(r), /launcher/);
-          assert.match(fixOf(r), /host's own uid/);
+          assert.equal(fixOf(r), OWN_UID_FIX);
         }
       } finally {
         for (const s of spawned) await endChild(s);

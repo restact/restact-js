@@ -14,7 +14,8 @@
     "values": {
       "path": "/proc/7733/fd/100",
       "reason": "permission",
-      "errno": "EACCES"
+      "errno": "EACCES",
+      "launcher": "operator"
     },
     "text": "restact: the process pool did not start (host-file-unreadable).\nCause: the host cannot read \"/proc/7733/fd/100\": \"permission\" (\"EACCES\").\nFix: run the children as the host's own uid, or in a user namespace that the host's uid made; for children under another uid use the uid preset.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#host-file-unreadable"
   },
@@ -23,7 +24,8 @@
     "values": {
       "path": "/proc/7733/environ",
       "reason": "permission",
-      "errno": "EACCES"
+      "errno": "EACCES",
+      "launcher": "operator"
     },
     "text": "restact: the process pool did not start (host-file-unreadable).\nCause: the host cannot read \"/proc/7733/environ\": \"permission\" (\"EACCES\").\nFix: run the children as the host's own uid, or in a user namespace that the host's uid made; for children under another uid use the uid preset.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#host-file-unreadable"
   }

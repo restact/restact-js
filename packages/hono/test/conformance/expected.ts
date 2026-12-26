@@ -89,11 +89,19 @@ export const HTTPV_ONLY: string[] = [
   "OPT/OBJDELETE-",
 ];
 
-// No expected reds: every check of the second pass passes or skips.
-export const HTTPV_EXPECTED: Expected[] = [];
+export const HTTPV_EXPECTED: Expected[] = [
+  // The check sends a function's input as GET content, a MAY this core refuses; `?input=` is the rule. The function never
+  // runs, so the check does not reach the 403 it is about. A fixed checker, once pinned, drops the entry.
+  {
+    id: "OPT/OBJDELETE-FUNCTION",
+    outcome: "FAIL",
+    issue: "restact/restactd#2749",
+    detail: "a GET or HEAD carries no content; send the input as ?input=",
+  },
+];
 
 // PASS lines of the second pass.
-export const HTTPV_PASSES = 68;
+export const HTTPV_PASSES = 67;
 
 // SKIP lines of the second pass: OPT/HTTPV-ABSENT, which only runs against a server without `verb-http-handler`;
 // OPT/PRES-VIEW-01, which deploys `confpres:get` and so runs in the third pass; OPT/SECRETS-SEAL-REGISTRATION, which needs

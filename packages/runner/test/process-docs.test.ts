@@ -236,6 +236,58 @@ describe("the process executor's guide", () => {
     assert.ok(said.length > 0, "no paragraph on end names the client and podman rm or docker rm");
   });
 
+  test("6d.D02 the guide says what the floor compares and what it does not judge", () => {
+    const text = plain(section("Your own launcher").join("\n"));
+    const sentences = text.split(/(?<=\.)\s+/);
+    const missing = ["uid 0", "capabilit", "nonewprivs", "shell", "/proc"].filter(
+      (w) => !text.includes(w),
+    );
+    // What passes the floor is told in sentences that say it is not judged.
+    const unjudged = sentences.filter((s) => /\b(not|nor) judged?\b/.test(s)).join(" ");
+    for (const w of ["group", "file", "network", "service"]) {
+      if (!unjudged.includes(w)) missing.push("not judged: " + w);
+    }
+    if (!text.includes("docker group")) missing.push("docker group");
+    assert.deepEqual(missing, []);
+  });
+
+  // Without --force, rm refuses a running container and leaves it.
+  test("6d.D03 the guide's end example removes a running container, and says when end may exit 0", () => {
+    const text = plain(section("Your own launcher").join("\n"));
+    for (const phrase of [
+      "podman rm --force",
+      "docker rm --force",
+      "only when nothing of that child is left or will start",
+    ]) {
+      assert.ok(text.includes(phrase), "the section does not say: " + phrase);
+    }
+  });
+
+  // A child can have said hello and still not be identified.
+  test('6d.D04 the guide says "was not identified" of the child whose end waits for the client', () => {
+    const own = plain(section("Your own launcher").join("\n"));
+    const row = plain(section("Events").find((l) => l.startsWith("| `end-rerun`")) ?? "");
+    assert.ok(own.includes("was not identified"), "Your own launcher");
+    assert.ok(row.includes("was not identified"), "the end-rerun row");
+    assert.ok(!plain(page()).includes("never said hello"), "the page still says never said hello");
+  });
+
+  test("6d.D05 the guide gives a floor that cannot be judged its own event, apart from a refused child", () => {
+    const sentences = plain(section("Your own launcher").join(" ")).split(/(?<=\.)\s+/);
+    const unjudged = sentences.filter(
+      (s) => s.includes("cannot judge") || s.includes("cannot be judged"),
+    );
+    const text = unjudged.join(" ");
+    for (const phrase of [
+      "start-failed",
+      "security: false",
+      "host-file-unreadable",
+      "proof-canary-lost",
+    ]) {
+      assert.ok(text.includes(phrase), "of a child that cannot be judged, not said: " + phrase);
+    }
+  });
+
   test('8.D04 each row under "Choose by host" credits the job that measured it, or says "by reading"', () => {
     const table = section("Choose by host").filter((l) => l.startsWith("|"));
     const rows = table.map((l) =>

@@ -735,6 +735,9 @@ test("6d.L02 B3: a real pool under the bubblewrap argv as an operator's reports 
   try {
     assert.equal(p.containment.preset, "operator");
     assert.equal(p.containment.reach, "test");
+    const { bytes, verb } = await import("./invoke-helpers.ts");
+    const out = await p.invoke(verb("return input"), bytes("x"), { deadlineMs: 20_000 });
+    assert.deepEqual(out.ok ? out.value : out.error, bytes("x"));
   } finally {
     await p.close();
   }

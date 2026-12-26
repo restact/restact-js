@@ -1,15 +1,15 @@
-// A pool under an operator's own launcher (ADR 0024 sections 1, 4 and 8, slice 6d, task 5). The names are the plan's
-// 6d.R01 to 6d.R07 and 6d.L01; 6d.R08 to 6d.R12 are fixed on top of the plan (6d.R06 is in process-pool.test.ts).
+// A pool under an operator's own launcher (ADR 0024 sections 1, 4 and 8): the runtime's end and floor, the pool's
+// spawn spec and report, and the parts together.
 //
-// 6d.R05, R07 to R10 and R12 start no child. 6d.R01 to R04 and R11 are B2: real idle or looping children, one at a time,
-// under session.sh, with a canned proof. 6d.L01 starts a real pool and is B3 (RESTACT_PROOF_LIVE=1): CI runs it.
-// Every test ends what it started in a finally, by the ids of its own children and by groups it started itself.
+// The pure rows start no child of the pool's; some run a short command or read this process's own /proc entry. The B2
+// rows start real idle or looping children, one at a time, under session.sh, with a canned proof. 6d.L01 starts a real
+// pool and is B3 (RESTACT_PROOF_LIVE=1). Every test ends what it started in a finally, by the ids of its own children
+// and by groups or processes it started itself. 6d.R06 is in process-pool.test.ts.
 //
-// The plan does not fix these seams, which the tests need:
-//  - operatorRuntime({ end?, env, floor, runEnd?, readFloorHost? }) answers the PresetRuntime.
-//  - PoolDeps gains readFloorHost(): FloorHost | Refusal, used for each child's floorSkips and for its judgement.
+// The seams the tests use: operatorRuntime({ end?, env, floor, runEnd?, readFloorHost? }) answers the PresetRuntime, and
+// PoolDeps.readFloorHost(): FloorHost | Refusal gives each child's floorSkips and its judgement.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn as spawnProcess, spawnSync } from "node:child_process";
 import fs, {
   chmodSync,
   existsSync,
@@ -181,24 +181,30 @@ const call = (p: Pool, source: string, deadlineMs = 20_000): Promise<Outcome> =>
 const codeOf = (o: Outcome): string => (o.ok ? "ok" : String(o.error?.code));
 
 test(
-  "6d.R01 B2, 1 child at a time: under session.sh and end-by-id.sh a run is ok, a loop is timeout, each child is gone within 1 s and the slot is used again",
+  "6d.R01 B2, 1 child at a time: under session.sh and end-by-id.sh a run is ok, an aborted loop is timeout, each child is gone within 1 s and the slot is used again",
   UNGATED,
   async () => {
     const r = await poolRig({});
     let p: Pool | undefined;
     try {
       p = await startPool(r.options, r.deps);
-      for (const [source, deadlineMs, want] of [
-        ["return input", 20_000, "ok"],
-        ["for (;;) {}", 1_500, "timeout"],
-        ["return input", 20_000, "ok"],
-      ] as const) {
-        assert.equal(codeOf(await call(p, source, deadlineMs)), want, show(r.events));
-        const served = r.children.filter((c) => c.writes > 0).at(-1);
-        assert.ok(served, "the spawn seam fired and a job was written");
-        await goneIn1s(served, want);
+      const served = () => r.children.filter((c) => c.writes > 0);
+      // A loop is aborted long before its own deadline: an idle child leaves at the end of its input, so only a child
+      // still running shows that the command ended it.
+      for (const [n, source] of ["return input", "for (;;) {}", "return input"].entries()) {
+        const loop = source !== "return input";
+        const stop = new AbortController();
+        const pending = p.invoke(verb(source), bytes("x"), {
+          deadlineMs: 30_000,
+          signal: stop.signal,
+        });
+        await until(() => served().length > n, 20_000, "a child has the job");
+        if (loop) stop.abort();
+        assert.equal(codeOf(await pending), loop ? "timeout" : "ok", show(r.events));
+        const c = served()[n] as Child;
+        await goneIn1s(c, source);
         // The command ended it: a group kill would not have reached a child that left the group.
-        assert.equal(served.kills, 0, want + ": no group kill");
+        assert.equal(c.kills, 0, source + ": no group kill");
       }
       assert.equal(r.children.filter((c) => c.writes > 0).length, 3, "three children served");
       assert.equal(p.executors.lost, 0);
@@ -334,13 +340,24 @@ test(
   },
 );
 
-// One call on a pool whose floor refuses its child: no job is written, and the one event says so.
-async function refusedByFloor(deps: Deps): Promise<void> {
+// One call on a pool under the floor, judged by the seams given; the pool and its children are ended afterwards.
+async function oneCall(
+  deps: Deps,
+  check: (o: Outcome, r: Awaited<ReturnType<typeof poolRig>>) => void,
+): Promise<void> {
   const r = await poolRig({ env: { TOKEN: SECRET }, deps });
   let p: Pool | undefined;
   try {
     p = await startPool(r.options, r.deps);
-    const o = await call(p, "return input");
+    check(await call(p, "return input"), r);
+  } finally {
+    await r.stop(p);
+  }
+}
+
+// The floor refuses the child: no job is written, and the one event says so.
+async function refusedByFloor(deps: Deps): Promise<void> {
+  await oneCall(deps, (o, r) => {
     assert.equal(codeOf(o), "unavailable", show(r.events));
     const failures = r.events.filter((e) => /^(reach|start)-failed$/.test(e.kind));
     assert.deepEqual(
@@ -355,9 +372,7 @@ async function refusedByFloor(deps: Deps): Promise<void> {
       "a job was written to a refused child",
     );
     assert.doesNotMatch(show([r.events, o]), new RegExp(SECRET));
-  } finally {
-    await r.stop(p);
-  }
+  });
 }
 
 test(
@@ -409,35 +424,131 @@ test(
   },
 );
 
+// ---- 6d.R13 to R15: a floor that cannot be judged ---------------------------------------------------------------------
+
+// What the host's reading can answer in place of itself.
+const UNJUDGED = {
+  "host-file-unreadable": {
+    code: "host-file-unreadable",
+    values: { path: "/proc/self/status", reason: "io-error", errno: "EIO" },
+  },
+  "proof-canary-lost": { code: "proof-canary-lost", values: { canary: "child", status: "gone" } },
+} as const;
+
+test("6d.R13 pure: a floor that cannot be judged answers the judgement's own refusal", async () => {
+  const self = parseStat(readFileSync("/proc/self/stat", "utf8"));
+  assert.ok(self);
+  const found = { pid: process.pid, startTime: self.startTime };
+  let reads = 0;
+  for (const [want, child, answer] of [
+    [UNJUDGED["host-file-unreadable"], found, UNJUDGED["host-file-unreadable"]],
+    // No such process: the child's own status cannot be read.
+    [UNJUDGED["proof-canary-lost"], FOUND, undefined],
+  ] as const) {
+    const runtime = await operatorRuntime({
+      env: {},
+      floor: true,
+      readFloorHost: () => {
+        reads++;
+        return answer;
+      },
+    });
+    const afterHello = runtime["afterHello"] as (c: object) => Promise<unknown>;
+    assert.deepEqual(await afterHello({ slot: 0, found: child }), want);
+  }
+  assert.equal(reads, 1, "the host was read through the seam");
+});
+
+test(
+  "6d.R14 B2, 1 child at a time: a floor that cannot be judged is start-failed with its own code, security false",
+  UNGATED,
+  async () => {
+    for (const [code, refusal] of Object.entries(UNJUDGED)) {
+      let reads = 0;
+      const readFloorHost = () => {
+        reads++;
+        return refusal;
+      };
+      await oneCall({ readFloorHost }, (o, r) => {
+        assert.ok(reads >= 1, "the host was read through the seam");
+        assert.deepEqual(
+          r.events
+            .filter((e) => /^(reach|start)-failed$/.test(e.kind))
+            .map((e) => [e.kind, e.classification, e.security, e.slot]),
+          [["start-failed", code, false, 0]],
+          show(r.events),
+        );
+        assert.equal(codeOf(o), "unavailable", show(r.events));
+      });
+    }
+  },
+);
+
+test("6d.R15 B2, 1 child: a child whose floor cannot be judged gets no job", UNGATED, async () => {
+  let reads = 0;
+  const readFloorHost = () => {
+    reads++;
+    return UNJUDGED["host-file-unreadable"];
+  };
+  await oneCall({ readFloorHost }, (o, r) => {
+    assert.ok(reads >= 1, "the host was read through the seam");
+    assert.ok(r.children.length >= 1, "the spawn seam fired");
+    assert.equal(
+      r.children.reduce((n, c) => n + c.writes, 0),
+      0,
+      "a job was written to a child that was not judged: " + show(o),
+    );
+    assert.equal(codeOf(o), "unavailable", show(r.events));
+  });
+});
+
 // ---- 6d.R10: the floor's skips are read for each child --------------------------------------------------------------
+
+type SpecInput = { spec(slot: number): SpawnSpec; preset: Record<string, unknown> };
+
+// A pool over a fake factory, which keeps what the pool gave the factory.
+async function withFactoryInput(
+  uncontained: boolean,
+  readFloorHost: () => unknown,
+  check: (input: SpecInput) => void,
+): Promise<void> {
+  let input: SpecInput | undefined;
+  const fake = fakeFactory({});
+  const p = await startPool(
+    {
+      trustedLauncher: true,
+      uncontained,
+      memoryLimitBytes: MIN_MEMORY,
+      launcher: { argv: ["/usr/bin/env"] },
+    },
+    {
+      prove: async () => proofOf(uncontained ? "floor" : "tested"),
+      readFloorHost,
+      createProcessFactory: (i: SpecInput) => {
+        input = i;
+        return fake;
+      },
+    },
+  );
+  try {
+    assert.ok(input, "the factory was built");
+    check(input);
+  } finally {
+    for (const e of fake.execs) if (e.busy) e.done();
+    await flush();
+    await p.close();
+  }
+}
 
 test("6d.R10 pure: each child's spawn spec holds floorSkips from a fresh read of the host, under the floor alone", async () => {
   for (const uncontained of [true, false]) {
     let skips: string[] = ["core-pattern"];
     let reads = 0;
-    let input: { spec(slot: number): SpawnSpec } | undefined;
-    const fake = fakeFactory({});
-    const p = await startPool(
-      {
-        trustedLauncher: true,
-        uncontained,
-        memoryLimitBytes: MIN_MEMORY,
-        launcher: { argv: ["/usr/bin/env"] },
-      },
-      {
-        prove: async () => proofOf(uncontained ? "floor" : "tested"),
-        readFloorHost: () => {
-          reads++;
-          return { own: {}, skips };
-        },
-        createProcessFactory: (i: { spec(slot: number): SpawnSpec }) => {
-          input = i;
-          return fake;
-        },
-      },
-    );
-    try {
-      assert.ok(input, "the factory was built");
+    const read = () => {
+      reads++;
+      return { own: {}, skips };
+    };
+    await withFactoryInput(uncontained, read, (input) => {
       const first = input.spec(0);
       skips = ["dev-null-owner"];
       const second = input.spec(0);
@@ -449,11 +560,29 @@ test("6d.R10 pure: each child's spawn spec holds floorSkips from a fresh read of
         assert.equal(second.floorSkips, undefined);
         assert.equal(reads, 0, "the host's floor is not read under the reach test");
       }
-    } finally {
-      for (const e of fake.execs) if (e.busy) e.done();
-      await flush();
-      await p.close();
-    }
+    });
+  }
+});
+
+test("6d.R16 pure: a host read that failed takes no skip", async () => {
+  let reads = 0;
+  const read = () => {
+    reads++;
+    return UNJUDGED["host-file-unreadable"];
+  };
+  await withFactoryInput(true, read, (input) => {
+    assert.deepEqual(input.spec(0).floorSkips, []);
+    assert.ok(reads >= 1, "the host was read through the seam");
+  });
+});
+
+test("6d.R17 pure: a pool judges its children against the floor only when the reach test does not run", async () => {
+  for (const uncontained of [true, false]) {
+    await withFactoryInput(
+      uncontained,
+      () => ({ own: {}, skips: [] }),
+      (input) => assert.equal(Object.hasOwn(input.preset, "afterHello"), uncontained),
+    );
   }
 });
 
@@ -749,6 +878,120 @@ test("6d.R12 pure: the word of an attempt that did not count: end-failed, end-no
   }
 });
 
+// ---- 6d.R18 to R21: what one end reads and passes on -----------------------------------------------------------------
+
+type EndSpawned = (c: object, signal: AbortSignal) => Promise<unknown>;
+
+// The end's command and waits hold no reference of their own, so the caller has to keep the host alive.
+async function held<T>(p: Promise<T>): Promise<T> {
+  const timer = setInterval(() => {}, 1_000);
+  try {
+    return await p;
+  } finally {
+    clearInterval(timer);
+  }
+}
+
+// A child whose start failed before it was identified, its launcher's command reaped or not.
+const unidentified = (reaped: () => boolean) => ({
+  slot: 0,
+  spawned: { id: "0123abcd", reaped, exited: Promise.resolve() },
+});
+const exitedZero = {
+  k: "exited",
+  code: 0,
+  signal: null,
+  startedAtMs: 0,
+  atMs: 0,
+  stderrHead: "",
+};
+
+test("6d.R18 pure: a client that exits while the end command runs does not make that end count", async () => {
+  let reaped = false;
+  let runs = 0;
+  const runtime = await operatorRuntime({
+    end: ["/usr/bin/true", "{id}"],
+    env: {},
+    floor: false,
+    runEnd: async () => {
+      runs++;
+      reaped = true;
+      return exitedZero;
+    },
+  });
+  const end = runtime["endSpawned"] as EndSpawned;
+  const child = unidentified(() => reaped);
+  const signal = new AbortController().signal;
+  assert.deepEqual(await end(child, signal), { counted: false, why: "child-left" });
+  assert.deepEqual(await end(child, signal), { counted: true }, "one begun after the exit counts");
+  assert.equal(runs, 2);
+});
+
+test("6d.R19 pure: Object.prototype.end supplies no end", async () => {
+  const m = await import("../src/node/process/operator.ts");
+  const proto = Object.prototype as { end?: readonly string[] };
+  let runtime: object;
+  try {
+    proto.end = ["/usr/bin/true", "{id}"];
+    runtime = m.operatorRuntime({ env: {}, floor: false });
+  } finally {
+    delete proto.end;
+  }
+  assert.equal(Object.hasOwn(runtime, "endSpawned"), false);
+});
+
+test("6d.R20 pure: the end command has the launcher's env", UNGATED, async () => {
+  const seen = fresh("env");
+  const end = script('printf %s "$TOKEN" >"$1"\n');
+  const runtime = await operatorRuntime({ end: [end, seen], env: { TOKEN: SECRET }, floor: false });
+  const verdict = await held(
+    (runtime["endSpawned"] as EndSpawned)(
+      unidentified(() => true),
+      new AbortController().signal,
+    ),
+  );
+  assert.deepEqual(verdict, { counted: true });
+  assert.equal(readFileSync(seen, "utf8"), SECRET);
+});
+
+test(
+  "6d.R21 pure: an end counts where the child's process leaves shortly after the command exited",
+  UNGATED,
+  async () => {
+    // Stands for the child's Node process.
+    const child = spawnProcess("/bin/sleep", ["30"], { stdio: "ignore" });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const pid = child.pid as number;
+      const stat = parseStat(readFileSync("/proc/" + String(pid) + "/stat", "utf8"));
+      assert.ok(stat);
+      let killed = false;
+      const runtime = await operatorRuntime({
+        end: ["/usr/bin/true", "{id}"],
+        env: {},
+        floor: false,
+        runEnd: async () => {
+          timer = setTimeout(() => {
+            killed = child.kill("SIGKILL");
+          }, 60);
+          return exitedZero;
+        },
+      });
+      const verdict = await held(
+        (runtime["endSpawned"] as EndSpawned)(
+          { ...unidentified(() => false), found: { pid, startTime: stat.startTime } },
+          new AbortController().signal,
+        ),
+      );
+      assert.deepEqual(verdict, { counted: true });
+      assert.equal(killed, true, "the process was still there when the command exited");
+    } finally {
+      clearTimeout(timer);
+      child.kill("SIGKILL");
+    }
+  },
+);
+
 // ---- 6d.L01: the parts together ------------------------------------------------------------------------------------
 
 test("6d.L01 B3: a real pool under session.sh and end-by-id.sh reports operator and floor, serves a run and a timeout, and leaves no process", {
@@ -758,6 +1001,9 @@ test("6d.L01 B3: a real pool under session.sh and end-by-id.sh reports operator 
   // Writes each spawned child's id before the launcher runs, so every child can be looked for, the proof's too.
   const ids = fresh("ids");
   const record = script('echo "$2" >>"$1"\nshift 2\nexec "$@"\n');
+  // Writes each id the end command is given.
+  const ended = fresh("ended");
+  const end = script('echo "$2" >>"$1"\nexec "' + END_BY_ID + '" "$2"\n');
   const { createProcessPool } = (await import("../src/node/process/pool.ts")) as unknown as {
     createProcessPool(o: unknown): Promise<Pool>;
   };
@@ -769,7 +1015,7 @@ test("6d.L01 B3: a real pool under session.sh and end-by-id.sh reports operator 
       memoryLimitBytes: MIN_MEMORY,
       size: 2,
       maxProcesses: 3,
-      launcher: { argv: [record, ids, "{id}", SESSION], end: [END_BY_ID, "{id}"] },
+      launcher: { argv: [record, ids, "{id}", SESSION], end: [end, ended, "{id}"] },
     });
     assert.equal(p.containment["preset"], "operator");
     // Exactly "floor": the first proof to finish under the floor, so neither "test" nor "skip".
@@ -782,6 +1028,11 @@ test("6d.L01 B3: a real pool under session.sh and end-by-id.sh reports operator 
       () => lines(ids).every((id) => holders(id).length === 0),
       1_000,
       "no process with any of the ids is left",
+    );
+    await until(
+      () => lines(ids).every((id) => lines(ended).includes(id)),
+      5_000,
+      "end ran for every child's id",
     );
   } finally {
     for (const id of lines(ids)) await killHolders(id);

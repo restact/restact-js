@@ -9,6 +9,7 @@ import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import type { TestContext } from "node:test";
 import type { PendingEvent } from "../src/events.ts";
+import type { UpgradeInit } from "../src/external/carrier.ts";
 import type { ForwardedCall, ForwardingPool, PoolOutcome } from "../src/external/pool.ts";
 import { createStreamReader } from "../src/external/stream.ts";
 import {
@@ -539,3 +540,134 @@ export function wsClient(at: At, headers: Record<string, string> = {}) {
   };
 }
 export type WsPeer = ReturnType<typeof wsClient>;
+
+type FrontWs = {
+  readonly readyState: number;
+  on(event: string, fn: (...a: never[]) => void): void;
+  send(data: Uint8Array, o: { binary: true }): void;
+  close(code?: number, reason?: string): void;
+  terminate(): void;
+};
+type SocketEvent = { type: string; ev: { data?: unknown; code?: number; reason?: string } };
+
+// The service binding the shipped front calls, over a live socket, with workerd's answer shape. Node's fetch cannot
+// upgrade, so this is the one seam between the halves: it passes every byte, close and error through. The Host is the
+// one a transport to this address would carry, which for a socket path is the front's own.
+export function frontBinding(address: At | string) {
+  const WebSocket = createRequire(import.meta.url)("ws") as new (url: string, o: object) => FrontWs;
+  const to: At = typeof address === "string" ? { path: address } : address;
+  const open = new Set<FrontWs>();
+
+  const fetch = (url: string, init: UpgradeInit): Promise<unknown> =>
+    new Promise((resolve, reject) => {
+      if (init.signal.aborted) return reject(new Error("aborted"));
+      const asked = new URL(url);
+      const target =
+        "path" in to
+          ? "ws+unix:" + to.path + ":" + asked.pathname
+          : "ws://" +
+            (to.host.includes(":") ? "[" + to.host + "]" : to.host) +
+            ":" +
+            to.port +
+            asked.pathname;
+      const ws = new WebSocket(target, {
+        perMessageDeflate: false,
+        ...("path" in to ? { headers: { Host: asked.host } } : {}),
+      });
+      open.add(ws);
+
+      // Events wait for accept(), since the hello comes right behind the 101, and are delivered on a later turn, so
+      // the listeners added after accept() see all of them in order.
+      const queue: SocketEvent[] = [];
+      const listeners = new Map<string, ((ev: SocketEvent["ev"]) => void)[]>();
+      let accepted = false;
+      let scheduled = false;
+      const drain = (): void => {
+        scheduled = false;
+        for (let e = queue.shift(); e; e = queue.shift())
+          for (const fn of listeners.get(e.type) ?? []) fn(e.ev);
+      };
+      const schedule = (): void => {
+        if (!accepted || scheduled || queue.length === 0) return;
+        scheduled = true;
+        setImmediate(drain);
+      };
+      const push = (type: string, ev: SocketEvent["ev"]): void => {
+        queue.push({ type, ev });
+        schedule();
+      };
+      const webSocket = {
+        binaryType: "blob",
+        accept() {
+          accepted = true;
+          schedule();
+        },
+        send(data: Uint8Array) {
+          // ws drops a send on a closing socket without a word; workerd throws.
+          if (ws.readyState !== 1) throw new Error("send after close");
+          ws.send(data, { binary: true });
+        },
+        close: (code?: number, reason?: string) => ws.close(code, reason),
+        addEventListener(type: string, fn: (ev: SocketEvent["ev"]) => void) {
+          listeners.set(type, [...(listeners.get(type) ?? []), fn]);
+        },
+      };
+
+      let settled = false;
+      let headers: IncomingMessage["headers"] = {};
+      const answer = (status: number, socket: typeof webSocket | null): void => {
+        settled = true;
+        init.signal.removeEventListener("abort", onAbort);
+        resolve({
+          status,
+          webSocket: socket,
+          headers: {
+            get: (name: string) => {
+              const v = headers[name.toLowerCase()];
+              return v === undefined ? null : String(v);
+            },
+          },
+        });
+      };
+      const fail = (e: unknown): void => {
+        settled = true;
+        init.signal.removeEventListener("abort", onAbort);
+        reject(e);
+      };
+      const onAbort = (): void => {
+        fail(new Error("aborted"));
+        ws.terminate();
+      };
+      init.signal.addEventListener("abort", onAbort, { once: true });
+      ws.on("upgrade", ((res: IncomingMessage) => {
+        headers = res.headers;
+      }) as never);
+      ws.on("open", (() => answer(101, webSocket)) as never);
+      ws.on("unexpected-response", ((req: { destroy(): void }, res: IncomingMessage) => {
+        headers = res.headers;
+        answer(res.statusCode ?? 0, null);
+        req.destroy();
+      }) as never);
+      ws.on("message", ((data: Buffer, isBinary: boolean) => {
+        push("message", {
+          data: isBinary ? new Uint8Array(data).slice().buffer : data.toString("utf8"),
+        });
+      }) as never);
+      ws.on("error", ((e: Error) => {
+        if (!settled) fail(e);
+        else push("error", {});
+      }) as never);
+      ws.on("close", ((code: number, reason: Buffer) => {
+        open.delete(ws);
+        push("close", { code, reason: reason.toString("utf8") });
+      }) as never);
+    });
+
+  return {
+    fetch,
+    // For a test's end: a socket the front left open holds the process.
+    destroy() {
+      for (const ws of open) ws.terminate();
+    },
+  };
+}

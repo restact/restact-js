@@ -1,29 +1,33 @@
-// The executor server's start (ADR 0042 sections 7 and 10): options, then the checks, then the pool, then the connection
-// limits from that pool, then listen, then the socket's mode. Every dependency is injected so the order and each refusal
-// are testable without a real pool.
+// The executor server's start and close (ADR 0042 sections 7 and 10): options, then the checks, then the pool, then the
+// connection limits from that pool, then listen, then the socket's mode, then upgrades are taken. Every dependency is
+// injected so the order and each refusal are testable without a real pool.
 
 import { readFileSync } from "node:fs";
 import { chmod, lstat, readlink, unlink } from "node:fs/promises";
-import { createServer } from "node:http";
 import { connect, type Socket } from "node:net";
 import * as gen from "../../../gen/integrity.js";
-import type { StartForwardingPool } from "../../external/pool.ts";
-import type { Containment } from "../../external/wire.ts";
+import { runnerVersion } from "../../../gen/version.js";
+import { createEmitter } from "../../events.ts";
+import type { ForwardingPool, StartForwardingPool } from "../../external/pool.ts";
+import { type Containment, encodeServerHello, WIRE } from "../../external/wire.ts";
+import type { Encoded } from "../../process/frames.ts";
 import { integrityDigestOf } from "../../workerd/digest.ts";
+import { startForwardingPool } from "../process/pool.ts";
+import { type Connections, createConnections, type OnUpgrade } from "./connections.ts";
+import { type Listener, listenAt } from "./listen.ts";
 import { checkOpenFiles } from "./open-files.ts";
 import { checkServerOptions, connectionLimits, type Listen } from "./options.ts";
 import { refuseServer, type ServerRefusal } from "./refusals.ts";
 import { checkSocketWalk, gatherSocketWalk, type LstatRecord, type WalkFs } from "./socket-path.ts";
-import { loadWs, type WsLoad } from "./ws.ts";
+import { expectedHost } from "./upgrade.ts";
+import { loadWs, type WsLoad, type WsServerClass } from "./ws.ts";
+
+export type { Listener } from "./listen.ts";
 
 export type ExecutorServer = {
   readonly address: string | Readonly<{ host: string; port: number }>;
   readonly containment: Containment;
   readonly connections: Readonly<{ open: number; refused: number }>;
-  close(): Promise<void>;
-};
-export type Listener = {
-  address(): string | { host: string; port: number };
   close(): Promise<void>;
 };
 export type ServerDeps = {
@@ -35,25 +39,52 @@ export type ServerDeps = {
   // The text of /proc/self/limits; it may throw.
   limits(): string;
   startPool: StartForwardingPool;
-  listen(at: Listen, acceptCap: number): Promise<Listener>;
+  listen(at: Listen, acceptCap: number, onUpgrade: OnUpgrade): Promise<Listener>;
 };
 
 export const PROBE_MS = 1_000;
 
-async function settle(...fns: (() => Promise<unknown>)[]): Promise<void> {
-  for (const f of fns) await f().catch(() => {});
+export function serverHello(pool: ForwardingPool, transport: "unix" | "loopback"): Encoded {
+  return encodeServerHello({
+    wire: WIRE,
+    runnerVersion,
+    auth: "none",
+    transport,
+    pin: gen.pin,
+    integrityDigest: gen.integrityDigest,
+    memoryLimitBytes: pool.memoryLimitBytes,
+    maxMemoryBytes: pool.wasmVerbs.maxMemoryBytes,
+    maxComponentBytes: pool.wasmVerbs.maxComponentBytes,
+    maxOutputBytes: pool.maxOutputBytes,
+    containment: pool.containment,
+  });
 }
 
-// Runs every close once, then surfaces the first failure so a pool that fails to close is not reported as closed.
-async function closeAll(...fns: (() => Promise<unknown>)[]): Promise<void> {
-  let failure: { e: unknown } | undefined;
-  for (const f of fns) {
-    try {
-      await f();
-    } catch (e) {
-      failure ??= { e };
-    }
+async function failureOf(f: () => Promise<unknown>): Promise<{ e: unknown } | undefined> {
+  try {
+    await f();
+    return undefined;
+  } catch (e) {
+    return { e };
   }
+}
+
+// Every step runs although an earlier one fails; the listener's failure is reported before the pool's.
+async function closeServer(
+  listener: Listener,
+  pool: ForwardingPool,
+  connections: Connections,
+  emitter: { close(): void },
+): Promise<void> {
+  connections.shut();
+  // Started now and awaited last: http.Server.close calls back only when the upgraded sockets are gone.
+  const listening = new Promise<void>((resolve) => resolve(listener.close()));
+  listening.catch(() => {});
+  const pooled = await failureOf(() => pool.close());
+  await connections.drained();
+  const listened = await failureOf(() => listening);
+  emitter.close();
+  const failure = listened ?? pooled;
   if (failure !== undefined) throw failure.e;
 }
 
@@ -99,12 +130,15 @@ export async function startServerWith(options: unknown, deps: ServerDeps): Promi
     }
   }
 
+  // checkServerOptions has no refusal left here, so a ws that did not load has already been thrown.
+  const { WebSocketServer } = (ws as Extract<WsLoad, { ok: true }>).ws;
   const pool = await deps.startPool(o.pool, {
     extraReachTargets: walkReal === undefined ? [] : [walkReal],
+    ...(o.onEvent === undefined ? {} : { onEvent: o.onEvent }),
   });
-  let listener: Listener;
+  let listener: Listener | undefined;
   try {
-    const { acceptCap } = connectionLimits(o.maxConnections, pool);
+    const { maxConnections, acceptCap } = connectionLimits(o.maxConnections, pool);
     // A limit that cannot be read stays undefined, which refuses.
     let limits: string | undefined;
     try {
@@ -114,21 +148,34 @@ export async function startServerWith(options: unknown, deps: ServerDeps): Promi
     }
     const tooFew = checkOpenFiles(limits, { acceptCap, maxProcesses: pool.maxProcesses });
     if (tooFew !== undefined) throw refuseServer([tooFew]);
-    listener = await deps.listen(o.listen, acceptCap);
-  } catch (e) {
-    await settle(() => pool.close());
-    throw e;
-  }
-  const abort = async (e: unknown): Promise<never> => {
-    await settle(
-      () => listener.close(),
-      () => pool.close(),
-    );
-    throw e;
-  };
-  if (unix !== undefined) {
-    let bad: ServerRefusal | undefined;
-    try {
+    const hello = serverHello(pool, o.listen.k);
+    if (!hello.ok) {
+      throw new Error(
+        "restact: the pool's containment report does not fit the executor server's hello",
+      );
+    }
+    const emitter = createEmitter({
+      onEvent: o.onEvent,
+      now: () => performance.now(),
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      clearTimeout: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
+    });
+    const connections = createConnections({
+      WebSocketServer: WebSocketServer as WsServerClass,
+      pool,
+      hello: hello.bytes,
+      maxConnections,
+      maxBufferedBytes: o.maxBufferedBytes,
+      clock: {
+        now: () => performance.now(),
+        setTimeout: (fn, ms) => setTimeout(fn, ms),
+        clearTimeout: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
+      },
+      emit: (e) => emitter.emit(e),
+    });
+    const listening = await deps.listen(o.listen, acceptCap, connections.onUpgrade);
+    listener = listening;
+    if (unix !== undefined) {
       await deps.fs.chmod(socketAt, 0o660);
       const st: LstatRecord = await deps.fs.lstat(socketAt);
       // The socket must be this server's own, of mode 0660: anything else means the path was swapped under us.
@@ -137,28 +184,29 @@ export async function startServerWith(options: unknown, deps: ServerDeps): Promi
           st.kind !== "socket"
             ? "it is a " + st.kind
             : "uid " + st.uid + ", mode " + (st.mode & 0o7777).toString(8).padStart(4, "0");
-        bad = { code: "socket-in-use", values: { path: unix, what } };
+        throw refuseServer([{ code: "socket-in-use", values: { path: unix, what } }]);
       }
       // The front's group reaches the socket through the directory's group, which only setgid hands on.
-      else if (st.gid !== dirGid) bad = { code: "socket-group", values: { gid: st.gid, dirGid } };
-    } catch (e) {
-      return await abort(e);
+      if (st.gid !== dirGid) {
+        throw refuseServer([{ code: "socket-group", values: { gid: st.gid, dirGid } }]);
+      }
     }
-    if (bad !== undefined) return await abort(refuseServer([bad]));
-  }
 
-  let closing: Promise<void> | undefined;
-  return Object.freeze({
-    address: listener.address(),
-    containment: pool.containment,
-    // The connection counters arrive with the ws accept path.
-    connections: Object.freeze({ open: 0, refused: 0 }),
-    close: () =>
-      (closing ??= closeAll(
-        () => listener.close(),
-        () => pool.close(),
-      )),
-  });
+    let closing: Promise<void> | undefined;
+    const server: ExecutorServer = Object.freeze({
+      address: listening.address(),
+      containment: pool.containment,
+      connections: connections.counts,
+      close: () => (closing ??= closeServer(listening, pool, connections, emitter)),
+    });
+    // Last: no job can run before every start check has passed.
+    connections.open(expectedHost(o.listen, server.address));
+    return server;
+  } catch (e) {
+    await failureOf(async () => listener?.close());
+    await failureOf(() => pool.close());
+    throw e;
+  }
 }
 
 function recordOf(path: string, st: import("node:fs").Stats): LstatRecord {
@@ -217,36 +265,6 @@ export function probeWith(
   });
 }
 
-function defaultListen(at: Listen, acceptCap: number): Promise<Listener> {
-  return new Promise((resolve, reject) => {
-    // Until the ws upgrade path lands every plain request is a 404.
-    const server = createServer((_req, res) => {
-      res.statusCode = 404;
-      res.end();
-    });
-    server.maxConnections = acceptCap;
-    server.once("error", reject);
-    const ready = (): void => {
-      server.off("error", reject);
-      resolve({
-        address() {
-          const a = server.address();
-          if (a === null) return "";
-          if (typeof a === "string") return a;
-          return { host: a.address, port: a.port };
-        },
-        close: () =>
-          new Promise<void>((res) => {
-            server.close(() => res());
-            server.closeAllConnections();
-          }),
-      });
-    };
-    if (at.k === "unix") server.listen(at.path, ready);
-    else server.listen(at.port, at.host, ready);
-  });
-}
-
 export const defaultServerDeps: ServerDeps = {
   uid: () => process.getuid?.() ?? -1,
   fs: defaultFs,
@@ -257,11 +275,8 @@ export const defaultServerDeps: ServerDeps = {
     computed: await integrityDigestOf(gen),
   }),
   limits: () => readFileSync("/proc/self/limits", "utf8"),
-  startPool: () =>
-    Promise.reject(
-      new Error("restact: the executor server needs ADR 0024 slice 7's forwarding pool"),
-    ),
-  listen: defaultListen,
+  startPool: startForwardingPool,
+  listen: listenAt,
 };
 
 export function startServer(options: unknown): Promise<ExecutorServer> {

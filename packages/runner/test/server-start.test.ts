@@ -22,8 +22,13 @@ import { request } from "node:http";
 import { connect, createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { describe, type TestContext, test } from "node:test";
+import * as gen from "../gen/integrity.js";
+import { runnerVersion } from "../gen/version.js";
+import { type Containment, WIRE } from "../src/external/wire.ts";
 import { softOpenFiles } from "../src/node/external/open-files.ts";
 import type { ServerRefusal } from "../src/node/external/refusals.ts";
+// A namespace import, so an export the newer tests need does not stop the older ones from loading.
+import * as serverModule from "../src/node/external/server.ts";
 import {
   defaultServerDeps,
   type ExecutorServer,
@@ -38,7 +43,17 @@ import {
   gatherSocketWalk,
   type LstatRecord,
 } from "../src/node/external/socket-path.ts";
+import { startForwardingPool } from "../src/node/process/pool.ts";
 import { checkProcessOptions } from "../src/process/options.ts";
+import {
+  fakePool,
+  framesOf,
+  rawClient,
+  until,
+  upgradeText,
+  within,
+} from "./external-server-helpers.ts";
+import { plain } from "./process-helpers.ts";
 
 const XDG = process.env.XDG_RUNTIME_DIR;
 const SKIP =
@@ -88,23 +103,19 @@ function fixture(t: TestContext) {
       const { maxProcesses, maxQueue } = checkProcessOptions(options);
       const limits = { maxProcesses, maxQueue };
       pool.starts.push({ options, reach: internal.extraReachTargets, limits });
+      // The fake pool's values are ones a hello can carry.
+      const fake = fakePool(limits);
       return {
-        ...limits,
-        containment: {
-          preset: "none",
-          presetVersion: "0",
-          reach: "none",
-          uncontained: true,
-          notContained: [],
-        },
+        ...fake,
         close: async () => {
           pool.closed++;
           events.push("pool");
+          await fake.close();
         },
-      } as never;
+      };
     },
-    listen: async (at, cap) => {
-      const l: Listener = await defaultServerDeps.listen(at, cap);
+    listen: async (at, cap, onUpgrade) => {
+      const l: Listener = await defaultServerDeps.listen(at, cap, onUpgrade);
       return {
         address: () => l.address(),
         close: async () => {
@@ -300,8 +311,8 @@ describe("X4a2 server start (live)", { skip: SKIP }, () => {
         return { ...real, ...fake };
       },
     };
-    const listen: ServerDeps["listen"] = async (at, cap) => {
-      const l = await defaultServerDeps.listen(at, cap);
+    const listen: ServerDeps["listen"] = async (at, cap, onUpgrade) => {
+      const l = await defaultServerDeps.listen(at, cap, onUpgrade);
       listening = true;
       return {
         address: () => l.address(),
@@ -546,9 +557,9 @@ describe("X4a2 server start (live)", { skip: SKIP }, () => {
   // Records each accept cap on its way to the real listen.
   const listenSpy = () => {
     const caps: number[] = [];
-    const listen: ServerDeps["listen"] = (at, cap) => {
+    const listen: ServerDeps["listen"] = (at, cap, onUpgrade) => {
       caps.push(cap);
-      return defaultServerDeps.listen(at, cap);
+      return defaultServerDeps.listen(at, cap, onUpgrade);
     };
     return { caps, listen };
   };
@@ -739,9 +750,9 @@ describe("X4b2 the open-file limit at start (live)", { skip: SKIP }, () => {
   ): Partial<ServerDeps> => ({ ...over, limits });
   const listenSpy = () => {
     let calls = 0;
-    const listen: ServerDeps["listen"] = (at, cap) => {
+    const listen: ServerDeps["listen"] = (at, cap, onUpgrade) => {
       calls++;
-      return defaultServerDeps.listen(at, cap);
+      return defaultServerDeps.listen(at, cap, onUpgrade);
     };
     return { listen, calls: () => calls };
   };
@@ -803,9 +814,9 @@ describe("X4b2 the open-file limit at start (live)", { skip: SKIP }, () => {
           order.push("limits");
           return enough.read();
         },
-        listen: (at, cap) => {
+        listen: (at, cap, onUpgrade) => {
           order.push("listen");
-          return spy.listen(at, cap);
+          return spy.listen(at, cap, onUpgrade);
         },
       },
     );
@@ -875,5 +886,225 @@ describe("X4b2 the open-file limit at start (live)", { skip: SKIP }, () => {
     );
     assert.equal(f.pool.closed, 1);
     assert.equal(spy.calls(), 0);
+  });
+});
+
+// A client's upgrade on the server's socket, with the Host a Unix path expects.
+const upgradeOn = (path: string, headers: Record<string, string> = {}) => {
+  const c = rawClient({ path });
+  c.write(upgradeText(headers));
+  return c;
+};
+
+describe("X4b5 the server's start over the connections (live)", { skip: SKIP }, () => {
+  const containment: Containment = {
+    preset: "uid",
+    presetVersion: "2.40",
+    reach: "floor",
+    uncontained: true,
+    notContained: ["network", "signals"],
+  };
+
+  for (const transport of ["unix", "loopback"] as const) {
+    test("X4b5.01 the hello of a " + transport + " server is the pool's and gen's facts", () => {
+      const pool = fakePool({
+        containment,
+        memoryLimitBytes: 1_006_632_960,
+        wasmVerbs: {
+          ...fakePool().wasmVerbs,
+          maxComponentBytes: 1_048_576,
+          maxMemoryBytes: 268_435_456,
+        },
+      });
+      assert.equal(typeof serverModule.serverHello, "function", "server.ts exports serverHello");
+      const encoded = serverModule.serverHello(pool, transport);
+      assert.ok(encoded.ok, "the hello encodes");
+      const [frame] = framesOf([encoded.bytes]);
+      assert.ok(frame?.k === "hello", "the front reads a hello, got " + frame?.k);
+      assert.deepEqual(plain(frame.hello), {
+        wire: WIRE,
+        runnerVersion,
+        auth: "none",
+        transport,
+        pin: gen.pin,
+        integrityDigest: gen.integrityDigest,
+        memoryLimitBytes: 1_006_632_960,
+        maxOutputBytes: 67_108_850,
+        maxMemoryBytes: 268_435_456,
+        maxComponentBytes: 1_048_576,
+        containment,
+      });
+    });
+  }
+
+  test("X4b5.01 a containment report that does not fit the hello rejects the start", async (t) => {
+    const f = fixture(t);
+    let closes = 0;
+    let listens = 0;
+    await assert.rejects(
+      f.start(
+        { socketPath: join(f.base, "x.sock") },
+        {
+          startPool: async () => {
+            const pool = fakePool({
+              containment: { ...containment, notContained: Array(33).fill("x") },
+            });
+            return {
+              ...pool,
+              close: async () => {
+                closes++;
+                await pool.close();
+              },
+            };
+          },
+          listen: (at, cap, onUpgrade) => {
+            listens++;
+            return defaultServerDeps.listen(at, cap, onUpgrade);
+          },
+        },
+      ),
+      {
+        message: "restact: the pool's containment report does not fit the executor server's hello",
+      },
+    );
+    assert.equal(closes, 1, "the pool closes once");
+    assert.equal(listens, 0, "listen was called");
+  });
+
+  test("X4b5.02 the default pool is the forwarding pool, which refuses a Unix path until X5", async (t) => {
+    assert.equal(defaultServerDeps.startPool, startForwardingPool);
+    const f = fixture(t);
+    const path = join(f.base, "x.sock");
+    await assert.rejects(
+      f.start({ socketPath: path }, { startPool: defaultServerDeps.startPool }),
+      {
+        message: "restact: extra reach targets need ADR 0042 X5, which is not built",
+      },
+    );
+    assert.equal(existsSync(path), false, "no socket file");
+  });
+
+  test("X4b5.03 the pool and the upgrade path both reach the server's onEvent", async (t) => {
+    const f = fixture(t);
+    const seen: { kind: string }[] = [];
+    const onEvent = (e: { kind: string }) => void seen.push(e);
+    const internals: { onEvent?: unknown }[] = [];
+    const base = f.deps();
+    const startPool: ServerDeps["startPool"] = (o, i) => {
+      internals.push(i);
+      return base.startPool(o, i);
+    };
+    const path = join(f.base, "x.sock");
+    await f.start({ socketPath: path, onEvent }, { startPool });
+    assert.equal(internals.length, 1, "the pool started");
+    assert.ok(Object.hasOwn(internals[0] as object, "onEvent"), "an own onEvent");
+    assert.equal(internals[0]?.onEvent, onEvent);
+
+    const c = upgradeOn(path, { Origin: "http://evil.example" });
+    t.after(() => c.destroy());
+    await c.answered();
+    assert.ok(c.state.head?.startsWith("HTTP/1.1 403"), c.state.head);
+    await until("the breach event", () => seen.some((e) => e.kind === "protocol-breach"));
+
+    await f.start({ socketPath: join(f.base, "y.sock") }, { startPool });
+    assert.equal(internals.length, 2);
+    assert.equal("onEvent" in (internals[1] as object), false, "no onEvent property at all");
+  });
+
+  test("X4b5.04 a client that connects before the last start check gets 503", async (t) => {
+    const f = fixture(t);
+    const path = join(f.base, "x.sock");
+    const pool = fakePool();
+    const used: string[] = [];
+    const watched: typeof pool = {
+      ...pool,
+      invoke: (...a) => {
+        used.push("invoke");
+        return pool.invoke(...a);
+      },
+      validate: (...a) => {
+        used.push("validate");
+        return pool.validate(...a);
+      },
+      wasmVerbs: {
+        ...pool.wasmVerbs,
+        compile: (...a) => {
+          used.push("compile");
+          return pool.wasmVerbs.compile(...a);
+        },
+        invoke: (...a) => {
+          used.push("wasm-invoke");
+          return pool.wasmVerbs.invoke(...a);
+        },
+      },
+      close: async () => {
+        used.push("close");
+        await pool.close();
+      },
+    };
+    let listening = false;
+    let answer: string | undefined;
+    const fs: ServerDeps["fs"] = {
+      ...defaultServerDeps.fs,
+      async lstat(p) {
+        const st = await defaultServerDeps.fs.lstat(p);
+        if (!listening || !p.endsWith("/x.sock")) return st;
+        const c = upgradeOn(path);
+        try {
+          await c.answered();
+          answer = c.state.head;
+        } finally {
+          c.destroy();
+        }
+        // A gid that is not the directory's makes this same start refuse.
+        return { ...st, gid: st.gid + 1 };
+      },
+    };
+    const rs = await refusalsOf(
+      within(
+        "the start",
+        f.start(
+          { socketPath: path },
+          {
+            fs,
+            startPool: async () => watched,
+            listen: async (at, cap, onUpgrade) => {
+              const l = await defaultServerDeps.listen(at, cap, onUpgrade);
+              listening = true;
+              return l;
+            },
+          },
+        ),
+        10_000,
+      ),
+    );
+    assert.ok(answer?.startsWith("HTTP/1.1 503"), "the early client's answer: " + answer);
+    assert.deepEqual(
+      rs.map((r) => r.code),
+      ["socket-group"],
+    );
+    assert.deepEqual(used, ["close"]);
+  });
+
+  test("X4b5.05 connections is frozen and counts the open and the refused", async (t) => {
+    const f = fixture(t);
+    const path = join(f.base, "x.sock");
+    const s = await f.start({ socketPath: path }, { loadWs: defaultServerDeps.loadWs });
+    const counts = s.connections;
+    const now = () => ({ open: counts.open, refused: counts.refused });
+    assert.ok(Object.isFrozen(counts));
+    assert.deepEqual(now(), { open: 0, refused: 0 });
+    const c = upgradeOn(path);
+    t.after(() => c.destroy());
+    await c.frame(0);
+    assert.deepEqual(now(), { open: 1, refused: 0 });
+    c.destroy();
+    await until("open to return to 0", () => counts.open === 0);
+    const bad = upgradeOn(path, { Origin: "http://evil.example" });
+    t.after(() => bad.destroy());
+    await bad.answered();
+    assert.ok(bad.state.head?.startsWith("HTTP/1.1 403"), bad.state.head);
+    assert.deepEqual(now(), { open: 0, refused: 1 });
+    assert.equal(s.connections, counts, "one object, read live");
   });
 });

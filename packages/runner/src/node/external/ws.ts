@@ -40,6 +40,7 @@ export type WsOptions = Readonly<{
   clientTracking: false;
   handleProtocols: () => false;
   closeTimeout: number;
+  maxBufferedChunks: number;
 }>;
 export type WsServer = {
   handleUpgrade(
@@ -52,6 +53,7 @@ export type WsServer = {
 export type WsServerClass = new (o: WsOptions) => WsServer;
 
 export const CLOSE_TIMEOUT_MS = 5_000;
+export const MAX_BUFFERED_CHUNKS = 4_096;
 export const WS_OPTIONS: WsOptions = Object.freeze({
   noServer: true,
   perMessageDeflate: false,
@@ -61,6 +63,8 @@ export const WS_OPTIONS: WsOptions = Object.freeze({
   handleProtocols: () => false,
   // Bounds how long a client that never reads keeps unsent bytes after close.
   closeTimeout: CLOSE_TIMEOUT_MS,
+  // Bounds the separate reads ws holds for one message.
+  maxBufferedChunks: MAX_BUFFERED_CHUNKS,
 });
 
 async function versionOf(pkgPath: string): Promise<string> {

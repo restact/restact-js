@@ -22,6 +22,7 @@ import { request } from "node:http";
 import { connect, createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { describe, type TestContext, test } from "node:test";
+import { softOpenFiles } from "../src/node/external/open-files.ts";
 import type { ServerRefusal } from "../src/node/external/refusals.ts";
 import {
   defaultServerDeps,
@@ -732,9 +733,10 @@ describe("X4b2 the open-file limit at start (live)", { skip: SKIP }, () => {
     };
     return { read, reads: () => reads };
   };
-  // The injected seam is not on ServerDeps until it is implemented.
-  const withLimits = (limits: () => string, over: Partial<ServerDeps> = {}) =>
-    ({ ...over, limits }) as Partial<ServerDeps>;
+  const withLimits = (
+    limits: () => string,
+    over: Partial<ServerDeps> = {},
+  ): Partial<ServerDeps> => ({ ...over, limits });
   const listenSpy = () => {
     let calls = 0;
     const listen: ServerDeps["listen"] = (at, cap) => {
@@ -762,7 +764,7 @@ describe("X4b2 the open-file limit at start (live)", { skip: SKIP }, () => {
       );
       assert.ok(low.reads() >= 1, "the limits seam fired");
       assert.deepEqual(
-        rs.map((r) => r.code as string),
+        rs.map((r) => r.code),
         ["open-files"],
       );
       assert.deepEqual(rs[0]?.values, {
@@ -783,6 +785,51 @@ describe("X4b2 the open-file limit at start (live)", { skip: SKIP }, () => {
     });
   }
 
+  test("X4b2.07 the limit is read after the pool has started and before listen", async (t) => {
+    const f = fixture(t);
+    const order: string[] = [];
+    const base = f.deps();
+    const enough = limitsWith(216);
+    const spy = listenSpy();
+    await f.start(
+      { socketPath: join(f.base, "x.sock"), pool: POOL },
+      {
+        startPool: async (o, i) => {
+          const p = await base.startPool(o, i);
+          order.push("pool started");
+          return p;
+        },
+        limits: () => {
+          order.push("limits");
+          return enough.read();
+        },
+        listen: (at, cap) => {
+          order.push("listen");
+          return spy.listen(at, cap);
+        },
+      },
+    );
+    assert.deepEqual(order, ["pool started", "limits", "listen"]);
+  });
+
+  test("X4b2.07 the default limits() reads the process's own open-file limit", () => {
+    // The report is a second reading of the same limit that does not go through /proc/self/limits.
+    const settings = process.report as unknown as { excludeNetwork: boolean };
+    const excluded = settings.excludeNetwork;
+    settings.excludeNetwork = true;
+    let soft: unknown;
+    try {
+      const report = process.report.getReport() as unknown as {
+        userLimits: { open_files: { soft: number | "unlimited" } };
+      };
+      soft = report.userLimits.open_files.soft;
+    } finally {
+      settings.excludeNetwork = excluded;
+    }
+    assert.ok(soft !== undefined, "the report names the limit");
+    assert.equal(softOpenFiles(defaultServerDeps.limits()), soft);
+  });
+
   test("X4b2.08 a limit that cannot be read refuses and closes the pool", async (t) => {
     const f = fixture(t);
     const spy = listenSpy();
@@ -802,7 +849,7 @@ describe("X4b2 the open-file limit at start (live)", { skip: SKIP }, () => {
     );
     assert.equal(reads, 1, "the limits seam fired");
     assert.deepEqual(
-      rs.map((r) => r.code as string),
+      rs.map((r) => r.code),
       ["open-files"],
     );
     assert.deepEqual(rs[0]?.values, { why: "unreadable" });

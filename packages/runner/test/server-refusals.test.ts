@@ -135,8 +135,7 @@ const GOLDEN: { name: string; r: ServerRefusal; text: string }[] = [
   {
     name: "open-files, below the need (X4b2)",
     r: {
-      // The cast goes when SERVER_CODES gains the code.
-      code: "open-files" as ServerRefusal["code"],
+      code: "open-files",
       values: { soft: 373, need: 374, acceptCap: 274, children: 36, own: 64 },
     },
     text: single(
@@ -147,7 +146,7 @@ const GOLDEN: { name: string; r: ServerRefusal; text: string }[] = [
   },
   {
     name: "open-files, unreadable (X4b2)",
-    r: { code: "open-files" as ServerRefusal["code"], values: { why: "unreadable" } },
+    r: { code: "open-files", values: { why: "unreadable" } },
     text: single(
       "open-files",
       "the soft open-file limit could not be read from /proc/self/limits",

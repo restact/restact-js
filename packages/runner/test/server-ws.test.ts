@@ -6,8 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
-import * as wsModule from "../src/node/external/ws.ts";
-import { loadWs, WS_RANGE, wsVersionOk } from "../src/node/external/ws.ts";
+import { loadWs, WS_OPTIONS, WS_RANGE, wsVersionOk } from "../src/node/external/ws.ts";
 
 describe("X4a1.09 wsVersionOk", () => {
   test("the range", () => {
@@ -179,9 +178,6 @@ describe("X4b2.05 the server's ws options on the installed ws", () => {
     const r = await loadWs(new URL("../src/node/external/ws.ts", import.meta.url));
     assert.ok(r.ok, JSON.stringify(r));
     assert.equal(r.version, "8.23.2");
-    // Read off the namespace so a missing export fails this test and not the file.
-    const { WS_OPTIONS } = wsModule as unknown as { WS_OPTIONS?: object };
-    assert.ok(WS_OPTIONS, "ws.ts exports WS_OPTIONS");
     const Server = r.ws.WebSocketServer as new (
       o: object,
     ) => {
@@ -195,6 +191,8 @@ describe("X4b2.05 the server's ws options on the installed ws", () => {
     assert.equal(options.maxPayload, 1_048_576);
     assert.equal(options.clientTracking, false);
     assert.equal(options.closeTimeout, 5_000);
+    // The most reads of one message that the server holds before it ends the connection.
+    assert.equal(options.maxBufferedChunks, 4_096);
     // Otherwise ws selects the client's first subprotocol, which the front refuses.
     assert.equal(options.handleProtocols(new Set(["a"])), false);
   });

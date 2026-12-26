@@ -105,7 +105,7 @@ export async function startServerWith(options: unknown, deps: ServerDeps): Promi
   let listener: Listener;
   try {
     const { acceptCap } = connectionLimits(o.maxConnections, pool);
-    // Read after the pool has started, so the need is the one of the pool that runs.
+    // A limit that cannot be read stays undefined, which refuses.
     let limits: string | undefined;
     try {
       limits = deps.limits();

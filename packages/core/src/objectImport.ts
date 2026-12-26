@@ -22,6 +22,7 @@ import {
   dropMounted,
   FAIL,
   foreignCheck,
+  type Growth,
   guard,
   isThenable,
   membersAt,
@@ -33,11 +34,10 @@ import {
   represent,
 } from "./objects.ts";
 import { bestHead, checkedHeaders, overBytes, storable } from "./path.ts";
-import { admits } from "./policy.ts";
 import { problem } from "./problem.ts";
-import type { Decl } from "./props.ts";
+import { admitsAll, type Rule } from "./props.ts";
 import { type Dim, quotaBody, quotaProblem } from "./quota.ts";
-import { OWNER_ONLY, SEAL } from "./secrets.ts";
+import { OWNER_ONLY, SEAL, STORED_ONLY } from "./secrets.ts";
 import type { Settled } from "./settle.ts";
 import type {
   Access,
@@ -76,6 +76,8 @@ type Held = Json | typeof REMOVED;
 const ENTRY_OVERHEAD = 32;
 // Other paths one HTTP frame may hold writes for.
 const MAX_HELD_PATHS = 64;
+// A measured growth. Built here, so that it holds two numbers and nothing of the write it came from.
+const fixed = (n: number, bytes: number): Growth => ({ n, bytes: () => bytes });
 const hasSets = (b: ReadonlyMap<string, Held>) => [...b.values()].some((v) => v !== REMOVED);
 type Opts = {
   hold?: boolean;
@@ -98,7 +100,7 @@ const same = (a: Json | undefined, b: Json | undefined) =>
 // anonymous principal's sub would match.
 const NOBODY = Symbol("no owner") as unknown as string; // typed as the matcher's owner; only compared with ===
 // The one record holding every shared declaration of a pattern (section 8).
-const sharedKey = (g: Decl) => (g.pattern === "" ? "/@shared" : `/@shared/${g.pattern}`);
+const sharedKey = (g: Rule) => (g.pattern === "" ? "/@shared" : `/@shared/${g.pattern}`);
 const wire = (v: Json) =>
   typeof v === "string" ? { tag: "text", val: v } : { tag: "json", val: jcs(v) };
 // The members of `o` with a buffer's sets and removals applied.
@@ -203,6 +205,8 @@ export function objectImport(
   // An HTTP frame's writes to other paths wait the same way, one buffer per path, in call order (H§http-commit).
   const held = new Map<string, Map<string, Held>>();
   const NONE: ReadonlyMap<string, Held> = new Map();
+  // What the commit of each held path adds to the caller's own figure; no entry where it adds nothing to it.
+  const growth = new Map<string, Growth>();
   // The paths this frame deleted, at the call or `held` for the commit; `stored` where an object was decided on, not
   // only buffered sets. A held path keeps its place in the other paths' map, for the commit order and their bound.
   const deletes = new Map<string, { held: boolean; stored: boolean }>();
@@ -236,11 +240,11 @@ export function objectImport(
         );
   // The one value of a shared name, with the frame's buffered writes when `own`: the record is read even for a caller
   // the acl refuses, since any sight of it pins the version the commit holds. FAIL is a failed read.
-  const sharedValue = (g: Decl, own: boolean): MaybePromise<Json | undefined | typeof FAIL> => {
+  const sharedValue = (g: Rule, own: boolean): MaybePromise<Json | undefined | typeof FAIL> => {
     const sk = sharedKey(g);
     return after(sight(sk), (s) => {
       if (s === FAIL) return FAIL;
-      if (!admits(g.read, p, NOBODY)) return undefined;
+      if (!admitsAll(g.read, p, NOBODY)) return undefined;
       const m = view(s, own ? sbuf.get(sk) : undefined);
       return m.has(g.name) ? (m.get(g.name) as Json) : undefined;
     });
@@ -261,6 +265,9 @@ export function objectImport(
           : o;
     return { d, seen };
   };
+  // A name whose shared value no read of the object at `key` shows.
+  const storedOnly = (key: string, name: string) =>
+    ctx.secrets?.isMount(key) === true && STORED_ONLY.has(name);
   const read = (at: string | undefined, name: unknown) => {
     // A deleted object reads as a path holding none, shared names included.
     if (denied || at === undefined || !readable(name) || deletes.has(at)) return undefined;
@@ -273,7 +280,7 @@ export function objectImport(
         if (v === FAIL) throw lost();
         if (!v) return undefined;
         const g = ctx.props.at(key).get(name);
-        if (g?.scope === "shared") {
+        if (g?.scope === "shared" && !storedOnly(key, name)) {
           // No stored object, no shared read: a free path answers as an unreadable one (ADR 0018 section 8).
           if (!o) return undefined;
           return after(sharedValue(g, true), (x) => {
@@ -309,7 +316,7 @@ export function objectImport(
       for (const [k, x] of Object.entries(rep.members)) if (readable(k)) out.set(k, x);
       // The shared names in effect with a set value the caller may read.
       const sh = [...ctx.props.at(key).values()].filter(
-        (g) => g.scope === "shared" && admits(g.read, p, NOBODY),
+        (g) => g.scope === "shared" && admitsAll(g.read, p, NOBODY) && !storedOnly(key, g.name),
       );
       const add = (i: number): MaybePromise<Map<string, Json> | undefined | typeof FAIL> => {
         const g = sh[i];
@@ -358,27 +365,30 @@ export function objectImport(
     if (big) return "object-too-large";
     const all = !cas ? [...bufOf(at), ...add] : [...add];
     if (anon && hold) return "anon";
-    const size = new TextEncoder().encode(JSON.stringify(Object.fromEntries(all))).length;
+    const size = enc.encode(JSON.stringify(Object.fromEntries(all))).length;
     if (!anon && size > ctx.maxBytes) return "object-too-large";
+    const self: Growth = { n: 1, bytes: () => size };
+    let steps = [self];
     if (hold) {
-      // The frame's budgets, refused before the write is buffered; a held write's quota is checked at its commit.
+      // The frame's budgets, refused before the write is buffered.
       const { target, delta } = holdDelta(at, add);
       if ((at === bound ? boundBytes : heldBytes) + delta > ctx.maxBytes) return "object-too-large";
       if (!target && held.size >= MAX_HELD_PATHS) return "object-too-large";
-      return "not-found";
+      // The commit's order: the bound path, then the others as first written.
+      steps = [...new Set([bound, ...held.keys(), at])].flatMap((x) =>
+        x === at ? self : (growth.get(x) ?? []),
+      );
     }
-    // A free path runs the ancestor-creation guard, then the anonymous refusal, then the quota: so does this.
+    // A free path runs the ancestor-creation guard, then the anonymous refusal, then the quota: so does this. A held
+    // write there meets them at its commit; one that will never be committed meets them here.
     return after(foreignCheck(ctx, p, `/${at}`), (c) => {
       if (c === "lost") throw down();
       if (c === "claimed") return "ancestor-claim";
       if (anon) return "anon";
-      return after(
-        objectsOver(ctx, p.sub, 1, () => size),
-        (dims) => {
-          if (dims === FAIL) throw down();
-          return dims.length > 0 ? dims : "not-found";
-        },
-      );
+      return after(objectsOver(ctx, p.sub, steps), (dims) => {
+        if (dims === FAIL) throw down();
+        return dims.length > 0 ? dims : "not-found";
+      });
     });
   };
 
@@ -394,7 +404,7 @@ export function objectImport(
     stop();
     const { hold, big, cas, remove } = o;
     const key = `/${at}`;
-    const buf = bufOf(at);
+    let buf = bufOf(at);
     const again = () => {
       if (tries + 1 >= ATTEMPTS) throw refuse("conflict");
       return go(at, add, o, tries + 1);
@@ -415,7 +425,7 @@ export function objectImport(
       const aclRefuses = (who: string | null) =>
         names.some((n) => {
           const g = gov.get(n);
-          return !!g && !admits(g.write, p, who);
+          return !!g && !admitsAll(g.write, p, who);
         });
       // The free path's answer, judged with the caller as owner; its `forbidden` is the property acl's, which ends
       // the frame.
@@ -439,12 +449,14 @@ export function objectImport(
       // access read, before the members are read at its version.
       // The member's own read acl is the same rule (ADR 0018 section 7 step 10); an inherited value is never compared.
       const decl = cas && ctx.props.at(key).get(cas.name);
-      if (cas && acc && (!d.canRead || (decl && !admits(decl.read, p, d.owner)))) {
+      if (cas && acc && (!d.canRead || (decl && !admitsAll(decl.read, p, d.owner)))) {
         throw refuse("precondition-failed");
       }
       return after(acc ? membersAt(ctx, key, acc) : {}, (stored) => {
         if (stored === FAIL) throw down();
         if (stored === null) return again();
+        // Read again: an overlapping call of the verb may have made the path's first held write since.
+        buf = bufOf(at);
         if (cas) {
           const cur = Object.hasOwn(stored, cas.name) ? stored[cas.name] : undefined;
           if (!same(cur, cas.expected)) throw refuse("precondition-failed");
@@ -483,6 +495,12 @@ export function objectImport(
         if (grows && new TextEncoder().encode(JSON.stringify(next)).length > ctx.maxBytes) {
           throw refuse("object-too-large");
         }
+        // Charged to the stored owner, or to the caller at a free path (ADR 0033 section 7).
+        const size = (m: Record<string, Json>) => enc.encode(JSON.stringify(m)).length;
+        const grown: Growth = {
+          n: acc ? 0 : 1,
+          bytes: () => (acc ? size(next) - size(stored) : size(next)),
+        };
         if (hold) {
           const { target: found, delta } = holdDelta(at, add);
           let target = found;
@@ -495,6 +513,10 @@ export function objectImport(
             held.set(at, target);
           }
           for (const [k, v] of add) target.set(k, v);
+          // Removals alone commit nothing where no object is stored.
+          if (acc ? d.owner === p.sub : hasSets(target)) {
+            growth.set(at, fixed(grown.n, ctx.quota.objectBytes === undefined ? 0 : grown.bytes()));
+          } else growth.delete(at);
           if (at === bound) boundBytes += delta;
           else heldBytes += delta;
           return;
@@ -509,26 +531,17 @@ export function objectImport(
           if (c === "lost") throw down();
           if (c === "claimed") throw refuse("ancestor-claim");
           if (o.anon) throw refuse("forbidden");
-          // Charged to the stored owner, or to the caller at a free path (ADR 0033 section 7).
-          const size = (m: Record<string, Json>) => enc.encode(JSON.stringify(m)).length;
-          return after(
-            objectsOver(ctx, d.owner, acc ? 0 : 1, () =>
-              acc ? size(next) - size(stored) : size(next),
-            ),
-            (dims) => {
-              if (dims === FAIL) throw down();
-              if (dims.length > 0) throw refuseQuota(dims);
-              return after(
-                guard(
-                  () => ctx.dl.gate((o) => put(key, body, acc ? acc.version : null, o)) ?? false,
-                ),
-                (v) => {
-                  if (v === FAIL) throw down();
-                  if (v === false) return again();
-                },
-              );
-            },
-          );
+          return after(objectsOver(ctx, d.owner, [grown]), (dims) => {
+            if (dims === FAIL) throw down();
+            if (dims.length > 0) throw refuseQuota(dims);
+            return after(
+              guard(() => ctx.dl.gate((o) => put(key, body, acc ? acc.version : null, o)) ?? false),
+              (v) => {
+                if (v === FAIL) throw down();
+                if (v === false) return again();
+              },
+            );
+          });
         });
       });
     });
@@ -581,14 +594,14 @@ export function objectImport(
   // Steps 7 to 15 for a shared name: the declaration's acl alone gates it (the bound object's policy is not
   // consulted), and `owner` in it matches no one. The write waits in the shared buffer for the commit.
   const sharedWrite = (
-    g: Decl,
+    g: Rule,
     name: string,
     v: Held,
     big: boolean,
     anon = false,
   ): MaybePromise<void> => {
     stop();
-    if (!admits(g.write, p, NOBODY)) throw end("forbidden");
+    if (!admitsAll(g.write, p, NOBODY)) throw end("forbidden");
     const sk = sharedKey(g);
     return after(sight(sk), (s) => {
       if (s === FAIL) throw down();
@@ -617,7 +630,7 @@ export function objectImport(
   // Between steps 5 and 6, before any store read: the write must fall inside the request's write scope, which no
   // nested call can widen. A shared name is judged on the pattern it is declared on, so a root pattern is outside every
   // scope: no member names the root, and a member holding a brace is refused, so none covers `{id}` or `{id}/x`. It is the same answer for any stored state, so it is no oracle.
-  const scoped = (at: string, g: Decl | undefined) => {
+  const scoped = (at: string, g: Rule | undefined) => {
     if (!inScope(ctx.writeScope, g ? `/${g.pattern}` : `/${at}`)) {
       throw refuse("forbidden", SCOPE_DETAIL.outside);
     }
@@ -903,7 +916,8 @@ export function objectImport(
             const names = Object.keys(rep.members).filter(readable);
             // The shared names in effect with a set value the caller may read (section 6).
             const sh = [...ctx.props.at(key).values()].filter(
-              (g) => g.scope === "shared" && admits(g.read, p, NOBODY),
+              (g) =>
+                g.scope === "shared" && admitsAll(g.read, p, NOBODY) && !storedOnly(key, g.name),
             );
             const add = (i: number): MaybePromise<string[]> => {
               const g = sh[i];

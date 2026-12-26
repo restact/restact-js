@@ -6,7 +6,7 @@ import type { NativeRegistry } from "./native.ts";
 import { checkedHeaders, logSafe, routeKey } from "./path.ts";
 import { admits, parseStored, parseVerbStored, parseWritten, type Rules } from "./policy.ts";
 import { badParam, problem } from "./problem.ts";
-import type { Props } from "./props.ts";
+import { admitsAll, type Props } from "./props.ts";
 import { refuseReserved, refuseUnknown } from "./queryParams.ts";
 import { type Dim, type Quota, quotaProblem, usageOf } from "./quota.ts";
 import {
@@ -15,6 +15,7 @@ import {
   ownerOnlyOrNarrower,
   PUT_VALUE_DETAIL,
   type Secrets,
+  STORED_ONLY,
 } from "./secrets.ts";
 import { judgeObject, type SiteRegistry } from "./siteChecks.ts";
 import { CASCADE_REFUSED, CASCADE_RUNS_AS } from "./texts.ts";
@@ -93,21 +94,20 @@ export function decide(acc: Pick<Access, "owner" | "policy"> | undefined, p: Pri
 const sizeOf = (members: Record<string, Json>) =>
   new TextEncoder().encode(JSON.stringify(members)).length;
 
-// The capped dimensions a write for `owner` would take past their caps (ADR 0033): `n` objects and `bytes` more than it
-// holds. It reads the owner's usage once, and only when the write grows a dimension that has a cap. FAIL is a store
-// failure.
+// What one write adds to its owner: `n` objects, and `bytes`, below 0 when the object shrinks.
+export type Growth = { n: number; bytes: () => number };
+
+// The capped dimensions the first of `steps` that does not fit would take past their caps (ADR 0033), the writes for
+// `owner` being made in that order. It reads the owner's usage once, and only when a step grows a dimension that has a
+// cap. FAIL is a store failure.
 export function objectsOver(
   ctx: ObjectsCtx,
   owner: string | null,
-  n: number,
-  bytes: () => number,
+  steps: readonly Growth[],
 ): MaybePromise<Dim[] | typeof FAIL> {
-  const q = ctx.quota;
-  const countCap = n > 0 ? q.objects : undefined;
-  if (countCap === undefined && q.objectBytes === undefined) return [];
-  const growth = bytes();
-  const byteCap = growth > 0 ? q.objectBytes : undefined;
-  if (countCap === undefined && byteCap === undefined) return [];
+  const { objects, objectBytes } = ctx.quota;
+  const sized = steps.map((s) => ({ n: s.n, bytes: objectBytes === undefined ? 0 : s.bytes() }));
+  if (!sized.some((s) => (objects !== undefined && s.n > 0) || s.bytes > 0)) return [];
   return after(
     guard(() =>
       ctx.dl.gate((o) => (ctx.store.usage as NonNullable<typeof ctx.store.usage>)(owner, o)),
@@ -115,10 +115,17 @@ export function objectsOver(
     (raw) => {
       const u = raw === FAIL ? undefined : usageOf(raw, "objects");
       if (!u) return FAIL;
-      const out: Dim[] = [];
-      if (countCap !== undefined && u.n + n > countCap) out.push("objects");
-      if (byteCap !== undefined && u.bytes + growth > byteCap) out.push("objectBytes");
-      return out;
+      let { n, bytes } = u;
+      for (const s of sized) {
+        n += s.n;
+        bytes += s.bytes;
+        const out: Dim[] = [];
+        if (objects !== undefined && s.n > 0 && n > objects) out.push("objects");
+        if (objectBytes !== undefined && s.bytes > 0 && bytes > objectBytes)
+          out.push("objectBytes");
+        if (out.length > 0) return out;
+      }
+      return [];
     },
   );
 }
@@ -414,10 +421,16 @@ export function represent(
   only?: string,
 ): MaybePromise<{ members: Record<string, Json>; declared: boolean } | typeof FAIL> {
   if (!ctx.secrets?.isMount(path)) return representMembers(ctx, path, o, p, owner, only);
-  // At a mount path `value` is never shown, even one stored before the mount existed, and `version` comes from
-  // the stored member alone: a declaration of either would let an inherited or default value pose as the version.
+  // At a mount path `value` is never shown, even one stored before the mount existed. `version`, `connectors` and
+  // `verifiers` come from the stored member alone: an inherited or default one would show a value the server does
+  // not use. The declarations of the two lists stay, since their read lists still judge a stored member.
   const props: Props = {
-    at: (at) => new Map([...ctx.props.at(at)].filter(([n]) => n !== "value" && n !== "version")),
+    at: (at) =>
+      new Map(
+        [...ctx.props.at(at)]
+          .filter(([n]) => n !== "value" && n !== "version")
+          .map(([n, g]) => [n, STORED_ONLY.has(n) ? { ...g, inherit: false } : g]),
+      ),
   };
   const members = Object.fromEntries(Object.entries(o.members).filter(([k]) => k !== "value"));
   return after(
@@ -444,7 +457,7 @@ function representMembers(
   if (gov.size === 0) return { members: o.members, declared: false };
   const out = Object.entries(o.members).filter(([k]) => {
     const g = gov.get(k);
-    return !g || (g.scope === "instance" && admits(g.read, p, owner));
+    return !g || (g.scope === "instance" && admitsAll(g.read, p, owner));
   });
   // A stored member the caller may not read counts as absent, so the walk can serve it from an ancestor.
   const shown = new Set(out.map(([k]) => k));
@@ -455,7 +468,8 @@ function representMembers(
   const finish = () => {
     for (const g of want) {
       if (found.has(g.name)) out.push([g.name, found.get(g.name) as Json]);
-      else if (g.default !== undefined && admits(g.read, p, owner)) out.push([g.name, g.default]);
+      else if (g.default !== undefined && admitsAll(g.read, p, owner))
+        out.push([g.name, g.default]);
     }
     return { members: Object.fromEntries(out), declared: true };
   };
@@ -472,8 +486,8 @@ function representMembers(
       const hg = hgov.get(g.name);
       // The holder's own declaration and the child's read are both judged against the holder's owner.
       if (
-        (!hg || (hg.scope === "instance" && admits(hg.read, p, h.owner))) &&
-        admits(g.read, p, h.owner)
+        (!hg || (hg.scope === "instance" && admitsAll(hg.read, p, h.owner))) &&
+        admitsAll(g.read, p, h.owner)
       ) {
         found.set(g.name, h.members[g.name] as Json);
       }
@@ -779,7 +793,7 @@ async function put(
   const refuses = (who: string | null) =>
     names.some((n) => {
       const g = gov.get(n);
-      return !!g && !admits(g.write, p, who);
+      return !!g && !admitsAll(g.write, p, who);
     });
   if (!body.tooLarge) {
     // Ownership is fixed: only the owner may restate it, and only the owner may set `$policy`. At a free path,
@@ -918,9 +932,9 @@ async function put(
     if (c === "lost") return unavailable(ctx.dl);
     if (c === "claimed") return claimed();
   }
-  const over = await objectsOver(ctx, next.owner, absent ? 1 : 0, () =>
-    absent ? sizeOf(members) : sizeOf(members) - sizeOf(kept),
-  );
+  const over = await objectsOver(ctx, next.owner, [
+    { n: absent ? 1 : 0, bytes: () => (absent ? sizeOf(members) : sizeOf(members) - sizeOf(kept)) },
+  ]);
   if (over === FAIL) return unavailable(ctx.dl);
   if (over.length > 0) return quotaProblem(over);
   if (phantom) return notFound(ctx);

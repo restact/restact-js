@@ -245,7 +245,16 @@ test(
     let p: Pool | undefined;
     try {
       p = await startPool(r.options, r.deps);
-      assert.equal(codeOf(await call(p, "for (;;) {}", 1_500)), "timeout", show(r.events));
+      // The call is aborted, not timed out: the child's own deadline starts when it gets the job, so after a host
+      // timeout the loop can end by itself before the slot is judged lost.
+      const stop = new AbortController();
+      const pending = p.invoke(verb("for (;;) {}"), bytes("x"), {
+        deadlineMs: 30_000,
+        signal: stop.signal,
+      });
+      await until(() => (r.children[0]?.writes ?? 0) > 0, 20_000, "the child has its job");
+      stop.abort();
+      assert.equal(codeOf(await pending), "timeout", show(r.events));
       await until(() => p?.executors.lost === 1, 10_000, "the slot is lost");
       const first = r.events.find((e) => e.kind === "end-rerun");
       assert.equal(first?.classification, "child-left", show(r.events));

@@ -1,8 +1,8 @@
 # The process executor
 
-The process pool, `createProcessPool`, is not exported yet, so no application can use it from this package. It runs on Linux only. An operator's own `launcher` argv is refused with an error. This page is for the operator who will choose a host and set it up. The design is [ADR 0024](decisions/0024-process-executor.md), and work on the pool is tracked in [#247](https://github.com/restact/restact-js/issues/247). Today, run user uploads on [the thread pool](../packages/runner/README.md#node-worker-pool).
+The process pool, `createProcessPool`, is not exported yet, so no application can use it from this package. It runs on Linux only. This page is for the operator who will choose a host and set it up. The design is [ADR 0024](decisions/0024-process-executor.md), and work on the pool is tracked in [#247](https://github.com/restact/restact-js/issues/247). Today, run user uploads on [the thread pool](../packages/runner/README.md#node-worker-pool).
 
-The pool runs each job in a child process of its own, with memory, CPU and file size limits. A preset wraps the child. There are two: `"bubblewrap"`, the default, gives a child namespaces of its own, and `"uid"` runs each slot under a uid of its own. The pool never falls back from one preset to the other.
+The pool runs each job in a child process of its own, with memory, CPU and file size limits. A preset wraps the child. There are two: `"bubblewrap"`, the default, gives a child namespaces of its own, and `"uid"` runs each slot under a uid of its own. The pool never falls back from one preset to the other. An operator can give a command of their own in place of a preset, as under [Your own launcher](#your-own-launcher).
 
 ## Choose by host
 
@@ -218,6 +218,31 @@ The best target for this preset is a user-namespaced container, such as a baseli
 - A slot that can write /bin/sh, env, cat or readlink carries an escape into later calls: https://github.com/restact/restact-js/issues/635
 - A slot can read every file others may read, such as 0644 configuration and secret and token mounts, and every process's command line.
 
+## Your own launcher
+
+`launcher: { argv, end?, env?, node?, root? }` starts each child under a command of the operator's. It needs `trustedLauncher: true`, and `taskLimit` and `uidBase` beside it are refused. `argv` is followed by the pool's own command, which empties the environment and runs the limit shell. `env` is the environment of the launcher and of `end`. `node` and `root` are the paths of Node and the package as the child sees them. `{id}` in `argv` and `end` becomes the child's id, a fresh value for each child. The first word of each is an absolute path.
+
+Each child passes the reach test that a preset's child does. With `uncontained: true` it is held to the privilege floor instead: it has no more than the host has, judged for every child before it is sent a job. A child that the floor refuses, or that the host cannot judge, is a `reach-failed` event with `security: true` and the classification `launcher-floor`. The containment report says `preset: "operator"`, `presetVersion: "none"` and `reach` `test` or `floor`.
+
+Without `end`, a child is ended by a `SIGKILL` of its process group. With `end`, the command runs first, for every child that was started, and the `SIGKILL` follows after 1 s if the child has not exited. An end counts when `end` exits 0 and the child's Node process is gone from `/proc`. A child that never said hello has no known process, so its end counts only from an `end` started after the launcher's command exited. After a `SIGKILL` of the pool's own, only an `end` started after the launcher's command exited counts. A slot stays held until an end counts.
+
+`end` must not end the launcher's client and then report that nothing is left: a container service can still create the container after that. Have `end` remove the container by its name, as `podman rm` or `docker rm` does with a name that holds `{id}`, and exit 0 only once the service holds no container of that name.
+
+### What an escape keeps under an operator's launcher
+
+The pool tests less under an operator's launcher than under a preset, and the operator answers for the rest.
+
+- The network is not tested: an escaped verb has what the launcher leaves open.
+- Other children, processes that outlive the call, and the host's other files and processes are not tested.
+- An escaped verb can exhaust the host's memory: each process has its own data limit, no task limit applies, and shared memory is not counted.
+- An escaped verb may read the launcher's env, in /proc/1/environ for one: put no secret in it.
+- Cgroup files that the child can write are not tested.
+- The launcher's programs, and the /bin/sh, env, cat, readlink and libraries inside it, are trusted; startup does not check who can write them.
+- Where end exits 0 while a process of the child runs, that process keeps running after the call.
+- No filter on system calls is tested: a kernel bug is open to an escaped verb.
+
+Under `uncontained: true` the report adds that the reach test did not run.
+
 ## Sizing
 
 `memoryLimitBytes` is the data limit of one child, from 896 to 2688 MiB, 1024 MiB by default. `maxProcesses` is the most children at once, 9 by default. `size` is the number kept ready, 2 by default. `taskLimit` is from 16 to 1024, 32 by default, and counts processes and threads, not jobs.
@@ -247,12 +272,12 @@ restact: <kind> slot=<n> correlation=<id> classification=<word> pid=<n> dropped=
 
 `-` stands for no slot or no correlation id. The `pid=` field appears where the host has read the child's pid, `dropped=` where events were held back, and the fix where the event carries one. The [runner README](../packages/runner/README.md) has the fields. These four report on the pool's children and its helper:
 
-| Kind               | What it means                                                                                                                                                                                                                                     | What to do                                                                                         |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `end-rerun`        | An attempt to end a child did not count, and the pool tries again. The slot stays held until an end counts. `pid` names the child. The classification says why, for example `end-timeout`, `helper-down` or `uid-holders`.                        | If it repeats, look at the process with that pid, and restart the container if it cannot be ended. |
-| `helper-died`      | The uid preset's helper ended (`exited`), refused a kill (`kill-refused`) or could not close (`close-refused`). While it is down no child starts and calls answer `unavailable`.                                                                  | The pool starts another after 1 s, doubling to 30 s. If none comes back, restart the container.    |
-| `helper-restarted` | A new helper is up.                                                                                                                                                                                                                               | Nothing.                                                                                           |
-| `reach-failed`     | A child's reach test was refused or did not finish, so it did not start. The classification is a `reach-` code, `shell-unfinished` or `launcher-floor` from [Refusals](#refusals). It has `security: true` and is printed even with a subscriber. | Treat it as a change to the host, and read that code's entry.                                      |
+| Kind               | What it means                                                                                                                                                                                                                                                                                                                                                                                                                                                      | What to do                                                                                         |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------- |
+| `end-rerun`        | An attempt to end a child did not count, and the pool tries again. The slot stays held until an end counts. `pid` names the child. The classification says why, for example `end-timeout`, `helper-down` or `uid-holders`. Under an operator's `end` it is `end-failed`, `end-not-started`, `child-left` (the child, or the launcher's command for a child that never said hello, still runs) or `end-running` (two earlier `end` commands of the slot still run). | If it repeats, look at the process with that pid, and restart the container if it cannot be ended. |
+| `helper-died`      | The uid preset's helper ended (`exited`), refused a kill (`kill-refused`) or could not close (`close-refused`). While it is down no child starts and calls answer `unavailable`.                                                                                                                                                                                                                                                                                   | The pool starts another after 1 s, doubling to 30 s. If none comes back, restart the container.    |
+| `helper-restarted` | A new helper is up.                                                                                                                                                                                                                                                                                                                                                                                                                                                | Nothing.                                                                                           |
+| `reach-failed`     | A child's reach test was refused or did not finish, so it did not start. The classification is a `reach-` code, `shell-unfinished` or `launcher-floor` from [Refusals](#refusals). It has `security: true` and is printed even with a subscriber.                                                                                                                                                                                                                  | Treat it as a change to the host, and read that code's entry.                                      |
 
 `end-rerun` and `reach-failed` are limited to one a second each. The newest event replaces the held ones, and `dropped` counts them.
 

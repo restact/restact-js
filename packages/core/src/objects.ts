@@ -6,7 +6,7 @@ import type { NativeRegistry } from "./native.ts";
 import { checkedHeaders, logSafe, routeKey } from "./path.ts";
 import { admits, parseStored, parseVerbStored, parseWritten, type Rules } from "./policy.ts";
 import { badParam, problem } from "./problem.ts";
-import type { Props } from "./props.ts";
+import { admitsAll, type Props } from "./props.ts";
 import { refuseReserved, refuseUnknown } from "./queryParams.ts";
 import { type Dim, type Quota, quotaProblem, usageOf } from "./quota.ts";
 import {
@@ -378,7 +378,7 @@ function representMembers(
   if (gov.size === 0) return { members: o.members, declared: false };
   const out = Object.entries(o.members).filter(([k]) => {
     const g = gov.get(k);
-    return !g || (g.scope === "instance" && admits(g.read, p, owner));
+    return !g || (g.scope === "instance" && admitsAll(g.read, p, owner));
   });
   // A stored member the caller may not read counts as absent, so the walk can serve it from an ancestor.
   const shown = new Set(out.map(([k]) => k));
@@ -389,7 +389,8 @@ function representMembers(
   const finish = () => {
     for (const g of want) {
       if (found.has(g.name)) out.push([g.name, found.get(g.name) as Json]);
-      else if (g.default !== undefined && admits(g.read, p, owner)) out.push([g.name, g.default]);
+      else if (g.default !== undefined && admitsAll(g.read, p, owner))
+        out.push([g.name, g.default]);
     }
     return { members: Object.fromEntries(out), declared: true };
   };
@@ -406,8 +407,8 @@ function representMembers(
       const hg = hgov.get(g.name);
       // The holder's own declaration and the child's read are both judged against the holder's owner.
       if (
-        (!hg || (hg.scope === "instance" && admits(hg.read, p, h.owner))) &&
-        admits(g.read, p, h.owner)
+        (!hg || (hg.scope === "instance" && admitsAll(hg.read, p, h.owner))) &&
+        admitsAll(g.read, p, h.owner)
       ) {
         found.set(g.name, h.members[g.name] as Json);
       }
@@ -713,7 +714,7 @@ async function put(
   const refuses = (who: string | null) =>
     names.some((n) => {
       const g = gov.get(n);
-      return !!g && !admits(g.write, p, who);
+      return !!g && !admitsAll(g.write, p, who);
     });
   if (!body.tooLarge) {
     // Ownership is fixed: only the owner may restate it, and only the owner may set `$policy`. At a free path,

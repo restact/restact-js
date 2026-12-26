@@ -1,8 +1,8 @@
-// Declared data properties (ADR 0018): validation of the host's list and which declaration governs a name.
+// Declared data properties (ADR 0018): validation of the host's list and which declarations apply to a name.
 import { norm, tooDeep } from "./json.ts";
 import { bestHead, overBytes, parseRoute } from "./path.ts";
-import { isPlain, type Matcher, parseAcl } from "./policy.ts";
-import type { Json } from "./types.ts";
+import { admits, isPlain, type Matcher, parseAcl } from "./policy.ts";
+import type { Json, Principal } from "./types.ts";
 
 export type Decl = {
   pattern: string;
@@ -17,10 +17,20 @@ export type Decl = {
   owner?: string;
 };
 
-export type Props = {
-  // The declaration in effect for each declared name on a concrete object path (`/a/b`).
-  at(path: string): Map<string, Decl>;
+// Every declaration of one name that applies to a path, as one rule: `read` and `write` hold one list for each, and all
+// of them must admit the caller. The most specific declaration gives the rest, and any of them makes it `final`.
+export type Rule = Omit<Decl, "read" | "write" | "owner"> & {
+  read: Matcher[][];
+  write: Matcher[][];
 };
+
+export type Props = {
+  // The rule in effect for each declared name on a concrete object path (`/a/b`).
+  at(path: string): Map<string, Rule>;
+};
+
+export const admitsAll = (lists: Matcher[][], p: Principal, owner: string | null) =>
+  lists.every((l) => admits(l, p, owner));
 
 const MEMBERS = new Set(["pattern", "name", "scope", "final", "inherit", "default", "type", "acl"]);
 
@@ -36,8 +46,8 @@ export function parseDecls(
   raw: unknown,
   maxPathBytes: number,
   maxNameBytes: number,
-): readonly Decl[] {
-  if (raw === undefined) return [];
+): { decls: readonly Decl[]; pairs: readonly Pair[] } {
+  if (raw === undefined) return { decls: [], pairs: [] };
   if (!Array.isArray(raw)) throw new TypeError("createCore: dataProperties must be an array");
   const seen = new Set<string>();
   const out = raw.map((e: unknown, i): Decl => {
@@ -103,19 +113,77 @@ export function parseDecls(
       ...acl,
     });
   });
-  return Object.freeze(out);
+  const pairs = overlaps(out);
+  for (const [i, j] of pairs) {
+    if (out[i]?.scope === "shared" || out[j]?.scope === "shared") {
+      throw new TypeError(
+        `createCore: dataProperties[${j}] declares the name of entry ${i} for an object both match, and one of them is shared`,
+      );
+    }
+  }
+  return { decls: Object.freeze(out), pairs };
 }
 
-export function makeProps(decls: readonly Decl[]): Props {
+// The indexes of two entries that declare one name for the same object at one level, the lower one first.
+export type Pair = readonly [number, number];
+
+function overlaps(decls: readonly Decl[]): Pair[] {
+  // Only entries with one name and one number of segments are compared; the root pattern has none.
+  const levels = new Map<string, [number, string[]][]>();
+  const out: Pair[] = [];
+  for (const [j, d] of decls.entries()) {
+    const segs = d.pattern === "" ? [] : d.pattern.split("/");
+    const key = `${segs.length}:${d.name}`;
+    const level = levels.get(key) ?? [];
+    levels.set(key, level);
+    for (const [i, o] of level) {
+      if (o.every((s, k) => s === segs[k] || s === "{id}" || segs[k] === "{id}")) out.push([i, j]);
+    }
+    level.push([j, segs]);
+  }
+  return out;
+}
+
+const ruleOf = (d: Decl, all: readonly Decl[]): Rule => {
+  const { owner: _, ...rest } = d;
+  return {
+    ...rest,
+    final: all.some((o) => o.final),
+    read: all.map((o) => o.read),
+    write: all.map((o) => o.write),
+  };
+};
+
+export function makeProps(decls: readonly Decl[], pairs: readonly Pair[]): Props {
   const byName = new Map<string, Decl[]>();
-  for (const d of decls) byName.set(d.name, [...(byName.get(d.name) ?? []), d]);
+  for (const d of decls) {
+    const l = byName.get(d.name);
+    if (l) l.push(d);
+    else byName.set(d.name, [d]);
+  }
+  // Built once: `at` runs for every object and query row, and most entries have nothing beside them.
+  const alone = new Map(decls.map((d) => [d, ruleOf(d, [d])]));
+  const beside = new Map<Decl, Decl[]>();
+  for (const [i, j] of pairs) {
+    const [a, b] = [decls[i] as Decl, decls[j] as Decl];
+    for (const [x, y] of [
+      [a, b],
+      [b, a],
+    ] as const) {
+      const l = beside.get(x);
+      if (l) l.push(y);
+      else beside.set(x, [y]);
+    }
+  }
   return {
     at(path) {
       const pattern = path.slice(1);
-      const out = new Map<string, Decl>();
+      const out = new Map<string, Rule>();
       for (const [n, l] of byName) {
         const d = bestHead(l, pattern, n);
-        if (d) out.set(n, d);
+        if (!d) continue;
+        const more = beside.get(d)?.filter((o) => bestHead([o], pattern, n));
+        out.set(n, more?.length ? ruleOf(d, [d, ...more]) : (alone.get(d) as Rule));
       }
       return out;
     },

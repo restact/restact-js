@@ -492,6 +492,13 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     http = checkHttpVerbs(opts.httpVerbs, provider.identityFields);
   }
   const site = checkSiteChecks(opts.siteChecks, maxPathBytes);
+  const { decls, pairs } = parseDecls(opts.dataProperties, maxPathBytes, maxBytes);
+  if (pairs.length > 0) {
+    console.warn(
+      "restact: these dataProperties entries declare one name for the same object, so every acl of a pair applies and " +
+        `either can make the name final: ${pairs.map(([i, j]) => `[${i}] and [${j}]`).join(", ")}`,
+    );
+  }
 
   const objectsCtx: Omit<ObjectsCtx, "dl" | "writeScope"> = {
     etag: etagMaker(keyBytes),
@@ -505,7 +512,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     ...(native ? { native } : {}),
     ...(site ? { site } : {}),
     siteCheckTimeMs,
-    props: makeProps(parseDecls(opts.dataProperties, maxPathBytes, maxBytes)),
+    props: makeProps(decls, pairs),
     writable: objectsWritable,
     quota,
     binding,

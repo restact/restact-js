@@ -2184,7 +2184,7 @@ for (const code of ["shell-unfinished", "launcher-floor"] as const) {
   );
 }
 
-// ---- 6d.X01 to 6d.X09: the ladder after a group SIGKILL, and endSpawned (ADR 0024 slice 6d, task 5) -----------------
+// ---- 6d.X01 to 6d.X11: the ladder after a group SIGKILL, and endSpawned (ADR 0024 slice 6d, task 5) -----------------
 
 const HOOKS: readonly Hook[] = ["end", "endSpawned"];
 
@@ -2265,7 +2265,7 @@ test("6d.X01 a refused start runs endSpawned once with found absent, and no grou
     await pass(t, 999);
     assert.equal(t.calls.length, 1, c.name + ": endSpawned ran");
     assert.equal(t.fake.kills.length, 0, c.name + ": no kill of the executor's own first");
-    assert.equal(t.asked[0]?.found, undefined, c.name + ": found is absent");
+    assert.equal(Object.hasOwn(t.asked[0] as Ending, "found"), false, c.name + ": found is absent");
     assert.equal(t.asked[0]?.slot, SLOT, c.name);
     assert.equal(t.asked[0]?.spawned, t.fake.sp, c.name);
     assert.ok(t.signals[0] instanceof AbortSignal, c.name);
@@ -2280,6 +2280,18 @@ test("6d.X01 a refused start runs endSpawned once with found absent, and no grou
     assert.equal(t.fake.kills.length, 0, c.name);
     assert.equal(t.lost.done, false, c.name);
   }
+  // Absent also to a reader that follows the prototype chain; read inside the window.
+  const seen = await polluted({ found: FOUND }, async () => {
+    const t = await setup({
+      hook: "endSpawned",
+      steps: [() => NEVER()],
+      identify: () => Promise.resolve(undefined),
+    });
+    t.hello();
+    await micro();
+    return { calls: t.calls.length, found: t.asked[0]?.found };
+  });
+  assert.deepEqual(seen, { calls: 1, found: undefined });
 });
 
 test("6d.X02 an answer that counted before the group SIGKILL is cleared: ended waits for an attempt begun after the exit", async () => {
@@ -2452,30 +2464,33 @@ test("6d.X06 a floor refusal from afterHello fails the start as a reach failure"
 });
 
 test("6d.X07 an attempt in flight when the group SIGKILL goes does not count, though it answers after the exit", async () => {
-  for (const hook of HOOKS) {
+  // A kill that could not be sent voids the attempt in flight like one that was.
+  for (const [hook, refused] of HOOKS.flatMap((h) => [[h, false] as const, [h, true] as const])) {
+    const name = hook + (refused ? ", kill not sent" : "");
     const m = manual();
     const t = await setup({ hook, steps: m.steps });
+    if (refused) refuseKills(t);
     await t.becomeReady();
     t.exec.end();
     await micro();
     await t.clk.advance(1000);
-    assert.equal(t.fake.kills.length, 1, hook + ": the fallback");
+    assert.equal(t.fake.kills.length, 1, name + ": the fallback");
     await t.clk.advance(10);
     t.fake.exit(null, "SIGKILL");
     await micro();
-    assert.equal(t.calls.length, 1, hook + ": one attempt at a time");
+    assert.equal(t.calls.length, 1, name + ": one attempt at a time");
     await t.clk.advance(490);
     await m.answer(0);
-    assert.equal(t.ended.done, false, hook + ": it began before the exit");
-    assert.equal(t.calls.length, 2, hook);
-    assert.equal(t.calls[1]?.exitedAtStart, true, hook);
+    assert.equal(t.ended.done, false, name + ": it began before the exit");
+    assert.equal(t.calls.length, 2, name);
+    assert.equal(t.calls[1]?.exitedAtStart, true, name);
     assert.deepEqual(
       rerunEvents(t).map((e) => e.classification),
       ["end-before-exit"],
-      hook,
+      name,
     );
     await m.answer(1);
-    assert.equal(t.ended.done, true, hook);
+    assert.equal(t.ended.done, true, name);
   }
 });
 
@@ -2533,6 +2548,14 @@ test("6d.X08 endSpawned ends an identified child too, however its end begins, an
     await m.answer(0);
     assert.equal(t.ended.done, true);
   }
+  // A preset's end needs an identified child: for one that was not, the group kill is the end.
+  {
+    const t = await setup({ steps: [() => COUNT], identify: () => Promise.resolve(undefined) });
+    t.hello();
+    await micro();
+    assert.equal(t.calls.length, 0, "end: not asked for an unidentified child");
+    assert.equal(t.fake.kills.length, 1, "end: the group kill goes at once");
+  }
   // A refused slot has no child to end.
   {
     const t = await setup({
@@ -2568,7 +2591,9 @@ test("6d.X09 a failed, hung or late endSpawned attempt does not free the slot, w
       rerunEvents(t).map((e) => e.classification),
       ["end-failed"],
     );
+    assert.equal(t.signals[1]?.aborted, false);
     await t.clk.advance(10_000);
+    assert.equal(t.signals[1]?.aborted, true, "the hung command is told to stop at the bound");
     late.resolve(COUNT);
     await micro();
     await pass(t, 60_000);
@@ -2610,5 +2635,29 @@ test("6d.X10 where the group SIGKILL could not be sent an earlier count is clear
     assert.equal(t.calls[1]?.exitedAtStart, true, hook + ": it began after the exit");
     await m.answer(1);
     assert.equal(t.ended.done, true, hook);
+  }
+});
+
+test("6d.X11 a child reaped before its exit is delivered gets no group kill at the fallback, and the earlier count stands", async () => {
+  for (const hook of HOOKS) {
+    const m = manual();
+    const t = await setup({ hook, steps: m.steps });
+    await t.becomeReady();
+    t.exec.end();
+    await micro();
+    await t.clk.advance(50);
+    await m.answer(0);
+    let asked = 0;
+    t.fake.sp.reaped = () => {
+      asked += 1;
+      return true;
+    };
+    await t.clk.advance(950);
+    assert.ok(asked > 0, hook + ": the fallback asked whether the child was reaped");
+    assert.equal(t.fake.kills.length, 0, hook + ": the pid may be another process's");
+    t.fake.exit(0, null);
+    await micro();
+    assert.equal(t.ended.done, true, hook + ": the count was not cleared");
+    assert.equal(t.calls.length, 1, hook + ": no new attempt");
   }
 });

@@ -320,16 +320,19 @@ export type Started = Readonly<{
 }>;
 
 // Waits for the first child's hello. The outcome is the first of: the channel's ready or not-started, the child's
-// exit, or the window. A refused start has had its group killed; a child that has already exited is not signalled, and
-// a process that left the group is for the proof's survivor check. A breach comes only after ready, in the events.
+// exit, or the window. A refused start has had its group killed, unless kill is false (the caller's `end` command has to
+// be the first thing that ends the child); a child that has already exited is not signalled, and a process that left the
+// group is for the proof's survivor check. A breach comes only after ready, in the events.
 export function awaitStart(
   // awaitStart reads neither the status stream nor reaped(), and ignores what killGroup returns.
   sp: Omit<Spawned, "status" | "statusNow" | "reaped" | "killGroup" | "onStderr" | "release"> & {
     killGroup(): unknown;
   },
   host: Pick<HostFacts, "pin" | "integrity">,
-  o: { windowMs?: number; clock?: Clock } = {},
+  options: { windowMs?: number; clock?: Clock; kill?: boolean } = {},
 ): Started {
+  // Own members only: a value on Object.prototype never turns the kill off.
+  const o = Object.assign(Object.create(null) as typeof options, options);
   const clock = o.clock ?? REAL_CLOCK;
   const windowMs = o.windowMs ?? HELLO_MS;
   const channel = createProofChannel({ pin: host.pin, integrity: host.integrity });
@@ -343,7 +346,7 @@ export function awaitStart(
       if (settled) return;
       settled = true;
       cancelWindow();
-      if (r.k !== "ready" && r.k !== "exited") sp.killGroup();
+      if (o.kill !== false && r.k !== "ready" && r.k !== "exited") sp.killGroup();
       resolve(r);
     };
   });

@@ -296,7 +296,7 @@ Opt-out: none clears this.
 
 Cause: The host cannot read a file it needs, such as one under `/proc` or the cgroup tree. The message names the path and the reason.
 
-Fix: It depends on the reason. `permission`: let the host's uid read that file. `io-error`: check what is mounted at that path and the host's open-file limit. `absent`: mount procfs at `/proc` and cgroup2 where Linux puts it, and do not mask the file in a container. `too-large`: check what is mounted there. A `/proc/<pid>/fd` directory with more than 4,096 descriptors is one to report. `malformed`: mount procfs and cgroup2 where Linux puts them, or report it. `no-cgroup2-mount`: mount cgroup2 (the unified hierarchy) at its root where the host can see it, or give the host its own cgroup namespace. cgroup v1 alone is not supported. `outside-cgroup-root`: start the host inside its own cgroup namespace's root, or share the namespace of the cgroup it is in.
+Fix: It depends on the reason. `permission`: let the host's uid read that file. For a child's `/proc/<pid>/fd` or `environ`, run the children as the host's own uid, or in a user namespace that the host's uid made; for children under another uid use the uid preset. `io-error`: check what is mounted at that path and the host's open-file limit. `absent`: mount procfs at `/proc` and cgroup2 where Linux puts it, and do not mask the file in a container. `too-large`: check what is mounted there. A `/proc/<pid>/fd` directory with more than 4,096 descriptors is one to report. `malformed`: mount procfs and cgroup2 where Linux puts them, or report it. `no-cgroup2-mount`: mount cgroup2 (the unified hierarchy) at its root where the host can see it, or give the host its own cgroup namespace. cgroup v1 alone is not supported. `outside-cgroup-root`: start the host inside its own cgroup namespace's root, or share the namespace of the cgroup it is in.
 
 Opt-out: none clears this.
 
@@ -840,7 +840,7 @@ Opt-out: `uncontained: true` with no `launcher`.
 
 Cause: A process was not ended in time.
 
-Fix: Where the host could not list `/proc`: run it where it can list `/proc` and read every `/proc/<pid>/status`. Where the helper did not confirm its kill: check the helper's refusal above this one, and start the host again. Otherwise: use a launcher whose group `SIGKILL` ends every process of the child within 1 s.
+Fix: Where the host could not list `/proc`: run it where it can list `/proc` and read every `/proc/<pid>/status`. Where the helper did not confirm its kill: check the helper's refusal above this one, and start the host again. Check `end`, of an operator's launcher: make `end` exit 0 within 1 s, and only once nothing of that child is left, also when it finds none; `end` must start nothing that outlives it. Otherwise: use a launcher whose group `SIGKILL` ends every process of the child within 1 s; one that starts a new session needs an `end`.
 
 Opt-out: none clears this.
 

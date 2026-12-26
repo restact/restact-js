@@ -1,7 +1,8 @@
 // The startup proof's steps (ADR 0024 section 6, slice 6a): they start canaries through the limit shell, ask each for
 // its state, grow the control and two growers, and end every canary: by a group SIGKILL, or under a preset launcher by
-// its init first and the group after 1 s, with step 5 killing one idle canary's outer alone. The decisions are the pure
-// functions of src/process/proof.ts. A canary's report is a hostile child's word: the host reads its own /proc for the
+// its init first and the group after 1 s, with step 5 killing one idle canary's outer alone; under an operator's
+// launcher with an `end` by that command, with no group kill before it. The decisions are the pure functions of
+// src/process/proof.ts. A canary's report is a hostile child's word: the host reads its own /proc for the
 // pid it found by identity and compares. Every canary this module starts is ended in the finally of prove, on every
 // path.
 import { spawn } from "node:child_process";
@@ -86,7 +87,8 @@ import {
 } from "./bubblewrap.ts";
 import { readStatFile, sleepMs, statEntry, TIMED_OUT, within } from "./end.ts";
 import { type HostFacts, readHostFacts } from "./host.ts";
-import type { Launcher, UidPreset } from "./launchers.ts";
+import type { Launcher, OperatorPreset, UidPreset } from "./launchers.ts";
+import { type EndRun, type EndsLeft, runEnd } from "./operator.ts";
 import { readBounded, readStatic } from "./readings.ts";
 import {
   awaitStart,
@@ -160,6 +162,10 @@ export type ProveIo = Readonly<{
   // The text of /proc/<pid>/stat: the state letter of a holder that step 5's kill left, and the last read of a slot's
   // canary in step 4.
   readStat(pid: number): string;
+  // The start window, the bound of one `end` command in the clean-up and that command's kill; absent is the real one.
+  helloMs?: number;
+  endBoundMs?: number;
+  endKill?: (group: number) => void;
 }>;
 
 const REAL_IO: ProveIo = {
@@ -746,13 +752,87 @@ export async function reapUidSlot(o: {
 
 // ---- ending a canary ------------------------------------------------------------------------------------------------
 
+// The bound of one `end` command where nothing judges its time (ADR 0024 section 8).
+const END_BOUND_MS = 10_000;
+
+type OperatorEnd = Readonly<{ end: readonly string[]; env: OperatorPreset["env"] }>;
+
+// Own member only: an inherited `end` is no command of the operator's.
+function operatorEnd(launcher: Launcher | undefined): OperatorEnd | undefined {
+  const p = launcher?.preset;
+  return p?.k === "operator" && Object.hasOwn(p, "end") && p.end !== undefined
+    ? { end: p.end, env: p.env }
+    : undefined;
+}
+
+// Per canary: the `end` commands left behind, and whether one has already counted.
+const endsLeft = new WeakMap<Spawned, EndsLeft>();
+const counted = new WeakSet<Spawned>();
+
+function runCommand(
+  sp: Spawned,
+  command: OperatorEnd,
+  boundMs: number,
+  kill?: (group: number) => void,
+): Promise<EndRun> {
+  let left = endsLeft.get(sp);
+  if (left === undefined) {
+    left = new Set();
+    endsLeft.set(sp, left);
+  }
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), boundMs);
+  return runEnd(
+    {
+      end: command.end,
+      env: command.env,
+      id: sp.id,
+      keepStderr: true,
+      left,
+      ...(kill === undefined ? {} : { kill }),
+    },
+    abort.signal,
+  ).finally(() => clearTimeout(timer));
+}
+
+const exitedZero = (r: EndRun): r is Extract<EndRun, { k: "exited" }> =>
+  r.k === "exited" && r.code === 0 && r.signal === null;
+const rawOf = (r: EndRun): { raw?: string } =>
+  r.k === "exited" && r.stderrHead !== "" ? { raw: r.stderrHead } : {};
+
+// When the spawned process exited and when the process found for it left /proc by its start time; undefined for what
+// was not seen within END_WAIT_MS of fromMs.
+async function seenEnded(
+  c: LiveCanary,
+  found: { pid: number; startTime: bigint },
+  fromMs: number,
+): Promise<{ exitedAtMs: number | undefined; goneAtMs: number | undefined }> {
+  const deadline = fromMs + END_WAIT_MS;
+  const exited = Promise.race([
+    c.spawned.exited.then((x) => x.atMs),
+    sleep(END_WAIT_MS + EXIT_GRACE_MS).then(() => undefined),
+  ]);
+  const gone = (async (): Promise<number | undefined> => {
+    for (;;) {
+      const e = readEntry(found.pid);
+      if (goneFrom(e === undefined ? [] : [e], found.pid, found.startTime)) return Date.now();
+      if (Date.now() >= deadline) return undefined;
+      await sleep(POLL_MS);
+    }
+  })();
+  const [exitedAtMs, goneAtMs] = await Promise.all([exited, gone]);
+  return { exitedAtMs, goneAtMs };
+}
+
 // The group kill, then the two checks of judgeEnd on the host's own clock: the spawned process has exited, and the
-// process found for it is gone from /proc by its start time, each within END_WAIT_MS.
+// process found for it is gone from /proc by its start time, each within END_WAIT_MS. Under an operator's `end` the
+// command takes the group kill's place and has to exit 0 within the same window; no group signal is sent here.
 async function endTimed(
   c: LiveCanary,
   found: { pid: number; startTime: bigint },
   init?: { pid: number; startTime: bigint },
   uid?: { slot: number; id: number; helper: Helper | undefined },
+  command?: OperatorEnd,
 ): Promise<{ refusal: Refusal | undefined; ms: number }> {
   // The uid preset's end is the helper's: it is never the group kill first.
   if (uid !== undefined) {
@@ -768,27 +848,25 @@ async function endTimed(
     return { refusal: e.refusal, ms: e.ms };
   }
   const killedAtMs = Date.now();
-  c.spawned.killGroup();
-  const deadline = killedAtMs + END_WAIT_MS;
-  const exited = Promise.race([
-    c.spawned.exited.then((x) => x.atMs),
-    sleep(END_WAIT_MS + EXIT_GRACE_MS).then(() => undefined),
-  ]);
-  const gone = (async (): Promise<number | undefined> => {
-    for (;;) {
-      const e = readEntry(found.pid);
-      if (goneFrom(e === undefined ? [] : [e], found.pid, found.startTime)) return Date.now();
-      if (Date.now() >= deadline) return undefined;
-      await sleep(POLL_MS);
-    }
-  })();
-  const [exitedAtMs, goneAtMs] = await Promise.all([exited, gone]);
-  const refusal = judgeEnd({
+  let run: Promise<EndRun | undefined> = Promise.resolve(undefined);
+  if (command === undefined) c.spawned.killGroup();
+  // A command that has not exited by the end of the window has failed, so it is aborted there.
+  else run = runCommand(c.spawned, command, END_WAIT_MS + EXIT_GRACE_MS);
+  const [r, { exitedAtMs, goneAtMs }] = await Promise.all([run, seenEnded(c, found, killedAtMs)]);
+  let refusal = judgeEnd({
     killedAtMs,
+    ...(r === undefined ? {} : { end: true }),
+    ...(r !== undefined && exitedZero(r) ? { endAtMs: r.atMs } : {}),
     ...(exitedAtMs === undefined ? {} : { exitedAtMs }),
     ...(goneAtMs === undefined ? {} : { goneAtMs }),
     pid: found.pid,
   });
+  if (r !== undefined) {
+    if (refusal === undefined) counted.add(c.spawned);
+    else if (refusal.code === "proof-end" && refusal.values.check === "end") {
+      refusal = { ...refusal, ...rawOf(r) };
+    }
+  }
   const taken = [exitedAtMs, goneAtMs].map((t) => (t === undefined ? END_WAIT_MS : t - killedAtMs));
   return { refusal, ms: Math.max(0, ...taken) };
 }
@@ -796,8 +874,9 @@ async function endTimed(
 export async function endCanary(
   c: LiveCanary,
   found: { pid: number; startTime: bigint },
+  launcher?: Launcher,
 ): Promise<Refusal | undefined> {
-  return (await endTimed(c, found)).refusal;
+  return (await endTimed(c, found, undefined, undefined, operatorEnd(launcher))).refusal;
 }
 
 // ---- the proof ------------------------------------------------------------------------------------------------------
@@ -836,7 +915,8 @@ const helloPids = (ls: readonly Live[]): number[] =>
   ls.flatMap((l) => (l.hello === undefined ? [] : [l.hello]));
 
 export async function prove(i: ProofInput): Promise<ContainmentProof> {
-  const io: ProveIo = { ...REAL_IO, ...i.io };
+  // No prototype: the optional seams are read by their own members only.
+  const io: ProveIo = Object.assign(Object.create(null) as ProveIo, REAL_IO, i.io);
   const host = readHostFacts();
   const readings = io.readStatic();
   const reach: Reach = i.reach;
@@ -936,8 +1016,11 @@ export async function prove(i: ProofInput): Promise<ContainmentProof> {
     });
   }
   const lives: Live[] = [];
+  let proof: ContainmentProof | undefined;
+  let failed = false;
+  let failure: unknown;
   try {
-    const proof = await steps(
+    proof = await steps(
       i,
       io,
       host,
@@ -947,12 +1030,23 @@ export async function prove(i: ProofInput): Promise<ContainmentProof> {
       preset === undefined ? undefined : readHostUserns(),
       undefined,
     );
-    return preset === undefined
-      ? proof
-      : { ...proof, preset: { name: "bubblewrap", version: version ?? "unknown" } };
-  } finally {
-    await reapAll(lives);
+  } catch (e) {
+    failed = true;
+    failure = e;
   }
+  const added = await reapAll(lives, io);
+  if (failed) {
+    if (failure instanceof ProcessPoolRefusedError && added.length > 0) {
+      throw refuse([...failure.refusals, ...added]);
+    }
+    throw failure;
+  }
+  // No proof passes with a canary whose end never counted.
+  if (added.length > 0) throw refuse(added);
+  if (proof === undefined) throw new Error("restact: internal error: a proof with no result");
+  return preset === undefined
+    ? proof
+    : { ...proof, preset: { name: "bubblewrap", version: version ?? "unknown" } };
 }
 
 // What the steps of a proof under the uid preset share: its helper, the slots not in use, the helper's own death and
@@ -1103,7 +1197,7 @@ const killIfSame = (pid: number, startTime: bigint): void => {
 
 // Waits at most END_WAIT_MS for every canary's spawned process to exit and for the process found for it to leave /proc.
 async function waitGone(
-  lives: readonly Live[],
+  lives: readonly Pick<Live, "c" | "found">[],
   read: (pid: number) => ProcEntry | undefined = readEntry,
 ): Promise<void> {
   await Promise.all(
@@ -1124,15 +1218,89 @@ async function waitGone(
   );
 }
 
-// Ends every canary still alive and waits at most END_WAIT_MS for all of them. Each one has its stdin closed (an idle
-// child that left the group exits at end of file). A preset canary with a verified init is ended by it (endBubblewrap
-// signals only what it verified, and the group only after 1 s); every other canary has the group kill and a signal to
-// the process found for it when its start time still matches. A canary that said hello but was never identified is
-// looked for by its spawned argv, which carries its random id.
-async function reapAll(lives: readonly Live[]): Promise<void> {
+// What the clean-up needs of a canary.
+type Reapable = Pick<Live, "c" | "spec" | "found" | "init" | "hello">;
+type EndSeams = Pick<ProveIo, "endBoundMs" | "endKill">;
+
+// A canary under an operator's `end` (ADR 0024 section 8): the command runs first and alone; after 1 s the group gets
+// SIGKILL where the spawned process has not exited. A command that did not exit 0, or began before that kill, does not
+// count and one more runs. A canary no command counted for is told as proof-end (end).
+async function endByCommand(
+  l: Reapable,
+  command: OperatorEnd,
+  seams: EndSeams,
+): Promise<Refusal | undefined> {
+  const sp = l.c.spawned;
+  const run = (): Promise<EndRun> =>
+    runCommand(sp, command, seams.endBoundMs ?? END_BOUND_MS, seams.endKill);
+  const exitWithin = (): Promise<unknown> =>
+    Promise.race([sp.exited.catch(() => undefined), sleep(END_WAIT_MS)]);
+  const first = run();
+  const killed = (async (): Promise<boolean> => {
+    await exitWithin();
+    if (sp.reaped()) return false;
+    sp.killGroup();
+    await exitWithin();
+    return true;
+  })();
+  const [a, wasKilled] = await Promise.all([first, killed]);
+  if (exitedZero(a) && !wasKilled) return undefined;
+  const b = await run();
+  if (exitedZero(b)) return undefined;
+  return endNeverCounted(l, rawOf(b));
+}
+
+const endNeverCounted = (l: Reapable, raw: { raw?: string }): Refusal => ({
+  code: "proof-end",
+  values: { pid: l.found?.pid ?? l.c.spawned.pid, waitMs: END_WAIT_MS, check: "end" },
+  ...raw,
+});
+
+// A canary that said hello but was never identified is looked for by its spawned argv, which carries its random id.
+function killStrays(lives: readonly Reapable[]): void {
+  const unidentified = lives.filter((l) => l.found === undefined && l.hello !== undefined);
+  if (unidentified.length === 0) return;
+  try {
+    const entries = readProcEntries(unidentified.map((l) => l.hello ?? 0));
+    for (const l of unidentified) {
+      for (const s of findStrays(entries, l.c.spawned.argv)) killIfSame(s.pid, s.startTime);
+    }
+  } catch {
+    // The scan failed; the ends and group kills above are what remains.
+  }
+}
+
+// Ends every canary still alive and waits for all of them, each wait bounded. Each one has its stdin closed (an idle
+// child that left the group exits at end of file). Under an operator's `end` the command ends it (endByCommand) before
+// any other signal; one that a command already counted for is left alone. A preset canary with a verified init is ended
+// by it (endBubblewrap signals only what it verified, and the group only after 1 s); every other canary has the group
+// kill. The process found for a canary gets a signal when its start time still matches, and strays are looked for. The
+// result is what the clean-up adds to the rejection.
+export async function reapAll(
+  lives: readonly Reapable[],
+  seams: EndSeams = {},
+): Promise<Refusal[]> {
+  // Own members only: a value on Object.prototype never becomes a bound or a kill.
+  const o = Object.assign(Object.create(null) as EndSeams, seams);
   const viaInit: Promise<unknown>[] = [];
+  const commanded: Reapable[] = [];
+  const signalled: Reapable[] = [];
+  const byCommand: Promise<Refusal | undefined>[] = [];
   for (const l of lives) {
     l.c.spawned.closeStdin();
+    const command = operatorEnd(l.spec.launcher);
+    if (command !== undefined) {
+      if (counted.has(l.c.spawned)) continue;
+      commanded.push(l);
+      byCommand.push(
+        endByCommand(l, command, o).catch(() => {
+          l.c.spawned.killGroup();
+          return endNeverCounted(l, {});
+        }),
+      );
+      continue;
+    }
+    signalled.push(l);
     if (l.found !== undefined && l.init !== undefined) {
       // An end that fails leaves the group kill as the only signal left.
       viaInit.push(
@@ -1143,19 +1311,15 @@ async function reapAll(lives: readonly Live[]): Promise<void> {
     l.c.spawned.killGroup();
     if (l.found !== undefined) killIfSame(l.found.pid, l.found.startTime);
   }
-  const unidentified = lives.filter((l) => l.found === undefined && l.hello !== undefined);
-  if (unidentified.length > 0) {
-    try {
-      const entries = readProcEntries(unidentified.map((l) => l.hello ?? 0));
-      for (const l of unidentified) {
-        for (const s of findStrays(entries, l.c.spawned.argv)) killIfSame(s.pid, s.startTime);
-      }
-    } catch {
-      // The scan failed; the group kill above is what remains.
-    }
+  killStrays(signalled);
+  const added = (await Promise.all(byCommand)).filter((r) => r !== undefined);
+  for (const l of commanded) {
+    if (l.found !== undefined) killIfSame(l.found.pid, l.found.startTime);
   }
+  killStrays(commanded);
   await Promise.all(viaInit);
   await waitGone(lives);
+  return added;
 }
 
 // The end of a proof under the uid preset: the helper kills each slot used, in order, and is closed; after uid-range-busy
@@ -1252,14 +1416,20 @@ async function steps(
       extraDescriptor: true,
     };
     const spawned = spawnChild(spec);
-    const live: Live = {
-      c: { spawned, started: awaitStart(spawned, host) },
+    const started = awaitStart(spawned, host, {
+      // An operator's `end` has to be the first thing that ends the child, also after a refused start.
+      kill: operatorEnd(i.launcher) === undefined,
+      ...(io.helloMs === undefined ? {} : { windowMs: io.helloMs }),
+    });
+    // No prototype: the members set later are absent until then.
+    const live: Live = Object.assign(Object.create(null) as Live, {
+      c: { spawned, started },
       spec,
       plan: p,
       held: 0,
       stop: 0,
       ...(slot === undefined ? {} : { slot }),
-    };
+    });
     lives.push(live);
     i.onSpawn?.(spawned);
     return live;
@@ -1454,7 +1624,7 @@ async function steps(
         helper: uid.helper,
       });
     }
-    return endTimed(l.c, f, l.init);
+    return endTimed(l.c, f, l.init, undefined, operatorEnd(i.launcher));
   };
 
   const end = async (l: Live): Promise<void> => {

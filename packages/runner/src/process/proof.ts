@@ -310,6 +310,9 @@ export function goneFrom(entries: Iterable<ProcEntry>, pid: number, startTime: b
 // sent false means no signal reached the sandbox, so the times are read against the call's own time: an end whose parts
 // all fall inside the window is a canary that ended by itself, and anything missing is judged by the order below.
 // sent absent is 6a's group kill.
+//
+// end true means an operator's `end` command did the ending: killedAtMs is its start, and endAtMs, present only when it
+// exited 0, has to be within END_WAIT_MS as well. That check comes first.
 export function judgeEnd(input: {
   killedAtMs: number;
   exitedAtMs?: number;
@@ -321,11 +324,16 @@ export function judgeEnd(input: {
   uid?: boolean;
   uidClearAtMs?: number;
   uidPid?: number;
+  end?: boolean;
+  endAtMs?: number;
 }): Refusal | undefined {
   // No prototype: an inherited time would show as gone what was never seen to leave.
   const e = Object.assign(Object.create(null) as typeof input, input);
   const within = (at: number | undefined): boolean =>
     at !== undefined && at - e.killedAtMs <= END_WAIT_MS;
+  if (e.end === true && !within(e.endAtMs)) {
+    return { code: "proof-end", values: { pid: e.pid, waitMs: END_WAIT_MS, check: "end" } };
+  }
   const initEnd = (): Refusal | undefined =>
     e.initPid !== undefined && !within(e.initGoneAtMs)
       ? { code: "proof-end", values: { pid: e.initPid, waitMs: END_WAIT_MS, check: "init" } }

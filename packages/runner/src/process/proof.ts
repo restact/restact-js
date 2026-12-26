@@ -310,6 +310,9 @@ export function goneFrom(entries: Iterable<ProcEntry>, pid: number, startTime: b
 // sent false means no signal reached the sandbox, so the times are read against the call's own time: an end whose parts
 // all fall inside the window is a canary that ended by itself, and anything missing is judged by the order below.
 // sent absent is 6a's group kill.
+//
+// end true means an operator's `end` command did the ending: killedAtMs is its start, and endAtMs, present only when it
+// exited 0, has to be within END_WAIT_MS as well. That check comes first.
 export function judgeEnd(input: {
   killedAtMs: number;
   exitedAtMs?: number;
@@ -321,11 +324,16 @@ export function judgeEnd(input: {
   uid?: boolean;
   uidClearAtMs?: number;
   uidPid?: number;
+  end?: boolean;
+  endAtMs?: number;
 }): Refusal | undefined {
   // No prototype: an inherited time would show as gone what was never seen to leave.
   const e = Object.assign(Object.create(null) as typeof input, input);
   const within = (at: number | undefined): boolean =>
     at !== undefined && at - e.killedAtMs <= END_WAIT_MS;
+  if (e.end === true && !within(e.endAtMs)) {
+    return { code: "proof-end", values: { pid: e.pid, waitMs: END_WAIT_MS, check: "end" } };
+  }
   const initEnd = (): Refusal | undefined =>
     e.initPid !== undefined && !within(e.initGoneAtMs)
       ? { code: "proof-end", values: { pid: e.initPid, waitMs: END_WAIT_MS, check: "init" } }
@@ -473,17 +481,21 @@ export function judgeState(
 
 // The host's own reads of the extra descriptor and the environment. A read that is denied refuses: a launcher that
 // makes the child non-dumpable would otherwise leave the report as the only word.
-export function judgeHostState(h: {
-  pid: number;
-  extraFd: "open" | "closed" | "gone" | { denied: string };
-  environ: string | { denied: string };
-}): Refusal | undefined {
+export function judgeHostState(
+  h: {
+    pid: number;
+    extraFd: "open" | "closed" | "gone" | { denied: string };
+    environ: string | { denied: string };
+  },
+  launcher?: "operator",
+): Refusal | undefined {
   const unreadable = (file: string, errno: string): Refusal => ({
     code: "host-file-unreadable",
     values: {
       path: "/proc/" + String(h.pid) + "/" + file,
       reason: errno === "EACCES" || errno === "EPERM" ? "permission" : "io-error",
       errno,
+      ...(launcher === undefined ? {} : { launcher }),
     },
   });
   if (h.extraFd === "gone") {
@@ -515,11 +527,18 @@ export type HostState = Readonly<{
 // never the report's own.
 export function judgeCanaryState(
   report: Report & { k: "state" },
-  ctx: { fds: readonly number[]; dataLimit: number | "unlimited"; taskLimit?: number },
+  ctx: {
+    fds: readonly number[];
+    dataLimit: number | "unlimited";
+    taskLimit?: number;
+    launcher?: "operator";
+  },
   host: HostState,
 ): Refusal | undefined {
   if (host.extraFd === "gone") return judgeHostState(host);
-  return judgeState(report, { ...ctx, hostLimits: host.limits }) ?? judgeHostState(host);
+  // Own member only: an inherited name never picks the Fix.
+  const launcher = Object.hasOwn(ctx, "launcher") ? ctx.launcher : undefined;
+  return judgeState(report, { ...ctx, hostLimits: host.limits }) ?? judgeHostState(host, launcher);
 }
 
 // Descriptor 4 of a preset's canary is the status stream, which nothing in the sandbox may hold. The host shows it

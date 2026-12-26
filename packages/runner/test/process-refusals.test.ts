@@ -1916,3 +1916,22 @@ describe("6d.S golden: launcher-floor names what the launcher gives beyond the h
     });
   }
 });
+
+describe("6d.E golden: a failed end of an operator's launcher and a child's unreadable /proc carry their own Fix", () => {
+  const variants = JSON.parse(
+    readFileSync(new URL("./fixtures/process/refusal-texts-end.json", import.meta.url), "utf8"),
+  ) as Record<string, Golden & { code: string }>;
+  test("the file holds the three samples", () => {
+    assert.equal(Object.keys(variants).length, 3);
+  });
+  for (const [name, v] of Object.entries(variants)) {
+    test(name, () => {
+      const text = refusalText({
+        code: v.code,
+        values: v.values,
+        ...(v.raw === undefined ? {} : { raw: v.raw }),
+      } as unknown as Refusal);
+      assert.equal(text, v.text);
+    });
+  }
+});

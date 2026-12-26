@@ -109,7 +109,8 @@ type ValuesByCode = {
   "host-pid-namespace": { nspid: Scalar; hostPid: Scalar };
   "host-file-unreadable":
     | { path: Scalar; reason: Exclude<HostFileReason, "permission" | "io-error"> }
-    | { path: Scalar; reason: "permission" | "io-error"; errno: Scalar };
+    // launcher is there for an operator's launcher alone.
+    | { path: Scalar; reason: "permission" | "io-error"; errno: Scalar; launcher?: "operator" };
   "host-pid-one": { hostPid: Scalar };
   "path-chars": { path: Scalar };
   "cgroup-pids": {
@@ -428,6 +429,15 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       // A descriptor directory is not a file the kernel writes, so the 1 MiB wording would mislead.
       if (reason === "too-large" && /^\/proc\/[0-9]+\/fd$/.test(String(v.path))) {
         return "the process held more than 4,096 descriptors, which neither a canary's Node nor the sandbox's init opens on its own: report this text";
+      }
+      // A child's own files under an operator's launcher, which can run it under a uid closed to the host.
+      if (
+        reason === "permission" &&
+        Object.hasOwn(v, "launcher") &&
+        (v as { launcher?: unknown }).launcher === "operator" &&
+        /^\/proc\/[0-9]+\/(fd(\/[0-9]+)?|environ)$/.test(String(v.path))
+      ) {
+        return "run the children as the host's own uid, or in a user namespace that the host's uid made; for children under another uid use the uid preset";
       }
       return HOST_FILE_FIX[reason];
     },
@@ -1175,7 +1185,9 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
         ? "run the host where it can list /proc and read every /proc/<pid>/status in it"
         : v.check === "uid" && String(v.pid) === "none"
           ? "check the helper's refusal above this one, and start the host again"
-          : "use a launcher whose group SIGKILL ends every process of the child within 1 s; one that starts a new session needs an `end`",
+          : v.check === "end"
+            ? "make `end` exit 0 within 1 s, and only once nothing of that child is left, also when it finds none"
+            : "use a launcher whose group SIGKILL ends every process of the child within 1 s; one that starts a new session needs an `end`",
     optOut: "none",
   },
   "proof-reap": {

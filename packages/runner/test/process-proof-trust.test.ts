@@ -32,6 +32,7 @@ import {
   pidsToIdentify,
 } from "../src/process/proof.ts";
 import { type Refusal, type RefusalCode, refusalText } from "../src/process/refusals.ts";
+import { polluted } from "./pollute.ts";
 import { show } from "./process-proof-helpers.ts";
 
 const L = MEMORY_LIMIT.min; // 896 MiB
@@ -207,6 +208,17 @@ describe("6a.R28 judgeCanaryState: the report against the host's own limits, the
       "host-file-unreadable",
     );
     assert.equal(v["errno"], "EACCES");
+  });
+  test("an inherited launcher never picks the operator's Fix for a preset or no launcher", () => {
+    const denied = host({ extraFd: { denied: "EACCES" } });
+    const fix = polluted("launcher", "operator", () => {
+      const r = judgeCanaryState(report, ctx, denied);
+      assert.equal(r?.code, "host-file-unreadable");
+      return refusalText(r as Refusal)
+        .split("\n")
+        .find((l) => l.startsWith("Fix: "));
+    });
+    assert.match(fix ?? "", /^Fix: let the host's uid read that file/);
   });
   test("a report that is itself wrong refuses before the host's reads are judged", () => {
     const bad = { ...report, fds: [{ fd: 100, open: true }] };

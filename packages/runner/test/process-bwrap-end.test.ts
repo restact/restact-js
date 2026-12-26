@@ -78,12 +78,18 @@ import { join } from "node:path";
 import { test } from "node:test";
 import type { LiveCanary } from "../src/node/process/proof.ts";
 import { INSIDE, insidePath } from "../src/process/bubblewrap.ts";
+import { findChild } from "../src/process/proof.ts";
 import type { Refusal } from "../src/process/refusals.ts";
 import {
   endAll,
+  guarded,
   judge,
   type Live,
+  layoutOf,
   loadBwrapHost,
+  loadLaunchers,
+  loadProof,
+  loadSpawn,
   readyPid,
   type Sent,
   scan,
@@ -93,6 +99,7 @@ import {
   until,
   W2,
 } from "./process-bwrap-helpers.ts";
+import { CANARY_DATA } from "./process-canary-limit.ts";
 import { holders, hostFacts, killHolders, LINUX, show, sleep } from "./process-proof-helpers.ts";
 
 const UNGATED = { skip: LINUX };
@@ -906,3 +913,70 @@ test("6b.E16 stand-in S4: a group kill that sent nothing is not a fallback", STA
   assert.equal(s.groupKillsAt.length, 1, "the group kill was attempted once");
   assert.equal(r.fallback, false, "killGroup() returned false, so no fallback ran: " + show(r));
 });
+
+// ---- 6d.W02: a control ----------------------------------------------------------------------------------------------
+
+test(
+  "6d.W02 W, 2 children: the bubblewrap argv as an operator's, with no end: the group kill ends both and their inits within 1 s",
+  W2,
+  async () => {
+    const host = await hostFacts();
+    const { bwrapArgv } = await import("../src/process/bubblewrap.ts");
+    // The preset's argv without its status stream, which an operator's launcher has no descriptor for.
+    const whole = bwrapArgv({ node: host.node, root: host.root, layout: await layoutOf() });
+    const at = whole.indexOf("--json-status-fd");
+    assert.ok(at > 0, "the status flag is where it was");
+    const argv = [...whole.slice(0, at), ...whole.slice(at + 2)];
+    const { checkProcessOptions } = await import("../src/process/options.ts");
+    const launcher = (await loadLaunchers()).launcherFor(
+      checkProcessOptions({
+        launcher: { argv: [...argv], node: INSIDE.node, root: INSIDE.root },
+        trustedLauncher: true,
+      }),
+      host,
+      [],
+    );
+    const { spawnChild, awaitStart } = await loadSpawn();
+    const { endCanary, readProcEntries } = await loadProof();
+    const live: Live[] = [];
+    await guarded(live, async () => {
+      const ended: { id: string; c: LiveCanary; f: Found }[] = [];
+      for (let n = 0; n < 2; n++) {
+        const spawned = spawnChild({
+          launcher,
+          host,
+          mode: "test",
+          dataBytes: CANARY_DATA,
+          extraDescriptor: false,
+        });
+        // startOne builds the preset's launcher alone, so the Live is built here.
+        const spec = {
+          launcher,
+          host,
+          mode: "test",
+          dataBytes: CANARY_DATA,
+          extraDescriptor: false,
+        } as const;
+        const c: Live = { spawned, started: awaitStart(spawned, host), host, spec, taken: 0 };
+        live.push(c);
+        const hello = await readyPid(c);
+        const f = findChild(readProcEntries([hello]), spawned.argv, hello);
+        assert.equal(f.k, "one", show(f));
+        if (f.k !== "one") return;
+        // The outer, the init and Node each carry the id.
+        assert.ok(
+          holders(spawned.id).length >= 3,
+          "a sandbox with its init: " + show(holders(spawned.id)),
+        );
+        ended.push({ id: spawned.id, c, f: { pid: f.pid, startTime: f.startTime } });
+      }
+      const t0 = performance.now();
+      const refusals = await Promise.all(ended.map((e) => endCanary(e.c, e.f)));
+      assert.deepEqual(refusals, [undefined, undefined], show(refusals));
+      for (const e of ended)
+        assert.deepEqual(holders(e.id), [], "the outer, the init and Node are gone");
+      const took = performance.now() - t0;
+      assert.ok(took < 1_000, "gone after " + String(took) + " ms");
+    });
+  },
+);

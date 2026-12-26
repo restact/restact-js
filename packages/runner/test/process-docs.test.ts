@@ -48,6 +48,10 @@ const PHRASES: Partial<Record<RefusalCode, [object, string][]>> = {
   "host-file-unreadable": [
     [{ reason: "permission" }, "let the host's uid read that file"],
     [{ reason: "no-cgroup2-mount" }, "cgroup v1 alone is not supported"],
+    [
+      { reason: "permission", path: "/proc/7733/environ", launcher: "operator" },
+      "for children under another uid use the uid preset",
+    ],
   ],
   "cgroup-pids": [[{}, "raise the pod's or unit's pids limit"]],
   "cgroup-oom-group": [[{}, "singleProcessOOMKill: true"]],
@@ -68,7 +72,10 @@ const PHRASES: Partial<Record<RefusalCode, [object, string][]>> = {
     [{ canary: "reap shell" }, "start /bin/sleep and exit 0"],
     [{}, "lower memoryLimitBytes"],
   ],
-  "proof-end": [[{}, "ends every process of the child within 1 s"]],
+  "proof-end": [
+    [{}, "ends every process of the child within 1 s"],
+    [{ check: "end" }, "only once nothing of that child is left"],
+  ],
 };
 
 // Any value a text reads is present; the optional keys are present only when a variant names them.

@@ -372,11 +372,16 @@ describe("6a.R27 the proof's steps call each decision", () => {
     .filter((l) => !/^\s*\/\//.test(l))
     .join("\n");
   const count = (re: RegExp): number => source.split(re).length - 1;
+  // The members of the proof's real reads, one to a line.
+  const realIo = /\nconst REAL_IO: ProveIo = \{\n([\s\S]*?)\n\};/.exec(source)?.[1] ?? "";
   // The judgements are called as check(name(...)): a call whose result is dropped does not match. A definition
-  // of readHostState does not count as a call.
+  // of readHostState, its member of ProveIo and REAL_IO's entry do not count as a call.
   const calls = (name: string): number =>
     name === "readHostState"
-      ? count(/\breadHostState\(/) - count(/\bfunction\s+readHostState\(/)
+      ? count(/\breadHostState\(/) -
+        count(/\bfunction\s+readHostState\(/) -
+        count(/\n\s*readHostState\(f: [^\n]*\): HostState;/) -
+        (realIo.match(/\breadHostState\(/g)?.length ?? 0)
       : count(
           new RegExp(
             ["judgeHeld", "judgeCanaryState", "judgeLoopEnd", "judgeGrowRoom"].includes(name)
@@ -397,10 +402,26 @@ describe("6a.R27 the proof's steps call each decision", () => {
       assert.ok(calls(name) >= atLeast, `${name} is called ${String(calls(name))} time(s)`);
     });
   }
-  test("state() hands readHostState(f) to judgeCanaryState unchanged", () => {
+  test("state() hands io.readHostState(f) to judgeCanaryState unchanged", () => {
     assert.match(
       source,
-      /check\(\s*judgeCanaryState\(\s*r,\s*want,\s*readHostState\(f\),?\s*\),?\s*\)/,
+      /check\(\s*judgeCanaryState\(\s*r,\s*want,\s*io\.readHostState\(f\),?\s*\),?\s*\);/,
     );
   });
+  // Every test that reaches these replaces them or has a canary with nothing to hide, so a real read that changed its
+  // answer would pass them all.
+  for (const [name, member] of [
+    ["readHostState", "(f) => readHostState(f),"],
+    ["readFloorHost", "() => readFloorHost(),"],
+    ["uidMap", '(pid) => parseIdMap(readBounded("/proc/" + String(pid) + "/uid_map")),'],
+    ["status", '(pid) => parseStatus(readFileSync("/proc/" + String(pid) + "/status", "utf8")),'],
+  ] as const) {
+    test(`REAL_IO's ${name} is the host's own read, unchanged`, () => {
+      assert.ok(!realIo.includes("..."), "no spread can replace a member of REAL_IO");
+      assert.deepEqual(
+        realIo.split("\n").filter((l) => new RegExp("^\\s*" + name + "\\b").test(l)),
+        ["  " + name + ": " + member],
+      );
+    });
+  }
 });

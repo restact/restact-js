@@ -30,7 +30,13 @@ import { after, test } from "node:test";
 import type { Launcher } from "../src/node/process/launchers.ts";
 import type { Spawned, SpawnSpec } from "../src/node/process/spawn.ts";
 import { checkProcessOptions } from "../src/process/options.ts";
-import { type IdRange, parseIdMap, parseStatus, type Status } from "../src/process/procfs.ts";
+import {
+  type IdRange,
+  parseIdMap,
+  parseStat,
+  parseStatus,
+  type Status,
+} from "../src/process/procfs.ts";
 import { ProcessPoolRefusedError, type Refusal } from "../src/process/refusals.ts";
 import type { FloorSkip } from "../src/process/shell.ts";
 import { polluted } from "./pollute.ts";
@@ -198,8 +204,8 @@ test("6d.F04 pure: only a bit the host lacks counts, and the values are sixteen 
 
 // ---- 6d.F05: recorded /proc texts -----------------------------------------------------------------------------------
 
-// Recorded on 2026-12-25 in `systemd-run --user --scope` on a development machine (Linux 7.3, not root); the pids and
-// uids are replaced. The lines the parser does not read are left out.
+// Recorded on 2026-12-25 in `systemd-run --user --scope` on a development machine (Linux 7.3, not root); the pids,
+// uids and group ids are replaced. The lines the parser does not read are left out.
 const USER_SCOPE_STATUS = [
   "Name:\tcat",
   "Umask:\t0022",
@@ -212,7 +218,7 @@ const USER_SCOPE_STATUS = [
   "Uid:\t1000\t1000\t1000\t1000",
   "Gid:\t1000\t1000\t1000\t1000",
   "FDSize:\t64",
-  "Groups:\t968 990 998 1000 ",
+  "Groups:\t1001 1002 1003 ",
   "NStgid:\t4242",
   "NSpid:\t4242",
   "Threads:\t1",
@@ -389,6 +395,8 @@ test(
       if (path !== CORE_PATTERN) return real.open(path, flag, mode);
       flags.push(flag);
       fd = real.open("/dev/null", "a");
+      // The number may have been closed before: only a close after this open counts.
+      closed.length = 0;
       return fd;
     }) as typeof fs.openSync;
     fs.closeSync = (n: number) => {
@@ -408,6 +416,7 @@ test(
       fs.closeSync = real.close;
       fs.writeSync = real.write;
       syncBuiltinESMExports();
+      if (fd !== undefined && !closed.includes(fd)) real.close(fd);
     }
     assert.equal(flags.length, 1, "the open was intercepted");
     const [flag] = flags;
@@ -423,6 +432,20 @@ test(
     assert.equal(corePattern(), before);
   },
 );
+
+test("6d.F14 pure: /dev/null is held against the host's effective uid, not its real, saved or file-system one", async () => {
+  const status = withLine(USER_SCOPE_STATUS, "Uid", "1000\t1001\t1002\t1003");
+  for (const [owner, skips] of [
+    [1001, ["dev-null-owner"]],
+    [1000, []],
+    [1002, []],
+    [1003, []],
+  ] as const) {
+    const h = hostIo({ status, owner });
+    assert.deepEqual([...hostOf(await readFloorHost(h.io)).skips], skips, "owner " + String(owner));
+    assert.ok(h.read.includes(PATHS.overflow), "the injected reads were used");
+  }
+});
 
 test("6d.F10 pure: a host status or uid_map that cannot be read, or a status that does not parse, is a refusal", async () => {
   const unreadable = async (r: Reads, path: string, what: string) => {
@@ -615,6 +638,7 @@ type Proven = {
   modes: (string | undefined)[];
   statusPids: number[];
   uidMapPids: number[];
+  startTimePids: number[];
   hostReads: number;
   stateReads: number;
 };
@@ -624,6 +648,8 @@ async function proven(o: {
   child?: (s: Status) => Status | undefined;
   status?: (pid: number) => Status | undefined;
   uidMap?: (pid: number) => readonly IdRange[] | undefined;
+  // The answer to the first read of a start time, given the real one; every later read is the real one.
+  firstStartTime?: (real: bigint) => bigint | undefined;
 }): Promise<Proven> {
   const { prove, readHostState } = await loadProof();
   const out: Proven = {
@@ -632,6 +658,7 @@ async function proven(o: {
     modes: [],
     statusPids: [],
     uidMapPids: [],
+    startTimePids: [],
     hostReads: 0,
     stateReads: 0,
   };
@@ -651,6 +678,14 @@ async function proven(o: {
       return { ...readHostState(f), extraFd: { denied: "EACCES" }, environ: { denied: "EACCES" } };
     },
   };
+  if (o.firstStartTime !== undefined) {
+    io["startTime"] = (pid: number) => {
+      out.startTimePids.push(pid);
+      const real = parseStat(readFileSync("/proc/" + String(pid) + "/stat", "utf8"))?.startTime;
+      assert.ok(real !== undefined, "the stat of " + String(pid) + " parses");
+      return out.startTimePids.length === 1 ? o.firstStartTime?.(real) : real;
+    };
+  }
   if (o.host !== undefined) io["readFloorHost"] = () => o.host?.(out.hostReads++);
   if (o.uidMap !== undefined) {
     io["uidMap"] = (pid: number) => {
@@ -841,6 +876,58 @@ test(
     assert.deepEqual(p.refusals.map(said), [said(refusal)], show(p.refusals));
   },
 );
+
+const LOST = [{ code: "proof-canary-lost", values: { canary: "control", status: "gone" } }];
+
+test(
+  "6d.F12 B2, 1 child at a time: a canary that is gone at the floor's reads is proof-canary-lost",
+  UNGATED,
+  async () => {
+    for (const code of ["ENOENT", "ESRCH"]) {
+      const gone = (): never => {
+        throw Object.assign(new Error(code), { code });
+      };
+      const atStatus = await proven({ status: gone });
+      assert.ok(atStatus.statusPids.includes(atStatus.pid), "the canary's status was read");
+      const atMap = await proven({ uidMap: gone });
+      assert.ok(atMap.uidMapPids.includes(atMap.pid), "the canary's uid_map was read");
+      for (const [what, p] of [
+        ["status " + code, atStatus],
+        ["uid_map " + code, atMap],
+      ] as const) {
+        assert.deepEqual(p.refusals.map(said), LOST, what + ": " + show(p.refusals));
+        assert.equal(p.stateReads, 0, what + ": refused at the floor");
+      }
+    }
+  },
+);
+
+test(
+  "6d.F13 B2, 1 child at a time: a start time that changed between identify and the floor's reads is proof-canary-lost",
+  UNGATED,
+  async () => {
+    for (const [what, firstStartTime] of [
+      ["another process has the pid", (real: bigint) => real + 1n],
+      ["no start time", () => undefined],
+    ] as const) {
+      const p = await proven({ firstStartTime });
+      assert.equal(p.startTimePids[0], p.pid, what + ": the canary's start time was read");
+      assert.deepEqual(p.refusals.map(said), LOST, what + ": " + show(p.refusals));
+      assert.equal(p.stateReads, 0, what + ": refused at the floor");
+    }
+  },
+);
+
+// A grower is judged only after the control has grown past the memory limit, which no test here may do. So this check
+// is coupled to the source, as 6a.R27 is: identify judges every canary it finds, with no condition on which one it is.
+test("6d.F15 pure: every canary that is identified is judged by the floor, not only the control", () => {
+  const source = readFileSync(new URL("../src/node/process/proof.ts", import.meta.url), "utf8");
+  assert.match(source, /\n {6}if \(i\.reach === "floor"\) check\(floorOf\(l, f\)\);\n/);
+  const body = /\n {2}const floorOf = [\s\S]*?\n {2}};\n/.exec(source)?.[0] ?? "";
+  assert.match(body, /return judgeFloor\(privilegesOf\(status, uidMap\), floorHost\(\)\.own\);/);
+  // The role is only named in the refusal for a canary that left, and nothing returns early with a pass.
+  assert.deepEqual(body.match(/l\.plan[\w.]*|control|return undefined/g), ["l.plan.role"]);
+});
 
 test(
   "6d.F99 no process's command line holds the id of a child this file started",

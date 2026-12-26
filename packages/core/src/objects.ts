@@ -94,21 +94,20 @@ export function decide(acc: Pick<Access, "owner" | "policy"> | undefined, p: Pri
 const sizeOf = (members: Record<string, Json>) =>
   new TextEncoder().encode(JSON.stringify(members)).length;
 
-// The capped dimensions a write for `owner` would take past their caps (ADR 0033): `n` objects and `bytes` more than it
-// holds. It reads the owner's usage once, and only when the write grows a dimension that has a cap. FAIL is a store
-// failure.
+// What one write adds to its owner: `n` objects, and `bytes`, below 0 when the object shrinks.
+export type Growth = { n: number; bytes: () => number };
+
+// The capped dimensions the first of `steps` that does not fit would take past their caps (ADR 0033), the writes for
+// `owner` being made in that order. It reads the owner's usage once, and only when a step grows a dimension that has a
+// cap. FAIL is a store failure.
 export function objectsOver(
   ctx: ObjectsCtx,
   owner: string | null,
-  n: number,
-  bytes: () => number,
+  steps: readonly Growth[],
 ): MaybePromise<Dim[] | typeof FAIL> {
-  const q = ctx.quota;
-  const countCap = n > 0 ? q.objects : undefined;
-  if (countCap === undefined && q.objectBytes === undefined) return [];
-  const growth = bytes();
-  const byteCap = growth > 0 ? q.objectBytes : undefined;
-  if (countCap === undefined && byteCap === undefined) return [];
+  const { objects, objectBytes } = ctx.quota;
+  const sized = steps.map((s) => ({ n: s.n, bytes: objectBytes === undefined ? 0 : s.bytes() }));
+  if (!sized.some((s) => (objects !== undefined && s.n > 0) || s.bytes > 0)) return [];
   return after(
     guard(() =>
       ctx.dl.gate((o) => (ctx.store.usage as NonNullable<typeof ctx.store.usage>)(owner, o)),
@@ -116,10 +115,17 @@ export function objectsOver(
     (raw) => {
       const u = raw === FAIL ? undefined : usageOf(raw, "objects");
       if (!u) return FAIL;
-      const out: Dim[] = [];
-      if (countCap !== undefined && u.n + n > countCap) out.push("objects");
-      if (byteCap !== undefined && u.bytes + growth > byteCap) out.push("objectBytes");
-      return out;
+      let { n, bytes } = u;
+      for (const s of sized) {
+        n += s.n;
+        bytes += s.bytes;
+        const out: Dim[] = [];
+        if (objects !== undefined && s.n > 0 && n > objects) out.push("objects");
+        if (objectBytes !== undefined && s.bytes > 0 && bytes > objectBytes)
+          out.push("objectBytes");
+        if (out.length > 0) return out;
+      }
+      return [];
     },
   );
 }
@@ -859,9 +865,9 @@ async function put(
     if (c === "lost") return unavailable(ctx.dl);
     if (c === "claimed") return claimed();
   }
-  const over = await objectsOver(ctx, next.owner, absent ? 1 : 0, () =>
-    absent ? sizeOf(members) : sizeOf(members) - sizeOf(kept),
-  );
+  const over = await objectsOver(ctx, next.owner, [
+    { n: absent ? 1 : 0, bytes: () => (absent ? sizeOf(members) : sizeOf(members) - sizeOf(kept)) },
+  ]);
   if (over === FAIL) return unavailable(ctx.dl);
   if (over.length > 0) return quotaProblem(over);
   if (phantom) return notFound(ctx);

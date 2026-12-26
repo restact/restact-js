@@ -33,6 +33,7 @@ export type Step =
   // The `request` and `response` imports (ADR 0011 section 4); a refusal is caught and recorded, as a verb would.
   | ["req", "method"]
   | ["req", "header", string]
+  | ["req", "apiRoot"]
   | ["res", "status", number]
   | ["res", "field", string, string]
   | ["res", "type", string];
@@ -72,6 +73,7 @@ export function composeStub(flags: Flags = BOTH) {
         const name = {
           method: "method",
           header: "header",
+          apiRoot: "apiRoot",
           status: "setStatus",
           field: "setHeader",
           type: "setContentType",

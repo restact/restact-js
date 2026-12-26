@@ -90,6 +90,22 @@ describe("a component HTTP verb: the frame mode and the supplied imports (H17, H
     assert.equal(o?.imports?.response, undefined);
   });
 
+  // The apiRoot trap of a script's frame is not for components: deploy already refuses the import on such a core.
+  for (const [name, record] of [
+    ["lists request", { imports: STORED_HTTP_IMPORTS }],
+    ["lists no import", {}],
+  ] as const) {
+    it(`on a core without httpVerbs a component whose record ${name} is handed no request import`, async () => {
+      const r = wasmRig({ httpVerbs: undefined });
+      await putWasmRaw(r, ROUTE, record);
+      assert.equal((await post(r)).status, 200);
+      assert.equal(r.wasm.invokes.length, 1, "the driver ran");
+      const o = r.wasm.invokes[0]?.opts;
+      assert.equal(o?.imports?.request, undefined);
+      assert.equal(o?.imports?.response, undefined);
+    });
+  }
+
   it("an HTTP verb whose record does not list request is not handed it, whatever it imported", async () => {
     const r = await httpRig({ record: { imports: ["rest-act:plugin/response"] } });
     assert.equal((await post(r)).status, 200);

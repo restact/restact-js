@@ -90,8 +90,8 @@ import {
 } from "../src/process/bubblewrap.ts";
 import { encodeHello, PROTOCOL_VERSION } from "../src/process/frames.ts";
 import { checkProcessOptions } from "../src/process/options.ts";
-import { parseLimits } from "../src/process/procfs.ts";
-import { type Refusal, refusalText } from "../src/process/refusals.ts";
+import { parseLimits, parseStatus } from "../src/process/procfs.ts";
+import { ProcessPoolRefusedError, type Refusal, refusalText } from "../src/process/refusals.ts";
 import { childArgv, type ShellInput, shellArgs, spawnArgv } from "../src/process/shell.ts";
 import type { StartOutcome } from "../src/process/start.ts";
 import {
@@ -119,6 +119,7 @@ import {
 import { CANARY_DATA } from "./process-canary-limit.ts";
 import { holders, hostFacts, LINUX, plain, show, sleep } from "./process-proof-helpers.ts";
 import { shellLines } from "./process-reach-helpers.ts";
+import { healthyReadings } from "./process-uid-proof-helpers.ts";
 
 // ---- loaders and helpers ------------------------------------------------------------------------------------------
 
@@ -1123,5 +1124,87 @@ test(
       live.push(c);
       await readyPid(c);
     });
+  },
+);
+
+// ---- 6d.W03: capabilities in a namespace of its own, under an operator's argv (ADR 0024 slice 6d, task 4) -----------
+
+// One canary at a time, idle. Under the floor the proof would go on to grow it, so step 4's read of the canary is denied
+// and a second write to its stdin kills it instead. readHostState is the seam process-floor.test.ts names.
+test(
+  "6d.W03 W2, 1 canary: the bubblewrap argv with --cap-add ALL as an operator's starts under the floor, and is reach-cap-prm under the reach test",
+  W2,
+  async () => {
+    needBwrap();
+    const host = await hostFacts();
+    const argv = [...bwrapArgv({ node: host.node, root: host.root, layout: await layoutOf() })];
+    argv.splice(argv.indexOf("--json-status-fd"), 2);
+    const drop = argv.indexOf("--cap-drop");
+    assert.deepEqual(argv.slice(drop, drop + 2), ["--cap-drop", "ALL"]);
+    argv.splice(drop + 2, 0, "--cap-add", "ALL");
+    const checked = checkProcessOptions({
+      launcher: { argv, node: INSIDE.node, root: INSIDE.root },
+      trustedLauncher: true,
+    });
+    const launcher = (await loadLaunchers()).launcherFor(checked, host, []);
+    const { prove, readHostState } = await import("../src/node/process/proof.ts");
+
+    const run = async (reach: "floor" | "test") => {
+      const caps: bigint[] = [];
+      const ids: string[] = [];
+      let stateReads = 0;
+      let grew = false;
+      const err = await prove({
+        memoryLimitBytes: 1024 * 1024 * 1024,
+        size: 2,
+        maxProcesses: 9,
+        maxQueuedBytes: 256 * 1024 * 1024,
+        reach: reach as never,
+        launcher,
+        io: {
+          readStatic: () => healthyReadings(),
+          status: (pid: number) => {
+            const s = parseStatus(readFileSync("/proc/" + String(pid) + "/status", "utf8"));
+            if (s !== undefined) caps.push(s.capPrm);
+            return s;
+          },
+          readHostState: (f: { pid: number; startTime: bigint }) => {
+            stateReads++;
+            const denied = { denied: "EACCES" };
+            return { ...readHostState(f), extraFd: denied, environ: denied };
+          },
+        } as object,
+        onSpawn: (s) => {
+          ids.push(s.id);
+          const write = s.write;
+          let writes = 0;
+          (s as { write: typeof write }).write = (bytes) => {
+            if (++writes === 1) return write(bytes);
+            grew = true;
+            s.killGroup();
+          };
+        },
+      }).then(
+        () => assert.fail("the proof passed"),
+        (e: unknown) => e,
+      );
+      assert.equal(grew, false, "the proof went on to grow a canary: " + String(err));
+      assert.ok(err instanceof ProcessPoolRefusedError, String(err));
+      await sleep(200);
+      assert.equal(ids.length, 1, "one canary");
+      for (const id of ids) assert.deepEqual(holders(id), [], "nothing is left");
+      return { codes: err.refusals.map((r) => r.code), caps, stateReads };
+    };
+
+    const floor = await run("floor");
+    assert.deepEqual(floor.codes, ["host-file-unreadable"], "the floor passed it");
+    assert.equal(floor.stateReads, 1, "step 4's read was intercepted");
+    assert.ok(
+      floor.caps.some((c) => c !== 0n),
+      "the floor read a canary that holds capabilities: " + show(floor.caps.map(String)),
+    );
+    const reach = await run("test");
+    assert.ok(reach.codes.includes("reach-cap-prm"), reach.codes.join(","));
+    assert.equal(reach.stateReads, 0);
   },
 );

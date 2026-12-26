@@ -670,9 +670,9 @@ Opt-out: `uncontained: true`.
 
 ### launcher-floor
 
-Cause: The launcher gives the child more than the host has: uid 0 where the host's is not, a capability the host does not have, no NoNewPrivs flag where the host has it, or `core_pattern` or `/dev/null` in reach where the host cannot open or own them.
+Cause: The launcher gives the child more than the host has: uid 0 where the host's is not, a capability the host does not have, no NoNewPrivs flag where the host has it, `core_pattern` or `/dev/null` in reach where the host cannot open or own them. Or the kernel refuses the host's read of the child's `/proc` entry, so nothing shows that the child has no more than the host: the child has another uid or gid, is not dumpable, or runs in a user namespace that is neither the host's nor one that the host's uid made.
 
-Fix: start the child as the host's own uid with no added capability: give `systemd-run` a `--uid` or run it as `systemd-run --user`, or use a rootless container.
+Fix: start the child as the host's own uid with no added capability: give `systemd-run` a `--uid` or run it as `systemd-run --user`, or use a rootless container. For the refused read of the child's `/proc` entry: start the child as the host's own uid and gid, with a Node binary that the host can read, in the host's user namespace or one that the host's uid made; for children under another uid use the uid preset.
 
 Opt-out: `uncontained: true` with no `launcher` or a preset.
 

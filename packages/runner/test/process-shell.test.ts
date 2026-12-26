@@ -21,6 +21,7 @@ import {
   shellRefusals,
   spawnArgv,
 } from "../src/process/shell.ts";
+import { polluted } from "./pollute.ts";
 
 type SpecEntry = {
   id: string;
@@ -911,6 +912,28 @@ test("6d.S08 pure: a skip outside the two, or a skip beside another mode, throws
   }
   for (const mode of ["test", "skip"] as const) {
     assert.throws(() => shellArgs({ ...INPUT, mode, floorSkips: ["core-pattern"] }), /skip/i, mode);
+  }
+});
+
+test("6d.S13 pure: floorSkips and mode are the input's own members, never Object.prototype's", () => {
+  const floor = { ...INPUT, mode: "floor" } as ShellInput;
+  assert.equal(shellArgs(floor)[2], "floor");
+  assert.equal(
+    polluted("floorSkips", ["core-pattern", "dev-null-owner"], () => shellArgs(floor)[2]),
+    "floor",
+  );
+  // An inherited skip beside another mode is no skip: nothing to throw about.
+  assert.equal(
+    polluted("floorSkips", ["core-pattern"], () => shellArgs({ ...INPUT, mode: "test" })[2]),
+    "reach",
+  );
+  const { mode: _, ...modeless } = floor;
+  for (const inherited of ["skip", "floor", "test"]) {
+    assert.throws(
+      () => polluted("mode", inherited, () => shellArgs(modeless as ShellInput)),
+      /mode/i,
+      inherited,
+    );
   }
 });
 

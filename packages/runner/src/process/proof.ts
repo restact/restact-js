@@ -598,7 +598,8 @@ export function judgeStatusStream(h: {
 
 // What the proof reports to the containment report of slice 7.
 export type ContainmentProof = Readonly<{
-  reach: "tested" | "skipped";
+  // "floor": no reach test, and every canary passed the privilege floor.
+  reach: "tested" | "floor" | "skipped";
   dataLimitBytes: number;
   taskLimit?: number;
   control: { reachedBytes: number };

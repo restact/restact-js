@@ -871,7 +871,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     assert.equal(env.RESTACT_TOKEN_ALICE, tokens.RESTACT_TOKEN_ALICE);
   });
 
-  test("12b: the second pass adds the check selection, its features, the probe fixture and the webhook mount, and nothing else", async () => {
+  test("12b: the second pass adds the check selection, its features, the two probe fixtures and the secrets mount, and nothing else", async () => {
     const tokens = await mintTokens(newSecret());
     const base = { parent: { PATH: "/usr/bin" }, baseUrl: "http://127.0.0.1:1/restact", tokens };
     const core = binaryEnv({ ...base, fixtures });
@@ -880,7 +880,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
       fixtures,
       only: HTTPV_ONLY,
       requireFeatures: HTTPV_REQUIRED_FEATURES,
-      webhook: { secretPath: "ws/1/secrets", owner: "alice" },
+      webhook: { secretPath: "ws/1/secrets", owner: "alice", secretsPath: "ws/1/secrets/conf" },
     });
     assert.deepEqual(
       Object.keys(http)
@@ -888,15 +888,22 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
         .sort(),
       [
         "RESTACT_CONFORMANCE_ONLY",
+        "RESTACT_CONFORMANCE_SECRETS_PATH",
         "RESTACT_CONFORMANCE_WEBHOOK_OWNER",
         "RESTACT_CONFORMANCE_WEBHOOK_SECRET_PATH",
         "RESTACT_FIX_HTTP",
+        "RESTACT_FIX_HTTP_QUERY",
       ],
     );
     assert.equal(http.RESTACT_CONFORMANCE_WEBHOOK_SECRET_PATH, "ws/1/secrets");
     assert.equal(http.RESTACT_CONFORMANCE_WEBHOOK_OWNER, "alice");
-    assert.equal(http.RESTACT_CONFORMANCE_ONLY, "OPT/HTTPV-,OPT/WEBHOOK-,OBJ/READ-TIER-GET");
+    assert.equal(http.RESTACT_CONFORMANCE_SECRETS_PATH, "ws/1/secrets/conf");
+    assert.equal(
+      http.RESTACT_CONFORMANCE_ONLY,
+      "OPT/HTTPV-,OPT/PRES-,OPT/SECRETS-,OPT/WEBHOOK-,OBJ/READ-TIER-GET",
+    );
     assert.equal(http.RESTACT_FIX_HTTP, "/f/http_probe.wasm");
+    assert.equal(http.RESTACT_FIX_HTTP_QUERY, "/f/http_probe_query.wasm");
     assert.equal(http.RESTACT_CONFORMANCE_REQUIRE_FEATURES, HTTPV_REQUIRED_FEATURES.join(","));
     assert.equal(core.RESTACT_CONFORMANCE_REQUIRE_FEATURES, FEATURES.join(","));
   });
@@ -952,12 +959,13 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     "counter.js",
     "demo.wasm",
     "http_probe.wasm",
+    "http_probe_query.wasm",
     "netizen.wasm",
     "obj_probe_sdk.wasm",
     "obj_probe_wscope_sdk.wasm",
     "word_count.wasm",
   ];
-  // The asset ships eight fixtures; the harness uses seven (obj_probe_sdk.wasm is for the events check this core skips).
+  // The asset ships nine fixtures; the harness uses eight (obj_probe_sdk.wasm is for the events check this core skips).
   const used = all.filter((f) => f !== "obj_probe_sdk.wasm");
 
   test("20: BIN and FIXTURES name the binary and the real fixtures", () => {
@@ -973,12 +981,13 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
       net: join(d, "fixtures/netizen.wasm"),
       counter: join(d, "fixtures/counter.js"),
       http: join(d, "fixtures/http_probe.wasm"),
+      httpQuery: join(d, "fixtures/http_probe_query.wasm"),
       objprobe: join(d, "fixtures/obj_probe_wscope_sdk.wasm"),
       bytes: join(d, "fixtures/bytes_sdk.wasm"),
     });
   });
 
-  test("21: RESTACTD_DIR with FIXTURES takes the checkout's binary and all seven fixtures it uses", () => {
+  test("21: RESTACTD_DIR with FIXTURES takes the checkout's binary and all eight fixtures it uses", () => {
     const d = fakeCheckout(true);
     const a = fakeAsset(false, all);
     const r = resolveInputs({
@@ -992,6 +1001,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
       net: join(a, "fixtures/netizen.wasm"),
       counter: join(a, "fixtures/counter.js"),
       http: join(a, "fixtures/http_probe.wasm"),
+      httpQuery: join(a, "fixtures/http_probe_query.wasm"),
       objprobe: join(a, "fixtures/obj_probe_wscope_sdk.wasm"),
       bytes: join(a, "fixtures/bytes_sdk.wasm"),
     });
@@ -1179,7 +1189,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     assert.match(r.stderr, /CORE\/LIM-01/);
   });
 
-  test("13d: the first pass runs --profile core without a selection; the second runs the default profile narrowed to OPT/HTTPV-, OPT/WEBHOOK- and OBJ/READ-TIER-GET", () => {
+  test("13d: the first pass runs --profile core without a selection; the second runs the default profile narrowed to HTTPV_ONLY's checks", () => {
     const r = runMain(
       'echo "ARGS=[$*] ONLY=[$RESTACT_CONFORMANCE_ONLY] HTTP=[$RESTACT_FIX_HTTP] WH=[$RESTACT_CONFORMANCE_WEBHOOK_SECRET_PATH,$RESTACT_CONFORMANCE_WEBHOOK_OWNER]"; exit 0',
     );
@@ -1188,7 +1198,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     assert.match(runs[0] ?? "", /^ARGS=\[--profile core\] ONLY=\[\] HTTP=\[\] WH=\[,\]$/);
     assert.match(
       runs[1] ?? "",
-      /^ARGS=\[\] ONLY=\[OPT\/HTTPV-,OPT\/WEBHOOK-,OBJ\/READ-TIER-GET\] HTTP=\[\/.*\/http_probe\.wasm\] WH=\[ws\/1\/secrets,alice\]$/,
+      /^ARGS=\[\] ONLY=\[OPT\/HTTPV-,OPT\/PRES-,OPT\/SECRETS-,OPT\/WEBHOOK-,OBJ\/READ-TIER-GET\] HTTP=\[\/.*\/http_probe\.wasm\] WH=\[ws\/1\/secrets,alice\]$/,
     );
     assert.match(
       runs[2] ?? "",
@@ -1273,6 +1283,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
         "RESTACT_CONFORMANCE_NO_SETUP",
         "RESTACT_CONFORMANCE_ONLY",
         "RESTACT_CONFORMANCE_REQUIRE_FEATURES",
+        "RESTACT_CONFORMANCE_SECRETS_PATH",
         "RESTACT_CONFORMANCE_TIMING",
         "RESTACT_CONFORMANCE_WEBHOOK_OWNER",
         "RESTACT_CONFORMANCE_WEBHOOK_SECRET_PATH",
@@ -1280,6 +1291,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
         "RESTACT_FIX_COUNTER",
         "RESTACT_FIX_DEMO",
         "RESTACT_FIX_HTTP",
+        "RESTACT_FIX_HTTP_QUERY",
         "RESTACT_FIX_NET",
         "RESTACT_FIX_OBJPROBE",
         "RESTACT_FIX_WC",

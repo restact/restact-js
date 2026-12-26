@@ -13,10 +13,10 @@ const release = (tagName: string, publishedAt: string, isDraft = false) => ({
   publishedAt,
   isDraft,
 });
-const PIN = "v0.1.0-rc.1";
+const PIN = "v0.1.0-rc.2";
 const pinned = release(PIN, "2026-11-10T00:00:00Z");
 
-// Whole tags only: v0.1.0 is also the start of v0.1.0-rc.1.
+// Whole tags only: v0.1.0 is also the start of v0.1.0-rc.2.
 const names = (message: string, tag: string) =>
   new RegExp(`(?<![\\w.-])${tag.replaceAll(".", "\\.")}(?![\\w-]|\\.\\w)`).test(message);
 
@@ -38,7 +38,7 @@ test("the pinned release as the newest version is current", () => {
 });
 
 test("a release candidate published after the pin is a problem", () => {
-  stale([release("v0.1.0-rc.2", "2026-11-11T00:00:00Z"), pinned], ["v0.1.0-rc.2"]);
+  stale([release("v0.1.0-rc.3", "2026-11-11T00:00:00Z"), pinned], ["v0.1.0-rc.3"]);
 });
 
 test("a final release published after the pinned candidate is a problem", () => {

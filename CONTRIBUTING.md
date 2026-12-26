@@ -85,11 +85,10 @@ Until the first release, each package stays at `0.0.0` with `"private": true`.
 
 For each release, follow these steps.
 
-1. If [`expected.ts`](packages/hono/test/conformance/expected.ts) lists an entry under [#761](https://github.com/restact/restact-js/issues/761), move the conformance pin and remove those entries first. A hono test fails when the pin or the version changes, or a package stops being private, while one is left.
-2. Set the new version in the `package.json` of all five packages.
-3. Move the `## Unreleased` entries of [CHANGELOG.md](CHANGELOG.md) under the new version.
-4. Set `CORE_VERSION` in `packages/core/src/mcp.ts` to the shared version. A core test fails when the two differ.
-5. Run `pnpm build`, `pnpm check:pack`, `pnpm smoke:pack` and `pnpm smoke:bundle`. `check:pack` packs each package and checks the tarball holds the licence, the README, `package.json` and every built file `main`, `types` and `exports` name. `smoke:pack` installs the tarballs in fresh projects and serves a verb from them. `smoke:bundle` bundles a consumer with esbuild.
+1. Set the new version in the `package.json` of all five packages.
+2. Move the `## Unreleased` entries of [CHANGELOG.md](CHANGELOG.md) under the new version.
+3. Set `CORE_VERSION` in `packages/core/src/mcp.ts` to the shared version. A core test fails when the two differ.
+4. Run `pnpm build`, `pnpm check:pack`, `pnpm smoke:pack` and `pnpm smoke:bundle`. `check:pack` packs each package and checks the tarball holds the licence, the README, `package.json` and every built file `main`, `types` and `exports` name. `smoke:pack` installs the tarballs in fresh projects and serves a verb from them. `smoke:bundle` bundles a consumer with esbuild.
 
 For the first release, remove `"private": true` from each published package and update
 the checkout and local tarball instructions in the READMEs and [mounting guide](docs/mounting.md).

@@ -18,6 +18,8 @@ import {
 import { END_POLL_MS } from "../../process/proof.ts";
 import type { Refusal } from "../../process/refusals.ts";
 import type { FloorSkip } from "../../process/shell.ts";
+import { goneBy, readStatFile } from "./end.ts";
+import type { EndingChild, EndVerdict, PresetRuntime } from "./executor.ts";
 import { readBounded } from "./readings.ts";
 
 export type EndRun =
@@ -328,4 +330,79 @@ export function judgeFloorChild(
   return denied(errno)
     ? { code: "launcher-floor", values: { check: "host-read", got: errno, host: "allowed" } }
     : unreadable(base + "ns/mnt", link.e);
+}
+
+// ---- the runtime ----------------------------------------------------------------------------------------------------
+
+// How long after an `end` exited 0 the child's Node process may still be in /proc.
+const CHILD_GONE_MS = 250;
+
+export function operatorRuntime(options: {
+  end?: readonly string[];
+  env: OperatorLauncher["env"];
+  floor: boolean;
+  runEnd?: typeof runEnd; // a seam for tests
+  readFloorHost?: () => FloorHost | Refusal;
+}): PresetRuntime {
+  // Own members only: a value on Object.prototype never supplies an end or a seam.
+  const o = Object.assign(Object.create(null) as typeof options, options);
+  const run = o.runEnd ?? runEnd;
+  const readHost = o.readFloorHost;
+  const { end, env } = o;
+  // The `end` commands left behind, apart for each slot and kept across its children.
+  const leftBySlot = new Map<number, EndsLeft>();
+
+  const not = (why: string): EndVerdict => ({ counted: false, why });
+
+  const endSpawned = async (
+    words: readonly string[],
+    c: EndingChild,
+    signal: AbortSignal,
+  ): Promise<EndVerdict> => {
+    let left = leftBySlot.get(c.slot);
+    if (left === undefined) {
+      left = new Set();
+      leftBySlot.set(c.slot, left);
+    }
+    const found = Object.hasOwn(c, "found") ? c.found : undefined;
+    const reaped = c.spawned.reaped();
+    const r = await run({ end: words, env, id: c.spawned.id, keepStderr: false, left }, signal);
+    if (r.k === "full") return not("end-running");
+    if (r.k === "not-started") return not("end-not-started");
+    // A command left at the bound is the executor's own end-timeout, whatever this says.
+    if (r.k === "left" || r.code !== 0 || r.signal !== null) return not("end-failed");
+    if (found !== undefined) {
+      const gone = await goneBy(found, Date.now() + CHILD_GONE_MS, readStatFile);
+      return gone === undefined ? not("child-left") : { counted: true };
+    }
+    // Never identified, so there is no process to look for: a client that lives on may still be creating its child.
+    // The answer waits for the client's exit, so that the next attempt begins right after it.
+    if (reaped) return { counted: true };
+    let onAbort = (): void => {};
+    await Promise.race([
+      c.spawned.exited,
+      new Promise<void>((resolve) => {
+        onAbort = resolve;
+        if (signal.aborted) resolve();
+        else signal.addEventListener("abort", onAbort, { once: true });
+      }),
+    ]);
+    signal.removeEventListener("abort", onAbort);
+    return not("child-left");
+  };
+
+  // Returned as judged: only launcher-floor is a security event, and a floor that cannot be judged keeps its own code.
+  const afterHello: NonNullable<PresetRuntime["afterHello"]> = async (c) =>
+    judgeFloorChild(
+      c.found,
+      "child",
+      readHost === undefined ? undefined : { readFloorHost: readHost },
+    );
+
+  return {
+    ...(end === undefined
+      ? {}
+      : { endSpawned: (c: EndingChild, signal: AbortSignal) => endSpawned(end, c, signal) }),
+    ...(o.floor ? { afterHello } : {}),
+  };
 }

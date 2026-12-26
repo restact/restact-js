@@ -822,7 +822,9 @@ What is counted:
   verb holds until it returns are checked at the commit, one at a time, so a refusal stops the commit as any other does.
   One to an object the caller may neither read nor write is checked at the call, counted with the writes the run
   already holds, in the order they commit.
-  A verb's `delete` and `deleteAt` are never refused for the quota and take the object off its owner's figures.
+  A verb's `delete` and `deleteAt` are never refused for the quota and take the object off its owner's figures. In the
+  check at the call, a delete held until the verb returns drops the writes held for its path and, for the caller's own
+  stored object, gives back its room at the path's place in the commit order.
 - A deploy that creates a verb adds one verb and the length of its code, and a redeploy adds the difference. The built
   artifact is not counted: its size follows the component's.
 - The core's own `/@shared` records are not counted.

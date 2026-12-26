@@ -6,8 +6,8 @@ import { describe, it } from "node:test";
 import type { ObjectStore } from "../src/index.ts";
 import { snapshot } from "./dataPlane.helpers.ts";
 import { assertProblem } from "./helpers.ts";
-import { putRaw } from "./invoke.helpers.ts";
-import { type Obj, objectRig, refusal, seed, text } from "./object.helpers.ts";
+import { put, putRaw } from "./invoke.helpers.ts";
+import { run as invoke, type Obj, objectRig, refusal, seed, text } from "./object.helpers.ts";
 import { code, DELETED, del, delAt, exists, OPEN, replace, SHOWN } from "./objectDelete.helpers.ts";
 import { backendOf, MOUNTS } from "./secrets.helpers.ts";
 
@@ -341,4 +341,39 @@ describe("a write in flight when a held delete of its path is recorded", () => {
       assert.equal(await exists(r, c.path), false);
     });
   }
+
+  it("a setAt whose put is in flight at an at-call deleteAt is a conflict", async () => {
+    // Not an HTTP frame: both calls act on the store at once, and the write's put arrives after the delete.
+    let open = () => {};
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    let held = false;
+    const objects = (i: ObjectStore): ObjectStore => ({
+      ...i,
+      putObject: async (p, next, v) => {
+        if (p === "/own/x" && !held) {
+          held = true;
+          await gate;
+        }
+        return i.putObject?.(p, next, v) ?? false;
+      },
+    });
+    const r = objectRig({ objects });
+    await seed(r.inner, "/own/x", { owner: "alice", members: NINE });
+    const got: { write?: { code: string; message: string }; del?: string } = {};
+    r.use(async (o) => {
+      const writing = refusal(() => setA("own/x", "2")(o));
+      got.del = await delAt(o, "own/x");
+      open();
+      got.write = await writing;
+      return "done";
+    });
+    await put(r, "z:v");
+    assert.equal((await invoke(r, "z:v")).status, 200);
+    assert.ok(held, "the write's put was in flight (the intercept fired)");
+    assert.equal(got.del, "ok");
+    assert.deepEqual(got.write, { code: "conflict", message: DELETED });
+    assert.equal(await exists(r, "/own/x"), false);
+  });
 });

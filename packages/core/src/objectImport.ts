@@ -405,12 +405,18 @@ export function objectImport(
     const { hold, big, cas, remove } = o;
     const key = `/${at}`;
     let buf = bufOf(at);
+    // The path may be deleted while this write waits on the store. It must neither be held nor create the object again.
+    const closed = () => {
+      if (!deletes.has(at)) return;
+      throw remove ? refuse("not-found") : refuse("conflict", DELETED);
+    };
     const again = () => {
       if (tries + 1 >= ATTEMPTS) throw refuse("conflict");
       return go(at, add, o, tries + 1);
     };
     return after(readAccess(ctx, key), (acc) => {
       if (acc === FAIL) throw down();
+      closed();
       // Judged on stored state with the buffer applied, before authority: a free path with buffered sets holds an
       // object. A removal finding none is not-found; the commit, with only removals left, writes nothing.
       if (!acc && !hasSets(buf)) {
@@ -454,6 +460,7 @@ export function objectImport(
       }
       return after(acc ? membersAt(ctx, key, acc) : {}, (stored) => {
         if (stored === FAIL) throw down();
+        closed();
         if (stored === null) return again();
         // Read again: an overlapping call of the verb may have made the path's first held write since.
         buf = bufOf(at);
@@ -806,8 +813,9 @@ export function objectImport(
     });
   };
 
-  // Holds a decided delete for the commit, dropping what the frame had buffered for the object.
-  const holdDelete = (at: string, stored: boolean) => {
+  // Holds a decided delete for the commit, dropping what the frame had buffered for the object. `freed` is what the
+  // delete gives back to the caller's own figure.
+  const holdDelete = (at: string, stored: boolean, freed?: Growth) => {
     if (at === bound) {
       buffer.clear();
     } else {
@@ -816,7 +824,32 @@ export function objectImport(
       for (const [k, v] of sets ?? []) heldBytes -= entryBytes(k, v);
       held.set(at, new Map());
     }
+    if (freed) growth.set(at, freed);
+    else growth.delete(at);
     deletes.set(at, { held: true, stored });
+  };
+
+  // Decides a held delete, and sizes the room it frees at the version decided on. `none` answers a path holding no
+  // object.
+  const decideHeld = (at: string, none: () => void, tries = 0): MaybePromise<void> => {
+    const key = `/${at}`;
+    return after(deletable(key), (acc) => {
+      if (!acc) {
+        none();
+        return holdDelete(at, false);
+      }
+      // Another owner's object gives the caller no room.
+      if (acc.owner !== p.sub) return holdDelete(at, true);
+      if (ctx.quota.objectBytes === undefined) return holdDelete(at, true, fixed(-1, 0));
+      return after(membersAt(ctx, key, acc), (m) => {
+        if (m === FAIL) throw down();
+        if (m === null) {
+          if (tries + 1 >= ATTEMPTS) throw refuse("conflict");
+          return decideHeld(at, none, tries + 1);
+        }
+        holdDelete(at, true, fixed(-1, -enc.encode(JSON.stringify(m)).length));
+      });
+    });
   };
 
   // delete and delete-at: the steps of a write up to authority, then the object's `delete` rule.
@@ -835,12 +868,7 @@ export function objectImport(
     const none = () => {
       if (!hasSets(bufOf(at))) throw refuse("not-found");
     };
-    if (hold) {
-      return after(deletable(`/${at}`), (acc) => {
-        if (!acc) none();
-        holdDelete(at, !!acc);
-      });
-    }
+    if (hold) return decideHeld(at, none);
     // Reserved before the removal, so calls in flight together cannot pass the budget.
     let claimed = false;
     const claim = () => {

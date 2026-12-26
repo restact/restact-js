@@ -523,7 +523,9 @@ The removal is `ObjectStore.deleteObject` at the version the decision read, neve
 race can remove a verb. A lost race decides steps 6 to 8 again on a fresh read, three attempts in all, then `conflict`.
 A deploy at the object meanwhile moves its version (ADR 0027 section 6), so the delete loses and the next attempt sees
 the verb. A held delete is decided again at the commit, in the order of the other held writes, and a refusal there is
-the frame's answer with its output dropped.
+the frame's answer with its output dropped. In the quota check of section 8 a held delete drops the writes held for its
+path and, for the caller's own stored object, counts as one object and its members less, at the path's place in the
+commit order.
 
 After a delete in the frame, `get` and `get-at` of the path return none, `shared` names included, while `query` and
 `shape` read committed state. `delete` and `remove` of it are `not-found`, a write of one of its own properties is

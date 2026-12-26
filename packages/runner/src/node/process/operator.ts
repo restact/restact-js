@@ -391,16 +391,13 @@ export function operatorRuntime(options: {
     return not("child-left");
   };
 
-  // A refusal of any kind is a security event: it says the child had too much, or that the floor cannot be judged.
-  const afterHello: NonNullable<PresetRuntime["afterHello"]> = async (c) => {
-    const refusal = judgeFloorChild(
+  // Returned as judged: only launcher-floor is a security event, and a floor that cannot be judged keeps its own code.
+  const afterHello: NonNullable<PresetRuntime["afterHello"]> = async (c) =>
+    judgeFloorChild(
       c.found,
       "child",
       readHost === undefined ? undefined : { readFloorHost: readHost },
     );
-    if (refusal === undefined || refusal.code === "launcher-floor") return refusal;
-    return { code: "launcher-floor", values: { check: "host-read", got: refusal.code, host: "" } };
-  };
 
   return {
     ...(end === undefined

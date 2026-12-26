@@ -1687,11 +1687,19 @@ test("7h.20 forwarding pool: a call without forwarding is host-error and sends n
         for (const o of missing) {
           const w = watch(call(p, o));
           await flush();
-          got.push(JSON.stringify(o) + " " + (w.done ? code(w.value as Outcome) : "served"));
+          // The text too: the pool's catch-all has the same code, so a throw would look like this refusal.
+          const v = w.value as { error?: { message?: string } } | undefined;
+          got.push(
+            JSON.stringify(o) +
+              " " +
+              (w.done ? code(w.value as Outcome) + " " + v?.error?.message : "served"),
+          );
         }
+        const why =
+          "a forwarded call needs forwarding with forward and rawLog functions and a boolean log";
         assert.deepEqual(
           got,
-          missing.map((o) => JSON.stringify(o) + " host-error"),
+          missing.map((o) => JSON.stringify(o) + " host-error " + why),
           name,
         );
         assert.equal(
@@ -1790,9 +1798,11 @@ test("X4b1.04 the forwarding pool's internal onEvent receives the pool's events,
   const plain = await breach("plain", (onEvent) => ({ extraReachTargets: [], onEvent }), true);
   assert.equal(plain.inner.length, 0, "the plain pool read internal.onEvent");
   assert.equal(plain.option.length, 1);
-  const own = await breach("forwarding", (onEvent) => ({ extraReachTargets: [], onEvent }), false);
+  // An option sink is given too: the internal one must win, not only fill its absence.
+  const own = await breach("forwarding", (onEvent) => ({ extraReachTargets: [], onEvent }), true);
   assert.equal(own.inner.length, 1, "internal.onEvent received no protocol-breach");
   assert.equal(own.inner[0]?.security, true);
+  assert.equal(own.option.length, 0, "the option's sink won over internal.onEvent");
 });
 
 test("7h.20 forwarding pool: compile, validate and wasm invoke on a closed pool are unavailable with reason closed", async () => {

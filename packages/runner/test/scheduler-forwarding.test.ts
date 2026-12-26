@@ -770,4 +770,27 @@ test("X4b1.02 a line sent although log is false is counted and checked, and neve
     } else assert.deepEqual(breaches, []);
     await r.finish();
   }
+  // Unwanted does not mean unchecked: a line that breaks the protocol still ends the child and is reported.
+  const events: { kind?: string; classification?: string }[] = [];
+  let raw = 0;
+  const r = await rig({ onEvent: (e) => void events.push(e as (typeof events)[number]) });
+  const w = r.submit({
+    [FORWARD]: forwarding(
+      async () => ({ k: "host" }),
+      () => void raw++,
+      false,
+    ),
+  });
+  await flush();
+  const e = r.f.busy();
+  assert.ok(e, "no executor holds the job");
+  e.post({ t: "log", e: { stream: "nope", line: "x" } });
+  await flush();
+  assert.equal(code(w.value), "host-error", "a bad log field was accepted because log is false");
+  assert.deepEqual(
+    events.filter((x) => x.kind === "protocol-breach").map((x) => x.classification),
+    ["bad-log-field"],
+  );
+  assert.equal(raw, 0, "rawLog was called for a bad line");
+  await r.finish();
 });

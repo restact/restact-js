@@ -118,6 +118,16 @@ describe("the scoped read", () => {
         dataProperties: [{ pattern: "club/list", name: "games", acl: { read: ["role:x"] } }],
       },
     },
+    {
+      label: "the member is denied by the less specific of two declarations",
+      record: games,
+      over: {
+        dataProperties: [
+          { pattern: "club/list", name: "games" },
+          { pattern: "club/{id}", name: "games", acl: { read: ["role:x"] } },
+        ],
+      },
+    },
     { label: "the member is inherited", record: empty, over: declared({ inherit: true }) },
     {
       label: "the member is a default",

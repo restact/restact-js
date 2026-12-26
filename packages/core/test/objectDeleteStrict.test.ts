@@ -130,6 +130,35 @@ describe("a verb anchored at the object refuses its delete", () => {
     });
   }
 
+  // An empty page is not the end of the listing while it names a next one.
+  for (const [what, second, want] of [
+    ["holds a verb", undefined, "object-binding"],
+    ["fails", FAILS.throws, "unavailable"],
+    ["is malformed", () => null, "unavailable"],
+  ] as const) {
+    it(`an empty first page followed by one that ${what} is ${want} and nothing is deleted`, async () => {
+      const asked: unknown[] = [];
+      const r = strict({
+        verbs: (i) =>
+          over<VerbStore>(i, {
+            anchored: (real: VerbStore, form: never, cursor: never, o: never) => {
+              asked.push(cursor);
+              if (cursor === undefined) return { items: [], next: "c1" };
+              return second ? second() : real.anchored?.(form, undefined, o);
+            },
+          }),
+      });
+      await owned(r, "/z", "/x/y");
+      r.use((o) => delAt(o, "x/y"));
+      await put(r, "z:v");
+      await putRaw(r, "x/y:held", { owner: "bob" });
+      assert.equal((await run(r, "z:v")).out, want);
+      assert.deepEqual(asked, [undefined, "c1"]);
+      assert.equal(await exists(r, "/x/y"), true);
+      assert.equal(count(r, "deleteObject"), 0);
+    });
+  }
+
   it("under implicit binding there is no listing: a verb at the route does not hold the object", async () => {
     const r = objectRig();
     await owned(r, "/x/y");

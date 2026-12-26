@@ -34,6 +34,7 @@ import {
   STORES,
   seen,
 } from "./objectDelete.helpers.ts";
+import { backendOf, MOUNTS, OWNER_ONLY, REF } from "./secrets.helpers.ts";
 
 type F = "delete" | "deleteAt";
 const BOTH: F[] = ["delete", "deleteAt"];
@@ -358,11 +359,16 @@ describe("the refusals that reach no store", () => {
     assert.deepEqual(r.spy.calls, []);
   });
 
-  it("in an HTTP frame such a path is unsupported-feature, before the anonymous refusal", async () => {
+  // Unlike setAt, which keeps ADR 0013's answer in such a frame: the draft gives delete-at `forbidden` in every frame.
+  it("in an HTTP frame such a path is forbidden too, after the anonymous refusal; setAt keeps unsupported-feature", async () => {
     const r = objectRig({ http: true });
     let got: unknown;
     r.use(async (o) => {
-      got = [await del(o), await delAt(o, "a//b")];
+      got = [
+        await del(o),
+        await delAt(o, "a//b"),
+        (await refusal(() => o.setAt?.("a//b", "n", json("1")))).code,
+      ];
       return "done";
     });
     const d = await deploy(r, ":h", { as: "alice", query: "http=true&exec=public" });
@@ -371,7 +377,8 @@ describe("the refusals that reach no store", () => {
       got = undefined;
       r.spy.calls.length = 0;
       await r.call("POST", "/:h", { ...(as ? { as } : {}), body: "x" });
-      assert.deepEqual(got, ["unsupported-feature", "unsupported-feature"], String(as));
+      const want = as ? "forbidden" : "unauthorized";
+      assert.deepEqual(got, [want, want, "unsupported-feature"], String(as));
       assert.deepEqual(r.spy.calls, []);
     }
   });
@@ -606,6 +613,154 @@ describe("a delete that loses the race is decided again", () => {
       assert.equal(answer(three.res), "conflict");
       assert.equal(count(three.r, "deleteObject"), 3);
       assert.equal(await exists(three.r, "/x/y"), true);
+    });
+  }
+});
+
+// A delete made at the call closes its path for the frame, so the closed paths share a budget of maxObjectBytes.
+describe("the budget of paths a frame has deleted at the call", () => {
+  // 18 bytes each, plus the per-entry overhead of 32: two fit in 120, a third does not.
+  const P = (i: number) => `d/${i}${"x".repeat(15)}`;
+  const CAP = 120;
+  const make = async (o: Obj, path: string) =>
+    (await refusal(() => o.setAt?.(path, "n", json("1")))).code;
+  const fill = async (o: Obj) => {
+    const out = [];
+    for (const i of [0, 1]) out.push(await make(o, P(i)), await delAt(o, P(i)));
+    return out;
+  };
+
+  it("past it delete is object-too-large, catchable: the object stays and no delete runs", async () => {
+    const r = objectRig({ maxObjectBytes: CAP });
+    let codes: unknown;
+    r.use(async (o) => {
+      codes = [
+        ...(await fill(o)),
+        await make(o, P(2)),
+        await delAt(o, P(2)),
+        await make(o, P(3)),
+        await delAt(o, P(3)),
+        await make(o, P(2)),
+      ];
+      return "done";
+    });
+    await put(r, "z:v");
+    r.spy.calls.length = 0;
+    const res = await run(r, "z:v");
+    assert.deepEqual([res.status, res.out], [200, "done"]);
+    const full = "object-too-large";
+    assert.deepEqual(codes, ["ok", "ok", "ok", "ok", "ok", full, "ok", full, "ok"]);
+    assert.equal(count(r, "deleteObject"), 2);
+    assert.equal(await exists(r, `/${P(2)}`), true);
+    assert.equal(await exists(r, `/${P(3)}`), true);
+  });
+
+  it("a secrets mount past it reaches no backend", async () => {
+    const b = backendOf();
+    const r = objectRig({ maxObjectBytes: CAP, secrets: { mounts: MOUNTS, backend: b } });
+    await seed(r.inner, REF, { owner: "alice", policy: OWNER_ONLY, members: { version: "v1" } });
+    let codes: unknown;
+    r.use(async (o) => {
+      codes = [...(await fill(o)), await delAt(o, REF.slice(1))];
+      return "done";
+    });
+    await put(r, "z:v");
+    await run(r, "z:v");
+    assert.deepEqual(codes, ["ok", "ok", "ok", "ok", "object-too-large"]);
+    assert.equal(b.ops.length, 0);
+    assert.equal(await exists(r, REF), true);
+  });
+
+  it("authority comes first: past it a caller without delete still gets forbidden or not-found", async () => {
+    const r = objectRig({ maxObjectBytes: CAP });
+    await seed(r.inner, "/s/shown", { owner: "carol", policy: SHOWN });
+    await seed(r.inner, "/s/hidden", { owner: "carol", policy: HIDDEN });
+    let codes: unknown;
+    r.use(async (o) => {
+      await fill(o);
+      codes = [];
+      // Long enough that each would be past the budget if it were charged first.
+      for (const at of ["s/shown", "s/hidden", `s/${"f".repeat(60)}`])
+        (codes as string[]).push(await delAt(o, at));
+      return "done";
+    });
+    await put(r, "z:v");
+    await run(r, "z:v");
+    assert.deepEqual(codes, ["forbidden", "not-found", "not-found"]);
+  });
+
+  it("is each frame's own: a composed child deletes after its parent's is spent", async () => {
+    type Invoke = (route: string, input: Uint8Array, o: { remainingMs: number }) => unknown;
+    const r = objectRig({ maxObjectBytes: CAP });
+    await seed(r.inner, `/${P(2)}`, mine);
+    let parent: unknown;
+    let child: unknown;
+    r.use(async (o, c) => {
+      if (c.source === "child") {
+        child = await delAt(o, P(2));
+        return "c";
+      }
+      parent = [...(await fill(o)), await delAt(o, P(2))];
+      const i = c.opts.imports as { compose: { invoke: Invoke } };
+      await i.compose.invoke("c:v", new Uint8Array(), { remainingMs: 1000 });
+      return "p";
+    });
+    await put(r, "c:v", { src: "child" });
+    await put(r, "z:v", { src: "parent", query: "calls=c%3Av" });
+    assert.equal((await run(r, "z:v")).status, 200);
+    assert.deepEqual(parent, ["ok", "ok", "ok", "ok", "object-too-large"]);
+    assert.equal(child, "ok");
+    assert.equal(await exists(r, `/${P(2)}`), false);
+  });
+});
+
+// The verb may be acting on what it could not read, or the frame is already refused.
+describe("no delete follows a failed read or a refusal that ended the frame", () => {
+  for (const [what, want, status] of [
+    ["a failed read", "unavailable", 503],
+    ["a final refusal", "property-final", 409],
+  ] as const) {
+    it(`after ${what}, deleteAt and delete() are ${want} and delete nothing`, async () => {
+      let failed = 0;
+      const r = objectRig({
+        dataProperties: [{ pattern: "x/z", name: "n", final: true }],
+        objects: (i) => {
+          const guard = (p: string) => {
+            if (p !== "/x/bad") return;
+            failed++;
+            throw new Error("down");
+          };
+          return {
+            ...i,
+            getObject: (p) => {
+              guard(p);
+              return i.getObject(p);
+            },
+            getAccess: (p) => {
+              guard(p);
+              return i.getAccess?.(p);
+            },
+          };
+        },
+      });
+      for (const p of ["/x/y", "/x/z", "/a/b", "/x/bad"]) await seed(r.inner, p, mine);
+      let codes: unknown;
+      r.use(async (o) => {
+        const first = await refusal(() =>
+          what === "a failed read" ? o.getAt?.("x/bad", "n") : o.setAt?.("x/z", "n", json("2")),
+        );
+        codes = [first.code, await delAt(o, "x/y"), await del(o)];
+        return "done";
+      });
+      await put(r, "a/b:v");
+      r.spy.calls.length = 0;
+      const res = await run(r, "a/b:v");
+      assert.equal(res.status, status);
+      assert.equal(failed > 0, what === "a failed read", "the failing read was reached");
+      assert.deepEqual(codes, [want, want, want]);
+      assert.equal(count(r, "deleteObject"), 0);
+      assert.equal(await exists(r, "/x/y"), true);
+      assert.equal(await exists(r, "/a/b"), true);
     });
   }
 });

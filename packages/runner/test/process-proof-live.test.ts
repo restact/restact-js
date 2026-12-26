@@ -50,7 +50,16 @@
 //    RuntimeMaxSec.
 //  - proof.ts's shapes are the ones process-proof.test.ts lists at its marker line.
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, readlinkSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { reapCanary } from "../src/node/process/proof.ts";
 import type { Spawned } from "../src/node/process/spawn.ts";
@@ -737,3 +746,86 @@ async function guardedInitFirstSpawns(spawns: readonly Spawned[]): Promise<void>
   if (left.length > 0) console.error("left after the end, signalled by pid:", left);
   for (const sp of spawns) await killHolders(sp.id);
 }
+
+// ============================== 6d.E15, 6d.E16: the proof under an operator's launcher ===============================
+//
+// session.sh runs each canary in a session of its own, outside the host's process group, so only `end` can end it.
+
+// An operator's launcher over session.sh, whose end appends its arguments to `log` and then runs `end`.
+async function sessionLauncher(end: string, log: string) {
+  const record = join(dirname(log), "record.sh");
+  writeFileSync(record, '#!/bin/sh\nlog=$1\nshift\necho "$*" >>"$log"\nexec "$@"\n', {
+    mode: 0o755,
+  });
+  const checked = checkProcessOptions({
+    launcher: { argv: [launcherPath("session.sh")], end: [record, log, launcherPath(end), "{id}"] },
+    trustedLauncher: true,
+  });
+  return (await loadLaunchers()).launcherFor(checked, await hostFacts(), []);
+}
+
+async function operatorProof(
+  end: string,
+  body: (r: { run: () => Promise<unknown>; log: string; spawns: Spawned[] }) => Promise<void>,
+): Promise<void> {
+  const dir = mkdtempSync(join(tmpdir(), "restact-live-end-"));
+  const spawns: Spawned[] = [];
+  try {
+    const log = join(dir, "log");
+    const launcher = await sessionLauncher(end, log);
+    const { prove } = await loadProof();
+    const run = () =>
+      prove({
+        memoryLimitBytes: L,
+        size: 2,
+        maxProcesses: 3,
+        maxQueuedBytes: 256 * MIB,
+        reach: "skip",
+        launcher,
+        onSpawn: (s: Spawned) => {
+          spawns.push(s);
+        },
+      });
+    await body({ run, log, spawns });
+  } finally {
+    // The group kill reaches the setsid client alone; the signal by id reaches the child.
+    for (const s of spawns) s.killGroup();
+    await reapAll(spawns);
+    for (const s of spawns) await killHolders(s.id);
+    rmSync(dir, { recursive: true, force: true });
+  }
+  for (const s of spawns) assert.deepEqual(holders(s.id), [], `a process still holds ${s.id}`);
+}
+
+test("6d.E15 B3, the whole proof under session.sh with end-by-id.sh passes, and end ends every canary", {
+  skip: GATE,
+  timeout: 120_000,
+}, async () => {
+  // Bounds: as 6a.R17: at most 3 canaries alive at once (6 in all), about 2.0 GiB resident on Node 22 in a 3 GiB scope.
+  await operatorProof("end-by-id.sh", async ({ run, log, spawns }) => {
+    const proof = (await run()) as { ended: { count: number } };
+    assert.equal(spawns.length, 6, "1 control, 2 growers and 3 end canaries");
+    assert.equal(proof.ended.count, 6);
+    assert.ok(readFileSync(log, "utf8").split("\n").filter(Boolean).length >= 6, "end ran");
+    for (const s of spawns)
+      assert.deepEqual(holders(s.id), [], `prove left a process holding ${s.id}`);
+  });
+});
+
+test("6d.E16 B3, the whole proof under session.sh with end-client.sh is refused proof-end (gone)", {
+  skip: GATE,
+  timeout: 120_000,
+}, async () => {
+  // Bounds: as 6d.E15; the proof stops at the first end, so at most 2 canaries are alive at once (3 in all).
+  await operatorProof("end-client.sh", async ({ run, log }) => {
+    const err = await run().then(
+      () => assert.fail("the proof passed"),
+      (e: unknown) => e,
+    );
+    assert.ok(err instanceof ProcessPoolRefusedError, String(err));
+    assert.ok(readFileSync(log, "utf8").length > 0, "end ran");
+    assert.equal(err.refusals[0]?.code, "proof-end", show(err.refusals));
+    const values = err.refusals[0]?.values as Record<string, unknown>;
+    assert.equal(values["check"], "gone", show(err.refusals));
+  });
+});

@@ -1,5 +1,5 @@
 // An operator's end command and the proof with it (ADR 0024 sections 6 and 8, slice 6d, task 3). The names are the
-// plan's 6d.E01 to 6d.E14. 6d.E11 and 6d.E12 are pure. The others are B2: real processes that never grow, at most 4
+// plan's 6d.E01 to 6d.E14; 6d.E17 on came from the review of task 3. 6d.E11 and 6d.E12 are pure. The others are B2: real processes that never grow, at most 4
 // children alive at once, all idle but the one looping canary of 6d.E05 to 6d.E08. Every test ends what it started in a finally. The only signals sent are to a process
 // whose command line holds the exact --restact-id of a child the same test started, and to a group the test started.
 //
@@ -14,7 +14,7 @@
 import assert from "node:assert/strict";
 import cp, { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import {
+import fs, {
   chmodSync,
   existsSync,
   mkdtempSync,
@@ -32,7 +32,12 @@ import type { LiveCanary } from "../src/node/process/proof.ts";
 import type { Spawned } from "../src/node/process/spawn.ts";
 import { checkProcessOptions } from "../src/process/options.ts";
 import { findChild } from "../src/process/proof.ts";
-import { ProcessPoolRefusedError, type Refusal, refusalText } from "../src/process/refusals.ts";
+import {
+  ProcessPoolRefusedError,
+  type Refusal,
+  refusalText,
+  refuse,
+} from "../src/process/refusals.ts";
 import { pollutedAsync } from "./pollute.ts";
 import { loadLaunchers, loadProof, loadSpawn, spyKills } from "./process-bwrap-helpers.ts";
 import { CANARY_DATA } from "./process-canary-limit.ts";
@@ -148,6 +153,9 @@ async function endOne(
     id: string;
     groupKills: number;
     pid: number;
+    // The canary as endCanary got it, for a clean-up after it.
+    c: LiveCanary;
+    found: { pid: number; startTime: bigint };
   }) => void | Promise<void>,
 ): Promise<void> {
   const c = await start(launcher);
@@ -185,7 +193,8 @@ async function endOne(
       kills.restore();
     }
     groupKills += kills.sent.filter((k) => k.pid === -c.spawned.pid && k.signal !== 0).length;
-    await body({ refusal, id: c.spawned.id, groupKills, pid: f.pid });
+    const found = { pid: f.pid, startTime: f.startTime };
+    await body({ refusal, id: c.spawned.id, groupKills, pid: f.pid, c: spied, found });
   } finally {
     await endChild(c.spawned);
   }
@@ -219,17 +228,22 @@ test(
     process.env["NODE_V8_COVERAGE"] = fresh("coverage");
     let r: Awaited<ReturnType<typeof runEnd>>;
     try {
-      r = await pollutedAsync("INHERITED", "1", () =>
-        runEnd(
-          {
-            end: [cmd, out, "{id}", "a-{id}-b", "{id}{id}"],
-            env: { ONE: "1" },
-            id,
-            keepStderr: false,
-            left: new Set(),
-          },
-          never(),
-        ),
+      // Enumerable, or an env of a plain {} would not carry the name and the row could not see it.
+      r = await pollutedAsync(
+        "INHERITED",
+        "1",
+        () =>
+          runEnd(
+            {
+              end: [cmd, out, "{id}", "a-{id}-b", "{id}{id}"],
+              env: { ONE: "1" },
+              id,
+              keepStderr: false,
+              left: new Set(),
+            },
+            never(),
+          ),
+        true,
       );
     } finally {
       if (before === undefined) delete process.env["NODE_V8_COVERAGE"];
@@ -669,7 +683,11 @@ test(
           { endBoundMs: 1_500, endKill: refusing },
         );
         assert.ok(Date.now() - t0 < 6_000, "both canaries at once, each end bounded");
-        assert.ok(refusals.length >= 1, "a canary whose end never counted is told");
+        assert.equal(
+          refusals.length,
+          2,
+          "each canary whose end never counted is told: " + show(refusals),
+        );
         for (const r of refusals) assert.equal(check(r), "end");
         for (const c of canaries) {
           const own = ends(events).filter((e) => e.k === "end" && e.file.includes(c.spawned.id));
@@ -853,6 +871,311 @@ test("6d.E13 B2, no child: a left command does not keep its host alive", UNGATED
     );
     assert.equal(out, "left");
     assert.ok(ms < 1_500, "the host lived " + String(ms) + " ms");
+  } finally {
+    for (const p of lines(pids)) killGroup(Number(p));
+  }
+});
+
+// ---- what the review of task 3 added ---------------------------------------------------------------------------------
+
+type Reap = (lives: object[], seams?: Seams) => Promise<readonly Refusal[]>;
+const loadReap = async (): Promise<Reap> => (await loadProof()).reapAll as unknown as Reap;
+
+// An idle stand-in under `launcher`, as the proof leaves a refused start to the clean-up.
+async function standing(launcher: Launcher): Promise<LiveCanary> {
+  const { spawnChild, awaitStart } = await loadSpawn();
+  const h = await hostFacts();
+  const spawned = spawnChild({
+    launcher,
+    host: h,
+    mode: "skip",
+    dataBytes: CANARY_DATA,
+    extraDescriptor: false,
+  });
+  ids.add(spawned.id);
+  const o = { kill: false };
+  return { spawned, started: awaitStart(spawned, h, o) };
+}
+
+test(
+  "6d.E17 B2, 1 child: an end that exits 0 while the spawned process still runs does not count",
+  UNGATED,
+  async () => {
+    const log = fresh("log");
+    const launcher = await operator({ node: SILENT, end: [RECORD, log, "/usr/bin/true", "{id}"] });
+    const c = await standing(launcher);
+    let refusedKills = 0;
+    try {
+      // A group kill that signals nothing: the spawned process is still unreaped when the second end begins.
+      const stuck: LiveCanary = {
+        ...c,
+        spawned: {
+          ...c.spawned,
+          killGroup: () => {
+            refusedKills++;
+            return false;
+          },
+        },
+      };
+      const refusals = await (await loadReap())([{ c: stuck, spec: { launcher } }]);
+      assert.ok(refusedKills >= 1, "the clean-up asked for the group kill");
+      assert.equal(c.spawned.reaped(), false, "the spawned process was still running");
+      assert.equal(lines(log).length, 2, "a second end");
+      assert.equal(refusals.length, 1, show(refusals));
+      assert.equal(check(refusals[0]), "end");
+    } finally {
+      await endChild(c.spawned);
+    }
+  },
+);
+
+test(
+  "6d.E18 B2, 1 child: an end that failed in step 3 is run again by the clean-up",
+  UNGATED,
+  async () => {
+    const log = fresh("log");
+    const launcher = await operator({ end: [RECORD, log, "/usr/bin/false", "{id}"] });
+    await endOne(launcher, async (r) => {
+      assert.equal(check(r.refusal), "end");
+      assert.equal(lines(log).length, 1, "step 3's end ran");
+      const refusals = await (await loadReap())([{ c: r.c, spec: { launcher }, found: r.found }]);
+      assert.equal(lines(log).length, 3, "the clean-up ran end twice more");
+      assert.equal(refusals.length, 1, show(refusals));
+      assert.equal(check(refusals[0]), "end");
+    });
+  },
+);
+
+test(
+  "6d.E19 B2, 1 child: the clean-up sends the group kill 1 s after end, before the second end",
+  UNGATED,
+  async () => {
+    const launcher = await operator({ node: SILENT, end: ["/usr/bin/false", "{id}"] });
+    const c = await standing(launcher);
+    try {
+      await recorded("/usr/bin/false", async (events) => {
+        const reap = await loadReap();
+        await reap([{ c, spec: { launcher } }]);
+        assert.equal(ends(events).length, 2, show(events));
+        const [first, second] = events.flatMap((e, n) => (e.k === "end" ? [n] : []));
+        const at = events.findIndex((e) => e.k === "kill" && e.pid === -c.spawned.pid);
+        assert.ok(at > (first as number) && at < (second as number), show(events));
+        // 10 ms under 1,000 for the timer's rounding.
+        assert.ok(
+          (events[at] as Event).at - (events[first as number] as Event).at >= 990,
+          show(events),
+        );
+      });
+      assert.equal(c.spawned.reaped(), true, "the spawned process is gone");
+    } finally {
+      await endChild(c.spawned);
+    }
+  },
+);
+
+test(
+  "6d.E20 B2, 1 child: a first end that exited 0 before the group kill does not count, so a second runs",
+  UNGATED,
+  async () => {
+    const log = fresh("log");
+    const launcher = await operator({ node: SILENT, end: [RECORD, log, "/usr/bin/true", "{id}"] });
+    const c = await standing(launcher);
+    try {
+      const refusals = await (await loadReap())([{ c, spec: { launcher } }]);
+      assert.equal(c.spawned.reaped(), true, "the group kill ended the spawned process");
+      assert.equal(lines(log).length, 2, "a second end");
+      assert.deepEqual(refusals, [], show(refusals));
+    } finally {
+      await endChild(c.spawned);
+    }
+  },
+);
+
+test(
+  "6d.E21 B2, no child: a host that awaits only the clean-up with a hanging end is held until it answers",
+  UNGATED,
+  async () => {
+    await loadOperator();
+    const pids = fresh("pids");
+    const path = fresh("host.mjs");
+    const url = new URL("../src/node/process/proof.ts", import.meta.url).href;
+    // A canary with nothing of its own on the event loop, so only the clean-up's timers can hold the host. The bound
+    // of 2,500 ms outlasts the clean-up's two waits of 1 s for the spawned process.
+    writeFileSync(
+      path,
+      "import { reapAll } from " +
+        JSON.stringify(url) +
+        ";\n" +
+        "const spawned = { id: '0'.repeat(32), pid: 999999999, closeStdin() {}, killGroup: () => false,\n" +
+        "  reaped: () => false, exited: new Promise(() => {}) };\n" +
+        "const preset = { k: 'operator', env: {}, end: " +
+        JSON.stringify([HANG, pids, "{id}"]) +
+        " };\n" +
+        "const r = await reapAll([{ c: { spawned }, spec: { launcher: { preset } } }], { endBoundMs: 2500 });\n" +
+        "process.stdout.write('done ' + r.map((x) => x.values.check).join() + '\\n');\n",
+    );
+    try {
+      const r = spawnSync(process.execPath, [path], { encoding: "utf8", timeout: 20_000 });
+      assert.equal(
+        r.status,
+        0,
+        "the host reached its last line: " + String(r.status) + " " + r.stderr,
+      );
+      assert.equal(r.stdout, "done end\n");
+      assert.equal(lines(pids).length, 2, "both ends ran");
+    } finally {
+      for (const p of lines(pids)) killGroup(Number(p));
+    }
+  },
+);
+
+// What prove rejects with when the failure it already has is `first`: the callback that sees each start throws, which
+// stands for a step that refused. Step 3 itself needs a grower.
+async function refusedAfter(
+  launcher: Launcher,
+  first: (pid: number) => Refusal,
+  spawned: Spawned[],
+): Promise<readonly Refusal[]> {
+  const { prove } = await loadProof();
+  const err = await prove({
+    memoryLimitBytes: 1024 * 1024 * 1024,
+    size: 2,
+    maxProcesses: 9,
+    maxQueuedBytes: 256 * 1024 * 1024,
+    reach: "skip",
+    launcher,
+    onSpawn: (s) => {
+      ids.add(s.id);
+      spawned.push(s);
+      throw refuse([first(s.pid)]);
+    },
+    io: { readStatic: () => healthyReadings() } as object,
+  }).then(
+    () => assert.fail("the proof passed"),
+    (e: unknown) => e,
+  );
+  assert.ok(err instanceof ProcessPoolRefusedError, String(err));
+  assert.equal(spawned.length, 1, "the callback fired");
+  return err.refusals;
+}
+
+test(
+  "6d.E22 B2, 1 child at a time: the same failed end in a step and in the clean-up is one refusal, two that differ are both",
+  UNGATED,
+  async () => {
+    const cmd = script('echo "end says no" >&2\nexit 1\n');
+    for (const [failed, want] of [
+      ["exit", 2],
+      ["end", 1],
+    ] as const) {
+      const launcher = await operator({ node: SILENT, end: [cmd, "{id}"] });
+      const spawned: Spawned[] = [];
+      try {
+        const refusals = await refusedAfter(
+          launcher,
+          (pid) => ({
+            code: "proof-end",
+            values: { pid, waitMs: 1000, check: failed },
+            raw: "end says no\n",
+          }),
+          spawned,
+        );
+        assert.equal(refusals.length, want, show(refusals));
+        for (const r of refusals) assert.equal(r.code, "proof-end", show(r));
+      } finally {
+        for (const s of spawned) await endChild(s);
+      }
+    }
+  },
+);
+
+// Every open of a process's environ by the host is denied, as for a child under another uid.
+async function environDenied<T>(f: () => Promise<T>): Promise<{ result: T; denied: number }> {
+  const real = fs.openSync;
+  let denied = 0;
+  fs.openSync = ((path: fs.PathLike, ...rest: [string, number?]) => {
+    if (typeof path === "string" && /^\/proc\/[0-9]+\/environ$/.test(path)) {
+      denied++;
+      throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+    }
+    return real(path, ...rest);
+  }) as typeof fs.openSync;
+  syncBuiltinESMExports();
+  try {
+    return { result: await f(), denied };
+  } finally {
+    fs.openSync = real;
+    syncBuiltinESMExports();
+  }
+}
+
+// The Fix for a preset and for no launcher, as the golden file of the 6d.E rows has it.
+const OWN_UID_FIX =
+  "Fix: run the children as the host's own uid, or in a user namespace that the host's uid made; for children under another uid use the uid preset.";
+const fixOf = (r: Refusal): string =>
+  refusalText(r)
+    .split("\n")
+    .find((l) => l.startsWith("Fix: ")) ?? "";
+
+test(
+  "6d.E23 B2, 1 child at a time: a child's unreadable environ has a Fix of its own under an operator's launcher",
+  UNGATED,
+  async () => {
+    const h = await hostFacts();
+    const rows: [string, Launcher][] = [
+      ["none", { prefix: [], node: h.node, root: h.root } as Launcher],
+      ["operator", await operator({ end: [END_BY_ID, "{id}"] })],
+    ];
+    for (const [what, launcher] of rows) {
+      const spawned: Spawned[] = [];
+      try {
+        const { result, denied } = await environDenied(() => refused(launcher, {}, spawned));
+        assert.ok(denied >= 1, what + ": the host's read was intercepted");
+        const r = result.find((x) => x.code === "host-file-unreadable");
+        assert.ok(r, what + ": " + show(result));
+        const launcherValue = (r.values as Record<string, unknown>)["launcher"];
+        if (what === "none") {
+          assert.equal(launcherValue, undefined, show(r));
+          assert.equal(fixOf(r), OWN_UID_FIX);
+        } else {
+          assert.equal(launcherValue, "operator", show(r));
+          assert.notEqual(fixOf(r), OWN_UID_FIX);
+          // The operator's own launcher is what has to change.
+          assert.match(fixOf(r), /launcher/);
+          assert.match(fixOf(r), /host's own uid/);
+        }
+      } finally {
+        for (const s of spawned) await endChild(s);
+      }
+    }
+  },
+);
+
+test("6d.E24 B2, no child: the stderr of a command that is left is closed", UNGATED, async () => {
+  const { runEnd } = await loadOperator();
+  const pids = fresh("pids");
+  const seen = fresh("seen");
+  // Writes to its stderr after the answer; with SIGPIPE ignored a closed pipe is a failed write.
+  const cmd = script(
+    'echo $$ >"$1"\ntrap "" PIPE\n/bin/sleep 0.8\nif echo x >&2; then echo open >"$2"; else echo closed >"$2"; fi\nexec /bin/sleep 30\n',
+  );
+  const abort = new AbortController();
+  setTimeout(() => abort.abort(), 100);
+  try {
+    const r = await runEnd(
+      {
+        end: [cmd, pids, seen, "{id}"],
+        env: {},
+        id: "0".repeat(32),
+        keepStderr: true,
+        left: new Set(),
+        kill: refusing,
+      },
+      abort.signal,
+    );
+    assert.equal(r.k, "left", show(r));
+    await waitFor(() => lines(seen).length === 1, 3_000, "the command wrote");
+    assert.deepEqual(lines(seen), ["closed"]);
   } finally {
     for (const p of lines(pids)) killGroup(Number(p));
   }

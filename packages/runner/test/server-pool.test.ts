@@ -1,0 +1,458 @@
+// ADR 0042 slice X4b: the executor server on a real process pool, over loopback, with the shipped external front.
+// X4b6.01 to X4b6.06 are B2: real children through the real limit shell, only the containment proof canned, at most
+// maxProcesses (3) at once. X4b6.L01 is B3 and runs only where its two variables are set.
+// Run under the safety wrapper: systemd-run --user --scope -q -p TasksMax=512 -p MemoryMax=8G -p MemorySwapMax=0 timeout 300
+import assert from "node:assert/strict";
+import { randomFillSync } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+import { after, before, describe, test } from "node:test";
+import { createExternalDriver, type ExternalDriver } from "../src/external/driver.ts";
+import {
+  defaultServerDeps,
+  type ExecutorServer,
+  startServer,
+  startServerWith,
+} from "../src/node/external/server.ts";
+import { type ProcessPool, startPool } from "../src/node/process/pool.ts";
+import type { Spawned } from "../src/node/process/spawn.ts";
+import type { ExecutorFactory, WorkerJob } from "../src/scheduler.ts";
+import {
+  frontBinding,
+  jobFrame,
+  maskedFrame,
+  type RawClient,
+  rawClient,
+  until,
+  upgradeText,
+  withFetch,
+  within,
+} from "./external-server-helpers.ts";
+import { bytes, text, verb } from "./invoke-helpers.ts";
+import { cannedDeps, MIN_MEMORY, newRec } from "./process-contract-helpers.ts";
+import { plain } from "./process-helpers.ts";
+import { reapAll } from "./process-proof-helpers.ts";
+import { fixture } from "./wasm-contract.ts";
+
+const LINUX = process.platform === "linux" ? false : "the process executor runs on Linux only";
+const LIVE =
+  process.env.RESTACT_PROOF_LIVE === "1"
+    ? false
+    : "set RESTACT_PROOF_LIVE=1: this test starts a real pool, which runs the growing proof";
+const BWRAP_LIVE =
+  LIVE !== false ? LIVE : process.env.RESTACT_BWRAP === "1" ? false : "set RESTACT_BWRAP=1 as well";
+
+const LIMIT = { timeout: 60_000 };
+const MIB = 1_048_576;
+const KEY = "k".repeat(32);
+const LOG_TYPE = 0x04;
+const LISTEN = { loopback: { host: "127.0.0.1", port: 0 }, trustedLocalUsers: true };
+const LOOP = verb("for (;;) {}");
+
+type Seen = { kind: string; classification: string };
+type Result = { ok: boolean; value?: Uint8Array; error?: { code: string } };
+
+const inProc = (pid: number): boolean => {
+  try {
+    readFileSync(`/proc/${pid}/stat`);
+    return true;
+  } catch {
+    return false;
+  }
+};
+const value = (o: unknown): Uint8Array => {
+  const r = plain(o) as Result;
+  assert.equal(r.ok, true, `the call is ok: ${JSON.stringify(r.error)}`);
+  return r.value as Uint8Array;
+};
+const codeOf = (o: unknown): string => (plain(o) as Result).error?.code ?? "ok";
+
+// The front's fetch, noting the type byte of every frame the server sends it. The server sends each short frame as
+// one message, so the type is the fifth byte.
+function taps(server: ExecutorServer) {
+  const types: number[] = [];
+  const real = frontBinding(server.address);
+  type Socket = {
+    addEventListener(type: string, fn: (ev: { data?: unknown }) => void): void;
+  };
+  const fetch: typeof real.fetch = async (url, init) => {
+    const res = (await real.fetch(url, init)) as { webSocket: Socket | null };
+    const socket = res.webSocket;
+    if (socket !== null) {
+      socket.addEventListener("message", (ev) => {
+        const b = new Uint8Array(ev.data as ArrayBuffer);
+        if (b.length >= 9) types.push(b[4] as number);
+      });
+    }
+    return res;
+  };
+  return { binding: { fetch, destroy: real.destroy }, types };
+}
+
+// A front reaches a loopback server by url only; its binding form sends a Host the server refuses.
+const urlOf = (server: ExecutorServer): string =>
+  "http://127.0.0.1:" + (server.address as { port: number }).port;
+
+async function front(server: ExecutorServer, binding = taps(server).binding) {
+  return withFetch(binding.fetch, () =>
+    createExternalDriver({
+      url: urlOf(server),
+      tenantKey: KEY,
+      uncontained: true,
+      trustedLocalUsers: true,
+      onEvent: () => {},
+    }),
+  );
+}
+
+describe("X4b6 the executor server on a real pool (B2)", { skip: LINUX }, () => {
+  const rec = newRec();
+  // The child each job was sent to, so a test can follow the one that runs its verb.
+  const jobs: Spawned[] = [];
+  const events: Seen[] = [];
+  const drivers: ExternalDriver[] = [];
+  const clients: RawClient[] = [];
+  let server: ExecutorServer;
+  let pool: ProcessPool;
+
+  before(async () => {
+    const canned = cannedDeps(rec);
+    const inner = canned.createProcessFactory as NonNullable<typeof canned.createProcessFactory>;
+    const deps: typeof canned = {
+      ...canned,
+      createProcessFactory: (input) => {
+        const f: ExecutorFactory = inner(input);
+        return {
+          ...f,
+          start(slot: number) {
+            const n = rec.spawned.length;
+            const e = f.start(slot);
+            const child = rec.spawned[n] as Spawned;
+            return {
+              ...e,
+              send(job: WorkerJob) {
+                jobs.push(child);
+                e.send(job);
+              },
+            };
+          },
+        };
+      },
+    };
+    server = await startServerWith(
+      {
+        ...LISTEN,
+        onEvent: (e: Seen) => void events.push(e),
+        pool: {
+          uncontained: true,
+          memoryLimitBytes: MIN_MEMORY,
+          size: 2,
+          maxProcesses: 3,
+        },
+      },
+      {
+        ...defaultServerDeps,
+        startPool: async (options, internal) => {
+          const p = await startPool(options, internal, deps, "forwarding");
+          pool = p as unknown as ProcessPool;
+          return p;
+        },
+      },
+    );
+  });
+
+  after(async () => {
+    for (const c of clients) c.destroy();
+    for (const d of drivers) await d.close();
+    try {
+      if (server) await within("the server to close", server.close(), 12_000);
+    } finally {
+      await reapAll(rec.spawned);
+    }
+  });
+
+  const driver = async (binding?: Parameters<typeof front>[1]) => {
+    const d = await front(server, binding);
+    drivers.push(d);
+    return d;
+  };
+  // A loop's deadline must be spent running, not waiting for a child to start.
+  const warm = () => until("two spare children", () => pool.executors.spare >= 2, 20_000);
+  const sentTo = async (n: number): Promise<Spawned> => {
+    await until(`job ${n} to reach a child`, () => jobs.length > n, 5_000);
+    return jobs[n] as Spawned;
+  };
+  const gone = (child: Spawned) =>
+    until(`child ${child.pid} to be gone`, () => !inProc(child.pid), 1_000);
+  const rawJob = (ms: number) => {
+    const at = server.address as { host: string; port: number };
+    const c = rawClient(at);
+    clients.push(c);
+    c.write(upgradeText({ Host: `${at.host}:${at.port}` }));
+    c.write(maskedFrame(2, jobFrame({ k: "invoke", source: LOOP, input: bytes(""), ms })));
+    return c;
+  };
+
+  test("X4b6.01 a JS invoke, an import from the front and log lines", LIMIT, async () => {
+    const d = await driver();
+    const o = await d.invoke(verb("return input"), bytes("abc"), { deadlineMs: 20_000 });
+    assert.deepEqual(value(o), bytes("abc"));
+
+    const asked: string[] = [];
+    const got = await d.invoke(verb('return String(obj.get("k"))'), bytes(""), {
+      deadlineMs: 20_000,
+      imports: {
+        object: {
+          get: (key: string) => {
+            asked.push(key);
+            return { tag: "text", val: "front-value" };
+          },
+        },
+      },
+    });
+    assert.deepEqual(asked, ["k"]);
+    assert.ok(text(value(got)).includes("front-value"), text(value(got)));
+
+    const logging = verb("console.log('l1'); console.log('l2'); console.log('l3'); return 'done'");
+    const heard = taps(server);
+    const entries: unknown[] = [];
+    const loud = await driver(heard.binding);
+    const withSink = await loud.invoke(logging, bytes(""), {
+      deadlineMs: 20_000,
+      onLog: (e) => void entries.push(e),
+    });
+    assert.equal(text(value(withSink)), "done");
+    assert.equal(entries.length, 3, JSON.stringify(entries));
+    for (const [i, line] of ["l1", "l2", "l3"].entries()) {
+      assert.ok(JSON.stringify(entries[i]).includes(line), JSON.stringify(entries));
+    }
+    assert.equal(heard.types.filter((t) => t === LOG_TYPE).length, 3, "the tap sees log frames");
+
+    const quiet = taps(server);
+    const silent = await driver(quiet.binding);
+    const without = await silent.invoke(logging, bytes(""), { deadlineMs: 20_000 });
+    assert.equal(text(value(without)), "done");
+    assert.ok(quiet.types.length >= 2, `the tap saw the hello and done: ${quiet.types}`);
+    assert.ok(!quiet.types.includes(LOG_TYPE), `a log frame without onLog: ${quiet.types}`);
+  });
+
+  test("X4b6.02 a loop ends at its deadline while another call runs", LIMIT, async () => {
+    const d = await driver();
+    const other = await driver();
+    await warm();
+    const n = jobs.length;
+    const from = performance.now();
+    let settled = false;
+    const looping = d.invoke(LOOP, bytes(""), { deadlineMs: 1_000 }).finally(() => {
+      settled = true;
+    });
+    const child = await sentTo(n);
+    const o = await other.invoke(verb("return input"), bytes("x"), { deadlineMs: 20_000 });
+    assert.deepEqual(value(o), bytes("x"));
+    assert.equal(settled, false, "the other call completed while the loop ran");
+    assert.equal(codeOf(await within("the loop", looping, 2_000)), "timeout");
+    const took = performance.now() - from;
+    assert.ok(took < 2_000, `timeout within 2,000 ms: ${took}`);
+    await gone(child);
+  });
+
+  test("X4b6.03 a caller that leaves ends the child that runs its loop", LIMIT, async () => {
+    const d = await driver();
+    await until("no open connection", () => server.connections.open === 0, 1_000);
+
+    await warm();
+    let n = jobs.length;
+    const abort = new AbortController();
+    const looping = d.invoke(LOOP, bytes(""), { deadlineMs: 2_000, signal: abort.signal });
+    const aborted = await sentTo(n);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.ok(inProc(aborted.pid), "the loop still runs when the caller aborts");
+    abort.abort();
+    await gone(aborted);
+    assert.equal(codeOf(await within("the front", looping, 1_000)), "timeout");
+    await until("no open connection", () => server.connections.open === 0, 1_000);
+
+    await warm();
+    n = jobs.length;
+    const c = rawJob(2_000);
+    const dropped = await sentTo(n);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(server.connections.open, 1);
+    assert.ok(inProc(dropped.pid), "the loop still runs when the socket is destroyed");
+    c.destroy();
+    await gone(dropped);
+    await until("no open connection", () => server.connections.open === 0, 1_000);
+  });
+
+  test(
+    "X4b6.04 compile and invoke a component, with identity served by the front",
+    LIMIT,
+    async () => {
+      const d = await driver();
+      const compiled = plain(
+        await d.wasmVerbs.compile(fixture("identity"), { recompile: false }),
+      ) as { ok: boolean; value: { artifact: Uint8Array; artifactSha256: string } };
+      assert.equal(compiled.ok, true, JSON.stringify(compiled));
+      let asked = 0;
+      const o = await d.wasmVerbs.invoke(compiled.value.artifact, bytes("y"), {
+        expectedSha256: compiled.value.artifactSha256,
+        fuel: 1_000_000,
+        memoryBytes: 16 * MIB,
+        deadlineMs: 20_000,
+        imports: {
+          identity: {
+            subject: () => {
+              asked++;
+              return "bob";
+            },
+          },
+        },
+      });
+      assert.equal(text(value(o)), "bob");
+      assert.equal(asked, 1);
+    },
+  );
+
+  test("X4b6.05 a client's garbage ends that client and no child", LIMIT, async () => {
+    const d = await driver();
+    await warm();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    let held = false;
+    const n = jobs.length;
+    const running = d.invoke(verb('return String(obj.get("k"))'), bytes(""), {
+      deadlineMs: 20_000,
+      imports: {
+        object: {
+          get: async () => {
+            held = true;
+            await gate;
+            return { tag: "text", val: "kept" };
+          },
+        },
+      },
+    });
+    try {
+      await sentTo(n);
+      await until("the import", () => held, 5_000);
+      await warm();
+      const alive = rec.spawned.filter((s) => inProc(s.pid));
+      assert.ok(alive.length >= 2, "the running child and a spare are up");
+      const seen = events.length;
+
+      const at = server.address as { host: string; port: number };
+      const c = rawClient(at);
+      clients.push(c);
+      c.write(upgradeText({ Host: `${at.host}:${at.port}` }));
+      await c.frame(0);
+      const junk = randomFillSync(new Uint8Array(64));
+      junk.fill(0xff, 0, 9); // a length no frame may have, so the reader cannot wait for more
+      c.write(maskedFrame(2, junk));
+      await c.gone(2_000);
+      await until("the breach event", () => events.length > seen, 1_000);
+      assert.equal(events[seen]?.kind, "protocol-breach");
+      // A kill would show within this.
+      await new Promise((r) => setTimeout(r, 300));
+      assert.deepEqual(
+        alive.filter((s) => !inProc(s.pid)).map((s) => s.pid),
+        [],
+        "a child ended because of another client's bytes",
+      );
+    } finally {
+      release();
+    }
+    assert.ok(text(value(await running)).includes("kept"));
+  });
+
+  // Last: it closes the shared server.
+  test("X4b6.06 close lets a running loop reach its limit and leaves no child", LIMIT, async () => {
+    const d = await driver();
+    await warm();
+    const n = jobs.length;
+    const looping = d.invoke(LOOP, bytes(""), { deadlineMs: 1_500 });
+    const child = await sentTo(n);
+    assert.ok(inProc(child.pid));
+    const from = performance.now();
+    const closing = server.close();
+    assert.equal(codeOf(await within("the loop", looping, 4_000)), "timeout");
+    await within("close()", closing, 4_000);
+    const took = performance.now() - from;
+    assert.ok(took < 4_000, `close() resolves within 4 s: ${took}`);
+    await until(
+      "every recorded child to leave /proc",
+      () => rec.spawned.every((s) => !inProc(s.pid)),
+      1_000,
+    );
+  });
+});
+
+const childrenOfThisProcess = (): number[] =>
+  readdirSync("/proc")
+    .filter((n) => /^[1-9][0-9]*$/.test(n))
+    .filter((n) => {
+      try {
+        const stat = readFileSync(`/proc/${n}/stat`, "latin1");
+        const ppid = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1];
+        return Number(ppid) === process.pid;
+      } catch {
+        return false; // gone between the listing and the read
+      }
+    })
+    .map(Number);
+
+test("X4b6.L01 the server with its default dependencies on a bubblewrap pool", {
+  skip: BWRAP_LIVE,
+  timeout: 90_000,
+}, async () => {
+  const before = childrenOfThisProcess();
+  const server = await startServer({ ...LISTEN, pool: { size: 2, maxProcesses: 3 } });
+  let d: ExternalDriver | undefined;
+  const binding = frontBinding(server.address);
+  try {
+    d = await withFetch(binding.fetch, () =>
+      createExternalDriver({ url: urlOf(server), tenantKey: KEY, trustedLocalUsers: true }),
+    );
+    assert.equal(d.containment.preset, "bubblewrap");
+    assert.equal(d.containment.reach, "test");
+
+    const js = await d.invoke(verb("return input"), bytes("x"), { deadlineMs: 20_000 });
+    assert.deepEqual(value(js), bytes("x"));
+    const imported = await d.invoke(verb('return String(obj.get("k"))'), bytes(""), {
+      deadlineMs: 20_000,
+      imports: { object: { get: () => ({ tag: "text", val: "front-value" }) } },
+    });
+    assert.ok(text(value(imported)).includes("front-value"));
+    const compiled = plain(
+      await d.wasmVerbs.compile(fixture("identity"), { recompile: false }),
+    ) as { ok: boolean; value: { artifact: Uint8Array; artifactSha256: string } };
+    assert.equal(compiled.ok, true, JSON.stringify(compiled));
+    const run = await d.wasmVerbs.invoke(compiled.value.artifact, bytes("y"), {
+      expectedSha256: compiled.value.artifactSha256,
+      fuel: 1_000_000,
+      memoryBytes: 16 * MIB,
+      deadlineMs: 20_000,
+      imports: { identity: { subject: () => "bob" } },
+    });
+    assert.equal(text(value(run)), "bob");
+
+    const from = performance.now();
+    const looped = await within(
+      "the loop",
+      d.invoke(LOOP, bytes(""), { deadlineMs: 2_000 }),
+      3_000,
+    );
+    assert.equal(codeOf(looped), "timeout");
+    const took = performance.now() - from;
+    assert.ok(took < 3_000, `timeout within 3,000 ms: ${took}`);
+  } finally {
+    binding.destroy();
+    await d?.close();
+    await within("the server to close", server.close(), 12_000);
+  }
+  await until(
+    "no child of this process to be left",
+    () => childrenOfThisProcess().every((p) => before.includes(p)),
+    1_000,
+  );
+});

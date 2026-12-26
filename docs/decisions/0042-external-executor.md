@@ -545,7 +545,8 @@ event classified `refused-<reason>`, a fixed word that never carries the server'
   `maxConnections`. Node closes a connection past it at accept with no bytes (measured, research B2.2), which the front
   reads as a lost connection and backs off, so only a flood past twice `maxConnections` reaches the front's backoff, and
   a connector that can hold that many connections can cause it. At start the server reads its soft open-file limit from
-  `/proc/self/limits` and refuses to start when the accept cap plus the pool's descriptors at `maxProcesses` exceed it.
+  `/proc/self/limits` and refuses to start with `open-files` when the limit cannot be read or is below the accept cap
+  plus 4 times `maxProcesses` plus 64.
 - The server's HTTP listener: the `upgrade` handler writes its own 404, 403 and 503 as a complete response with
   `socket.end` before `handleUpgrade`, never through `verifyClient`, which `ws` discourages (by reading, research B1.4);
   a `request` handler answers every request without the upgrade with 404 at once, since with no such handler Node never
@@ -566,8 +567,17 @@ event classified `refused-<reason>`, a fixed word that never carries the server'
   are bounded as above. Per call the front holds at most one job, one outcome and the reader's copy, each at most 64
   MiB.
 - Worst-case server memory, for verbs that stay in the engine: the process executor's (ADR 0024 Threat model, 9.6 GiB by
-  default plus `maxQueuedBytes`), plus `maxBufferedBytes` inbound, plus `maxConnections` times 1 MiB of `ws` reassembly,
-  plus one outcome per running call in the WebSocket's send buffer, at most `maxProcesses` times 64 MiB. The figure
+  default plus `maxQueuedBytes`), plus `maxBufferedBytes` inbound, plus, outside both of the server's ledgers,
+  `maxConnections` times 1 MiB of `ws` reassembly and 8 unsent pongs of at most 64 KiB each, plus at most 4 MiB of
+  recorded refusal pairs for each of `maxProcesses` jobs, plus at most `maxProcesses` times 67,372,288 bytes of unsent
+  frames. That last term is one 64 MiB frame and 64 log frames for each connection and `maxProcesses` such amounts
+  over all of them. A frame that does not fit the total first ends finished connections that have not read their
+  outcome, oldest first, and is refused if it still does not fit. A connection also holds at most 256 unsent
+  messages. At the defaults (`maxProcesses` 9, `maxConnections` 137) the terms are 9.6 GiB, and then in bytes
+  268,435,456 (`maxQueuedBytes`), 268,435,456 (`maxBufferedBytes`), 215,482,368 (reassembly and pongs), 37,748,736
+  (refusal pairs) and 606,350,592 (unsent frames), about 10.9 GiB in all. Each connection also holds `ws`'s records of
+  up to 4,096 held reads and 1,024 fragments, and each unsent message has its own overhead; these are bounded by count
+  and are not in the sum. The figure
   holds for `ws` 8.23.2 or later: before it, the retained backing buffers of a fragmented message escape `maxPayload`
   (GHSA-rx28-c24h-x234, research B1.6).
 
@@ -588,9 +598,12 @@ Linux and returns a promise.
 
 Options are read as `process/options.ts` reads them: own data properties only, each once. A wrong type is a `TypeError`
 and a number out of range a `RangeError`; one error names every bad option, and any type error makes the whole a
-`TypeError`. The started server has a read-only `address`, `containment` (the pool's report) and `connections` (open and
-refused counts), and `close()`: it stops listening, answers jobs not yet handed to the pool with `refused closed`, lets
-calls in flight run to their deadline as the pool's `close` does, then closes the pool and every socket.
+`TypeError`. The started server has a read-only `address`, `containment` (the pool's report) and `connections` (`open`,
+the WebSockets from the 101 to the socket's close, which `maxConnections` is compared with; `refused`, the upgrades
+answered 403 or 503 since the start), and `close()`: it stops listening, answers jobs not yet handed to the pool with `refused closed`, lets
+calls in flight run to their deadline as the pool's `close` does, then closes the pool and every socket. A client sets its
+job's `ms`, so `close()` can wait for as long as that, about 24.9 days at most; the service manager's stop timeout ends
+such a server.
 
 Amended 2026-12-23 (issue #711): the floor of `maxConnections` and its default come from the started pool's own
 `maxProcesses` and `maxQueue`, never from a second read of the `pool` option. The type of `maxConnections`, the integer
@@ -608,7 +621,7 @@ and GHSA-rx28-c24h-x234 (by reading, research B1.6). A peer range binds no insta
 it cannot read, with `ws-version`, naming the version found, the range and the install command. The server's refusals
 are one catalogue in ADR 0024 section 4's form, each with a stable `code`, the values read, the fix and a docs anchor:
 `socket-dir`, `socket-ancestor`, `socket-path`, `socket-in-use`, `socket-group`, `socket-in-sandbox`, `reach-socket`,
-`ws-missing`, `ws-version` and the open-file refusal of section 9, its code named in X4b, then the pool's own refusals
+`ws-missing`, `ws-version` and `open-files` (section 9), then the pool's own refusals
 unchanged. One rejection lists every refusal in catalogue order. The pool starts first, and the server listens only once
 it has.
 
@@ -625,10 +638,12 @@ only the codes section 8 names.
 
 The pool's forwarding mode is internal and not exported. It is one branch at the import lookup in `scheduler.ts`'s
 bridge: when a job carries a forwarder, the pool calls it in place of the lookup, appends no `remainingMs` to `compose`,
-and hands its `Reply` (`dispatch.ts`'s type) to the child and to `replied` unchanged. A raw-line log sink is the mode's
-only other change: log lines are handed raw, cut just past 4 KiB, after the pool's count and its stream and level
-checks. Both are reached through an internal, unexported job field, and a test pins that no `createPool` or
-`createProcessPool` option reaches either. Raw lines matter because `escapeAndCut` quotes and escapes, so a second pass
+and hands its `Reply` (`dispatch.ts`'s type) to the child and to `replied` unchanged. The mode also has a
+raw-line log sink, a log flag and an event sink. Log lines are handed raw, cut just past 4 KiB, after the pool's count
+and its stream and level checks. The log flag says whether the call has a sink, and the child is told it. The
+forwarder, the raw-line sink and the flag are reached through an internal, unexported job field; the event sink, which
+receives the pool's events for the server's `onEvent`, is in the pool's internal argument. A test pins that no
+`createPool` or `createProcessPool` option reaches the forwarding mode. Raw lines matter because `escapeAndCut` quotes and escapes, so a second pass
 at the front would change the text; ADR 0023 section 3 has the host escape once, and the front is the last host before
 the sink. ADR 0024 slice 7 builds this mode as part of the slice, not X4 (R6).
 
@@ -1024,8 +1039,8 @@ Nothing is exported before X6 passes; X3 and X4 build their entries unexported. 
   `handleUpgrade`, the hello from the pool, the job checks, the pool calls in forwarding mode with the 250 ms margin,
   abort on close, `done` and `refused`, `maxConnections` and the accept cap, the open-file check and the code of its
   refusal, `maxBufferedBytes` and close code 1013, the 5 s wait for a job, the server's events, `close()`. It adds `ws`
-  8.23.2 and `@types/ws`, or a local declaration of the `ws` APIs used, as devDependencies, and moves the workspace
-  override to 8.23.2. Tests first, against a fake of section 10's pool interface for unit tests and the real pool under
+  8.23.2 as a devDependency and declares the `ws` APIs used locally; the workspace override is already 8.23.2. Tests
+  first, against a fake of section 10's pool interface for unit tests and the real pool under
   the bubblewrap preset on slice 8's CI images: the matrix's trust and caps rows; a client that sends garbage gets a
   breach event and its connection closed while another connection's call completes.
 - X5, the reach target (amendment to ADR 0024 section 4), after ADR 0024 slices 6a to 6c and slice 7 (R9):
@@ -1221,6 +1236,38 @@ Amended 2026-12-22 (issue #247; rulings by Nathan of
 - A frame composed after its parent ended is refused `parent-ended`, answered as `closed` is: nothing ran, retry after
   1 s.
 - The wire stays at version 1 and changes in place until a release ships it.
+
+Amended 2026-12-26, X4b ([issue #319](https://github.com/restact/restact-js/issues/319)):
+
+- The server declares the `ws` APIs it uses in `src/node/external/ws.ts` and takes no `@types/ws`.
+- Beside section 2's three options the server builds `ws` with `handleProtocols` returning false, `clientTracking: false`,
+  `closeTimeout` 5,000 ms, `maxBufferedChunks` 4,096, `maxFragments` 1,024 and `maxPendingAutoPongs` 8.
+- An upgrade is judged 404, then 403, then 503. Before the server has started, every upgrade that is not a 404 is a 503
+  with no event; once it closes, every upgrade that passes the 404 and 403 checks is a 503. An upgrade on a connection
+  with unsent bytes is closed with no answer. A plain request with an `Expect` field is a 404 like any other.
+- A front reaches a loopback server with `url` only. The binding form sends `restact-executor` as its `Host`, which a
+  loopback server answers 403.
+- Bytes sent with the upgrade request are read as frames after the hello is sent.
+- While a job runs and no call is outstanding, the server accepts no tag.
+- The pool call's `deadlineMs` is the smaller of `ms + 250` and 2,147,483,647.
+- `refused` answers an `unavailable` outcome that carries the pool's `reason` when no call or log frame has been sent.
+  Any other outcome, a verb's own `unavailable` among them, is a `done`.
+- A breach, a late job and a passed job limit end the socket with `terminate()`. `done` and `refused` are followed by
+  `close(1000)`, and the server ends a socket still open 5,000 ms later. An outcome that a client has not read by then
+  is lost: the front reports `host-error` with `executor-lost`, although the verb has finished.
+- A connection holds at most 67,372,288 bytes and 256 messages unsent, and all connections `maxProcesses` times that
+  many bytes. A connection ended for unsent frames emits `executor-lost` classified `buffer-full`.
+- An `invoke` or `wasm-invoke` connection ends 5,000 ms after the pool call's `deadlineMs` if the pool has not settled.
+  `validate` and `compile` have no such timer.
+- `connections.open` counts WebSockets from the 101 to the socket's close, and `maxConnections` is compared with it.
+  `connections.refused` counts upgrades answered 403 or 503 since the start.
+- The open-file refusal is `open-files`, last in the server's catalogue. The need is the accept cap, plus 4 for each of
+  `maxProcesses` children, plus 64 for the server's own process. A limit that cannot be read refuses.
+- A forwarded call carries a log flag, which the child is told. The pool's events reach the server's `onEvent` through
+  the pool's internal argument, and the server's own events have their own emitter.
+- For a forwarded job the pool records at most 4 MiB of distinct refusal pairs (`MAX_HANDED_BYTES`), each counted as
+  320 bytes plus two bytes a character. A claim of a pair past it is treated as one the job was never handed.
+- A hello that cannot be encoded rejects the start before the server listens.
 
 ## Consequences
 

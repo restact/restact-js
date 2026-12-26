@@ -1,0 +1,32 @@
+{
+  "proof-end of an operator's end command": {
+    "code": "proof-end",
+    "values": {
+      "pid": 7733,
+      "check": "end",
+      "waitMs": 1000
+    },
+    "raw": "end: no such container",
+    "text": "restact: the process pool did not start (proof-end).\nCause: the process 7733 was not ended within 1000 ms: the check \"end\" failed.\nFix: make `end` exit 0 within 1 s, and only once nothing of that child is left, also when it finds none.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-end\nRaw: \"end: no such container\""
+  },
+  "host-file-unreadable on a child's extra descriptor": {
+    "code": "host-file-unreadable",
+    "values": {
+      "path": "/proc/7733/fd/100",
+      "reason": "permission",
+      "errno": "EACCES",
+      "launcher": "operator"
+    },
+    "text": "restact: the process pool did not start (host-file-unreadable).\nCause: the host cannot read \"/proc/7733/fd/100\": \"permission\" (\"EACCES\").\nFix: run the children as the host's own uid, or in a user namespace that the host's uid made; for children under another uid use the uid preset.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#host-file-unreadable"
+  },
+  "host-file-unreadable on a child's environ": {
+    "code": "host-file-unreadable",
+    "values": {
+      "path": "/proc/7733/environ",
+      "reason": "permission",
+      "errno": "EACCES",
+      "launcher": "operator"
+    },
+    "text": "restact: the process pool did not start (host-file-unreadable).\nCause: the host cannot read \"/proc/7733/environ\": \"permission\" (\"EACCES\").\nFix: run the children as the host's own uid, or in a user namespace that the host's uid made; for children under another uid use the uid preset.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#host-file-unreadable"
+  }
+}

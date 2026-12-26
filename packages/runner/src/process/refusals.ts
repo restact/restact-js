@@ -294,6 +294,12 @@ function floorCause(v: { check: Scalar; got: Scalar; host: Scalar }): string {
       return "it could open /proc/sys/kernel/core_pattern to append, and the host cannot";
     case "dev-null-owner":
       return "it owns /dev/null as uid " + val(v, "got") + ", and the host does not";
+    case "host-read":
+      return (
+        "the kernel refuses the host's read of its /proc entry (" +
+        val(v, "got") +
+        "), which it allows a host with at least the child's privileges"
+      );
     default:
       // No check of the host's lands here. The text shows the values and does not throw over a name.
       return (
@@ -955,7 +961,7 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
   "launcher-floor": {
     cause: (v) => "the launcher gives the child more than the host has: " + floorCause(v),
     fix: () =>
-      "start the child as the host's own uid with no added capability: give `systemd-run` a `--uid` or run it as `systemd-run --user`, or use a rootless container",
+      "start the child as the host's own uid with no added capability: give `systemd-run` a `--uid` or run it as `systemd-run --user`, or use a rootless container, and start it from inside the host's own container",
     optOut: "privilege",
   },
   "shell-unfinished": {

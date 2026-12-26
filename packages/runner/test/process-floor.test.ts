@@ -1245,8 +1245,10 @@ function noPidOne(): false | string {
   if (LINUX !== false) return LINUX;
   if (process.getuid?.() === 0) return "the test runs as uid 0, which may read pid 1's link";
   try {
-    readFileSync("/proc/1/status");
-    return false;
+    // In a non-root container pid 1 can be the test's own, and its link is then allowed.
+    return parseStatus(readFileSync("/proc/1/status", "utf8"))?.uid[0] === process.getuid?.()
+      ? "pid 1 runs as the test's own uid"
+      : false;
   } catch {
     return "/proc/1/status cannot be read";
   }

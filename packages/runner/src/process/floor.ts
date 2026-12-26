@@ -25,8 +25,9 @@ const sameMap = (a: readonly IdRange[], b: readonly IdRange[]): boolean =>
     (r, n) => r.inside === b[n]?.inside && r.outside === b[n]?.outside && r.count === b[n]?.count,
   );
 
-// The capability bits carry no namespace, so the child's uid_map decides. They count in the host's own namespace (an
-// equal map), in one below that maps the host's uid 0, and wherever the map says neither (it does not parse).
+// The capability bits carry no namespace, so the child's uid_map decides. They count where it equals the host's, where
+// it maps the host's uid 0, and where either does not parse. A map cannot show a namespace above the host's:
+// judgeFloorChild asks the kernel.
 function capsCount(child: Privileges["uidMap"], host: Privileges["uidMap"]): boolean {
   if (child === undefined) return true;
   if (host !== undefined && sameMap(child, host)) return true;

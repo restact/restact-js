@@ -18,7 +18,6 @@ import {
 } from "node:fs";
 import { type HostUserns, judgeInit } from "../../process/bubblewrap.ts";
 import type { FromCanary } from "../../process/channel.ts";
-import { judgeFloor, privilegesOf } from "../../process/floor.ts";
 import type { Probe, Report } from "../../process/frames.ts";
 import type { Reach } from "../../process/options.ts";
 import {
@@ -91,7 +90,16 @@ import {
 import { readStatFile, sleepMs, statEntry, TIMED_OUT, within } from "./end.ts";
 import { type HostFacts, readHostFacts } from "./host.ts";
 import type { Launcher, OperatorPreset, UidPreset } from "./launchers.ts";
-import { type EndRun, type EndsLeft, type FloorHost, readFloorHost, runEnd } from "./operator.ts";
+import {
+  type EndRun,
+  type EndsLeft,
+  type FloorHost,
+  judgeFloorChild,
+  REAL_FLOOR_CHILD_IO,
+  readFloorHost,
+  runEnd,
+  unreadable,
+} from "./operator.ts";
 import { readBounded, readStatic } from "./readings.ts";
 import {
   awaitStart,
@@ -152,10 +160,11 @@ export type ProveIo = Readonly<{
   readSetprivChain(path: SetprivPath): ReturnType<typeof readSetprivChain>;
   probeSetpriv(argv: readonly string[]): ReturnType<typeof probeSetpriv>;
   startHelper(o: StartHelperOptions): Promise<Helper | Refusal>;
-  // The privilege floor's readings: the host's own, a child's uid_map (undefined: it does not parse; a failed read
-  // throws an error with .code), and step 4's reads of a child.
+  // The privilege floor's readings: the host's own, a child's uid_map (undefined: it does not parse) and whether its
+  // ns/mnt link may be read (a failed read of either throws an error with .code), and step 4's reads of a child.
   readFloorHost(): FloorHost | Refusal;
   uidMap(pid: number): readonly IdRange[] | undefined;
+  nsLink(pid: number): void;
   readHostState(f: { pid: number; startTime: bigint }): HostState;
   // The holders of an id from lo to hi (both included) in any uid or gid field: an entry carries the scan's own reading,
   // and a bare pid carries none.
@@ -188,6 +197,7 @@ const REAL_IO: ProveIo = {
   startHelper: (o) => startHelper(o),
   readFloorHost: () => readFloorHost(),
   uidMap: (pid) => parseIdMap(readBounded("/proc/" + String(pid) + "/uid_map")),
+  nsLink: REAL_FLOOR_CHILD_IO.nsLink,
   readHostState: (f) => readHostState(f),
   holders: (lo, hi) => scanIds(lo, hi),
   procEntries: (hellos) => readProcEntries(hellos),
@@ -217,18 +227,6 @@ function statusOf(x: Exit): string {
 }
 
 // ---- the host's own reads of /proc ----------------------------------------------------------------------------------
-
-function unreadable(path: string, e: unknown): Refusal {
-  const errno = errnoOf(e) ?? "EIO";
-  return {
-    code: "host-file-unreadable",
-    values: {
-      path,
-      reason: errno === "EACCES" || errno === "EPERM" ? "permission" : "io-error",
-      errno,
-    },
-  };
-}
 
 // One process's entry (NSpid, start time and parent pid), or undefined when both files are gone. A file that is there
 // but cannot be read leaves its field out, so the process is neither a match nor proven absent. The command line is
@@ -1516,7 +1514,7 @@ async function steps(
       if (preset) await identifyInit(entries, l, f.pid);
       if (uid !== undefined) check(uidIdentity(l, f));
       // Before step 4, whose reads the kernel refuses for a child with another uid or more capabilities than the host.
-      if (i.reach === "floor") check(floorOf(l, f));
+      if (i.reach === "floor") check(judgeFloorChild(f, l.plan.role, io));
       return;
     }
     throw refuse([
@@ -1558,30 +1556,6 @@ async function steps(
       { id: uid.preset.range.uidBase + l.slot, caps: 0n, ppid: process.pid },
       "canary",
     );
-  };
-
-  // A child's status and uid_map against the host's own, read right before they are judged.
-  const floorOf = (l: Live, f: { pid: number; startTime: bigint }): Refusal | undefined => {
-    const lostNow: Refusal = {
-      code: "proof-canary-lost",
-      values: { canary: l.plan.role, status: "gone" },
-    };
-    let path = "/proc/" + String(f.pid) + "/status";
-    let status: Status | undefined;
-    let uidMap: readonly IdRange[] | undefined;
-    try {
-      status = io.status(f.pid);
-      if (status === undefined) {
-        return { code: "host-file-unreadable", values: { path, reason: "malformed" } };
-      }
-      path = "/proc/" + String(f.pid) + "/uid_map";
-      uidMap = io.uidMap(f.pid);
-    } catch (e) {
-      return vanished(e) ? lostNow : unreadable(path, e);
-    }
-    // Both hold for the process that was found only while its start time is unchanged, so that is read last.
-    if (readEntryVia(io, f.pid)?.startTime !== f.startTime) return lostNow;
-    return judgeFloor(privilegesOf(status, uidMap), floorHost().own);
   };
 
   // The init the outer's status names, judged against the same scan: the outer is its parent, its innermost NSpid is 1

@@ -4,11 +4,17 @@
 // An `end` (ADR 0024 section 8) runs with no shell of the host's. It always settles: a command that cannot be killed is
 // left, and counted by its process group until the group is empty.
 import { spawn } from "node:child_process";
-import { closeSync, constants, openSync, statSync } from "node:fs";
+import { closeSync, constants, openSync, readFileSync, readlinkSync, statSync } from "node:fs";
 import type { Socket } from "node:net";
-import { type Privileges, privilegesOf } from "../../process/floor.ts";
+import { judgeFloor, type Privileges, privilegesOf } from "../../process/floor.ts";
 import type { OperatorLauncher } from "../../process/options.ts";
-import { parseIdMap, parseStatus } from "../../process/procfs.ts";
+import {
+  type IdRange,
+  parseIdMap,
+  parseStat,
+  parseStatus,
+  type Status,
+} from "../../process/procfs.ts";
 import { END_POLL_MS } from "../../process/proof.ts";
 import type { Refusal } from "../../process/refusals.ts";
 import type { FloorSkip } from "../../process/shell.ts";
@@ -37,6 +43,16 @@ const DRAIN_MS = 200;
 const ABORTED_WAIT_MS = 200;
 
 const errnoOf = (e: unknown): string => (e as NodeJS.ErrnoException | undefined)?.code ?? "EIO";
+const denied = (errno: string): boolean => errno === "EACCES" || errno === "EPERM";
+
+// The refusal for a host's own read of /proc that failed.
+export function unreadable(path: string, e: unknown): Refusal {
+  const errno = errnoOf(e);
+  return {
+    code: "host-file-unreadable",
+    values: { path, reason: denied(errno) ? "permission" : "io-error", errno },
+  };
+}
 
 // ESRCH alone means the group is gone: success and EPERM both mean a member is left.
 function hasMember(group: number): boolean {
@@ -204,15 +220,7 @@ export function readFloorHost(io?: Partial<FloorIo>): FloorHost | Refusal {
     path = mapPath;
     mapText = r.read(path);
   } catch (e) {
-    const errno = errnoOf(e);
-    return {
-      code: "host-file-unreadable",
-      values: {
-        path,
-        reason: errno === "EACCES" || errno === "EPERM" ? "permission" : "io-error",
-        errno,
-      },
-    };
+    return unreadable(path, e);
   }
   const status = parseStatus(statusText);
   if (status === undefined) {
@@ -236,4 +244,77 @@ export function readFloorHost(io?: Partial<FloorIo>): FloorHost | Refusal {
     // Not shown to own it, so the child is tested.
   }
   return Object.assign(Object.create(null) as FloorHost, { own, skips });
+}
+
+// ---- a child under the floor ----------------------------------------------------------------------------------------
+
+// A failed read throws an error with .code; undefined is a text that does not parse.
+export type FloorChildIo = Readonly<{
+  status(pid: number): Status | undefined;
+  uidMap(pid: number): readonly IdRange[] | undefined;
+  // Only whether the link may be read matters, so its text is dropped.
+  nsLink(pid: number): void;
+  startTime(pid: number): bigint | undefined;
+  readFloorHost(): FloorHost | Refusal;
+}>;
+
+export const REAL_FLOOR_CHILD_IO: FloorChildIo = {
+  status: (pid) => parseStatus(readFileSync("/proc/" + String(pid) + "/status", "utf8")),
+  uidMap: (pid) => parseIdMap(readBounded("/proc/" + String(pid) + "/uid_map")),
+  nsLink: (pid) => void readlinkSync("/proc/" + String(pid) + "/ns/mnt"),
+  startTime: (pid) => parseStat(readFileSync("/proc/" + String(pid) + "/stat", "utf8"))?.startTime,
+  readFloorHost: () => readFloorHost(),
+};
+
+// The whole judgement of one child, identified by pid and start time, against the host read right before it.
+export function judgeFloorChild(
+  f: { pid: number; startTime: bigint },
+  role: string,
+  io?: Partial<FloorChildIo>,
+): Refusal | undefined {
+  const r: FloorChildIo = Object.assign(
+    Object.create(null) as FloorChildIo,
+    REAL_FLOOR_CHILD_IO,
+    io,
+  );
+  const lost: Refusal = { code: "proof-canary-lost", values: { canary: role, status: "gone" } };
+  const base = "/proc/" + String(f.pid) + "/";
+  let path = base + "status";
+  let status: Status | undefined;
+  let uidMap: readonly IdRange[] | undefined;
+  try {
+    status = r.status(f.pid);
+    if (status === undefined) {
+      return { code: "host-file-unreadable", values: { path, reason: "malformed" } };
+    }
+    path = base + "uid_map";
+    uidMap = r.uidMap(f.pid);
+  } catch (e) {
+    const errno = errnoOf(e);
+    return errno === "ENOENT" || errno === "ESRCH" ? lost : unreadable(path, e);
+  }
+  // The kernel's own answer: it allows this read only to a host with at least the child's authority, which the map
+  // cannot show for a user namespace above the host's.
+  let link: { e: unknown } | undefined;
+  try {
+    r.nsLink(f.pid);
+  } catch (e) {
+    link = { e };
+  }
+  // The reads hold for the process that was found only while its start time is unchanged, so that is read last.
+  let startTime: bigint | undefined;
+  try {
+    startTime = r.startTime(f.pid);
+  } catch {
+    // Not shown to be the same process.
+  }
+  if (startTime !== f.startTime) return lost;
+  const host = r.readFloorHost();
+  if (Object.hasOwn(host, "code")) return host as Refusal;
+  const refusal = judgeFloor(privilegesOf(status, uidMap), (host as FloorHost).own);
+  if (refusal !== undefined || link === undefined) return refusal;
+  const errno = errnoOf(link.e);
+  return denied(errno)
+    ? { code: "launcher-floor", values: { check: "host-read", got: errno, host: "allowed" } }
+    : unreadable(base + "ns/mnt", link.e);
 }

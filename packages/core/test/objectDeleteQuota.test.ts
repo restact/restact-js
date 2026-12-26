@@ -137,6 +137,10 @@ describe("a held delete of the caller's own stored object frees its room", () =>
     it(`${name}: its stored size`, async () => {
       await succeedsOr404(await both(OTHER, { ownerQuota: { objectBytes: 18 } }, run, plant));
     });
+    it(`${name}: both, under both caps`, async () => {
+      const ownerQuota = { objects: 2, objectBytes: 18 };
+      await succeedsOr404(await both(OTHER, { ownerQuota }, run, plant));
+    });
     it(`${name}: and no more than its stored size`, async () => {
       await isQuota(await both(OTHER, { ownerQuota: { objectBytes: 17 } }, run, plant));
     });
@@ -262,6 +266,21 @@ describe("what a held delete reads", () => {
       if (hidden) await assertProblem(res, 404, "not-found");
       else assert.equal(res.status, 200);
     }
+  });
+
+  it("an object that moves at every read is a conflict after the third", async () => {
+    const { reads, objects } = watched((i) => replace(i, "/own/x", { members: NINE }));
+    let inVerb = 0;
+    const run: Steps = async (o) => {
+      const first = await delAt(o, "own/x");
+      inVerb = reads.members;
+      return first;
+    };
+    const opts = { objects, ownerQuota: { objectBytes: 100 } };
+    const { res, r } = await answer(OTHER, false, opts, run, owned("/own/x"));
+    assert.equal(await res.text(), '"conflict"');
+    assert.equal(inVerb, 3);
+    assert.equal(await exists(r, "/own/x"), true);
   });
 
   it("an object that became another's between the reads is refused", async () => {

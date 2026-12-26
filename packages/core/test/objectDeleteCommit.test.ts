@@ -197,17 +197,23 @@ describe("in an HTTP frame a delete of another path is held with the other write
     const r = objectRig({ http: true });
     for (let i = 0; i < 33; i++) await seed(r.inner, `/d/${i}`, mine);
     let codes: string[] = [];
+    let said: unknown;
     r.use(async (o) => {
       codes = [];
       for (let i = 0; i < 32; i++)
         codes.push((await refusal(() => o.setAt?.(`s/${i}`, "n", json("1")))).code);
       for (let i = 0; i < 33; i++) codes.push(await delAt(o, `d/${i}`));
+      said = await refusal(() => o.deleteAt?.("d/32"));
       return "x";
     });
     await httpVerb(r, "z:h");
     const res = await r.call("POST", "/z:h", { as: "alice", body: "x" });
     assert.equal(res.status, 200, await res.clone().text());
     assert.deepEqual(codes, [...Array(64).fill("ok"), "object-too-large"]);
+    assert.deepEqual(said, {
+      code: "object-too-large",
+      message: "the call holds writes to as many objects as it may",
+    });
     assert.equal(await exists(r, "/d/31"), false);
     assert.equal(await exists(r, "/d/32"), true);
   });
@@ -443,6 +449,26 @@ describe("a secrets backend delete counts as a write", () => {
 });
 
 describe("a held delete and the frame's bounds", () => {
+  it("a refusal that ends the frame drops the held delete, so the object reads again", async () => {
+    const r = objectRig({
+      http: true,
+      dataProperties: [{ pattern: "x/z", name: "n", final: true }],
+    });
+    await seed(r.inner, "/x/y", mine);
+    await seed(r.inner, "/x/z", mine);
+    let got: unknown[] = [];
+    r.use(async (o) => {
+      const gone = [await delAt(o, "x/y"), (await o.getAt?.("x/y", "n")) === undefined];
+      const last = await refusal(() => o.setAt?.("x/z", "n", { tag: "json", val: "2" }));
+      got = [...gone, last.code, (await o.getAt?.("x/y", "n")) === undefined];
+      return "x";
+    });
+    await httpVerb(r, "z:h");
+    assert.equal((await r.call("POST", "/z:h", { as: "alice", body: "x" })).status, 409);
+    assert.deepEqual(got, ["ok", true, "property-final", false]);
+    assert.equal(await exists(r, "/x/y"), true);
+  });
+
   it("drops the object's held sets from the HTTP frame's budget", async () => {
     // One entry of 1 + 60 + 32 bytes fits in 100; two do not.
     const r = objectRig({ http: true, maxObjectBytes: 100 });

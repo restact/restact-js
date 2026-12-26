@@ -15,6 +15,7 @@ import {
   ownerOnlyOrNarrower,
   PUT_VALUE_DETAIL,
   type Secrets,
+  STORED_ONLY,
 } from "./secrets.ts";
 import { judgeObject, type SiteRegistry } from "./siteChecks.ts";
 import { CASCADE_REFUSED, CASCADE_RUNS_AS } from "./texts.ts";
@@ -348,10 +349,16 @@ export function represent(
   only?: string,
 ): MaybePromise<{ members: Record<string, Json>; declared: boolean } | typeof FAIL> {
   if (!ctx.secrets?.isMount(path)) return representMembers(ctx, path, o, p, owner, only);
-  // At a mount path `value` is never shown, even one stored before the mount existed, and `version` comes from
-  // the stored member alone: a declaration of either would let an inherited or default value pose as the version.
+  // At a mount path `value` is never shown, even one stored before the mount existed. `version`, `connectors` and
+  // `verifiers` come from the stored member alone: an inherited or default one would show a value the server does
+  // not use. The declarations of the two lists stay, since their read lists still judge a stored member.
   const props: Props = {
-    at: (at) => new Map([...ctx.props.at(at)].filter(([n]) => n !== "value" && n !== "version")),
+    at: (at) =>
+      new Map(
+        [...ctx.props.at(at)]
+          .filter(([n]) => n !== "value" && n !== "version")
+          .map(([n, g]) => [n, STORED_ONLY.has(n) ? { ...g, inherit: false } : g]),
+      ),
   };
   const members = Object.fromEntries(Object.entries(o.members).filter(([k]) => k !== "value"));
   return after(

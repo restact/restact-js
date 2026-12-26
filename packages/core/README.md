@@ -2266,8 +2266,9 @@ While `secrets` is set, the name `seal` belongs to the server at every path, mou
 - A caller who may not read an existing object gets the free path's answer: the birth refusal (`400`), then the size
   cap (`413`), the ancestor-creation guard (`409`) where it is on, and the owner quota (`429`) over the members a create
   would write, `version` included for a `seal`, and only then `404`. The quota check comes before the backend `put`.
-- `GET`, MCP `get_object` and a verb's `get` and `shape` serve metadata only, and `version` comes from the stored
-  member, never from a declared `default` or `inherit`.
+- `GET`, MCP `get_object` and a verb's `get`, `query` and `shape` serve metadata only. `version`, `connectors` and
+  `verifiers` come from the stored member, never from an inherited value, a declared `default` or a `shared` value, so a
+  read shows only the lists the server uses. Outside a mount path the names are ordinary.
 - `DELETE` keeps today's authorization, deletes the stored version's value from the backend, and then the object. A
   backend failure is `503` with the object left in place; a retry completes, since deleting an absent ref succeeds.
 - A verb cannot write `value` or `version` here: `set`, `setAt`, `setAtIf`, `remove` and `removeAt` are

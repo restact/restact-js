@@ -7,6 +7,7 @@ import { assertProblem, makeCore } from "./helpers.ts";
 import { putPublic } from "./invoke.helpers.ts";
 import { NONE, objectRig, refusal, run, text } from "./object.helpers.ts";
 import { ask, type Page } from "./objectQuery.helpers.ts";
+import { backendOf, MOUNTS, REF } from "./secrets.helpers.ts";
 
 const PUB = { read: ["public"], write: ["public"] };
 const build = (dataProperties: unknown) => makeCore({ dataProperties } as never);
@@ -177,6 +178,24 @@ describe("owner in the less specific list", () => {
         v,
       );
       assert.deepEqual(await seen(), ["own", "up", undefined]);
+    }
+  });
+});
+
+describe("two entries on a secret reference", () => {
+  it("a stored connectors list is shown only to a caller both read lists name", async () => {
+    const at = (l: (typeof LISTS)[number]) => ({
+      ...l,
+      pattern: l.pattern.replace("notes/1", "vault/db").replace("notes", "vault"),
+      name: "connectors",
+    });
+    for (const dataProperties of orders(LISTS.map(at))) {
+      const r = rig({ dataProperties, secrets: { mounts: MOUNTS, backend: backendOf() } });
+      await seed(r.inner, REF, { policy: PUB, members: { connectors: "own" } });
+      const got = await Promise.all(
+        PEOPLE.map(async (as) => (await (await r.call("GET", REF, { as })).json()).connectors),
+      );
+      assert.deepEqual(got, ["own", undefined, undefined]);
     }
   });
 });

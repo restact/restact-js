@@ -139,7 +139,9 @@ function shellMode({ mode, floorSkips }: ShellInput): string {
 }
 
 // From the shell's name through "--": the host appends the child's argv.
-export function shellArgs(i: ShellInput): readonly string[] {
+export function shellArgs(input: ShellInput): readonly string[] {
+  // Own members only: a value on Object.prototype never changes the mode or adds a skip.
+  const i = Object.assign(Object.create(null) as ShellInput, input);
   const data =
     i.dataBytes === "unlimited"
       ? "unlimited"

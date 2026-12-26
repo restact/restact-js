@@ -36,5 +36,14 @@
     },
     "raw": "restact-limit/1 refuse launcher-floor check=dev-null-owner got=1000 host=refused",
     "text": "restact: the process pool did not start (launcher-floor).\nCause: the launcher gives the child more than the host has: it owns /dev/null as uid \"1000\", and the host does not.\nFix: start the child as the host's own uid with no added capability: give `systemd-run` a `--uid` or run it as `systemd-run --user`, or use a rootless container.\nOpt-out: `uncontained: true` with no `launcher` or a preset. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#launcher-floor\nRaw: \"restact-limit/1 refuse launcher-floor check=dev-null-owner got=1000 host=refused\""
+  },
+  "host-read": {
+    "code": "launcher-floor",
+    "values": {
+      "check": "host-read",
+      "got": "EACCES",
+      "host": "allowed"
+    },
+    "text": "restact: the process pool did not start (launcher-floor).\nCause: the kernel refuses the host's read of the child's /proc entry (\"EACCES\"), so nothing shows that the child has no more than the host: the child has another uid or gid, is not dumpable, or runs in a user namespace that is neither the host's nor one that the host's uid made.\nFix: start the child as the host's own uid and gid, with a Node binary that the host can read, in the host's user namespace or one that the host's uid made; for children under another uid use the uid preset.\nOpt-out: `uncontained: true` with no `launcher` or a preset. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#launcher-floor"
   }
 }

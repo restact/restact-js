@@ -135,6 +135,7 @@ const SAY = {
 } as const;
 type Code = keyof typeof SAY;
 const DELETED = "the object was deleted earlier in this call";
+const DELETES_SPENT = "the call has deleted as many objects as it may";
 
 // The `object` import of one frame (ADR 0013), and the commit of its shared records and held writes. One
 // implementation: it awaits only a promise, so a `sync` store gives a synchronous import. A refusal is recorded like
@@ -796,7 +797,6 @@ export function objectImport(
   const holdDelete = (at: string, stored: boolean) => {
     if (at === bound) {
       buffer.clear();
-      boundBytes = 0;
     } else {
       const sets = held.get(at);
       if (!sets && held.size >= MAX_HELD_PATHS) throw refuse("object-too-large");
@@ -833,7 +833,7 @@ export function objectImport(
     const claim = () => {
       if (claimed) return;
       const size = ENTRY_OVERHEAD + enc.encode(at).length;
-      if (closedBytes + size > ctx.maxBytes) throw refuse("object-too-large");
+      if (closedBytes + size > ctx.maxBytes) throw refuse("object-too-large", DELETES_SPENT);
       closedBytes += size;
       claimed = true;
     };

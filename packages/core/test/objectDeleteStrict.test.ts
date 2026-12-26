@@ -238,6 +238,17 @@ describe("a verb deployed between the decision and the store's delete", () => {
     assert.equal(await exists(r, "/notes/42"), true);
   });
 
+  it("an anchored verb is the answer even when the call's deletes are spent", async () => {
+    // Room for one deleted path of 18 bytes and its 32.
+    const r = strict({ maxObjectBytes: 60 });
+    const first = `d/${"x".repeat(16)}`;
+    await owned(r, "/z", `/${first}`, "/x/y");
+    r.use(async (o) => [await delAt(o, first), await delAt(o, "x/y")]);
+    await put(r, "z:v");
+    await putRaw(r, "x/y:other", { owner: "bob" });
+    assert.deepEqual((await run(r, "z:v")).out, ["ok", "object-binding"]);
+  });
+
   it("a refused delete leaves the frame's other writes in place", async () => {
     const r = strict();
     await owned(r, "/x/y", "/x/z");

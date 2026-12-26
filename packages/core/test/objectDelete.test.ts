@@ -655,6 +655,44 @@ describe("the budget of paths a frame has deleted at the call", () => {
     assert.equal(await exists(r, `/${P(3)}`), true);
   });
 
+  it("says that the call's deletes are spent, not that an object is too large", async () => {
+    const r = objectRig({ maxObjectBytes: CAP });
+    let last: unknown;
+    r.use(async (o) => {
+      await fill(o);
+      await make(o, P(2));
+      last = await refusal(() => o.deleteAt?.(P(2)));
+      return "done";
+    });
+    await put(r, "z:v");
+    await run(r, "z:v");
+    assert.deepEqual(last, {
+      code: "object-too-large",
+      message: "the call has deleted as many objects as it may",
+    });
+  });
+
+  it("a delete decided again after a lost race is charged once", async () => {
+    // Room for one path of 18 bytes and its 32, not for two.
+    const r = objectRig({ maxObjectBytes: 60, objects: losingDelete(2) });
+    await seed(r.inner, `/${P(0)}`, { owner: "alice", members: {} });
+    r.use((o) => delAt(o, P(0)));
+    await put(r, "z:v");
+    assert.equal((await run(r, "z:v")).out, "ok");
+    assert.equal(count(r, "deleteObject"), 3);
+  });
+
+  it("counts a path's UTF-8 bytes", async () => {
+    // 15 characters and 41 bytes: with the 32 it passes 70, and by characters it would not.
+    const path = `d/${"€".repeat(13)}`;
+    const r = objectRig({ maxObjectBytes: 70 });
+    await seed(r.inner, `/${path}`, { owner: "alice", members: {} });
+    r.use((o) => delAt(o, path));
+    await put(r, "z:v");
+    assert.equal((await run(r, "z:v")).out, "object-too-large");
+    assert.equal(await exists(r, `/${path}`), true);
+  });
+
   it("a secrets mount past it reaches no backend", async () => {
     const b = backendOf();
     const r = objectRig({ maxObjectBytes: CAP, secrets: { mounts: MOUNTS, backend: b } });

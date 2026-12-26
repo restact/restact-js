@@ -28,6 +28,7 @@ const FULL_TOKENS = [
   "object-self-path",
   "object-cas",
   "object-remove",
+  "object-delete",
 ];
 const features = async (r: ReturnType<typeof rig>) =>
   ((await (await discovery(r, "alice")).json()) as { service: { features: string[] } }).service
@@ -76,7 +77,7 @@ describe("the in-process runner in JSPI mode", { skip, timeout: 120_000 }, () =>
     assert.equal((runner as { preempts?: boolean }).preempts, false);
   });
 
-  it("a writable async store with children gets the full tier: the five tokens, and path, get, set and shape work end to end", async () => {
+  it("a writable async store with children gets the full tier: the object tokens, and path, get, set and shape work end to end", async () => {
     const r = rig({ runner: runner as never, objects: asyncStore });
     await seed(r.inner, "/a/b", { policy: PUB, members: { n: 1 } });
     await seed(r.inner, "/a/b/c", { policy: PUB });

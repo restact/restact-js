@@ -688,6 +688,14 @@ Amendment line, 2026-12-26 (#689): the core advertises `verb-http-query` with `v
 `OPT/HTTPV-QUERY-` checks run in the second pass, which now requires the token. The second pass is 61 PASS, 0 FAIL,
 0 WARN and 4 SKIP. The pin and the other passes are unchanged.
 
+Amendment line, 2026-12-26 (#703): the core advertises `object-delete`, and `REQUIRED_FEATURES` has it. The second pass
+also selects `OPT/OBJDELETE-`, seven checks of the Objects draft. Six pass. `OPT/OBJDELETE-FUNCTION` sends a function's
+input as `GET` content, which the core draft makes a MAY and this core refuses, so it gets `400` before the function runs.
+Nathan Byrd ruled on 2026-12-26 that it is an expected FAIL, pinned to that refusal, until a checker with
+[restact/restactd#2749](https://github.com/restact/restactd/issues/2749) fixed is pinned.
+[`objectDelete.test.ts`](../../packages/core/test/objectDelete.test.ts) covers a function's refused delete until then. The
+second pass is 67 PASS, 1 FAIL, 0 WARN and 4 SKIP. The pin and the other passes are unchanged.
+
 ## Amendment, 2026-12-15: composition under Deno and Bun (#614)
 
 Nathan Byrd's ruling on [#614](https://github.com/restact/restact-js/issues/614) lists composition on the pool over

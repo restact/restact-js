@@ -3,7 +3,7 @@
 // are the same refusals an uploaded verb gets, seen through the handler.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { ObjectStore, VerbLogEntry } from "../src/index.ts";
+import type { NativeObjects, ObjectStore, VerbLogEntry } from "../src/index.ts";
 import { seed } from "./dataPlane.helpers.ts";
 import { assertProblem, outOk } from "./helpers.ts";
 import { putRaw } from "./invoke.helpers.ts";
@@ -93,6 +93,87 @@ describe("a native function's writes", () => {
   });
 });
 
+describe("ctx.objects.delete and deleteAt", () => {
+  // The typecheck gate fails where the public type lacks either member.
+  type Deletes = Pick<NativeObjects, "delete" | "deleteAt">;
+  const members = ["delete", "deleteAt"] satisfies (keyof Deletes)[];
+
+  it("run in call order through the frame's queue: a get after the delete reads nothing", async () => {
+    let seen: unknown[] = [];
+    const r = await world([
+      act("a/b:w", async (c: Ctx) => {
+        const all = [c.objects.set("n", 1), c.objects.delete(), c.objects.get("n")];
+        seen = await Promise.all(all.map(settle));
+        return enc(String(await c.objects.get("n")));
+      }),
+    ]);
+    const res = await post(r, "a/b:w");
+    assert.equal(await res.text(), "undefined");
+    assert.deepEqual(seen, ["ok", "ok", "ok"]);
+    assert.equal(await r.inner.getObject("/a/b"), undefined, `${members[0]} removed the object`);
+  });
+
+  it("deleteAt of another path is gone at the call, and stays gone when the handler then throws", async () => {
+    let atCall: unknown = "never ran";
+    const r = await world([
+      act("a/b:w", async (c: Ctx) => {
+        await c.objects.deleteAt("x/y");
+        atCall = await r.inner.getObject("/x/y");
+        throw new Error("after");
+      }),
+    ]);
+    assert.ok((await post(r, "a/b:w")).status >= 400);
+    assert.equal(atCall, undefined);
+    assert.equal(await r.inner.getObject("/x/y"), undefined);
+  });
+
+  it("a delete the handler does not survive leaves the bound object", async () => {
+    let got: unknown;
+    const r = await world([
+      act("a/b:w", async (c: Ctx) => {
+        got = await settle(c.objects.delete());
+        throw new Error("after");
+      }),
+    ]);
+    assert.ok((await post(r, "a/b:w")).status >= 400);
+    assert.equal(got, "ok", "the delete was accepted and held");
+    assert.ok(await r.inner.getObject("/a/b"));
+  });
+
+  it("a function's delete and deleteAt reject forbidden-side-effect and remove nothing", async () => {
+    let got: unknown[] = [];
+    const r = await world([
+      fn("a/b:f", async (c: Ctx) => {
+        got = [await settle(c.objects.delete()), await settle(c.objects.deleteAt("x/y"))];
+        return enc("x");
+      }),
+    ]);
+    await r.call("GET", "/a/b:f", { as: "alice" });
+    assert.deepEqual(
+      got.map((g) => (g as string[])[0]),
+      ["forbidden-side-effect", "forbidden-side-effect"],
+    );
+    assert.ok(await r.inner.getObject("/a/b"));
+    assert.ok(await r.inner.getObject("/x/y"));
+  });
+
+  it("under strict binding a native verb's own object is object-binding and stays", async () => {
+    let got: unknown;
+    const r = await world(
+      [
+        act("a/b:w", async (c: Ctx) => {
+          got = await settle(c.objects.delete());
+          return enc("x");
+        }),
+      ],
+      { objectBinding: "strict" },
+    );
+    assert.equal((await post(r, "a/b:w")).status, 200);
+    assert.equal((got as string[])?.[0], "object-binding", JSON.stringify(got));
+    assert.ok(await r.inner.getObject("/a/b"));
+  });
+});
+
 describe("the tier is the frame's effective grant", () => {
   const calls = (c: Ctx): [string, () => Promise<unknown>][] => [
     ["get", () => c.objects.get("n")],
@@ -102,6 +183,8 @@ describe("the tier is the frame's effective grant", () => {
     ["setAtIf", () => c.objects.setAtIf("x/y", "n", 1, null)],
     ["remove", () => c.objects.remove("n")],
     ["removeAt", () => c.objects.removeAt("x/y", "n")],
+    ["delete", () => c.objects.delete()],
+    ["deleteAt", () => c.objects.deleteAt("x/y")],
     ["shape", () => c.objects.shape()],
     ["shapeAt", () => c.objects.shapeAt("x/y")],
   ];
@@ -123,14 +206,14 @@ describe("the tier is the frame's effective grant", () => {
 
   it("under grants object deny every objects call rejects 501 unsupported-feature", async () => {
     const { seen } = await run({ grants: { object: "deny" } });
-    assert.equal(Object.keys(seen).length, 9, "every call was made");
+    assert.equal(Object.keys(seen).length, 11, "every call was made");
     for (const [k, v] of Object.entries(seen))
       assert.equal((v as string[])[0], "unsupported-feature", k);
   });
 
   it("on a read-only ObjectStore every write rejects 403 forbidden and the reads answer", async () => {
     const { seen } = await run({ objects: readOnly });
-    for (const k of ["set", "setAt", "setAtIf", "remove", "removeAt"])
+    for (const k of ["set", "setAt", "setAtIf", "remove", "removeAt", "delete", "deleteAt"])
       assert.equal((seen[k] as string[])[0], "forbidden", k);
     for (const k of ["get", "getAt"]) assert.equal(seen[k], "ok", k);
   });

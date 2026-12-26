@@ -343,6 +343,8 @@ export type NativeObjects = {
   setAtIf(at: string, name: string, value: Json, expected?: Json | null): Promise<void>;
   remove(name: string): Promise<void>;
   removeAt(at: string, name: string): Promise<void>;
+  delete(): Promise<void>;
+  deleteAt(at: string): Promise<void>;
   shape(): Promise<{ properties: string[]; children: string[]; verbs: string[] }>;
   shapeAt(at: string): Promise<{ properties: string[]; children: string[]; verbs: string[] }>;
   // The import's positional call (ADR 0031); the page's values are converted as get converts them.

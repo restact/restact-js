@@ -279,7 +279,12 @@ describe("what the runner is handed", () => {
     for (const f of ["path", "get", "getAt", "shape", "shapeAt", "getBytes", "getBytesAt", "query"])
       assert.ok(obj.includes(f), f);
     assert.deepEqual(Object.keys((imports?.compose as object) ?? {}), ["invoke"]);
-    assert.deepEqual(Object.keys((imports?.request as object) ?? {}), ["method", "header"]);
+    assert.deepEqual(Object.keys((imports?.request as object) ?? {}), [
+      "method",
+      "header",
+      "query",
+      "queryAll",
+    ]);
     assert.deepEqual(Object.keys((imports?.response as object) ?? {}), [
       "setStatus",
       "setHeader",

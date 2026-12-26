@@ -29,9 +29,8 @@ import {
   represent,
 } from "./objects.ts";
 import { bestHead, checkedHeaders, overBytes, storable } from "./path.ts";
-import { admits } from "./policy.ts";
 import { problem } from "./problem.ts";
-import type { Decl } from "./props.ts";
+import { admitsAll, type Rule } from "./props.ts";
 import { type Dim, quotaBody, quotaProblem } from "./quota.ts";
 import { OWNER_ONLY, SEAL, STORED_ONLY } from "./secrets.ts";
 import type { Settled } from "./settle.ts";
@@ -93,7 +92,7 @@ const same = (a: Json | undefined, b: Json | undefined) =>
 // anonymous principal's sub would match.
 const NOBODY = Symbol("no owner") as unknown as string; // typed as the matcher's owner; only compared with ===
 // The one record holding every shared declaration of a pattern (section 8).
-const sharedKey = (g: Decl) => (g.pattern === "" ? "/@shared" : `/@shared/${g.pattern}`);
+const sharedKey = (g: Rule) => (g.pattern === "" ? "/@shared" : `/@shared/${g.pattern}`);
 const wire = (v: Json) =>
   typeof v === "string" ? { tag: "text", val: v } : { tag: "json", val: jcs(v) };
 // The members of `o` with a buffer's sets and removals applied.
@@ -222,11 +221,11 @@ export function objectImport(
         );
   // The one value of a shared name, with the frame's buffered writes when `own`: the record is read even for a caller
   // the acl refuses, since any sight of it pins the version the commit holds. FAIL is a failed read.
-  const sharedValue = (g: Decl, own: boolean): MaybePromise<Json | undefined | typeof FAIL> => {
+  const sharedValue = (g: Rule, own: boolean): MaybePromise<Json | undefined | typeof FAIL> => {
     const sk = sharedKey(g);
     return after(sight(sk), (s) => {
       if (s === FAIL) return FAIL;
-      if (!admits(g.read, p, NOBODY)) return undefined;
+      if (!admitsAll(g.read, p, NOBODY)) return undefined;
       const m = view(s, own ? sbuf.get(sk) : undefined);
       return m.has(g.name) ? (m.get(g.name) as Json) : undefined;
     });
@@ -297,7 +296,7 @@ export function objectImport(
       for (const [k, x] of Object.entries(rep.members)) if (readable(k)) out.set(k, x);
       // The shared names in effect with a set value the caller may read.
       const sh = [...ctx.props.at(key).values()].filter(
-        (g) => g.scope === "shared" && admits(g.read, p, NOBODY) && !storedOnly(key, g.name),
+        (g) => g.scope === "shared" && admitsAll(g.read, p, NOBODY) && !storedOnly(key, g.name),
       );
       const add = (i: number): MaybePromise<Map<string, Json> | undefined | typeof FAIL> => {
         const g = sh[i];
@@ -403,7 +402,7 @@ export function objectImport(
       const aclRefuses = (who: string | null) =>
         names.some((n) => {
           const g = gov.get(n);
-          return !!g && !admits(g.write, p, who);
+          return !!g && !admitsAll(g.write, p, who);
         });
       // The free path's answer, judged with the caller as owner; its `forbidden` is the property acl's, which ends
       // the frame.
@@ -427,7 +426,7 @@ export function objectImport(
       // access read, before the members are read at its version.
       // The member's own read acl is the same rule (ADR 0018 section 7 step 10); an inherited value is never compared.
       const decl = cas && ctx.props.at(key).get(cas.name);
-      if (cas && acc && (!d.canRead || (decl && !admits(decl.read, p, d.owner)))) {
+      if (cas && acc && (!d.canRead || (decl && !admitsAll(decl.read, p, d.owner)))) {
         throw refuse("precondition-failed");
       }
       return after(acc ? membersAt(ctx, key, acc) : {}, (stored) => {
@@ -563,14 +562,14 @@ export function objectImport(
   // Steps 7 to 15 for a shared name: the declaration's acl alone gates it (the bound object's policy is not
   // consulted), and `owner` in it matches no one. The write waits in the shared buffer for the commit.
   const sharedWrite = (
-    g: Decl,
+    g: Rule,
     name: string,
     v: Held,
     big: boolean,
     anon = false,
   ): MaybePromise<void> => {
     stop();
-    if (!admits(g.write, p, NOBODY)) throw end("forbidden");
+    if (!admitsAll(g.write, p, NOBODY)) throw end("forbidden");
     const sk = sharedKey(g);
     return after(sight(sk), (s) => {
       if (s === FAIL) throw down();
@@ -599,7 +598,7 @@ export function objectImport(
   // Between steps 5 and 6, before any store read: the write must fall inside the request's write scope, which no
   // nested call can widen. A shared name is judged on the pattern it is declared on, so a root pattern is outside every
   // scope: no member names the root, and a member holding a brace is refused, so none covers `{id}` or `{id}/x`. It is the same answer for any stored state, so it is no oracle.
-  const scoped = (at: string, g: Decl | undefined) => {
+  const scoped = (at: string, g: Rule | undefined) => {
     if (!inScope(ctx.writeScope, g ? `/${g.pattern}` : `/${at}`)) {
       throw refuse("forbidden", SCOPE_DETAIL.outside);
     }
@@ -747,7 +746,8 @@ export function objectImport(
             const names = Object.keys(rep.members).filter(readable);
             // The shared names in effect with a set value the caller may read (section 6).
             const sh = [...ctx.props.at(key).values()].filter(
-              (g) => g.scope === "shared" && admits(g.read, p, NOBODY) && !storedOnly(key, g.name),
+              (g) =>
+                g.scope === "shared" && admitsAll(g.read, p, NOBODY) && !storedOnly(key, g.name),
             );
             const add = (i: number): MaybePromise<string[]> => {
               const g = sh[i];

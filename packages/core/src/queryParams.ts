@@ -106,8 +106,7 @@ export function refuseUnknown(
       if (isUtf8Param(value)) continue;
       return badParam(shown(name), `query parameter ${shown(name)} is not valid UTF-8`);
     }
-    // `input` stays refused on an object whatever a declaration holds.
-    if (!any || name === "input") return unknown(name);
+    if (!any) return unknown(name);
   }
   return undefined;
 }

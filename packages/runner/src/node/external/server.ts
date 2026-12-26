@@ -2,6 +2,7 @@
 // limits from that pool, then listen, then the socket's mode. Every dependency is injected so the order and each refusal
 // are testable without a real pool.
 
+import { readFileSync } from "node:fs";
 import { chmod, lstat, readlink, unlink } from "node:fs/promises";
 import { createServer } from "node:http";
 import { connect, type Socket } from "node:net";
@@ -9,6 +10,7 @@ import * as gen from "../../../gen/integrity.js";
 import type { StartForwardingPool } from "../../external/pool.ts";
 import type { Containment } from "../../external/wire.ts";
 import { integrityDigestOf } from "../../workerd/digest.ts";
+import { checkOpenFiles } from "./open-files.ts";
 import { checkServerOptions, connectionLimits, type Listen } from "./options.ts";
 import { refuseServer, type ServerRefusal } from "./refusals.ts";
 import { checkSocketWalk, gatherSocketWalk, type LstatRecord, type WalkFs } from "./socket-path.ts";
@@ -30,6 +32,8 @@ export type ServerDeps = {
   probe(path: string, timeoutMs: number): Promise<"answers" | "silent">;
   loadWs(): Promise<WsLoad>;
   ownDigest(): Promise<{ recorded: string; computed: string }>;
+  // The text of /proc/self/limits; it may throw.
+  limits(): string;
   startPool: StartForwardingPool;
   listen(at: Listen, acceptCap: number): Promise<Listener>;
 };
@@ -101,6 +105,15 @@ export async function startServerWith(options: unknown, deps: ServerDeps): Promi
   let listener: Listener;
   try {
     const { acceptCap } = connectionLimits(o.maxConnections, pool);
+    // Read after the pool has started, so the need is the one of the pool that runs.
+    let limits: string | undefined;
+    try {
+      limits = deps.limits();
+    } catch {
+      limits = undefined;
+    }
+    const tooFew = checkOpenFiles(limits, { acceptCap, maxProcesses: pool.maxProcesses });
+    if (tooFew !== undefined) throw refuseServer([tooFew]);
     listener = await deps.listen(o.listen, acceptCap);
   } catch (e) {
     await settle(() => pool.close());
@@ -243,6 +256,7 @@ export const defaultServerDeps: ServerDeps = {
     recorded: gen.integrityDigest,
     computed: await integrityDigestOf(gen),
   }),
+  limits: () => readFileSync("/proc/self/limits", "utf8"),
   startPool: () =>
     Promise.reject(
       new Error("restact: the executor server needs ADR 0024 slice 7's forwarding pool"),

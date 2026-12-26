@@ -2,9 +2,12 @@
 // only after its package.json names a version that carries the GHSA-w7p6-25gg-jppr and GHSA-rx28-c24h-x234 fixes.
 import { existsSync, realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import type { IncomingMessage } from "node:http";
 import { createRequire } from "node:module";
 import { dirname, join, sep } from "node:path";
+import type { Duplex } from "node:stream";
 import { pathToFileURL } from "node:url";
+import { MAX_MESSAGE_BYTES } from "../../external/stream.ts";
 import type { ServerRefusal } from "./refusals.ts";
 
 export const WS_RANGE = "^8.23.2";
@@ -20,6 +23,45 @@ export function wsVersionOk(v: string): boolean {
 export type WsLoad =
   | { ok: true; ws: { WebSocketServer: unknown }; version: string }
   | { ok: false; refusal: ServerRefusal };
+
+// ws is the operator's install and untyped here, so the parts the server uses are declared.
+export type WsSocket = {
+  send(data: Uint8Array, sent: (e?: Error) => void): void;
+  close(code: number): void;
+  terminate(): void;
+  on(event: "message", fn: (data: Uint8Array, isBinary: boolean) => void): unknown;
+  on(event: "error", fn: (e: Error & { code?: string }) => void): unknown;
+  on(event: "close", fn: () => void): unknown;
+};
+export type WsOptions = Readonly<{
+  noServer: true;
+  perMessageDeflate: false;
+  maxPayload: number;
+  clientTracking: false;
+  handleProtocols: () => false;
+  closeTimeout: number;
+}>;
+export type WsServer = {
+  handleUpgrade(
+    req: IncomingMessage,
+    socket: Duplex,
+    head: Buffer,
+    taken: (ws: WsSocket) => void,
+  ): void;
+};
+export type WsServerClass = new (o: WsOptions) => WsServer;
+
+export const CLOSE_TIMEOUT_MS = 5_000;
+export const WS_OPTIONS: WsOptions = Object.freeze({
+  noServer: true,
+  perMessageDeflate: false,
+  maxPayload: MAX_MESSAGE_BYTES,
+  clientTracking: false,
+  // Otherwise ws selects the client's first subprotocol, which the front refuses.
+  handleProtocols: () => false,
+  // Bounds how long a client that never reads keeps unsent bytes after close.
+  closeTimeout: CLOSE_TIMEOUT_MS,
+});
 
 async function versionOf(pkgPath: string): Promise<string> {
   try {

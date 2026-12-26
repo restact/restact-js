@@ -716,3 +716,117 @@ describe("X4a2 server start (live)", { skip: SKIP }, () => {
     assert.deepEqual(spy.caps, [200]);
   });
 });
+
+// The limit is injected text: nothing here opens descriptors up to it.
+describe("X4b2 the open-file limit at start (live)", { skip: SKIP }, () => {
+  const limitsWith = (soft: number) => {
+    let reads = 0;
+    const read = () => {
+      reads++;
+      return (
+        "Limit                     Soft Limit           Hard Limit           Units     \n" +
+        "Max open files            " +
+        String(soft).padEnd(21) +
+        "524288               files     \n"
+      );
+    };
+    return { read, reads: () => reads };
+  };
+  // The injected seam is not on ServerDeps until it is implemented.
+  const withLimits = (limits: () => string, over: Partial<ServerDeps> = {}) =>
+    ({ ...over, limits }) as Partial<ServerDeps>;
+  const listenSpy = () => {
+    let calls = 0;
+    const listen: ServerDeps["listen"] = (at, cap) => {
+      calls++;
+      return defaultServerDeps.listen(at, cap);
+    };
+    return { listen, calls: () => calls };
+  };
+
+  // Accept cap 2 * (4 + 0 + 64) = 136, plus 4 * 4 for the children and 64 of its own: 216.
+  const POOL = { maxProcesses: 4, maxQueue: 0 };
+
+  for (const name of ["a Unix path", "loopback"] as const) {
+    test("X4b2.07 on " + name + ", a soft limit of 215 refuses and 216 starts", async (t) => {
+      const f = fixture(t);
+      const path = join(f.base, "x.sock");
+      const at =
+        name === "loopback"
+          ? { loopback: { host: "127.0.0.1", port: 0 }, trustedLocalUsers: true }
+          : { socketPath: path };
+      const spy = listenSpy();
+      const low = limitsWith(215);
+      const rs = await refusalsOf(
+        f.start({ ...at, pool: POOL }, withLimits(low.read, { listen: spy.listen })),
+      );
+      assert.ok(low.reads() >= 1, "the limits seam fired");
+      assert.deepEqual(
+        rs.map((r) => r.code as string),
+        ["open-files"],
+      );
+      assert.deepEqual(rs[0]?.values, {
+        soft: 215,
+        need: 216,
+        acceptCap: 136,
+        children: 16,
+        own: 64,
+      });
+      assert.equal(f.pool.closed, 1, "the pool closes once");
+      assert.equal(spy.calls(), 0, "listen was called");
+      assert.equal(existsSync(path), false, "no socket file");
+
+      const enough = limitsWith(216);
+      await f.start({ ...at, pool: POOL }, withLimits(enough.read, { listen: spy.listen }));
+      assert.ok(enough.reads() >= 1, "the limits seam fired");
+      assert.equal(spy.calls(), 1);
+    });
+  }
+
+  test("X4b2.08 a limit that cannot be read refuses and closes the pool", async (t) => {
+    const f = fixture(t);
+    const spy = listenSpy();
+    let reads = 0;
+    const path = join(f.base, "x.sock");
+    const rs = await refusalsOf(
+      f.start(
+        { socketPath: path },
+        withLimits(
+          () => {
+            reads++;
+            throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+          },
+          { listen: spy.listen },
+        ),
+      ),
+    );
+    assert.equal(reads, 1, "the limits seam fired");
+    assert.deepEqual(
+      rs.map((r) => r.code as string),
+      ["open-files"],
+    );
+    assert.deepEqual(rs[0]?.values, { why: "unreadable" });
+    assert.equal(f.pool.closed, 1, "the pool closes once");
+    assert.equal(spy.calls(), 0, "listen was called");
+    assert.equal(existsSync(path), false, "no socket file");
+  });
+
+  test("X4b2.09 the pool's floor refuses before the open-file limit is judged", async (t) => {
+    const f = fixture(t);
+    const spy = listenSpy();
+    const low = limitsWith(1);
+    await assert.rejects(
+      f.start(
+        {
+          socketPath: join(f.base, "x.sock"),
+          pool: { maxProcesses: 4, maxQueue: 8 },
+          maxConnections: 11,
+        },
+        withLimits(low.read, { listen: spy.listen }),
+      ),
+      (e) => e instanceof RangeError && e.message.includes("maxConnections: must be at least"),
+    );
+    assert.equal(f.pool.closed, 1);
+    assert.equal(spy.calls(), 0);
+  });
+});

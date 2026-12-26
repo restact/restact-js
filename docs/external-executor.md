@@ -203,6 +203,16 @@ Fix: install it beside `@restact/runner`: `pnpm add ws@^8.23.2` (`npm install ws
 
 Opt-out: none clears this.
 
+### open-files
+
+Cause: either the soft open-file limit is `<soft>`, below the `<need>` this server needs: `<acceptCap>` for connections, `<children>` for the pool's children and `<own>` of its own; or the soft open-file limit could not be read from `/proc/self/limits`.
+
+Fix: raise the open-file limit (`LimitNOFILE=` in the systemd unit, `ulimit -n` in a shell), or lower `maxConnections` or the pool's `maxProcesses`.
+
+Opt-out: none clears this.
+
+Node raises its soft limit to the hard limit when it starts, so a refusal means that the hard limit is too low.
+
 ## wrangler-dev
 
 Wrangler 4.173.1 has no binding to an external address in its config, so `wrangler dev` cannot use the binding form above. Two ways reach the server, both measured on 2026-12-15 with wrangler 4.173.1 (ADR 0042, evidence M1 to M10).

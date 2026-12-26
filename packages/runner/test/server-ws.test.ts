@@ -1,11 +1,12 @@
 // The server's ws check (ADR 0042 section 10, plan Task 12). Each test name carries an X4a1 number. Fixtures are
 // node_modules/ws trees under the OS temp directory; no socket is involved, so /tmp is allowed here.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
+import * as wsModule from "../src/node/external/ws.ts";
 import { loadWs, WS_RANGE, wsVersionOk } from "../src/node/external/ws.ts";
 
 describe("X4a1.09 wsVersionOk", () => {
@@ -169,5 +170,44 @@ describe("X4a1.12 the module's shape", () => {
     );
     assert.ok(r.ok, JSON.stringify(r));
     assert.equal(typeof r.ws.WebSocketServer, "function");
+  });
+});
+
+// The package's own install, resolved as the server resolves it: from the module that loads ws.
+describe("X4b2.05 the server's ws options on the installed ws", () => {
+  test("X4b2.05 ws 8.23.2 holds them", async () => {
+    const r = await loadWs(new URL("../src/node/external/ws.ts", import.meta.url));
+    assert.ok(r.ok, JSON.stringify(r));
+    assert.equal(r.version, "8.23.2");
+    // Read off the namespace so a missing export fails this test and not the file.
+    const { WS_OPTIONS } = wsModule as unknown as { WS_OPTIONS?: object };
+    assert.ok(WS_OPTIONS, "ws.ts exports WS_OPTIONS");
+    const Server = r.ws.WebSocketServer as new (
+      o: object,
+    ) => {
+      options: Record<string, unknown> & {
+        handleProtocols(p: Set<string>, req?: unknown): unknown;
+      };
+    };
+    const { options } = new Server(WS_OPTIONS);
+    assert.equal(options.noServer, true);
+    assert.equal(options.perMessageDeflate, false);
+    assert.equal(options.maxPayload, 1_048_576);
+    assert.equal(options.clientTracking, false);
+    assert.equal(options.closeTimeout, 5_000);
+    // Otherwise ws selects the client's first subprotocol, which the front refuses.
+    assert.equal(options.handleProtocols(new Set(["a"])), false);
+  });
+});
+
+describe("X4b2.06 package.json", () => {
+  test("X4b2.06 ws is an optional peer, pinned for development, and nothing is a dependency", () => {
+    const pkg = JSON.parse(
+      readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+    ) as Record<string, Record<string, unknown> | undefined>;
+    assert.deepEqual(pkg.peerDependencies, { ws: "^8.23.2" });
+    assert.deepEqual(pkg.peerDependenciesMeta?.ws, { optional: true });
+    assert.equal(pkg.devDependencies?.ws, "8.23.2");
+    assert.equal(pkg.dependencies, undefined);
   });
 });

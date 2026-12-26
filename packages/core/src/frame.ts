@@ -21,6 +21,7 @@ import { problem } from "./problem.ts";
 import type { Settled } from "./settle.ts";
 import { RUNS_AS_TOKEN } from "./texts.ts";
 import type { Principal, VerbHeader, VerbRecord } from "./types.ts";
+import { WASM } from "./verbRecord.ts";
 import type { VerbsCtx } from "./verbs.ts";
 
 // The request as a frame sees it: null fields is the synthetic request of a composed or core.invoke frame. `base` is
@@ -234,7 +235,7 @@ export function httpFrame(
   };
   // Only what the bindings supply: a `none` interface is left to the runner's stand-in, except a script's apiRoot(),
   // which is a trap where the token is not advertised (H§http-features). A component that is `none` imports nothing here.
-  const script = !Array.isArray(rec.declarations.imports);
+  const script = rec.lang !== WASM;
   const noApiRoot = {
     apiRoot() {
       st.trap ??= "this server does not offer request.apiRoot()";

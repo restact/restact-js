@@ -381,12 +381,14 @@ path to it as text. This verb is deployed with `http=true`:
 ```js
 function handle(input) {
   const { id } = JSON.parse(input);
+  if (id === "." || id === "..") throw { code: "invalid-input", message: "not an order id" };
   return { body: { order: request.apiRoot() + "/orders/" + encodeURIComponent(id) } };
 }
 ```
 
 Under `/restact` the link is `/restact/act/orders/17` for the id `17`. The id is the caller's input, so
-`encodeURIComponent` keeps a `/`, `?` or `#` in it from adding a path segment, a query or a fragment to the link.
+`encodeURIComponent` keeps a `/`, `?` or `#` in it from adding a path segment, a query or a fragment to the link. It leaves `.` and `..` as they are, and a client would
+resolve those to another path, so the verb refuses them.
 
 A relative `Location` follows the URL the caller used. A verb that an object inherits and that names a fixed object
 therefore uses `request.apiRoot()` plus a path in a `Location` too.

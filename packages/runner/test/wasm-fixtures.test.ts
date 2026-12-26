@@ -30,6 +30,7 @@ const IMPORTS: Record<string, string[]> = {
   sockets: [TYPES, "wasi:sockets/tcp@0.2.12"],
   http: [TYPES, "rest-act:plugin/request@0.1.0"],
   "http-handler": [TYPES, "rest-act:plugin/request@0.1.0", "rest-act:plugin/response@0.1.0"],
+  "api-root": [TYPES, "rest-act:plugin/request@0.1.0"],
 };
 
 test("rebuilding each source gives the committed bytes", () => {

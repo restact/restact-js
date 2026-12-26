@@ -20,6 +20,7 @@ export const FIXTURES: Record<string, string | null> = {
   sockets: "sockets",
   http: "http",
   "http-handler": "http-handler",
+  "api-root": "api-root",
   "not-a-component": null,
 };
 

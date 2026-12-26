@@ -11,6 +11,8 @@ while the `identity` option is configured. Amended 2026-12-17 for #719, after re
 `event`, `llm` and `webhook` flags, the `imports` member of a deploy answer and a replacement that omits a flag.
 Amended 2026-12-19 for #729 (ruling: Nathan, 2026-12-19): section 5 refuses `compose=allow` and `object=allow` on a
 host that grants none of the kind. Amended 2026-12-22 for #749: section 3, the stored `httpProduces` is never shown.
+Amended 2026-12-26 for #706 (ruling: Nathan Byrd, 2026-12-26): section 3 and row C3, `request.apiRoot()` on a core
+without `httpVerbs`.
 
 ## Context
 
@@ -218,6 +220,14 @@ A binding says what a frame is given for one interface:
   (H l.303-314).
 - `none`: nothing supplied. The runner's stand-in answers `unsupported-feature`: a function with a result type returns
   it to the verb, and any other ends the invocation `501`.
+
+Amended 2026-12-26 (#706, ruling of Nathan Byrd). `request.apiRoot()` is the exception to `none` and to ruling 4. On a
+core without `httpVerbs`, the frame of a script is handed a `request` import that holds `apiRoot` alone, and no
+`response` import. A call of `apiRoot` records the trap: the frame ends `500` `trap` with the detail "this server does
+not offer request.apiRoot()", and the verb's `catch` does not run. The reason is that the merged text of the HTTP Verbs
+draft names `api-root` (H§http-features), and the spec is the authority. `method()`, `header()` and the setters keep the
+answer of row C3, so `method()` still ends the invocation `501` there. A component on such a core is handed neither
+import. Discovery and `interfaces` are unchanged: `request` is not listed.
 
 Where `withheld` names a kind whose binding is not `none`, the builder refuses as it does on main: every compose call
 is `403` `forbidden` before the edge check (ADR 0010 section 7); `path`, `get` and `getAt` return none, `shape` and
@@ -460,7 +470,7 @@ Request and response, for a script:
 | --- | ----------- | ------------------------------------- | ------------------------------------ | ----------------------------------------------- | ------------------------------------------------- |
 | C1  | set         | HTTP verb                             | both                                 | the frame's                                     | same                                              |
 | C2  | set         | not an HTTP verb                      | neither                              | ends the frame `500` `trap`                     | same                                              |
-| C3  | absent      | not an HTTP verb                      | neither                              | unsupported                                     | the same code, from the core, with another detail |
+| C3  | absent      | not an HTTP verb                      | neither                              | unsupported; `apiRoot` traps (2026-12-26)       | the same code, from the core, with another detail |
 | C4  | absent      | HTTP verb from another host           | the verb is not listed               | never runs: `501` naming `verb-http-handler`    | same                                              |
 | C5  | set         | HTTP verb with `verify`               | the verb is not listed               | never runs: `501` naming `webhook-verification` | listed, and runs unverified                       |
 | C6  | set         | HTTP verb with an unknown `redirects` | both; `httpVerb.redirects` is `none` | grant `none`                                    | discovery shows the stored value                  |

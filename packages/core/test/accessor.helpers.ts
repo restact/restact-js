@@ -31,7 +31,7 @@ export function accRig(o: Over = {}): ARig {
   const behave: Record<string, Fn> = {};
   r.use(async (obj, c) => {
     const imports = c.opts.imports as
-      | { request?: { method(): unknown; header(n: string): unknown } }
+      | { request?: { method?(): unknown; header(n: string): unknown } }
       | undefined;
     const e: Ran = { route: c.source, input: new TextDecoder().decode(c.input) };
     try {
@@ -39,7 +39,8 @@ export function accRig(o: Over = {}): ARig {
     } catch {
       // an unbound verb has no path import to call
     }
-    if (imports?.request) {
+    // Without httpVerbs a script holds apiRoot alone (ADR 0025 section 3).
+    if (imports?.request?.method) {
       e.method = String(await imports.request.method());
       try {
         e.type = (await imports.request.header("content-type")) as string | undefined;

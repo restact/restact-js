@@ -11,7 +11,7 @@ The [fixture test](../../wasm-fixtures.test.ts) compares each committed file wit
 fixture's world is `src/<world>.wit`. `wit/deps/` holds `wasi:random@0.2.12` and a stand-in
 `wasi:sockets/tcp@0.2.12` (one function, enough for the runner to see the import name).
 
-The `wit/rest-act.wit` copy also carries `object.set-subject` and `object.set-subject-at` (the `subject-writer` fixture imports them); the other fixtures' bytes do not change with it.
+The `wit/rest-act.wit` copy also carries `object.set-subject` and `object.set-subject-at` (the `subject-writer` fixture imports them) and `request.api-root` (the `api-root` fixture imports it); the other fixtures' bytes do not change with it.
 
 Every component exports `invoke(payload) -> result<payload, invocation-error>` and imports `rest-act:plugin/types`.
 
@@ -67,6 +67,10 @@ Imports `wasi:sockets/tcp`. The runner refuses it before compiling.
 ## http
 
 Imports `request`. VALIDATE accepts it (the envelope lists `request#method`); the core refuses it at deploy unless the write declares `http` (H16), and a mode 0x01 RUN of it is `internal`. Calls `method` and returns it.
+
+## api-root
+
+Imports `request`. Calls `api-root` and returns it. It needs a mode 0x03 RUN.
 
 ## http-handler
 

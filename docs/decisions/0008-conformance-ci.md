@@ -644,7 +644,7 @@ on 2026-12-24 that the nine are expected FAILs, each with its exact cause, until
 [restact/restactd#2542](https://github.com/restact/restactd/pull/2542), which states the kind. The first pass is 127 PASS,
 11 FAIL, 1 WARN and 74 SKIP; `EXPECTED_PASSES` is 127 and `EXPECTED_SKIPS` stays 74. The lines in `pinned-run.txt` are
 the ones the CI run of the change printed. The second and third passes are unchanged. No entry under #761 may outlive the
-pin or reach a release: [`conformancePinGuard.test.ts`](../../packages/hono/test/conformancePinGuard.test.ts), which
+pin or reach a release: `packages/hono/test/conformancePinGuard.test.ts`, which
 `pnpm test` runs, fails while one is listed and `RESTACT_CONFORMANCE_TAG` is not `v0.1.0-rc.1`, the packages are not at
 `0.0.0`, or one of them is not private.
 
@@ -663,6 +663,25 @@ Amendment line, 2026-12-24 (#840): the pin is unchanged at `v0.1.0-rc.1`. The co
 `OPT/DELETE-REFUSE-CASCADE` and `AUTHZ/CASCADE-REFUSE-PARITY` run once
 [#761](https://github.com/restact/restact-js/issues/761) moves the pin; until then
 [`cascadeRefuse.test.ts`](../../packages/core/test/cascadeRefuse.test.ts) covers the rule.
+
+Amendment line, 2026-12-26 (#261, #761): the asset job pins release `v0.1.0-rc.2` (restactd commit
+`9060bd7904ddda0e6a4ae8ef7e69197a5e731b60`), asset `restact-conformance-v0.1.0-rc.2-x86_64-unknown-linux-gnu.tar.gz`,
+sha256 `c82aac06f0109b89254b1001b8dae8da514de8cbb92c06f4e63682ae9a887a9d`, with the runners of the same release. The first
+pass is 193 PASS, 0 FAIL, 1 WARN and 91 SKIP; `EXPECTED_PASSES` is 193 and `EXPECTED_SKIPS` is 91. That binary states the
+kind of an upload, so the twelve checks listed for it pass and `AUTHZ/EXEC-STRICT` tests `exec`. `CORE/META-ENTRY` asks
+whether the server exposes a verb's `/props` (restact/restactd#2313) and `OPT/LEADSLASH-VERB` no longer needs the event
+capability (restact/restactd#2282), so both pass and leave the list, which holds the WARN of `CORE/LIM-02` alone.
+`OPT/DELETE-REFUSE-CASCADE`, `AUTHZ/CASCADE-REFUSE-PARITY`, `OPT/VERB-SCHEMAS-03` and the `OPT/JSG-` checks of the
+JavaScript guest contract are new and pass. The new SKIPs are for features the core does not advertise, for Python, and
+for a verb's `/props`.
+
+The second pass also selects `OPT/PRES-`, `OPT/SECRETS-` and `OPT/FAILDETAIL-TRAP`, gets the mount's path in
+`RESTACT_CONFORMANCE_SECRETS_PATH` and the fixture `http_probe_query.wasm` in `RESTACT_FIX_HTTP_QUERY`, and requires
+`secrets-management`. It is 41 PASS, 0 FAIL, 0 WARN and 11 SKIP. The MCP checks call the six tools, the webhook checks
+write their keys through `seal`, and `OPT/HTTPV-LOCATION` leaves the relative reference to `OPT/HTTPV-LOCATION-RELATIVE`,
+so its list is empty. The third pass also runs `OPT/ACCESSOR-QUERY-01`, which its prefix selects, and
+`OPT/PRES-VIEW-01`, whose verb `get` this core deploys only with accessors on; it is 14 PASS and 0 SKIP. No entry under
+#761 is left, so `conformancePinGuard.test.ts` is removed with it.
 
 ## Amendment, 2026-12-15: composition under Deno and Bun (#614)
 

@@ -14,35 +14,16 @@ export const EXPECTED: Expected[] = [
   // WARN, a SHOULD the core meets a different way: a runaway loop meets the 2 s deadline (504 timeout) before the
   // runner's tick cap (429 cpu-budget) at its default; the pool's maxTicks could make 429 come first.
   { id: "CORE/LIM-02", outcome: "WARN", issue: "#17" },
-  // Where discovery lists data-properties, the check declares a property with a PUT of the verb's /props and does not
-  // ask first whether the server exposes it. The core does not serve /props (#186), so that leg is 404 after the legs
-  // on route, verb, grants and one body for every reader have passed. The legs after it, the re-check of that verb and
-  // the source-languages leg, never run.
-  {
-    id: "CORE/META-ENTRY",
-    outcome: "FAIL",
-    issue: "restact/restactd#2313",
-    detail:
-      'status 404 (wanted 204); body={"type":"about:blank","title":"Not found","status":404,"restact_code":"not-found","restact_verb":":props/props"}',
-  },
-  // The check deploys its verb with event=allow, which the core refuses with 400 because it does not implement
-  // event (restact/restact#295), so the leading-slash cell never runs. The check is not gated on the event capability.
-  {
-    id: "OPT/LEADSLASH-VERB",
-    outcome: "FAIL",
-    issue: "restact/restactd#2282",
-    detail: "parameter event is allow, and this server does not implement",
-  },
 ];
 
 // PASS lines of the pinned run: a pass that becomes a SKIP or disappears shows as fewer, so the count moves with the
 // list.
-export const EXPECTED_PASSES = 128;
+export const EXPECTED_PASSES = 193;
 
 // SKIP lines of the pinned run: a check that starts or stops being skipped (a feature newly advertised, a fixture gone)
 // moves the count. A pin bump (ADR 0008) updates it in the same PR. The strict-binding skips are listed in its
 // 2026-12-05 amendment.
-export const EXPECTED_SKIPS = 70;
+export const EXPECTED_SKIPS = 91;
 
 // The harness runs strict binding (harness.ts), which advertises object-binding and ancestor-creation-guard.
 export const REQUIRED_FEATURES: string[] = [
@@ -83,31 +64,37 @@ export const REQUIRED_FEATURES: string[] = [
 ];
 
 // The second pass (ADR 0008, "The second pass"): the full profile, narrowed to the HTTP Verbs document's `OPT/HTTPV-`
-// checks (the MCP facet's `OPT/HTTPV-MCP-*` share the prefix), its `OPT/PRES-` and `OPT/WEBHOOK-` checks,
-// the secrets mount's `OPT/SECRETS-` and `OBJ/READ-TIER-GET`, against a core with `httpVerbs`, `webhooks` and a secrets
-// mount. A bump of RESTACT_CONFORMANCE_TAG re-checks the list.
+// checks (the MCP facet's `OPT/HTTPV-MCP-*` share the prefix), its `OPT/WEBHOOK-` checks, the Presentation draft's
+// `OPT/PRES-`, the secrets mount's `OPT/SECRETS-`, `OPT/FAILDETAIL-TRAP` and `OBJ/READ-TIER-GET`, against a core with
+// `httpVerbs`, `webhooks` and a secrets mount. A bump of RESTACT_CONFORMANCE_TAG re-checks the list.
 export const HTTPV_ONLY: string[] = [
   "OPT/HTTPV-",
   "OPT/PRES-",
   "OPT/SECRETS-",
   "OPT/WEBHOOK-",
+  // Needs a verb that can trap after it wrote, which the check deploys with http=true.
+  "OPT/FAILDETAIL-TRAP",
   "OBJ/READ-TIER-GET",
 ];
 
+// No expected reds: every check of the second pass passes or skips.
 export const HTTPV_EXPECTED: Expected[] = [];
 
 // PASS lines of the second pass.
-export const HTTPV_PASSES = 18;
+export const HTTPV_PASSES = 41;
 
-// SKIP lines of the second pass: the five OPT/WEBHOOK- checks above; OPT/HTTPV-ABSENT, which only runs against a server
-// without `verb-http-handler`; and OBJ/READ-TIER-GET, which declares its property through a verb's `/props`, which the
-// core does not serve (restact-js#186).
-export const HTTPV_SKIPS = 7;
+// SKIP lines of the second pass: OPT/HTTPV-ABSENT, which only runs against a server without `verb-http-handler`;
+// OPT/HTTPV-API-ROOT and the six OPT/HTTPV-QUERY- checks, for `request-api-root` and `verb-http-query`, which the core does
+// not advertise; OPT/PRES-VIEW-01, which deploys `confpres:get` and so runs in the third pass;
+// OPT/SECRETS-SEAL-REGISTRATION, which needs schedules or verb subscriptions; and OBJ/READ-TIER-GET, which declares its
+// property through a verb's `/props`, which the core does not serve (restact-js#186).
+export const HTTPV_SKIPS = 11;
 
-// The first pass's features and those `httpVerbs` and `webhooks` add, so a core that loses one fails the pass instead of
+// The first pass's features and those `httpVerbs`, `webhooks` and the mount add, so a core that loses one fails the pass instead of
 // skipping.
 export const HTTPV_REQUIRED_FEATURES: string[] = [
   ...REQUIRED_FEATURES,
+  "secrets-management",
   "verb-http-handler",
   "verb-relative-location",
   "webhook-verification",
@@ -123,13 +110,16 @@ export const ACCESSOR_ONLY: string[] = [
   // ADR 0039 with ADR 0038: the write-scope cells that need accessors, and the runs-as cells with accessors on.
   "OPT/WSCOPE-PATCH",
   "OPT/WSCOPE-RUNS-AS-",
+  // Its third verb has the reserved name `get`, which this core deploys only with accessors on.
+  "OPT/PRES-VIEW-01",
 ];
 
 // No expected reds: every check of the third pass passes.
 export const ACCESSOR_EXPECTED: Expected[] = [];
 
-// PASS lines of the third pass: the eight accessor cells, OPT/WSCOPE-PATCH and the three OPT/WSCOPE-RUNS-AS- cells.
-export const ACCESSOR_PASSES = 12;
+// PASS lines of the third pass: the nine accessor cells, OPT/WSCOPE-PATCH, the three OPT/WSCOPE-RUNS-AS- cells and
+// OPT/PRES-VIEW-01.
+export const ACCESSOR_PASSES = 14;
 
 // SKIP lines of the third pass: none, since every cell's feature is advertised.
 export const ACCESSOR_SKIPS = 0;

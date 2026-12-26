@@ -1450,8 +1450,9 @@ and H19 are rules of restactd's
    `request`, `subject`, `subject-kind`, `is-anonymous`, `roles`, `scopes`, `groups` and `claim` on `identity` while
    `identity` is configured, and `set-status`, `set-header` and `set-content-type` on `response`. A `request` or
    `response` entry counts only when its interface is imported. `types` has none. `set-subject` and `set-subject-at`
-   on `object` are implemented while `object-set-subject` is advertised. `get-bytes` and `set-bytes` on `object`,
-   `query` where the token is not advertised, and `invoker` and `actor` on `identity`, are refused at deploy. A component's `interfaces` in discovery and `meta` are its imports less any kind the
+   on `object` are implemented while `object-set-subject` is advertised. `get-bytes`, `set-bytes`, `remove-bytes` and `delete`
+   on `object` and their `-at` forms, `query`, `query-all` and `api-root` on `request`, `query` on `object` where the
+   token is not advertised, and `invoker` and `actor` on `identity`, are refused at deploy. A component's `interfaces` in discovery and `meta` are its imports less any kind the
    host does not grant or its record withholds.
 
 The driver's `compile` returns the entries as `functions`, each `<import>#<function>`; a driver result without it is
@@ -1463,7 +1464,7 @@ with one conditional write through the `VerbStore` (owner, policy and code uncha
 call on a listed pin does not write the record. See
 [ADR 0015](../../docs/decisions/0015-wasm-verbs.md), section 6, and [Upgrading the runner](#upgrading-the-runner) below.
 
-On Cloudflare Workers a wasm deploy needs the paid plan: compiling a 64 KiB component took 167 ms in the calibration's
+On Cloudflare Workers a wasm deploy needs the paid plan: compiling a 64 KiB component took 292 ms in the calibration's
 workerd column, against the free plan's 10 ms of CPU. A KV namespace works as the `ArtifactStore`. See ADR 0015,
 section 8.
 

@@ -171,11 +171,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     for (const id of ["OPT/VERB-SCHEMAS-01", "OPT/VERB-SCHEMAS-02"]) {
       assert.equal(by.get(id)?.outcome, "PASS", id);
     }
-    // The core advertises delete-refuse-cascade, so both of its checks run.
-    for (const id of ["OPT/DELETE-REFUSE-CASCADE", "AUTHZ/CASCADE-REFUSE-PARITY"]) {
-      assert.equal(by.get(id)?.outcome, "PASS", id);
-    }
-    // The guest contract for a JavaScript verb: every check runs and passes.
+    // The guest contract for a JavaScript verb: every check of the core draft runs and passes.
     const guest = p.results.filter((r) => r.id.startsWith("OPT/JSG-"));
     assert.ok(guest.length > 0);
     assert.deepEqual(
@@ -416,6 +412,14 @@ describe("the second pass: HTTP Verbs, MCP, webhook and secrets checks (ADR 0008
       "OPT/PRES-KIND-01",
       "OPT/FAILDETAIL-TRAP",
       "OPT/SECRETS-SEAL",
+      // The core advertises delete-refuse-cascade, so both of its checks run.
+      "OPT/DELETE-REFUSE-CASCADE",
+      "AUTHZ/CASCADE-REFUSE-PARITY",
+      ...["ASYNC", "PLAIN", "JOBS", "HTTP"].map((c) => `OPT/JSG-${c}-HANDLE`),
+      "OPT/JSG-HTTP-INVOKE",
+      ...["ABSENT", "APPLY", "NOT-FUNCTION", "REFUSED", "SYMBOL-KEY"].map(
+        (c) => `OPT/JSG-HANDLE-${c}`,
+      ),
       ...["GITHUB", "STRIPE", "SLACK", "STANDARD", "METHOD", "IN-FLIGHT"].map(
         (c) => `OPT/WEBHOOK-${c}`,
       ),
@@ -447,6 +451,13 @@ describe("the second pass: HTTP Verbs, MCP, webhook and secrets checks (ADR 0008
       "OPT/SECRETS-",
       "OPT/WEBHOOK-",
       "OPT/FAILDETAIL-TRAP",
+      "OPT/JSG-ASYNC-HANDLE",
+      "OPT/JSG-HANDLE-",
+      "OPT/JSG-HTTP-",
+      "OPT/JSG-JOBS-HANDLE",
+      "OPT/JSG-PLAIN-HANDLE",
+      "OPT/DELETE-REFUSE-CASCADE",
+      "AUTHZ/CASCADE-REFUSE-PARITY",
       "OBJ/READ-TIER-GET",
     ]);
   });
@@ -466,7 +477,10 @@ describe("the second pass: HTTP Verbs, MCP, webhook and secrets checks (ADR 0008
       const failed = pinnedHttp.replace(at, () => `  FAIL ${id} x §Y — status 500 [1 ms]`);
       assert.match(judgeHttp(failed).join("\n"), new RegExp(`${id} is FAIL and not on the`));
       const skipped = pinnedHttp.replace(at, () => `  SKIP ${id} x §Y (why) [1 ms]`);
-      assert.match(judgeHttp(skipped).join("\n"), /40 checks passed, expected 41/);
+      assert.match(
+        judgeHttp(skipped).join("\n"),
+        new RegExp(`${HTTPV_PASSES - 1} checks passed, expected ${HTTPV_PASSES}`),
+      );
     });
   }
 

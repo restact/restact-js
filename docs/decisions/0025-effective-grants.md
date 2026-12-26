@@ -363,7 +363,7 @@ At upload, on `POST /act/modules` and `PUT …:verb/code` alike, before any stor
 - At the start of step 4.3, once the list and every entry pass their shape checks, on a host whose object is `read`:
   when any entry names a function of `object` outside `path`, `get` and `get-at`, `403` `disallowed-import` naming each
   (O l.841-844). The detail is "the server offers only the read tier of rest-act:plugin/object; the component also
-  imports 'set', 'shape-at'", with each of the fourteen WIT names outside the tier at most once and in WIT order, so
+  imports 'set', 'shape-at'", with each of the eighteen WIT names outside the tier at most once and in WIT order, so
   the uploader does not choose its length. A function name the WIT does not define falls to H15's own refusal, as on
   main. H15's loop runs next. A component whose object functions are all in the tier is not refused for them.
 

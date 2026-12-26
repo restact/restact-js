@@ -86,7 +86,7 @@ Expected reds:
 
 - The checks that upload a wasm fixture themselves, until #27.
 - `CORE/LIM-01`, which wants `507` while the JavaScript runner reports heap exhaustion as `script-error`
-  (restactd#1239). The runner pin (nightly-20261215, ADR 0002) answers `memory-limit`, and it passes.
+  (restactd#1239). The runner pin (ADR 0002) answers `memory-limit`, and it passes.
 - `CORE/LIM-04`, which wants `408` for a verb's timeout, and `OPT/COMP-04`, which wants `429` or `408`, while
   the draft (§limits) and restact-js answer `504`, until restactd#1149 is in the pinned release.
 
@@ -122,7 +122,6 @@ skipped, and once #27 lands the runner's own fixtures run.
 
 Revisit when:
 
-- restactd#485 ships: move the pin from the nightly to the release asset.
 - #27 lands: the run uses the runner's own setup and the wasm fixtures, and whether the ports stay as a second
   run over the JavaScript runner is decided then.
 - restactd#1239 is fixed and re-pinned (#17, done 2026-11-25): `CORE/LIM-01` left the list.
@@ -671,11 +670,13 @@ pass is 193 PASS, 0 FAIL, 1 WARN and 91 SKIP; `EXPECTED_PASSES` is 193 and `EXPE
 kind of an upload, so the twelve checks listed for it pass and `AUTHZ/EXEC-STRICT` tests `exec`. `CORE/META-ENTRY` asks
 whether the server exposes a verb's `/props` (restact/restactd#2313) and `OPT/LEADSLASH-VERB` no longer needs the event
 capability (restact/restactd#2282), so both pass and leave the list, which holds the WARN of `CORE/LIM-02` alone.
-`OPT/DELETE-REFUSE-CASCADE`, `AUTHZ/CASCADE-REFUSE-PARITY`, `OPT/VERB-SCHEMAS-03` and the `OPT/JSG-` checks of the
-JavaScript guest contract are new and pass. The new SKIPs are for features the core does not advertise, for Python, and
-for a verb's `/props`.
+The 27 `OPT/JSG-` checks of the JavaScript guest contract that the core draft holds are new and pass. The new SKIPs are
+for features the core does not advertise and for Python, and `CORE/CORS-01` skips because the run names no allowed origin
+(`RESTACT_CONFORMANCE_CORS_ORIGIN`).
 
-The second pass also selects `OPT/PRES-`, `OPT/SECRETS-` and `OPT/FAILDETAIL-TRAP`, gets the mount's path in
+The second pass also selects `OPT/PRES-`, `OPT/SECRETS-`, `OPT/FAILDETAIL-TRAP`, the ten `OPT/JSG-` checks of the HTTP
+Verbs draft, and `OPT/DELETE-REFUSE-CASCADE` and `AUTHZ/CASCADE-REFUSE-PARITY`, which the Objects draft holds and
+`--profile core` leaves out. It gets the mount's path in
 `RESTACT_CONFORMANCE_SECRETS_PATH` and the fixture `http_probe_query.wasm` in `RESTACT_FIX_HTTP_QUERY`, and requires
 `secrets-management`. It is 41 PASS, 0 FAIL, 0 WARN and 11 SKIP. The MCP checks call the six tools, the webhook checks
 write their keys through `seal`, and `OPT/HTTPV-LOCATION` leaves the relative reference to `OPT/HTTPV-LOCATION-RELATIVE`,

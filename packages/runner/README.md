@@ -322,11 +322,11 @@ when `minted` is `true`.
 
 `imports` is keyed by WIT interface: `compose`, `event`, `llm`, `identity`, `object`, `request`, `response`. Each maps
 the interface's function names (`identity.subject`, `object.get`, `event.publish`) to your functions (`request`:
-`method`, `header`; `response`: `setStatus`, `setHeader`, `setContentType`). To refuse, throw a plain `{ code, message
-}` object. Where the WIT function returns a result (`compose.invoke`, `event.publish`, `llm.complete`, `object.set`,
-`setAt`, `setAtIf`, `remove`, `removeAt`, `request.header`, `response.set*`) the verb receives it as an `err` it can
-catch; for the others (`request.method`, `identity.*`, `object.get` and the other `object` reads) it ends the
-invocation. Any other throw is `host-error` and ends the invocation, as do a deadline and a stack overflow: the verb's
+`method`, `header`, `query`, `queryAll`, `apiRoot`; `response`: `setStatus`, `setHeader`, `setContentType`). To refuse,
+throw a plain `{ code, message }` object. Where the WIT function returns a result (`compose.invoke`, `event.publish`,
+`llm.complete`, every `object` write, `request.header`, `query` and `queryAll`, `response.set*`) the verb receives it
+as an `err` it can catch; for the others (`request.method`, `request.apiRoot`, `identity.*`, `object.get` and the other
+`object` reads) it ends the invocation. Any other throw is `host-error` and ends the invocation, as do a deadline and a stack overflow: the verb's
 `catch` does not run. Functions you do not supply are refused with `unsupported-feature`, catchable on the same terms.
 On every driver, each interface object and each of its functions must be own data properties: an inherited function (a
 class's prototype method) or a getter is refused with `unsupported-feature`, like one you did not supply. Each

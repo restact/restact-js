@@ -4,7 +4,8 @@
 // the WIT arguments (property-values as {tag:'text'|'json', val}); the result reaches the guest.
 // Unsupplied functions:
 //  - with a result type in the WIT (compose.invoke, event.publish, llm.complete, object.set, setAt,
-//    setAtIf, remove, removeAt, delete, deleteAt, removeBytes, removeBytesAt, request.query, queryAll): the guest gets err(unsupported-feature), which it can catch;
+//    setAtIf, remove, removeAt, delete, deleteAt, removeBytes, removeBytesAt, request.query, queryAll): the guest gets
+//    err(unsupported-feature), which it can catch;
 //  - without one (host.log aside, identity.*, request.apiRoot, object.path/get/getAt/getBytes/getBytesAt/query/shape/
 //    shapeAt): nothing can carry an err, so the invocation aborts with unsupported-feature
 //    (minted) even if the verb tries to catch it, and the next invocation is unaffected.

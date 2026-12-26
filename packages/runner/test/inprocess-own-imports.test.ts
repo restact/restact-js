@@ -149,22 +149,49 @@ for (const { label, skip, opts, call } of modes) {
     () =>
       withRunner(async (r) => {
         let ran = 0;
+        let polluted = false;
         const identity = {
+          // The verb calls this first: invokeSync instantiates during the call, and jco's glue cannot do that with
+          // `value` on Object.prototype.
+          isAnonymous() {
+            Object.defineProperty(Object.prototype, "value", {
+              configurable: true,
+              writable: true,
+              value: () => "polluted",
+            });
+            polluted = true;
+            return false;
+          },
           get subject() {
             ran++;
             return () => "alice";
           },
         };
-        unsupported(
-          await pollutedAsync(
-            "value",
-            () => "polluted",
-            async () => await call(r, SUBJECT, { identity }),
-          ),
-        );
+        const src = verb("caller.isAnonymous(); return String(caller.subject())");
+        try {
+          unsupported(await call(r, src, { identity }));
+        } finally {
+          delete (Object.prototype as unknown as Record<string, unknown>).value;
+        }
+        assert.equal(polluted, true);
         assert.equal(ran, 0, "the getter ran");
       }),
   );
+
+  if (label === "invokeSync")
+    test("own imports, invokeSync: with value on Object.prototype before the call nothing runs, and the next call does", () =>
+      withRunner(async (r) => {
+        let ran = 0;
+        const identity = { subject: () => String(ran++) };
+        const out = await pollutedAsync(
+          "value",
+          () => "polluted",
+          async () => await call(r, SUBJECT, { identity }),
+        );
+        assert.equal(err(out).code, "unavailable");
+        assert.equal(ran, 0);
+        assert.equal(okV(await call(r, SUBJECT, { identity })), "0");
+      }));
 
   test(`own imports, ${label}: a refused function with a result type is catchable`, { skip }, () =>
     withRunner(async (r) => {

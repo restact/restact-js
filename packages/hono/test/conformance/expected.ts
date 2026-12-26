@@ -64,8 +64,8 @@ export const REQUIRED_FEATURES: string[] = [
 ];
 
 // The second pass (ADR 0008, "The second pass"): the full profile, narrowed to the HTTP Verbs document's `OPT/HTTPV-`
-// checks (the MCP facet's `OPT/HTTPV-MCP-*` share the prefix), its `OPT/WEBHOOK-` checks, the Presentation draft's
-// `OPT/PRES-`, the secrets mount's `OPT/SECRETS-`, `OPT/FAILDETAIL-TRAP` and `OBJ/READ-TIER-GET`, against a core with
+// checks (the MCP facet's `OPT/HTTPV-MCP-*` share the prefix), its `OPT/WEBHOOK-` and guest-contract checks, the
+// Presentation draft's `OPT/PRES-`, the secrets mount's `OPT/SECRETS-` and the lines below, against a core with
 // `httpVerbs`, `webhooks` and a secrets mount. A bump of RESTACT_CONFORMANCE_TAG re-checks the list.
 export const HTTPV_ONLY: string[] = [
   "OPT/HTTPV-",
@@ -74,6 +74,15 @@ export const HTTPV_ONLY: string[] = [
   "OPT/WEBHOOK-",
   // Needs a verb that can trap after it wrote, which the check deploys with http=true.
   "OPT/FAILDETAIL-TRAP",
+  // The guest-contract checks of the HTTP Verbs draft; the first pass runs those of the core draft.
+  "OPT/JSG-ASYNC-HANDLE",
+  "OPT/JSG-HANDLE-",
+  "OPT/JSG-HTTP-",
+  "OPT/JSG-JOBS-HANDLE",
+  "OPT/JSG-PLAIN-HANDLE",
+  // Checks of the Objects draft, which `--profile core` leaves out.
+  "OPT/DELETE-REFUSE-CASCADE",
+  "AUTHZ/CASCADE-REFUSE-PARITY",
   "OBJ/READ-TIER-GET",
 ];
 
@@ -90,8 +99,7 @@ export const HTTPV_PASSES = 41;
 // property through a verb's `/props`, which the core does not serve (restact-js#186).
 export const HTTPV_SKIPS = 11;
 
-// The first pass's features and those `httpVerbs`, `webhooks` and the mount add, so a core that loses one fails the pass instead of
-// skipping.
+// With those `httpVerbs`, `webhooks` and the mount add, so a core that loses one fails the pass and does not skip.
 export const HTTPV_REQUIRED_FEATURES: string[] = [
   ...REQUIRED_FEATURES,
   "secrets-management",

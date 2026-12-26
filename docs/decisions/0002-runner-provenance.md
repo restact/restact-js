@@ -113,15 +113,13 @@ watched by hand; Dependabot gives no notice of them.
 
 ## Consequences
 
-- Anyone can hash the committed runner against the comment on #2 (the `evidence` link). That comment can be edited,
-  though GitHub keeps its edit history; a release asset after restactd#485 is the stronger record.
+- Anyone can hash the committed runner against the asset of the release the `evidence` link names.
 - A runner bug cannot be hotfixed here. It waits on restactd and a re-pin.
 - On workerd the load check is by name only, and the deployer's bundle is trusted as the rest of their code is.
 - Every jco bump costs its own PR and a manual `gen/` diff.
 
 Revisit when:
 
-- restactd#485 ships: re-pin to the release asset and point the evidence at it.
 - restactd#899 lands: re-pin, and ADR 0003's CPU bound changes.
 - The first package is published: npm provenance joins this chain in the release record ADR 0001 names.
 

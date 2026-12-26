@@ -79,8 +79,8 @@ returns a result included. Before, such an import handed the verb an `err` it co
 recorded the failure. An embedder throw that is not a `{code, message}` refusal, a deadline and a stack overflow end
 the call through the runner's `HostAbort`, and the recorded failure decides the outcome. A `{code, message}` refusal
 and `unsupported-feature` reach the verb as a catchable `err` only where the WIT function returns a result
-(`compose.invoke`, `event.publish`, `llm.complete`, `object.set`, `setAt`, `setAtIf`, `remove`, `removeAt`,
-`request.header`, `response.set*`); for the others (`request.method`, `identity.*`, `object.get` and the other
+(`compose.invoke`, `event.publish`, `llm.complete`, every `object` write, `request.header`, `query` and `queryAll`,
+`response.set*`); for the others (`request.method`, `request.apiRoot`, `identity.*`, `object.get` and the other
 `object` reads) they end the invocation.
 
 A trailing partial stderr line is emitted when `createRunner` calls `end()` on the WASI stubs after the invocation,

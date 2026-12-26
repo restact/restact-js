@@ -561,6 +561,10 @@ describe("component deploy: H15, methods restact-js does not implement", () => {
     "get-bytes-at",
     "set-bytes",
     "set-bytes-at",
+    "remove-bytes",
+    "remove-bytes-at",
+    "delete",
+    "delete-at",
     "set-subject",
     "set-subject-at",
   ]) {
@@ -568,6 +572,24 @@ describe("component deploy: H15, methods restact-js does not implement", () => {
       const { res, r } = await deployWith([...FUNCTIONS, `${OBJ}#${fn}`]);
       const b = await assertProblem(res, 403, "disallowed-import");
       assert.equal(b.detail, `module imports forbidden method '${OBJ}#${fn}'`);
+      await refusedAfterOneCompile(r);
+    });
+  }
+
+  const REQUEST = "rest-act:plugin/request@0.1.0";
+  for (const fn of ["query", "query-all", "api-root"]) {
+    it(`refuses ${REQUEST}#${fn} 403 naming the entry, with http=true`, async () => {
+      const r = wasmRig({
+        wasm: fakeWasm(() =>
+          envelope({
+            imports: [...IMPORTS, REQUEST],
+            functions: [`${REQUEST}#method`, `${REQUEST}#${fn}`],
+          }),
+        ),
+      });
+      const res = await deployWasm(r, ROUTE, { query: "http=true" });
+      const b = await assertProblem(res, 403, "disallowed-import");
+      assert.equal(b.detail, `module imports forbidden method '${REQUEST}#${fn}'`);
       await refusedAfterOneCompile(r);
     });
   }
@@ -776,7 +798,7 @@ describe("component deploy: the host's grants at upload (ADR 0025 section 6)", (
       await refusedAfterOneCompile(r);
     });
 
-    // The fourteen functions of the interface outside the tier, in the WIT's order (Objects draft l.718-752), written out
+    // The eighteen functions of the interface outside the tier, in the WIT's order (Objects draft l.718-752), written out
     // here and not read from the code under test.
     const OUTSIDE_TIER = [
       "set",
@@ -786,16 +808,20 @@ describe("component deploy: the host's grants at upload (ADR 0025 section 6)", (
       "set-subject-at",
       "remove",
       "remove-at",
+      "delete",
+      "delete-at",
       "shape",
       "shape-at",
       "get-bytes",
       "get-bytes-at",
       "set-bytes",
       "set-bytes-at",
+      "remove-bytes",
+      "remove-bytes-at",
       "query",
     ];
 
-    it("names all fourteen functions outside the tier, once each and in WIT order, when the list gave them in reverse", async () => {
+    it("names all eighteen functions outside the tier, once each and in WIT order, when the list gave them in reverse", async () => {
       const r = mk(objFns("path", "get", "get-at", ...[...OUTSIDE_TIER].reverse()));
       const b = await assertProblem(await deployWasm(r, ROUTE), 403, "disallowed-import");
       assert.equal(b.detail, `${TIER} ${OUTSIDE_TIER.map((n) => `'${n}'`).join(", ")}`);

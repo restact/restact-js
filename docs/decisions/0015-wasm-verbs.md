@@ -50,7 +50,7 @@ accepted 2026-11-11 and amended 2026-11-13; the host contract is restactd `docs/
   `request` and `response`, and in place of `compose` its own `restactd:wasm-runner/fuel@0.1.0`. A verb's `compose.invoke` reaches the host as
   `fuel.compose(verb, input, lent)`, which answers the reply and the fuel the frame resumes with, and a RUN that built
   its store ends with `fuel.settle(left)`. A host binds every one of these imports to instantiate the build.
-- `wasm-runner.json` (Wasmtime 50.0.2, the engine config, frame versions, the worlds, limits, the VALIDATE trap
+- `wasm-runner.json` (Wasmtime 51.0.2, the engine config, frame versions, the worlds, limits, the VALIDATE trap
   mapping) and `SHA256SUMS`, which lists the other three files by bare name in C byte order.
 
 Pulley is a Wasmtime Tier 2 feature, which gets no security advisories. ADR-0162 accepts it on the condition that the

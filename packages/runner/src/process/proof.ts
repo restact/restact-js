@@ -481,17 +481,21 @@ export function judgeState(
 
 // The host's own reads of the extra descriptor and the environment. A read that is denied refuses: a launcher that
 // makes the child non-dumpable would otherwise leave the report as the only word.
-export function judgeHostState(h: {
-  pid: number;
-  extraFd: "open" | "closed" | "gone" | { denied: string };
-  environ: string | { denied: string };
-}): Refusal | undefined {
+export function judgeHostState(
+  h: {
+    pid: number;
+    extraFd: "open" | "closed" | "gone" | { denied: string };
+    environ: string | { denied: string };
+  },
+  launcher?: "operator",
+): Refusal | undefined {
   const unreadable = (file: string, errno: string): Refusal => ({
     code: "host-file-unreadable",
     values: {
       path: "/proc/" + String(h.pid) + "/" + file,
       reason: errno === "EACCES" || errno === "EPERM" ? "permission" : "io-error",
       errno,
+      ...(launcher === undefined ? {} : { launcher }),
     },
   });
   if (h.extraFd === "gone") {
@@ -523,11 +527,18 @@ export type HostState = Readonly<{
 // never the report's own.
 export function judgeCanaryState(
   report: Report & { k: "state" },
-  ctx: { fds: readonly number[]; dataLimit: number | "unlimited"; taskLimit?: number },
+  ctx: {
+    fds: readonly number[];
+    dataLimit: number | "unlimited";
+    taskLimit?: number;
+    launcher?: "operator";
+  },
   host: HostState,
 ): Refusal | undefined {
   if (host.extraFd === "gone") return judgeHostState(host);
-  return judgeState(report, { ...ctx, hostLimits: host.limits }) ?? judgeHostState(host);
+  // Own member only: an inherited name never picks the Fix.
+  const launcher = Object.hasOwn(ctx, "launcher") ? ctx.launcher : undefined;
+  return judgeState(report, { ...ctx, hostLimits: host.limits }) ?? judgeHostState(host, launcher);
 }
 
 // Descriptor 4 of a preset's canary is the status stream, which nothing in the sandbox may hold. The host shows it

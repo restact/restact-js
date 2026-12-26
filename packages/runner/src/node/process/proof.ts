@@ -3,8 +3,8 @@
 // its init first and the group after 1 s, with step 5 killing one idle canary's outer alone; under an operator's
 // launcher with an `end` by that command, with no group kill before it. The decisions are the pure functions of
 // src/process/proof.ts. A canary's report is a hostile child's word: the host reads its own /proc for the
-// pid it found by identity and compares. Every canary this module starts is ended in the finally of prove, on every
-// path.
+// pid it found by identity and compares. prove's clean-up ends every canary this module starts, whether the steps
+// passed or threw.
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
@@ -1037,7 +1037,10 @@ export async function prove(i: ProofInput): Promise<ContainmentProof> {
   const added = await reapAll(lives, io);
   if (failed) {
     if (failure instanceof ProcessPoolRefusedError && added.length > 0) {
-      throw refuse([...failure.refusals, ...added]);
+      // A canary's end that failed the same way in a step and in the clean-up is told once.
+      const first = failure.refusals;
+      const more = added.filter((a) => !first.some((f) => sameRefusal(f, a)));
+      if (more.length > 0) throw refuse([...first, ...more]);
     }
     throw failure;
   }
@@ -1245,8 +1248,10 @@ async function endByCommand(
   })();
   const [a, wasKilled] = await Promise.all([first, killed]);
   if (exitedZero(a) && !wasKilled) return undefined;
+  // An end that began while the spawned process still ran says nothing of what that process leaves.
+  const exitedBefore = sp.reaped();
   const b = await run();
-  if (exitedZero(b)) return undefined;
+  if (exitedBefore && exitedZero(b)) return undefined;
   return endNeverCounted(l, rawOf(b));
 }
 
@@ -1255,6 +1260,19 @@ const endNeverCounted = (l: Reapable, raw: { raw?: string }): Refusal => ({
   values: { pid: l.found?.pid ?? l.c.spawned.pid, waitMs: END_WAIT_MS, check: "end" },
   ...raw,
 });
+
+// Equal code, Raw line and values: the pid among the values keeps two canaries apart.
+function sameRefusal(a: Refusal, b: Refusal): boolean {
+  const x: Record<string, unknown> = a.values;
+  const y: Record<string, unknown> = b.values;
+  const keys = Object.keys(x);
+  return (
+    a.code === b.code &&
+    a.raw === b.raw &&
+    keys.length === Object.keys(y).length &&
+    keys.every((k) => Object.hasOwn(y, k) && x[k] === y[k])
+  );
+}
 
 // A canary that said hello but was never identified is looked for by its spawned argv, which carries its random id.
 function killStrays(lives: readonly Reapable[]): void {
@@ -1585,6 +1603,7 @@ async function steps(
       fds: [EXTRA_FD],
       dataLimit: l.plan.dataBytes,
       ...(i.taskLimit === undefined ? {} : { taskLimit: i.taskLimit }),
+      ...(i.launcher.preset?.k === "operator" ? { launcher: "operator" as const } : {}),
     };
     if (uid !== undefined) {
       if (l.slot === undefined) {

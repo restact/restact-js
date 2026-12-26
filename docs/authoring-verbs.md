@@ -69,10 +69,11 @@ pattern with a client that retries writes.
 ## Deploying the source
 
 Send the file as the request body. Use `Content-Type: text/javascript` or
-`application/javascript`. You can omit the charset or specify UTF-8. A missing type or
-a different charset gives `415`. If you include `lang`, it must also name a JavaScript
-type or the server returns `400`. To target both restact-js and restactd, send both
-`Content-Type` and `lang` on `POST /act/modules`.
+`application/javascript`. You can omit the charset or specify UTF-8. A different charset
+gives `415`. On `POST /act/modules` you can name the type in `lang` instead and send no
+`Content-Type`, which also works on restactd. curl adds a type of its own to a body, so pass
+`-H 'Content-Type:'` to send none. If you send both, an unsupported `Content-Type` gives
+`415` and one that does not agree with `lang` gives `400`. With neither you get `415`.
 
 Say what the verb is with `kind=function` or `kind=action`, each time you upload. There’s no
 default, so an upload without `kind` gets `400`. An upload replaces a verb of yours that has the
@@ -565,8 +566,8 @@ The runner README lists built-ins that can run past their tick charge.
 restact-js uses [restactd’s JavaScript runner](../packages/runner/README.md#provenance).
 When moving a script between hosts, check what each host makes available.
 
-- **Language.** restact-js takes the language from `Content-Type`; restactd takes it from `lang` on
-  `POST /act/modules`.
+- **Language.** On `POST /act/modules` without `lang`, restact-js takes the language from `Content-Type`; restactd takes
+  the body as a WebAssembly component.
 - **Imports restact-js does not supply.** `publish`, `llm.complete`, `obj.delete` and the others
   under [Not supplied](#not-supplied). restact-js stores no binary values, so `obj.getBytes` and `obj.getBytesAt` answer `undefined`.
 - **`runs_as=owner`** is off by default: without `createCore({ runsAsOwner: true })` every verb runs as its caller and the

@@ -294,12 +294,6 @@ function floorCause(v: { check: Scalar; got: Scalar; host: Scalar }): string {
       return "it could open /proc/sys/kernel/core_pattern to append, and the host cannot";
     case "dev-null-owner":
       return "it owns /dev/null as uid " + val(v, "got") + ", and the host does not";
-    case "host-read":
-      return (
-        "the kernel refuses the host's read of its /proc entry (" +
-        val(v, "got") +
-        "), which it allows a host with at least the child's privileges"
-      );
     default:
       // No check of the host's lands here. The text shows the values and does not throw over a name.
       return (
@@ -959,9 +953,17 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
     optOut: "general",
   },
   "launcher-floor": {
-    cause: (v) => "the launcher gives the child more than the host has: " + floorCause(v),
-    fix: () =>
-      "start the child as the host's own uid with no added capability: give `systemd-run` a `--uid` or run it as `systemd-run --user`, or use a rootless container, and start it from inside the host's own container",
+    // The kernel refuses that read for a child with less than the host too, so it is not told as the launcher giving more.
+    cause: (v) =>
+      scalar(v, "check") === "host-read"
+        ? "the kernel refuses the host's read of the child's /proc entry (" +
+          val(v, "got") +
+          "), so nothing shows that the child has no more than the host: the child has another uid or gid, is not dumpable, or runs in a user namespace outside the host's"
+        : "the launcher gives the child more than the host has: " + floorCause(v),
+    fix: (v) =>
+      scalar(v, "check") === "host-read"
+        ? "start the child as the host's own uid and gid, from inside the host's own container if it runs in one; for children under another uid use the uid preset"
+        : "start the child as the host's own uid with no added capability: give `systemd-run` a `--uid` or run it as `systemd-run --user`, or use a rootless container",
     optOut: "privilege",
   },
   "shell-unfinished": {

@@ -258,6 +258,7 @@ export type FloorChildIo = Readonly<{
   readFloorHost(): FloorHost | Refusal;
 }>;
 
+// The floor's reads of the host and of a child. The proof's own reads take these members by name.
 export const REAL_FLOOR_CHILD_IO: FloorChildIo = {
   status: (pid) => parseStatus(readFileSync("/proc/" + String(pid) + "/status", "utf8")),
   uidMap: (pid) => parseIdMap(readBounded("/proc/" + String(pid) + "/uid_map")),
@@ -301,6 +302,16 @@ export function judgeFloorChild(
   } catch (e) {
     link = { e };
   }
+  // A process that has exited keeps its start time until it is reaped, so the state is read too. A stat that is gone is
+  // left to the start time's read. Not read through startTime: the proof's scans count an unreaped process as there.
+  let exited = false;
+  try {
+    const state = parseStat(readFileSync(base + "stat", "utf8"))?.state;
+    exited = state === undefined || /^[ZXx]$/.test(state);
+  } catch (e) {
+    const errno = errnoOf(e);
+    exited = errno !== "ENOENT" && errno !== "ESRCH";
+  }
   // The reads hold for the process that was found only while its start time is unchanged, so that is read last.
   let startTime: bigint | undefined;
   try {
@@ -308,7 +319,7 @@ export function judgeFloorChild(
   } catch {
     // Not shown to be the same process.
   }
-  if (startTime !== f.startTime) return lost;
+  if (exited || startTime !== f.startTime) return lost;
   const host = r.readFloorHost();
   if (Object.hasOwn(host, "code")) return host as Refusal;
   const refusal = judgeFloor(privilegesOf(status, uidMap), (host as FloorHost).own);

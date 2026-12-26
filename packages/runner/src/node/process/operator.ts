@@ -1,9 +1,18 @@
-// One run of an operator's `end` command (ADR 0024 section 8), with no shell of the host's. It always settles: a command
-// that cannot be killed is left, and counted by its process group until the group is empty.
+// The host's work for an operator's launcher: one run of its `end` command, and the host's reading of itself for the
+// privilege floor.
+//
+// An `end` (ADR 0024 section 8) runs with no shell of the host's. It always settles: a command that cannot be killed is
+// left, and counted by its process group until the group is empty.
 import { spawn } from "node:child_process";
+import { closeSync, constants, openSync, statSync } from "node:fs";
 import type { Socket } from "node:net";
+import { type Privileges, privilegesOf } from "../../process/floor.ts";
 import type { OperatorLauncher } from "../../process/options.ts";
+import { parseIdMap, parseStatus } from "../../process/procfs.ts";
 import { END_POLL_MS } from "../../process/proof.ts";
+import type { Refusal } from "../../process/refusals.ts";
+import type { FloorSkip } from "../../process/shell.ts";
+import { readBounded } from "./readings.ts";
 
 export type EndRun =
   | {
@@ -161,4 +170,70 @@ export function runEnd(
     signal.addEventListener("abort", onAbort, { once: true });
     if (signal.aborted) onAbort();
   });
+}
+
+// ---- the host's own reading for the privilege floor (ADR 0024 section 4) -------------------------------------------
+
+// skips: the shell's floor attempts that also work for the host, so a child that makes them gained nothing.
+export type FloorHost = Readonly<{ own: Privileges; skips: readonly FloorSkip[] }>;
+
+export type FloorIo = Readonly<{
+  read(path: string): string;
+  openAppend(path: string): void; // opens to append and closes; throws when it cannot
+  ownerOf(path: string): number;
+}>;
+
+const REAL_FLOOR_IO: FloorIo = {
+  read: (path) => readBounded(path),
+  // No O_CREAT, and nothing is ever written.
+  openAppend: (path) => closeSync(openSync(path, constants.O_WRONLY | constants.O_APPEND)),
+  ownerOf: (path) => statSync(path).uid,
+};
+
+// Read again for each child: a host may give up its uid after the pool has started. A skip that cannot be shown is not
+// taken.
+export function readFloorHost(io?: Partial<FloorIo>): FloorHost | Refusal {
+  const r: FloorIo = Object.assign(Object.create(null) as FloorIo, REAL_FLOOR_IO, io);
+  const statusPath = "/proc/self/status";
+  const mapPath = "/proc/self/uid_map";
+  let path = statusPath;
+  let statusText: string;
+  let mapText: string;
+  try {
+    statusText = r.read(path);
+    path = mapPath;
+    mapText = r.read(path);
+  } catch (e) {
+    const errno = errnoOf(e);
+    return {
+      code: "host-file-unreadable",
+      values: {
+        path,
+        reason: errno === "EACCES" || errno === "EPERM" ? "permission" : "io-error",
+        errno,
+      },
+    };
+  }
+  const status = parseStatus(statusText);
+  if (status === undefined) {
+    return { code: "host-file-unreadable", values: { path: statusPath, reason: "malformed" } };
+  }
+  const own = privilegesOf(status, parseIdMap(mapText));
+  const skips: FloorSkip[] = [];
+  try {
+    r.openAppend("/proc/sys/kernel/core_pattern");
+    skips.push("core-pattern");
+  } catch {
+    // The host cannot, so the child has to fail too.
+  }
+  try {
+    const owner = r.ownerOf("/dev/null");
+    const overflow = /^(0|[1-9][0-9]*)\n?$/.exec(r.read("/proc/sys/kernel/overflowuid"))?.[1];
+    if (overflow !== undefined && owner === own.uids[1] && owner !== Number(overflow)) {
+      skips.push("dev-null-owner");
+    }
+  } catch {
+    // Not shown to own it, so the child is tested.
+  }
+  return Object.assign(Object.create(null) as FloorHost, { own, skips });
 }

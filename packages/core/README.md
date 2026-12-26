@@ -55,7 +55,7 @@ The runner also applies its own [limits](../runner/README.md#limits-and-memory).
 | Strict binding                            | `object-binding`, plus `ancestor-creation-guard` with authentication                                                                                                                |
 | `identity` enabled                        | `caller-identity`, `identity-subject-kind`, `caller-groups`, plus `identity-real` with real identity disclosure and `object-set-subject` with full object access                    |
 | `accessors` enabled                       | `active-properties`, `set-list-accessors`, `bare-path-accessor-dispatch`                                                                                                            |
-| `httpVerbs`, `webhooks` or `mcp`          | In turn `verb-http-handler` with `verb-relative-location`, `webhook-verification` or `mcp-facet`                                                                                    |
+| `httpVerbs`, `webhooks` or `mcp`          | In turn `verb-http-handler` with `verb-relative-location` and `verb-http-query`, `webhook-verification` or `mcp-facet`                                                              |
 | `secrets`, `idempotency` or `runsAsOwner` | Respectively `secrets-management`, `idempotency-key` or `runs-as-owner`                                                                                                             |
 
 See [grant ceiling](#grant-ceiling) for how the runner, stores and host options determine
@@ -1157,6 +1157,7 @@ Use each parameter at most once. An unknown or repeated parameter gets `400`. Ch
 | `calls`                                                 | Routes the verb may call. Requires [composition](#composition).                    |
 | `runs_as`                                               | `caller` or `owner`. Requires [`runsAsOwner`](#runs-as-owner).                     |
 | `http`, `request_headers`, `http_produces`, `redirects` | Require [HTTP verbs](#http-verbs).                                                 |
+| `request_query`                                         | Require [HTTP verbs](#http-verbs).                                                 |
 | `verify`, `verify_secret`                               | Require [webhook verification](#webhook-verification).                             |
 
 A script verb deployed without `produces` declares `application/json`. It is stored as a declaration, so the deploy
@@ -1910,7 +1911,7 @@ curl -H 'X-GitHub-Event: push' "$BASE/act/a:event"   # 200, body "push"
 `handle` returns the answer as `{ status?, headers?, body? }`. An action that returns
 `{ status: 201, headers: { Location: "/pets/1" }, body: "made" }` answers `201` with that `Location`.
 
-Without the option the core advertises neither `verb-http-handler` nor `service.httpVerbs`, the four deploy parameters
+Without the option the core advertises neither `verb-http-handler` nor `service.httpVerbs`, the deploy parameters
 below are `400` unrecognized parameters, and a stored HTTP verb is `501` on invocation and left out of discovery. So is
 a stored one whose `httpVerb` has a `verify` member, which needs `webhook-verification`; a core without `webhooks` never advertises it, and
 a redeploy or code replacement of such a record is `501` too (while `webhooks` is unset). `httpVerb` in discovery and `meta` is what the frame
@@ -1925,6 +1926,7 @@ Deploy parameters of an HTTP verb (stored as `declarations.httpVerb`, shown in d
 | ----------------- | -------------------------------------------------------------------------------------- |
 | `http`            | `true` or `false`, exactly                                                             |
 | `request_headers` | comma-separated field names the verb may read, at most 16; each must be in the ceiling |
+| `request_query`   | comma-separated query parameter names a request may carry, at most 16, and `*`         |
 | `http_produces`   | comma-separated extra media types the verb may set, at most 16                         |
 | `redirects`       | `none` (default), `same-origin` or `listed-origins` (the host's `redirectOrigins`)     |
 
@@ -1937,7 +1939,7 @@ A replacement of a [verify-gated](#webhook-verification) verb that omits `verify
 replacement's `produces`, or the default above when it sends none, followed by the `http_produces` types the verb was
 deployed with. A type is listed once, ignoring case and media type parameters.
 
-`request_headers`, `http_produces` and `redirects` without `http=true` are `400`. `http_produces`, and `produces` of an
+`request_headers`, `request_query`, `http_produces` and `redirects` without `http=true` are `400`. `http_produces`, and `produces` of an
 HTTP verb, may not name `application/problem+json`, `application/problem+xml` or `text/event-stream`, including on a
 replacement that keeps a webhook gate. An HTTP verb's `calls` edges are recorded as a function's; an edge to a deployed
 action is `400` `invalid-call-graph`.
@@ -1964,6 +1966,15 @@ deploy it with http=true". The verb's `catch` does not run, and this wins over a
 request_headers"); the verb can catch it, and uncaught it answers `422` `invalid-input` with that detail. A refused
 setter answers `500` `invalid-verb-response` even when the verb catches the throw. A verb that returns
 `invalid-verb-response` or `signature-invalid` itself is `422` `invalid-input`.
+
+A name in `request_query` is 1 to 64 characters from `A-Z a-z 0-9 . _ ~ -`, compared case-sensitively; `input`,
+`access_token` and names starting with `_` are reserved. A request may carry a declared name, any number of times;
+another is `400` `invalid-input` naming it, unless `*` is declared, which drops it. A declared value that is not UTF-8
+is `400`. The verb reads `request.query(name)` (the first value) and `request.queryAll(name)`; a name it did not declare,
+`*` included, throws `invalid-input`. A composed call, an MCP call and `core.invoke` carry none. A redeploy without
+`request_query` declares none, `PUT …:verb/code` keeps it, and a [verify-gated](#webhook-verification) verb may not
+declare any, because no scheme signs the query. A function that may send `text/html` and declares no `*` is deployed with a
+warning: a shared link that gains a tracking parameter would be refused.
 
 A `Location` is a path on the server's origin (`/restact/act/orders/17`), a reference relative to the request URL
 (`orders/17`) or, under `listed-origins`, an `https` URL on a listed origin. The core advertises
@@ -3237,6 +3248,9 @@ total; `totalBytes` counts stored results at their real size, a claim is refused
 is free, and a result that no longer fits is not stored, so a retry of that request runs again. A ledger that sets its
 own `maxResultBytes` caps the option: `createCore` throws when the option, the default included, is above it. The D1
 store's ledger sets one (see [`@restact/store-sql`](../store-sql#the-request-ledger)).
+
+The request is its method, `Content-Type`, body and, on an HTTP verb, the declared query parameters it carries, names
+and values in order. A parameter that `*` drops is not part of it.
 
 **Where the key is honored.** On a `POST` to an action route, from a signed-in caller, whether the verb is a plain action
 or an HTTP verb of kind action. The scope is the caller's subject, the request's route and the key, so another caller or

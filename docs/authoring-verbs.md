@@ -102,7 +102,8 @@ point fails the call with `422` `invalid-input`; the contract does not define th
 `input` is always a string. A function gets the `?input=` query parameter. An action
 gets the request body decoded as UTF-8, with replacement characters for invalid bytes.
 Missing input becomes `""`. Even with `Content-Type: application/json`, parse JSON yourself.
-An `?input=` that is not UTF-8 is refused with `400`, and so is any other query parameter, before the verb runs.
+An `?input=` that is not UTF-8 is refused with `400`, and so is any other query parameter, before the verb runs, except those an
+[HTTP verb](#http-verbs) declares with `request_query`.
 
 ```js
 function invoke(input) {
@@ -338,6 +339,8 @@ statuses and fields each kind may send.
 | --------------------------------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | `request.method()`                | string           | The HTTP method.                                                                                                             |
 | `request.header(name)`            | string or `null` | A field the verb declared in `request_headers`; `null` when the request lacks it. An undeclared name throws `invalid-input`. |
+| `request.query(name)`             | string or `null` | The first value of a parameter declared in `request_query`. An undeclared name throws `invalid-input`.                       |
+| `request.queryAll(name)`          | array of strings | Every value in the order sent, or `[]`.                                                                                      |
 | `response.setStatus(status)`      | nothing          | An integer status the verb's kind may send.                                                                                  |
 | `response.setHeader(name, value)` | nothing          | `Content-Disposition`, `Cache-Control` (functions only), `Content-Language` or `Location` (may be relative).                 |
 | `response.setContentType(type)`   | nothing          | One of the verb's `produces` and `http_produces` types.                                                                      |
@@ -377,7 +380,7 @@ awaited. An HTTP verb's writes commit only when its status is below 400.
 
 These names exist in the shared JavaScript runner. restact-js does not supply them and does not advertise their feature
 tokens (`event-subscriptions`, `llm-connector`, `identity-invoker`, `identity-actor`, `object-delete`,
-`object-binary-write`, `verb-http-query`, `request-api-root`), so what a script sees here is
+`object-binary-write`, `request-api-root`), so what a script sees here is
 this package's behavior and not portable. The
 [model connector](https://github.com/restact/restact-js/issues/341) is planned for after the first release. An agent can
 already [call a verb over MCP](agents.md) without the verb itself needing to call a model.
@@ -387,7 +390,6 @@ already [call a verb over MCP](agents.md) without the verb itself needing to cal
 | `publish(topic, name, data?)`                                                        | Throws `unsupported-feature`, which the script can catch. Uncaught, the call ends `501`.   |
 | `llm.complete(request)`                                                              | Throws `unsupported-feature` in the same way.                                              |
 | `obj.delete()`, `obj.deleteAt(path)`, `obj.removeBytes()`, `obj.removeBytesAt(path)` | The same. On a server with only the read tier they throw `forbidden`, as every write does. |
-| `request.query(name)`, `request.queryAll(name)`                                      | Throw `unsupported-feature` in the same way.                                               |
 | `caller.invoker()`, `caller.actor()`, `request.apiRoot()`                            | End the call with `501` `unsupported-feature`, even inside `try`/`catch`.                  |
 
 ### The language
@@ -546,7 +548,7 @@ When moving a script between hosts, check what each host makes available.
 
 - **Language.** restact-js takes the language from `Content-Type`; restactd takes it from `lang` on
   `POST /act/modules`.
-- **Imports restact-js does not supply.** `publish`, `llm.complete`, `obj.delete`, `request.query` and the others
+- **Imports restact-js does not supply.** `publish`, `llm.complete`, `obj.delete`, `request.apiRoot` and the others
   under [Not supplied](#not-supplied). restact-js stores no binary values, so `obj.getBytes` and `obj.getBytesAt` answer `undefined`.
 - **`runs_as=owner`** is off by default: without `createCore({ runsAsOwner: true })` every verb runs as its caller and the
   parameter is `400`. See [Running as its owner](#running-as-its-owner).

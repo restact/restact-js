@@ -58,6 +58,8 @@ export const LENT_REACH =
 export const OWNER_RUN_OUTSIDE_SCOPE =
   "this verb runs as another principal, outside the request's write scope";
 export const RUNS_AS_WARNING = "anyone may run this verb as its owner";
+export const SHARED_LINK_WARNING =
+  "a link to this page that gains a query parameter is refused with 400; * in request_query accepts and drops such parameters";
 export const RUNS_AS_CANNOT = "this verb cannot run as its owner now";
 export const RUNS_AS_TOKEN = "runs-as-owner";
 // ADR 0040: fixed causes for native verbs; a host's own error text never reaches a client.

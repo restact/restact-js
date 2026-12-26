@@ -611,7 +611,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         ]
       : []),
     ...(grants.compose === "full" ? ["composition"] : []),
-    ...(http ? ["verb-http-handler", "verb-relative-location"] : []),
+    ...(http ? ["verb-http-handler", "verb-relative-location", "verb-http-query"] : []),
     ...(mcp !== undefined ? ["mcp-facet"] : []),
     "invocation-write-scope",
     "presentation-verbs",

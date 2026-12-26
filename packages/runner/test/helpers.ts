@@ -135,3 +135,11 @@ export function importClosure(entry: string): { files: string[]; specifiers: str
     specifiers: [...specifiers].sort(),
   };
 }
+
+// jco declares a function whose WIT name is a JavaScript reserved word as `_delete` and exports it under its own name.
+// Reads such a pair as the plain export it stands for.
+export const plainExports = (typings: string): string =>
+  [...typings.matchAll(/^export \{ (\w+) as (\w+) \};$/gm)].reduce(
+    (t, [, local, name]) => t.replace(`declare function ${local}(`, `export function ${name}(`),
+    typings,
+  );

@@ -54,6 +54,26 @@ describe("the guest contract on the Node pool", () => {
     assert.deepEqual(await json(await call(rigOn(pool), "a:v", src)), [2, 3]);
   });
 
+  it("Atomics is there and works on a typed array", async () => {
+    const src = verb(
+      "var a = new Int32Array(1); Atomics.add(a, 0, 2); return [Atomics.load(a, 0), a[0]];",
+    );
+    assert.deepEqual(await json(await call(rigOn(pool), "a:v", src)), [2, 2]);
+  });
+
+  it("log takes any number of values of any type and writes one line", async () => {
+    const lines: string[] = [];
+    const r = rigOn(pool, {
+      log: (e: { stream: string; line: string }) => {
+        if (e.stream === "log") lines.push(JSON.parse(e.line));
+      },
+    });
+    const src = verb("log('a', 1, { b: [true] }, undefined, null); log(7); return 'ok';");
+    const res = await call(r, "a:v", src);
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.deepEqual(lines, ['a 1 {"b":[true]} undefined null', "7"]);
+  });
+
   describe("Entry points", () => {
     it("invoke set as a property of the global object gets one argument, a string", async () => {
       const src =
@@ -68,6 +88,14 @@ describe("the guest contract on the Node pool", () => {
       const res = await call(rigOn(pool), "a:v", src, HTTP);
       assert.equal(await res.text(), "handle x");
     });
+
+    for (const value of ["7", "null", "{ call: 1 }"]) {
+      it(`an HTTP verb whose global handle is ${value} calls invoke`, async () => {
+        const src = `var handle = ${value}; function invoke(i) { return 'invoke ' + i; }`;
+        const res = await call(rigOn(pool), "a:v", src, HTTP);
+        assert.equal(await res.text(), "invoke x");
+      });
+    }
   });
 
   describe("Input", () => {
@@ -216,6 +244,7 @@ describe("the guest contract on the Node pool", () => {
       "1",
       "true",
       "Object.defineProperty({ status: 200 }, 'extra', { value: 1 })",
+      "{ status: 200, [Symbol('extra')]: 1 }",
       "{ status: '201' }",
       "{ status: 200.5 }",
       "{ status: null }",
@@ -576,7 +605,12 @@ for (const [driver, make] of [
         assert.equal(((await res.json()) as { restact_code: string }).restact_code, code);
       });
 
-      for (const code of ["quota", "trap", "request-in-flight"]) {
+      it("a tag whose code has no closing U+0001 is not a tag", async () => {
+        const { res } = await bound(`throw new Error(${JSON.stringify(`${TAG}conflict`)});`);
+        await verbProblem(res, 422, "script-error");
+      });
+
+      for (const code of ["quota", "trap", "request-in-flight", "script-error"]) {
         it(`the server-only code ${code} is invalid-input`, async () => {
           const { res } = await bound(forge(code, "fake"));
           await verbProblem(res, 422, "invalid-input");

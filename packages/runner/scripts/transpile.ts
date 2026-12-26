@@ -107,7 +107,9 @@ const transpile = (wasm: string, name: string, dir = out, extra: string[] = []) 
 };
 transpile(wasmPath, "js_runner");
 // jco matches --async-imports on the WIT name (kebab-case); the glue's own fnName is camelCase, so a multi-word function
-// such as isAnonymous or setAt would otherwise be left synchronous.
+// such as isAnonymous or setAt would otherwise be left synchronous. jco also renames for JavaScript: a reserved word gets
+// a leading "_" (_delete) and a name two interfaces share a "$1" (query$1). No WIT name holds either character.
+const localName = (n: string) => n.replace(/#_/, "#").replace(/\$\d+$/, "");
 const witName = (n: string) =>
   n.replace(/#(.+)$/, (_, f: string) => `#${f.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`);
 // Every listed import must come out suspending; a name that matches nothing is silently left synchronous.
@@ -151,7 +153,7 @@ const syncGlue = readFileSync(join(out, "js_runner.js"), "utf8");
 const asyncImports = [
   ...new Set(
     [...syncGlue.matchAll(/fnName = ["']([^"']+)["']/g)]
-      .map((m) => m[1] as string)
+      .map((m) => localName(m[1] as string))
       .filter(
         (n) => n.startsWith("rest-act:plugin/") || n === "wasi:clocks/monotonic-clock@0.2.12#now",
       )
@@ -184,7 +186,9 @@ for (const name of ["wasm_compiler", "wasm_runner"]) {
 const wrGlue = readFileSync(join(out, "wasm_runner", "wasm_runner.js"), "utf8");
 const FUEL_COMPOSE = "restactd:wasm-runner/fuel@0.1.0#compose";
 const wrNamed = [
-  ...new Set([...wrGlue.matchAll(/fnName = ["']([^"']+)["']/g)].map((m) => m[1] as string)),
+  ...new Set(
+    [...wrGlue.matchAll(/fnName = ["']([^"']+)["']/g)].map((m) => localName(m[1] as string)),
+  ),
 ];
 const wrAsync = [...wrNamed.filter((n) => n.startsWith("rest-act:plugin/")), FUEL_COMPOSE]
   .map(witName)

@@ -6,6 +6,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createDispatch, type Expect, type Verdict } from "../src/dispatch.ts";
 import type { FieldType } from "../src/process/wire.ts";
+import { plainExports } from "./helpers.ts";
 
 // The reader's raw frame, declared here so the helpers load before the reader exists.
 export type RawFrame = { readonly type: number; readonly id: number; readonly body: Uint8Array };
@@ -218,7 +219,7 @@ export function witReturns(): { [iface: string]: { [fn: string]: string } } {
   let n = 0;
   for (const { iface, text } of genFiles()) {
     if (iface === "types" || iface === "host") continue;
-    for (const line of text.split("\n")) {
+    for (const line of plainExports(text).split("\n")) {
       const f = /^export function (\w+)\((.*)\): (.+);$/.exec(line);
       if (!f) continue;
       const fns = out[iface] ?? {};

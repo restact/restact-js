@@ -1,32 +1,14 @@
-// Data only: the expected reds of restact-conformance from restactd v0.1.0-rc.1 (ADR 0008, "Expected reds"), and the
+// Data only: the expected reds of restact-conformance from restactd v0.1.0-rc.2 (ADR 0008, "Expected reds"), and the
 // features the core advertises, which the binary must find or fail. A bump of RESTACT_CONFORMANCE_TAG in ci.yml re-checks
 // both.
 // `detail`, when set, must appear in the FAIL, WARN or SKIP line's reason, so only that cause is expected; any other
 // failure of the same check is unexpected.
-// An entry whose issue is #761 goes when the pin moves off v0.1.0-rc.1, and before the packages leave 0.0.0 or
-// `private`; conformancePinGuard.test.ts fails otherwise.
 export type Expected = {
   id: string;
   outcome: "FAIL" | "WARN" | "SKIP";
   issue: string;
   detail?: string;
 };
-
-// The pinned suite uploads without `kind`, which the core refuses (#896); restact/restactd#2542 states it, and #761 moves
-// the pin to a release with that. Each detail ends where the refusal names `kind`.
-const noKind = (id: string, wanted: number): Expected => ({
-  id,
-  outcome: "FAIL",
-  issue: "#761",
-  detail: `status 400 (wanted ${wanted}); body={"type":"about:blank","title":"Invalid input","status":400,"restact_code":"invalid-input","detail":"parameter kind is required and must be function or action"`,
-});
-// These two call the verb that AUTHZ/OWNER-01 could not deploy.
-const noVerb = (id: string, wanted: number): Expected => ({
-  id,
-  outcome: "FAIL",
-  issue: "#761",
-  detail: `status 404 (wanted ${wanted}); body={"type":"about:blank","title":"Not found","status":404,"restact_code":"not-found","restact_verb":":secret"}`,
-});
 
 export const EXPECTED: Expected[] = [
   // WARN, a SHOULD the core meets a different way: a runaway loop meets the 2 s deadline (504 timeout) before the
@@ -51,21 +33,6 @@ export const EXPECTED: Expected[] = [
     issue: "restact/restactd#2282",
     detail: "parameter event is allow, and this server does not implement",
   },
-  noKind("OPT/CAP-01", 403),
-  noKind("OPT/LIM-03", 413),
-  noKind("OPT/VERB-OWNED-02", 201),
-  noKind("AUTHZ/OWNER-01", 201),
-  noVerb("AUTHZ/ANON-401", 401),
-  noVerb("AUTHZ/OTHER-403", 403),
-  noKind("AUTHZ/BORN-PRIVATE", 201),
-  // AUTHZ/EXEC-STRICT is not listed because it passes, but only by accident: it wants a 400 for a bad `exec` and gets
-  // the one for the missing `kind`. It tests nothing until the pin moves (#761), so check it then.
-  // packages/core/test/verbPrivateDefault.test.ts covers the rule.
-  noKind("AUTHZ/EXEC-PUBLIC", 201),
-  noKind("AUTHZ/KEEP-ON-REPLACE", 201),
-  noKind("DISCOVERY/FILTERED", 201),
-  noKind("DISCOVERY/EXEC-ONLY", 201),
-  noKind("DISCOVERY/HIDDEN-INVOKE-403", 201),
 ];
 
 // PASS lines of the pinned run: a pass that becomes a SKIP or disappears shows as fewer, so the count moves with the
@@ -116,35 +83,18 @@ export const REQUIRED_FEATURES: string[] = [
 ];
 
 // The second pass (ADR 0008, "The second pass"): the full profile, narrowed to the HTTP Verbs document's `OPT/HTTPV-`
-// checks (the MCP facet's `OPT/HTTPV-MCP-*` share the prefix), its `OPT/WEBHOOK-` checks and `OBJ/READ-TIER-GET`, against a
-// core with `httpVerbs` and `webhooks` on. A bump of RESTACT_CONFORMANCE_TAG re-checks the list.
-export const HTTPV_ONLY: string[] = ["OPT/HTTPV-", "OPT/WEBHOOK-", "OBJ/READ-TIER-GET"];
-
-// The pinned binary writes its webhook key with a PUT of `value`, which a secrets mount refuses in favour of `seal`. It
-// skips each webhook check and prints the first 160 bytes of the refusal. #761 moves the pin.
-const KEY_REFUSED = `the secrets mount refused the key (status 400): {"type":"about:blank","title":"Invalid input","status":400,"restact_code":"invalid-input","detail":"a PUT does not write \\"value\\" here; POST it to the seal ver`;
-
-// The pinned binary calls the MCP tool `invoke_verb`, which the facet does not have, and wants a relative `Location`
-// refused, which a server with `verb-relative-location` accepts (#706). #761 moves the pin.
-export const HTTPV_EXPECTED: Expected[] = [
-  {
-    id: "OPT/HTTPV-LOCATION",
-    outcome: "FAIL",
-    issue: "#761",
-    detail: "a relative reference: status 303 (wanted 500)",
-  },
-  ...["OPT/HTTPV-MCP-RESPONSE", "OPT/HTTPV-MCP-BINARY"].map(
-    (id): Expected => ({ id, outcome: "FAIL", issue: "#761", detail: '"message":"Unknown tool"' }),
-  ),
-  ...["GITHUB", "STRIPE", "SLACK", "STANDARD", "METHOD"].map(
-    (c): Expected => ({
-      id: `OPT/WEBHOOK-${c}`,
-      outcome: "SKIP",
-      issue: "#761",
-      detail: KEY_REFUSED,
-    }),
-  ),
+// checks (the MCP facet's `OPT/HTTPV-MCP-*` share the prefix), its `OPT/PRES-` and `OPT/WEBHOOK-` checks,
+// the secrets mount's `OPT/SECRETS-` and `OBJ/READ-TIER-GET`, against a core with `httpVerbs`, `webhooks` and a secrets
+// mount. A bump of RESTACT_CONFORMANCE_TAG re-checks the list.
+export const HTTPV_ONLY: string[] = [
+  "OPT/HTTPV-",
+  "OPT/PRES-",
+  "OPT/SECRETS-",
+  "OPT/WEBHOOK-",
+  "OBJ/READ-TIER-GET",
 ];
+
+export const HTTPV_EXPECTED: Expected[] = [];
 
 // PASS lines of the second pass.
 export const HTTPV_PASSES = 18;

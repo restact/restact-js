@@ -26,7 +26,7 @@ import {
   flagsOf,
   grantsRig,
   hostRig,
-  SEVENTEEN,
+  TWENTY_ONE,
 } from "./grants.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { putRaw } from "./invoke.helpers.ts";
@@ -833,8 +833,8 @@ describe("a deploy on a host that grants none of a kind (ADR 0025 section 5)", (
     await runBody(r, "allowed");
     assert.deepEqual(
       r.cap.seen[0]?.object,
-      SEVENTEEN.slice().sort(),
-      "the read tier's seventeen functions",
+      TWENTY_ONE.slice().sort(),
+      "the read tier's twenty-one functions",
     );
     assert.deepEqual((await stored(r)).map((h) => h?.declarations.grants).filter(Boolean), [
       { object: "deny" },

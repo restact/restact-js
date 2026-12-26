@@ -34,6 +34,8 @@ export const DEPLOYER_SUBJECT = "alice";
 const BASE = "/restact";
 export const WEBHOOK_MOUNT = "ws/{id}/secrets/{id}";
 export const WEBHOOK_SECRET_PATH = "ws/1/secrets";
+// The path the secrets checks put their objects at; the binary appends a suffix, so it names an entry of the mount.
+export const SECRETS_PATH = "ws/1/secrets/conf";
 
 export type Outcome = "PASS" | "FAIL" | "SKIP" | "WARN";
 export type Line = { id: string; outcome: Outcome; reason: string };
@@ -57,6 +59,7 @@ export type Fixtures = {
   net: string;
   counter: string;
   http: string;
+  httpQuery: string;
   objprobe: string;
   bytes: string;
 };
@@ -247,8 +250,9 @@ export const binaryEnv = (a: {
   // The second pass's selection (ADR 0008, "The second pass"); the core pass sets neither.
   only?: readonly string[];
   requireFeatures?: readonly string[];
-  // The secrets mount path the webhook checks write their keys under, and the subject that owns them.
-  webhook?: { secretPath: string; owner: string };
+  // The secrets mount path the webhook checks write their keys under, the subject that owns them, and the path of the
+  // secrets checks.
+  webhook?: { secretPath: string; owner: string; secretsPath: string };
 }): Record<string, string> => ({
   PATH: a.parent.PATH ?? "",
   RESTACT_BASE_URL: a.baseUrl,
@@ -264,11 +268,14 @@ export const binaryEnv = (a: {
   RESTACT_FIX_COUNTER: a.fixtures.counter,
   RESTACT_FIX_OBJPROBE: a.fixtures.objprobe,
   RESTACT_FIX_BYTES: a.fixtures.bytes,
-  ...(a.only ? { RESTACT_FIX_HTTP: a.fixtures.http } : {}),
+  ...(a.only
+    ? { RESTACT_FIX_HTTP: a.fixtures.http, RESTACT_FIX_HTTP_QUERY: a.fixtures.httpQuery }
+    : {}),
   ...(a.webhook
     ? {
         RESTACT_CONFORMANCE_WEBHOOK_SECRET_PATH: a.webhook.secretPath,
         RESTACT_CONFORMANCE_WEBHOOK_OWNER: a.webhook.owner,
+        RESTACT_CONFORMANCE_SECRETS_PATH: a.webhook.secretsPath,
       }
     : {}),
 });
@@ -313,6 +320,7 @@ export const resolveInputs = (env: NodeJS.ProcessEnv): Inputs => {
     net: f("netizen.wasm"),
     counter: f("counter.js"),
     http: f("http_probe.wasm"),
+    httpQuery: f("http_probe_query.wasm"),
     objprobe: f("obj_probe_wscope_sdk.wasm"),
     bytes: f("bytes_sdk.wasm"),
   };

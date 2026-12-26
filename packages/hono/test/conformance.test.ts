@@ -718,6 +718,7 @@ describe("the third pass: accessor checks (ADR 0039)", () => {
         net: "/f/netizen.wasm",
         counter: "/r/counter.js",
         http: "/f/http_probe.wasm",
+        httpQuery: "/f/http_probe_query.wasm",
         objprobe: "/f/obj_probe_wscope_sdk.wasm",
         bytes: "/f/bytes_sdk.wasm",
       },
@@ -818,6 +819,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     net: "/f/net.wasm",
     counter: "/r/counter.js",
     http: "/f/http_probe.wasm",
+    httpQuery: "/f/http_probe_query.wasm",
     objprobe: "/f/obj_probe_wscope_sdk.wasm",
     bytes: "/f/bytes_sdk.wasm",
   };

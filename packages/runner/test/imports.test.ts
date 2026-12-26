@@ -4,8 +4,8 @@
 // the WIT arguments (property-values as {tag:'text'|'json', val}); the result reaches the guest.
 // Unsupplied functions:
 //  - with a result type in the WIT (compose.invoke, event.publish, llm.complete, object.set, setAt,
-//    setAtIf, remove, removeAt): the guest gets err(unsupported-feature), which it can catch;
-//  - without one (host.log aside, identity.*, object.path/get/getAt/getBytes/getBytesAt/query/shape/
+//    setAtIf, remove, removeAt, delete, deleteAt, removeBytes, removeBytesAt, request.query, queryAll): the guest gets err(unsupported-feature), which it can catch;
+//  - without one (host.log aside, identity.*, request.apiRoot, object.path/get/getAt/getBytes/getBytesAt/query/shape/
 //    shapeAt): nothing can carry an err, so the invocation aborts with unsupported-feature
 //    (minted) even if the verb tries to catch it, and the next invocation is unaffected.
 // host.log is the runner's own: entries reach onLog as {stream:'log', level, line, truncated}, `line`
@@ -64,6 +64,12 @@ for (const [name, call] of [
   ["object.setAtIf", "obj.setAtIf('/p', 'k', 'v', null)"],
   ["object.remove", "obj.remove('k')"],
   ["object.removeAt", "obj.removeAt('/p', 'k')"],
+  ["object.delete", "obj.delete()"],
+  ["object.deleteAt", "obj.deleteAt('/p')"],
+  ["object.removeBytes", "obj.removeBytes()"],
+  ["object.removeBytesAt", "obj.removeBytesAt('/p')"],
+  ["request.query", "request.query('q')"],
+  ["request.queryAll", "request.queryAll('q')"],
 ] as const) {
   test(`unsupplied ${name} (has a result type): the guest gets a catchable unsupported-feature`, async () => {
     const r = await makeRunner();
@@ -84,6 +90,7 @@ for (const [name, call] of [
   ["identity.claim", "caller.claim('c')"],
   ["identity.invoker", "caller.invoker()"],
   ["identity.actor", "caller.actor()"],
+  ["request.apiRoot", "request.apiRoot()"],
   ["object.path", "obj.path()"],
   ["object.get", "obj.get('k')"],
   ["object.getAt", "obj.getAt('/p', 'k')"],

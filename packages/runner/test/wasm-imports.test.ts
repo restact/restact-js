@@ -5,10 +5,11 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pluginFunctions } from "../src/load.ts";
-import { PKG } from "./helpers.ts";
+import { PKG, plainExports } from "./helpers.ts";
 
 const gen = (...p: string[]) => readFileSync(join(PKG, "gen", "wasm_runner", ...p), "utf8");
-const exported = (src: string) => [...src.matchAll(/export function (\w+)/g)].map((m) => m[1]);
+const exported = (src: string) =>
+  [...plainExports(src).matchAll(/export function (\w+)/g)].map((m) => m[1]);
 
 test("every plugin function the runtime build imports is wired", () => {
   for (const iface of ["object", "request", "response", "event", "identity", "llm"] as const) {

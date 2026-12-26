@@ -64,6 +64,14 @@ import {
 } from "./path.ts";
 import { admits, fullVerbPolicy, parseVerbStored, parseVerbWritten } from "./policy.ts";
 import { badParam as bad, problem } from "./problem.ts";
+import {
+  ANY_QUERY,
+  formDecode,
+  isQueryName,
+  isUtf8Param,
+  rawPairs,
+  storedQuery,
+} from "./queryParams.ts";
 import { type Dim, quotaProblem, usageOf } from "./quota.ts";
 import { serveSeal, withoutStoredSeals } from "./seal.ts";
 import { RESERVED_DETAIL, SEAL } from "./secrets.ts";
@@ -82,6 +90,7 @@ import {
   RUNS_AS_TOKEN,
   RUNS_AS_VALUE,
   RUNS_AS_WARNING,
+  SHARED_LINK_WARNING,
   UNAVAILABLE,
   UPLOAD_PRECONDITION,
 } from "./texts.ts";
@@ -228,39 +237,17 @@ const unimplemented = (host: HostGrants, k: (typeof GRANT_FLAGS | typeof ABSENT_
 // What a script verb deployed without `produces` declares. A component declares nothing.
 const SCRIPT_PRODUCES = "application/json";
 // Recognized only while `verb-http-handler` is advertised (ADR 0011 section 3).
-const HTTP_PARAMS = new Set(["http", "request_headers", "http_produces", "redirects"]);
-
-// Form-decoding as URLSearchParams does it, so one entry decodes exactly as a whole parameter would.
-const formDecode = (raw: string) => new URLSearchParams(`x=${raw}`).get("x") as string;
-
-// URLSearchParams turns bytes that are not UTF-8 into U+FFFD, which would deploy a route or text never sent; a
-// malformed escape such as %zz is not bytes and stays literal.
-const utf8Strict = new TextDecoder("utf-8", { fatal: true });
-function isUtf8Param(raw: string): boolean {
-  try {
-    for (const run of raw.match(/(?:%[0-9a-fA-F]{2})+/g) ?? []) {
-      utf8Strict.decode(Uint8Array.from(run.slice(1).split("%"), (h) => Number.parseInt(h, 16)));
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// The query's pairs as still-percent-encoded [key, value] text; a pair with no "=" has an empty value.
-function rawPairs(url: string): [string, string][] {
-  return new URL(url).search
-    .slice(1)
-    .split("&")
-    .map((pair) => {
-      const eq = pair.indexOf("=");
-      return eq < 0 ? [pair, ""] : [pair.slice(0, eq), pair.slice(eq + 1)];
-    });
-}
+const HTTP_PARAMS = new Set([
+  "http",
+  "request_headers",
+  "request_query",
+  "http_produces",
+  "redirects",
+]);
 
 // A parameter's value still percent-encoded; the caller has refused a repeated name already.
 function rawParam(url: string, name: string): string | undefined {
-  return rawPairs(url).find(([key]) => formDecode(key) === name)?.[1];
+  return rawPairs(new URL(url)).find(([key]) => formDecode(key) === name)?.[1];
 }
 const SERVER_TYPES = ["application/problem+json", "application/problem+xml", "text/event-stream"];
 const MAX_HTTP_LIST = 16;
@@ -993,7 +980,7 @@ function httpDeclaration(ctx: VerbsCtx, q: URLSearchParams, produces: string | n
   if (flag !== null && flag !== "true" && flag !== "false")
     return bad("http", "parameter http must be true or false");
   if (flag !== "true") {
-    for (const k of ["request_headers", "http_produces", "redirects"]) {
+    for (const k of ["request_headers", "request_query", "http_produces", "redirects"]) {
       if (q.has(k)) return bad(k, `parameter ${k} needs http=true`);
     }
     return undefined;
@@ -1021,6 +1008,19 @@ function httpDeclaration(ctx: VerbsCtx, q: URLSearchParams, produces: string | n
     }
     names.add(n.toLowerCase());
   }
+  const entries = q.get("request_query")?.split(",") ?? [];
+  // An empty value declares none; an empty entry among others is refused.
+  if (entries.length === 1 && entries[0] === "") entries.pop();
+  const query = entries.filter((n) => n !== ANY_QUERY);
+  if (query.length > MAX_HTTP_LIST) {
+    return bad("request_query", `request_query names more than ${MAX_HTTP_LIST} query parameters`);
+  }
+  if (!query.every(isQueryName)) {
+    return bad(
+      "request_query",
+      "request_query must be a comma-separated list of * and names of 1 to 64 characters from A-Z a-z 0-9 . _ ~ -; input, access_token and names starting with _ are reserved",
+    );
+  }
   const refused = serverOnly(produces);
   if (refused) return refused;
   const extra = q.get("http_produces")?.split(",") ?? [];
@@ -1038,6 +1038,7 @@ function httpDeclaration(ctx: VerbsCtx, q: URLSearchParams, produces: string | n
   }
   return {
     requestHeaders: [...names].sort(),
+    requestQuery: [...new Set(query), ...(entries.includes(ANY_QUERY) ? [ANY_QUERY] : [])],
     produces: typeList(produces, extra),
     redirects,
     // As sent, so a later redeploy that keeps the declaration can rebuild `produces`.
@@ -1061,6 +1062,8 @@ type HookParams =
   | { mode: "none" }
   | { mode: "set"; scheme: Scheme; secret: string };
 type HttpDecl = Exclude<ReturnType<typeof httpDeclaration>, Response>;
+const SIGNED_QUERY =
+  "request_query cannot be used with verify: the signature covers the body and not the query; use one route per source";
 const EXEC_DETAIL =
   "a webhook sender calls anonymously; deploy with exec=public (the signature check is its authentication)";
 
@@ -1100,6 +1103,7 @@ function webhookParams(
     return bad("verb", "a webhook verb needs a concrete route, with no pattern segment");
   }
   if (h.redirects !== "none") return bad("redirects", "a webhook verb must have redirects=none");
+  if (h.requestQuery.length) return bad("request_query", SIGNED_QUERY);
   if (a.exec !== null && a.exec !== "public") return bad("exec", EXEC_DETAIL);
   if (a.p.sub === null) {
     return bad(
@@ -1122,6 +1126,7 @@ function keptRecordInvariants(cur: Head): Response | undefined {
   if ((hv?.redirects ?? "none") !== "none") {
     return bad("redirects", "a webhook verb must have redirects=none");
   }
+  if (storedQuery(hv?.requestQuery).length) return bad("request_query", SIGNED_QUERY);
   if (cur.owner === null) {
     return bad(
       "verb",
@@ -1188,6 +1193,7 @@ async function gateOf(
     if ((base?.redirects ?? "none") !== "none") {
       return bad("redirects", "a webhook verb must have redirects=none");
     }
+    if (storedQuery(base?.requestQuery).length) return bad("request_query", SIGNED_QUERY);
     if (p.sub === null) {
       return bad(
         "verb",
@@ -1232,7 +1238,7 @@ const PLUGIN = "rest-act:plugin/";
 const HTTP_IFACES = new Set([`${PLUGIN}request`, `${PLUGIN}response`]);
 // H15 allow-list: the methods this core implements; any other non-wasi function entry is refused at deploy.
 const IMPLEMENTED = new Map<string, ReadonlySet<string>>([
-  [`${PLUGIN}request`, new Set(["method", "header", "api-root"])],
+  [`${PLUGIN}request`, new Set(["method", "header", "api-root", "query", "query-all"])],
   [`${PLUGIN}response`, new Set(["set-status", "set-header", "set-content-type"])],
   [`${PLUGIN}host`, new Set(["log"])],
   [`${PLUGIN}compose`, new Set(["invoke"])],
@@ -1478,7 +1484,7 @@ async function modules(
     seen.add(k);
   }
   // Only recognized keys remain here; a key that is not UTF-8 was refused above as unrecognized.
-  for (const [key, value] of rawPairs(req.url)) {
+  for (const [key, value] of rawPairs(new URL(req.url))) {
     const k = formDecode(key);
     if (seen.has(k) && !isUtf8Param(value)) return bad(k, `parameter ${k} is not valid UTF-8`);
   }
@@ -1802,6 +1808,15 @@ async function modules(
       if (admits(rules.execute, ANONYMOUS, cur ? cur.owner : p.sub)) {
         warnings = [...(warnings ?? []), RUNS_AS_WARNING];
       }
+    }
+    // A link shared on a site often gains a tracking parameter, which would refuse the page.
+    if (
+      kind === "function" &&
+      http &&
+      !http.requestQuery.includes(ANY_QUERY) &&
+      http.produces.some((t) => essence(t) === "text/html")
+    ) {
+      warnings = [...(warnings ?? []), SHARED_LINK_WARNING];
     }
     const refusedGraph = await resolveGraph(cur);
     if (refusedGraph) return refusedGraph;

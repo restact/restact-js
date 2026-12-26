@@ -30,6 +30,8 @@ Amended by [ADR 0045](0045-failure-detail.md) (2026-12-22), for #704: section 5'
 Amended 2026-12-25, for #689: section 2, a query parameter the draft does not admit on a verb's route is `400`, and
 `?input=` on an action is judged after `execute`.
 
+Amended 2026-12-26, for #689: section 2, an HTTP verb may declare query parameters.
+
 Amended 2026-12-24, for #897: a new verb is its owner's alone, a stored rule that is absent reads the same way, and
 section 6 advertises `verb-private-default` (see "Amendment, 2026-12-24" at the end).
 
@@ -131,6 +133,10 @@ trusted.
     answer it gets without the parameter. `input` on an action was judged at step 4, before `execute`, which told a caller
     without `execute` that the verb is an action.
   - A name in the refusal is cut at 64 characters, as restactd cuts it, and a value is never repeated.
+- Amended 2026-12-26, for #689: an HTTP verb may declare query parameters with `request_query` ([ADR 0011](0011-http-verbs.md),
+  amendment of that date), so "no verb declares a parameter yet" above no longer holds. A declared name is accepted on its
+  verb, and `*` there drops the rest. The second bullet's place is unchanged, and it also refuses a declared value that is
+  not UTF-8.
 
 ### 3. Authority
 

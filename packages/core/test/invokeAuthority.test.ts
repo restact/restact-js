@@ -286,6 +286,8 @@ describe("what the runner is handed", () => {
       "method",
       "apiRoot",
       "header",
+      "query",
+      "queryAll",
     ]);
     assert.deepEqual(Object.keys((imports?.response as object) ?? {}), [
       "setStatus",

@@ -93,14 +93,13 @@ export const HTTPV_ONLY: string[] = [
 export const HTTPV_EXPECTED: Expected[] = [];
 
 // PASS lines of the second pass.
-export const HTTPV_PASSES = 62;
+export const HTTPV_PASSES = 68;
 
 // SKIP lines of the second pass: OPT/HTTPV-ABSENT, which only runs against a server without `verb-http-handler`;
-// the six OPT/HTTPV-QUERY- checks, for `verb-http-query`, which the core does not advertise; OPT/PRES-VIEW-01, which
-// deploys `confpres:get` and so runs in the third pass; OPT/SECRETS-SEAL-REGISTRATION, which needs schedules or verb
-// subscriptions; and OBJ/READ-TIER-GET, which declares its property through a verb's `/props`, which the core does not
-// serve (restact-js#186).
-export const HTTPV_SKIPS = 10;
+// OPT/PRES-VIEW-01, which deploys `confpres:get` and so runs in the third pass; OPT/SECRETS-SEAL-REGISTRATION, which needs
+// schedules or verb subscriptions; and OBJ/READ-TIER-GET, which declares its property through a verb's `/props`, which the
+// core does not serve (restact-js#186).
+export const HTTPV_SKIPS = 4;
 
 // The first pass's features and those `httpVerbs`, `webhooks` and the mount add: a core that loses one fails the pass and
 // does not skip.
@@ -109,6 +108,7 @@ export const HTTPV_REQUIRED_FEATURES: string[] = [
   "secrets-management",
   "request-api-root",
   "verb-http-handler",
+  "verb-http-query",
   "verb-relative-location",
   "webhook-verification",
 ];

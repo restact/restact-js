@@ -34,6 +34,10 @@ type O = {
   identityFields?: string[];
   flags?: Flags;
   accessors?: unknown; // ADR 0039; unknown so a test can pass a malformed one
+  idempotency?: unknown;
+  mcp?: true;
+  verbs?: NonNullable<Parameters<typeof rig>[0]>["verbs"];
+  runsAsOwner?: unknown;
 };
 // A core with `verb-http-handler` switched on by default, an empty `httpVerbs` being the host's whole opt-in (N5).
 export function httpRig(o: O = {}) {
@@ -43,6 +47,10 @@ export function httpRig(o: O = {}) {
     ...(o.httpVerbs === null ? {} : { httpVerbs: o.httpVerbs ?? {} }),
     ...(o.identityFields ? { identityFields: o.identityFields } : {}),
     ...(o.accessors === undefined ? {} : { accessors: o.accessors }),
+    ...(o.idempotency === undefined ? {} : { idempotency: o.idempotency }),
+    ...(o.mcp ? { mcp: o.mcp } : {}),
+    ...(o.verbs ? { verbs: o.verbs } : {}),
+    ...(o.runsAsOwner === undefined ? {} : { runsAsOwner: o.runsAsOwner }),
   });
   return Object.assign(r, { runner });
 }

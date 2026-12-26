@@ -157,6 +157,8 @@ export async function claimKey(
   route: string,
   req: { method: string; headers: Headers },
   input: Uint8Array,
+  // The declared query parameters the request carries. With none the fingerprint covers no query.
+  query: readonly (readonly [string, string])[],
 ): Promise<Claim | undefined> {
   let key: string | null;
   try {
@@ -178,7 +180,7 @@ export async function claimKey(
   }
   const scope = await sha256Hex(framed(["idempotency", sub, route, key], new Uint8Array()));
   const fingerprint = await sha256Hex(
-    framed([req.method, req.headers.get("content-type") ?? ""], input),
+    framed([req.method, req.headers.get("content-type") ?? "", ...query.flat()], input),
   );
   const now = Date.now();
   sweepOnce(c, now);

@@ -9,7 +9,8 @@ belong on the pool only (see "Amendment, 2026-11-23"). Rulings A to F (Nathan, 2
 2026-11-19 and 2026-11-20) are under "Rulings"; the 2026-11-16 ruling on `maxComputeUnits` is in section 5.
 Amended 2026-11-24 (Nathan), for #242 (ruling N): a record holds one trusted hash per runner pin. Amended
 2026-11-24 (Nathan), for #255: `compile` takes `{ recompile }` only. Amended 2026-12-26, for #261: the pair from
-restactd `v0.1.0-rc.2` (see "Amendment, 2026-12-26").
+restactd `v0.1.0-rc.2` (see "Amendment, 2026-12-26"). Amended 2026-12-26, for #689: section 3 step 4.3 and the
+list of refused functions (see "Amendment, 2026-12-26 (#689)").
 
 Amended 2026-12-26, for #703: section 3 step 4.3 implements `delete` and `delete-at` (see "Amendment, 2026-12-26 (#703)").
 
@@ -199,9 +200,9 @@ type Envelope = {
       entry whose function restact-js does not implement is `403` (`disallowed-import`), "module imports forbidden
       method '<entry>'". The implemented functions are `log` on `host`, `invoke` on `compose`, and `path`, `get`,
       `get-at`, `set`, `set-at`, `set-at-if`, `remove`, `remove-at`, `delete`, `delete-at`, `shape` and `shape-at` on `object`,
-      `method`, `header` and `api-root` (2026-12-26, #706) on `request`, `subject`, `subject-kind`, `is-anonymous`, `roles`, `scopes`,
-      `groups` and `claim` on
-      `identity` while the `identity` option is configured, and `set-status`, `set-header` and `set-content-type` on `response`; every other
+      `method`, `header`, `api-root` (2026-12-26, #706), `query` and `query-all` (see "Amendment, 2026-12-26 (#689)") on
+      `request`, `subject`, `subject-kind`, `is-anonymous`, `roles`, `scopes`, `groups` and `claim` on `identity` while
+      the `identity` option is configured, and `set-status`, `set-header` and `set-content-type` on `response`; every other
       interface, `types` included, has none. A `request` or `response` method entry counts only when the component
       also imports that interface: H16 judges the import list, and VALIDATE never produces an envelope in which the
       two disagree. At this pin the verb world's `object` also declares `get-bytes`,
@@ -710,7 +711,14 @@ The pair's verb world declares `delete`, `delete-at`, `remove-bytes`, `remove-by
 is refused `disallowed-import` at deploy, as section 3 step 4.3 says.
 
 Amendment line, 2026-12-26 (#706): the core implements `api-root`, under `request-api-root`
-([ADR 0011](0011-http-verbs.md)). It implements `delete` and `delete-at` too (#703, below). The other four are
+([ADR 0011](0011-http-verbs.md)). The amendments below cover `query` and `query-all`, and `delete` and
+`delete-at`; the other two are refused.
+
+## Amendment, 2026-12-26 (#689)
+
+The core implements `query` and `query-all` on `request` for declared query parameters
+([ADR 0011](0011-http-verbs.md), amendment of that date). A component's import of them is accepted or refused where
+its import of `method` and `header` is. Of the seven functions above, `remove-bytes` and `remove-bytes-at` stay
 refused.
 
 ## Amendment, 2026-12-26 (#703)

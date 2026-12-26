@@ -11,6 +11,9 @@ while the `identity` option is configured. Amended 2026-12-17 for #719, after re
 `event`, `llm` and `webhook` flags, the `imports` member of a deploy answer and a replacement that omits a flag.
 Amended 2026-12-19 for #729 (ruling: Nathan, 2026-12-19): section 5 refuses `compose=allow` and `object=allow` on a
 host that grants none of the kind. Amended 2026-12-22 for #749: section 3, the stored `httpProduces` is never shown.
+Amended 2026-12-26 for #689: `httpVerb` also carries `requestQuery`, the stored query parameter names, read as
+`requestHeaders` is, except that a name a deploy would refuse is dropped and a record with `verify` declares none; `[]`
+where that record declares none ([ADR 0011](0011-http-verbs.md), amendment of that date).
 Amended 2026-12-26 for #706 (ruling: Nathan Byrd, 2026-12-26): section 3 and row C3, `request.apiRoot()` on a core
 without `httpVerbs`.
 Amended 2026-12-26 for #703: `object-delete` joins the tokens of section 2, and `delete` and `deleteAt` the `full` tier of
@@ -227,8 +230,8 @@ Amended 2026-12-26 (#706, ruling of Nathan Byrd). `request.apiRoot()` is the exc
 core without `httpVerbs`, the frame of a script is handed a `request` import that holds `apiRoot` alone, and no
 `response` import. A call of `apiRoot` records the trap: the frame ends `500` `trap` with the detail "this server does
 not offer request.apiRoot()", and the verb's `catch` does not run. The reason is that the merged text of the HTTP Verbs
-draft names `api-root` (H§http-features), and the spec is the authority. `method()`, `header()` and the setters keep the
-answer of row C3, so `method()` still ends the invocation `501` there. A component on such a core is handed neither
+draft names `api-root` (H§http-features), and the spec is the authority. `method()`, `header()`, `query()`,
+`queryAll()` and the setters keep the answer of row C3, so `method()` still ends the invocation `501` there. A component on such a core is handed neither
 import. Discovery and `interfaces` are unchanged: `request` is not listed.
 
 Where `withheld` names a kind whose binding is not `none`, the builder refuses as it does on main: every compose call

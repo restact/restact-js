@@ -16,6 +16,8 @@ the reference. See the amendment of 2026-12-23.
 Amended 2026-12-24 (Nathan Byrd), for [#866](https://github.com/restact/restact-js/issues/866): in a mount pattern `{id}`
 matches any segment but an empty one, so the root path is never a mount path.
 Amended 2026-12-26, for [#703](https://github.com/restact/restact-js/issues/703): section 6, a verb's delete at a mount path.
+Amended 2026-12-26 (Christopher Byrd and Nathan Byrd), for [#969](https://github.com/restact/restact-js/issues/969) and
+[restact/restact#418](https://github.com/restact/restact/issues/418): section 6, a verb cannot delete on a mount path.
 Every choice below waits for a maintainer's review.
 
 References: #339, #76 (the features that use a secret reference, ADR 0032), #132 (verb object query, ADR 0031),
@@ -204,10 +206,9 @@ new object and could have written that policy itself.
   deployed while the backend delete runs refuses it after the value is gone. The object then stays, its reference names
   a deleted value, and a `DELETE` completes once that verb is deleted. With `_cascade=refuse` (ADR 0027 section 7) the same
   holds for any verb.
-- A verb's `delete` or `delete-at` of a mount path is authorized as this `DELETE` and takes the same backend-first order.
-  A runner without `asyncImports` holds a `delete-at` there until the verb returns. Under strict binding an anchored verb
-  refuses the call before the backend is asked, and one deployed during the backend delete leaves the object with its
-  value gone (ADR 0013, amendment of 2026-12-26).
+- A verb's `delete` or `delete-at` of a mount path is always `forbidden`, decided from the path alone before any store or
+  backend call, so the reference and the backend value stay. A removed value cannot be restored if the invocation fails
+  later, and a verb cannot call `seal` either. A client's `DELETE` is as above (ADR 0013, amendment of 2026-12-26).
 
 ### 7. Object imports
 

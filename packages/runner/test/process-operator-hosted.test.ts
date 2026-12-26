@@ -299,11 +299,12 @@ test("6d.P03 podman: what an idle pool's containers do after its host is killed 
   const exited = new Promise<void>((done) => host.once("close", () => done()));
   try {
     const gone = () => host.exitCode !== null || host.signalCode !== null;
-    const idle = () => /^idle$/m.test(out);
-    await until(() => idle() || gone(), 40_000, `an idle pool; stderr: ${err}`);
-    assert.ok(idle() && !gone(), `the host never got an idle pool: ${err}`);
+    const idle = () => /^idle ([0-9a-f]+)$/m.exec(out)?.[1];
+    await until(() => idle() !== undefined || gone(), 40_000, `an idle pool; stderr: ${err}`);
+    assert.ok(idle() !== undefined && !gone(), `the host never got an idle pool: ${err}`);
+    const waiting = `restact-${idle()}`;
     const running = ownContainers(launcher, ids(), "running");
-    assert.ok(running.length > 0, "no container was running when the host was to be killed");
+    assert.ok(running.includes(waiting), `${waiting} was not running before the kill: ${running}`);
 
     const killed = Date.now();
     host.kill("SIGKILL");
@@ -314,11 +315,13 @@ test("6d.P03 podman: what an idle pool's containers do after its host is killed 
       left = ownContainers(launcher, ids());
     }
     // Either outcome passes: the guide says which it was.
+    const others = left.filter((n) => n !== waiting);
     t.diagnostic(
-      left.length === 0
-        ? `all ${running.length} containers ended within ${Date.now() - killed} ms`
-        : `containers left after 30 s: ${left.join(" ")}`,
+      left.includes(waiting)
+        ? `the idle container ${waiting} was left after 30 s`
+        : `the idle container ${waiting} was gone within ${Date.now() - killed} ms`,
     );
+    t.diagnostic(`other containers of this host left: ${others.join(" ") || "none"}`);
   } finally {
     if (host.exitCode === null && host.signalCode === null) host.kill("SIGKILL");
     await within(5_000, exited, "the host's exit").catch((e) => t.diagnostic(String(e)));
@@ -349,6 +352,18 @@ function ownUnits(m: Manager, ids: readonly string[]): string[] {
     .split("\n")
     .map((line) => line.trim().split(/\s+/)[0] ?? "")
     .filter((name) => names.has(name));
+}
+
+// systemd collects a unit, and the kernel a process, shortly after it ends: up to 2 s for that. The caller asserts on
+// what is still there, before any cleanup.
+async function leftAfterCollect<T>(read: () => T[]): Promise<T[]> {
+  const deadline = Date.now() + 2_000;
+  let left = read();
+  while (left.length > 0 && Date.now() < deadline) {
+    await sleep(100);
+    left = read();
+  }
+  return left;
 }
 
 function stopOwnUnits(m: Manager, ids: readonly string[]) {
@@ -386,7 +401,7 @@ test("6d.P04 systemd: a root service under uncontained is refused by the shell f
         [first?.code, show(first?.values)],
         ["launcher-floor", show({ check, got, host: "refused" })],
       );
-      assert.deepEqual(ownUnits(system, r.ids), [], "units left");
+      assert.deepEqual(await leftAfterCollect(() => ownUnits(system, r.ids)), [], "units left");
     } finally {
       t.diagnostic(`${check}: ${show(stopOwnUnits(system, r.ids))}`);
     }
@@ -410,7 +425,7 @@ test("6d.P05 setpriv: an added capability under uncontained is launcher-floor wi
     assert.ok(r.ids.length > 0, "no child was spawned");
     assert.equal(first?.code, "launcher-floor", show(first));
     assert.equal((first.values as { check?: unknown }).check, "cap-prm", show(first));
-    assert.deepEqual(left(), [], "processes left with a child's id");
+    assert.deepEqual(await leftAfterCollect(left), [], "processes left with a child's id");
   } finally {
     for (const id of left()) {
       t.diagnostic(`left ${id}: ${holders(id).join(" ")}`);
@@ -440,8 +455,16 @@ test("6d.P06 systemd: a user scope under uncontained starts under the floor and 
         assert.equal(pool.containment.reach, "floor");
         const out = await pool.invoke(verb("return input"), bytes("x"), { deadlineMs: 20_000 });
         assert.ok(out.ok, show(out));
+        // Without a scope seen here, an empty listing after close() would say nothing.
+        const children = () => r.children.map((c) => c.id);
+        await until(
+          () => ownUnits(manager, children()).length > 0,
+          5_000,
+          "a child's scope listed",
+        );
         await pool.close();
-        assert.deepEqual(ownUnits(manager, r.ids), [], "scopes left after close()");
+        const left = await leftAfterCollect(() => ownUnits(manager, r.ids));
+        assert.deepEqual(left, [], "scopes left after close()");
       })(),
       "6d.P06",
     );
@@ -465,7 +488,7 @@ test("6d.P07 systemd: a user scope without uncontained is refused by the reach t
     const [first] = await refusalsOf(t, s, 25_000);
     assert.ok(r.ids.length > 0, "no child was spawned");
     assert.match(String(first?.code), /^reach-/, show(first));
-    assert.deepEqual(ownUnits(manager, r.ids), [], "scopes left");
+    assert.deepEqual(await leftAfterCollect(() => ownUnits(manager, r.ids)), [], "scopes left");
   } finally {
     t.diagnostic(`cleanup: ${show(stopOwnUnits(manager, r.ids))}`);
   }

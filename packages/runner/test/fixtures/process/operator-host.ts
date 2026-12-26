@@ -1,5 +1,5 @@
 // The host of 6d.P03: a pool under the approved podman launcher that stays idle until it is killed. It writes "child <id>"
-// for every child as it is spawned, and "idle" once a call was served and a container of its own waits. It runs on a
+// for every child as it is spawned, and "idle <id>" once a call was served and the container of a waiting child runs. It runs on a
 // GitHub-hosted runner only, under line O1.
 import {
   MIN_MEMORY,
@@ -33,10 +33,14 @@ const served = await pool.invoke("function invoke(input) { return input }", new 
 });
 if (!served.ok) throw new Error(`the call failed: ${JSON.stringify(served.error)}`);
 const until = Date.now() + 10_000;
-while (ownContainers(launcher, r.ids, "running").length === 0) {
+// A child that was never written to has no call: only its container is idle.
+const waiting = () => r.children.filter((c) => c.writes === 0).map((c) => c.id);
+let idle: string | undefined;
+while (idle === undefined) {
   if (Date.now() > until) throw new Error("no idle container");
   await new Promise((done) => setTimeout(done, 100));
+  idle = ownContainers(launcher, waiting(), "running")[0];
 }
-console.log("idle");
+console.log(`idle ${idle.slice("restact-".length)}`);
 // The idle pool alone may not keep the event loop alive.
 setInterval(() => {}, 1_000);

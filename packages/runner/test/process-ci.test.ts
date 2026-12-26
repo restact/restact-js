@@ -849,9 +849,11 @@ test("6d.D06 the lines O1 and O2 run each hosted test once, with the approved la
   const file = "process-operator-hosted.test.ts";
   assert.deepEqual(gatedOn("RESTACT_OPERATOR"), [file]);
   const tests = readFileSync(new URL(`./${file}`, import.meta.url), "utf8");
-  const names = [...tests.matchAll(/^test\(\s*"(6d\.P[^"]+)"/gm)].map((m) => m[1] ?? "");
-  assert.equal(names.length, [...tests.matchAll(/^test\(/gm)].length);
-  assert.equal(names.length, 7, names.join("; "));
+  // Indented and skip, only or todo calls too: none may sit outside the lines' patterns unseen.
+  const call = String.raw`^[ \t]*test(?:\.(?:skip|only|todo))?\(`;
+  const named = new RegExp(call + String.raw`\s*(["'\x60])(6d\.P(?:(?!\1).)+)\1`, "gm");
+  const names = [...tests.matchAll(named)].map((m) => m[2] ?? "");
+  assert.equal(names.length, [...tests.matchAll(new RegExp(call, "gm"))].length);
   const patterns = [O1, O2].map((line) => {
     assert.ok(line.includes(` test/${file}\n`), "the line names the file");
     const found = /--test-name-pattern='([^']+)'/.exec(line)?.[1];
@@ -860,6 +862,7 @@ test("6d.D06 the lines O1 and O2 run each hosted test once, with the approved la
   });
   for (const name of names)
     assert.equal(patterns.filter((p) => p.test(name)).length, 1, `lines that run: ${name}`);
+  assert.equal(names.length, 7, names.join("; "));
 
   // The workflow: both steps behind the guard, after the Alpine step and before the one that turns user namespaces off.
   const job = jobOf(workflow(), "uid");

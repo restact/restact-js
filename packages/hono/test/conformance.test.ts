@@ -76,6 +76,7 @@ const FEATURES = [
   "object-cas",
   "object-data-access",
   "object-data-read",
+  "object-delete",
   "object-policy",
   "object-remove",
   "object-self-path",
@@ -383,7 +384,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     );
   });
 
-  test("8: the required features are the 31 the core advertises under strict binding (ADR 0025 adds object-data-read)", () => {
+  test("8: the required features are those the core advertises under strict binding (ADR 0025 adds object-data-read)", () => {
     assert.deepEqual([...REQUIRED_FEATURES].sort(), FEATURES);
   });
 });
@@ -442,7 +443,7 @@ describe("the second pass: HTTP Verbs, MCP, webhook and secrets checks (ADR 0008
 
   test("the second pass lists nothing, with its own counts", () => {
     assert.deepEqual(HTTPV_EXPECTED, []);
-    assert.equal(HTTPV_PASSES, 54);
+    assert.equal(HTTPV_PASSES, 61);
     assert.equal(HTTPV_SKIPS, 11);
     assert.deepEqual(judgeHttp(pinnedHttp), []);
     assert.deepEqual(HTTPV_ONLY, [
@@ -459,6 +460,7 @@ describe("the second pass: HTTP Verbs, MCP, webhook and secrets checks (ADR 0008
       "OPT/DELETE-REFUSE-CASCADE",
       "AUTHZ/CASCADE-REFUSE-PARITY",
       "OBJ/READ-TIER-GET",
+      "OPT/OBJDELETE-",
     ]);
   });
 
@@ -835,7 +837,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     assert.equal(http.RESTACT_CONFORMANCE_SECRETS_PATH, "ws/1/secrets/conf");
     assert.equal(
       http.RESTACT_CONFORMANCE_ONLY,
-      "OPT/HTTPV-,OPT/PRES-,OPT/SECRETS-,OPT/WEBHOOK-,OPT/FAILDETAIL-TRAP,OPT/JSG-ASYNC-HANDLE,OPT/JSG-HANDLE-,OPT/JSG-HTTP-,OPT/JSG-JOBS-HANDLE,OPT/JSG-PLAIN-HANDLE,OPT/DELETE-REFUSE-CASCADE,AUTHZ/CASCADE-REFUSE-PARITY,OBJ/READ-TIER-GET",
+      "OPT/HTTPV-,OPT/PRES-,OPT/SECRETS-,OPT/WEBHOOK-,OPT/FAILDETAIL-TRAP,OPT/JSG-ASYNC-HANDLE,OPT/JSG-HANDLE-,OPT/JSG-HTTP-,OPT/JSG-JOBS-HANDLE,OPT/JSG-PLAIN-HANDLE,OPT/DELETE-REFUSE-CASCADE,AUTHZ/CASCADE-REFUSE-PARITY,OBJ/READ-TIER-GET,OPT/OBJDELETE-",
     );
     assert.equal(http.RESTACT_FIX_HTTP, "/f/http_probe.wasm");
     assert.equal(http.RESTACT_FIX_HTTP_QUERY, "/f/http_probe_query.wasm");
@@ -1133,7 +1135,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     assert.match(runs[0] ?? "", /^ARGS=\[--profile core\] ONLY=\[\] HTTP=\[\] WH=\[,\]$/);
     assert.match(
       runs[1] ?? "",
-      /^ARGS=\[\] ONLY=\[OPT\/HTTPV-,OPT\/PRES-,OPT\/SECRETS-,OPT\/WEBHOOK-,OPT\/FAILDETAIL-TRAP,OPT\/JSG-ASYNC-HANDLE,OPT\/JSG-HANDLE-,OPT\/JSG-HTTP-,OPT\/JSG-JOBS-HANDLE,OPT\/JSG-PLAIN-HANDLE,OPT\/DELETE-REFUSE-CASCADE,AUTHZ\/CASCADE-REFUSE-PARITY,OBJ\/READ-TIER-GET\] HTTP=\[\/.*\/http_probe\.wasm\] WH=\[ws\/1\/secrets,alice\]$/,
+      /^ARGS=\[\] ONLY=\[OPT\/HTTPV-,OPT\/PRES-,OPT\/SECRETS-,OPT\/WEBHOOK-,OPT\/FAILDETAIL-TRAP,OPT\/JSG-ASYNC-HANDLE,OPT\/JSG-HANDLE-,OPT\/JSG-HTTP-,OPT\/JSG-JOBS-HANDLE,OPT\/JSG-PLAIN-HANDLE,OPT\/DELETE-REFUSE-CASCADE,AUTHZ\/CASCADE-REFUSE-PARITY,OBJ\/READ-TIER-GET,OPT\/OBJDELETE-\] HTTP=\[\/.*\/http_probe\.wasm\] WH=\[ws\/1\/secrets,alice\]$/,
     );
     assert.match(
       runs[2] ?? "",

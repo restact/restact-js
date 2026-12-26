@@ -45,6 +45,7 @@ export const REQUIRED_FEATURES: string[] = [
   "object-cas",
   "object-data-access",
   "object-data-read",
+  "object-delete",
   "object-policy",
   "object-remove",
   "object-self-path",
@@ -85,13 +86,14 @@ export const HTTPV_ONLY: string[] = [
   "OPT/DELETE-REFUSE-CASCADE",
   "AUTHZ/CASCADE-REFUSE-PARITY",
   "OBJ/READ-TIER-GET",
+  "OPT/OBJDELETE-",
 ];
 
 // No expected reds: every check of the second pass passes or skips.
 export const HTTPV_EXPECTED: Expected[] = [];
 
 // PASS lines of the second pass.
-export const HTTPV_PASSES = 54;
+export const HTTPV_PASSES = 61;
 
 // SKIP lines of the second pass: OPT/HTTPV-ABSENT, which only runs against a server without `verb-http-handler`;
 // OPT/HTTPV-API-ROOT and the six OPT/HTTPV-QUERY- checks, for `request-api-root` and `verb-http-query`, which the core does

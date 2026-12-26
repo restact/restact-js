@@ -563,8 +563,6 @@ describe("component deploy: H15, methods restact-js does not implement", () => {
     "set-bytes-at",
     "remove-bytes",
     "remove-bytes-at",
-    "delete",
-    "delete-at",
     "set-subject",
     "set-subject-at",
   ]) {
@@ -616,8 +614,8 @@ describe("component deploy: H15, methods restact-js does not implement", () => {
   });
 
   // ADR 0025: a host with no object token refuses the interface at upload (see "the host's grants at upload"), so
-  // these nine are accepted where the object grant is full, which is where the four tokens are advertised.
-  it("accepts path, set, set-at, get-at, set-at-if, remove, remove-at, shape and shape-at on a host that advertises the full object tokens", async () => {
+  // these are accepted where the object grant is full, which is where the object tokens are advertised.
+  it("accepts path, set, set-at, get-at, set-at-if, remove, remove-at, delete, delete-at, shape and shape-at on a host that advertises the full object tokens", async () => {
     const r = wasmRig({
       wasm: fakeWasm(() =>
         envelope({
@@ -629,6 +627,8 @@ describe("component deploy: H15, methods restact-js does not implement", () => {
             "set-at-if",
             "remove",
             "remove-at",
+            "delete",
+            "delete-at",
             "shape",
             "shape-at",
           ].map((f) => `${OBJ}#${f}`),
@@ -636,7 +636,13 @@ describe("component deploy: H15, methods restact-js does not implement", () => {
       ),
     });
     const d = (await (await discovery(r, "alice")).json()) as { service: { features: string[] } };
-    for (const t of ["object-cas", "object-remove", "object-self-path", "object-data-access"])
+    for (const t of [
+      "object-cas",
+      "object-remove",
+      "object-delete",
+      "object-self-path",
+      "object-data-access",
+    ])
       assert.ok(d.service.features.includes(t), `${t} is advertised`);
     assert.equal((await deployWasm(r, ROUTE)).status, 201);
     assert.deepEqual((await rec(r))?.declarations.imports, [

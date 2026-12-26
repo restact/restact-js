@@ -118,7 +118,13 @@ describe("a store with write methods and atomicConditional false gets the read t
             f.includes("object-data-read") && f.includes("object-self-path"),
             "read tokens",
           );
-          for (const t of ["object-data-access", "object-cas", "object-remove", "data-plane"]) {
+          for (const t of [
+            "object-data-access",
+            "object-cas",
+            "object-remove",
+            "object-delete",
+            "data-plane",
+          ]) {
             assert.ok(!f.includes(t), t + " is not advertised");
           }
           await seed(r.inner, "/a/b", { owner: "alice", members: { n: 1 } });
@@ -152,7 +158,7 @@ describe("what a read-tier host advertises and hands (ADR 0025 section 2, 3)", (
       const f = await featuresOf(rigFor(h));
       assert.ok(f.includes("object-data-read"), "object-data-read");
       assert.ok(f.includes("object-self-path"), "object-self-path");
-      for (const t of ["object-data-access", "object-cas", "object-remove"]) {
+      for (const t of ["object-data-access", "object-cas", "object-remove", "object-delete"]) {
         assert.ok(!f.includes(t), `${t} is not advertised`);
       }
     });

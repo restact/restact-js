@@ -1115,11 +1115,16 @@ test(
 // ---- 6d.F24: a real kernel ------------------------------------------------------------------------------------------
 
 const UNSHARE = "/usr/bin/unshare";
+// The whole chain the row needs, three namespaces deep, each with the id map written: AppArmor may allow a bare
+// `unshare -U true` and still refuse the map.
+const MAPPED = ["-U", "--map-current-user"];
 const NO_USERNS: false | string =
   LINUX ||
-  (cp.spawnSync(UNSHARE, ["-U", "/usr/bin/true"], { timeout: 10_000 }).status === 0
+  (cp.spawnSync(UNSHARE, [...MAPPED, UNSHARE, ...MAPPED, UNSHARE, ...MAPPED, "/usr/bin/true"], {
+    timeout: 10_000,
+  }).status === 0
     ? false
-    : "`unshare -U true` fails on this host");
+    : "nested `unshare -U --map-current-user`, three deep, fails on this host");
 
 // The host of 6d.F24, in a user namespace below the one of the shell whose pid it is given. It starts two idle
 // children, one in its own namespace and one in a namespace below, judges all three and ends its own two.
@@ -1231,6 +1236,43 @@ test("6d.F24 B2, 4 processes: a host in a nested user namespace refuses a child 
   );
   assert.equal(got.judged.own, null, show(got.judged.own));
   assert.equal(got.judged.below, null, show(got.judged.below));
+});
+
+// ---- 6d.F25: a real denial on every host ----------------------------------------------------------------------------
+
+// pid 1 belongs to root, so the kernel refuses its ns/mnt link to any other uid: no namespace is needed.
+function noPidOne(): false | string {
+  if (LINUX !== false) return LINUX;
+  if (process.getuid?.() === 0) return "the test runs as uid 0, which may read pid 1's link";
+  try {
+    readFileSync("/proc/1/status");
+    return false;
+  } catch {
+    return "/proc/1/status cannot be read";
+  }
+}
+
+test("6d.F25 B2, no child: the kernel's own EACCES for pid 1's link is launcher-floor, where the three rules pass", {
+  skip: noPidOne(),
+  timeout: 30_000,
+}, async () => {
+  const judge = await childJudge();
+  const read = (file: string): string => readFileSync(`/proc/1/${file}`, "utf8");
+  // The host is given pid 1's own privileges, so only the link can refuse.
+  const own = privileges(read("status"), read("uid_map"));
+  let hostReads = 0;
+  const refusal = judge(
+    { pid: 1, startTime: parseStat(read("stat"))?.startTime as bigint },
+    "control",
+    {
+      readFloorHost: () => {
+        hostReads++;
+        return { own, skips: [] };
+      },
+    },
+  );
+  assert.equal(hostReads, 1, "the host's reading was intercepted");
+  assert.deepEqual(said(refusal), floorRefusal("host-read", "EACCES", "allowed"), show(refusal));
 });
 
 test(

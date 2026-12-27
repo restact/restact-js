@@ -9,6 +9,7 @@ import {
   refuseUnanchorable,
 } from "./binding.ts";
 import { rootTree } from "./callTree.ts";
+import type { Deadline } from "./deadline.ts";
 import { RequestTimeout, requestTimeout } from "./deadline.ts";
 import type { ExecutorContext, Executors } from "./executors.ts";
 import { listedTo } from "./frame.ts";
@@ -74,6 +75,7 @@ import {
 } from "./queryParams.ts";
 import { type Dim, quotaProblem, usageOf } from "./quota.ts";
 import { serveSeal, withoutStoredSeals } from "./seal.ts";
+import { type Lookup, nameOf } from "./secretLookup.ts";
 import { RESERVED_DETAIL, SEAL } from "./secrets.ts";
 import { TOKEN } from "./settle.ts";
 import {
@@ -782,13 +784,20 @@ async function codeWriteDecision(
   if (held) return held;
   const raHeld = cur ? runsAsHeld(cur, ctx) : undefined;
   if (raHeld) return raHeld;
-  if (cur && typeof cv === "object") {
+  if (cur && ctx.webhooks && typeof cv === "object") {
     // A replacement keeps verify (ADR 0032 section 4): the owner alone, the record is still a webhook verb, and
     // the reference is checked again.
     if (p.sub !== cur.owner) return forbidden(ctx);
     const broken = keptRecordInvariants(cur);
     if (broken) return broken;
-    const checked = await keepChecks(ctx, p, routeKey(r), cur.owner, cur.policy, cv);
+    const checked = await keepChecks(
+      { lookup: ctx.webhooks.lookup, dl: ctx.dl },
+      p,
+      routeKey(r),
+      cur.owner,
+      cur.policy,
+      cv,
+    );
     if (checked instanceof Response) return checked;
     keptOnPut = ["http", "verify", "verify_secret"];
   }
@@ -1076,6 +1085,7 @@ function webhookParams(
     p: Principal;
     http: HttpDecl | Response;
     exec: string | null;
+    webhooks: WebhooksCtx | undefined;
   },
 ): HookParams | Response {
   const v = q.get("verify");
@@ -1111,6 +1121,10 @@ function webhookParams(
       "a webhook verb needs an owner: deploy as an authenticated caller, not anonymously",
     );
   }
+  // Not repeated in the answer, and never handed to the host's resolver.
+  if (a.webhooks && !a.webhooks.lookup.names(nameOf(s))) {
+    return bad("verify_secret", "parameter verify_secret is not a valid secret name");
+  }
   // The draft asks only for a path under the secrets mount; restactd writes object paths without the leading "/".
   return { mode: "set", scheme: v as Scheme, secret: s.startsWith("/") ? s : `/${s}` };
 }
@@ -1144,7 +1158,7 @@ const withoutVerify = (h: unknown): Record<string, Json> | undefined => {
 
 // Items 1 (the part that reads the stored policy) and 4 over the verify a record is about to hold or keep.
 async function keepChecks(
-  ctx: VerbsCtx,
+  ctx: { lookup: Lookup; dl: Deadline },
   p: Principal,
   route: string,
   owner: string | null,
@@ -1159,7 +1173,7 @@ async function keepChecks(
 
 // What a deployment of a verify-gated verb stores: the declaration to write and how many routes the reference lists.
 async function gateOf(
-  ctx: VerbsCtx,
+  ctx: { lookup: Lookup; dl: Deadline },
   p: Principal,
   route: { pattern: string; name: string },
   hook: HookParams,
@@ -1591,7 +1605,14 @@ async function modules(
     const named = carrier ?? extra;
     if (named) return bad(named, `parameter ${named} ${UI_TYPE} needs kind=function`);
   }
-  const hook = webhookParams(q, { kind, pattern: route.pattern, p, http, exec });
+  const hook = webhookParams(q, {
+    kind,
+    pattern: route.pattern,
+    p,
+    http,
+    exec,
+    webhooks: ctx.webhooks,
+  });
   if (hook instanceof Response) return hook;
   const description = q.get("description");
   if (description && description.length > MAX_DESCRIPTION) {
@@ -1787,7 +1808,7 @@ async function modules(
     let keptNames: string[] | undefined;
     if (ctx.webhooks) {
       const gate = await gateOf(
-        ctx,
+        { lookup: ctx.webhooks.lookup, dl: ctx.dl },
         p,
         route,
         hook,

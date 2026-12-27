@@ -580,11 +580,11 @@ event classified `refused-<reason>`, a fixed word that never carries the server'
   268,435,456 (`maxQueuedBytes`), 268,435,456 (`maxBufferedBytes`), 215,482,368 (reassembly and pongs), 37,748,736
   (refusal pairs) and 606,350,592 (unsent frames), about 10.9 GiB in all. Each connection also holds `ws`'s records of
   up to 4,096 held reads and 1,024 fragments, and each unsent message has its own overhead; these are bounded by count
-  and are not in the sum. Towards a child, the process executor holds at most one unread reply (ADR 0024 section 3,
-  2026-12-27: the count is the bytes whose write Node has not reported as finished, read at a frame's
-  arrival and, when above 0, again in a `setImmediate`). The figure
+  and are not in the sum. The figure
   holds for `ws` 8.23.2 or later: before it, the retained backing buffers of a fragmented message escape `maxPayload`
   (GHSA-rx28-c24h-x234, research B1.6).
+- Towards a child, the process executor holds at most one unread reply, of at most 64 MiB (ADR 0024 section 3,
+  2026-12-27). It is outside the sum above, which is for verbs that stay in the engine.
 
 ### 10. Configuration
 

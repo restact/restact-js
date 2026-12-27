@@ -169,7 +169,7 @@ cap is not sent and ends the call `host-error`.
 2026-12-27 (this record's design): the host holds at most one unread reply for each child. A child reads its job and each
 reply whole before it sends again. The count is `stdin.writableLength`: bytes whose write Node has not reported as
 finished. Node reports a finished write only when its callback has run, so a frame that arrives while the count is above 0
-is held, nothing behind it is read, and the count is read again in a `setImmediate`. Still above 0 is a
+is held, what arrives behind it is buffered under the 64 MiB cap and not parsed, and the count is read again in a `setImmediate`. Still above 0 is a
 `protocol-breach`, classification `unread-reply`: the child is ended and the call is `host-error`. At 0 the frames are
 delivered in order, and a child's exit waits for them. By estimate, one escaped child holds in the host a reply of at most
 64 MiB and an unfinished frame of at most 64 MiB; for the one turn a frame is held, that frame as well

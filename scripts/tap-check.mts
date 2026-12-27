@@ -24,7 +24,16 @@ export const LINES: Record<string, Line> = {
   A1: { runs: 1, pass: ["8.H01 "] },
   A2: {
     runs: 1,
-    pass: ["7j.L01 ", "6b.L15 ", "7h.L03 ", "X4b6.L01 ", "X4b6.L02 "],
+    pass: [
+      "7j.L01 ",
+      "6b.L14 ",
+      "6b.L15 ",
+      "6b.L16 ",
+      "6b.L17 ",
+      "7h.L03 ",
+      "X4b6.L01 ",
+      "X4b6.L02 ",
+    ],
     skip: [
       "6b.L10 U1: a pid namespace whose pid 1 is a keeper and a limit shell outside it: host-signal fires, host-environ and pidns-read do not",
       "6b.L12 a [ -w /dev/null that is false in skip mode: the child still starts",

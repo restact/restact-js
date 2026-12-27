@@ -2254,8 +2254,12 @@ test("7h.L03 (X5d.05) under bubblewrap a target of /usr is refused reach-socket 
       },
       (e: unknown) => {
         assert.ok(e instanceof ProcessPoolRefusedError, String(e));
-        const seen = e.refusals.map((r) => [r.code, (r.values as { path?: unknown }).path]);
-        assert.deepEqual(seen, [["reach-socket", "/usr"]], e.message);
+        const seen = e.refusals.map((r) => [r.code, r.values]);
+        assert.deepEqual(
+          seen,
+          [["reach-socket", { found: "searchable", path: "/usr" }]],
+          e.message,
+        );
         return true;
       },
     );
@@ -2292,10 +2296,9 @@ test("7h.K02 (X5d.09) a uid pool refuses a target it can search, and a directory
       },
       (e: unknown) => {
         assert.ok(e instanceof ProcessPoolRefusedError, String(e));
-        assert.ok(
-          e.refusals.some((r) => r.code === "reach-socket"),
-          e.message,
-        );
+        // One target, and the start at 2750 below shows this host passes every other check.
+        const seen = e.refusals.map((r) => [r.code, r.values]);
+        assert.deepEqual(seen, [["reach-socket", { found: "searchable", path: dir }]], e.message);
         return true;
       },
     );

@@ -62,7 +62,8 @@ test("a not ok fails, at any depth", () => {
 });
 
 // The other tests A2 must see pass, besides 7j.L01.
-const A2_REST = ["6b.L15", "7h.L03", "X4b6.L01", "X4b6.L02"].map((name) => ok(`${name} a test`));
+const A2_NAMES = ["6b.L14", "6b.L15", "6b.L16", "6b.L17", "7h.L03", "X4b6.L01", "X4b6.L02"];
+const A2_REST = A2_NAMES.map((name) => ok(`${name} a test`));
 
 test("only the listed skips pass, each once", () => {
   fails(/does not list: z/, run([ok(H01), "    ok 1 - z # SKIP why"]));
@@ -99,6 +100,7 @@ test("called through a symbolic link it still checks", () => {
 
 // These lines' tests skip or vanish silently when a pattern or a file is wrong, so each is required by name.
 for (const [line, names] of [
+  ["A2", ["7j.L01", ...A2_NAMES]],
   ["A4-24.04", ["7g.K01", "7h.K01", "7h.K02", "8.K01", "8.K02", "8.K03", "8.K04"]],
   ["A4-26.04", ["7g.K01", "7h.K01", "7h.K02", "8.K01", "8.K02", "8.K03", "8.K04", "8.H02"]],
   ["A8", ["7h.K01", "8.K02"]],
@@ -116,7 +118,7 @@ for (const [line, names] of [
 }
 
 test("X5d.10 A2 without X4b6.L02 and A4 without 7h.K02 each fail with the missing name", () => {
-  const a2 = ["7j.L01", "6b.L15", "7h.L03", "X4b6.L01"];
+  const a2 = ["7j.L01", ...A2_NAMES.filter((name) => name !== "X4b6.L02")];
   fails(/no passing test named "X4b6\.L02"/, run(a2.map((name) => ok(`${name} a test`))), "A2");
   const a4 = ["7g.K01", "7h.K01", "8.K01", "8.K02", "8.K03", "8.K04", "8.H02"];
   for (const line of ["A4-24.04", "A4-26.04"]) {

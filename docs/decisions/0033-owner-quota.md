@@ -306,24 +306,25 @@ request is #298, after the release.
   `freePathCode` makes the same judgment as `asFree`, so a non-reader's answer matches a free path's; it returns a
   promise when a cap is set.
 - Object import, held writes (the bound object, and an HTTP verb's other paths): `commit()` runs each path through
-  `go()`, which checks before its write. The shared records' write (`objectImport.ts:502`) is exempt. A refusal stops the
-  commit there, earlier writes stay, and the caller gets `429` with the verb's body dropped, as for any refusal under
-  "Partial commits and retries".
+  `go()`, which checks before its write. The shared records' write in `commit()` is exempt. A refusal stops the commit
+  there, earlier writes stay, and the caller gets `429` with the verb's body dropped, as for any refusal under "Partial
+  commits and retries".
 - Object import, a held write that would create an object (no stored object, and no removal): also checked at the call,
-  right after the ancestor guard, when `objects` or `objectBytes` is capped. The figure is the one `freePathCode` uses for a hidden
-  object: the usage read plus the frame's held growth in commit order, this path's own included. Over a cap, the verb
-  gets a catchable `quota` with the crossed dimensions' detail and nothing is buffered. A failed read is `unavailable`.
-  With neither capped nothing is read. A held write to a stored object is checked at the commit only.
+  right after the ancestor guard, when `objects` or `objectBytes` is capped. The figure is the one `freePathCode` uses
+  for a hidden object: the usage read plus the frame's held growth in commit order, this path's own included. Over a
+  cap, the verb gets a catchable `quota` with the crossed dimensions' detail and nothing is buffered. A failed read is
+  `unavailable`. With neither capped nothing is read. A held write to a stored object is checked at the commit only.
   - The reason is the non-reader rule. A hidden object is judged at the call, so a free path judged only at the commit
     would refuse in a different order and show that the object exists.
   - The costs are more usage reads when a cap is set, and that a create which would pass a cap for a moment is refused
     at the write even though a later call of the frame would free the room: a later delete of the bound object, or a
     smaller value written after a larger one. Deleting first and creating after works where the commit order allows it.
 - One usage reading may serve several of these early checks in a frame, to limit the rows read. It is reused only to
-  admit: where it would refuse, usage is read again and that reading decides. A reading is not reused after any
-  frame of the invocation tree has started a direct write or delete since the reading began, and one that began while
-  such a write was in flight is not kept. A failed reading is not kept. Direct writes and the commit always read fresh.
-  A hidden object and a free path go through the same code, so the same calls make the same reads.
+  admit: where it would refuse, usage is read again and that reading decides. A reading is not reused after any frame of
+  the invocation tree has started a direct write or delete since the reading began, and one that began while such a
+  write was in flight is not kept. A composed native action counts as such a write from its start until it has settled,
+  because its handler can write through the host's store. A failed reading is not kept. Direct writes and the commit
+  always read fresh. A hidden object and a free path go through the same code, so the same calls make the same reads.
 - Deploy (`register` in `verbs.ts`): after the asynchronous `decide` returns a write, and before `verbs.putBound`
   (`verbs.ts:424`) or `verbs.put` (`verbs.ts:427`), only for a create or a code growth. `PUT :verb/policy`,
   `DELETE :verb/code` and `enlist` never read it. The refusal comes after the build, authority and strict binding's

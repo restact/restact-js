@@ -643,8 +643,8 @@ driver exists, and nothing here needs one. No dependency is added.
 - An object `DELETE` under `strict` costs a listing plus one `deleteBound`, or one delete per anchored verb on a store
   without it. There a failure part-way leaves the object with some of its verbs removed, each one the caller was allowed
   to remove.
-- A create under `strict` with authentication costs one bounded read, and a held create a second one (section 8); creating an object above more than 1000 objects
-  is refused even when the caller owns them all.
+- A create under `strict` with authentication costs one bounded read, and a held create a second one (section 8);
+  creating an object above more than 1000 objects is refused even when the caller owns them all.
 - Switching a store that holds verbs from `implicit` to `strict` re-checks nothing. A verb on an absent anchor waits
   for its anchor. A verb on an object another principal owns keeps running there, and the object's owner can remove
   neither the verb (it needs the verb owner's authority) nor the object (the cascade is fail-closed) until that store
@@ -696,8 +696,8 @@ Tests come first (test-engineer), then the implementation. Each line names what 
 - Cascade: exact and anchored definitions removed, other objects' verbs kept; the fail-closed refusal removes
   nothing; a deploy that lands after the listing makes the cascade start again, with every verb and the object still
   there on a store with `deleteBound`; `implicit` leaves verbs in place.
-- Guard: a data-plane create, an unbuffered `setAt` (a catchable `ancestor-claim`), a held create at the call and at the commit, the bound,
-  `/@shared` untouched, no guard without authentication or under `implicit`.
+- Guard: a data-plane create, an unbuffered `setAt` (a catchable `ancestor-claim`), a held create at the call and at the
+  commit, the bound, `/@shared` untouched, no guard without authentication or under `implicit`.
 - `503` for a failing or malformed `getAccess`, `anchored` and `foreignBelow`, never a pass.
 - Discovery: `objectBinding` and both tokens in each mode.
 - Store contracts (`packages/core/src/contract`): `putBound` (either version stale is false and writes nothing; the

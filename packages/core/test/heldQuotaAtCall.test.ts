@@ -674,6 +674,116 @@ describe("one usage reading serves the early checks of a frame", () => {
     assert.deepEqual(at, [1, 2]);
   });
 
+  // A native handler reaches the store through the host's own handle, which the core does not see.
+  async function native(
+    kind: "action" | "function",
+    steps: (o: Obj, compose: () => Promise<unknown>, reads: () => number) => unknown,
+    handler: (store: ObjectStore) => Promise<void>,
+  ) {
+    const log: string[] = [];
+    let ran = 0;
+    let host: ObjectStore | undefined;
+    const r = objectRig({
+      objectBinding: "strict",
+      ownerQuota: { objects: 1 },
+      objects: spy(log),
+      nativeVerbs: [
+        {
+          route: "n:go",
+          kind,
+          owner: "alice",
+          policy: { execute: ["public"] },
+          handler: async () => {
+            ran++;
+            await handler(host as ObjectStore);
+            return new Uint8Array();
+          },
+        },
+      ],
+    });
+    host = r.inner;
+    await seed(r.inner, "/a", { owner: "alice", policy: OPEN });
+    r.use(async (o, c) => {
+      await steps(
+        o,
+        () => composeFrom(c, "n:go"),
+        () => usageReads(log),
+      );
+      return "parent";
+    });
+    await putPublic(r, "a:v", { src: "parent", query: calls("n:go") });
+    const res = await run(r, "a/b:v", "bob");
+    assert.equal(ran, 1, `the native handler ran (the intercept fired): ${JSON.stringify(res)}`);
+    return res;
+  }
+  const stores = async (s: ObjectStore) => {
+    assert.ok(await s.putObject?.("/elsewhere", { owner: "bob", members: {} }, null));
+  };
+
+  it("a composed native action that stores an object forces a new reading", async () => {
+    const seen: string[] = [];
+    const at: number[] = [];
+    await native(
+      "action",
+      async (o, compose, reads) => {
+        seen.push(await code(() => o.set?.("v", text("1"))));
+        at.push(reads());
+        await compose();
+        seen.push(await code(() => o.set?.("w", text("1"))));
+        at.push(reads());
+      },
+      stores,
+    );
+    assert.deepEqual(seen, ["ok", "quota"]);
+    assert.deepEqual(at, [1, 2]);
+  });
+
+  it("so does one still in flight as the reading begins", async () => {
+    let release = () => {};
+    let entered = () => {};
+    const open = new Promise<void>((res) => (release = res));
+    const inside = new Promise<void>((res) => (entered = res));
+    const seen: string[] = [];
+    const at: number[] = [];
+    await native(
+      "action",
+      async (o, compose, reads) => {
+        const child = compose();
+        await inside;
+        seen.push(await code(() => o.set?.("v", text("1"))));
+        at.push(reads());
+        release();
+        await child;
+        seen.push(await code(() => o.set?.("w", text("1"))));
+        at.push(reads());
+      },
+      async (s) => {
+        entered();
+        await open;
+        await stores(s);
+      },
+    );
+    assert.deepEqual(seen, ["ok", "quota"]);
+    assert.deepEqual(at, [1, 2]);
+  });
+
+  it("a composed function, which writes nothing, keeps the reading", async () => {
+    const at: number[] = [];
+    const res = await native(
+      "function",
+      async (o, compose, reads) => {
+        await o.set?.("v", text("1"));
+        at.push(reads());
+        await compose();
+        await o.set?.("w", text("1"));
+        at.push(reads());
+      },
+      async () => {},
+    );
+    assert.equal(res.status, 200, JSON.stringify(res.out));
+    assert.deepEqual(at, [1, 1]);
+  });
+
   it("a failed reading is not kept", async () => {
     let failed = false;
     const wrap: Wrap = (i) => ({
@@ -772,7 +882,17 @@ describe("calls that overlap a held write's usage read", () => {
       release();
       return [(await a).code, (await b).code];
     };
-    return { objects, race, fired: () => fired };
+    // `meanwhile` completes while the usage read of `first` is held back; then the read is let go.
+    const hold = async (first: () => unknown, meanwhile: () => unknown) => {
+      armed = true;
+      const a = refusal(first);
+      await Promise.race([inside, a]);
+      armed = false;
+      const b = await refusal(meanwhile);
+      release();
+      return [await a, b];
+    };
+    return { objects, race, hold, fired: () => fired };
   }
   const one = (codes: unknown[], refused: string) =>
     assert.deepEqual([...codes].sort(), [refused, "ok"].sort());
@@ -819,7 +939,7 @@ describe("calls that overlap a held write's usage read", () => {
 
   it("a delete of the bound object meanwhile: its path is not held again", async () => {
     const g = gate();
-    let codes: unknown[] = [];
+    let got: { code: string }[] = [];
     let readBack: unknown = "unset";
     const { answer, stored } = await world({
       http: false,
@@ -830,7 +950,7 @@ describe("calls that overlap a held write's usage read", () => {
         await o.set?.("v", text("1"));
         // A direct write, so the next held write reads usage again.
         await make("s")(o);
-        codes = await g.race(
+        got = await g.hold(
           () => o.set?.("w", text("1")),
           () => o.delete?.(),
         );
@@ -838,12 +958,80 @@ describe("calls that overlap a held write's usage read", () => {
       },
     });
     assert.ok(g.fired(), "the usage read was held back at the call");
-    assert.ok(["ok", "conflict"].includes(codes[0] as string), String(codes[0]));
-    assert.equal(codes[1], "ok");
+    assert.deepEqual(
+      got.map((x) => x.code),
+      ["conflict", "ok"],
+    );
     assert.equal(readBack, undefined);
     assert.equal(answer.status, 200, answer.body);
     assert.equal(stored["/a/b"], undefined);
   });
+
+  it("a reading counts from when it began, not from when it answered", async () => {
+    const g = gate();
+    const log: string[] = [];
+    const at: number[] = [];
+    let got: { code: string }[] = [];
+    const { answer } = await world({
+      http: false,
+      opts: { ownerQuota: { objects: 9 }, objects: spy(log, g.objects) },
+      plant: carols("/s"),
+      steps: async (o) => {
+        const set = async (n: string) => {
+          await o.set?.(n, text("1"));
+          at.push(usageReads(log));
+        };
+        got = await g.hold(
+          () => o.set?.("v", text("1")),
+          () => make("s")(o),
+        );
+        at.push(usageReads(log));
+        await set("w");
+        await set("x");
+      },
+    });
+    assert.ok(g.fired(), "the usage read was held back at the call");
+    assert.deepEqual(
+      got.map((x) => x.code),
+      ["ok", "ok"],
+    );
+    assert.equal(answer.status, 200, answer.body);
+    assert.deepEqual(at, [1, 2, 2]);
+  });
+
+  // A refusal by a property's write acl ends the frame.
+  const LOCKED = [{ pattern: "s", name: "locked", acl: { write: ["sub:alice"] } }];
+  for (const [name, http, write, read] of [
+    ["a bound set", false, BOUND.write, BOUND.read],
+    ["an HTTP setAt", true, SET_AT.write, SET_AT.read],
+  ] as const) {
+    it(`${name}: a frame that ends during the usage read holds nothing afterwards`, async () => {
+      const g = gate();
+      let got: { code: string }[] = [];
+      let readBack: unknown = "unset";
+      const { answer, stored } = await world({
+        http,
+        opts: { ownerQuota: { objects: 9 }, dataProperties: LOCKED, objects: g.objects },
+        plant: carols("/s"),
+        paths: ["/a/b", "/hid/x"],
+        steps: async (o) => {
+          got = await g.hold(
+            () => write(o),
+            () => o.setAt?.("s", "locked", text("1")),
+          );
+          readBack = await read(o);
+        },
+      });
+      assert.ok(g.fired(), "the usage read was held back at the call");
+      assert.deepEqual(
+        got.map((x) => x.code),
+        ["forbidden", "forbidden"],
+      );
+      assert.equal(readBack, undefined);
+      assert.equal(answer.status, 403, answer.body);
+      assert.deepEqual(stored, { "/a/b": undefined, "/hid/x": undefined });
+    });
+  }
 
   // Each write of 60 characters is 93 of the 186 bytes a frame may hold.
   for (const [what, maxObjectBytes, filled, value] of [

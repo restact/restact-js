@@ -246,11 +246,11 @@ l.657-661), computed from the call's own arguments and the frame's buffer on emp
   answer covers the frame's held bytes (the bound path's removals and the other paths' writes each have a budget)
   and its 64 held paths. The size counts the frame's buffer for a bound-path write other than `setAtIf`, and for the
   commit;
-- for a write that is not held, and for a held write that is no removal: `ancestor-claim` where strict binding with a configured auth provider finds an
-  object below the path with another owner (a `null` owner included) or more than 1000 objects below, then
-  `forbidden` for the anonymous principal's `setSubject`, then `quota` where `ownerQuota` is set and the write would
-  take the caller's own figure past a cap (ADR 0033 section 8). The guard covers every unheld write, `setAtIf` included, and
-  every held create;
+- for a write that is not held, and for a held write that is no removal: `ancestor-claim` where strict binding with a
+  configured auth provider finds an object below the path with another owner (a `null` owner included) or more than 1000
+  objects below, then `forbidden` for the anonymous principal's `setSubject`, then `quota` where `ownerQuota` is set and
+  the write would take the caller's own figure past a cap (ADR 0033 section 8). The guard covers every unheld write,
+  `setAtIf` included, and every held create;
 - else `not-found`.
 
 The only reads are the caller's own figure and the guard's probe of the paths below; none reads the hidden object's

@@ -76,6 +76,7 @@ const FEATURES = [
   "object-cas",
   "object-data-access",
   "object-data-read",
+  "object-delete",
   "object-policy",
   "object-remove",
   "object-self-path",
@@ -383,22 +384,23 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     );
   });
 
-  test("8: the required features are the 31 the core advertises under strict binding (ADR 0025 adds object-data-read)", () => {
+  test("8: the required features are those the core advertises under strict binding (ADR 0025 adds object-data-read)", () => {
     assert.deepEqual([...REQUIRED_FEATURES].sort(), FEATURES);
   });
 });
 
+// The binary exits 1 when a check fails, as the listed one does.
 const judgeHttp = (text: string) =>
-  judge(parseOutput(text), pass, HTTPV_EXPECTED, HTTPV_PASSES, HTTPV_SKIPS);
+  judge(parseOutput(text), { code: 1, signal: null }, HTTPV_EXPECTED, HTTPV_PASSES, HTTPV_SKIPS);
 
 describe("the second pass: HTTP Verbs, MCP, webhook and secrets checks (ADR 0008 amendment 2026-11-21)", () => {
-  test("the pinned second run parses to the selected results, none failing", () => {
+  test("the pinned second run parses to the selected results, only the listed check failing", () => {
     const p = parseOutput(pinnedHttp);
-    assert.equal(p.results.length, HTTPV_PASSES + HTTPV_SKIPS);
+    assert.equal(p.results.length, HTTPV_EXPECTED.length + HTTPV_PASSES + HTTPV_SKIPS);
     assert.ok(p.results.every((r) => HTTPV_ONLY.some((prefix) => r.id.startsWith(prefix))));
     assert.deepEqual(p.summary, {
       passed: HTTPV_PASSES,
-      failed: 0,
+      failed: 1,
       warned: 0,
       skipped: HTTPV_SKIPS,
     });
@@ -440,9 +442,12 @@ describe("the second pass: HTTP Verbs, MCP, webhook and secrets checks (ADR 0008
     }
   });
 
-  test("the second pass lists nothing, with its own counts", () => {
-    assert.deepEqual(HTTPV_EXPECTED, []);
-    assert.equal(HTTPV_PASSES, 61);
+  test("the second pass lists one check, with its own counts", () => {
+    assert.deepEqual(
+      HTTPV_EXPECTED.map((e) => [e.id, e.outcome, e.issue]),
+      [["OPT/OBJDELETE-FUNCTION", "FAIL", "restact/restactd#2749"]],
+    );
+    assert.equal(HTTPV_PASSES, 67);
     assert.equal(HTTPV_SKIPS, 4);
     assert.deepEqual(judgeHttp(pinnedHttp), []);
     assert.deepEqual(HTTPV_ONLY, [
@@ -459,6 +464,7 @@ describe("the second pass: HTTP Verbs, MCP, webhook and secrets checks (ADR 0008
       "OPT/DELETE-REFUSE-CASCADE",
       "AUTHZ/CASCADE-REFUSE-PARITY",
       "OBJ/READ-TIER-GET",
+      "OPT/OBJDELETE-",
     ]);
   });
 
@@ -469,7 +475,22 @@ describe("the second pass: HTTP Verbs, MCP, webhook and secrets checks (ADR 0008
     );
   });
 
-  // Negative: with nothing listed, a check of any of the pass's prefixes that fails or stops running is a problem.
+  test("the listed check is a problem when it fails for another cause, passes or skips", () => {
+    const at = /^ {2}FAIL OPT\/OBJDELETE-FUNCTION .*$/m;
+    assert.match(pinnedHttp, at);
+    for (const [line, want] of [
+      [
+        "FAIL OPT/OBJDELETE-FUNCTION x §Y — status 400 (wanted 403); body={} [1 ms]",
+        /not on the expected list/,
+      ],
+      ["PASS OPT/OBJDELETE-FUNCTION x §Y [1 ms]", /is expected FAIL but came out PASS/],
+      ["SKIP OPT/OBJDELETE-FUNCTION x §Y (gone) [1 ms]", /is expected FAIL but came out SKIP/],
+    ] as const) {
+      assert.match(judgeHttp(pinnedHttp.replace(at, () => `  ${line}`)).join("\n"), want);
+    }
+  });
+
+  // Negative: an unlisted check of any of the pass's prefixes that fails or stops running is a problem.
   for (const id of ["OPT/HTTPV-MCP-RESPONSE", "OPT/WEBHOOK-GITHUB", "OPT/SECRETS-SEAL"]) {
     test(`${id} failing or skipping is a problem`, () => {
       const at = new RegExp(`^  PASS ${id} .*$`, "m");
@@ -837,7 +858,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     assert.equal(http.RESTACT_CONFORMANCE_SECRETS_PATH, "ws/1/secrets/conf");
     assert.equal(
       http.RESTACT_CONFORMANCE_ONLY,
-      "OPT/HTTPV-,OPT/PRES-,OPT/SECRETS-,OPT/WEBHOOK-,OPT/FAILDETAIL-TRAP,OPT/JSG-ASYNC-HANDLE,OPT/JSG-HANDLE-,OPT/JSG-HTTP-,OPT/JSG-JOBS-HANDLE,OPT/JSG-PLAIN-HANDLE,OPT/DELETE-REFUSE-CASCADE,AUTHZ/CASCADE-REFUSE-PARITY,OBJ/READ-TIER-GET",
+      "OPT/HTTPV-,OPT/PRES-,OPT/SECRETS-,OPT/WEBHOOK-,OPT/FAILDETAIL-TRAP,OPT/JSG-ASYNC-HANDLE,OPT/JSG-HANDLE-,OPT/JSG-HTTP-,OPT/JSG-JOBS-HANDLE,OPT/JSG-PLAIN-HANDLE,OPT/DELETE-REFUSE-CASCADE,AUTHZ/CASCADE-REFUSE-PARITY,OBJ/READ-TIER-GET,OPT/OBJDELETE-",
     );
     assert.equal(http.RESTACT_FIX_HTTP, "/f/http_probe.wasm");
     assert.equal(http.RESTACT_FIX_HTTP_QUERY, "/f/http_probe_query.wasm");
@@ -1135,7 +1156,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     assert.match(runs[0] ?? "", /^ARGS=\[--profile core\] ONLY=\[\] HTTP=\[\] WH=\[,\]$/);
     assert.match(
       runs[1] ?? "",
-      /^ARGS=\[\] ONLY=\[OPT\/HTTPV-,OPT\/PRES-,OPT\/SECRETS-,OPT\/WEBHOOK-,OPT\/FAILDETAIL-TRAP,OPT\/JSG-ASYNC-HANDLE,OPT\/JSG-HANDLE-,OPT\/JSG-HTTP-,OPT\/JSG-JOBS-HANDLE,OPT\/JSG-PLAIN-HANDLE,OPT\/DELETE-REFUSE-CASCADE,AUTHZ\/CASCADE-REFUSE-PARITY,OBJ\/READ-TIER-GET\] HTTP=\[\/.*\/http_probe\.wasm\] WH=\[ws\/1\/secrets,alice\]$/,
+      /^ARGS=\[\] ONLY=\[OPT\/HTTPV-,OPT\/PRES-,OPT\/SECRETS-,OPT\/WEBHOOK-,OPT\/FAILDETAIL-TRAP,OPT\/JSG-ASYNC-HANDLE,OPT\/JSG-HANDLE-,OPT\/JSG-HTTP-,OPT\/JSG-JOBS-HANDLE,OPT\/JSG-PLAIN-HANDLE,OPT\/DELETE-REFUSE-CASCADE,AUTHZ\/CASCADE-REFUSE-PARITY,OBJ\/READ-TIER-GET,OPT\/OBJDELETE-\] HTTP=\[\/.*\/http_probe\.wasm\] WH=\[ws\/1\/secrets,alice\]$/,
     );
     assert.match(
       runs[2] ?? "",

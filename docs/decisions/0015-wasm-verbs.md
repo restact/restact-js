@@ -12,6 +12,8 @@ Amended 2026-11-24 (Nathan), for #242 (ruling N): a record holds one trusted has
 restactd `v0.1.0-rc.2` (see "Amendment, 2026-12-26"). Amended 2026-12-26, for #689: section 3 step 4.3 and the
 list of refused functions (see "Amendment, 2026-12-26 (#689)").
 
+Amended 2026-12-26, for #703: section 3 step 4.3 implements `delete` and `delete-at` (see "Amendment, 2026-12-26 (#703)").
+
 Amended by ADR 0025 (2026-11-25): section 3 steps 4.1 and 4.3 refuse at upload an import the host does not grant, and a function outside the read tier; section 4 step 6 builds the bindings from `effectiveGrants`; section 7: a component's `interfaces` are its imports less the kinds not granted or withheld.
 
 Amended by ADR 0022 (2026-11-25): a root's build wait is bounded by the request deadline (section 6).
@@ -197,8 +199,8 @@ type Envelope = {
    3. H15. Each function entry is split at its last `#`. Entries on `wasi:` interfaces are not checked. Any other
       entry whose function restact-js does not implement is `403` (`disallowed-import`), "module imports forbidden
       method '<entry>'". The implemented functions are `log` on `host`, `invoke` on `compose`, and `path`, `get`,
-      `get-at`, `set`, `set-at`, `set-at-if`, `remove`, `remove-at`, `shape` and `shape-at` on `object`, `method`,
-      `header`, `api-root` (2026-12-26, #706), `query` and `query-all` (see "Amendment, 2026-12-26 (#689)") on
+      `get-at`, `set`, `set-at`, `set-at-if`, `remove`, `remove-at`, `delete`, `delete-at`, `shape` and `shape-at` on `object`,
+      `method`, `header`, `api-root` (2026-12-26, #706), `query` and `query-all` (see "Amendment, 2026-12-26 (#689)") on
       `request`, `subject`, `subject-kind`, `is-anonymous`, `roles`, `scopes`, `groups` and `claim` on `identity` while
       the `identity` option is configured, and `set-status`, `set-header` and `set-content-type` on `response`; every other
       interface, `types` included, has none. A `request` or `response` method entry counts only when the component
@@ -211,7 +213,7 @@ type Envelope = {
       A method a later pair adds is refused until restact-js implements it, since the draft gives every added method
       its own token (§wit-contract). Every entry is checked, so a component that imports the interface twice, under
       two names, is refused for a method either name declares.
-      `path`, `set-at-if`, `remove`, `remove-at`, `shape` and `shape-at` are accepted whether or not this core
+      `path`, `set-at-if`, `remove`, `remove-at`, `delete`, `delete-at`, `shape` and `shape-at` are accepted whether or not this core
       advertises their tokens, as `compose` and `object` are, which §capabilities lets a server do.
    4. The grants: the record's `declarations.imports`, as step 5 says.
 
@@ -709,14 +711,21 @@ The pair's verb world declares `delete`, `delete-at`, `remove-bytes`, `remove-by
 is refused `disallowed-import` at deploy, as section 3 step 4.3 says.
 
 Amendment line, 2026-12-26 (#706): the core implements `api-root`, under `request-api-root`
-([ADR 0011](0011-http-verbs.md)). The amendment below covers `query` and `query-all`; the other four are refused.
+([ADR 0011](0011-http-verbs.md)). The amendments below cover `query` and `query-all`, and `delete` and
+`delete-at`; the other two are refused.
 
 ## Amendment, 2026-12-26 (#689)
 
 The core implements `query` and `query-all` on `request` for declared query parameters
 ([ADR 0011](0011-http-verbs.md), amendment of that date). A component's import of them is accepted or refused where
-its import of `method` and `header` is. Of the seven functions above, `delete`, `delete-at`, `remove-bytes` and
-`remove-bytes-at` stay refused.
+its import of `method` and `header` is. Of the seven functions above, `remove-bytes` and `remove-bytes-at` stay
+refused.
+
+## Amendment, 2026-12-26 (#703)
+
+Section 3 step 4.3 lists `delete` and `delete-at` among the functions of `object` the core implements, so a component that
+imports them deploys. On a read-tier host they are outside the tier and are refused as ADR 0025 section 6 has it. Ruling
+I records the methods as they were ruled.
 
 ## Revisit when
 

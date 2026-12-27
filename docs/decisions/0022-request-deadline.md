@@ -132,7 +132,7 @@ object import's retry after a lost race) is checked before each attempt. It cove
 
 - the data plane's `putObject` and `deleteObject`;
 - deploy and verb property writes: `VerbStore.put` and `delete`, and the deploy's own artifact put;
-- a verb's writes: those made at the call (`setAt` and `removeAt` of another path outside an HTTP verb, and every
+- a verb's writes: those made at the call (`setAt`, `removeAt` and `deleteAt` of another path outside an HTTP verb, and every
   `setAtIf`), and at the commit each `shared` record, the bound object and each held path.
 
 **The shared build (ruling 7).** A shared build's bookkeeping writes are exempt and get no signal. They are the artifact

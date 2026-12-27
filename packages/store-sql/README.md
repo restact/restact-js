@@ -307,10 +307,14 @@ sqliteStore(db, { prefix: "restact_", namespace: "", pageSize: 500 });
 `sqlStore(driver, dialect, options)` is the shared store. A driver is `all` and `run`, and it is synchronous when it
 sets `sync: true`. It may add `batch` (see [Object binding](#object-binding)); it may also add `lostRace(error)`, which the store asks only when a conditional write fails: `true`
 makes that write count as 0 rows changed (a lost race), and any other answer lets the error propagate. Other
-statements never consult it. It may also set `chunksPerRead`, the number of artifact chunk rows `get` reads per query.
+statements never consult it.
+
+It may also set `chunksPerRead`, the number of artifact chunk rows `get` reads per query.
 It must be a positive integer, or `sqlStore` throws a `TypeError`. Each group is converted to bytes as it arrives, so
 the driver's raw rows are not held across groups. Left out, `get` reads all the chunks in one query. The D1 driver sets
-it to 1. A driver may also set `maxRowBytes`, the largest row its backend accepts. The ledger's `maxResultBytes` is
+it to 1.
+
+A driver may also set `maxRowBytes`, the largest row its backend accepts. The ledger's `maxResultBytes` is
 then 131,072 bytes less, room for the rest of the row (see [The request ledger](#the-request-ledger)). It must be a safe
 integer above 131,072, or `sqlStore` throws a `TypeError`. The D1 driver sets it to 2,000,000.
 
@@ -330,16 +334,22 @@ const { objects, verbs, artifacts } = sqlStore(driver, sqliteDialect);
 A `Dialect` supplies `param(i)` (the placeholder, `?` or `$1`), `blob` (the binary column type), `keyText` (the key text
 type) and four fragments the route lookup uses. `segments` is one `?` bound to a JSON array of strings, read as rows
 `(i, s)` in the key collation; on Postgres the parameter is cast through text. `empty` is the empty prefix, in the
-key collation. `fetch(table, on)` is the join from the walked prefixes, alias `u` with column `u.p`, to the stored
+key collation.
+
+`fetch(table, on)` is the join from the walked prefixes, alias `u` with column `u.p`, to the stored
 rows, alias `x`; `on` refers to `x` and `u.p`, and the fragment yields every column of the exported `HEADER_COLS`,
 `extra` included. A header reads the verb's `codeBy`, `declBy` and `codeFullAuthority` mark from `extra`, which also holds the record's `callOwners` ([ADR 0043](../../docs/decisions/0043-lent-reach.md)). A fragment that does not yield
 `extra` fails every route lookup (the store selects `x.extra`), so candidates fail and invocations in that namespace
 answer `503` ([ADR 0034](../../docs/decisions/0034-owned-by-caller-writers.md)).
 It must make the planner probe an index for each prefix and never hash, merge or scan the table: SQLite needs
-`CROSS JOIN`, Postgres a `LATERAL` subquery with `OFFSET 0`. `point(col, value)` tests that a column equals a value
+`CROSS JOIN`, Postgres a `LATERAL` subquery with `OFFSET 0`.
+
+`point(col, value)` tests that a column equals a value
 without letting the planner choose a sequential scan from the statistics: SQLite writes plain equality, Postgres
 writes `col = v AND col >= v AND col <= v`. A custom dialect must supply all four.
-`sqliteDialect` and `postgresDialect` are exported. The driver must report the true row count, because that count,
+`sqliteDialect` and `postgresDialect` are exported.
+
+The driver must report the true row count, because that count,
 or the driver's `lostRace` for a failed conditional write, decides it. A driver error is never read as an absent object.
 
 ## Object binding
@@ -462,8 +472,12 @@ the path keeps a prefix only while a stored pattern equals it or lies below it, 
 equals a kept prefix. The walk probes at most 511 nodes whatever is stored. For a path longer than 8 segments the
 statement also reads the rows below each prefix kept at depth 8, and the store keeps only exact matches before it
 parses any JSON. So definitions that share a path's first 8 matched segments are read even when they do not match, and
-an unnamed lookup (`shape`) reads every name there. The named form uses the primary key `(ns, name, pattern)`. The
-unnamed form, which `shape` uses, reads the index `<prefix>verbs_pattern` on `(ns, pattern, name)`. An invocation
+an unnamed lookup (`shape`) reads every name there.
+
+The named form uses the primary key `(ns, name, pattern)`. The
+unnamed form, which `shape` uses, reads the index `<prefix>verbs_pattern` on `(ns, pattern, name)`.
+
+An invocation
 costs 2 reads of the verbs table, and a composed call to one child costs 4. The cost grows with the stored patterns
 whose prefix matches the path, so a catalog with many `{id}` segments costs more than one of literals. Discovery and
 the deploy `calls` check still read every header.

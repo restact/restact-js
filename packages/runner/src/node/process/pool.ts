@@ -51,6 +51,7 @@ import { createProcessFactory, type PresetRuntime } from "./executor.ts";
 import { type RuntimeHelper, startRuntimeHelper } from "./helperRuntime.ts";
 import { type HostFacts, readHostFacts, readPtraceScope } from "./host.ts";
 import { type Launcher, launcherFor } from "./launchers.ts";
+import { type FloorHost, operatorRuntime, readFloorHost } from "./operator.ts";
 import { type ProofInput, prove } from "./proof.ts";
 import type { SpawnSpec } from "./spawn.ts";
 import { uidRuntime } from "./uidRun.ts";
@@ -83,6 +84,8 @@ export type PoolDeps = Readonly<{
   readPtraceScope?: () => string;
   // What the uid preset's one choice of setpriv reads.
   setprivLstat?: (path: string) => unknown;
+  // The host's reading of itself for the privilege floor, under an operator's launcher.
+  readFloorHost?: typeof readFloorHost;
   prove?: (i: ProofInput) => Promise<ContainmentProof>;
   startRuntimeHelper?: (o: Parameters<typeof startRuntimeHelper>[0]) => Promise<RuntimeHelper>;
   createProcessFactory?: (i: Parameters<typeof createProcessFactory>[0]) => ExecutorFactory;
@@ -161,6 +164,7 @@ export async function startPool(
   const startHelper = dep(deps, "startRuntimeHelper", startRuntimeHelper);
   const makeFactory = dep(deps, "createProcessFactory", createProcessFactory);
   const readScope = dep(deps, "readPtraceScope", readPtraceScope);
+  const readFloor = dep(deps, "readFloorHost", readFloorHost);
 
   const host = readHost();
   // The layout is the bubblewrap argv's; the other launchers do not read it.
@@ -172,10 +176,12 @@ export async function startPool(
     o.maxProcesses,
     dep(deps, "setprivLstat", lstatSync),
   );
-  // No pool runs one yet: it is refused before the proof, and nothing of it is spawned.
-  if (launcher.preset?.k === "operator")
-    throw new Error("restact: an operator's launcher is not implemented yet (ADR 0024 slice 6d)");
-  const reach = o.reach === "test" ? "test" : "skip";
+  const reach = o.reach;
+  // A failed reading takes no skip, so the child is tested in full and the judgement after its hello reads again.
+  const floorSkips = () => {
+    const h = readFloor();
+    return Object.hasOwn(h, "code") ? [] : (h as FloorHost).skips;
+  };
   const proof = await proveFn({
     memoryLimitBytes: o.memoryLimitBytes,
     ...(o.taskLimit === undefined ? {} : { taskLimit: o.taskLimit }),
@@ -215,13 +221,21 @@ export async function startPool(
         ? uidRuntime({ range: uid.range, helper })
         : launcher.preset?.k === "bubblewrap"
           ? bwrapRuntime()
-          : {};
+          : launcher.preset?.k === "operator"
+            ? operatorRuntime({
+                ...(Object.hasOwn(launcher.preset, "end") ? { end: launcher.preset.end } : {}),
+                env: launcher.preset.env,
+                floor: reach === "floor",
+                readFloorHost: readFloor,
+              })
+            : {};
     const live = helper;
     const factory = makeFactory({
       spec: (slot: number): SpawnSpec => ({
         launcher,
         host,
         mode: reach,
+        ...(reach === "floor" ? { floorSkips: floorSkips() } : {}),
         dataBytes: o.memoryLimitBytes,
         ...(o.taskLimit === undefined ? {} : { taskLimit: o.taskLimit }),
         ...(uid === undefined

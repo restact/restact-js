@@ -153,6 +153,7 @@ export const OBJECT_TOKENS = [
   "object-data-access",
   "object-cas",
   "object-remove",
+  "object-delete",
 ] as const;
 export const TOKENS: Record<Tier, readonly string[]> = {
   full: OBJECT_TOKENS,
@@ -164,11 +165,13 @@ export const NEVER = ["object-binary", "object-binary-write", "object-set-subjec
 
 // ADR 0031 section 7: verb-object-query is advertised where object is full or read and the store has `scan`.
 export const expectQuery = (tier: Tier, scan: boolean) => tier !== "none" && scan;
-// What a features list holds of the one token (the five object tokens are in TOKENS).
+// What a features list holds of the one token (the other object tokens are in TOKENS).
 export const queryTokens = (f: string[]) => f.filter((t) => t === "verb-object-query");
 
-// ADR 0013, 0014 and 0031: the twelve functions of the full tier, and the twenty-one of the interface (O l.693-754).
-export const TWELVE = [
+// The functions of the full tier, and the twenty-one of the interface (O l.693-754).
+export const FULL_FNS = [
+  "delete",
+  "deleteAt",
   "get",
   "getAt",
   "path",
@@ -183,9 +186,7 @@ export const TWELVE = [
   "getBytesAt",
 ].sort();
 export const TWENTY_ONE = [
-  ...TWELVE,
-  "delete",
-  "deleteAt",
+  ...FULL_FNS,
   "query",
   "removeBytes",
   "removeBytesAt",
@@ -194,13 +195,13 @@ export const TWENTY_ONE = [
   "setSubject",
   "setSubjectAt",
 ].sort();
-// The functions a binding supplies (ADR 0031 section 7): under full, `query` joins the twelve where the store has
+// The functions a binding supplies (ADR 0031 section 7): under full, `query` joins FULL_FNS where the store has
 // `scan`; under read all twenty-one are supplied either way (query answers an empty page without `scan`).
 export const bindingFunctions = (tier: Tier, scan: boolean): string[] =>
   tier === "full"
     ? scan
-      ? [...TWELVE, "query"].sort()
-      : TWELVE
+      ? [...FULL_FNS, "query"].sort()
+      : FULL_FNS
     : tier === "read"
       ? TWENTY_ONE
       : [];
@@ -411,7 +412,13 @@ export function assertImplications(f: string[], label: string) {
   ]) {
     if (has(t)) assert.ok(has("object-data-read"), label + ": " + t + " implies object-data-read");
   }
-  for (const t of ["object-cas", "object-remove", "object-set-subject", "object-binary-write"]) {
+  for (const t of [
+    "object-cas",
+    "object-remove",
+    "object-delete",
+    "object-set-subject",
+    "object-binary-write",
+  ]) {
     if (has(t))
       assert.ok(has("object-data-access"), label + ": " + t + " implies object-data-access");
   }

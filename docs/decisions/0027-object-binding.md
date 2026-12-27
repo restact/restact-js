@@ -30,6 +30,9 @@ release: sections 7, 11 and 12, a `DELETE` of an object with `_cascade=refuse` r
 Amended 2026-12-25, for [#689](https://github.com/restact/restact-js/issues/689): section 7, an object path refuses every
 other query parameter.
 
+Amended 2026-12-26, for [#703](https://github.com/restact/restact-js/issues/703): sections 7 and 12, a verb can delete an
+object, which removes no verb.
+
 ## Context
 
 What the draft requires:
@@ -412,8 +415,14 @@ the request gets without it, and a caller who does not own every listed verb lea
   - An accessor takes what its verb route takes (ADR 0039 section 5). At a secrets mount the backend is not called.
 - An accessor has no interface that shows it the query, so it does not receive the parameter.
 
-Under `implicit` a `DELETE` removes data only (O l.307-308). A verb's
-object writes never delete an object (the object import has no delete), so the cascade has no verb-tier path.
+Under `implicit` a `DELETE` removes data only (O l.307-308).
+
+**A verb's delete (#703).** `delete` and `delete-at` of the object import (ADR 0013, amendment of 2026-12-26) remove an
+object and never a verb, so the cascade has no verb-tier path. Under `strict`, after the object's `delete` rule admits the
+caller, any verb anchored at the object, a native one included and whoever owns it, refuses the call with `409`
+`object-binding` and nothing is deleted. A record under a pattern (`notes/42` under `notes/{id}:archive`) anchors none.
+The delete is `deleteObject` at the version the decision read, never `deleteBound`, so a deploy that lands meanwhile makes
+it lose and be decided again on the new listing.
 
 ### 8. Ancestor-creation guard
 
@@ -460,6 +469,8 @@ policies the cascade parses, and `foreignBelow`. A stored `owner` that is neithe
 - A code delete by a caller who may not read the anchor gets the absent-anchor answer whatever else it lacks, the
   write rule and the verb's ownership included.
 - A reader gets `403` `forbidden`.
+- A verb's delete answers a non-reader `404` `not-found` with the body a free path gives, and decides the anchored-verb
+  refusal only after the `delete` rule admits the caller.
 
 ### 11. Discovery, features and conformance
 
@@ -476,20 +487,21 @@ policies the cascade parses, and `foreignBelow`. A stored `owner` that is neithe
 
 ### 12. Refusals
 
-| Refusal                        | Status and code                                        | When                                                                                                       | Place                                                                                                                                       |
-| ------------------------------ | ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| Anonymous                      | `401` `unauthorized`                                   | configured provider                                                                                        | before every refusal below                                                                                                                  |
-| Root scope                     | `403` `forbidden`                                      | configured provider, both modes, define or replace                                                         | after the route's `400`, before every other parameter check                                                                                 |
-| `{id}`-first pattern           | `409` `object-binding`                                 | `strict`, not a code delete                                                                                | after the root-scope `403`; before the other parameter checks on a deploy or code write, after the `404` on a `policy` write or code delete |
-| Absent anchor                  | `409` `object-binding`                                 | `strict`                                                                                                   | first check on stored state                                                                                                                 |
-| Foreign anchor, readable       | `403` `forbidden`                                      | `strict`                                                                                                   | same place                                                                                                                                  |
-| Foreign anchor, unreadable     | `409` `object-binding`, identical to the absent answer | `strict`                                                                                                   | same place                                                                                                                                  |
-| Store failure                  | `503` `unavailable`, `504` past the deadline           | any read this record adds                                                                                  | where the read is                                                                                                                           |
-| Cascade not authorized         | `403` to a reader, `404` `not-found` to a non-reader   | `strict` object `DELETE`: the caller does not own every anchored verb or the object's `write` rule refuses | after the object's `delete` policy, before a precondition                                                                                   |
-| Cascade over an owner-run verb | `409` `object-binding`, with `restact_blocking_verbs`  | `strict` object `DELETE`: an anchored verb runs as its owner                                               | after a precondition, before anything is removed                                                                                            |
-| Cascade the request refuses    | `409` `object-binding`, with `restact_blocking_verbs`  | `strict` object `DELETE` with `_cascade=refuse`: any verb is anchored there                                | same place                                                                                                                                  |
-| Ancestor claim                 | `409` `ancestor-claim`                                 | `strict`, configured provider, a create                                                                    | after every other refusal of that write except the owner's quota, which follows it                                                          |
-| Lost race, three times         | `409` `conflict`                                       | any attempt loop                                                                                           | after the third attempt                                                                                                                     |
+| Refusal                         | Status and code                                        | When                                                                                                       | Place                                                                                                                                       |
+| ------------------------------- | ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| Anonymous                       | `401` `unauthorized`                                   | configured provider                                                                                        | before every refusal below                                                                                                                  |
+| Root scope                      | `403` `forbidden`                                      | configured provider, both modes, define or replace                                                         | after the route's `400`, before every other parameter check                                                                                 |
+| `{id}`-first pattern            | `409` `object-binding`                                 | `strict`, not a code delete                                                                                | after the root-scope `403`; before the other parameter checks on a deploy or code write, after the `404` on a `policy` write or code delete |
+| Absent anchor                   | `409` `object-binding`                                 | `strict`                                                                                                   | first check on stored state                                                                                                                 |
+| Foreign anchor, readable        | `403` `forbidden`                                      | `strict`                                                                                                   | same place                                                                                                                                  |
+| Foreign anchor, unreadable      | `409` `object-binding`, identical to the absent answer | `strict`                                                                                                   | same place                                                                                                                                  |
+| Store failure                   | `503` `unavailable`, `504` past the deadline           | any read this record adds                                                                                  | where the read is                                                                                                                           |
+| Cascade not authorized          | `403` to a reader, `404` `not-found` to a non-reader   | `strict` object `DELETE`: the caller does not own every anchored verb or the object's `write` rule refuses | after the object's `delete` policy, before a precondition                                                                                   |
+| Cascade over an owner-run verb  | `409` `object-binding`, with `restact_blocking_verbs`  | `strict` object `DELETE`: an anchored verb runs as its owner                                               | after a precondition, before anything is removed                                                                                            |
+| Cascade the request refuses     | `409` `object-binding`, with `restact_blocking_verbs`  | `strict` object `DELETE` with `_cascade=refuse`: any verb is anchored there                                | same place                                                                                                                                  |
+| Verb's delete of a bound object | `409` `object-binding`                                 | `strict`, `delete` or `delete-at` from a verb: any verb is anchored there                                  | after the object's `delete` policy, before anything is removed                                                                              |
+| Ancestor claim                  | `409` `ancestor-claim`                                 | `strict`, configured provider, a create                                                                    | after every other refusal of that write except the owner's quota, which follows it                                                          |
+| Lost race, three times          | `409` `conflict`                                       | any attempt loop                                                                                           | after the third attempt                                                                                                                     |
 
 The two `403` details for a foreign anchor the caller may read: a define, a replace or a `policy` write says only the
 owner of the anchor, with write access to it, may bind or change a verb there; a code delete says removing a verb there
@@ -560,8 +572,8 @@ write), or the anonymous caller.
 - A verb's author. A verb runs with the invoking caller's authority (l.1705-1712), so a definition reaches only what
   that caller may do. `strict` limits where an author can bind to objects the author owns. A principal who creates an
   object below someone else's accepts that ancestor owner's definitions; the draft says so (l.2301-2302).
-- A verb's own writes. A create through the object import is under the guard with no exemption; a verb cannot delete
-  an object or deploy.
+- A verb's own writes. A create through the object import is under the guard with no exemption; a verb cannot deploy,
+  and its delete of an object removes no verb (section 7).
 - Object values. A malformed `Access` is `503`; `owner: null` passes no authenticated caller's binding check and is
   foreign to the guard.
 - Cost. Under choice 4A a refused caller has its component compiled, the same work as a deploy on its own object.

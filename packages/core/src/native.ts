@@ -490,6 +490,8 @@ export function startNative(a: NativeStart): NativeStarted {
       done(imp("setAtIf", at, n, toWire(v), x === undefined || x === null ? undefined : toWire(x))),
     remove: (n: unknown) => done(imp("remove", n)),
     removeAt: (at: unknown, n: unknown) => done(imp("removeAt", at, n)),
+    delete: () => done(imp("delete")),
+    deleteAt: (at: unknown) => done(imp("deleteAt", at)),
     shape: () => imp("shape"),
     shapeAt: (at: unknown) => imp("shapeAt", at),
     query: (...q: unknown[]) =>

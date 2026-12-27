@@ -1,8 +1,10 @@
 # Use data your app already has
 
-Your data stays in your database. The core reaches it through a native verb, a function of yours that it serves as a verb,
-or through a store of your own that serves your rows as objects at paths. [Which route](#which-route) sets the two side by
-side. This verb lists the loans of whoever calls it
+The game club already keeps its games and loans in a database. You can use that
+database in two ways. A native verb lets people call an operation your app already
+performs. A custom store gives each row its own REST:ACT URL.
+[Compare the two approaches](#which-route) or start with this native verb.
+It lists only the games the caller has borrowed
 ([`native-verbs.ts`](../examples/existing-data-node/src/native-verbs.ts)).
 
 ```ts
@@ -51,7 +53,8 @@ A host can use both routes, and the example does, as two cores. An uploaded verb
 
 ## A native verb over an app table
 
-The first verb reads. A shared helper turns a failed query into the right answer for both handlers.
+The club needs two operations. The function above lists a member’s loans. An action below records
+a return. Both use this helper to distinguish a database outage from other errors.
 
 ```ts
 // An outage is one the caller may retry. Any other failure is logged for the host, since a thrown error's text is sent
@@ -65,7 +68,8 @@ const failed =
   };
 ```
 
-A second verb writes: it returns a loan, and only the member who holds it can.
+Only the member who borrowed a game can return it. This action checks ownership and records
+the return in a single database update.
 
 ```ts
 {
@@ -96,7 +100,7 @@ A second verb writes: it returns a loan, and only the member who holds it can.
 },
 ```
 
-These points in the two handlers are rules for a handler author. The full list is in the reference under
+When adapting these handlers, check the following details. The full list is in
 [Rules for handler authors](../packages/core/README.md#rules-for-handler-authors).
 
 - Both queries filter on `ctx.principal.sub`, so a caller only touches their own rows. A caller without a subject is
@@ -184,9 +188,8 @@ function invoke() {
 }
 ```
 
-A member's verb hangs off an object the member owns, so the member creates that object first. Under strict binding, a deploy
-before that answers `409` `object-binding`. The `calls` parameter
-declares what the script composes. The verb is the member's alone unless the deploy sends `exec=public`, which lets everyone
+Alice first creates an object she owns. With strict binding, trying to upload a verb before creating
+that object gets `409` `object-binding`. The `calls` parameter names the other verbs the script can call. The verb is the member's alone unless the deploy sends `exec=public`, which lets everyone
 run it. In this excerpt of [`main.ts`](../examples/existing-data-node/src/main.ts), `show` sends
 one request through the core as that member and prints the answer.
 
@@ -207,9 +210,9 @@ await show(
 );
 ```
 
-Each caller gets their own loans through it, because `loans:mine` sees the caller's identity: after alice returns loan 1,
-her `GET /act/members/alice:titles` answers `["Azul"]` and bob's answers `["Wingspan"]`. Deployed without
-`calls=loans:mine`, the compose is refused with `403` and `not-declared`.
+Alice wrote the filter, but `loans:mine` looks up the person using it. After Alice returns loan 1,
+her `GET /act/members/alice:titles` returns `["Azul"]`. Bob gets `["Wingspan"]` at the same URL.
+If Alice omits `calls=loans:mine` when she uploads the verb, the nested call fails with `403` and `not-declared`.
 
 ## Rows as objects
 
@@ -249,8 +252,7 @@ The store supplies the owner, the policy and a version. The version drives the E
 - `PUT /act/games/1` answers `405`, because the store has no write methods.
 - `GET /act/games/9999` answers `404`, and so does `GET /act/games/01`, because the pattern takes no leading zero.
 
-A throw from the store reaches the caller as a `503`, and the core logs nothing for it, so log the store's own failures in
-the store.
+If the store throws, the caller gets `503`. Log the failure in the store because the core doesn’t log it.
 
 A writable store has to do more. `putObject` and `deleteObject` take an `ifVersion` and must check it and write in one
 atomic step, and the store declares `atomicConditional: true`. A store that declares `atomicConditional: false` and still

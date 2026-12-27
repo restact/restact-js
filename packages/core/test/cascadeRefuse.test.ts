@@ -20,7 +20,6 @@ import { discovery } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { put, putRaw } from "./invoke.helpers.ts";
 import { enc, fn } from "./native.helpers.ts";
-import { mounted, REF, sealed, send } from "./secrets.helpers.ts";
 
 const TOKEN = "delete-refuse-cascade";
 const OWNER_RUN = { declarations: { kind: "action", runsAs: "owner", runsAsBy: "alice" } };
@@ -331,33 +330,6 @@ describe("a delete accessor", () => {
     await acc(r, "pets/fido:delete");
     await assertNamed(await ask(r, "DELETE", `${OBJ}?_cascade=x`), /only the value refuse/);
     assert.deepEqual(routes(r), []);
-  });
-});
-
-describe("a secrets mount", () => {
-  it("refuses before the backend is called", async () => {
-    const r = mounted();
-    await sealed(r);
-    await lateDeploy(r, REF, "plain");
-    r.b.ops.length = 0;
-    await assertRefused(await send(r, "DELETE", REF + REFUSE, "alice"), ["vault/db:plain"]);
-    assert.deepEqual(r.b.ops, []);
-    assert.equal(r.b.kept.size, 1);
-  });
-
-  // The backend is outside the store's transaction and goes first (ADR 0030 section 6).
-  it("a verb deployed during the backend delete is refused and stays, with the value already gone", async () => {
-    const r = mounted();
-    await sealed(r);
-    const real = r.b.delete.bind(r.b);
-    r.b.delete = async (...a) => {
-      await real(...a);
-      await lateDeploy(r, REF, "late");
-    };
-    await assertRefused(await send(r, "DELETE", REF + REFUSE, "alice"), ["vault/db:late"]);
-    assert.deepEqual(await verbIds(r), ["vault/db:late"]);
-    assert.ok(await objectExists(r, REF));
-    assert.equal(r.b.kept.size, 0);
   });
 });
 

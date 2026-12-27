@@ -10,7 +10,7 @@ import { assertProblem, BASE } from "./helpers.ts";
 import { who } from "./invoke.helpers.ts";
 import { recordingLedger } from "./ledgerFakes.ts";
 import { json, text } from "./object.helpers.ts";
-import { backendOf, MOUNTS } from "./secrets.helpers.ts";
+import { backendOf } from "./secrets.helpers.ts";
 import {
   type Answer,
   CHECK_FAILED,
@@ -558,7 +558,7 @@ async function delivery(check: unknown, answer: Answer = WRITER) {
   const led = recordingLedger({ durable: true });
   const r = site(check, {
     configured: false,
-    secrets: { mounts: MOUNTS, backend: backendOf() },
+    secrets: { backend: backendOf() },
     webhooks: { ledger: led.ledger, audit: () => {} },
   });
   await seedWritten(r);

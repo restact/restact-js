@@ -1,5 +1,5 @@
 // Shared rig for the webhook deploy tests (ADR 0032 sections 1 and 4): a real core over memoryStore() with HTTP verbs,
-// one secrets mount and a durable ledger, plus the references a deployer binds a receiver to.
+// a secrets backend and a durable ledger, plus the secrets a deployer binds a receiver to.
 import assert from "node:assert/strict";
 import type { RequestLedger } from "../src/index.ts";
 import { memoryLedger } from "../src/index.ts";
@@ -7,7 +7,7 @@ import { composeStub, prog, type Step } from "./compose.helpers.ts";
 import { type Rig, rig } from "./dataPlane.helpers.ts";
 import { deploy, stored } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
-import { backendOf, LEAK, MOUNTS } from "./secrets.helpers.ts";
+import { backendOf, LEAK } from "./secrets.helpers.ts";
 
 export { stored };
 
@@ -46,7 +46,7 @@ export function whRig(o: Opts = {}) {
   const r = rig({
     runner,
     ...(o.httpVerbs === false ? {} : { httpVerbs: {} }),
-    ...(o.secrets === null ? {} : { secrets: o.secrets ?? { mounts: MOUNTS, backend } }),
+    ...(o.secrets === null ? {} : { secrets: o.secrets ?? { backend } }),
     ...(o.webhooks === null ? {} : { webhooks: o.webhooks ?? { ledger: durableLedger() } }),
     ...(o.objectBinding ? { objectBinding: o.objectBinding } : {}),
     ...(o.runsAsOwner === undefined ? {} : { runsAsOwner: o.runsAsOwner }),
@@ -57,8 +57,8 @@ export function whRig(o: Opts = {}) {
 }
 export type WRig = ReturnType<typeof whRig>;
 
-// The member the reference's owner writes: a string holding the JSON text of the routes allowed to verify with it.
-export const listing = (...e: { route: string; owner: string }[]) => JSON.stringify(e);
+// The member the secret's owner writes: the routes allowed to verify with it.
+export const listing = (...e: { route: string; owner: string }[]) => e;
 
 export async function putRef(
   r: Rig,
@@ -66,19 +66,25 @@ export async function putRef(
 ) {
   const path = o.path ?? REF;
   const as = o.as ?? "alice";
-  const meta = await r.call("PUT", path, {
+  await putKey(r, o.value ?? KEY, {
+    path,
     as,
-    body: { verifiers: o.verifiers ?? listing({ route: ROUTE, owner: as }) },
+    verifiers: o.verifiers ?? listing({ route: ROUTE, owner: as }),
   });
-  assert.ok(meta.status < 300, `writing the reference ${path}: ${await meta.clone().text()}`);
-  await sealKey(r, o.value ?? KEY, { path, as });
 }
 
-// The key of a reference, which only the seal verb takes.
-export async function sealKey(r: Rig, value: string, o: { path?: string; as?: string } = {}) {
+export async function putKey(
+  r: Rig,
+  value: string,
+  o: { path?: string; as?: string; verifiers?: unknown } = {},
+) {
   const path = o.path ?? REF;
-  const res = await r.call("POST", `${path}:seal`, { as: o.as ?? "alice", body: { value } });
-  assert.equal(res.status, 200, `sealing ${path}: ${await res.clone().text()}`);
+  const res = await r.call("PUT", `/secrets${path}`, {
+    as: o.as ?? "alice",
+    root: true,
+    body: { value, ...(o.verifiers === undefined ? {} : { verifiers: o.verifiers }) },
+  });
+  assert.ok(res.status < 300, `writing the secret ${path}: ${await res.clone().text()}`);
 }
 
 const OK = prog(["out", "ok"]);

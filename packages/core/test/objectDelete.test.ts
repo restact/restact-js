@@ -34,7 +34,7 @@ import {
   STORES,
   seen,
 } from "./objectDelete.helpers.ts";
-import { backendOf, MOUNTS, OWNER_ONLY, REF } from "./secrets.helpers.ts";
+import { backendOf, OWNER_ONLY, REF } from "./secrets.helpers.ts";
 
 type F = "delete" | "deleteAt";
 const BOTH: F[] = ["delete", "deleteAt"];
@@ -720,22 +720,6 @@ describe("the budget of paths a frame has deleted at the call", () => {
     await put(r, "z:v");
     assert.equal((await run(r, "z:v")).out, "object-too-large");
     assert.equal(await exists(r, `/${path}`), true);
-  });
-
-  it("a secrets mount past it is still forbidden", async () => {
-    const b = backendOf();
-    const r = objectRig({ maxObjectBytes: CAP, secrets: { mounts: MOUNTS, backend: b } });
-    await seed(r.inner, REF, { owner: "alice", policy: OWNER_ONLY, members: { version: "v1" } });
-    let codes: unknown;
-    r.use(async (o) => {
-      codes = [...(await fill(o)), await delAt(o, REF.slice(1))];
-      return "done";
-    });
-    await put(r, "z:v");
-    await run(r, "z:v");
-    assert.deepEqual(codes, ["ok", "ok", "ok", "ok", "forbidden"]);
-    assert.equal(b.ops.length, 0);
-    assert.equal(await exists(r, REF), true);
   });
 
   it("authority comes first: past it a caller without delete still gets forbidden or not-found", async () => {

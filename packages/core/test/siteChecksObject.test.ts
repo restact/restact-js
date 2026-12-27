@@ -578,40 +578,6 @@ describe("MCP get_object and /modules (G10)", () => {
   });
 });
 
-describe("an object under a secrets mount (G11)", () => {
-  it("is judged, and the secret is in nothing the hook is given", async () => {
-    let accept = true;
-    const s = seeing(() => accept);
-    const backend = backendOf();
-    const r = composeRig({
-      secrets: { mounts: ["vault/{id}"], backend },
-      siteChecks: [under("/", s.check, NEED)],
-    });
-    assert.equal(
-      (await r.call("PUT", "/vault/db", { as: "alice", body: { note: "n" } })).status,
-      201,
-    );
-    const sealed = await r.call("POST", "/vault/db:seal", { as: "alice", body: { value: VALUE } });
-    assert.equal(sealed.status, 200, await sealed.clone().text());
-    assert.ok([...backend.kept.values()].includes(VALUE), "the secret is stored");
-    // A value stored on the record itself is hidden too.
-    await seed(r.inner, "/vault/old", { members: { value: VALUE, version: "v1" } });
-    for (const path of ["/vault/db", "/vault/old"]) {
-      s.seen.length = 0;
-      accept = true;
-      const res = await get(r, { path });
-      assert.equal(res.status, 200, await res.clone().text());
-      assert.equal(s.seen.length, 1);
-      const [one] = s.seen as [Record<string, unknown>];
-      assert.equal(one.kind, "object");
-      assert.ok((one.strings as string[]).includes("version"));
-      assert.ok(!JSON.stringify(one).includes(VALUE), JSON.stringify(one));
-      accept = false;
-      await refused(await get(r, { path }), VALUE);
-    }
-  });
-});
-
 describe("the judged bytes are the sent bytes", () => {
   it("a store's own object that changes while a check runs does not change the answer", async () => {
     const live = { owner: "alice", version: "1", policy: PUBLIC, members: { tags: ["a"] } };

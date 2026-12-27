@@ -25,7 +25,7 @@ const FAULTS: Fault[] = [
   ["a missing field", async () => {}, { headers: {} }],
   ["a wrong route", async () => {}, { path: "a/other" }],
   ["an oversized body", async () => {}, { length: 10_000 }],
-  ["an unbound reference", (r) => bindRef(r, { verifiers: "[]" }), {}],
+  ["an unbound reference", (r) => bindRef(r, { verifiers: [] }), {}],
   ["an unreadable reference", (r) => bindRef(r, { policy: { read: ["role:x"] } }), {}],
   [
     "a backend that throws with the key in its message",

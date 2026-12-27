@@ -6,7 +6,7 @@ import type { Scheme } from "../src/webhook.ts";
 import { type Rig, seed } from "./dataPlane.helpers.ts";
 import { recordingLedger } from "./ledgerFakes.ts";
 import { type Fn, objectRig } from "./object.helpers.ts";
-import { backendOf, MOUNTS } from "./secrets.helpers.ts";
+import { backendOf } from "./secrets.helpers.ts";
 import { dep, KEY, putRef, REF, ROUTE } from "./webhook.helpers.ts";
 import { signed } from "./webhookDelivery.helpers.ts";
 
@@ -41,7 +41,7 @@ export function pipeRig(o: Opts = {}) {
   const audits: WebhookAudit[] = [];
   const r = objectRig({
     http: true,
-    secrets: { mounts: MOUNTS, backend: b },
+    secrets: { backend: b },
     webhooks: {
       ledger: rec.ledger,
       audit: (a: WebhookAudit) => void audits.push(a),

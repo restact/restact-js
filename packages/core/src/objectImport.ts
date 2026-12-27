@@ -36,7 +36,6 @@ import { bestHead, checkedHeaders, overBytes, storable } from "./path.ts";
 import { problem } from "./problem.ts";
 import { admitsAll, type Rule } from "./props.ts";
 import { type Dim, quotaBody, quotaProblem } from "./quota.ts";
-import { OWNER_ONLY, SEAL, STORED_ONLY } from "./secrets.ts";
 import type { Settled } from "./settle.ts";
 import type {
   Access,
@@ -265,9 +264,6 @@ export function objectImport(
           : o;
     return { d, seen };
   };
-  // A name whose shared value no read of the object at `key` shows.
-  const storedOnly = (key: string, name: string) =>
-    ctx.secrets?.isMount(key) === true && STORED_ONLY.has(name);
   const read = (at: string | undefined, name: unknown) => {
     // A deleted object reads as a path holding none, shared names included.
     if (denied || at === undefined || !readable(name) || deletes.has(at)) return undefined;
@@ -280,7 +276,7 @@ export function objectImport(
         if (v === FAIL) throw lost();
         if (!v) return undefined;
         const g = ctx.props.at(key).get(name);
-        if (g?.scope === "shared" && !storedOnly(key, name)) {
+        if (g?.scope === "shared") {
           // No stored object, no shared read: a free path answers as an unreadable one (ADR 0018 section 8).
           if (!o) return undefined;
           return after(sharedValue(g, true), (x) => {
@@ -316,7 +312,7 @@ export function objectImport(
       for (const [k, x] of Object.entries(rep.members)) if (readable(k)) out.set(k, x);
       // The shared names in effect with a set value the caller may read.
       const sh = [...ctx.props.at(key).values()].filter(
-        (g) => g.scope === "shared" && admitsAll(g.read, p, NOBODY) && !storedOnly(key, g.name),
+        (g) => g.scope === "shared" && admitsAll(g.read, p, NOBODY),
       );
       const add = (i: number): MaybePromise<Map<string, Json> | undefined | typeof FAIL> => {
         const g = sh[i];
@@ -477,10 +473,7 @@ export function objectImport(
         };
         if (names.some((n) => gov.get(n)?.final && isSet(n))) throw end("property-final");
         if (big) throw refuse("object-too-large");
-        const mount = ctx.secrets?.isMount(key) === true;
         const next: Record<string, Json> = { ...stored };
-        // A `value` already stored at a mount path is dropped by every write there.
-        if (mount) delete next.value;
         for (const [k, v] of !cas ? [...buf, ...add] : add) {
           if (v === REMOVED) {
             delete next[k];
@@ -531,7 +524,7 @@ export function objectImport(
         const body = {
           owner: d.owner,
           members: next,
-          ...(acc?.policy ? { policy: acc.policy } : mount && !acc ? { policy: OWNER_ONLY } : {}),
+          ...(acc?.policy ? { policy: acc.policy } : {}),
         };
         // A create is checked against the objects below it right before it is written (ADR 0027 section 8).
         return after(acc ? "clear" : foreignCheck(ctx, p, key), (c) => {
@@ -591,10 +584,6 @@ export function objectImport(
   const gate = (at: string | undefined, name: unknown, conditional = false) => {
     caller(at, conditional);
     if (at === undefined || !readable(name)) throw refuse("forbidden");
-    // Decided from the path and the configuration alone, so it is the same whether or not an object exists.
-    if (ctx.secrets?.isMount(`/${at}`) && (name === "value" || name === "version")) {
-      throw refuse("forbidden");
-    }
     return { at, name };
   };
 
@@ -854,9 +843,6 @@ export function objectImport(
     if (at === undefined) throw refuse("forbidden");
     scoped(at, undefined);
     stop();
-    // Decided from the path alone, so the answer tells nothing about what is stored (ADR 0030).
-    if (ctx.secrets?.isMount(`/${at}`))
-      throw refuse("forbidden", "a verb may not delete an object at the secrets mount");
     if (deletes.has(at)) throw refuse("not-found");
     const hold = at === bound || eff.httpVerb !== undefined;
     // A buffered set makes a free path hold an object, which the delete only drops.
@@ -949,8 +935,7 @@ export function objectImport(
             const names = Object.keys(rep.members).filter(readable);
             // The shared names in effect with a set value the caller may read (section 6).
             const sh = [...ctx.props.at(key).values()].filter(
-              (g) =>
-                g.scope === "shared" && admitsAll(g.read, p, NOBODY) && !storedOnly(key, g.name),
+              (g) => g.scope === "shared" && admitsAll(g.read, p, NOBODY),
             );
             const add = (i: number): MaybePromise<string[]> => {
               const g = sh[i];
@@ -1032,8 +1017,6 @@ export function objectImport(
             }
             const out: string[] = [];
             for (const [n, g] of byName) {
-              // Reserved by a secrets mount: no invocation reaches a definition of the name.
-              if (ctx.secrets && n === SEAL) continue;
               const h = bestHead(g, at, n);
               if (h !== undefined && listedTo(h, p, ctx.features)) out.push(n);
             }

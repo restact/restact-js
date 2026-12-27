@@ -13,11 +13,11 @@ import { startDeadline } from "../src/deadline.ts";
 import { memoryStore } from "../src/memory.ts";
 import { hostLookup, storedLookup } from "../src/secretLookup.ts";
 import { checkSecrets } from "../src/secrets.ts";
-import type { ObjectStore, SecretResolver, WebhookAudit } from "../src/types.ts";
+import type { Json, ObjectStore, SecretResolver, WebhookAudit } from "../src/types.ts";
 import type { Scheme } from "../src/webhook.ts";
 import { createDeliveryVerifier } from "../src/webhookDelivery.ts";
 import { checkWebhooks } from "../src/webhookDeploy.ts";
-import { backendOf, LEAK, MOUNTS } from "./secrets.helpers.ts";
+import { backendOf, LEAK } from "./secrets.helpers.ts";
 import { durableLedger, listing, snapshotOf } from "./webhook.helpers.ts";
 
 export { LEAK, snapshotOf };
@@ -120,7 +120,7 @@ export async function dRig(o: RigOpts = {}) {
       return b.resolve(ref);
     },
   };
-  const secrets = checkSecrets({ mounts: MOUNTS, backend }, 1024);
+  const secrets = checkSecrets({ backend });
   const audits: WebhookAudit[] = [];
   const clock = { t: T0 };
   // Timers on the injected clock: advance() moves it and runs what has come due.
@@ -142,7 +142,7 @@ export async function dRig(o: RigOpts = {}) {
     12 * 1024 * 1024,
   );
   const verifier = createDeliveryVerifier({
-    lookup: o.resolve ? hostLookup(o.resolve, 1024) : storedLookup(store, secrets),
+    lookup: o.resolve ? hostLookup(o.resolve, 1024) : storedLookup(store, secrets, 1024),
     webhooks,
     now: () => clock.t,
     setTimeout: (fn, ms) => {
@@ -156,7 +156,7 @@ export async function dRig(o: RigOpts = {}) {
 }
 export type DRig = Awaited<ReturnType<typeof dRig>>;
 
-// The reference object and the key behind its version. A later call at the same path is a new version.
+// The secret's record and the key behind its version. A later call at the same path is a new version.
 export async function bindRef(
   r: DRig,
   o: {
@@ -165,13 +165,14 @@ export async function bindRef(
     version?: string;
     owner?: string | null;
     policy?: Record<string, unknown>;
-    verifiers?: string;
-    members?: Record<string, string>;
+    verifiers?: Json;
+    members?: Record<string, Json>;
   } = {},
 ) {
   const path = o.path ?? REF;
   const version = o.version ?? VERSION;
-  const prior = await r.store.getObject(path);
+  const key = `/@secrets${path}`;
+  const prior = await r.store.getObject(key);
   const members = o.members ?? {
     version,
     verifiers: o.verifiers ?? listing({ route: ROUTE, owner: "alice" }),
@@ -182,7 +183,7 @@ export async function bindRef(
     members,
   };
   const put = await (r.store.putObject as NonNullable<ObjectStore["putObject"]>)(
-    path,
+    key,
     next,
     prior?.version ?? null,
   );

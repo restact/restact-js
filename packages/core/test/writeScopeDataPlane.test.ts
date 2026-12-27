@@ -7,7 +7,6 @@ import { PATH, rig, seed } from "./dataPlane.helpers.ts";
 import { assertProblem, BASE } from "./helpers.ts";
 import { put } from "./invoke.helpers.ts";
 import { readOnly } from "./object.helpers.ts";
-import { mounted, REF, SEAL, VALUE } from "./secrets.helpers.ts";
 import {
   assertScopeRefused,
   HDR,
@@ -96,16 +95,6 @@ describe("PUT outside the scope (P l.1805, l.1825-1830)", () => {
     assert.equal(free.status, 403);
     assert.deepEqual(await seen.json(), await free.json());
     assert.deepEqual(await stored(r), { n: 1 });
-  });
-
-  it("a seal outside the scope is refused before the backend's put", async () => {
-    const r = mounted();
-    await assertScopeRefused(await SEAL(r, "alice", { value: VALUE }, REF, { [HDR]: OUT }), OUT);
-    assert.deepEqual(
-      r.b.ops.filter((o) => o.op === "put"),
-      [],
-    );
-    assert.equal(await r.inner.getObject(REF), undefined);
   });
 
   it("a PUT naming a shared name gets the scope's refusal, not the shared-name refusal", async () => {

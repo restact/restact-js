@@ -177,16 +177,6 @@ describe("a refused write (W2, Q12)", () => {
     assert.deepEqual(await members(r, "/pets/tom"), { ...BAD, legs: 3 });
   });
 
-  it("a write under a secrets mount is judged like any other", async (t) => {
-    logged(t);
-    const r = await checked(refuseMarker, {
-      secrets: { mounts: ["vault/{id}"], backend: backendOf() },
-    });
-    await bare(await put(r, "/vault/db", { note: MARKER }), 201);
-    await bare(await put(r, "/vault/db", { note: MARKER }), 204);
-    assert.equal((await members(r, "/vault/db"))?.note, MARKER);
-  });
-
   it("a path with a line feed is escaped in the line", async (t) => {
     const log = logged(t);
     const r = await checked(refuseMarker);
@@ -316,7 +306,7 @@ describe("a writer who may not read (W5, Q12)", () => {
 describe("writes that send no representation are not judged (W6, C6)", () => {
   async function world(siteChecks?: unknown) {
     const r = await seeded({
-      secrets: { mounts: ["vault/{id}"], backend: backendOf() },
+      secrets: { backend: backendOf() },
       ...(siteChecks === undefined ? {} : { siteChecks }),
     });
     await seed(r.inner, "/vault/db", { owner: "alice", members: { note: "n" } });
@@ -338,17 +328,6 @@ describe("writes that send no representation are not judged (W6, C6)", () => {
     assert.deepEqual(await uncached(await put(r, OBJ, body)), want);
     assert.equal(s.seen.length, 0);
     await control(r, s.seen, OBJ);
-  });
-
-  it(":seal", async () => {
-    const s = recorder(false);
-    const r = await world([under("/", s.check, NEED)]);
-    const res = await r.call("POST", "/vault/db:seal", { as: "alice", body: { value: VALUE } });
-    assert.equal(res.status, 200, await res.clone().text());
-    assert.deepEqual(Object.keys((await res.json()) as object), ["version"]);
-    assert.equal(s.seen.length, 0);
-    assert.equal((await r.call("GET", "/vault/db", { as: "alice" })).status, 422);
-    assert.equal(s.seen.length, 1, "the control");
   });
 
   it("DELETE", async () => {

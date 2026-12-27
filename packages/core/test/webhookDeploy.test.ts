@@ -5,7 +5,7 @@ import { describe, it } from "node:test";
 import { prog } from "./compose.helpers.ts";
 import { deploy, entryFor, member, putCode, putPolicy } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
-import { backendOf, MOUNTS } from "./secrets.helpers.ts";
+import { backendOf } from "./secrets.helpers.ts";
 import { deployWasm, envelope, fakeWasm, IMPORTS, putWasm, wasmRig } from "./wasm.helpers.ts";
 import {
   dep,
@@ -16,13 +16,13 @@ import {
   metaOf,
   PATH,
   plain,
+  putKey,
   putRef,
   query,
   REF,
   ROUTE,
   refused,
   SCHEMES,
-  sealKey,
   snapshotOf,
   verbRecord,
   whRig,
@@ -137,37 +137,15 @@ describe("item 1: the deployment's own invariants are 400 invalid-input naming t
 });
 
 describe("item 4: the secret refusals, each 403 with its code and nothing deployed", () => {
-  it("a reference outside the mount is secret-not-mount, even when it exists and lists the route", async () => {
-    const r = await ready();
-    const outside = { verifiers: listing({ route: ROUTE, owner: "alice" }) };
-    assert.ok((await r.call("PUT", "/other/db", { as: "alice", body: outside })).status < 300);
-    await refused(
-      r,
-      await dep(r, { over: { verify_secret: "/other/db" } }),
-      403,
-      "secret-not-mount",
-    );
-  });
-
-  it("a descendant of a mount path is outside the mount", async () => {
-    const r = await ready();
-    await refused(
-      r,
-      await dep(r, { over: { verify_secret: REF + "/x" } }),
-      403,
-      "secret-not-mount",
-    );
-  });
-
-  it("outside the mount beats unreadable: another principal's object there is secret-not-mount", async () => {
-    const r = await ready();
-    assert.ok((await r.call("PUT", "/other/theirs", { as: "bob", body: { a: 1 } })).status < 300);
-    await refused(
-      r,
-      await dep(r, { over: { verify_secret: "/other/theirs" } }),
-      403,
-      "secret-not-mount",
-    );
+  it("an object at the reference's path is no secret, whatever it holds: secret-denied", async () => {
+    const r = whRig();
+    const object = {
+      value: KEY,
+      version: "1",
+      verifiers: listing({ route: ROUTE, owner: "alice" }),
+    };
+    assert.equal((await r.call("PUT", REF, { as: "alice", body: object })).status, 201);
+    await refused(r, await dep(r), 403, "secret-denied");
   });
 
   it("a reference the deployer may not read is secret-denied", async () => {
@@ -195,7 +173,7 @@ describe("item 4: the secret refusals, each 403 with its code and nothing deploy
     const listed = whRig();
     await putRef(listed, { as: "bob", verifiers: listing({ route: ROUTE, owner: "alice" }) });
     const unlisted = whRig();
-    await putRef(unlisted, { as: "bob", verifiers: "[]" });
+    await putRef(unlisted, { as: "bob", verifiers: [] });
     const a = await snapshotOf(await dep(listed));
     assert.equal(a.status, 403);
     assert.deepEqual(a, await snapshotOf(await dep(unlisted)));
@@ -203,21 +181,17 @@ describe("item 4: the secret refusals, each 403 with its code and nothing deploy
 
   const unbound: [string, unknown][] = [
     ["no verifiers member at all", undefined],
-    ["an empty list", "[]"],
+    ["an empty list", []],
     ["another route", listing({ route: "a/b:w", owner: "alice" })],
     ["another owner", listing({ route: ROUTE, owner: "bob" })],
-    ["the route with a leading slash", listing({ route: "/a/b:v", owner: "alice" })],
     ["the route differing in case", listing({ route: "a/b:V", owner: "alice" })],
     ["the route with a trailing space", listing({ route: "a/b:v ", owner: "alice" })],
-    ["a member that is not JSON", "not json"],
-    ["a JSON object, not an array", JSON.stringify({ route: ROUTE, owner: "alice" })],
-    ["an array in place of the JSON text", [{ route: ROUTE, owner: "alice" }]],
   ];
   for (const [name, verifiers] of unbound) {
     it("secret-not-bound for " + name, async () => {
       const r = whRig();
       if (verifiers === undefined) {
-        await sealKey(r, KEY);
+        await putKey(r, KEY);
       } else {
         await putRef(r, { verifiers });
       }
@@ -257,9 +231,9 @@ describe("item 4: the secret refusals, each 403 with its code and nothing deploy
     assert.equal((await dep(decoded16, sw)).status, 201);
   });
 
-  it("the order is mount, read, binding, length: a short key on an unbound reference is secret-not-bound", async () => {
+  it("the order is read, binding, length: a short key on an unbound reference is secret-not-bound", async () => {
     const r = whRig();
-    await putRef(r, { value: "a".repeat(15), verifiers: "[]" });
+    await putRef(r, { value: "a".repeat(15), verifiers: [] });
     await refused(r, await dep(r), 403, "secret-not-bound");
   });
 
@@ -269,7 +243,7 @@ describe("item 4: the secret refusals, each 403 with its code and nothing deploy
       objects: (inner) => ({
         ...inner,
         getObject: (p, o) => {
-          if (down.on && p === REF) throw new Error("store down");
+          if (down.on && p === `/@secrets${REF}`) throw new Error("store down");
           return inner.getObject(p, o);
         },
       }),
@@ -364,7 +338,7 @@ describe("item 3: only the verb's owner sets, keeps or clears verify", () => {
     const r = await setup();
     assert.equal((await plain(r)).status, 201);
     await bobMayWrite(r);
-    await putRef(r, { path: "/vault/bobs", as: "bob", verifiers: "[]" });
+    await putRef(r, { path: "/vault/bobs", as: "bob", verifiers: [] });
     await refused(r, await dep(r, { as: "bob", over: bobs }), 403, "forbidden", 1);
   });
 });
@@ -393,7 +367,7 @@ describe("a replacement that keeps verify re-checks the reference", () => {
   it("a verifiers entry the owner removed refuses the replacement with secret-not-bound and keeps the record", async () => {
     const r = await ready();
     assert.equal((await dep(r)).status, 201);
-    await putRef(r, { verifiers: "[]" });
+    await putRef(r, { verifiers: [] });
     const before = await verbRecord(r);
     for (const res of [
       await putCode(r, PATH, { as: "alice", src: NEW }),
@@ -453,7 +427,8 @@ describe("a replacement that keeps verify re-checks the reference", () => {
   it("a reference the owner deleted refuses the replacement with secret-denied", async () => {
     const r = await ready();
     assert.equal((await dep(r)).status, 201);
-    assert.ok((await r.call("DELETE", REF, { as: "alice" })).status < 300);
+    const gone = await r.call("DELETE", `/secrets${REF}`, { as: "alice", root: true });
+    assert.equal(gone.status, 204);
     await assertProblem(await putCode(r, PATH, { as: "alice", src: NEW }), 403, "secret-denied");
   });
 });
@@ -503,12 +478,7 @@ describe("warnings for a shared secret (H§http-webhooks)", () => {
 });
 
 describe("the secret-* codes are the server's alone while webhooks is set", () => {
-  for (const code of [
-    "secret-not-mount",
-    "secret-denied",
-    "secret-not-bound",
-    "secret-too-short",
-  ]) {
+  for (const code of ["secret-denied", "secret-not-bound", "secret-too-short"]) {
     it("a verb that returns " + code + " gets 422 invalid-input naming it", async () => {
       const r = whRig();
       const put = await deploy(r, "a:v", {
@@ -544,7 +514,7 @@ function validating(r: ReturnType<typeof whRig>) {
 
 describe("order: item 1's request checks, then validate, then the secret checks (items 2 to 4)", () => {
   const secretFaults: [string, (r: ReturnType<typeof whRig>) => Promise<unknown>, object][] = [
-    ["an unbound reference", (r) => putRef(r, { verifiers: "[]" }), {}],
+    ["an unbound reference", (r) => putRef(r, { verifiers: [] }), {}],
     ["an absent reference", async () => undefined, {}],
     [
       "a reference outside the mount",
@@ -568,7 +538,7 @@ describe("order: item 1's request checks, then validate, then the secret checks 
   it("valid source plus an unbound reference is 403 secret-not-bound, after validate ran", async () => {
     const r = whRig();
     const v = validating(r);
-    await putRef(r, { verifiers: "[]" });
+    await putRef(r, { verifiers: [] });
     await refused(r, await dep(r), 403, "secret-not-bound");
     assert.equal(v.seen.length, 1, "validate was asked before the secret refusal");
   });
@@ -576,7 +546,7 @@ describe("order: item 1's request checks, then validate, then the secret checks 
   it("a request-only violation plus bad source is item 1's 400, and validate is not asked", async () => {
     const r = whRig();
     const v = validating(r);
-    await putRef(r, { verifiers: "[]" });
+    await putRef(r, { verifiers: [] });
     const b = await refused(
       r,
       await dep(r, { over: { exec: "owner" }, src: v.BAD }),
@@ -592,7 +562,7 @@ describe("order: item 1's request checks, then validate, then the secret checks 
     const v = validating(r);
     await putRef(r);
     assert.equal((await dep(r)).status, 201);
-    await putRef(r, { verifiers: "[]" });
+    await putRef(r, { verifiers: [] });
     const before = await verbRecord(r);
     const seenBefore = v.seen.length;
     for (const res of [
@@ -676,7 +646,9 @@ describe("a stored reference policy that does not parse", () => {
         ...inner,
         getObject: async (p, o) => {
           const got = await inner.getObject(p, o);
-          return bad.on && p === REF && got ? { ...got, policy: { read: [42] } } : got;
+          return bad.on && p === `/@secrets${REF}` && got
+            ? { ...got, policy: { read: [42] } }
+            : got;
         },
       }),
     });
@@ -967,7 +939,7 @@ describe("a replacement that keeps the gate rebuilds the produces list", () => {
 
   it("a component that states none leads with application/octet-stream", async () => {
     const r = wasmRig({
-      secrets: { mounts: MOUNTS, backend: backendOf() },
+      secrets: { backend: backendOf() },
       webhooks: { ledger: durableLedger() },
     });
     await putRef(r);
@@ -1084,7 +1056,6 @@ describe("a verify_secret without a leading slash names the same reference", () 
   });
 
   const refusals: [string, string, (r: ReturnType<typeof whRig>) => Promise<void>, string][] = [
-    ["not under the mount", "/other/db", async () => {}, "secret-not-mount"],
     ["absent", REF, async () => {}, "secret-denied"],
     [
       "unreadable",
@@ -1092,7 +1063,7 @@ describe("a verify_secret without a leading slash names the same reference", () 
       (r) => putRef(r, { as: "bob", verifiers: listing({ route: ROUTE, owner: "alice" }) }),
       "secret-denied",
     ],
-    ["not bound", REF, (r) => putRef(r, { verifiers: "[]" }), "secret-not-bound"],
+    ["not bound", REF, (r) => putRef(r, { verifiers: [] }), "secret-not-bound"],
     ["a short key", REF, (r) => putRef(r, { value: "a".repeat(15) }), "secret-too-short"],
   ];
   for (const [name, path, setup, code] of refusals) {
@@ -1105,23 +1076,21 @@ describe("a verify_secret without a leading slash names the same reference", () 
     }
   }
 
-  const noncanonical = [
+  for (const secret of [
     "//vault/db",
     "vault//db",
-    "/vault//db",
     "vault/db/",
-    "/vault/db/",
-    "vault/",
-    "/vault/",
     "/",
-    "//x",
-    "other/db",
-    "vault/db/x",
-  ];
-  for (const secret of noncanonical) {
-    it(JSON.stringify(secret) + " is secret-not-mount", async () => {
+    "@secrets/vault/db",
+    "vault/db:v",
+    "vault/{id}",
+    "vault/d b",
+  ]) {
+    it(`${JSON.stringify(secret)} is no secret's name: 400 naming the parameter`, async () => {
       const r = await ready();
-      await refused(r, await dep(r, { over: { verify_secret: secret } }), 403, "secret-not-mount");
+      const res = await dep(r, { over: { verify_secret: secret } });
+      const b = await refused(r, res, 400, "invalid-input");
+      assert.deepEqual(errParam(b), ["verify_secret"]);
     });
   }
 
@@ -1191,7 +1160,7 @@ describe("a replacement that keeps the gate is checked as an HTTP verb", () => {
   const HTTP = ["rest-act:plugin/request@0.1.0", "rest-act:plugin/response@0.1.0"];
   const component = async () => {
     const r = wasmRig({
-      secrets: { mounts: MOUNTS, backend: backendOf() },
+      secrets: { backend: backendOf() },
       webhooks: { ledger: durableLedger() },
       wasm: fakeWasm(() => envelope({ imports: [...IMPORTS, ...HTTP] })),
     });

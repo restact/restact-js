@@ -79,13 +79,8 @@ const MINTED: Record<string, [number, string?]> = {
   unavailable: [503, UNAVAILABLE],
 };
 
-// ADR 0032 section 4: the four deploy refusals of a verify-gated verb, the server's alone while webhook verification is on.
-const WEBHOOK_ONLY = new Set([
-  "secret-not-mount",
-  "secret-denied",
-  "secret-not-bound",
-  "secret-too-short",
-]);
+// ADR 0032 section 4: the three deploy refusals of a verify-gated verb, the server's alone while webhook verification is on.
+const WEBHOOK_ONLY = new Set(["secret-denied", "secret-not-bound", "secret-too-short"]);
 
 export function settle(
   e: { code: string; message: string; minted: boolean },

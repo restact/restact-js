@@ -103,7 +103,7 @@ async function boot(
     verbs: s.verbs,
     artifacts: s.artifacts,
     httpVerbs: {},
-    secrets: { mounts: ["vault/{id}"], backend: d.backend },
+    secrets: { backend: d.backend },
     webhooks: { ledger: s.ledger, audit: (r: WebhookAudit) => d.audit.push(r), ...webhooks },
     principal: {
       configured: true,
@@ -121,20 +121,15 @@ async function boot(
   // The secret reference and one gated receiver per scheme, all as alice.
   async function setUp(schemes: Scheme[] = SCHEMES) {
     const json = { "content-type": "application/json" };
-    const put = await alice(`/act${REF}`, {
+    const put = await alice(`/secrets${REF}`, {
       method: "PUT",
       headers: json,
       body: JSON.stringify({
+        value: KEY,
         verifiers: listing(...schemes.map((s) => ({ route: route(s), owner: "alice" }))),
       }),
     });
     assert.ok(put.status < 300, await put.clone().text());
-    const sealed = await alice(`/act${REF}:seal`, {
-      method: "POST",
-      headers: json,
-      body: JSON.stringify({ value: KEY }),
-    });
-    assert.equal(sealed.status, 200, await sealed.clone().text());
     for (const s of schemes) {
       await ensureAnchor((p, i) => alice(p, i), route(s));
       const q = new URLSearchParams({

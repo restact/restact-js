@@ -65,6 +65,8 @@ export type CallInit = {
   noType?: boolean; // sends the body with no Content-Type
   // A deploy by an authenticated caller gets its anchor object created first; this skips that.
   noAnchor?: boolean;
+  // `path` is relative to the base URL, not to the API root: /secrets.
+  root?: boolean;
 };
 
 // The route a deploy request names: the `verb` parameter of POST /modules, or the path of PUT <verb>/code.
@@ -158,7 +160,7 @@ export function rig(
     queryExaminedLimit?: number;
     // Skips creating anchors for deploys, for a suite whose point is a path with no object (it should also set objectBinding "implicit").
     noAnchors?: boolean;
-    // ADR 0030: the mediated secrets mount; unknown so the rig typechecks before CoreOptions names it.
+    // ADR 0030: the secrets option; unknown so the rig typechecks before CoreOptions names it.
     secrets?: unknown;
     // ADR 0032: the webhook verification option; unknown so a test can pass a malformed one.
     webhooks?: unknown;
@@ -269,7 +271,7 @@ export function rig(
   });
   const anchorFirst = anchoring(objects, m.objects);
   async function call(method: string, path: string, init: CallInit = {}): Promise<Response> {
-    const target = `${over.basePath ?? BASE}/act${path}`;
+    const target = `${over.basePath ?? BASE}${init.root ? "" : "/act"}${path}`;
     const headers: Record<string, string> = { ...init.headers };
     if (init.as !== undefined && init.as !== null) {
       headers["x-as"] = typeof init.as === "string" ? init.as : JSON.stringify(init.as);

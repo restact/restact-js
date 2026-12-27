@@ -22,7 +22,7 @@ import {
   SHOWN,
   seen,
 } from "./objectDelete.helpers.ts";
-import { backendOf, MOUNTS, OWNER_ONLY, REF } from "./secrets.helpers.ts";
+import { backendOf, OWNER_ONLY, REF } from "./secrets.helpers.ts";
 import { type PRig, PUBLIC, pipeRig, ready, send, stored } from "./webhookPipeline.helpers.ts";
 
 const mine = { owner: "alice", members: { n: 1 } };
@@ -284,34 +284,6 @@ describe("a composed child is its own frame", () => {
   });
 });
 
-// The refusal is no write, so the tree's write count does not move.
-describe("a refused delete at a secrets mount counts as no write", () => {
-  it("a parent that then passes up ctx.unavailable(5) answers as one that asked for no delete", async () => {
-    const answer = async (asks: boolean) => {
-      const b = backendOf();
-      const r = objectRig({
-        secrets: { mounts: MOUNTS, backend: b },
-        nativeVerbs: [fn("q:f", (c: Ctx) => Promise.reject(c.unavailable(5)))],
-      });
-      await seed(r.inner, "/a/b", mine);
-      await seed(r.inner, REF, { owner: "alice", policy: OWNER_ONLY, members: { version: "v1" } });
-      let got: unknown;
-      r.use(async (o, c) => {
-        if (asks) got = await delAt(o, "vault/db");
-        return dec(await composeFrom(c, "q:f"));
-      });
-      await storedVerb(r, "a/b:up", "action", "x", [["q:f", "function"]]);
-      const res = await r.call("POST", "/a/b:up", { as: "alice", body: "x" });
-      assert.equal(got, asks ? "forbidden" : undefined);
-      assert.deepEqual(b.ops, []);
-      return seen(res);
-    };
-    const without = await answer(false);
-    assert.equal(without.status, 503);
-    assert.deepEqual(await answer(true), without);
-  });
-});
-
 describe("a held delete and the frame's bounds", () => {
   it("a refusal that ends the frame drops the held delete, so the object reads again", async () => {
     const r = objectRig({
@@ -459,28 +431,6 @@ describe("a hook's claim once a delete may have landed", () => {
     assert.equal(await stored(r, "/a/b"), undefined, "the bound delete is in the store");
     assert.deepEqual(await settled(r), { accepts: 1, releases: 0 });
     assert.equal((await send(r, { t })).headers.get("restact-webhook-replay"), "1");
-  });
-
-  it("a refused delete at a secrets mount: settled as any other forbidden delete", async () => {
-    const answer = async (path: string) => {
-      const { r, tries } = await setup((i) => i);
-      // The mount object's own rule admits the hook; the plain one's does not.
-      for (const [p, policy] of [
-        ["/vault/tmp", { ...PUBLIC, delete: ["public"] }],
-        ["/x/kept", SHOWN],
-      ] as const)
-        await seed(r.inner, p, { owner: "alice", policy, members: { version: "v1" } });
-      r.run((o) => {
-        o.deleteAt?.(path);
-      });
-      const res = await send(r);
-      assert.equal(tries(), 0);
-      assert.ok(!r.b.ops.some((x) => x.op === "delete"), "no backend value was removed");
-      return { status: res.status, ...(await settled(r)) };
-    };
-    const plain = await answer("x/kept");
-    assert.equal(plain.status, 403);
-    assert.deepEqual(await answer("vault/tmp"), plain);
   });
 
   it("a store that throws on the delete: it may have landed, so accepted", async () => {

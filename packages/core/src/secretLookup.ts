@@ -5,7 +5,7 @@ import type { Deadline } from "./deadline.ts";
 import { frozenCopy } from "./native.ts";
 import { decide, FAIL, guard } from "./objects.ts";
 import { isSecretName } from "./path.ts";
-import type { Secrets } from "./secrets.ts";
+import { KEY_ROOT, type Secrets } from "./secrets.ts";
 import type { Json, MaybePromise, ObjectStore, SecretLookup, SecretResolver } from "./types.ts";
 
 export type Found = {
@@ -16,7 +16,7 @@ export type Found = {
   // May throw, and the text may quote the key, so the caller drops it. The built-in form reads the backend each time.
   value(dl: Deadline): MaybePromise<unknown>;
 };
-export type Refused = "not-mount" | "denied" | "not-bound" | "no-version" | "failed";
+export type Refused = "denied" | "not-bound" | "no-version" | "failed";
 export type Looked = Found | { refused: Refused };
 export type Lookup = {
   find(q: SecretLookup, dl: Deadline): Promise<Looked>;
@@ -27,15 +27,18 @@ export type Lookup = {
 // The name inside a stored or sent reference: one leading slash means nothing.
 export const nameOf = (reference: string) => reference.replace(/^\//, "");
 
-// The built-in form: `read` in the secret's own policy, then its `verifiers` list, then the value.
-export const storedLookup = (store: ObjectStore, secrets: Secrets): Lookup => ({
-  // A name outside the mounts has a refusal of its own.
-  names: () => true,
+// The built-in form: `read` in the secret's own policy, then its `verifiers` list, then the value of the version the
+// record names. A record that names none never resolves, whatever the backend holds.
+export const storedLookup = (
+  store: ObjectStore,
+  secrets: Secrets,
+  maxPathBytes: number,
+): Lookup => ({
+  names: (name) => isSecretName(name, maxPathBytes),
   async find({ name, principal, use }, dl) {
-    const path = `/${name}`;
-    // Every segment is non-empty, so a "{id}" of a mount cannot match an empty one.
-    if (name.split("/").includes("") || !secrets.isMount(path)) return { refused: "not-mount" };
-    const got = await guard(() => dl.gate((o) => store.getObject(path, o)));
+    // A record another server wrote can hold a name no deploy here accepts.
+    if (!isSecretName(name, maxPathBytes)) return { refused: "not-bound" };
+    const got = await guard(() => dl.gate((o) => store.getObject(`${KEY_ROOT}${name}`, o)));
     if (got === FAIL) return { refused: "failed" };
     // An absent secret and an unreadable one answer alike.
     if (!got) return { refused: "denied" };
@@ -49,7 +52,7 @@ export const storedLookup = (store: ObjectStore, secrets: Secrets): Lookup => ({
     return {
       listed,
       version,
-      value: (by) => by.gate((o) => secrets.backend.resolve({ path, version }, o)),
+      value: (by) => by.gate((o) => secrets.backend.resolve({ path: `/${name}`, version }, o)),
     };
   },
 });
@@ -77,18 +80,10 @@ export const hostLookup = (resolve: SecretResolver, maxPathBytes: number): Looku
   };
 };
 
-// The routes a `verifiers` member lists for this owner, or undefined when it does not list this route. A member that
-// does not parse lists nothing.
+// The routes a `verifiers` member lists for this owner, or undefined when it does not list this route.
 function verifiersOf(member: Json | undefined, route: string, owner: string): number | undefined {
-  if (typeof member !== "string") return undefined;
-  let list: unknown;
-  try {
-    list = JSON.parse(member);
-  } catch {
-    return undefined;
-  }
-  if (!Array.isArray(list)) return undefined;
-  const mine = list.filter((e): e is { route: string; owner: string } => {
+  if (!Array.isArray(member)) return undefined;
+  const mine = (member as unknown[]).filter((e): e is { route: string; owner: string } => {
     const o = e as Record<string, unknown> | null;
     return (
       typeof o === "object" &&

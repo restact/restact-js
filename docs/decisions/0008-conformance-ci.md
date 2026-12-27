@@ -696,6 +696,14 @@ Nathan Byrd ruled on 2026-12-26 that it is an expected FAIL, pinned to that refu
 [`objectDelete.test.ts`](../../packages/core/test/objectDelete.test.ts) covers a function's refused delete until then. The
 second pass is 67 PASS, 1 FAIL, 0 WARN and 4 SKIP. The pin and the other passes are unchanged.
 
+Amendment line, 2026-12-27 (#983): the core serves secrets at `/secrets` and has no mount and no `seal`
+([ADR 0030](0030-secrets-mount.md)), so what this record says of a mount path, `RESTACT_CONFORMANCE_SECRETS_PATH` and
+`RESTACT_CONFORMANCE_WEBHOOK_SECRET_PATH` no longer applies: the second pass gives the binary the owner of the webhook keys
+alone. The checks of `/secrets` are in restact/restactd#2779. `v0.1.0-rc.2` seeds its keys through `seal`, so its
+`OPT/SECRETS-` and `OPT/WEBHOOK-` checks skip and the second pass is off its counts until `RESTACT_CONFORMANCE_TAG` names a
+release with the new checks. `pinned-run-http-verbs.txt`, `HTTPV_PASSES` and `HTTPV_SKIPS` record the pinned binary's run and
+move with the tag. No skip is listed as expected meanwhile, so the job stays red and this change cannot merge unnoticed.
+
 ## Amendment, 2026-12-15: composition under Deno and Bun (#614)
 
 Nathan Byrd's ruling on [#614](https://github.com/restact/restact-js/issues/614) lists composition on the pool over

@@ -35,7 +35,7 @@ export const OWNER_ONLY = { read: ["owner"], write: ["owner"], delete: ["owner"]
 export const SCHEMES: Scheme[] = ["github", "stripe", "slack", "standard-webhooks"];
 export const KEYS: Record<Scheme, string> = {
   github: "gh-key-0123456789abcdef",
-  stripe: "whsec_test_secret_0123",
+  stripe: "whsec_Qz7vK2mXw9Lr4TbN8dHs",
   slack: "8f742231b10e8888abcd99yyyzzz85a5",
   "standard-webhooks": `whsec_${Buffer.alloc(32, 7).toString("base64")}`,
 };

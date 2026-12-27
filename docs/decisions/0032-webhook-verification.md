@@ -90,7 +90,7 @@ A host that turns it on (illustrative):
 createCore({
   // ...
   httpVerbs: {},
-  secrets: { mounts: ["ws/{id}/secrets/{id}"], backend }, // ADR 0030
+  secrets: { backend }, // ADR 0030
   webhooks: { ledger: store.ledger }, // durable; account and maxBytes take their defaults
 });
 ```

@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
 import type { CoreOptions, ObjectStore } from "../src/index.ts";
 import { type Rig, rig } from "./dataPlane.helpers.ts";
+import { assertNoQuote } from "./leak.helpers.ts";
 
 // Distinctive enough that a substring hit cannot be a coincidence.
 export const VALUE = "hunter2-SECRET-VALUE-31337";
@@ -162,17 +163,11 @@ export function captureLogs(t: TestContext): string[] {
   return out;
 }
 
-// Every run of six characters of a planted value: an error text may quote any short part of what it refused.
-export const fragments = (value: string): string[] =>
-  Array.from({ length: value.length - 5 }, (_, i) => value.slice(i, i + 6));
-
 // The value (and the text a failing backend quotes it in) is in no response, no stored record and no log line.
 export async function assertClean(r: SRig, logs: string[] = []) {
   const stored = await r.inner.scan?.("/", undefined, 1000);
   assert.ok(r.seen.length > 0, "the scan saw at least one response");
   const hay = [...r.seen, ...r.writes, JSON.stringify(stored), ...logs];
-  const needles = [...fragments(VALUE), LEAK, Buffer.from(VALUE).toString("base64")];
-  for (const x of hay) {
-    for (const n of needles) assert.ok(!x.includes(n), `found ${n} in: ${x.slice(0, 300)}`);
-  }
+  assertNoQuote(hay, VALUE);
+  for (const x of hay) assert.ok(!x.includes(LEAK), `the backend's text is in: ${x.slice(0, 300)}`);
 }

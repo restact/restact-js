@@ -4,8 +4,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ObjectStore } from "../src/index.ts";
 import { assertProblem } from "./helpers.ts";
+import { assertNoQuote } from "./leak.helpers.ts";
 import {
-  fragments,
   KEY,
   kept,
   LEAK,
@@ -314,7 +314,8 @@ describe("the request deadline and a body that stops", () => {
     } as RequestInit);
     const res = await r.core.fetch(q, {}, null);
     const text = await res.clone().text();
-    for (const x of [LEAK, ...fragments(VALUE)]) assert.ok(!text.includes(x), text);
+    assertNoQuote([text], VALUE);
+    assert.ok(!text.includes(LEAK), text);
     await assertProblem(res, 400, "invalid-input");
     assert.deepEqual([await record(r), r.b.ops], [undefined, []]);
   });

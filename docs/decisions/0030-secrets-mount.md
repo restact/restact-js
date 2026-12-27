@@ -95,7 +95,8 @@ confirmed removed. `deleting` marks a record whose `DELETE` has begun.
 
 **A `PUT` with a value:**
 
-1. sends the backend the value under a new version; a failure is `503` and the record is unchanged;
+1. sends the backend the value under a new version; a failure is `503`, the record is unchanged, and the new version is
+   removed, since a backend may store a value and then fail;
 2. writes the record by compare-and-set, naming the new version and adding the earlier one to `retired` in the same write;
 3. removes the values of the retired versions, and drops from `retired` those confirmed removed with a second compare-and-set.
 
@@ -107,19 +108,20 @@ name it. If the read fails too, or the deadline has passed, the value stays, whe
 
 **A `DELETE`:**
 
-1. sets `deleting` by compare-and-set at the version it was decided on, so one that loses to another write has removed nothing;
+1. sets `deleting` by compare-and-set at the version it was decided on, so one that loses to another write has removed nothing
+   (a record that names no version, current or retired, needs no mark: step 3 is the compare-and-set);
 2. removes the value of the current version and of every retired one; any failure is `503` and the record stays;
 3. deletes the record.
 
 The marked record reads as before, tag included, so a conditional retry completes. Meanwhile:
 
 - a lookup never uses its value, whether or not the backend still has it: the owner asked for its removal;
-- a `PUT` without a value drops the version from the record, since its value may be gone, and keeps it in `retired`, so the next
-  `DELETE` or rotation still removes that value;
+- a `PUT` without a value is `409` `conflict`, after authority, the precondition, size and quota, so a caller who may not write
+  learns nothing. Otherwise the `DELETE` would remove a write that was already answered `200`, or refuse with the value gone;
 - a `PUT` with a value retires the old version, clears the mark and is otherwise an ordinary rotation.
 
-If the last step finds that such a `PUT` without a value came in between, the record goes all the same. A new value, or a secret
-created since, is decided again from authority on.
+So the owner finishes with another `DELETE` or keeps the secret by setting a value. If the last step finds a new value, or a
+secret created since, the `DELETE` is decided again from authority on.
 
 A failed read of the record is `503` before any backend call ([#973](https://github.com/restact/restact-js/issues/973)).
 
@@ -158,6 +160,7 @@ text is dropped everywhere, since a client library may quote the request it coul
 - **A lock per secret.** Lost: it holds within one process, and hosts run several over one store.
 - **Dropping the version when a `DELETE` begins.** Lost: a failed one would then change the tag, and a conditional retry would be
   `412`.
+- **Taking a `PUT` without a value while a `DELETE` runs.** Lost: no order of the two requests explains both answers.
 - **Deleting without the mark.** Lost: a `DELETE` that then lost to another write could answer `412` with the value already gone.
 - **Counting the records a listing passes over against a bound.** Lost: a short page would tell the caller that others exist.
 

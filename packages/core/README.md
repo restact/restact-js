@@ -2339,7 +2339,7 @@ What a failure leaves:
 - A rotation stores the new value, updates the record, and then removes the old value. If that removal fails, the `PUT` still
   succeeds; the record remembers the old version, and a later rotation or the `DELETE` removes it.
 - A `DELETE` the backend fails is `503`. The record stays and reads as before, a retry completes, and until then the secret
-  cannot be used. A `PUT` with a new value puts it back in use. A `PUT` without one leaves the secret with no version.
+  cannot be used. A `PUT` with a new value puts it back in use. A `PUT` without one is `409` `conflict`.
 - A crash, or a write that outlives the deadline, can leave a value no record names. It is never used, and the host's backend
   sweeps it.
 

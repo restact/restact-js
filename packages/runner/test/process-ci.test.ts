@@ -24,7 +24,7 @@ import {
   podmanLauncher,
   scopeLauncher,
   serviceLauncher,
-} from "./process-operator-helpers.ts";
+} from "./process-operator-launchers.ts";
 
 const script = (name: string): string =>
   fileURLToPath(new URL(`../../../scripts/${name}`, import.meta.url));
@@ -470,11 +470,12 @@ sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict "$
 sudo apparmor_parser -r "$P"
 /bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-24.04 user 512 4096 1200 \
   env $W \
-  "$N" $T --test-name-pattern='^(#608|6a\.W|6a\.L28|6b\.|7d\.L|7f\.L|7h\.L|7j\.L|8\.[WL])' \
+  "$N" $T --test-name-pattern='^(#608|6a\.W|6a\.L28|6b\.|7d\.L|7f\.L|7h\.L|7j\.L|8\.[WL]|X4b6\.L)' \
   test/process-bwrap-start.test.ts test/process-bwrap-end.test.ts test/process-bwrap-run.test.ts \
   test/process-reach-bwrap.test.ts test/process-reach-oracle.test.ts test/process-proof-live.test.ts \
   test/process-limit-shell.test.ts test/process-limit-overflowuid.test.ts test/process-bubblewrap-host.test.ts \
-  test/process-child-job.test.ts test/process-pool.test.ts test/process-contract.test.ts test/process-preset-view.test.ts
+  test/process-child-job.test.ts test/process-pool.test.ts test/process-contract.test.ts test/process-preset-view.test.ts \
+  test/server-pool.test.ts
 )`;
 const A3 = String.raw`(
 /bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-24.04 || exit 1

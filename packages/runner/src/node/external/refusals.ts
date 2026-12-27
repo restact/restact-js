@@ -16,6 +16,7 @@ export const SERVER_CODES = [
   "socket-group",
   "ws-missing",
   "ws-version",
+  "open-files",
 ] as const;
 export type ServerCode = (typeof SERVER_CODES)[number];
 export type ServerRefusal = {
@@ -94,6 +95,23 @@ const ENTRIES: Record<ServerCode, Entry> = {
       val(v, "found") +
       " is outside ^8.23.2; 8.23.2 fixes GHSA-w7p6-25gg-jppr and GHSA-rx28-c24h-x234",
     fix: WS_FIX,
+  },
+  "open-files": {
+    cause: (v) =>
+      Object.hasOwn(v, "why")
+        ? "the soft open-file limit could not be read from /proc/self/limits"
+        : "the soft open-file limit is " +
+          val(v, "soft") +
+          ", below the " +
+          val(v, "need") +
+          " this server needs: " +
+          val(v, "acceptCap") +
+          " for connections, " +
+          val(v, "children") +
+          " for the pool's children and " +
+          val(v, "own") +
+          " of its own",
+    fix: "raise the open-file limit (LimitNOFILE= in the systemd unit, ulimit -n in a shell), or lower maxConnections or the pool's maxProcesses",
   },
 };
 

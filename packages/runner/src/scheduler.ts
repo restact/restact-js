@@ -4,7 +4,13 @@
 // seam below and owns no thread, so it has no node: import and runs on a fake executor and a fake clock in tests.
 
 import { PARENT_ENDED } from "./call.ts";
-import { createDispatch, type Dispatch, type Reply, WORKER_FAILED } from "./dispatch.ts";
+import {
+  createDispatch,
+  type Dispatch,
+  MAX_HANDED_BYTES,
+  type Reply,
+  WORKER_FAILED,
+} from "./dispatch.ts";
 import {
   createEmitter,
   type ExecutorCounts,
@@ -769,7 +775,10 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     // Own properties: nothing set on Object.prototype may turn a JS job into a wasm one.
     const wasm = own(job, "wasm") as WasmJob | undefined;
     if (wasm?.op === "compile") job.compile = wasm.recompile ? "recompile" : "first";
-    slot.d.begin(wasm?.op === "compile" ? "envelope" : job.kind === "validate" ? "none" : "bytes");
+    slot.d.begin(
+      wasm?.op === "compile" ? "envelope" : job.kind === "validate" ? "none" : "bytes",
+      job[FORWARD] ? MAX_HANDED_BYTES : undefined,
+    );
     try {
       slot.exec.send({
         kind: job.kind,
@@ -778,7 +787,8 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
         wasm,
         http: own(job, "http") as boolean | undefined,
         heapBytes: own(job, "heapBytes") as number | undefined,
-        log: job[FORWARD] !== undefined || (job.onLog ?? o.onLog) !== undefined,
+        // A forwarding job's sink is at the front, so its forwarding says whether there is one.
+        log: job[FORWARD]?.log ?? (job.onLog ?? o.onLog) !== undefined,
         ms: Math.max(0, Math.min(job.deadlineAt - now(), runLimit(job))),
       });
     } catch {
@@ -938,7 +948,12 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       try {
         // Routed by the executor's current job, never by arrival order across executors.
         const fw = job?.[FORWARD];
-        const r: unknown = fw ? fw.rawLog(v.raw) : (job?.onLog ?? o.onLog)?.(v.entry);
+        // A child may send lines it was not asked for; the dispatch has counted them, and they go nowhere.
+        const r: unknown = fw
+          ? fw.log
+            ? fw.rawLog(v.raw)
+            : undefined
+          : (job?.onLog ?? o.onLog)?.(v.entry);
         if (r && typeof (r as PromiseLike<unknown>).then === "function")
           (r as PromiseLike<unknown>).then(undefined, () => {}); // an async sink's rejection must not crash the host
       } catch {

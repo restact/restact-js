@@ -366,6 +366,9 @@ export function createDispatch(): Dispatch {
           if (!outcome) return breach("bad-outcome");
           return { k: "done", outcome, stray: own(raw, "stray") !== false };
         }
+        // The executor's own finding: a child that sends again with bytes of the host's unread.
+        case "breach":
+          return breach(own(raw, "why") === "unread-reply" ? "unread-reply" : "malformed");
         default:
           return breach("malformed");
       }

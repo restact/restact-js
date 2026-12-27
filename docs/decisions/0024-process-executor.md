@@ -166,6 +166,11 @@ property beside `maxMemoryBytes`. By estimate a 24 MiB heap cannot produce that 
 input over 12 MiB to one byte past it, which the core answers `413` as on the pool (ADR 0010). An import result over the
 cap is not sent and ends the call `host-error`.
 
+2026-12-27 (this record's design): the host holds at most one unread reply for each child. A child reads its job and each
+reply whole before it sends again, so a frame from a child while bytes the host wrote are still unsent is a
+`protocol-breach`, classification `unread-reply`: the child is ended and the call is `host-error`
+([issue 946](https://github.com/restact/restact-js/issues/946)).
+
 The layout (`src/process/frames.ts` and `wire.ts`, pinned by the tests' golden bytes) is the same in both directions. A
 9-byte header holds the length, a little-endian u32 that counts the bytes after itself, then the type, a u8, and the id,
 a little-endian u32. Only a `call` and its `result` carry a request's id; every other frame has 0.

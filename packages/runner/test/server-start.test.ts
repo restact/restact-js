@@ -43,8 +43,11 @@ import {
   gatherSocketWalk,
   type LstatRecord,
 } from "../src/node/external/socket-path.ts";
-import { startForwardingPool } from "../src/node/process/pool.ts";
+import { type PoolDeps, startForwardingPool, startPool } from "../src/node/process/pool.ts";
+import type { ProofInput } from "../src/node/process/proof.ts";
 import { checkProcessOptions } from "../src/process/options.ts";
+import type { ContainmentProof } from "../src/process/proof.ts";
+import type { ExecutorFactory } from "../src/scheduler.ts";
 import {
   fakePool,
   framesOf,
@@ -54,6 +57,7 @@ import {
   within,
 } from "./external-server-helpers.ts";
 import { plain } from "./process-helpers.ts";
+import { fakeFactory } from "./scheduler-helpers.ts";
 
 const XDG = process.env.XDG_RUNTIME_DIR;
 const SKIP =
@@ -71,6 +75,16 @@ type PoolSpy = {
     limits: { maxProcesses: number; maxQueue: number };
   }[];
   closed: number;
+};
+const TESTED_BUBBLEWRAP: ContainmentProof = {
+  reach: "tested",
+  dataLimitBytes: 1_073_741_824,
+  taskLimit: 32,
+  control: { reachedBytes: 1 },
+  growers: [{ reachedBytes: 1 }, { reachedBytes: 1 }],
+  ended: { count: 3, slowestMs: 5 },
+  host: { pid: process.pid, pidNamespace: "pid:[4026531836]", oomGroup: false },
+  preset: { name: "bubblewrap", version: "bubblewrap 0.9.0" },
 };
 const okWs = async () => ({
   ok: true as const,
@@ -971,17 +985,26 @@ describe("X4b5 the server's start over the connections (live)", { skip: SKIP }, 
     assert.equal(listens, 0, "listen was called");
   });
 
-  test("X4b5.02 the default pool is the forwarding pool, which refuses a Unix path until X5", async (t) => {
+  test("X4b5.02 the default pool is the forwarding pool, and a Unix start gives it the socket's resolved directory", async (t) => {
     assert.equal(defaultServerDeps.startPool, startForwardingPool);
     const f = fixture(t);
-    const path = join(f.base, "x.sock");
-    await assert.rejects(
-      f.start({ socketPath: path }, { startPool: defaultServerDeps.startPool }),
-      {
-        message: "restact: extra reach targets need ADR 0042 X5, which is not built",
+    const proves: ProofInput[] = [];
+    // The pool module itself, over a canned proof and fake children: no real proof runs and no process starts.
+    const canned: PoolDeps = {
+      readPtraceScope: () => "1\n",
+      prove: async (i) => {
+        proves.push(i);
+        return TESTED_BUBBLEWRAP;
       },
+      createProcessFactory: () => fakeFactory() as unknown as ExecutorFactory,
+    };
+    const s = await f.start(
+      { socketPath: join(f.base, "x.sock") },
+      { startPool: (options, internal) => startPool(options, internal, canned, "forwarding") },
     );
-    assert.equal(existsSync(path), false, "no socket file");
+    assert.equal(proves.length, 1, "the canned proof ran");
+    assert.deepEqual(proves[0]?.extraReachTargets, [f.real]);
+    await s.close();
   });
 
   test("X4b5.03 the pool and the upgrade path both reach the server's onEvent", async (t) => {

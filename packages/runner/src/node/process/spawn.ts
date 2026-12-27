@@ -30,6 +30,7 @@ export type SpawnSpec = Readonly<{
   host: HostFacts;
   mode: "test" | "floor" | "skip";
   floorSkips?: readonly FloorSkip[]; // floor mode only: the host's reading for this child
+  extraReachTargets?: readonly string[]; // test mode only: directories the child must not be able to search
   dataBytes: number | "unlimited";
   taskLimit?: number;
   helperPid?: number;
@@ -148,6 +149,7 @@ export function shellInputOf(spec: SpawnSpec): ShellInput {
     node: s.launcher.node,
     root: s.launcher.root,
     packageFiles: s.host.packageFiles.map((f) => childPath(s, f)),
+    ...(s.extraReachTargets === undefined ? {} : { extraReachTargets: s.extraReachTargets }),
   };
 }
 

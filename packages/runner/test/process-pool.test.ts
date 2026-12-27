@@ -24,14 +24,16 @@ import { bwrapRuntime } from "../src/node/process/bwrapRun.ts";
 import type { RuntimeHelper } from "../src/node/process/helperRuntime.ts";
 import { readHostFacts } from "../src/node/process/host.ts";
 import type { ProofInput } from "../src/node/process/proof.ts";
-import type { Spawned } from "../src/node/process/spawn.ts";
+import { type Spawned, type SpawnSpec, shellInputOf } from "../src/node/process/spawn.ts";
 import type { Helper } from "../src/node/process/uid.ts";
 import type { HostUserns } from "../src/process/bubblewrap.ts";
 import { type ContainmentProof, END_WAIT_MS } from "../src/process/proof.ts";
 import { ProcessPoolRefusedError, type Refusal, refuse } from "../src/process/refusals.ts";
 import { classifyStart } from "../src/process/start.ts";
 import type { ExecutorFactory } from "../src/scheduler.ts";
+import { escapeAndCut } from "../src/stubs.ts";
 import { bytes, verb } from "./invoke-helpers.ts";
+import { polluted } from "./pollute.ts";
 import { fakeSpawned, micro, tick } from "./process-helpers.ts";
 import { hostFacts, LINUX, reapAll } from "./process-proof-helpers.ts";
 import { type FakeExec, fakeFactory, flush } from "./scheduler-helpers.ts";
@@ -316,20 +318,108 @@ test("7h.01 the uid preset with maxProcesses 1 is refused before anything is rea
   assert.deepEqual(reads, ["host", "layout"]);
 });
 
-test("7h.02 extraReachTargets is refused until X5, after the options and before the proof", async () => {
-  await load();
-  const text = "restact: extra reach targets need ADR 0042 X5, which is not built";
-  const r = rig();
-  await assert.rejects(start(NONE, r, "plain", ["/run/x"]), (e: Error) => e.message === text);
-  assert.equal(r.t.proves.length, 0, "prove ran with an extra reach target");
-  assert.equal(r.t.factoryInputs.length, 0);
+const LIST_TEXT =
+  "restact: the pool's extra reach targets must be an array of at most 8 directories";
+const COMPONENT = "has an empty, . or .. component";
+const CONTROL = "holds a control character";
+// X5a.03's values, with the phrase each is refused with.
+const FAULTY: readonly (readonly [unknown, string])[] = [
+  [undefined, "is not a string"],
+  [7, "is not a string"],
+  ["/run/\u{d800}", "is not well-formed Unicode"],
+  ["/" + "a".repeat(1024), "is over 1,024 bytes"],
+  ["/" + "é".repeat(512), "is over 1,024 bytes"],
+  ["/run/a\nb", CONTROL],
+  ["/run/a\x00b", CONTROL],
+  ["/run/a\x1fb", CONTROL],
+  ["/run/a\x7fb", CONTROL],
+  ["", "is not an absolute path"],
+  ["run/restact", "is not an absolute path"],
+  ["/", "is the root directory"],
+  ["/run/", COMPONENT],
+  ["/run//x", COMPONENT],
+  ["/run/./x", COMPONENT],
+  ["/run/../x", COMPONENT],
+  ["/run/.", COMPONENT],
+  ["/run/..", COMPONENT],
+];
+const dirs = (n: number): string[] => Array.from({ length: n }, (_, i) => "/run/d" + i);
+
+test("X5b.02 a faulty list of extra reach targets is a TypeError, before the proof and every read", async () => {
+  const mod = await load();
+  // The rejection of a start, with what it asked of the dependencies.
+  const refused = async (internal: object, name: string): Promise<string> => {
+    const r = rig({ proof: proofBwrap() });
+    const reads: string[] = [];
+    r.deps.readHostFacts = () => {
+      reads.push("host");
+      return readHostFacts();
+    };
+    r.deps.readSystemLayout = () => {
+      reads.push("layout");
+      return readSystemLayout();
+    };
+    let message = "";
+    await assert.rejects(
+      mod
+        .startPool({ memoryLimitBytes: MIN_MEMORY }, internal as never, r.deps, "plain")
+        // A pool that starts anyway is closed, so the failure does not hang the file.
+        .then((p) => p.close()),
+      (e: Error) => {
+        message = e.message;
+        return e instanceof TypeError;
+      },
+      name,
+    );
+    assert.equal(r.t.proves.length, 0, name + ": prove ran");
+    assert.equal(r.t.helperStarts.length, 0, name + ": the helper started");
+    assert.equal(r.t.factoryInputs.length, 0, name + ": a factory was built");
+    assert.deepEqual(reads, [], name + ": read before the refusal");
+    assert.doesNotMatch(message, /[\r\n]/, name + ": one line");
+    return message;
+  };
+  const list = (v: unknown) => ({ extraReachTargets: v });
+
+  for (const [name, value] of [
+    ["a string", "/run/x"],
+    ["undefined", undefined],
+    ["an object with a length", { length: 1, 0: "/run/x" }],
+    ["9 directories", dirs(9)],
+  ] as const) {
+    assert.equal(await refused(list(value), name), LIST_TEXT, name);
+  }
+  assert.equal(await refused(Object.create(list(["/run/x"])), "an inherited list"), LIST_TEXT);
+
+  // Either text fits a hole: it is a fault of the list and an entry that is no string.
+  const holed = ["/run/x"];
+  holed[2] = "/run/y";
+  const hole = await refused(list(holed), "a hole");
+  assert.ok(
+    [
+      LIST_TEXT,
+      "restact: the pool cannot test the directory undefined: it is not a string",
+    ].includes(hole),
+    hole,
+  );
+
+  for (const [bad, fault] of FAULTY) {
+    const name = String(JSON.stringify(bad)).slice(0, 40);
+    const shown = typeof bad === "string" ? escapeAndCut(bad).line : typeof bad;
+    // A good entry first: every entry is checked.
+    const message = await refused(list(["/run/x", bad]), name);
+    assert.equal(message, "restact: the pool cannot test the directory " + shown + ": it " + fault);
+    if (bad === "/run/a\nb") assert.ok(message.includes("/run/a\\nb"), message);
+  }
+
   // A bad option is named first: the options check comes before the target list.
-  await assert.rejects(start({ ...NONE, size: 0 }, rig(), "plain", ["/run/x"]), RangeError);
-  // The empty list starts a pool.
-  const ok = rig();
-  const p = await start(NONE, ok, "plain", []);
-  await p.close();
-  assert.equal(ok.t.proves.length, 1);
+  await assert.rejects(start({ ...NONE, size: 0 }, rig(), "plain", "/run/x" as never), RangeError);
+  // The controls: an empty list and the longest one each start a pool.
+  for (const good of [[], dirs(8)]) {
+    const ok = rig();
+    const p = await start(NONE, ok, "plain", good);
+    await p.close();
+    assert.equal(ok.t.proves.length, 1);
+  }
 });
 
 test("7h.03 an operator's launcher reaches prove with the reach and launcher it was given", async () => {
@@ -1046,7 +1136,6 @@ test("7h.10 the forwarding pool has the X1 members at run time", async () => {
     startForwardingPool({ size: 0, uncontained: true }, { extraReachTargets: [] }),
     RangeError,
   );
-  await assert.rejects(startForwardingPool(NONE, { extraReachTargets: ["/run/x"] }), /ADR 0042 X5/);
   const r = rig({ proof: proofNone() });
   await withPool(
     NONE,
@@ -1898,11 +1987,17 @@ test("7h.24 a preset version with control or non-ASCII characters is reported as
 
 test("7h.25 startForwardingPool treats undefined options as {}: the next check is the one that answers", async () => {
   const { startForwardingPool } = await load();
-  // The extra target is refused after the options pass and before the proof, so no pool starts.
-  await assert.rejects(
-    startForwardingPool(undefined, { extraReachTargets: ["/run/x"] }),
-    /ADR 0042 X5/,
-  );
+  // The getter ends the start at the list's one read, so no proof can run whatever the check of the list does.
+  const sentinel = new Error("restact-test: the list was read");
+  let reads = 0;
+  const internal = {
+    get extraReachTargets(): readonly string[] {
+      reads += 1;
+      throw sentinel;
+    },
+  };
+  await assert.rejects(startForwardingPool(undefined, internal), (e: unknown) => e === sentinel);
+  assert.equal(reads, 1);
 });
 
 // ---- live tests (the orchestrator runs these) ----------------------------------------------------------------------------
@@ -2401,5 +2496,202 @@ test("7h.17 without a seam the pool reads /proc/sys/kernel/yama/ptrace_scope onc
     console.warn = warn;
     mocked.mock.restore();
     syncBuiltinESMExports();
+  }
+});
+
+// ---- X5b: the extra reach targets (ADR 0042 X5) ------------------------------------------------------------------
+
+const TARGETS = ["/run/restact", "/run/my dir"] as const;
+const SOCKET_LINE =
+  "The executor server's socket directory was not tested: an escaped verb may connect to the server and submit jobs as a client.";
+
+// The launchers whose children make the reach test, and the same ones plus none with the test opted out.
+const tested = () => [
+  {
+    name: "bubblewrap",
+    // Named, since no launcher and uncontained: true is no preset.
+    options: { launcher: "bubblewrap", memoryLimitBytes: MIN_MEMORY },
+    proof: proofBwrap(),
+  },
+  { name: "uid", options: UID_OPTIONS, proof: proofUid(300_000, 4) },
+  {
+    name: "operator",
+    options: {
+      trustedLauncher: true,
+      memoryLimitBytes: MIN_MEMORY,
+      launcher: { argv: ["/usr/bin/env"] },
+    },
+    proof: { ...baseProof, reach: "tested" } as ContainmentProof,
+  },
+];
+const opted = () => [
+  { name: "none", options: NONE, proof: proofNone() },
+  ...tested().map((c) => ({
+    name: c.name,
+    options: { ...c.options, uncontained: true },
+    proof: { ...c.proof, reach: c.name === "operator" ? "floor" : "skipped" } as ContainmentProof,
+  })),
+];
+type Targeted = { extraReachTargets?: readonly string[] };
+// What the proof and two of the factory's children were given.
+const given = (r: ReturnType<typeof rig>): [string, Targeted][] => {
+  const input = r.t.proves[0];
+  const factory = r.t.factoryInputs[0];
+  assert.ok(input && factory, "prove ran and the factory was built");
+  return [
+    ["prove", input as Targeted],
+    ["spec(0)", factory.spec(0) as Targeted],
+    ["spec(1)", factory.spec(1) as Targeted],
+  ];
+};
+
+test("X5b.01 pure: shellInputOf carries a spec's extraReachTargets for each kind of launcher, and takes none from a prototype", () => {
+  const host = {
+    pid: 4242,
+    pidNamespace: "pid:[4026531836]",
+    root: "/srv/pkg",
+    packageFiles: ["/srv/pkg/a.js"],
+  };
+  const base = { prefix: [], node: "/usr/bin/node", root: "/srv/pkg" };
+  for (const [name, preset] of [
+    ["none", undefined],
+    ["bubblewrap", { k: "bubblewrap" }],
+    ["uid", { k: "uid", range: { uidBase: 300_000, slots: 4 } }],
+    ["operator", { k: "operator", env: {} }],
+  ] as const) {
+    const spec = {
+      launcher: preset === undefined ? base : { ...base, preset },
+      host,
+      mode: "test",
+      dataBytes: MIN_MEMORY,
+      slot: 0,
+      extraDescriptor: false,
+    } as unknown as SpawnSpec;
+    const input = shellInputOf({ ...spec, extraReachTargets: TARGETS } as SpawnSpec);
+    assert.deepEqual(input.extraReachTargets, TARGETS, name);
+    assert.equal(Object.hasOwn(shellInputOf(spec), "extraReachTargets"), false, name);
+    const inherited = polluted("extraReachTargets", [...TARGETS], () => shellInputOf(spec));
+    assert.equal(Object.hasOwn(inherited, "extraReachTargets"), false, name + ": inherited");
+  }
+});
+
+test("X5b.03 the list reaches the proof and every child's spec as a frozen copy", async () => {
+  for (const c of tested()) {
+    const r = rig({ proof: c.proof });
+    const list: string[] = [...TARGETS];
+    const p = await start(c.options, r, "forwarding", list);
+    try {
+      const check = (when: string) => {
+        for (const [where, got] of given(r)) {
+          const at = c.name + ", " + where + when;
+          assert.deepEqual(got.extraReachTargets, TARGETS, at);
+          assert.ok(Object.isFrozen(got.extraReachTargets), at + ": frozen");
+        }
+      };
+      check("");
+      list[0] = "/run/changed";
+      list.push("/run/more");
+      check(" after the caller changed its array");
+    } finally {
+      await p.close();
+    }
+  }
+});
+
+test("X5b.03 an entry with a getter is read once, so what was checked is what the children get", async () => {
+  const list: string[] = [...TARGETS];
+  let reads = 0;
+  Object.defineProperty(list, 1, {
+    configurable: true,
+    enumerable: true,
+    // A second read would hand over a value the check never saw.
+    get: () => (reads++ === 0 ? TARGETS[1] : "/run/../later"),
+  });
+  const r = rig({ proof: proofBwrap() });
+  const p = await start({ memoryLimitBytes: MIN_MEMORY }, r, "forwarding", list);
+  try {
+    for (const [where, got] of given(r)) assert.deepEqual(got.extraReachTargets, TARGETS, where);
+    assert.equal(reads, 1);
+  } finally {
+    await p.close();
+  }
+});
+
+test("X5b.04 under uncontained no launcher's proof or child is given the list", async () => {
+  for (const c of opted()) {
+    const r = rig({ proof: c.proof });
+    const p = await start(c.options, r, "forwarding", [...TARGETS]);
+    try {
+      for (const [where, got] of given(r)) {
+        assert.equal(Object.hasOwn(got, "extraReachTargets"), false, c.name + ", " + where);
+      }
+    } finally {
+      await p.close();
+    }
+  }
+});
+
+async function reportLines(
+  options: unknown,
+  r: ReturnType<typeof rig>,
+  list: readonly string[],
+): Promise<readonly string[]> {
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    const p = await start(options, r, "forwarding", list);
+    await p.close();
+    const lines = (p.containment as { notContained: readonly string[] }).notContained;
+    assert.ok(Object.isFrozen(lines), "frozen");
+    assert.ok(lines.length <= 32);
+    for (const l of lines) assert.ok(printable(l) && Buffer.byteLength(l) <= 256, l);
+    return lines;
+  } finally {
+    console.warn = warn;
+  }
+}
+
+test("X5b.05 a pool given a target whose directory no child tested says so in the report, last", async () => {
+  const count = (lines: readonly string[], re: RegExp) => lines.filter((l) => re.test(l)).length;
+  for (const c of opted()) {
+    const lines = await reportLines(c.options, rig({ proof: c.proof }), TARGETS);
+    assert.equal(lines.filter((l) => l === SOCKET_LINE).length, 1, c.name);
+    assert.equal(lines.at(-1), SOCKET_LINE, c.name + ": last");
+    assert.equal(count(lines, /reach test did not run/i), c.name === "none" ? 0 : 1, c.name);
+  }
+  // With the Yama line too, the socket line stays last.
+  const bwrap = opted().find((c) => c.name === "bubblewrap");
+  assert.ok(bwrap);
+  const r = rig({ proof: bwrap.proof });
+  r.deps.readPtraceScope = () => "0\n";
+  const lines = await reportLines(bwrap.options, r, TARGETS);
+  assert.equal(count(lines, /ptrace_scope/), 1);
+  assert.equal(lines.at(-1), SOCKET_LINE, "after the Yama line");
+});
+
+test("X5b.05 no socket line where the children test the directory, or where the pool was given none", async () => {
+  for (const c of tested()) {
+    const lines = await reportLines(c.options, rig({ proof: c.proof }), TARGETS);
+    assert.equal(lines.includes(SOCKET_LINE), false, c.name + " with a target");
+  }
+  for (const c of opted()) {
+    const lines = await reportLines(c.options, rig({ proof: c.proof }), []);
+    assert.equal(lines.includes(SOCKET_LINE), false, c.name + " with no target");
+  }
+});
+
+test("X5b.07 extraReachTargets among the pool's options reaches neither the proof nor a child", async () => {
+  for (const mode of ["plain", "forwarding"] as const) {
+    const r = rig({ proof: proofBwrap() });
+    await withPool(
+      { memoryLimitBytes: MIN_MEMORY, extraReachTargets: ["/run/x"] },
+      r,
+      async () => {
+        for (const [where, got] of given(r)) {
+          assert.equal(Object.hasOwn(got, "extraReachTargets"), false, mode + ", " + where);
+        }
+      },
+      mode,
+    );
   }
 });

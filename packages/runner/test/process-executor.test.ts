@@ -362,6 +362,21 @@ test("7e.03 the limit shell's reach-host-environ line before any hello is a reac
   assert.equal(t.identCalls.length, 0);
 });
 
+test("X5b.08 the limit shell's socket line before any hello is a reach start failure", async () => {
+  const t = await setup();
+  t.fake.stderr(
+    Buffer.from(
+      "restact-limit/1 refuse socket found=searchable path=/run/restact\nrestact-limit/1 end 1\n",
+    ),
+  );
+  t.fake.exit(3, null);
+  await micro();
+  assert.deepEqual(t.exits, [
+    { cause: "exit", start: { classification: "reach-socket", reach: true } },
+  ]);
+  assert.equal(t.ready.done, false);
+});
+
 test("7e.04 beforeStart refusing the slot (uid-range-busy) spawns nothing and fails the start with that code", async () => {
   const asked: number[] = [];
   const t = await setup({

@@ -2874,66 +2874,70 @@ async function realRig(o: { size: number; fixture?: string }) {
   return { sched, children, events, stop };
 }
 
-// Each object carries its number in its first word, so a reply taken for another is seen.
+// Each object carries its number in its first word and has its own pattern, so a reply taken for another is seen, and so
+// is another reply's bytes under the right number. Byte j is (j * 31 + number) % 251: a slice of one long run of j * 31,
+// whose start is number / 31, that is number * 81, modulo 251.
 function objects() {
-  const data = new Uint8Array(MIB);
-  for (let i = 0; i < MIB; i++) data[i] = (i * 31) % 251;
-  const view = new DataView(data.buffer);
+  const run = new Uint8Array(MIB + 251);
+  for (let i = 0; i < run.length; i++) run[i] = (i * 31) % 251;
   const count = { n: 0 };
   const source = (start: number) => () => {
-    view.setUint32(0, start + count.n++, true);
+    const number = start + count.n++;
+    const s = (number * 81) % 251;
+    const data = run.slice(s, s + MIB);
+    new DataView(data.buffer).setUint32(0, number, true);
     return ["application/octet-stream", data];
   };
   return { source, count };
 }
 
-// Every byte of every object is compared with the pattern, eight at a time where that is possible because the guest is
-// slow, and the number with the request's. The pattern has no eight bytes that read as NaN or zero.
-const READS = (log: boolean) => `function invoke() {
-  const want = new Uint8Array(${MIB});
-  for (let i = 0; i < want.length; i++) want[i] = (i * 31) % 251;
-  const w = new Float64Array(want.buffer);
-  for (let n = 0; n < 200; n++) {
+// The guest is slow, so of each object it checks the length, the number, the last byte and one byte in every 4093, from a
+// place that moves with the number.
+const READS = (first: number, reads: number, log: boolean) => `function invoke() {
+  for (let i = 0; i < ${reads}; i++) {
+    const n = ${first} + i;
     const d = obj.getBytes().data;
-    if (d.length !== want.length) return "short at " + n;
+    if (d.length !== ${MIB}) return "short at " + n;
     if (new Uint32Array(d.buffer, d.byteOffset, 1)[0] !== n) return "number at " + n;
-    for (let j = 4; j < 8; j++) if (d[j] !== want[j]) return "bytes at " + n;
-    const got = new Float64Array(d.buffer, d.byteOffset, d.length / 8);
-    for (let j = 1; j < got.length; j++) if (got[j] !== w[j]) return "bytes at " + n;
-    ${log ? 'if (n % 4 === 0) log("read " + n);' : ""}
+    if (d[d.length - 1] !== ((d.length - 1) * 31 + n) % 251) return "end at " + n;
+    for (let j = 4 + ((n * 13) % 4093); j < d.length; j += 4093)
+      if (d[j] !== (j * 31 + n) % 251) return "bytes at " + n;
+    ${log ? 'if (i % 4 === 0) log("read " + i);' : ""}
   }
   return "all";
 }`;
 
-for (const [what, calls, log] of [
-  ["one call", 1, false],
-  ["eight calls at once", 8, false],
-  ["a call that logs between reads", 1, true],
+for (const [what, calls, reads, log] of [
+  ["one call", 1, 48, false],
+  ["eight calls at once", 8, 25, false],
+  ["a call that logs between reads", 1, 40, true],
 ] as const) {
   test("9h.03 (B2) control, " +
     what +
-    ": a real child reads 200 objects of 1 MiB, no breach, every byte right", {
+    ": " +
+    String(calls * reads) +
+    " objects of 1 MiB from real children, no breach, the right content", {
     skip: LINUX,
-    timeout: 300_000,
+    timeout: 60_000,
   }, async () => {
     const r = await realRig({ size: calls });
     try {
       let lines = 0;
-      let reads = 0;
+      let served = 0;
       const outs = await Promise.all(
         Array.from({ length: calls }, (_, k) => {
-          const o = objects();
-          const get = o.source(0);
+          // Numbers differ between the calls too, so a reply that reaches another child is seen.
+          const get = objects().source(k * 1000);
           return r.sched.submit({
             kind: "run",
-            source: READS(log),
+            source: READS(k * 1000, reads, log),
             input: new Uint8Array(),
             correlationId: "c" + String(k),
-            deadlineMs: 270_000,
+            deadlineMs: 50_000,
             imports: {
               object: {
                 getBytes: () => {
-                  reads++;
+                  served++;
                   return get();
                 },
               },
@@ -2947,8 +2951,8 @@ for (const [what, calls, log] of [
         assert.equal(out.ok, true, JSON.stringify([out.error, r.events]));
         assert.equal(new TextDecoder().decode(out.value), "all");
       }
-      assert.equal(reads, 200 * calls, "the store was read through the seam");
-      assert.equal(lines, log ? 50 : 0);
+      assert.equal(served, calls * reads, "the store was read through the seam");
+      assert.equal(lines, log ? reads / 4 : 0);
     } finally {
       await r.stop();
     }

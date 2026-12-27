@@ -42,6 +42,9 @@ X1 to X3 and X4a are built before slice 7, against the pool interface section 10
 TypeScript type that slice 7's pool is type-checked against; X4b and every slice after it wait for slice 7, X5 also for
 ADR 0024 slices 6a to 6c, and X6 also for slice 8's images (R9).
 
+Amended 2026-12-26 (#247): the sentence above on the uid preset and an operator's launcher describes 769f74c. Both are
+built, in ADR 0024 slices 6c and 6d, and `launchers.ts` refuses neither. `createProcessPool` is still not exported.
+
 Evidence labels follow ADR 0026. Measured is a probe listed under Evidence: this record's of 2026-12-13, or the expert
 board's research of 2026-12-14. By reading is source or documentation. Unmeasured is neither.
 

@@ -2,7 +2,7 @@
 
 The process pool, `createProcessPool`, is not exported yet, so no application can use it from this package. It runs on Linux only. This page is for the operator who will choose a host and set it up. The design is [ADR 0024](decisions/0024-process-executor.md), and work on the pool is tracked in [#247](https://github.com/restact/restact-js/issues/247). Today, run user uploads on [the thread pool](../packages/runner/README.md#node-worker-pool).
 
-The pool runs each job in a child process of its own, with memory, CPU and file size limits. A preset wraps the child. There are two: `"bubblewrap"`, the default, gives a child namespaces of its own, and `"uid"` runs each slot under a uid of its own. The pool never falls back from one preset to the other. An operator can give a command of their own in place of a preset, as under [Your own launcher](#your-own-launcher).
+The pool runs each job in a child process of its own, with memory, CPU and file size limits. A preset wraps the child. There are two: `"bubblewrap"`, the default, gives a child namespaces of its own, and `"uid"` runs each slot under a uid of its own. The pool never falls back from one preset to the other. A launcher of your own, a command you give in place of a preset, is a third way: see [Your own launcher](#your-own-launcher).
 
 ## Choose by host
 
@@ -226,13 +226,77 @@ The best target for this preset is a user-namespaced container, such as a baseli
 
 ## Your own launcher
 
-`launcher: { argv, end?, env?, node?, root? }` starts each child under a command of the operator's. It needs `trustedLauncher: true`, and `taskLimit` and `uidBase` beside it are refused. `argv` is followed by the pool's own command, which empties the environment and runs the limit shell. `env` is the environment of the launcher and of `end`. `node` and `root` are the paths of Node and the package as the child sees them. `{id}` in `argv` and `end` becomes the child's id, a fresh value for each child. The first word of each is an absolute path.
+A launcher of your own is for a host where neither preset fits, such as one with rootless podman. The option is `launcher: { argv, end?, env?, node?, root? }`. It needs `trustedLauncher: true`, because you answer for what startup does not test, and the pool never picks it by itself. `taskLimit` and `uidBase` beside it are refused.
 
-Each child passes the reach test that a preset's child does. With `uncontained: true` it is held to the privilege floor instead, judged for every child before it is sent a job. The floor compares the child's uid 0, capabilities and NoNewPrivs flag with the host's, makes the two shell attempts (to append to `core_pattern` and to own `/dev/null`) and reads the child's `/proc` entry. It does not judge groups (a launcher that adds the docker group passes), a uid other than 0, other files, the network or what the launcher's service allows. A child that the floor refuses is a `reach-failed` event with `security: true` and the classification `launcher-floor`. A child that the host cannot judge is a `start-failed` event with `security: false` that keeps its own code, `host-file-unreadable` or `proof-canary-lost`. In every case the child is sent no job. The containment report says `preset: "operator"`, `presetVersion: "none"` and `reach` `test` or `floor`.
+| Member | What it is                                   | Rule                                                                            | Default             |
+| ------ | -------------------------------------------- | ------------------------------------------------------------------------------- | ------------------- |
+| `argv` | The command each child starts under          | A non-empty array of strings; the first word is an absolute path without `{id}` | required            |
+| `end`  | A command that ends one child                | As `argv`, and a later word holds `{id}`                                        | none                |
+| `env`  | The environment of the launcher and of `end` | An object of strings; no name is empty or holds `=`                             | empty               |
+| `node` | The path of Node as the child sees it        | Absolute and normalised, with no white space or backslash                       | the host's own path |
+| `root` | The path of the package as the child sees it | As `node`                                                                       | the host's own path |
 
-Without `end`, a child is ended by a `SIGKILL` of its process group. With `end`, the command runs first, for every child that was started, and the `SIGKILL` follows after 1 s if the child has not exited. An end counts when `end` exits 0 and the child's Node process is gone from `/proc`. A child that was not identified has no known process, so its end counts only from an `end` started after the launcher's command exited. After a `SIGKILL` of the pool's own, only an `end` started after the launcher's command exited counts. A slot stays held until an end counts.
+`{id}` is the child's id, a fresh value for each child. It may stand in any word of `argv` and `end` but the first. No string holds a NUL. `argv` is followed by the pool's own command, which empties the environment and runs the limit shell.
 
-`end` must not end the launcher's client and then report that nothing is left: a container service can still create the container after that. Have `end` remove the container by its name, as `podman rm --force --time 0` or `docker rm --force` does with a name that holds `{id}`. Without `--force` each refuses a running container, and by its manual podman waits before it kills without `--time 0`. At startup `end` has 1 s to finish. `end` exits 0 only when nothing of that child is left or will start.
+The launcher must:
+
+- pass descriptors 0 to 2 byte for byte, and its arguments unchanged;
+- give the child `/bin/sh` (dash or bash), `/usr/bin/env`, `cat`, `readlink`, a `/proc` of its own, and Node and the same version of the package, read-only;
+- run the child as the host's own uid, or in a user namespace that the host's uid made;
+- have everything inside gone within 1 s of a group `SIGKILL`, or of `end`.
+
+Each child passes the reach test that a preset's child does. With `uncontained: true`, for internal systems, trusted code and development, the reach test does not run, and each child is instead held to the privilege floor before it is sent a job: it may hold nothing the host lacks. The floor compares the child's uid 0, capabilities and NoNewPrivs flag with the host's, makes the two shell attempts (to append to `core_pattern` and to own `/dev/null`) and reads the child's `/proc` entry. It does not judge groups (a launcher that adds the docker group passes), a uid other than 0, other files, the network or what the launcher's service allows. A child that the floor refuses is a `reach-failed` event with `security: true` and the classification `launcher-floor`. A child that the host cannot judge is a `start-failed` event with `security: false` that keeps its own code, `host-file-unreadable` or `proof-canary-lost`. In every case the child is sent no job. The containment report says `preset: "operator"`, `presetVersion: "none"` and `reach` `test` or `floor`.
+
+### Ending a child
+
+Without `end`, a child is ended by a `SIGKILL` of its process group. With `end`, the command runs first, for every child that was started, and the `SIGKILL` follows after 1 s if the child has not exited. An end counts when `end` exits 0 and the child's Node process is gone from `/proc`. A child that was not identified has no known process, so its end counts only from an `end` started after the launcher's command exited. After a `SIGKILL` of the pool's own, only an `end` started after the launcher's command exited counts. A slot stays held until an end counts, and `end` is run again until one does. An attempt that does not count is an `end-rerun` event, classified among others `end-failed`, `end-not-started`, `child-left` or `end-running` (see [Events](#events)).
+
+`end` exits 0 only when nothing of that child is left or will start, also when it finds none. The client of a container engine needs an `end`, because killing the client leaves the container. `end` must not end the launcher's client and then report that nothing is left: a container service can still create the container after that. Have `end` remove the container by its name, as `podman rm --force --time 0` or `docker rm --force` does with a name that holds `{id}`. Without `--force` each refuses a running container, and by its manual podman waits before it kills without `--time 0`. At startup `end` has 1 s to finish.
+
+`end` starts nothing that outlives it. A process that it leaves in its process group counts as a command still running, and two of those hold the slot. Startup does not show this, because such an `end` can exit 0.
+
+The host cannot kill an `end` that runs behind `sudo`, so give it a time limit of its own, such as `/usr/bin/timeout -k 1 8` after `sudo -n`.
+
+### A rootless podman container per child
+
+Set the image, the two mounted directories, `HOME`, `USER` and the uid in `XDG_RUNTIME_DIR` for your host. Run it rootless only: under a rootful engine the child is the machine's root, and startup refuses it.
+
+```js
+{
+  trustedLauncher: true,
+  launcher: {
+    argv: [
+      "/usr/bin/podman", "run", "--rm", "-i", "--name=restact-{id}", "--pull=never", "--log-driver=none",
+      "--network=none", "--read-only", "--cap-drop=all", "--security-opt=no-new-privileges",
+      "--volume=/opt/node:/opt/node:ro", "--volume=/srv/app/runner:/opt/restact:ro",
+      "docker.io/library/debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
+    ],
+    end: ["/usr/bin/podman", "rm", "-f", "-i", "-t", "0", "restact-{id}"],
+    env: { PATH: "/usr/bin:/bin", HOME: "/home/app", USER: "app", XDG_RUNTIME_DIR: "/run/user/1000" },
+    node: "/opt/node/bin/node",
+    root: "/opt/restact",
+  },
+}
+```
+
+- `--log-driver=none`: the container's stdout is the channel, and by its manual podman's default log driver is `journald`, which would keep verbs' inputs and outputs in the host's journal.
+- `--network=none`: startup does not test the network.
+- `--read-only`: nothing a verb writes stays in the image's file system.
+- `--cap-drop=all`: the child holds no capability.
+- `--pull=never`: a start never downloads an image; pull it beforehand.
+- `end`: without it the containers stay after their client is killed.
+
+Where podman may manage cgroups, add `--memory` and `--pids-limit` (by reading).
+
+CI runs this launcher with `--cgroup-manager=cgroupfs` added to both commands and `--cgroups=disabled` to the first, which keep its containers inside the test's own limits. Without them, as printed here, it has not been run.
+
+Measured in one [run](https://github.com/restact/restact-js/actions/runs/52021291992) of the job `uid` on `ubuntu-26.04` x64, on 2026-12-26: a pool of `size` 2 and `maxProcesses` 3 ran a JS and a wasm verb, ended a loop and left no container. Without `end`, two containers stayed and startup refused with `proof-end`, as it did with an `end` that removed another name. After the host was killed with `SIGKILL`, the idle container was gone within 615 ms and none was left. That was seen once, so it is no guarantee. The slowest end of the startup proof took 451 ms of the 1,000 allowed. On a slow host, lower `size` and `maxProcesses`.
+
+In the same run, with other launchers: a root service was refused with `launcher-floor` (`core-pattern`, then `dev-null-owner`), as was an added `CAP_NET_RAW` (`cap-prm`). A user scope under `uncontained: true` started and served a call, and without it the reach test refused it (`reach-no-new-privs`, `reach-host-signal`, `reach-host-environ`).
+
+### A host that is process 1
+
+A host that is pid 1 of its container is refused with [`host-pid-one`](#host-pid-one), under your own launcher as under a preset. Docker and podman have `--init`. Kubernetes has no such flag: put an init such as tini in the image, or set `shareProcessNamespace: true`, with its cost that the pod's containers see and signal each other's processes (by reading).
 
 ### What an escape keeps under an operator's launcher
 
@@ -290,7 +354,7 @@ restact: <kind> slot=<n> correlation=<id> classification=<word> pid=<n> dropped=
 
 ## Testing your setup
 
-Every start of a pool runs a proof before any call, and no option skips it. It runs children with the same argv as real ones. It checks that the data limit holds by growing memory, that children can be ended, and that descriptors, environment and limits are as set. In a preset it also tests what a child can reach, unless `uncontained: true` is set, and the containment report then says so. The proof grows one child to 1.25 times the limit and two at once toward the limit, so give the host the 2.5 times named under [Sizing](#sizing). A start takes seconds.
+Every start of a pool runs a proof before any call, and no option skips it. It runs children with the same argv as real ones. It checks that the data limit holds by growing memory, that children can be ended, and that descriptors, environment and limits are as set. In a preset, and under [your own launcher](#your-own-launcher), it also tests what a child can reach, unless `uncontained: true` is set, and the containment report then says so. The proof grows one child to 1.25 times the limit and two at once toward the limit, so give the host the 2.5 times named under [Sizing](#sizing). A start takes seconds.
 
 Once the pool is exported, you can test a host by starting a pool there with the options you will use. A refused start names a code, a cause, a fix and an opt-out. Apply the fix and start again. Several failed preconditions are listed together. The proof's later steps stop at the first failure.
 
@@ -454,7 +518,7 @@ Opt-out: `uncontained: true` with no `launcher`.
 
 ### launcher-absent
 
-Cause: the first word of `launcher.argv` or `launcher.end` names a program that is absent, is not a regular file or cannot be run by the host. A symbolic link is followed. The host reads the word as it is written, before `{id}` is replaced.
+Cause: the first word of `launcher.argv` or `launcher.end` names a program that is absent, is not a regular file or cannot be run by the host. A symbolic link is followed.
 
 Fix: install that program, or give its absolute path.
 

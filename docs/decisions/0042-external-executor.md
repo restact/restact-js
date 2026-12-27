@@ -1288,8 +1288,8 @@ Amended 2026-12-27, X5 ([issue #319](https://github.com/restact/restact-js/issue
 - Every child makes the attempt, the last of the reach test, so a directory that appears or opens after the start is
   refused at the next child's start. A running child is not asked again.
 - `reach-socket` stands in the pool's refusal catalogue, not in the server's: section 10's list names it among the
-  server's codes, and it reaches the server's caller as one of the pool's own refusals, unchanged. This is this slice's
-  design.
+  server's codes, and it reaches the server's caller as one of the pool's own refusals, unchanged (ruled by Nathan Byrd,
+  2026-12-27).
 - The server passes the pool its socket directory's resolved path. A loopback server passes none.
 - `socket-in-sandbox` is judged for every launcher, since the server does not learn which one the pool will use. A uid
   server is refused a socket directory in `/usr/lib` or in the package although no sandbox binds it.

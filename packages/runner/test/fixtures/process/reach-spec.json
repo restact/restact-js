@@ -220,6 +220,15 @@
       "values": ["path"],
       "seed": "ruling 18",
       "flip": "6b"
+    },
+    {
+      "id": "socket",
+      "rule": "ADR 0042 section 7",
+      "kind": "attempt",
+      "does": "for each directory the host names, test -x and a lookup of its . entry both fail, where the same two tests of / succeed",
+      "values": ["found", "path"],
+      "seed": "ADR 0042 X5",
+      "flip": "6a"
     }
   ]
 }

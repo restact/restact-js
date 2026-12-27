@@ -59,6 +59,7 @@ const CODES = [
   "reach-path-writable",
   "reach-owned-mount",
   "reach-secret-readable",
+  "reach-socket",
   "launcher-floor",
   "shell-unfinished",
   "shell-ulimit",
@@ -181,6 +182,7 @@ type ValuesByCode = {
   "reach-path-writable": { path: Scalar };
   "reach-owned-mount": { path: Scalar };
   "reach-secret-readable": { path: Scalar };
+  "reach-socket": { found: Scalar; path: Scalar };
   // check is one of uid, cap-prm, no-new-privs, core-pattern and dev-null-owner.
   "launcher-floor": { check: Scalar; got: Scalar; host: Scalar };
   "shell-unfinished": { mode: Scalar };
@@ -950,6 +952,20 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       ", a file under /run/secrets or /var/run/secrets, to read",
     fix: () =>
       "make that secret unreadable to the child (mode 0400, owned by the host's uid; `defaultMode: 0400` in Kubernetes), or use the bubblewrap preset, which binds no /run; moved elsewhere it stays readable, only unchecked",
+    optOut: "general",
+  },
+  "reach-socket": {
+    // Only the word the shell writes for a yes reads as one.
+    cause: (v) =>
+      scalar(v, "found") === "searchable"
+        ? "the child could search " +
+          val(v, "path") +
+          ", the directory of the executor server's socket, so an escaped verb could connect to the server and submit jobs as a client"
+        : "the child's test of " +
+          val(v, "path") +
+          ", the directory of the executor server's socket, gave no answer: the same test of / failed too, so nothing shows that the socket is out of reach",
+    fix: () =>
+      "keep the socket in a directory of its own that only the server's user and workerd's group can search (mode 2750, no access control list, a group outside the `uidBase` range); an operator's launcher must mount neither it nor a directory above it, and under bubblewrap its path must be none of the sandbox's own directories (`/usr`, `/opt/restact` and those above them)",
     optOut: "general",
   },
   "launcher-floor": {

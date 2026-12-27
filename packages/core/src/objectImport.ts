@@ -20,6 +20,7 @@ import {
   decide,
   deleteRight,
   FAIL,
+  fixedGrowth,
   foreignCheck,
   type Growth,
   guard,
@@ -28,9 +29,12 @@ import {
   nativeAnchored,
   type ObjectsCtx,
   objectsOver,
+  objectUsage,
+  overCaps,
   readAccess,
   refuseAnon,
   represent,
+  type Usage,
 } from "./objects.ts";
 import { bestHead, checkedHeaders, overBytes, storable } from "./path.ts";
 import { problem } from "./problem.ts";
@@ -75,8 +79,6 @@ type Held = Json | typeof REMOVED;
 const ENTRY_OVERHEAD = 32;
 // Other paths one HTTP frame may hold writes for.
 const MAX_HELD_PATHS = 64;
-// A measured growth. Built here, so that it holds two numbers and nothing of the write it came from.
-const fixed = (n: number, bytes: number): Growth => ({ n, bytes: () => bytes });
 const hasSets = (b: ReadonlyMap<string, Held>) => [...b.values()].some((v) => v !== REMOVED);
 type Opts = {
   hold?: boolean;
@@ -94,6 +96,24 @@ const same = (a: Json | undefined, b: Json | undefined) =>
   typeof b === "string"
     ? a === b
     : jcs(a) === jcs(b);
+
+// What may change a usage figure in each invocation tree, direct writes and deletes and composed native actions:
+// how many have started, and how many have not settled.
+const DIRECT = new WeakMap<object, { begun: number; live: number }>();
+function directOf(tree: object) {
+  const d = DIRECT.get(tree) ?? { begun: 0, live: 0 };
+  DIRECT.set(tree, d);
+  return d;
+}
+// Counts one as started in `tree`; the returned call says it has settled.
+export function startDirect(tree: object): () => void {
+  const d = directOf(tree);
+  d.begun++;
+  d.live++;
+  return () => {
+    d.live--;
+  };
+}
 
 // `owner` in a shared acl matches no principal (ADR 0018 Q5): a value no `p.sub` can equal, never null, which the
 // anonymous principal's sub would match.
@@ -347,6 +367,70 @@ export function objectImport(
     return { target, delta };
   };
 
+  // The count of the whole invocation tree, this frame's writes and deletes among them.
+  const owner = tree ?? {};
+  const direct = directOf(owner);
+  // Counts a direct store call until the store settles it, whether or not the frame still waits.
+  const inFlight = <T>(call: () => T): T => {
+    const done = startDirect(owner);
+    let r: T;
+    try {
+      r = call();
+    } catch (e) {
+      done();
+      throw e;
+    }
+    if (!isThenable(r)) {
+      done();
+      return r;
+    }
+    // A lazy thenable runs its statement at each `then`, so one promise takes its place.
+    const once = Promise.resolve(r);
+    once.then(done, done);
+    return once as T;
+  };
+
+  // A usage reading that may admit later early checks while nothing in the count has run since it began.
+  let kept: { u: Usage; begun: number } | undefined;
+
+  // The checks at the call of a held write that would create an object: the ancestor-creation guard, then the owner
+  // quota. A hidden object goes through here as a free path does, so both make the same reads. `own` repeats the
+  // frame's checks on its state as it then is and gives this path's growth; `then` runs in the same turn as the last
+  // decision, so no other call changes the frame in between.
+  const heldCreate = <T>(
+    at: string,
+    own: () => Growth,
+    then: (refused: "ancestor-claim" | readonly Dim[] | undefined) => T,
+  ): MaybePromise<T> =>
+    after(foreignCheck(ctx, p, `/${at}`), (c): MaybePromise<T> => {
+      if (c === "lost") throw down();
+      if (c === "claimed") return then("ancestor-claim");
+      const over = (u?: Usage) => {
+        stop();
+        const self = own();
+        if (!u) return [];
+        // The commit's order: the bound path, then the others as first written.
+        const steps = [...new Set([bound, ...held.keys(), at])].flatMap((x) =>
+          x === at ? self : (growth.get(x) ?? []),
+        );
+        return overCaps(ctx, u, steps);
+      };
+      const judge = (u?: Usage) => {
+        const dims = over(u);
+        return then(dims.length > 0 ? dims : undefined);
+      };
+      if (ctx.quota.objects === undefined && ctx.quota.objectBytes === undefined) return judge();
+      // A kept reading only admits.
+      if (kept && kept.begun === direct.begun && over(kept.u).length === 0) return then(undefined);
+      const begun = direct.begun;
+      const overlaps = direct.live > 0;
+      return after(objectUsage(ctx, p.sub), (u) => {
+        if (u === FAIL) throw down();
+        if (!overlaps) kept = { u, begun };
+        return judge(u);
+      });
+    });
+
   // What the same call answers at a path holding no object (core non-reader): the answer a caller who may neither read
   // nor write must get, so it reveals nothing. Computed from the call's arguments, the frame's buffer and the
   // guard and quota reads a free path makes, in the free path's order. "anon" is the anonymous principal's catchable
@@ -363,29 +447,30 @@ export function objectImport(
     if (aclRefuses) return "forbidden";
     if (cas && cas.expected !== undefined) return "precondition-failed";
     if (big) return "object-too-large";
-    const all = !cas ? [...bufOf(at), ...add] : [...add];
     if (anon && hold) return "anon";
-    const size = enc.encode(JSON.stringify(Object.fromEntries(all))).length;
-    if (!anon && size > ctx.maxBytes) return "object-too-large";
-    const self: Growth = { n: 1, bytes: () => size };
-    let steps = [self];
-    if (hold) {
-      // The frame's budgets, refused before the write is buffered.
-      const { target, delta } = holdDelta(at, add);
-      if ((at === bound ? boundBytes : heldBytes) + delta > ctx.maxBytes) return "object-too-large";
-      if (!target && held.size >= MAX_HELD_PATHS) return "object-too-large";
-      // The commit's order: the bound path, then the others as first written.
-      steps = [...new Set([bound, ...held.keys(), at])].flatMap((x) =>
-        x === at ? self : (growth.get(x) ?? []),
-      );
-    }
-    // A free path runs the ancestor-creation guard, then the anonymous refusal, then the quota: so does this. A held
-    // write there meets them at its commit; one that will never be committed meets them here.
+    // This path's growth, after the size cap and, for a held write, the frame's budgets.
+    const own = (): Growth => {
+      const all = !cas ? [...bufOf(at), ...add] : [...add];
+      const size = enc.encode(JSON.stringify(Object.fromEntries(all))).length;
+      if (!anon && size > ctx.maxBytes) throw refuse("object-too-large");
+      if (hold) {
+        const { target, delta } = holdDelta(at, add);
+        if ((at === bound ? boundBytes : heldBytes) + delta > ctx.maxBytes) {
+          throw refuse("object-too-large");
+        }
+        if (!target && held.size >= MAX_HELD_PATHS) throw refuse("object-too-large");
+      }
+      return { n: 1, bytes: () => size };
+    };
+    const self = own();
+    // A held write meets the guard and the quota as a held create at a free path does.
+    if (hold) return heldCreate(at, own, (refused) => refused ?? "not-found");
+    // A direct create at a free path runs the guard, then the anonymous refusal, then the quota: so does this.
     return after(foreignCheck(ctx, p, `/${at}`), (c) => {
       if (c === "lost") throw down();
       if (c === "claimed") return "ancestor-claim";
       if (anon) return "anon";
-      return after(objectsOver(ctx, p.sub, steps), (dims) => {
+      return after(objectsOver(ctx, p.sub, [self]), (dims) => {
         if (dims === FAIL) throw down();
         return dims.length > 0 ? dims : "not-found";
       });
@@ -462,72 +547,93 @@ export function objectImport(
         if (stored === FAIL) throw down();
         closed();
         if (stored === null) return again();
-        // Read again: an overlapping call of the verb may have made the path's first held write since.
-        buf = bufOf(at);
         if (cas) {
           const cur = Object.hasOwn(stored, cas.name) ? stored[cas.name] : undefined;
           if (!same(cur, cas.expected)) throw refuse("precondition-failed");
         }
-        // Judged on the stored members, plus the frame's buffer for `at`; a commit's own buffer is
-        // not "already set".
-        const isSet = (n: string) => {
-          if (Object.hasOwn(stored, n)) return true;
-          const b = add.size > 0 ? buf.get(n) : undefined;
-          return b !== undefined && b !== REMOVED;
-        };
-        if (names.some((n) => gov.get(n)?.final && isSet(n))) throw end("property-final");
-        if (big) throw refuse("object-too-large");
         const mount = ctx.secrets?.isMount(key) === true;
-        const next: Record<string, Json> = { ...stored };
-        // A `value` already stored at a mount path is dropped by every write there.
-        if (mount) delete next.value;
-        for (const [k, v] of !cas ? [...buf, ...add] : add) {
-          if (v === REMOVED) {
-            delete next[k];
-            continue;
-          }
-          Object.defineProperty(next, k, {
-            value: v,
-            enumerable: true,
-            writable: true,
-            configurable: true,
-          });
-        }
-        // A removal only shrinks the object; a held one is checked again at the commit, with its sets.
-        // No value exists for the anonymous principal, so the size cap does not run; its refusal comes after the
-        // ancestor-creation guard below, or here when the write would be held.
-        if (o.anon && hold) throw refuse("forbidden");
-        const grows =
-          !o.anon && !remove && (cas || [...buf, ...add].some(([, v]) => v !== REMOVED));
-        if (grows && new TextEncoder().encode(JSON.stringify(next)).length > ctx.maxBytes) {
-          throw refuse("object-too-large");
-        }
-        // Charged to the stored owner, or to the caller at a free path (ADR 0033 section 7).
         const size = (m: Record<string, Json>) => enc.encode(JSON.stringify(m)).length;
-        const grown: Growth = {
-          n: acc ? 0 : 1,
-          bytes: () => (acc ? size(next) - size(stored) : size(next)),
-        };
-        if (hold) {
-          const { target: found, delta } = holdDelta(at, add);
-          let target = found;
+        // The write as the frame stands: every refusal up to the frame's budgets, then what it would store.
+        const decideNow = () => {
+          closed();
+          // Read again: an overlapping call of the verb may have made the path's first held write since.
+          buf = bufOf(at);
+          // Judged on the stored members, plus the frame's buffer for `at`; a commit's own buffer is
+          // not "already set".
+          const isSet = (n: string) => {
+            if (Object.hasOwn(stored, n)) return true;
+            const b = add.size > 0 ? buf.get(n) : undefined;
+            return b !== undefined && b !== REMOVED;
+          };
+          if (names.some((n) => gov.get(n)?.final && isSet(n))) throw end("property-final");
+          if (big) throw refuse("object-too-large");
+          const next: Record<string, Json> = { ...stored };
+          // A `value` already stored at a mount path is dropped by every write there.
+          if (mount) delete next.value;
+          for (const [k, v] of !cas ? [...buf, ...add] : add) {
+            if (v === REMOVED) {
+              delete next[k];
+              continue;
+            }
+            Object.defineProperty(next, k, {
+              value: v,
+              enumerable: true,
+              writable: true,
+              configurable: true,
+            });
+          }
+          // A removal only shrinks the object; a held one is checked again at the commit, with its sets.
+          // No value exists for the anonymous principal, so the size cap does not run; its refusal comes after the
+          // ancestor-creation guard below, or here when the write would be held.
+          if (o.anon && hold) throw refuse("forbidden");
+          const grows =
+            !o.anon && !remove && (cas || [...buf, ...add].some(([, v]) => v !== REMOVED));
+          if (grows && size(next) > ctx.maxBytes) throw refuse("object-too-large");
+          // Charged to the stored owner, or to the caller at a free path (ADR 0033 section 7).
+          const grown: Growth = {
+            n: acc ? 0 : 1,
+            bytes: () => (acc ? size(next) - size(stored) : size(next)),
+          };
+          if (!hold) return { next, grown, delta: 0 };
+          const { delta } = holdDelta(at, add);
           if ((at === bound ? boundBytes : heldBytes) + delta > ctx.maxBytes) {
             throw refuse("object-too-large");
           }
-          if (!target && held.size >= MAX_HELD_PATHS) throw refuse("object-too-large");
-          if (!target) {
-            target = new Map();
-            held.set(at, target);
+          if (!held.has(at) && at !== bound && held.size >= MAX_HELD_PATHS) {
+            throw refuse("object-too-large");
           }
-          for (const [k, v] of add) target.set(k, v);
-          // Removals alone commit nothing where no object is stored.
-          if (acc ? d.owner === p.sub : hasSets(target)) {
-            growth.set(at, fixed(grown.n, ctx.quota.objectBytes === undefined ? 0 : grown.bytes()));
-          } else growth.delete(at);
-          if (at === bound) boundBytes += delta;
-          else heldBytes += delta;
-          return;
+          return { next, grown, delta };
+        };
+        let now = decideNow();
+        if (hold) {
+          const buffered = () => {
+            const { grown, delta } = now;
+            let target = at === bound ? buffer : held.get(at);
+            if (!target) {
+              target = new Map();
+              held.set(at, target);
+            }
+            for (const [k, v] of add) target.set(k, v);
+            // Removals alone commit nothing where no object is stored.
+            if (acc ? d.owner === p.sub : hasSets(target)) {
+              const bytes = ctx.quota.objectBytes === undefined ? 0 : grown.bytes();
+              growth.set(at, fixedGrowth(grown.n, bytes));
+            } else growth.delete(at);
+            if (at === bound) boundBytes += delta;
+            else heldBytes += delta;
+          };
+          if (acc || remove) return buffered();
+          const own = () => {
+            now = decideNow();
+            return now.grown;
+          };
+          return heldCreate(at, own, (refused) => {
+            if (refused === "ancestor-claim") throw refuse(refused);
+            if (refused) throw refuseQuota(refused);
+            buffered();
+          });
         }
+        const { next, grown } = now;
         const body = {
           owner: d.owner,
           members: next,
@@ -727,7 +833,7 @@ export function objectImport(
   ): MaybePromise<string | false> | undefined => {
     writes++;
     if (tree) tree.n++;
-    const r = ctx.store.putObject?.(key, body, version, signal);
+    const r = inFlight(() => ctx.store.putObject?.(key, body, version, signal));
     return r === undefined
       ? r
       : after(r, (v) => {
@@ -776,7 +882,7 @@ export function objectImport(
         }
         return v;
       };
-      const r = ctx.store.deleteObject?.(key, acc.version, signal);
+      const r = inFlight(() => ctx.store.deleteObject?.(key, acc.version, signal));
       return r === undefined ? uncount(false) : after(r, uncount);
     };
     return after(
@@ -836,14 +942,14 @@ export function objectImport(
       }
       // Another owner's object gives the caller no room.
       if (acc.owner !== p.sub) return holdDelete(at, true);
-      if (ctx.quota.objectBytes === undefined) return holdDelete(at, true, fixed(-1, 0));
+      if (ctx.quota.objectBytes === undefined) return holdDelete(at, true, fixedGrowth(-1, 0));
       return after(membersAt(ctx, key, acc), (m) => {
         if (m === FAIL) throw down();
         if (m === null) {
           if (tries + 1 >= ATTEMPTS) throw refuse("conflict");
           return decideHeld(at, none, tries + 1);
         }
-        holdDelete(at, true, fixed(-1, -enc.encode(JSON.stringify(m)).length));
+        holdDelete(at, true, fixedGrowth(-1, -enc.encode(JSON.stringify(m)).length));
       });
     });
   };

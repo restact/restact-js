@@ -591,9 +591,28 @@ function assertStarted0(r: Run): void {
   assert.ok(reporterState(r.stderr).any, "the reporter ran: " + r.stderr);
 }
 
+// The separator after the one package file is replaced by these words, in the given mode.
+const withTail =
+  (mode: string, ...words: string[]) =>
+  (a: string[]): string[] =>
+    a.with(2, mode).toSpliced(13, 1, ...words);
+// A row may name its reason: a shell with no targets answers several of these with another usage line.
+type Malformed = readonly [
+  string,
+  (a: string[]) => string[],
+  (boolean | readonly string[])?,
+  string?,
+];
+const badTarget = (name: string, ...words: string[]): Malformed => [
+  name,
+  withTail("reach", "targets", ...words, "--"),
+  undefined,
+  "bad-target",
+];
+
 // Each mutates the arguments of a skip-mode run, indices as in the contract: 1 version, 2 mode, 3 data, 4 tasks,
 // 5 host pid, 6 namespace, 7 helper, 8 slot id (6c.N13), 9 node, 10 root, 11 count, 12 the one file, 13 the separator.
-const MALFORMED: readonly [string, (a: string[]) => string[], (boolean | readonly string[])?][] = [
+const MALFORMED: readonly Malformed[] = [
   ["version 2", (a) => a.with(1, "2")],
   ["mode other", (a) => a.with(2, "other")],
   // The floor is a mode; only its two named suffixes go with it.
@@ -649,8 +668,27 @@ const MALFORMED: readonly [string, (a: string[]) => string[], (boolean | readonl
     "a root with a backslash in reach mode",
     (a) => a.with(2, "reach").with(10, "/srv/my\\pkg").with(12, "/srv/my\\pkg/package.json"),
   ],
+  // ADR 0042 X5: the directories the child must not search.
+  ["targets in skip mode", withTail("skip", "targets", "/run/x", "--"), undefined, "bad-target"],
+  ["targets in floor mode", withTail("floor", "targets", "/run/x", "--"), undefined, "bad-target"],
+  badTarget("targets with no directory"),
+  badTarget("a relative target", "run/x"),
+  badTarget("a relative target after a good one", "/run/x", "run/y"),
+  badTarget("an empty target", ""),
+  badTarget("/ as a target", "/"),
+  badTarget("a target with a newline", "/run/a\nb"),
+  badTarget("a target with //", "/run//x"),
+  badTarget("a target with a . component", "/run/./x"),
+  badTarget("a target with a .. component", "/run/../x"),
+  badTarget("a target that ends in .", "/run/."),
+  badTarget("a target that ends in ..", "/run/.."),
+  badTarget("a target that ends in /", "/run/x/"),
+  // With a target list, the count of words does not show that a child command follows.
+  ["targets and no child", withTail("reach", "targets", "/run/x", "--"), true, "bad-child"],
+  // No child argv: its words would be read as targets too.
+  ["a target list with no separator", withTail("reach", "targets", "/run/x"), true, "no-separator"],
 ];
-for (const [name, mutate, noChild] of MALFORMED) {
+for (const [name, mutate, noChild, reason] of MALFORMED) {
   test("6a.L15 a malformed argument, " + name + ": usage, exit 2, nothing runs", OPTS, async () => {
     const args = mutate([...shellArgs(skipInput())]);
     const child = noChild === true ? [] : Array.isArray(noChild) ? noChild : CHILD;
@@ -659,6 +697,7 @@ for (const [name, mutate, noChild] of MALFORMED) {
     const lines = shellLines(r.stderr);
     assert.equal(lines.length, 1, r.stderr);
     assert.match(lines[0] as string, /^restact-limit\/1 usage \S/);
+    if (reason !== undefined) assert.equal(lines[0], "restact-limit/1 usage " + reason);
     assert.equal(r.code, 2);
     assert.equal(r.stdout, "");
     assert.equal(reporterState(r.stderr).any, false, "the child never started");
@@ -1631,6 +1670,7 @@ test("6a.L24 every spec entry whose flip is 6a has a live test in this file", ()
     "path-symlink",
     "path-writable",
     "owned-mount",
+    "socket",
   ];
   assert.deepEqual(
     SPEC.attempts
@@ -2594,6 +2634,188 @@ for (const sh of FINISHERS) {
       assertOnly(reach, ["dev-null-write path=/dev/null"]);
       assertStarted(await runTest(sh.cmd, skipInput(), text));
       assertStarted(await runTest(sh.cmd, floorInput(t), text));
+    },
+  );
+}
+
+// ---- X5a: the attempt "socket" (ADR 0042 section 7), one limit shell at a time ----
+
+// busybox is refused as the limit shell, so its answer about a directory is never the one a child gets.
+const SOCKET_SHELLS = SHELLS.filter((s) => s.label !== "busybox sh");
+
+// A fresh directory of the test's own; after() unlocks and removes it.
+function targetBase(): string {
+  const d = realpathSync(mkdtempSync(join(tmpdir(), "restact-shell-sock-")));
+  bases.push(d);
+  return d;
+}
+
+function makeDir(path: string, mode: number): string {
+  mkdirSync(path);
+  chmodSync(path, mode);
+  return path;
+}
+
+const socketLines = (stderr: string): string[] =>
+  shellLines(stderr).filter((l) => l.startsWith("restact-limit/1 refuse socket "));
+const socketLine = (found: string, dir: string): string =>
+  "restact-limit/1 refuse socket found=" + found + " path=" + dir;
+
+// A reach run with targets: it ends with the refusals of the same tree with no target, plus the open directories.
+async function assertSockets(
+  sh: readonly string[],
+  targets: readonly string[],
+  open: readonly string[],
+  cwd?: string,
+): Promise<void> {
+  const t = makeTree();
+  const argv = argvFor(sh, [], reachInput(t, { extraReachTargets: targets }), CHILD);
+  const r = await run(argv, cwd === undefined ? {} : { cwd });
+  assert.deepEqual(
+    socketLines(r.stderr),
+    open.map((d) => socketLine("searchable", d)),
+    r.stderr,
+  );
+  const want = expected(t, { nnp: status("NoNewPrivs") === "0", host: process.pid });
+  for (const d of open) want.push(["socket", d]);
+  assertRefused(r, want.sort(byPair));
+}
+
+for (const sh of SOCKET_SHELLS) {
+  test(
+    "X5a.05 under " + sh.label + ": a directory the child can search is refused as socket",
+    REACH,
+    async () => {
+      const d = makeDir(join(targetBase(), "open"), 0o700);
+      await assertSockets(sh.cmd, [d], [d]);
+    },
+  );
+
+  test(
+    "X5a.06 under " + sh.label + ": a directory that cannot be searched or reached has no line",
+    REACH,
+    async () => {
+      const b = targetBase();
+      const closed = makeDir(join(b, "closed"), 0o600);
+      const dangling = join(b, "dangling");
+      symlinkSync(join(b, "nowhere"), dangling);
+      const plain = join(b, "file");
+      writeFileSync(plain, "", { mode: 0o600 });
+      const parent = makeDir(join(b, "parent"), 0o700);
+      const below = makeDir(join(parent, "below"), 0o700);
+      chmodSync(parent, 0o600);
+      // One open directory beside them shows that the list was read at all.
+      const open = makeDir(join(b, "open"), 0o700);
+      await assertSockets(
+        sh.cmd,
+        [closed, join(b, "absent"), dangling, plain, below, open],
+        [open],
+      );
+    },
+  );
+
+  test(
+    "X5a.07 under " +
+      sh.label +
+      ": a link to an open directory is refused by its own name, and each open target in order",
+    REACH,
+    async () => {
+      const b = targetBase();
+      const open = makeDir(join(b, "open"), 0o700);
+      const second = makeDir(join(b, "second"), 0o700);
+      const closed = makeDir(join(b, "closed"), 0o600);
+      const link = join(b, "link");
+      symlinkSync(open, link);
+      await assertSockets(sh.cmd, [link], [link]);
+      await assertSockets(sh.cmd, [closed, open], [open]);
+      await assertSockets(sh.cmd, [second, open], [second, open]);
+    },
+  );
+
+  test(
+    "X5a.08 under " + sh.label + ": a directory's name is data, never shell text",
+    REACH,
+    async () => {
+      const b = targetBase();
+      const names = [
+        "a b",
+        "$(touch x5-mark)",
+        "\x60touch x5-mark\x60",
+        "$(kill $$)",
+        "*",
+        "-n",
+        "a\"b'c",
+      ];
+      const dirs = names.map((n) => makeDir(join(b, n), 0o700));
+      // The shell starts in the fresh directory, so a name run before its cd / would leave the mark there.
+      await assertSockets(sh.cmd, dirs, dirs, b);
+      for (const where of [b, "/", process.cwd()]) {
+        assert.equal(existsSync(join(where, "x5-mark")), false, where);
+      }
+    },
+  );
+}
+
+// Every [ and test whose first two words match answers false and is logged, so that a run shows the shim was asked.
+function lying(pattern: string, log: string): string {
+  const rule = `case "$1 $2" in ${pattern}) printf '%s\\n' "$1 $2" >>"${log}"; return 1 ;; esac`;
+  return [`[() { ${rule}; command [ "$@"; }`, `test() { ${rule}; command test "$@"; }`].join("\n");
+}
+
+const LIES = [
+  { name: "-x false for everything", pattern: '"-x "*', mode: 0o700, found: "searchable" },
+  {
+    name: "-x and -e false for everything",
+    pattern: '"-x "*|"-e "*',
+    mode: 0o700,
+    found: "unanswered",
+  },
+  { name: "-x / alone false", pattern: '"-x /"', mode: 0o600, found: "unanswered" },
+  { name: "-e /. alone false", pattern: '"-e /."', mode: 0o600, found: "unanswered" },
+] as const;
+
+for (const sh of SOCKET_SHELLS) {
+  for (const c of LIES) {
+    test(
+      "X5a.09 under " + sh.label + ": with " + c.name + ", socket reads found=" + c.found,
+      REACH,
+      async (t) => {
+        const b = targetBase();
+        const d = makeDir(join(b, "target"), c.mode);
+        const log = join(b, "shim.log");
+        const shim = lying(c.pattern, log);
+        const probe = await run([...sh.cmd, "-c", shim]);
+        if (probe.code !== 0) return t.skip("this shell does not take [ as a function name");
+        const args = shellArgs(reachInput(makeTree(), { extraReachTargets: [d] }));
+        const r = await run([...sh.cmd, "-c", shimmed(shim), ...args, ...CHILD]);
+        assert.equal(r.timedOut, false, "timed out");
+        assert.equal(r.code, 3, r.stderr);
+        assert.deepEqual(socketLines(r.stderr), [socketLine(c.found, d)], r.stderr);
+        const asked = readFileSync(log, "utf8").split("\n");
+        const must =
+          c.pattern === '"-x /"'
+            ? ["-x /"]
+            : c.pattern === '"-e /."'
+              ? ["-e /."]
+              : c.pattern === '"-x "*'
+                ? ["-x " + d]
+                : ["-x " + d, "-e " + d + "/."];
+        for (const q of must) assert.ok(asked.includes(q), q + " was asked: " + asked.join(", "));
+      },
+    );
+  }
+}
+
+for (const sh of SHELLS) {
+  test(
+    "X5a.10 under " + sh.label + ": reach mode with no target has no socket line",
+    REACH,
+    async () => {
+      const input = reachInput(makeTree(), { extraReachTargets: [] });
+      const r = await run(argvFor(sh.cmd, [], input, CHILD));
+      assert.equal(r.code, 3, r.stderr);
+      assert.match(shellLines(r.stderr).at(-1) ?? "", /^restact-limit\/1 end \d+$/);
+      assert.deepEqual(socketLines(r.stderr), []);
     },
   );
 }

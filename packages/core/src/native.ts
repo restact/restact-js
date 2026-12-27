@@ -320,6 +320,8 @@ export type NativeStart = {
   sink?: (e: VerbLogEntry) => void;
   // Run synchronously between the cap check and the handler call: the frame's end, and that the frame called.
   onCall: (frameEnd: number) => void;
+  // Run when the handler settles, however late.
+  onSettle: () => void;
 };
 export type NativeResult =
   | { kind: "value"; value: Uint8Array }
@@ -601,6 +603,7 @@ export function startNative(a: NativeStart): NativeStarted {
   const settled = (r: HandlerOutcome): HandlerOutcome => {
     handlerDone = true;
     entry.active--;
+    a.onSettle();
     return r;
   };
   try {

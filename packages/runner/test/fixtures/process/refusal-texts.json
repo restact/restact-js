@@ -380,6 +380,14 @@
     "raw": "restact-limit/1 refuse secret-readable path=/run/secrets/db-password",
     "text": "restact: the process pool did not start (reach-secret-readable).\nCause: the child could open \"/run/secrets/db-password\", a file under /run/secrets or /var/run/secrets, to read.\nFix: make that secret unreadable to the child (mode 0400, owned by the host's uid; `defaultMode: 0400` in Kubernetes), or use the bubblewrap preset, which binds no /run; moved elsewhere it stays readable, only unchecked.\nOpt-out: `uncontained: true`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#reach-secret-readable\nRaw: \"restact-limit/1 refuse secret-readable path=/run/secrets/db-password\""
   },
+  "reach-socket": {
+    "values": {
+      "found": "searchable",
+      "path": "/run/restact"
+    },
+    "raw": "restact-limit/1 refuse socket found=searchable path=/run/restact",
+    "text": "restact: the process pool did not start (reach-socket).\nCause: the child could search \"/run/restact\", the directory of the executor server's socket, so an escaped verb could connect to the server and submit jobs as a client.\nFix: keep the socket in a directory of its own that only the server's user and workerd's group can search (mode 2750, no access control list, a group outside the `uidBase` range); an operator's launcher must mount neither it nor a directory above it, and under bubblewrap its path must be none of the sandbox's own directories (`/usr`, `/opt/restact` and those above them).\nOpt-out: `uncontained: true`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code.\nDocs: docs/process-executor.md#reach-socket\nRaw: \"restact-limit/1 refuse socket found=searchable path=/run/restact\""
+  },
   "launcher-floor": {
     "values": {
       "check": "cap-prm",

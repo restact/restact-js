@@ -22,6 +22,10 @@ answer can be `quota`, and the code table gains a `quota` row (`429`).
 Amended 2026-12-04, for #404: section 8 computes a non-reader's answer with the free path's reads (the guard's probe and
 the caller's own figure), in the order section 8 lists.
 
+Amended 2026-12-27, for [#971](https://github.com/restact/restact-js/issues/971): a held write that would create an
+object runs the ancestor guard and the owner quota at the call and again at the commit, and section 8's order for a
+non-reader covers held writes too (ADR 0027 section 8, ADR 0033 section 8).
+
 Amended by ADR 0022 (2026-11-25), section 4: a failed read is `504`, not `503`, once the request deadline has passed.
 
 Amended by ADR 0025 (2026-11-25): sections 1, 2 and 6 and the code table: the functions a verb gets come from the host's tier (`full`, `read` or `none`); step 3's store check is gone, and step 1 covers the read tier.
@@ -180,7 +184,8 @@ for `remove`:
 
     Then the owner's quota (ADR 0033), where `ownerQuota` is set and the write grows a capped dimension past its cap,
     for the stored owner or, at a free path, the caller: `quota`. A failed usage read is `unavailable`. Skipped for
-    `remove` and `removeAt`, and for a write that grows nothing.
+    `remove` and `removeAt`, and for a write that grows nothing. A held write that would create an object also runs the
+    ancestor guard and this check at the call, before it is buffered.
 14. The write: into the frame's buffer for the bound path, else `putObject(path, next, version or null)`. `false` is a
     lost race, back to step 7, and the third is `conflict`. A throw is `unavailable`.
 
@@ -241,10 +246,11 @@ l.657-661), computed from the call's own arguments and the frame's buffer on emp
   answer covers the frame's held bytes (the bound path's removals and the other paths' writes each have a budget)
   and its 64 held paths. The size counts the frame's buffer for a bound-path write other than `setAtIf`, and for the
   commit;
-- for a write that is not held: `ancestor-claim` where strict binding with a configured auth provider finds an
-  object below the path with another owner (a `null` owner included) or more than 1000 objects below, then
-  `forbidden` for the anonymous principal's `setSubject`, then `quota` where `ownerQuota` is set and the write would
-  take the caller's own figure past a cap (ADR 0033 section 8). The guard covers every unheld write, `setAtIf` included;
+- for a write that is not held, and for a held write that is no removal: `ancestor-claim` where strict binding with a
+  configured auth provider finds an object below the path with another owner (a `null` owner included) or more than 1000
+  objects below, then `forbidden` for the anonymous principal's `setSubject`, then `quota` where `ownerQuota` is set and
+  the write would take the caller's own figure past a cap (ADR 0033 section 8). The guard covers every unheld write,
+  `setAtIf` included, and every held create;
 - else `not-found`.
 
 The only reads are the caller's own figure and the guard's probe of the paths below; none reads the hidden object's

@@ -9,11 +9,12 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import { statEntry } from "../src/node/process/end.ts";
-import { fdLinks, listedFds } from "../src/node/process/proof.ts";
+import { launcherFor } from "../src/node/process/launchers.ts";
+import { fdLinks, listedFds, prove } from "../src/node/process/proof.ts";
 import type { Spawned } from "../src/node/process/spawn.ts";
-import type { SystemLayout } from "../src/process/bubblewrap.ts";
+import { insidePath, type SystemLayout } from "../src/process/bubblewrap.ts";
 import { CANARY_FINAL_BYTES, CANARY_STEP_BYTES, encodeProbe } from "../src/process/frames.ts";
-import { MEMORY_LIMIT, MIB } from "../src/process/options.ts";
+import { checkProcessOptions, MEMORY_LIMIT, MIB } from "../src/process/options.ts";
 import type { StaticInput, StaticReadings } from "../src/process/preconditions.ts";
 import { evaluateStatic } from "../src/process/preconditions.ts";
 import {
@@ -3023,3 +3024,97 @@ describe("6c.R22 one order for the rejection's refusals and its message: the cat
     },
   );
 });
+
+// ---- X5b.06: the extra reach targets through the real prove (ADR 0042 X5) ----------------------------------------
+//
+// No process starts: spawn is stubbed and every read of the preset is the io's. The stubbed canary answers as a limit
+// shell that could search the directory. A real shell under a launcher that contains nothing would not show this: its
+// refusals for the package files fill the 4,096 bytes of stderr that the host keeps.
+
+test(
+  "X5b.06 B2, no child: the first canary's shell is given the target, and its refusal of it refuses the pool",
+  UNGATED_6C,
+  async () => {
+    const DIR = "/run/restact";
+    const stderr =
+      "restact-limit/1 refuse socket found=searchable path=" + DIR + "\nrestact-limit/1 end 1\n";
+    const host = await hostFacts();
+    const last = host.packageFiles.at(-1) as string;
+    const refused = (
+      name: string,
+      err: unknown,
+      calls: readonly { args: readonly string[] }[],
+      lastFile: string,
+    ) => {
+      assert.ok(calls.length > 0, name + ": the intercept of spawn fired");
+      assert.ok(err instanceof ProcessPoolRefusedError, name + ": " + String(err));
+      assert.deepEqual(
+        err.refusals.map((r) => [r.code, { ...(r.values as object) }]),
+        [["reach-socket", { found: "searchable", path: DIR }]],
+        name,
+      );
+      const args = calls[0]?.args ?? [];
+      const at = args.indexOf("targets");
+      assert.ok(at > 0, name + ": the first canary's shell has no target list");
+      assert.deepEqual(args.slice(at - 1, at + 3), [lastFile, "targets", DIR, "--"], name);
+    };
+    const { driveProve, healthyReadings, stubSpawn } = await loadUidProofHelpers();
+    const layout: SystemLayout = [
+      { path: "/usr/bin", kind: "dir" },
+      { path: "/usr/lib", kind: "dir" },
+    ];
+    const launchers = [
+      {
+        name: "bubblewrap",
+        launcher: launcherFor(checkProcessOptions({}), host, layout),
+        status: '{"child-pid":4194300}\n{"exit-code":3}\n',
+      },
+      {
+        name: "operator",
+        launcher: launcherFor(
+          checkProcessOptions({ launcher: { argv: ["/usr/bin/env"] }, trustedLauncher: true }),
+          host,
+          [],
+        ),
+        status: undefined,
+      },
+    ];
+    for (const c of launchers) {
+      const stub = stubSpawn({
+        log: [],
+        stderr,
+        exitCode: 3,
+        ...(c.status === undefined ? {} : { status: c.status }),
+      });
+      const kills = spyKills(() => false);
+      let err: unknown;
+      try {
+        err = await prove({
+          memoryLimitBytes: L,
+          taskLimit: 32,
+          size: 2,
+          maxProcesses: 9,
+          maxQueuedBytes: 256 * MIB,
+          reach: "test",
+          launcher: c.launcher,
+          extraReachTargets: [DIR],
+          io: {
+            readStatic: () => healthyReadings(),
+            readBwrapBinary: () => ({ k: "ok", v: "executable" }) as never,
+            probeBubblewrap: async () => ({ ok: true, version: "bubblewrap 0.9.0" }),
+            readProgram: () => ({ k: "ok", v: "executable" }) as never,
+          },
+        }).then(
+          () => undefined,
+          (e: unknown) => e,
+        );
+      } finally {
+        kills.restore();
+        stub.restore();
+      }
+      refused(c.name, err, stub.calls, insidePath(last, host.root, c.launcher.root));
+    }
+    const uid = await driveProve({ targets: [DIR], stderr, exitCode: 3 });
+    refused("uid", uid.err, uid.calls, last);
+  },
+);

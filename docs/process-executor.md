@@ -246,7 +246,7 @@ The launcher must:
 - have everything inside gone within 1 s of a group `SIGKILL`, or of `end`;
 - with `end`, let its command exit only once everything inside has ended, unless it is killed itself.
 
-Each child passes the reach test that a preset's child does. With `uncontained: true`, for internal systems, trusted code and development, the reach test does not run, and each child is instead held to the privilege floor before it is sent a job: it may not hold uid 0 or a capability that the host lacks, nor lack the host's NoNewPrivs. A capability held only in a user namespace that does not map the host's uid 0 does not count. The floor compares the child's uid 0, capabilities and NoNewPrivs flag with the host's, makes the two shell attempts (to append to `core_pattern` and to own `/dev/null`) and reads the child's `/proc` entry. It does not judge groups (a launcher that adds the docker group passes), a uid other than 0, other files, the network or what the launcher's service allows. A child that the floor refuses is a `reach-failed` event with `security: true` and the classification `launcher-floor`. A child that the host cannot judge is a `start-failed` event with `security: false` that keeps its own code, `host-file-unreadable` or `proof-canary-lost`. In every case the child is sent no job. The containment report says `preset: "operator"`, `presetVersion: "none"` and `reach` `test` or `floor`.
+Each child passes the reach test that a preset's child does. A pool that the executor server starts also tests, in each child, that the child cannot search the directory of the server's socket; the privilege floor does not. With `uncontained: true`, for internal systems, trusted code and development, the reach test does not run, and each child is instead held to the privilege floor before it is sent a job: it may not hold uid 0 or a capability that the host lacks, nor lack the host's NoNewPrivs. A capability held only in a user namespace that does not map the host's uid 0 does not count. The floor compares the child's uid 0, capabilities and NoNewPrivs flag with the host's, makes the two shell attempts (to append to `core_pattern` and to own `/dev/null`) and reads the child's `/proc` entry. It does not judge groups (a launcher that adds the docker group passes), a uid other than 0, other files, the network or what the launcher's service allows. A child that the floor refuses is a `reach-failed` event with `security: true` and the classification `launcher-floor`. A child that the host cannot judge is a `start-failed` event with `security: false` that keeps its own code, `host-file-unreadable` or `proof-canary-lost`. In every case the child is sent no job. The containment report says `preset: "operator"`, `presetVersion: "none"` and `reach` `test` or `floor`.
 
 ### Ending a child
 
@@ -762,6 +762,14 @@ Opt-out: `uncontained: true`.
 Cause: The child could read a file under `/run/secrets` or `/var/run/secrets`.
 
 Fix: make that secret unreadable to the child (mode 0400, owned by the host's uid; `defaultMode: 0400` in Kubernetes), or use the bubblewrap preset, which binds no /run; moved elsewhere it stays readable, only unchecked.
+
+Opt-out: `uncontained: true`.
+
+### reach-socket
+
+Cause: The child could search the directory of the executor server's socket, so an escaped verb could connect to the server and submit jobs as a client, or the child's test of that directory gave no answer because the same test of / failed too, so nothing shows that the socket is out of reach. Only the executor server's pool makes this test, for the resolved path of its socket's directory.
+
+Fix: keep the socket in a directory of its own that only the server's user and workerd's group can search (mode 2750, no access control list, a group outside the `uidBase` range); an operator's launcher must mount neither it nor a directory above it, and under bubblewrap its path must be none of the sandbox's own directories (`/usr`, `/opt/restact` and those above them).
 
 Opt-out: `uncontained: true`.
 

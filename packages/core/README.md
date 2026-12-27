@@ -850,8 +850,12 @@ What is counted:
 - A verb's `set`, `setAt`, `setAtIf`, `remove` and `removeAt` are charged the same way, the caller owning what it
   creates. A verb sees a refused one as the code `quota`; one it does not catch reaches the caller as the `429`. Writes a
   verb holds until it returns are checked at the commit, one at a time, so a refusal stops the commit as any other does.
-  One to an object the caller may neither read nor write is checked at the call, counted with the writes the run
-  already holds, in the order they commit.
+  A held write that would create an object is also checked at the call, right after the
+  [ancestor-creation guard](#the-ancestor-creation-guard), counted with the writes the run already holds in the order
+  they commit. Refused there, it is a catchable `quota` and nothing is held. So a create that would pass a cap only
+  until a later delete or a smaller value frees the room is refused at the write; delete first and create after where
+  the commit order allows it. A write to an object the caller may neither read nor write is checked at the call the same
+  way.
   A verb's `delete` and `deleteAt` are never refused for the quota and take the object off its owner's figures. In the
   check at the call, a delete held until the verb returns drops the writes held for its path and, for the caller's own
   stored object, gives back its room at the path's place in the commit order.
@@ -862,8 +866,10 @@ What is counted:
 The caps are soft. The core reads the owner's usage before a write that grows it and writes after, so concurrent writes
 for one owner can each pass the check and the owner can end over a cap by up to the number of those writes in flight.
 Exact caps need a store commit that checks and writes together
-([#264](https://github.com/restact/restact-js/issues/264)). Each growing write reads once, so a commit of several
-paths reads for each one, and the read goes through the request deadline like any store call.
+([#264](https://github.com/restact/restact-js/issues/264)). Each growing write reads once before it is stored, so a
+commit of several paths reads for each one, and the read goes through the request deadline like any store call. The
+checks at the call add reads; several of them may share one, as
+[ADR 0033](../../docs/decisions/0033-owner-quota.md#8-where-the-check-sits-and-the-deadline) describes.
 
 Without authentication every caller is anonymous, and all of them share one owner's caps, so one caller can use them up
 for everyone. Per-caller caps need a principal provider. The caps are not advertised in discovery.
@@ -1077,8 +1083,11 @@ Under `strict` with a configured provider, creating an object is `409` `ancestor
 the path has another owner (an `owner` of `null` counts as another), or when more than 1000 objects lie below. The
 detail is one fixed sentence that names no object or owner. The guard covers the data-plane `PUT` and the creates a
 verb makes through the [object import](#the-object-import): an unbuffered `setAt` to another path gets the refusal as
-that write's error, and a held write gets it at commit, where the frame answers `409`. There is no operator
-exemption. The core's own `/@shared` records are outside it.
+that write's error. A held write that would create an object runs the guard when it is made, where the refusal is that
+write's catchable error and nothing is held, and again at the commit, where the frame answers `409` if another
+principal's object has appeared below since. So an HTTP verb that deletes another owner's object cannot create above it
+in the same call: the delete is not committed yet. It takes two calls. There is no operator exemption. The core's own
+`/@shared` records are outside the guard.
 
 ### Store members
 

@@ -190,6 +190,11 @@ export function stubSpawn(o: {
   hello?: { pin: string; integrity: string };
   // What the canary answers to its first probe (the state ask) before it exits; without it the canary just exits.
   report?: Report;
+  // For a child with no hello: what it writes to stderr before it exits, and its exit code.
+  stderr?: string;
+  exitCode?: number;
+  // The bubblewrap preset reads the outer's status on descriptor 4: what a child writes there.
+  status?: string;
   log: string[];
 }): {
   calls: Call[];
@@ -204,12 +209,13 @@ export function stubSpawn(o: {
   const m = mock.method(cp, "spawn", (file: string, args: string[], options: SpawnOptions) => {
     calls.push({ file, args, options });
     o.log.push("spawn");
+    const status = o.status === undefined ? undefined : new PassThrough();
     const f: FakeChild = Object.assign(new EventEmitter(), {
       pid: FAKE_PID,
       stdin: new PassThrough(),
       stdout: new PassThrough(),
       stderr: new PassThrough(),
-      stdio: [],
+      stdio: status === undefined ? [] : [null, null, null, null, status],
     });
     // Step 4's reader answers the shape READER_OUT parses, then exits 0.
     if (args.some((a) => a.includes("extra="))) {
@@ -223,11 +229,13 @@ export function stubSpawn(o: {
     // Step 5's shell leaves a sleep and exits 0; every other stand-in exits 1.
     const reapShell = args.some((a) => a.includes("/bin/sleep 30"));
     const quit = (): void => {
-      const code = reapShell ? 0 : 1;
+      const code = o.exitCode ?? (reapShell ? 0 : 1);
       f.emit("exit", code, null);
       f.emit("close", code, null);
     };
     if (o.hello === undefined) {
+      if (o.stderr !== undefined) f.stderr.write(o.stderr);
+      if (o.status !== undefined) status?.write(o.status);
       setImmediate(quit);
     } else {
       const index = calls.length - 1;
@@ -316,6 +324,10 @@ export type Drive = {
   maxProcesses?: number;
   // A launcher built from the real one (the test wraps slotPrefix, say).
   launcher?: (real: Launcher) => Launcher;
+  // The proof's extra reach targets, and what every canary with no hello writes and exits with.
+  targets?: readonly string[];
+  stderr?: string;
+  exitCode?: number;
   // Gets the path each read and the probe of setpriv were asked for, in order.
   setprivReads?: [string, string | undefined][];
   // Leaves the two readers of setpriv to the proof's own.
@@ -466,6 +478,8 @@ export async function driveProve(d: Drive = {}): Promise<Driven> {
     log,
     ...(d.canary === true ? { hello: { pin: host.pin, integrity: host.integrity } } : {}),
     ...(d.stateReport === undefined ? {} : { report: d.stateReport }),
+    ...(d.stderr === undefined ? {} : { stderr: d.stderr }),
+    ...(d.exitCode === undefined ? {} : { exitCode: d.exitCode }),
   });
   // The guard on the real /proc: a read of /proc/<pid>/... is recorded and throws, so a seam the proof missed fails loudly.
   const procReads: string[] = [];
@@ -510,6 +524,7 @@ export async function driveProve(d: Drive = {}): Promise<Driven> {
       maxQueuedBytes: 256 * MIB,
       reach: "test",
       launcher,
+      ...(d.targets === undefined ? {} : { extraReachTargets: d.targets }),
       onSpawn: (s: Spawned) => {
         spawned.push(s);
         log.push("onSpawn");

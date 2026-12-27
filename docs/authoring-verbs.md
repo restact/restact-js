@@ -253,7 +253,9 @@ catches it, as the spec's objects draft requires, so a verb cannot probe which p
 Writes to the bound object are buffered and committed when `invoke` returns. A throw that ends the call discards
 them, and so does a refused commit, which becomes the call's answer. `obj.get` and `obj.getAt` see the call's own
 buffered writes; `obj.query` and `obj.shape` read committed state. Writes to other paths, and every `setAtIf`, go to
-the store as each call is made. An HTTP verb buffers every write and refuses `setAtIf`.
+the store as each call is made. An HTTP verb buffers every write and refuses `setAtIf`. A buffered write that would
+create an object is checked against `ancestor-claim` and `quota` when it is made, so you can catch either at the call;
+the commit checks both again.
 
 All of the writes need a store that can write and list children (`memoryStore()` and `@restact/store-sql` can).
 On a read-only store the reads work, `obj.shape()` answers empty lists and every write throws `forbidden`; see

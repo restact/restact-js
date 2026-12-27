@@ -1272,6 +1272,57 @@ Amended 2026-12-26, X4b ([issue #319](https://github.com/restact/restact-js/issu
   320 bytes plus two bytes a character. A claim of a pair past it is treated as one the job was never handed.
 - A hello that cannot be encoded rejects the start before the server listens.
 
+Amended 2026-12-27, X5 ([issue #319](https://github.com/restact/restact-js/issues/319)):
+
+- The pool takes a list of at most 8 extra reach targets. Each is a string of well-formed Unicode of at most 1,024 bytes,
+  an absolute path other than `/`, with no character below the space, no DEL, no empty, `.` or `..` component and so no
+  trailing slash. Anything else rejects the start with a `TypeError` that shows a string escaped on one line. White space,
+  quotes, `$` and `*` are allowed. An operator whose directory's resolved path breaks a rule has to choose another.
+- The host passes the targets to the limit shell after the last package file, as the word `targets`, the directories and
+  then `--`. With no target the argument list is the one without this slice. The shell's contract number stays 1, since
+  the host sends the shell's text with every start. The attempt's id is `socket` and its code `reach-socket`.
+- The shell asks two questions of each directory, `[ -x <dir> ]` and `[ -e <dir>/. ]`, and either one succeeding
+  refuses: the first can be answered from mode bits, and the lookup is the kernel's own answer. If both fail for the
+  directory, the shell asks both of `/`, and a failure there refuses with `found=unanswered`. It is never a write-access
+  test.
+- Every child makes the attempt, the last of the reach test, so a directory that appears or opens after the start is
+  refused at the next child's start. A running child is not asked again.
+- `reach-socket` stands in the pool's refusal catalogue, not in the server's: section 10's list names it among the
+  server's codes, and it reaches the server's caller as one of the pool's own refusals, unchanged. This is this slice's
+  design.
+- The server passes the pool its socket directory's resolved path. A loopback server passes none.
+- `socket-in-sandbox` is judged for every launcher, since the server does not learn which one the pool will use. A uid
+  server is refused a socket directory in `/usr/lib` or in the package although no sandbox binds it.
+- The bind sources are read from `bwrapArgv`'s own output, option by option, and an option with no known operand count
+  throws, so a bind added later cannot be read past. The package root is added by name as well. A source that cannot be
+  resolved refuses with `socket-in-sandbox` and its errno.
+- An operator's launcher with the reach test is tested as a preset is, against the names the child sees. The pool adds
+  nothing to its argv.
+- Under `uncontained: true` no child looks at the directory:
+
+  | Launcher                       | `uncontained` | The child tests the directory            | The server's own checks | The report                                                       |
+  | ------------------------------ | ------------- | ---------------------------------------- | ----------------------- | ---------------------------------------------------------------- |
+  | bubblewrap, uid, an operator's | `false`       | yes, every child                         | all                     | no extra line                                                    |
+  | none, bubblewrap, uid          | `true`        | no: the reach test is skipped            | all                     | the socket line; with a preset also "The reach test did not run" |
+  | an operator's                  | `true`        | no: the privilege floor looks at no path | all                     | the socket line and "The reach test did not run"                 |
+
+  The server's own checks are `socket-dir`, `socket-ancestor`, `socket-path`, `socket-in-use`, `socket-group` and
+  `socket-in-sandbox`. The socket line is "The executor server's socket directory was not tested: an escaped verb may
+  connect to the server and submit jobs as a client." It is one more string in `notContained`, so the front receives it in
+  the hello with no change of shape.
+- A child that finds the directory searchable after the start is a failed start, as after any reach refusal: a
+  `reach-failed` event with `security: true`, classified `reach-socket`, and the scheduler's backoff.
+- A parent of a bind source is not refused by `socket-in-sandbox`. Where the sandbox has a directory of the same name,
+  such as `/usr`, `/opt` or `/opt/restact`, the child can search it and the pool refuses with `reach-socket`, although
+  the child does not see the host's directory. The refusal is false and on the safe side.
+- What the attempt does not show. It asks about search and not about ownership, which matters only for an operator's
+  launcher that keeps the server's uid. The proof's canaries use the lowest free slots, so a directory open to a higher
+  slot's group is found at that slot's first start. An access control list is judged by the lookup, and no test sets one. Podman and systemd as an operator's launcher are not run with a target. The server
+  does not check the directory again between its checks and its listen. The next child finds one that it can search. A
+  looser mode that no child can use goes unseen, and only root or the server's user can set one.
+
+X5 is built, so the pool takes a non-empty list and R9's sentence of 2026-12-22 no longer holds.
+
 ## Consequences
 
 - Self-hosted workerd on Linux gets an untrusted-verb path once X6 is green, with the process executor's containment and

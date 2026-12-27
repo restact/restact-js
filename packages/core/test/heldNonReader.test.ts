@@ -220,15 +220,17 @@ describe("the check counts the objects the same run has yet to create", () => {
   });
 
   it("the bound object first, though the verb wrote it later", async () => {
-    // 27 bytes shrink to 9 before the two new objects add 9 each.
+    // bob holds 36 bytes. In commit order the bound object shrinks by 18 before own/x grows by 8.
     const steps: Steps = async (o) => {
-      await o.setAt?.("new/a", "v", text("1"));
+      await o.setAt?.("own/x", "v", text("123456789"));
       await o.set?.("v", text("1"));
       await f.write(o);
     };
-    const plant = (r: Rig) =>
-      seed(r.inner, "/a/b", { owner: "bob", members: { v: "1234567890123456789" } });
-    await succeedsOr404(await both(f, { ownerQuota: { objectBytes: 27 } }, steps, plant));
+    const plant = async (r: Rig) => {
+      await own("1")(r);
+      await seed(r.inner, "/a/b", { owner: "bob", members: { v: "1234567890123456789" } });
+    };
+    await succeedsOr404(await both(f, { ownerQuota: { objectBytes: 35 } }, steps, plant));
   });
 
   it("but not what a write adds to another owner", async () => {
@@ -282,7 +284,12 @@ describe("the check counts the objects the same run has yet to create", () => {
 
 describe("the object the write names, held from before it was stored", () => {
   // The first write finds nothing at the path. On one core the object is stored before the second.
-  const run = async (ownerQuota: object, stored: boolean, between?: (o: Obj) => unknown) => {
+  const run = async (
+    ownerQuota: object,
+    stored: boolean,
+    between?: (o: Obj) => unknown,
+    plant?: (r: Rig) => unknown,
+  ) => {
     const f = { ...FORMS[1], at: "/late/x" };
     const steps: Steps = async (o, r) => {
       await o.setAt?.("late/x", "v", text("1"));
@@ -290,17 +297,24 @@ describe("the object the write names, held from before it was stored", () => {
       await between?.(o);
       await o.setAt?.("late/x", "w", text("1"));
     };
-    return (await answer(f, false, { ownerQuota }, steps)).res;
+    return (await answer(f, false, { ownerQuota }, steps, plant)).res;
   };
-  const pair = async (ownerQuota: object, between?: (o: Obj) => unknown) => ({
-    free: await run(ownerQuota, false, between),
-    hidden: await run(ownerQuota, true, between),
+  const pair = async (
+    ownerQuota: object,
+    between?: (o: Obj) => unknown,
+    plant?: (r: Rig) => unknown,
+  ) => ({
+    free: await run(ownerQuota, false, between, plant),
+    hidden: await run(ownerQuota, true, between, plant),
   });
 
   it("keeps its place among the held writes", async () => {
-    // It crosses the byte cap alone, before the second object would cross both.
-    const between: (o: Obj) => unknown = (o) => o.setAt?.("new/a", "v", text("1"));
-    await alike(await pair({ objects: 1, objectBytes: 16 }, between), 429, "quota");
+    // bob stores 17 bytes and the last write makes late/x 17: 34 where it was first written, 26
+    // had the shrinking write of own/x come before it.
+    const plant = (r: Rig) =>
+      seed(r.inner, "/own/x", { owner: "bob", members: { v: "123456789" } });
+    const between: (o: Obj) => unknown = (o) => o.setAt?.("own/x", "v", text("1"));
+    await alike(await pair({ objectBytes: 33 }, between, plant), 429, "quota");
   });
 
   it("counts once", async () => {

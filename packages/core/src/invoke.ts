@@ -20,7 +20,7 @@ import { acceptClaim, claimKey, commitClaim, type Held, releaseClaim } from "./i
 import { frameView, identityImport, type PairwiseCache } from "./identity.ts";
 import { framed, sha256Hex } from "./json.ts";
 import { startNative } from "./native.ts";
-import { objectImport } from "./objectImport.ts";
+import { objectImport, startDirect } from "./objectImport.ts";
 import {
   essence,
   legalHeader,
@@ -1160,6 +1160,7 @@ async function frameBody(
       eff.compose === "full"
         ? composeImport(ctx, rec, eff, record, place, p, sink, objects.stop, NO_PINS)
         : undefined;
+    let actionSettled: (() => void) | undefined;
     const run = startNative({
       entry: nat,
       dl: ctx.dl,
@@ -1193,8 +1194,13 @@ async function frameBody(
         // Set with the call: a refusal after this point may have run the verb.
         st.called = true;
         // The core cannot see what an action writes to the host's state, so its call counts as a write.
-        if (decls.kind === "action") at.writes.n++;
+        if (decls.kind === "action") {
+          at.writes.n++;
+          // A composed action may write through the host's store while its parent holds a usage reading.
+          if (!root) actionSettled = startDirect(at.writes);
+        }
       },
+      onSettle: () => actionSettled?.(),
     });
     if (run.kind === "full") {
       // The cap's refusal runs nothing: a root says so, a parent that passes it up labels it itself.

@@ -184,8 +184,12 @@ describe("a delete frees its room at its own place in commit order", () => {
       await o.deleteAt?.("own/x");
     };
     await isQuota(await both(OTHER, { ownerQuota: { objects: 1 } }, first, own));
-    // A new path held before the delete commits before it.
-    const between = thenWrite(OTHER, setA("new/a"), delA("own/x"));
+    // A new path written before the delete is refused at its own write.
+    const between: Steps = async (o) => {
+      await setA("new/a")(o);
+      await o.deleteAt?.("own/x");
+      await OTHER.write(o);
+    };
     await isQuota(await both(OTHER, { ownerQuota: { objects: 1 } }, between, own));
   });
 
@@ -198,7 +202,12 @@ describe("a delete frees its room at its own place in commit order", () => {
     // Commit order: own/x (deleted), new/a, hid/x. One object is free for new/a and one for hid/x.
     const run = thenWrite(OTHER, setA("own/x"), setA("new/a"), delA("own/x"));
     await succeedsOr404(await both(OTHER, { ownerQuota: { objects: 2 } }, run, own));
-    await isQuota(await both(OTHER, { ownerQuota: { objects: 1 } }, run, own));
+    // With one object the second path is refused at its own write, so the calls are not required to be taken.
+    const refused: Steps = async (o) => {
+      await setA("own/x")(o);
+      await setA("new/a")(o);
+    };
+    await isQuota(await both(OTHER, { ownerQuota: { objects: 1 } }, refused, own));
   });
 });
 

@@ -802,7 +802,7 @@ describe("ownerQuota: the verb tier's object writes (ruling 7)", () => {
     assert.equal((await run(r, "z:v", "bob")).out, "ok", "bob's own figure was not charged");
   });
 
-  it("a commit of several growing paths reads usage once for each, and none for a path that does not grow", async () => {
+  it("held creates share one reading at the call, the commit reads once for each growing path, and none otherwise", async () => {
     const r = verbRig({ objects: 100, objectBytes: 10000 }, { http: true });
     await r.plant("/a/1", "alice", { n: 1 });
     await r.plant("/x/w", "alice", { k: "a long value to shrink" });
@@ -819,8 +819,8 @@ describe("ownerQuota: the verb tier's object writes (ruling 7)", () => {
     assert.equal((await r.inner.getObject("/x/z"))?.members?.v, "1", "the commit wrote");
     assert.equal(
       r.objSeen.length,
-      3,
-      "the bound set and two creates read once each; the shrink reads none",
+      4,
+      "one for the two creates at the call; at the commit the bound set and two creates, and none for the shrink",
     );
     for (const seen of r.objSeen) assert.equal(seen.owner, "alice");
   });

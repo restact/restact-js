@@ -1,5 +1,5 @@
 // #703: the commit of a held delete (a fresh decision, then the store's conditional delete), its place in an HTTP frame,
-// composed frames, a secrets mount's refusal, and what a hook's claim does once a delete may have landed.
+// composed frames, and what a hook's claim does once a delete may have landed.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ObjectStore } from "../src/index.ts";

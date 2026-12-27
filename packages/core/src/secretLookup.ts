@@ -48,7 +48,10 @@ export const storedLookup = (
     const listed = verifiersOf(got.members.verifiers, use.route, use.owner);
     if (listed === undefined) return { refused: "not-bound" };
     const version = got.members.version;
-    if (typeof version !== "string") return { refused: "no-version" };
+    // The value of a secret whose DELETE has begun is not used, whether or not it is still there.
+    if (typeof version !== "string" || got.members.deleting === true) {
+      return { refused: "no-version" };
+    }
     return {
       listed,
       version,

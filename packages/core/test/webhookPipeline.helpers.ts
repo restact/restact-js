@@ -1,4 +1,4 @@
-// Rig for the delivery pipeline end to end (ADR 0032 sections 5 and 6): a real core with HTTP verbs, a secrets mount,
+// Rig for the delivery pipeline end to end (ADR 0032 sections 5 and 6): a real core with HTTP verbs, secrets,
 // a recording durable ledger and an audit sink, over a stub runner whose verb body is a plain function (see objectRig).
 import assert from "node:assert/strict";
 import type { ObjectStore, WebhookAudit } from "../src/index.ts";
@@ -33,7 +33,7 @@ export type Opts = {
   requestTimeoutMs?: number;
   // false is an open host: no provider is configured, so the anonymous principal may write (the object's policy decides).
   configured?: boolean;
-  // Replaces the secrets mount, e.g. with a host's own lookup.
+  // Replaces the built-in secrets, e.g. with a host's own lookup.
   secrets?: unknown;
 };
 

@@ -829,7 +829,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     assert.equal(env.RESTACT_TOKEN_ALICE, tokens.RESTACT_TOKEN_ALICE);
   });
 
-  test("12b: the second pass adds the check selection, its features, the two probe fixtures and the secrets mount, and nothing else", async () => {
+  test("12b: the second pass adds the check selection, its features, the two probe fixtures and the webhook keys' owner, and nothing else", async () => {
     const tokens = await mintTokens(newSecret());
     const base = { parent: { PATH: "/usr/bin" }, baseUrl: "http://127.0.0.1:1/restact", tokens };
     const core = binaryEnv({ ...base, fixtures });
@@ -838,7 +838,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
       fixtures,
       only: HTTPV_ONLY,
       requireFeatures: HTTPV_REQUIRED_FEATURES,
-      webhook: { secretPath: "ws/1/secrets", owner: "alice", secretsPath: "ws/1/secrets/conf" },
+      webhookOwner: "alice",
     });
     assert.deepEqual(
       Object.keys(http)
@@ -846,16 +846,12 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
         .sort(),
       [
         "RESTACT_CONFORMANCE_ONLY",
-        "RESTACT_CONFORMANCE_SECRETS_PATH",
         "RESTACT_CONFORMANCE_WEBHOOK_OWNER",
-        "RESTACT_CONFORMANCE_WEBHOOK_SECRET_PATH",
         "RESTACT_FIX_HTTP",
         "RESTACT_FIX_HTTP_QUERY",
       ],
     );
-    assert.equal(http.RESTACT_CONFORMANCE_WEBHOOK_SECRET_PATH, "ws/1/secrets");
     assert.equal(http.RESTACT_CONFORMANCE_WEBHOOK_OWNER, "alice");
-    assert.equal(http.RESTACT_CONFORMANCE_SECRETS_PATH, "ws/1/secrets/conf");
     assert.equal(
       http.RESTACT_CONFORMANCE_ONLY,
       "OPT/HTTPV-,OPT/PRES-,OPT/SECRETS-,OPT/WEBHOOK-,OPT/FAILDETAIL-TRAP,OPT/JSG-ASYNC-HANDLE,OPT/JSG-HANDLE-,OPT/JSG-HTTP-,OPT/JSG-JOBS-HANDLE,OPT/JSG-PLAIN-HANDLE,OPT/DELETE-REFUSE-CASCADE,AUTHZ/CASCADE-REFUSE-PARITY,OBJ/READ-TIER-GET,OPT/OBJDELETE-",
@@ -1149,14 +1145,14 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
 
   test("13d: the first pass runs --profile core without a selection; the second runs the default profile narrowed to HTTPV_ONLY's checks", () => {
     const r = runMain(
-      'echo "ARGS=[$*] ONLY=[$RESTACT_CONFORMANCE_ONLY] HTTP=[$RESTACT_FIX_HTTP] WH=[$RESTACT_CONFORMANCE_WEBHOOK_SECRET_PATH,$RESTACT_CONFORMANCE_WEBHOOK_OWNER]"; exit 0',
+      'echo "ARGS=[$*] ONLY=[$RESTACT_CONFORMANCE_ONLY] HTTP=[$RESTACT_FIX_HTTP] WH=[$RESTACT_CONFORMANCE_WEBHOOK_OWNER]"; exit 0',
     );
     const runs = r.stdout.split("\n").filter((l) => l.startsWith("ARGS="));
     assert.equal(runs.length, 3);
-    assert.match(runs[0] ?? "", /^ARGS=\[--profile core\] ONLY=\[\] HTTP=\[\] WH=\[,\]$/);
+    assert.match(runs[0] ?? "", /^ARGS=\[--profile core\] ONLY=\[\] HTTP=\[\] WH=\[\]$/);
     assert.match(
       runs[1] ?? "",
-      /^ARGS=\[\] ONLY=\[OPT\/HTTPV-,OPT\/PRES-,OPT\/SECRETS-,OPT\/WEBHOOK-,OPT\/FAILDETAIL-TRAP,OPT\/JSG-ASYNC-HANDLE,OPT\/JSG-HANDLE-,OPT\/JSG-HTTP-,OPT\/JSG-JOBS-HANDLE,OPT\/JSG-PLAIN-HANDLE,OPT\/DELETE-REFUSE-CASCADE,AUTHZ\/CASCADE-REFUSE-PARITY,OBJ\/READ-TIER-GET,OPT\/OBJDELETE-\] HTTP=\[\/.*\/http_probe\.wasm\] WH=\[ws\/1\/secrets,alice\]$/,
+      /^ARGS=\[\] ONLY=\[OPT\/HTTPV-,OPT\/PRES-,OPT\/SECRETS-,OPT\/WEBHOOK-,OPT\/FAILDETAIL-TRAP,OPT\/JSG-ASYNC-HANDLE,OPT\/JSG-HANDLE-,OPT\/JSG-HTTP-,OPT\/JSG-JOBS-HANDLE,OPT\/JSG-PLAIN-HANDLE,OPT\/DELETE-REFUSE-CASCADE,AUTHZ\/CASCADE-REFUSE-PARITY,OBJ\/READ-TIER-GET,OPT\/OBJDELETE-\] HTTP=\[\/.*\/http_probe\.wasm\] WH=\[alice\]$/,
     );
     assert.match(
       runs[2] ?? "",
@@ -1241,10 +1237,8 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
         "RESTACT_CONFORMANCE_NO_SETUP",
         "RESTACT_CONFORMANCE_ONLY",
         "RESTACT_CONFORMANCE_REQUIRE_FEATURES",
-        "RESTACT_CONFORMANCE_SECRETS_PATH",
         "RESTACT_CONFORMANCE_TIMING",
         "RESTACT_CONFORMANCE_WEBHOOK_OWNER",
-        "RESTACT_CONFORMANCE_WEBHOOK_SECRET_PATH",
         "RESTACT_FIX_BYTES",
         "RESTACT_FIX_COUNTER",
         "RESTACT_FIX_DEMO",
@@ -1447,7 +1441,7 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
     }
   });
 
-  test("16f: the webhook option adds the secrets mount and the token, and without it neither exists", async () => {
+  test("16f: the webhook option adds the secrets and webhook tokens, and without it neither exists", async () => {
     const features = async (webhooks: boolean) => {
       const s = await startServer({ httpVerbs: {}, webhooks });
       try {

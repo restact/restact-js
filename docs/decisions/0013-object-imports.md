@@ -10,6 +10,8 @@ Amended 2026-12-26, for #703: section 1 supplies `delete` and `deleteAt` under t
 2026-12-26").
 Amended 2026-12-26 (Christopher Byrd and Nathan Byrd), for [#969](https://github.com/restact/restact-js/issues/969): the
 amendment for #703, a verb's delete on a secrets mount (restact/restact#418) and at the commit (restact/restact#408).
+Amended 2026-12-27, for [#983](https://github.com/restact/restact-js/issues/983): the amendment for #703 has no step 6 and no rule for a secrets mount. No verb can name a
+secret ([ADR 0030](0030-secrets-mount.md) section 8), so there is no path to refuse.
 Amended 2026-11-23 (Nathan), for #225: an HTTP verb's writes to other paths are held, not refused (see the amendment).
 Amended by ADR 0025 section 5 (2026-12-19, #729): `object=allow` is `400` naming `object` on a host that grants no
 object, and an omitted flag still deploys there.

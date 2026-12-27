@@ -4,9 +4,18 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { Rig } from "./dataPlane.helpers.ts";
 import { assertProblem } from "./helpers.ts";
-import { listing, putRef } from "./webhook.helpers.ts";
+import { dep, listing, putRef } from "./webhook.helpers.ts";
 import { signed } from "./webhookDelivery.helpers.ts";
-import { KEY, type PRig, pipeRig, REF, ROUTE, ready, send } from "./webhookPipeline.helpers.ts";
+import {
+  KEY,
+  keyReads,
+  type PRig,
+  pipeRig,
+  REF,
+  ROUTE,
+  ready,
+  send,
+} from "./webhookPipeline.helpers.ts";
 
 const NEXT = `whsec_${Buffer.alloc(32, 9).toString("base64")}`;
 const verifiers = listing({ route: ROUTE, owner: "alice" });
@@ -82,6 +91,28 @@ describe("a secret deleted and created again never meets the key kept for the ol
     await putRef(r as unknown as Rig, { as: "bob", value: KEY, verifiers });
     await assertProblem(await deliver(r, KEY), 503, "unavailable");
     assert.equal(r.audits.at(-1)?.reason, "secret-denied");
+  });
+
+  // The owner asked for the removal, so the value is out of use from the claim on, whatever the backend answers.
+  it("a DELETE that failed at the backend stops deliveries and deploys, and a new value starts them again", async () => {
+    const r = pipeRig();
+    await ready(r);
+    assert.equal((await deliver(r, KEY)).status, 200, "the key is now kept");
+    r.b.opts.failDelete = true;
+    const del = await r.call("DELETE", `/secrets${REF}`, { as: "alice", root: true });
+    await assertProblem(del, 503, "unavailable");
+    r.b.opts.failDelete = false;
+    assert.ok([...r.b.kept.values()].includes(KEY), "the backend still holds the value");
+    const reads = keyReads(r);
+    await assertProblem(await deliver(r, KEY), 503, "unavailable");
+    assert.equal(r.audits.at(-1)?.reason, "secret-unavailable");
+    await assertProblem(await dep(r, { over: { verify: r.scheme } }), 403, "secret-too-short");
+    assert.equal(keyReads(r), reads, "the backend is not asked for it");
+
+    await putRef(r as unknown as Rig, { value: NEXT });
+    assert.equal((await r.inner.getObject(`/@secrets${REF}`))?.members.deleting, undefined);
+    assert.deepEqual([...r.b.kept.values()], [NEXT], "the old value went with the rotation");
+    assert.equal((await deliver(r, NEXT)).status, 200);
   });
 
   it("a failure remembered for the old one does not hold back the new one", async () => {

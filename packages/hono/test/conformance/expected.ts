@@ -66,8 +66,8 @@ export const REQUIRED_FEATURES: string[] = [
 
 // The second pass (ADR 0008, "The second pass"): the full profile, narrowed to the HTTP Verbs document's `OPT/HTTPV-`
 // checks (the MCP facet's `OPT/HTTPV-MCP-*` share the prefix), its `OPT/WEBHOOK-` and guest-contract checks, the
-// Presentation draft's `OPT/PRES-`, the secrets mount's `OPT/SECRETS-` and the lines below, against a core with
-// `httpVerbs`, `webhooks` and a secrets mount. A bump of RESTACT_CONFORMANCE_TAG re-checks the list.
+// Presentation draft's `OPT/PRES-`, the `OPT/SECRETS-` checks of `/secrets` and the lines below, against a core with
+// `httpVerbs`, `webhooks` and `secrets`. A bump of RESTACT_CONFORMANCE_TAG re-checks the list.
 export const HTTPV_ONLY: string[] = [
   "OPT/HTTPV-",
   "OPT/PRES-",
@@ -109,7 +109,7 @@ export const HTTPV_PASSES = 67;
 // core does not serve (restact-js#186).
 export const HTTPV_SKIPS = 4;
 
-// The first pass's features and those `httpVerbs`, `webhooks` and the mount add: a core that loses one fails the pass and
+// The first pass's features and those `httpVerbs`, `webhooks` and `secrets` add: a core that loses one fails the pass and
 // does not skip.
 export const HTTPV_REQUIRED_FEATURES: string[] = [
   ...REQUIRED_FEATURES,

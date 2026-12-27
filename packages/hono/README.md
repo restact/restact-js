@@ -192,7 +192,7 @@ output for the pinned version.
 
 1. [Core](test/conformance/pinned-run.txt) runs `--profile core`.
 2. [HTTP verbs, MCP, webhooks and secrets](test/conformance/pinned-run-http-verbs.txt) enables
-   `httpVerbs`, `webhooks` and a secrets mount and runs the full profile filtered to `OPT/HTTPV-`,
+   `httpVerbs`, `webhooks` and `secrets` and runs the full profile filtered to `OPT/HTTPV-`,
    `OPT/PRES-`, `OPT/SECRETS-`, `OPT/WEBHOOK-`, `OPT/FAILDETAIL-TRAP` and `OBJ/READ-TIER-GET`.
 3. [Accessors](test/conformance/pinned-run-accessors.txt) enables
    `accessors: { implicitBinding: "allow" }` and filters the full profile to

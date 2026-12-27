@@ -1011,8 +1011,8 @@ describe("a replacement that keeps the gate rebuilds the produces list", () => {
   });
 });
 
-// restactd writes object paths without a leading slash, and the draft names the reference only as a path under the
-// secrets mount, so both spellings name one reference; the stored declaration keeps the slash form.
+// restactd writes paths without a leading slash and this core's object paths have one, so both spellings name one secret;
+// the stored declaration keeps the slash form.
 describe("a verify_secret without a leading slash names the same reference", () => {
   const bare = REF.slice(1);
   const both: [string, (p: string) => string][] = [

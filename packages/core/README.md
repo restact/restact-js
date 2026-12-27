@@ -10,14 +10,14 @@ adapter. The core has no Node imports and also runs on Deno, Bun and workerd.
 New here? [Try the shelf example](../../README.md#try-it) or [build a core for your app](../../docs/mounting.md#build-the-core).
 This page is the reference for the pre-release API.
 
-| Task                   | Where to look                                                                                                                                                                                                                       |
-| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Serve requests         | [Create a core](#creating-a-core) · [Base path](#base-path) · [Hosts](#host-allowlist) · [Origins](#cross-site-requests) · [CORS](#cross-origin-scripts) · [Authentication](#authentication-outcomes)                               |
-| Decide who can do what | [Object policies](#object-data-and-policy) · [Object binding](#object-binding) · [Caller identity](#caller-identity) · [Runs as owner](#runs-as-owner) · [Write scope](#write-scope)                                                |
-| Manage code            | [Deploy parameters](#deploy-parameters) · [Schemas](#verb-schemas) · [Editor types](#editor-types-for-javascript-verbs) · [WebAssembly](#webassembly-components) · [Verb properties](#verb-properties)                              |
-| Run a verb             | [Resolution and invocation](#verbs-resolution-and-invocation) · [Composition](#composition) · [Call from host code](#invoking-from-host-code) · [Logs](#verb-logs)                                                                  |
-| Extend the app         | [MCP](#mcp) · [Views](#presentation-verbs) · [HTTP verbs](#http-verbs) · [Accessors](#accessor-names) · [Native verbs](#native-verbs) · [Site checks](#site-checks) · [Webhooks](#webhook-verification) · [Secrets](#secrets-mount) |
-| Operate a server       | [Trusted verbs](#trusted-verbs) · [Grants](#grant-ceiling) · [Admission](#admission) · [Owner quotas](#owner-quota) · [Stores](#stores) · [Retries](#partial-commits-and-retries) · [Idempotency](#idempotency-key)                 |
+| Task                   | Where to look                                                                                                                                                                                                                 |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Serve requests         | [Create a core](#creating-a-core) · [Base path](#base-path) · [Hosts](#host-allowlist) · [Origins](#cross-site-requests) · [CORS](#cross-origin-scripts) · [Authentication](#authentication-outcomes)                         |
+| Decide who can do what | [Object policies](#object-data-and-policy) · [Object binding](#object-binding) · [Caller identity](#caller-identity) · [Runs as owner](#runs-as-owner) · [Write scope](#write-scope)                                          |
+| Manage code            | [Deploy parameters](#deploy-parameters) · [Schemas](#verb-schemas) · [Editor types](#editor-types-for-javascript-verbs) · [WebAssembly](#webassembly-components) · [Verb properties](#verb-properties)                        |
+| Run a verb             | [Resolution and invocation](#verbs-resolution-and-invocation) · [Composition](#composition) · [Call from host code](#invoking-from-host-code) · [Logs](#verb-logs)                                                            |
+| Extend the app         | [MCP](#mcp) · [Views](#presentation-verbs) · [HTTP verbs](#http-verbs) · [Accessors](#accessor-names) · [Native verbs](#native-verbs) · [Site checks](#site-checks) · [Webhooks](#webhook-verification) · [Secrets](#secrets) |
+| Operate a server       | [Trusted verbs](#trusted-verbs) · [Grants](#grant-ceiling) · [Admission](#admission) · [Owner quotas](#owner-quota) · [Stores](#stores) · [Retries](#partial-commits-and-retries) · [Idempotency](#idempotency-key)           |
 
 ## Discovery document
 
@@ -801,7 +801,7 @@ slash. The answer depends on the entry point, and none of them reaches a store f
 - The object import gives its existing malformed-path answer.
 
 The default is restactd's cap, so a path within the cap on one implementation is within it on the other. At the default
-a store sees object keys of at most 1033 bytes (the core's own `/@shared/<pattern>` records are the longest) and
+a store sees object keys of at most 1034 bytes (the core's own `/@secrets/<name>` records are the longest) and
 patterns of at most 1024. A verb name is capped at 256 bytes, fixed; that limit is this implementation's own.
 `createCore` throws a `TypeError` unless the option is a positive integer. A host that raises it past what its store can
 index gets `503` for the longer keys.
@@ -1046,8 +1046,8 @@ A verb that [runs as its owner](#runs-as-owner) never goes with the object. Whil
 `DELETE …:verb/code`, then the object, and repeat if the answer lists more. The refusal comes after `403`, `404` and
 `412`, so only a caller who may remove every one of the verbs sees the list. A stored record that carries `runsAs` counts
 on a host without the option too, where discovery omits it. If such a verb is deployed while the `DELETE` runs, the
-answer is the same `409` and nothing is removed, with two exceptions. At a [secrets mount](#secrets-mount) the stored
-value may already be gone. On a store without [`deleteBound`](#store-members), ordinary verbs may be gone too.
+answer is the same `409` and nothing is removed, except that on a store without [`deleteBound`](#store-members) ordinary
+verbs may already be gone.
 
 #### Refuse the cascade
 
@@ -1060,9 +1060,7 @@ DELETE /restact/act/pets/fido?_cascade=refuse
 While any verb is anchored at the object, the answer is `409` `object-binding` and nothing is removed.
 `restact_blocking_verbs` then names every kind of verb there, at most 16, and not only those that run as their owner. With
 no verb there the object goes, `204`. A verb deployed during the request is refused in the same way, or its deploy finds no
-object. This holds on every store, with or without `deleteBound`. The one exception is the value at a
-[secrets mount](#secrets-mount): a verb deployed while the backend deletes it leaves the object in place with its value
-gone.
+object. This holds on every store, with or without `deleteBound`.
 
 - Every other refusal comes first and is the one the `DELETE` gets without the parameter: `401`, `403`, `404`, and `412`
   for an `If-Match` that fails. The caller must own every verb there to get the `409`, so it names no verb that is
@@ -1661,8 +1659,7 @@ grants it, unless the verb was deployed with `object=deny`. See [ADR
 
 `delete()` removes the verb's bound object and `deleteAt(path)` another; both return nothing. They are supplied under the
 full tier, to actions, and the token is `object-delete`. A delete needs what a `DELETE` of the object needs, its `delete`
-rule, and falls inside the request's write scope; a path on a [secrets mount](#secrets-mount) is always `forbidden`,
-whether or not an object is there. Property `acl`s, `final` and the owner quota are not consulted. A
+rule, and falls inside the request's write scope. Property `acl`s, `final` and the owner quota are not consulted. A
 refusal is catchable and leaves the frame's other writes in place: `forbidden` to a reader without `delete`, `not-found` to
 a non-reader or where no object is, `conflict` after the third lost race, `unavailable` on a store failure. A delete
 removes no verb. Under `strict` binding, an object with any verb anchored at it, whoever owns it and a native one
@@ -1989,8 +1986,7 @@ resolves the request is served from storage as it is with the option off.
   value, and a store failure is `503`.
 - Dispatch reads the verb index on every bare-path request, up to six reads for a `PATCH` with no accessor on a read-only store (the option off makes none), and keeps no resolution between requests. A
   verb deployed or removed changes the next request's answer.
-- A stored record at an accessor name whose kind is not the name's kind is `500` and does not run. A path under a
-  secrets mount is never dispatched.
+- A stored record at an accessor name whose kind is not the name's kind is `500` and does not run.
 - An accessor is neither a read boundary nor a write boundary. The object's `read` policy governs the MCP facet's
   `get_object`, `query` and other verbs' object imports whatever `get` returns, and another verb's object import
   writes the object under the object policy whatever `update` validates. The accessor's `execute` policy governs every invocation of the accessor, whether dispatched from the bare path, called
@@ -2236,20 +2232,17 @@ object's policy alone.
 
 The rules are in [ADR 0018](../../docs/decisions/0018-data-properties.md).
 
-## Secrets mount
+## Secrets
 
-`secrets` takes one of two forms. With `mounts` and a `backend`, this section applies. With `resolve`, the host looks
-secrets up itself and nothing in this section exists; see [Your own secret lookup](#your-own-secret-lookup).
-
-The mounted form makes the paths that match its `mounts` write-only holders of a secret value. The value goes to a backend the
-host supplies; the object store keeps metadata only. The server provides the verb `seal` at each mount path, and
-`seal` is the only request that writes a value.
+`secrets` takes one of two forms. With a `backend`, the core serves write-only secrets at `<base>/secrets`, as this section
+describes. With `resolve`, the host looks secrets up itself and `/secrets` is `404`; see
+[Your own secret lookup](#your-own-secret-lookup).
 
 ```sh
-# BASE is the server's base URL and TOKEN a bearer token. The core mounts secrets at vault/{id}.
-curl -sS -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  --data '{"value":"example-key","ifVersion":"0"}' "$BASE/act/vault/openai:seal"
-# 200 {"version":"<22 characters>"}
+# BASE is the server's base URL and TOKEN a bearer token.
+curl -sS -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  --data '{"value":"example-key"}' "$BASE/secrets/ws/w1/openai"
+# 201 {"version":"<22 characters>","connectors":[],"verifiers":[]}
 ```
 
 ```ts
@@ -2257,152 +2250,100 @@ import { createCore, memorySecrets } from "@restact/core";
 
 createCore({
   // ...
-  secrets: { mounts: ["vault/{id}"], backend: memorySecrets() },
+  secrets: { backend: memorySecrets() },
 });
 ```
 
-`mounts` are patterns in the object grammar, written without a leading `/`: literal segments and `{id}`. A path is a
-mount path when it has as many segments as a pattern and every literal segment matches; `{id}` matches any segment but
-an empty one, so the root path is never a mount path. An ancestor or a descendant of a mount path is an ordinary path.
-`/modules` is the deploy route and holds no object, so a mount that matches it has no `seal` there. `createCore` throws
-a `TypeError` for an empty `mounts`, a pattern the grammar refuses (an empty segment, an unterminated or other
-wildcard), two equal patterns, or a `backend` without `put`, `resolve` or `delete`. Without `secrets` nothing here
-exists: `value` is ordinary data on every path and `seal` is an ordinary verb name. Discovery advertises
-`secrets-management` exactly while the option is set in this form.
+The value goes to the backend and nowhere else: not to the object store, an answer, a log, the request ledger or a verb. The
+object store keeps a record of the secret's metadata, which no object path, verb, query or tool can name. A secret and an
+object at the same path have nothing to do with each other.
+
+`createCore` throws a `TypeError` for a `backend` without `put`, `resolve` or `delete`, for `mounts`, and for an object store that
+cannot write or has no `scan`. Discovery advertises `secrets-management` exactly while a `backend` is set. Without one every
+request on `/secrets` is `404` `not-found` and its body is not read.
+
+### Requests on secrets
+
+| Request                       | Answer                                                                |
+| ----------------------------- | --------------------------------------------------------------------- |
+| `PUT /secrets/<name>`         | `201` for a new secret, else `200`, with the metadata and its `ETag`  |
+| `GET`, `HEAD /secrets/<name>` | `200` with the metadata, never the value; `304` for `If-None-Match`   |
+| `DELETE /secrets/<name>`      | `204` once every value the secret had and then its record are removed |
+| `GET`, `HEAD /secrets`        | the secrets the caller may read                                       |
+| `OPTIONS` on both             | `204` with `Allow`                                                    |
+
+A name is an object path such as `ws/w1/openai`: printable ASCII without a space or any of `: ? # % \ { }`, with no empty, `.` or
+`..` segment and none that begins with `@`. Any other name is `400` `invalid-input` for every method, and any other method is `405`.
+
+A `PUT` body is one JSON object. Members it does not name keep their values:
+
+| Member       | On `PUT`                                                   | On `GET`                       |
+| ------------ | ---------------------------------------------------------- | ------------------------------ |
+| `value`      | the secret, a string                                       | never shown                    |
+| `version`    | `400`; the core sets it                                    | a string, once a value was set |
+| `connectors` | an array of object paths                                   | an array, `[]` when unset      |
+| `verifiers`  | an array of `{ "route", "owner" }` objects                 | an array, `[]` when unset      |
+| `$policy`    | `read`, `write` and `delete` rules, and `"inherit": false` | never shown                    |
+| `$owner`     | the owner's own subject, which changes nothing             | never shown                    |
+
+One leading `/` of a connector's path or a verifier's route is dropped. Clear a list with `[]`. `null`, another member, a member
+named twice and a wrong type are `400` and store nothing. A body that is not JSON by its `Content-Type` is `415`, one over
+`maxObjectBytes` is `413` `payload-too-large`, and a record that would grow past it is `413` `object-too-large`. No refusal
+repeats any part of the body.
+
+`version` is opaque: compare it for equality only. It changes with every value and never repeats, for a deleted secret's name
+either. A secret created without a `value` has none until its first.
+
+`If-Match` and `If-None-Match` work as on an object, and `If-None-Match: *` creates only. `Idempotency-Key` and
+`Prefer: respond-async` are ignored. These are `400` before authentication, whether or not the secret exists: a query parameter
+other than the listing's own (the answer names it and never its value) and a [`Restact-Write-Scope`](#write-scope) field. A
+secret in a query string is refused, but a proxy in front of the server may already have logged the URL.
+
+### Who may use a secret
+
+A secret is born with `{ "read": ["owner"], "write": ["owner"], "delete": ["owner"] }`. A creating `$policy` that lets any other
+matcher in is `400`. The owner shares the secret with a later `PUT` of `$policy`, and nobody else can change it.
+
+- `read` lets a principal see the metadata, find the secret in the listing, and use it. It never shows the value.
+- `write` admits a change of the value and the two lists. A writer who may not read gets `{"version":"..."}` for a new value,
+  `{}` otherwise, and no `ETag`.
+- A secret the caller may not read answers as an absent one. An anonymous `PUT` or `DELETE` is `401` where authentication is on, and
+  a delegated credential that sends a `value` is `403` `delegation-bound`.
+- A create runs the [ancestor-creation guard](#the-ancestor-creation-guard) over the objects below the name. A record counts
+  toward its owner's [object quota](#owner-quota), without the value.
+
+### Listing secrets
+
+`GET /secrets?prefix=ws/w1/&pageSize=50&pageToken=...` answers
+`{"secrets":[{"name":"ws/w1/openai","version":"...","connectors":[],"verifiers":[]}],"nextPageToken":"..."}`, in name order. All
+three parameters are optional. `prefix` is empty or ends in `/`; `pageSize` is a positive integer, 1000 at most and by default; and
+a token works only for the prefix and the caller it was issued to. Nothing says that other secrets exist. The core reads past
+those the caller may not see until the page is full, so on a store with very many of them a listing can reach the request
+deadline.
+
+### The secrets backend
 
 A `SecretsBackend` has three methods, each taking the request's `AbortSignal` as `opts.signal`:
 
-- `put(ref, value, opts?)` stores a string under `ref`, which is `{ path, version }`: the concrete object path and a
-  version the core minted for that one write.
-- `resolve(ref, opts?)` returns the string, or `undefined` for an absent ref. No route and no verb import reaches it;
-  it is for features inside the core.
+- `put(ref, value, opts?)` stores a string under `ref`, which is `{ path, version }`: the name with a leading `/` and the version
+  the core made for that one value. Key values by both.
+- `resolve(ref, opts?)` returns the string, or `undefined` for an absent ref. Only features inside the core call it.
 - `delete(ref, opts?)` removes the value. An absent ref counts as deleted.
 
-`memorySecrets()` keeps string values in the process heap and loses them on restart. Use
-it for development and tests. `secretsBackendContract(test, name, make)` in `@restact/core/contract` runs the seam's
-rules against a host's own backend.
+`memorySecrets()` keeps values in the process heap and loses them on restart. Use it for development and tests.
+`secretsBackendContract(test, name, make)` in `@restact/core/contract` runs the rules against a host's own backend.
 
-### The seal verb
+What a failure leaves:
 
-`POST <base>/act/<mount path>:seal` creates or rotates a value. The body is one JSON object:
+- A `PUT` whose value the backend refuses is `503` `unavailable` (`504` past the request deadline) and changes nothing.
+- A rotation stores the new value, updates the record, and then removes the old value. If that removal fails, the `PUT` still
+  succeeds; the record remembers the old version, and a later rotation or the `DELETE` removes it.
+- A `DELETE` the backend fails is `503`. The record stays and reads as before, a retry completes, and until then the secret
+  cannot be used. A `PUT` with a new value puts it back in use. A `PUT` without one leaves the secret with no version.
+- A crash, or a write that outlives the deadline, can leave a value no record names. It is never used, and the host's backend
+  sweeps it.
 
-- `value` (required) is the secret, a string.
-- `ifVersion` (optional) is a string that makes the write conditional.
-
-Any other member is refused. Success is `200` with `{"version":"..."}` and no `ETag`, for a create and for a rotation
-alike. The other members of the object are kept. The version is an opaque string: compare it for equality only, and
-detect a rotation by a changed `version` or entity tag. The previous version's value is deleted after the new metadata
-lands, best effort.
-
-`ifVersion` is compared with the object's `version`, or with `"0"` where there is none: no object yet, or an object
-that holds no value. So `"ifVersion":"0"` writes only a first value. A mismatch is `412` `precondition-failed` and
-nothing is sent to the backend. A caller who may write the object and may not read it gets `412` without a comparison.
-Without `ifVersion` the write replaces whatever is there.
-
-The comparison and the write are one atomic step. When two requests race with the same `ifVersion`, one wins and the
-other is `412`. The loser's value had already reached the backend under a version nothing names; the core deletes it
-best effort, so a failed delete leaves an unreferenced value there.
-
-These answer before the body is read, in this order:
-
-| Request                                              | Answer                                   |
-| ---------------------------------------------------- | ---------------------------------------- |
-| a path that is not a mount path, any method          | `404` `not-found`                        |
-| `OPTIONS`                                            | `204` with `Allow`, as below             |
-| another method, or a read-only object store          | `405` `method-not-allowed`               |
-| `If-Match` or `If-None-Match`                        | `400` `invalid-input`; use `ifVersion`   |
-| `Idempotency-Key`                                    | `400` `invalid-input`; resend without it |
-| `Prefer: respond-async`                              | `400` `invalid-input`                    |
-| anonymous, on a server with authentication           | `401` `unauthorized`                     |
-| a delegated credential (an `act` claim)              | `403` `delegation-bound`                 |
-| a path outside [`Restact-Write-Scope`](#write-scope) | `403` `forbidden`                        |
-| a query parameter, `input` included                  | `400` `invalid-input`                    |
-
-`Allow` is `POST, OPTIONS`, or `OPTIONS` alone on a read-only object store.
-
-A body over `maxObjectBytes` is then `413` `payload-too-large`, and a body that is not the object above is `400`
-`invalid-input`. After that the write is judged as a `PUT` of the object is, so it can answer `403`, `404`, `412`,
-`413` `object-too-large`, `409` (`ancestor-claim`, or `conflict` after three lost races), `429` `quota`, `503` or `504`.
-
-`seal` takes no query parameter. The `400` for one names it in the detail, cut at 64 characters, and in an `errors`
-entry. It is decided without looking at the reference, so a caller who may not read the reference gets the same
-answer whether or not it exists.
-
-No problem detail repeats the value, a member name from the body or a query parameter's value.
-
-The value goes to the backend and nowhere else: not to a log, the request ledger or a verb. Only its own HTTP request
-calls `seal`. On a mount path a composed call, an MCP `call_function` or `call_action` and `core.invoke` are `403`
-`forbidden` with the detail `seal is called only by its own HTTP request, never by a verb or a tool call`, for every
-caller. Off a mount path they are `404` `not-found`. A composed call that [composition](#composition) refuses first
-keeps its code: `403` `not-declared` for an undeclared edge, `413` for an input over the limit, `508` past the calls one
-frame may make, and on a mount path `403` `forbidden-side-effect` when a function or an HTTP verb composes it or the edge
-is declared `function`. MCP `list_verbs` and a verb's `shape` do not list `seal`.
-
-A secret sent to any other verb name, `:seals` for example, reaches that verb. A secret in the query string is refused,
-but a proxy in front of the server may already have logged the URL.
-
-Discovery lists one entry for each mount pattern, which is how a client learns where the mount is. The entry is shown to
-a signed-in caller without a delegated credential while the object store is writable. Its `maxInputBytes` is the
-core's `maxObjectBytes`. On a server with no authentication an anonymous caller may call `seal` and does not see it
-listed.
-
-```json
-{
-  "route": "vault/{id}:seal",
-  "verb": {
-    "name": "seal",
-    "kind": "action",
-    "produces": "application/json",
-    "capabilities": { "maxInputBytes": 1048576, "interfaces": [] }
-  },
-  "ownedByCaller": false
-}
-```
-
-### The reserved name
-
-While `secrets` is set, the name `seal` belongs to the server at every path, mounted or not.
-
-- Every deployment of a verb named `seal` is `403` `forbidden`: `POST /act/modules`, `PUT …:seal/code` and, for a stored
-  one, `PUT …:seal/policy`. A native verb named `seal` makes `createCore` throw a `TypeError`.
-- Off a mount path `:seal` is `404`. On a mount path only [its own HTTP request](#the-seal-verb) calls it.
-- A verb named `seal` stored before the mount existed never runs, is not listed, and its `code`, `meta` and `policy`
-  are `404`. Its owner removes it with `DELETE <base>/act/<route>:seal/code`. The core warns once, at the first
-  discovery request that finds one, naming up to five routes.
-
-### The object at a mount path
-
-- A `PUT` that names `value` is `400` `invalid-input` with the detail `a PUT does not write "value" here; POST it to the
-  seal verb at this path`. Nothing is forwarded or stored. A `PUT` of other members, `$policy` included, writes the
-  metadata and leaves `version` and the backend unchanged.
-- Any `version` member (`null` included) is `400` `invalid-input`, `"$policy": null` is `422` `invalid-input`, and a
-  non-JSON body is `415`. These answer before any store or backend call.
-- A backend failure during `seal` is `503` (`504` past the request deadline) with nothing stored. A lost compare-and-set
-  deletes the minted value and retries with a new version. A store write that throws keeps the minted value and the
-  previous one, since the write may have landed.
-- A write that creates the object, by `seal` or otherwise, is born with `{ "read": ["owner"], "write": ["owner"],
-  "delete": ["owner"] }` in the same store write when it carries no `$policy`. A creating `$policy` that lets any
-  matcher other than `owner` read, write or delete is `400` `invalid-input`. A narrower one stands. A `seal` onto an
-  object that has no policy of its own writes the owner-only policy with it. After birth the owner widens the policy
-  with an ordinary `$policy` write; a `read` grant shows the metadata and never the value.
-- A caller who may not read an existing object gets the free path's answer: the birth refusal (`400`), then the size
-  cap (`413`), the ancestor-creation guard (`409`) where it is on, and the owner quota (`429`) over the members a create
-  would write, `version` included for a `seal`, and only then `404`. The quota check comes before the backend `put`.
-- `GET`, MCP `get_object` and a verb's `get`, `query` and `shape` serve metadata only. `version`, `connectors` and
-  `verifiers` come from the stored member, never from an inherited value, a declared `default` or a `shared` value, so a
-  read shows only the lists the server uses. Outside a mount path the names are ordinary.
-- `DELETE` keeps today's authorization, deletes the stored version's value from the backend, and then the object. A
-  backend failure is `503` with the object left in place; a retry completes, since deleting an absent ref succeeds.
-- A verb cannot write `value` or `version` here: `set`, `setAt`, `setAtIf`, `remove` and `removeAt` are
-  `forbidden` on every executor, whether or not the object exists. A verb's create of another member is born owner-only.
-- A verb cannot [delete](#deleting-an-object) here either: `delete` and `deleteAt` are `forbidden`. Only a `DELETE`
-  request removes a mounted object and its value.
-
-A backend's error text reaches no response, log line or problem detail. A `value` stored at a mount path before the
-mount was configured stays in the object store until the next write there, though no read returns it; rewrite or
-delete such objects. A crash between a backend `put` and the end of the request can leave a value no reference names,
-which the host's backend sweeps. So can a store write that throws or runs past the deadline (one unreferenced version
-in the backend): the request answers `503` or `504` while the write may still land. The rules are in
+A backend's error text is dropped: it reaches no answer and no log line. The design is in
 [ADR 0030](../../docs/decisions/0030-secrets-mount.md).
 
 ## Runs as owner
@@ -2553,7 +2494,7 @@ delivery of a verb that runs as its caller stays anonymous.
 const core = createCore({
   // ...
   httpVerbs: {},
-  secrets: { mounts: ["ws/{id}/secrets/{id}"], backend },
+  secrets: { backend },
   webhooks: { ledger: store.ledger }, // a durable RequestLedger
 });
 ```
@@ -2563,20 +2504,18 @@ The core then advertises `webhook-verification` and `service.httpVerbs.webhookSc
 a gated verb in discovery and `list_verbs` with `verify: { scheme }`, and serves deliveries. Without the option a gated
 verb answers `501` and is not listed.
 
-The keys come from the [secrets mount](#secrets-mount), as above, or from [your own lookup](#your-own-secret-lookup).
-With the mount, the reference's owner seeds the key in two requests: a `PUT` of the routes allowed to verify with it, then
-[`seal`](#the-seal-verb) for the key.
+The keys come from the core's own [secrets](#secrets), as above, or from [your own lookup](#your-own-secret-lookup). With
+the core's own, the secret's owner stores the key and the routes allowed to verify with it in one request.
 
 ```sh
 # BASE is the server's base URL and TOKEN is alice's bearer token.
 curl -sS -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  --data '{"verifiers":"[{\"route\":\"repos/site/hooks:push\",\"owner\":\"alice\"}]"}' "$BASE/act/ws/w1/secrets/github"
-curl -sS -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  --data '{"value":"an-example-webhook-key"}' "$BASE/act/ws/w1/secrets/github:seal"
+  --data '{"value":"an-example-webhook-key","verifiers":[{"route":"repos/site/hooks:push","owner":"alice"}]}' \
+  "$BASE/secrets/ws/w1/github"
 ```
 
-`verifiers` is a string holding the JSON text of a list of `{ "route", "owner" }` pairs: a verb route and the subject
-that deploys it. The deploy then names the reference as `verify_secret=ws/w1/secrets/github`.
+`verifiers` lists `{ "route", "owner" }` pairs: a verb route and the subject that deploys it. The deploy then names the
+secret as `verify_secret=ws/w1/github`.
 
 Options:
 
@@ -2613,12 +2552,11 @@ A deployment that sets `verify` is checked in this order, and nothing is written
 2. The deploy authority of [Verbs: deploy and properties](#verbs-deploy-and-properties).
 3. `403` `forbidden` unless the deployer owns the verb, when the deployment sets `verify`, replaces a gated verb or sets
    `verify=none`.
-4. `403` with the first that applies: `secret-not-mount` (the reference is not under a mount), `secret-denied` (the
-   deployer may not read it, or it does not exist), `secret-not-bound` (the reference's `verifiers` member does not list
+4. `403` with the first that applies: `secret-denied` (the deployer may not read it, or it does not exist), `secret-not-bound` (the reference's `verifiers` member does not list
    this route and the deployer) or `secret-too-short` (the key is under 16 bytes, or a `standard-webhooks` key that does
    not decode). A secrets backend that fails is `503` and nothing deploys, and so does a reference whose stored `$policy`
    does not parse (it is `503` `unavailable`, not `secret-denied`), on a redeploy and a code replacement too.
-   With your own lookup, its answer decides instead, and `secret-not-mount` does not occur.
+   With your own lookup, its answer decides instead. A `verify_secret` that is no secret name is `400`.
 
 A replacement that omits `verify` keeps the scheme, the reference and the HTTP declaration (its `produces` list is
 [rebuilt](#http-verbs)), is checked as an HTTP verb (its imports and its `calls`) and checks items 1 and 4 again, so an owner who removes the route from `verifiers` stops the
@@ -2634,7 +2572,7 @@ while `webhooks` is set, so a verb that returns one gets `422` `invalid-input`.
 
 ### Your own secret lookup
 
-A host that already keeps its keys in a vault or a table gives `secrets` a `resolve` function instead of a mount:
+A host that already keeps its keys in a vault or a table gives `secrets` a `resolve` function instead of a backend:
 
 ```ts
 const core = createCore({
@@ -2681,9 +2619,8 @@ key you rotate counts from the next delivery. Cache inside the function if your 
 What `resolve` throws is dropped and never logged or returned, since its text may quote the key: log failures yourself.
 The value reaches no answer, audit record, log line or stored record, and no verb.
 
-With `resolve`, `secrets-management` is not advertised, no path is a mount, `value` is ordinary data and `seal` is an
-ordinary verb name. `createCore` throws a `TypeError` when `resolve` is not a function or stands beside `backend` or
-`mounts`. The design is in [ADR 0030](../../docs/decisions/0030-secrets-mount.md).
+With `resolve`, `secrets-management` is not advertised and `/secrets` is `404`. `createCore` throws a `TypeError` when
+`resolve` is not a function or stands beside `backend`. The design is in [ADR 0030](../../docs/decisions/0030-secrets-mount.md).
 
 ### Deliveries
 
@@ -2881,9 +2818,6 @@ list.
 A write at a native key is `403` `forbidden` with the detail "the verb at this route is provided by the server and
 cannot be written": `POST /act/modules?verb=`, `PUT` and `DELETE` of `:verb/code`, and `PUT` of `:verb/policy`. The
 operator's root-scope removal does not reach it.
-
-While [`secrets`](#secrets-mount) is set, the name `seal` is the server's own and `createCore` throws a `TypeError`
-for a native verb that uses it ([the reserved name](#the-reserved-name)).
 
 With `shadow: "deny"`, a deploy or code replacement of a more specific definition for the same verb name is `403`
 `forbidden` with the detail "a server-provided verb covers this route". A definition is refused when its verb name
@@ -3128,7 +3062,7 @@ Each entry has one scope and one hook.
 The address that counts is the one called, so inherited code and calls through composition, MCP and `core.invoke` are
 covered too. An answer from a covered verb route or object path carries `Cache-Control: private` unless it sets its own, so
 shared caches no longer keep a public object there. This holds for a path whose check skips `objects` too. An answer given
-before the address is served, such as a `401`, and the version that `:seal` answers are not marked.
+before the address is served, such as a `401`, is not marked.
 
 `createCore` throws a `TypeError` for a scope it cannot honor:
 
@@ -3257,8 +3191,8 @@ leaves its representation out, and nothing is logged.
 
 `read({ path, member, owner })` returns a copy of one stored member of one object. It may be called once, while the
 hook is preparing. It uses the **original caller's** permissions, not those of the verb or a parent. The object must be
-owned by `owner`, and the member must be stored on that object and readable by the caller. Inherited values, defaults,
-shared properties and anything under a [secrets mount](#secrets-mount) count as missing.
+owned by `owner`, and the member must be stored on that object and readable by the caller. Inherited values, defaults and
+shared properties count as missing.
 
 A failed read decides the answer, even if the hook catches the rejection or never awaits it. All such refusals look the
 same, so a mistyped `owner` is a `422` that names nothing and logs nothing. Check it first when every call is refused.
@@ -3492,8 +3426,7 @@ or an HTTP verb of kind action. The scope is the caller's subject, the request's
 another route with the same key is a different request.
 
 **Where it is ignored**, with no answer of its own: an anonymous caller, `GET` and `HEAD`, a verify-gated verb, deploy,
-verb property writes, the data plane, `/mcp`, `core.invoke` and every composed call. [`seal`](#the-seal-verb) does
-not ignore the header: it refuses it with `400`.
+verb property writes, the data plane, `/mcp`, [`/secrets`](#secrets), `core.invoke` and every composed call.
 
 **The key.** It is 1 to 256 visible ASCII characters (space included). Any other value, including one that holds `, `
 because a Fetch runtime joined two header lines, is `400` `invalid-input` and the verb does not run. The key is compared
@@ -3606,8 +3539,7 @@ nothing else needs a check. See [ADR 0035](../../docs/decisions/0035-write-scope
 ### Invoking from host code
 
 `core.invoke(route, input, { principal, onLog? })` runs a verb for host code (`a/b:v` or `:v`, never decoded) through
-the same path, so it refuses exactly as HTTP does for that principal, except for [`seal`](#the-seal-verb), which it
-cannot call. It returns
+the same path, so it refuses exactly as HTTP does for that principal. It returns
 `{ ok: true, output, contentType, status? }` (`status` for an HTTP verb) or
 `{ ok: false, status, code, detail?, failure? }`. `failure` is the
 [`restact_failure`](#when-a-verb-fails-while-it-runs) object, present only when `principal` may replace the failed
@@ -3708,9 +3640,6 @@ caller's share (the anonymous bucket for a request with no credential), until it
 `429` with `Retry-After: 1`, or `503` when the server is full, before any message is read. A `call_function` or
 `call_action` runs in that frame, so a chain of 8 fits `calls: 8`. A caller at its limit is refused `tools/list` and
 `get_object` too, which HTTP serves.
-
-The facet neither lists nor calls the [`seal`](#the-seal-verb) verb of a secrets mount: `list_verbs` has no entry for
-it, and a call of a `:seal` route is a tool error, `403` `forbidden` on a mount path and `404` `not-found` off it.
 
 The six tools are the same for every caller:
 

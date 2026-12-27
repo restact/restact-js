@@ -553,7 +553,7 @@ The object and verb stores declare `atomicConditional: true`, and the object sto
 
 ## Key lengths
 
-At its default `maxPathBytes` the core sends object keys of at most 1033 bytes (its own `/@shared/<pattern>` records are
+At its default `maxPathBytes` the core sends object keys of at most 1034 bytes (its own `/@secrets/<name>` records are
 the longest), patterns of at most 1024 bytes and verb names of at most 256 bytes. SQLite has no index entry limit a key
 of that size reaches. A SQLite value, such as members or a verb's code, is bounded by its maximum string or BLOB length,
 1,000,000,000 bytes by default. The store refuses a path, pattern, name, owner, artifact key, namespace or cursor

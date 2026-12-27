@@ -5,6 +5,9 @@
 Status: Accepted, 2026-12-23, for [#826](https://github.com/restact/restact-js/issues/826): functions, raised errors, `prepare`,
 slow hooks, stored objects, HTTP responses and actions.
 
+Amended 2026-12-27, for [#983](https://github.com/restact/restact-js/issues/983): there is no `:seal` answer and no path under a secrets mount to except. A request on
+`/secrets` reaches no site check, and `read` can name no secret ([ADR 0030](0030-secrets-mount.md) section 8).
+
 References: the shared contract and its
 [test map](https://github.com/restact/restact/blob/main/interop/usage-constraints/README.md#how-to-test-an-implementation)
 at restact/restact e0c63157, called "the contract" here. Draft-byrd-restact-protocol-00 at the same commit, sections "Errors",

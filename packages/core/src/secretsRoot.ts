@@ -49,6 +49,14 @@ export function secretsRoute(
   maxPathBytes: number,
 ): SecretsRoute | Response {
   const rest = url.pathname.slice(`${base}/secrets`.length);
+  // A CORS preflight asks what a script may send, not about the name, so a malformed one is no refusal.
+  if (
+    request.method === "OPTIONS" &&
+    request.headers.has("origin") &&
+    request.headers.has("access-control-request-method")
+  ) {
+    return rest === "" ? { list: { prefix: "", size: PAGE_MAX, token: "" } } : { name: "" };
+  }
   let name: string | undefined;
   if (rest !== "") {
     try {

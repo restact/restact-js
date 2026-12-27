@@ -21,15 +21,15 @@ import { dep, GATED, KEY as HOOK_KEY, REF as HOOK_REF, putRef, whRig } from "./w
 // A store whose next call of one operation on a secret's key fails, before or after it takes effect.
 function failing() {
   type Op = "get" | "put" | "del";
-  // `then` is the operation that fails next, once `op` has.
-  const at: { op?: Op; after?: boolean; then?: Op } = {};
+  // `next` is the operation that fails next, once `op` has.
+  const at: { op?: Op; after?: boolean; next?: Op } = {};
   const objects = (i: ObjectStore): ObjectStore => {
     const wrap = async (op: Op, path: string, f: () => unknown) => {
       if (at.op !== op || path !== KEY) return f();
       const late = at.after;
       delete at.op;
-      if (at.then) at.op = at.then;
-      delete at.then;
+      if (at.next) at.op = at.next;
+      delete at.next;
       if (late) await f();
       throw new Error(`${LEAK} store down`);
     };
@@ -68,7 +68,7 @@ describe("a PUT with a value", () => {
     const r = secretRig({ objects: f.objects });
     Object.assign(f.at, { op: "put", after: true });
     await down(await secret(r, "PUT", "alice", { value: VALUE }));
-    const { version } = (await record(r))?.members as { version: string };
+    const { version } = (await record(r))?.members ?? {};
     assert.equal(r.b.kept.get(`${REF}|${version}`), VALUE);
   });
 
@@ -86,7 +86,7 @@ describe("a PUT with a value", () => {
       removed++;
       return del(...a);
     };
-    f.at.then = "get";
+    f.at.next = "get";
     await down(await secret(r, "PUT", "alice", { value: VALUE }));
     assert.equal(removed, 0);
     assert.equal(await record(r), undefined);
@@ -174,6 +174,17 @@ describe("a DELETE", () => {
     const res = await secret(r, "PUT", "alice", { connectors: ["c"] });
     assert.deepEqual([res.status, await res.json()], [200, { connectors: ["c"], verifiers: [] }]);
     assert.deepEqual((await record(r))?.members, { connectors: ["c"], retired: [v1] });
+    assert.deepEqual(values(r), [VALUE]);
+    assert.equal((await secret(r, "DELETE", "alice")).status, 204);
+    assert.deepEqual([await record(r), values(r)], [undefined, []], "the next DELETE removes it");
+  });
+
+  it("a new value after a failed one clears the mark and works as any rotation", async () => {
+    const r = secretRig();
+    await kept(r);
+    r.b.opts.failDelete = true;
+    await down(await secret(r, "DELETE", "alice"));
+    r.b.opts.failDelete = false;
     await kept(r, "alice", { value: "second" });
     assert.deepEqual([await retired(r), values(r)], [undefined, ["second"]]);
   });
@@ -297,7 +308,7 @@ describe("earlier values", () => {
 
 // What must hold after any writes: the record names a version the backend holds, and nothing else is kept.
 const whole = async (r: SRig) => {
-  const { version } = (await record(r))?.members as { version: string };
+  const { version } = (await record(r))?.members ?? {};
   assert.deepEqual([...r.b.kept.keys()], [`${REF}|${version}`]);
 };
 

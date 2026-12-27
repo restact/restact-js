@@ -32,10 +32,8 @@ import {
   type Parsed,
   parseOutput,
   resolveInputs,
-  SECRETS_PATH,
   type Server,
   startServer,
-  WEBHOOK_SECRET_PATH,
 } from "./harness.ts";
 
 // The binary gets five minutes per pass: a hung check must fail the run, not the CI job's own timeout.
@@ -191,15 +189,7 @@ const runPass = async (pass: Pass, inputs: Inputs): Promise<number> => {
         fixtures,
         only: pass.only,
         requireFeatures: pass.requireFeatures,
-        ...(pass.webhooks
-          ? {
-              webhook: {
-                secretPath: WEBHOOK_SECRET_PATH,
-                owner: DEPLOYER_SUBJECT,
-                secretsPath: SECRETS_PATH,
-              },
-            }
-          : {}),
+        ...(pass.webhooks ? { webhookOwner: DEPLOYER_SUBJECT } : {}),
       }),
       stdio: ["ignore", "pipe", "pipe"],
     });

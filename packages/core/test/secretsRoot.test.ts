@@ -187,6 +187,30 @@ describe("names and methods (section 2)", () => {
     assert.deepEqual(r.b.ops, []);
   });
 
+  it("a CORS preflight is 204 for any name, and only a preflight is", async () => {
+    const r = secretRig();
+    r.spy.calls.length = 0;
+    const asks = { origin: "https://app.example", "access-control-request-method": "PUT" };
+    for (const name of ["ws/w1/openai", "a%3Ab", "%40x", "a//b", "%zz"]) {
+      const res = await send(r, "OPTIONS", `/secrets/${name}`, null, undefined, asks, true);
+      assert.equal(res.status, 204, name);
+      assert.equal(res.headers.get("allow"), "GET, HEAD, PUT, DELETE, OPTIONS");
+    }
+    const list = await send(r, "OPTIONS", "/secrets", null, undefined, asks, true);
+    assert.equal(list.headers.get("allow"), "GET, HEAD, OPTIONS");
+    // One of the two header fields alone, or another method, makes no preflight.
+    const { origin } = asks;
+    for (const [m, h] of [
+      ["OPTIONS", { origin }],
+      ["GET", asks],
+    ] as const) {
+      const res = await send(r, m, "/secrets/a%3Ab", "alice", undefined, h, true);
+      assert.notEqual(res.status, 204);
+      assert.ok(res.status === 400 || res.status === 403, `${m} ${res.status}`);
+    }
+    assert.deepEqual([r.spy.calls, r.b.ops], [[], []]);
+  });
+
   it("a query parameter is refused by name, before any store call and for every caller", async () => {
     const r = secretRig();
     r.spy.calls.length = 0;

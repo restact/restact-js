@@ -45,7 +45,7 @@ Numbers stay fixed. When a decision changes, a new record supersedes the old one
 - [0027. Object binding](0027-object-binding.md) (accepted)
 - [0028. Caller identity and setSubject](0028-caller-identity.md) (accepted)
 - [0029. Request ledger and Idempotency-Key](0029-request-ledger.md) (accepted)
-- [0030. The mediated secrets mount](0030-secrets-mount.md) (accepted)
+- [0030. Secrets at /secrets](0030-secrets-mount.md) (accepted)
 - [0031. Verb object query, getBytes and getBytesAt](0031-verb-object-query.md) (accepted)
 - [0032. Webhook verification](0032-webhook-verification.md) (accepted)
 - [0033. Owner quota](0033-owner-quota.md) (accepted)

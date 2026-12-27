@@ -541,7 +541,7 @@ describe("one usage reading serves the early checks of a frame", () => {
       { ownerQuota: { objects: 2 } },
       true,
       async (o, reads, r) => {
-        seen.push(await code(() => make("a")(o)));
+        seen.push(await code(() => make("k")(o)));
         at.push(reads());
         // Another request frees the object the first reading counted.
         const old = await r.inner.getObject("/elsewhere");
@@ -690,13 +690,14 @@ describe("one usage reading serves the early checks of a frame", () => {
       roomy,
       true,
       async (o, reads) => {
-        for (const p of ["a", "b", "c"]) seen.push(await code(() => make(p)(o)));
+        for (const p of ["k", "l", "m"]) seen.push(await code(() => make(p)(o)));
         atCall = reads();
       },
       { wrap },
     );
     assert.deepEqual(seen, ["unavailable", "ok", "ok"]);
-    assert.equal(atCall, 2);
+    // The failed reading stops before the spy, so this counts the second call's, which the third reuses.
+    assert.equal(atCall, 1);
   });
 
   for (const f of FORMS) {

@@ -35,6 +35,10 @@ object, which removes no verb.
 Amended 2026-12-26, for [#969](https://github.com/restact/restact-js/issues/969): section 10, a held delete's answer at the
 commit.
 
+Amended 2026-12-27, for [#971](https://github.com/restact/restact-js/issues/971), as Nathan Byrd approved on 2026-12-26:
+section 8, a held write that would create an object runs the ancestor-creation guard at the call as well as at the
+commit. Until then it ran it at the commit only.
+
 ## Context
 
 What the draft requires:
@@ -441,10 +445,24 @@ Under `strict` with a configured provider, a writable `ObjectStore` needs `forei
   `ancestor-claim` with one fixed detail that names no object or owner and says that resubmitting will not succeed
   (O l.282-283, O l.286-288). A failure answers `503`.
 - It covers the data-plane `PUT` at a free path and every create the object import makes. An unbuffered `setAt` to
-  another path gets `ancestor-claim` at the write, and the verb sees it as that write's error. A held write (one the
-  frame buffers until it returns) gets it at commit, the point this record chooses: the frame answers `409`
-  `ancestor-claim` and is handled as the commit handles any refusal today (ADR 0013, #225), so earlier commits stay
-  (O l.291-293).
+  another path gets `ancestor-claim` at the write, and the verb sees it as that write's error.
+- A held write (one the frame buffers until it returns) that would create an object, that is, one to a path with no
+  stored object that is not a removal, runs the guard twice: at the call, on every such call, and again at the commit.
+  The draft asks for the refusal at the write where the server can decide it there ("Ancestor creation").
+  - At the call, `ancestor-claim` is that write's own error, which the verb can catch. Nothing is buffered, no path or
+    byte budget is used, and the frame's other writes commit. It comes after the earlier refusals, the size checks, the
+    frame's budgets and the anonymous refusal of a held write, and the owner's quota check follows it (ADR 0033 section
+    8). A failed read is `unavailable`. A held removal runs no guard, and neither does a write to a stored object.
+  - At the commit, an object that another principal created below the path after the call still refuses the create: the
+    frame answers `409` `ancestor-claim` and is handled as the commit handles any refusal (ADR 0013, #225), so earlier
+    commits stay (O l.291-293).
+  - The reason is the non-reader rule (section 10). The core judges a write to an object the caller may neither read nor
+    write at the call, with the refusals a create at a free path draws. If a free path met the guard only at the commit,
+    the two paths could draw different refusals from one sequence of calls, and the caller would learn that the hidden
+    object exists.
+  - The cost is one more store read (`foreignBelow`) for each held write that would create.
+  - One consequence: in one HTTP verb's frame, deleting another owner's object and then creating above it is
+    `ancestor-claim` at the create, because the delete is not committed yet. It takes two calls.
 - No operator exemption: the draft allows one (O l.293-298), and restact-js has no operator act on the data plane.
 - Core-owned `/@shared/…` records (ADR 0018 Q3) are storage, not objects: no request names a path with an `@` segment.
   They are outside the guard, and the cascade never touches them.
@@ -625,7 +643,7 @@ driver exists, and nothing here needs one. No dependency is added.
 - An object `DELETE` under `strict` costs a listing plus one `deleteBound`, or one delete per anchored verb on a store
   without it. There a failure part-way leaves the object with some of its verbs removed, each one the caller was allowed
   to remove.
-- A create under `strict` with authentication costs one bounded read; creating an object above more than 1000 objects
+- A create under `strict` with authentication costs one bounded read, and a held create a second one (section 8); creating an object above more than 1000 objects
   is refused even when the caller owns them all.
 - Switching a store that holds verbs from `implicit` to `strict` re-checks nothing. A verb on an absent anchor waits
   for its anchor. A verb on an object another principal owns keeps running there, and the object's owner can remove
@@ -678,7 +696,7 @@ Tests come first (test-engineer), then the implementation. Each line names what 
 - Cascade: exact and anchored definitions removed, other objects' verbs kept; the fail-closed refusal removes
   nothing; a deploy that lands after the listing makes the cascade start again, with every verb and the object still
   there on a store with `deleteBound`; `implicit` leaves verbs in place.
-- Guard: a data-plane create, an unbuffered `setAt` (a catchable `ancestor-claim`), a commit-time create, the bound,
+- Guard: a data-plane create, an unbuffered `setAt` (a catchable `ancestor-claim`), a held create at the call and at the commit, the bound,
   `/@shared` untouched, no guard without authentication or under `implicit`.
 - `503` for a failing or malformed `getAccess`, `anchored` and `foreignBelow`, never a pass.
 - Discovery: `objectBinding` and both tokens in each mode.

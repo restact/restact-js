@@ -42,9 +42,9 @@ describe("a held write gives a hidden object the answer a free path gets (#971)"
       opts: { ownerQuota: { objects: 0 } },
       plant: kid,
       first: (o: Obj) => o.setAt?.("new", "v", text("1")),
-      free: ["ok", "ancestor-claim"],
-      hidden: ["ok", "ancestor-claim"],
-      uncaught: [409, "ancestor-claim"],
+      free: ["quota", "ancestor-claim"],
+      hidden: ["quota", "ancestor-claim"],
+      uncaught: [429, "quota"],
     },
     {
       name: "a create above another owner's object, then /hid/x",

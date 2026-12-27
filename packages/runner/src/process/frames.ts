@@ -96,7 +96,7 @@ export type ChildMessage =
   | { t: "log"; e: LogLine }
   | { t: "done"; outcome: unknown; stray: false };
 export type Encoded = { ok: true; bytes: Uint8Array } | { ok: false; why: "over-cap" | "type" };
-// Tests only: the driver passes none.
+// The process pool passes none; the external wire does.
 export type Limits = { maxFrameBytes?: number; maxItems?: number };
 
 // The most a caller may set each limit to; an absent cap means no ceiling.

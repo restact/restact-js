@@ -689,6 +689,31 @@ test("X6c.03 a list that changes between reads never yields a frame with more th
   }
 });
 
+test("X6c.03 a list whose length answers differently from one read to the next never yields a frame the reader refuses", () => {
+  // The lengths one read after another, repeated. The list holds two strings.
+  const answers = [
+    [2, 1],
+    [1, 2],
+    [2, 2, 1],
+    [2, 1, 1],
+    [1, 2, 2],
+    [1, 1, 2],
+  ];
+  for (const lengths of answers)
+    for (const maxItems of [1, 2]) {
+      const name = "lengths " + lengths.join() + " with maxItems " + maxItems;
+      let reads = 0;
+      const v = new Proxy(["a", "b"], {
+        get: (t, k) => (k === "length" ? lengths[reads++ % lengths.length] : Reflect.get(t, k, t)),
+      });
+      const e = encodeResult(RESULT_ID, { k: "ok", v }, "identity", "roles", { maxItems });
+      assert.ok(reads > 0, name + ": the length was not read");
+      if (e.fellBack !== null) continue;
+      const want = { k: "result", id: RESULT_ID, iface: "identity", fn: "roles" } as const;
+      assert.equal(decodeFromHost(unframe(e.bytes), want, { maxItems }).k, "result", name);
+    }
+});
+
 test("X6c.04 encodeResult falls back exactly when the reader with the same limit refuses the frame (seed 0x5EED0604)", () => {
   const r = prng(0x5eed0604);
   const types = WIT_TYPES as { [t: string]: Parameters<typeof genValue>[0] };

@@ -343,9 +343,9 @@ test("X6d.02 an operator's launcher that passes the reach test needs no opt-in",
 });
 test("X6d.02 an operator's launcher that reports uncontained is refused and the fix names one", async () => {
   await refused(
-    { hello: helloOf({ containment: { preset: "operator", reach: "skip", uncontained: true } }) },
+    { hello: helloOf({ containment: { preset: "operator", reach: "floor", uncontained: true } }) },
     "external-uncontained",
-    { preset: "operator", reach: "skip" },
+    { preset: "operator", reach: "floor" },
     { has: "\nFix: " + LAUNCHER_FIX + ".\n" },
   );
 });

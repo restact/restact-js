@@ -645,6 +645,19 @@ for (const [key, value] of [
     );
   });
 
+// -1 is under every count, so an inherited limit would refuse even a frame with no list.
+for (const [name, encode] of [
+  ["hello", () => encodeServerHello(HELLO)],
+  ["external job", () => encodeExternalJob(INVOKE)],
+] as const)
+  test(`X1a.17d the ${name} takes no inherited maxItems`, () => {
+    const clean = toHex(okBytes(encode()));
+    assert.equal(
+      polluted("maxItems", -1, () => toHex(okBytes(encode()))),
+      clean,
+    );
+  });
+
 test("X1a.19 selector rejections: a nonzero id, the wrong expectation, a frame over its cap", () => {
   const iface = Object.keys(WIT_ARG_TYPES)[0] as string;
   const fn = Object.keys(WIT_ARG_TYPES[iface] as object)[0] as string;

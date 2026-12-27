@@ -334,7 +334,7 @@ describe("X4b5 the executor server with the shipped front (live)", { skip: SKIP 
   // Sends one import call from the pool and returns what both ends of it then see.
   async function askFront(t: TestContext, iface: string, fn: string, args: unknown[], v: unknown) {
     const s = await start(t);
-    const { d } = await s.driver();
+    const { d, events: front } = await s.driver();
     let asked = 0;
     const invoked = run(d, {
       imports: {
@@ -350,7 +350,7 @@ describe("X4b5 the executor server with the shipped front (live)", { skip: SKIP 
     const reply = call.o.forwarding.forward(iface, fn, args);
     reply.catch(() => {});
     await until("the import", () => asked === 1);
-    return { s, invoked, call, reply };
+    return { s, d, front, invoked, call, reply };
   }
   const breachesOf = (s: Started) => s.events.filter((e) => e.kind === "protocol-breach");
 
@@ -386,11 +386,16 @@ describe("X4b5 the executor server with the shipped front (live)", { skip: SKIP 
     });
 
     test("X6c.06 65,537 list items of " + name + " end the call at the front", LIMIT, async (t) => {
-      const { s, invoked, call } = await askFront(t, iface, fn, args, make(1));
+      const { s, d, front, invoked, call } = await askFront(t, iface, fn, args, make(1));
       assert.equal(errorOf(await within("the front", invoked)).code, "host-error");
       await aborted(call);
       await idle(s);
-      assert.deepEqual(breachesOf(s), [], "the server took the front for a breach");
+      // A second call on both halves comes after the first one's end, so a late event has had its turn.
+      const next = run(d);
+      (await s.call(1)).resolve(ok(enc("out")));
+      assert.equal((await within("the next call", next)).ok, true);
+      assert.deepEqual(eventsOf(s.events), [], "the server reported an event");
+      assert.deepEqual(eventsOf(front), [], "the front reported an event");
     });
   }
 

@@ -1,12 +1,8 @@
 // The host of 6d.P03: a pool under the approved podman launcher that stays idle until it is killed. It writes "child <id>"
 // for every child as it is spawned, and "idle <id>" once a call was served and the container of a waiting child runs. It runs on a
 // GitHub-hosted runner only, under line O1.
-import {
-  MIN_MEMORY,
-  ownContainers,
-  podmanLauncher,
-  recorded,
-} from "../../process-operator-helpers.ts";
+import { MIN_MEMORY, ownContainers, recorded } from "../../process-operator-helpers.ts";
+import { podmanLauncher } from "../../process-operator-launchers.ts";
 
 if (process.env.RESTACT_OPERATOR !== "podman") {
   console.error("operator-host: RESTACT_OPERATOR is not podman; nothing was run");

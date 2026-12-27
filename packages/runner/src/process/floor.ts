@@ -29,8 +29,8 @@ const sameMap = (a: readonly IdRange[], b: readonly IdRange[]): boolean =>
 // it maps the host's uid 0, and where either does not parse. A map cannot show a namespace above the host's:
 // judgeFloorChild asks the kernel.
 function capsCount(child: Privileges["uidMap"], host: Privileges["uidMap"]): boolean {
-  if (child === undefined) return true;
-  if (host !== undefined && sameMap(child, host)) return true;
+  if (child === undefined || host === undefined) return true;
+  if (sameMap(child, host)) return true;
   return child.some((r) => r.outside === 0);
 }
 

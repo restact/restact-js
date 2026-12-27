@@ -192,7 +192,7 @@ export type OperatorPreset = Readonly<{
 type OperatorStatics = Readonly<{ k: "operator"; argv: Program; end?: Program }>;
 ```
 
-- Every problem is a `TypeError` that names `launcher` and the member, and never prints a value of `env`: argv or end not a non-empty array of strings; a NUL in any string; a first word that is not absolute; an `end` with no `{id}` in any element; `env` not an object of strings, or a name that is empty or holds `=` or NUL; `node` or `root` not absolute, not normalised (an empty segment, `.`, `..` or a final `/`), or with white space or a backslash. An unknown member is ignored, as an unknown option is.
+- Every problem is a `TypeError` that names `launcher` and the member, and never prints a value of `env`: argv or end not a non-empty array of strings; a NUL in any string; a first word that is not absolute, or that holds `{id}` (Nathan, 2026-12-26: `argv must not hold {id} in its first word`, and the same for `end`); an `end` with no `{id}` in any later element; `env` not an object of strings, or a name that is empty or holds `=` or NUL; `node` or `root` not absolute, not normalised (an empty segment, `.`, `..` or a final `/`), or with white space or a backslash. An unknown member is ignored, as an unknown option is.
 - `{id}` is replaced wherever it stands in argv and end, by the id that `childArgv` gets.
 - The spawn's environment is an object with no prototype, for every launcher: Node copies inherited names too, so a name on `Object.prototype` reaches a child's wrapper today. The operator's `env` is copied into it. `NODE_V8_COVERAGE` stays undefined unless `env` names it.
 - `node` and `root` default to the host's. With a `root`, the package files and the entry are named under it, by the `insidePath` the bubblewrap preset uses.
@@ -421,7 +421,7 @@ NOT_CONTAINED.operator: readonly string[];
 
 ## Task 6: the hosted legs
 
-**Files:** create `test/process-operator-helpers.ts` (the launchers below, as functions of the image, the two directories and the uid) and `test/process-operator-hosted.test.ts`; modify rooted `.github/workflows/ci.yml` (two steps in the `uid` job, after the Alpine step and before the step that turns user namespaces off, which stays last; the job's limit and the comment above it, as below), rooted `scripts/tap-check.mts` with its test (the lines O1 and O2), `test/process-ci.test.ts` (8.C02's order and texts, and the job's limit in 8.C01). Waits for Task 5 and Question 1.
+**Files:** create `test/process-operator-launchers.ts` (the launchers below, as functions of the image, the two directories and the uid; it imports nothing, because the lint job reads it), `test/process-operator-helpers.ts` and `test/process-operator-hosted.test.ts`; modify rooted `.github/workflows/ci.yml` (two steps in the `uid` job, after the Alpine step and before the step that turns user namespaces off, which stays last; the job's limit and the comment above it, as below), rooted `scripts/tap-check.mts` with its test (the lines O1 and O2), `test/process-ci.test.ts` (8.C02's order and texts, and the job's limit in 8.C01). Waits for Task 5 and Question 1.
 
 Every test is skipped unless `RESTACT_OPERATOR` is `podman` or `systemd`, and with it set a missing program fails and does not skip. With it set, and only then, the file's first act runs `ci-hosted-only.sh` and checks the scope's limits, as `process-destructive.test.ts` does, and stops if either fails. Without it the file runs no script and starts nothing, so `pnpm test` on a development machine skips every test in it.
 
@@ -506,7 +506,7 @@ The recipe, as the guide prints it. Image, directories, home and uid are the rea
       "docker.io/library/debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
     ],
     end: ["/usr/bin/podman", "rm", "-f", "-i", "-t", "0", "restact-{id}"],
-    env: { PATH: "/usr/bin:/bin", HOME: "/home/app", XDG_RUNTIME_DIR: "/run/user/1000" },
+    env: { PATH: "/usr/bin:/bin", HOME: "/home/app", USER: "app", XDG_RUNTIME_DIR: "/run/user/1000" },
     node: "/opt/node/bin/node",
     root: "/opt/restact",
   },

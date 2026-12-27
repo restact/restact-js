@@ -192,6 +192,17 @@ test("6d.F04 pure: one added bit with the host's map, with a map that holds oute
   assert.deepEqual(said(await added(unmapped)), refused, "the outer id 4294967295");
 });
 
+// A parsed child map says nothing without the host's to hold it against.
+test("6d.F04 pure: an unreadable host map refuses an added bit, and only an added one", async () => {
+  const host = of({ uidMap: undefined });
+  const uidMap = [{ inside: 0, outside: 1000, count: 1 }];
+  assert.equal(await judge(of({ uidMap }), host), undefined, "no added capability");
+  assert.deepEqual(
+    said(await judge(of({ capPrm: BIT, uidMap }), host)),
+    floorRefusal("cap-prm", "0000000000000400", "0000000000000000"),
+  );
+});
+
 test("6d.F04 pure: only a bit the host lacks counts, and the values are sixteen hex digits", async () => {
   assert.equal(await judge(of({ capPrm: BIT }), of({ capPrm: ALL_CAPS })), undefined, "fewer");
   assert.equal(await judge(of({ capPrm: BIT }), of({ capPrm: BIT })), undefined, "the same");

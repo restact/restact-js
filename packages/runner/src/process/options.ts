@@ -200,6 +200,8 @@ function readWords(o: object, key: string): readonly string[] | "absent" | "thre
 function wordsProblem(words: readonly string[]): string | undefined {
   if (words.some((w) => w.includes("\0"))) return "must hold no NUL";
   if (!words[0]?.startsWith("/")) return "must start with an absolute path";
+  // The launcher's file is read before {id} is replaced, so the first word is one fixed path.
+  if (words[0].includes("{id}")) return "must not hold {id} in its first word";
   return undefined;
 }
 

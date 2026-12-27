@@ -538,7 +538,7 @@ export type SecretLookup = {
 export type SecretAnswer =
   | { readonly value: string; readonly refuse?: undefined }
   | { readonly refuse: "denied" | "not-bound"; readonly value?: undefined };
-// ADR 0030 section 8: the host's own lookup. It decides both who may use a secret and what for, and is asked at every
+// ADR 0030, amendment of 2026-12-27: the host's own lookup. It decides both who may use a secret and what for, and is asked at every
 // deploy and every delivery. What it throws is dropped unread.
 export type SecretResolver = (
   lookup: SecretLookup,

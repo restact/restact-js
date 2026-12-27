@@ -243,15 +243,16 @@ The launcher must:
 - pass descriptors 0 to 2 byte for byte, and its arguments unchanged;
 - give the child `/bin/sh` (dash or bash), `/usr/bin/env`, `cat`, `readlink`, a `/proc` of its own, and Node and the same version of the package, read-only;
 - run the child as the host's own uid, or in a user namespace that the host's uid made;
-- have everything inside gone within 1 s of a group `SIGKILL`, or of `end`.
+- have everything inside gone within 1 s of a group `SIGKILL`, or of `end`;
+- with `end`, let its command exit only once everything inside has ended, unless it is killed itself.
 
-Each child passes the reach test that a preset's child does. With `uncontained: true`, for internal systems, trusted code and development, the reach test does not run, and each child is instead held to the privilege floor before it is sent a job: it may hold nothing the host lacks. The floor compares the child's uid 0, capabilities and NoNewPrivs flag with the host's, makes the two shell attempts (to append to `core_pattern` and to own `/dev/null`) and reads the child's `/proc` entry. It does not judge groups (a launcher that adds the docker group passes), a uid other than 0, other files, the network or what the launcher's service allows. A child that the floor refuses is a `reach-failed` event with `security: true` and the classification `launcher-floor`. A child that the host cannot judge is a `start-failed` event with `security: false` that keeps its own code, `host-file-unreadable` or `proof-canary-lost`. In every case the child is sent no job. The containment report says `preset: "operator"`, `presetVersion: "none"` and `reach` `test` or `floor`.
+Each child passes the reach test that a preset's child does. With `uncontained: true`, for internal systems, trusted code and development, the reach test does not run, and each child is instead held to the privilege floor before it is sent a job: it may not hold uid 0 or a capability that the host lacks, nor lack the host's NoNewPrivs. The floor compares the child's uid 0, capabilities and NoNewPrivs flag with the host's, makes the two shell attempts (to append to `core_pattern` and to own `/dev/null`) and reads the child's `/proc` entry. It does not judge groups (a launcher that adds the docker group passes), a uid other than 0, other files, the network or what the launcher's service allows. A child that the floor refuses is a `reach-failed` event with `security: true` and the classification `launcher-floor`. A child that the host cannot judge is a `start-failed` event with `security: false` that keeps its own code, `host-file-unreadable` or `proof-canary-lost`. In every case the child is sent no job. The containment report says `preset: "operator"`, `presetVersion: "none"` and `reach` `test` or `floor`.
 
 ### Ending a child
 
 Without `end`, a child is ended by a `SIGKILL` of its process group. With `end`, the command runs first, for every child that was started, and the `SIGKILL` follows after 1 s if the child has not exited. An end counts when `end` exits 0 and the child's Node process is gone from `/proc`. A child that was not identified has no known process, so its end counts only from an `end` started after the launcher's command exited. After a `SIGKILL` of the pool's own, only an `end` started after the launcher's command exited counts. A slot stays held until an end counts, and `end` is run again until one does. An attempt that does not count is an `end-rerun` event, classified among others `end-failed`, `end-not-started`, `child-left` or `end-running` (see [Events](#events)).
 
-`end` exits 0 only when nothing of that child is left or will start, also when it finds none. The client of a container engine needs an `end`, because killing the client leaves the container. `end` must not end the launcher's client and then report that nothing is left: a container service can still create the container after that. Have `end` remove the container by its name, as `podman rm --force --time 0` or `docker rm --force` does with a name that holds `{id}`. Without `--force` each refuses a running container, and by its manual podman waits before it kills without `--time 0`. At startup `end` has 1 s to finish.
+`end` exits 0 only when nothing of that child is left or will start, also when it finds none. The client of a container engine needs an `end`, because killing the client leaves the container. `end` must not end the launcher's client and then report that nothing is left: a container service can still create the container after that. Have `end` remove the container by its name, as `podman rm --force --ignore --time 0` or `docker rm --force` does with a name that holds `{id}`. `--ignore` is there because by its manual a missing container is an error without it, and the end would then not count. `docker rm --force` has not been run here. Without `--force` each refuses a running container, and by its manual podman waits before it kills without `--time 0`. At startup `end` has 1 s to finish.
 
 `end` starts nothing that outlives it. A process that it leaves in its process group counts as a command still running, and two of those hold the slot. Startup does not show this, because such an `end` can exit 0.
 
@@ -259,7 +260,7 @@ The host cannot kill an `end` that runs behind `sudo`, so give it a time limit o
 
 ### A rootless podman container per child
 
-Set the image, the two mounted directories, `HOME`, `USER` and the uid in `XDG_RUNTIME_DIR` for your host. Run it rootless only: under a rootful engine the child is the machine's root, and startup refuses it.
+Set the image, the two mounted directories, `HOME`, `USER` and the uid in `XDG_RUNTIME_DIR` for your host. Run it rootless only: under a rootful engine the child is the machine's root, and startup refuses it (by reading), except under a root host with `uncontained: true`.
 
 ```js
 {
@@ -279,7 +280,7 @@ Set the image, the two mounted directories, `HOME`, `USER` and the uid in `XDG_R
 }
 ```
 
-- `--log-driver=none`: the container's stdout is the channel, and by its manual podman's default log driver is `journald`, which would keep verbs' inputs and outputs in the host's journal.
+- `--log-driver=none`: the container's stdout is the channel, and by its manual podman's default log driver is `journald`, which would keep what verbs return, log and send to the host in the host's journal.
 - `--network=none`: startup does not test the network.
 - `--read-only`: nothing a verb writes stays in the image's file system.
 - `--cap-drop=all`: the child holds no capability.
@@ -290,13 +291,13 @@ Where podman may manage cgroups, add `--memory` and `--pids-limit` (by reading).
 
 CI runs this launcher with `--cgroup-manager=cgroupfs` added to both commands and `--cgroups=disabled` to the first, which keep its containers inside the test's own limits. Without them, as printed here, it has not been run.
 
-Measured in one [run](https://github.com/restact/restact-js/actions/runs/52021291992) of the job `uid` on `ubuntu-26.04` x64, on 2026-12-26: a pool of `size` 2 and `maxProcesses` 3 ran a JS and a wasm verb, ended a loop and left no container. Without `end`, two containers stayed and startup refused with `proof-end`, as it did with an `end` that removed another name. After the host was killed with `SIGKILL`, the idle container was gone within 615 ms and none was left. That was seen once, so it is no guarantee. The slowest end of the startup proof took 451 ms of the 1,000 allowed. On a slow host, lower `size` and `maxProcesses`.
+Measured in one [run](https://github.com/restact/restact-js/actions/runs/52021291992) of the job `uid` on `ubuntu-26.04` x64, on 2026-12-26: a pool of `size` 2 and `maxProcesses` 3 ran a JS and a wasm verb, ended a loop and left no container. Without `end`, two containers stayed and startup refused with `proof-end`, as it did with an `end` that removed another name. After the host was killed with `SIGKILL`, the idle container was gone within 615 ms and none was left. That was seen once, so it is no guarantee. A container that was running a call was not tested, and the pool does not look for containers that an earlier host left. The slowest end of the startup proof took 451 ms of the 1,000 allowed. On a slow host, lower `size` and `maxProcesses`.
 
 In the same run, with other launchers: a root service was refused with `launcher-floor` (`core-pattern`, then `dev-null-owner`), as was an added `CAP_NET_RAW` (`cap-prm`). A user scope under `uncontained: true` started and served a call, and without it the reach test refused it (`reach-no-new-privs`, `reach-host-signal`, `reach-host-environ`).
 
 ### A host that is process 1
 
-A host that is pid 1 of its container is refused with [`host-pid-one`](#host-pid-one), under your own launcher as under a preset. Docker and podman have `--init`. Kubernetes has no such flag: put an init such as tini in the image, or set `shareProcessNamespace: true`, with its cost that the pod's containers see and signal each other's processes (by reading).
+A host that is pid 1 of its container is refused with [`host-pid-one`](#host-pid-one), under your own launcher as under a preset. Docker and podman have `--init`. Kubernetes has no such flag: put an init such as tini in the image, or set `shareProcessNamespace: true`, with its cost that the pod's containers see and signal each other's processes (by reading). With a shared process namespace, containers of the same uid can also read each other's environment and files (by reading).
 
 ### What an escape keeps under an operator's launcher
 

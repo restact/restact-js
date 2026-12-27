@@ -56,7 +56,7 @@ checks, Slices, Test matrix, Consequences).
 Amended by [ADR 0036](0036-admission.md) (2026-12-04), for #248 (its ruling R9): the last line under "Consequences", on
 one caller holding the process pool, is replaced.
 
-Amended 2026-12-26 for slice 6d, an operator's launcher, issue #247 (sections 2, 4, 6, 7 and 8 and the Evidence). Each
+Amended 2026-12-26 for slice 6d, an operator's launcher, issue [#247](https://github.com/restact/restact-js/issues/247) (sections 2, 4, 6, 7 and 8 and the Evidence). Each
 amendment says whether it is Nathan's ruling or this record's design.
 
 ## Context
@@ -150,7 +150,7 @@ A child holds any host descriptor that is not close-on-exec, inside bubblewrap t
 those above 2, leaving out the close-on-exec ones, its own among them, and the child closes them before it reads its
 job. Node cannot list them itself: at start it sets the flag on the low ones.
 
-Amended 2026-12-26 (issue #247; this record's design): the limit shell shows that its test finished. A shell can leave a
+Amended 2026-12-26 (issue [#247](https://github.com/restact/restact-js/issues/247); this record's design): the limit shell shows that its test finished. A shell can leave a
 function early and go on. The shell empties a flag, only the last line of the reach test or of the floor's attempts sets
 it, and outside skip mode a shell that finds it unset refuses with `shell-unfinished` in a command of its own, since bash
 drops the whole `case` around a test that it discards.
@@ -292,8 +292,8 @@ the official Node images' `node` user (uid 1000) owns theirs (ruling, Nathan, 20
 setpriv, which the host runs fresh, with its four capabilities, for every slot start and for the helper: section 7 has
 its check.
 
-Amended 2026-12-26 (issue #247; this record's design): under an operator's argv with `uncontained`, the host judges the
-floor from its own `/proc` after the child's hello and before the child gets a job. Rule 3's reading of `uid_map` is this.
+Amended 2026-12-26 (issue [#247](https://github.com/restact/restact-js/issues/247); this record's design): under an operator's argv with `uncontained`, the host judges the
+floor from its own `/proc` after the child's hello and before the child gets a job. How ruling 16's floor is judged is this record's design.
 Uids are read as the host reads them, and a child with uid 0 where the host has none is refused. A capability that the
 host lacks counts where the child's `uid_map` equals the host's or maps the host's uid 0, and where either map does not
 parse. A lower `NoNewPrivs` is refused. The shell's two attempts refuse where they succeed for the child and fail for
@@ -457,10 +457,11 @@ processes is the first behavioural step, after the helper starts, with its own r
 `memory.oom.group` one the largest `maxProcesses` and `memoryLimitBytes` that fit; the docs give a sizing table from pod
 memory to `maxProcesses` to composition depth.
 
-Amended 2026-12-26 (issue #247). This record's design: step 4 has the host read the child's descriptors and environment,
+Amended 2026-12-26 (issue [#247](https://github.com/restact/restact-js/issues/247)). This record's design: step 4 has the host read the child's descriptors and environment,
 which a host that is not root cannot do for a child under another uid (by reading). Such a launcher, a `setpriv` or a
-systemd service that changes the uid under a non-root host, is refused, although sections 4 and 7 record that both
-started before step 4 existed. Ruled by Nathan, 2026-12-25
+systemd service that changes the uid under a non-root host, is refused, although
+https://github.com/restact/restact-js/issues/247#issuecomment-7248670155 records that both started before step 4
+existed. Ruled by Nathan, 2026-12-25
 (https://github.com/restact/restact-js/issues/247#issuecomment-8057458545): under an operator's own launcher too, a host
 that is pid 1 of its container is refused (`host-pid-one`), and the fix is an init above the host.
 
@@ -695,14 +696,15 @@ inside gone within 1 s of a group `SIGKILL`, or of `end`. With `end`, the spawne
 inside has ended, unless it is killed itself. The deployment docs hold a container recipe (#247 has its flags and
 `end`), and say that it needs `trustedLauncher`.
 
-Amended 2026-12-26 (issue #247). This record's design: under an operator's argv `/usr/bin/env -i` stands between the
+Amended 2026-12-26 (issue [#247](https://github.com/restact/restact-js/issues/247)). This record's design: under an operator's argv `/usr/bin/env -i` stands between the
 argv and the limit shell, in the proof's children and in real ones, so nothing that the wrapper or its image exports
 reaches the shell. The first word of `argv` and of `end` is an absolute path, and an `end` holds `{id}`. A first word that
 names no runnable file is `launcher-absent` at startup. By reading, podman's default log driver would write the child's
 stdout, which is the channel, into the host's journal, so the recipe in `docs/process-executor.md` turns logging off.
 
-Ruled by Nathan, 2026-12-26 (issue #247): `{id}` in the first word of `argv` or of `end` is a `TypeError` in the options.
-It may stand in every later word, and an `end` still holds it in one of them.
+Ruled by Nathan, 2026-12-26
+(https://github.com/restact/restact-js/issues/247#issuecomment-8112172213): `{id}` in the first word of `argv` or of `end` is a
+`TypeError` in the options. It may stand in every later word, and an `end` still holds it in one of them.
 
 ### 8. The end
 
@@ -834,7 +836,7 @@ Amended 2026-12-22 (issue #247), as built in slice 7:
 - The uid preset's helper emits `helper-died`, classified `exited`, `kill-refused` or, at `close()`, `close-refused`,
   with a fix, and `helper-restarted`, classified `restarted`. Both have a null slot and no pid.
 
-Amended 2026-12-26 (issue #247; this record's design), on an operator's `end`:
+Amended 2026-12-26 (issue [#247](https://github.com/restact/restact-js/issues/247); this record's design), on an operator's `end`:
 
 - A child that was never identified has no process to look for, so an attempt for it counts only when it began after the
   launcher's command had exited.

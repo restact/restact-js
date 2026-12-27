@@ -301,7 +301,18 @@ describe("the process executor's guide", () => {
       launcher: Launch;
     };
     assert.equal(recipe.trustedLauncher, true);
+    // No other option beside them: the reader copies the block whole.
+    assert.deepEqual(Object.keys(recipe).sort(), ["launcher", "trustedLauncher"]);
     const got = recipe.launcher;
+    // The values are the reader's, but rootless podman needs these four names.
+    assert.deepEqual(Object.keys(got.env ?? {}).sort(), [
+      "HOME",
+      "PATH",
+      "USER",
+      "XDG_RUNTIME_DIR",
+    ]);
+    // A tag can be moved to another image; a digest cannot.
+    assert.match(got.argv.at(-1) ?? "", /@sha256:[0-9a-f]{64}$/);
     // The three values that are the reader's: two directories and the image.
     const mounted = (inside: string): string => {
       const word = got.argv.find((w) => w.endsWith(":" + inside + ":ro")) ?? "";

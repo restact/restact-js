@@ -2841,13 +2841,19 @@ for (const [what, frame] of [
 }
 
 // A scheduler over real children with no wrapper. fixture: the first child runs it in place of the child entry.
-async function realRig(o: { size: number; fixture?: string }) {
+// spinMs: how long the host's thread is kept busy after each reply it writes.
+async function realRig(o: { size: number; fixture?: string; spinMs?: number }) {
   const host = await hostFacts();
   const { createScheduler } = await import("../src/scheduler.ts");
   const { createProcessFactory } = await import("../src/node/process/executor.ts");
   const { spawnChild } = await import("../src/node/process/spawn.ts");
-  const children: { sp: Spawned & { unsentBytes?(): number }; written: number[]; held: number }[] =
-    [];
+  // late: the executor's reads of a count above 0.
+  const children: {
+    sp: Spawned & { unsentBytes?(): number };
+    written: number[];
+    held: number;
+    late: number;
+  }[] = [];
   const events: PendingEvent[] = [];
   let spawns = 0;
   const factory = createProcessFactory({
@@ -2864,7 +2870,7 @@ async function realRig(o: { size: number; fixture?: string }) {
     spawn: (s: SpawnSpec): Spawned => {
       spawns++;
       const real = spawnChild(s) as Spawned & { unsentBytes?(): number };
-      const c = { sp: real, written: [] as number[], held: 0 };
+      const c = { sp: real, written: [] as number[], held: 0, late: 0 };
       children.push(c);
       return {
         ...real,
@@ -2872,6 +2878,16 @@ async function realRig(o: { size: number; fixture?: string }) {
           c.written.push(b.length);
           real.write(b);
           c.held = Math.max(c.held, real.unsentBytes?.() ?? 0);
+          // The first write is the job.
+          if (o.spinMs !== undefined && c.written.length > 1) {
+            const until = performance.now() + o.spinMs;
+            while (performance.now() < until);
+          }
+        },
+        unsentBytes() {
+          const n = real.unsentBytes();
+          if (n > 0) c.late++;
+          return n;
         },
       };
     },
@@ -2896,14 +2912,14 @@ async function realRig(o: { size: number; fixture?: string }) {
 // Each object carries its number in its first word and has its own pattern, so a reply taken for another is seen, and so
 // is another reply's bytes under the right number. Byte j is (j * 31 + number) % 251: a slice of one long run of j * 31,
 // whose start is number / 31, that is number * 81, modulo 251.
-function objects(size = MIB) {
-  const run = new Uint8Array(size + 251);
+function objects() {
+  const run = new Uint8Array(MIB + 251);
   for (let i = 0; i < run.length; i++) run[i] = (i * 31) % 251;
   const count = { n: 0 };
   const source = (start: number) => () => {
     const number = start + count.n++;
     const s = (number * 81) % 251;
-    const data = run.slice(s, s + size);
+    const data = run.slice(s, s + MIB);
     new DataView(data.buffer).setUint32(0, number, true);
     return ["application/octet-stream", data];
   };
@@ -2912,11 +2928,11 @@ function objects(size = MIB) {
 
 // The guest is slow, so of each object it checks the length, the number, the last byte and one byte in every 4093, from a
 // place that moves with the number.
-const READS = (first: number, reads: number, log: boolean, size = MIB) => `function invoke() {
+const READS = (first: number, reads: number, log: boolean) => `function invoke() {
   for (let i = 0; i < ${reads}; i++) {
     const n = ${first} + i;
     const d = obj.getBytes().data;
-    if (d.length !== ${size}) return "short at " + n;
+    if (d.length !== ${MIB}) return "short at " + n;
     if (new Uint32Array(d.buffer, d.byteOffset, 1)[0] !== n) return "number at " + n;
     if (d[d.length - 1] !== ((d.length - 1) * 31 + n) % 251) return "end at " + n;
     for (let j = 4 + ((n * 13) % 4093); j < d.length; j += 4093)
@@ -3184,13 +3200,20 @@ test("9h.08 an exit in the turn a frame is held does not overtake it", async () 
   assert.deepEqual(seen[1], seen[0]);
 });
 
-for (const [how, code] of [
-  ["abort", "timeout"], // #240: an aborted call is a timeout
-  ["deadline", "timeout"],
-  ["end()", "host-error"],
+// unread: the count once the end has begun. A deaf child's stays above 0, and the end is still all that happens.
+for (const [how, code, unread] of [
+  ["abort", "timeout", 0], // #240: an aborted call is a timeout
+  ["deadline", "timeout", 0],
+  ["end()", "host-error", 0],
+  ["deadline", "timeout", 1],
+  ["end()", "host-error", 1],
 ] as const) {
   test(
-    "9h.09 " + how + " while a frame is held: one end, no breach, no frame delivered",
+    "9h.09 " +
+      how +
+      " while a frame is held" +
+      (unread === 0 ? "" : ", the reply still unread") +
+      ": one end, no breach, no frame delivered",
     async () => {
       const lines: unknown[] = [];
       const clk = fakeClock();
@@ -3207,7 +3230,7 @@ for (const [how, code] of [
         // The first due timer fires before advance's first await, so it lands while the frame is held.
         else if (how === "deadline") void clk.advance(30_000);
         else r.executor().end();
-        r.fake.setUnsent(0);
+        r.fake.setUnsent(unread);
         await turns();
         assert.deepEqual(breachesOf(r.events), []);
         assert.deepEqual(lines, [], "a frame was delivered after the end");
@@ -3250,41 +3273,41 @@ test("9h.10 a count still above 0 at the immediate is one unread-reply, and noth
   }
 });
 
-const SMALL = 230_000;
+// The control for the held frame on real pipes. The host spins after each reply, so libuv reads the child's next call
+// before it has run the write's callback. An honest child is never ended for that, however often it happens.
+const LATE = fileURLToPath(new URL("./fixtures/process/late-write.mjs", import.meta.url));
 
-test("9h.11 control, four calls at once read 400 objects of 230,000 bytes from real children: no breach, the right content", {
+test("9h.11 control, a real child whose next call arrives before the reply is reported written is not ended", {
   skip: LINUX,
-  timeout: 15_000,
-}, async () => {
-  const r = await realRig({ size: 4 });
+  timeout: 150_000,
+}, async (t) => {
+  const r = await realRig({ size: 1, fixture: LATE, spinMs: 4 });
   try {
     let served = 0;
-    const outs = await Promise.all(
-      Array.from({ length: 4 }, (_, k) => {
-        const get = objects(SMALL).source(k * 1000);
-        return r.sched.submit({
-          kind: "run",
-          source: READS(k * 1000, 100, false, SMALL),
-          input: new Uint8Array(),
-          correlationId: "s" + String(k),
-          deadlineMs: 12_000,
-          imports: {
-            object: {
-              getBytes: () => {
-                served++;
-                return get();
-              },
-            },
+    const reply = new Uint8Array(230_000);
+    const out = (await r.sched.submit({
+      kind: "run",
+      source: "unused",
+      input: new Uint8Array(),
+      correlationId: "late",
+      deadlineMs: 120_000,
+      imports: {
+        compose: {
+          invoke: () => {
+            served++;
+            return reply;
           },
-        }) as Promise<Out>;
-      }),
-    );
-    assert.deepEqual(breachesOf(r.events), []);
-    for (const out of outs) {
-      assert.equal(out.ok, true, JSON.stringify([out.error, r.events]));
-      assert.equal(new TextDecoder().decode(out.value), "all");
-    }
-    assert.equal(served, 400, "the store was read through the seam");
+        },
+      },
+    })) as Out;
+    const child = r.children[0] as (typeof r.children)[number];
+    // Not asserted: how often a write is late is the kernel's and libuv's.
+    t.diagnostic("late counts " + String(child.late) + " of " + String(served));
+    assert.deepEqual(breachesOf(r.events), [], "after " + String(served) + " calls");
+    assert.equal(out.ok, true, JSON.stringify([out.error, r.events]));
+    assert.deepEqual([...(out.value ?? [])], [1, 2, 3]);
+    assert.equal(served, 300, "the store was read through the seam");
+    assert.equal(child.written.length, 301, "the spin followed each of the replies");
   } finally {
     await r.stop();
   }

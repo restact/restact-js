@@ -554,9 +554,9 @@ Three choices go beyond the draft:
   owned by the caller, at the path the same call had just removed.
 - A held delete of a stored object that is gone or hidden at the commit is `conflict`, not success. A verb that uses up
   an object, such as one that redeems a ticket, needs exactly one of two racing calls to succeed. The cost is that a
-  clean-up verb can get `409` although the object is already gone. The wording on restact/restact#408 refuses a
-  principal who may no longer read the object; this core lets one that may still delete it succeed, as the `DELETE`
-  decision does. A delete that only dropped buffered sets at a free path removes nothing and is no refusal, even if
+  clean-up verb can get `409` although the object is already gone. A caller who may still
+  delete the object succeeds, whether or not it may read, as the `DELETE` decision has it (Nathan Byrd, 2026-12-26, on
+  restact/restact#408). A delete that only dropped buffered sets at a free path removes nothing and is no refusal, even if
   another writer has created the object since, because the call was never authorized against that object.
 - A verb may not delete on a secrets mount, although a `DELETE` of the same object removes it. A removed secret value
   cannot be restored if the invocation fails later, and a verb cannot call `seal` either. The cost is that a verb that

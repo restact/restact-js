@@ -184,3 +184,30 @@ test("message cap: through a real pool, a 64 KiB unminted message reaches the ca
     await p.close();
   }
 });
+
+test("X4b3.48 begin's maxHanded bounds the pairs a job keeps, and without it none is dropped", async () => {
+  const ns: Record<string, unknown> = await import("../src/dispatch.ts");
+  const d = createDispatch();
+  // Cast, since begin gains its second argument with the budget.
+  const begin = d.begin as (expect: "bytes", maxHanded?: number) => void;
+  d.accept({ t: "ready" }, false);
+  let id = 0;
+  const minted = (maxHanded: number | undefined, messages: string[], claim: string) => {
+    begin("bytes", maxHanded);
+    for (const message of messages) {
+      assert.equal(d.accept(bridgeMsg(++id, "object", "get", ["k"]), true).k, "bridge");
+      d.replied({ k: "refuse", code: "c", message }, "object", "get");
+    }
+    const outcome = { ok: false, error: { code: "c", message: claim, minted: true } };
+    const v = d.accept({ t: "done", outcome, stray: false }, true);
+    assert.ok(v.k === "done" && !v.outcome.ok);
+    return v.outcome.error.minted;
+  };
+  // 2 * (1 + 339) + 320 = 1,000.
+  const full = "a".repeat(339);
+  assert.equal(minted(1_000, [full], full), true, "a pair that fits exactly");
+  assert.equal(minted(1_000, [full, "b"], "b"), false, "a pair past the budget was recorded");
+  assert.equal(minted(1_000, ["b"], "b"), true, "begin did not start the count again");
+  assert.equal(minted(undefined, [full, "b"], "b"), true, "a limit with none given");
+  assert.equal(ns.MAX_HANDED_BYTES, 4_194_304);
+});

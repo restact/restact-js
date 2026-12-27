@@ -184,7 +184,13 @@ The other checks of the preset, such as those of `setpriv` itself, do not differ
 
 ### Choosing uidBase
 
-The range is `maxProcesses` + 1 ids from `uidBase`: one for each slot, and the last for the helper that ends a slot's processes. The pool refuses a range that holds the host's own uid or gid or one of its supplementary groups, an id that `/etc/passwd`, `/etc/group`, `/etc/subuid` or `/etc/subgid` names, an id outside `uid_map` or `gid_map`, or an id a process holds. It does not detect files that an id owns. Choose a range that owns none. Give each pool a range of its own. Do not let two ranges overlap in part, which is not detected either. Of two pools on the same range that see each other's processes, at least one is refused. Containers that share a user namespace each need a range of their own. Default Docker containers do, and so do one user's rootless podman containers, unless each runs with `--userns=auto`. Linux counts `taskLimit` per uid in the user namespace, so equal uids in two such containers share one count, and a child of one can then fail to start with [`task-limit`](#task-limit). No check sees this across pid namespaces. The reason is by reading the kernel source ([ADR 0024](decisions/0024-process-executor.md), section 5).
+The range is `maxProcesses` + 1 ids from `uidBase`: one for each slot, and the last for the helper that ends a slot's processes. The pool refuses a range that holds the host's own uid or gid or one of its supplementary groups, an id that `/etc/passwd`, `/etc/group`, `/etc/subuid` or `/etc/subgid` names, an id outside `uid_map` or `gid_map`, or an id a process holds. It does not detect files that an id owns. Choose a range that owns none.
+
+Give each pool a range of its own. Do not let two ranges overlap in part, which is not detected either. Of two pools on the same range that see each other's processes, at least one is refused.
+
+Containers that share a user namespace each need a range of their own. Default Docker containers do, and so do one user's rootless podman containers, unless each runs with `--userns=auto`.
+
+Linux counts `taskLimit` per uid in the user namespace, so equal uids in two such containers share one count, and a child of one can then fail to start with [`task-limit`](#task-limit). No check sees this across pid namespaces. The reason is by reading the kernel source ([ADR 0024](decisions/0024-process-executor.md), section 5).
 
 | Platform                                                                                | `uidBase`                                             | Source                                                                                     |
 | --------------------------------------------------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------ |

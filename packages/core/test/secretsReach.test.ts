@@ -208,6 +208,11 @@ describe("the value never appears", () => {
     await refuse(413, "over the cap", PUT({ ...good, connectors: ["x".repeat(4096)] }));
     for (const [what, body] of [
       ["malformed JSON", `{"value":"${VALUE}`],
+      ["no JSON at all", VALUE],
+      ["form text", `value=${VALUE}`],
+      ["a value without quotes", `{"value":${VALUE}}`],
+      ["text after the object", `{"value":"x"}${VALUE}`],
+      ["single quotes", `{'value':'${VALUE}'}`],
       ["a JSON string", JSON.stringify(VALUE)],
       ["a repeated name", `{"value":"${VALUE}","value":"${VALUE}"}`],
       ["a value that is not a string", { value: [VALUE] }],

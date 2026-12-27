@@ -392,6 +392,21 @@ describe("members (section 3)", () => {
     assert.equal(r.b.ops.length, ops, "nothing was sent to the backend");
   });
 
+  it("the same value sent twice makes two versions and two tags", async () => {
+    const r = secretRig();
+    const put = async () => {
+      const res = await secret(r, "PUT", "alice", { value: VALUE });
+      const { version } = (await res.json()) as { version: string };
+      return { version, etag: res.headers.get("etag") as string };
+    };
+    const [a, b] = [await put(), await put()];
+    assert.notEqual(a.version, b.version);
+    assert.notEqual(a.etag, b.etag);
+    assert.deepEqual([...r.b.kept.keys()], [`${REF}|${b.version}`]);
+    const stale = await secret(r, "PUT", "alice", { value: VALUE }, NAME, { "if-match": a.etag });
+    await assertProblem(stale, 412, "precondition-failed");
+  });
+
   it("a declared property adds, hides and defaults nothing", async () => {
     const decl = (name: string, more: object) => ({ pattern: "vault/{id}", name, ...more });
     const r = secretRig({

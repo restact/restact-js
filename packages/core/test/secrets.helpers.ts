@@ -167,7 +167,14 @@ export async function assertClean(r: SRig, logs: string[] = []) {
   const stored = await r.inner.scan?.("/", undefined, 1000);
   assert.ok(r.seen.length > 0, "the scan saw at least one response");
   const hay = [...r.seen, ...r.writes, JSON.stringify(stored), ...logs];
-  const needles = [VALUE, LEAK, Buffer.from(VALUE).toString("base64"), encodeURIComponent(VALUE)];
+  // The value's first characters too: a parser's error text quotes about ten characters of the body it refused.
+  const needles = [
+    VALUE,
+    VALUE.slice(0, 8),
+    LEAK,
+    Buffer.from(VALUE).toString("base64"),
+    encodeURIComponent(VALUE),
+  ];
   for (const x of hay) {
     for (const n of needles) assert.ok(!x.includes(n), `found ${n} in: ${x.slice(0, 300)}`);
   }

@@ -367,6 +367,8 @@ describe("6a.O11 each text has its parts in order", () => {
         if (isFitKey(k)) continue; // the Fix names these
         // launcher-floor's check picks the sentence of its Cause and is not itself shown.
         if (code === "launcher-floor" && k === "check") continue;
+        // reach-socket's found does the same; X5a.11 holds its other sentence.
+        if (code === "reach-socket" && k === "found") continue;
         assert.ok(
           (lines[1] as string).includes(shown(v)),
           `Cause names ${k} ${String(v)}: ${lines[1]}`,

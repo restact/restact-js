@@ -4,7 +4,16 @@
 // Run under the safety wrapper: systemd-run --user --scope -q -p TasksMax=512 -p MemoryMax=8G -p MemorySwapMax=0 timeout 300
 import assert from "node:assert/strict";
 import { randomFillSync } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+} from "node:fs";
+import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { createExternalDriver, type ExternalDriver } from "../src/external/driver.ts";
 import {
@@ -385,6 +394,102 @@ describe("X4b6 the executor server on a real pool (B2)", { skip: LINUX }, () => 
       1_000,
     );
   });
+});
+
+const XDG = process.env.XDG_RUNTIME_DIR;
+const UNIX_SKIP =
+  LINUX !== false
+    ? LINUX
+    : XDG === undefined || XDG === ""
+      ? "XDG_RUNTIME_DIR is unset; sockets never go under /tmp"
+      : false;
+const SOCKET_LINE =
+  "The executor server's socket directory was not tested: an escaped verb may connect to the server and submit jobs as a client.";
+
+// B2, a server of its own: only the proof is canned, and at most maxProcesses (2) children run at once.
+test("X5c.08 the Unix form serves a front on real children and reports the untested socket directory", {
+  skip: UNIX_SKIP,
+  timeout: 60_000,
+}, async () => {
+  const rec = newRec();
+  const canned = cannedDeps(rec);
+  const prove = canned.prove as NonNullable<typeof canned.prove>;
+  let proofs = 0;
+  const reach: (readonly string[])[] = [];
+  const dir = mkdtempSync(join(XDG as string, "restact-x5-"));
+  chmodSync(dir, 0o700);
+  const path = join(dir, "x.sock");
+  let server: ExecutorServer | undefined;
+  let binding: ReturnType<typeof frontBinding> | undefined;
+  let d: ExternalDriver | undefined;
+  try {
+    server = await startServerWith(
+      {
+        socketPath: path,
+        pool: { uncontained: true, size: 1, maxProcesses: 2, memoryLimitBytes: MIN_MEMORY },
+      },
+      {
+        ...defaultServerDeps,
+        startPool: (options, internal) => {
+          reach.push(internal.extraReachTargets);
+          return startPool(
+            options,
+            internal,
+            {
+              ...canned,
+              prove: (input) => {
+                proofs++;
+                return prove(input);
+              },
+            },
+            "forwarding",
+          );
+        },
+      },
+    );
+    assert.equal(proofs, 1, "the proof was the canned one");
+    assert.deepEqual(reach, [[realpathSync(dir)]]);
+    const front = frontBinding(path);
+    binding = front;
+    await assert.rejects(
+      createExternalDriver({ binding: front, tenantKey: KEY, onEvent: () => {} }),
+      (e) => (e as { code?: string }).code === "external-uncontained",
+    );
+    d = await createExternalDriver({
+      binding: front,
+      tenantKey: KEY,
+      uncontained: true,
+      onEvent: () => {},
+    });
+    assert.ok(d.containment.notContained.includes(SOCKET_LINE), String(d.containment.notContained));
+
+    const back = await d.invoke(verb("return input"), bytes("abc"), { deadlineMs: 20_000 });
+    assert.deepEqual(value(back), bytes("abc"));
+    const imported = await d.invoke(verb('return String(obj.get("k"))'), bytes(""), {
+      deadlineMs: 20_000,
+      imports: { object: { get: () => ({ tag: "text", val: "front-value" }) } },
+    });
+    assert.ok(text(value(imported)).includes("front-value"), text(value(imported)));
+
+    await d.close();
+    await within("close()", server.close(), 12_000);
+    assert.ok(rec.spawned.length >= 2, "real children ran the calls");
+    await until(
+      "every recorded child to leave /proc",
+      () => rec.spawned.every((s) => !inProc(s.pid)),
+      1_000,
+    );
+    assert.equal(existsSync(path), false, "the socket path is gone");
+  } finally {
+    binding?.destroy();
+    try {
+      await d?.close();
+      if (server) await within("the server to close", server.close(), 12_000);
+    } finally {
+      await reapAll(rec.spawned);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
 });
 
 const childrenOfThisProcess = (): number[] =>

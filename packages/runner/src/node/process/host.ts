@@ -63,8 +63,16 @@ export function readPtraceScope(): string {
   return readFileSync("/proc/sys/kernel/yama/ptrace_scope", "utf8");
 }
 
+// The real paths of Node and the package, the two that a preset puts into a child's view.
+export function hostPaths(): Readonly<{ node: string; root: string }> {
+  return {
+    node: realpathSync(process.execPath),
+    root: realpathSync(fileURLToPath(new URL("../../..", import.meta.url))),
+  };
+}
+
 export function readHostFacts(): HostFacts {
-  const root = realpathSync(fileURLToPath(new URL("../../..", import.meta.url)));
+  const { node, root } = hostPaths();
   const code = import.meta.url.endsWith(".ts") ? "src" : "dist";
   const ext = code === "src" ? ".ts" : ".js";
   const map = readFileSync("/proc/self/uid_map", "utf8").trim().split(/\s+/);
@@ -74,7 +82,7 @@ export function readHostFacts(): HostFacts {
     pidNamespace: readlinkSync("/proc/self/ns/pid"),
     pin,
     integrity: integrityDigest,
-    node: realpathSync(process.execPath),
+    node,
     root,
     entry: join(root, code, "node", "process", "child" + ext),
     code,

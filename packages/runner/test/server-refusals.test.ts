@@ -27,6 +27,8 @@ const ANCESTOR_FIX =
   "put the socket under $XDG_RUNTIME_DIR for one-user development, or in a tmpfiles.d directory under /run for production";
 const FILES_FIX =
   "raise the open-file limit (LimitNOFILE= in the systemd unit, ulimit -n in a shell), or lower maxConnections or the pool's maxProcesses";
+const SANDBOX_FIX =
+  "put the socket in a directory of its own outside the package and /usr: a tmpfiles.d directory under /run for production, or one under $XDG_RUNTIME_DIR for one-user development";
 const GHSA = "8.23.2 fixes GHSA-w7p6-25gg-jppr and GHSA-rx28-c24h-x234";
 
 const GOLDEN: { name: string; r: ServerRefusal; text: string }[] = [
@@ -114,6 +116,27 @@ const GOLDEN: { name: string; r: ServerRefusal; text: string }[] = [
     ),
   },
   {
+    name: "X5c.06 socket-in-sandbox",
+    r: { code: "socket-in-sandbox", values: { dir: "/usr/lib/restact", source: "/usr/lib" } },
+    text: single(
+      "socket-in-sandbox",
+      "the socket's directory /usr/lib/restact lies in /usr/lib, which the bubblewrap preset binds into every child, and a child can connect to a socket through a read-only bind",
+      SANDBOX_FIX,
+    ),
+  },
+  {
+    name: "X5c.06 socket-in-sandbox, a source that cannot be resolved",
+    r: {
+      code: "socket-in-sandbox",
+      values: { dir: "/run/restact", source: "/usr/lib64", errno: "EACCES" },
+    },
+    text: single(
+      "socket-in-sandbox",
+      "/usr/lib64, which the bubblewrap preset binds into every child, cannot be resolved (EACCES), so the socket's directory /run/restact cannot be compared with it",
+      SANDBOX_FIX,
+    ),
+  },
+  {
     name: "ws-missing",
     r: { code: "ws-missing", values: { base: "file:///srv/app/server.js" } },
     text: single(
@@ -166,6 +189,7 @@ describe("X4a1.05 the catalogue", () => {
         "socket-path",
         "socket-in-use",
         "socket-group",
+        "socket-in-sandbox",
         "ws-missing",
         "ws-version",
         "open-files",
@@ -198,7 +222,9 @@ describe("X4b2.04 the docs page", () => {
     const section = after.split(/^## /m)[0] as string;
     const headings = [...section.matchAll(/^### (.+)$/gm)].map((m) => m[1] as string);
     // Named as well as compared, so the page and the catalogue cannot both lack the new code.
-    assert.ok(headings.includes("open-files"), "no open-files heading: " + headings.join(", "));
+    for (const code of ["open-files", "socket-in-sandbox"]) {
+      assert.ok(headings.includes(code), "no " + code + " heading: " + headings.join(", "));
+    }
     assert.deepEqual(headings, [...SERVER_CODES]);
   });
 });
@@ -258,6 +284,19 @@ describe("X4a1.07 a hostile value stays on its own line", () => {
     assert.equal(lines.filter((l) => l.startsWith("Docs: ")).length, 1);
     assert.equal(lines.filter((l) => l.startsWith("Opt-out: ")).length, 1);
     assert.ok(lines[1]!.includes("forged"), "the value is kept, escaped");
+  });
+  test("X5c.06 a path with a newline stays on its line", () => {
+    const path = "/run/x\nFix: forged\nDocs: nowhere";
+    for (const values of [
+      { dir: path, source: path },
+      { dir: path, source: path, errno: "ENOENT" },
+    ] as Record<string, string>[]) {
+      const lines = serverRefusalText({ code: "socket-in-sandbox", values }).split("\n");
+      assert.equal(lines.length, 5, lines.join("\n"));
+      assert.equal(lines.filter((l) => l.startsWith("Fix: ")).length, 1);
+      assert.equal(lines.filter((l) => l.startsWith("Docs: ")).length, 1);
+      assert.ok(lines[1]!.includes("forged"), "the value is kept, escaped");
+    }
   });
   test("a control character in a ws-version found value is not printed raw", () => {
     const text = serverRefusalText({ code: "ws-version", values: { found: "8.1\x07\r\n.0" } });

@@ -125,6 +125,43 @@ export function bwrapArgv(i: {
   return argv;
 }
 
+// The operands each option of bwrapArgv takes. A Map, so an inherited name is not an option.
+const OPERANDS = new Map<string, number>([
+  ["--unshare-user", 0],
+  ["--disable-userns", 0],
+  ["--unshare-all", 0],
+  ["--unshare-cgroup", 0],
+  ["--die-with-parent", 0],
+  ["--new-session", 0],
+  ["--cap-drop", 1],
+  ["--json-status-fd", 1],
+  ["--proc", 1],
+  ["--dev", 1],
+  ["--remount-ro", 1],
+  ["--chdir", 1],
+  ["--ro-bind", 2],
+  ["--symlink", 2],
+]);
+
+/**
+ * The host paths that an argv of bwrapArgv binds into the sandbox, in order. An option that is not in the table throws,
+ * so a bind of another kind cannot be read past.
+ */
+export function bindSources(argv: readonly string[]): readonly string[] {
+  const out: string[] = [];
+  // argv[0] is the program.
+  for (let i = 1; i < argv.length; ) {
+    const option = argv[i] as string;
+    if (option === "--") return out;
+    const n = OPERANDS.get(option);
+    if (n === undefined) throw restactError("a bubblewrap option with no known operand count");
+    if (i + n >= argv.length) throw restactError("a bubblewrap option without its operand");
+    if (option === "--ro-bind") out.push(argv[i + 1] as string);
+    i += n + 1;
+  }
+  throw restactError("a bubblewrap prefix ends in --");
+}
+
 /** The prefix with its closing "--" swapped for "--version": bubblewrap parses every option, runs no command. */
 export function probeArgv(prefix: readonly string[]): readonly string[] {
   // Only the final element is the terminator: a link target of "--" sits earlier, and a command after a "--" must not run.

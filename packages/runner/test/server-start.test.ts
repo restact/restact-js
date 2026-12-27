@@ -1131,3 +1131,105 @@ describe("X4b5 the server's start over the connections (live)", { skip: SKIP }, 
     assert.equal(s.connections, counts, "one object, read live");
   });
 });
+
+// The fixture's own directories stand for what bubblewrap binds, so no test puts a file under /usr or the package.
+describe("X5c.07 a socket directory that bubblewrap binds (ADR 0042 X5)", { skip: SKIP }, () => {
+  const bound = (...dirs: string[]) => {
+    let calls = 0;
+    const sandboxSources = () => {
+      calls++;
+      return dirs.map((d) => ({ path: d, real: realpathSync(d) }));
+    };
+    return { sandboxSources, calls: () => calls };
+  };
+  const listenSpy = () => {
+    let calls = 0;
+    const listen: ServerDeps["listen"] = (at, cap, onUpgrade) => {
+      calls++;
+      return defaultServerDeps.listen(at, cap, onUpgrade);
+    };
+    return { listen, calls: () => calls };
+  };
+  // The rejection's codes and values, after checking that nothing started or listened.
+  const refused = async (
+    f: ReturnType<typeof fixture>,
+    path: string,
+    sources: ReturnType<typeof bound>,
+  ) => {
+    const spy = listenSpy();
+    const rs = await refusalsOf(
+      f.start({ socketPath: path }, { sandboxSources: sources.sandboxSources, listen: spy.listen }),
+    );
+    assert.equal(f.pool.starts.length, 0, "the pool started");
+    assert.equal(spy.calls(), 0, "listen was called");
+    return rs;
+  };
+  const inSandbox = (dir: string) => [{ code: "socket-in-sandbox", values: { dir, source: dir } }];
+  const codes = (rs: readonly ServerRefusal[]) => rs.map((r) => r.code);
+
+  test("X5c.07 a socket in a bound directory is refused and no file appears", async (t) => {
+    const f = fixture(t);
+    const dir = sub(join(f.base, "s"), 0o700);
+    const sources = bound(dir);
+    const path = join(dir, "x.sock");
+    const rs = await refused(f, path, sources);
+    assert.deepEqual(rs, inSandbox(realpathSync(dir)));
+    assert.ok(sources.calls() > 0, "the sources were not read");
+    assert.equal(existsSync(path), false, "no socket file");
+  });
+
+  test("X5c.07 the directory is compared as resolved through a link on the way", async (t) => {
+    const f = fixture(t);
+    const up = sub(join(f.base, "up"), 0o700);
+    const dir = sub(join(up, "s"), 0o700);
+    const link = join(f.base, "l");
+    symlinkSync(up, link);
+    const path = join(link, "s", "x.sock");
+    assert.deepEqual(await refused(f, path, bound(dir)), inSandbox(realpathSync(dir)));
+    assert.equal(existsSync(path), false, "no socket file");
+    // A link that is the socket's directory itself is its own fault as well.
+    const last = join(f.base, "last");
+    symlinkSync(dir, last);
+    assert.deepEqual(codes(await refused(f, join(last, "x.sock"), bound(dir))), [
+      "socket-dir",
+      "socket-in-sandbox",
+    ]);
+  });
+
+  test("X5c.07 a stale socket in a bound directory is not removed", async (t) => {
+    const f = fixture(t);
+    const dir = sub(join(f.base, "s"), 0o700);
+    const path = join(dir, "x.sock");
+    await leaveStaleSocket(f.children, path);
+    assert.deepEqual(codes(await refused(f, path, bound(dir))), ["socket-in-sandbox"]);
+    assert.ok(lstatSync(path).isSocket(), "the stale socket is still there");
+  });
+
+  test("X5c.07 it is listed with the directory's own faults, when the walk reaches it", async (t) => {
+    const f = fixture(t);
+    const open = sub(join(f.base, "w"), 0o777);
+    assert.deepEqual(codes(await refused(f, join(open, "x.sock"), bound(open))), [
+      "socket-dir",
+      "socket-in-sandbox",
+    ]);
+    // The missing directory lies below the source, but there is no directory to compare.
+    const absent = join(f.base, "nope", "x.sock");
+    assert.deepEqual(codes(await refused(f, absent, bound(f.base))), ["socket-dir"]);
+  });
+
+  test("X5c.07 a socket outside every source starts, and loopback reads no source", async (t) => {
+    const f = fixture(t);
+    const other = sub(join(f.base, "other"), 0o700);
+    const dir = sub(join(f.base, "s"), 0o700);
+    const outside = bound(other);
+    await f.start({ socketPath: join(dir, "x.sock") }, { sandboxSources: outside.sandboxSources });
+    assert.equal(outside.calls(), 1);
+    const loop = bound(f.base);
+    await f.start(
+      { loopback: { host: "127.0.0.1", port: 0 }, trustedLocalUsers: true },
+      { sandboxSources: loop.sandboxSources },
+    );
+    assert.equal(loop.calls(), 0, "the loopback form has no directory");
+    assert.equal(f.pool.starts.length, 2);
+  });
+});

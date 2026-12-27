@@ -29,6 +29,7 @@ type Opts = {
   objectBinding?: "implicit" | "strict";
   runsAsOwner?: unknown; // ADR 0038
   configured?: boolean;
+  dataProperties?: unknown;
   objects?: NonNullable<Parameters<typeof rig>[0]>["objects"];
 };
 
@@ -51,6 +52,7 @@ export function whRig(o: Opts = {}) {
     ...(o.objectBinding ? { objectBinding: o.objectBinding } : {}),
     ...(o.runsAsOwner === undefined ? {} : { runsAsOwner: o.runsAsOwner }),
     ...(o.configured === undefined ? {} : { configured: o.configured }),
+    ...(o.dataProperties ? { dataProperties: o.dataProperties } : {}),
     ...(o.objects ? { objects: o.objects } : {}),
   });
   return Object.assign(r, { b, flags, runner });

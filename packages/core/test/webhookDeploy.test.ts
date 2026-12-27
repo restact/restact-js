@@ -199,6 +199,35 @@ describe("item 4: the secret refusals, each 403 with its code and nothing deploy
     });
   }
 
+  // Only the list stored on the secret binds it: not a declared default, nor a value on an object or a secret above it or
+  // on an object of its own name.
+  it("a declared default or an inherited verifiers or connectors binds and shows nothing", async () => {
+    const bound = listing({ route: ROUTE, owner: "alice" });
+    const decl = (name: string, value: unknown) => ({
+      pattern: "vault/{id}",
+      name,
+      inherit: true,
+      default: value,
+    });
+    const r = whRig({ dataProperties: [decl("verifiers", bound), decl("connectors", ["c"])] });
+    for (const at of ["/vault", REF]) {
+      const body = { verifiers: bound, connectors: ["c"] };
+      assert.equal((await r.call("PUT", at, { as: "alice", body })).status, 201, at);
+    }
+    // The control: the declaration is in effect on the object of the same name.
+    const free = await r.call("PUT", "/vault/other", { as: "alice", body: { n: 1 } });
+    assert.equal(free.status, 201);
+    const other = await (await r.call("GET", "/vault/other", { as: "alice" })).json();
+    assert.deepEqual((other as { verifiers?: unknown }).verifiers, bound);
+    await putKey(r, KEY, { path: "/vault", verifiers: bound });
+    await putKey(r, KEY);
+    const shown = await r.call("GET", `/secrets${REF}`, { as: "alice", root: true });
+    const { version: _, ...lists } = (await shown.json()) as Record<string, unknown>;
+    assert.deepEqual(lists, { connectors: [], verifiers: [] });
+    await refused(r, await dep(r), 403, "secret-not-bound");
+    assert.ok(!r.b.ops.some((o) => o.op === "resolve"));
+  });
+
   it("a reference that lists the route among others is bound", async () => {
     const r = whRig();
     await putRef(r, {

@@ -67,6 +67,7 @@ const CATALOGUE: readonly string[] = [
   "reach-path-writable",
   "reach-owned-mount",
   "reach-secret-readable",
+  "reach-socket",
   "launcher-floor",
   "shell-unfinished",
   "shell-ulimit",
@@ -242,6 +243,7 @@ const FIX: Record<string, string[]> = {
   "reach-limit-shell": ["dash", "bash", "apk add dash-binsh"],
   "reach-owned-mount": ["read-only"],
   "reach-secret-readable": ["bubblewrap", "/run"],
+  "reach-socket": ["2750", "`uidBase`", "launcher", "`/usr`"],
   "shell-ulimit": [
     "ulimit",
     "-s",
@@ -336,8 +338,8 @@ test("6a.O09 REFUSAL_CODES is frozen, unique, kebab-case and the catalogue in it
   assert.equal(new Set(REFUSAL_CODES).size, REFUSAL_CODES.length);
   for (const c of REFUSAL_CODES) assert.match(c, /^[a-z]+(-[a-z]+)*$/);
   assert.deepEqual([...REFUSAL_CODES], CATALOGUE);
-  assert.equal(CATALOGUE.length, 76);
-  assert.equal(REFUSAL_CODES.filter((c) => c.startsWith("reach-")).length, 24);
+  assert.equal(CATALOGUE.length, 77);
+  assert.equal(REFUSAL_CODES.filter((c) => c.startsWith("reach-")).length, 25);
   assert.equal(DOCS_PAGE, "docs/process-executor.md");
 });
 
@@ -365,6 +367,8 @@ describe("6a.O11 each text has its parts in order", () => {
         if (isFitKey(k)) continue; // the Fix names these
         // launcher-floor's check picks the sentence of its Cause and is not itself shown.
         if (code === "launcher-floor" && k === "check") continue;
+        // reach-socket's found does the same; X5a.11 holds its other sentence.
+        if (code === "reach-socket" && k === "found") continue;
         assert.ok(
           (lines[1] as string).includes(shown(v)),
           `Cause names ${k} ${String(v)}: ${lines[1]}`,
@@ -466,9 +470,9 @@ describe("6a.O13 the opt-outs", () => {
       .split("\n")
       .filter((l) => l.startsWith("Opt-out: "));
   test("the codes that offer uncontained are the reach codes but reach-dev-null-write, path-chars, cgroup-pids, task-limit and the nine of 6b", () => {
-    // 24 reach codes less reach-dev-null-write, plus path-chars, cgroup-pids, task-limit, the nine of 6b, the nine of 6c,
-    // the two of 6c task 8, preset-check-failed, bwrap-setuid, the two of 6d and launcher-absent: 51.
-    assert.equal(OFFERS_UNCONTAINED.length, 51);
+    // 25 reach codes less reach-dev-null-write, plus path-chars, cgroup-pids, task-limit, the nine of 6b, the nine of 6c,
+    // the two of 6c task 8, preset-check-failed, bwrap-setuid, the two of 6d and launcher-absent: 52.
+    assert.equal(OFFERS_UNCONTAINED.length, 52);
     assert.ok(!OFFERS_UNCONTAINED.includes("reach-dev-null-write"));
   });
   test("reach-dev-null-write has the none line, and its text does not mention uncontained", () => {
@@ -493,7 +497,7 @@ describe("6a.O13 the opt-outs", () => {
   });
   test("every other code has the none line and no uncontained", () => {
     const rest = CATALOGUE.filter((c) => !OFFERS_UNCONTAINED.includes(c));
-    assert.equal(rest.length, 25); // 76 codes less the 51 that offer uncontained
+    assert.equal(rest.length, 25); // 77 codes less the 52 that offer uncontained
     for (const code of rest) {
       assert.deepEqual(optOuts(code), ["Opt-out: none clears this."], code);
       assert.ok(!textOf(code).includes("uncontained"), code);
@@ -611,6 +615,8 @@ describe("6a.O17 the Fix texts that need an exact wording", () => {
       "Fix: let no slot and no other process run as the helper's uid, the last id of the `uidBase` range, and give the slots no capability; or use the bubblewrap preset.",
     "reach-secret-readable":
       "Fix: make that secret unreadable to the child (mode 0400, owned by the host's uid; `defaultMode: 0400` in Kubernetes), or use the bubblewrap preset, which binds no /run; moved elsewhere it stays readable, only unchecked.",
+    "reach-socket":
+      "Fix: keep the socket in a directory of its own that only the server's user and workerd's group can search (mode 2750, no access control list, a group outside the `uidBase` range); an operator's launcher must mount neither it nor a directory above it, and under bubblewrap its path must be none of the sandbox's own directories (`/usr`, `/opt/restact` and those above them).",
     "shell-limits":
       "Fix: use a /bin/sh whose ulimit sets -d in KiB, -t in seconds, -c, -s in KiB, -f, and -u or -p as dash, bash and busybox ash do.",
     "proof-limits":
@@ -1457,10 +1463,10 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
       assert.equal(REFUSAL_CODES[at - 1], after);
     });
   }
-  test("the code count moves from 60 to 76 (69 with 6c's nine, 71 with task 8's two, 72 with preset-check-failed, 73 with bwrap-setuid, 75 with 6d's two, 76 with launcher-absent) and the codes are those and no other new one", () => {
+  test("the code count moves from 60 to 77 (69 with 6c's nine, 71 with task 8's two, 72 with preset-check-failed, 73 with bwrap-setuid, 75 with 6d's two, 76 with launcher-absent, 77 with reach-socket) and the codes are those and no other new one", () => {
     assert.deepEqual(PLACE.map(([c]) => c).sort(), [...UID_LAUNCHER].sort());
     assert.equal(UID_LAUNCHER.length, 9);
-    assert.equal(REFUSAL_CODES.length, 76);
+    assert.equal(REFUSAL_CODES.length, 77);
     assert.equal(
       REFUSAL_CODES.length -
         UID_LAUNCHER.length -
@@ -1469,10 +1475,10 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
         SETUID_CODES.length -
         FLOOR_CODES.length -
         OPERATOR_CODES.length,
-      60,
+      61,
     );
-    // Reach codes stay 24: none of the nine is one.
-    assert.equal(REFUSAL_CODES.filter((c) => c.startsWith("reach-")).length, 24);
+    // None of the nine is a reach code; the 25th is reach-socket.
+    assert.equal(REFUSAL_CODES.filter((c) => c.startsWith("reach-")).length, 25);
   });
   // The executor's check runs after the hello like uid-state, and the catalogue runs in start order.
   test("preset-check-failed follows uid-state, the last check made after the hello", () => {
@@ -1550,7 +1556,7 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
         SETUID_CODES.length -
         FLOOR_CODES.length -
         OPERATOR_CODES.length,
-      35,
+      36,
     );
     assert.equal(CATALOGUE.length - OFFERS_UNCONTAINED.length, 25);
   });
@@ -1933,6 +1939,22 @@ describe("6d.E golden: a failed end of an operator's launcher and a child's unre
         ...(v.raw === undefined ? {} : { raw: v.raw }),
       } as unknown as Refusal);
       assert.equal(text, v.text);
+    });
+  }
+});
+
+// The second cause is the one for any word but searchable: a word the shell does not write never reads as the first.
+describe("X5a.11 reach-socket with a test that gave no answer", () => {
+  const cause = (found: string): string | undefined =>
+    refusalText(refusalOf("reach-socket", { values: { found, path: "/run/restact" } })).split(
+      "\n",
+    )[1];
+  for (const found of ["unanswered", "something-else", ""]) {
+    test(`found "${found}" gives the second cause, whole`, () => {
+      assert.equal(
+        cause(found),
+        "Cause: the child's test of \"/run/restact\", the directory of the executor server's socket, gave no answer: the same test of / failed too, so nothing shows that the socket is out of reach.",
+      );
     });
   }
 });

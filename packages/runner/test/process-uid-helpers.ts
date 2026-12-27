@@ -5,7 +5,16 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statfsSync,
+  statSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import type { HostFacts } from "../src/node/process/host.ts";
 import { type Launcher, launcherFor, type UidPreset } from "../src/node/process/launchers.ts";
 import type { SpawnSpec } from "../src/node/process/spawn.ts";
@@ -347,4 +356,47 @@ export async function found(c: Live, hello: number, entries: Awaited<ReturnType<
   assert.equal(node.k, "one", "the canary is found once: " + show(node));
   if (node.k !== "one") throw new Error("unreachable");
   return node;
+}
+
+// TMPDIR made searchable by a slot (0711: search, no list) while body runs, then restored. It changes the mode only of a
+// directory it knows is scratch: section 5's containers mount a tmpfs there, and CI's job makes the directory with
+// install -d (0700) on a tmpfs, as root or as the host that is not root. Call it inside inRange, after needUid().
+export async function searchableTmp(
+  id: string,
+  body: (tmp: string) => Promise<void>,
+): Promise<void> {
+  const tmp = realpathSync(tmpdir());
+  const row = readFileSync("/proc/self/mountinfo", "utf8")
+    .split("\n")
+    .map((l) => l.split(" "))
+    .find((f) => f[4] === tmp);
+  const fstype = row?.[row.indexOf("-") + 1];
+  const st = statSync(tmp);
+  const mode = st.mode & 0o7777;
+  const TMPFS_MAGIC = 0x01021994;
+  const installed =
+    (st.uid === 0 || st.uid === process.geteuid?.()) &&
+    mode === 0o700 &&
+    statfsSync(tmp).type === TMPFS_MAGIC;
+  assert.ok(
+    fstype === "tmpfs" || installed,
+    id +
+      " needs TMPDIR to be the root of a tmpfs mount or a 0700 directory on a tmpfs owned by root or by the host's uid; " +
+      tmp +
+      " is neither (mount " +
+      show(row) +
+      ", owner " +
+      String(st.uid) +
+      ", mode " +
+      mode.toString(8) +
+      ", statfs type " +
+      String(statfsSync(tmp).type) +
+      "): it will not change the mode of another directory",
+  );
+  try {
+    chmodSync(tmp, 0o711);
+    await body(tmp);
+  } finally {
+    chmodSync(tmp, mode);
+  }
 }

@@ -6,6 +6,7 @@ import { describe, test } from "node:test";
 import {
   BWRAP,
   type BwrapStatus,
+  bindSources,
   bwrapArgv,
   classifyPresetStart,
   type HostUserns,
@@ -765,4 +766,64 @@ describe("6b.A07 judgeInit", () => {
   test("an init with no start time is refused naming start-time", () => {
     refusedAs(judge([outer(), init({ startTime: undefined }), node()]), "start-time");
   });
+});
+
+// ---- X5c: what the argv binds (ADR 0042 X5) ----------------------------------------------------------------------
+
+const argvOf = (layout: SystemLayout) => bwrapArgv({ node: NODE, root: ROOT, layout });
+const LIB64_ABSENT: SystemLayout = HERE.map((e) =>
+  e.path === "/usr/lib64" ? { path: e.path, kind: "absent" as const } : e,
+);
+const BOUND: readonly (readonly [string, SystemLayout, readonly string[]])[] = [
+  ["all of /usr as directories", DEBIAN, ["/usr/bin", "/usr/lib", "/usr/lib64", NODE, ROOT]],
+  ["/usr/lib64 a link", HERE, ["/usr/bin", "/usr/lib", NODE, ROOT]],
+  ["/usr/lib64 absent", LIB64_ABSENT, ["/usr/bin", "/usr/lib", NODE, ROOT]],
+];
+
+describe("X5c bindSources", () => {
+  for (const [name, layout, sources] of BOUND) {
+    test("X5c.01 the bound directories in order, then Node, then the root: " + name, () => {
+      assert.deepEqual(bindSources(argvOf(layout)), sources);
+    });
+    // A bind of another kind must break this count, so the parser cannot miss it unseen.
+    test("X5c.02 every bind option of the argv gives a source: " + name, () => {
+      const argv = argvOf(layout);
+      const binds = argv.filter((w) => w.startsWith("--") && w.includes("bind"));
+      assert.equal(binds.length, bindSources(argv).length);
+    });
+  }
+
+  test("X5c.03 a link target spelled like an option or the terminator is an operand", () => {
+    const layout = HERE.map((e) =>
+      e.path === "/usr/lib64"
+        ? { path: e.path, kind: { link: "--ro-bind" } }
+        : e.path === "/bin"
+          ? { path: e.path, kind: { link: "--" } }
+          : e,
+    );
+    const argv = argvOf(layout);
+    assert.ok(argv.includes("--") && argv.indexOf("--") < argv.length - 1, "the layout took");
+    assert.deepEqual(bindSources(argv), ["/usr/bin", "/usr/lib", NODE, ROOT]);
+  });
+
+  test("X5c.03 words after the closing -- are not read", () => {
+    const argv = [...argvOf(HERE), "--bind", "/a", "/b", "--ro-bind", "/c", "/c", "--nonsense"];
+    assert.deepEqual(bindSources(argv), ["/usr/bin", "/usr/lib", NODE, ROOT]);
+  });
+
+  const whole = argvOf(HERE);
+  for (const [name, argv] of [
+    ["an option that is not in the table", [...whole.slice(0, -1), "--bind", "/a", "/b", "--"]],
+    ["a last option without its operand", [BWRAP, "--ro-bind", "/a"]],
+    ["a last option with no operand at all", [BWRAP, "--proc"]],
+    ["no closing --", whole.slice(0, -1)],
+  ] as const) {
+    test("X5c.03 throws on " + name, () => {
+      // The parser's own refusal, not a TypeError from reading past the argv.
+      assert.throws(
+        () => bindSources(argv),
+        (e: unknown) => e instanceof Error && e.message.startsWith("restact:"),
+      );
+    });
+  }
 });

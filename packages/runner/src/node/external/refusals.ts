@@ -14,6 +14,7 @@ export const SERVER_CODES = [
   "socket-path",
   "socket-in-use",
   "socket-group",
+  "socket-in-sandbox",
   "ws-missing",
   "ws-version",
   "open-files",
@@ -84,6 +85,22 @@ const ENTRIES: Record<ServerCode, Entry> = {
     cause: (v) =>
       "the socket's group " + val(v, "gid") + " is not its directory's group " + val(v, "dirGid"),
     fix: "set the directory's setgid bit, as mode 2750 does",
+  },
+  "socket-in-sandbox": {
+    cause: (v) =>
+      Object.hasOwn(v, "errno")
+        ? val(v, "source") +
+          ", which the bubblewrap preset binds into every child, cannot be resolved (" +
+          val(v, "errno") +
+          "), so the socket's directory " +
+          val(v, "dir") +
+          " cannot be compared with it"
+        : "the socket's directory " +
+          val(v, "dir") +
+          " lies in " +
+          val(v, "source") +
+          ", which the bubblewrap preset binds into every child, and a child can connect to a socket through a read-only bind",
+    fix: "put the socket in a directory of its own outside the package and /usr: a tmpfiles.d directory under /run for production, or one under $XDG_RUNTIME_DIR for one-user development",
   },
   "ws-missing": {
     cause: (v) => "the ws package cannot be imported from " + val(v, "base"),

@@ -1,10 +1,21 @@
 // ADR 0042 slice X4b: the executor server on a real process pool, over loopback, with the shipped external front.
 // X4b6.01 to X4b6.06 are B2: real children through the real limit shell, only the containment proof canned, at most
-// maxProcesses (3) at once. X4b6.L01 is B3 and runs only where its two variables are set.
+// maxProcesses (3) at once. X4b6.L01 and X4b6.L02 are B3 and run only where their two variables are set, one pool at a time,
+// each closed in a finally.
 // Run under the safety wrapper: systemd-run --user --scope -q -p TasksMax=512 -p MemoryMax=8G -p MemorySwapMax=0 timeout 300
 import assert from "node:assert/strict";
 import { randomFillSync } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+} from "node:fs";
+import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { createExternalDriver, type ExternalDriver } from "../src/external/driver.ts";
 import {
@@ -387,6 +398,102 @@ describe("X4b6 the executor server on a real pool (B2)", { skip: LINUX }, () => 
   });
 });
 
+const XDG = process.env.XDG_RUNTIME_DIR;
+const UNIX_SKIP =
+  LINUX !== false
+    ? LINUX
+    : XDG === undefined || XDG === ""
+      ? "XDG_RUNTIME_DIR is unset; sockets never go under /tmp"
+      : false;
+const SOCKET_LINE =
+  "The executor server's socket directory was not tested: an escaped verb may connect to the server and submit jobs as a client.";
+
+// B2, a server of its own: only the proof is canned, and at most maxProcesses (2) children run at once.
+test("X5c.08 the Unix form serves a front on real children and reports the untested socket directory", {
+  skip: UNIX_SKIP,
+  timeout: 60_000,
+}, async () => {
+  const rec = newRec();
+  const canned = cannedDeps(rec);
+  const prove = canned.prove as NonNullable<typeof canned.prove>;
+  let proofs = 0;
+  const reach: (readonly string[])[] = [];
+  const dir = mkdtempSync(join(XDG as string, "restact-x5-"));
+  chmodSync(dir, 0o700);
+  const path = join(dir, "x.sock");
+  let server: ExecutorServer | undefined;
+  let binding: ReturnType<typeof frontBinding> | undefined;
+  let d: ExternalDriver | undefined;
+  try {
+    server = await startServerWith(
+      {
+        socketPath: path,
+        pool: { uncontained: true, size: 1, maxProcesses: 2, memoryLimitBytes: MIN_MEMORY },
+      },
+      {
+        ...defaultServerDeps,
+        startPool: (options, internal) => {
+          reach.push(internal.extraReachTargets);
+          return startPool(
+            options,
+            internal,
+            {
+              ...canned,
+              prove: (input) => {
+                proofs++;
+                return prove(input);
+              },
+            },
+            "forwarding",
+          );
+        },
+      },
+    );
+    assert.equal(proofs, 1, "the proof was the canned one");
+    assert.deepEqual(reach, [[realpathSync(dir)]]);
+    const front = frontBinding(path);
+    binding = front;
+    await assert.rejects(
+      createExternalDriver({ binding: front, tenantKey: KEY, onEvent: () => {} }),
+      (e) => (e as { code?: string }).code === "external-uncontained",
+    );
+    d = await createExternalDriver({
+      binding: front,
+      tenantKey: KEY,
+      uncontained: true,
+      onEvent: () => {},
+    });
+    assert.ok(d.containment.notContained.includes(SOCKET_LINE), String(d.containment.notContained));
+
+    const back = await d.invoke(verb("return input"), bytes("abc"), { deadlineMs: 20_000 });
+    assert.deepEqual(value(back), bytes("abc"));
+    const imported = await d.invoke(verb('return String(obj.get("k"))'), bytes(""), {
+      deadlineMs: 20_000,
+      imports: { object: { get: () => ({ tag: "text", val: "front-value" }) } },
+    });
+    assert.ok(text(value(imported)).includes("front-value"), text(value(imported)));
+
+    await d.close();
+    await within("close()", server.close(), 12_000);
+    assert.ok(rec.spawned.length >= 2, "real children ran the calls");
+    await until(
+      "every recorded child to leave /proc",
+      () => rec.spawned.every((s) => !inProc(s.pid)),
+      1_000,
+    );
+    assert.equal(existsSync(path), false, "the socket path is gone");
+  } finally {
+    binding?.destroy();
+    try {
+      await d?.close();
+      if (server) await within("the server to close", server.close(), 12_000);
+    } finally {
+      await reapAll(rec.spawned);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
 const childrenOfThisProcess = (): number[] =>
   readdirSync("/proc")
     .filter((n) => /^[1-9][0-9]*$/.test(n))
@@ -400,6 +507,36 @@ const childrenOfThisProcess = (): number[] =>
       }
     })
     .map(Number);
+
+// A JS call, an import from the front, a component, and a loop that ends at its deadline.
+async function liveServerCalls(d: ExternalDriver): Promise<void> {
+  const js = await d.invoke(verb("return input"), bytes("x"), { deadlineMs: 20_000 });
+  assert.deepEqual(value(js), bytes("x"));
+  const imported = await d.invoke(verb('return String(obj.get("k"))'), bytes(""), {
+    deadlineMs: 20_000,
+    imports: { object: { get: () => ({ tag: "text", val: "front-value" }) } },
+  });
+  assert.ok(text(value(imported)).includes("front-value"));
+  const compiled = plain(await d.wasmVerbs.compile(fixture("identity"), { recompile: false })) as {
+    ok: boolean;
+    value: { artifact: Uint8Array; artifactSha256: string };
+  };
+  assert.equal(compiled.ok, true, JSON.stringify(compiled));
+  const run = await d.wasmVerbs.invoke(compiled.value.artifact, bytes("y"), {
+    expectedSha256: compiled.value.artifactSha256,
+    fuel: 1_000_000,
+    memoryBytes: 16 * MIB,
+    deadlineMs: 20_000,
+    imports: { identity: { subject: () => "bob" } },
+  });
+  assert.equal(text(value(run)), "bob");
+
+  const from = performance.now();
+  const looped = await within("the loop", d.invoke(LOOP, bytes(""), { deadlineMs: 2_000 }), 3_000);
+  assert.equal(codeOf(looped), "timeout");
+  const took = performance.now() - from;
+  assert.ok(took < 3_000, `timeout within 3,000 ms: ${took}`);
+}
 
 test("X4b6.L01 the server with its default dependencies on a bubblewrap pool", {
   skip: BWRAP_LIVE,
@@ -416,39 +553,78 @@ test("X4b6.L01 the server with its default dependencies on a bubblewrap pool", {
     assert.equal(d.containment.preset, "bubblewrap");
     assert.equal(d.containment.reach, "test");
 
-    const js = await d.invoke(verb("return input"), bytes("x"), { deadlineMs: 20_000 });
-    assert.deepEqual(value(js), bytes("x"));
-    const imported = await d.invoke(verb('return String(obj.get("k"))'), bytes(""), {
-      deadlineMs: 20_000,
-      imports: { object: { get: () => ({ tag: "text", val: "front-value" }) } },
-    });
-    assert.ok(text(value(imported)).includes("front-value"));
-    const compiled = plain(
-      await d.wasmVerbs.compile(fixture("identity"), { recompile: false }),
-    ) as { ok: boolean; value: { artifact: Uint8Array; artifactSha256: string } };
-    assert.equal(compiled.ok, true, JSON.stringify(compiled));
-    const run = await d.wasmVerbs.invoke(compiled.value.artifact, bytes("y"), {
-      expectedSha256: compiled.value.artifactSha256,
-      fuel: 1_000_000,
-      memoryBytes: 16 * MIB,
-      deadlineMs: 20_000,
-      imports: { identity: { subject: () => "bob" } },
-    });
-    assert.equal(text(value(run)), "bob");
-
-    const from = performance.now();
-    const looped = await within(
-      "the loop",
-      d.invoke(LOOP, bytes(""), { deadlineMs: 2_000 }),
-      3_000,
-    );
-    assert.equal(codeOf(looped), "timeout");
-    const took = performance.now() - from;
-    assert.ok(took < 3_000, `timeout within 3,000 ms: ${took}`);
+    await liveServerCalls(d);
   } finally {
     binding.destroy();
     await d?.close();
     await within("the server to close", server.close(), 12_000);
+  }
+  await until(
+    "no child of this process to be left",
+    () => childrenOfThisProcess().every((p) => before.includes(p)),
+    1_000,
+  );
+});
+
+const own = (dir: string): boolean => {
+  try {
+    const st = statSync(dir);
+    return st.isDirectory() && st.uid === process.getuid?.() && (st.mode & 0o022) === 0;
+  } catch {
+    return false;
+  }
+};
+
+// Where a socket may go: a directory this uid owns and nobody else may write. $HOME counts only on GitHub's runners,
+// where the CI line passes HOME and no XDG_RUNTIME_DIR.
+const socketParent = (): string | undefined =>
+  [
+    process.env.XDG_RUNTIME_DIR,
+    `/run/user/${process.getuid?.()}`,
+    process.env.GITHUB_ACTIONS === "true" ? process.env.HOME : undefined,
+  ].find((d): d is string => d !== undefined && d !== "" && own(d));
+
+test("X4b6.L02 (X5d.06) the server with its default dependencies on a bubblewrap pool over a Unix socket", {
+  skip: BWRAP_LIVE,
+  timeout: 90_000,
+}, async (t) => {
+  const parent = socketParent();
+  if (parent === undefined) {
+    const why = "no directory of this uid's own for the socket (XDG_RUNTIME_DIR, /run/user, HOME)";
+    assert.notEqual(process.env.GITHUB_ACTIONS, "true", why);
+    t.skip(why);
+    return;
+  }
+  const before = childrenOfThisProcess();
+  const dir = mkdtempSync(join(parent, "restact-x5-"));
+  const path = join(dir, "x.sock");
+  let server: ExecutorServer | undefined;
+  let binding: ReturnType<typeof frontBinding> | undefined;
+  let d: ExternalDriver | undefined;
+  try {
+    chmodSync(dir, 0o700);
+    server = await startServer({ socketPath: path, pool: { size: 2, maxProcesses: 3 } });
+    assert.equal(statSync(path).mode & 0o777, 0o660, "the socket's mode");
+    binding = frontBinding(path);
+    d = await createExternalDriver({ binding, tenantKey: KEY, onEvent: () => {} });
+    assert.equal(d.containment.preset, "bubblewrap");
+    assert.equal(d.containment.reach, "test");
+    assert.ok(
+      !d.containment.notContained.includes(SOCKET_LINE),
+      String(d.containment.notContained),
+    );
+    await liveServerCalls(d);
+    await d.close();
+    await within("the server to close", server.close(), 12_000);
+    assert.equal(existsSync(path), false, "the socket path is gone");
+  } finally {
+    binding?.destroy();
+    try {
+      await d?.close();
+      if (server) await within("the server to close", server.close(), 12_000);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
   await until(
     "no child of this process to be left",

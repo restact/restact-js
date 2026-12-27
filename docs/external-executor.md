@@ -150,6 +150,10 @@ The server entry is not exported from `@restact/runner` yet, so no import path s
 
 No server refusal has an opt-out.
 
+The pool's own refusals follow unchanged, and one of them is about the socket, [`reach-socket`](process-executor.md#reach-socket): a child can search the socket's directory.
+
+With `uncontained: true` in the pool's options, no child tests the directory, and neither does the privilege floor of an operator's own launcher. The server still checks the path, the directory's owner and mode, the socket's group and that the directory lies outside what bubblewrap binds. A verb that escapes the engine may then connect and submit jobs as a client, and the containment report says so in the socket line: "The executor server's socket directory was not tested: an escaped verb may connect to the server and submit jobs as a client."
+
 ### gen-hash
 
 Cause: `gen/integrity.js` records integrityDigest `<recorded>`, but its exports hash to `<computed>`, so the generated files changed after the generator wrote them.
@@ -195,6 +199,14 @@ Opt-out: none clears this.
 Cause: the socket's group `<gid>` is not its directory's group `<dirGid>`.
 
 Fix: set the directory's setgid bit, as mode 2750 does.
+
+Opt-out: none clears this.
+
+### socket-in-sandbox
+
+Cause: either the socket's directory `<dir>` lies in `<source>`, which the bubblewrap preset binds into every child, and a child can connect to a socket through a read-only bind; or `<source>`, which the bubblewrap preset binds into every child, cannot be resolved (`<errno>`), so the socket's directory `<dir>` cannot be compared with it. The server applies this rule under every launcher.
+
+Fix: put the socket in a directory of its own outside the package and `/usr`: a tmpfiles.d directory under `/run` for production, or one under `$XDG_RUNTIME_DIR` for one-user development.
 
 Opt-out: none clears this.
 

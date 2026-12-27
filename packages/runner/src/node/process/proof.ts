@@ -138,6 +138,8 @@ export type ProofInput = Readonly<{
   maxQueuedBytes: number;
   reach: Reach;
   launcher: Launcher;
+  // Directories each canary's reach test must find closed. Step 5's shell under the uid preset is a plain sleep.
+  extraReachTargets?: readonly string[];
   // Called once per canary and once for step 5's reap shell, right after its spawn: a test's view of the processes the
   // proof keeps. The readers of step 4 are short processes ended by their own timeout and are not reported.
   onSpawn?: (s: Spawned) => void;
@@ -1455,6 +1457,7 @@ async function steps(
       host,
       mode: i.reach,
       ...(floor === undefined ? {} : { floorSkips: floor.skips }),
+      ...(i.extraReachTargets === undefined ? {} : { extraReachTargets: i.extraReachTargets }),
       dataBytes: p.dataBytes,
       ...(i.taskLimit === undefined ? {} : { taskLimit: i.taskLimit }),
       ...(uid === undefined || slot === undefined ? {} : { slot, helperPid: uid.helper.pid }),

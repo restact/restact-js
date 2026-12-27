@@ -24,7 +24,15 @@ import { encodeCall, encodeHello, PROTOCOL_VERSION, type WireJob } from "../src/
 import { REFUSAL_CODES, type Refusal } from "../src/process/refusals.ts";
 import type { Precompile } from "../src/process/shell.ts";
 import type { Executor, ExecutorExit, WorkerJob } from "../src/scheduler.ts";
-import { fakeClock, fakeSpawned, micro, tick } from "./process-helpers.ts";
+import {
+  doneBytes,
+  fakeClock,
+  fakeSpawned,
+  getCall,
+  logFrame,
+  micro,
+  tick,
+} from "./process-helpers.ts";
 import { hostFacts, LINUX, reapAll, sleep } from "./process-proof-helpers.ts";
 
 type Found = { pid: number; startTime: bigint };
@@ -2679,5 +2687,325 @@ test("6d.X11 a child reaped before its exit is delivered gets no group kill at t
     await micro();
     assert.equal(t.ended.done, true, hook + ": the count was not cleared");
     assert.equal(t.calls.length, 1, hook + ": no new attempt");
+  }
+});
+
+// ---- 9h: a child that does not read its answers (https://github.com/restact/restact-js/issues/946) ----------------------
+
+const MIB = 1_048_576;
+type Imports9h = { object: Record<string, unknown> };
+
+// A scheduler over the executor and a fake child that has said hello and has its job. Each store call is counted.
+async function fakeRun(job: { onLog?: (e: unknown) => void } = {}) {
+  const host = await hostFacts();
+  const { createScheduler } = await import("../src/scheduler.ts");
+  const { createProcessFactory } = await import("../src/node/process/executor.ts");
+  const fake = fakeSpawned({ pid: SP_PID });
+  const events: PendingEvent[] = [];
+  let spawns = 0;
+  const factory = createProcessFactory({
+    spec: () => specFor(host),
+    pin: host.pin,
+    integrity: host.integrity,
+    preset: {},
+    precompile: "none",
+    memoryCeiling: CEILING,
+    emit: (e: PendingEvent) => void events.push(e),
+    spawn: (): Spawned => {
+      spawns++;
+      return fake.sp as unknown as Spawned;
+    },
+    identify: async () => FOUND,
+  });
+  const sched = createScheduler({
+    factory,
+    size: 1,
+    maxWorkers: 1,
+    onEvent: (e: PendingEvent) => void events.push(e),
+  });
+  const got = { calls: 0 };
+  const imports: Imports9h = {
+    object: {
+      get: () => {
+        got.calls++;
+        return undefined;
+      },
+    },
+  };
+  const out = watch(
+    sched.submit({
+      kind: "run",
+      source: "x",
+      input: new Uint8Array(),
+      correlationId: "9h",
+      deadlineMs: 30_000,
+      imports,
+      ...job,
+    }) as Promise<Out>,
+  );
+  await tick();
+  fake.stdout(
+    encodeHello({
+      version: PROTOCOL_VERSION,
+      pid: HELLO_PID,
+      pin: host.pin,
+      integrity: host.integrity,
+    }),
+  );
+  await tick();
+  assert.equal(spawns, 1, "the spawn seam fired");
+  assert.equal(fake.writes.length, 1, "the job was written");
+  const finish = async (): Promise<void> => {
+    fake.exit(null, "SIGKILL");
+    await tick();
+    await sched.close();
+  };
+  return { fake, events, got, out, finish };
+}
+
+const breachesOf = (events: PendingEvent[]) =>
+  events.filter((e) => e.kind === "protocol-breach").map((e) => [e.classification, e.security]);
+const UNREAD = [["unread-reply", true]];
+
+test("9h.01 a request from a child with unread bytes is one protocol-breach unread-reply, one group kill and no write", async () => {
+  const r = await fakeRun();
+  try {
+    // The control: a child that has read everything is served.
+    r.fake.stdout(getCall("a", 1));
+    await tick();
+    assert.equal(r.fake.writes.length, 2, "the first request is answered");
+    assert.equal(r.got.calls, 1);
+    r.fake.setUnsent(1);
+    r.fake.stdout(getCall("b", 2));
+    await tick();
+    assert.deepEqual(breachesOf(r.events), UNREAD);
+    assert.equal(r.got.calls, 1, "the store was asked for a child that does not read");
+    assert.equal(r.fake.writes.length, 2, "a further write to a child that does not read");
+    assert.equal(r.fake.kills.length, 1, "one group kill");
+    r.fake.exit(null, "SIGKILL");
+    await tick();
+    assert.equal(r.out.value?.error?.code, "host-error", JSON.stringify(r.out.value));
+    assert.equal(r.fake.kills.length, 1);
+  } finally {
+    await r.finish();
+  }
+});
+
+for (const [what, frame] of [
+  ["a log line", logFrame("late")],
+  ["a done", doneBytes([1, 2, 3])],
+] as const) {
+  test(
+    "9h.02 " + what + " from a child with unread bytes is the same breach and is not taken",
+    async () => {
+      const lines: unknown[] = [];
+      const r = await fakeRun({ onLog: (e) => void lines.push(e) });
+      try {
+        r.fake.setUnsent(1);
+        r.fake.stdout(frame);
+        await tick();
+        assert.deepEqual(breachesOf(r.events), UNREAD);
+        assert.deepEqual(lines, [], "the line reached the sink");
+        assert.equal(r.fake.writes.length, 1, "a further write");
+        assert.equal(r.fake.kills.length, 1, "one group kill");
+        assert.equal(
+          r.out.value?.ok,
+          false,
+          "the caller got the result: " + JSON.stringify(r.out.value),
+        );
+        assert.equal(r.out.value?.error?.code, "host-error");
+      } finally {
+        await r.finish();
+      }
+    },
+  );
+}
+
+// A scheduler over real children with no wrapper. fixture: the first child runs it in place of the child entry.
+async function realRig(o: { size: number; fixture?: string }) {
+  const host = await hostFacts();
+  const { createScheduler } = await import("../src/scheduler.ts");
+  const { createProcessFactory } = await import("../src/node/process/executor.ts");
+  const { spawnChild } = await import("../src/node/process/spawn.ts");
+  const children: { sp: Spawned & { unsentBytes?(): number }; written: number[]; held: number }[] =
+    [];
+  const events: PendingEvent[] = [];
+  let spawns = 0;
+  const factory = createProcessFactory({
+    spec: () =>
+      o.fixture !== undefined && spawns === 0
+        ? specFor({ ...host, entry: o.fixture })
+        : specFor(host),
+    pin: host.pin,
+    integrity: host.integrity,
+    preset: {},
+    precompile: "none",
+    memoryCeiling: CEILING,
+    emit: (e: PendingEvent) => void events.push(e),
+    spawn: (s: SpawnSpec): Spawned => {
+      spawns++;
+      const real = spawnChild(s) as Spawned & { unsentBytes?(): number };
+      const c = { sp: real, written: [] as number[], held: 0 };
+      children.push(c);
+      return {
+        ...real,
+        write(b: Uint8Array) {
+          c.written.push(b.length);
+          real.write(b);
+          c.held = Math.max(c.held, real.unsentBytes?.() ?? 0);
+        },
+      };
+    },
+  });
+  const sched = createScheduler({
+    factory,
+    size: o.size,
+    maxWorkers: o.size,
+    onEvent: (e: PendingEvent) => void events.push(e),
+  });
+  const sample = setInterval(() => {
+    for (const c of children) c.held = Math.max(c.held, c.sp.unsentBytes?.() ?? 0);
+  }, 10);
+  const stop = async (): Promise<void> => {
+    clearInterval(sample);
+    await reapAll(children.map((c) => c.sp));
+    await sched.close();
+  };
+  return { sched, children, events, stop };
+}
+
+// Each object carries its number in its first word, so a reply taken for another is seen.
+function objects() {
+  const data = new Uint8Array(MIB);
+  for (let i = 0; i < MIB; i++) data[i] = (i * 31) % 251;
+  const view = new DataView(data.buffer);
+  const count = { n: 0 };
+  const source = (start: number) => () => {
+    view.setUint32(0, start + count.n++, true);
+    return ["application/octet-stream", data];
+  };
+  return { source, count };
+}
+
+// Every byte of every object is compared with the pattern, eight at a time where that is possible because the guest is
+// slow, and the number with the request's. The pattern has no eight bytes that read as NaN or zero.
+const READS = (log: boolean) => `function invoke() {
+  const want = new Uint8Array(${MIB});
+  for (let i = 0; i < want.length; i++) want[i] = (i * 31) % 251;
+  const w = new Float64Array(want.buffer);
+  for (let n = 0; n < 200; n++) {
+    const d = obj.getBytes().data;
+    if (d.length !== want.length) return "short at " + n;
+    if (new Uint32Array(d.buffer, d.byteOffset, 1)[0] !== n) return "number at " + n;
+    for (let j = 4; j < 8; j++) if (d[j] !== want[j]) return "bytes at " + n;
+    const got = new Float64Array(d.buffer, d.byteOffset, d.length / 8);
+    for (let j = 1; j < got.length; j++) if (got[j] !== w[j]) return "bytes at " + n;
+    ${log ? 'if (n % 4 === 0) log("read " + n);' : ""}
+  }
+  return "all";
+}`;
+
+for (const [what, calls, log] of [
+  ["one call", 1, false],
+  ["eight calls at once", 8, false],
+  ["a call that logs between reads", 1, true],
+] as const) {
+  test("9h.03 (B2) control, " +
+    what +
+    ": a real child reads 200 objects of 1 MiB, no breach, every byte right", {
+    skip: LINUX,
+    timeout: 300_000,
+  }, async () => {
+    const r = await realRig({ size: calls });
+    try {
+      let lines = 0;
+      let reads = 0;
+      const outs = await Promise.all(
+        Array.from({ length: calls }, (_, k) => {
+          const o = objects();
+          const get = o.source(0);
+          return r.sched.submit({
+            kind: "run",
+            source: READS(log),
+            input: new Uint8Array(),
+            correlationId: "c" + String(k),
+            deadlineMs: 270_000,
+            imports: {
+              object: {
+                getBytes: () => {
+                  reads++;
+                  return get();
+                },
+              },
+            },
+            onLog: () => void lines++,
+          }) as Promise<Out>;
+        }),
+      );
+      assert.deepEqual(breachesOf(r.events), []);
+      for (const out of outs) {
+        assert.equal(out.ok, true, JSON.stringify([out.error, r.events]));
+        assert.equal(new TextDecoder().decode(out.value), "all");
+      }
+      assert.equal(reads, 200 * calls, "the store was read through the seam");
+      assert.equal(lines, log ? 50 : 0);
+    } finally {
+      await r.stop();
+    }
+  });
+}
+
+const DEAF = fileURLToPath(new URL("./fixtures/process/unread-replies.mjs", import.meta.url));
+
+test("9h.04 (B2) a child that reads no answer is ended at its second request, the host holds one reply, the next call is served", {
+  skip: LINUX,
+  timeout: 60_000,
+}, async () => {
+  const r = await realRig({ size: 1, fixture: DEAF });
+  try {
+    let asked = 0;
+    const o = objects();
+    const get = o.source(0);
+    const out = (await r.sched.submit({
+      kind: "run",
+      source: "unused",
+      input: new Uint8Array(),
+      correlationId: "deaf",
+      deadlineMs: 30_000,
+      imports: {
+        object: {
+          getBytes: () => {
+            asked++;
+            return get();
+          },
+        },
+      },
+    })) as Out;
+    assert.ok(asked >= 1, "the fixture asked for an object");
+    const deaf = r.children[0] as (typeof r.children)[number];
+    assert.deepEqual(
+      breachesOf(r.events),
+      UNREAD,
+      "asked " + String(asked) + " times, " + String(deaf.written.length - 1) + " replies written",
+    );
+    assert.equal(out.error?.code, "host-error", JSON.stringify(out));
+    assert.equal(asked, 1, "the second request reached the store");
+    assert.equal(deaf.written.length, 2, "the job and one reply");
+    const reply = deaf.written[1] as number;
+    assert.ok(reply > MIB, "the reply carries the object");
+    assert.ok(deaf.held > 0 && deaf.held <= reply, "held " + String(deaf.held) + " bytes");
+
+    const next = (await r.sched.submit({
+      kind: "run",
+      source: "function invoke(input) { return input; }",
+      input: enc.encode("next"),
+      correlationId: "next",
+      deadlineMs: 20_000,
+    })) as Out;
+    assert.equal(next.ok, true, JSON.stringify(next));
+    assert.equal(new TextDecoder().decode(next.value), "next");
+    assert.equal(breachesOf(r.events).length, 1, "the honest child was ended");
+  } finally {
+    await r.stop();
   }
 });

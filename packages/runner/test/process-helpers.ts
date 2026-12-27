@@ -294,6 +294,7 @@ export function fakeChild() {
     pid: 4243,
     argv: [],
     write() {},
+    unsentBytes: () => 0,
     closeStdin() {},
     onStdout: (fn: (c: Uint8Array) => void) => void stdout.push(fn),
     stderrHead: () => "",
@@ -374,6 +375,7 @@ export function fakeSpawned(
   let seen = 0;
   let exit: { code: number | null; signal: string | null; atMs: number } | undefined;
   let release = 0;
+  let unsent = 0;
   let resolve!: (e: NonNullable<typeof exit>) => void;
   const exited = new Promise<NonNullable<typeof exit>>((r) => {
     resolve = r;
@@ -386,6 +388,7 @@ export function fakeSpawned(
       writes.push(Uint8Array.from(b));
       log("write");
     },
+    unsentBytes: () => unsent,
     closeStdin() {},
     onStdout: (fn: (c: Uint8Array) => void) => void out.push(fn),
     onStderr: (fn: (c: Uint8Array) => void) => void err.push(fn),
@@ -425,5 +428,9 @@ export function fakeSpawned(
     },
     hasExited: () => exit !== undefined,
     releases: () => release,
+    // What the pipe has not taken: a test sets it, since no pipe stands behind the fake.
+    setUnsent(n: number) {
+      unsent = n;
+    },
   };
 }

@@ -288,6 +288,7 @@ function world() {
         pid: FAKE.pid,
         exited,
         reaped: () => !alive,
+        unsentBytes: () => 0,
         closeStdin(): void {},
         killGroup(): boolean {
           groupKillsAt.push(Date.now());

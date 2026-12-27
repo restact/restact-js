@@ -704,6 +704,7 @@ function standIn() {
     pid: 4243,
     argv: [],
     write() {},
+    unsentBytes: () => 0,
     closeStdin() {},
     onStdout: (fn: (c: Uint8Array) => void) => void listeners.push(fn),
     stderrHead: () => "",

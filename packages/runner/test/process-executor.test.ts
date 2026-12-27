@@ -103,6 +103,8 @@ async function setup(
     methods?: ("spec" | "emit")[];
     // Counts spawns even when start() throws before setup can return its own record.
     onSpawn?: () => void;
+    // Members the factory's spec carries beyond specFor's.
+    spec?: Partial<SpawnSpec>;
   } = {},
 ) {
   const host = await hostFacts();
@@ -145,11 +147,11 @@ async function setup(
     spec: viaThis.has("spec")
       ? function (this: { specSlots: number[] }, slot: number): SpawnSpec {
           this.specSlots.push(slot);
-          return specFor(host);
+          return { ...specFor(host), ...o.spec };
         }
       : (slot: number): SpawnSpec => {
           specSlots.push(slot);
-          return specFor(host);
+          return { ...specFor(host), ...o.spec };
         },
     pin: host.pin,
     integrity: host.integrity,
@@ -234,6 +236,7 @@ test("7e.01 ready follows the hello, the identity read and afterHello; send writ
   const afterCalls: Running[] = [];
   const t = await setup({
     precompile: "js",
+    spec: { extraReachTargets: ["/run/restact"] },
     identify: () => gate.promise,
     preset: {
       afterHello: (c: Running) => {
@@ -246,6 +249,8 @@ test("7e.01 ready follows the hello, the identity read and afterHello; send writ
   assert.deepEqual(t.specSlots, [SLOT], "the factory asks for the spec of the slot it starts");
   assert.equal(t.spawns.length, 1, "the child was spawned through the seam");
   assert.equal(t.spawns[0]?.precompile, "js", "the factory's precompile reaches the spawn");
+  // A list lost here is silent: the canaries test the directory and the later children do not.
+  assert.deepEqual(t.spawns[0]?.extraReachTargets, ["/run/restact"], "the spec's targets reach it");
 
   // The scheduler may send before ready. Nothing reaches an unidentified child.
   const mod = new WebAssembly.Module(Uint8Array.of(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0));

@@ -390,17 +390,9 @@ test("X5b.02 a faulty list of extra reach targets is a TypeError, before the pro
   }
   assert.equal(await refused(Object.create(list(["/run/x"])), "an inherited list"), LIST_TEXT);
 
-  // Either text fits a hole: it is a fault of the list and an entry that is no string.
   const holed = ["/run/x"];
   holed[2] = "/run/y";
-  const hole = await refused(list(holed), "a hole");
-  assert.ok(
-    [
-      LIST_TEXT,
-      "restact: the pool cannot test the directory undefined: it is not a string",
-    ].includes(hole),
-    hole,
-  );
+  assert.equal(await refused(list(holed), "a hole"), LIST_TEXT);
 
   for (const [bad, fault] of FAULTY) {
     const name = String(JSON.stringify(bad)).slice(0, 40);

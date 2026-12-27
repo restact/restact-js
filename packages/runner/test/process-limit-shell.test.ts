@@ -683,7 +683,7 @@ const MALFORMED: readonly Malformed[] = [
   badTarget("a target that ends in .", "/run/."),
   badTarget("a target that ends in ..", "/run/.."),
   badTarget("a target that ends in /", "/run/x/"),
-  // The count of words no longer shows that a child command follows the list.
+  // With a target list, the count of words does not show that a child command follows.
   ["targets and no child", withTail("reach", "targets", "/run/x", "--"), true, "bad-child"],
   // No child argv: its words would be read as targets too.
   ["a target list with no separator", withTail("reach", "targets", "/run/x"), true, "no-separator"],

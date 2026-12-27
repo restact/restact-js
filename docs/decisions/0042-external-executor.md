@@ -1312,6 +1312,11 @@ Amended 2026-12-27, X5 ([issue #319](https://github.com/restact/restact-js/issue
 - A parent of a bind source is not refused by `socket-in-sandbox`. Where the sandbox has a directory of the same name,
   such as `/usr`, `/opt` or `/opt/restact`, the child can search it and the pool refuses with `reach-socket`, although
   the child does not see the host's directory. The refusal is false and on the safe side.
+- What the attempt does not show. It asks about search and not about ownership, which matters only for an operator's
+  launcher that keeps the server's uid. The proof's canaries use the lowest free slots, so a directory open to a higher
+  slot's group is found at that slot's first start. An access control list is judged by the kernel in both questions, and
+  no test sets one. Podman and systemd as an operator's launcher are not run with a target. A change between the
+  server's checks and its listen is seen by the next child and by the socket's own checks, not by a second walk.
 
 X5 is built, so the pool takes a non-empty list and R9's sentence of 2026-12-22 no longer holds.
 

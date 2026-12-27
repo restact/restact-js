@@ -1314,9 +1314,9 @@ Amended 2026-12-27, X5 ([issue #319](https://github.com/restact/restact-js/issue
   the child does not see the host's directory. The refusal is false and on the safe side.
 - What the attempt does not show. It asks about search and not about ownership, which matters only for an operator's
   launcher that keeps the server's uid. The proof's canaries use the lowest free slots, so a directory open to a higher
-  slot's group is found at that slot's first start. An access control list is judged by the kernel in both questions, and
-  no test sets one. Podman and systemd as an operator's launcher are not run with a target. A change between the
-  server's checks and its listen is seen by the next child and by the socket's own checks, not by a second walk.
+  slot's group is found at that slot's first start. An access control list is judged by the lookup, and no test sets one. Podman and systemd as an operator's launcher are not run with a target. The server
+  does not check the directory again between its checks and its listen. The next child finds one that it can search. A
+  looser mode that no child can use goes unseen, and only root or the server's user can set one.
 
 X5 is built, so the pool takes a non-empty list and R9's sentence of 2026-12-22 no longer holds.
 

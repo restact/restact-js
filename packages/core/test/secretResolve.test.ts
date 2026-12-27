@@ -1,12 +1,22 @@
-// ADR 0030, amendment of 2026-12-27: the host's own secret lookup, `secrets: { resolve }`. It alone decides who may use a secret and what
-// for, at every deploy and every delivery, and nothing of the built-in secrets management is served beside it.
+// ADR 0030, amendment of 2026-12-27: the host's own secret lookup, `secrets: { resolve }`. It alone decides who may use
+// a secret and what for, at every deploy and every delivery, and nothing of the built-in secrets management is served
+// beside it.
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
-import type { SecretAnswer, SecretLookup, SecretsOptions } from "../src/index.ts";
+import type { Deadline } from "../src/deadline.ts";
+import type {
+  Principal,
+  SecretAnswer,
+  SecretLookup,
+  SecretsOptions,
+  SecretUse,
+} from "../src/index.ts";
 import { memorySecrets } from "../src/index.ts";
+import { hostLookup } from "../src/secretLookup.ts";
 import { seed } from "./dataPlane.helpers.ts";
 import { deploy, discovery, putCode, stored } from "./deploy.helpers.ts";
 import { assertProblem, BASE } from "./helpers.ts";
+import { assertNoQuote } from "./leak.helpers.ts";
 import { captureLogs, LEAK, MOUNTS } from "./secrets.helpers.ts";
 import { dep, durableLedger, KEY, PATH, ROUTE, refused, whRig } from "./webhook.helpers.ts";
 import { SCHEMES, signed, WRONG_KEY } from "./webhookDelivery.helpers.ts";
@@ -386,6 +396,54 @@ describe("a delivery asks the host", () => {
   });
 });
 
+describe("what the host is given is its own copy", () => {
+  it("a host that writes to its question changes neither the caller's objects nor the next question", async () => {
+    const principal: Principal = {
+      sub: "alice",
+      roles: ["dev"],
+      groups: ["ops"],
+      scopes: ["deploy"],
+      claims: new Map([["act", "agent"]]),
+    };
+    const use: SecretUse = { kind: "webhook", route: ROUTE, owner: "alice" };
+    const plain = (p: Principal) => ({ ...p, claims: [...p.claims] });
+    const before = structuredClone({ principal: plain(principal), use });
+    const seen: unknown[] = [];
+    const lookup = hostLookup((q) => {
+      seen.push(structuredClone({ principal: plain(q.principal), use: q.use }));
+      const p = q.principal as unknown as { sub: string } & Record<
+        "roles" | "groups" | "scopes",
+        string[]
+      >;
+      const writes = [
+        () => (p.sub = "mallory"),
+        () => p.roles.push("admin"),
+        () => p.groups.push("admin"),
+        () => p.scopes.push("admin"),
+        () => (q.principal.claims as Map<string, unknown>).set("act", "mallory"),
+        () => ((q.use as { owner: string }).owner = "mallory"),
+      ];
+      for (const w of writes) {
+        try {
+          w();
+        } catch {
+          // A frozen part refuses the write.
+        }
+      }
+      return { value: KEY };
+    }, 1024);
+    const dl = {
+      gate: (f: (o: { signal: AbortSignal }) => unknown) =>
+        f({ signal: new AbortController().signal }),
+    } as unknown as Deadline;
+    for (const _ of [1, 2]) {
+      assert.ok(!("refused" in (await lookup.find({ name: NAME, principal, use }, dl))));
+    }
+    assert.deepEqual(seen, [before, before]);
+    assert.deepEqual({ principal: plain(principal), use }, before);
+  });
+});
+
 describe("neither the key nor the host's error text reaches anything the server shows or keeps", () => {
   const json = (v: unknown) => JSON.stringify(v) ?? "";
 
@@ -410,12 +468,8 @@ describe("neither the key nor the host's error text reaches anything the server 
     await keep(await discovery(r, "alice"));
     seen.push(json(await stored(r)), json(await r.inner.getObject("/a/b")), json(r.audits));
     seen.push(json(r.rec.claims), json(r.rec.accepts), json(r.rec.releases), ...logs);
-    const raw = Buffer.from(KEY);
-    for (const s of seen) {
-      for (const n of [KEY, KEY.slice(6), LEAK, raw.toString("base64"), raw.toString("hex")]) {
-        assert.ok(!s.includes(n), `found ${n} in ${s.slice(0, 200)}`);
-      }
-    }
+    assertNoQuote(seen, KEY, "the key");
+    assertNoQuote(seen, LEAK, "the host's text");
     if (!sink)
       assert.ok(
         logs.some((l) => l.includes("reason=")),
@@ -457,6 +511,7 @@ describe("neither the key nor the host's error text reaches anything the server 
     fail();
     await new Promise((done) => setTimeout(done, 10));
     assert.deepEqual(unhandled, []);
-    assert.ok(!logs.join("\n").includes(LEAK));
+    assertNoQuote(logs, KEY, "the key");
+    assertNoQuote(logs, LEAK, "the host's text");
   });
 });

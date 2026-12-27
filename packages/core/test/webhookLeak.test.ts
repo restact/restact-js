@@ -1,6 +1,7 @@
 // ADR 0032 threat model: the key, the MAC and the body reach no response, audit record or console line.
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
+import { assertNoQuote } from "./leak.helpers.ts";
 import {
   bindRef,
   type DRig,
@@ -57,9 +58,6 @@ describe("nothing secret reaches a response, an audit record or the console", ()
               warn.mock.calls.map((c) => c.arguments.join(" ")).join("\n"),
             ].join("\n");
             for (const secret of [
-              KEYS[scheme],
-              KEYS[scheme].replace(/^whsec_/, ""),
-              WRONG_KEY,
               LEAK,
               MARK,
               mac.toString("hex"),
@@ -72,6 +70,8 @@ describe("nothing secret reaches a response, an audit record or the console", ()
             ]) {
               assert.ok(!seen.includes(secret), `${name} leaked ${secret.slice(0, 12)}`);
             }
+            assertNoQuote([seen], KEYS[scheme], "the key");
+            assertNoQuote([seen], WRONG_KEY, "the forger's key");
             assert.ok(!seen.includes(REF), `${name} named the reference path`);
             const key = d?.key ?? KEYS[scheme];
             const decoded = Buffer.from(key.replace(/^whsec_/, ""), "base64").length;

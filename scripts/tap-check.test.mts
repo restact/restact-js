@@ -61,13 +61,16 @@ test("a not ok fails, at any depth", () => {
   fails(/not ok: y/, run([ok(H01), "    not ok 1 - y # TODO"]));
 });
 
+// The other tests A2 must see pass, besides 7j.L01.
+const A2_REST = ["6b.L15", "7h.L03", "X4b6.L01", "X4b6.L02"].map((name) => ok(`${name} a test`));
+
 test("only the listed skips pass, each once", () => {
   fails(/does not list: z/, run([ok(H01), "    ok 1 - z # SKIP why"]));
   const listed = ok(
     LINES.A2?.skip?.[1] ?? "",
     " # SKIP this /bin/sh does not take [ as a function name",
   );
-  const r = check(run([ok(L01), listed]), "A2");
+  const r = check(run([ok(L01), ...A2_REST, listed]), "A2");
   assert.equal(r.status, 0, r.stderr);
   fails(/does not list: 6b\.L12/, run([ok(L01), listed, listed]), "A2");
 });
@@ -96,8 +99,8 @@ test("called through a symbolic link it still checks", () => {
 
 // These lines' tests skip or vanish silently when a pattern or a file is wrong, so each is required by name.
 for (const [line, names] of [
-  ["A4-24.04", ["7g.K01", "7h.K01", "8.K01", "8.K02", "8.K03", "8.K04"]],
-  ["A4-26.04", ["7g.K01", "7h.K01", "8.K01", "8.K02", "8.K03", "8.K04", "8.H02"]],
+  ["A4-24.04", ["7g.K01", "7h.K01", "7h.K02", "8.K01", "8.K02", "8.K03", "8.K04"]],
+  ["A4-26.04", ["7g.K01", "7h.K01", "7h.K02", "8.K01", "8.K02", "8.K03", "8.K04", "8.H02"]],
   ["A8", ["7h.K01", "8.K02"]],
 ] as const) {
   test(`${line} fails without a pass of each test it is there to run`, () => {
@@ -111,6 +114,15 @@ for (const [line, names] of [
     }
   });
 }
+
+test("X5d.10 A2 without X4b6.L02 and A4 without 7h.K02 each fail with the missing name", () => {
+  const a2 = ["7j.L01", "6b.L15", "7h.L03", "X4b6.L01"];
+  fails(/no passing test named "X4b6\.L02"/, run(a2.map((name) => ok(`${name} a test`))), "A2");
+  const a4 = ["7g.K01", "7h.K01", "8.K01", "8.K02", "8.K03", "8.K04", "8.H02"];
+  for (const line of ["A4-24.04", "A4-26.04"]) {
+    fails(/no passing test named "7h\.K02"/, run(a4.map((name) => ok(`${name} a test`))), line);
+  }
+});
 
 // The operator's launcher lines select by name and list no skip.
 for (const [line, names] of [

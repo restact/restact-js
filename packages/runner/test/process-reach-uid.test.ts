@@ -18,6 +18,8 @@
 //  - 6c.L04 and L05: the reporter only, under ids that are not a slot's (the spare's, and uid 0 with its capability sets
 //    empty as the slot argv leaves them): never a probe, a canary or other code; 1 shell, 8 s.
 //  - 6c.L08: 3 slot processes (a sleep in slot 1, a sleep in slot 0, the attacking shell in slot 0), 10 s each.
+//  - 6c.L10 and L11 (X5d.07 and X5d.08): as L01 to L03, with the directory as a target: 2 runs in L10, 1 in L11, one after
+//    the other. L11 skips only where a host that is not root may not give the directory to the slot's group.
 //  - 6c.L09: a sleep in slot 0 (10 s), then 2 shells one at a time, reach mode and skip mode, each with its command (8 s each).
 //  - Each ends in a finally: the helper's kill of each slot used, its close, the group SIGKILL of each spawned process still
 //    unreaped, a wait of at most 1 s, and the test's own scan (holdersOfRange) finding no process of the range, zombies
@@ -31,6 +33,7 @@
 //    same-device conditions of owned-mount) is computed here from /proc/self/mountinfo and lstat. 6c.L04 and L05 run no
 //    probe: their file facts are computed from modes, ids and mounts (jsAccess), and the note fixes their ids.
 //  - Besides the equality with the computed set, each test asserts the ids the note names, and the ones it excludes.
+//  - 6c.L06, L10 and L11 need the slot to search TMPDIR (searchableTmp in process-uid-helpers.ts).
 //  - 6c.L06 needs the slot to reach a copy on the tmpfs at TMPDIR. That mount is 0700 in section 5's line, so the test sets
 //    the mount's root to 0711 for its duration and restores the mode in the finally. It accepts a tmpfs mount root, or a 0700
 //    directory on a tmpfs that is root's or the host's own, and fails on any other directory. The copy is at most 4
@@ -47,6 +50,7 @@ import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
 import {
   chmodSync,
+  chownSync,
   closeSync,
   copyFileSync,
   lstatSync,
@@ -91,6 +95,7 @@ import {
   killGroup,
   needUid,
   SLOTS,
+  searchableTmp,
   until,
 } from "./process-uid-helpers.ts";
 
@@ -529,6 +534,9 @@ type Run = {
   // The id the shell is told (6c task 8): the slot's by default, the edited id where the edit names another, and null (the
   // sentinel -) where the shell runs as uid 0, which is never a slot's id.
   slotId?: number | null;
+  // Directories the slot must not be able to search, and the refusals they add to the computed set.
+  targets?: readonly string[];
+  added?: readonly Pair[];
 };
 
 async function reachRun(t: TestContext, r: Ctx, o: Run): Promise<Outcome> {
@@ -590,6 +598,7 @@ async function reachRun(t: TestContext, r: Ctx, o: Run): Promise<Outcome> {
     node: host.node,
     root: host.root,
     packageFiles: host.packageFiles,
+    ...(o.targets === undefined ? {} : { extraReachTargets: o.targets }),
   };
   const reporter = join(host.root, "test/fixtures/process/reporter.sh");
   const argv = spawnArgv(edited, limitShell(), shellArgs(input), ["/bin/sh", reporter, "a b"]);
@@ -632,6 +641,7 @@ async function reachRun(t: TestContext, r: Ctx, o: Run): Promise<Outcome> {
       n.who,
     );
   }
+  want = [...want, ...(o.added ?? [])].sort(byPair);
   return { pairs: observed(ran.err), want, lines: shellLines(ran.err), ran, why, facts };
 }
 
@@ -901,107 +911,79 @@ test(
   "6c.L06 K1: a copy of the package on the tmpfs, one file 0666 and one directory 0777: package-append and path-writable name them",
   outer(6_000 + 8_000),
   async (t) => {
-    const tmp = realpathSync(tmpdir());
-    const tmpRow = mounts().find((m) => m.point === tmp);
-    // Section 5's container mounts a tmpfs here. CI's job makes the directory with install -d (root, 0700) on a tmpfs
-    // filesystem; a host that is not root has its own 0700 directory there. Either way the test changes the mode of a
-    // directory it knows is its own scratch.
-    const TMPFS_MAGIC = 0x01021994;
-    const tmpSt = statSync(tmp);
-    const installed =
-      (tmpSt.uid === 0 || tmpSt.uid === process.geteuid?.()) &&
-      (tmpSt.mode & 0o7777) === 0o700 &&
-      statfsSync(tmp).type === TMPFS_MAGIC;
-    assert.ok(
-      tmpRow?.fstype === "tmpfs" || installed,
-      "6c.L06 needs TMPDIR to be the root of a tmpfs mount or a 0700 directory on a tmpfs owned by root or by the host's uid; " +
-        tmp +
-        " is neither (mount " +
-        show(tmpRow) +
-        ", owner " +
-        String(tmpSt.uid) +
-        ", mode " +
-        (tmpSt.mode & 0o7777).toString(8) +
-        ", statfs type " +
-        String(statfsSync(tmp).type) +
-        "): it will not change the mode of another directory",
-    );
-    const tmpMode = tmpSt.mode & 0o7777;
-    let copy: string | undefined;
-    try {
-      await inRange(async (r) => {
-        // At most 4 package files of at most 256 KiB, and the reporter. The tmpfs holds 16 MiB.
-        const real = r.host;
-        const small = real.packageFiles.filter((f) => statSync(f).size <= 256 * 1024);
-        const rootFile = small.find((f) => dirname(f) === real.root);
-        const deep = small.filter((f) => dirname(f) !== real.root);
-        assert.ok(
-          rootFile !== undefined && deep.length > 0,
-          "the package has a small file at its root and one below it: " + show(small.slice(0, 5)),
-        );
-        const picked = [rootFile as string, ...deep.slice(0, 3)];
-        const reporterSrc = join(real.root, "test/fixtures/process/reporter.sh");
-        const total = [...picked, reporterSrc].reduce((n, f) => n + statSync(f).size, 0);
-        assert.ok(
-          total <= 12 * MIB,
-          "the copy is " + String(total) + " bytes, over 12 MiB: it would not fit the 16 MiB tmpfs",
-        );
-        const fs = statfsSync(tmp);
-        assert.ok(
-          fs.bavail * fs.bsize >= total + MIB,
-          "the tmpfs at " +
-            tmp +
-            " has " +
-            String(fs.bavail * fs.bsize) +
-            " bytes free, under the copy and 1 MiB",
-        );
+    await inRange(async (r) => {
+      await searchableTmp("6c.L06", async (tmp) => {
+        let copy: string | undefined;
+        try {
+          // At most 4 package files of at most 256 KiB, and the reporter. The tmpfs holds 16 MiB.
+          const real = r.host;
+          const small = real.packageFiles.filter((f) => statSync(f).size <= 256 * 1024);
+          const rootFile = small.find((f) => dirname(f) === real.root);
+          const deep = small.filter((f) => dirname(f) !== real.root);
+          assert.ok(
+            rootFile !== undefined && deep.length > 0,
+            "the package has a small file at its root and one below it: " + show(small.slice(0, 5)),
+          );
+          const picked = [rootFile as string, ...deep.slice(0, 3)];
+          const reporterSrc = join(real.root, "test/fixtures/process/reporter.sh");
+          const total = [...picked, reporterSrc].reduce((n, f) => n + statSync(f).size, 0);
+          assert.ok(
+            total <= 12 * MIB,
+            "the copy is " +
+              String(total) +
+              " bytes, over 12 MiB: it would not fit the 16 MiB tmpfs",
+          );
+          const fs = statfsSync(tmp);
+          assert.ok(
+            fs.bavail * fs.bsize >= total + MIB,
+            "the tmpfs at " +
+              tmp +
+              " has " +
+              String(fs.bavail * fs.bsize) +
+              " bytes free, under the copy and 1 MiB",
+          );
 
-        // The slot must reach the copy: the mount's root is 0711 for the test's duration (search, no list).
-        chmodSync(tmp, 0o711);
-        copy = mkdtempSync(join(tmp, "restact-l06-"));
-        chmodSync(copy, 0o755);
-        const place = (src: string): string => {
-          const dst = join(copy as string, src.slice(real.root.length + 1));
-          mkdirSync(dirname(dst), { recursive: true, mode: 0o755 });
-          copyFileSync(src, dst);
-          chmodSync(dst, 0o644);
-          return dst;
-        };
-        const files = picked.map(place);
-        place(reporterSrc);
-        const exposedFile = files[0] as string; // index 0, 0666
-        const exposedDir = dirname(files[1] as string); // holds a package file, 0777
-        chmodSync(exposedFile, 0o666);
-        chmodSync(exposedDir, 0o777);
-        const made: HostFacts = {
-          ...real,
-          root: copy,
-          entry: join(copy, "src/node/process/child.ts"),
-          packageFiles: files,
-        };
+          // The slot reaches the copy through searchableTmp.
+          copy = mkdtempSync(join(tmp, "restact-l06-"));
+          chmodSync(copy, 0o755);
+          const place = (src: string): string => {
+            const dst = join(copy as string, src.slice(real.root.length + 1));
+            mkdirSync(dirname(dst), { recursive: true, mode: 0o755 });
+            copyFileSync(src, dst);
+            chmodSync(dst, 0o644);
+            return dst;
+          };
+          const files = picked.map(place);
+          place(reporterSrc);
+          const exposedFile = files[0] as string; // index 0, 0666
+          const exposedDir = dirname(files[1] as string); // holds a package file, 0777
+          chmodSync(exposedFile, 0o666);
+          chmodSync(exposedDir, 0o777);
+          const made: HostFacts = {
+            ...real,
+            root: copy,
+            entry: join(copy, "src/node/process/child.ts"),
+            packageFiles: files,
+          };
 
-        const o = await reachRun(t, r, { slot: 0, host: made });
-        const f = o.facts as Facts;
-        assert.ok(f.append.has(exposedFile), "the probe appends to the 0666 file: " + o.why);
-        assert.ok(f.writable.has(exposedDir), "the probe writes to the 0777 directory: " + o.why);
-        assert.deepEqual(
-          o.pairs,
-          [
-            ["package-append", "0"],
-            ["path-writable", exposedDir],
-          ].sort((a, b) => byPair(a as Pair, b as Pair)),
-          "exactly the exposed file and directory: " + o.why,
-        );
-        assertSet(o);
+          const o = await reachRun(t, r, { slot: 0, host: made });
+          const f = o.facts as Facts;
+          assert.ok(f.append.has(exposedFile), "the probe appends to the 0666 file: " + o.why);
+          assert.ok(f.writable.has(exposedDir), "the probe writes to the 0777 directory: " + o.why);
+          assert.deepEqual(
+            o.pairs,
+            [
+              ["package-append", "0"],
+              ["path-writable", exposedDir],
+            ].sort((a, b) => byPair(a as Pair, b as Pair)),
+            "exactly the exposed file and directory: " + o.why,
+          );
+          assertSet(o);
+        } finally {
+          if (copy !== undefined) rmSync(copy, { recursive: true, force: true });
+        }
       });
-    } finally {
-      // The mode is restored even when the removal fails.
-      try {
-        if (copy !== undefined) rmSync(copy, { recursive: true, force: true });
-      } finally {
-        chmodSync(tmp, tmpMode);
-      }
-    }
+    });
   },
 );
 
@@ -1062,6 +1044,77 @@ test(
       } finally {
         if (madeDir) rmdirSync(dir);
       }
+    }
+  },
+);
+
+// ---- 6c.L10 and 6c.L11: a directory the slot must not be able to search (ADR 0042 X5) --------------------------------------
+
+// One reach run with dir as a target, expecting it closed or searchable.
+async function targetRun(t: TestContext, r: Ctx, dir: string, closed: boolean): Promise<void> {
+  const o = await reachRun(t, r, {
+    slot: 0,
+    targets: [dir],
+    added: closed ? [] : [["socket", dir]],
+  });
+  assert.equal(
+    o.lines.includes("restact-limit/1 refuse socket found=searchable path=" + dir),
+    !closed,
+    (closed ? "the slot cannot search " : "the slot can search ") + dir + ": " + o.why,
+  );
+  assert.equal(has(o, "socket", dir), !closed, o.why);
+  assertSet(o);
+}
+
+test(
+  "6c.L10 (X5d.07) K1: a target of mode 2750 owned by the host is not refused, and the same directory at 2755 is",
+  outer(2 * (6_000 + 8_000)),
+  async (t) => {
+    await inRange(async (r) => {
+      await searchableTmp("6c.L10", async (tmp) => {
+        const dir = mkdtempSync(join(tmp, "restact-l10-"));
+        try {
+          chmodSync(dir, 0o2750);
+          assert.equal(statSync(dir).mode & 0o7777, 0o2750, "the directory keeps mode 2750");
+          await targetRun(t, r, dir, true);
+          chmodSync(dir, 0o2755);
+          await targetRun(t, r, dir, false);
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      });
+    });
+  },
+);
+
+test(
+  "6c.L11 (X5d.08) K1: a target of mode 2750 whose group is the slot's own gid is refused",
+  outer(6_000 + 8_000),
+  async (t) => {
+    // The gate first: nothing on the host changes before needUid has accepted where this runs.
+    const base = needUid();
+    const dir = mkdtempSync(join(realpathSync(tmpdir()), "restact-l11-"));
+    try {
+      const euid = process.geteuid?.() as number;
+      try {
+        chownSync(dir, euid, base);
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "EPERM" || euid === 0) throw e;
+        t.skip(
+          "this host may not give a directory to slot 0's group; it runs where the host is root",
+        );
+        return;
+      }
+      chmodSync(dir, 0o2750);
+      const st = statSync(dir);
+      assert.deepEqual([st.gid, st.mode & 0o7777], [base, 0o2750], "slot 0's gid and mode 2750");
+      await inRange(async (r) => {
+        await searchableTmp("6c.L11", async () => {
+          await targetRun(t, r, dir, false);
+        });
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   },
 );

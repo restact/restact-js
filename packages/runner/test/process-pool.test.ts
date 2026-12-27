@@ -9,11 +9,20 @@
 // The member names are fixed by PoolDeps in pool.ts; the deps helper below is the one place the tests name them.
 //
 // 7h.01 to 7h.10, 7h.13 to 7h.16 are pure: no process starts. 7h.11 is B2: one real child through the real limit shell
-// in skip mode, ended in finally by group SIGKILL. 7h.L01, 7h.L02 and 7h.K01 start real pools (B3, bubblewrap, uid) and
-// are skipped unless their gate is set; the orchestrator runs them.
+// in skip mode, ended in finally by group SIGKILL. 7h.L01, 7h.L02, 7h.L03, 7h.K01 and 7h.K02 start real pools (B3,
+// bubblewrap, uid) one at a time, each closed in a finally, and are skipped unless their gate is set; 7h.L03 and 7h.K02
+// (X5d.05 and X5d.09) run in CI only.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import fs, { existsSync, readdirSync, readFileSync } from "node:fs";
+import fs, {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { mock, test } from "node:test";
@@ -35,7 +44,8 @@ import { escapeAndCut } from "../src/stubs.ts";
 import { bytes, verb } from "./invoke-helpers.ts";
 import { polluted } from "./pollute.ts";
 import { fakeSpawned, micro, tick } from "./process-helpers.ts";
-import { hostFacts, LINUX, reapAll } from "./process-proof-helpers.ts";
+import { hostFacts, LINUX, reapAll, sleep } from "./process-proof-helpers.ts";
+import { needUid } from "./process-uid-helpers.ts";
 import { type FakeExec, fakeFactory, flush } from "./scheduler-helpers.ts";
 import { fixture } from "./wasm-contract.ts";
 
@@ -2219,6 +2229,107 @@ test("7h.K01 the uid pool serves the same calls", { skip: UID_LIVE }, async () =
     await liveCalls(p);
   } finally {
     await p.close();
+  }
+});
+
+// ---- X5d: a directory the children must not be able to search (ADR 0042 X5) ----------------------------------------------
+
+// The sandbox has a /usr, so a real proof's canary finds that name searchable and no pool starts.
+test("7h.L03 (X5d.05) under bubblewrap a target of /usr is refused reach-socket and no child is left", {
+  skip: BWRAP_LIVE,
+  timeout: 90_000,
+}, async () => {
+  const { startPool } = await load();
+  const before = childrenOfThisProcess();
+  let pool: Pool | undefined;
+  try {
+    await assert.rejects(
+      async () => {
+        pool = await startPool(
+          { size: 2, maxProcesses: 3 },
+          { extraReachTargets: ["/usr"] },
+          {},
+          "forwarding",
+        );
+      },
+      (e: unknown) => {
+        assert.ok(e instanceof ProcessPoolRefusedError, String(e));
+        const seen = e.refusals.map((r) => [r.code, (r.values as { path?: unknown }).path]);
+        assert.deepEqual(seen, [["reach-socket", "/usr"]], e.message);
+        return true;
+      },
+    );
+  } finally {
+    await pool?.close();
+  }
+  assert.deepEqual(await waitGone(before, 1_000), [], "a child is left");
+});
+
+// The directory changes after the check: the running spares passed it, so the next child to start is the one that asks.
+// It is made under /run, which a slot can reach, and root keeps the set-group-id bit of 2750.
+test("7h.K02 (X5d.09) a uid pool refuses a target it can search, and a directory opened later fails the next start", {
+  skip: UID_LIVE,
+  timeout: 120_000,
+}, async () => {
+  const uidBase = needUid();
+  const { startPool } = await load();
+  const events: Seen[] = [];
+  const dir = mkdtempSync("/run/restact-x5-");
+  const options = {
+    launcher: "uid",
+    uidBase,
+    size: 2,
+    maxProcesses: 4,
+    onEvent: (e: Seen) => void events.push(e),
+  };
+  const start = () => startPool(options, { extraReachTargets: [dir] }, {}, "plain");
+  let pool: Pool | undefined;
+  try {
+    chmodSync(dir, 0o755);
+    await assert.rejects(
+      async () => {
+        pool = await start();
+      },
+      (e: unknown) => {
+        assert.ok(e instanceof ProcessPoolRefusedError, String(e));
+        assert.ok(
+          e.refusals.some((r) => r.code === "reach-socket"),
+          e.message,
+        );
+        return true;
+      },
+    );
+
+    chmodSync(dir, 0o2750);
+    assert.equal(statSync(dir).mode & 0o7777, 0o2750, "the directory keeps mode 2750");
+    const p = await start();
+    pool = p;
+    const call = (deadlineMs = 5_000) => p.invoke(verb("return input"), bytes("x"), { deadlineMs });
+    // The first call may wait for a child to boot.
+    const first = await call(20_000);
+    assert.ok(first.ok, "a call on the closed directory: " + JSON.stringify(first));
+    for (let i = 0; i < 100 && p.executors.spare !== 2; i++) await sleep(50);
+    assert.equal(p.executors.spare, 2, "two spares passed the check");
+    const reached = () => events.find((e) => e.kind === "reach-failed");
+    assert.equal(reached(), undefined, "no reach failure while the directory is closed");
+
+    chmodSync(dir, 0o755);
+    const codes: string[] = [];
+    for (let i = 0; i < 6 && !(reached() && codes.includes("unavailable")); i++) {
+      const o = await call();
+      codes.push(o.ok ? "ok" : String(o.error.code));
+    }
+    const event = reached();
+    assert.ok(event, "a reach-failed event within 6 calls: " + JSON.stringify({ codes, events }));
+    assert.equal(event.classification, "reach-socket");
+    assert.equal(event.security, true);
+    assert.ok(codes.includes("unavailable"), "a call ends unavailable: " + codes.join(","));
+  } finally {
+    try {
+      await pool?.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
 });
 

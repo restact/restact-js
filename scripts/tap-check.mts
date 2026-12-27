@@ -24,7 +24,7 @@ export const LINES: Record<string, Line> = {
   A1: { runs: 1, pass: ["8.H01 "] },
   A2: {
     runs: 1,
-    pass: ["7j.L01 "],
+    pass: ["7j.L01 ", "6b.L15 ", "7h.L03 ", "X4b6.L01 ", "X4b6.L02 "],
     skip: [
       "6b.L10 U1: a pid namespace whose pid 1 is a keeper and a limit shell outside it: host-signal fires, host-environ and pidns-read do not",
       "6b.L12 a [ -w /dev/null that is false in skip mode: the child still starts",
@@ -37,7 +37,7 @@ export const LINES: Record<string, Line> = {
   },
   A3: {
     runs: 3,
-    pass: [PROOF, "7j.K01 "],
+    pass: [PROOF, "7j.K01 ", "6c.L10 ", "6c.L11 "],
     // The first command's: a root host, no passwd fixture, and no live proof, which the second command runs.
     skip: [
       "6c.R03 B1: prove with the uid launcher as this machine's own user rejects once with uid-capabilities, starts no helper and calls onSpawn never",
@@ -48,10 +48,13 @@ export const LINES: Record<string, Line> = {
       "6c.R17 K4 (R2-S3): a proof whose steps all pass but whose final kill throws rejects with that error, not a proof",
     ],
   },
-  "A4-24.04": { runs: 1, pass: ["7g.K01 ", "7h.K01 ", "8.K01 ", "8.K02 ", "8.K03 ", "8.K04 "] },
+  "A4-24.04": {
+    runs: 1,
+    pass: ["7g.K01 ", "7h.K01 ", "7h.K02 ", "8.K01 ", "8.K02 ", "8.K03 ", "8.K04 "],
+  },
   "A4-26.04": {
     runs: 1,
-    pass: ["7g.K01 ", "7h.K01 ", "8.K01 ", "8.K02 ", "8.K03 ", "8.K04 ", "8.H02 "],
+    pass: ["7g.K01 ", "7h.K01 ", "7h.K02 ", "8.K01 ", "8.K02 ", "8.K03 ", "8.K04 ", "8.H02 "],
   },
   A5: { runs: 1, pass: [PROOF, "7h.K01 "] },
   A6: { runs: 1, pass: [PROOF, "7h.K01 "] },

@@ -331,6 +331,69 @@ describe("X4b5 the executor server with the shipped front (live)", { skip: SKIP 
     assert.deepEqual(resultOf(await invoked), ok(enc("out")));
   });
 
+  // Sends one import call from the pool and returns what both ends of it then see.
+  async function askFront(t: TestContext, iface: string, fn: string, args: unknown[], v: unknown) {
+    const s = await start(t);
+    const { d } = await s.driver();
+    let asked = 0;
+    const invoked = run(d, {
+      imports: {
+        [iface]: {
+          [fn]: () => {
+            asked++;
+            return v;
+          },
+        },
+      },
+    });
+    const call = await s.call(0);
+    const reply = call.o.forwarding.forward(iface, fn, args);
+    reply.catch(() => {});
+    await until("the import", () => asked === 1);
+    return { s, invoked, call, reply };
+  }
+  const breachesOf = (s: Started) => s.events.filter((e) => e.kind === "protocol-breach");
+
+  // 256 rows of 255 properties are 65,536 list items; `extra` adds to the last row.
+  const pageOf = (extra: number) => {
+    const pv = { tag: "text", val: "" };
+    const row = (properties: number) => ({
+      path: "",
+      properties: new Array(properties).fill(["", pv]),
+      orderValue: pv,
+    });
+    return { objects: [...new Array(255).fill(row(255)), row(255 + extra)] };
+  };
+  const QUERY = ["", undefined, false, undefined, 10, undefined];
+  const LISTS: [string, string, string, unknown[], (extra: number) => unknown][] = [
+    [
+      "identity.roles",
+      "identity",
+      "roles",
+      [],
+      (extra) => new Array<string>(65_536 + extra).fill("r"),
+    ],
+    ["a query page's nested lists", "object", "query", QUERY, pageOf],
+  ];
+  for (const [name, iface, fn, args, make] of LISTS) {
+    test("X6c.06 65,536 list items of " + name + " reach the pool", LIMIT, async (t) => {
+      const { s, invoked, call, reply } = await askFront(t, iface, fn, args, make(0));
+      const got = await within("the reply", reply);
+      assert.equal(got.k, "ok", JSON.stringify(got.k));
+      call.resolve(ok(enc("out")));
+      assert.deepEqual(resultOf(await invoked), ok(enc("out")));
+      assert.deepEqual(breachesOf(s), []);
+    });
+
+    test("X6c.06 65,537 list items of " + name + " end the call at the front", LIMIT, async (t) => {
+      const { s, invoked, call } = await askFront(t, iface, fn, args, make(1));
+      assert.equal(errorOf(await within("the front", invoked)).code, "host-error");
+      await aborted(call);
+      await idle(s);
+      assert.deepEqual(breachesOf(s), [], "the server took the front for a breach");
+    });
+  }
+
   test("X4b5.09 the pool asks for log lines only when the front has a sink", LIMIT, async (t) => {
     const s = await start(t);
     const { d } = await s.driver();

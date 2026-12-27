@@ -45,7 +45,7 @@ export type Spawned = Readonly<{
   pid: number; // the spawned process's pid
   argv: readonly string[]; // childArgv's output: what the host's /proc must show
   write(bytes: Uint8Array): void;
-  unsentBytes(): number; // what was written and the pipe has not taken; 0 once stdin is destroyed
+  unsentBytes(): number; // bytes whose write Node has not reported as finished; 0 once stdin is destroyed
   closeStdin(): void;
   onStdout(fn: (chunk: Uint8Array) => void): void; // chunks as they arrive, never joined
   stderrHead(): string; // the first 4,096 bytes, raw

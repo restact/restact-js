@@ -490,7 +490,7 @@ and is never printed.
 | `compose-stalled` | `every-slot-waiting`                                                                                                              | Every worker waits on a composed call queued behind it; the pool refused one queued child (above). `fix` says to raise `maxWorkers`.   |
 
 A worker is hostile input: the pool re-checks every message it sends. A `protocol-breach` ends the worker, resolves a call
-in progress `host-error` (`unavailable` before the worker has reported ready, see below), and leaves a call that had finished with its outcome (`unread-reply`). The breaches are a
+in progress `host-error` (`unavailable` before the worker has reported ready, see below), and leaves a call that had finished with its outcome (a reply left unread when a job ends is `unread-reply`; the process executor gives the same word, and `host-error`, to a child that sends again during a call without reading its reply). The breaches are a
 request id that is not the next one, any message while an import request is outstanding or from an idle worker (a `ready` is accepted only as the
 worker's first message), an import name outside the WIT or an argument of the wrong type or count, more than 64 log lines in a call, a log
 `stream` or `level` outside the lists, and an outcome that is not the shape of one.

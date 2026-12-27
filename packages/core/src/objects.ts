@@ -893,6 +893,10 @@ export async function put(
     if (r) return r;
   }
   if (phantom) return notFound(ctx);
+  // A DELETE under way removes the record at the version it marked, so this write would be lost after its answer.
+  if (secret && minted === undefined && kept.deleting === true) {
+    return problem(409, "conflict", {}, { detail: DELETING_DETAIL });
+  }
   const secrets = ctx.secrets as Secrets;
   const name = `/${ctx.secret}`;
   const ref = { path: name, version: minted as string };
@@ -901,6 +905,8 @@ export async function put(
     try {
       await ctx.dl.gate((o) => secrets.backend.put(ref, body.value as string, o));
     } catch {
+      // It may have stored the value before it failed, and no record names it.
+      await discard(ctx, ref);
       return unavailable(ctx.dl);
     }
   }
@@ -979,43 +985,36 @@ async function sweepRetired(
   await guard(() => ctx.dl.gate((o) => ctx.store.putObject?.(key, tidy, version, o)));
 }
 
-// Every value the secret had goes, then its record (ADR 0030 section 6). The record is first claimed by a
-// compare-and-set, so a DELETE that lost to another write has removed nothing, and a write that comes after the claim
-// drops the version whose value is going. A backend failure leaves the claimed record, which reads as before, and a
-// retry finishes.
+const DELETING_DETAIL =
+  "the secret is being deleted: send DELETE again to finish, or set a value to keep the secret";
+
+// Every value the secret had goes, then its record (ADR 0030 section 6). The record is first marked by a
+// compare-and-set, so a DELETE that lost to another write has removed nothing, and until it ends only a write that sets a
+// value is taken. A backend failure leaves the marked record, which reads as before, and a retry finishes.
 async function dropSecret(ctx: ObjectsCtx, key: string, acc: Access | Stored) {
   const m = await membersAt(ctx, key, acc);
   if (m === FAIL) return unavailable(ctx.dl);
   if (m === null) return null;
   const versions = retiredOf(m);
+  if (typeof m.version === "string") versions.push(m.version);
   let at = acc.version;
-  if (typeof m.version === "string") {
-    versions.push(m.version);
-    if (m.deleting !== true) {
-      const { owner, policy } = acc;
-      const claim = { owner, members: { ...m, deleting: true }, ...(policy ? { policy } : {}) };
-      const v = await guard(() => ctx.dl.gate((o) => ctx.store.putObject?.(key, claim, at, o)));
-      if (v === FAIL) return unavailable(ctx.dl);
-      if (typeof v !== "string") return null;
-      at = v;
-    }
+  if (versions.length > 0 && m.deleting !== true) {
+    const { owner, policy } = acc;
+    const marked = { owner, members: { ...m, deleting: true }, ...(policy ? { policy } : {}) };
+    const v = await guard(() => ctx.dl.gate((o) => ctx.store.putObject?.(key, marked, at, o)));
+    if (v === FAIL) return unavailable(ctx.dl);
+    if (typeof v !== "string") return null;
+    at = v;
   }
   if ((await discardAll(ctx, versions)).includes(false)) return unavailable(ctx.dl);
-  for (let n = 0; n < ATTEMPTS; n++) {
-    const done = await guard(() => ctx.dl.gate((o) => ctx.store.deleteObject?.(key, at, o)));
-    if (done === FAIL) return unavailable(ctx.dl);
-    if (done) return new Response(null, { status: 204 });
-    if (versions.length === 0) return null;
-    const now = await guard(() => ctx.dl.gate((o) => ctx.store.getObject(key, o)));
-    if (now === FAIL) return unavailable(ctx.dl);
-    if (!now) return new Response(null, { status: 204 });
-    // A write that set a new value, or a secret created since, is decided anew. Any other came between the claim and
-    // here, onto a secret whose value had gone, and goes with it.
-    const same = retiredOf(now.members).some((v) => versions.includes(v));
-    if (now.members.version !== undefined || !same) return null;
-    at = now.version;
-  }
-  return problem(409, "conflict");
+  const done = await guard(() => ctx.dl.gate((o) => ctx.store.deleteObject?.(key, at, o)));
+  if (done === FAIL) return unavailable(ctx.dl);
+  if (done) return new Response(null, { status: 204 });
+  if (versions.length === 0) return null;
+  // Another DELETE finished first, or a write set a new value and is decided on anew.
+  const now = await guard(() => ctx.dl.gate((o) => ctx.store.getObject(key, o)));
+  if (now === FAIL) return unavailable(ctx.dl);
+  return now ? null : new Response(null, { status: 204 });
 }
 
 // The most verbs one refused DELETE names; the README states it.

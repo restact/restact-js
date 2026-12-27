@@ -94,7 +94,8 @@ for (const h of FULL as Host[]) {
 
     it("over everything lists the objects alone, in both directions, past any number of secrets", async () => {
       const r = await mk(h, { secrets: secrets() } as never);
-      for (let i = 0; i < 3000; i++) await plant(r, `k/${i}`);
+      // More than the 10,000 records one call may examine.
+      for (let i = 0; i < 10_500; i++) await plant(r, `k/${i}`);
       for (const p of ["/!first", "/a", "/z"]) {
         await seed(r.inner, p, { owner: "alice", policy: OWNER_ONLY, members: { n: 1 } });
       }

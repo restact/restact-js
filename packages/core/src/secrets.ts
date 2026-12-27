@@ -39,7 +39,7 @@ export const shownSecret = (m: Record<string, Json>): Record<string, Json> => ({
 });
 
 // Two more members are the server's own, in no answer and no tag. `retired` lists earlier versions whose value is not yet
-// confirmed removed, and `deleting` marks a record whose DELETE has begun, so its version's value may be gone.
+// confirmed removed, and `deleting` marks a record whose DELETE has begun: only a write that sets a value takes it back.
 export const retiredOf = (m: Record<string, Json>): string[] =>
   Array.isArray(m.retired) ? m.retired.filter((v) => typeof v === "string") : [];
 
@@ -50,18 +50,16 @@ export function nextSecret(
   sent: Record<string, Json>,
   minted: string | undefined,
 ): { members: Record<string, Json>; sweep: string[] } {
-  const { version, deleting, retired: _retired, ...lists } = kept;
-  const drops = minted !== undefined || deleting === true;
+  const { version, deleting: _deleting, retired: _retired, ...lists } = kept;
   const retired = retiredOf(kept);
-  if (drops && typeof version === "string") retired.push(version);
-  const current = drops ? minted : version;
+  if (minted !== undefined && typeof version === "string") retired.push(version);
+  const current = minted ?? version;
   const members = {
     ...lists,
     ...sent,
     ...(current === undefined ? {} : { version: current }),
     ...(retired.length > 0 ? { retired } : {}),
   };
-  // A write without a value leaves the list alone: a DELETE under way knows its record by it.
   return { members, sweep: minted === undefined ? [] : retired };
 }
 

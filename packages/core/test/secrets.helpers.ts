@@ -162,19 +162,16 @@ export function captureLogs(t: TestContext): string[] {
   return out;
 }
 
+// Every run of six characters of a planted value: an error text may quote any short part of what it refused.
+export const fragments = (value: string): string[] =>
+  Array.from({ length: value.length - 5 }, (_, i) => value.slice(i, i + 6));
+
 // The value (and the text a failing backend quotes it in) is in no response, no stored record and no log line.
 export async function assertClean(r: SRig, logs: string[] = []) {
   const stored = await r.inner.scan?.("/", undefined, 1000);
   assert.ok(r.seen.length > 0, "the scan saw at least one response");
   const hay = [...r.seen, ...r.writes, JSON.stringify(stored), ...logs];
-  // The value's first characters too: a parser's error text quotes about ten characters of the body it refused.
-  const needles = [
-    VALUE,
-    VALUE.slice(0, 8),
-    LEAK,
-    Buffer.from(VALUE).toString("base64"),
-    encodeURIComponent(VALUE),
-  ];
+  const needles = [...fragments(VALUE), LEAK, Buffer.from(VALUE).toString("base64")];
   for (const x of hay) {
     for (const n of needles) assert.ok(!x.includes(n), `found ${n} in: ${x.slice(0, 300)}`);
   }

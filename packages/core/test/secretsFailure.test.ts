@@ -5,10 +5,12 @@ import { describe, it } from "node:test";
 import type { ObjectStore } from "../src/index.ts";
 import { assertProblem } from "./helpers.ts";
 import {
+  fragments,
   KEY,
   kept,
   LEAK,
   NAME,
+  OWNER_ONLY,
   REF,
   record,
   type SRig,
@@ -165,18 +167,27 @@ describe("a DELETE", () => {
     assert.equal((await secret(r, "DELETE", "alice", undefined, NAME, h)).status, 204);
   });
 
-  it("a write after a failed one names no version whose value may be gone", async () => {
+  it("a write without a value after a failed one is 409 and changes nothing, and the retry completes", async () => {
     const r = secretRig();
-    const v1 = await kept(r);
+    await kept(r);
     r.b.opts.failDelete = true;
     await down(await secret(r, "DELETE", "alice"));
     r.b.opts.failDelete = false;
-    const res = await secret(r, "PUT", "alice", { connectors: ["c"] });
-    assert.deepEqual([res.status, await res.json()], [200, { connectors: ["c"], verifiers: [] }]);
-    assert.deepEqual((await record(r))?.members, { connectors: ["c"], retired: [v1] });
-    assert.deepEqual(values(r), [VALUE]);
+    const before = await record(r);
+    const body = { connectors: ["c"] };
+    for (const b of [body, { $policy: { read: ["owner", "sub:bob"] } }, {}]) {
+      await assertProblem(await secret(r, "PUT", "alice", b), 409, "conflict");
+    }
+    // Authority and the precondition come first, so the answer says nothing to anyone who may not write.
+    const absent = await secret(r, "PUT", "bob", body, "vault/none");
+    assert.equal(absent.status, 201);
+    await assertProblem(await secret(r, "PUT", "bob", body), 404, "not-found");
+    await assertProblem(await secret(r, "PUT", null, body), 401, "unauthorized");
+    const stale = await secret(r, "PUT", "alice", body, NAME, { "if-match": '"x"' });
+    await assertProblem(stale, 412, "precondition-failed");
+    assert.deepEqual(await record(r), before);
     assert.equal((await secret(r, "DELETE", "alice")).status, 204);
-    assert.deepEqual([await record(r), values(r)], [undefined, []], "the next DELETE removes it");
+    assert.deepEqual([await record(r), values(r)], [undefined, []]);
   });
 
   it("a new value after a failed one clears the mark and works as any rotation", async () => {
@@ -219,6 +230,104 @@ describe("a DELETE", () => {
     assert.equal((await secret(r, "PUT", "alice", {})).status, 201);
     assert.equal((await secret(r, "DELETE", "alice")).status, 204);
     assert.deepEqual(r.b.ops, []);
+  });
+});
+
+describe("the request deadline and a body that stops", () => {
+  const LIMIT = { requestTimeoutMs: 150 };
+  const never = () => new Promise<void>(() => {});
+
+  it("a backend write that never answers is 504 and leaves no record", async () => {
+    const r = secretRig({ ...LIMIT, backend: { holdPut: true } });
+    const res = await secret(r, "PUT", "alice", { value: VALUE });
+    assert.equal(res.status, 504, await res.clone().text());
+    assert.equal(await record(r), undefined);
+  });
+
+  it("a removal that never answers leaves the rotation at 200 and its version listed", async () => {
+    const r = secretRig(LIMIT);
+    const v1 = await kept(r);
+    r.b.delete = never;
+    const res = await secret(r, "PUT", "alice", { value: "second" });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await retired(r), [v1]);
+    assert.ok(values(r).includes("second"));
+  });
+
+  it("a DELETE whose backend never answers is 504 and keeps the record", async () => {
+    const r = secretRig(LIMIT);
+    await kept(r);
+    r.b.delete = never;
+    assert.equal((await secret(r, "DELETE", "alice")).status, 504);
+    assert.ok(await record(r));
+  });
+
+  it("a record write that lands after the deadline is 504 and keeps the value it names", async () => {
+    let hold = false;
+    const r = secretRig({
+      ...LIMIT,
+      objects: (i) => ({
+        ...i,
+        putObject: async (p, n, v) => {
+          const done = await i.putObject?.(p, n, v);
+          if (hold) await never();
+          return done ?? false;
+        },
+      }),
+    });
+    hold = true;
+    assert.equal((await secret(r, "PUT", "alice", { value: VALUE })).status, 504);
+    const { version } = (await record(r))?.members ?? {};
+    assert.equal(r.b.kept.get(`${REF}|${version}`), VALUE);
+  });
+
+  it("three lost races are 409 and leave no new value", async () => {
+    let lose = false;
+    const r = secretRig({
+      objects: (i) => ({
+        ...i,
+        putObject: (p, n, v) => (lose ? false : (i.putObject?.(p, n, v) ?? false)),
+      }),
+    });
+    await kept(r);
+    lose = true;
+    await assertProblem(await secret(r, "PUT", "alice", { value: "second" }), 409, "conflict");
+    assert.equal(r.b.ops.filter((o) => o.op === "put").length, 4);
+    assert.deepEqual(values(r), [VALUE]);
+  });
+
+  it("a body that fails part-way is 400 without its text, and stores nothing", async () => {
+    const r = secretRig();
+    let sent = false;
+    const body = new ReadableStream({
+      pull(c) {
+        if (sent) throw new Error(`${LEAK} ${VALUE}`);
+        sent = true;
+        c.enqueue(new TextEncoder().encode(`{"value":"${VALUE}`));
+      },
+    });
+    const q = new Request(`http://localhost/restact/secrets/${NAME}`, {
+      method: "PUT",
+      headers: { "x-as": "alice", "content-type": "application/json" },
+      body,
+      duplex: "half",
+    } as RequestInit);
+    const res = await r.core.fetch(q, {}, null);
+    const text = await res.clone().text();
+    for (const x of [LEAK, ...fragments(VALUE)]) assert.ok(!text.includes(x), text);
+    await assertProblem(res, 400, "invalid-input");
+    assert.deepEqual([await record(r), r.b.ops], [undefined, []]);
+  });
+
+  it("a backend that stores the value and then fails is 503, and the value is removed", async () => {
+    const r = secretRig();
+    const real = r.b.put.bind(r.b);
+    r.b.put = async (...a) => {
+      await real(...a);
+      throw new Error(`${LEAK} after the write`);
+    };
+    await down(await secret(r, "PUT", "alice", { value: VALUE }));
+    assert.deepEqual([await record(r), values(r)], [undefined, []]);
   });
 });
 
@@ -354,11 +463,42 @@ describe("writes of one secret at once", () => {
     await whole(r);
   });
 
-  it("a write without a value inside a DELETE goes with the secret", async () => {
+  // No write is answered 2xx and then removed by a DELETE that was decided before it.
+  it("a write without a value inside a conditional DELETE is 409, and the DELETE completes", async () => {
     const r = secretRig();
     await kept(r);
     const tag = (await secret(r, "GET", "alice")).headers.get("etag") as string;
-    during(r, "delete", () => secret(r, "PUT", "alice", { connectors: ["c"] }));
+    during(r, "delete", async () => {
+      await assertProblem(await secret(r, "PUT", "alice", { connectors: ["c"] }), 409, "conflict");
+    });
+    const res = await secret(r, "DELETE", "alice", undefined, NAME, { "if-match": tag });
+    assert.equal(res.status, 204);
+    assert.deepEqual([await record(r), values(r)], [undefined, []]);
+  });
+
+  it("the right to delete cannot be taken away inside the DELETE it admitted", async () => {
+    const r = secretRig();
+    await kept(r);
+    const shared = { ...OWNER_ONLY, read: ["owner", "sub:bob"], delete: ["owner", "sub:bob"] };
+    assert.equal((await secret(r, "PUT", "alice", { $policy: shared })).status, 200);
+    during(r, "delete", async () => {
+      const res = await secret(r, "PUT", "alice", { $policy: OWNER_ONLY });
+      await assertProblem(res, 409, "conflict");
+    });
+    assert.equal((await secret(r, "DELETE", "bob")).status, 204);
+    assert.deepEqual([await record(r), values(r)], [undefined, []]);
+  });
+
+  it("a record with only an earlier version left is marked too", async () => {
+    const r = secretRig();
+    const v1 = await kept(r);
+    const now = (await record(r)) as NonNullable<Awaited<ReturnType<typeof record>>>;
+    const { version, ...rest } = now;
+    await r.inner.putObject?.(KEY, { ...rest, members: { retired: [v1] } }, version);
+    const tag = (await secret(r, "GET", "alice")).headers.get("etag") as string;
+    during(r, "delete", async () => {
+      await assertProblem(await secret(r, "PUT", "alice", { connectors: ["c"] }), 409, "conflict");
+    });
     const res = await secret(r, "DELETE", "alice", undefined, NAME, { "if-match": tag });
     assert.equal(res.status, 204);
     assert.deepEqual([await record(r), values(r)], [undefined, []]);

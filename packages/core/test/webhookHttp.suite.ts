@@ -345,7 +345,7 @@ export function webhookHttpSuite(label: string, mount: Mount, open: OpenStore) {
         assert.deepEqual(statuses, [200, 200, 200, 429, 429, 429, 429, 429]);
         assert.equal(d.runs(), 3, "refused deliveries did not run");
         assert.deepEqual(d.reasons(), ["quota", "quota", "quota", "quota", "quota"]);
-        const other = await h.alice(`/act${REF}`);
+        const other = await h.alice(`/secrets${REF}`);
         assert.equal(other.status, 200, "an unrelated request is still served");
       });
 
@@ -364,7 +364,7 @@ export function webhookHttpSuite(label: string, mount: Mount, open: OpenStore) {
           ["guard-full", "guard-full", "guard-full"],
           "the cap, not a ledger failure",
         );
-        assert.equal((await h.alice(`/act${REF}`)).status, 200);
+        assert.equal((await h.alice(`/secrets${REF}`)).status, 200);
       });
     });
   });

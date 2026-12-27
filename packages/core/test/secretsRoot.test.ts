@@ -408,7 +408,8 @@ describe("members (section 3)", () => {
   });
 
   it("a declared property adds, hides and defaults nothing", async () => {
-    const decl = (name: string, more: object) => ({ pattern: "vault/{id}", name, ...more });
+    // The pattern covers the record's internal key, /@secrets/vault/db.
+    const decl = (name: string, more: object) => ({ pattern: "{id}/vault/{id}", name, ...more });
     const r = secretRig({
       dataProperties: [
         decl("version", { inherit: true, default: "declared" }),
@@ -423,16 +424,13 @@ describe("members (section 3)", () => {
 
   it("site checks do not judge a secret", async () => {
     let asked = 0;
-    const check = { at: { path: "", scope: "subtree" }, event: "get", check: () => void asked++ };
-    let r: SRig;
-    try {
-      r = secretRig({ siteChecks: [check] });
-    } catch {
-      return; // the option's shape is siteChecksOption.test.ts's concern
-    }
+    const r = secretRig({ siteChecks: [{ under: "/", check: () => void asked++ }] });
     await kept(r);
     assert.equal((await secret(r, "GET", "alice")).status, 200);
     assert.equal(asked, 0);
+    // The control: the same check does judge an object.
+    await send(r, "PUT", REF, "alice", { n: 1 });
+    assert.notEqual(asked, 0);
   });
 });
 

@@ -1,6 +1,6 @@
-// ADR 0027 section 8, object import: an unbuffered setAt that would create an object above another principal's
-// reports ancestor-claim to the verb as that write's error; a bound write that commits at return answers the frame
-// 409 ancestor-claim and earlier commits stay (ADR 0013). Core-owned /@shared records are outside the guard.
+// ADR 0027 section 8, object import: a write that would create an object above another principal's reports
+// ancestor-claim to the verb as that write's error, held or not; one the verb does not catch is the frame's 409 and
+// earlier commits stay (ADR 0013). Core-owned /@shared records are outside the guard.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { deploy } from "./deploy.helpers.ts";
@@ -57,8 +57,8 @@ describe("an unbuffered setAt above another principal's object", () => {
   });
 });
 
-describe("a bound write that creates its object at return", () => {
-  // The verb is on pattern "a" and runs at /a/b, which has no object: its buffered write creates it at return.
+describe("a bound write that would create its object", () => {
+  // The verb is on pattern "a" and runs at /a/b, which has no object: its buffered write would create it at return.
   const body = (r: Awaited<ReturnType<typeof world>>) =>
     r.use(async (o) => {
       await o.setAt?.("x/z", "k", json("1")); // commits at the call

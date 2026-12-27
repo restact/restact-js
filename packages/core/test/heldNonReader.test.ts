@@ -220,15 +220,17 @@ describe("the check counts the objects the same run has yet to create", () => {
   });
 
   it("the bound object first, though the verb wrote it later", async () => {
-    // 27 bytes shrink to 9 before the two new objects add 9 each.
+    // bob holds 36 bytes. In commit order the bound object shrinks by 18 before own/x grows by 8.
     const steps: Steps = async (o) => {
-      await o.setAt?.("new/a", "v", text("1"));
+      await o.setAt?.("own/x", "v", text("123456789"));
       await o.set?.("v", text("1"));
       await f.write(o);
     };
-    const plant = (r: Rig) =>
-      seed(r.inner, "/a/b", { owner: "bob", members: { v: "1234567890123456789" } });
-    await succeedsOr404(await both(f, { ownerQuota: { objectBytes: 27 } }, steps, plant));
+    const plant = async (r: Rig) => {
+      await own("1")(r);
+      await seed(r.inner, "/a/b", { owner: "bob", members: { v: "1234567890123456789" } });
+    };
+    await succeedsOr404(await both(f, { ownerQuota: { objectBytes: 35 } }, steps, plant));
   });
 
   it("but not what a write adds to another owner", async () => {

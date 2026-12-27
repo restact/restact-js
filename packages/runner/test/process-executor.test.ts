@@ -2696,7 +2696,14 @@ const MIB = 1_048_576;
 type Imports9h = { object: Record<string, unknown> };
 
 // A scheduler over the executor and a fake child that has said hello and has its job. Each store call is counted.
-async function fakeRun(job: { onLog?: (e: unknown) => void } = {}) {
+async function fakeRun(
+  o: {
+    onLog?: (e: unknown) => void;
+    signal?: AbortSignal;
+    clock?: ReturnType<typeof fakeClock>;
+  } = {},
+) {
+  const { clock, ...job } = o;
   const host = await hostFacts();
   const { createScheduler } = await import("../src/scheduler.ts");
   const { createProcessFactory } = await import("../src/node/process/executor.ts");
@@ -2717,11 +2724,23 @@ async function fakeRun(job: { onLog?: (e: unknown) => void } = {}) {
     },
     identify: async () => FOUND,
   });
+  // The executor itself, for the end() that no scheduler path calls while a job runs.
+  let executor: Executor | undefined;
   const sched = createScheduler({
-    factory,
+    factory: {
+      ...factory,
+      start: (slot: number) => (executor = factory.start(slot)),
+    },
     size: 1,
     maxWorkers: 1,
     onEvent: (e: PendingEvent) => void events.push(e),
+    ...(clock === undefined
+      ? {}
+      : {
+          now: clock.now,
+          setTimeout: (fn: () => void, ms: number) => clock.clock.setTimer(ms, fn),
+          clearTimeout: (t: unknown) => (t as () => void)(),
+        }),
   });
   const got = { calls: 0 };
   const imports: Imports9h = {
@@ -2760,7 +2779,7 @@ async function fakeRun(job: { onLog?: (e: unknown) => void } = {}) {
     await tick();
     await sched.close();
   };
-  return { fake, events, got, out, finish };
+  return { fake, events, got, out, finish, executor: () => executor as Executor };
 }
 
 const breachesOf = (events: PendingEvent[]) =>
@@ -2877,14 +2896,14 @@ async function realRig(o: { size: number; fixture?: string }) {
 // Each object carries its number in its first word and has its own pattern, so a reply taken for another is seen, and so
 // is another reply's bytes under the right number. Byte j is (j * 31 + number) % 251: a slice of one long run of j * 31,
 // whose start is number / 31, that is number * 81, modulo 251.
-function objects() {
-  const run = new Uint8Array(MIB + 251);
+function objects(size = MIB) {
+  const run = new Uint8Array(size + 251);
   for (let i = 0; i < run.length; i++) run[i] = (i * 31) % 251;
   const count = { n: 0 };
   const source = (start: number) => () => {
     const number = start + count.n++;
     const s = (number * 81) % 251;
-    const data = run.slice(s, s + MIB);
+    const data = run.slice(s, s + size);
     new DataView(data.buffer).setUint32(0, number, true);
     return ["application/octet-stream", data];
   };
@@ -2893,11 +2912,11 @@ function objects() {
 
 // The guest is slow, so of each object it checks the length, the number, the last byte and one byte in every 4093, from a
 // place that moves with the number.
-const READS = (first: number, reads: number, log: boolean) => `function invoke() {
+const READS = (first: number, reads: number, log: boolean, size = MIB) => `function invoke() {
   for (let i = 0; i < ${reads}; i++) {
     const n = ${first} + i;
     const d = obj.getBytes().data;
-    if (d.length !== ${MIB}) return "short at " + n;
+    if (d.length !== ${size}) return "short at " + n;
     if (new Uint32Array(d.buffer, d.byteOffset, 1)[0] !== n) return "number at " + n;
     if (d[d.length - 1] !== ((d.length - 1) * 31 + n) % 251) return "end at " + n;
     for (let j = 4 + ((n * 13) % 4093); j < d.length; j += 4093)
@@ -3011,5 +3030,281 @@ test("9h.04 (B2) a child that reads no answer is ended at its second request, th
     assert.equal(breachesOf(r.events).length, 1, "the honest child was ended");
   } finally {
     await r.stop();
+  }
+});
+
+// A frame that arrives while the host's write is not yet reported as finished is held for one setImmediate: Node reports
+// a write it has finished only when its callback has run, so an honest child can be ahead of the count.
+
+// Each entry is one frame, or several in one chunk; unsent is read at arrival and again after the caller has set it.
+const chunk = (...frames: Uint8Array[]): Uint8Array => new Uint8Array(Buffer.concat(frames));
+const turns = async (n = 3): Promise<void> => {
+  for (let i = 0; i < n; i++) await tick();
+};
+// The turns that are not a setImmediate: a count read in one of them is read before Node has run the write's callback.
+const notYet = async (): Promise<void> => {
+  await new Promise<void>((r) => process.nextTick(r));
+  await micro();
+};
+
+test("9h.06 a count that is 0 by the next immediate ends nothing: a request, a log and a done are each delivered once", async () => {
+  for (const [what, frame] of [
+    ["request", getCall("a", 1)],
+    ["log", logFrame("late")],
+    ["done", doneBytes([1, 2, 3])],
+  ] as const) {
+    const lines: unknown[] = [];
+    const r = await fakeRun({ onLog: (e) => void lines.push(e) });
+    try {
+      r.fake.setUnsent(1);
+      r.fake.stdout(frame);
+      await notYet();
+      r.fake.setUnsent(0);
+      await turns();
+      assert.deepEqual(breachesOf(r.events), [], what);
+      if (what === "request") {
+        assert.equal(r.got.calls, 1, what + ": served once");
+        assert.equal(r.fake.writes.length, 2, what + ": answered once");
+      }
+      if (what === "log") assert.equal(lines.length, 1, what + ": the line reaches the sink once");
+      if (what === "done") {
+        assert.equal(r.out.value?.ok, true, JSON.stringify(r.out.value));
+        assert.deepEqual([...(r.out.value?.value ?? [])], [1, 2, 3]);
+      }
+    } finally {
+      await r.finish();
+    }
+  }
+  // The control: a child that has read everything is served in the turn its frame arrives.
+  const lines: unknown[] = [];
+  const r = await fakeRun({ onLog: (e) => void lines.push(e) });
+  try {
+    r.fake.stdout(logFrame("now"));
+    assert.equal(lines.length, 1, "an added turn on the usual path");
+  } finally {
+    await r.finish();
+  }
+});
+
+const said = (lines: unknown[]) => lines.map((e) => JSON.parse((e as { line: string }).line));
+
+test("9h.07 frames behind a held one, in its chunk or a later one, are delivered in order and none twice", async () => {
+  for (const [what, chunks] of [
+    ["two in one chunk", [chunk(logFrame("a"), logFrame("b"))]],
+    ["three in one chunk", [chunk(logFrame("a"), logFrame("b"), logFrame("c"))]],
+    ["one that arrives while one is held", [logFrame("a"), logFrame("b")]],
+  ] as const) {
+    const lines: unknown[] = [];
+    const r = await fakeRun({ onLog: (e) => void lines.push(e) });
+    try {
+      r.fake.setUnsent(1);
+      for (const c of chunks) r.fake.stdout(c);
+      await notYet();
+      assert.deepEqual(lines, [], what + ": a frame passed the held one");
+      r.fake.setUnsent(0);
+      await turns();
+      const want = what === "three in one chunk" ? ["a", "b", "c"] : ["a", "b"];
+      assert.deepEqual(said(lines), want, what);
+      assert.deepEqual(breachesOf(r.events), [], what);
+      r.fake.stdout(doneBytes([7]));
+      await turns();
+      assert.equal(r.out.value?.ok, true, what + ": " + JSON.stringify(r.out.value));
+    } finally {
+      await r.finish();
+    }
+  }
+  // Each frame behind is under the same rule: the count is above 0 again when the second is reached.
+  const lines: unknown[] = [];
+  let fake: ReturnType<typeof fakeSpawned> | undefined;
+  const r = await fakeRun({
+    onLog: (e) => {
+      lines.push(e);
+      if (lines.length === 1) fake?.setUnsent(1);
+    },
+  });
+  fake = r.fake;
+  try {
+    r.fake.setUnsent(1);
+    r.fake.stdout(chunk(logFrame("a"), logFrame("b"), doneBytes([7])));
+    r.fake.setUnsent(0);
+    await tick();
+    assert.deepEqual(said(lines), ["a"], "the second frame was not held");
+    r.fake.setUnsent(0);
+    await turns();
+    assert.deepEqual(said(lines), ["a", "b"]);
+    assert.deepEqual(breachesOf(r.events), []);
+    assert.equal(r.out.value?.ok, true, JSON.stringify(r.out.value));
+  } finally {
+    await r.finish();
+  }
+});
+
+test("9h.08 an exit in the turn a frame is held does not overtake it", async () => {
+  // A done, alone and behind a log: the result is not lost to the exit.
+  for (const frames of [[doneBytes([1, 2, 3])], [logFrame("a"), doneBytes([1, 2, 3])]]) {
+    const lines: unknown[] = [];
+    const r = await fakeRun({ onLog: (e) => void lines.push(e) });
+    try {
+      r.fake.setUnsent(1);
+      r.fake.stdout(chunk(...frames));
+      // A destroyed stdin counts 0.
+      r.fake.setUnsent(0);
+      r.fake.exit(0, null);
+      await turns();
+      assert.equal(r.out.value?.ok, true, JSON.stringify([r.out.value, r.events]));
+      assert.deepEqual([...(r.out.value?.value ?? [])], [1, 2, 3]);
+      assert.deepEqual(said(lines), frames.length === 2 ? ["a"] : []);
+      assert.deepEqual(breachesOf(r.events), []);
+    } finally {
+      await r.finish();
+    }
+  }
+  // A request: what the caller and the operator see is what an exit right after a served request gives.
+  const seen: unknown[] = [];
+  for (const unsent of [0, 1]) {
+    const r = await fakeRun();
+    try {
+      r.fake.setUnsent(unsent);
+      r.fake.stdout(getCall("a", 1));
+      r.fake.setUnsent(0);
+      r.fake.exit(1, null);
+      await turns();
+      assert.deepEqual(breachesOf(r.events), []);
+      assert.equal(
+        r.got.calls,
+        1,
+        "the request is handled before the exit, unsent " + String(unsent),
+      );
+      assert.equal(r.out.done, true);
+      seen.push([r.out.value?.error?.code, r.events.map((e) => e.kind)]);
+    } finally {
+      await r.finish();
+    }
+  }
+  assert.deepEqual(seen[1], seen[0]);
+});
+
+for (const [how, code] of [
+  ["abort", "timeout"], // #240: an aborted call is a timeout
+  ["deadline", "timeout"],
+  ["end()", "host-error"],
+] as const) {
+  test(
+    "9h.09 " + how + " while a frame is held: one end, no breach, no frame delivered",
+    async () => {
+      const lines: unknown[] = [];
+      const clk = fakeClock();
+      const abort = new AbortController();
+      const r = await fakeRun({
+        onLog: (e) => void lines.push(e),
+        signal: abort.signal,
+        clock: clk,
+      });
+      try {
+        r.fake.setUnsent(1);
+        r.fake.stdout(chunk(logFrame("a"), getCall("a", 1), doneBytes([1])));
+        if (how === "abort") abort.abort();
+        // The first due timer fires before advance's first await, so it lands while the frame is held.
+        else if (how === "deadline") void clk.advance(30_000);
+        else r.executor().end();
+        r.fake.setUnsent(0);
+        await turns();
+        assert.deepEqual(breachesOf(r.events), []);
+        assert.deepEqual(lines, [], "a frame was delivered after the end");
+        assert.equal(r.got.calls, 0);
+        assert.equal(r.fake.writes.length, 1, "a write after the end");
+        assert.equal(r.fake.kills.length, 1, "one group kill");
+        r.fake.exit(null, "SIGKILL");
+        await turns();
+        assert.equal(r.fake.kills.length, 1, "a second kill");
+        assert.equal(r.out.value?.error?.code, code, JSON.stringify(r.out.value));
+      } finally {
+        await r.finish();
+      }
+    },
+  );
+}
+
+test("9h.10 a count still above 0 at the immediate is one unread-reply, and nothing behind the held frame is taken", async () => {
+  const lines: unknown[] = [];
+  const r = await fakeRun({ onLog: (e) => void lines.push(e) });
+  try {
+    r.fake.setUnsent(1);
+    r.fake.stdout(chunk(logFrame("a"), logFrame("b")));
+    r.fake.stdout(getCall("a", 1));
+    await notYet();
+    assert.deepEqual(
+      breachesOf(r.events),
+      [],
+      "the child was ended before the count was read again",
+    );
+    assert.equal(r.fake.kills.length, 0);
+    await turns();
+    assert.deepEqual(breachesOf(r.events), UNREAD);
+    assert.deepEqual(lines, []);
+    assert.equal(r.got.calls, 0);
+    assert.equal(r.fake.writes.length, 1);
+    assert.equal(r.fake.kills.length, 1, "one group kill");
+  } finally {
+    await r.finish();
+  }
+});
+
+const SMALL = 230_000;
+
+test("9h.11 control, four calls at once read 400 objects of 230,000 bytes from real children: no breach, the right content", {
+  skip: LINUX,
+  timeout: 15_000,
+}, async () => {
+  const r = await realRig({ size: 4 });
+  try {
+    let served = 0;
+    const outs = await Promise.all(
+      Array.from({ length: 4 }, (_, k) => {
+        const get = objects(SMALL).source(k * 1000);
+        return r.sched.submit({
+          kind: "run",
+          source: READS(k * 1000, 100, false, SMALL),
+          input: new Uint8Array(),
+          correlationId: "s" + String(k),
+          deadlineMs: 12_000,
+          imports: {
+            object: {
+              getBytes: () => {
+                served++;
+                return get();
+              },
+            },
+          },
+        }) as Promise<Out>;
+      }),
+    );
+    assert.deepEqual(breachesOf(r.events), []);
+    for (const out of outs) {
+      assert.equal(out.ok, true, JSON.stringify([out.error, r.events]));
+      assert.equal(new TextDecoder().decode(out.value), "all");
+    }
+    assert.equal(served, 400, "the store was read through the seam");
+  } finally {
+    await r.stop();
+  }
+});
+
+const NO_READ = fileURLToPath(new URL("./fixtures/process/reads-nothing.mjs", import.meta.url));
+
+test("9h.12 unsentBytes is 0 once stdin is destroyed", {
+  skip: LINUX,
+  timeout: 20_000,
+}, async () => {
+  const host = await hostFacts();
+  const { spawnChild } = await import("../src/node/process/spawn.ts");
+  const sp = spawnChild(specFor({ ...host, entry: NO_READ }));
+  try {
+    sp.write(new Uint8Array(MIB));
+    assert.ok(sp.unsentBytes() > 0, "the pipe took a whole MiB from a child that reads nothing");
+    sp.release();
+    assert.equal(sp.unsentBytes(), 0);
+  } finally {
+    await reapAll([sp]);
   }
 });

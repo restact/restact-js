@@ -4,7 +4,11 @@ import type { Reply } from "./dispatch.ts";
 
 export type LogLine = { stream: "log" | "stderr"; level?: string; line: string };
 export type Forwarder = (iface: string, fn: string, args: readonly unknown[]) => Promise<Reply>;
-export type Forwarding = { forward: Forwarder; rawLog: (line: LogLine) => void };
+export type Forwarding = {
+  forward: Forwarder;
+  rawLog: (line: LogLine) => void;
+  log: boolean; // whether the call has a sink; false asks the executor for no lines
+};
 
 export const REFUSED_REASONS = [
   "closed",

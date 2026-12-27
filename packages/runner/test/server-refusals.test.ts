@@ -2,6 +2,7 @@
 // The plan gives each code's Cause and Fix text with placeholders and does not say how a value is spelled in the
 // refusal, so these tests fix it: a string value is passed whole (a path or a phrase) and printed escaped, not quoted.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import {
   ExecutorServerRefusedError,
@@ -24,6 +25,8 @@ const TMPFILES =
 const WS_FIX = "install it beside @restact/runner: pnpm add ws@^8.23.2 (npm install ws@^8.23.2)";
 const ANCESTOR_FIX =
   "put the socket under $XDG_RUNTIME_DIR for one-user development, or in a tmpfiles.d directory under /run for production";
+const FILES_FIX =
+  "raise the open-file limit (LimitNOFILE= in the systemd unit, ulimit -n in a shell), or lower maxConnections or the pool's maxProcesses";
 const GHSA = "8.23.2 fixes GHSA-w7p6-25gg-jppr and GHSA-rx28-c24h-x234";
 
 const GOLDEN: { name: string; r: ServerRefusal; text: string }[] = [
@@ -129,6 +132,27 @@ const GOLDEN: { name: string; r: ServerRefusal; text: string }[] = [
     r: { code: "ws-version", values: { found: "unreadable" } },
     text: single("ws-version", "ws unreadable is outside ^8.23.2; " + GHSA, WS_FIX),
   },
+  {
+    name: "open-files, below the need (X4b2)",
+    r: {
+      code: "open-files",
+      values: { soft: 373, need: 374, acceptCap: 274, children: 36, own: 64 },
+    },
+    text: single(
+      "open-files",
+      "the soft open-file limit is 373, below the 374 this server needs: 274 for connections, 36 for the pool's children and 64 of its own",
+      FILES_FIX,
+    ),
+  },
+  {
+    name: "open-files, unreadable (X4b2)",
+    r: { code: "open-files", values: { why: "unreadable" } },
+    text: single(
+      "open-files",
+      "the soft open-file limit could not be read from /proc/self/limits",
+      FILES_FIX,
+    ),
+  },
 ];
 
 describe("X4a1.05 the catalogue", () => {
@@ -144,6 +168,7 @@ describe("X4a1.05 the catalogue", () => {
         "socket-group",
         "ws-missing",
         "ws-version",
+        "open-files",
       ],
     );
   });
@@ -159,6 +184,22 @@ describe("X4a1.05 the catalogue", () => {
     const raw = "ENOENT: no such file";
     const text = serverRefusalText({ code: "ws-missing", values: { base: "/x" }, raw });
     assert.ok(text.endsWith("\nRaw: " + escapeAndCut(raw).line), text);
+  });
+});
+
+describe("X4b2.04 the docs page", () => {
+  test("X4b2.04 its executor server headings are the codes, in order", () => {
+    const page = readFileSync(
+      new URL("../../../docs/external-executor.md", import.meta.url),
+      "utf8",
+    );
+    const after = page.split("\n## Executor server refusals\n")[1];
+    assert.ok(after !== undefined, "the section is there");
+    const section = after.split(/^## /m)[0] as string;
+    const headings = [...section.matchAll(/^### (.+)$/gm)].map((m) => m[1] as string);
+    // Named as well as compared, so the page and the catalogue cannot both lack the new code.
+    assert.ok(headings.includes("open-files"), "no open-files heading: " + headings.join(", "));
+    assert.deepEqual(headings, [...SERVER_CODES]);
   });
 });
 

@@ -1,5 +1,6 @@
 // The forwarding pool the front calls (ADR 0042 section 10). Types only: the external driver and a local process pool
 // both implement it, and nothing here runs.
+import type { ExecutorEvent } from "../events.ts";
 import type { Forwarder, Forwarding, UnavailableReason } from "../forwarding.ts";
 import type { RunnerError } from "../runner.ts";
 import type { Envelope } from "../wasm.ts";
@@ -53,5 +54,8 @@ export type ForwardingPool = {
 };
 export type StartForwardingPool = (
   options: unknown,
-  internal: { extraReachTargets: readonly string[] },
+  internal: {
+    extraReachTargets: readonly string[];
+    onEvent?: (e: ExecutorEvent) => unknown; // the server's sink for the pool's events
+  },
 ) => Promise<ForwardingPool>;

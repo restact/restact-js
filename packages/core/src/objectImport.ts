@@ -19,7 +19,6 @@ import {
   CLAIM_DETAIL,
   decide,
   deleteRight,
-  dropMounted,
   FAIL,
   foreignCheck,
   type Growth,
@@ -741,15 +740,20 @@ export function objectImport(
   };
 
   // The DELETE decision on a fresh read: the object's delete rule, then under strict binding its anchored verbs.
-  // none: nothing is stored there.
-  const deletable = (key: string): MaybePromise<Access | Stored | undefined> =>
+  // none: nothing is stored there; at the commit also an object the caller may neither read nor delete, so the two
+  // cannot be told apart.
+  const deletable = (key: string, atCommit = false): MaybePromise<Access | Stored | undefined> =>
     after(readAccess(ctx, key), (acc) => {
       if (acc === FAIL) throw down();
       if (!acc) return undefined;
       const right = deleteRight(acc, p);
       if (!right) throw down();
       // A non-reader gets the answer a free path gives.
-      if (!right.canDelete) throw refuse(right.canRead ? "forbidden" : "not-found");
+      if (!right.canDelete) {
+        if (right.canRead) throw refuse("forbidden");
+        if (atCommit) return undefined;
+        throw refuse("not-found");
+      }
       if (ctx.binding.mode !== "strict") return acc;
       if (nativeAnchored(ctx, key)) throw refuse("object-binding");
       return after(anchoredVerbs(ctx, key, true), (heads) => {
@@ -761,37 +765,27 @@ export function objectImport(
 
   // The conditional delete of the object as decided, never one that could remove a verb. false: it moved since.
   const erase = (key: string, acc: Access | Stored): MaybePromise<boolean> => {
-    const mount = ctx.secrets?.isMount(key) === true;
-    // A removed backend value stays counted, whatever the object's own delete then does.
-    const dropped = () => {
+    // Counted as `put` counts a write.
+    const send = (signal: Parameters<NonNullable<ObjectStore["deleteObject"]>>[2]) => {
       writes++;
       if (tree) tree.n++;
-    };
-    return after(mount ? dropMounted(ctx, key, acc, dropped) : "dropped", (value) => {
-      if (value === "lost") throw down();
-      if (value === "moved") return false;
-      // Counted as `put` counts a write.
-      const send = (signal: Parameters<NonNullable<ObjectStore["deleteObject"]>>[2]) => {
-        writes++;
-        if (tree) tree.n++;
-        const uncount = (v: boolean) => {
-          if (!v) {
-            writes--;
-            if (tree) tree.n--;
-          }
-          return v;
-        };
-        const r = ctx.store.deleteObject?.(key, acc.version, signal);
-        return r === undefined ? uncount(false) : after(r, uncount);
+      const uncount = (v: boolean) => {
+        if (!v) {
+          writes--;
+          if (tree) tree.n--;
+        }
+        return v;
       };
-      return after(
-        guard(() => ctx.dl.gate(send)),
-        (v) => {
-          if (v === FAIL) throw down();
-          return v;
-        },
-      );
-    });
+      const r = ctx.store.deleteObject?.(key, acc.version, signal);
+      return r === undefined ? uncount(false) : after(r, uncount);
+    };
+    return after(
+      guard(() => ctx.dl.gate(send)),
+      (v) => {
+        if (v === FAIL) throw down();
+        return v;
+      },
+    );
   };
 
   // Decides and deletes the object at `at`, deciding again after a lost race. `gone` answers a path holding none.
@@ -800,16 +794,17 @@ export function objectImport(
     at: string,
     gone: () => void,
     claim?: () => void,
+    atCommit = false,
     tries = 0,
   ): MaybePromise<void> => {
     const key = `/${at}`;
-    return after(deletable(key), (acc) => {
+    return after(deletable(key, atCommit), (acc) => {
       if (!acc) return gone();
       claim?.();
       return after(erase(key, acc), (done) => {
         if (done) return;
         if (tries + 1 >= ATTEMPTS) throw refuse("conflict");
-        return destroy(at, gone, claim, tries + 1);
+        return destroy(at, gone, claim, atCommit, tries + 1);
       });
     });
   };
@@ -859,12 +854,11 @@ export function objectImport(
     if (at === undefined) throw refuse("forbidden");
     scoped(at, undefined);
     stop();
+    // Decided from the path alone, so the answer tells nothing about what is stored (ADR 0030).
+    if (ctx.secrets?.isMount(`/${at}`))
+      throw refuse("forbidden", "a verb may not delete an object at the secrets mount");
     if (deletes.has(at)) throw refuse("not-found");
-    // The backend of a mount is asynchronous, so a runner without asyncImports cannot wait for it in the call.
-    const hold =
-      at === bound ||
-      eff.httpVerb !== undefined ||
-      (ctx.secrets?.isMount(`/${at}`) === true && ctx.runner.asyncImports !== true);
+    const hold = at === bound || eff.httpVerb !== undefined;
     // A buffered set makes a free path hold an object, which the delete only drops.
     const none = () => {
       if (!hasSets(bufOf(at))) throw refuse("not-found");
@@ -884,9 +878,19 @@ export function objectImport(
     });
   };
 
-  // A held delete, decided again. An object already gone leaves nothing to remove.
+  // A held delete of a stored object, decided again: one the DELETE would now answer not-found is a conflict. One that
+  // only dropped buffered sets removes nothing.
   const commitDelete = (at: string) =>
-    deletes.get(at)?.stored ? destroy(at, () => {}) : undefined;
+    deletes.get(at)?.stored
+      ? destroy(
+          at,
+          () => {
+            throw refuse("conflict");
+          },
+          undefined,
+          true,
+        )
+      : undefined;
 
   // The shared records at their first-seen versions, then the bound path's buffer and the other held paths, each decided
   // again on a fresh read; a refusal is the frame's answer.

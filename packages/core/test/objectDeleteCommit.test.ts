@@ -1,5 +1,5 @@
 // #703: the commit of a held delete (a fresh decision, then the store's conditional delete), its place in an HTTP frame,
-// composed frames, a secrets mount, and what a hook's claim does once a delete may have landed.
+// composed frames, a secrets mount's refusal, and what a hook's claim does once a delete may have landed.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ObjectStore } from "../src/index.ts";
@@ -8,30 +8,19 @@ import { assertProblem } from "./helpers.ts";
 import { put, putFn, verbProblem } from "./invoke.helpers.ts";
 import { type Ctx, fn, unavailableAct } from "./native.helpers.ts";
 import { composeFrom, dec, stored as storedVerb } from "./nativeCompose.helpers.ts";
-import {
-  type Fn,
-  fail,
-  IN_PROCESS,
-  json,
-  type ORig,
-  objectRig,
-  refusal,
-  run,
-  seed,
-} from "./object.helpers.ts";
+import { type Fn, fail, json, type ORig, objectRig, refusal, run, seed } from "./object.helpers.ts";
 import {
   code,
   count,
   del,
   delAt,
-  drop,
   exists,
   HIDDEN,
-  losingDelete,
   members,
   OPEN,
   replace,
   SHOWN,
+  seen,
 } from "./objectDelete.helpers.ts";
 import { backendOf, MOUNTS, OWNER_ONLY, REF } from "./secrets.helpers.ts";
 import { type PRig, PUBLIC, pipeRig, ready, send, stored } from "./webhookPipeline.helpers.ts";
@@ -41,7 +30,7 @@ const mine = { owner: "alice", members: { n: 1 } };
 describe("the commit decides again on a fresh read", () => {
   for (const [what, change, status, want] of [
     ["delete authority taken", SHOWN, 403, "forbidden"],
-    ["the object hidden", HIDDEN, 404, "not-found"],
+    ["the object hidden", HIDDEN, 409, "conflict"],
   ] as const) {
     it(`${what} during the verb: ${status}, the output dropped, the object left`, async () => {
       const r = objectRig();
@@ -59,19 +48,6 @@ describe("the commit decides again on a fresh read", () => {
       assert.equal(await exists(r, "/a/b"), true);
     });
   }
-
-  it("an object already gone at the commit is no refusal", async () => {
-    const r = objectRig();
-    await seed(r.inner, "/a/b", mine);
-    r.use(async (o) => {
-      const c = await del(o);
-      drop(r.inner, "/a/b");
-      return c;
-    });
-    await put(r, "a/b:v");
-    const res = await run(r, "a/b:v");
-    assert.deepEqual([res.status, res.out], [200, "ok"]);
-  });
 
   it("an object replaced by one the caller may still delete is deleted", async () => {
     const r = objectRig();
@@ -308,143 +284,31 @@ describe("a composed child is its own frame", () => {
   });
 });
 
-describe("at a secrets mount the backend value goes first, then the object", () => {
-  const rigAt = (o: { fail?: boolean; flags?: typeof IN_PROCESS } = {}) => {
-    const order: string[] = [];
-    const b = backendOf({ failDelete: o.fail === true }, order);
-    const r = objectRig({
-      secrets: { mounts: MOUNTS, backend: b },
-      ...(o.flags ? { flags: o.flags } : {}),
-      objects: logged(order),
-    });
-    return { r, b, order };
-  };
-  const plant = async (r: ORig, order: string[]) => {
-    await seed(r.inner, REF, { owner: "alice", policy: OWNER_ONLY, members: { version: "v1" } });
-    order.length = 0;
-  };
-
-  it("deleteAt removes the value and then the object, at the call", async () => {
-    const { r, b, order } = rigAt();
-    await plant(r, order);
-    let there: unknown;
-    r.use(async (o) => {
-      const c = await delAt(o, "vault/db");
-      there = await exists(r, REF);
-      return c;
-    });
-    await put(r, "z:v");
-    assert.equal((await run(r, "z:v")).out, "ok");
-    assert.equal(there, false);
-    assert.deepEqual(order, ["backend.delete", `delete ${REF}`]);
-    assert.deepEqual(
-      b.ops.map((x) => [x.op, x.path, x.version]),
-      [["delete", REF, "v1"]],
-    );
-  });
-
-  it("a backend failure is unavailable and the object is left", async () => {
-    const { r, b, order } = rigAt({ fail: true });
-    await plant(r, order);
-    r.use((o) => delAt(o, "vault/db"));
-    await put(r, "z:v");
-    assert.equal((await run(r, "z:v")).out, "unavailable");
-    assert.equal(b.ops.length, 1, "the backend was asked");
-    assert.equal(await exists(r, REF), true);
-    assert.deepEqual(order, ["backend.delete"]);
-  });
-
-  it("a caller without delete reaches no backend", async () => {
-    const { r, b, order } = rigAt();
-    await plant(r, order);
-    r.use((o) => delAt(o, "vault/db"));
-    await put(r, "z:v", { query: "exec=public" });
-    assert.equal((await run(r, "z:v", "bob")).out, "not-found");
-    assert.equal(b.ops.length, 0);
-    assert.equal(await exists(r, REF), true);
-  });
-
-  for (const end of ["returns", "traps"] as const) {
-    it(`on a runner without asyncImports the delete is held, and ${end === "returns" ? "commits" : "is dropped"} when the verb ${end}`, async () => {
-      const { r, b, order } = rigAt({ flags: IN_PROCESS });
-      await plant(r, order);
-      let mid: unknown;
-      r.use((o) => {
-        let c = "ok";
-        const got = o.deleteAt?.("vault/db");
-        if (got !== undefined) c = "returned a value";
-        mid = [c, r.inner.getObject(REF) !== undefined, b.ops.length];
-        return end === "returns" ? "done" : fail("script-runtime", "boom", true);
+// The refusal is no write, so the tree's write count does not move.
+describe("a refused delete at a secrets mount counts as no write", () => {
+  it("a parent that then passes up ctx.unavailable(5) answers as one that asked for no delete", async () => {
+    const answer = async (asks: boolean) => {
+      const b = backendOf();
+      const r = objectRig({
+        secrets: { mounts: MOUNTS, backend: b },
+        nativeVerbs: [fn("q:f", (c: Ctx) => Promise.reject(c.unavailable(5)))],
       });
-      await put(r, "z:v");
-      const res = await run(r, "z:v");
-      assert.deepEqual(mid, ["ok", true, 0]);
-      assert.equal(res.status === 200, end === "returns");
-      assert.equal(await exists(r, REF), end === "traps");
-      assert.equal(b.ops.length, end === "returns" ? 1 : 0);
-    });
-  }
-});
-
-describe("a mount object that moved between the decision and the backend delete", () => {
-  it("is decided again: the value goes, and only the current version is deleted", async () => {
-    const b = backendOf();
-    let moved = 0;
-    const versions: string[] = [];
-    const r = objectRig({
-      secrets: { mounts: MOUNTS, backend: b },
-      objects: (i) => ({
-        ...i,
-        getObject: (p) => {
-          if (p === REF && moved++ === 0) replace(i, REF, { members: { version: "v2" } });
-          return i.getObject(p);
-        },
-        deleteObject: (p, v) => {
-          versions.push(v);
-          return i.deleteObject?.(p, v) ?? false;
-        },
-      }),
-    });
-    await seed(r.inner, REF, { owner: "alice", policy: OWNER_ONLY, members: { version: "v1" } });
-    const before = (await r.inner.getObject(REF))?.version;
-    r.use((o) => delAt(o, "vault/db"));
-    await put(r, "z:v");
-    assert.equal((await run(r, "z:v")).out, "ok");
-    assert.ok(moved >= 1, "the intercept fired");
-    assert.equal(versions.length, 1);
-    assert.notEqual(versions[0], before);
-    assert.deepEqual(
-      b.ops.map((x) => [x.op, x.version]),
-      [["delete", "v2"]],
-    );
-  });
-});
-
-// The value is gone from the backend even when the object's own delete then loses every race.
-describe("a secrets backend delete counts as a write", () => {
-  it('a parent that then passes up ctx.unavailable(5) says nothing about "nothing was written" and sends no Retry-After', async () => {
-    const b = backendOf();
-    let lost = 0;
-    const r = objectRig({
-      secrets: { mounts: MOUNTS, backend: b },
-      nativeVerbs: [fn("q:f", (c: Ctx) => Promise.reject(c.unavailable(5)))],
-      objects: losingDelete(3, () => lost++),
-    });
-    await seed(r.inner, "/a/b", mine);
-    await seed(r.inner, REF, { owner: "alice", policy: OWNER_ONLY, members: { version: "v1" } });
-    let code: unknown;
-    r.use(async (o, c) => {
-      code = await delAt(o, "vault/db");
-      return dec(await composeFrom(c, "q:f"));
-    });
-    await storedVerb(r, "a/b:up", "action", "x", [["q:f", "function"]]);
-    const res = await r.call("POST", "/a/b:up", { as: "alice", body: "x" });
-    assert.equal(code, "conflict");
-    assert.equal(lost, 3);
-    assert.equal(b.ops[0]?.op, "delete", "the backend value was removed");
-    const body = await verbProblem(res, 503, "unavailable", ":up");
-    assert.equal(body.detail, unavailableAct());
-    assert.equal(res.headers.get("retry-after"), null);
+      await seed(r.inner, "/a/b", mine);
+      await seed(r.inner, REF, { owner: "alice", policy: OWNER_ONLY, members: { version: "v1" } });
+      let got: unknown;
+      r.use(async (o, c) => {
+        if (asks) got = await delAt(o, "vault/db");
+        return dec(await composeFrom(c, "q:f"));
+      });
+      await storedVerb(r, "a/b:up", "action", "x", [["q:f", "function"]]);
+      const res = await r.call("POST", "/a/b:up", { as: "alice", body: "x" });
+      assert.equal(got, asks ? "forbidden" : undefined);
+      assert.deepEqual(b.ops, []);
+      return seen(res);
+    };
+    const without = await answer(false);
+    assert.equal(without.status, 503);
+    assert.deepEqual(await answer(true), without);
   });
 });
 
@@ -597,24 +461,26 @@ describe("a hook's claim once a delete may have landed", () => {
     assert.equal((await send(r, { t })).headers.get("restact-webhook-replay"), "1");
   });
 
-  it("a secrets value removed, though the object's delete lost every race: accepted", async () => {
-    const { r, tries } = await setup((i) => ({ ...i, deleteObject: () => false }));
-    await seed(r.inner, "/vault/tmp", {
-      owner: "alice",
-      policy: { ...PUBLIC, delete: ["public"] },
-      members: { version: "v1" },
-    });
-    r.run((o) => {
-      o.deleteAt?.("vault/tmp");
-    });
-    const first = await send(r);
-    assert.equal(first.status, 409, await first.clone().text());
-    assert.equal(tries(), 3);
-    assert.ok(
-      r.b.ops.some((x) => x.op === "delete" && x.path === "/vault/tmp"),
-      "the backend value was removed",
-    );
-    assert.deepEqual(await settled(r), { accepts: 1, releases: 0 });
+  it("a refused delete at a secrets mount: settled as any other forbidden delete", async () => {
+    const answer = async (path: string) => {
+      const { r, tries } = await setup((i) => i);
+      // The mount object's own rule admits the hook; the plain one's does not.
+      for (const [p, policy] of [
+        ["/vault/tmp", { ...PUBLIC, delete: ["public"] }],
+        ["/x/kept", SHOWN],
+      ] as const)
+        await seed(r.inner, p, { owner: "alice", policy, members: { version: "v1" } });
+      r.run((o) => {
+        o.deleteAt?.(path);
+      });
+      const res = await send(r);
+      assert.equal(tries(), 0);
+      assert.ok(!r.b.ops.some((x) => x.op === "delete"), "no backend value was removed");
+      return { status: res.status, ...(await settled(r)) };
+    };
+    const plain = await answer("x/kept");
+    assert.equal(plain.status, 403);
+    assert.deepEqual(await answer("vault/tmp"), plain);
   });
 
   it("a store that throws on the delete: it may have landed, so accepted", async () => {

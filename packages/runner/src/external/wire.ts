@@ -50,7 +50,7 @@ export const CAP = {
   done: 67_108_864,
 } as const;
 export const MAX_JOB_MS = 2_147_483_647;
-export const MAX_CORRELATION_BYTES = 256;
+export const MAX_CORRELATION_BYTES = 128;
 export { REFUSED_REASONS, type RefusedReason };
 export type Preset = "bubblewrap" | "uid" | "operator" | "none";
 export type Containment = Readonly<{

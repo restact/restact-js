@@ -97,8 +97,23 @@ const same = (a: Json | undefined, b: Json | undefined) =>
     ? a === b
     : jcs(a) === jcs(b);
 
-// The direct writes and deletes of each invocation tree: how many have started, and how many have not settled.
+// What may change a usage figure in each invocation tree, direct writes and deletes and composed native actions:
+// how many have started, and how many have not settled.
 const DIRECT = new WeakMap<object, { begun: number; live: number }>();
+function directOf(tree: object) {
+  const d = DIRECT.get(tree) ?? { begun: 0, live: 0 };
+  DIRECT.set(tree, d);
+  return d;
+}
+// Counts one as started in `tree`; the returned call says it has settled.
+export function startDirect(tree: object): () => void {
+  const d = directOf(tree);
+  d.begun++;
+  d.live++;
+  return () => {
+    d.live--;
+  };
+}
 
 // `owner` in a shared acl matches no principal (ADR 0018 Q5): a value no `p.sub` can equal, never null, which the
 // anonymous principal's sub would match.
@@ -352,17 +367,12 @@ export function objectImport(
     return { target, delta };
   };
 
-  // The direct writes and deletes of the whole invocation tree, this frame's among them.
+  // The count of the whole invocation tree, this frame's writes and deletes among them.
   const owner = tree ?? {};
-  const direct = DIRECT.get(owner) ?? { begun: 0, live: 0 };
-  DIRECT.set(owner, direct);
+  const direct = directOf(owner);
   // Counts a direct store call until the store settles it, whether or not the frame still waits.
   const inFlight = <T>(call: () => T): T => {
-    direct.begun++;
-    direct.live++;
-    const done = () => {
-      direct.live--;
-    };
+    const done = startDirect(owner);
     let r: T;
     try {
       r = call();
@@ -370,12 +380,17 @@ export function objectImport(
       done();
       throw e;
     }
-    if (isThenable(r)) r.then(done, done);
-    else done();
-    return r;
+    if (!isThenable(r)) {
+      done();
+      return r;
+    }
+    // A lazy thenable runs its statement at each `then`, so one promise takes its place.
+    const once = Promise.resolve(r);
+    once.then(done, done);
+    return once as T;
   };
 
-  // A usage reading that may admit later early checks while no direct write or delete has run since it began.
+  // A usage reading that may admit later early checks while nothing in the count has run since it began.
   let kept: { u: Usage; begun: number } | undefined;
 
   // The checks at the call of a held write that would create an object: the ancestor-creation guard, then the owner

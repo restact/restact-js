@@ -7,13 +7,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { REFUSAL_CODES, type Refusal, refusalText } from "../src/process/refusals.ts";
-// A namespace import for the export that does not exist yet, so only its own tests fail and not the whole file.
-import * as shellModule from "../src/process/shell.ts";
 import {
   childArgv,
   parseChildArgs,
   parseShellReport,
   REACH_IDS,
+  reachTargetFault,
   SHELL_CONTRACT,
   SHELL_NAME,
   type ShellInput,
@@ -1087,16 +1086,14 @@ test("X5a.02 pure: shellArgs throws an internal error for a target outside test 
 });
 
 test("X5a.03 pure: reachTargetFault names why a value cannot be a target, and nothing for a good one", () => {
-  const fault = shellModule.reachTargetFault;
-  assert.equal(typeof fault, "function", "shell.ts exports reachTargetFault");
   assert.equal(Buffer.byteLength(AT_1024), 1024);
-  for (const good of GOOD_TARGETS) assert.equal(fault(good), undefined, named(good));
-  for (const [bad, phrase] of FAULTY) assert.equal(fault(bad), phrase, named(bad));
+  for (const good of GOOD_TARGETS) assert.equal(reachTargetFault(good), undefined, named(good));
+  for (const [bad, phrase] of FAULTY) assert.equal(reachTargetFault(bad), phrase, named(bad));
   // The order of the checks, where one value has two faults.
-  assert.equal(fault("\u{d800}" + "a".repeat(2000)), "is not well-formed Unicode");
-  assert.equal(fault("a".repeat(2000) + "\n"), "is over 1,024 bytes");
-  assert.equal(fault("run\n"), CONTROL);
-  assert.equal(fault("run//x"), "is not an absolute path");
+  assert.equal(reachTargetFault("\u{d800}" + "a".repeat(2000)), "is not well-formed Unicode");
+  assert.equal(reachTargetFault("a".repeat(2000) + "\n"), "is over 1,024 bytes");
+  assert.equal(reachTargetFault("run\n"), CONTROL);
+  assert.equal(reachTargetFault("run//x"), "is not an absolute path");
 });
 
 test("X5a.04 pure: a refuse socket line is the code reach-socket with found and path", () => {

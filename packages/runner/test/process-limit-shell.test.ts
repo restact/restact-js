@@ -591,8 +591,6 @@ function assertStarted0(r: Run): void {
   assert.ok(reporterState(r.stderr).any, "the reporter ran: " + r.stderr);
 }
 
-// Each mutates the arguments of a skip-mode run, indices as in the contract: 1 version, 2 mode, 3 data, 4 tasks,
-// 5 host pid, 6 namespace, 7 helper, 8 slot id (6c.N13), 9 node, 10 root, 11 count, 12 the one file, 13 the separator.
 // The separator after the one package file is replaced by these words, in the given mode.
 const withTail =
   (mode: string, ...words: string[]) =>
@@ -612,6 +610,8 @@ const badTarget = (name: string, ...words: string[]): Malformed => [
   "bad-target",
 ];
 
+// Each mutates the arguments of a skip-mode run, indices as in the contract: 1 version, 2 mode, 3 data, 4 tasks,
+// 5 host pid, 6 namespace, 7 helper, 8 slot id (6c.N13), 9 node, 10 root, 11 count, 12 the one file, 13 the separator.
 const MALFORMED: readonly Malformed[] = [
   ["version 2", (a) => a.with(1, "2")],
   ["mode other", (a) => a.with(2, "other")],
@@ -683,6 +683,8 @@ const MALFORMED: readonly Malformed[] = [
   badTarget("a target that ends in .", "/run/."),
   badTarget("a target that ends in ..", "/run/.."),
   badTarget("a target that ends in /", "/run/x/"),
+  // The count of words no longer shows that a child command follows the list.
+  ["targets and no child", withTail("reach", "targets", "/run/x", "--"), true, "bad-child"],
   // No child argv: its words would be read as targets too.
   ["a target list with no separator", withTail("reach", "targets", "/run/x"), true, "no-separator"],
 ];
@@ -2735,7 +2737,15 @@ for (const sh of SOCKET_SHELLS) {
     REACH,
     async () => {
       const b = targetBase();
-      const names = ["a b", "$(touch x5-mark)", "\x60touch x5-mark\x60", "*", "-n", "a\"b'c"];
+      const names = [
+        "a b",
+        "$(touch x5-mark)",
+        "\x60touch x5-mark\x60",
+        "$(kill $$)",
+        "*",
+        "-n",
+        "a\"b'c",
+      ];
       const dirs = names.map((n) => makeDir(join(b, n), 0o700));
       // The shell starts in the fresh directory, so a name run before its cd / would leave the mark there.
       await assertSockets(sh.cmd, dirs, dirs, b);
@@ -2761,6 +2771,7 @@ const LIES = [
     found: "unanswered",
   },
   { name: "-x / alone false", pattern: '"-x /"', mode: 0o600, found: "unanswered" },
+  { name: "-e /. alone false", pattern: '"-e /."', mode: 0o600, found: "unanswered" },
 ] as const;
 
 for (const sh of SOCKET_SHELLS) {
@@ -2784,9 +2795,11 @@ for (const sh of SOCKET_SHELLS) {
         const must =
           c.pattern === '"-x /"'
             ? ["-x /"]
-            : c.pattern === '"-x "*'
-              ? ["-x " + d]
-              : ["-x " + d, "-e " + d + "/."];
+            : c.pattern === '"-e /."'
+              ? ["-e /."]
+              : c.pattern === '"-x "*'
+                ? ["-x " + d]
+                : ["-x " + d, "-e " + d + "/."];
         for (const q of must) assert.ok(asked.includes(q), q + " was asked: " + asked.join(", "));
       },
     );

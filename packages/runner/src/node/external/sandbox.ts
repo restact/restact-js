@@ -10,7 +10,8 @@ export type SandboxSource =
   | Readonly<{ path: string; real: string }>
   | Readonly<{ path: string; errno: string }>;
 
-function resolved(path: string): SandboxSource {
+// Exported for its tests.
+export function resolveSource(path: string): SandboxSource {
   try {
     return { path, real: realpathSync(path) };
   } catch (e) {
@@ -25,7 +26,7 @@ export function readSandboxSources(
   const { node, root } = hostPaths();
   const argv = bwrapArgv({ node, root, layout: readSystemLayout() });
   // The root by name as well: the rule holds if the preset ever binds the package in parts.
-  return [...new Set([root, ...bindSources(argv)])].map(resolved);
+  return [...new Set([root, ...bindSources(argv)])].map((p) => resolveSource(p));
 }
 
 // By whole components: /usr/libexec is not below /usr/lib.

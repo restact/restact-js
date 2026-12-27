@@ -1217,6 +1217,26 @@ describe("X5c.07 a socket directory that bubblewrap binds (ADR 0042 X5)", { skip
     assert.deepEqual(codes(await refused(f, absent, bound(f.base))), ["socket-dir"]);
   });
 
+  // The one start here that reads the host's own sources. listen is stubbed, so nothing can appear under /usr.
+  test("X5c.07 the shipped dependencies refuse a socket under /usr/lib", async (t) => {
+    const f = fixture(t);
+    const path = "/usr/lib/restact-x5c07.sock";
+    let listened = 0;
+    const listen: ServerDeps["listen"] = async () => {
+      listened++;
+      throw new Error("listen was reached");
+    };
+    const rs = await refusalsOf(f.start({ socketPath: path }, { listen }));
+    const lib = realpathSync("/usr/lib");
+    assert.deepEqual(
+      rs.filter((r) => r.code === "socket-in-sandbox"),
+      inSandbox(lib),
+    );
+    assert.equal(f.pool.starts.length, 0, "the pool started");
+    assert.equal(listened, 0, "listen was called");
+    assert.equal(existsSync(path), false, "no socket file");
+  });
+
   test("X5c.07 a socket outside every source starts, and loopback reads no source", async (t) => {
     const f = fixture(t);
     const other = sub(join(f.base, "other"), 0o700);

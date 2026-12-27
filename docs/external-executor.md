@@ -63,6 +63,10 @@ export default createExternalHandler((env) => ({
 }));
 ```
 
+## Limits
+
+An import's answer may hold at most 65,536 list items in all and 64 MiB. Past either the front ends the call as `host-error`. The process pool without the external front has only the 64 MiB limit.
+
 ## Refusals
 
 If the front end can’t start, it throws `ExternalExecutorRefusedError`. Find the heading named on the last `Docs:` line of the error. Each entry explains what failed, how to fix it and the cost of any available opt-out.
@@ -130,7 +134,7 @@ Opt-out: `trustedLocalUsers: true` on both halves, development only. Its cost: a
 
 Cause: the executor server reports `uncontained: true`, with the preset and reach the error names.
 
-Fix: start the executor server under a preset: bubblewrap or uid.
+Fix: start the executor server without `uncontained: true`, under a preset (bubblewrap or uid) or under [a launcher of your own](process-executor.md#your-own-launcher) that passes the reach test.
 
 Opt-out: `uncontained: true` on the front. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. An escape that owns the server reaches every open call's imports, inputs and answers.
 

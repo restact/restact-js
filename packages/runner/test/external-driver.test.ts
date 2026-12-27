@@ -62,6 +62,8 @@ const helloOf = (
   };
 };
 
+const LAUNCHER_FIX =
+  "start the executor server without uncontained: true, under a preset (bubblewrap or uid) or under a launcher of your own that passes the reach test";
 const helloText = (why: string): string =>
   `restact: the external executor driver did not start (external-hello).\nCause: the executor server's first frame was not a valid hello within 5 s (${why}).\nFix: start the executor server and this front from one @restact/runner version; if they match, report it.\nOpt-out: none clears this.\nDocs: docs/external-executor.md#external-hello`;
 
@@ -330,6 +332,21 @@ test("X3b.06 an uncontained server without the front's uncontained is external-u
     { hello: helloOf({ containment: { preset: "none", reach: "skip", uncontained: true } }) },
     "external-uncontained",
     { preset: "none", reach: "skip" },
+    { has: "\nFix: " + LAUNCHER_FIX + ".\n" },
+  );
+});
+test("X6d.02 an operator's launcher that passes the reach test needs no opt-in", async () => {
+  const containment = { preset: "operator", reach: "test", uncontained: false } as const;
+  const { driver } = await built({ hello: helloOf({ containment }) });
+  assert.equal(driver.containment.preset, "operator");
+  assert.equal(driver.containment.uncontained, false);
+});
+test("X6d.02 an operator's launcher that reports uncontained is refused and the fix names one", async () => {
+  await refused(
+    { hello: helloOf({ containment: { preset: "operator", reach: "skip", uncontained: true } }) },
+    "external-uncontained",
+    { preset: "operator", reach: "skip" },
+    { has: "\nFix: " + LAUNCHER_FIX + ".\n" },
   );
 });
 const inconsistent: [string, Partial<ExecutorHello["containment"]>, string][] = [

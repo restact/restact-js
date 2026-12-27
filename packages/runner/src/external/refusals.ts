@@ -161,7 +161,8 @@ const ENTRIES: Record<ExternalCode, Entry> = {
       ", reach " +
       word(v, "reach") +
       ")",
-    fix: () => "start the executor server under a preset: bubblewrap or uid",
+    fix: () =>
+      "start the executor server without uncontained: true, under a preset (bubblewrap or uid) or under a launcher of your own that passes the reach test",
     optOut: {
       option: "uncontained: true on the front",
       cost:

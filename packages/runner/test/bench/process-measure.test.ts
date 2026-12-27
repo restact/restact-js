@@ -36,6 +36,7 @@ import type * as Options from "../../src/process/options.ts";
 import type * as Proof from "../../src/process/proof.ts";
 import type { Precompile } from "../../src/process/shell.ts";
 import { buildBigComponent } from "./big-component.ts";
+import { clampHoldsUpToBytes, modelledBuffersBytes, runsAtLimit } from "./m3-clamp.ts";
 
 const MiB = 1024 * 1024;
 
@@ -734,7 +735,11 @@ async function idleReading(
 }
 
 // What a run that ended ok must also satisfy, and the precompile of its child.
-type RunRule = { precompile?: Precompile; judge?: (value: unknown) => string | undefined };
+type RunRule = {
+  precompile?: Precompile;
+  judge?: (value: unknown) => string | undefined;
+  start?: () => void; // before the runs of one limit
+};
 
 // Runs at one limit, stopping at the first failure; each run is its own child. Returns the failure or undefined.
 async function passesAt(
@@ -745,6 +750,7 @@ async function passesAt(
   signal: AbortSignal,
   rule: RunRule,
 ): Promise<string | undefined> {
+  rule.start?.();
   for (let i = 0; i < runs; i++) {
     let c: Child | undefined;
     try {
@@ -854,11 +860,11 @@ async function smallestPassing(
   };
 }
 
-// The share: the limit less the code range where V8 counts it, less 4 x the guest memory for a wasm job.
-function shareMiB(r: Search, idle: Record<string, unknown>, guestBytes: number): number | null {
+// The share: the limit less the code range where V8 counts it, less the modelled buffers for a wasm job.
+function shareMiB(r: Search, idle: Record<string, unknown>, buffersBytes: number): number | null {
   const range = idle.codeRangeMiB;
   if (r.limitMiB === null || typeof range !== "number") return null;
-  return r.limitMiB - range - (4 * guestBytes) / MiB;
+  return r.limitMiB - range - buffersBytes / MiB;
 }
 
 const growInput = (): Uint8Array => {
@@ -890,11 +896,11 @@ for (const m of WASM_SIZES_BYTES) {
       const leg = legFor();
       const probe = await compileOnce(leg, "probe", t.signal, M3_PRECOMPILE);
       const idle = await idleReading(leg, t.signal, M3_PRECOMPILE);
-      let reached: number | undefined; // the most any run reported
+      let atLimit: number[] = []; // what each run of the last limit reached; the search ends on the limit it reports
       const judge = (value: unknown): string | undefined => {
         const bytes = reachedBytes(value);
         if (bytes === undefined) return "the probe did not return the memory it reached";
-        reached = Math.max(reached ?? 0, bytes);
+        atLimit.push(bytes);
         return bytes === m
           ? undefined
           : "reached " + String(bytes / MiB) + " MiB of " + String(m / MiB);
@@ -904,16 +910,21 @@ for (const m of WASM_SIZES_BYTES) {
         BASE_BYTES + 4 * m - BELOW_START_BYTES,
         () => wasmRunJob(probe.artifact, probe.artifactSha256, reachInput(), m),
         t.signal,
-        { precompile: M3_PRECOMPILE, judge },
+        { precompile: M3_PRECOMPILE, judge, start: () => (atLimit = []) },
       );
+      const runs = runsAtLimit(r.limitMiB === null ? [] : atLimit, m);
+      const holdsUpToMiB = clampHoldsUpToBytes(m, INPUT_BYTES, BASE_BYTES, STEP_BYTES) / MiB;
       emit(t, "M3 wasm " + String(m / MiB), {
         ...r,
         precompile: M3_PRECOMPILE,
         guestMiB: m / MiB,
-        runsPassed: r.limitMiB === null ? 0 : M3_RUNS, // at limitMiB
-        reachedMiB: reached === undefined ? null : reached / MiB,
+        reached: r.limitMiB, // the smallest limit, MiB, at which M was reached 5 of 5
+        clampHolds: r.limitMiB !== null && r.limitMiB <= holdsUpToMiB,
+        clampHoldsUpToMiB: holdsUpToMiB,
+        runsPassed: runs.passed, // at limitMiB
+        reachedMiB: runs.leastBytes === null ? null : runs.leastBytes / MiB,
         idle,
-        shareMiB: shareMiB(r, idle, m),
+        shareMiB: shareMiB(r, idle, modelledBuffersBytes(m, INPUT_BYTES)),
       });
     },
   );

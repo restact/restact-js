@@ -8,6 +8,7 @@ import { calls } from "./compose.helpers.ts";
 import { seed } from "./dataPlane.helpers.ts";
 import { HIDDEN, HTTP, OPEN, type Opts, type Rig, status, world } from "./heldGuard.helpers.ts";
 import { put, putPublic } from "./invoke.helpers.ts";
+import type { Ctx } from "./native.helpers.ts";
 import { composeFrom } from "./nativeCompose.helpers.ts";
 import { type Obj, objectRig, refusal, run, text } from "./object.helpers.ts";
 import { fRig, player, verbAt } from "./runsAsFrame.helpers.ts";
@@ -679,13 +680,14 @@ describe("one usage reading serves the early checks of a frame", () => {
     kind: "action" | "function",
     steps: (o: Obj, compose: () => Promise<unknown>, reads: () => number) => unknown,
     handler: (store: ObjectStore) => Promise<void>,
+    objects = 1,
   ) {
     const log: string[] = [];
     let ran = 0;
     let host: ObjectStore | undefined;
     const r = objectRig({
       objectBinding: "strict",
-      ownerQuota: { objects: 1 },
+      ownerQuota: { objects },
       objects: spy(log),
       nativeVerbs: [
         {
@@ -736,6 +738,55 @@ describe("one usage reading serves the early checks of a frame", () => {
     );
     assert.deepEqual(seen, ["ok", "quota"]);
     assert.deepEqual(at, [1, 2]);
+  });
+
+  it("a composed native action counts until it has settled, and no longer", async () => {
+    const at: number[] = [];
+    const res = await native(
+      "action",
+      async (o, compose, reads) => {
+        await o.set?.("v", text("1"));
+        at.push(reads());
+        await compose();
+        for (const n of ["w", "x"]) {
+          await o.set?.(n, text("1"));
+          at.push(reads());
+        }
+      },
+      stores,
+      9,
+    );
+    assert.equal(res.status, 200, JSON.stringify(res.out));
+    assert.deepEqual(at, [1, 2, 2]);
+  });
+
+  // The root's own call is not a write beside its held creates, so the reading serves both.
+  it("a native action that is the root does not count", async () => {
+    const log: string[] = [];
+    let atCall = -1;
+    const r = objectRig({
+      objectBinding: "strict",
+      ...roomy,
+      objects: spy(log),
+      nativeVerbs: [
+        {
+          route: "a/{id}:go",
+          kind: "action",
+          owner: "alice",
+          policy: { execute: ["public"] },
+          handler: async (c: Ctx) => {
+            await c.objects.set("v", "1");
+            await c.objects.set("w", "1");
+            atCall = usageReads(log);
+            return new Uint8Array();
+          },
+        },
+      ],
+    });
+    await seed(r.inner, "/a", { owner: "alice", policy: OPEN });
+    const res = await run(r, "a/b:go", "bob");
+    assert.equal(res.status, 200, JSON.stringify(res.out));
+    assert.equal(atCall, 1);
   });
 
   it("so does one still in flight as the reading begins", async () => {

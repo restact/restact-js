@@ -323,8 +323,9 @@ request is #298, after the release.
   admit: where it would refuse, usage is read again and that reading decides. A reading is not reused after any frame of
   the invocation tree has started a direct write or delete since the reading began, and one that began while such a
   write was in flight is not kept. A composed native action counts as such a write from its start until it has settled,
-  because its handler can write through the host's store. A native action that is the root does not count, so a held
-  create of its own that follows its own write through the host's store may be admitted on the older reading, and the
+  because its handler can write through the host's store. A native action that is the root does not count, since it runs
+  for the whole request and no reading could be kept. If its handler writes through the host's store, a later held
+  create of its own, or of a verb it composed that is still running, may be admitted on the older reading, and the
   commit then decides. A failed reading is not kept. Direct writes and the commit always read fresh. A hidden object and
   a free path go through the same code, so the same calls make the same reads.
 - Deploy (`register` in `verbs.ts`): after the asynchronous `decide` returns a write, and before `verbs.putBound`

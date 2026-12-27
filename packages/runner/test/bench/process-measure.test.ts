@@ -15,6 +15,8 @@
 //  - Every data limit is at most MAX_LIMIT_BYTES (1,280 MiB), except the one sampling run at SAMPLE_LIMIT_BYTES.
 //  - No fork or spawn loop outside the named counts below; every loop has a fixed bound; every blocking call has a timeout.
 //  - Nothing is written: the component is built in memory.
+// RESTACT_MEASURE_PRECOMPILE (js or compile; unset is none) is the --restact-precompile of the children of M3's wasm tests
+// and of their idle reading.
 //  M6 of the plan (Node 24) is the same probe with RESTACT_MEASURE_NODE set to Node 24's path; there is no M6 test.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -126,6 +128,14 @@ const PRESET: PresetName = ((): PresetName => {
   if (v === "bubblewrap")
     assert.equal(process.env.RESTACT_BWRAP, "1", "the bubblewrap leg needs RESTACT_BWRAP=1");
   if (v === "uid") assert.equal(process.env.RESTACT_UID, "1", "the uid leg needs RESTACT_UID=1");
+  return v;
+})();
+
+// The precompile of the children of M3's wasm tests and of their idle reading.
+const M3_PRECOMPILE: Precompile = ((): Precompile => {
+  const v = process.env.RESTACT_MEASURE_PRECOMPILE;
+  if (v === undefined) return "none";
+  assert.ok(v === "js" || v === "compile", "RESTACT_MEASURE_PRECOMPILE is js or compile");
   return v;
 })();
 
@@ -504,13 +514,18 @@ const fixtureBytes = (name: string): Uint8Array =>
 type Envelope = { artifactSha256: string; artifact: Uint8Array };
 // The compile of a fixture, once per leg: its artifact is what a wasm run job carries. Not a measurement.
 const compiled = new Map<string, Promise<Envelope>>();
-function compileOnce(leg: Leg, name: string, signal: AbortSignal): Promise<Envelope> {
+function compileOnce(
+  leg: Leg,
+  name: string,
+  signal: AbortSignal,
+  precompile: Precompile = "none",
+): Promise<Envelope> {
   let p = compiled.get(name);
   if (p === undefined) {
     p = (async () => {
       let c: Child | undefined;
       try {
-        c = begin(leg, "none", DEFAULT_LIMIT_BYTES);
+        c = begin(leg, precompile, DEFAULT_LIMIT_BYTES);
         const bad = await hello(c, signal);
         assert.equal(bad, undefined, "the setup child starts: " + String(bad));
         const r = await runJob(c, compileJob(fixtureBytes(name)), signal);
@@ -686,10 +701,14 @@ test(
 
 // What an idle child's VmData says about the code range: V8 counts it on some Nodes and not on others, and the share is
 // the limit less the range only where it is counted.
-async function idleReading(leg: Leg, signal: AbortSignal): Promise<Record<string, unknown>> {
+async function idleReading(
+  leg: Leg,
+  signal: AbortSignal,
+  precompile: Precompile = "none",
+): Promise<Record<string, unknown>> {
   let c: Child | undefined;
   try {
-    c = begin(leg, "none", DEFAULT_LIMIT_BYTES);
+    c = begin(leg, precompile, DEFAULT_LIMIT_BYTES);
     const bad = await hello(c, signal);
     if (bad !== undefined) return { failure: bad, codeRangeCounted: "unknown", codeRangeMiB: null };
     const pid = locate(c);
@@ -714,6 +733,9 @@ async function idleReading(leg: Leg, signal: AbortSignal): Promise<Record<string
   }
 }
 
+// What a run that ended ok must also satisfy, and the precompile of its child.
+type RunRule = { precompile?: Precompile; judge?: (value: unknown) => string | undefined };
+
 // Runs at one limit, stopping at the first failure; each run is its own child. Returns the failure or undefined.
 async function passesAt(
   leg: Leg,
@@ -721,14 +743,17 @@ async function passesAt(
   job: () => WireJob,
   runs: number,
   signal: AbortSignal,
+  rule: RunRule,
 ): Promise<string | undefined> {
   for (let i = 0; i < runs; i++) {
     let c: Child | undefined;
     try {
-      c = begin(leg, "none", limit);
+      c = begin(leg, rule.precompile ?? "none", limit);
       const bad = await hello(c, signal);
       if (bad !== undefined) return "start: " + bad;
-      const f = failureOf(await runJob(c, job(), signal));
+      const ran = await runJob(c, job(), signal);
+      const f =
+        failureOf(ran) ?? ("done" in ran && ran.done.ok ? rule.judge?.(ran.done.value) : undefined);
       if (f !== undefined) return f;
     } finally {
       await reap(c);
@@ -753,9 +778,10 @@ async function smallestPassing(
   start: number,
   job: () => WireJob,
   signal: AbortSignal,
+  rule: RunRule = {},
 ): Promise<Search> {
   const notes: string[] = [];
-  const control = await passesAt(leg, MAX_LIMIT_BYTES, job, 1, signal);
+  const control = await passesAt(leg, MAX_LIMIT_BYTES, job, 1, signal, rule);
   if (control !== undefined) {
     return {
       limitMiB: null,
@@ -764,11 +790,11 @@ async function smallestPassing(
       notes: ["the control at 1280 MiB fails: " + control],
     };
   }
-  const startWhy = await passesAt(leg, start, job, M3_RUNS, signal);
+  const startWhy = await passesAt(leg, start, job, M3_RUNS, signal, rule);
   if (startWhy !== undefined) {
     notes.push(String(start / MiB) + " MiB: " + startWhy);
     for (let limit = start + STEP_BYTES; limit <= MAX_LIMIT_BYTES; limit += STEP_BYTES) {
-      const why = await passesAt(leg, limit, job, M3_RUNS, signal);
+      const why = await passesAt(leg, limit, job, M3_RUNS, signal, rule);
       if (why === undefined) {
         return {
           limitMiB: limit / MiB,
@@ -796,7 +822,7 @@ async function smallestPassing(
   let failing: number | null = null;
   for (let n = 0; n < M3_BISECT_RUNS && hi - lo > STEP_BYTES; n++) {
     const mid = lo + Math.floor((hi - lo) / STEP_BYTES / 2) * STEP_BYTES;
-    const why = await passesAt(leg, mid, job, 1, signal);
+    const why = await passesAt(leg, mid, job, 1, signal, rule);
     if (why === undefined) hi = mid;
     else {
       lo = mid;
@@ -806,7 +832,7 @@ async function smallestPassing(
   }
   // Confirm upward from just above the lowest failure (or from the lowest single-run pass when none failed).
   for (let at = failing === null ? hi : failing + STEP_BYTES; at <= start; at += STEP_BYTES) {
-    const why = await passesAt(leg, at, job, M3_RUNS, signal);
+    const why = await passesAt(leg, at, job, M3_RUNS, signal, rule);
     if (why === undefined) {
       if (failing === null)
         notes.push("no step down to " + String(at / MiB) + " MiB failed: not a minimum");
@@ -841,6 +867,19 @@ const growInput = (): Uint8Array => {
   return input;
 };
 
+// The probe's byte 9 grows until refused and returns memory.size, so a run that stopped early is told apart.
+const reachInput = (): Uint8Array => {
+  const input = growInput();
+  input[0] = 9;
+  return input;
+};
+const WASM_PAGE_BYTES = 65_536;
+// The bytes of guest memory byte 9 reports (u32 LE pages), or undefined when the value is not that.
+const reachedBytes = (value: unknown): number | undefined =>
+  value instanceof Uint8Array && value.byteLength === 4
+    ? new DataView(value.buffer, value.byteOffset, 4).getUint32(0, true) * WASM_PAGE_BYTES
+    : undefined;
+
 for (const m of WASM_SIZES_BYTES) {
   test(
     "M3 wasm " +
@@ -849,17 +888,30 @@ for (const m of WASM_SIZES_BYTES) {
     OPTS,
     async (t) => {
       const leg = legFor();
-      const probe = await compileOnce(leg, "probe", t.signal);
-      const idle = await idleReading(leg, t.signal);
+      const probe = await compileOnce(leg, "probe", t.signal, M3_PRECOMPILE);
+      const idle = await idleReading(leg, t.signal, M3_PRECOMPILE);
+      let reached: number | undefined; // the most any run reported
+      const judge = (value: unknown): string | undefined => {
+        const bytes = reachedBytes(value);
+        if (bytes === undefined) return "the probe did not return the memory it reached";
+        reached = Math.max(reached ?? 0, bytes);
+        return bytes === m
+          ? undefined
+          : "reached " + String(bytes / MiB) + " MiB of " + String(m / MiB);
+      };
       const r = await smallestPassing(
         leg,
         BASE_BYTES + 4 * m - BELOW_START_BYTES,
-        () => wasmRunJob(probe.artifact, probe.artifactSha256, growInput(), m),
+        () => wasmRunJob(probe.artifact, probe.artifactSha256, reachInput(), m),
         t.signal,
+        { precompile: M3_PRECOMPILE, judge },
       );
       emit(t, "M3 wasm " + String(m / MiB), {
         ...r,
+        precompile: M3_PRECOMPILE,
         guestMiB: m / MiB,
+        runsPassed: r.limitMiB === null ? 0 : M3_RUNS, // at limitMiB
+        reachedMiB: reached === undefined ? null : reached / MiB,
         idle,
         shareMiB: shareMiB(r, idle, m),
       });

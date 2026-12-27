@@ -454,8 +454,8 @@ front alone, and the server enforces that through the file system before it list
   "others" to the directory. Under `uncontained` the child runs as the server's user and can connect, and the reach test
   is skipped, as ADR 0024 has it.
 
-The server runs as a user of its own, never root (the pool refuses a root host, ADR 0024 section 7). One user for both
-halves works, at a cost: under `uncontained` an escape owns the server's user, and with one user it would own workerd's
+The server runs as a user of its own, never root. The bubblewrap preset refuses a root host and the uid preset allows
+one (ADR 0024 section 7), so the operator keeps this rule. One user for both halves works, at a cost: under `uncontained` an escape owns the server's user, and with one user it would own workerd's
 process, config and secrets too, so the docs run two users. The server neither reads nor checks its environment. The
 docs' unit gives it an empty one, and it takes no option that names a store, a secret or a binding.
 

@@ -39,6 +39,7 @@ const REACH_KEYS = {
   "path-writable": ["path"],
   "owned-mount": ["path"],
   "secret-readable": ["path"],
+  socket: ["found", "path"],
 } as const satisfies Record<string, readonly string[]>;
 
 // The uid preset's check of a slot's ids is the shell's own line, in neither the reach spec nor SHELL_KEYS: its id is its code.
@@ -97,7 +98,42 @@ export type ShellInput = Readonly<{
   node: string;
   root: string;
   packageFiles: readonly string[];
+  // Mode "test" only: directories the child must not be able to search.
+  extraReachTargets?: readonly string[];
 }>;
+
+const MAX_TARGET_BYTES = 1024;
+
+// Why a value cannot be a target, as a phrase for a message, or undefined when it can. A newline would end the shell's
+// list, and past the byte limit a refusal line could be cut from the stderr the host keeps.
+export function reachTargetFault(v: unknown): string | undefined {
+  if (typeof v !== "string") return "is not a string";
+  if (/\p{Surrogate}/u.test(v)) return "is not well-formed Unicode";
+  if (new TextEncoder().encode(v).length > MAX_TARGET_BYTES) return "is over 1,024 bytes";
+  if ([...v].some((c) => c < " " || c === "\x7f")) return "holds a control character";
+  if (!v.startsWith("/")) return "is not an absolute path";
+  if (v === "/") return "is the root directory";
+  const parts = v.slice(1).split("/");
+  if (parts.some((p) => p === "" || p === "." || p === "..")) {
+    return "has an empty, . or .. component";
+  }
+  return undefined;
+}
+
+// The words between the package files and "--": none when there is no target, so that list is the one without targets.
+function targetWords({ mode, extraReachTargets = [] }: ShellInput): readonly string[] {
+  if (extraReachTargets.length === 0) return [];
+  if (mode !== "test") {
+    throw new Error("restact: internal error: only the reach test looks at a target");
+  }
+  for (const t of extraReachTargets) {
+    const fault = reachTargetFault(t);
+    if (fault !== undefined) {
+      throw new Error("restact: internal error: a reach target " + fault);
+    }
+  }
+  return ["targets", ...extraReachTargets];
+}
 
 function positive(n: number, what: string): string {
   if (!Number.isSafeInteger(n) || n < 1) {
@@ -160,6 +196,7 @@ export function shellArgs(input: ShellInput): readonly string[] {
     i.root,
     String(i.packageFiles.length),
     ...i.packageFiles,
+    ...targetWords(i),
     "--",
   ];
 }

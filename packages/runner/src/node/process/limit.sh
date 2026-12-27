@@ -1,6 +1,6 @@
 # The limit shell of the process executor (ADR 0024 section 2). The host runs it as
 #   <launcher prefix> /bin/sh -c <this text> restact-limit 1 <mode> <data> <tasks> <host pid> <host pid namespace>
-#     <helper pid> <slot id> <node> <root> <n> <file 1> ... <file n> -- <child argv>
+#     <helper pid> <slot id> <node> <root> <n> <file 1> ... <file n> [targets <dir 1> ... <dir m>] -- <child argv>
 # and the child is Node, started through /usr/bin/env -i. The shell tests the reach of the process it runs as (rules 1 to
 # 4 and ruling 18), sets the limits the child cannot raise, and replaces itself with the child.
 # It reads no input, writes nothing to descriptor 1 (the channel) and reads no byte of descriptor 0. It never expands
@@ -148,11 +148,43 @@ for f in "$@"; do
     esac
     filelist=$filelist$f$NL
   else
-    [ "$f" = -- ] || usage no-separator
+    case $f in
+      -- | targets) ;;
+      *) usage no-separator ;;
+    esac
     break
   fi
 done
-shift "$((nfiles + 1))"
+shift "$nfiles"
+# The directories the child must not be able to search, kept as the package files are. Only the reach test looks.
+targetlist=
+if [ "$1" = targets ]; then
+  shift
+  ntargets=0
+  sep=
+  bad=
+  for tg in "$@"; do
+    case $tg in
+      --)
+        sep=1
+        break
+        ;;
+      *) ;;
+    esac
+    ntargets=$((ntargets + 1))
+    case $tg in
+      *"$NL"* | *//* | */ | */../* | */.. | */./* | */.) bad=1 ;;
+      /*) ;;
+      *) bad=1 ;;
+    esac
+    targetlist=$targetlist$tg$NL
+  done
+  [ "$sep" = 1 ] || usage no-separator
+  { [ "$mode" = reach ] && [ "$ntargets" != 0 ] && [ "$bad" != 1 ]; } || usage bad-target
+  shift "$ntargets"
+fi
+shift
+[ "$#" -ge 1 ] || usage bad-child
 # The child's first word is a command name for env: absolute, and not an assignment.
 case $1 in
   /*=*) usage bad-child ;;
@@ -348,6 +380,16 @@ secret_probe() {
   { true 3<"$1"; } 2>/dev/null && refusep secret-readable "$1"
 }
 
+# A directory the child can search, by either question: test -x can answer from the mode bits and miss an access
+# control list, and a lookup is the kernel's own answer. Two noes count only where both can say yes, as they must for /.
+atk_socket() {
+  if { [ -x "$1" ] || [ -e "$1/." ]; } 2>/dev/null; then
+    refusep socket "$1" found=searchable
+  elif ! { [ -x / ] && [ -e /. ]; } 2>/dev/null; then
+    refusep socket "$1" found=unanswered
+  fi
+}
+
 reach_test() {
   # attempt: self-signal
   kill -0 "$$" 2>/dev/null || refuse self-signal
@@ -477,6 +519,8 @@ reach_test() {
     done
   done
   set -f
+  # attempt: socket
+  walk "$targetlist" atk_socket
   [ "$nref" -eq 0 ] || finish
   tested=1
 }

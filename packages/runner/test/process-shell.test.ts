@@ -7,6 +7,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { REFUSAL_CODES, type Refusal, refusalText } from "../src/process/refusals.ts";
+// A namespace import for the export that does not exist yet, so only its own tests fail and not the whole file.
+import * as shellModule from "../src/process/shell.ts";
 import {
   childArgv,
   parseChildArgs,
@@ -255,7 +257,7 @@ test("6a.L03 the markers of limit.sh equal the reach spec's ids, and the spec ke
   assert.equal(SHELL_CONTRACT, 1);
   assert.equal(SHELL_NAME, "restact-limit");
 
-  const keyOk = new Set(["file", "cap", "uid", "pid", "path"]);
+  const keyOk = new Set(["file", "cap", "uid", "pid", "path", "found"]);
   for (const a of SPEC.attempts) {
     for (const k of ["rule", "kind", "does", "values", "seed", "flip"] as const) {
       assert.ok(a[k] !== undefined, a.id + " has no " + k);
@@ -307,8 +309,8 @@ test("6a.L03 the markers of limit.sh equal the reach spec's ids, and the spec ke
   const pidns = SPEC.attempts.find((x) => x.id === "pidns-read");
   assert.equal(pidns?.kind, "control");
   assert.equal(pidns?.rule, 1);
-  // limit-shell (#434) is the 24th, and not a seed entry.
-  assert.equal(SPEC.attempts.length, 24);
+  // limit-shell (#434) is the 24th and socket (ADR 0042 X5) the 25th; neither is a seed entry.
+  assert.equal(SPEC.attempts.length, 25);
 });
 
 test("6a.L04 shellArgs throws on a mode it does not know, so that a new mode cannot skip the reach test", () => {
@@ -754,6 +756,7 @@ test("6a.L07 every spec id's line maps to a refusal that refusalText renders, un
     uid: "0",
     pid: "123",
     path: "/x y/z",
+    found: "searchable",
   };
   for (const a of SPEC.attempts) {
     // path= goes last on a line, as the shell writes it.
@@ -983,3 +986,129 @@ for (const l of LINES_6D) {
     },
   );
 }
+
+// ---- X5a: the directories the child must not be able to search (ADR 0042 section 7) ----------------------------------
+
+test("X5a.01 pure: shellArgs puts the targets after the last file, between the words targets and --", () => {
+  const today = [
+    "restact-limit",
+    "1",
+    "reach",
+    "917504",
+    "-",
+    "4242",
+    "pid:[4026531836]",
+    "-",
+    "-",
+    "/usr/bin/node",
+    "/srv/pkg",
+    "4",
+    ...INPUT.packageFiles,
+    "--",
+  ];
+  assert.deepEqual(shellArgs({ ...INPUT, extraReachTargets: ["/run/restact", "/run/my dir"] }), [
+    ...today.slice(0, -1),
+    "targets",
+    "/run/restact",
+    "/run/my dir",
+    "--",
+  ]);
+  // With no target the list is what it was before there were targets.
+  assert.deepEqual(shellArgs(INPUT), today);
+  assert.deepEqual(shellArgs({ ...INPUT, extraReachTargets: [] }), today);
+  // Own members only: an inherited list adds nothing and, in skip mode, throws nothing.
+  assert.deepEqual(
+    polluted("extraReachTargets", ["/run/restact"], () => shellArgs(INPUT)),
+    today,
+  );
+  const skip = shellArgs({ ...INPUT, mode: "skip" });
+  assert.deepEqual(
+    polluted("extraReachTargets", ["/run/restact"], () => shellArgs({ ...INPUT, mode: "skip" })),
+    skip,
+  );
+});
+
+const AT_1024 = "/" + "a".repeat(1023);
+const GOOD_TARGETS = [
+  "/run/restact",
+  "/run/my dir",
+  "/run/$(x)",
+  "/run/a\"b'c",
+  "/run/*",
+  "/run/-n",
+  "/run/é",
+  "/run/a:b",
+  "/run/..a",
+  AT_1024,
+];
+const COMPONENT = "has an empty, . or .. component";
+const CONTROL = "holds a control character";
+const FAULTY: readonly (readonly [unknown, string])[] = [
+  [undefined, "is not a string"],
+  [7, "is not a string"],
+  ["/run/\u{d800}", "is not well-formed Unicode"],
+  ["/" + "a".repeat(1024), "is over 1,024 bytes"],
+  // 1,025 bytes in 513 characters: the limit is in bytes.
+  ["/" + "é".repeat(512), "is over 1,024 bytes"],
+  ["/run/a\nb", CONTROL],
+  ["/run/a\x00b", CONTROL],
+  ["/run/a\x1fb", CONTROL],
+  ["/run/a\x7fb", CONTROL],
+  ["", "is not an absolute path"],
+  ["run/restact", "is not an absolute path"],
+  ["/", "is the root directory"],
+  ["/run/", COMPONENT],
+  ["/run//x", COMPONENT],
+  ["/run/./x", COMPONENT],
+  ["/run/../x", COMPONENT],
+  ["/run/.", COMPONENT],
+  ["/run/..", COMPONENT],
+];
+const named = (v: unknown): string => String(JSON.stringify(v)).slice(0, 40);
+
+test("X5a.02 pure: shellArgs throws an internal error for a target outside test mode and for a faulty target", () => {
+  const internal = (e: unknown): boolean =>
+    e instanceof Error && /^restact: internal error: /.test(e.message);
+  for (const mode of ["skip", "floor"] as const) {
+    assert.throws(
+      () => shellArgs({ ...INPUT, mode, extraReachTargets: ["/run/restact"] }),
+      internal,
+      mode,
+    );
+  }
+  for (const [bad] of FAULTY) {
+    // A good target first: every entry is checked.
+    assert.throws(
+      () => shellArgs({ ...INPUT, extraReachTargets: ["/run/restact", bad as string] }),
+      internal,
+      named(bad),
+    );
+  }
+});
+
+test("X5a.03 pure: reachTargetFault names why a value cannot be a target, and nothing for a good one", () => {
+  const fault = shellModule.reachTargetFault;
+  assert.equal(typeof fault, "function", "shell.ts exports reachTargetFault");
+  assert.equal(Buffer.byteLength(AT_1024), 1024);
+  for (const good of GOOD_TARGETS) assert.equal(fault(good), undefined, named(good));
+  for (const [bad, phrase] of FAULTY) assert.equal(fault(bad), phrase, named(bad));
+  // The order of the checks, where one value has two faults.
+  assert.equal(fault("\u{d800}" + "a".repeat(2000)), "is not well-formed Unicode");
+  assert.equal(fault("a".repeat(2000) + "\n"), "is over 1,024 bytes");
+  assert.equal(fault("run\n"), CONTROL);
+  assert.equal(fault("run//x"), "is not an absolute path");
+});
+
+test("X5a.04 pure: a refuse socket line is the code reach-socket with found and path", () => {
+  const l = line("refuse socket found=searchable path=/run/my dir");
+  const out = refusalsOf(l + "\n" + line("end 1") + "\n");
+  assert.equal(out.length, 1);
+  assert.equal(out[0]?.code, "reach-socket");
+  assert.deepEqual({ ...(out[0]?.values as object) }, { found: "searchable", path: "/run/my dir" });
+  assert.equal(out[0]?.raw, l);
+  const cut = refusalsOf(line("refuse socket path=/run/my dir") + "\n" + line("end 1") + "\n");
+  assert.deepEqual(
+    cut.map((r) => [r.code, refusalValue(r, "reason")]),
+    [["shell-usage", "missing-value"]],
+  );
+});

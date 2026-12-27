@@ -700,6 +700,14 @@ Fix: make that secret unreadable to the child (mode 0400, owned by the host's ui
 
 Opt-out: `uncontained: true`.
 
+### reach-socket
+
+Cause: The child could search the directory of the executor server's socket, so an escaped verb could connect to the server and submit jobs as a client, or the child's test of that directory gave no answer because the same test of / failed too, so nothing shows that the socket is out of reach. Only the executor server's pool makes this test, for the resolved path of its socket's directory.
+
+Fix: keep the socket in a directory of its own that only the server's user and workerd's group can search (mode 2750, no access control list, a group outside the `uidBase` range); an operator's launcher must mount neither it nor a directory above it, and under bubblewrap its path must be none of the sandbox's own directories (`/usr`, `/opt/restact` and those above them).
+
+Opt-out: `uncontained: true`.
+
 ### launcher-floor
 
 Cause: The launcher gives the child more than the host has: uid 0 where the host's is not, a capability the host does not have, no NoNewPrivs flag where the host has it, `core_pattern` or `/dev/null` in reach where the host cannot open or own them. Or the kernel refuses the host's read of the child's `/proc` entry, so nothing shows that the child has no more than the host: the child has another uid or gid, is not dumpable, or runs in a user namespace that is neither the host's nor one that the host's uid made.

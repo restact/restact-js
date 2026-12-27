@@ -146,14 +146,19 @@ describe("a held delete of the caller's own stored object frees its room", () =>
     });
   }
 
-  it("at a secrets mount", async () => {
+  it("a refused delete at a secrets mount frees nothing", async () => {
     const secrets = { mounts: MOUNTS, backend: backendOf() };
-    const run = thenWrite(OTHER, delA("vault/x"));
+    const codes: string[] = [];
+    const run: Steps = async (o) => {
+      codes.push((await refusal(() => o.deleteAt?.("vault/x"))).code);
+      await OTHER.write(o);
+    };
     const plant = planted(owned("/vault/x", SEVENTEEN), owned("/own/keep"));
-    for (const ownerQuota of [{ objects: 2 }, { objectBytes: 18 }]) {
-      await succeedsOr404(await both(OTHER, { ownerQuota, secrets }, run, plant));
+    for (const ownerQuota of [{ objects: 2 }, { objectBytes: 26 }]) {
+      const pair = await both(OTHER, { ownerQuota, secrets }, run, plant);
+      assert.deepEqual(codes.splice(0), ["forbidden", "forbidden"]);
+      await isQuota(pair);
     }
-    await isQuota(await both(OTHER, { ownerQuota: { objectBytes: 17 }, secrets }, run, plant));
   });
 });
 

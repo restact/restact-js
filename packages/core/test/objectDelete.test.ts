@@ -264,6 +264,30 @@ for (const [store, wrap] of STORES) {
       });
     }
 
+    // The commit's answer for such a caller is "no object", which at the call would drop the buffered set.
+    for (const http of [false, true]) {
+      it(`${http ? "set-at then delete-at of another path in an HTTP frame" : "set then delete"} by a caller who may write but neither read nor delete: not-found, and the set commits`, async () => {
+        const r = objectRig({ objects: wrap, ...(http ? { http } : {}) });
+        const policy = { read: ["owner"], write: ["public"], delete: ["owner"] };
+        await seed(r.inner, "/x/y", { owner: "carol", policy, members: { n: 1 } });
+        r.use(async (o) => [
+          (await refusal(() => (http ? o.setAt?.("x/y", "n", json("2")) : o.set?.("n", json("2")))))
+            .code,
+          await (http ? delAt(o, "x/y") : del(o)),
+        ]);
+        const route = http ? "z:h" : "x/y:v";
+        if (http) {
+          const d = await deploy(r, route, { as: "alice", query: "http=true&exec=public" });
+          assert.equal(d.status, 201, await d.clone().text());
+        } else await put(r, route);
+        r.spy.calls.length = 0;
+        const res = await run(r, route);
+        assert.deepEqual([res.status, res.out], [200, ["ok", "not-found"]]);
+        assert.deepEqual(await members(r, "/x/y"), { n: 2 });
+        assert.equal(count(r, "deleteObject"), 0);
+      });
+    }
+
     it("a set on another path is kept beside a delete", async () => {
       const r = objectRig({ objects: wrap });
       await seed(r.inner, "/x/y", mine);
@@ -584,8 +608,13 @@ describe("a delete that loses the race is decided again", () => {
 
     for (const [what, onLose, want] of [
       ["a policy that now refuses", (i) => replace(i, "/x/y", { policy: SHOWN }), "forbidden"],
-      ["an object now hidden", (i) => replace(i, "/x/y", { policy: HIDDEN }), "not-found"],
-      ["an object that is gone", (i) => drop(i, "/x/y"), f === "delete" ? "ok" : "not-found"],
+      // A held delete is refused at the commit; one made at the call answers as its own first read would.
+      [
+        "an object now hidden",
+        (i) => replace(i, "/x/y", { policy: HIDDEN }),
+        f === "delete" ? "conflict" : "not-found",
+      ],
+      ["an object that is gone", (i) => drop(i, "/x/y"), f === "delete" ? "conflict" : "not-found"],
       [
         "a replaced object the caller may delete",
         (i) => replace(i, "/x/y", { members: { z: 1 } }),
@@ -693,7 +722,7 @@ describe("the budget of paths a frame has deleted at the call", () => {
     assert.equal(await exists(r, `/${path}`), true);
   });
 
-  it("a secrets mount past it reaches no backend", async () => {
+  it("a secrets mount past it is still forbidden", async () => {
     const b = backendOf();
     const r = objectRig({ maxObjectBytes: CAP, secrets: { mounts: MOUNTS, backend: b } });
     await seed(r.inner, REF, { owner: "alice", policy: OWNER_ONLY, members: { version: "v1" } });
@@ -704,7 +733,7 @@ describe("the budget of paths a frame has deleted at the call", () => {
     });
     await put(r, "z:v");
     await run(r, "z:v");
-    assert.deepEqual(codes, ["ok", "ok", "ok", "ok", "object-too-large"]);
+    assert.deepEqual(codes, ["ok", "ok", "ok", "ok", "forbidden"]);
     assert.equal(b.ops.length, 0);
     assert.equal(await exists(r, REF), true);
   });

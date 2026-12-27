@@ -32,6 +32,8 @@ other query parameter.
 
 Amended 2026-12-26, for [#703](https://github.com/restact/restact-js/issues/703): sections 7 and 12, a verb can delete an
 object, which removes no verb.
+Amended 2026-12-26, for [#969](https://github.com/restact/restact-js/issues/969): section 10, a held delete's answer at the
+commit.
 
 ## Context
 
@@ -469,8 +471,10 @@ policies the cascade parses, and `foreignBelow`. A stored `owner` that is neithe
 - A code delete by a caller who may not read the anchor gets the absent-anchor answer whatever else it lacks, the
   write rule and the verb's ownership included.
 - A reader gets `403` `forbidden`.
-- A verb's delete answers a non-reader `404` `not-found` with the body a free path gives, and decides the anchored-verb
-  refusal only after the `delete` rule admits the caller.
+- A verb's delete answers a caller who may neither read nor delete the object `404` `not-found` at the call, with the
+  body a free path gives. A held delete decided again at the commit answers that caller `409` `conflict`, as it does where
+  no object is stored (ADR 0013, amendment of 2026-12-26). The anchored-verb refusal is decided only after the
+  `delete` rule admits the caller.
 
 ### 11. Discovery, features and conformance
 

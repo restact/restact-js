@@ -1652,7 +1652,8 @@ grants it, unless the verb was deployed with `object=deny`. See [ADR
 
 `delete()` removes the verb's bound object and `deleteAt(path)` another; both return nothing. They are supplied under the
 full tier, to actions, and the token is `object-delete`. A delete needs what a `DELETE` of the object needs, its `delete`
-rule, and falls inside the request's write scope; property `acl`s, `final` and the owner quota are not consulted. A
+rule, and falls inside the request's write scope; a path on a [secrets mount](#secrets-mount) is always `forbidden`,
+whether or not an object is there. Property `acl`s, `final` and the owner quota are not consulted. A
 refusal is catchable and leaves the frame's other writes in place: `forbidden` to a reader without `delete`, `not-found` to
 a non-reader or where no object is, `conflict` after the third lost race, `unavailable` on a store failure. A delete
 removes no verb. Under `strict` binding, an object with any verb anchored at it, whoever owns it and a native one
@@ -1663,11 +1664,13 @@ paths (the path's bytes and 32 more for each). A delete past it is a catchable `
 authority and binding refusals above come first. A delete that then fails does not give its share back.
 
 `delete()`, and `deleteAt` of the bound path, wait with the bound object's writes, drop what was buffered for it, and are
-decided again when the verb returns; a refusal then is the invocation's answer, and an object already gone is none.
-`deleteAt` of another path deletes at the call and stays if the verb then fails. An HTTP verb holds it with its other
-writes, inside the same 64 paths. At a [secrets mount](#secrets-mount) the backend value goes first, and a runner without
-`asyncImports` holds the delete until the verb returns. As for a [`DELETE`](#the-cascade), a delete refused
-after the backend step leaves the object in place with its value gone.
+decided again when the verb returns; a refusal then is the invocation's answer. `deleteAt` of another path deletes at the
+call and stays if the verb then fails. An HTTP verb holds it with its other writes, inside the same 64 paths.
+
+If a held delete of a stored object finds at the commit that no object is stored, or that the caller may neither read nor
+delete it, the invocation answers `409` `conflict`, the same in both cases. So two calls that each delete one object
+cannot both succeed, and a clean-up verb can get `409` for an object that is already gone. A delete that only dropped
+buffered writes to a free path removes nothing and is not refused.
 
 After a delete, `get` and `getAt` of the path read nothing, `delete` and `remove` of it are `not-found`, and a write of one
 of its own properties is `conflict`, "the object was deleted earlier in this call", for the rest of the frame. A
@@ -1737,9 +1740,11 @@ What is written, and when, is in [The object import](#the-object-import). In sho
 - The rest wait in buffers and commit only when the verb returns successfully (below `400`, for an HTTP verb); a trap
   discards them. The [`shared`](#declared-data-properties) records come first, one record per declaring pattern in the
   order the verb first wrote them, each at the version the frame first saw. Then comes the bound object, and in an HTTP
-  verb the other held paths after it. A lost race on the bound object is decided again and is `409` only on the third
-  loss.
-- The commit stops at the first refusal: a record another request moved (`409` `conflict`), a policy that changed
+  verb the other held paths after it. A write that loses a race on the bound object is decided again and is `409` only on
+  the third loss. A held delete is decided again too, and is `409` at once if the object is gone by then, or the caller
+  may neither read nor delete it ([Deleting an object](#deleting-an-object)). A `shared` value set in the same call is already written.
+- The commit stops at the first refusal: a record another request moved (`409` `conflict`), a held delete whose
+  object is gone or that the caller may neither read nor delete (also `409` `conflict`), a policy that changed
   against the caller, an owner quota (`429` `quota`), a store failure (`503`) or the frame's deadline (`504`). Every earlier write stays written, the
   later ones are not attempted, and the caller gets the refusal's status with the verb's own body dropped.
 
@@ -2378,6 +2383,8 @@ While `secrets` is set, the name `seal` belongs to the server at every path, mou
   backend failure is `503` with the object left in place; a retry completes, since deleting an absent ref succeeds.
 - A verb cannot write `value` or `version` here: `set`, `setAt`, `setAtIf`, `remove` and `removeAt` are
   `forbidden` on every executor, whether or not the object exists. A verb's create of another member is born owner-only.
+- A verb cannot [delete](#deleting-an-object) here either: `delete` and `deleteAt` are `forbidden`. Only a `DELETE`
+  request removes a mounted object and its value.
 
 A backend's error text reaches no response, log line or problem detail. A `value` stored at a mount path before the
 mount was configured stays in the object store until the next write there, though no read returns it; rewrite or

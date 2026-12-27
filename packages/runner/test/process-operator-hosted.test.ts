@@ -14,18 +14,20 @@ import { type ProcessPool, startPool } from "../src/node/process/pool.ts";
 import { ProcessPoolRefusedError, type Refusal } from "../src/process/refusals.ts";
 import { bytes, text, verb } from "./invoke-helpers.ts";
 import {
-  addedLauncher,
   containers,
-  type Launch,
   MIN_MEMORY,
   ownContainers,
-  podmanLauncher,
   recorded,
   removeOwnContainers,
   run,
+} from "./process-operator-helpers.ts";
+import {
+  addedLauncher,
+  type Launch,
+  podmanLauncher,
   scopeLauncher,
   serviceLauncher,
-} from "./process-operator-helpers.ts";
+} from "./process-operator-launchers.ts";
 import { holders, show, sleep } from "./process-proof-helpers.ts";
 
 const WHICH = process.env.RESTACT_OPERATOR;

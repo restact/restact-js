@@ -421,7 +421,7 @@ NOT_CONTAINED.operator: readonly string[];
 
 ## Task 6: the hosted legs
 
-**Files:** create `test/process-operator-helpers.ts` (the launchers below, as functions of the image, the two directories and the uid) and `test/process-operator-hosted.test.ts`; modify rooted `.github/workflows/ci.yml` (two steps in the `uid` job, after the Alpine step and before the step that turns user namespaces off, which stays last; the job's limit and the comment above it, as below), rooted `scripts/tap-check.mts` with its test (the lines O1 and O2), `test/process-ci.test.ts` (8.C02's order and texts, and the job's limit in 8.C01). Waits for Task 5 and Question 1.
+**Files:** create `test/process-operator-launchers.ts` (the launchers below, as functions of the image, the two directories and the uid; it imports nothing, because the lint job reads it), `test/process-operator-helpers.ts` and `test/process-operator-hosted.test.ts`; modify rooted `.github/workflows/ci.yml` (two steps in the `uid` job, after the Alpine step and before the step that turns user namespaces off, which stays last; the job's limit and the comment above it, as below), rooted `scripts/tap-check.mts` with its test (the lines O1 and O2), `test/process-ci.test.ts` (8.C02's order and texts, and the job's limit in 8.C01). Waits for Task 5 and Question 1.
 
 Every test is skipped unless `RESTACT_OPERATOR` is `podman` or `systemd`, and with it set a missing program fails and does not skip. With it set, and only then, the file's first act runs `ci-hosted-only.sh` and checks the scope's limits, as `process-destructive.test.ts` does, and stops if either fails. Without it the file runs no script and starts nothing, so `pnpm test` on a development machine skips every test in it.
 

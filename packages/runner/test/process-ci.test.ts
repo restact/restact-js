@@ -24,7 +24,7 @@ import {
   podmanLauncher,
   scopeLauncher,
   serviceLauncher,
-} from "./process-operator-helpers.ts";
+} from "./process-operator-launchers.ts";
 
 const script = (name: string): string =>
   fileURLToPath(new URL(`../../../scripts/${name}`, import.meta.url));

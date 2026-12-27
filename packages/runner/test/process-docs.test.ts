@@ -10,7 +10,7 @@ import {
   refusalText,
 } from "../src/process/refusals.ts";
 import { NOT_CONTAINED, YAMA_WARNINGS } from "../src/process/report.ts";
-import { type Launch, podmanLauncher } from "./process-operator-helpers.ts";
+import { type Launch, podmanLauncher } from "./process-operator-launchers.ts";
 
 const repo = new URL("../../../", import.meta.url);
 const PAGE = "docs/process-executor.md";

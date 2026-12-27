@@ -2,14 +2,18 @@
 
 [Documentation](../../docs/README.md) · [Project overview](../../README.md) · [The guide](../../docs/existing-data.md)
 
-A board game club keeps its games and loans in a database it already has. This example reaches that database two ways,
-through two cores. Native verbs wrap two operations of the app, `loans:mine` and `loans:return`, on the core at
-`/restact`. A read-only store of the host's own serves the games table as objects at `/games/{id}`, on the core at
-`/restact-games`. [The guide](../../docs/existing-data.md) explains when to pick which. Every snippet on it is an excerpt
-of [src/](src).
+The game club already tracks games and loans in a database. This example shows
+two ways to let people use that data through REST:ACT.
 
-Both routes go through one function, `db.query(sql, params, { signal })`, in [src/db.ts](src/db.ts). The example backs it
-with an in-memory SQLite database, and a Prisma, Drizzle or raw driver client fits behind the same function.
+- **Call an operation the app already has.** Native verbs `loans:mine` and
+  `loans:return` run on the core mounted at `/restact`.
+- **Read rows as objects.** A read-only store makes each game available at
+  `/games/{id}` on a second core mounted at `/restact-games`.
+
+[The guide](../../docs/existing-data.md) explains how to choose. Its examples come from
+[src/](src). Both approaches call `db.query(sql, params, { signal })` in [src/db.ts](src/db.ts).
+This example uses SQLite in memory. You can put Prisma, Drizzle or a database
+driver behind the same function.
 
 ## Run
 
@@ -32,11 +36,11 @@ pnpm --filter @restact/example-existing-data-node start
 - The host creates `/loans` and `/members` at startup, owned by the club, so no member can own either path or deploy at
   `loans` or at a pattern such as `members/{id}`. Paths below them stay first come, first served. The tests cover both.
 - The games store answers `GET` with an `ETag`, `304` for a matching `If-None-Match` and `405` for a write.
-- The games store runs as a second core at `/restact-games`. A core has one object store, and the core that takes uploads
-  needs writable ones.
+- The games store runs as a second core at `/restact-games`. Each core has one object store.
+  The core that accepts uploads needs a writable store.
 
 The tests in [test/example.test.ts](test/example.test.ts) also cover the database going down (`503` with `Retry-After`), a
-database bug (`500` with a fixed detail) and the compose refused with `403` when the upload does not declare `calls`.
+database bug (`500` with a fixed detail) and a `403` when a verb tries to call another verb without declaring `calls`.
 
 ## Output
 

@@ -227,7 +227,9 @@ To size it, take the runner instance's peak as just under four times the ceiling
 doubles on the last grow, ADR 0015 section 5), plus the runner's own use, about 64 MiB, which is how the pool's 512 MiB
 becomes 2112 MiB of runner linear memory (the worker's V8 heap and the frame buffers come on top). The worked example: a
 ceiling of 64 MiB bounds an instance near 4 x 64 + 64 = 320 MiB of runner linear memory, so the 9 concurrent runs of the
-default `maxWorkers` hold about 2.8 GiB of it at worst, against 18.6 GiB at 512 MiB. In process the same arithmetic has
+default `maxWorkers` hold about 2.8 GiB of it at worst, against 18.6 GiB at 512 MiB.
+
+In process the same arithmetic has
 to fit the host's memory: at 16 MiB the worst growth measured peaks at 65.4 MiB of runner linear memory, and raising it
 to 32 MiB passes 127 MiB of inner memory alone, which a 128 MB workerd isolate cannot hold. Raise the in-process ceiling
 only on a host with that room, and lower the pool's to bound its worst case.
@@ -237,7 +239,9 @@ one call (probe mode 11). It totals 90.2 MiB against the 122.1 MiB a 128 MB isol
 marked: 13 MiB host baseline (restactd's figure, a constant), 1.3 MiB for the artifact the store holds (a constant: the
 probe's artifact is a few KiB), 13.3 MiB for the one frame a call holds (the artifact and the input in a single buffer,
 counted live after a collection), 50.6 MiB of runner linear memory and 12 MiB of output. With the 77.5 MiB of linear
-memory restactd measured at this corner in place of 50.6, the total is 117.1 MiB, still under. `test/wasm-peak.test.ts`
+memory restactd measured at this corner in place of 50.6, the total is 117.1 MiB, still under.
+
+`test/wasm-peak.test.ts`
 counts the buffers and fails above 122.1 MiB. A call keeps one copy of the input: the core hands it over and the driver
 drops it once the frame is built, so a caller that keeps its own reference to a 12 MiB input adds that copy.
 
@@ -322,18 +326,22 @@ when `minted` is `true`.
 
 `imports` is keyed by WIT interface: `compose`, `event`, `llm`, `identity`, `object`, `request`, `response`. Each maps
 the interface's function names (`identity.subject`, `object.get`, `event.publish`) to your functions (`request`:
-`method`, `header`, `query`, `queryAll`, `apiRoot`; `response`: `setStatus`, `setHeader`, `setContentType`). To refuse,
+`method`, `header`, `query`, `queryAll`, `apiRoot`; `response`: `setStatus`, `setHeader`, `setContentType`).
+
+To refuse,
 throw a plain `{ code, message }` object. Where the WIT function returns a result (`compose.invoke`, `event.publish`,
 `llm.complete`, every `object` write, `request.header`, `query` and `queryAll`, `response.set*`) the verb receives it
 as an `err` it can catch; for the others (`request.method`, `request.apiRoot`, `identity.*`, `object.get` and the other
 `object` reads) it ends the invocation. Any other throw is `host-error` and ends the invocation, as do a deadline and a stack overflow: the verb's
 `catch` does not run. Functions you do not supply are refused with `unsupported-feature`, catchable on the same terms.
+
 On every driver, each interface object and each of its functions must be own data properties: an inherited function (a
 class's prototype method) or a getter is refused with `unsupported-feature`, like one you did not supply. Each
 interface object must be an object that is not an array: a function, a class with static methods or an array is
 refused. A Proxy must report each member as an own data property, so one that supplies functions only through a `get`
 trap is refused. Where it does, the function its `get` trap returns is the one called. To pass a class instance, wrap
 its methods in a plain object, such as `object: { get: (path) => store.get(path) }`.
+
 On the synchronous build the functions must be synchronous, and one that returns a promise gives `host-error`; where `asyncImports` is `true` a function may return a promise. `compose.invoke(verb,
 input, { remainingMs })` also receives the time left on the tree's deadline, and the child should run under the smaller
 of its own limit and `remainingMs`.
@@ -354,34 +362,54 @@ if (!out.ok && out.error.code === "unavailable") {
 `createPool` options: `size` (default 2) caps how many workers run a verb at once. **For calls that carry a
 `tree`, as the core sends, the default runs one caller, or all anonymous traffic together, one call at a time**:
 `size` 2 gives `maxRunningPerKey` 1, so a public host raises `size`. A bare pool whose calls carry no `tree` runs
-`size` at once. A worker waiting on an import is not counted, so up to `maxWorkers` (default 9, never below `size`)
-calls can be in flight. A call over that limit queues under its own deadline; executors are not a ceiling. `maxQueue` (default 64) counts the calls queued
+`size` at once.
+
+A worker waiting on an import is not counted, so up to `maxWorkers` (default 9, never below `size`)
+calls can be in flight. A call over that limit queues under its own deadline; executors are not a ceiling.
+
+`maxQueue` (default 64) counts the calls queued
 and the calls waiting on the pool's cold load, so `maxQueue: 0` on a pool that has not loaded refuses every call
 until it has; a refused call still starts the load. A call the pool can see will wait, because its caller is
 at its share or no executor is free or can be started, takes its place before its data is copied, calls sent in the
 same turn included, and gives it back when it is handed to a worker; a call that finds a free executor on a loaded
-pool never counts. `maxQueuedBytes` (default 268,435,456, an integer from 16,777,216 to `Number.MAX_SAFE_INTEGER`)
+pool never counts.
+
+`maxQueuedBytes` (default 268,435,456, an integer from 16,777,216 to `Number.MAX_SAFE_INTEGER`)
 counts the bytes those calls hold: the input's `byteLength`, the component's or artifact's `byteLength` and twice the source
 length. The bytes are reserved before the pool copies anything. The queue is checked once more when the
 call is submitted, so a call whose executor was taken between its reservation and its submit (a blocked parent's
 import returned, or a call that waited on a cold load submitted first) waits in the queue, or, when the queue is full,
 is refused "the pool is at capacity" after its copy, within `maxQueuedBytes`; one that meets a backoff begun in
 between is refused for the backoff. On a loaded pool a call made while a backoff is in force and no worker is
-idle is refused before the pool copies anything. The bytes are released when the call is handed to a worker or ends
+idle is refused before the pool copies anything.
+
+The bytes are released when the call is handed to a worker or ends
 first, so at the default the queue and the cold load together hold at most 256 MiB of caller data. No call carries both
 an input and a component: an `invoke` is at most 12 MiB of input plus twice its source length (at most 2 × 262,144
-bytes), and a wasm verb call is its input plus its artifact. The pool does not cap an artifact before it reserves
+bytes), and a wasm verb call is its input plus its artifact.
+
+The pool does not cap an artifact before it reserves
 it, so a 12 MiB input with an artifact over 4 MiB is refused on an empty pool at the 16 MiB minimum, and no retry
 succeeds. A host that serves large artifacts sets `maxQueuedBytes` to at least 12 MiB plus its largest artifact. A
 call over either ceiling resolves `unavailable` with the message "the pool is at capacity" and no `retryAfterMs`, or with the operator's message once every slot is lost; a composed child over one is
-`unavailable` and its parent keeps running. `onLog` and `wasm` are the other options, with `onEvent` below and `keepV8Flags` under [Wasm code GC on Node](#wasm-code-gc-on-node). Workers
-start on the first call. A `validate` or a wasm `compile` may run
+`unavailable` and its parent keeps running.
+
+`onLog` and `wasm` are the other options, with `onEvent` below and `keepV8Flags` under [Wasm code GC on Node](#wasm-code-gc-on-node). Workers
+start on the first call.
+
+A `validate` or a wasm `compile` may run
 for 10 s, counted from the moment it is on a worker that is up, and the whole call, with the first load, the queue and
 the worker's start, ends `timeout` 45 s after it was made. That equals the core's default `requestTimeoutMs`; a host that
-raises `requestTimeoutMs` above 45 s still has these calls end at 45 s. A composition tree can start workers above `size`; an idle
+raises `requestTimeoutMs` above 45 s still has these calls end at 45 s.
+
+A composition tree can start workers above `size`; an idle
 one is kept for 30 s, so the next deep tree finds it, and then ended.
 
-Calls that carry a `tree` share those places by caller: at most `maxRunningPerKey` trees of one tenant run at once (default `size` - 1, an integer from 1 to `size`; a value that is not of type number is a `TypeError`, any other a `RangeError`). A call of a tenant at its share waits without holding up the calls behind it, and a free place goes to the tenant whose last call started longest ago, in order within a tenant. When only one worker is free or can be started, it goes to a later frame of a tree that already runs before any other call, in the same order among such frames, so a freed worker serves a waiting composition before a new call can fill the pool again. A later frame of a tree that already runs, and a `nested` one, never wait on the share, so a composed child does not wait behind its own caller. Calls with no `tree`, or a `tree` with no tenant, form one group with no share, so a pool that is never given one keeps first-in, first-out order. At `size` 1 no place can be kept free, but the order still holds.
+Calls that carry a `tree` share those places by caller: at most `maxRunningPerKey` trees of one tenant run at once (default `size` - 1, an integer from 1 to `size`; a value that is not of type number is a `TypeError`, any other a `RangeError`). A call of a tenant at its share waits without holding up the calls behind it, and a free place goes to the tenant whose last call started longest ago, in order within a tenant.
+
+When only one worker is free or can be started, it goes to a later frame of a tree that already runs before any other call, in the same order among such frames, so a freed worker serves a waiting composition before a new call can fill the pool again. A later frame of a tree that already runs, and a `nested` one, never wait on the share, so a composed child does not wait behind its own caller.
+
+Calls with no `tree`, or a `tree` with no tenant, form one group with no share, so a pool that is never given one keeps first-in, first-out order. At `size` 1 no place can be kept free, but the order still holds.
 
 A composed child is also refused when no worker can free. When every one of `maxWorkers` workers is held by a call
 blocked in its `compose` import with a queued job of its tree, or by a lost slot, no queued call can start before a
@@ -430,17 +458,23 @@ console.log(pool.executors); // { live: 1, spare: 1, lost: 0, backingOff: 0 }
 
 `onEvent(e)` is called when a worker fails to start, is lost, or does not end after a kill, and when the pool refuses a
 composed child because no worker can free. A throw or a rejection from it touches no call. It must be a function, else
-`createPool` throws a `TypeError`. An event is `{ kind, slot, correlationId, classification, security, dropped, fix?,
+`createPool` throws a `TypeError`.
+
+An event is `{ kind, slot, correlationId, classification, security, dropped, fix?,
 untrustedHead?, pid? }`: `slot` is the 0-based worker slot, or `null` for the whole pool; `correlationId` is the id of
 the call it concerns, or `null`; `classification` is a fixed word and never a worker's own text; `security` is `true`
 for a `protocol-breach` (and for the process executor's `host-setting`, below); `dropped` counts events of this kind held back (below). `pid` is set by the process executor
 (not exported yet) on `slot-lost` and `end-rerun` (an attempt to end a child did not count, and the executor tries
-again). The process executor's bubblewrap preset also emits `host-setting` (`security: true`, always printed) once when
+again).
+
+The process executor's bubblewrap preset also emits `host-setting` (`security: true`, always printed) once when
 the pool starts, where `kernel.yama.ptrace_scope` is not 1, 2 or 3: `classification` is `yama-scope-0`, `yama-absent`
 (a kernel without Yama) or `yama-unreadable`, and `fix` says to set the scope to 1. The pool starts all the same, and its
 containment report gains a line. At scope 0 an escaped verb can keep its sandbox's processes past the call
 ([#909](https://github.com/restact/restact-js/issues/909)); the guide says
-[how to set the scope](../../docs/process-executor.md#set-yama-scope-1). `createPool` never emits `host-setting`. `untrustedHead` is the escaped first 4 KiB of the message of a worker lost by `error`. It reaches `onEvent` only
+[how to set the scope](../../docs/process-executor.md#set-yama-scope-1). `createPool` never emits `host-setting`.
+
+`untrustedHead` is the escaped first 4 KiB of the message of a worker lost by `error`. It reaches `onEvent` only
 and is never printed.
 
 | `kind`            | `classification`                                                                                                                  | When                                                                                                                                   |
@@ -459,8 +493,12 @@ A worker is hostile input: the pool re-checks every message it sends. A `protoco
 in progress `host-error` (`unavailable` before the worker has reported ready, see below), and leaves a call that had finished with its outcome (`unread-reply`). The breaches are a
 request id that is not the next one, any message while an import request is outstanding or from an idle worker (a `ready` is accepted only as the
 worker's first message), an import name outside the WIT or an argument of the wrong type or count, more than 64 log lines in a call, a log
-`stream` or `level` outside the lists, and an outcome that is not the shape of one. The worker's log lines arrive as
-raw text and the pool escapes them. A `minted` outcome holds only when the pool can derive it: a code the runner build
+`stream` or `level` outside the lists, and an outcome that is not the shape of one.
+
+The worker's log lines arrive as
+raw text and the pool escapes them.
+
+A `minted` outcome holds only when the pool can derive it: a code the runner build
 attests, or a code and message the pool handed to that call from an import. So a verb's own `timeout` is `minted: false`
 (`422` through the core), and a worker's `minted` claim of `unavailable` is a `minted` `host-error` with a fixed message, since its call may have
 written; an `unavailable` the verb wrote itself stays `minted: false`. Any other error message the pool did not hand to the call is cut to its first
@@ -492,12 +530,16 @@ of ending is in none.
 A worker is ready once its spare instance is built. A worker that cannot start answers `unavailable` and nothing ran, so the call can be retried. A worker that breaks the
 protocol before it reports ready is a failed start too: the call answers `unavailable` with `error.retryAfterMs` unless the
 worker made an import request for it first, which answers `host-error`, since the import may have written. The pool ends
-that worker, starts no replacement at once, and begins the backoff. The pool then starts no
+that worker, starts no replacement at once, and begins the backoff.
+
+The pool then starts no
 worker for 1 s, and for 2, 4, 8, 16 and 30 s after each further failed start, and starts none while idle. A call that
 needs a new worker during the backoff answers `unavailable` at once, with `error.retryAfterMs`, the time until the backoff
 ends in milliseconds (the core turns it into a `Retry-After` header); a call that finds a spare worker, or waits behind
 busy ones, is not affected. `retryAfterMs` is on a `minted` `unavailable` the pool itself produced for a backoff, and
-never on the all-slots-lost case or on anything a worker claimed. A worker that reports ready resets the period to 1 s. A slot is free again when its worker's exit is
+never on the all-slots-lost case or on anything a worker claimed.
+
+A worker that reports ready resets the period to 1 s. A slot is free again when its worker's exit is
 observed: a killed worker counts toward `maxWorkers` until then, and with every slot lost calls answer
 `unavailable` with `operator: every executor slot is lost; restart the host process`.
 
@@ -507,12 +549,18 @@ observed: a killed worker counts toward `maxWorkers` until then, and with every 
 tick cap, which defaults to 4,000,000 and which the runner never raises; a call that spends it ends `cpu-budget`. It
 must be an integer of at least 1 or the constructor throws a `RangeError`; a value above 4,000,000 is accepted and
 clamped by the runner. The package passes it through the runner's own WASI environment as the one variable
-`RESTACT_JS_MAX_TICKS` (restactd#899) and never forwards `process.env`; unset, the environment stays empty. `createPool`
+`RESTACT_JS_MAX_TICKS` (restactd#899) and never forwards `process.env`; unset, the environment stays empty.
+
+`createPool`
 takes `maxTicks` too and hands it to every worker. The default cap run on `while (true) {}` took 178 s of wall time on an AMD Ryzen 7 5800X
-with Node 22.23.4, and earlier runners took up to 407.5 s on another x86-64 machine; a tick count bounds interrupt polls, not time. See ADR 0003. Wasm verbs get no environment. A call's own
+with Node 22.23.4, and earlier runners took up to 407.5 s on another x86-64 machine; a tick count bounds interrupt polls, not time. See ADR 0003. Wasm verbs get no environment.
+
+A call's own
 `onLog` replaces that one for the call; the runner's is the
 fallback. On the pool the same holds for the pool's `onLog`, and entries are routed to the sink of the call that
-logged them, so concurrent calls never see each other's lines. Each `onLog` entry is
+logged them, so concurrent calls never see each other's lines.
+
+Each `onLog` entry is
 `{ stream: "log" | "stderr", level?, line, truncated }`, capped at 64 lines of 4096 bytes per call. `line` is a
 JSON string literal, quotes and escapes included, so do not escape it again. The C0 and C1 controls, DEL,
 U+2028/U+2029 and the Unicode format characters (category Cf, such as bidi overrides and zero-width characters,
@@ -601,7 +649,9 @@ The argument is a function that returns a fresh driver. Each check that runs cal
 afterwards, so a check never sees another's state; a skipped check does not call it. A result of `make` that is not
 an object with `invoke`, `validate` and `close` fails the check, and a driver that arrives after the 30 s wait is
 closed. One check alone runs as
-`contractChecks.find((c) => c.id === "p1-invoke-loop")?.run(make)`. A check never rejects: a driver that throws, hangs
+`contractChecks.find((c) => c.id === "p1-invoke-loop")?.run(make)`.
+
+A check never rejects: a driver that throws, hangs
 or rejects fails its check, with the call it was making and what came back. Every wait on the driver has a backstop.
 A wait on a call gives up at its limit plus 1 s plus 5 s: 6.5 s for a call with the 500 ms limit, 11 s for the call of
 the two silence checks (5 s limit), 11.5 s for a signal check's call (12.5 s in the `run` stage), 16 s for `validate`
@@ -619,16 +669,21 @@ The promises of a `preempts: true` driver, each shown through what the host can 
 
 `validate` and a wasm `compile` that find a free executor settle within 10 s too. Two slow checks fill the executors with
 busy loops and show that a queued `validate` or `compile` ends as a `timeout` at the driver's own limit.
+
 `queuedLimitMs` (an integer from 5500 to 300000, default 10000) is that limit, and each check takes about that long.
 Set it to 45000 for `createPool`, or `p1-validate-queued` and `p1-compile-queued` fail: its 10 s start once the call is
-on a worker, and only the 45 s limit runs while it waits. `slow: false` skips both checks. `concurrency` (an integer from 1 to 9, default 2) is how many calls the suite sends at once;
+on a worker, and only the 45 s limit runs while it waits. `slow: false` skips both checks.
+
+`concurrency` (an integer from 1 to 9, default 2) is how many calls the suite sends at once;
 set it to the number of calls the driver runs at once, a pool's `size`. The four signal checks of the `queue` stage
 depend on it the same way as the slow checks: they fill `concurrency` executors, so a lower value leaves a free one
 and the call is not queued. The check for promise 3 sends one call per
 executor after a timeout to see that none receives the late reply, so a lower value leaves some executors unchecked.
 The two slow checks fill only `concurrency` executors, so with a lower value the queued call finds a free executor and
 both fail on a correct driver. A value outside 1 to 9, or a `queuedLimitMs` outside its range, is a `RangeError` from
-`runContract` and a `fail` result from one check's `run`. The check for promise 4 ends one call while another runs. At
+`runContract` and a `fail` result from one check's `run`.
+
+The check for promise 4 ends one call while another runs. At
 `concurrency: 1` the other call is queued behind it instead, and must still answer; the result's message says what was
 seen.
 
@@ -737,14 +792,18 @@ under review for after the first release. A browser can already [call verbs over
 
 Each instance has a 24 MiB QuickJS heap (workerd also has its isolate limit). The pool adds a worker per
 nested level; the in-process runner keeps every level in one thread, so a nested tree multiplies the heap there
-(see `invokeSync`). Node runs the full suite. Deno, Bun and workerd each run a smoke (`pnpm smoke:deno`, `smoke:bun`,
+(see `invokeSync`).
+
+Node runs the full suite. Deno, Bun and workerd each run a smoke (`pnpm smoke:deno`, `smoke:bun`,
 `smoke:workerd` in this package): one `validate`, one `invoke` round trip and a stack-overflow verb that must come back
 `memory-limit` with a working call after it. The Deno and Bun smokes then run the pool: its contract suite, the ways a
 verb is ended at its limit (a loop, a memory bomb, a hung import, a wasm loop) with a check that the pool serves the
 next call, and composition to depth 8, two calls in a row and a parent lost while its child runs. Each ended call is
 checked by process: the slot's pid was seen running it and is gone, and nothing but its replacement is left. The smokes
 also check the default `maxWorkers`, that `close()` and a killed host leave no process behind, and (Deno) that a host
-without `--allow-run` is told so. On Deno and Bun the pool's slots are child processes (see
+without `--allow-run` is told so.
+
+On Deno and Bun the pool's slots are child processes (see
 [The pool on Deno and Bun](#the-pool-on-deno-and-bun)), so a wasm loop and a script that escapes the interrupt are
 ended by the kill. A pool of threads would leave them running ([#487](https://github.com/restact/restact-js/issues/487)).
 Every check passes on Deno, Bun and workerd: a guest stack overflow resolves
@@ -754,7 +813,9 @@ The browser row has no test.
 In process, nothing preempts wasm, but the runner reads the clock on every interrupt tick (restactd#1308), so a
 pure-JS loop ends `timeout` at the deadline: 301 to 304 ms for 300 ms, measured. The runner's native builtins poll the
 interrupt too (restactd ADR-0182), so a looped sort, `JSON.parse`, `JSON.stringify` of many short values, `repeat`,
-`replace`, a backtracking `RegExp` or a long concatenation ends at the deadline as well. What the runner does not poll
+`replace`, a backtracking `RegExp` or a long concatenation ends at the deadline as well.
+
+What the runner does not poll
 still runs past it: restactd's `examples/js-runner/quickjs/POLL-INVENTORY.md` lists those,
 a 100,000-deep prototype chain overran a 300 ms deadline by about 3 s on an AMD Ryzen 7 5800X, and by 12 to 13 s on another
 x86-64 machine with an earlier runner, measured (restactd#1676), and a looped
@@ -763,9 +824,13 @@ x86-64 machine with an earlier runner, measured (restactd#1676), and a looped
 `maxTicks` of 2000, measured). The pinned runner's poll inventory lists 27 builtin families,
 `JSON.stringify` of a number or an object among them, that charge nothing per call. The worst gap between clock reads is
 177.1M instructions (`func_ctor`), about 10 ms on Node, measured at `nightly-20261123`; restactd#2134 tracks one CPU
-meter for them. On workerd `performance.now()` and `Date.now()` are frozen during
+meter for them.
+
+On workerd `performance.now()` and `Date.now()` are frozen during
 synchronous code, so the in-process deadline does not fire at all, and the platform's CPU limit ends the request with
-no `504`. `maxTicks` lowers the runner's tick cap (see below). Untrusted verbs, wasm included, belong on a runner
+no `504`. `maxTicks` lowers the runner's tick cap (see below).
+
+Untrusted verbs, wasm included, belong on a runner
 that preempts: the pool, whose wall-clock deadline ends a native builtin call, a loop and a hung import alike, or the
 [Dynamic Workers driver](#hosted-cloudflare) on hosted Cloudflare, with its weaker bound. `createCore` requires
 `trustedVerbs: true` for an in-process runner. See [untrusted verbs on workerd](#untrusted-verbs-on-workerd). Across a
@@ -960,7 +1025,9 @@ slots are named `tenant:level:index`.
 A call carries a tree, `{ token, tenant?, nested? }`, which names the call's root and the caller it runs as;
 `@restact/core` passes one on every driver call. The front requires it on `invoke` and `wasmVerbs.invoke`, and answers
 `host-error` with nothing admitted when it is missing. A tenant is
-`anon` or 16 to 64 lowercase hex characters, and a call with no tenant runs in the anonymous bucket. A composed call
+`anon` or 16 to 64 lowercase hex characters, and a call with no tenant runs in the anonymous bucket.
+
+A composed call
 carries its root's token with `nested: true` and runs on the root's session, and a nested call with a different tenant
 is `host-error`. A nested call whose token names no live tree answers `unavailable` with nothing run, so a call that
 outlives its root cannot start a new tree
@@ -968,6 +1035,7 @@ outlives its root cannot start a new tree
 tree before its outcome is delivered (a sent one ends `timeout`, one not yet sent `unavailable` with nothing run), a nested
 call is refused the same way while a settled frame's compose import still runs, and a nested frame answers only once its
 own compose import has returned ([ADR 0026](../../docs/decisions/0026-dynamic-workers-executor.md), section 3). A root call whose token names a live tree is `host-error`.
+
 `validate` and `wasmVerbs.compile` with an identified tree run in that tenant's own slots, so a busy deployer queues
 only behind itself, and without one in the anonymous bucket. A deploy with a tree uses its own `d`-marked slots
 (`tenant:level:dindex`), never the tenant's invoke slots; a deploy without a tree shares the anonymous invoke slots.

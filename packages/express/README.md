@@ -53,14 +53,20 @@ It answers preflights itself and sets the fields before `next()`, so an error pa
 
 ## Request bodies
 
-Mount the adapter before body parsers. The core needs the bytes the caller sent, so the adapter uses, in this order:
-the `Buffer` that `express.raw()` leaves in `req.body`; a `Buffer` in `req.rawBody` (for example from the `verify`
-hook of `express.json()`); the request stream, when nothing has read it. A parsed body (`express.json()`,
-`express.urlencoded()`, `express.text()`) is never re-serialised, and a stream that was read is never taken as empty:
-the request gets `500` `internal`, with a detail naming the fix. A `Buffer` is also refused when the request has a
-`Content-Encoding`, since a parser has decoded it.
+Mount REST:ACT before any body parser. The core needs the original bytes.
+The adapter looks for them in this order.
 
-If the app needs a body parser ahead of the core, mount this on the base:
+1. The `Buffer` that `express.raw()` puts in `req.body`.
+2. A `Buffer` in `req.rawBody`, for example from the `verify` hook of `express.json()`.
+3. The request stream, if nothing has read it.
+
+If a parser such as `express.json()`, `express.urlencoded()` or `express.text()` has
+already consumed the body, the adapter can’t reconstruct the original bytes.
+Without a saved copy it returns `500` `internal` and tells you how to fix the mount.
+It also refuses a `Buffer` when the request has a `Content-Encoding` because a
+parser has decoded the body.
+
+If a parser must run first, mount this one on the REST:ACT path.
 
 ```ts
 app.use("/restact", express.raw({ type: () => true, inflate: false, limit: "16mb" }));
@@ -114,13 +120,15 @@ test suite, under the peer range `^4.22.3 || ^5.3.0`. Bun, Deno and HTTP/2 are n
 
 ## HTTP verbs
 
-Nothing in the adapter is specific to them. With `httpVerbs` on the core ([HTTP verbs](../core/README.md#http-verbs)),
-the adapter hands the core a `Request` whose fields come from `req.rawHeaders`, each line appended to a `Headers`, so a
-declared field sent on two lines arrives combined with `, ` and reaches the verb so (the core README has the rule). The
-response write copies the status and every field the core built (`Location`, `Content-Disposition`, `Cache-Control`,
-`Vary`, the entity tag) and the body, so a `201`, `302` or a verb's own `404` leaves as the core made it, except that
-`Vary` is the union of the core's fields and any that middleware (`restactCors`, for one) already set. There is no Express test
-with an HTTP verb; the hono black-box tests cover the core's answers.
+With `httpVerbs` enabled on the core ([HTTP verbs](../core/README.md#http-verbs)), the
+adapter creates a `Request` from `req.rawHeaders`. It appends each line to `Headers`.
+If a declared header appears twice, the verb receives the values joined with `, `.
+
+The adapter forwards the status, body and headers, including `Location`, `Content-Disposition`,
+`Cache-Control`, `Vary` and the entity tag. The client sees the core’s `201`, `302` or the
+verb’s own `404`. The adapter combines `Vary` with fields that middleware such as
+`restactCors` already set. Hono’s black-box tests cover the core’s responses.
+The Express suite doesn’t yet test an HTTP verb directly.
 
 ## Conformance
 

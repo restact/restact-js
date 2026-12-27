@@ -28,7 +28,7 @@ curl -sS "$BASE/.well-known/restact"
 
 Look for `service.features` and an empty `verbs` list. [Create a shelf and give it a
 filter](../../README.md#create-the-shelf), then repeat the discovery request. You’ll
-see `shelf:fits` in the list. The server learned a new route without restarting Hono.
+see `shelf:fits` in the list. You added a route without restarting Hono.
 
 ## How the mount works
 

@@ -2,12 +2,13 @@
 
 [Documentation](README.md) · [Project overview](../README.md)
 
-The club’s shelf can already suggest a game. Now you’ll teach it to remember what you
-played and leave that game out of next week’s suggestions. You can change the rule
-while the server is running.
+The club’s filter suggests games for a given number of players. This week the
+club picked Kites. Next week they’d like to try something else. You’ll save
+their choice and change the filter to skip it, all while the server is running.
 
-**Coming from the README?** Keep the server and your second terminal open.
-[Check the shelf](#create-the-object) or [go straight to recording a game](#remember-what-you-played).
+**Coming from the README?** Keep both terminals open. You can
+[check the shelf](#create-the-object) or [go straight to recording a game](#remember-what-you-played).
+Restarting the example clears the shelf and invalidates your token.
 
 ## Start a server
 
@@ -29,8 +30,8 @@ curl -sS "$BASE/act/shelf:fits?input=4"
 ```
 
 The first request returns all three games. The second describes the function, including
-its name, kind and the interfaces it can use. It needs your token, because only you may read
-the verb you installed. The last runs the function and returns `["Kites","Red Moon"]`. A client
+its name, kind and the interfaces it can use. Only you can read that description,
+so the second request needs your token. Anyone can run the filter. The last runs the function and returns `["Kites","Red Moon"]`. A client
 that doesn’t know the route yet can look it up in
 [discovery](../packages/core/README.md#discovery-document).
 
@@ -128,9 +129,9 @@ curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/act/shelf:fits?input=4"
 - With your token the same function sees the games and returns `["Red Moon"]` if Kites
   was the last game played.
 
-Object policies and verb policies are separate. `exec=public` let visitors run `fits`, and
-its source is still yours alone. Keep credentials out of it all the same. To share the
-source, set the verb’s own policy.
+Three permissions matter here. Visitors can run `fits` because you set `exec=public`.
+They can’t read the games or the source code. To share the code while keeping the
+games private, change the verb’s policy. Keep credentials out of the source.
 
 ```sh
 curl -sS -i -X PUT "$BASE/act/shelf:fits/policy" -H "Authorization: Bearer $TOKEN" \
@@ -150,9 +151,10 @@ curl -sS -i -X PUT "$BASE/act/shelf" -H "Authorization: Bearer $TOKEN" \
 
 ## Put the filter on a page
 
-A club member who can edit the filter can now change what visitors see on a page
-that uses it. Here’s a small page you can add to either Node example. It makes a
-public read, so there’s no operator token in the browser.
+Give club members a form where they can enter a player count. It calls the same
+public URL you tried with curl, so the browser never needs an operator token.
+Adding the page requires a restart. After that you can change the filter
+without editing the page or restarting the server.
 
 Start with the [Hono server](../examples/hono-node/src/server.ts) or the
 [Express server](../examples/express-node/src/server.ts). Put this block immediately

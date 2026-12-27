@@ -18,7 +18,7 @@ pnpm --filter @restact/example-express-node start
 ```
 
 Paste the printed `TOKEN=...` line into a second terminal and press Enter. Express
-uses port **8788**. Check that the middleware answers discovery.
+uses port **8788**. Send a discovery request to check that Express is routing requests to REST:ACT.
 
 ```sh
 BASE=http://127.0.0.1:8788/restact

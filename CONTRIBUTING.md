@@ -76,7 +76,9 @@ By contributing you agree to the project's [code of conduct](CODE_OF_CONDUCT.md)
 
 ## Comments
 
-Say why, in a line or two, where the code can't show it. Leave out history ("previously", "before this change") and internal stage, round or review-finding labels. Keep the reason a security check exists, shortened, never dropped.
+Use a sentence or two to explain a decision the code can’t show. Leave out
+history ("previously", "before this change") and internal stage, round or
+review labels. When shortening a comment, keep the reason for any security check.
 
 ## Releasing
 
@@ -97,7 +99,17 @@ the checkout and local tarball instructions in the READMEs and [mounting guide](
 
 The five packages (core, runner, hono, express and store-sql) share one version, and every release bumps all of them together. While the version is `0.x`, a breaking change bumps the minor and any other change bumps the patch. That matches npm's caret on `0.x`: `^0.3.1` accepts `0.3.1` and later `0.3` patches, and not `0.4.0`. The first release is `0.1.0`, since on `0.0.x` the caret accepts one exact version.
 
-A change is breaking when code built against the last release can fail with it, as a caller or as an implementer of an interface such as `ObjectStore`, `VerbStore`, `ArtifactStore` or the runner driver types. That covers removing or renaming an export, narrowing what a function or option accepts, widening what it returns or passes to a callback, adding a required field to an input type or a required member to an interface users implement, changing a default, raising `engines.node` or narrowing a peer range, changing store-sql's schema in a way that needs a migration, and changing HTTP behaviour that the conformance suite, the REST:ACT draft or a package README pins. Widening what an export accepts is not breaking.
+A change is breaking if it can break an existing caller or an implementation of
+`ObjectStore`, `VerbStore`, `ArtifactStore` or a runner driver. Compare against
+the last release. Check for these changes in particular.
+
+- Removing or renaming an export, narrowing its inputs or widening its return or callback types.
+- Adding a required input field or a required member to an interface users implement.
+- Changing a default, raising `engines.node` or narrowing a peer dependency range.
+- Requiring a migration for the store-sql schema.
+- Changing HTTP behavior specified by the conformance suite, the REST:ACT draft or a package README.
+
+An export can accept more inputs without breaking existing callers.
 
 ## Licence and sign-off
 

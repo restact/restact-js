@@ -56,6 +56,9 @@ checks, Slices, Test matrix, Consequences).
 Amended by [ADR 0036](0036-admission.md) (2026-12-04), for #248 (its ruling R9): the last line under "Consequences", on
 one caller holding the process pool, is replaced.
 
+Amended 2026-12-26 for slice 6d, an operator's launcher, issue [#247](https://github.com/restact/restact-js/issues/247) (sections 2, 4, 6, 7 and 8 and the Evidence). Each
+amendment says whether it is Nathan's ruling or this record's design.
+
 ## Context
 
 Ruled (ruling B, Nathan, 2026-11-24): an in-repo child process with memory and time limits, an empty environment, a
@@ -146,6 +149,11 @@ it imports, refusing with the `integrity` start error before its hello when the 
 A child holds any host descriptor that is not close-on-exec, inside bubblewrap too (measured). The limit shell lists
 those above 2, leaving out the close-on-exec ones, its own among them, and the child closes them before it reads its
 job. Node cannot list them itself: at start it sets the flag on the low ones.
+
+Amended 2026-12-26 (issue [#247](https://github.com/restact/restact-js/issues/247); this record's design): the limit shell shows that its test finished. A shell can leave a
+function early and go on. The shell empties a flag, only the last line of the reach test or of the floor's attempts sets
+it, and outside skip mode a shell that finds it unset refuses with `shell-unfinished` in a command of its own, since bash
+drops the whole `case` around a test that it discards.
 
 ### 3. The channel
 
@@ -289,6 +297,21 @@ mounts as the kernel applies them, where an owner rule would refuse a package ow
 the official Node images' `node` user (uid 1000) owns theirs (ruling, Nathan, 2026-12-14, issue #247). The exception is
 setpriv, which the host runs fresh, with its four capabilities, for every slot start and for the helper: section 7 has
 its check.
+
+Amended 2026-12-26 (issue [#247](https://github.com/restact/restact-js/issues/247); this record's design): under an operator's argv with `uncontained`, the host judges the
+floor from its own `/proc` after the child's hello and before the child gets a job. How ruling 16's floor is judged is this record's design.
+Uids are read as the host reads them, and a child with uid 0 where the host has none is refused. A capability that the
+host lacks counts where the child's `uid_map` equals the host's or maps the host's uid 0, and where either map does not
+parse. A lower `NoNewPrivs` is refused. The shell's two attempts refuse where they succeed for the child and fail for
+the host. Each refusal is `launcher-floor`. A child that cannot be judged keeps the code of what stopped the judgement,
+is a `start-failed` event with `security: false`, and is no `launcher-floor`.
+
+Ruled by Nathan, 2026-12-26
+(https://github.com/restact/restact-js/issues/247#issuecomment-8085185109): the host also has to be able to read the link
+`/proc/<pid>/ns/mnt` of every child, which the kernel allows only to a process with at least the child's authority. A
+refused read is `launcher-floor`. By reading, not measured: from about Linux 6.15 a root host with `CAP_SYS_ADMIN` or
+`CAP_PERFMON` and without `CAP_SYS_PTRACE`, whose launcher moves the child to another uid, could pass the startup reads
+and is refused by this one.
 
 ### 5. Memory
 
@@ -439,6 +462,15 @@ processes is the first behavioural step, after the helper starts, with its own r
 2026-12-05). These refusals print their arithmetic and the options that change it, pod-level fixes first, the
 `memory.oom.group` one the largest `maxProcesses` and `memoryLimitBytes` that fit; the docs give a sizing table from pod
 memory to `maxProcesses` to composition depth.
+
+Amended 2026-12-26 (issue [#247](https://github.com/restact/restact-js/issues/247)). This record's design: step 4 has the host read the child's descriptors and environment,
+which a host that is not root cannot do for a child under another uid (by reading). Such a launcher, a `setpriv` or a
+systemd service that changes the uid under a non-root host, is refused.
+https://github.com/restact/restact-js/issues/247#issuecomment-7248670155 lists another uid by `setpriv`, and a systemd
+service, as started under the reach test. Step 4 was then the child's own report; the host's reads came on 2026-12-03 and
+refuse where denied since 2026-12-04. Ruled by Nathan, 2026-12-25
+(https://github.com/restact/restact-js/issues/247#issuecomment-8057458545): under an operator's own launcher too, a host
+that is pid 1 of its container is refused (`host-pid-one`), and the fix is an init above the host.
 
 ### 7. The launcher
 
@@ -671,6 +703,16 @@ inside gone within 1 s of a group `SIGKILL`, or of `end`. With `end`, the spawne
 inside has ended, unless it is killed itself. The deployment docs hold a container recipe (#247 has its flags and
 `end`), and say that it needs `trustedLauncher`.
 
+Amended 2026-12-26 (issue [#247](https://github.com/restact/restact-js/issues/247)). This record's design: under an operator's argv `/usr/bin/env -i` stands between the
+argv and the limit shell, in the proof's children and in real ones, so nothing that the wrapper or its image exports
+reaches the shell. The first word of `argv` and of `end` is an absolute path, and an `end` holds `{id}`. A first word that
+names no runnable file is `launcher-absent` at startup. By reading, podman's default log driver would write the child's
+stdout, which is the channel, into the host's journal, so the recipe in `docs/process-executor.md` turns logging off.
+
+Ruled by Nathan, 2026-12-26
+(https://github.com/restact/restact-js/issues/247#issuecomment-8112172213): `{id}` in the first word of `argv` or of `end` is a
+`TypeError` in the options. It may stand in every later word, and an `end` still holds it in one of them.
+
 ### 8. The end
 
 A child never exits by itself. After every outcome, as at a limit, the host ends it and closes the channel. Without
@@ -800,6 +842,17 @@ Amended 2026-12-22 (issue #247), as built in slice 7:
   word of the channel such as `runner-pin`, `integrity-digest`, `gen-hash`, `child-setup` or `protocol-version`.
 - The uid preset's helper emits `helper-died`, classified `exited`, `kill-refused` or, at `close()`, `close-refused`,
   with a fix, and `helper-restarted`, classified `restarted`. Both have a null slot and no pid.
+
+Amended 2026-12-26 (issue [#247](https://github.com/restact/restact-js/issues/247); this record's design), on an operator's `end`:
+
+- For a child that was never identified, an attempt counts only when it began after the launcher's command had exited: a
+  client that lives on may still be creating the child.
+- A group `SIGKILL` of the host's own clears an answer that had counted before it, also where the signal was refused or
+  could not be sent, as under `sudo`, and the slot's 1 s to loss starts then. A cleared count emits no `end-rerun`.
+- An `end` that outlives its attempt is killed by its group. One that the host cannot kill is left and counted by that
+  group until the group is empty, as is a process that an exited `end` leaves there. A slot may have two such commands;
+  then no other is started and the attempt is `end-running`.
+- `reach-failed` in this section's list of events also carries `shell-unfinished` and `launcher-floor`.
 
 ### 9. Loss
 
@@ -1022,6 +1075,21 @@ start. Each figure has the load around its run:
 - depth-8 tree (load 9.04 to 9.50): 944.31 to 1446.24;
 - identity read, p50 / p95 (load 9.50 to 9.68): 1.2 / 3.36, scanning 6 `/proc` entries, so this is not its cost on a
   host with many processes. The preset has no `afterHello`.
+
+### Slice 6d, an operator's launcher (task 6)
+
+Measured 2026-12-26, one [run](https://github.com/restact/restact-js/actions/runs/52021291992) of the `uid` job on
+`ubuntu-26.04` x64.
+
+- O1, a rootless podman container per child, with `--cgroup-manager=cgroupfs` and `--cgroups=disabled`: a pool of `size`
+  2 and `maxProcesses` 3 ran a JS and a wasm verb, ended a loop and left no container. Without `end` two containers were
+  left and startup refused with `proof-end` (`gone`); with an `end` for another name it refused with `proof-end` (`exit`).
+  After the host was killed with `SIGKILL` the idle container was gone within 615 ms and none was left, seen once. The
+  slowest end of the proof took 451 ms of the 1,000 allowed. The recipe without the two flags has not been run.
+- O2, `systemd-run`: a root service was refused (`launcher-floor`, `core-pattern`, then `dev-null-owner`), as was an added
+  `CAP_NET_RAW` (`launcher-floor`, `cap-prm`). A user scope under `uncontained: true` started and served a call, slowest
+  end 93 ms; without `uncontained` the reach test refused it (`reach-no-new-privs`, `reach-host-signal`,
+  `reach-host-environ`).
 
 ## What slice 8 checks
 

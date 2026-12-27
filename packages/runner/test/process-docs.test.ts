@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { describe, test } from "node:test";
+import { runInNewContext } from "node:vm";
 import {
   REFUSAL_CODES,
   type Refusal,
@@ -9,6 +10,7 @@ import {
   refusalText,
 } from "../src/process/refusals.ts";
 import { NOT_CONTAINED, YAMA_WARNINGS } from "../src/process/report.ts";
+import { type Launch, podmanLauncher } from "./process-operator-launchers.ts";
 
 const repo = new URL("../../../", import.meta.url);
 const PAGE = "docs/process-executor.md";
@@ -286,6 +288,72 @@ describe("the process executor's guide", () => {
     ]) {
       assert.ok(text.includes(phrase), "of a child that cannot be judged, not said: " + phrase);
     }
+  });
+
+  // CI's two commands keep the containers inside the test's limits; a reader's host needs neither.
+  test("6d.D07 the guide's recipe is the launcher the hosted tests run, less the two flags the guide names", () => {
+    const own = section("Your own launcher").join("\n");
+    const blocks = [...own.matchAll(/^```js\n([\s\S]*?)^```$/gm)].map((m) => m[1] as string);
+    assert.equal(blocks.length, 1, "one js block, the recipe, under Your own launcher");
+    // Through JSON, so that deepEqual does not compare the other realm's prototypes.
+    const recipe = JSON.parse(JSON.stringify(runInNewContext("(" + blocks[0] + ")"))) as {
+      trustedLauncher?: boolean;
+      launcher: Launch;
+    };
+    assert.equal(recipe.trustedLauncher, true);
+    // No other option beside them: the reader copies the block whole.
+    assert.deepEqual(Object.keys(recipe).sort(), ["launcher", "trustedLauncher"]);
+    const got = recipe.launcher;
+    // The values are the reader's, but rootless podman needs these four names.
+    assert.deepEqual(Object.keys(got.env ?? {}).sort(), [
+      "HOME",
+      "PATH",
+      "USER",
+      "XDG_RUNTIME_DIR",
+    ]);
+    // A tag can be moved to another image; a digest cannot.
+    assert.match(got.argv.at(-1) ?? "", /@sha256:[0-9a-f]{64}$/);
+    // The three values that are the reader's: two directories and the image.
+    const mounted = (inside: string): string => {
+      const word = got.argv.find((w) => w.endsWith(":" + inside + ":ro")) ?? "";
+      assert.ok(word.startsWith("--volume=/"), "no read-only volume at " + inside);
+      return word.slice("--volume=".length, -(inside.length + 4));
+    };
+    const ci = podmanLauncher({
+      image: got.argv.at(-1) ?? "",
+      nodeDir: mounted("/opt/node"),
+      packageDir: mounted("/opt/restact"),
+      home: "",
+      user: "",
+      runtimeDir: "",
+    });
+    const ciOnly = ["--cgroup-manager=cgroupfs", "--cgroups=disabled"];
+    const strip = (words: string[] = []) => words.filter((w) => !ciOnly.includes(w));
+    assert.deepEqual(
+      { argv: got.argv, end: got.end, node: got.node, root: got.root },
+      { argv: strip(ci.argv), end: strip(ci.end), node: ci.node, root: ci.root },
+    );
+
+    const said = own.split("\n\n").filter((p) => p.includes("CI runs this launcher"));
+    assert.equal(said.length, 1, "one paragraph says what CI runs");
+    const paragraph = said[0] as string;
+    const named = [...paragraph.matchAll(/--[a-z][a-z-]*(?:=[a-z]+)?/g)].map((m) => m[0]);
+    assert.deepEqual([...new Set(named)].sort(), ciOnly);
+    assert.ok(plain(paragraph).includes("has not been run"), "of the printed recipe");
+  });
+
+  test("6d.D08 the guide's launcher section names each member of the launcher and each event word", () => {
+    // Read from the source, so that a new member fails here until the guide has its row.
+    const source = readFileSync(new URL("packages/runner/src/process/options.ts", repo), "utf8");
+    const type = /export type OperatorLauncher = Readonly<\{\n([\s\S]*?)\n\}>;/.exec(source)?.[1];
+    const members = [...(type ?? "").matchAll(/^ {2}(\w+)\??:/gm)].map((m) => m[1] as string);
+    assert.ok(members.length >= 5, "OperatorLauncher was not read: " + members.join(", "));
+    const lines = section("Your own launcher");
+    const missing = members.filter((m) => !lines.some((l) => l.startsWith("| `" + m + "`")));
+    for (const word of ["end-failed", "end-not-started", "child-left", "end-running"]) {
+      if (!lines.join("\n").includes("`" + word + "`")) missing.push(word);
+    }
+    assert.deepEqual(missing, []);
   });
 
   test('8.D04 each row under "Choose by host" credits the job that measured it, or says "by reading"', () => {

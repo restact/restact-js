@@ -3,7 +3,7 @@
 [Documentation](../../docs/README.md) · [Project overview](../../README.md)
 
 Alice and Bob each keep a private note. Alice also shares a note with everyone.
-What should happen when both people ask the very same URL for their notes?
+Both ask for their notes at the same URL. Here’s what each gets back.
 
 | Caller | GET `/restact/act/notes:mine`    |
 | ------ | -------------------------------- |

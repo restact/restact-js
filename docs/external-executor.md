@@ -1,10 +1,21 @@
 # External executor
 
-A Cloudflare Worker runs the front, `createExternalDriver`, and a Node process on the same machine runs the server, `startExecutorServer`. The front holds the stores, the secrets and the caller's authority. The server holds a process pool and nothing else, so verb code runs in a child of the server and every import it calls goes back to the front. The entries `@restact/runner/process/server` and `@restact/runner/workerd/external` are not exported yet. They ship once the end-to-end test of [#319](https://github.com/restact/restact-js/issues/319) passes. The design is [ADR 0042](decisions/0042-external-executor.md).
+**This design is still in development.** The package doesn’t export
+`@restact/runner/process/server` or `@restact/runner/workerd/external` yet.
+They ship once the end-to-end test in [#319](https://github.com/restact/restact-js/issues/319) passes.
+
+On a self-hosted workerd installation, two processes on the same machine split the work.
+
+- A Cloudflare Worker runs the front end, `createExternalDriver`. It holds the stores,
+  secrets and the caller’s authority.
+- A Node process runs the executor server, `startExecutorServer`. It manages a process
+  pool. The verb runs in a child process and sends each host import call back to the front end.
+
+[ADR 0042](decisions/0042-external-executor.md) explains the design.
 
 ## Example
 
-The workerd config binds the front to the server's socket. It is illustrative.
+These examples illustrate how the pieces fit together. Start by binding the Worker to the executor’s socket in the workerd configuration.
 
 ```capnp
 # config.capnp, illustrative
@@ -54,7 +65,7 @@ export default createExternalHandler((env) => ({
 
 ## Refusals
 
-A front that cannot start throws `ExternalExecutorRefusedError`. Its message ends in a `Docs:` line that names one of the headings below. Each entry gives the cause, the fix and the opt-out with its cost, as the front prints them.
+If the front end can’t start, it throws `ExternalExecutorRefusedError`. Find the heading named on the last `Docs:` line of the error. Each entry explains what failed, how to fix it and the cost of any available opt-out.
 
 ### external-unreachable
 

@@ -2,21 +2,18 @@
 
 [Documentation](README.md) · [Project overview](../README.md)
 
-Choose a path the app can give to REST:ACT. We’ll use `/restact`, so your existing pages
-can stay where they are. The app handles connections. The core authenticates each request,
-looks up the object or verb, and gives your app a Fetch `Response` to send back.
+Mount REST:ACT at `/restact` and keep the rest of your app’s URLs as they are.
+Your app accepts the connection. The REST:ACT core authenticates the request,
+finds the object or verb and returns a Fetch `Response` for your app to send back.
 
-For a running app with local credentials, start with [Hono](../examples/hono-node/README.md)
-or [Express](../examples/express-node/README.md). For your own Node app, install the
-packages below, [build the core](#build-the-core), then choose [Hono](#hono) or
-[Express](#express) and [check the mount](#check-the-mount). If you bundle your server code,
-[keep the runner external](#bundle-the-server).
-
-To call it from a page on another origin, see
-[Allow calls from another origin](#allow-calls-from-another-origin).
-
-For [Deno, Bun or Node HTTP](#serve-the-core-directly), skip to the shared local
-setup. On Cloudflare Workers, follow the [D1 guide](../packages/hono/README.md#cloudflare-workers).
+- **Try a working server.** The [Hono](../examples/hono-node/README.md) and
+  [Express](../examples/express-node/README.md) examples provide local credentials.
+- **Use your own Node app.** Install the packages below, [build the core](#build-the-core),
+  add the middleware for [Hono](#hono) or [Express](#express) and [check the mount](#check-the-mount).
+  If you bundle the server, [keep the runner external](#bundle-the-server).
+- **Call from a page on another site.** [Allow calls from another origin](#allow-calls-from-another-origin).
+- **Use another runtime.** Start with the shared setup for [Deno, Bun or Node HTTP](#serve-the-core-directly)
+  or the [D1 guide](../packages/hono/README.md#cloudflare-workers) for Cloudflare Workers.
 
 ## Use the packages outside this checkout
 
@@ -93,16 +90,16 @@ new, empty store. Call `await runner.close()` when the app shuts down.
   when choosing how many calls your app should handle at once. For calls the core sends, each
   caller, and all anonymous traffic together as one caller, runs at most `size` - 1 calls at
   once, so `size: 2` means one at a time. See the [runner README](../packages/runner/README.md#the-pool-and-its-queue).
-- **Deployment options.** The commented lines in the starter are the ones a deployed mount
-  usually sets. Uncomment them with your own values. `hosts` defaults to `localhost`,
-  `127.0.0.1` and `[::1]`, and any other host gets `403`, so a mount on another name must
-  list it. A list you set replaces the default, so a local request gets `403` unless you also
-  list the loopback name you use, such as `localhost` ([host allowlist](../packages/core/README.md#host-allowlist)). `origins` lists the
-  [other origins whose pages may call the mount](#allow-calls-from-another-origin). `operator`
-  decides who may install a verb at [root scope](../packages/core/README.md#root-scope-and-the-operator)
-  and sees only the subject. `identity` lets verbs ask [who called](../packages/core/README.md#caller-identity);
-  its `pairwiseKey` must be at least 32 bytes or `createCore` throws. Set `PAIRWISE_KEY` to the base64 of at
-  least 32 random bytes and give every instance the same value.
+- **Deployment options.** The starter leaves these settings commented out. Use your own values.
+  - `hosts` defaults to `localhost`, `127.0.0.1` and `[::1]`. Other hosts get `403`.
+    Your [host allowlist](../packages/core/README.md#host-allowlist) replaces the defaults.
+    To avoid a local `403`, include the loopback name you use, such as `localhost`.
+  - `origins` lists the [other origins whose pages may call the mount](#allow-calls-from-another-origin).
+  - `operator` decides who can install a verb at [root scope](../packages/core/README.md#root-scope-and-the-operator).
+    It sees only the subject.
+  - `identity` lets verbs ask [who called](../packages/core/README.md#caller-identity).
+    Its `pairwiseKey` must be at least 32 bytes or `createCore` throws. Set `PAIRWISE_KEY`
+    to the base64 encoding of at least 32 random bytes. Give every instance the same value.
 - **Storage.** Swap `memoryStore()` for [SQLite, Postgres or D1](../packages/store-sql/README.md)
   to keep objects, code and compiled artifacts. Existing app data stays separate unless you
   [connect it](existing-data.md) through host-written verbs or a store of your own.
@@ -159,8 +156,8 @@ import { sessionProvider } from "./session-provider.ts";
 const principal = sessionProvider(async (id) => findSession(id));
 ```
 
-Here `findSession` is your own session lookup. A request with no `sid` cookie is the anonymous principal. A
-cookie the lookup does not know, or a request that carries `sid` twice, is refused with `401`. See
+Supply your own session lookup as `findSession`. A request without a `sid` cookie is anonymous.
+An unknown session or more than one `sid` cookie gets `401`. See
 [authentication outcomes](../packages/core/README.md#authentication-outcomes).
 
 A provider returns a `Principal` whose `claims` is a `Map` and whose `sub` is a non-empty string or `null`.
@@ -222,9 +219,10 @@ if your app can’t change middleware order.
 
 ## Allow calls from another origin
 
-A page served from another origin can call the mount only if the answers carry CORS fields, and `core.fetch`
-sends none. List the page's origin in `origins` when you [build the core](#build-the-core), then register
-`restactCors` before the core, on the same path. In Hono:
+A browser needs CORS headers to let a page read a response from another origin.
+`core.fetch` doesn’t send those headers. List the page’s origin in `origins` when
+you [build the core](#build-the-core), then register `restactCors` on the same
+path before the core. Here’s the setup for Hono.
 
 ```ts
 import { restact, restactCors } from "@restact/hono";
@@ -233,7 +231,7 @@ app.use("/restact/*", restactCors(core));
 app.all("/restact/*", restact(core));
 ```
 
-In Express:
+Use the same order in Express.
 
 ```ts
 import { restact, restactCors } from "@restact/express";
@@ -246,9 +244,9 @@ An application that allows cross-origin calls must use `restactCors` or send the
 [`core.cors`](../packages/core/README.md#cross-origin-scripts) itself. The lists depend on the features the core
 advertises, so take them from the core rather than copying them. `origins` is one list for reads and writes, so
 a listed origin can write as whoever its page authenticates. With an empty list no origin is allowed.
-`restactCors` never sends `Access-Control-Allow-Credentials`. A rate limiter goes between the two lines, so that
-its refusals carry the fields too, and so does Hono's `bodyLimit`. Body parsers go after both lines: one between
-them reads the body first, and a JSON `PUT` is then `500`. If a parser must run first in Express, use the
+`restactCors` never sends `Access-Control-Allow-Credentials`. Put a rate limiter and Hono’s `bodyLimit` between the two lines so their error responses
+also carry CORS headers. Put body parsers after both lines. A parser between them consumes
+the body before the core can read it, so a JSON `PUT` gets `500`. If a parser must run first in Express, use the
 `express.raw` line under [request bodies](../packages/express/README.md#request-bodies).
 
 Keep any other CORS middleware off the mount, including one registered for the whole application. `hono/cors`

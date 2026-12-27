@@ -2,9 +2,10 @@
 
 [Documentation](README.md) · [Project overview](../README.md)
 
-Write a plain JavaScript file with a function named `invoke`. The server runs it in
-a fresh QuickJS sandbox on every call. There’s no build step for the file. You get a
-string as input and a set of globals, including `obj` for the object at the URL.
+A JavaScript verb is a plain file with a function named `invoke`. You can upload
+the file directly, without a build step. On every call the server starts a fresh
+QuickJS sandbox and passes your function a string. Use the `obj` global to work
+with the object at the URL.
 
 The [JavaScript guest contract](https://github.com/restact/restact/blob/main/registries/source-language-javascript.md)
 in the REST:ACT spec defines what every server that accepts `text/javascript` gives a script. This guide shows
@@ -26,8 +27,8 @@ For exact behavior, see [inputs](#the-entry-point), [outputs](#what-a-return-val
 
 ## A first verb
 
-Let’s count how many times the club has played a particular game. Save this as
-`tally.js` in your working directory.
+The club wants to count how often it plays Kites. Each call adds one to the
+count, so you’ll write an action. Save this as `tally.js` in your working directory.
 
 ```js
 function invoke() {
@@ -75,10 +76,10 @@ gives `415`. On `POST /act/modules` you can name the type in `lang` instead and 
 `-H 'Content-Type:'` to send none. If you send both, an unsupported `Content-Type` gives
 `415` and one that does not agree with `lang` gives `400`. With neither you get `415`.
 
-Say what the verb is with `kind=function` or `kind=action`, each time you upload. There’s no
-default, so an upload without `kind` gets `400`. An upload replaces a verb of yours that has the
-same route. To be sure you only create one, add `-H 'If-None-Match: *'`: if the verb exists you
-get `412` and it stays as it was.
+Specify `kind=function` or `kind=action` on every upload. If you leave out `kind`,
+the server returns `400`. Uploading to a route you already own replaces the verb.
+To create a verb only if the route is free, add `-H 'If-None-Match: *'`. If the
+verb exists, you get `412` and the original stays in place.
 
 A verb you create is yours alone to call, read and replace. Add `exec=public` to let everyone
 call it. Its source stays private until you open `read` with a `PUT` to `<route>/policy`. Keep
@@ -315,8 +316,9 @@ undeclared route throws `not-declared`. A `function` can call only functions. Th
 call's deadline, is at most 8 calls deep and makes at most 16 calls from one frame; past either it throws
 `composition-cycle`.
 
-The core advertises `composition` on the pool of `@restact/runner/node`, on Node, Deno and Bun. Other runners
-reject the `calls` parameter and `compose` throws `unsupported-feature`. On Deno and Bun each frame of a tree holds a
+Check discovery for `composition`. The pool in `@restact/runner/node` supports it on Node,
+Deno and Bun. Dynamic Workers also support it on hosted Cloudflare. Runners without
+composition reject the `calls` parameter and `compose` throws `unsupported-feature`. On Deno and Bun each frame of a tree holds a
 child process, so a tree costs memory (see [the pool's sizing](../packages/runner/README.md#the-pool-on-deno-and-bun)).
 See [composition](../packages/core/README.md#composition) for the full rules.
 
@@ -440,7 +442,7 @@ An uncaught exception in an entry point fails the call, and so does a rejected p
 | An `Error` carrying any other lower-kebab-case code of at most 64 bytes                            | `422` with that code                                       |
 | An `Error` carrying a code only the server may raise, such as `quota`, `timeout` or `script-error` | `422` `invalid-input`, with the code named in `detail`     |
 
-A rejection answers exactly as the throw it stands for, so it follows the table above.
+The same rules apply to a rejected promise.
 For `script-error`, `detail` is "the verb's script failed" whatever was thrown. The thrown message and its line and
 column are in `restact_failure`, which only a caller who may replace the verb's code receives. See
 [when a verb fails while it runs](../packages/core/README.md#when-a-verb-fails-while-it-runs).
@@ -569,13 +571,13 @@ The runner README lists built-ins that can run past their tick charge.
 restact-js uses [restactd’s JavaScript runner](../packages/runner/README.md#provenance).
 When moving a script between hosts, check what each host makes available.
 
-- **Language.** On `POST /act/modules` without `lang`, restact-js takes the language from `Content-Type`; restactd takes
-  the body as a WebAssembly component.
+- **Language.** On `POST /act/modules` without `lang`, both restact-js and current restactd use
+  `Content-Type` to identify the language. Check which languages the target server accepts.
 - **Imports restact-js does not supply.** `publish`, `llm.complete`, `obj.removeBytes` and the others
   under [Not supplied](#not-supplied). restact-js stores no binary values, so `obj.getBytes` and `obj.getBytesAt` answer `undefined`.
 - **`runs_as=owner`** is off by default: without `createCore({ runsAsOwner: true })` every verb runs as its caller and the
   parameter is `400`. See [Running as its owner](#running-as-its-owner).
-- **Optional parts.** Composition needs the pool, `caller` needs `createCore({identity})`, `obj.query` needs a
+- **Optional parts.** Composition needs a compatible runner, `caller` needs `createCore({identity})`, `obj.query` needs a
   store with `scan`, HTTP verbs need `httpVerbs`, and writes need a writable store with `children`.
 - **Limits.** restactd meters verbs with WebAssembly fuel as well as ticks and has its own defaults; its
   [configuration](https://github.com/restact/restactd/blob/main/docs/configuration.md) lists them.

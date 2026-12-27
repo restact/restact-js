@@ -41,8 +41,9 @@ app.all("/restact/*", restact(core));
 It answers preflights itself and sets the fields on other responses after `next()`. See
 [Allow calls from another origin](../../docs/mounting.md#allow-calls-from-another-origin) before you use it.
 
-Where the core is built on the first request, as in the [Workers example](#cloudflare-workers), keep the core
-rather than the handler, and build it from whichever line runs first:
+In the [Workers example](#cloudflare-workers), the bindings arrive with the first request.
+That request might be a preflight. Let either handler initialize the core and reuse
+the same instance for both.
 
 ```ts
 import type { Core } from "@restact/core";
@@ -128,11 +129,15 @@ export default app;
 Match the route to the core’s `basePath`. For `/restact`, use `app.all("/restact/*", handler)`.
 A catch-all mount at `*` sends every path to the core, which answers `404` outside its base.
 
-A verb's output and `GET …:verb/code` carry the core's Content-Security-Policy, which stops that content running
-script on your origin. Hono runs a middleware's code after `await next()` once the handler has answered, and by default
-`secureHeaders` replaces a header the response already has. One with a `contentSecurityPolicy` whose path covers the
-mount (no path, `"*"`, the base path, or a parent app's `use` before `app.route`) replaces the core's policy (checked on
-hono 4.13.16, 4.13.18 and 4.13.19). Register header middleware on your own paths, which works on every version:
+The core sets a Content-Security-Policy on a verb’s output and on `GET …:verb/code`.
+It keeps that content from running scripts on your origin. Hono middleware can still
+replace the policy after `await next()` returns.
+
+By default, `secureHeaders` replaces existing headers. A `contentSecurityPolicy`
+can override the core’s policy if the middleware runs without a path, at `"*"`,
+at the base path or in a parent app’s `use` before `app.route`. We checked this on
+Hono 4.13.16, 4.13.18 and 4.13.19. The following setup works across versions
+by limiting the middleware to your own pages.
 
 ```ts
 app.use("/app/*", secureHeaders({ contentSecurityPolicy: { defaultSrc: ["'self'"] } }));
@@ -201,9 +206,9 @@ counts (`EXPECTED_SKIPS`, `HTTPV_SKIPS`, `ACCESSOR_SKIPS`). An unexpected failur
 known failure that now passes or a harness fault also fails the run.
 [The conformance decision](../../docs/decisions/0008-conformance-ci.md) explains why.
 
-The pool on Deno and Bun composes, so CI also runs the composition cells of the three passes under those runtimes.
+The Deno and Bun pools support calls between verbs, so CI repeats the composition checks from all three passes on both runtimes.
 With the same binary configuration, `pnpm conformance:deno` and `pnpm conformance:bun` run them from the repository
-root, each on the named runtime, and exit 2 on any other. Each cell is expected as the Node run has it.
+root, each on the named runtime, and exit 2 on any other. Each result must match the corresponding Node result.
 
 Configure exactly one binary, or it exits 2 with a message. Both modes need `RESTACT_CONFORMANCE_FIXTURES`. CI mode
 uses the pinned restactd release asset (`RESTACT_CONFORMANCE_TAG`, `RESTACT_CONFORMANCE_ASSET` and

@@ -293,7 +293,7 @@ CI runs this launcher with `--cgroup-manager=cgroupfs` added to both commands an
 
 Measured in one [run](https://github.com/restact/restact-js/actions/runs/52021291992) of the job `uid` on `ubuntu-26.04` x64, on 2026-12-26: a pool of `size` 2 and `maxProcesses` 3 ran a JS and a wasm verb, ended a loop and left no container. Without `end`, two containers stayed and startup refused with `proof-end`, as it did with an `end` that removed another name. After the host was killed with `SIGKILL`, the idle container was gone within 615 ms and none was left. A second [run](https://github.com/restact/restact-js/actions/runs/52062689487) on 2026-12-27 showed 655 ms. Two runs are no guarantee. A container that was running a call was not tested, and the pool does not look for containers that an earlier host left. The slowest end of the startup proof took 451 ms of the 1,000 allowed. On a slow host, lower `size` and `maxProcesses`.
 
-In the same run, with other launchers: a root service was refused with `launcher-floor` (`core-pattern`, then `dev-null-owner`), as was an added `CAP_NET_RAW` (`cap-prm`). A user scope under `uncontained: true` started and served a call, and without it the reach test refused it (`reach-no-new-privs`, `reach-host-signal`, `reach-host-environ`).
+In the first run, with other launchers: a root service was refused with `launcher-floor` (`core-pattern`, then `dev-null-owner`), as was an added `CAP_NET_RAW` (`cap-prm`). A user scope under `uncontained: true` started and served a call, and without it the reach test refused it (`reach-no-new-privs`, `reach-host-signal`, `reach-host-environ`).
 
 ### A host that is process 1
 

@@ -922,6 +922,9 @@ describe("6d.O02 each bad value is a TypeError naming launcher and the member", 
     ["an end entry that is not a string", "end", [E, 5, "{id}"]],
     ["a NUL in an end word", "end", [E, "{id}\0"]],
     ["a relative first end word", "end", ["wrap-end", "{id}"]],
+    // The launcher's file is read before {id} is replaced, so the first word is one fixed path.
+    ["an argv with {id} in its first word", "argv", ["/opt/{id}/wrap", "--as", "{id}"]],
+    ["an end with {id} in its first word", "end", ["/opt/{id}/end", "{id}"]],
     ["an end without {id}", "end", [E, "--all"]],
     ["an end with a pattern in place of {id}", "end", [E, "{ID}", "{i d}", "*"]],
     ["env null", "env", null],
@@ -957,11 +960,19 @@ describe("6d.O02 each bad value is a TypeError naming launcher and the member", 
       namesMember(thrownBy({ argv: [A], [member]: value }), member, what);
     });
   }
+  // The rows above pass on any refusal of the member; this holds which rule answered.
+  test("the message of {id} in a first word names the rule", () => {
+    for (const member of ["argv", "end"] as const) {
+      const e = thrownBy({ argv: [A], [member]: ["/opt/{id}/x", "{id}"] });
+      const said = `${member} must not hold {id} in its first word`;
+      assert.ok((e as Error | undefined)?.message.includes(said), member + ": " + String(e));
+    }
+  });
   // The control of the table: the nearest valid forms pass, an unknown member included.
   test("the valid neighbours of the rows pass", () => {
     assert.equal(thrownBy({ argv: [A, ""] }), undefined, "an empty later argv word");
     assert.equal(thrownBy({ argv: [A], end: [E, "--name=x-{id}"] }), undefined);
-    assert.equal(thrownBy({ argv: [A], end: ["/opt/{id}/end"] }), undefined);
+    assert.equal(thrownBy({ argv: [A, "{id}", "--n={id}"], end: [E, "{id}"] }), undefined);
     assert.equal(thrownBy({ argv: [A], env: { A: "" }, node: "/n", root: "/r..x/.y" }), undefined);
     assert.equal(thrownBy({ argv: [A], unknown: 1 }), undefined, "an unknown member is ignored");
   });

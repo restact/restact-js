@@ -143,7 +143,7 @@ test(
       const node = paths.node ?? FAKE_HOST.node;
       const root = paths.root ?? FAKE_HOST.root;
       const launcher = await operator(
-        { argv: ["/opt/{id}/wrap", "--as", "{id}"], ...paths },
+        { argv: ["/opt/in/wrap", "--as={id}", "{id}"], ...paths },
         FAKE_HOST,
       );
       assert.equal(launcher.node, node);
@@ -171,7 +171,7 @@ test(
         });
         assert.deepEqual(sp.argv, child);
         const c = i.calls[0] as Call;
-        const prefix = ["/opt/" + sp.id + "/wrap", "--as", sp.id, "/usr/bin/env", "-i"];
+        const prefix = ["/opt/in/wrap", "--as=" + sp.id, sp.id, "/usr/bin/env", "-i"];
         assert.deepEqual(
           [c.file, ...c.args],
           [...spawnArgv(prefix, limitShell(), shellArgs(input), child)],

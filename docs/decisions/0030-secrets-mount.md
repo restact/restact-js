@@ -62,10 +62,11 @@ the bound on examined records how many secrets exist.
 
 ### 3. Members
 
-`PUT` takes `value` (a string), `connectors` (object paths), `verifiers` (`{ route, owner }` objects), `$policy` and `$owner`, and
-merges. Everything else, `null` and `version` included, is `400` with a fixed text, because a client may have put the secret in
-any part of the body. A `GET` shows `version` once a value was set, and both lists, `[]` when unset. A declared property, a
-site check and an accessor have no part in a secret.
+`PUT` takes `value` (a string), `connectors` (object paths), `verifiers` (`{ route, owner }` objects), `$policy` and `$owner`,
+and merges. Everything else, `null` and `version` included, is `400` with a fixed text, because a client may have put the
+secret in any part of the body. A body over `maxObjectBytes` is `413` `payload-too-large` before authority, and since a value
+is never longer than its body, that is the cap on a value too. A `GET` shows `version` once a value was set, and both lists,
+`[]` when unset. A declared property, a site check and an accessor have no part in a secret.
 
 ### 4. One write path
 
@@ -102,9 +103,12 @@ confirmed removed. `deleting` marks a record whose `DELETE` has begun.
 
 Step 3 is best effort and never changes the answer. A stop after step 2 leaves a record that still knows the old version.
 
-A lost compare-and-set removes the new value and decides again. A record write of unknown outcome, such as one that committed
-and then threw, is `503`, and the record is read again: the new value is removed only when that read shows a record that does not
-name it. If the read fails too, or the deadline has passed, the value stays, where nothing names it.
+A lost compare-and-set removes the new value and decides again. A record write that fails without a clear answer is `503`. It may
+have landed, or may land a moment later over an SQL connection that was lost, so a read that shows the earlier record proves
+nothing. The core writes the earlier record again, with the new version on `retired`, by compare-and-set at the version it had
+read. If that succeeds, the failed write must lose its own compare-and-set, and the new value goes as any retired one does. If
+it is refused or fails, or the deadline has passed, the value stays, and so it does after a create, which has no earlier record
+to write. A value no record names is never used. After the `503` a client reads `version` to learn which value is in service.
 
 **A `DELETE`:**
 

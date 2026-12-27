@@ -23,8 +23,9 @@ import { dep, GATED, KEY as HOOK_KEY, REF as HOOK_REF, putRef, whRig } from "./w
 // A store whose next call of one operation on a secret's key fails, before or after it takes effect.
 function failing() {
   type Op = "get" | "put" | "del";
-  // `next` is the operation that fails next, once `op` has.
-  const at: { op?: Op; after?: boolean; next?: Op } = {};
+  // `next` is the operation that fails next, once `op` has. With `hold` the failed call has not run yet, and `land` runs
+  // it: a write that commits after its connection was lost.
+  const at: { op?: Op; after?: boolean; next?: Op; hold?: boolean; land?: () => unknown } = {};
   const objects = (i: ObjectStore): ObjectStore => {
     const wrap = async (op: Op, path: string, f: () => unknown) => {
       if (at.op !== op || path !== KEY) return f();
@@ -33,6 +34,8 @@ function failing() {
       if (at.next) at.op = at.next;
       delete at.next;
       if (late) await f();
+      if (at.hold) at.land = f;
+      delete at.hold;
       throw new Error(`${LEAK} store down`);
     };
     return {
@@ -52,17 +55,83 @@ const down = async (res: Response) => {
 const values = (r: SRig) => [...r.b.kept.values()];
 
 describe("a PUT with a value", () => {
-  it("sends the backend the value first, and a refused record write leaves no value behind", async () => {
+  // Nothing shows that the failed create can no longer land, so its value stays.
+  it("sends the backend the value first, and a create whose record write fails leaves it there, unused", async () => {
     const f = failing();
     const r = secretRig({ objects: f.objects });
     f.at.op = "put";
     await down(await secret(r, "PUT", "alice", { value: VALUE }));
     assert.deepEqual(
       r.b.ops.map((o) => o.op),
-      ["put", "delete"],
+      ["put"],
     );
-    assert.deepEqual(values(r), []);
     assert.equal(await record(r), undefined);
+    assert.equal((await secret(r, "GET", "alice")).status, 404);
+  });
+
+  it("a create that lands after its error names a value the backend holds", async () => {
+    const f = failing();
+    const r = secretRig({ objects: f.objects });
+    Object.assign(f.at, { op: "put", hold: true });
+    await down(await secret(r, "PUT", "alice", { value: VALUE }));
+    assert.equal(typeof (await f.at.land?.()), "string", "the late write landed");
+    await whole(r);
+  });
+
+  it("a rotation cannot land after its error once its value has gone", async () => {
+    const f = failing();
+    const r = secretRig({ objects: f.objects });
+    const v = await kept(r);
+    const seen = async () => (await secret(r, "GET", "alice")).headers.get("etag");
+    const tag = await seen();
+    Object.assign(f.at, { op: "put", hold: true });
+    await down(await secret(r, "PUT", "alice", { value: "next" }));
+    assert.deepEqual([...r.b.kept], [[`${REF}|${v}`, VALUE]], "the new value has gone");
+    assert.equal(await f.at.land?.(), false, "the late write lost its compare-and-set");
+    assert.deepEqual((await record(r))?.members, { version: v });
+    assert.equal(await seen(), tag);
+    await whole(r);
+  });
+
+  it("a rotation that landed although it failed keeps its value, and the earlier one goes later", async () => {
+    const f = failing();
+    const r = secretRig({ objects: f.objects });
+    const v = await kept(r);
+    Object.assign(f.at, { op: "put", after: true });
+    await down(await secret(r, "PUT", "alice", { value: "next" }));
+    const { version, retired: old } = (await record(r))?.members ?? {};
+    assert.notEqual(version, v);
+    assert.deepEqual(old, [v]);
+    assert.equal(r.b.kept.get(`${REF}|${version}`), "next");
+    await kept(r, "alice", { value: "third" });
+    assert.equal(r.b.kept.has(`${REF}|${v}`), false);
+    await whole(r);
+  });
+
+  it("where the earlier record cannot be written again the value stays, and a late landing finds it", async () => {
+    const f = failing();
+    const r = secretRig({ objects: f.objects });
+    await kept(r);
+    Object.assign(f.at, { op: "put", hold: true, next: "put" });
+    await down(await secret(r, "PUT", "alice", { value: "next" }));
+    assert.deepEqual(values(r), [VALUE, "next"]);
+    assert.equal(typeof (await f.at.land?.()), "string", "the late write landed");
+    const { version } = (await record(r))?.members ?? {};
+    assert.equal(r.b.kept.get(`${REF}|${version}`), "next");
+  });
+
+  it("a removal that fails after the earlier record is written again stays listed, and DELETE does it", async () => {
+    const f = failing();
+    const r = secretRig({ objects: f.objects });
+    const v = await kept(r);
+    f.at.op = "put";
+    failOnce(r);
+    await down(await secret(r, "PUT", "alice", { value: "next" }));
+    const { version, retired: left } = (await record(r))?.members ?? {};
+    assert.equal(version, v);
+    assert.equal((left as string[]).length, 1);
+    assert.equal((await secret(r, "DELETE", "alice")).status, 204);
+    assert.deepEqual([await record(r), values(r)], [undefined, []]);
   });
 
   it("a record write that landed although it failed keeps its value", async () => {
@@ -72,26 +141,6 @@ describe("a PUT with a value", () => {
     await down(await secret(r, "PUT", "alice", { value: VALUE }));
     const { version } = (await record(r))?.members ?? {};
     assert.equal(r.b.kept.get(`${REF}|${version}`), VALUE);
-  });
-
-  it("a record write that failed and cannot be read again leaves the value, which nothing names", async () => {
-    const f = failing();
-    const r = secretRig({ objects: f.objects });
-    const put = r.b.put.bind(r.b);
-    r.b.put = async (...a) => {
-      await put(...a);
-      f.at.op = "put";
-    };
-    const del = r.b.delete.bind(r.b);
-    let removed = 0;
-    r.b.delete = async (...a) => {
-      removed++;
-      return del(...a);
-    };
-    f.at.next = "get";
-    await down(await secret(r, "PUT", "alice", { value: VALUE }));
-    assert.equal(removed, 0);
-    assert.equal(await record(r), undefined);
   });
 
   it("a failed rotation keeps the old value under the old version", async () => {

@@ -916,7 +916,7 @@ export async function put(
       (await ctx.dl.gate((o) => ctx.store.putObject?.(path, next, acc ? acc.version : null, o))) ??
       false;
   } catch {
-    if (minted !== undefined) await purgeUnnamed(ctx, path, ref);
+    if (minted !== undefined && acc) await fenceOff(ctx, path, acc, kept, ref.version);
     return unavailable(ctx.dl);
   }
   if (v === false) {
@@ -942,11 +942,21 @@ export async function put(
   return new Response(sent, { status, headers });
 }
 
-// After a record write whose outcome is unknown, such as one that committed and then failed: the new value goes only
-// where a fresh read shows that the record does not name it. Left in place it is never resolved.
-async function purgeUnnamed(ctx: ObjectsCtx, key: string, ref: SecretRef) {
-  const now = await guard(() => ctx.dl.gate((o) => ctx.store.getObject(key, o)));
-  if (now !== FAIL && now?.members.version !== ref.version) await discard(ctx, ref);
+// After a rotation whose record write failed without a clear answer. It may have landed, or may still land, so no read
+// shows that the new value can go. Writing the earlier record again at the version it was read at does: once that
+// succeeds, the failed write must lose its own compare-and-set. Anything else leaves the value, which is never resolved
+// unless the record names it. A create has no record to write again, so its value stays.
+async function fenceOff(
+  ctx: ObjectsCtx,
+  key: string,
+  { owner, policy, version: read }: Access,
+  kept: Record<string, Json>,
+  version: string,
+) {
+  const retired = [...retiredOf(kept), version];
+  const same = { owner, members: { ...kept, retired }, ...(policy ? { policy } : {}) };
+  const v = await guard(() => ctx.dl.gate((o) => ctx.store.putObject?.(key, same, read, o)));
+  if (typeof v === "string") await sweepRetired(ctx, key, same, v, retired);
 }
 
 // Removes a value from the backend and says whether that is confirmed. A failure is dropped, so a backend's message

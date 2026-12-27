@@ -173,6 +173,10 @@ const { objects, verbs, artifacts } = postgresStore(async (text, params) => {
   `consistency: "conditional"`.
 - The query function must run each statement as its own autocommit transaction. Do not run it inside a transaction the
   host holds open: a failed statement would leave that transaction aborted.
+- The query function must not send a write again by itself, after a lost connection for example. The first one may have
+  landed; the repeat then changes no row, which the store reports as a lost race, and the core removes a secret's new value
+  that the record already names. Let the error through. The same holds for a D1 binding you wrap and for a driver's `run`
+  and `batch`.
 - Run the store's pool at READ COMMITTED (the Postgres default) or REPEATABLE READ. Conditional writes keep exactly
   one winner at every level. Under SERIALIZABLE, Postgres can abort a write that no other writer touched, the abort
   counts as a lost race, and the core answers `409` after its retries; a read or an unconditional statement can also
@@ -307,7 +311,8 @@ sqliteStore(db, { prefix: "restact_", namespace: "", pageSize: 500 });
 `sqlStore(driver, dialect, options)` is the shared store. A driver is `all` and `run`, and it is synchronous when it
 sets `sync: true`. It may add `batch` (see [Object binding](#object-binding)); it may also add `lostRace(error)`, which the store asks only when a conditional write fails: `true`
 makes that write count as 0 rows changed (a lost race), and any other answer lets the error propagate. Other
-statements never consult it.
+statements never consult it. `run` and `batch` never send a write again by themselves: a repeat of a write that landed looks
+like a lost race.
 
 It may also set `chunksPerRead`, the number of artifact chunk rows `get` reads per query.
 It must be a positive integer, or `sqlStore` throws a `TypeError`. Each group is converted to bytes as it arrives, so

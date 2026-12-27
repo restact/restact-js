@@ -187,7 +187,7 @@ export function objectStoreContract(
       assert.deepEqual(Object.keys(acc ?? {}).sort(), ["owner", "policy", "version"]);
     });
 
-    t.it("never reuses a version: a recreated path differs from every earlier one", async () => {
+    t.it("never reuses a version, for a recreated path or for earlier content", async () => {
       const s = await make();
       const seen: string[] = [];
       let v = (await s.putObject?.("/a", body("alice"), null)) as string;
@@ -195,6 +195,13 @@ export function objectStoreContract(
       for (let i = 0; i < 3; i++) {
         await s.deleteObject?.("/a", v);
         v = (await s.putObject?.("/a", body("alice", i), null)) as string;
+        assert.ok(!seen.includes(v), `version ${v} was reused`);
+        seen.push(v);
+      }
+      // A version made from the content would come back here, and a late write at it would then land.
+      for (const n of [0, 1, 0]) {
+        v = (await s.putObject?.("/a", body("alice", n), v)) as string;
+        assert.equal(typeof v, "string", "the replacement at the current version lands");
         assert.ok(!seen.includes(v), `version ${v} was reused`);
         seen.push(v);
       }

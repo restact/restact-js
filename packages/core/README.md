@@ -2291,6 +2291,10 @@ named twice and a wrong type are `400` and store nothing. A body that is not JSO
 `maxObjectBytes` is `413` `payload-too-large`, and a record that would grow past it is `413` `object-too-large`. No refusal
 repeats any part of the body.
 
+The largest `value` is the one that still fits in the request body: `maxObjectBytes` less the 12 bytes of `{"value":""}`, so
+1,048,564 bytes of UTF-8 by default. Characters that JSON escapes, and other members in the body, leave less room. A longer value
+is `413` `payload-too-large`, whether or not the caller may write the secret.
+
 `version` is opaque: compare it for equality only. It changes with every value and never repeats, for a deleted secret's name
 either. A secret created without a `value` has none until its first.
 
@@ -2330,6 +2334,9 @@ A `SecretsBackend` has three methods, each taking the request's `AbortSignal` as
 - `resolve(ref, opts?)` returns the string, or `undefined` for an absent ref. Only features inside the core call it.
 - `delete(ref, opts?)` removes the value. An absent ref counts as deleted.
 
+A backend must be able to return a value of the largest size the server accepts, which is just under `maxObjectBytes`. If yours
+holds less, lower `maxObjectBytes`, which also lowers the cap on objects.
+
 `memorySecrets()` keeps values in the process heap and loses them on restart. Use it for development and tests.
 `secretsBackendContract(test, name, make)` in `@restact/core/contract` runs the rules against a host's own backend.
 
@@ -2340,8 +2347,9 @@ What a failure leaves:
   succeeds; the record remembers the old version, and a later rotation or the `DELETE` removes it.
 - A `DELETE` the backend fails is `503`. The record stays and reads as before, a retry completes, and until then the secret
   cannot be used. A `PUT` with a new value puts it back in use. A `PUT` without one is `409` `conflict`.
-- A crash, or a write that outlives the deadline, can leave a value no record names. It is never used, and the host's backend
-  sweeps it.
+- A `PUT` whose record write fails is `503`, and the write may still have landed: read `version` to learn which value is in use.
+- A crash, a create whose record write fails, or a write that outlives the deadline can leave a value no record names. It is
+  never used, and the host's backend sweeps it.
 
 A backend's error text is dropped: it reaches no answer and no log line. The design is in
 [ADR 0030](../../docs/decisions/0030-secrets-mount.md).

@@ -392,6 +392,26 @@ describe("members (section 3)", () => {
     assert.equal(r.b.ops.length, ops, "nothing was sent to the backend");
   });
 
+  // `{"value":""}` takes 12 bytes of the body.
+  it("takes a value that fills the request cap, and refuses one byte more before authority", async () => {
+    const r = secretRig({ maxObjectBytes: 400 });
+    const most = "x".repeat(388);
+    await kept(r, "alice", { value: most });
+    assert.deepEqual([...r.b.kept.values()], [most]);
+    const ops = r.b.ops.length;
+    for (const value of [`${most}x`, `${"é".repeat(194)}x`]) {
+      for (const [who, name] of [
+        ["alice", NAME],
+        ["bob", NAME],
+        ["bob", `${NAME}-free`],
+      ] as const) {
+        const res = await secret(r, "PUT", who, { value }, name);
+        await assertProblem(res, 413, "payload-too-large");
+      }
+    }
+    assert.equal(r.b.ops.length, ops, "nothing was sent to the backend");
+  });
+
   it("the same value sent twice makes two versions and two tags", async () => {
     const r = secretRig();
     const put = async () => {

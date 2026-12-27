@@ -459,9 +459,10 @@ memory to `maxProcesses` to composition depth.
 
 Amended 2026-12-26 (issue [#247](https://github.com/restact/restact-js/issues/247)). This record's design: step 4 has the host read the child's descriptors and environment,
 which a host that is not root cannot do for a child under another uid (by reading). Such a launcher, a `setpriv` or a
-systemd service that changes the uid under a non-root host, is refused, although
-https://github.com/restact/restact-js/issues/247#issuecomment-7248670155 records that both started before step 4
-existed. Ruled by Nathan, 2026-12-25
+systemd service that changes the uid under a non-root host, is refused.
+https://github.com/restact/restact-js/issues/247#issuecomment-7248670155 lists another uid by `setpriv`, and a systemd
+service, as started under the reach test. Step 4 was then the child's own report; the host's reads came on 2026-12-03 and
+refuse where denied since 2026-12-04. Ruled by Nathan, 2026-12-25
 (https://github.com/restact/restact-js/issues/247#issuecomment-8057458545): under an operator's own launcher too, a host
 that is pid 1 of its container is refused (`host-pid-one`), and the fix is an init above the host.
 
@@ -838,8 +839,8 @@ Amended 2026-12-22 (issue #247), as built in slice 7:
 
 Amended 2026-12-26 (issue [#247](https://github.com/restact/restact-js/issues/247); this record's design), on an operator's `end`:
 
-- A child that was never identified has no process to look for, so an attempt for it counts only when it began after the
-  launcher's command had exited.
+- For a child that was never identified, an attempt counts only when it began after the launcher's command had exited: a
+  client that lives on may still be creating the child.
 - A group `SIGKILL` of the host's own clears an answer that had counted before it, also where the signal was refused or
   could not be sent, as under `sudo`, and the slot's 1 s to loss starts then. A cleared count emits no `end-rerun`.
 - An `end` that outlives its attempt is killed by its group. One that the host cannot kill is left and counted by that

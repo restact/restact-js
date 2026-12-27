@@ -321,17 +321,19 @@ jobs:
   # directory above them (the image's /opt and its tool cache are writable by others, and the reach test refuses them);
   # the copy is not a defence against the runner user, who has passwordless sudo. They skip in the ci job, which sets no
   # RESTACT_UID. The 6c.N17 test needs RESTACT_UID_PASSWD_FIXTURE and a bound /etc/passwd, so it skips here too.
-  # The steps after those are the approved lines of ADR 0024 slice 8 (uid tests, containers, user namespaces off). Each
-  # is one ( ... ) block, kept word for word, whose TAP output scripts/tap-check.mts reads. Their shell has no -e, so
-  # that the check also runs, and prints the output, after a failed block.
+  # The steps after those are the approved lines of ADR 0024 slice 8 (uid tests, containers, user namespaces off) and of
+  # slice 6d (an operator's launcher: O1 under rootless podman, O2 under systemd, both before the user namespaces step).
+  # Each is one ( ... ) block, kept word for word, whose TAP output scripts/tap-check.mts reads. Their shell has no -e,
+  # so that the check also runs, and prints the output, after a failed block.
   uid:
     needs: classify
     if: ${{ !cancelled() && needs.classify.outputs.docs_only != 'true' }}
     # Pinned as in the ci job: the K tests depend on the image's setpriv, uid_map and subordinate id files.
     runs-on: ubuntu-26.04
-    # Stops a hang once the job runs. The setup step and the ten test steps have their own timeouts below (5, then 18,
-    # 8, 18, 18, 8, 8, 8, 8, 13 and 10 minutes, 122 in all). If nearly all of them hang, this limit ends the job first.
-    timeout-minutes: 120
+    # Stops a hang once the job runs. The setup step and the twelve test steps have their own timeouts below (5, then 18,
+    # 8, 18, 18, 8, 8, 8, 8, 13, 12, 8 and 10 minutes, 142 in all). If nearly all of them hang, this limit ends the job
+    # first.
+    timeout-minutes: 140
     env:
       T: "--test --test-concurrency=1 --test-reporter=tap"
       IMG: docker.io/library/debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
@@ -512,6 +514,46 @@ jobs:
             /usr/local/bin/node $T --test-name-pattern='^(7h\.K01|8\.K02) ' test/process-pool.test.ts test/process-preset-view.test.ts
           ) > "$RUNNER_TEMP/a8.tap"
           node "$GITHUB_WORKSPACE/scripts/tap-check.mts" $? "$RUNNER_TEMP/a8.tap" A8 '# fail 0'
+      - name: Run an operator's launcher with one rootless podman container per child
+        timeout-minutes: 12
+        if: ${{ !cancelled() && steps.copies.outcome == 'success' }}
+        working-directory: /restact-ci/work/packages/runner
+        env:
+          N: /restact-ci/node/bin/node
+        shell: bash {0}
+        run: |
+          (
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-26.04 || exit 1
+          set -eu
+          sudo chmod -R a+rX /restact-ci
+          install -d -m 0700 "$RUNNER_TEMP/xdg"
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-26.04 user 512 4096 120 \
+            env USER="$(id -un)" XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg" podman --cgroup-manager=cgroupfs pull -q "$IMG"
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-26.04 user 512 4096 420 \
+            env USER="$(id -un)" XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg" RESTACT_OPERATOR=podman RESTACT_OPERATOR_IMAGE="$IMG" \
+            "$N" $T --test-name-pattern='^6d\.P0[1-3] ' test/process-operator-hosted.test.ts
+          ) > "$RUNNER_TEMP/o1.tap"
+          node "$GITHUB_WORKSPACE/scripts/tap-check.mts" $? "$RUNNER_TEMP/o1.tap" O1 '# fail 0'
+      - name: Refuse a root service and an added capability, and start a user scope
+        timeout-minutes: 8
+        if: ${{ !cancelled() && steps.copies.outcome == 'success' }}
+        working-directory: /restact-ci/work/packages/runner
+        env:
+          N: /restact-ci/node/bin/node
+        shell: bash {0}
+        run: |
+          (
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-26.04 || exit 1
+          set -eu
+          u=$(id -u)
+          was=$(systemctl is-active "user@$u.service" || true)
+          trap '[ "$was" = active ] || sudo systemctl stop "user@$u.service"' EXIT
+          [ "$was" = active ] || sudo systemctl start "user@$u.service"
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-26.04 user 512 4096 300 \
+            env XDG_RUNTIME_DIR="/run/user/$u" RESTACT_OPERATOR=systemd \
+            "$N" $T --test-name-pattern='^6d\.P0[4-7] ' test/process-operator-hosted.test.ts
+          ) > "$RUNNER_TEMP/o2.tap"
+          node "$GITHUB_WORKSPACE/scripts/tap-check.mts" $? "$RUNNER_TEMP/o2.tap" O2 '# fail 0'
       # For both commands the test code and Node are root's copies; the first command runs as the runner user. The
       # non-root host and rootless container steps above made the copies readable to others (chmod a+rX).
       - name: Refuse bubblewrap and run the uid proof with user namespaces off

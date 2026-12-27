@@ -381,6 +381,7 @@ NOT_CONTAINED.operator: readonly string[];
 **The report's lines**, each at most 256 bytes of printable ASCII:
 
 - "The network is not tested: an escaped verb has what the launcher leaves open."
+- "The child's groups are not compared with the host's: a group that the launcher adds, such as docker, gives an escaped verb its files and sockets."
 - "Other children, processes that outlive the call, and the host's other files and processes are not tested."
 - "An escaped verb can exhaust the host's memory: each process has its own data limit, no task limit applies, and shared memory is not counted."
 - "An escaped verb may read the launcher's env, in /proc/1/environ for one: put no secret in it."
@@ -456,13 +457,13 @@ scope   argv  /usr/bin/systemd-run --user --scope -q --collect --expand-environm
 | 6d.P05 | O2    | the added capability under `uncontained`: `launcher-floor` with check `cap-prm`, and no process with the id left                                                                                                                                                                                                                                                                      | the CapPrm rule on a real process          |
 | 6d.P06 | O2    | the scope launcher under `uncontained`, `size` 1, `maxProcesses` 2: starts, report `floor`, a run is ok                                                                                                                                                                                                                                                                               | the floor refusing too much                |
 | 6d.P07 | O2    | the scope launcher without `uncontained`: refused, the first code starting with `reach-`                                                                                                                                                                                                                                                                                              | the reach test under an argv               |
-| 6d.D01 | local | pure: the two steps hold the lines below word for word, behind the guard, in this order; each `6d.P` test is selected by one line; the file gated on `RESTACT_OPERATOR` is the one the lines name; the job's limit is 140 and its comment lists the steps' own limits in order                                                                                                        | the pins of 8.C01 and 8.C02                |
+| 6d.D06 | local | pure: the two steps hold the lines below word for word, behind the guard, in this order; each `6d.P` test is selected by one line; the file gated on `RESTACT_OPERATOR` is the one the lines name; the job's limit is 140 and its comment lists the steps' own limits in order                                                                                                        | the pins of 8.C01 and 8.C02                |
 
 In 6d.P04 the shell refuses before the host has a process to judge, so the host's own uid rule on a real root process stays tested by 6d.F05's recorded texts, whatever the answer to Question 1.
 
 **Attacker gains:** nothing. These jobs get no secret, as the `uid` job today.
 
-- [ ] Step 1 (test-engineer): write the helpers, the tests, 6d.D01 and the changed 8.C01 and 8.C02; run 6d.D01 red locally. The `6d.P` tests are read, not run.
+- [ ] Step 1 (test-engineer): write the helpers, the tests, 6d.D06 and the changed 8.C01 and 8.C02; run 6d.D06 red locally. The `6d.P` tests are read, not run.
 - [ ] Step 2 (ts-engineer): the workflow steps and `tap-check` entries.
 - [ ] Step 3 (code-reviewer): compare each line and launcher with this plan, character by character, before the push.
 - [ ] Step 4 (orchestrator): push after the approval; read both steps' output, and the `uid` job's duration before and after.
@@ -518,8 +519,8 @@ The recipe, as the guide prints it. Image, directories, home and uid are the rea
 
 | Test   | What                                                                                                                                                                                                                                      | Fails without                          |
 | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- |
-| 6d.D02 | the recipe's argv and end equal the podman launcher of the hosted tests, less `--cgroup-manager=cgroupfs` and `--cgroups=disabled` and with the three reader's values put back; the sentence on what CI ran names exactly those two flags | a recipe that drifts from what CI runs |
-| 6d.D03 | the section names each member of `OperatorLauncher` and the four event words                                                                                                                                                              | a member added without its text        |
+| 6d.D07 | the recipe's argv and end equal the podman launcher of the hosted tests, less `--cgroup-manager=cgroupfs` and `--cgroups=disabled` and with the three reader's values put back; the sentence on what CI ran names exactly those two flags | a recipe that drifts from what CI runs |
+| 6d.D08 | the section names each member of `OperatorLauncher` and the four event words                                                                                                                                                              | a member added without its text        |
 
 - [ ] Step 1 (test-engineer): the two tests, red.
 - [ ] Step 2 (docs-keeper): the pages; `pnpm lint`; `process-docs.test.ts`.

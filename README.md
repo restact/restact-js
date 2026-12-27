@@ -1,27 +1,27 @@
 # restact-js
 
-**Let people add features to your web app while it’s running.**
+**restact-js adds [REST:ACT](https://github.com/restact/restact) to an existing JavaScript
+or TypeScript app.** It lets people add features while the app is running. You decide who
+can upload code, what it can do and how long it can run.
 
-Say your board game club keeps a list of games on its website. Every Thursday, someone counts
-heads and goes through the list by hand. _There are five of us tonight. What can we play?_
+Suppose your board game club keeps a list of games on its website. Every Thursday someone
+counts heads and checks the player counts on the boxes. _There are five of us tonight. What can we play?_
 
-You could ask the site maintainer for a filter. With [REST:ACT](https://github.com/restact/restact),
-you can write that filter yourself, or ask your agent to write it, and save it right on the club’s
-shelf. Now everyone has a link they can use next Thursday.
+With permission from the club, a member can write a filter or ask an agent to write one.
+They save it on the server alongside the list of games. Now the club has two URLs.
 
 ```http
 GET /restact/act/shelf                  → the games we own
 GET /restact/act/shelf:fits?input=5     → the ones we can play tonight
 ```
 
-That little bit of code is a **verb**. It lives on the server alongside the data it works on.
-The site decides who can add one, what it can do and how long it can run. By default it runs
-with the permissions of whoever calls it.
+The first URL returns the whole shelf. The second runs the filter, a small program
+REST:ACT calls a **verb**. By default it runs with the permissions of whoever calls it.
+Next Thursday, change the player count in the link to get a fresh list.
 
-**restact-js** is the TypeScript server you can put inside an existing app. It speaks ordinary
-HTTP, runs uploaded JavaScript in a WebAssembly sandbox and works with Hono, Express or a
-Fetch handler. The API is pre-release. [npm packages](https://github.com/restact/restact-js/issues/3)
-are planned for the first release. For now, run from a checkout.
+The server works with Hono, Express or a Fetch handler and runs uploaded JavaScript in a
+WebAssembly sandbox. The API is pre-release. Run from a checkout for now.
+[npm packages](https://github.com/restact/restact-js/issues/3) are planned for the first release.
 
 [Try it locally](#try-it) · [Add it to your app](#add-it-to-your-app) · [Write a verb](docs/authoring-verbs.md) · [Connect an agent](docs/agents.md) · [All documentation](docs/README.md)
 
@@ -81,8 +81,8 @@ curl -sS "$BASE/act/modules?verb=shelf:fits&kind=function&exec=public" \
   }'
 ```
 
-The server returns a description of `shelf:fits`. A new verb is yours alone, and `exec=public`
-lets everyone run this one. Try the new URL as a visitor, with no token.
+The server returns a description of `shelf:fits`. By default, only you can run a new verb.
+Here, `exec=public` lets everyone run the filter while you keep control of the code. Try the new URL as a visitor, with no token.
 
 ```sh
 curl -sS "$BASE/act/shelf:fits?input=5"
@@ -94,7 +94,7 @@ curl -sS "$BASE/act/shelf:fits?input=5"
 
 One person cancels. Change `input=5` to `input=4` and run that last command again,
 or [open the link on the Hono server](http://127.0.0.1:8787/restact/act/shelf:fits?input=4).
-Red Moon is back in the running.
+You should see Kites and Red Moon. Night Ferry needs at least five players.
 
 Leave the server running and [continue the walkthrough](docs/getting-started.md).
 You’ll record the game you played, then change the filter to skip it next week.
@@ -106,7 +106,7 @@ In early online worlds like LambdaMOO, the people who spent time in a place coul
 build it. If you made a room, you could teach the door to knock, leave a message,
 or let your friends in. The next person who visited would find your changes there.
 
-That’s the part of cyberspace REST:ACT brings to the web. A volunteer who works the
+REST:ACT gives people a similar say in how a site works. A volunteer who works the
 Saturday shift could add a way to swap shifts. A reader could teach a shared library
 to pick a book for a train ride. And if an agent figures out how to answer a question
 you ask every week, you can save the code for anyone on the site to use.
@@ -158,7 +158,7 @@ can run today and what’s still in the works.
 | Runtime                   | What you can run today                                                                                                                                                                  | What’s next                                                                                                                                                                                                                                                   |
 | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Node                      | [Worker threads](packages/runner/README.md#node-worker-pool) can stop a verb at its deadline.                                                                                           | A [Linux process pool](https://github.com/restact/restact-js/issues/247) is in development to enforce memory and time limits during compilation and execution. It is not exported yet. [Which hosts it will run on](docs/process-executor.md#choose-by-host). |
-| Deno and Bun              | The [pool](packages/runner/README.md#the-pool-on-deno-and-bun) stops a child process when a verb reaches its deadline, and verbs can call other verbs.                                  | None open. A slot is a whole process, so a composing tree costs memory: see the [pool's sizing](packages/runner/README.md#the-pool-on-deno-and-bun).                                                                                                          |
+| Deno and Bun              | The [pool](packages/runner/README.md#the-pool-on-deno-and-bun) stops a child process when a verb reaches its deadline, and verbs can call other verbs.                                  | No open work. Each slot uses a process. If verbs call other verbs, allow enough memory for the full chain. See the [pool's sizing](packages/runner/README.md#the-pool-on-deno-and-bun).                                                                       |
 | Hosted Cloudflare Workers | [Dynamic Workers](packages/runner/README.md#hosted-cloudflare) takes user uploads and lets verbs call other verbs. A hostile verb can run late, up to about twice its limit plus 2.3 s. | [Lowering the executor's memory use](https://github.com/restact/restact-js/issues/854) is a follow-up.                                                                                                                                                        |
 | Self-hosted workerd       | Trusted verbs only for now.                                                                                                                                                             | A [separate executor on the same machine](https://github.com/restact/restact-js/issues/319) is planned for the first release.                                                                                                                                 |
 

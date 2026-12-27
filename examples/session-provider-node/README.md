@@ -2,13 +2,17 @@
 
 [Documentation](../../docs/README.md) · [Project overview](../../README.md)
 
-The [mounting guide](../../docs/mounting.md#cookie-sessions) shows the provider in
-[src/session-provider.ts](src/session-provider.ts) and the starter in [src/restact.ts](src/restact.ts).
-This example keeps both under test.
+Use this example when your app already signs people in with a session cookie.
+The [mounting guide](../../docs/mounting.md#cookie-sessions) uses the provider in
+[src/session-provider.ts](src/session-provider.ts) and the setup in [src/restact.ts](src/restact.ts).
+The tests cover both.
 
-The provider reads the `sid` cookie. No cookie is the anonymous caller, a cookie the
-app’s lookup does not know is refused with `401`, a request that carries `sid` more than once
-is refused with `401`, and a known session becomes a principal with its roles and a `tenant` claim.
+The provider checks the `sid` cookie on each request.
+
+- With no cookie, the caller is anonymous.
+- An unknown session gets `401`.
+- A request with more than one `sid` gets `401`.
+- A known session identifies the caller and supplies their roles and a `tenant` claim.
 
 ## Run
 
@@ -22,8 +26,8 @@ pnpm --filter @restact/example-session-provider-node test
 ```
 
 The example has no start script. If you import `src/restact.ts` outside the tests, set
-`ETAG_KEY` (at least 32 bytes) and `PAIRWISE_KEY` (base64 of at least 32 bytes) first. Without `PAIRWISE_KEY`
-`createCore` throws; without `ETAG_KEY` it warns and uses a random key.
+`ETAG_KEY` (at least 32 bytes) and `PAIRWISE_KEY` (base64 of at least 32 bytes) first. Without `PAIRWISE_KEY`,
+`createCore` throws. Without `ETAG_KEY`, it warns and uses a random key.
 
 `test/docs.test.ts` fails when the provider block or the starter’s commented options in
 [docs/mounting.md](../../docs/mounting.md#build-the-core) differ from the files here. CI runs it in the lint job on every pull request, docs-only ones included.

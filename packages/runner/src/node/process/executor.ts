@@ -30,12 +30,21 @@ export type RunningChild = Readonly<{
 }>;
 // fallbackAt: when this attempt sent the group SIGKILL, on the executor's clock.
 export type EndVerdict = Readonly<{ counted: boolean; why?: string; fallbackAt?: number }>;
+// A child that was spawned, identified or not.
+export type EndingChild = Readonly<{
+  slot: number;
+  spawned: Spawned;
+  found?: RunningChild["found"];
+}>;
 export type PresetRuntime = Readonly<{
   beforeStart?(slot: number): Refusal | undefined;
   afterHello?(c: RunningChild): Promise<Refusal | undefined>;
-  // Runs alone; absent: the group SIGKILL is the end. The signal aborts at the attempt's 10,000 ms bound; an end that holds
-  // a process of its own kills that process's group on abort.
+  // Runs alone; with neither this nor endSpawned, the group SIGKILL is the end. The signal aborts at the attempt's
+  // 10,000 ms bound; an end that holds a process of its own kills that process's group on abort.
   end?(c: RunningChild, signal: AbortSignal): Promise<EndVerdict>;
+  // In place of end, for every spawned child and before any group kill of the executor's own: the command may be the only
+  // thing that reaches a child whose start failed.
+  endSpawned?(c: EndingChild, signal: AbortSignal): Promise<EndVerdict>;
   blocked?(): { message: string; fix: string } | undefined;
   // Asked when the child exits before its hello: the preset's own reading of the exit (bubblewrap's status stream and the
   // host's user-namespace settings), which the shell's report cannot give. Absent or undefined: the shell's classification.
@@ -182,6 +191,10 @@ export function createProcessFactory(
   const beforeStart = ownFn<NonNullable<PresetRuntime["beforeStart"]>>(preset, "beforeStart");
   const afterHello = ownFn<NonNullable<PresetRuntime["afterHello"]>>(preset, "afterHello");
   const presetEnd = ownFn<NonNullable<PresetRuntime["end"]>>(preset, "end");
+  const endSpawned = ownFn<NonNullable<PresetRuntime["endSpawned"]>>(preset, "endSpawned");
+  if (presetEnd !== undefined && endSpawned !== undefined) {
+    throw new TypeError("restact: preset takes end or endSpawned, not both");
+  }
   const blocked = ownFn<NonNullable<PresetRuntime["blocked"]>>(preset, "blocked");
   const classifyExit = ownFn<NonNullable<PresetRuntime["classifyExit"]>>(preset, "classifyExit");
 
@@ -201,7 +214,7 @@ export function createProcessFactory(
     let ladder = false; // the end is the preset's, with the group SIGKILL as its fallback
     let exitSeen = false;
     let groupKilled = false;
-    let killSent = false; // a group SIGKILL went out (ours or an attempt's)
+    let fellBack = false; // the group SIGKILL was due (ours, sent or not) or an attempt reported one
     let countedOk = false;
     let endedSettled = false;
     let lostSettled = false;
@@ -274,15 +287,21 @@ export function createProcessFactory(
       });
     };
 
+    // A count from before the group SIGKILL is void: the end may have found nothing to end yet.
+    const onFallback = (at: number): void => {
+      fellBack = true;
+      countedOk = false;
+      armLoss(at);
+    };
+
     const killGroupOnce = (): void => {
       if (groupKilled || sp === undefined) return;
       groupKilled = true;
       // killGroup signals nothing once the child was reaped: the pid may be another process's.
       if (gone()) return;
-      if (sp.killGroup()) {
-        killSent = true;
-        armLoss(clock.now());
-      }
+      // Also where the signal cannot be sent, as under sudo: what lives on may still be creating its child.
+      sp.killGroup();
+      onFallback(clock.now());
     };
 
     const deliverExit = (e: ExecutorExit): void => {
@@ -307,9 +326,17 @@ export function createProcessFactory(
       if (countedOk && exitSeen) settleEnded();
     };
 
+    // No prototype: an absent `found` must stay absent.
+    const endingChild = (): EndingChild =>
+      Object.assign(Object.create(null) as object, {
+        slot,
+        spawned: sp as Spawned,
+        ...(found === undefined ? {} : { found }),
+      }) as EndingChild;
+
     // One attempt at a time: the next starts when this one settles, whether it answered or was aborted at the bound.
     const startAttempt = (): void => {
-      if (endedSettled || presetEnd === undefined) return;
+      if (endedSettled) return;
       const startedAfterExit = exitSeen;
       const abort = new AbortController();
       cancels.attempt = clock.setTimer(ATTEMPT_MS, () => {
@@ -321,14 +348,11 @@ export function createProcessFactory(
         const fallbackAt = ownOf(raw, "fallbackAt");
         const whyRaw = ownOf(raw, "why");
         // The group SIGKILL an attempt reports happened whether or not the attempt was still wanted.
-        if (typeof fallbackAt === "number" && Number.isFinite(fallbackAt)) {
-          killSent = true;
-          armLoss(fallbackAt);
-        }
+        if (typeof fallbackAt === "number" && Number.isFinite(fallbackAt)) onFallback(fallbackAt);
         if (endedSettled) return;
-        // After a group SIGKILL only an attempt that began after the exit counts: one that began earlier may have exited 0
+        // After the group SIGKILL only an attempt that began after the exit counts: one that began earlier may have exited 0
         // while the group's members were still running. An aborted attempt never counts, whatever it answers late.
-        if (counted && !abort.signal.aborted && (!killSent || startedAfterExit)) {
+        if (counted && !abort.signal.aborted && (!fellBack || startedAfterExit)) {
           countedOk = true;
           maybeEnded();
           return;
@@ -351,11 +375,20 @@ export function createProcessFactory(
         });
         const gap = gapBefore(reruns);
         if (gap === 0) startAttempt();
-        else cancels.rerun = clock.setTimer(gap, startAttempt);
+        else
+          cancels.rerun = clock.setTimer(gap, () => {
+            delete cancels.rerun;
+            startAttempt();
+          });
       };
       let p: Promise<unknown>;
       try {
-        p = Promise.resolve(presetEnd.call(preset, running(), abort.signal));
+        // Only the ladder comes here, so one of the two exists.
+        p = Promise.resolve(
+          endSpawned === undefined
+            ? presetEnd?.call(preset, running(), abort.signal)
+            : endSpawned.call(preset, endingChild(), abort.signal),
+        );
       } catch {
         p = Promise.resolve(undefined);
       }
@@ -371,7 +404,7 @@ export function createProcessFactory(
         settleEnded();
         return;
       }
-      ladder = found !== undefined && presetEnd !== undefined;
+      ladder = endSpawned !== undefined || (found !== undefined && presetEnd !== undefined);
       if (!ladder) {
         if (gone()) settleEnded();
         else killGroupOnce();
@@ -395,7 +428,7 @@ export function createProcessFactory(
         cause: "exit",
         start: { classification, ...(reach === true ? { reach } : {}) },
       });
-      killGroupOnce();
+      if (endSpawned === undefined) killGroupOnce();
       askEnd();
     };
 
@@ -475,7 +508,8 @@ export function createProcessFactory(
         if (state !== "starting") return;
         if (refusal !== undefined) {
           // Only an own string code in the catalogue counts; anything else is a check that did not answer.
-          failStart(code ?? "preset-check-failed");
+          if (code === undefined) failStart("preset-check-failed");
+          else failStart(code, isReachRefusal(code) ? true : undefined);
           return;
         }
         becomeReady();
@@ -529,6 +563,10 @@ export function createProcessFactory(
         if (ladder) {
           armLoss(clock.now());
           maybeEnded();
+          // A cleared count leaves nothing running, so the attempt that can count starts here.
+          if (!countedOk && cancels.attempt === undefined && cancels.rerun === undefined) {
+            startAttempt();
+          }
         } else settleEnded();
       } else askEnd();
     };

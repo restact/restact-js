@@ -1,9 +1,9 @@
 # restact-js documentation
 
-With [restact-js](../README.md), people and their agents can add features to a site
-by uploading small programs called verbs. Start with the club’s game shelf below,
-or jump to [writing a verb](#write-a-verb), [adding REST:ACT to your site](#add-restact-to-a-site)
-or the [package reference](#reference).
+Use [restact-js](../README.md) to let people add features to your app by uploading
+small programs called verbs. To see one in action, try the game club example below.
+If you already have a server, [write a verb](#write-a-verb). To host one,
+[add REST:ACT to your site](#add-restact-to-a-site) or consult the [package reference](#reference).
 
 ## Try it locally
 
@@ -42,17 +42,17 @@ to run other people’s code. For an existing Node app, start with
 | Deno, Bun or Node HTTP | [Set up the shared module](mounting.md#serve-the-core-directly) | [Deno](mounting.md#deno) · [Bun](mounting.md#bun) · [Node HTTP](mounting.md#node-http) |
 | Cloudflare Workers     | [Hono with D1](../packages/hono/README.md#cloudflare-workers)   | [Dynamic Workers and current limits](../packages/runner/README.md#hosted-cloudflare)   |
 
-Once your server responds to discovery, choose how to keep your data.
+Once your server responds to discovery, decide where to store your data.
 Use [SQLite](../packages/store-sql/README.md#sqlite), [Postgres](../packages/store-sql/README.md#postgres)
-or [D1](../packages/store-sql/README.md#cloudflare-d1) for persistent storage. To use
-data your app already has, through its own operations or a store of your own, see [existing data](existing-data.md).
+or [D1](../packages/store-sql/README.md#cloudflare-d1) for persistent storage. If your app already has a database,
+see how to [use your existing data](existing-data.md).
 
 ## Reference
 
 - [Core](../packages/core/README.md) covers HTTP requests, discovery, policies and invocation.
 - [Runner](../packages/runner/README.md) covers execution, resource limits and isolation.
-- [Process executor](process-executor.md) covers host choice, setup and startup refusals of the Linux process pool, which is not exported yet.
-- [External executor](external-executor.md) covers the front, the server and their startup refusals.
+- [Process executor](process-executor.md) explains which hosts can run the Linux process pool and why it might refuse to start. The package doesn’t export the pool yet.
+- [External executor](external-executor.md) explains how to connect the front end to the execution server and diagnose startup failures.
 - [Hono](../packages/hono/README.md) and [Express](../packages/express/README.md) cover the adapters.
 - [SQL storage](../packages/store-sql/README.md) covers schemas, migrations and storage guarantees.
 - The [REST:ACT concepts](https://github.com/restact/restact/blob/main/concepts.md) explain

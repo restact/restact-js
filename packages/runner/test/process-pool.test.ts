@@ -332,14 +332,31 @@ test("7h.02 extraReachTargets is refused until X5, after the options and before 
   assert.equal(ok.t.proves.length, 1);
 });
 
-test("7h.03 an operator's launcher rejects with launcherFor's slice 6d text before the proof", async () => {
+test("7h.03 an operator's launcher reaches prove with the reach and launcher it was given", async () => {
   await load();
+  const launcher = { argv: ["/usr/bin/env"], end: ["/usr/bin/true", "{id}"], env: { ONE: "1" } };
+  for (const [uncontained, reach] of [
+    [false, "test"],
+    [true, "floor"],
+  ] as const) {
+    const r = rig({ proof: { ...baseProof, reach: uncontained ? "floor" : "tested" } });
+    const options = { trustedLauncher: true, uncontained, memoryLimitBytes: MIN_MEMORY, launcher };
+    await withPool(options, r, async () => {});
+    const input = r.t.proves[0];
+    assert.ok(input, "prove ran");
+    assert.equal(input.reach, reach);
+    assert.equal(Object.hasOwn(input, "taskLimit"), false);
+    assert.deepEqual([...input.launcher.prefix], launcher.argv);
+    const preset = input.launcher.preset;
+    assert.equal(preset?.k, "operator");
+    if (preset?.k !== "operator") return;
+    assert.deepEqual(preset.end, launcher.end);
+    assert.deepEqual({ ...preset.env }, launcher.env);
+  }
+  // Without trustedLauncher the options refuse it, and nothing is read or started.
   const r = rig();
-  await assert.rejects(
-    start({ trustedLauncher: true, launcher: { argv: ["/bin/true"] } }, r),
-    (e: Error) => /slice 6d/.test(e.message),
-  );
-  assert.equal(r.t.proves.length, 0, "prove ran for an operator's launcher");
+  await assert.rejects(start({ launcher }, r), TypeError);
+  assert.equal(r.t.proves.length, 0);
   assert.equal(r.t.factoryInputs.length, 0);
 });
 
@@ -366,7 +383,7 @@ test("7h.05 NOT_CONTAINED holds the threat model's residuals within the wire's c
     assert.fail("src/process/report.ts must exist and load: " + (e as Error).message);
   }
   const nc = ns.NOT_CONTAINED as Record<string, readonly string[]>;
-  assert.deepEqual(Object.keys(nc).sort(), ["bubblewrap", "none", "uid"]);
+  assert.deepEqual(Object.keys(nc).sort(), ["bubblewrap", "none", "operator", "uid"]);
   for (const [preset, lines] of Object.entries(nc)) {
     assert.ok(lines.length > 0 && lines.length <= 32, preset + ": at most 32 lines");
     for (const l of lines) {
@@ -2198,7 +2215,34 @@ for (const scope of ["1", "2", "3"]) {
   });
 }
 
-// An operator's launcher does not start yet (slice 6d), so it has no case here.
+test("6d.R06 (7h.17) an operator's launcher reads no Yama setting and emits no event of its own", async () => {
+  for (const uncontained of [false, true]) {
+    const r = rig({ proof: { ...baseProof, reach: uncontained ? "floor" : "tested" } });
+    let reads = 0;
+    r.deps.readPtraceScope = () => {
+      reads += 1;
+      return "0\n";
+    };
+    const events: Seen[] = [];
+    const options = {
+      trustedLauncher: true,
+      uncontained,
+      memoryLimitBytes: MIN_MEMORY,
+      launcher: { argv: ["/usr/bin/env"] },
+      onEvent: (e: Seen) => void events.push(e),
+    };
+    await withPool(options, r, async (p) => {
+      const rep = p.containment as { notContained: readonly string[] };
+      assert.equal(
+        rep.notContained.some((l) => /ptrace_scope|yama/i.test(l)),
+        false,
+      );
+    });
+    assert.equal(reads, 0, "nothing is read");
+    assert.deepEqual(events, []);
+  }
+});
+
 test("7h.17 the uid preset and no launcher read nothing and say nothing new", async () => {
   const cases = [
     { name: "uid", options: UID_OPTIONS, proof: proofUid(300_000, 4), base: "uid" },

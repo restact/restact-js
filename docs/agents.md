@@ -32,8 +32,9 @@ mcp: true,
 
 ## Describe the question
 
-The MCP tools that call a verb accept a JSON object as input. Let’s give the agent a verb with
-a named `players` field and leave the club’s short `?input=5` link alone. The new verb calls `shelf:fits`, so both clients use the same rule.
+The club’s link passes the player count as `?input=5`. The MCP tools expect a JSON
+object. You’ll add a verb that reads a `players` field and passes the count to
+`shelf:fits`. That way the agent and the website always use the same filter.
 
 Run this on the Node example with curl 7.87 or later. `--url-query` handles URL encoding
 for the schemas. The `calls` declaration tells the host which other verb this one uses, and

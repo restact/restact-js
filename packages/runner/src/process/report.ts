@@ -6,40 +6,52 @@ import type { ContainmentProof } from "./proof.ts";
 
 // ADR 0024's threat model, as the lines an operator reads. Each is printable ASCII and at most 256 bytes, and a list has
 // at most 32 lines, the wire's caps.
-export const NOT_CONTAINED: Readonly<Record<"bubblewrap" | "uid" | "none", readonly string[]>> =
-  Object.freeze({
-    none: Object.freeze([
-      "An escaped verb runs as the host's user with the host's files.",
-      "An escaped verb has the host's network.",
-      "An escaped verb can read the host's environment, including secrets in it.",
-      "An escaped verb can signal the host and the other children.",
-      "At Yama scope 0 an escaped verb can read the memory of the host and the other children, with credentials and other callers' inputs.",
-      "A process an escaped verb starts can outlive the call.",
-      "An escaped verb can write the package's files.",
-      "An escaped verb can exhaust the host's memory: each process it starts has its own data limit, no task limit applies, and shared memory is not counted.",
-      "No wrapper confines the child: only the limit shell's rlimits apply.",
-    ]),
-    bubblewrap: Object.freeze([
-      "An escaped verb can exhaust the host's memory: each process has its own data limit, and anonymous and SysV shared memory is not counted.",
-      "An escaped verb can load the machine with up to taskLimit processes.",
-      "No seccomp filter restricts the child's system calls: a kernel bug is open to an escaped verb.",
-      "An escaped verb can read the system directories, Node and the package, read-only.",
-      "A workspace checkout's .env in the package is readable inside the sandbox.",
-    ]),
-    uid: Object.freeze([
-      "The host's network is open to a slot.",
-      "A slot can write wherever its uid may outside the package, and what it leaves stays after the call.",
-      "An escaped verb can exhaust the host's memory: anonymous and SysV shared memory is not counted, and SysV segments, empty files and symbolic links in /dev/shm and /tmp outlive the kill; a long link holds a page of memory.",
-      "No seccomp or Landlock filter restricts a slot's system calls: a kernel bug reaches the helper, the host's equal.",
-      "If the host loads code from /tmp, an escaped verb can run its code as the host, with the host's uid and capabilities.",
-      "While no helper runs, a slot's processes keep the network, CPU and slot past the deadline; maxProcesses such slots leave every call unavailable.",
-      "After such a loss a restarted host refuses the uid range until the container restarts.",
-      "setpriv's loader and libraries, /bin/sh, env, cat and readlink are trusted to be root-owned and closed; startup does not check them.",
-      "A slot that can write setpriv's loader or a library it loads runs its own code as the host, with its four capabilities, at the next start.",
-      "A slot that can write /bin/sh, env, cat or readlink carries an escape into later calls: https://github.com/restact/restact-js/issues/635",
-      "A slot can read every file others may read, such as 0644 configuration and secret and token mounts, and every process's command line.",
-    ]),
-  });
+export const NOT_CONTAINED: Readonly<
+  Record<"bubblewrap" | "uid" | "operator" | "none", readonly string[]>
+> = Object.freeze({
+  operator: Object.freeze([
+    "The network is not tested: an escaped verb has what the launcher leaves open.",
+    "The child's groups are not compared with the host's: a group that the launcher adds, such as docker, gives an escaped verb its files and sockets.",
+    "Other children, processes that outlive the call, and the host's other files and processes are not tested.",
+    "An escaped verb can exhaust the host's memory: each process has its own data limit, no task limit applies, and shared memory is not counted.",
+    "An escaped verb may read the launcher's env, in /proc/1/environ for one: put no secret in it.",
+    "Cgroup files that the child can write are not tested.",
+    "The launcher's programs, and the /bin/sh, env, cat, readlink and libraries inside it, are trusted; startup does not check who can write them.",
+    "Where end exits 0 while a process of the child runs, that process keeps running after the call.",
+    "No filter on system calls is tested: a kernel bug is open to an escaped verb.",
+  ]),
+  none: Object.freeze([
+    "An escaped verb runs as the host's user with the host's files.",
+    "An escaped verb has the host's network.",
+    "An escaped verb can read the host's environment, including secrets in it.",
+    "An escaped verb can signal the host and the other children.",
+    "At Yama scope 0 an escaped verb can read the memory of the host and the other children, with credentials and other callers' inputs.",
+    "A process an escaped verb starts can outlive the call.",
+    "An escaped verb can write the package's files.",
+    "An escaped verb can exhaust the host's memory: each process it starts has its own data limit, no task limit applies, and shared memory is not counted.",
+    "No wrapper confines the child: only the limit shell's rlimits apply.",
+  ]),
+  bubblewrap: Object.freeze([
+    "An escaped verb can exhaust the host's memory: each process has its own data limit, and anonymous and SysV shared memory is not counted.",
+    "An escaped verb can load the machine with up to taskLimit processes.",
+    "No seccomp filter restricts the child's system calls: a kernel bug is open to an escaped verb.",
+    "An escaped verb can read the system directories, Node and the package, read-only.",
+    "A workspace checkout's .env in the package is readable inside the sandbox.",
+  ]),
+  uid: Object.freeze([
+    "The host's network is open to a slot.",
+    "A slot can write wherever its uid may outside the package, and what it leaves stays after the call.",
+    "An escaped verb can exhaust the host's memory: anonymous and SysV shared memory is not counted, and SysV segments, empty files and symbolic links in /dev/shm and /tmp outlive the kill; a long link holds a page of memory.",
+    "No seccomp or Landlock filter restricts a slot's system calls: a kernel bug reaches the helper, the host's equal.",
+    "If the host loads code from /tmp, an escaped verb can run its code as the host, with the host's uid and capabilities.",
+    "While no helper runs, a slot's processes keep the network, CPU and slot past the deadline; maxProcesses such slots leave every call unavailable.",
+    "After such a loss a restarted host refuses the uid range until the container restarts.",
+    "setpriv's loader and libraries, /bin/sh, env, cat and readlink are trusted to be root-owned and closed; startup does not check them.",
+    "A slot that can write setpriv's loader or a library it loads runs its own code as the host, with its four capabilities, at the next start.",
+    "A slot that can write /bin/sh, env, cat or readlink carries an escape into later calls: https://github.com/restact/restact-js/issues/635",
+    "A slot can read every file others may read, such as 0644 configuration and secret and token mounts, and every process's command line.",
+  ]),
+});
 
 const NOT_RUN = Object.freeze([
   "The reach test did not run: what an escaped verb can reach was not tested on this host.",
@@ -103,20 +115,22 @@ export function containmentReport(
   yama?: YamaWarning,
 ): ContainmentReport {
   const preset = proof.preset;
-  const name = preset?.name ?? "none";
+  // An operator's launcher has no preset of its own in the proof: the options say it.
+  const operator = o.wrapper.k === "operator";
+  const name = operator ? "operator" : (preset?.name ?? "none");
   const limits = Object.freeze({
     memoryLimitBytes: o.memoryLimitBytes,
     ...(o.taskLimit === undefined ? {} : { taskLimit: o.taskLimit }),
     stackBytes: STACK_LIMIT_BYTES as 8388608,
   });
   const added = [
-    ...(preset !== undefined && proof.reach !== "tested" ? NOT_RUN : []),
+    ...(name !== "none" && proof.reach !== "tested" ? NOT_RUN : []),
     ...(yama === undefined ? [] : [YAMA_WARNINGS[yama].line]),
   ];
   return Object.freeze({
     preset: name,
     presetVersion: preset === undefined ? "none" : presetVersionOf(preset.version),
-    reach: proof.reach === "tested" ? "test" : "skip",
+    reach: proof.reach === "tested" ? "test" : proof.reach === "floor" ? "floor" : "skip",
     uncontained: o.uncontained,
     notContained:
       added.length === 0 ? NOT_CONTAINED[name] : Object.freeze([...NOT_CONTAINED[name], ...added]),

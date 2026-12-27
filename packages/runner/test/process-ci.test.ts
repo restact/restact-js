@@ -18,6 +18,13 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import {
+  addedLauncher,
+  type Launch,
+  podmanLauncher,
+  scopeLauncher,
+  serviceLauncher,
+} from "./process-operator-helpers.ts";
 
 const script = (name: string): string =>
   fileURLToPath(new URL(`../../../scripts/${name}`, import.meta.url));
@@ -432,7 +439,7 @@ test("8.C01 each preset's gated test files are named by the jobs that set its ga
   assert.match(job, /^ {4}runs-on: ubuntu-24\.04$/m);
   assert.match(job, /^ {4}needs: classify$/m);
   assert.match(job, /^ {4}timeout-minutes: 90$/m);
-  assert.match(uidJob, /^ {4}timeout-minutes: 120$/m);
+  assert.match(uidJob, /^ {4}timeout-minutes: 140$/m);
   assert.match(job, /node-version-file: mise\.toml/);
   assert.match(job, /persist-credentials: false/);
   assert.doesNotMatch(job, /secrets\.|permissions:|continue-on-error/);
@@ -548,6 +555,29 @@ sudo sysctl -w user.max_user_namespaces=0
 /bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-26.04 root 512 4096 360 \
   env $K RESTACT_PROOF_LIVE=1 "$N" $T --test-name-pattern='^(6c\.R17|7h\.K01) ' \
   test/process-uid-proof.test.ts test/process-pool.test.ts
+)`;
+// The lines of docs/superpowers/plans/2026-12-24-247-slice-6d-operator-launcher.md, "Commands for Nathan's approval".
+const O1 = String.raw`(
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-26.04 || exit 1
+set -eu
+sudo chmod -R a+rX /restact-ci
+install -d -m 0700 "$RUNNER_TEMP/xdg"
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-26.04 user 512 4096 120 \
+  env USER="$(id -un)" XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg" podman --cgroup-manager=cgroupfs pull -q "$IMG"
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-26.04 user 512 4096 420 \
+  env USER="$(id -un)" XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg" RESTACT_OPERATOR=podman RESTACT_OPERATOR_IMAGE="$IMG" \
+  "$N" $T --test-name-pattern='^6d\.P0[1-3] ' test/process-operator-hosted.test.ts
+)`;
+const O2 = String.raw`(
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-26.04 || exit 1
+set -eu
+u=$(id -u)
+was=$(systemctl is-active "user@$u.service" || true)
+trap '[ "$was" = active ] || sudo systemctl stop "user@$u.service"' EXIT
+[ "$was" = active ] || sudo systemctl start "user@$u.service"
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-26.04 user 512 4096 300 \
+  env XDG_RUNTIME_DIR="/run/user/$u" RESTACT_OPERATOR=systemd \
+  "$N" $T --test-name-pattern='^6d\.P0[4-7] ' test/process-operator-hosted.test.ts
 )`;
 // What the names in those lines stand for.
 const NAMES: Record<string, string> = {
@@ -712,13 +742,15 @@ test("8.C02 every new step is an approved line behind the guard, in order", () =
     s.text.startsWith("name: Run the uid proof's whole proof as a non-root host"),
   );
   assert.ok(old >= 0, "the uid job's last earlier step");
-  const [u4, u5, u6, u8, u7, ...rest] = uidSteps.slice(old + 1);
+  const [u4, u5, u6, u8, o1, o2, u7, ...rest] = uidSteps.slice(old + 1);
   assert.deepEqual(rest, [], "a step that is no approved line");
   guarded(uidSteps.slice(old + 1), "ubuntu-26.04");
   approved(u4, A4_2604, "A4-26.04", 8, uidJob);
   approved(u5, A5, "A5", 8, uidJob);
   approved(u6, A6, "A6", 8, uidJob);
   approved(u8, A8, "A8", 13, uidJob);
+  approved(o1, O1, "O1", 12, uidJob);
+  approved(o2, O2, "O2", 8, uidJob);
   approved(u7, A7, "A7", 10, uidJob);
 
   // The shell, env and other keys of each step decide how its line runs, so they are compared whole. A root line runs
@@ -748,6 +780,8 @@ test("8.C02 every new step is an approved line behind the guard, in order", () =
   stepIs(u5, line(8, runner));
   stepIs(u6, line(8));
   stepIs(u8, line(13));
+  stepIs(o1, line(12, root));
+  stepIs(o2, line(8, root));
   stepIs(u7, line(10, root));
   assert.doesNotMatch(yml, /^(?: {4})?["']?defaults["']? *:/m);
   assert.deepEqual(envNames(yml, 0), [
@@ -769,6 +803,98 @@ test("8.C02 every new step is an approved line behind the guard, in order", () =
     "set -eu",
     ...COPIES.split("\n"),
   ]);
+});
+
+// ---- an operator's launcher (ADR 0024 slice 6d, task 6) -------------------------------------------------------------
+
+test("6d.D06 the lines O1 and O2 run each hosted test once, with the approved launchers, inside the uid job's limit", () => {
+  const image = NAMES.IMG ?? "";
+  const nodeDir = "/restact-ci/node";
+  const packageDir = "/restact-ci/work/packages/runner";
+  // The plan's launchers, with the image, the directories and the ids put in.
+  const words = (l: Launch) => {
+    for (const w of [...l.argv, ...(l.end ?? [])]) assert.doesNotMatch(w, /\s/, "one word");
+    const { argv, end, ...rest } = l;
+    return { argv: argv.join(" "), ...(end ? { end: end.join(" ") } : {}), ...rest };
+  };
+  const input = { image, nodeDir, packageDir, home: "/home/r", user: "r", runtimeDir: "/tmp/x" };
+  assert.deepEqual(words(podmanLauncher(input)), {
+    argv:
+      "/usr/bin/podman --cgroup-manager=cgroupfs run --rm -i --name=restact-{id} --cgroups=disabled --pull=never " +
+      "--log-driver=none --network=none --read-only --cap-drop=all --security-opt=no-new-privileges " +
+      `--volume=/restact-ci/node:/opt/node:ro --volume=/restact-ci/work/packages/runner:/opt/restact:ro ${image}`,
+    end: "/usr/bin/podman --cgroup-manager=cgroupfs rm -f -i -t 0 restact-{id}",
+    node: "/opt/node/bin/node",
+    root: "/opt/restact",
+    env: { PATH: "/usr/bin:/bin", HOME: "/home/r", USER: "r", XDG_RUNTIME_DIR: "/tmp/x" },
+  });
+  assert.deepEqual(words(serviceLauncher()), {
+    argv:
+      "/usr/bin/sudo -n /usr/bin/systemd-run --pipe --wait --collect -q --expand-environment=no " +
+      "--unit=restact-{id} -p TasksMax=64 -p MemoryMax=512M -p MemorySwapMax=0 -p RuntimeMaxSec=30 --",
+    end: "/usr/bin/sudo -n /usr/bin/systemctl stop restact-{id}*.service",
+  });
+  assert.deepEqual(words(addedLauncher({ uid: 1001, gid: 1002, packageDir })), {
+    argv: "/usr/bin/sudo -n /usr/bin/setpriv --reuid=1001 --regid=1002 --init-groups --inh-caps=+net_raw --ambient-caps=+net_raw --",
+    end: "/usr/bin/sudo -n /bin/sh /restact-ci/work/packages/runner/test/fixtures/process/launchers/end-by-id.sh {id}",
+  });
+  assert.deepEqual(words(scopeLauncher({ runtimeDir: "/run/user/1001" })), {
+    argv:
+      "/usr/bin/systemd-run --user --scope -q --collect --expand-environment=no --unit=restact-{id} " +
+      "-p TasksMax=64 -p MemoryMax=2G -p MemorySwapMax=0 -p RuntimeMaxSec=240 --",
+    env: { XDG_RUNTIME_DIR: "/run/user/1001" },
+  });
+
+  // The one gated file is the one the lines name, and each of its tests is one line's.
+  const file = "process-operator-hosted.test.ts";
+  assert.deepEqual(gatedOn("RESTACT_OPERATOR"), [file]);
+  const tests = readFileSync(new URL(`./${file}`, import.meta.url), "utf8");
+  // Indented and skip, only or todo calls too: none may sit outside the lines' patterns unseen.
+  const call = String.raw`^[ \t]*test(?:\.(?:skip|only|todo))?\(`;
+  const named = new RegExp(call + String.raw`\s*(["'\x60])(6d\.P(?:(?!\1).)+)\1`, "gm");
+  const names = [...tests.matchAll(named)].map((m) => m[2] ?? "");
+  assert.equal(names.length, [...tests.matchAll(new RegExp(call, "gm"))].length);
+  const patterns = [O1, O2].map((line) => {
+    assert.ok(line.includes(` test/${file}\n`), "the line names the file");
+    const found = /--test-name-pattern='([^']+)'/.exec(line)?.[1];
+    assert.ok(found);
+    return new RegExp(found);
+  });
+  for (const name of names)
+    assert.equal(patterns.filter((p) => p.test(name)).length, 1, `lines that run: ${name}`);
+  assert.equal(names.length, 7, names.join("; "));
+
+  // The workflow: both steps behind the guard, after the Alpine step and before the one that turns user namespaces off.
+  const job = jobOf(workflow(), "uid");
+  const steps = stepsOf(job);
+  const at = (line: string) => steps.findIndex((s) => s.run.startsWith(`${line} > `));
+  const order = [A8, O1, O2, A7].map(at);
+  assert.ok(
+    order.every((n) => n >= 0),
+    `a step is missing: A8, O1, O2, A7 are at ${order}`,
+  );
+  const first = order[0] ?? 0;
+  assert.deepEqual(order, [first, first + 1, first + 2, first + 3]);
+  assert.equal(first + 3, steps.length - 1, "the namespaces step is last");
+  guarded(steps.slice(first + 1, first + 3), "ubuntu-26.04");
+  approved(steps[first + 1], O1, "O1", 12, job);
+  approved(steps[first + 2], O2, "O2", 8, job);
+
+  // The job's limit and the comment's account of the steps' own.
+  const limits = steps.flatMap((s) =>
+    [...s.text.matchAll(/^ {8}timeout-minutes: (\d+)$/gm)].map((m) => Number(m[1])),
+  );
+  assert.deepEqual(limits, [5, 18, 8, 18, 18, 8, 8, 8, 8, 13, 12, 8, 10]);
+  assert.match(job, /^ {4}timeout-minutes: 140$/m);
+  const comment = [...job.matchAll(/^ {4}# (.*)$/gm)].map((m) => m[1]).join(" ");
+  assert.match(comment, /twelve test steps/);
+  const told = /\((\d+), then ([\d, and]+?) minutes, (\d+) in all\)/.exec(comment);
+  assert.ok(told, comment);
+  assert.deepEqual([told[1], ...(told[2]?.match(/\d+/g) ?? [])].map(Number), limits);
+  assert.equal(
+    Number(told[3]),
+    limits.reduce((a, b) => a + b, 0),
+  );
 });
 
 // ---- the destructive job (task 5a) ----------------------------------------------------------------------------------

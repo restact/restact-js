@@ -111,28 +111,42 @@ export function objectsOver(
   steps: readonly Growth[],
 ): MaybePromise<Dim[] | typeof FAIL> {
   const { objects, objectBytes } = ctx.quota;
-  const sized = steps.map((s) => ({ n: s.n, bytes: objectBytes === undefined ? 0 : s.bytes() }));
-  if (!sized.some((s) => (objects !== undefined && s.n > 0) || s.bytes > 0)) return [];
-  return after(
+  const sized = steps.map((s) => fixedGrowth(s.n, objectBytes === undefined ? 0 : s.bytes()));
+  if (!sized.some((s) => (objects !== undefined && s.n > 0) || s.bytes() > 0)) return [];
+  return after(objectUsage(ctx, owner), (u) => (u === FAIL ? FAIL : overCaps(ctx, u, sized)));
+}
+
+// A measured growth. Built here, so that it holds two numbers and nothing of the write it came from.
+export const fixedGrowth = (n: number, bytes: number): Growth => ({ n, bytes: () => bytes });
+
+export type Usage = { n: number; bytes: number };
+
+// The owner's usage. FAIL is a store failure.
+export const objectUsage = (
+  ctx: ObjectsCtx,
+  owner: string | null,
+): MaybePromise<Usage | typeof FAIL> =>
+  after(
     guard(() =>
       ctx.dl.gate((o) => (ctx.store.usage as NonNullable<typeof ctx.store.usage>)(owner, o)),
     ),
-    (raw) => {
-      const u = raw === FAIL ? undefined : usageOf(raw, "objects");
-      if (!u) return FAIL;
-      let { n, bytes } = u;
-      for (const s of sized) {
-        n += s.n;
-        bytes += s.bytes;
-        const out: Dim[] = [];
-        if (objects !== undefined && s.n > 0 && n > objects) out.push("objects");
-        if (objectBytes !== undefined && s.bytes > 0 && bytes > objectBytes)
-          out.push("objectBytes");
-        if (out.length > 0) return out;
-      }
-      return [];
-    },
+    (raw) => (raw === FAIL ? undefined : usageOf(raw, "objects")) ?? FAIL,
   );
+
+// The capped dimensions the first of `steps` that does not fit on `u` would take past their caps.
+export function overCaps(ctx: ObjectsCtx, u: Usage, steps: readonly Growth[]): Dim[] {
+  const { objects, objectBytes } = ctx.quota;
+  let { n, bytes } = u;
+  for (const s of steps) {
+    const grows = objectBytes === undefined ? 0 : s.bytes();
+    n += s.n;
+    bytes += grows;
+    const out: Dim[] = [];
+    if (objects !== undefined && s.n > 0 && n > objects) out.push("objects");
+    if (objectBytes !== undefined && grows > 0 && bytes > objectBytes) out.push("objectBytes");
+    if (out.length > 0) return out;
+  }
+  return [];
 }
 
 // A tag that cannot be computed (key import failed) is a 503 like a store failure, never a partial answer.

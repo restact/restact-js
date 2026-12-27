@@ -526,13 +526,15 @@ rows, through the indexes `<prefix>objects_owner` and `<prefix>verbs_owner` on (
 a value's size without reading the value, so a large object adds no page reads beyond its row. That needs SQLite 3.43
 or later (`node:sqlite` bundles one, and D1 allows the function) and a UTF-8 database on Postgres and SQLite. The
 answer is whatever the rows hold at that moment, so a lost race, an older build's write and a restore all count. A
-write that grows a capped dimension reads once; deletes, shrinks and writes to an uncapped dimension read nothing.
+write that grows a capped dimension reads once; deletes, shrinks and writes to an uncapped dimension read nothing. A
+verb's held write that would create an object is also checked when it is made; several such checks may share one read
+([core README](../core/README.md#owner-quota)).
 
 What it costs, measured on one machine with 10,000 rows of one owner: about 1 to 2 ms on SQLite and 1.4 ms on
 Postgres. Each index adds one entry to a create and one removal to a delete, and nothing to a replace, since the owner
 does not change. D1 bills the rows a query visits, so one read is 10,000 rows read for an owner of 10,000 objects.
 Filling one owner to 10,000 objects with a cap set therefore reads about 50 million rows, and a held commit of a bound
-object and 64 other paths reads up to 650,000. D1's free plan allows 5 million rows read a day, so a host on D1 sets
+object and 64 other paths reads up to 650,000, plus the reads of the checks made at the call. D1's free plan allows 5 million rows read a day, so a host on D1 sets
 the caps with that in mind. A create costs 4 rows written instead of 3.
 
 Schema 3 adds the two indexes and nothing else. `CREATE INDEX IF NOT EXISTS` holds the database's write lock while it

@@ -1,4 +1,4 @@
-// How a webhook comes by its key (ADR 0030 section 8): a name, a principal and a use in, a value or a refusal out. The
+// How a webhook comes by its key (ADR 0030, amendment of 2026-12-27): a name, a principal and a use in, a value or a refusal out. The
 // two forms of the `secrets` option answer the same call, so no caller knows which one it has.
 
 import type { Deadline } from "./deadline.ts";

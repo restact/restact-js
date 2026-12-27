@@ -7,7 +7,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { makePool } from "../../runner/test/pool-helpers.ts";
-import type { Core, CoreOptions, Principal, WebhookAudit, WebhooksOptions } from "../src/index.ts";
+import type {
+  Core,
+  CoreOptions,
+  Principal,
+  SecretAnswer,
+  SecretsOptions,
+  WebhookAudit,
+  WebhooksOptions,
+} from "../src/index.ts";
 import { createCore, memorySecrets } from "../src/index.ts";
 import type { Scheme } from "../src/webhook.ts";
 import { ensureAnchor } from "./helpers.ts";
@@ -73,6 +81,7 @@ async function boot(
   open: OpenStore,
   d: Durable,
   webhooks: Partial<WebhooksOptions> = {},
+  secrets: SecretsOptions = { backend: d.backend },
 ) {
   const { store: s, close: closeStore } = open(d.file);
   let pool: Awaited<ReturnType<typeof makePool>> | undefined;
@@ -103,7 +112,7 @@ async function boot(
     verbs: s.verbs,
     artifacts: s.artifacts,
     httpVerbs: {},
-    secrets: { backend: d.backend },
+    secrets,
     webhooks: { ledger: s.ledger, audit: (r: WebhookAudit) => d.audit.push(r), ...webhooks },
     principal: {
       configured: true,
@@ -118,6 +127,25 @@ async function boot(
   const alice = (path: string, init: RequestInit = {}) =>
     call(path, { ...init, headers: { "x-as": "alice", ...init.headers } });
 
+  // One gated receiver, deployed as alice.
+  async function receiver(s: Scheme) {
+    await ensureAnchor((p, i) => alice(p, i), route(s));
+    const q = new URLSearchParams({
+      verb: route(s),
+      kind: "action",
+      http: "true",
+      exec: "public",
+      produces: "text/plain",
+      verify: s,
+      verify_secret: REF,
+    });
+    return alice(`/act/modules?${q}`, {
+      method: "POST",
+      headers: { "content-type": "text/javascript" },
+      body: VERB,
+    });
+  }
+
   // The secret reference and one gated receiver per scheme, all as alice.
   async function setUp(schemes: Scheme[] = SCHEMES) {
     const json = { "content-type": "application/json" };
@@ -131,21 +159,7 @@ async function boot(
     });
     assert.ok(put.status < 300, await put.clone().text());
     for (const s of schemes) {
-      await ensureAnchor((p, i) => alice(p, i), route(s));
-      const q = new URLSearchParams({
-        verb: route(s),
-        kind: "action",
-        http: "true",
-        exec: "public",
-        produces: "text/plain",
-        verify: s,
-        verify_secret: REF,
-      });
-      const res = await alice(`/act/modules?${q}`, {
-        method: "POST",
-        headers: { "content-type": "text/javascript" },
-        body: VERB,
-      });
+      const res = await receiver(s);
       assert.equal(res.status, 201, await res.clone().text());
     }
   }
@@ -175,7 +189,7 @@ async function boot(
       },
       body: payload,
     });
-  return { call, alice, setUp, deliver, stop };
+  return { call, alice, receiver, setUp, deliver, stop };
 }
 
 const problem = async (res: Response, status: number, code: string) => {
@@ -224,6 +238,39 @@ export function webhookHttpSuite(label: string, mount: Mount, open: OpenStore) {
         assert.equal(d.runs(), 2);
       });
     }
+
+    describe("with the host's own secret lookup and no mount", () => {
+      it("a delivery is verified with the host's value, and a refusal stops a deploy and the next delivery", async (t) => {
+        const d = durable(t);
+        let answer: SecretAnswer = { refuse: "denied" };
+        const asked: string[] = [];
+        const resolve = (q: { name: string; principal: Principal; use: { route: string } }) => {
+          asked.push(`${q.name} ${q.principal.sub} ${q.use.route}`);
+          return answer;
+        };
+        const h = await boot(mount, open, d, {}, { resolve });
+        await problem(await h.receiver("github"), 403, "secret-denied");
+        answer = { refuse: "not-bound" };
+        await problem(await h.receiver("github"), 403, "secret-not-bound");
+
+        answer = { value: KEY };
+        const deployed = await h.receiver("github");
+        assert.equal(deployed.status, 201, await deployed.clone().text());
+        const res = await h.deliver("github", '{"n":1}');
+        assert.equal(res.status, 200, await res.clone().text());
+        assert.equal(await res.text(), 'got:{"n":1}');
+
+        answer = { refuse: "denied" };
+        await problem(await h.deliver("github", '{"n":2}'), 503, "unavailable");
+        assert.equal(d.runs(), 1);
+        assert.deepEqual(d.reasons(), ["secret-denied"]);
+        assert.deepEqual(asked, Array(5).fill(`vault/db alice ${route("github")}`));
+
+        for (const path of ["/secrets", "/secrets/vault/db"]) {
+          await problem(await h.alice(path), 404, "not-found");
+        }
+      });
+    });
 
     describe("a forged delivery is refused and the verb does not run", () => {
       for (const s of SCHEMES) {

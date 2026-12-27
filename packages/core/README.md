@@ -56,7 +56,7 @@ The runner also applies its own [limits](../runner/README.md#limits-and-memory).
 | `identity` enabled                        | `caller-identity`, `identity-subject-kind`, `caller-groups`, plus `identity-real` with real identity disclosure and `object-set-subject` with full object access                    |
 | `accessors` enabled                       | `active-properties`, `set-list-accessors`, `bare-path-accessor-dispatch`                                                                                                            |
 | `httpVerbs`, `webhooks` or `mcp`          | In turn `verb-http-handler` with `verb-relative-location`, `request-api-root` and `verb-http-query`, `webhook-verification` or `mcp-facet`                                          |
-| `secrets`, `idempotency` or `runsAsOwner` | Respectively `secrets-management`, `idempotency-key` or `runs-as-owner`                                                                                                             |
+| `secrets`, `idempotency` or `runsAsOwner` | Respectively `secrets-management` (only with a `backend`), `idempotency-key` or `runs-as-owner`                                                                                     |
 
 See [grant ceiling](#grant-ceiling) for how the runner, stores and host options determine
 which interfaces a verb gets.
@@ -850,8 +850,12 @@ What is counted:
 - A verb's `set`, `setAt`, `setAtIf`, `remove` and `removeAt` are charged the same way, the caller owning what it
   creates. A verb sees a refused one as the code `quota`; one it does not catch reaches the caller as the `429`. Writes a
   verb holds until it returns are checked at the commit, one at a time, so a refusal stops the commit as any other does.
-  One to an object the caller may neither read nor write is checked at the call, counted with the writes the run
-  already holds, in the order they commit.
+  A held write that would create an object is also checked at the call, right after the
+  [ancestor-creation guard](#the-ancestor-creation-guard), counted with the writes the run already holds in the order
+  they commit. Refused there, it is a catchable `quota` and nothing is held. So a create that would pass a cap only
+  until a later delete or a smaller value frees the room is refused at the write; delete first and create after where
+  the commit order allows it. A write to an object the caller may neither read nor write is checked at the call the same
+  way.
   A verb's `delete` and `deleteAt` are never refused for the quota and take the object off its owner's figures. In the
   check at the call, a delete held until the verb returns drops the writes held for its path and, for the caller's own
   stored object, gives back its room at the path's place in the commit order.
@@ -862,8 +866,10 @@ What is counted:
 The caps are soft. The core reads the owner's usage before a write that grows it and writes after, so concurrent writes
 for one owner can each pass the check and the owner can end over a cap by up to the number of those writes in flight.
 Exact caps need a store commit that checks and writes together
-([#264](https://github.com/restact/restact-js/issues/264)). Each growing write reads once, so a commit of several
-paths reads for each one, and the read goes through the request deadline like any store call.
+([#264](https://github.com/restact/restact-js/issues/264)). Each growing write reads once before it is stored, so a
+commit of several paths reads for each one, and the read goes through the request deadline like any store call. The
+checks at the call add reads; several of them may share one, as
+[ADR 0033](../../docs/decisions/0033-owner-quota.md#8-where-the-check-sits-and-the-deadline) describes.
 
 Without authentication every caller is anonymous, and all of them share one owner's caps, so one caller can use them up
 for everyone. Per-caller caps need a principal provider. The caps are not advertised in discovery.
@@ -1077,8 +1083,11 @@ Under `strict` with a configured provider, creating an object is `409` `ancestor
 the path has another owner (an `owner` of `null` counts as another), or when more than 1000 objects lie below. The
 detail is one fixed sentence that names no object or owner. The guard covers the data-plane `PUT` and the creates a
 verb makes through the [object import](#the-object-import): an unbuffered `setAt` to another path gets the refusal as
-that write's error, and a held write gets it at commit, where the frame answers `409`. There is no operator
-exemption. The core's own `/@shared` records are outside it.
+that write's error. A held write that would create an object runs the guard when it is made, where the refusal is that
+write's catchable error and nothing is held, and again at the commit, where the frame answers `409` if another
+principal's object has appeared below since. So an HTTP verb that deletes another owner's object cannot create above it
+in the same call: the delete is not committed yet. It takes two calls. There is no operator exemption. The core's own
+`/@shared` records are outside the guard.
 
 ### Store members
 
@@ -2229,7 +2238,10 @@ The rules are in [ADR 0018](../../docs/decisions/0018-data-properties.md).
 
 ## Secrets mount
 
-`secrets` makes the paths that match its `mounts` write-only holders of a secret value. The value goes to a backend the
+`secrets` takes one of two forms. With `mounts` and a `backend`, this section applies. With `resolve`, the host looks
+secrets up itself and nothing in this section exists; see [Your own secret lookup](#your-own-secret-lookup).
+
+The mounted form makes the paths that match its `mounts` write-only holders of a secret value. The value goes to a backend the
 host supplies; the object store keeps metadata only. The server provides the verb `seal` at each mount path, and
 `seal` is the only request that writes a value.
 
@@ -2256,7 +2268,7 @@ an empty one, so the root path is never a mount path. An ancestor or a descendan
 a `TypeError` for an empty `mounts`, a pattern the grammar refuses (an empty segment, an unterminated or other
 wildcard), two equal patterns, or a `backend` without `put`, `resolve` or `delete`. Without `secrets` nothing here
 exists: `value` is ordinary data on every path and `seal` is an ordinary verb name. Discovery advertises
-`secrets-management` exactly while the option is set.
+`secrets-management` exactly while the option is set in this form.
 
 A `SecretsBackend` has three methods, each taking the request's `AbortSignal` as `opts.signal`:
 
@@ -2551,7 +2563,8 @@ The core then advertises `webhook-verification` and `service.httpVerbs.webhookSc
 a gated verb in discovery and `list_verbs` with `verify: { scheme }`, and serves deliveries. Without the option a gated
 verb answers `501` and is not listed.
 
-The reference's owner seeds the key in two requests: a `PUT` of the routes allowed to verify with it, then
+The keys come from the [secrets mount](#secrets-mount), as above, or from [your own lookup](#your-own-secret-lookup).
+With the mount, the reference's owner seeds the key in two requests: a `PUT` of the routes allowed to verify with it, then
 [`seal`](#the-seal-verb) for the key.
 
 ```sh
@@ -2585,7 +2598,7 @@ Options:
 A failed re-read of a key after a cached key did not match answers `403` `does not match`, as a mismatch; a failed first
 read of a key stays `503`.
 
-`createCore` throws a `TypeError` naming the cause when `webhooks` is not an object, `httpVerbs` or `secrets` is absent,
+`createCore` throws a `TypeError` naming the cause when `webhooks` is not an object, `httpVerbs` or `secrets` (in either form) is absent,
 the ledger is missing or not durable, or a member is out of range.
 
 Deploy parameters, recognized only while `webhooks` is set (otherwise they are `400` unrecognized parameters):
@@ -2605,6 +2618,7 @@ A deployment that sets `verify` is checked in this order, and nothing is written
    this route and the deployer) or `secret-too-short` (the key is under 16 bytes, or a `standard-webhooks` key that does
    not decode). A secrets backend that fails is `503` and nothing deploys, and so does a reference whose stored `$policy`
    does not parse (it is `503` `unavailable`, not `secret-denied`), on a redeploy and a code replacement too.
+   With your own lookup, its answer decides instead, and `secret-not-mount` does not occur.
 
 A replacement that omits `verify` keeps the scheme, the reference and the HTTP declaration (its `produces` list is
 [rebuilt](#http-verbs)), is checked as an HTTP verb (its imports and its `calls`) and checks items 1 and 4 again, so an owner who removes the route from `verifiers` stops the
@@ -2617,6 +2631,59 @@ A delivery field of a `stripe` or `standard-webhooks` scheme with a byte outside
 (`0x20` to `0x7e` and `0x09`) is `malformed-header`, wherever it appears, ignored elements included.
 `meta` shows `httpVerb.verify` as `{ scheme }` and never the reference. The four `secret-*` codes are the server's alone
 while `webhooks` is set, so a verb that returns one gets `422` `invalid-input`.
+
+### Your own secret lookup
+
+A host that already keeps its keys in a vault or a table gives `secrets` a `resolve` function instead of a mount:
+
+```ts
+const core = createCore({
+  // ...
+  httpVerbs: {},
+  secrets: {
+    async resolve({ name, principal, use }, { signal }) {
+      const key = await vault.find(name, { signal }); // your store
+      if (!key || key.owner !== principal.sub) return { refuse: "denied" };
+      if (use.kind !== "webhook" || !key.routes.includes(use.route)) return { refuse: "not-bound" };
+      return { value: key.value };
+    },
+  },
+  webhooks: { ledger: store.ledger },
+});
+```
+
+`resolve` makes both decisions: whether the principal may use the secret, and whether the secret is meant for this use.
+The core checks neither for you, so a function that returns a value for every name lets anyone who may deploy a verb
+verify with any key.
+
+- `name` is what the deployer sent as `verify_secret`, less one leading `/`. It is a path of printable ASCII without
+  `:`, `?`, `#`, `%`, `\`, `{` or `}`, with no empty, `.` or `..` segment and none that starts with `@`. Any other name
+  is `400` `invalid-input` naming `verify_secret`, and the function is not called.
+- `principal` is the deployer, with roles, groups, scopes and claims, when a verb is deployed or replaced. At a delivery
+  it is the verb's owner with the subject alone.
+- `use` is `{ kind: "webhook", route, owner }`: the verb's route as discovery writes it and the verb's owner. A later
+  version can add a kind, so refuse one you do not know.
+- `signal` aborts at the request deadline.
+
+| `resolve`                                                     | A deploy                 | A delivery (always `503`), audited as |
+| ------------------------------------------------------------- | ------------------------ | ------------------------------------- |
+| `{ refuse: "denied" }`, also for a secret that does not exist | `403` `secret-denied`    | `secret-denied`                       |
+| `{ refuse: "not-bound" }`                                     | `403` `secret-not-bound` | `not-bound`                           |
+| `{ value }` under 16 bytes, or one the scheme cannot decode   | `403` `secret-too-short` | `key-too-short`                       |
+| throws, rejects, or answers anything without a string `value` | `503` `unavailable`      | `secret-unavailable`                  |
+
+The deploy that is refused writes nothing. If you do not want to say which reason applied, answer `"denied"`.
+
+The core calls `resolve` for every deploy that sets or keeps `verify` and for every delivery that has well-formed, timely
+signature fields, forged ones included. It keeps neither the value nor the decision, so a permission you withdraw or a
+key you rotate counts from the next delivery. Cache inside the function if your store is slow or bills per read.
+
+What `resolve` throws is dropped and never logged or returned, since its text may quote the key: log failures yourself.
+The value reaches no answer, audit record, log line or stored record, and no verb.
+
+With `resolve`, `secrets-management` is not advertised, no path is a mount, `value` is ordinary data and `seal` is an
+ordinary verb name. `createCore` throws a `TypeError` when `resolve` is not a function or stands beside `backend` or
+`mounts`. The design is in [ADR 0030](../../docs/decisions/0030-secrets-mount.md).
 
 ### Deliveries
 

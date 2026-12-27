@@ -30,6 +30,7 @@ import {
   YAMA_WARNINGS,
   yamaWarning,
 } from "../../process/report.ts";
+import { reachTargetFault } from "../../process/shell.ts";
 import { aborted, failed, type Outcome } from "../../runner.ts";
 import {
   createScheduler,
@@ -42,6 +43,7 @@ import {
   type WasmJob,
 } from "../../scheduler.ts";
 import { isAborted } from "../../signal.ts";
+import { escapeAndCut } from "../../stubs.ts";
 import type { Tree } from "../../tree.ts";
 import type { Envelope } from "../../wasm.ts";
 import type { Pool, PoolWasmVerbs } from "../pool.ts";
@@ -57,7 +59,29 @@ import type { SpawnSpec } from "./spawn.ts";
 import { uidRuntime } from "./uidRun.ts";
 
 const MiB = 1_048_576;
-const X5_TEXT = "restact: extra reach targets need ADR 0042 X5, which is not built";
+const MAX_REACH_TARGETS = 8;
+const REACH_LIST_TEXT =
+  "restact: the pool's extra reach targets must be an array of at most 8 directories";
+
+// The directories no child may search. Each entry is read once into a frozen copy, so what was checked is what the
+// children are given.
+function reachTargets(v: unknown): readonly string[] {
+  if (!Array.isArray(v)) throw new TypeError(REACH_LIST_TEXT);
+  const n = v.length;
+  if (n > MAX_REACH_TARGETS) throw new TypeError(REACH_LIST_TEXT);
+  const out: string[] = [];
+  for (let i = 0; i < n; i++) {
+    if (!Object.hasOwn(v, i)) throw new TypeError(REACH_LIST_TEXT);
+    const t: unknown = v[i];
+    const fault = reachTargetFault(t);
+    if (fault !== undefined) {
+      const shown = typeof t === "string" ? escapeAndCut(t).line : typeof t;
+      throw new TypeError("restact: the pool cannot test the directory " + shown + ": it " + fault);
+    }
+    out.push(t as string);
+  }
+  return Object.freeze(out);
+}
 
 export type ProcessPool = Readonly<{
   containment: ContainmentReport;
@@ -149,10 +173,9 @@ export async function startPool(
   // The options come first: any error rejects before anything else is read or run.
   const o = checkProcessOptions(options);
   // An own property: one on a prototype is not the caller's.
-  const extra = Object.hasOwn(internal, "extraReachTargets")
-    ? internal.extraReachTargets
-    : undefined; // read once
-  if (!Array.isArray(extra) || extra.length > 0) throw new Error(X5_TEXT);
+  const extra = reachTargets(
+    Object.hasOwn(internal, "extraReachTargets") ? internal.extraReachTargets : undefined,
+  );
   // The server's sink, which only the forwarding mode takes.
   const sink =
     mode === "forwarding" && Object.hasOwn(internal, "onEvent") ? internal.onEvent : undefined;
@@ -177,6 +200,8 @@ export async function startPool(
     dep(deps, "setprivLstat", lstatSync),
   );
   const reach = o.reach;
+  // Only the reach test looks at a directory; otherwise neither the proof nor a child is given one.
+  const targeted = reach === "test" && extra.length > 0 ? { extraReachTargets: extra } : {};
   // A failed reading takes no skip, so the child is tested in full and the judgement after its hello reads again.
   const floorSkips = () => {
     const h = readFloor();
@@ -190,9 +215,10 @@ export async function startPool(
     maxQueuedBytes: o.maxQueuedBytes,
     reach,
     launcher,
+    ...targeted,
   });
   const yama = launcher.preset?.k === "bubblewrap" ? yamaWarning(readScope) : undefined;
-  const containment = containmentReport(o, proof, yama);
+  const containment = containmentReport(o, proof, yama, extra.length > 0);
 
   // Events from the helper and the executors go out through the scheduler's emitter, which exists once the factory does.
   let sched: Scheduler | undefined;
@@ -236,6 +262,7 @@ export async function startPool(
         host,
         mode: reach,
         ...(reach === "floor" ? { floorSkips: floorSkips() } : {}),
+        ...targeted,
         dataBytes: o.memoryLimitBytes,
         ...(o.taskLimit === undefined ? {} : { taskLimit: o.taskLimit }),
         ...(uid === undefined

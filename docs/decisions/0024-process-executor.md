@@ -100,8 +100,8 @@ follows (`src/process/options.ts`):
   11).
 - `correlationId` is 1 to 128 printable ASCII characters, else the call is `host-error`, as on `createPool`.
 
-A non-empty internal list of extra reach targets is refused until ADR 0042's X5 builds the test for it. The pool starts
-up to `size` spares as soon as it resolves.
+The executor server passes the pool an internal list of extra reach targets, which no option of `createProcessPool`
+reaches (section 4). The pool starts up to `size` spares as soon as it resolves.
 
 ### 2. The child
 
@@ -261,6 +261,12 @@ this record; adding one may land in the test-owned spec and is folded in at the 
 regular file under `/run/secrets` or `/var/run/secrets`, to a depth of 4, has to fail, and a success refuses, naming the
 path and its fixes (ruling 18). bubblewrap, which binds no `/run`, meets it trivially; it catches an operator's argv or
 a uid-preset pod that exposes the commonest credentials, and is a tripwire, not a boundary, as the docs say.
+
+Amended 2026-12-27 (issue [#319](https://github.com/restact/restact-js/issues/319), ADR 0042 X5): the last attempt,
+`socket`, takes each directory of that list and refuses, `reach-socket`, if the child can search it, asked by `test -x`
+and by a lookup through it, or if the shell cannot ask. The list is empty for a pool that an embedder starts. The
+privilege floor makes no such attempt: it looks at no path. Not shown: another name of the directory, and what a running
+child can reach after its start.
 
 What the shell cannot tell apart it refuses: a limit shell that is neither dash nor bash (`readlink /proc/$$/exe`, the
 last component exactly `dash` or `bash`; code `reach-limit-shell`), a capability that gives no reach, a layer the

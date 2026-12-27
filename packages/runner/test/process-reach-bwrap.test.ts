@@ -22,6 +22,9 @@
 //    in a finally, and the keeper's own 10 s as the last bound. The keeper holds none of the run's pipes (descriptors 1, 2, 4).
 //    host-signal fires, host-environ and pidns-read do not.
 //
+// 6b.L14 to 6b.L17 (X5d.01 to X5d.04, ADR 0042 X5) give the shell a directory it must not be able to search: W1, one
+// sandbox at a time, 1 in 6b.L14 and 6b.L15, 2 one after the other in 6b.L16 and 6b.L17.
+//
 // The W tests run in CI's ci job (RESTACT_BWRAP=1) and, on a development machine, only by the scope line below, after the
 // scope lines of process-bwrap-start.test.ts passed. The scope line of the design note's section 5 for this file, from
 // packages/runner:
@@ -187,13 +190,21 @@ async function underPreset(o: {
   host: HostFacts;
   edit?: (prefix: readonly string[]) => readonly string[];
   command?: (marker: string) => string[];
+  // The process options, the default preset's by default; an operator's launcher comes in this way.
+  options?: Record<string, unknown>;
+  // Directories the reach test must find closed.
+  targets?: readonly string[];
 }): Promise<Outcome> {
   needBwrap();
   const { launcherFor } = await loadLaunchers();
-  const checked = checkProcessOptions({});
+  const checked = checkProcessOptions(o.options ?? {});
   assert.equal(checked.reach, "test");
   const launcher = launcherFor(checked, o.host, await layoutOf());
-  assert.ok(launcher.preset, "launcherFor gives the default options a preset launcher");
+  assert.equal(
+    launcher.preset?.k,
+    o.options === undefined ? "bubblewrap" : "operator",
+    "launcherFor gives the options their launcher",
+  );
   const original = launcher.prefix;
   const edited = o.edit ? o.edit(original) : original;
   if (o.edit) assert.notDeepEqual(edited, original, "the edit changed the preset's argv");
@@ -206,6 +217,7 @@ async function underPreset(o: {
     node: launcher.node,
     root: launcher.root,
     packageFiles: o.host.packageFiles.map((f) => insidePath(f, o.host.root, INSIDE.root)),
+    ...(o.targets === undefined ? {} : { extraReachTargets: o.targets }),
   };
   const marker = marked();
   const command = o.command ? o.command(marker) : ["/bin/sh", REPORTER_INSIDE, marker];
@@ -520,6 +532,144 @@ test(
     assert.ok(rows.includes("reporter cwd=/"), "the reporter ran from /: " + o.why);
   },
 );
+
+// ---- 6b.L14 to 6b.L17: a directory the child must not be able to search (ADR 0042 X5) ------------------------------------
+
+// A directory of mode 0700 that the test owns, under scratch: outside the package and /usr.
+function closedDir(...parts: string[]): string {
+  const dir = join(scratch, ...parts);
+  mkdirSync(dir, { recursive: true });
+  chmodSync(dir, 0o700);
+  return dir;
+}
+
+// Refused for that directory and nothing else, by a shell that could search it.
+function assertSocketOnly(o: Outcome, dir: string): void {
+  assertRefused(o);
+  assert.deepEqual(o.pairs, [["socket", dir]], "exactly that refusal: " + o.why);
+  assert.deepEqual(
+    o.lines,
+    ["restact-limit/1 refuse socket found=searchable path=" + dir, "restact-limit/1 end 1"],
+    o.why,
+  );
+}
+
+function assertReporterRan(o: Outcome): void {
+  assertStarted(o);
+  assert.ok(o.ran.stderr.split("\n").includes("reporter cwd=/"), "the reporter ran: " + o.why);
+}
+
+test(
+  "6b.L14 (X5d.01) W1: the preset's own argv and a target of mode 0700 outside the package and /usr: no refusal, the reporter runs",
+  W1,
+  async () => {
+    // 1 sandbox, at most 4 processes, the repository's package (read-only bind).
+    const dir = closedDir("l14");
+    const o = await underPreset({ host: await hostFacts(), targets: [dir] });
+    assert.ok(o.argv.includes(dir), "the shell was given the target");
+    assertReporterRan(o);
+  },
+);
+
+test(
+  "6b.L15 (X5d.02) W1: the same target bound read-only at its own path: the shell refuses socket with found=searchable and nothing else",
+  W1,
+  async () => {
+    // 1 sandbox, at most 4 processes, the repository's package (read-only bind).
+    const dir = closedDir("l15");
+    const o = await underPreset({
+      host: await hostFacts(),
+      targets: [dir],
+      edit: (p) => swap(p, ["--proc", "/proc"], ["--ro-bind", dir, dir, "--proc", "/proc"]),
+    });
+    assertSocketOnly(o, dir);
+  },
+);
+
+// A directory whose name the sandbox has is refused although the host's is not what the child sees: a false refusal on
+// the safe side.
+test("6b.L16 (X5d.03) W1: the preset's own argv with target /usr, then /opt/restact: each is refused", {
+  skip: WSKIP,
+  timeout: 20_000,
+}, async () => {
+  // 2 sandboxes, one after the other, at most 4 processes each, the repository's package (read-only bind).
+  const host = await hostFacts();
+  for (const dir of ["/usr", "/opt/restact"]) {
+    assertSocketOnly(await underPreset({ host, targets: [dir] }), dir);
+  }
+});
+
+// An operator's command, written out rather than built by bwrapArgv, for a merged-usr host.
+function handWritten(host: HostFacts, extra: readonly string[]): string[] {
+  return [
+    "/usr/bin/bwrap",
+    "--unshare-user",
+    "--disable-userns",
+    "--unshare-all",
+    "--unshare-cgroup",
+    "--die-with-parent",
+    "--new-session",
+    "--cap-drop",
+    "ALL",
+    "--json-status-fd",
+    "4",
+    "--ro-bind",
+    "/usr",
+    "/usr",
+    "--symlink",
+    "usr/bin",
+    "/bin",
+    "--symlink",
+    "usr/lib",
+    "/lib",
+    "--symlink",
+    "usr/lib64",
+    "/lib64",
+    "--ro-bind",
+    host.node,
+    INSIDE.node,
+    "--ro-bind",
+    host.root,
+    INSIDE.root,
+    ...extra,
+    "--proc",
+    "/proc",
+    "--dev",
+    "/dev",
+    "--remount-ro",
+    "/dev",
+    "--remount-ro",
+    "/",
+    "--chdir",
+    "/",
+    "--",
+  ];
+}
+
+test("6b.L17 (X5d.04) W1: an operator's bubblewrap command: the reporter runs without a mount of the directory and the shell refuses socket with its parent bound", {
+  skip: WSKIP,
+  timeout: 20_000,
+}, async () => {
+  // 2 sandboxes, one after the other, at most 4 processes each, the repository's package (read-only bind).
+  const host = await hostFacts();
+  const dir = closedDir("l17", "parent", "socket");
+  const parent = dirname(dir);
+  const run = async (extra: readonly string[]): Promise<Outcome> => {
+    const argv = handWritten(host, extra);
+    const o = await underPreset({
+      host,
+      targets: [dir],
+      options: {
+        trustedLauncher: true,
+        launcher: { argv, node: INSIDE.node, root: INSIDE.root },
+      },
+    });
+    assert.deepEqual([...o.original], argv, "the launcher's prefix is the written command");
+    return o;
+  };
+  assertReporterRan(await run([]));
+  assertSocketOnly(await run(["--ro-bind", parent, parent]), dir);
+});
 
 // ---- 6b.L10: U1, a shell that keeps the host's pid namespace ------------------------------------------------------------------
 

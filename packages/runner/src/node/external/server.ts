@@ -18,6 +18,7 @@ import { type Listener, listenAt } from "./listen.ts";
 import { checkOpenFiles } from "./open-files.ts";
 import { checkServerOptions, connectionLimits, type Listen } from "./options.ts";
 import { refuseServer, type ServerRefusal } from "./refusals.ts";
+import { checkSandbox, readSandboxSources, type SandboxSource } from "./sandbox.ts";
 import { checkSocketWalk, gatherSocketWalk, type LstatRecord, type WalkFs } from "./socket-path.ts";
 import { expectedHost } from "./upgrade.ts";
 import { loadWs, type WsLoad, type WsServerClass } from "./ws.ts";
@@ -38,6 +39,8 @@ export type ServerDeps = {
   ownDigest(): Promise<{ recorded: string; computed: string }>;
   // The text of /proc/self/limits; it may throw.
   limits(): string;
+  // What bubblewrap binds into a child, read for the Unix form only.
+  sandboxSources(): readonly SandboxSource[];
   startPool: StartForwardingPool;
   listen(at: Listen, acceptCap: number, onUpgrade: OnUpgrade): Promise<Listener>;
 };
@@ -112,7 +115,12 @@ export async function startServerWith(options: unknown, deps: ServerDeps): Promi
     existing = v.existing;
     walkReal = walk.real;
     socketAt = walk.at.path;
-    dirGid = (walk.passed.findLast((r) => r.path === walk.real) ?? walk.dir).gid;
+    const reached = walk.passed.findLast((r) => r.path === walk.real);
+    dirGid = (reached ?? walk.dir).gid;
+    // A walk that stopped short has no directory to compare.
+    if (reached?.kind === "dir") {
+      refusals.push(...checkSandbox(walk.real, deps.sandboxSources()));
+    }
   }
   if (!ws.ok) refusals.push(ws.refusal);
   if (refusals.length > 0) throw refuseServer(refusals);
@@ -275,6 +283,7 @@ export const defaultServerDeps: ServerDeps = {
     computed: await integrityDigestOf(gen),
   }),
   limits: () => readFileSync("/proc/self/limits", "utf8"),
+  sandboxSources: readSandboxSources,
   startPool: startForwardingPool,
   listen: listenAt,
 };

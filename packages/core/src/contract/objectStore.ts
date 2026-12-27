@@ -29,13 +29,13 @@ export function objectStoreContract(
       assert.ok(["eventual", "conditional"].includes(s.consistency));
     });
 
-    // The core caps a path at 1024 bytes without its leading slash. Its own shared-state key adds `/@shared/`
-    // (ADR 0018 section 8), so the longest key it sends at its default cap is 1033.
-    t.it("keeps the longest key the core sends at its default cap (1033 bytes)", async () => {
+    // The core caps a path at 1024 bytes without its leading slash. A secret's record adds `/@secrets/`
+    // (ADR 0030 section 2), so the longest key it sends at its default cap is 1034.
+    t.it("keeps the longest key the core sends at its default cap (1034 bytes)", async () => {
       const s = await make();
       assert.ok(s.putObject, "a writable store has putObject");
-      const key = `/@shared/${"k".repeat(1024)}`;
-      assert.equal(new TextEncoder().encode(key).length, 1033);
+      const key = `/@secrets/${"k".repeat(1024)}`;
+      assert.equal(new TextEncoder().encode(key).length, 1034);
       assert.equal(typeof (await s.putObject(key, body(null, 7), null)), "string");
       assert.deepEqual((await s.getObject(key))?.members, { n: 7 });
     });
@@ -55,6 +55,23 @@ export function objectStoreContract(
       if (s.getAccess) assert.equal((await s.getAccess(key))?.version, v);
       assert.equal(await s.getObject("/a/{id}"), undefined, "no object appears at /a/{id}");
       if (s.children) assert.deepEqual(await walk(s, "/a"), ["/a/x"]);
+    });
+
+    // A secret is counted for its owner and listed under its own prefix alone (ADR 0030 section 2).
+    t.it("keeps an owned /@secrets/a/b record out of /a, and scans it by its prefix", async () => {
+      const s = await make();
+      assert.ok(s.putObject, "a writable store has putObject");
+      await s.putObject("/a/x", body("alice"), null);
+      await s.putObject("/@secrets/a/b", body("alice"), null);
+      if (s.children) assert.deepEqual(await walk(s, "/a"), ["/a/x"]);
+      if (s.foreignBelow) assert.equal(await s.foreignBelow("/a", "alice", 10), "none");
+      if (s.usage) assert.equal((await s.usage("alice")).objects, 2);
+      if (s.scan) {
+        const at = async (prefix: string) =>
+          (await s.scan?.(prefix, undefined, 10))?.items.map((x) => x.path);
+        assert.deepEqual(await at("/@secrets/"), ["/@secrets/a/b"]);
+        assert.deepEqual(await at("/a/"), ["/a/x"]);
+      }
     });
 
     t.it("returns undefined for an absent object", async () => {

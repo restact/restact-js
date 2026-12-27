@@ -57,6 +57,9 @@ const NOT_RUN = Object.freeze([
   "The reach test did not run: what an escaped verb can reach was not tested on this host.",
 ]);
 
+const SOCKET_NOT_TESTED =
+  "The executor server's socket directory was not tested: an escaped verb may connect to the server and submit jobs as a client.";
+
 export type YamaWarning = "yama-scope-0" | "yama-absent" | "yama-unreadable";
 
 const SURVIVOR = Object.freeze({
@@ -113,6 +116,7 @@ export function containmentReport(
   o: CheckedProcessOptions,
   proof: ContainmentProof,
   yama?: YamaWarning,
+  extraReachTargets?: boolean, // whether the pool was given any
 ): ContainmentReport {
   const preset = proof.preset;
   // An operator's launcher has no preset of its own in the proof: the options say it.
@@ -126,6 +130,7 @@ export function containmentReport(
   const added = [
     ...(name !== "none" && proof.reach !== "tested" ? NOT_RUN : []),
     ...(yama === undefined ? [] : [YAMA_WARNINGS[yama].line]),
+    ...(extraReachTargets === true && proof.reach !== "tested" ? [SOCKET_NOT_TESTED] : []),
   ];
   return Object.freeze({
     preset: name,

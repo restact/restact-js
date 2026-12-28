@@ -70,6 +70,21 @@ test("scheduler: a killed slot takes no job and counts toward the maximum until 
   await finish(t, clock);
 });
 
+test("scheduler: a deadline that passes while the executor is still starting ends the job then", async () => {
+  const clock = new FakeClock();
+  const f = fakeFactory({ autoReady: false });
+  const t = await makeSched({ size: 1, maxWorkers: 1, factory: f, clock });
+  const a = t.submit({ deadlineMs: 2000 });
+  await flush();
+  assert.equal(f.execs.length, 1, "the job did not start an executor");
+  await clock.advance(1999);
+  assert.equal(code(a.value), "pending");
+  await clock.advance(1);
+  assert.equal(code(a.value), "timeout");
+  assert.equal(f.execs[0]?.endCalls, 1, "the starting executor was not ended");
+  await finish(t, clock);
+});
+
 test("scheduler: an end not observed 1 s after the kill is a lost slot, and a later end frees it", async () => {
   const clock = new FakeClock();
   const f = fakeFactory({ endMode: "manual" });

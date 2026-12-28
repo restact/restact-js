@@ -1,14 +1,17 @@
 // Task 9 (7i): the contract suite's fault hook (ADR 0023 section 2, promises 1 and 3 to 5). The module is reached by a
 // dynamic import and a cast, so a missing one fails each test with a clear message and does not break typecheck. The
-// hook is internal until slice 9: src/contract/faults.ts exists, and the ./contract entry does not reach it.
+// hook is public through the ./contract entry (9b). Only an operator's own MakeFaulty makes a fault.
 //
 // createPool's fault seams are __exitInImport, __failStarts (a count), __lateEnd (milliseconds), __breach and
 // __crashSecondJob (the worker exits when it takes the pool's second job), beside __crashFirstWorker. Each can only
 // make the pool fail.
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
+import { promisify } from "node:util";
 import type {
   CheckResult,
   ContractCall,
@@ -233,22 +236,92 @@ function closure(entry: string): string[] {
   return [...seen].sort();
 }
 
-test("7i.05 the ./contract entry does not reach faults.ts and exports no fault API", async () => {
-  // Without the file the closure check would pass for nothing.
-  assert.ok(existsSync(FAULTS_PATH), "src/contract/faults.ts must exist");
+test("9b.03 the ./contract entry's closure holds faults.ts and nothing from node:", () => {
   const entry = join(PKG, "src", "contract", "index.ts");
+  const files = closure(entry);
   assert.ok(
-    closure(entry).includes(join(PKG, "src", "contract", "checks.ts")),
+    files.includes(join(PKG, "src", "contract", "checks.ts")),
     "the closure reader follows index.ts to checks.ts",
   );
-  assert.ok(!closure(entry).includes(FAULTS_PATH), "index.ts must not reach faults.ts");
-  const ns = (await import("../src/contract/index.ts")) as Record<string, unknown>;
-  assert.equal("runFaultChecks" in ns, false);
-  assert.equal("faultChecks" in ns, false);
+  assert.ok(files.includes(FAULTS_PATH), "index.ts must reach faults.ts");
+  // The suite must go on loading on workerd.
+  for (const f of files) {
+    assert.doesNotMatch(readFileSync(f, "utf8"), /\b(?:from|import)\s*\(?\s*["']node:/, f);
+  }
   const pkg = JSON.parse(readFileSync(join(PKG, "package.json"), "utf8")) as {
     exports: Record<string, unknown>;
   };
-  assert.ok(!JSON.stringify(pkg.exports).includes("faults"), "no package entry names faults");
+  assert.ok(!JSON.stringify(pkg.exports).includes("faults"), "no second entry names faults");
+});
+
+// Type-checks one module as a user of the package would, against the source of the public entries.
+async function typeErrors(source: string): Promise<string> {
+  const dir = mkdtempSync(join(tmpdir(), "contract-types-"));
+  const root = resolve(PKG, "..", "..");
+  try {
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ type: "module" }));
+    writeFileSync(join(dir, "probe.ts"), source);
+    writeFileSync(
+      join(dir, "tsconfig.json"),
+      JSON.stringify({
+        extends: join(root, "tsconfig.base.json"),
+        compilerOptions: {
+          noEmit: true,
+          typeRoots: [join(root, "node_modules", "@types")],
+          paths: {
+            "@restact/runner/contract": [join(PKG, "src", "contract", "index.ts")],
+            "@restact/runner/node": [join(PKG, "src", "node", "index.ts")],
+          },
+        },
+        include: ["probe.ts"],
+      }),
+    );
+    const tsc = join(root, "node_modules", "typescript", "bin", "tsc");
+    await promisify(execFile)(process.execPath, [tsc, "-p", dir], { timeout: 60_000 });
+    return "";
+  } catch (e) {
+    const { stdout, message } = e as { stdout?: string; message: string };
+    return stdout || message;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// So that a broken harness does not read as a missing export or a wrong example.
+const CONTROL = `import { runContract } from "@restact/runner/contract";
+import { createPool } from "@restact/runner/node";
+await runContract(() => createPool({}));
+`;
+
+test("9b.01 the ./contract entry exports the types ContractFault, MakeFaulty and FaultCheck", {
+  timeout: 150_000,
+}, async () => {
+  ensureGen();
+  assert.equal(await typeErrors(CONTROL), "", "the harness compiles what the entry has today");
+  const errors = await typeErrors(
+    `import type { ContractFault, FaultCheck, MakeFaulty } from "@restact/runner/contract";
+export type Public = [ContractFault, FaultCheck, MakeFaulty];
+`,
+  );
+  assert.equal(errors, "");
+});
+
+test("9b.04 the README's fault example compiles and declines a fault with notApplicable", {
+  timeout: 150_000,
+}, async () => {
+  ensureGen();
+  const readme = readFileSync(join(PKG, "README.md"), "utf8");
+  const section = readme.split(/^## /m).find((s) => s.startsWith("Driver contract suite\n"));
+  assert.ok(section, "the README has the section");
+  const examples = [...section.matchAll(/^```ts\n([\s\S]*?)^```$/gm)]
+    .map((m) => m[1] as string)
+    .filter((code) => code.includes("runFaultChecks"));
+  assert.equal(examples.length, 1, "one ts example of the section calls runFaultChecks");
+  const code = examples[0] as string;
+  assert.match(code, /from "@restact\/runner\/contract"/);
+  assert.match(code, /throw notApplicable\(/, "a fault the driver cannot make is declined");
+  assert.equal(await typeErrors(CONTROL), "", "the harness compiles what the entry has today");
+  assert.equal(await typeErrors(code), "");
 });
 
 const RULES: Record<string, string> = {

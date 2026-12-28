@@ -2086,6 +2086,9 @@ test("7e.L02 (B2) a looping verb with a 2 s deadline times out within 3 s, and t
 }, async () => {
   const r = await realScheduler();
   try {
+    // The deadline counts from the submit, so a child that is slow to start could be ended before it runs the loop.
+    r.sched.warm();
+    await r.execs[0]?.ready;
     const t0 = Date.now();
     const out = (await r.sched.submit({
       kind: "run",

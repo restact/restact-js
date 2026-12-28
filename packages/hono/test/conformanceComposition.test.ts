@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { COMPOSITION_ONLY } from "./conformance/expected.ts";
-import { parseOutput } from "./conformance/harness.ts";
+import { parseOutput, warmChain } from "./conformance/harness.ts";
 
 const here = new URL(".", import.meta.url).pathname;
 const read = (f: string) => readFileSync(`${here}conformance/${f}`, "utf8");
@@ -44,6 +44,52 @@ const table = (file: string, only: readonly string[], edit = (l: string) => l) =
   const n = (o: string) => lines.filter((l) => l.startsWith(`  ${o} `)).length;
   return `${lines.join("\n")}\n\n${n("PASS")} passed, ${n("FAIL")} failed, ${n("WARN")} warned, ${n("SKIP")} skipped\n`;
 };
+
+describe("warmChain", () => {
+  // A pool whose workers take `startMs` each, one after the other, under a 2 s wall that ends them all.
+  const pool = (startMs: number) => {
+    const depths: number[] = [];
+    let up = 0;
+    const call = async (depth: number) => {
+      depths.push(depth);
+      const ok = Math.max(0, depth - up) * startMs <= 2000;
+      up = ok ? Math.max(up, depth) : 0;
+      return ok;
+    };
+    return { call, depths };
+  };
+
+  test("a pool that starts fast answers the whole chain at once", async () => {
+    const p = pool(140);
+    assert.equal(await warmChain(p.call, 8, 10), true);
+    assert.deepEqual(p.depths, [8]);
+  });
+
+  test("a pool too slow to start eight workers inside one wall is warmed level by level", async () => {
+    for (const startMs of [300, 600, 1000]) {
+      const p = pool(startMs);
+      assert.equal(await warmChain(p.call, 8, 10), true, `${startMs} ms a start`);
+      assert.deepEqual(p.depths, [8, 2, 3, 4, 5, 6, 7, 8]);
+    }
+  });
+
+  test("a pool that never answers is given up after the last try", async () => {
+    const p = pool(5000);
+    assert.equal(await warmChain(p.call, 8, 10), false);
+    assert.equal(p.depths.length, 10);
+  });
+
+  test("a failure on the way starts the growth again", async () => {
+    const answers = [false, true, false, true, true, true];
+    const depths: number[] = [];
+    const call = async (depth: number) => {
+      depths.push(depth);
+      return answers.shift() ?? false;
+    };
+    assert.equal(await warmChain(call, 4, 6), true);
+    assert.deepEqual(depths, [4, 2, 3, 2, 3, 4]);
+  });
+});
 
 describe("main.ts --composition", () => {
   const temps: string[] = [];
@@ -108,7 +154,11 @@ describe("main.ts --composition", () => {
       COMPOSITION_ONLY.httpVerbs.join(","),
       COMPOSITION_ONLY.accessors.join(","),
     ]);
-    assert.match(r.stdout, /warm-up \d+: 200 in/, "the depth-8 chain was not warmed to 200");
+    assert.match(
+      r.stdout,
+      /warm-up \d+: 200 in \d+ ms at depth 8/,
+      "the depth-8 chain was not warmed to 200",
+    );
   });
 
   test("the selected cells are the ones the Node run passes, so the leg checks composition and not setup", () => {

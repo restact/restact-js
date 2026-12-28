@@ -376,6 +376,39 @@ describe("X4b6 the executor server on a real pool (B2)", { skip: LINUX }, () => 
     assert.ok(text(value(await running)).includes("kept"));
   });
 
+  test(
+    "X6c.07 a verb that reads 65,537 roles ends host-error and the next call is ok",
+    LIMIT,
+    async () => {
+      const d = await driver();
+      await warm();
+      const n = jobs.length;
+      const seen = events.length;
+      let asked = 0;
+      const o = await d.invoke(verb("return String(caller.roles().length)"), bytes(""), {
+        deadlineMs: 20_000,
+        imports: {
+          identity: {
+            roles: () => {
+              asked++;
+              return new Array<string>(65_537).fill("r");
+            },
+          },
+        },
+      });
+      assert.equal(asked, 1, "the import ran");
+      assert.equal(codeOf(o), "host-error");
+      await gone(await sentTo(n));
+      const next = await d.invoke(verb("return input"), bytes("x"), { deadlineMs: 20_000 });
+      assert.deepEqual(value(next), bytes("x"));
+      // The server must see a front that left, not one that broke the protocol.
+      assert.deepEqual(
+        events.slice(seen).filter((e) => e.kind === "protocol-breach"),
+        [],
+      );
+    },
+  );
+
   // Last: it closes the shared server.
   test("X4b6.06 close lets a running loop reach its limit and leaves no child", LIMIT, async () => {
     const d = await driver();

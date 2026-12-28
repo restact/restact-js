@@ -34,6 +34,7 @@ import {
   resolveInputs,
   type Server,
   startServer,
+  warmChain,
 } from "./harness.ts";
 
 // The binary gets five minutes per pass: a hung check must fail the run, not the CI job's own timeout.
@@ -131,30 +132,37 @@ const runtimeProblem = (): string | undefined => {
 // The pool starts a slot on first use, and OPT/COMP-05 (depth 8) needs eight slots within the verb's 2 s wall. Measured
 // on one 2026-12-15 run (Deno 2.9.7, Bun 1.4.4): the cold chain answers in about 0.8 s on child processes, so the cell
 // passes unwarmed with 1.2 s to spare, but a hosted runner starts processes slower and cold starts under load are #619.
-// The leg therefore calls the depth-8 chain until it answers, so every slot exists when the binary starts; the wall and
-// the pool's size stay as in the Node run. Each attempt's time is printed, and a cold first attempt that is not 200
-// raises a ::warning:: so a slow or broken cold path shows on the run without failing it.
+// The leg therefore warms the chain until depth 8 answers, so every slot exists when the binary starts; the wall and the
+// pool's size stay as in the Node run. Each call's time is printed, and a cold first call that is not 200 raises a
+// ::warning:: so a slow or broken cold path shows on the run without failing it.
 const warmPool = async (baseUrl: string, token: string): Promise<string | undefined> => {
-  const chain = `${Array.from({ length: 7 }, (_, i) => `call conf:c${i + 1}`).join(" ")} echo x`;
-  for (let attempt = 1; attempt <= 10; attempt++) {
-    const t = Date.now();
-    const res = await fetch(`${baseUrl}/act/conf:c0`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "text/plain" },
-      body: chain,
-    });
-    const text = await res.text();
-    console.log(
-      `conformance: warm-up ${attempt}: ${res.status} in ${Date.now() - t} ms ${res.status === 200 ? "" : text.slice(0, 300)}`,
-    );
-    if (res.status === 200) return undefined;
-    if (attempt === 1)
+  let calls = 0;
+  let last = "";
+  const warm = await warmChain(
+    async (depth) => {
+      const t = Date.now();
+      const res = await fetch(`${baseUrl}/act/conf:c0`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "text/plain" },
+        body: `${Array.from({ length: depth - 1 }, (_, i) => `call conf:c${i + 1}`).join(" ")} echo x`,
+      });
+      const text = await res.text();
+      calls++;
+      const ok = res.status === 200;
+      last = `${res.status} ${text.slice(0, 200)}`;
       console.log(
-        `::warning::conformance: the first depth-8 call was ${res.status}, not 200; the pool's cold path is slow or broken`,
+        `conformance: warm-up ${calls}: ${res.status} in ${Date.now() - t} ms at depth ${depth} ${ok ? "" : text.slice(0, 300)}`,
       );
-    if (attempt === 10)
-      return `the depth-8 chain never answered 200: ${res.status} ${text.slice(0, 200)}`;
-  }
+      if (!ok && calls === 1)
+        console.log(
+          `::warning::conformance: the first depth-8 call was ${res.status}, not 200; the pool's cold path is slow or broken`,
+        );
+      return ok;
+    },
+    8,
+    10,
+  );
+  return warm ? undefined : `the depth-8 chain never answered 200: ${last}`;
 };
 
 // Returns the pass's problems, each already printed.

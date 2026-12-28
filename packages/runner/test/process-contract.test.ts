@@ -172,6 +172,35 @@ test("7j.04 the gate holds a call on a child that has not been given its job, an
   }
 });
 
+// The item limit belongs to the external front: the pool without one serves a longer list.
+test("X6c.08 on the pool with no front a verb reads 65,537 roles", {
+  skip: LINUX,
+  timeout: 60_000,
+}, async () => {
+  const rec = newRec();
+  const p = await startWith({ ...NONE, size: 1, maxProcesses: 1 }, cannedDeps(rec));
+  try {
+    let asked = 0;
+    const o = await p.invoke(verb("return String(caller.roles().length)"), bytes(""), {
+      deadlineMs: 20_000,
+      imports: {
+        identity: {
+          roles: () => {
+            asked++;
+            return new Array<string>(65_537).fill("r");
+          },
+        },
+      },
+    });
+    assert.equal(asked, 1, "the import ran");
+    assert.ok(o.ok, JSON.stringify(o));
+    assert.equal(new TextDecoder().decode((o as { value: Uint8Array }).value), "65537");
+  } finally {
+    await p.close();
+    await reapAll(rec.spawned);
+  }
+});
+
 test("7j.L01 the suite on the bubblewrap pool: every check passes", {
   skip: BWRAP_LIVE,
   // A run takes an estimated 330 to 360 s on an 8-core machine. The bound stops a hang: under the local run line's timeout -k 10 900

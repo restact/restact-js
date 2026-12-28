@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { WIT_ARG_TYPES } from "../src/dispatch.ts";
+import { createHostChannel } from "../src/process/channel.ts";
 import {
   build,
   decodeFromChild,
@@ -28,14 +29,17 @@ import { createFrameReader } from "../src/process/reader.ts";
 import { WIT_RESULT_TYPES, WIT_TYPES } from "../src/wit.ts";
 import { polluted } from "./pollute.ts";
 import {
+  DIGEST,
   f64h,
   frameBytes,
   genValue,
+  helloFrame,
   hex,
   hostResultHex,
   listh,
   norm,
   opth,
+  PIN,
   plain,
   prng,
   raw,
@@ -586,6 +590,163 @@ test("5.36 results round-trip for each reply kind and each function's result typ
     const d = decode(encodeResult(id, reply, "object", "get").bytes, "object", "get");
     assert.deepEqual(plain(d), { k: "result", reply }, reply.k);
   }
+});
+
+// ADR 0042 X6c: the server reads at most 65,536 list items, so the front has to count what it writes.
+const RESULT_ID = 9;
+const HOST_RESULT = toHex(hex(hostResultHex(RESULT_ID)));
+const PV = { tag: "text", val: "" } as const;
+const pageObject = (properties: number) => ({
+  path: "p",
+  properties: Array.from({ length: properties }, () => ["k", PV]),
+  orderValue: PV,
+});
+const threeStrings = ["a", "b", "c"];
+
+test("X6c.01 encodeResult takes a value of exactly maxItems list items in all, and one more is the host frame", () => {
+  // [iface, fn, value, its list items counted by hand, nested lists included]
+  const cases: [string, string, unknown, number][] = [
+    ["identity", "roles", threeStrings, 3],
+    ["request", "queryAll", threeStrings, 3],
+    // two rows, then 2 and 3 properties
+    ["object", "query", { objects: [pageObject(2), pageObject(3)] }, 7],
+    ["object", "shape", { properties: ["a", "b"], children: ["c"], verbs: threeStrings }, 6],
+  ];
+  for (const [iface, fn, v, n] of cases) {
+    const name = iface + "." + fn;
+    const reply = { k: "ok", v } as const;
+    const free = encodeResult(RESULT_ID, reply, iface, fn);
+    assert.equal(free.fellBack, null, name);
+    const fits = encodeResult(RESULT_ID, reply, iface, fn, { maxItems: n });
+    assert.equal(fits.fellBack, null, name + " at " + n);
+    assert.equal(toHex(fits.bytes), toHex(free.bytes), name + " at " + n);
+    const over = encodeResult(RESULT_ID, reply, iface, fn, { maxItems: n - 1 });
+    assert.equal(over.fellBack, "over-cap", name + " with one item more than the limit");
+    assert.equal(toHex(over.bytes), HOST_RESULT, name);
+  }
+});
+
+// No import answers with these two types, so they are built directly.
+test("X6c.01 build counts the lists of a query object and of a message list against maxItems", () => {
+  const cases: [string, unknown, number][] = [
+    ["QueryObject", pageObject(4), 4],
+    [
+      "CompletionRequest",
+      { connector: "c", messages: threeStrings.map((content) => ({ role: "user", content })) },
+      3,
+    ],
+  ];
+  for (const [type, v, n] of cases) {
+    const parts: Parameters<typeof build>[2] = [
+      [WIT_TYPES[type] as Parameters<typeof build>[2][number][0], v],
+    ];
+    assert.equal(build(0x82, RESULT_ID, parts, { maxItems: n }).ok, true, type + " at " + n);
+    assert.deepEqual(
+      build(0x82, RESULT_ID, parts, { maxItems: n - 1 }),
+      { ok: false, why: "over-cap" },
+      type + " with one item more than the limit",
+    );
+  }
+});
+
+test("X6c.02 with no limit given, 65,537 strings are encoded as before and the host channel sends them", () => {
+  const v = new Array<string>(MAX_LIST_ITEMS + 1).fill("r");
+  const want = frameBytes(0x82, 1, "00" + u32h(v.length) + strh("r").repeat(v.length));
+  const same = (got: { bytes: Uint8Array; fellBack: unknown }, name: string) => {
+    assert.equal(got.fellBack, null, name);
+    assert.equal(Buffer.compare(got.bytes, want), 0, name + ": the bytes differ");
+  };
+  same(encodeResult(1, { k: "ok", v }, "identity", "roles"), "encodeResult");
+  const ch = createHostChannel({ pin: PIN, integrity: DIGEST });
+  ch.push(helloFrame());
+  assert.equal(ch.next().k, "ready");
+  ch.push(okBytes(encodeCall(1, "identity", "roles", [])));
+  assert.equal(ch.next().k, "message");
+  same(ch.reply(1, { k: "ok", v }), "the host channel");
+});
+
+test("X6c.03 a list that changes between reads never yields a frame with more than maxItems items", () => {
+  // Each pair is what the first read of the list answers and what every later read does.
+  const pairs: [string, string[], string[]][] = [
+    ["longer, same byte length", ["aaaa"], ["", ""]],
+    ["longer", ["a"], ["a", "b"]],
+    ["shorter", ["a", "b", "c"], ["a"]],
+  ];
+  for (const [name, first, later] of pairs) {
+    const maxItems = first.length === 3 ? 2 : 1;
+    let reads = 0;
+    const v = {
+      get properties() {
+        return reads++ === 0 ? first : later;
+      },
+      children: [],
+      verbs: [],
+    };
+    const e = encodeResult(RESULT_ID, { k: "ok", v }, "object", "shape", { maxItems });
+    assert.ok(reads > 0, name + ": the list was not read");
+    assert.notEqual(e.fellBack, null, name + ": not a fallback");
+    assert.equal(toHex(e.bytes), HOST_RESULT, name);
+  }
+});
+
+test("X6c.03 a list whose length answers differently from one read to the next never yields a frame the reader refuses", () => {
+  // The lengths one read after another, repeated. The list holds two strings.
+  const answers = [
+    [2, 1],
+    [1, 2],
+    [2, 2, 1],
+    [2, 1, 1],
+    [1, 2, 2],
+    [1, 1, 2],
+  ];
+  for (const lengths of answers)
+    for (const maxItems of [1, 2]) {
+      const name = "lengths " + lengths.join() + " with maxItems " + maxItems;
+      let reads = 0;
+      const v = new Proxy(["a", "b"], {
+        get: (t, k) => (k === "length" ? lengths[reads++ % lengths.length] : Reflect.get(t, k, t)),
+      });
+      const e = encodeResult(RESULT_ID, { k: "ok", v }, "identity", "roles", { maxItems });
+      assert.ok(reads > 0, name + ": the length was not read");
+      if (e.fellBack !== null) continue;
+      const want = { k: "result", id: RESULT_ID, iface: "identity", fn: "roles" } as const;
+      assert.equal(decodeFromHost(unframe(e.bytes), want, { maxItems }).k, "result", name);
+    }
+});
+
+test("X6c.04 encodeResult falls back exactly when the reader with the same limit refuses the frame (seed 0x5EED0604)", () => {
+  const r = prng(0x5eed0604);
+  const types = WIT_TYPES as { [t: string]: Parameters<typeof genValue>[0] };
+  const fns: [string, string][] = [
+    ["identity", "roles"],
+    ["request", "queryAll"],
+    ["object", "query"],
+    ["object", "shape"],
+  ];
+  const seen = { fit: 0, over: 0 };
+  for (let i = 0; i < 500; i++) {
+    const [iface, fn] = r.pick(fns) as [string, string];
+    const text = (WIT_RESULT_TYPES[iface] as { [f: string]: string })[fn] as string;
+    const v = genValue(types[text] as Parameters<typeof genValue>[0], r);
+    const maxItems = r.int(13);
+    const reply = { k: "ok", v } as const;
+    const free = encodeResult(RESULT_ID, reply, iface, fn);
+    assert.equal(free.fellBack, null);
+    const read = decodeFromHost(
+      unframe(free.bytes),
+      { k: "result", id: RESULT_ID, iface, fn },
+      { maxItems },
+    );
+    assert.ok(read.k === "result" || read.k === "over-cap", read.k);
+    const got = encodeResult(RESULT_ID, reply, iface, fn, { maxItems });
+    assert.equal(
+      got.fellBack,
+      read.k === "result" ? null : "over-cap",
+      "value " + i + " of " + iface + "." + fn + " with maxItems " + maxItems,
+    );
+    seen[read.k === "result" ? "fit" : "over"]++;
+  }
+  assert.ok(seen.fit > 0 && seen.over > 0, JSON.stringify(seen));
 });
 
 test("5.37 encodeResult writes the host frame for a value that does not fit its type or the cap", () => {

@@ -329,11 +329,16 @@ export function fieldSize(t: FieldType, v: unknown): number | undefined {
   }
 }
 
-export type Writer = { readonly bytes: Uint8Array; readonly view: DataView; pos: number };
+export type Writer = {
+  readonly bytes: Uint8Array;
+  readonly view: DataView;
+  pos: number;
+  items: number; // list items written so far, across every list of the frame
+};
 
 export function writer(size: number): Writer {
   const bytes = new Uint8Array(size);
-  return { bytes, view: new DataView(bytes.buffer), pos: 0 };
+  return { bytes, view: new DataView(bytes.buffer), pos: 0, items: 0 };
 }
 
 // Writes v as t. Call it only after fieldSize said v fits t; a value that changed since (a getter) can make it throw
@@ -398,9 +403,12 @@ export function writeField(w: Writer, t: FieldType, v: unknown): void {
     }
     case "list": {
       const a = v as unknown[];
-      w.view.setUint32(w.pos, a.length, true);
+      // One read, as the wire holds it: the count a reader checks is the items written, whatever length answers next.
+      const n = a.length >>> 0;
+      w.view.setUint32(w.pos, n, true);
       w.pos += 4;
-      for (let i = 0; i < a.length; i++) writeField(w, t.of, a[i]);
+      w.items += n;
+      for (let i = 0; i < n; i++) writeField(w, t.of, a[i]);
       return;
     }
     case "tuple": {

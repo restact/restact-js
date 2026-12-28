@@ -96,7 +96,7 @@ export type ChildMessage =
   | { t: "log"; e: LogLine }
   | { t: "done"; outcome: unknown; stray: false };
 export type Encoded = { ok: true; bytes: Uint8Array } | { ok: false; why: "over-cap" | "type" };
-// Tests only: the driver passes none.
+// The process pool passes none; the external wire does.
 export type Limits = { maxFrameBytes?: number; maxItems?: number };
 
 // The most a caller may set each limit to; an absent cap means no ceiling.
@@ -249,7 +249,10 @@ export function build(
     w.pos = HEADER_BYTES;
     for (const [t, v] of parts) writeField(w, t, v);
     // A value that changed between sizing and writing (a getter) must not ship a frame of another length.
-    return w.pos === total ? { ok: true, bytes: w.bytes } : { ok: false, why: "type" };
+    if (w.pos !== total) return { ok: false, why: "type" };
+    // Counted from what was written, not from what was sized. Only for a caller whose reader has the limit.
+    if (l.maxItems !== undefined && w.items > l.maxItems) return { ok: false, why: "over-cap" };
+    return { ok: true, bytes: w.bytes };
   } catch {
     return { ok: false, why: "type" };
   }
@@ -397,7 +400,7 @@ export function encodeJob(j: WireJob, l?: Limits): Encoded {
   return build(FROM_HOST.job, 0, [[JOB, j]], l);
 }
 
-// The result of an import. A value that does not fit the function's result type, or a frame over the cap, is sent as the
+// The result of an import. A value that does not fit the function's result type, or a frame over a cap, is sent as the
 // host result: the child's import then fails and its call ends host-error. It never throws on a reply.
 export function encodeResult(
   id: number,

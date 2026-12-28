@@ -997,3 +997,30 @@ test("5.75 dispatch: a done error message of 1 MiB is checked under 4 MiB of hea
     "the 1 MiB message cost " + extra + " bytes more than a short one",
   );
 });
+
+// The executor's own word for a child that asks again with its last answer still unread. Only that word, and only as the
+// message's own property, is taken; anything else stays what a hostile message always was.
+test("9h.05 dispatch: a breach message's own why of unread-reply is unread-reply, any other is malformed", () => {
+  const verdict = (raw: object) => {
+    const d = createDispatch();
+    d.begin("bytes");
+    d.accept({ t: "ready" }, false);
+    return d.accept(raw, true);
+  };
+  assert.deepEqual(verdict({ t: "breach", why: "unread-reply" }), {
+    k: "breach",
+    why: "unread-reply",
+  });
+  const inherited = Object.assign(Object.create({ why: "unread-reply" }) as { t?: string }, {
+    t: "breach",
+  });
+  for (const [what, raw] of [
+    ["another breach's word", { t: "breach", why: "wrong-id" }],
+    ["a made-up word", { t: "breach", why: "unread-replies" }],
+    ["a number", { t: "breach", why: 5 }],
+    ["no why", { t: "breach" }],
+    ["an inherited why", inherited],
+  ] as const) {
+    assert.deepEqual(verdict(raw), { k: "breach", why: "malformed" }, what);
+  }
+});

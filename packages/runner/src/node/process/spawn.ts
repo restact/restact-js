@@ -45,6 +45,7 @@ export type Spawned = Readonly<{
   pid: number; // the spawned process's pid
   argv: readonly string[]; // childArgv's output: what the host's /proc must show
   write(bytes: Uint8Array): void;
+  unsentBytes(): number; // bytes whose write Node has not reported as finished; 0 once stdin is destroyed
   closeStdin(): void;
   onStdout(fn: (chunk: Uint8Array) => void): void; // chunks as they arrive, never joined
   stderrHead(): string; // the first 4,096 bytes, raw
@@ -284,6 +285,7 @@ export function spawnChild(spec: SpawnSpec, clock: Clock = REAL_CLOCK): Spawned 
     write(bytes) {
       stdin.write(bytes);
     },
+    unsentBytes: () => (stdin.destroyed ? 0 : stdin.writableLength),
     closeStdin() {
       stdin.end();
     },
@@ -335,7 +337,10 @@ export type Started = Readonly<{
 // group is for the proof's survivor check. A breach comes only after ready, in the events.
 export function awaitStart(
   // awaitStart reads neither the status stream nor reaped(), and ignores what killGroup returns.
-  sp: Omit<Spawned, "status" | "statusNow" | "reaped" | "killGroup" | "onStderr" | "release"> & {
+  sp: Omit<
+    Spawned,
+    "status" | "statusNow" | "reaped" | "killGroup" | "onStderr" | "release" | "unsentBytes"
+  > & {
     killGroup(): unknown;
   },
   host: Pick<HostFacts, "pin" | "integrity">,

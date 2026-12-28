@@ -1327,8 +1327,15 @@ X5 is built, so the pool takes a non-empty list and R9's sentence of 2026-12-22 
 
 Amended 2026-12-28, X6 ([issue #319](https://github.com/restact/restact-js/issues/319)):
 
-- The minimum of `ws` is 8.23.4 ([GHSA-25qv-j4h4-x525](https://github.com/advisories/GHSA-25qv-j4h4-x525)), ruled by
-  Nathan Byrd on 2026-12-28. Where this record says `^8.23.2`, read `^8.23.4`.
+- The minimum of `ws` is 8.23.4
+  ([GHSA-25qv-j4h4-x525](https://github.com/websockets/ws/security/advisories/GHSA-25qv-j4h4-x525)), ruled by
+  Nathan Byrd on 2026-12-28. Where this record gives 8.23.2 or `^8.23.2` as the minimum, read 8.23.4 or `^8.23.4`.
+- arm64 was run once, on 2026-12-28, by the job `external-arm64` of `slow.yml`
+  ([run](https://github.com/restact/restact-js/actions/runs/52410424478), commit `2842ddde`, image `ubuntu-24.04-arm`,
+  Node 22.23.4). Without a sandbox, the workerd smoke and the three test files pass: 21 pass, 0 fail, and 2 are skipped
+  because they need a sandbox. Among them are the contract suite's 29 checks inside workerd (65 s) and the server over a
+  Unix socket. bubblewrap 0.9.0 from Ubuntu's archive does not start on that image, where AppArmor's limit on
+  unprivileged user namespaces is on. Nothing is measured on arm64 with the bubblewrap preset.
 
 ## Consequences
 

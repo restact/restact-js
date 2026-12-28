@@ -1202,6 +1202,9 @@ nothing is exported. It was built by [#721](https://github.com/restact/restact-j
 `maxOutputBytes` yet, so discovery does not advertise section 3's cap. It does not read `memoryLimitBytes`, which a host
 checks itself (ADR 0023 section 2).
 
+2026-12-28: the core now reads `maxOutputBytes`, and discovery advertises it for a component verb
+([#792](https://github.com/restact/restact-js/issues/792)).
+
 The contract suite runs on the pool under no preset, bubblewrap and uid. Its process pools use `size` 4, since the queued
 checks need the pool full at the suite's concurrency. Four checks allow for a child's start, for every driver (rulings by
 Nathan, 2026-12-22, [silence checks](https://github.com/restact/restact-js/issues/247#issuecomment-7939839777) and

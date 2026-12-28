@@ -341,7 +341,7 @@ const entryOf = (h: Head, ctx: VerbsCtx) => {
     const { maxComputeUnits, ...held } = wasmLimits({ ...ctx, wasm: ctx.wasm }, stored);
     // A core that composes gives each frame its own fuel, so rule 3 forbids advertising a budget (restactd#1503).
     Object.assign(limits, held, ctx.features.includes("composition") ? {} : { maxComputeUnits });
-    // A script verb's heap holds it lower, so only a component shows the cap.
+    // A script's heap keeps its output below the cap, so only a component shows it.
     if (ctx.maxOutputBytes !== undefined) limits.maxOutputBytes = ctx.maxOutputBytes;
   }
   // A record written around the deploy may repeat a token; it is shown as the deploy stores it (#47).

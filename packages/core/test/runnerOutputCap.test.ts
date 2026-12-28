@@ -71,13 +71,31 @@ describe("9c.03 a component verb advertises the driver's maxOutputBytes", () => 
     assert.equal(reads, 1);
   });
 
+  it("reads a member the driver inherits, as a class getter is", async () => {
+    class Driver {
+      get maxOutputBytes() {
+        return CAP;
+      }
+    }
+    const runner = Object.assign(new Driver(), runnerWith({}));
+    assert.equal(Object.hasOwn(runner, "maxOutputBytes"), false);
+    const r = await deployed(rig({ httpVerbs: {}, runner }));
+    assert.equal((await capsIn(r, "a:w")).maxOutputBytes, CAP);
+    assert.equal((await metaCaps(r, "a:w")).maxOutputBytes, CAP);
+  });
+
   it("puts no other fact of the driver in a document", async () => {
-    const r = await rigWith({
-      ...capOf(CAP),
-      memoryLimitBytes: { value: 939_524_123, enumerable: true },
-      containment: { value: { preset: "sentinel-preset" }, enumerable: true },
+    const r = rig({
+      httpVerbs: {},
+      runner: runnerWith({
+        ...capOf(CAP),
+        memoryLimitBytes: { value: 939_524_123, enumerable: true },
+        containment: { value: { preset: "sentinel-preset" }, enumerable: true },
+      }),
     });
-    const text = JSON.stringify([await documentOf(r), await metaCaps(r, "a:w")]);
+    const res = await deployWasm(r, "a:w");
+    assert.equal(res.status, 201);
+    const text = JSON.stringify([await res.json(), await documentOf(r), await metaCaps(r, "a:w")]);
     for (const fact of ["939524123", "sentinel-preset", "memoryLimitBytes", "containment"]) {
       assert.ok(!text.includes(fact), fact);
     }
@@ -96,38 +114,40 @@ describe("9c.04 the cap is a component verb's alone", () => {
 describe("9c.05 the Node pool, which has no maxOutputBytes, changes nothing", {
   timeout: 120_000,
 }, () => {
-  it("gives the same capabilities for a component, a script and the service", async () => {
+  it("serves the same whole documents with and without the member, but for the member", async () => {
     const pool = await makePool();
     try {
-      const r = rig({ httpVerbs: {}, runner: pool as never });
-      const res = await deploy(r, "a:w", {
-        as: "alice",
-        ct: WASM,
-        src: fixture("http-handler"),
-        query: "http=true",
-      });
-      assert.equal(res.status, 201, await res.clone().text());
-      assert.equal((await deploy(r, "a:s", { as: "alice" })).status, 201);
-      const got = {
-        component: await capsIn(r, "a:w"),
-        script: await capsIn(r, "a:s"),
-        service: (await documentOf(r)).service.defaultCapabilities,
+      const documents = async () => {
+        const r = rig({ httpVerbs: {}, runner: pool as never });
+        const res = await deploy(r, "a:w", {
+          as: "alice",
+          ct: WASM,
+          src: fixture("http-handler"),
+          query: "http=true",
+        });
+        assert.equal(res.status, 201, await res.clone().text());
+        assert.equal((await deploy(r, "a:s", { as: "alice" })).status, 201);
+        const meta = async (route: string) =>
+          (await r.call("GET", `/${route}/meta`, { as: "alice" })).json();
+        return {
+          discovery: await documentOf(r),
+          component: (await meta("a:w")) as { verb: { capabilities: Caps } },
+          script: await meta("a:s"),
+        };
       };
-      assert.deepEqual(got, {
-        component: {
-          maxMemoryBytes: 33_554_432,
-          interfaces: ["rest-act:plugin/request", "rest-act:plugin/response"],
-        },
-        script: {
-          interfaces: ["rest-act:plugin/compose", "rest-act:plugin/host", "rest-act:plugin/object"],
-        },
-        service: {
-          networkAccess: "none",
-          maxDurationSeconds: 2,
-          maxMemoryBytes: 25_165_824,
-          maxInputBytes: 12_582_912,
-        },
-      });
+      const without = await documents();
+      assert.ok(!JSON.stringify(without).includes("maxOutputBytes"));
+
+      Object.defineProperty(pool, "maxOutputBytes", { value: CAP });
+      const withIt = await documents();
+      assert.equal(withIt.component.verb.capabilities.maxOutputBytes, CAP);
+      const listed = (withIt.discovery.verbs as Record<string, unknown>[])
+        .map((e) => member(e, "capabilities") as Caps)
+        .filter((c) => "maxOutputBytes" in c);
+      assert.equal(listed.length, 1, "discovery lists the cap on the component alone");
+      delete listed[0]?.maxOutputBytes;
+      delete withIt.component.verb.capabilities.maxOutputBytes;
+      assert.deepEqual(withIt, without);
     } finally {
       await pool.close();
     }

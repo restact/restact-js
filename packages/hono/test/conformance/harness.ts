@@ -407,6 +407,24 @@ export const anchorOfPort = (q: string): string => {
   return literal.length ? `/${literal.join("/")}` : "";
 };
 
+// Calls a chain of `depth` verbs until it answers, at most `tries` calls in all. The first call is the whole chain, so its
+// time shows the cold path. A chain starts a worker only when it reaches that level, and a timeout ends all of them, so
+// calling the whole chain again would start from nothing each time. After a failure the chain grows by one level per
+// call, which starts one worker and keeps the others.
+export const warmChain = async (
+  call: (depth: number) => Promise<boolean>,
+  depth: number,
+  tries: number,
+): Promise<boolean> => {
+  let next = depth;
+  for (let i = 0; i < tries; i++) {
+    const ok = await call(next);
+    if (ok && next === depth) return true;
+    next = ok ? next + 1 : Math.min(2, depth);
+  }
+  return false;
+};
+
 // Deploys PORTS under `token`, the root-scope ports under `operatorToken`; rejects on any answer
 // but 201.
 export const deployPorts = async (

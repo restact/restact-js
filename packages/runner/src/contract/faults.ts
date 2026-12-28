@@ -1,6 +1,6 @@
 // The fault hook of ADR 0023 section 2: checks that need a driver to fail on purpose. A driver author implements MakeFaulty,
-// which builds a driver that makes one named fault happen, and runs runFaultChecks against it. Internal until slice 9
-// exports it: ./contract's closure does not reach this file, because a new check can fail a driver that passed.
+// which builds a driver that makes one named fault happen, and runs runFaultChecks against it. ./contract exports them;
+// runContract does not run them, so they cannot change its report.
 //
 // A MakeFaulty that cannot make a fault throws the error notApplicable(reason) returns, and that check reports
 // not-applicable. Any other throw fails the check.

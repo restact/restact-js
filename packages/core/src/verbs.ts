@@ -172,6 +172,8 @@ export type VerbsCtx = ObjectsCtx & {
   keyed?: boolean;
   // Read once at construction: a frame's fuel is held to the verb's wall (see `wasmLimits`).
   fuelClamped: boolean;
+  // The driver's output cap, read once at construction; shown for components.
+  maxOutputBytes?: number;
 };
 
 type Route = Extract<ObjectRoute, { kind: "verb" }>;
@@ -339,6 +341,8 @@ const entryOf = (h: Head, ctx: VerbsCtx) => {
     const { maxComputeUnits, ...held } = wasmLimits({ ...ctx, wasm: ctx.wasm }, stored);
     // A core that composes gives each frame its own fuel, so rule 3 forbids advertising a budget (restactd#1503).
     Object.assign(limits, held, ctx.features.includes("composition") ? {} : { maxComputeUnits });
+    // A script verb's heap holds it lower, so only a component shows the cap.
+    if (ctx.maxOutputBytes !== undefined) limits.maxOutputBytes = ctx.maxOutputBytes;
   }
   // A record written around the deploy may repeat a token; it is shown as the deploy stores it (#47).
   const req = Array.isArray(requiresFeatures)

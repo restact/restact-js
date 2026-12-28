@@ -1479,6 +1479,9 @@ also caps it at 1e8 per second of the verb's wall limit. Discovery shows the sam
 `maxComputeUnits` only on a core that does not compose: a composing core (the pool) omits it, since each frame
 gets its own fuel and a tree can spend more than its root's (restactd's per-frame mode and rule H19).
 
+A runner's `maxOutputBytes`, the largest output it returns, is shown in a component's `capabilities` when it is a
+positive safe integer.
+
 A component record
 on a core without a driver or an `artifacts` store is `501`. Nothing on the request changes any of this.
 

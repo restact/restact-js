@@ -132,6 +132,7 @@ function world(
     pid: OUTER,
     argv: [],
     write() {},
+    unsentBytes: () => 0,
     closeStdin() {},
     onStdout() {},
     stderrHead: () => "",

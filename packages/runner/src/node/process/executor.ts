@@ -516,8 +516,49 @@ export function createProcessFactory(
       })();
     };
 
+    // The scheduler's one breach path: dispatch.accept refuses this message.
+    const sendBreach = (why?: "unread-reply"): void => {
+      const m = Object.create(null) as { t: string; why?: string };
+      m.t = "breach";
+      if (why !== undefined) m.why = why;
+      for (const cb of messageCbs) cb(m);
+    };
+
+    // A frame that found bytes of the host's not yet reported as written. Nothing behind it is read while it is held, and
+    // the child's exit waits for it.
+    let holding = false;
+    let exitWaits = false;
+
+    const deliver = (m: unknown): void => {
+      for (const cb of messageCbs) cb(m);
+    };
+
+    // Node reports a write as finished only when its callback has run, so a child that has read everything can be ahead of
+    // the count. An immediate runs after libuv's pending callbacks, so there the count is read again. The frames behind
+    // wait in the channel's buffer, under its cap.
+    const hold = (m: unknown): void => {
+      holding = true;
+      setImmediate(() => {
+        holding = false;
+        // An end the host began while the frame was held drops it, as every frame after an end.
+        if (state === "ready" && !ending) {
+          // An honest child has read the job and each reply whole before it sends again. One that has not is ended, so the
+          // host holds one unread reply for a child at most.
+          if ((sp as Spawned).unsentBytes() > 0) sendBreach("unread-reply");
+          else {
+            deliver(m);
+            pump();
+          }
+        }
+        if (exitWaits && !holding) {
+          exitWaits = false;
+          onExited();
+        }
+      });
+    };
+
     const pump = (): void => {
-      for (;;) {
+      while (!holding) {
         const r = channel.next();
         switch (r.k) {
           case "more":
@@ -534,7 +575,10 @@ export function createProcessFactory(
               failStart("bad-frame-type");
               return;
             }
-            if (state === "ready" && !ending) for (const cb of messageCbs) cb(r.m);
+            if (state === "ready" && !ending) {
+              if (jobTaken && (sp as Spawned).unsentBytes() > 0) hold(r.m);
+              else deliver(r.m);
+            }
             continue;
           case "breach": {
             // Before ready it is a failed start; after, the scheduler's one breach path takes a message dispatch.accept refuses.
@@ -542,9 +586,7 @@ export function createProcessFactory(
               failStart(r.why);
               return;
             }
-            const m = Object.create(null) as { t: string };
-            m.t = "breach";
-            if (state === "ready" && !ending) for (const cb of messageCbs) cb(m);
+            if (state === "ready" && !ending) sendBreach();
             return;
           }
         }
@@ -553,6 +595,11 @@ export function createProcessFactory(
 
     let exitInfo: { code: number | null; signal: string | null } | undefined;
     const onExited = (): void => {
+      // No exit overtakes a frame the child sent before it.
+      if (holding) {
+        exitWaits = true;
+        return;
+      }
       exitSeen = true;
       const wasEnding = ending;
       if (state === "starting") startFailureOfExit();

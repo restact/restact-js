@@ -621,6 +621,7 @@ function spawnShort(argv: readonly string[], capBytes: number): Short | undefine
     pid,
     argv,
     write: () => {},
+    unsentBytes: () => 0,
     closeStdin: () => {},
     onStdout: (fn) => {
       stdout.on("data", (chunk: Buffer) => fn(chunk));

@@ -6,6 +6,7 @@ import { REFUSED_REASONS, type RefusedReason } from "../forwarding.ts";
 import {
   build,
   type ChildMessage,
+  checkLimits,
   decodeFromChild,
   decodeFromHost,
   type Encoded,
@@ -208,7 +209,8 @@ function helloWithinLimits(h: ExecutorHello): boolean {
 export function encodeServerHello(h: ExecutorHello): Encoded {
   try {
     if (!helloWithinLimits(h)) return { ok: false, why: "type" };
-    return build(TAGS.hello, 0, [[HELLO_TYPE, h]], { maxFrameBytes: CAP.hello });
+    const limits = checkLimits({ maxFrameBytes: CAP.hello }, {});
+    return build(TAGS.hello, 0, [[HELLO_TYPE, h]], limits);
   } catch {
     return { ok: false, why: "type" };
   }
@@ -217,7 +219,8 @@ export function encodeServerHello(h: ExecutorHello): Encoded {
 export function encodeExternalJob(j: ExternalJob): Encoded {
   try {
     const wire = { ...j, op: { tag: j.op.k, val: j.op } };
-    return build(TAGS.job, 0, [[JOB_TYPE, wire]], { maxFrameBytes: CAP.job });
+    const limits = checkLimits({ maxFrameBytes: CAP.job }, {});
+    return build(TAGS.job, 0, [[JOB_TYPE, wire]], limits);
   } catch {
     return { ok: false, why: "type" };
   }

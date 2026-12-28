@@ -37,6 +37,7 @@ for (const name of ["spawn", "spawnSync", "execFile", "execFileSync", "exec", "e
 const hostReads: string[] = [];
 const files = fs as unknown as Record<string, (...a: unknown[]) => unknown>;
 for (const name of [
+  "openSync",
   "readFileSync",
   "readlinkSync",
   "realpathSync",

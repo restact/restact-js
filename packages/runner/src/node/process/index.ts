@@ -2,6 +2,7 @@
 // package's own files are beside its code and that the package is this one, which has to come before anything is read from
 // the host.
 import { fileURLToPath } from "node:url";
+import { own } from "../../own.ts";
 import type { ProcessPoolOptions } from "../../process/options.ts";
 import { bundlerError, checkPackageFiles } from "../located.ts";
 import { createProcessPool as create } from "./pool.ts";
@@ -29,9 +30,10 @@ function checkPackageName(): void {
   const manifest = fileURLToPath(new URL("../../../package.json", import.meta.url));
   let name: unknown;
   try {
-    name = (JSON.parse(readBounded(manifest)) as { name?: unknown } | null)?.name;
+    name = own(JSON.parse(readBounded(manifest)) as object, "name");
   } catch {
     name = undefined;
   }
-  if (name !== "@restact/runner") throw bundlerError(manifest);
+  if (name !== "@restact/runner")
+    throw bundlerError(`${manifest} is not the package.json of @restact/runner`);
 }

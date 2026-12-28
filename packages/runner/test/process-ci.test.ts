@@ -1121,7 +1121,9 @@ test("X6l.01 slow.yml holds the approved arm64 job word for word, after wrangler
   assert.equal(jobs[jobs.indexOf("wrangler-xw") + 1], "external-arm64", jobs.join(" "));
   const at = yml.indexOf(`\n\n${E2}\n`);
   assert.ok(at >= 0, "the job differs from the approved text");
-  // Nothing follows the approved lines inside the job: only the file's end, or a blank line and the next job.
-  assert.match(yml.slice(at + E2.length + 3), /^(?:$|\n {2}\S)/);
+  // A comment does not end a YAML job, so every line up to the next job's key must be blank or a comment.
+  const rest = yml.slice(at + E2.length + 3).split("\n");
+  const next = rest.findIndex((l) => /^ {2}[\w-]+:$/.test(l));
+  for (const l of rest.slice(0, next < 0 ? rest.length : next)) assert.match(l, /^(?: {2}#.*)?$/);
   assert.doesNotMatch(E2, /RESTACT_/);
 });

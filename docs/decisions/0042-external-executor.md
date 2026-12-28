@@ -1325,6 +1325,11 @@ Amended 2026-12-27, X5 ([issue #319](https://github.com/restact/restact-js/issue
 
 X5 is built, so the pool takes a non-empty list and R9's sentence of 2026-12-22 no longer holds.
 
+Amended 2026-12-28, X6 ([issue #319](https://github.com/restact/restact-js/issues/319)):
+
+- The minimum of `ws` is 8.23.4 ([GHSA-25qv-j4h4-x525](https://github.com/advisories/GHSA-25qv-j4h4-x525)), ruled by
+  Nathan Byrd on 2026-12-28. Where this record says `^8.23.2`, read `^8.23.4`.
+
 ## Consequences
 
 - Self-hosted workerd on Linux gets an untrusted-verb path once X6 is green, with the process executor's containment and

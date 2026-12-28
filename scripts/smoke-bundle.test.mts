@@ -88,8 +88,9 @@ async function main() {
 main();
 `;
 
-// The process pool starts sandboxes, so its bundles run under this preload: it records every start and lets none happen.
-// It also covers the red run, where no file check stands before the pool.
+// The process pool starts sandboxes, so its bundles run under this preload: it records and refuses every start through
+// node:child_process, and the process code starts its processes with spawn alone. It does not stop process.binding or a
+// worker with execArgv: []. It also covers the red run, where no file check stands before the pool.
 const recorder = `const cp = require("node:child_process");
 const { syncBuiltinESMExports } = require("node:module");
 const calls = [];
@@ -110,6 +111,19 @@ async function main() {
     const pool = await createProcessPool();
     console.log("CREATED");
     await pool.close();
+  } catch (e) {
+    console.log("CREATE_ERROR " + e.name + ": " + e.message);
+  }
+}
+main();
+`;
+
+// A bad option: the TypeError shows that the package's own check passed first, and nothing is started either way.
+const badOptionConsumer = `import { createProcessPool } from "@restact/runner/process";
+async function main() {
+  try {
+    await createProcessPool({ size: "x" });
+    console.log("CREATED");
   } catch (e) {
     console.log("CREATE_ERROR " + e.name + ": " + e.message);
   }
@@ -144,6 +158,7 @@ before(() => {
   writeFileSync(join(dir, "runner.mjs"), runnerConsumer);
   writeFileSync(join(dir, "pool.mjs"), poolConsumer);
   writeFileSync(join(dir, "spawns.mjs"), spawnConsumer);
+  writeFileSync(join(dir, "badoption.mjs"), badOptionConsumer);
   writeFileSync(join(dir, "recorder.cjs"), recorder);
   // The worst case: a bundler that copies the limit shell beside the bundle.
   copyFileSync(
@@ -286,6 +301,20 @@ for (const [id, format] of [
       assert.match(r.out, /CREATE_ERROR Error: the runner package's files were not found/, r.out);
       assert.match(r.out, /bundl/i);
       assert.ok(r.out.includes("external"), r.out);
+      assert.match(r.out, /SPAWNS \[\]/, r.out);
+    },
+  );
+}
+
+// The built files have other names than the sources (child.js, not child.ts), so only this shows that the check passes
+// on a right install.
+for (const format of ["esm", "cjs"] as const) {
+  test(
+    `9a.13 createProcessPool from a ${format} bundle that keeps the runner external passes the package check`,
+    slow,
+    async () => {
+      const r = run(await bundle(format, ["@restact/runner"], "badoption.mjs"), recorded());
+      assert.match(r.out, /CREATE_ERROR TypeError: .*size/, r.out);
       assert.match(r.out, /SPAWNS \[\]/, r.out);
     },
   );

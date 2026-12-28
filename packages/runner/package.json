@@ -62,6 +62,10 @@
       "types": "./dist/node/index.d.ts",
       "default": "./dist/node/index.js"
     },
+    "./process": {
+      "types": "./dist/node/process/index.d.ts",
+      "default": "./dist/node/process/index.js"
+    },
     "./contract": {
       "types": "./dist/contract/index.d.ts",
       "default": "./dist/contract/index.js"

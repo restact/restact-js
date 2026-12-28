@@ -1,7 +1,7 @@
 // createProcessPool and the internal forwarding pool (ADR 0024 sections 1 and 6, slice 7; ADR 0023 section 1, the Drivers
 // amendment; ADR 0042 section 10). The pool checks its options, proves its limits, starts the uid preset's run-time helper
-// and hands a process executor factory to the shared scheduler, as createPool hands it threads. Nothing here is exported
-// from a package entry: slice 9 publishes createProcessPool.
+// and hands a process executor factory to the shared scheduler, as createPool hands it threads. The ./process
+// entry (index.ts) publishes createProcessPool and no other part of this module.
 //
 // Every call goes through the scheduler, and every child starts only after the proof passed: there is no option, call
 // field or environment variable that skips it.

@@ -13,7 +13,7 @@ export const codeExt = (base: string | undefined = here()): string =>
 
 const WASM = "js_runner.core.wasm";
 
-export type Want = { worker: boolean; wasm: boolean };
+export type Want = { worker: boolean; wasm: boolean; process?: boolean };
 
 // The absolute paths the check looks at, resolved from base. A base that is not a file: URL has no package files to
 // find, so it gets the same named refusal as a bundled module.
@@ -21,6 +21,12 @@ export function packageFiles(want: Want, base: string): string[] {
   const root = fileUrl(base);
   const files: string[] = [];
   if (want.worker) files.push(fileURLToPath(new URL(`./worker${codeExt(root.pathname)}`, root)));
+  // What the process pool starts its children and helper from.
+  if (want.process) {
+    const ext = codeExt(root.pathname);
+    for (const f of [`child${ext}`, `helper${ext}`, "limit.sh"])
+      files.push(fileURLToPath(new URL(`./process/${f}`, root)));
+  }
   if (want.wasm) files.push(fileURLToPath(new URL(`../../gen/${WASM}`, root)));
   return files;
 }

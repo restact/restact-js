@@ -1069,3 +1069,59 @@ test("8.C06 the destructive job never runs for a push or a pull request, and eac
     );
   }
 });
+
+// ---- the external executor on arm64 (ADR 0042 X6) -------------------------------------------------------------------
+
+// The job's approved text, held here because the lines run sudo on a hosted runner: a changed word needs a new
+// approval.
+const E2 = String.raw`  # ADR 0042 X6: the external executor on arm64. It is recorded and gates nothing. The server runs uncontained here: the
+  # first step only records whether bubblewrap could start.
+  external-arm64:
+    if: github.repository == 'restact/restact-js' && github.event_name != 'push'
+    runs-on: ubuntu-24.04-arm
+    continue-on-error: true
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: mise.toml
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - run: node scripts/ensure-gen.ts
+        working-directory: packages/runner
+      - name: Record whether bubblewrap starts on this image
+        timeout-minutes: 5
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          bwrap --version
+          echo "apparmor_restrict_unprivileged_userns: $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo absent)"
+          if timeout 10 bwrap --unshare-user --ro-bind / / /usr/bin/true; then echo "bubblewrap: starts"; else echo "bubblewrap: does not start"; fi
+      - name: Run the workerd smoke, the external front and the server
+        timeout-minutes: 18
+        working-directory: packages/runner
+        run: |
+          XDG_RUNTIME_DIR="$(mktemp -d -p "$RUNNER_TEMP")"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          sudo systemd-run --scope -q -p TasksMax=1024 -p MemoryMax=8G -p MemorySwapMax=0 -p RuntimeMaxSec=960 \
+            /usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
+            /usr/bin/env "HOME=$HOME" "PATH=$PATH" "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" GITHUB_ACTIONS=true \
+            /bin/sh -c 'timeout -k 10 240 node --disable-warning=ExperimentalWarning test/smoke/workerd.ts &&
+              timeout -k 10 660 node --test --test-concurrency=1 --test-reporter=spec test/external-workerd.test.ts test/external-e2e.test.ts test/server-pool.test.ts'`;
+
+test("X6l.01 slow.yml holds the approved arm64 job word for word, after wrangler-xw", () => {
+  const yml = slow();
+  const jobs = [...yml.slice(yml.indexOf("\njobs:\n")).matchAll(/^ {2}([\w-]+):$/gm)].map(
+    (m) => m[1],
+  );
+  assert.equal(jobs[jobs.indexOf("wrangler-xw") + 1], "external-arm64", jobs.join(" "));
+  const at = yml.indexOf(`\n\n${E2}\n`);
+  assert.ok(at >= 0, "the job differs from the approved text");
+  // Nothing follows the approved lines inside the job: only the file's end, or a blank line and the next job.
+  assert.match(yml.slice(at + E2.length + 3), /^(?:$|\n {2}\S)/);
+  assert.doesNotMatch(E2, /RESTACT_/);
+});

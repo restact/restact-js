@@ -11,8 +11,9 @@ Consequences.
 Amended 2026-12-24, for #896: section 2, `kind` has no default.
 Amended 2026-12-25, for #689: section 5, the query parameters of a dispatched request.
 Amended 2026-12-26, for #689: section 5, an HTTP verb accessor takes the parameters it declares.
-Amended 2026-12-27, for [#983](https://github.com/restact/restact-js/issues/983): sections 4 and 6 have no rule for a secrets mount. A request on `/secrets` is on no object
-route, so it is never a candidate ([ADR 0030](0030-secrets-mount.md)).
+Amended 2026-12-27, for [#983](https://github.com/restact/restact-js/issues/983): sections 4 and 6 have no rule for a secrets mount, and the
+draft's rule that such a path is never dispatched, cited under Context, is gone. A request on `/secrets` is on no object route,
+so it is never a candidate ([ADR 0030](0030-secrets-mount.md)).
 
 References: #532, #503 (ADR 0038, an accessor that runs as its owner), #530 (ADR 0040, native verbs, proposed), #533
 (lifecycle hooks, the other reserved names), #463 (the pin bump that brings OPT/WSCOPE-PATCH), #312 (a strict-binding

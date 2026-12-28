@@ -42,6 +42,12 @@ Amended by [ADR 0038](0038-runs-as-owner.md) (2026-12-13), for #503: a verified 
 owner runs as that owner's attenuated principal, not the anonymous one (ADR 0038 section 8). The authority bullet holds
 for a verb that runs as its caller.
 
+Amended 2026-12-27, for [#982](https://github.com/restact/restact-js/issues/982) and
+[#983](https://github.com/restact/restact-js/issues/983): section 12. `webhook-verification` needs the `secrets` option in either
+form and not the token `secrets-management`, which a host's own lookup does not advertise. No path is a mount: a key is a secret
+at `/secrets` ([ADR 0030](0030-secrets-mount.md)) or comes from that lookup. See the two amendments of 2026-12-27 in
+[ADR 0032](0032-webhook-verification.md).
+
 Amended by [ADR 0045](0045-failure-detail.md) (2026-12-22), for #704: section 1's minted `invalid-verb-response` row
 answers a fixed `detail` for a `handle` return whose shape is wrong, and the runner's message goes in `restact_failure`
 to a caller who may replace the failed verb's code.

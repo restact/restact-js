@@ -58,8 +58,8 @@ Amended 2026-12-25, for #689: section 5, a signed delivery whose URL carries a q
 
 Amended 2026-12-26, for #689: section 4, item 1, a verify-gated verb declares no query parameter.
 
-Amended 2026-12-27 (Nathan Byrd), for #982: sections 1, 3, 4 and 5, the key can come from the host's own lookup. See the
-amendment of 2026-12-27.
+Amended 2026-12-27 (Nathan Byrd), for #982: sections 1, 3, 4 and 5, the key can come from the host's own lookup. For #983:
+sections 3, 4 and 5, the core's own secrets are at `/secrets` and no path is a mount. See the two amendments of 2026-12-27.
 
 ## Context
 

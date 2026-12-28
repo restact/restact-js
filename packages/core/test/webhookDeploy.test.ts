@@ -546,7 +546,7 @@ describe("order: item 1's request checks, then validate, then the secret checks 
     ["an unbound reference", (r) => putRef(r, { verifiers: [] }), {}],
     ["an absent reference", async () => undefined, {}],
     [
-      "a reference outside the mount",
+      "an absent reference under another prefix",
       async () => undefined,
       { over: { verify_secret: "/other/db" } },
     ],

@@ -591,6 +591,41 @@ test("X2c.28 an import value that encodes over 64 MiB ends the call host-error a
   assert.equal(conn?.socket.sent.length, 1, "only the job was sent");
 });
 
+test("X6c.05 an import answer of 65,537 list items ends the call host-error and sends no result frame; 65,536 are sent", async () => {
+  const answer = async (items: number) => {
+    let conn: ServerConn | undefined;
+    let asked = 0;
+    const r = await run(
+      {
+        onJob: async (c) => {
+          conn = c;
+          void c.call("identity", "roles", []).then(() => okDone(c));
+        },
+      },
+      {
+        imports: {
+          identity: {
+            roles: async () => {
+              asked++;
+              return new Array<string>(items).fill("r");
+            },
+          },
+        },
+      },
+    );
+    assert.equal(asked, 1, "the import ran");
+    await r.server.settled();
+    return { out: r.out, conn: conn as ServerConn };
+  };
+  const at = await answer(65_536);
+  assert.deepEqual(at.out, { ok: true, value: OK_BYTES });
+  assert.equal(at.conn.resultFrames, 1, "65,536 items are sent");
+  const over = await answer(65_537);
+  assert.deepEqual(over.out, hostFailed);
+  assert.equal(over.conn.socket.sent.length, 1, "only the job was sent");
+  assert.equal(over.conn.frontClosed, true, "the front closed its socket");
+});
+
 // A done of exactly n bytes of value; over by one is written by hand because the encoder refuses it.
 function doneOfSize(n: number, overBy = 0): Uint8Array {
   const base = okBytes(encodeDone({ ok: true, value: new Uint8Array(n - overBy) }, "bytes"));

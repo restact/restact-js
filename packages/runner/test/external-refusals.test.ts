@@ -2,6 +2,7 @@
 // Rendering rules the tests pin: a string that came from the server or from workerd is shown through
 // printableAscii then escapeAndCut, so it is quoted; a number, an enum word and the front's own words are bare.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import {
   EXTERNAL_CODES,
@@ -33,6 +34,8 @@ const block = (code: string, cause: string, fix: string, optOut: string) =>
   "#" +
   code;
 const NONE = "Opt-out: none clears this.";
+const LAUNCHER_FIX =
+  "start the executor server without uncontained: true, under a preset (bubblewrap or uid) or under a launcher of your own that passes the reach test";
 
 const GOLDEN: { name: string; r: ExternalRefusal; text: string }[] = [
   {
@@ -123,7 +126,7 @@ const GOLDEN: { name: string; r: ExternalRefusal; text: string }[] = [
     text: block(
       "external-uncontained",
       "the executor server reports uncontained: true (preset none, reach skip)",
-      "start the executor server under a preset: bubblewrap or uid",
+      LAUNCHER_FIX,
       "Opt-out: uncontained: true on the front. Its cost: " +
         COST_BASE +
         " An escape that owns the server reaches every open call's imports, inputs and answers.",
@@ -253,6 +256,24 @@ describe("X3a.08 a code outside the catalogue is refused before any text is buil
       );
     });
   }
+});
+
+test("X6d.01 the docs' Fix for external-uncontained is the code's sentence", () => {
+  const page = readFileSync(new URL("../../../docs/external-executor.md", import.meta.url), "utf8");
+  const section = page.split("\n### external-uncontained\n")[1]?.split("\n### ")[0] ?? "";
+  const fix = section.split("\n").find((l) => l.startsWith("Fix: ")) ?? "";
+  const code = externalRefusalText({
+    code: "external-uncontained",
+    values: { preset: "none", reach: "skip" },
+  })
+    .split("\n")
+    .find((l) => l.startsWith("Fix: "));
+  // Links keep their text and code spans lose their backticks.
+  const plainFix = fix.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replaceAll("`", "");
+  assert.equal(code, "Fix: " + LAUNCHER_FIX + ".");
+  assert.equal(plainFix, code);
+  assert.ok(fix.includes("`uncontained: true`"), fix);
+  assert.ok(fix.includes("[a launcher of your own](process-executor.md#your-own-launcher)"), fix);
 });
 
 describe("X3a.09 the external-uncontained opt-out names the escape's reach", () => {

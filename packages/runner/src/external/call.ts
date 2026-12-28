@@ -6,7 +6,7 @@ import { aborted, failed } from "../call.ts";
 import { type Expect, type Reply, WORKER_FAILED } from "../dispatch.ts";
 import type { PendingEvent } from "../events.ts";
 import { createFrameHost, type FrameHost, type FrameKind } from "../frameHost.ts";
-import { encodeResult } from "../process/frames.ts";
+import { encodeResult, MAX_LIST_ITEMS } from "../process/frames.ts";
 import type { Outcome } from "../runner.ts";
 import type { LogEntry } from "../stubs.ts";
 import type { Tree } from "../workerd/slots.ts";
@@ -604,7 +604,8 @@ function serve(
     (reply: Reply) => {
       // Settled meanwhile: the socket is closed and nothing more is sent.
       if (host.settled) return;
-      const enc = encodeResult(id, reply, iface, fn);
+      // The server reads at most this many list items and takes more as a protocol breach.
+      const enc = encodeResult(id, reply, iface, fn, { maxItems: MAX_LIST_ITEMS });
       // A reply that does not fit is the front's failure, not the server's.
       if (enc.fellBack !== null) host.settle(hostFailed());
       else conn.send(enc.bytes);

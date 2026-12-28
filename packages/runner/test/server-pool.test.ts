@@ -4,7 +4,7 @@
 // each closed in a finally.
 // Run under the safety wrapper: systemd-run --user --scope -q -p TasksMax=512 -p MemoryMax=8G -p MemorySwapMax=0 timeout 300
 import assert from "node:assert/strict";
-import { randomFillSync } from "node:crypto";
+import { createHash, randomFillSync } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -27,6 +27,7 @@ import {
 import { type ProcessPool, startPool } from "../src/node/process/pool.ts";
 import type { Spawned } from "../src/node/process/spawn.ts";
 import type { ExecutorFactory, WorkerJob } from "../src/scheduler.ts";
+import { socketParent, startCanned } from "./external-e2e-helpers.ts";
 import {
   frontBinding,
   jobFrame,
@@ -431,13 +432,8 @@ describe("X4b6 the executor server on a real pool (B2)", { skip: LINUX }, () => 
   });
 });
 
-const XDG = process.env.XDG_RUNTIME_DIR;
-const UNIX_SKIP =
-  LINUX !== false
-    ? LINUX
-    : XDG === undefined || XDG === ""
-      ? "XDG_RUNTIME_DIR is unset; sockets never go under /tmp"
-      : false;
+const SOCKETS = LINUX === false ? socketParent() : { skip: LINUX };
+const UNIX_SKIP = "skip" in SOCKETS ? SOCKETS.skip : false;
 const SOCKET_LINE =
   "The executor server's socket directory was not tested: an escaped verb may connect to the server and submit jobs as a client.";
 
@@ -451,7 +447,7 @@ test("X5c.08 the Unix form serves a front on real children and reports the untes
   const prove = canned.prove as NonNullable<typeof canned.prove>;
   let proofs = 0;
   const reach: (readonly string[])[] = [];
-  const dir = mkdtempSync(join(XDG as string, "restact-x5-"));
+  const dir = mkdtempSync(join((SOCKETS as { dir: string }).dir, "restact-x5-"));
   chmodSync(dir, 0o700);
   const path = join(dir, "x.sock");
   let server: ExecutorServer | undefined;
@@ -599,37 +595,14 @@ test("X4b6.L01 the server with its default dependencies on a bubblewrap pool", {
   );
 });
 
-const own = (dir: string): boolean => {
-  try {
-    const st = statSync(dir);
-    return st.isDirectory() && st.uid === process.getuid?.() && (st.mode & 0o022) === 0;
-  } catch {
-    return false;
-  }
-};
-
-// Where a socket may go: a directory this uid owns and nobody else may write. $HOME counts only on GitHub's runners,
-// where the CI line passes HOME and no XDG_RUNTIME_DIR.
-const socketParent = (): string | undefined =>
-  [
-    process.env.XDG_RUNTIME_DIR,
-    `/run/user/${process.getuid?.()}`,
-    process.env.GITHUB_ACTIONS === "true" ? process.env.HOME : undefined,
-  ].find((d): d is string => d !== undefined && d !== "" && own(d));
-
 test("X4b6.L02 (X5d.06) the server with its default dependencies on a bubblewrap pool over a Unix socket", {
   skip: BWRAP_LIVE,
   timeout: 90_000,
 }, async (t) => {
-  const parent = socketParent();
-  if (parent === undefined) {
-    const why = "no directory of this uid's own for the socket (XDG_RUNTIME_DIR, /run/user, HOME)";
-    assert.notEqual(process.env.GITHUB_ACTIONS, "true", why);
-    t.skip(why);
-    return;
-  }
+  const found = socketParent();
+  if ("skip" in found) return t.skip(found.skip);
   const before = childrenOfThisProcess();
-  const dir = mkdtempSync(join(parent, "restact-x5-"));
+  const dir = mkdtempSync(join(found.dir, "restact-x5-"));
   const path = join(dir, "x.sock");
   let server: ExecutorServer | undefined;
   let binding: ReturnType<typeof frontBinding> | undefined;
@@ -664,4 +637,132 @@ test("X4b6.L02 (X5d.06) the server with its default dependencies on a bubblewrap
     () => childrenOfThisProcess().every((p) => before.includes(p)),
     1_000,
   );
+});
+
+const MAX_RSS = 1.5 * 1024 * MIB;
+const sha256 = (b: Uint8Array): string => createHash("sha256").update(b).digest("hex");
+
+test("X6e.04 (time) fronts that hold their reading of 60 MiB do not delay another front's deadline", {
+  skip: LINUX !== false ? LINUX : "skip" in socketParent() ? "no directory for the socket" : false,
+  timeout: 120_000,
+}, async (t) => {
+  const canned = await startCanned({ size: 2, maxProcesses: 3 });
+  const bindings: ReturnType<typeof frontBinding>[] = [];
+  const fronts: ExternalDriver[] = [];
+  // Per holding front: the messages it has read, and the socket it stopped reading once it was armed.
+  const held = [0, 1, 2].map(() => ({
+    armed: false,
+    read: 0,
+    socket: undefined as { resume(): void } | undefined,
+  }));
+  const release = (): void => {
+    for (const h of held) {
+      h.armed = false;
+      h.socket?.resume();
+    }
+  };
+  try {
+    const front = async (on?: Parameters<typeof frontBinding>[1]) => {
+      const binding = frontBinding(canned.socketPath, on);
+      bindings.push(binding);
+      const d = await createExternalDriver({
+        binding,
+        tenantKey: KEY,
+        uncontained: true,
+        onEvent: () => {},
+      });
+      fronts.push(d);
+      return d;
+    };
+    const holding: ExternalDriver[] = [];
+    for (const h of held) {
+      holding.push(
+        await front((socket) => {
+          if (!h.armed) return;
+          h.read++;
+          // The first message of a call is the hello; the second the import, the third starts the result.
+          if (h.read === 3) {
+            h.socket = socket;
+            socket.pause();
+          }
+        }),
+      );
+    }
+    const fourth = await front();
+    const compiled = plain(
+      await fourth.wasmVerbs.compile(fixture("probe"), { recompile: false }),
+    ) as {
+      ok: boolean;
+      value: { artifact: Uint8Array; artifactSha256: string };
+    };
+    assert.equal(compiled.ok, true, JSON.stringify(compiled));
+
+    // Byte 5 of the probe's input calls compose.invoke and returns its result, so the outcome is what the import gave.
+    const input = Uint8Array.of(5, 1, 118);
+    const big = randomFillSync(new Uint8Array(60 * MIB));
+    const want = sha256(big);
+    const echoes = holding.map((d, i) => {
+      (held[i] as (typeof held)[number]).armed = true;
+      return d.wasmVerbs.invoke(compiled.value.artifact, input, {
+        expectedSha256: compiled.value.artifactSha256,
+        fuel: 100_000_000_000,
+        memoryBytes: 256 * MIB,
+        deadlineMs: 60_000,
+        imports: { compose: { invoke: () => big } },
+      });
+    });
+    const settled: string[] = [];
+    for (const e of echoes) void e.then((o) => settled.push(codeOf(o)));
+    await until(
+      "every front to stop reading, or an echo to end early",
+      () => settled.length > 0 || held.every((h) => h.socket !== undefined),
+      30_000,
+    );
+    assert.deepEqual(settled, [], "an echo ended before its front stopped reading");
+    const stopped = performance.now();
+
+    // The server ends a connection 5 s after it sent its close (CLOSE_TIMEOUT_MS), which would cut a held outcome short.
+    // So the loop is short, and no further try starts once the fronts have been held for 2.5 s.
+    const late: number[] = [];
+    for (let i = 0; i < 3 && (i === 0 || performance.now() - stopped < 2_500); i++) {
+      const from = performance.now();
+      const o = await within(
+        "the loop",
+        fourth.invoke(LOOP, bytes(""), { deadlineMs: 300 }),
+        10_000,
+      );
+      late.push(performance.now() - from - 300);
+      assert.ok(["timeout", "cpu-budget"].includes(codeOf(o)), `the loop ended ${codeOf(o)}`);
+    }
+    const heldFor = Math.round(performance.now() - stopped);
+    const read = held.map((h) => h.read);
+    release();
+    t.diagnostic(
+      `X6e.04 ms past the deadline ${late.map(Math.round)}; held ${heldFor} ms with ${read} messages read`,
+    );
+    // 60 parts or more make up each result, so the server still held most of it.
+    assert.ok(
+      read.every((n) => n < 40),
+      `a front read on while it was to hold: ${read}`,
+    );
+    assert.ok(
+      Math.min(...late) <= 1_000,
+      `the best try passed its deadline by ${Math.min(...late)} ms`,
+    );
+
+    for (const o of await Promise.all(echoes)) {
+      const v = value(o);
+      assert.equal(v.length, 60 * MIB);
+      assert.equal(sha256(v), want);
+    }
+    // The peak of this process, which holds the server and the fronts.
+    const peak = process.resourceUsage().maxRSS * 1024;
+    t.diagnostic(`X6e.04 peak resident ${Math.round(peak / MIB)} MiB`);
+    assert.ok(peak < MAX_RSS, `the process reached ${Math.round(peak / MIB)} MiB`);
+  } finally {
+    release();
+    for (const b of bindings) b.destroy();
+    for (const d of fronts) await d.close();
+    await canned.end();
+  }
 });

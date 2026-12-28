@@ -579,6 +579,9 @@ export function frontBinding(
   address: At | string,
   // Sees every message as it is read off the socket; pause() stops the reading.
   onMessage?: (socket: { pause(): void; resume(): void }) => void,
+  // ws masks in JavaScript what a client sends, which workerd does natively. A zero mask skips that work on both
+  // sides, for a test whose answers are large enough to block the event loop.
+  options: { zeroMask?: boolean } = {},
 ) {
   const WebSocket = createRequire(import.meta.url)("ws") as new (url: string, o: object) => FrontWs;
   const to: At = typeof address === "string" ? { path: address } : address;
@@ -596,7 +599,11 @@ export function frontBinding(
             ":" +
             to.port +
             asked.pathname;
-      const ws = new WebSocket(target, { perMessageDeflate: false, headers: { Host: asked.host } });
+      const ws = new WebSocket(target, {
+        perMessageDeflate: false,
+        headers: { Host: asked.host },
+        ...(options.zeroMask && { generateMask: (mask: Buffer) => void mask.fill(0) }),
+      });
       open.add(ws);
 
       // Events wait for accept(), since the hello comes right behind the 101, and are delivered on a later turn, so

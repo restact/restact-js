@@ -43,12 +43,15 @@ export function socketParent(): { dir: string } | { skip: string } {
   return { skip: why };
 }
 
+// op marks a component's job: its compile has the kind of a validate and its run the kind of a run.
+type CannedJob = { pid: number; kind: string; op?: "compile" | "run"; tenant?: string };
+
 export type CannedServer = Readonly<{
   server: ExecutorServer;
   socketPath: string;
   rec: Rec;
   pids(): readonly number[];
-  jobs(): readonly { pid: number; kind: string; tenant?: string }[];
+  jobs(): readonly CannedJob[];
   end(): Promise<void>;
 }>;
 
@@ -68,13 +71,14 @@ export async function startCanned(o: {
   size: number;
   maxProcesses: number;
   report?: "uncontained" | "contained";
+  memoryLimitBytes?: number; // absent: the smallest the pool takes
   gate?: Promise<void>;
   onEvent?: (e: ExecutorEvent) => void;
 }): Promise<CannedServer> {
   const parent = socketParent();
   assert.ok("dir" in parent, "skip" in parent ? parent.skip : "");
   const rec = newRec();
-  const jobs: { pid: number; kind: string; tenant?: string }[] = [];
+  const jobs: CannedJob[] = [];
   // A job does not carry its tenant, so it is matched to the pool call by source and input. Two calls that are alike in
   // both are matched in the order they arrived.
   const asked: Asked[] = [];
@@ -93,12 +97,16 @@ export async function startCanned(o: {
           return {
             ...e,
             send(job: WorkerJob) {
-              const at = asked.findIndex(
-                (a) =>
-                  (job.wasm !== undefined || a.source === job.source) && same(a.input, job.input),
-              );
+              // A component's call has no source, so it never takes a JS call's tenant.
+              const source = job.wasm === undefined ? job.source : undefined;
+              const at = asked.findIndex((a) => a.source === source && same(a.input, job.input));
               const [found] = at < 0 ? [] : asked.splice(at, 1);
-              jobs.push({ pid, kind: job.kind, ...(found && { tenant: found.tenant }) });
+              jobs.push({
+                pid,
+                kind: job.kind,
+                ...(job.wasm && { op: job.wasm.op }),
+                ...(found && { tenant: found.tenant }),
+              });
               e.send(job);
             },
           };
@@ -106,21 +114,28 @@ export async function startCanned(o: {
       };
     },
   };
-  const note = (source: string | undefined, input: Uint8Array | undefined, call: unknown): void => {
+  // A call that is refused or never reaches a child is dropped when it settles, so a later one like it cannot take its
+  // tenant.
+  const noting = <T>(
+    source: string | undefined,
+    input: Uint8Array,
+    call: unknown,
+    run: () => Promise<T>,
+  ): Promise<T> => {
     const tenant = (call as { tree?: { tenant?: string } } | undefined)?.tree?.tenant;
-    if (tenant !== undefined) asked.push({ source, input, tenant });
+    if (tenant === undefined) return run();
+    const entry = { source, input, tenant };
+    asked.push(entry);
+    return run().finally(() => {
+      const at = asked.indexOf(entry);
+      if (at >= 0) asked.splice(at, 1);
+    });
   };
   const watched = (p: ForwardingPool): ForwardingPool =>
     Object.create(p, {
       invoke: {
-        value: (
-          source: string,
-          input: Uint8Array,
-          call: Parameters<ForwardingPool["invoke"]>[2],
-        ) => {
-          note(source, input, call);
-          return p.invoke(source, input, call);
-        },
+        value: (source: string, input: Uint8Array, call: Parameters<ForwardingPool["invoke"]>[2]) =>
+          noting(source, input, call, () => p.invoke(source, input, call)),
       },
       wasmVerbs: {
         value: {
@@ -129,10 +144,7 @@ export async function startCanned(o: {
             a: Uint8Array,
             input: Uint8Array,
             call: Parameters<ForwardingPool["wasmVerbs"]["invoke"]>[2],
-          ) => {
-            note(undefined, input, call);
-            return p.wasmVerbs.invoke(a, input, call);
-          },
+          ) => noting(undefined, input, call, () => p.wasmVerbs.invoke(a, input, call)),
         },
       },
       ...(o.report === "contained" ? { containment: { value: CONTAINED } } : {}),
@@ -149,7 +161,7 @@ export async function startCanned(o: {
         onEvent: o.onEvent ?? (() => {}),
         pool: {
           uncontained: true,
-          memoryLimitBytes: MIN_MEMORY,
+          memoryLimitBytes: o.memoryLimitBytes ?? MIN_MEMORY,
           size: o.size,
           maxProcesses: o.maxProcesses,
         },

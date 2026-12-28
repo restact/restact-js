@@ -7,14 +7,17 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { dirname, join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { contractChecks } from "../src/contract/index.ts";
+import { createExternalDriver, type ExternalDriver } from "../src/external/driver.ts";
 import {
   type CannedServer,
   frontModules,
   socketParent,
   startCanned,
 } from "./external-e2e-helpers.ts";
-import { until } from "./external-server-helpers.ts";
+import { frontBinding, until } from "./external-server-helpers.ts";
+import { bytes, verb } from "./invoke-helpers.ts";
 import { withWorkerd } from "./smoke/workerd-serve.ts";
+import { fixture } from "./wasm-contract.ts";
 
 const PARENT =
   process.platform === "linux" ? socketParent() : { skip: "the executor server needs linux" };
@@ -206,4 +209,97 @@ describe("X6e the external front inside workerd against a real server", { skip: 
     );
     assert.deepEqual(readdirSync(dirname(canned.socketPath)), []);
   });
+});
+
+// The later X6 rows read the helper's job record, so what it says is held here.
+test("X6e.06 the canned server records each job's kind and tenant, and drops a call that reached no child", {
+  skip: SKIP,
+  timeout: 90_000,
+}, async () => {
+  let open = (_: unknown): void => {};
+  const parked = new Promise<unknown>((resolve) => {
+    open = resolve;
+  });
+  const answer = { tag: "text", val: "v" };
+  let asked = false;
+  // One child at most, so a parked call keeps every later one queued.
+  const canned = await startCanned({ size: 1, maxProcesses: 1 });
+  const binding = frontBinding(canned.socketPath);
+  let d: ExternalDriver | undefined;
+  try {
+    d = await createExternalDriver({
+      binding,
+      tenantKey: "k".repeat(32),
+      uncontained: true,
+      onEvent: () => {},
+    });
+    const driver = d;
+    const echo = (tenant: string, deadlineMs = 20_000) =>
+      driver.invoke(verb("return input"), bytes("same"), {
+        deadlineMs,
+        tree: { token: "t", tenant },
+      });
+    const [alice, bob] = ["a".repeat(32), "b".repeat(32)];
+    const holder = d.invoke(verb('return String(obj.get("k"))'), bytes(""), {
+      deadlineMs: 20_000,
+      imports: {
+        object: {
+          get: () => {
+            asked = true;
+            return parked;
+          },
+        },
+      },
+    });
+    await until("the parked call's import", () => asked, 20_000);
+    const dropped = await echo(alice, 500);
+    assert.equal(dropped.ok, false, "the call ended while it was queued");
+    assert.equal(canned.jobs().length, 1, "it reached no child");
+    // The server learns that the front left from the socket, which nothing here can wait on.
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    open(answer);
+    assert.equal((await holder).ok, true);
+
+    for (const tenant of [bob, bob, alice]) {
+      const o = await echo(tenant);
+      assert.equal(o.ok, true, JSON.stringify(o));
+    }
+    const [, first, second, other] = canned.jobs().map((j) => j.tenant);
+    assert.ok(first !== undefined && other !== undefined, "each job has its caller's tenant");
+    assert.equal(first, second, "the dropped call lent its tenant to no later one");
+    assert.notEqual(first, other);
+
+    await d.validate(verb("return input"));
+    const compiled = (await d.wasmVerbs.compile(fixture("identity"), { recompile: false })) as {
+      ok: boolean;
+      value: { artifact: Uint8Array; artifactSha256: string };
+    };
+    assert.equal(compiled.ok, true);
+    await d.wasmVerbs.invoke(compiled.value.artifact, bytes("y"), {
+      expectedSha256: compiled.value.artifactSha256,
+      fuel: 1_000_000,
+      memoryBytes: 16 * 1_048_576,
+      deadlineMs: 20_000,
+      imports: { identity: { subject: () => "bob" } },
+    });
+    assert.deepEqual(
+      canned
+        .jobs()
+        .slice(4)
+        .map((j) => [j.kind, j.op]),
+      [
+        ["validate", undefined],
+        ["validate", "compile"],
+        ["run", "run"],
+      ],
+    );
+  } finally {
+    open(answer);
+    binding.destroy();
+    try {
+      await d?.close();
+    } finally {
+      await canned.end();
+    }
+  }
 });

@@ -643,10 +643,12 @@ const MAX_RSS = 1.5 * 1024 * MIB;
 const sha256 = (b: Uint8Array): string => createHash("sha256").update(b).digest("hex");
 
 test("X6e.04 (time) fronts that hold their reading of 60 MiB do not delay another front's deadline", {
-  skip: LINUX !== false ? LINUX : "skip" in socketParent() ? "no directory for the socket" : false,
-  timeout: 120_000,
+  skip: UNIX_SKIP,
+  timeout: 180_000,
 }, async (t) => {
-  const canned = await startCanned({ size: 2, maxProcesses: 3 });
+  // The default limit, not the smallest: on Node 24 V8's code range counts against it, so a child at the smallest has
+  // no room for the answer. https://github.com/restact/restact-js/issues/994
+  const canned = await startCanned({ size: 2, maxProcesses: 3, memoryLimitBytes: 1024 * MIB });
   const bindings: ReturnType<typeof frontBinding>[] = [];
   const fronts: ExternalDriver[] = [];
   // Per holding front: the messages it has read, and the socket it stopped reading once it was armed.
@@ -655,6 +657,7 @@ test("X6e.04 (time) fronts that hold their reading of 60 MiB do not delay anothe
     read: 0,
     socket: undefined as { resume(): void } | undefined,
   }));
+  let stopped: number | undefined; // when the first front stopped reading
   const release = (): void => {
     for (const h of held) {
       h.armed = false;
@@ -663,7 +666,7 @@ test("X6e.04 (time) fronts that hold their reading of 60 MiB do not delay anothe
   };
   try {
     const front = async (on?: Parameters<typeof frontBinding>[1]) => {
-      const binding = frontBinding(canned.socketPath, on);
+      const binding = frontBinding(canned.socketPath, on, { zeroMask: true });
       bindings.push(binding);
       const d = await createExternalDriver({
         binding,
@@ -683,6 +686,7 @@ test("X6e.04 (time) fronts that hold their reading of 60 MiB do not delay anothe
           // The first message of a call is the hello; the second the import, the third starts the result.
           if (h.read === 3) {
             h.socket = socket;
+            stopped ??= performance.now();
             socket.pause();
           }
         }),
@@ -699,16 +703,17 @@ test("X6e.04 (time) fronts that hold their reading of 60 MiB do not delay anothe
 
     // Byte 5 of the probe's input calls compose.invoke and returns its result, so the outcome is what the import gave.
     const input = Uint8Array.of(5, 1, 118);
-    const big = randomFillSync(new Uint8Array(60 * MIB));
-    const want = sha256(big);
+    // One answer for each front, so outcomes that change places do not pass.
+    const bigs = holding.map(() => randomFillSync(new Uint8Array(60 * MIB)));
+    const want = bigs.map(sha256);
     const echoes = holding.map((d, i) => {
       (held[i] as (typeof held)[number]).armed = true;
       return d.wasmVerbs.invoke(compiled.value.artifact, input, {
         expectedSha256: compiled.value.artifactSha256,
         fuel: 100_000_000_000,
         memoryBytes: 256 * MIB,
-        deadlineMs: 60_000,
-        imports: { compose: { invoke: () => big } },
+        deadlineMs: 90_000,
+        imports: { compose: { invoke: () => bigs[i] as Uint8Array } },
       });
     });
     const settled: string[] = [];
@@ -716,15 +721,27 @@ test("X6e.04 (time) fronts that hold their reading of 60 MiB do not delay anothe
     await until(
       "every front to stop reading, or an echo to end early",
       () => settled.length > 0 || held.every((h) => h.socket !== undefined),
-      30_000,
+      60_000,
     );
-    assert.deepEqual(settled, [], "an echo ended before its front stopped reading");
-    const stopped = performance.now();
+    // A copy, so that a failure shows what had settled then and not what the clean-up added.
+    assert.deepEqual([...settled], [], "an echo ended before its front stopped reading");
+    const since = (): number => performance.now() - (stopped as number);
+
+    // The front mints a timeout from its own clock, whatever the server does. So the fourth front is also served a
+    // value, and each of its loops reaches a child that the server then ends.
+    const plainCall = await within(
+      "the plain call",
+      fourth.invoke(verb("return input"), bytes("x"), { deadlineMs: 3_000 }),
+      10_000,
+    );
+    assert.deepEqual(value(plainCall), bytes("x"));
 
     // The server ends a connection 5 s after it sent its close (CLOSE_TIMEOUT_MS), which would cut a held outcome short.
-    // So the loop is short, and no further try starts once the fronts have been held for 2.5 s.
+    // So the loop is short, and no further try starts once the first front has been held for 2.5 s.
     const late: number[] = [];
-    for (let i = 0; i < 3 && (i === 0 || performance.now() - stopped < 2_500); i++) {
+    const gone: number[] = [];
+    for (let i = 0; i < 3 && (i === 0 || since() < 2_500); i++) {
+      const n = canned.jobs().length;
       const from = performance.now();
       const o = await within(
         "the loop",
@@ -733,12 +750,16 @@ test("X6e.04 (time) fronts that hold their reading of 60 MiB do not delay anothe
       );
       late.push(performance.now() - from - 300);
       assert.ok(["timeout", "cpu-budget"].includes(codeOf(o)), `the loop ended ${codeOf(o)}`);
+      assert.equal(canned.jobs().length, n + 1, "the loop reached a child");
+      const pid = canned.jobs()[n]?.pid as number;
+      await until("the looping child to leave /proc", () => !inProc(pid), 10_000);
+      gone.push(performance.now() - from - 300);
     }
-    const heldFor = Math.round(performance.now() - stopped);
+    const heldFor = Math.round(since());
     const read = held.map((h) => h.read);
     release();
     t.diagnostic(
-      `X6e.04 ms past the deadline ${late.map(Math.round)}; held ${heldFor} ms with ${read} messages read`,
+      `X6e.04 ms past the deadline ${late.map(Math.round)}, child gone ${gone.map(Math.round)}; held ${heldFor} ms with ${read} messages read`,
     );
     // 60 parts or more make up each result, so the server still held most of it.
     assert.ok(
@@ -749,11 +770,15 @@ test("X6e.04 (time) fronts that hold their reading of 60 MiB do not delay anothe
       Math.min(...late) <= 1_000,
       `the best try passed its deadline by ${Math.min(...late)} ms`,
     );
+    assert.ok(
+      Math.min(...gone) <= 1_000,
+      `the best try's child outlived the deadline by ${Math.min(...gone)} ms`,
+    );
 
-    for (const o of await Promise.all(echoes)) {
+    for (const [i, o] of (await Promise.all(echoes)).entries()) {
       const v = value(o);
       assert.equal(v.length, 60 * MIB);
-      assert.equal(sha256(v), want);
+      assert.equal(sha256(v), want[i]);
     }
     // The peak of this process, which holds the server and the fronts.
     const peak = process.resourceUsage().maxRSS * 1024;
@@ -762,7 +787,10 @@ test("X6e.04 (time) fronts that hold their reading of 60 MiB do not delay anothe
   } finally {
     release();
     for (const b of bindings) b.destroy();
-    for (const d of fronts) await d.close();
-    await canned.end();
+    try {
+      for (const d of fronts) await d.close();
+    } finally {
+      await canned.end();
+    }
   }
 });

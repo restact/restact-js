@@ -54,7 +54,7 @@ describe("warmChain", () => {
       depths.push(depth);
       const ok = Math.max(0, depth - up) * startMs <= 2000;
       up = ok ? Math.max(up, depth) : 0;
-      return ok;
+      return ok ? 200 : 504;
     };
     return { call, depths };
   };
@@ -79,12 +79,25 @@ describe("warmChain", () => {
     assert.equal(p.depths.length, 10);
   });
 
-  test("a failure on the way starts the growth again", async () => {
-    const answers = [false, true, false, true, true, true];
+  test("an answer that is neither 200 nor 504 ends it at once", async () => {
+    for (const answers of [[500], [504, 200, 503]]) {
+      const depths: number[] = [];
+      const left = [...answers];
+      const call = async (depth: number) => {
+        depths.push(depth);
+        return left.shift() ?? 200;
+      };
+      assert.equal(await warmChain(call, 8, 10), false);
+      assert.equal(depths.length, answers.length);
+    }
+  });
+
+  test("a timeout on the way starts the growth again", async () => {
+    const answers = [504, 200, 504, 200, 200, 200];
     const depths: number[] = [];
     const call = async (depth: number) => {
       depths.push(depth);
-      return answers.shift() ?? false;
+      return answers.shift() ?? 500;
     };
     assert.equal(await warmChain(call, 4, 6), true);
     assert.deepEqual(depths, [4, 2, 3, 2, 3, 4]);

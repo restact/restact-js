@@ -149,7 +149,7 @@ const warmPool = async (baseUrl: string, token: string): Promise<string | undefi
       const text = await res.text();
       calls++;
       const ok = res.status === 200;
-      last = `${res.status} ${text.slice(0, 200)}`;
+      last = `the last call, at depth ${depth}, was ${res.status} ${text.slice(0, 200)}`;
       console.log(
         `conformance: warm-up ${calls}: ${res.status} in ${Date.now() - t} ms at depth ${depth} ${ok ? "" : text.slice(0, 300)}`,
       );
@@ -157,12 +157,12 @@ const warmPool = async (baseUrl: string, token: string): Promise<string | undefi
         console.log(
           `::warning::conformance: the first depth-8 call was ${res.status}, not 200; the pool's cold path is slow or broken`,
         );
-      return ok;
+      return res.status;
     },
     8,
     10,
   );
-  return warm ? undefined : `the depth-8 chain never answered 200: ${last}`;
+  return warm ? undefined : `the depth-8 chain never answered 200; ${last}`;
 };
 
 // Returns the pass's problems, each already printed.

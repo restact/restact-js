@@ -304,6 +304,16 @@ export type Public = [ContractFault, FaultCheck, MakeFaulty];
 `,
   );
   assert.equal(errors, "");
+  const run = (options: string) =>
+    typeErrors(
+      `import type { FaultCheck, MakeFaulty } from "@restact/runner/contract";
+declare const check: FaultCheck;
+declare const make: MakeFaulty;
+await check.run(make, ${options});
+`,
+    );
+  assert.equal(await run("{ concurrency: 2 }"), "");
+  assert.match(await run("{ queuedLimitMs: 1 }"), /queuedLimitMs/, "an option run would ignore");
 });
 
 test("9b.04 the README's fault example compiles and declines a fault with notApplicable", {

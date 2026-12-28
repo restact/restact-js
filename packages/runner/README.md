@@ -757,8 +757,7 @@ is the one that decides to trust it.
 
 Some promises can be tested only when the driver fails on purpose. `runFaultChecks(makeFaulty, { concurrency })` runs
 five such checks. `runContract` does not run them. The author of a driver writes `makeFaulty`: it gets one fault and
-returns a fresh driver in which that fault will happen. Only the author's own driver can make a fault; no pool of this
-package has a public option for one.
+returns a fresh driver in which that fault will happen. No pool of this package has a public option for a fault.
 
 ```ts
 import {
@@ -790,19 +789,31 @@ for (const line of report.lines) console.log(line);
 if (!report.ok) throw new Error("the driver does not keep the promises");
 ```
 
-| `fault.kind`     | The driver that `makeFaulty` returns                                                                             | Check               |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------- |
-| `exit-in-import` | The first call's executor ends while its first import is outstanding.                                            | `f3-exit-in-import` |
-| `exit-in-run`    | The second call's executor ends mid-run, while the first call waits in an import.                                | `f4-exit-in-run`    |
-| `late-end`       | It has exactly one executor slot and no spare, and it observes the end it asks for `fault.ms` milliseconds late. | `f5-late-end`       |
-| `fail-starts`    | The next `fault.count` executor starts fail before the executor is ready.                                        | `f1-fail-starts`    |
-| `breach`         | The next call's executor sends a message that the driver's protocol forbids.                                     | `f3-breach`         |
+| `fault.kind`     | The driver that `makeFaulty` returns                                                                                | Check               |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------- | ------------------- |
+| `exit-in-import` | It has one executor slot and no spare. The first call's executor ends while its first import is outstanding.        | `f3-exit-in-import` |
+| `exit-in-run`    | The second call's executor ends mid-run, while the first call waits in an import.                                   | `f4-exit-in-run`    |
+| `late-end`       | It has exactly one executor slot and no spare, and it observes the end it asks for `fault.ms` milliseconds late.    | `f5-late-end`       |
+| `fail-starts`    | It has one executor slot and no spare. The next `fault.count` executor starts fail before the executor is ready.    | `f1-fail-starts`    |
+| `breach`         | It has one executor slot and no spare. The next call's executor sends a message that the driver's protocol forbids. | `f3-breach`         |
 
-The checks are for a driver with `preempts: true` and `asyncImports: true`. For a fault the driver cannot make,
-`makeFaulty` throws `notApplicable(reason)` and the check is `not-applicable`. Any other throw fails the check.
-`report.ok` follows the rule above, so a `makeFaulty` that declines all five faults gives `ok` false. `concurrency` means
-what it means for `runContract`; at 1, `f4-exit-in-run` is `not-applicable`. `faultChecks` is the list, and
-`faultChecks.find((c) => c.id === "f3-breach")?.run(makeFaulty)` runs one.
+A second executor slot, or a spare, can serve the next call. A correct driver then fails `f1-fail-starts`, and a driver
+that hands the next call a dead executor's stale reply can pass `f3-exit-in-import` and `f3-breach`.
+
+The fault checks do not read `preempts` or `asyncImports`. They are written for a driver with both `true`, so the
+author of a driver without them declines each fault: `makeFaulty` throws `notApplicable(reason)` and the check is
+`not-applicable`. The same holds for any fault the driver cannot make. Any other throw fails the check.
+
+Read the report as follows:
+
+- A driver in which the fault never happens fails the check, and so does a `makeFaulty` that returns nothing.
+- A hung driver fails the check and `run` does not reject. `makeFaulty` has 30 s, the calls of one check end within
+  62 s and `close` has 5 s, so a check ends within 97 s.
+- `report.ok` is true when every check that ran passed and at least one passed, so read the `not-applicable` lines
+  too. A `makeFaulty` that declines all five faults gives `ok` false.
+
+`concurrency` means what it means for `runContract`; at 1, `f4-exit-in-run` is `not-applicable`. `faultChecks` is the
+list, and `faultChecks.find((c) => c.id === "f3-breach")?.run(makeFaulty)` runs one.
 
 In the rule of a check, `§limits`, `§errors` and `§security` are sections of the
 [REST:ACT protocol draft](https://github.com/restact/restact/blob/main/draft-byrd-restact-protocol-00.md) (Resource

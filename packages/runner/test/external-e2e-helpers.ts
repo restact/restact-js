@@ -52,6 +52,7 @@ export type CannedServer = Readonly<{
   rec: Rec;
   pids(): readonly number[];
   jobs(): readonly CannedJob[];
+  waiting(): number; // the calls in the server's pool that have reached no child
   end(): Promise<void>;
 }>;
 
@@ -184,6 +185,7 @@ export async function startCanned(o: {
     rec,
     pids: () => rec.spawned.map((s) => s.pid),
     jobs: () => [...jobs],
+    waiting: () => asked.length,
     end: () =>
       (ending ??= (async () => {
         try {

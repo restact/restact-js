@@ -1,6 +1,6 @@
 // The Node pool reads its worker entry and wasm beside its own module. A bundler that inlines the package leaves those
-// files behind (and in a CJS bundle import.meta.url is undefined), so createPool and createRunner check them up front and
-// name the cause instead of letting every call answer unavailable.
+// files behind (and in a CJS bundle import.meta.url is undefined), so createPool, createRunner and createProcessPool check
+// them up front and name the cause instead of letting every call answer unavailable.
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
@@ -46,7 +46,7 @@ function fileUrl(base: string): URL {
 // One text for every refusal: the cause and the fix for each bundler.
 export function bundlerError(what: string): Error {
   return new Error(
-    `the runner package's files were not found: ${what}. A bundler probably inlined @restact/runner, which reads its worker and wasm beside its own module. Keep the package external: esbuild and tsup \`external: ["@restact/runner"]\`, Vite \`ssr.external: ["@restact/runner"]\`, Next.js \`serverExternalPackages: ["@restact/runner"]\`.`,
+    `the runner package's files were not found: ${what}. A bundler probably inlined @restact/runner, which reads files of its own beside its modules. Keep the package external: esbuild and tsup \`external: ["@restact/runner"]\`, Vite \`ssr.external: ["@restact/runner"]\`, Next.js \`serverExternalPackages: ["@restact/runner"]\`.`,
   );
 }
 

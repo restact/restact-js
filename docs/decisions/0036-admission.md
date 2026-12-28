@@ -639,6 +639,7 @@ code and the detail; and `core.invoke`, which answers `{ ok: false, status, code
     roots until those trees end (ruling 35).
   - The process executor (ADR 0024) takes `tree` on its four calls and `maxRunningPerKey` on `createProcessPool`, and
     passes both to the shared scheduler, so the share holds there too. `createProcessPool` is not exported yet.
+    Amended 2026-12-28 ([#247](https://github.com/restact/restact-js/issues/247)): the pool is exported from `@restact/runner/process`.
 - `maxBytes` defaults to the runner's `maxQueuedBytes` default, 256 MiB. The two count different bytes, those of
   admitted calls and those of queued jobs, and both hold.
 - Three answers share `429` `quota`: admission's root refusal carries `Retry-After` and "nothing ran", while ADR 0033's

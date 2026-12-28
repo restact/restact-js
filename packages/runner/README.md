@@ -31,9 +31,10 @@ a program that takes a lot of memory to compile.
 The Node pool runs workers in the app’s process. Deno and Bun use child processes.
 For sites that host mutually untrusted tenants, a separate
 [Linux process executor](../../docs/decisions/0024-process-executor.md) is
-[in development for the first release](https://github.com/restact/restact-js/issues/247).
+exported as `createProcessPool` from `@restact/runner/process`; its release tests are open in
+[#247](https://github.com/restact/restact-js/issues/247).
 It’s designed to enforce OS limits during JavaScript validation, WebAssembly
-compilation and execution. Its public `createProcessPool` API isn’t available yet.
+compilation and execution.
 The [process executor guide](../../docs/process-executor.md) says which preset fits
 [which host](../../docs/process-executor.md#choose-by-host), how to set it up and what each
 [startup refusal](../../docs/process-executor.md#refusals) means.
@@ -464,7 +465,7 @@ An event is `{ kind, slot, correlationId, classification, security, dropped, fix
 untrustedHead?, pid? }`: `slot` is the 0-based worker slot, or `null` for the whole pool; `correlationId` is the id of
 the call it concerns, or `null`; `classification` is a fixed word and never a worker's own text; `security` is `true`
 for a `protocol-breach` (and for the process executor's `host-setting`, below); `dropped` counts events of this kind held back (below). `pid` is set by the process executor
-(not exported yet) on `slot-lost` and `end-rerun` (an attempt to end a child did not count, and the executor tries
+on `slot-lost` and `end-rerun` (an attempt to end a child did not count, and the executor tries
 again).
 
 The process executor's bubblewrap preset also emits `host-setting` (`security: true`, always printed) once when

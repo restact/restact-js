@@ -1,6 +1,6 @@
 # The process executor
 
-The process pool, `createProcessPool`, is not exported yet, so no application can use it from this package. It runs on Linux only. This page is for the operator who will choose a host and set it up. The design is [ADR 0024](decisions/0024-process-executor.md), and work on the pool is tracked in [#247](https://github.com/restact/restact-js/issues/247). Today, run user uploads on [the thread pool](../packages/runner/README.md#node-worker-pool).
+The process pool is `createProcessPool` from `@restact/runner/process`. It runs on Linux only. This page is for the operator who will choose a host and set it up. The design is [ADR 0024](decisions/0024-process-executor.md), and work on the pool is tracked in [#247](https://github.com/restact/restact-js/issues/247). Today, run user uploads on [the thread pool](../packages/runner/README.md#node-worker-pool).
 
 The pool runs each job in a child process of its own, with memory, CPU and file size limits. A preset wraps the child. There are two: `"bubblewrap"`, the default, gives a child namespaces of its own, and `"uid"` runs each slot under a uid of its own. The pool never falls back from one preset to the other. A launcher of your own, a command you give in place of a preset, is a third way: see [Your own launcher](#your-own-launcher).
 
@@ -357,7 +357,7 @@ restact: <kind> slot=<n> correlation=<id> classification=<word> pid=<n> dropped=
 
 Every start of a pool runs a proof before any call, and no option skips it. It runs children with the same argv as real ones. It checks that the data limit holds by growing memory, that children can be ended, and that descriptors, environment and limits are as set. In a preset, and under [your own launcher](#your-own-launcher), it also tests what a child can reach, unless `uncontained: true` is set, and the containment report then says so. The proof grows one child to 1.25 times the limit and two at once toward the limit, so give the host the 2.5 times named under [Sizing](#sizing). A start takes seconds.
 
-Once the pool is exported, you can test a host by starting a pool there with the options you will use. A refused start names a code, a cause, a fix and an opt-out. Apply the fix and start again. Several failed preconditions are listed together. The proof's later steps stop at the first failure.
+You can test a host by starting a pool there with the options you will use. A refused start names a code, a cause, a fix and an opt-out. Apply the fix and start again. Several failed preconditions are listed together. The proof's later steps stop at the first failure.
 
 ## Refusals
 

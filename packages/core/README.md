@@ -272,7 +272,7 @@ For uploads from users or agents, use `createPool` from `@restact/runner/node` o
 Node, Deno or Bun. The pool stops running verbs at the deadline. On Deno and Bun it
 uses child processes and needs JSPI. Deno also needs `--allow-run`. See
 [pool requirements](../runner/README.md#the-pool-on-deno-and-bun) and the
-[Linux process executor planned for shared hosts](../runner/README.md#isolation-for-shared-hosts).
+[Linux process executor for shared hosts](../runner/README.md#isolation-for-shared-hosts).
 
 The in-process runner requires `trustedVerbs: true` everywhere. On hosted Cloudflare the
 [Dynamic Workers driver](../runner/README.md#hosted-cloudflare) (`@restact/runner/workerd`) preempts, so it takes

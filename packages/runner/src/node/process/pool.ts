@@ -56,7 +56,10 @@ import { type Launcher, launcherFor } from "./launchers.ts";
 import { type FloorHost, operatorRuntime, readFloorHost } from "./operator.ts";
 import { type ProofInput, prove } from "./proof.ts";
 import type { SpawnSpec } from "./spawn.ts";
+import type { ProcessPool } from "./types.ts";
 import { uidRuntime } from "./uidRun.ts";
+
+export type { ProcessPool };
 
 const MiB = 1_048_576;
 const MAX_REACH_TARGETS = 8;
@@ -82,22 +85,6 @@ function reachTargets(v: unknown): readonly string[] {
   }
   return Object.freeze(out);
 }
-
-export type ProcessPool = Readonly<{
-  containment: ContainmentReport;
-  memoryLimitBytes: number;
-  maxOutputBytes: typeof MAX_OUTPUT_BYTES;
-  validate: Pool["validate"];
-  invoke: Pool["invoke"];
-  wasmVerbs: PoolWasmVerbs;
-  readonly executors: ExecutorCounts;
-  httpFrames: true;
-  heapCap: true;
-  asyncImports: true;
-  preempts: true;
-  composes: true;
-  close(): Promise<void>;
-}>;
 
 // What startPool calls out to. A member left out is the real one; tests pass a canned proof and fake factories. Read as own
 // properties, so nothing on Object.prototype supplies one.

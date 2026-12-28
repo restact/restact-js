@@ -407,20 +407,22 @@ export const anchorOfPort = (q: string): string => {
   return literal.length ? `/${literal.join("/")}` : "";
 };
 
-// Calls a chain of `depth` verbs until it answers, at most `tries` calls in all. The first call is the whole chain, so its
-// time shows the cold path. A chain starts a worker only when it reaches that level, and a timeout ends all of them, so
-// calling the whole chain again would start from nothing each time. After a failure the chain grows by one level per
-// call, which starts one worker and keeps the others.
+// Calls a chain of `depth` verbs until it answers 200, at most `tries` calls in all; `call` gives the status. The first
+// call is the whole chain, so its time shows the cold path. A chain starts a worker only when it reaches that level, and a
+// timeout ends all of them, so calling the whole chain again would start from nothing each time. After a 504 the chain
+// grows by one level per call, which starts one worker and keeps the others. Any other answer is a fault, not a slow
+// start, and ends the warm-up.
 export const warmChain = async (
-  call: (depth: number) => Promise<boolean>,
+  call: (depth: number) => Promise<number>,
   depth: number,
   tries: number,
 ): Promise<boolean> => {
   let next = depth;
   for (let i = 0; i < tries; i++) {
-    const ok = await call(next);
-    if (ok && next === depth) return true;
-    next = ok ? next + 1 : Math.min(2, depth);
+    const status = await call(next);
+    if (status !== 200 && status !== 504) return false;
+    if (status === 200 && next === depth) return true;
+    next = status === 200 ? next + 1 : Math.min(2, depth);
   }
   return false;
 };

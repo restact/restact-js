@@ -12,11 +12,12 @@ Nathan, 2026-12-04, issue #247 (sections 2 and 6). The bubblewrap preset's statu
 tests' gate and the unreadable host setting ruled by Nathan, 2026-12-04, issue #247 (sections 7 and 8, and the
 Proposals). The `/dev/null` check, first in both modes, found by the first run of the reach tests under bubblewrap
 (2026-12-04, issue #247; sections 2 and 4). The limit shell reads `overflowuid` with `cat`, amended 2026-12-13 for
-issue #578 and open to Nathan's ruling (sections 4 and 7): dash and busybox read an integer sysctl one byte at a time, so
+issue #578 and ruled by Nathan, 2026-12-29 (sections 4 and 7): dash and busybox read an integer sysctl one byte at a time, so
 `read` gets only its first digit, and a launcher without `cat` fails closed (`dev-null-owner`). The reach test's
 `unshare` case has its own gate, `RESTACT_UNSHARE=1`, which CI does not set, ruled by Nathan, 2026-12-13, issue #247 (the
 Proposals). The `/dev/null` check also refuses a `/dev/null` that is not a character device or is a link, amended
-2026-12-14 for issue #509 and open to Nathan's ruling (sections 2 and 4). The end of a bubblewrap child whose init was
+2026-12-14 for issue #509 and ruled by Nathan, 2026-12-29 (sections 2 and 4). No opt-out clears `dev-null-write`, ruled the
+same day. The end of a bubblewrap child whose init was
 not checked amended by Nathan, 2026-12-19, issue #247 (section 8).
 
 The uid preset and its helper (slice 6c, issue #247) are amended by Nathan's rulings of 2026-12-05 (the five questions of
@@ -1337,28 +1338,36 @@ the four capabilities. The refusal in default Docker, Ubuntu 22.04, Debian 11, R
 
 ## Open questions
 
-Questions 6 to 12, the expert board's (2026-11-28), are ruled: rulings 16 to 22, listed in ADR 0023.
+None is open. Questions 6 to 12, the expert board's (2026-11-28), are rulings 16 to 22, listed in ADR 0023. Nathan ruled on
+questions 2 and 4 on 2026-12-29, as each says.
 
 ### Question 2: a host in a container
 
 Keep the refusal under `memory.oom.group` 1, or only document it? Without it deployers within their limits can end the
 host. The kubelet sets it on cgroup v2 from 1.28 unless `singleProcessOOMKill`, a node setting from 1.32 by reading, is
 on (documented, not run), and the default pool then needs 9.8 GiB, so a small pod would lower `maxProcesses`.
-Recommended: keep it.
+
+Ruling (Nathan, 2026-12-29): the refusal stays.
 
 ### Question 4: memory after an escape
 
-Is memory after an escape bounded at release, beyond `taskLimit`? Recommended, if so: a systemd user scope as an option
-of the bubblewrap preset, off by default. It needs a user manager that delegates memory and `XDG_RUNTIME_DIR`, and costs
+Is memory after an escape bounded at release, beyond `taskLimit`? The candidate is a systemd user scope as an option of
+the bubblewrap preset, off by default. It needs a user manager that delegates memory and `XDG_RUNTIME_DIR`, and costs
 a manager call per child (a start of 7.2 ms against 2.9) and a user session in CI. Rootless podman, the other candidate,
-needs an image and an `end`, and starts in 200 to 236 ms. #275 has the rest.
+needs an image and an `end`, and starts in 200 to 236 ms.
+
+Ruling (Nathan, 2026-12-29): not at the first release. It is part of the study in
+[#275](https://github.com/restact/restact-js/issues/275). Until then `docs/process-executor.md` tells a host to limit the
+memory of the whole app, which keeps an escape from using up the machine's.
 
 Revisit when Node can set resource limits or a parent-death signal, or a host needs reuse enough to accept section 10's
 cost.
 
 ## Proposals
 
-Proposed here and not ruled. Questions 2 and 4 carry this record's own recommendations.
+Ruling (Nathan, 2026-12-29): the names, the refusal codes and the event names below are accepted as they stand, and so is the
+`/dev/null` type check. Still proposed: the range of `taskLimit`, that no preset falls back to the other, the uid range and
+the helper's details, and the wording of `NOT_CONTAINED`.
 
 | Proposal                                                     | Where            |
 | ------------------------------------------------------------ | ---------------- |

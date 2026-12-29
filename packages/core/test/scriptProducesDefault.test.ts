@@ -2,6 +2,7 @@
 // and application/octet-stream for a component, and every reader of the type works it out the same way.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { producesOf, servedType } from "../src/verbRecord.ts";
 import { composeStub, prog } from "./compose.helpers.ts";
 import { type Rig, rig } from "./dataPlane.helpers.ts";
 import {
@@ -18,6 +19,7 @@ import {
 import { assertProblem, BASE, outOk } from "./helpers.ts";
 import { hput, httpRig, send } from "./http.helpers.ts";
 import { putRaw, text, who } from "./invoke.helpers.ts";
+import { act, enc } from "./native.helpers.ts";
 import { deployWasm, putWasm, wasmRig } from "./wasm.helpers.ts";
 
 const JSON_TYPE = "application/json";
@@ -303,6 +305,29 @@ describe("a code replacement in the other language", () => {
     assert.deepEqual(await shown(r), all(JSON_TYPE));
   });
 
+  it("an override in the other language answers its own default, and stores none", async () => {
+    for (const q of ["", "http=true"]) {
+      const over = wasmRig({ mcp: true });
+      const parent = await deploy(over, "animals:noise", { as: "alice", query: q });
+      assert.equal(parent.status, 201, await parent.clone().text());
+      assert.equal((await putWasm(over, VERB)).status, 201);
+      const back = wasmRig({ mcp: true });
+      assert.equal((await deployWasm(back, "animals:noise", { query: q })).status, 201);
+      const res = await putCode(back, VERB, { as: "alice", src: SRC });
+      assert.equal(res.status, 201, await res.clone().text());
+      for (const [r, type] of [
+        [over, undefined],
+        [back, JSON_TYPE],
+      ] as const) {
+        const own = await r.innerVerbs.get("animals/dogs/fido", "noise");
+        assert.ok(own, "the override is stored");
+        assert.equal((own.declarations as Record<string, unknown>).produces, undefined);
+        assert.equal(member(await meta(r), "produces"), type);
+        assert.equal((await call(r)).headers.get("content-type"), type ?? OCTETS);
+      }
+    }
+  });
+
   it("a declared produces stays, application/json included", async () => {
     for (const type of ["text/plain", JSON_TYPE]) {
       const r = wasmRig({ mcp: true });
@@ -327,7 +352,39 @@ describe("a code replacement in the other language", () => {
   });
 });
 
+describe("a native verb without produces", () => {
+  it("shows no type and answers octet-stream everywhere", async () => {
+    const r = rig({
+      mcp: true,
+      nativeVerbs: [
+        act(ROUTE, () => enc("woof"), { owner: "alice", policy: { execute: "public" } }),
+      ],
+    });
+    assert.equal(member(await entryFor(r, ROUTE, "alice"), "produces"), undefined);
+    assert.equal(member(await meta(r), "produces"), undefined);
+    const list = await mcpTool(r, "list_verbs", {});
+    const verbs = list.structuredContent?.verbs as Record<string, unknown>[] | undefined;
+    assert.equal(verbs?.length, 1, "the native verb is listed");
+    assert.equal(member(verbs?.[0], "produces"), undefined);
+    assert.equal((await call(r)).headers.get("content-type"), OCTETS);
+    const out = await r.core.invoke(ROUTE, new Uint8Array(), { principal: who("alice") });
+    assert.ok(out.ok, JSON.stringify(out));
+    assert.equal(out.contentType, OCTETS);
+  });
+});
+
 describe("a stored record without produces", () => {
+  it("one whose imports cannot be read is judged a component", () => {
+    const d = {
+      kind: "action",
+      get imports(): unknown {
+        throw new Error("unreadable");
+      },
+    };
+    assert.equal(producesOf(d), undefined);
+    assert.equal(servedType(d), OCTETS);
+  });
+
   // An HTTP script record without `produces`, as another writer may store it.
   async function bareHttpRecord() {
     const r = mcpHttpRig();

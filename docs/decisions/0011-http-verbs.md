@@ -334,7 +334,7 @@ Fields:
   object path (ADR 0039) is the root of the request, so its base is the object path the client requested.
 
 Content type: exactly one media type that is a legal header value, whose essence equals the essence of a declared type
-(the `produces` type or one of `http_produces`), parameters kept.
+(the `produces` type or its default, or one of `http_produces`), parameters kept.
 
 Assembled: a `204` has an empty body; `Location` comes only with `201`, `302` or `303`, so a `202` never has one; a
 `302` or `303` needs a `Location`.

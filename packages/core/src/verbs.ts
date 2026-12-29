@@ -313,6 +313,7 @@ const entryOf = (h: Head, ctx: VerbsCtx) => {
     "requiresFeatures",
     "runsAsBy",
     "role",
+    "produces",
   ];
   // A held record's opt-in is hidden where the token is off, as httpVerb and verify are.
   if (!ctx.features.includes(RUNS_AS_TOKEN)) taken.push("runsAs");
@@ -350,13 +351,15 @@ const entryOf = (h: Head, ctx: VerbsCtx) => {
     typeof h.declarations.produces === "string" &&
     essence(h.declarations.produces) === UI_TYPE &&
     !RESERVED.test(h.name);
-  const produces = producesOf(h.declarations);
+  const produces = producesOf(h.declarations, Array.isArray(_imports));
   return {
     route: routeKey(h),
     verb: {
       name: h.name,
-      ...rest,
+      // Named ahead of `rest`, which repeats it, so `produces` follows it whether declared or a default.
+      ...("kind" in rest ? { kind: rest.kind } : {}),
       ...(produces === undefined ? {} : { produces }),
+      ...rest,
       ...(view ? { role: "view" } : {}),
       ...req,
       // Without verb-http-handler the descriptor names no HTTP parameters, whatever a shared store holds.

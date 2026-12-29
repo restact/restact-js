@@ -166,7 +166,7 @@ Without a declared type the default follows the new code.
 
 A returned string is sent as it is, not JSON-encoded, so a verb that returns text sets `produces=text/plain`. A verb
 that returns bytes sets its own type. A verb that returns nothing (`undefined` or `null`) sends an empty body under its
-declared type, which a JSON parser rejects, so return a value such as `{}` when a client parses the answer.
+response type, which a JSON parser rejects, so return a value such as `{}` when a client parses the answer.
 
 A [component](../packages/core/README.md#webassembly-components) and a
 [native verb](../packages/core/README.md#native-verbs) without `produces` answer `application/octet-stream`.

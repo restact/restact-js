@@ -509,7 +509,8 @@ Grammar:
 
 Response:
 
-- stub: a success is `200` with the output and `Content-Type` from `produces`, else `application/octet-stream`.
+- stub: a success is `200` with the output and `Content-Type` from `produces`, else the default of its
+  current code (ADR 0046).
 - stub: a success carries `X-Content-Type-Options: nosniff` and the policy of l.2001-2002;
   `produces=image/svg+xml` adds `Content-Disposition: attachment`, `text/html` does not (l.1996-2012).
 - stub: a function's `200`, and its `403` and verb-own `404`, carry `Cache-Control: private` and `Vary` on

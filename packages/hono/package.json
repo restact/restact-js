@@ -34,14 +34,14 @@
   },
   "peerDependencies": {
     "@restact/core": "workspace:^",
-    "hono": "^4.13.16 || ^5.0.0"
+    "hono": "^4.13.28 || ^5.0.5"
   },
   "devDependencies": {
     "@restact/core": "workspace:*",
     "@restact/runner": "workspace:*",
     "@hono/node-server": "2.1.6",
     "esbuild": "0.28.2",
-    "hono": "4.13.26",
+    "hono": "4.13.28",
     "hono-5": "npm:hono@5.0.6",
     "hono-5-node-server": "npm:@hono/node-server@2.2.0"
   },

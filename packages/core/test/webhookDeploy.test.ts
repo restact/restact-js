@@ -429,6 +429,8 @@ describe("a replacement that keeps verify re-checks the reference", () => {
     ["a redirect grant", { httpVerb: { redirects: "same-origin" } }, {}, "redirects"],
     ["a declared query parameter", { httpVerb: { requestQuery: ["tag"] } }, {}, "request_query"],
     ["a pattern route", {}, { pattern: "a/{id}" }, "verb"],
+    ["an accessor name", {}, { name: "get" }, "verb"],
+    ["a lifecycle hook name", {}, { name: "onChange" }, "verb"],
   ] as [string, Record<string, unknown>, object, string][]) {
     it("PUT policy over a gated record with " + name + " is 400 and keeps the record", async () => {
       const r = await ready();
@@ -442,7 +444,7 @@ describe("a replacement that keeps verify re-checks the reference", () => {
         // The object the pattern is anchored at, so the binding decision admits the owner.
         assert.equal((await r.call("PUT", "/a", { as: "alice", body: {} })).status, 201);
       }
-      await r.innerVerbs.put?.(seeded, "pattern" in over ? null : v);
+      await r.innerVerbs.put?.(seeded, Object.keys(over).length ? null : v);
       const read = async () => r.innerVerbs.get?.(seeded.pattern, seeded.name);
       const before = await read();
       assert.ok(before, "seeded");
@@ -451,6 +453,38 @@ describe("a replacement that keeps verify re-checks the reference", () => {
       const problem = await assertProblem(res, 400, "invalid-input");
       assert.deepEqual(errParam(problem), [param]);
       assert.deepEqual(await read(), before);
+    });
+  }
+
+  for (const member of ["kind", "redirects", "requestQuery"]) {
+    it("a stored " + member + " that throws on read is 503 and keeps the record", async () => {
+      const r = await ready();
+      assert.equal((await dep(r)).status, 201);
+      const before = await verbRecord(r);
+      const trap = (o: object) =>
+        Object.defineProperty({ ...o }, member, {
+          enumerable: true,
+          get: () => {
+            throw new Error("trap " + member);
+          },
+        });
+      const get = r.innerVerbs.get.bind(r.innerVerbs);
+      r.innerVerbs.get = async (...a: Parameters<typeof get>) => {
+        const rec = await get(...a);
+        if (!rec) return rec;
+        const d = rec.declarations as Record<string, unknown>;
+        const declarations =
+          member === "kind" ? trap(d) : { ...d, httpVerb: trap(d.httpVerb as object) };
+        return { ...rec, declarations } as typeof rec;
+      };
+      for (const res of [
+        await putPolicy(r, PATH, { read: "public" }),
+        await putCode(r, PATH, { as: "alice", src: NEW }),
+      ]) {
+        await assertProblem(res, 503, "unavailable");
+      }
+      r.innerVerbs.get = get;
+      assert.deepEqual(await verbRecord(r), before);
     });
   }
 

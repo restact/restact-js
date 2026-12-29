@@ -786,7 +786,7 @@ async function codeWriteDecision(
     // A replacement keeps verify (ADR 0032 section 4): the owner alone, the record is still a webhook verb, and
     // the reference is checked again.
     if (p.sub !== cur.owner) return forbidden(ctx);
-    const broken = keptRecordInvariants(cur);
+    const broken = keptRecordInvariants(ctx, cur);
     if (broken) return broken;
     const checked = await keepChecks(ctx, p, routeKey(r), cur.owner, cur.policy, cv);
     if (checked instanceof Response) return checked;
@@ -1116,9 +1116,21 @@ function webhookParams(
 }
 
 // Item 1 over a record that keeps its gate: one written elsewhere can hold what a deploy here would refuse.
-function keptRecordInvariants(cur: Head): Response | undefined {
+// A getter that throws is a failed store read (ADR 0025 section 7).
+function keptRecordInvariants(ctx: VerbsCtx, cur: Head): Response | undefined {
+  try {
+    return brokenInvariant(ctx, cur);
+  } catch {
+    return unavailable(ctx.dl);
+  }
+}
+
+function brokenInvariant(ctx: VerbsCtx, cur: Head): Response | undefined {
   if (cur.pattern.split("/").includes("{id}")) {
     return bad("verb", "a webhook verb needs a concrete route, with no pattern segment");
+  }
+  if (!parseRoute(`:${cur.name}`, ctx.maxPathBytes, ctx.accessors)) {
+    return bad("verb", "a webhook verb needs a name this server does not reserve");
   }
   const d = cur.declarations as Record<string, unknown> | null;
   if (d?.kind !== "action") return bad("kind", "a webhook verb must be an action");
@@ -2066,7 +2078,7 @@ async function verbPath(
       const cv = storedVerify(cur.declarations);
       if (cv === "unreadable") return unavailable(ctx.dl);
       if (typeof cv === "object") {
-        const broken = keptRecordInvariants(cur);
+        const broken = keptRecordInvariants(ctx, cur);
         if (broken) return broken;
         const rules = parseVerbStored(merged);
         if (!rules) return unavailable(ctx.dl);

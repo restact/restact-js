@@ -1064,6 +1064,7 @@ test(
   UNGATED,
   async () => {
     const cmd = script('echo "end says no" >&2\nexit 1\n');
+    // A step's refusal holds the times of its end, as judgeEnd gives them; the clean-up's has none.
     // The last row's step names another canary's pid: two canaries that fail the same way are told apart.
     for (const [failed, otherPid, want] of [
       ["exit", 0, 2],
@@ -1077,7 +1078,14 @@ test(
           launcher,
           (pid) => ({
             code: "proof-end",
-            values: { pid: pid + otherPid, waitMs: 1000, check: failed },
+            values: {
+              pid: pid + otherPid,
+              waitMs: 1000,
+              check: failed,
+              endMs: "not seen",
+              exitMs: 12,
+              goneMs: 14,
+            },
             raw: "end says no\n",
           }),
           spawned,

@@ -372,7 +372,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     assert.deepEqual(
       EXPECTED.filter((e) => e.outcome === "FAIL").map((e) => [e.id, e.issue]),
       [
-        ["OPT/CODE-OVERRIDE-04", "#948"],
+        ["OPT/CODE-OVERRIDE-04", "restact/restactd#2707"],
         ["AUTHZ/REDEPLOY-NONGRANTEE-403", "restact/restactd#2799"],
       ],
     );

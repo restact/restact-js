@@ -421,6 +421,7 @@ describe("a stored owner that is not a string, on an object without a policy", (
     for (const [method, init] of [
       ["GET", {}],
       ["PUT", { body: { n: 2 } }],
+      ["DELETE", {}],
     ] as const) {
       it(`${what}: ${method} is 503`, async () => {
         const r = rig();
@@ -437,6 +438,21 @@ describe("a stored owner that is not a string, on an object without a policy", (
       await putPublic(r, "z:v");
       r.use((o) => o.getAt?.(PATH.slice(1), "n"));
       assert.equal((await run(r, "z:v", "alice")).status, 503);
+    });
+
+    it(`${what}: beside a stored policy the policy decides`, async () => {
+      const seeded = async (policy: ObjectPolicy) => {
+        const r = rig();
+        await seed(r.inner, PATH, { owner: owner as unknown as string, policy });
+        return r;
+      };
+      const open = await seeded({ read: ["public"] });
+      assert.equal((await open.call("GET", PATH, { as: "alice" })).status, 200);
+      const write = await open.call("PUT", PATH, { as: "alice", body: { n: 2 } });
+      await assertProblem(write, 403, "forbidden");
+      assert.deepEqual((await open.inner.getObject(PATH))?.members, { n: 1 });
+      const closed = await seeded(OWNER);
+      await assertProblem(await closed.call("GET", PATH, { as: "alice" }), 404, "not-found");
     });
   }
 });
@@ -480,6 +496,22 @@ describe("a webhook deploy whose secret reference stores no policy", () => {
       else await refused(r, res, 403, "secret-denied");
     });
   }
+
+  // [what, the stored owner, the route the reference lists, the answer]
+  for (const [what, owner, route, status, code] of [
+    ["unowned, listing the verb", null, ROUTE, 201, ""],
+    ["unowned, listing another", null, "other:v", 403, "secret-not-bound"],
+    ["with an owner that is not a string", 7, ROUTE, 503, "unavailable"],
+  ] as const) {
+    it(`${what}: ${status}`, async () => {
+      const r = whRig();
+      await putRef(r, { verifiers: listing({ route, owner: "alice" }) });
+      await rewrite(r.inner, VAULT, { owner: owner as unknown as string, policy: undefined });
+      const res = await dep(r);
+      if (status === 201) assert.equal(res.status, 201, await res.clone().text());
+      else await refused(r, res, status, code);
+    });
+  }
 });
 
 describe("a webhook delivery whose secret reference stores no policy", () => {
@@ -503,4 +535,18 @@ describe("a webhook delivery whose secret reference stores no policy", () => {
       assert.equal(r.resolves.length, verifies ? 1 : 0, "a refused read resolves no key");
     });
   }
+
+  it("with an owner that is not a string: 503", async () => {
+    const r = await dRig();
+    await bindRef(r);
+    await rewrite(r.store, REF, { owner: 7 as unknown as string, policy: undefined });
+    const { out } = await deliver(r);
+    assert.ok(isRefusal(out));
+    await assertProblem(out, 503, "unavailable");
+    assert.deepEqual(
+      r.audits.map((a) => a.reason),
+      ["secret-unavailable"],
+    );
+    assert.equal(r.resolves.length, 0);
+  });
 });

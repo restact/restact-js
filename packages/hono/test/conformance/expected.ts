@@ -15,12 +15,12 @@ export const EXPECTED: Expected[] = [
   // runner's tick cap (429 cpu-budget) at its default; the pool's maxTicks could make 429 come first.
   { id: "CORE/LIM-02", outcome: "WARN", issue: "#17" },
   // Both checks create an object with no policy and want 403 for another caller's deploy. That object is private here,
-  // so the Objects draft requires the answer of an absent one, 409. A release with restact/restactd#2799 fixed drops
-  // the entries.
+  // so the Objects draft requires the answer of an absent one, 409. A release with restact/restactd#2707 and
+  // restact/restactd#2799 drops the entries.
   {
     id: "OPT/CODE-OVERRIDE-04",
     outcome: "FAIL",
-    issue: "#948",
+    issue: "restact/restactd#2707",
     detail:
       'the inherited owner must not write it: status 409 (wanted 403); body={"type":"about:blank","title":"object-binding","status":409,"restact_code":"object-binding","detail":"no object exists at /confco-',
   },

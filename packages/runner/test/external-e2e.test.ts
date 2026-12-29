@@ -234,10 +234,11 @@ test("X6e.06 the canned server records each job's kind and tenant, and drops a c
       onEvent: () => {},
     });
     const driver = d;
-    const echo = (tenant: string, deadlineMs = 20_000) =>
+    const echo = (tenant: string, signal?: AbortSignal) =>
       driver.invoke(verb("return input"), bytes("same"), {
-        deadlineMs,
+        deadlineMs: 20_000,
         tree: { token: "t", tenant },
+        ...(signal && { signal }),
       });
     const [alice, bob] = ["a".repeat(32), "b".repeat(32)];
     const holder = d.invoke(verb('return String(obj.get("k"))'), bytes(""), {
@@ -252,11 +253,13 @@ test("X6e.06 the canned server records each job's kind and tenant, and drops a c
       },
     });
     await until("the parked call's import", () => asked, 20_000);
-    const dropped = await echo(alice, 500);
-    assert.equal(dropped.ok, false, "the call ended while it was queued");
+    const leave = new AbortController();
+    const dropped = echo(alice, leave.signal);
+    await until("the call in the server's pool", () => canned.waiting() === 1, 20_000);
+    leave.abort();
+    assert.equal((await dropped).ok, false, "the call ended while it was queued");
+    await until("the server to drop it", () => canned.waiting() === 0, 20_000);
     assert.equal(canned.jobs().length, 1, "it reached no child");
-    // The server learns that the front left from the socket, which nothing here can wait on.
-    await new Promise((resolve) => setTimeout(resolve, 1_000));
     open(answer);
     assert.equal((await holder).ok, true);
 

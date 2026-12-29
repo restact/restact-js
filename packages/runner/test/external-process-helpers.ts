@@ -31,11 +31,14 @@ const startTime = (pid: number): string | undefined => {
 };
 
 // The server program, in a process group of its own.
-export async function startServer(socketPath: string, report: "contained" | "uncontained") {
-  const env = { ...process.env };
-  delete env.RESTACT_PROOF_LIVE;
-  delete env.RESTACT_BWRAP;
-  delete env.RESTACT_UID;
+export async function startServer(
+  socketPath: string,
+  report: "contained" | "uncontained" | "live",
+) {
+  // The argument alone says what the program does: it gets no gate and no other setting of the test run.
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !name.startsWith("RESTACT_")),
+  );
   const proc: ChildProcess = spawn(process.execPath, [PROGRAM, socketPath, "4", "6", report], {
     detached: true,
     stdio: ["ignore", "pipe", "pipe"],
@@ -112,7 +115,8 @@ export async function startServer(socketPath: string, report: "contained" | "unc
         listening.promise,
         exited.then((e) => assert.fail(`the server process ended (${e}): ${stderr}`)),
       ]),
-      20_000,
+      // A live start runs the growing proof first.
+      report === "live" ? 60_000 : 20_000,
     );
   } catch (e) {
     await server.end();

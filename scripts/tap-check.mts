@@ -33,6 +33,7 @@ export const LINES: Record<string, Line> = {
       "7h.L03 ",
       "X4b6.L01 ",
       "X4b6.L02 ",
+      "X4b6.L03 ",
     ],
     skip: [
       "6b.L10 U1: a pid namespace whose pid 1 is a keeper and a limit shell outside it: host-signal fires, host-environ and pidns-read do not",

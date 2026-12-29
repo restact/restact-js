@@ -1,11 +1,15 @@
-// The executor server of X6g (ADR 0042) as a process of its own, so a test can kill it, restart it and signal it. Its
-// containment proof is canned (startCanned): it starts no real proof, whatever the environment says.
-// node server-process.ts <socketPath> <size> <maxProcesses> <contained|uncontained>
+// The executor server of X6g and X6i (ADR 0042) as a process of its own, so a test can kill it, restart it and signal it.
+// Its containment proof is canned (startCanned) and no variable of the environment changes that. Only the report "live",
+// which a gated row passes, starts the real proof and a contained pool.
+// node server-process.ts <socketPath> <size> <maxProcesses> <contained|uncontained|live>
 // One JSON line per event on stdout: {"listening":true}, {"child":<pid>}, {"job":<pid>}, {"closing":true}.
 import { type CannedServer, startCanned } from "../../external-e2e-helpers.ts";
 
 const [socketPath, size, maxProcesses, report] = process.argv.slice(2);
-if (socketPath === undefined || (report !== "contained" && report !== "uncontained"))
+if (
+  socketPath === undefined ||
+  (report !== "contained" && report !== "uncontained" && report !== "live")
+)
   throw new Error("usage: server-process.ts <socketPath> <size> <maxProcesses> <report>");
 
 const say = (line: object): void => void process.stdout.write(`${JSON.stringify(line)}\n`);
@@ -23,7 +27,7 @@ canned = await startCanned({
   socketPath,
   size: Number(size),
   maxProcesses: Number(maxProcesses),
-  report,
+  ...(report === "live" ? { live: "contained" } : { report }),
   onChild: (pid) => say({ child: pid }),
   onJob: (pid) => say({ job: pid }),
 });

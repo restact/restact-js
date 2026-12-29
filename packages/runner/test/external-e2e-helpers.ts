@@ -1,5 +1,5 @@
 // Shared by the slice X6 tests (ADR 0042): the socket directory, an executor server whose containment proof alone is
-// canned (real children run the verbs), and the front's modules for a runtime that imports no node: module.
+// canned unless a gated row asks for a live one (real children run the verbs), and the front's modules for a runtime that imports no node: module.
 import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -72,6 +72,9 @@ export async function startCanned(o: {
   size: number;
   maxProcesses: number;
   report?: "uncontained" | "contained";
+  // For a gated row only, since it starts a real proof: the shipped server's dependencies but for a factory that records
+  // the children and their jobs. "uncontained" adds the pool option of that name; report does not apply.
+  live?: "contained" | "uncontained";
   memoryLimitBytes?: number; // absent: the smallest the pool takes
   gate?: Promise<void>;
   onEvent?: (e: ExecutorEvent) => void;
@@ -93,7 +96,7 @@ export async function startCanned(o: {
   const canned = cannedDeps(rec, o.gate === undefined ? {} : { gate: o.gate });
   const inner = canned.createProcessFactory as NonNullable<typeof canned.createProcessFactory>;
   const deps: typeof canned = {
-    ...canned,
+    ...(o.live === undefined ? canned : {}),
     createProcessFactory: (input) => {
       const f: ExecutorFactory = inner(input);
       return {
@@ -179,7 +182,7 @@ export async function startCanned(o: {
         ...listen,
         onEvent: o.onEvent ?? (() => {}),
         pool: {
-          uncontained: true,
+          ...(o.live === "contained" ? {} : { uncontained: true }),
           memoryLimitBytes: o.memoryLimitBytes ?? MIN_MEMORY,
           size: o.size,
           maxProcesses: o.maxProcesses,

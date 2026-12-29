@@ -1,0 +1,230 @@
+// ADR 0042 slice X6i: the app of external.test.ts in workerd, in front of an executor server on a bubblewrap pool, with no
+// front opting in to an uncontained server. Every row is gated, since each server here runs the startup proof, which grows
+// memory. One server at a time, each closed in a finally.
+// Run under the safety wrapper: systemd-run --user --scope -q -p TasksMax=512 -p MemoryMax=8G -p MemorySwapMax=0 timeout 300
+import assert from "node:assert/strict";
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { after, before, describe, test } from "node:test";
+import { FAILED, MAY_HAVE_WRITTEN, OPERATOR, withClause } from "../../core/src/texts.ts";
+import { SERVER_CHANGED_FIX } from "../../runner/src/external/texts.ts";
+import {
+  type CannedServer,
+  socketParent,
+  startCanned,
+} from "../../runner/test/external-e2e-helpers.ts";
+import { type Server, startServer } from "../../runner/test/external-process-helpers.ts";
+import { until, within } from "../../runner/test/external-server-helpers.ts";
+import {
+  depthEight,
+  externalApp,
+  jsLoop,
+  jsWasmAndWrite,
+  neverAnswers,
+  shares,
+} from "./external-rows.ts";
+
+const SKIP =
+  process.platform !== "linux"
+    ? "the process executor runs on Linux only"
+    : process.env.RESTACT_PROOF_LIVE !== "1"
+      ? "set RESTACT_PROOF_LIVE=1: this test starts a real pool, which runs the growing proof"
+      : process.env.RESTACT_BWRAP !== "1"
+        ? "set RESTACT_BWRAP=1 as well"
+        : false;
+
+// A fresh directory for a server's socket.
+function socketDir(): { path: string; remove(): void } {
+  const parent = socketParent();
+  assert.ok("dir" in parent, "skip" in parent ? parent.skip : "");
+  const dir = mkdtempSync(join(parent.dir, "restact-x6i-"));
+  chmodSync(dir, 0o700);
+  return { path: join(dir, "x.sock"), remove: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+// The same size as the canned rows: X6f.05 holds 8 children and X6f.06 a share of 7 of 8 places.
+describe("X6i.02 the X6f rows on a sandboxed executor server", { skip: SKIP }, () => {
+  const h = externalApp<CannedServer>(
+    () => startCanned({ live: "contained", size: 8, maxProcesses: 9 }),
+    false,
+  );
+  before(
+    async () => {
+      await h.before();
+      assert.equal(h.server.server.containment.preset, "bubblewrap");
+      assert.equal(h.server.server.containment.uncontained, false);
+    },
+    { timeout: 120_000 },
+  );
+  after(() => h.after(), { timeout: 60_000 });
+
+  const LIMIT = { timeout: 90_000 };
+  test("X6i.02 (X6f.01) a JS function, a wasm function and a writing action answer", LIMIT, () =>
+    jsWasmAndWrite(h),
+  );
+  test("X6i.02 (X6f.02) (time) a JS loop answers 504 and its child is gone", LIMIT, async (t) => {
+    t.diagnostic(`X6i.02 X6f.02 tries in ms: ${await jsLoop(h)}`);
+  });
+  test("X6i.02 (X6f.04) an import that never answers ends at the limit", LIMIT, () =>
+    neverAnswers(h),
+  );
+  test("X6i.02 (X6f.05) a verb composed to depth 8 holds 8 connections and 8 children", LIMIT, () =>
+    depthEight(h),
+  );
+  test(
+    "X6i.02 (X6f.06) a caller's parked calls hold her share and leave another's to run",
+    LIMIT,
+    () => shares(h),
+  );
+});
+
+test("X6i.03 a server that comes back uncontained gets no job: 503 for the operator", {
+  skip: SKIP,
+  timeout: 150_000,
+}, async () => {
+  const at = socketDir();
+  const start = (live: "contained" | "uncontained") =>
+    startCanned({ live, socketPath: at.path, size: 2, maxProcesses: 3 });
+  const h = externalApp<CannedServer>(() => start("contained"), false);
+  let second: CannedServer | undefined;
+  try {
+    await h.before();
+    await h.deploy("alice", "hello", "return 'hello ' + input");
+    const ok = await h.call("alice", "alice:hello", "there");
+    assert.equal(ok.status, 200, ok.body);
+    assert.ok(h.server.jobs().length > 0, "the record of jobs is wired");
+    await h.server.end();
+    second = await start("uncontained");
+    assert.equal(second.server.containment.uncontained, true);
+
+    const r = await h.call("alice", "alice:hello", "there");
+    assert.equal(r.status, 503, r.body);
+    assert.equal(JSON.parse(r.body).detail, OPERATOR);
+    assert.equal(r.headers.get("retry-after"), null);
+
+    // The verb is an action, so the MCP tool is call_action.
+    const act = await h.send(
+      "alice",
+      "POST",
+      "/mcp",
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "call_action", arguments: { route: "alice:hello", input: {} } },
+      }),
+    );
+    assert.equal(act.status, 200, act.body);
+    assert.ok(act.body.includes(OPERATOR), act.body);
+    assert.equal(JSON.parse(act.body).result?.isError, true, act.body);
+    assert.deepEqual(second.jobs(), [], "the new server got no job");
+
+    const events = JSON.parse((await h.send("alice", "GET", "/__test/events")).body) as {
+      kind: string;
+      classification: string;
+      fix?: string;
+    }[];
+    const changed = events.filter((e) => e.classification === "server-changed");
+    assert.equal(changed[0]?.kind, "start-failed", JSON.stringify(events));
+    const fix = changed[0]?.fix ?? "";
+    assert.match(fix, /^differing fields: [^;]*\bcontainment\.uncontained\b/);
+    assert.ok(fix.endsWith(`; ${SERVER_CHANGED_FIX}`), fix);
+  } finally {
+    try {
+      await second?.end();
+      await h.after();
+    } finally {
+      at.remove();
+    }
+  }
+});
+
+// A process id can be given to another process, so a process is named by its id and its start time.
+function procStat(pid: number): { parent: number; start: string } | undefined {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "latin1");
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    return { parent: Number(fields[1]), start: fields[19] as string };
+  } catch {
+    return undefined;
+  }
+}
+
+// Every process below the given one, with its start time: the sandbox's own processes too, which the server never names.
+function below(root: number): Map<number, string> {
+  const all = readdirSync("/proc")
+    .filter((n) => /^[1-9][0-9]*$/.test(n))
+    .map((n) => [Number(n), procStat(Number(n))] as const);
+  const found = new Map<number, string>();
+  const walk = (parent: number): void => {
+    for (const [pid, stat] of all) {
+      if (stat?.parent !== parent) continue;
+      found.set(pid, stat.start);
+      walk(pid);
+    }
+  };
+  walk(root);
+  return found;
+}
+
+// The one row whose verb loops when its server is killed. What bounds that loop: the call's deadline of 2 s; then
+// --die-with-parent ends the sandbox's processes with the server, which the row checks by the id and start time of each
+// process it saw below the server, and it kills what is left of them in its finally; the server program ends itself after
+// 120 s; and the child's CPU limit of 300 s is the last bound. It never runs ungated.
+test("X6i.04 a server killed under a looping verb: 500, and the sandbox's processes are gone", {
+  skip: SKIP,
+  timeout: 150_000,
+}, async () => {
+  const at = socketDir();
+  let server: Server | undefined;
+  let sandbox = new Map<number, string>();
+  const left = () => [...sandbox].filter(([pid, start]) => procStat(pid)?.start === start);
+  const h = externalApp(async () => {
+    const s = await startServer(at.path, "live");
+    server = s;
+    return { socketPath: at.path, end: () => s.end() };
+  }, false);
+  try {
+    await h.before();
+    const s = server as Server;
+    await h.deploy("alice", "loop", "obj.getAt('/park/i04', 'x'); for (;;) {}", { wall: 2_000 });
+    const before = s.jobs.length;
+    let settled = false;
+    const answer = h.call("alice", "alice:loop").finally(() => {
+      settled = true;
+    });
+    answer.catch(() => {});
+    await within("the verb to park", h.gate.waiting("i04"), 2_000);
+    // The job lines come over a pipe, so one can follow the park.
+    await until("the job to be reported", () => s.jobs.length > before);
+    const child = s.jobs[before] as number;
+    h.gate.release("i04");
+    // Time for the import's answer to reach the child, well inside the deadline.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.equal(settled, false, "the verb still loops");
+    sandbox = below(s.proc.pid as number);
+    assert.ok(sandbox.has(child), "the looping child is below the server");
+    assert.ok(below(child).size > 0, "the sandbox has processes of its own");
+
+    s.proc.kill("SIGKILL");
+    const r = await within("the answer", answer, 10_000);
+    assert.equal(r.status, 500, r.body);
+    assert.equal(JSON.parse(r.body).detail, withClause(FAILED, MAY_HAVE_WRITTEN));
+    await until("the sandbox's processes to be gone", () => left().length === 0, 10_000);
+  } finally {
+    h.gate?.release("i04");
+    for (const [pid] of left()) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // gone between the reading and the signal
+      }
+    }
+    try {
+      await h.after();
+      await server?.end();
+    } finally {
+      at.remove();
+    }
+  }
+});

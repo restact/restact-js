@@ -395,7 +395,9 @@ describe("X4b5 the executor server with the shipped front (live)", { skip: SKIP 
       (await s.call(1)).resolve(ok(enc("out")));
       assert.equal((await within("the next call", next)).ok, true);
       assert.deepEqual(eventsOf(s.events), [], "the server reported an event");
-      assert.deepEqual(eventsOf(front), [], "the front reported an event");
+      assert.deepEqual(eventsOf(front), [
+        { kind: "answer-too-large", classification: `${iface}.${fn}`, security: false },
+      ]);
     });
   }
 

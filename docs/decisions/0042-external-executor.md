@@ -1379,6 +1379,39 @@ Amended 2026-12-28, X6 ([issue #319](https://github.com/restact/restact-js/issue
 
 X6 is built, so both entries are exported.
 
+Amended 2026-12-28, X7 ([issue #319](https://github.com/restact/restact-js/issues/319)):
+
+- Containers are not covered at release ([#1009](https://github.com/restact/restact-js/issues/1009)).
+- The systemd units are checked by `systemd-analyze verify` and have not been run as services
+  ([#1010](https://github.com/restact/restact-js/issues/1010)).
+- The server's unit sets `KillMode=mixed`, so that a stop signals the server alone and open calls can finish.
+- It sets `OOMPolicy=continue` beside `MemoryMax=`, so that a child the kernel kills for memory does not stop the server.
+- It starts the server through `env -i`, since systemd always sets some variables and the server's environment is to be
+  empty.
+- It clears the socket directory's ACLs as root at each start: the directory is made again at each boot, and an owner
+  outside the directory's group who sets an ACL loses the setgid bit, which the server then refuses.
+- The template unit gives each instance users of its own, since two servers of one user can reach each other's sockets.
+- The end-to-end rows X7d use a canned containment proof, except X7d.08, which runs the real one.
+- The upgrade installs into a second tree beside the running one.
+- The recovery needs the request log of the proxy that ends TLS, since the front logs events and not calls. That log
+  names no caller, so the guide asks the app to log the subject of each authenticated request.
+- The recovery always installs the host again. That is more than the Threat model asks, which is to delete the
+  artifacts under the pin: an escape that owns the server can have gone through the kernel, so the guide keeps nothing
+  of the old host's programs, units or trees. It therefore covers every deployment on that host.
+- It deletes every artifact of the namespace, whatever its pin. The artifacts live in the database and the store is a
+  cache, which the core fills again. The pin of the release that ran need not be listed, and an earlier release of the
+  period has another one.
+- The period that it reviews runs from the earliest time the escape can have happened until the artifacts are deleted,
+  for every front that uses the same artifact store. A planted artifact runs in later calls after the escape is gone.
+- The review covers the callers, the owners of the verbs they called and the owners of every verb that those callers or
+  owners may compose, repeated until the list stops growing. A frame that runs as its owner composes with the owner's
+  rights.
+- The front unit keeps `Requires=`, so by reading a restart of the server restarts workerd too
+  ([#1010](https://github.com/restact/restact-js/issues/1010)).
+- An instance's upgrade uses a plain unit `restact-executor-<name>-next.service`. No instance is named `next` or ends in
+  `-next`.
+- The example front listens on 127.0.0.1, behind a proxy that ends TLS.
+
 ## Consequences
 
 - Self-hosted workerd on Linux gets an untrusted-verb path once X6 is green, with the process executor's containment and

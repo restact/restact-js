@@ -62,6 +62,8 @@ With a writable store, `trustedVerbs: true` also says that everyone policy lets 
   only the platform's CPU limit does, and it ends the request with no `504`.
 - The option does not isolate tenants or authorize deployment (#244, #247).
 - The primary quickstart stays on the Node pool.
+- Amended 2026-12-28 ([#319](https://github.com/restact/restact-js/issues/319), ADR 0042 X7): on self-hosted workerd the external driver preempts ([ADR 0042](0042-external-executor.md)), so a host
+  that uses it needs no `trustedVerbs`.
 
 ## Tests
 

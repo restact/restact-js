@@ -134,7 +134,10 @@ export async function artifactOf(
     // The run frame then charges the artifact itself, so the build's charge ends with the compile.
     own.out.then(() => slot?.give(size));
     led = own.out.then((b) => store(held, rec, key, listed, b));
-    led.then(() => forget(builds, key, own));
+    // Others wait on this flight, so the end of the request that leads it must not lose the build or its writes.
+    // Not written as the argument: a driver without hold would then skip the forget.
+    const settled = led.then(() => forget(builds, key, own));
+    driver.hold?.(settled);
   }
   // A caller's own record write counts against its wait, as the leader's does.
   const mine =

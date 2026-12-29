@@ -1562,7 +1562,9 @@ list a pin by redeploying while read-only replicas run on another one.
   that has run for 10 s, or 45 s after it was asked for; in process nothing does.
 - A shared build belongs to no request. Its compile gets no signal, and its bookkeeping writes (the artifact put and
   each waiting caller's record write) get none and are not stopped by the deadline of the request that started them,
-  so a build that every caller gave up on is still stored.
+  so a build that every caller gave up on is still stored. A driver for a platform that drops the work of an ended request
+  can have `wasmVerbs.hold(promise)`: the core calls it once for each shared build, and the promise settles after the
+  artifact put and the record write of the caller that started the build. Another caller's record write is not held.
 - A record lists at most four pins, in the order they were added. A fifth drops the first, however often it is used.
   Five live pins keep rebuilding, and a read-only replica on a dropped pin answers `500` until a writable replica on
   that pin runs the verb.

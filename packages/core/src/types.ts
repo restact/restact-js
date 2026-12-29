@@ -402,6 +402,9 @@ export type WasmVerbDriver = {
   readonly pin: string;
   readonly maxComponentBytes: number;
   readonly maxMemoryBytes: number;
+  // For a platform that drops an ended request's work (workerd): keeps the current request alive until the promise
+  // settles. The core calls it once for each shared build, with the build and the writes that store it.
+  hold?(build: Promise<unknown>): void;
   compile(
     component: Uint8Array,
     opts: {

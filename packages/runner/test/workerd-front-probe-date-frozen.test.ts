@@ -9,6 +9,7 @@ const ADVANCED =
 const base = () => ({
   executor: fakeNamespace().ns,
   RpcTarget: FakeRpcTarget,
+  waitUntil: () => {},
   uncontained: true,
   budget: false,
 });

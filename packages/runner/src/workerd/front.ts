@@ -84,6 +84,9 @@ export type WorkerdDriverOptions = {
   executor: ExecutorNamespace;
   /** The RpcTarget base class from cloudflare:workers; the bridge is a private subclass. */
   RpcTarget: new () => object;
+  /** waitUntil from cloudflare:workers. It holds a build that several requests share, with the writes that store it, so
+   * the end of the request that started it does not lose the outcome for the others. No other call is held. */
+  waitUntil: (promise: Promise<unknown>) => void;
   /** Hosted Cloudflare: the platform keeps an escape off the machine and callers' isolates apart. */
   externallyContained?: boolean;
   /** No containment is claimed: for trusted code and development. Exactly one of the two statements is true. */
@@ -143,6 +146,7 @@ export type WorkerdDriver = {
     readonly pin: string;
     readonly maxComponentBytes: number;
     readonly maxMemoryBytes: number;
+    hold(build: Promise<unknown>): void;
     compile(
       component: Uint8Array,
       opts: { recompile: boolean; signal?: AbortSignal; correlationId?: string; tree?: unknown },
@@ -321,6 +325,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
   const {
     executor,
     RpcTarget,
+    waitUntil,
     externallyContained,
     uncontained,
     budget,
@@ -335,6 +340,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
     o,
     "executor",
     "RpcTarget",
+    "waitUntil",
     "externallyContained",
     "uncontained",
     "budget",
@@ -371,6 +377,10 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
     );
   if (typeof RpcTarget !== "function")
     throw new TypeError("createWorkerdDriver: RpcTarget must be the class from cloudflare:workers");
+  if (typeof waitUntil !== "function")
+    throw new TypeError(
+      "createWorkerdDriver: waitUntil must be the function from cloudflare:workers",
+    );
   if (budget === undefined) throw new TypeError(NO_BUDGET);
   let budgetNs: BudgetNamespace | undefined;
   let figureMs = 0;
@@ -1091,6 +1101,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
     pin,
     maxComponentBytes: MAX_COMPONENT_BYTES,
     maxMemoryBytes: memoryCeiling,
+    hold: (build) => waitUntil(build),
     invoke(artifact, input, opts) {
       return run(async () => {
         if (closed) return gone_();

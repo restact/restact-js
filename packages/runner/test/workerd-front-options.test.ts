@@ -26,6 +26,7 @@ const NO_BUDGET =
 const base = () => ({
   executor: fakeNamespace().ns,
   RpcTarget: FakeRpcTarget,
+  waitUntil: () => {},
   uncontained: true,
   budget: false,
 });
@@ -134,6 +135,8 @@ const BAD: [string, Record<string, unknown>][] = [
   ["executor", { executor: null }],
   ["RpcTarget", { RpcTarget: undefined }],
   ["RpcTarget", { RpcTarget: {} }],
+  ["waitUntil", { waitUntil: undefined }],
+  ["waitUntil", { waitUntil: {} }],
   ["budget", { budget: null }],
   ["budget", { budget: true }],
   ["budget", { budget: {} }],

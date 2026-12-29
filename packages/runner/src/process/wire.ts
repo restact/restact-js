@@ -245,10 +245,14 @@ function optionalField(o: { [k: string]: unknown }, k: string): unknown {
   return o[k];
 }
 
+// Counts list items while sizing: the first one past `max` ends it with an over-cap WireFault, so what follows is not
+// read.
+export type ItemCount = { items: number; readonly max: number };
+
 // The bytes writeField writes for v, or undefined when v does not fit t. Values are read as jco's lowering reads them:
 // ordinary property reads (for an optional field, see optionalField), null or undefined for an absent option, a tuple
 // from an array's first members. A value of another JS type is refused, never coerced.
-export function fieldSize(t: FieldType, v: unknown): number | undefined {
+export function fieldSize(t: FieldType, v: unknown, c?: ItemCount): number | undefined {
   switch (t.k) {
     case "u8":
       return isInt(v, 255) ? 1 : undefined;
@@ -272,7 +276,7 @@ export function fieldSize(t: FieldType, v: unknown): number | undefined {
       return typeof v === "string" && t.cases.includes(v) ? 1 : undefined;
     case "option": {
       if (absent(v)) return 1;
-      const n = fieldSize(t.of, v);
+      const n = fieldSize(t.of, v, c);
       return n === undefined ? undefined : 1 + n;
     }
     case "variant": {
@@ -281,14 +285,15 @@ export function fieldSize(t: FieldType, v: unknown): number | undefined {
       const k = t.cases.find((x) => x.tag === tag);
       if (!k) return undefined;
       if (!k.type) return 1;
-      const n = fieldSize(k.type, v.val);
+      const n = fieldSize(k.type, v.val, c);
       return n === undefined ? undefined : 1 + n;
     }
     case "list": {
       if (!Array.isArray(v)) return undefined;
       let total = 4;
       for (let i = 0; i < v.length; i++) {
-        const n = fieldSize(t.of, v[i]);
+        if (c && ++c.items > c.max) throw new WireFault("over-cap");
+        const n = fieldSize(t.of, v[i], c);
         if (n === undefined) return undefined;
         total += n;
       }
@@ -298,7 +303,7 @@ export function fieldSize(t: FieldType, v: unknown): number | undefined {
       if (!Array.isArray(v) || v.length < t.of.length) return undefined;
       let total = 0;
       for (let i = 0; i < t.of.length; i++) {
-        const n = fieldSize(t.of[i] as FieldType, v[i]);
+        const n = fieldSize(t.of[i] as FieldType, v[i], c);
         if (n === undefined) return undefined;
         total += n;
       }
@@ -315,11 +320,11 @@ export function fieldSize(t: FieldType, v: unknown): number | undefined {
             total += 1;
             continue;
           }
-          const n = fieldSize(bare(t, i), x);
+          const n = fieldSize(bare(t, i), x, c);
           if (n === undefined) return undefined;
           total += 1 + n;
         } else {
-          const n = fieldSize((t.fields[i] as { type: FieldType }).type, x);
+          const n = fieldSize((t.fields[i] as { type: FieldType }).type, x, c);
           if (n === undefined) return undefined;
           total += n;
         }

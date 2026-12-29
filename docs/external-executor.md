@@ -527,7 +527,7 @@ is empty after a restart.
 
 ## Limits
 
-An import's answer may hold at most 65,536 list items in all and 64 MiB. Past either the front ends the call as `host-error`. Neither half reports an event for it. The process pool without the external front has only the 64 MiB limit.
+An import's answer may hold at most 65,536 list items in all and 64 MiB. Past either the front ends the call as `host-error` and reports `answer-too-large`, classified by the import that was called, such as `object.query`. Have the verb ask for less at once, such as a smaller page. The process pool without the external front has only the 64 MiB limit.
 
 ## What refuses a wrong setup
 

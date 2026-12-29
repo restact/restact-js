@@ -622,3 +622,108 @@ export const pool = () => ${name}(5);
     assert.equal(check("process-consumer.ts", use("createProcessPool", "process")), "");
   },
 );
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The external executor's two entries (ADR 0042 X6)
+const EXTERNAL = [
+  ["./process/server", "dist/node/external/index"],
+  ["./workerd/external", "dist/workerd/external"],
+] as const;
+
+test("X6k the tarball holds both external entries and their closures", slow, async () => {
+  const have = new Set(listing);
+  for (const [key, stem] of EXTERNAL) {
+    assert.deepEqual(
+      manifest().exports[key],
+      { types: `./${stem}.d.ts`, default: `./${stem}.js` },
+      key,
+    );
+    assert.ok(have.has(`package/${stem}.d.ts`), `tarball lacks ${stem}.d.ts`);
+    const { files, unresolved } = await packedWalk(`${stem}.js`);
+    assert.deepEqual(unresolved, [], `${key}: a relative import does not resolve`);
+    assert.deepEqual(
+      [...files.keys()].filter((f) => !have.has(`package/${f}`)),
+      [],
+      key,
+    );
+  }
+});
+
+test(
+  "X6k the external front's packed closure has no node:, cloudflare: or bare import",
+  slow,
+  async () => {
+    const { files, unresolved } = await packedWalk("dist/workerd/external.js");
+    assert.deepEqual(unresolved, []);
+    const bad: string[] = [];
+    for (const [file, { specs }] of files)
+      for (const s of specs)
+        if (/^(node|cloudflare):/.test(s) || !s.startsWith(".")) bad.push(`${file} imports ${s}`);
+    assert.deepEqual(bad, []);
+  },
+);
+
+test("X6k.01 both external entries import by package name with only PATH set", slow, () => {
+  writeFileSync(
+    join(proj, "external.mjs"),
+    `const out = {};
+for (const s of ["process/server", "workerd/external"])
+  out[s] = Object.keys(await import("@restact/runner/" + s)).sort();
+console.log(JSON.stringify(out));
+`,
+  );
+  assert.deepEqual(JSON.parse(node("external.mjs").trim().split("\n").pop() ?? ""), {
+    "process/server": [
+      "ExecutorServerRefusedError",
+      "ProcessPoolRefusedError",
+      "startExecutorServer",
+    ],
+    "workerd/external": [
+      "ExternalExecutorRefusedError",
+      "createExternalDriver",
+      "createExternalHandler",
+    ],
+  });
+});
+
+test("X6k.02 the packed declarations of both entries name no seam", slow, () => {
+  for (const [, stem] of EXTERNAL) {
+    const text = readFileSync(join(pkgDir, `${stem}.d.ts`), "utf8");
+    assert.doesNotMatch(text, /ServerDeps|PoolDeps|startServerWith|extraReachTargets/, stem);
+  }
+});
+
+test("X6k in a project without ws the server refuses ws-missing with its fix", slow, () => {
+  // The socket path lies under the temporary directory, which the server refuses too: nothing can start.
+  writeFileSync(
+    join(proj, "nows.mjs"),
+    `import { createRequire } from "node:module";
+import { join } from "node:path";
+import { startExecutorServer } from "@restact/runner/process/server";
+let ws = true;
+try { createRequire(import.meta.url).resolve("ws"); } catch { ws = false; }
+const out = { ws };
+if (!ws) {
+  try {
+    await startExecutorServer({ socketPath: join(import.meta.dirname, "x.sock") });
+    out.started = true;
+  } catch (e) {
+    out.name = e.name;
+    out.codes = e.refusals?.map((r) => r.code);
+    out.message = e.message;
+  }
+}
+console.log(JSON.stringify(out));
+`,
+  );
+  const got = JSON.parse(node("nows.mjs").trim().split("\n").pop() ?? "");
+  assert.equal(got.ws, false, "the project has no ws");
+  assert.equal(got.name, "ExecutorServerRefusedError", got.message);
+  assert.ok(got.codes.includes("ws-missing"), got.message);
+  assert.ok(
+    got.message.includes(
+      "Fix: install it beside @restact/runner: pnpm add ws@^8.23.4 (npm install ws@^8.23.4)",
+    ),
+    got.message,
+  );
+});

@@ -42,6 +42,15 @@ const GOLDEN: { name: string; r: ServerRefusal; text: string }[] = [
     ),
   },
   {
+    name: "X6j.01 server-uid",
+    r: { code: "server-uid", values: {} },
+    text: single(
+      "server-uid",
+      "the executor server runs as uid 0 and its pool does not use the uid preset",
+      "run it as a user of its own: User= in the systemd unit, or the container's user; only the uid preset has a use for root",
+    ),
+  },
+  {
     name: "socket-dir",
     r: {
       code: "socket-dir",
@@ -184,6 +193,7 @@ describe("X4a1.05 the catalogue", () => {
       [...SERVER_CODES],
       [
         "gen-hash",
+        "server-uid",
         "socket-dir",
         "socket-ancestor",
         "socket-path",
@@ -201,6 +211,11 @@ describe("X4a1.05 the catalogue", () => {
       assert.equal(serverRefusalText(g.r), g.text);
     });
   }
+  // Root is never opted into, so the text offers no way out.
+  test("X6j.01 server-uid has no opt-out", () => {
+    const text = serverRefusalText({ code: "server-uid", values: {} } as unknown as ServerRefusal);
+    assert.match(text, /^Opt-out: none clears this\.$/m);
+  });
   test("every code has a golden text", () => {
     assert.deepEqual(new Set(GOLDEN.map((g) => g.r.code)), new Set(SERVER_CODES));
   });
@@ -222,7 +237,7 @@ describe("X4b2.04 the docs page", () => {
     const section = after.split(/^## /m)[0] as string;
     const headings = [...section.matchAll(/^### (.+)$/gm)].map((m) => m[1] as string);
     // Named as well as compared, so the page and the catalogue cannot both lack the new code.
-    for (const code of ["open-files", "socket-in-sandbox"]) {
+    for (const code of ["server-uid", "open-files", "socket-in-sandbox"]) {
       assert.ok(headings.includes(code), "no " + code + " heading: " + headings.join(", "));
     }
     assert.deepEqual(headings, [...SERVER_CODES]);

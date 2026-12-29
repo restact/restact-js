@@ -459,6 +459,8 @@ export type VerbRunner = {
   // The runner honours `heapBytes`. Without it a script's `mem_mb` below the 24 MiB heap is refused 501, since
   // nothing would hold it.
   readonly heapCap?: boolean;
+  // The largest output the driver returns, advertised in a component verb's `capabilities`.
+  readonly maxOutputBytes?: number;
   readonly wasmVerbs?: WasmVerbDriver;
   // Optional: a deploy is parsed when present (422 invalid-source on a syntax error), and stored unparsed otherwise.
   validate?(

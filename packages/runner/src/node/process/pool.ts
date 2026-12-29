@@ -1,7 +1,7 @@
 // createProcessPool and the internal forwarding pool (ADR 0024 sections 1 and 6, slice 7; ADR 0023 section 1, the Drivers
 // amendment; ADR 0042 section 10). The pool checks its options, proves its limits, starts the uid preset's run-time helper
-// and hands a process executor factory to the shared scheduler, as createPool hands it threads. Nothing here is exported
-// from a package entry: slice 9 publishes createProcessPool.
+// and hands a process executor factory to the shared scheduler, as createPool hands it threads. The ./process
+// entry (index.ts) publishes createProcessPool and no other part of this module.
 //
 // Every call goes through the scheduler, and every child starts only after the proof passed: there is no option, call
 // field or environment variable that skips it.
@@ -46,6 +46,7 @@ import { isAborted } from "../../signal.ts";
 import { escapeAndCut } from "../../stubs.ts";
 import type { Tree } from "../../tree.ts";
 import type { Envelope } from "../../wasm.ts";
+import { ownMembers } from "../childEnv.ts";
 import type { Pool, PoolWasmVerbs } from "../pool.ts";
 import { readSystemLayout } from "./bubblewrap.ts";
 import { bwrapRuntime } from "./bwrapRun.ts";
@@ -56,7 +57,10 @@ import { type Launcher, launcherFor } from "./launchers.ts";
 import { type FloorHost, operatorRuntime, readFloorHost } from "./operator.ts";
 import { type ProofInput, prove } from "./proof.ts";
 import type { SpawnSpec } from "./spawn.ts";
+import type { ProcessPool } from "./types.ts";
 import { uidRuntime } from "./uidRun.ts";
+
+export type { ProcessPool };
 
 const MiB = 1_048_576;
 const MAX_REACH_TARGETS = 8;
@@ -82,22 +86,6 @@ function reachTargets(v: unknown): readonly string[] {
   }
   return Object.freeze(out);
 }
-
-export type ProcessPool = Readonly<{
-  containment: ContainmentReport;
-  memoryLimitBytes: number;
-  maxOutputBytes: typeof MAX_OUTPUT_BYTES;
-  validate: Pool["validate"];
-  invoke: Pool["invoke"];
-  wasmVerbs: PoolWasmVerbs;
-  readonly executors: ExecutorCounts;
-  httpFrames: true;
-  heapCap: true;
-  asyncImports: true;
-  preempts: true;
-  composes: true;
-  close(): Promise<void>;
-}>;
 
 // What startPool calls out to. A member left out is the real one; tests pass a canned proof and fake factories. Read as own
 // properties, so nothing on Object.prototype supplies one.
@@ -340,6 +328,7 @@ function buildPool(
       runMs?: number; // the job's own limit, see SchedulerJob
     } = {},
   ): Promise<Outcome<T>> => {
+    x = ownMembers(x);
     if (closed) return Promise.resolve(settle(gone()) as Outcome<T>);
     // #240: an aborted request never takes a queue slot or a child.
     if (isAborted(x.signal)) return Promise.resolve(aborted());

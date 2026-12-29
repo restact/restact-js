@@ -1,4 +1,4 @@
-// The probe's Node server of XW: ws 8.23.2 behind three listeners (127.0.0.1, ::1, a Unix socket). It records every
+// The probe's Node server of XW: ws 8.23.4 behind three listeners (127.0.0.1, ::1, a Unix socket). It records every
 // upgrade request, so probe.ts can read the headers the Worker's fetch sent, and it serves the control path /__ctl/*.
 // Run from the scratch directory, where ws is installed.
 

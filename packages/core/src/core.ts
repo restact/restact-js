@@ -31,7 +31,7 @@ import { checkSecrets, hostResolver } from "./secrets.ts";
 import { secretsRoute, serveSecrets, underSecrets } from "./secretsRoot.ts";
 import { checkSiteChecks } from "./siteChecks.ts";
 import { NOT_STARTED, NOTHING_RAN, RUNS_AS_TOKEN, retryAfterSeconds, withClause } from "./texts.ts";
-import type { Core, CoreOptions, Principal, PrincipalProvider } from "./types.ts";
+import type { Core, CoreOptions, Principal, PrincipalProvider, VerbRunner } from "./types.ts";
 import { HEAP, MAX_WALL_MS } from "./verbRecord.ts";
 import {
   mayReplaceCode,
@@ -286,6 +286,15 @@ function checkAccessors(raw: unknown, binding: BindingConfig, authenticated: boo
   return true;
 }
 
+// The driver's output cap, to advertise. A driver that throws or reports no real limit advertises none.
+function advertisedCap(runner: VerbRunner): number | undefined {
+  try {
+    const cap: unknown = runner.maxOutputBytes;
+    return Number.isSafeInteger(cap) && (cap as number) > 0 ? (cap as number) : undefined;
+  } catch {
+    return undefined;
+  }
+}
 const hasWrites = (s: object, ...methods: string[]) =>
   methods.some((m) => typeof (s as Record<string, unknown>)[m] === "function");
 
@@ -410,12 +419,16 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         ? ` The runner says: ${why.slice(0, 300).replace(/[^\x20-\x7e]/g, "?")}.`
         : "";
     throw new TypeError(
-      "createCore: the runner cannot preempt a running verb. Use the Node pool (createPool from " +
-        "@restact/runner/node) for verbs you do not control; on Deno and Bun, or with any other runner, set " +
+      "createCore: the runner cannot preempt a running verb. For verbs you do not control, use createPool " +
+        "from @restact/runner/node (Node, Deno and Bun), createProcessPool from @restact/runner/process " +
+        "(Node on Linux, for tenants who do not trust each other), createWorkerdDriver from " +
+        "@restact/runner/workerd (hosted Cloudflare Workers) or createExternalDriver from " +
+        "@restact/runner/workerd/external (self-hosted workerd, with a server on Linux). Set " +
         "trustedVerbs: true only when every verb the store can return is your own." +
         says,
     );
   }
+  const maxOutputBytes = advertisedCap(opts.runner);
   const binding = resolveBinding(opts, provider);
   const accessors = checkAccessors(opts.accessors, binding, provider.configured);
   const discovery = `${base}/.well-known/restact`;
@@ -659,6 +672,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     ...(admission ? { admission } : {}),
     ...(provider.configured === true ? { keyed: true } : {}),
     fuelClamped,
+    ...(maxOutputBytes === undefined ? {} : { maxOutputBytes }),
     base,
     runner: opts.runner,
     // Components need both a driver to validate them and a store to keep what the driver built.

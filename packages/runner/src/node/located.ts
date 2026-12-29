@@ -1,6 +1,6 @@
 // The Node pool reads its worker entry and wasm beside its own module. A bundler that inlines the package leaves those
-// files behind (and in a CJS bundle import.meta.url is undefined), so createPool and createRunner check them up front and
-// name the cause instead of letting every call answer unavailable.
+// files behind (and in a CJS bundle import.meta.url is undefined), so createPool, createRunner, createProcessPool and
+// startExecutorServer check them up front and name the cause instead of letting every call answer unavailable.
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
@@ -13,7 +13,7 @@ export const codeExt = (base: string | undefined = here()): string =>
 
 const WASM = "js_runner.core.wasm";
 
-export type Want = { worker: boolean; wasm: boolean };
+export type Want = { worker: boolean; wasm: boolean; process?: boolean };
 
 // The absolute paths the check looks at, resolved from base. A base that is not a file: URL has no package files to
 // find, so it gets the same named refusal as a bundled module.
@@ -21,6 +21,12 @@ export function packageFiles(want: Want, base: string): string[] {
   const root = fileUrl(base);
   const files: string[] = [];
   if (want.worker) files.push(fileURLToPath(new URL(`./worker${codeExt(root.pathname)}`, root)));
+  // What the process pool starts its children and helper from.
+  if (want.process) {
+    const ext = codeExt(root.pathname);
+    for (const f of [`child${ext}`, `helper${ext}`, "limit.sh"])
+      files.push(fileURLToPath(new URL(`./process/${f}`, root)));
+  }
   if (want.wasm) files.push(fileURLToPath(new URL(`../../gen/${WASM}`, root)));
   return files;
 }
@@ -40,7 +46,7 @@ function fileUrl(base: string): URL {
 // One text for every refusal: the cause and the fix for each bundler.
 export function bundlerError(what: string): Error {
   return new Error(
-    `the runner package's files were not found: ${what}. A bundler probably inlined @restact/runner, which reads its worker and wasm beside its own module. Keep the package external: esbuild and tsup \`external: ["@restact/runner"]\`, Vite \`ssr.external: ["@restact/runner"]\`, Next.js \`serverExternalPackages: ["@restact/runner"]\`.`,
+    `the runner package's files were not found: ${what}. A bundler probably inlined @restact/runner, which reads files of its own beside its modules. Keep the package external: esbuild and tsup \`external: ["@restact/runner"]\`, Vite \`ssr.external: ["@restact/runner"]\`, Next.js \`serverExternalPackages: ["@restact/runner"]\`.`,
   );
 }
 

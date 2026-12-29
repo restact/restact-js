@@ -67,6 +67,9 @@ For user uploads on hosted Cloudflare, run verbs in
 [Dynamic Workers](../runner/README.md#hosted-cloudflare), which needs no
 [trusted verbs](../core/README.md#trusted-verbs) there. That means switching runners and configuring the executor.
 
+On self-hosted workerd, run them in the [external executor](../../docs/external-executor.md): a process pool on the
+same Linux machine. Its guide shows a whole app on this adapter.
+
 [Pack the local modules](../../docs/mounting.md#use-the-packages-outside-this-checkout)
 and install the Hono set plus `@restact/store-sql` in your Worker project.
 

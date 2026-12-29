@@ -1,21 +1,23 @@
 // ADR 0042 slice X4b: the executor server on a real process pool, over loopback, with the shipped external front.
 // X4b6.01 to X4b6.06 are B2: real children through the real limit shell, only the containment proof canned, at most
-// maxProcesses (3) at once. X4b6.L01 and X4b6.L02 are B3 and run only where their two variables are set, one pool at a time,
+// maxProcesses (3) at once. X4b6.L01 to X4b6.L03 are B3 and run only where their two variables are set, one pool at a time,
 // each closed in a finally.
 // Run under the safety wrapper: systemd-run --user --scope -q -p TasksMax=512 -p MemoryMax=8G -p MemorySwapMax=0 timeout 300
 import assert from "node:assert/strict";
-import { randomFillSync } from "node:crypto";
+import { createHash, randomFillSync } from "node:crypto";
 import {
   chmodSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { createExternalDriver, type ExternalDriver } from "../src/external/driver.ts";
 import {
@@ -27,6 +29,7 @@ import {
 import { type ProcessPool, startPool } from "../src/node/process/pool.ts";
 import type { Spawned } from "../src/node/process/spawn.ts";
 import type { ExecutorFactory, WorkerJob } from "../src/scheduler.ts";
+import { frontModules, socketParent, startCanned } from "./external-e2e-helpers.ts";
 import {
   frontBinding,
   jobFrame,
@@ -42,6 +45,7 @@ import { bytes, text, verb } from "./invoke-helpers.ts";
 import { cannedDeps, MIN_MEMORY, newRec } from "./process-contract-helpers.ts";
 import { plain } from "./process-helpers.ts";
 import { reapAll } from "./process-proof-helpers.ts";
+import { withWorkerd } from "./smoke/workerd-serve.ts";
 import { fixture } from "./wasm-contract.ts";
 
 const LINUX = process.platform === "linux" ? false : "the process executor runs on Linux only";
@@ -431,13 +435,8 @@ describe("X4b6 the executor server on a real pool (B2)", { skip: LINUX }, () => 
   });
 });
 
-const XDG = process.env.XDG_RUNTIME_DIR;
-const UNIX_SKIP =
-  LINUX !== false
-    ? LINUX
-    : XDG === undefined || XDG === ""
-      ? "XDG_RUNTIME_DIR is unset; sockets never go under /tmp"
-      : false;
+const SOCKETS = LINUX === false ? socketParent() : { skip: LINUX };
+const UNIX_SKIP = "skip" in SOCKETS ? SOCKETS.skip : false;
 const SOCKET_LINE =
   "The executor server's socket directory was not tested: an escaped verb may connect to the server and submit jobs as a client.";
 
@@ -451,7 +450,7 @@ test("X5c.08 the Unix form serves a front on real children and reports the untes
   const prove = canned.prove as NonNullable<typeof canned.prove>;
   let proofs = 0;
   const reach: (readonly string[])[] = [];
-  const dir = mkdtempSync(join(XDG as string, "restact-x5-"));
+  const dir = mkdtempSync(join((SOCKETS as { dir: string }).dir, "restact-x5-"));
   chmodSync(dir, 0o700);
   const path = join(dir, "x.sock");
   let server: ExecutorServer | undefined;
@@ -599,37 +598,14 @@ test("X4b6.L01 the server with its default dependencies on a bubblewrap pool", {
   );
 });
 
-const own = (dir: string): boolean => {
-  try {
-    const st = statSync(dir);
-    return st.isDirectory() && st.uid === process.getuid?.() && (st.mode & 0o022) === 0;
-  } catch {
-    return false;
-  }
-};
-
-// Where a socket may go: a directory this uid owns and nobody else may write. $HOME counts only on GitHub's runners,
-// where the CI line passes HOME and no XDG_RUNTIME_DIR.
-const socketParent = (): string | undefined =>
-  [
-    process.env.XDG_RUNTIME_DIR,
-    `/run/user/${process.getuid?.()}`,
-    process.env.GITHUB_ACTIONS === "true" ? process.env.HOME : undefined,
-  ].find((d): d is string => d !== undefined && d !== "" && own(d));
-
 test("X4b6.L02 (X5d.06) the server with its default dependencies on a bubblewrap pool over a Unix socket", {
   skip: BWRAP_LIVE,
   timeout: 90_000,
 }, async (t) => {
-  const parent = socketParent();
-  if (parent === undefined) {
-    const why = "no directory of this uid's own for the socket (XDG_RUNTIME_DIR, /run/user, HOME)";
-    assert.notEqual(process.env.GITHUB_ACTIONS, "true", why);
-    t.skip(why);
-    return;
-  }
+  const found = socketParent();
+  if ("skip" in found) return t.skip(found.skip);
   const before = childrenOfThisProcess();
-  const dir = mkdtempSync(join(parent, "restact-x5-"));
+  const dir = mkdtempSync(join(found.dir, "restact-x5-"));
   const path = join(dir, "x.sock");
   let server: ExecutorServer | undefined;
   let binding: ReturnType<typeof frontBinding> | undefined;
@@ -664,4 +640,290 @@ test("X4b6.L02 (X5d.06) the server with its default dependencies on a bubblewrap
     () => childrenOfThisProcess().every((p) => before.includes(p)),
     1_000,
   );
+});
+
+// The front of L03: the driver built in the Worker with no uncontained option, and the calls of liveServerCalls with a
+// loop of 1 s. The body of the request is the component.
+const LIVE_WORKER = `
+import * as ext from "./src/workerd/external.ts";
+
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+const verb = (body) => "function invoke(input) { " + body + " }";
+const code = (o) => (o.ok ? "ok" : o.error.code);
+
+export default {
+  async fetch(req, env) {
+    const component = new Uint8Array(await req.arrayBuffer());
+    const d = await ext.createExternalDriver({ binding: env.EXECUTOR, tenantKey: "k".repeat(32), onEvent: () => {} });
+    const text = (o) => (o.ok ? dec.decode(o.value) : JSON.stringify(o.error));
+    const js = await d.invoke(verb("return input"), enc.encode("x"), { deadlineMs: 20000 });
+    const imported = await d.invoke(verb('return String(obj.get("k"))'), new Uint8Array(), {
+      deadlineMs: 20000,
+      imports: { object: { get: () => ({ tag: "text", val: "front-value" }) } },
+    });
+    const compiled = await d.wasmVerbs.compile(component, { recompile: false });
+    const run = await d.wasmVerbs.invoke(compiled.value.artifact, enc.encode("y"), {
+      expectedSha256: compiled.value.artifactSha256,
+      fuel: 1000000,
+      memoryBytes: 16 * 1048576,
+      deadlineMs: 20000,
+      imports: { identity: { subject: () => "bob" } },
+    });
+    // The loop's deadline must be spent running: the calls above used up spare children, and theirs take time to start.
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    let ran = 0;
+    const from = Date.now();
+    const looped = await d.invoke(verb('obj.get("ran"); for (;;) {}'), new Uint8Array(), {
+      deadlineMs: 1000,
+      imports: { object: { get: () => (ran++, { tag: "text", val: "" }) } },
+    });
+    const took = Date.now() - from;
+    const after = await d.invoke(verb("return input"), enc.encode("z"), { deadlineMs: 20000 });
+    await d.close();
+    return Response.json({
+      containment: d.containment,
+      js: text(js),
+      imported: text(imported),
+      component: text(run),
+      looped: code(looped),
+      ran,
+      took,
+      after: text(after),
+    });
+  },
+};
+`;
+
+test("X4b6.L03 (X6i.01) a front in workerd before the server on a bubblewrap pool", {
+  skip: BWRAP_LIVE,
+  timeout: 120_000,
+}, async (t) => {
+  const found = socketParent();
+  if ("skip" in found) return t.skip(found.skip);
+  const before = childrenOfThisProcess();
+  const dir = mkdtempSync(join(found.dir, "restact-x6i-"));
+  // The Worker's modules apart from the socket's directory, which the reach test guards.
+  const root = mkdtempSync(join(found.dir, "restact-x6i-root-"));
+  const path = join(dir, "x.sock");
+  let server: ExecutorServer | undefined;
+  try {
+    chmodSync(dir, 0o700);
+    server = await startServer({ socketPath: path, pool: { size: 2, maxProcesses: 3 } });
+    const modules = { "worker.js": LIVE_WORKER, ...frontModules() };
+    for (const [name, source] of Object.entries(modules)) {
+      mkdirSync(dirname(join(root, name)), { recursive: true });
+      writeFileSync(join(root, name), source);
+    }
+    let got: Record<string, unknown> | undefined;
+    let failure: unknown;
+    const exit = await withWorkerd(
+      root,
+      Object.keys(modules).map((n) => [n, "esModule"]),
+      async (port, signal) => {
+        try {
+          const res = await fetch(`http://127.0.0.1:${port}/`, {
+            method: "POST",
+            body: fixture("identity") as BodyInit,
+            signal,
+          });
+          const body = await res.text();
+          assert.ok(res.ok, `${res.status}: ${body.slice(0, 2000)}`);
+          got = JSON.parse(body);
+          return true;
+        } catch (e) {
+          failure = e;
+          return false;
+        }
+      },
+      {
+        bindings: '(name = "EXECUTOR", service = "restact-executor")',
+        services: `(name = "restact-executor", external = (address = "unix:${path}", http = ()))`,
+        timeoutMs: 60_000,
+      },
+    );
+    if (failure !== undefined) throw failure;
+    assert.equal(exit, 0);
+
+    const c = got?.containment as { preset: string; reach: string; uncontained: boolean };
+    assert.deepEqual([c.preset, c.reach, c.uncontained], ["bubblewrap", "test", false]);
+    assert.equal(got?.js, "x");
+    assert.ok(String(got?.imported).includes("front-value"), String(got?.imported));
+    assert.equal(got?.component, "bob");
+    assert.deepEqual(
+      [got?.looped, got?.ran],
+      ["timeout", 1],
+      "the loop ran and ended at its limit",
+    );
+    assert.ok((got?.took as number) < 10_000, `the loop took ${got?.took} ms`);
+    assert.equal(got?.after, "z", "the server serves after the loop");
+  } finally {
+    try {
+      if (server) await within("the server to close", server.close(), 12_000);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+  await until(
+    "no child of this process to be left",
+    () => childrenOfThisProcess().every((p) => before.includes(p)),
+    1_000,
+  );
+});
+
+const MAX_RSS = 1.5 * 1024 * MIB;
+const sha256 = (b: Uint8Array): string => createHash("sha256").update(b).digest("hex");
+
+test("X6e.04 (time) fronts that hold their reading of 60 MiB do not delay another front's deadline", {
+  skip: UNIX_SKIP,
+  timeout: 180_000,
+}, async (t) => {
+  // The default limit, not the smallest: on Node 24 V8's code range counts against it, so a child at the smallest has
+  // no room for the answer. https://github.com/restact/restact-js/issues/994
+  const canned = await startCanned({ size: 2, maxProcesses: 3, memoryLimitBytes: 1024 * MIB });
+  const bindings: ReturnType<typeof frontBinding>[] = [];
+  const fronts: ExternalDriver[] = [];
+  // Per holding front: the messages it has read, and the socket it stopped reading once it was armed.
+  const held = [0, 1, 2].map(() => ({
+    armed: false,
+    read: 0,
+    socket: undefined as { resume(): void } | undefined,
+  }));
+  let stopped: number | undefined; // when the first front stopped reading
+  const release = (): void => {
+    for (const h of held) {
+      h.armed = false;
+      h.socket?.resume();
+    }
+  };
+  try {
+    const front = async (on?: Parameters<typeof frontBinding>[1]) => {
+      const binding = frontBinding(canned.socketPath, on, { zeroMask: true });
+      bindings.push(binding);
+      const d = await createExternalDriver({
+        binding,
+        tenantKey: KEY,
+        uncontained: true,
+        onEvent: () => {},
+      });
+      fronts.push(d);
+      return d;
+    };
+    const holding: ExternalDriver[] = [];
+    for (const h of held) {
+      holding.push(
+        await front((socket) => {
+          if (!h.armed) return;
+          h.read++;
+          // The first message of a call is the hello; the second the import, the third starts the result.
+          if (h.read === 3) {
+            h.socket = socket;
+            stopped ??= performance.now();
+            socket.pause();
+          }
+        }),
+      );
+    }
+    const fourth = await front();
+    const compiled = plain(
+      await fourth.wasmVerbs.compile(fixture("probe"), { recompile: false }),
+    ) as {
+      ok: boolean;
+      value: { artifact: Uint8Array; artifactSha256: string };
+    };
+    assert.equal(compiled.ok, true, JSON.stringify(compiled));
+
+    // Byte 5 of the probe's input calls compose.invoke and returns its result, so the outcome is what the import gave.
+    const input = Uint8Array.of(5, 1, 118);
+    // One answer for each front, so outcomes that change places do not pass.
+    const bigs = holding.map(() => randomFillSync(new Uint8Array(60 * MIB)));
+    const want = bigs.map(sha256);
+    const echoes = holding.map((d, i) => {
+      (held[i] as (typeof held)[number]).armed = true;
+      return d.wasmVerbs.invoke(compiled.value.artifact, input, {
+        expectedSha256: compiled.value.artifactSha256,
+        fuel: 100_000_000_000,
+        memoryBytes: 256 * MIB,
+        deadlineMs: 90_000,
+        imports: { compose: { invoke: () => bigs[i] as Uint8Array } },
+      });
+    });
+    const settled: string[] = [];
+    for (const e of echoes) void e.then((o) => settled.push(codeOf(o)));
+    await until(
+      "every front to stop reading, or an echo to end early",
+      () => settled.length > 0 || held.every((h) => h.socket !== undefined),
+      60_000,
+    );
+    // A copy, so that a failure shows what had settled then and not what the clean-up added.
+    assert.deepEqual([...settled], [], "an echo ended before its front stopped reading");
+    const since = (): number => performance.now() - (stopped as number);
+
+    // The front mints a timeout from its own clock, whatever the server does. So the fourth front is also served a
+    // value, and each of its loops reaches a child that the server then ends.
+    const plainCall = await within(
+      "the plain call",
+      fourth.invoke(verb("return input"), bytes("x"), { deadlineMs: 3_000 }),
+      10_000,
+    );
+    assert.deepEqual(value(plainCall), bytes("x"));
+
+    // The server ends a connection 5 s after it sent its close (CLOSE_TIMEOUT_MS), which would cut a held outcome short.
+    // So the loop is short, and no further try starts once the first front has been held for 2.5 s.
+    const late: number[] = [];
+    const gone: number[] = [];
+    for (let i = 0; i < 3 && (i === 0 || since() < 2_500); i++) {
+      const n = canned.jobs().length;
+      const from = performance.now();
+      const o = await within(
+        "the loop",
+        fourth.invoke(LOOP, bytes(""), { deadlineMs: 300 }),
+        10_000,
+      );
+      late.push(performance.now() - from - 300);
+      assert.ok(["timeout", "cpu-budget"].includes(codeOf(o)), `the loop ended ${codeOf(o)}`);
+      assert.equal(canned.jobs().length, n + 1, "the loop reached a child");
+      const pid = canned.jobs()[n]?.pid as number;
+      await until("the looping child to leave /proc", () => !inProc(pid), 10_000);
+      gone.push(performance.now() - from - 300);
+    }
+    const heldFor = Math.round(since());
+    const read = held.map((h) => h.read);
+    release();
+    t.diagnostic(
+      `X6e.04 ms past the deadline ${late.map(Math.round)}, child gone ${gone.map(Math.round)}; held ${heldFor} ms with ${read} messages read`,
+    );
+    // 60 parts or more make up each result, so the server still held most of it.
+    assert.ok(
+      read.every((n) => n < 40),
+      `a front read on while it was to hold: ${read}`,
+    );
+    assert.ok(
+      Math.min(...late) <= 1_000,
+      `the best try passed its deadline by ${Math.min(...late)} ms`,
+    );
+    assert.ok(
+      Math.min(...gone) <= 1_000,
+      `the best try's child outlived the deadline by ${Math.min(...gone)} ms`,
+    );
+
+    for (const [i, o] of (await Promise.all(echoes)).entries()) {
+      const v = value(o);
+      assert.equal(v.length, 60 * MIB);
+      assert.equal(sha256(v), want[i]);
+    }
+    // The peak of this process, which holds the server and the fronts.
+    const peak = process.resourceUsage().maxRSS * 1024;
+    t.diagnostic(`X6e.04 peak resident ${Math.round(peak / MIB)} MiB`);
+    assert.ok(peak < MAX_RSS, `the process reached ${Math.round(peak / MIB)} MiB`);
+  } finally {
+    release();
+    for (const b of bindings) b.destroy();
+    try {
+      for (const d of fronts) await d.close();
+    } finally {
+      await canned.end();
+    }
+  }
 });

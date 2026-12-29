@@ -154,9 +154,10 @@ never by the signal. The principal provider's `authenticate` gets no signal; the
 deadline, and the bundled bearer provider's key fetch has its own 5 s bound. A client that disconnects does not abort
 the signal.
 
-Once the deadline has passed the core makes no further store write for the request. A write already issued is not rolled
-back (see [Partial commits and retries](#partial-commits-and-retries)). A body that an adapter read before it called
-`core.fetch`, such as Express's `express.raw`, is read outside the deadline.
+Once the deadline has passed the core starts no further store write for the request, except to settle the claim of its
+[idempotency key](#idempotency-key) or signed delivery. It does that before it answers, for at most 5 s. A write already
+issued is not rolled back (see [Partial commits and retries](#partial-commits-and-retries)). A body that an adapter read
+before it called `core.fetch`, such as Express's `express.raw`, is read outside the deadline.
 
 ## Admission
 
@@ -271,14 +272,15 @@ and ADR 0015 section 5 the reasoning.
 For uploads from users or agents, use `createPool` from `@restact/runner/node` on
 Node, Deno or Bun. The pool stops running verbs at the deadline. On Deno and Bun it
 uses child processes and needs JSPI. Deno also needs `--allow-run`. See
-[pool requirements](../runner/README.md#the-pool-on-deno-and-bun) and the
-[Linux process executor planned for shared hosts](../runner/README.md#isolation-for-shared-hosts).
+[pool requirements](../runner/README.md#the-pool-on-deno-and-bun). For shared hosts whose tenants do not trust each
+other, use `createProcessPool` from `@restact/runner/process` (Node on Linux); see
+[isolation for shared hosts](../runner/README.md#isolation-for-shared-hosts).
 
 The in-process runner requires `trustedVerbs: true` everywhere. On hosted Cloudflare the
 [Dynamic Workers driver](../runner/README.md#hosted-cloudflare) (`@restact/runner/workerd`) preempts, so it takes
 untrusted verbs without the option; its bound on hostile code is weaker than the pool's. Under `wrangler dev` and on
-self-hosted workerd it reports `preempts: false`, and
-[a separate executor](https://github.com/restact/restact-js/issues/319) is planned.
+self-hosted workerd it reports `preempts: false`, and the
+[external executor](../../docs/external-executor.md) takes untrusted verbs there.
 
 The rule is the same for a writable and a read-only verb store: a read-only store may still hold verbs that
 another host wrote to the same table, and the core cannot see who wrote them. With a writable store,
@@ -1477,6 +1479,10 @@ also caps it at 1e8 per second of the verb's wall limit. Discovery shows the sam
 `maxComputeUnits` only on a core that does not compose: a composing core (the pool) omits it, since each frame
 gets its own fuel and a tree can spend more than its root's (restactd's per-frame mode and rule H19).
 
+A runner's `maxOutputBytes`, the largest output it returns, is shown in a component's `capabilities` when it is a
+positive safe integer. An output over that cap ends the call `507` `memory-limit`. A script verb does not show the
+member.
+
 A component record
 on a core without a driver or an `artifacts` store is `501`. Nothing on the request changes any of this.
 
@@ -1610,12 +1616,13 @@ is below `400`, the bound path first and then the others in the order written; `
 writes, and [`query`](#query) and `shape` do not. Two objects do not commit as one: if a later commit is refused, the earlier ones stay and the caller gets the
 refusal's status, not the verb's.
 
-A frame holds a bounded amount: held writes to other paths share a budget of
-`maxObjectBytes` (names and values, a removal counting by its name, and every entry a fixed 32 bytes more) over at most
-64 paths, and the bound path's held removals have a budget of their own; a call past a limit is a catchable
-`object-too-large`. The commit stops at the frame's deadline with `504` and starts no further write once the request
-deadline has passed. In an HTTP verb a `setAtIf` is `unsupported-consistency` and a path that does not parse is
-`unsupported-feature`, both with no store call (a delete of such a path is `forbidden`).
+A frame holds a bounded amount: held writes to other paths share a budget of `maxObjectBytes` (names and values, a
+removal counting by its name, and every entry a fixed 32 bytes more) over at most 64 paths, and the bound path's held
+removals have a budget of their own; a call past a limit is a catchable `object-too-large`. The commit checks the
+frame's deadline before each of the other paths, not before a `shared` record or the bound path, and stops with `504`
+once it has passed. It starts no further write once the request deadline has passed. In an HTTP verb a `setAtIf` is
+`unsupported-consistency` and a path that does not parse is `unsupported-feature`, both with no store call (a delete of
+such a path is `forbidden`).
 
 Under the full tier, `getBytes` and `getBytesAt` answer none (no object
 holds a binary value until `binary-values`, #344), and `setSubject` and `setSubjectAt` are supplied only while
@@ -1749,10 +1756,12 @@ What is written, and when, is in [The object import](#the-object-import). In sho
   verb the other held paths after it. A write that loses a race on the bound object is decided again and is `409` only on
   the third loss. A held delete is decided again too, and is `409` at once if the object is gone by then, or the caller
   may neither read nor delete it ([Deleting an object](#deleting-an-object)). A `shared` value set in the same call is already written.
-- The commit stops at the first refusal: a record another request moved (`409` `conflict`), a held delete whose
-  object is gone or that the caller may neither read nor delete (also `409` `conflict`), a policy that changed
-  against the caller, an owner quota (`429` `quota`), a store failure (`503`) or the frame's deadline (`504`). Every earlier write stays written, the
-  later ones are not attempted, and the caller gets the refusal's status with the verb's own body dropped.
+- The commit stops at the first refusal: a record another request moved (`409` `conflict`), a held delete whose object
+  is gone or that the caller may neither read nor delete (also `409` `conflict`), a policy that changed against the
+  caller, an owner quota (`429` `quota`), a store failure (`503`), the request deadline (`504`), or the frame's deadline
+  (`504`), checked only before each of an HTTP verb's other paths, not before a `shared` record or the bound path. Every
+  earlier write stays written, the later ones are not attempted, and the caller gets the refusal's status with the
+  verb's own body dropped.
 
 That makes a read-modify-write unsafe to replay. Say a verb adds one to an `adoptions` counter declared `shared` on the
 root pattern and then sets a `shared` name declared on `shelters/{id}`. The two live in different records. If the

@@ -209,6 +209,9 @@ describe("createCore construction", () => {
       /cannot preempt/.test(e.message) &&
       /createPool/.test(e.message) &&
       /@restact\/runner\/node/.test(e.message) &&
+      /createProcessPool from @restact\/runner\/process/.test(e.message) &&
+      /createWorkerdDriver from @restact\/runner\/workerd/.test(e.message) &&
+      /createExternalDriver from @restact\/runner\/workerd\/external/.test(e.message) &&
       /trustedVerbs: true/.test(e.message);
 
     for (const [storeName, over] of Object.entries(stores)) {

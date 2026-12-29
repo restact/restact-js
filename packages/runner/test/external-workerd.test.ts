@@ -19,6 +19,7 @@ import {
 import { createServer, type Server } from "node:http";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { socketParent } from "./external-e2e-helpers.ts";
 import { ensureGen, PKG } from "./helpers.ts";
 import { withWorkerd } from "./smoke/workerd-serve.ts";
 
@@ -28,13 +29,12 @@ const files = (dir: string): string[] =>
     e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)],
   );
 
-const RUNTIME = process.env.XDG_RUNTIME_DIR;
-const SKIP =
-  process.platform !== "linux"
-    ? "the live external-front checks need linux"
-    : RUNTIME
-      ? false
-      : "XDG_RUNTIME_DIR is unset, so no socket directory can be made";
+const PARENT =
+  process.platform === "linux"
+    ? socketParent()
+    : { skip: "the live external-front checks need linux" };
+const SKIP = "skip" in PARENT ? PARENT.skip : false;
+const RUNTIME = "dir" in PARENT ? PARENT.dir : undefined;
 
 // The pinned workerd text for a connect with nothing behind it, and for a call made at global scope.
 const NETWORK_LOST = "Network connection lost.";
@@ -62,9 +62,25 @@ try {
 }
 
 const handler = ext.createExternalHandler((e) => ({
-  driver: { ...opts(e), onEvent: (ev) => events.push({ kind: ev.kind, classification: ev.classification }) },
+  driver: {
+    ...opts(e),
+    onEvent: (ev) =>
+      events.push({ kind: ev.kind, classification: ev.classification, ...(ev.kind === "protocol-breach" ? { dropped: ev.dropped } : {}) }),
+  },
   app: (runner) => ({
-    async fetch() {
+    async fetch(req) {
+      const path = new URL(req.url).pathname;
+      if (path.startsWith("/breach")) {
+        // "/breach2" makes two calls of this one request, "/breach1" one.
+        const calls = await Promise.all(
+          Array.from({ length: Number(path.slice(7)) }, async () => {
+            const t0 = Date.now();
+            const o = await runner.invoke("function invoke(i) { return i }", enc("x"), { deadlineMs: 5000 });
+            return { ok: o.ok, code: o.error?.code, ms: Date.now() - t0 };
+          }),
+        );
+        return Response.json(calls);
+      }
       const out = await runner.invoke("function invoke(i) { return i }", enc("hello"), { deadlineMs: 5000 });
       return Response.json({ ok: out.ok, text: out.ok ? dec(out.value) : undefined, error: out.ok ? undefined : out.error, containment: runner.containment });
     },
@@ -93,7 +109,7 @@ export default {
         return Response.json(refusal(err));
       }
     }
-    if (path === "/handler") {
+    if (path === "/handler" || path.startsWith("/breach")) {
       const res = await handler.fetch(req, e, ctx);
       const body = await res.text();
       return Response.json({ status: res.status, retryAfter: res.headers.get("Retry-After"), contentType: res.headers.get("Content-Type"), body, events });
@@ -135,6 +151,8 @@ export default {
       if (r.k !== "frame") return;
       const j = selectFromFront(r.frame, { k: "job" });
       if (j.k !== "job") return server.close(1008, "bad job");
+      // A frame of no known type: length 5, type 0x7f, id 0.
+      if (env.BREACH) return server.send(new Uint8Array([5, 0, 0, 0, 0x7f, 0, 0, 0, 0]));
       send(encodeDone({ ok: true, value: j.job.op.input }, "bytes"));
       server.close(1000, "done");
     });
@@ -233,7 +251,7 @@ const external = (address: string): string =>
   `(name = "restact-executor", external = (address = "unix:${address}", http = ()))`;
 
 // The scripted Worker as the executor service, with the hello delay as a text binding.
-function scripted(delayMs: number): string {
+function scripted(delayMs: number, breach = false): string {
   const shared = [...files("src"), ...files("gen")].filter(
     (f) =>
       (f.endsWith(".js") || (f.endsWith(".ts") && !f.endsWith(".d.ts"))) &&
@@ -247,7 +265,9 @@ function scripted(delayMs: number): string {
     modules +
     '], bindings = [(name = "HELLO_DELAY_MS", text = "' +
     delayMs +
-    '")]))'
+    '")' +
+    (breach ? ', (name = "BREACH", text = "1")' : "") +
+    "]))"
   );
 }
 
@@ -430,6 +450,40 @@ test("X3c.11bL a first request dropped at 200 ms leaves a second one at 300 ms a
     `the second request did not wait for the shared construction: ${tookMs} ms`,
   );
   assert.ok(tookMs < 5_000, `the second request settled in ${tookMs} ms`);
+});
+
+test("X6e.03 breaches inside one second reach onEvent once, and the next one counts what was held back", {
+  skip: SKIP,
+  timeout: 90_000,
+}, async (t) => {
+  needHandler();
+  const got = await runFront(
+    t,
+    { executor: scripted(0, true) },
+    ["/breach2", "/breach1"],
+    async (path, port) => {
+      // Past the one-second window of the first event.
+      if (path === "/breach1") await new Promise((r) => setTimeout(r, 1_500));
+      const res = await fetch(`http://127.0.0.1:${port}${path}`, {
+        signal: AbortSignal.timeout(10_000),
+      });
+      return JSON.parse(await res.text()) as Reply;
+    },
+  );
+  const events = (path: string) =>
+    ((got[path] as Reply).events as { kind: string; dropped?: number }[])
+      .filter((e) => e.kind === "protocol-breach")
+      .map((e) => e.dropped);
+  const two = got["/breach2"] as Reply;
+  assert.equal(two.status, 200, JSON.stringify(two));
+  const calls = JSON.parse(two.body as string) as { ok: boolean; code?: string; ms: number }[];
+  assert.equal(calls.length, 2, two.body);
+  for (const c of calls) {
+    assert.deepEqual([c.ok, c.code], [false, "host-error"], two.body);
+    assert.ok(c.ms < 1_000, `the breach ended the call after ${c.ms} ms`);
+  }
+  assert.deepEqual(events("/breach2"), [0], "one event for two breaches of one request");
+  assert.deepEqual(events("/breach1"), [0, 1], "the third event counts the second");
 });
 
 test("X3d.04L the URL form reaches a Node server that answers 302, and a redirect is refused, never followed", {

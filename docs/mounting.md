@@ -356,11 +356,13 @@ The same setting in the other tools:
 When the package's files are not found, `createPool` and `createRunner` from
 `@restact/runner/node` throw at construction. `createRunner` checks only the wasm, since
 it needs no worker. On Deno and Bun, `createPool` checks the child entry instead of a
-worker. The error reads:
+worker. `createProcessPool` from `@restact/runner/process` and `startExecutorServer` from
+`@restact/runner/process/server` reject with the same error, also when the directory
+they run from is not the package's own. The error reads:
 
 ```text
 the runner package's files were not found: <path>. A bundler probably inlined @restact/runner,
-which reads its worker and wasm beside its own module. Keep the package external: esbuild and
+which reads files of its own beside its modules. Keep the package external: esbuild and
 tsup `external: ["@restact/runner"]`, Vite `ssr.external: ["@restact/runner"]`, Next.js
 `serverExternalPackages: ["@restact/runner"]`.
 ```

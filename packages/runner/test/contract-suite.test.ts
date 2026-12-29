@@ -802,10 +802,16 @@ describe("the exported shape", () => {
     );
   });
 
-  test("the entry's runtime exports are contractChecks and runContract and nothing else", async () => {
-    // A third export would be public surface the note does not list.
+  test("9b.01 the entry's runtime exports are these five and no other", async () => {
+    // A sixth export would be public surface the plan does not list.
     const ns = (await import("../src/contract/index.ts")) as Record<string, unknown>;
-    assert.deepEqual(Object.keys(ns).sort(), ["contractChecks", "runContract"]);
+    assert.deepEqual(Object.keys(ns).sort(), [
+      "contractChecks",
+      "faultChecks",
+      "notApplicable",
+      "runContract",
+      "runFaultChecks",
+    ]);
   });
 
   test("slow: false reports the two slow ids skipped and runs none of their driver calls", async () => {
@@ -2072,6 +2078,29 @@ describe("the long runs", { concurrency: true }, () => {
       assert.ok(f.rec.gated >= COLD.length, "each cold check held a call in the gate");
       assert.ok(f.rec.gateOpened >= COLD.length, "each cold check opened its gate");
       assert.equal(f.rec.closed, f.rec.made);
+    });
+
+    test("9b.02 a driver that fails every fault check gets the runContract report it got before", {
+      timeout: 150_000,
+    }, async () => {
+      const ns = (await import("../src/contract/index.ts")) as unknown as Suite & {
+        runFaultChecks?(make: () => ContractDriver): Promise<Report>;
+      };
+      assert.equal(typeof ns.runFaultChecks, "function", "the entry must export runFaultChecks");
+      const f = makeFake({ wasm: true, slots: 2 });
+      // The fake ignores the fault it is asked for, so no fault happens and each check must fail.
+      const faults = await ns.runFaultChecks?.(() => f.make());
+      assert.deepEqual(
+        faults?.results.map((r) => r.status),
+        Array(5).fill("fail"),
+        faults?.lines.join("\n"),
+      );
+      const report = await ns.runContract(f.make, { slow: false, makeGated: f.makeGated });
+      assert.deepEqual(
+        report.results.map((r) => [r.id, r.status]),
+        IDS.map((id) => [id, SLOW.includes(id) ? "skipped" : "pass"]),
+        report.lines.join("\n"),
+      );
     });
 
     // run never rejects: a make that fails is the host's bug and a fail result.

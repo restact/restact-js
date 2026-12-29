@@ -51,7 +51,7 @@ export function classifyStart(
     case "exited": {
       // Before the shell's lines: a child that never ran cannot have written a report, so the stream decides first, and
       // bubblewrap's own text is carried only as the raw line of bwrap-setup.
-      if (c.preset !== undefined) {
+      if (Object.hasOwn(c, "preset") && c.preset !== undefined) {
         const r = classifyPresetStart(c.preset.status, c.preset.host, o.stderrHead);
         if (r !== "ran") return [r];
       }

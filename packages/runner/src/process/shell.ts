@@ -218,10 +218,12 @@ export function childArgv(c: {
   id: string;
   precompile?: Precompile;
 }): readonly string[] {
+  // Own members only, as in shellArgs.
+  const { precompile }: { precompile?: Precompile } = Object.assign(Object.create(null), c);
   if (!CHILD_ID.test(c.id)) {
     throw new Error("restact: internal error: a child id is 32 lowercase hexadecimal characters");
   }
-  if (c.precompile !== undefined && !isPrecompile(c.precompile)) {
+  if (precompile !== undefined && !isPrecompile(precompile)) {
     throw new Error(
       "restact: internal error: a child's precompile is none, js, wasm-run or compile",
     );
@@ -237,7 +239,7 @@ export function childArgv(c: {
     "--openssl-config=/dev/null",
     c.entry,
     "--restact-id=" + c.id,
-    ...(c.precompile === undefined ? [] : ["--restact-precompile=" + c.precompile]),
+    ...(precompile === undefined ? [] : ["--restact-precompile=" + precompile]),
   ];
 }
 

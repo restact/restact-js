@@ -32,13 +32,16 @@ const reasoned = (preemptsReason: unknown) =>
 
 // The text core.ts throws today; if it is reworded this pin follows it.
 const TODAY =
-  "createCore: the runner cannot preempt a running verb. Use the Node pool (createPool from " +
-  "@restact/runner/node) for verbs you do not control; on Deno and Bun, or with any other runner, set " +
-  "trustedVerbs: true only when every verb the store can return is your own.";
+  "createCore: the runner cannot preempt a running verb. For verbs you do not control, use createPool " +
+  "from @restact/runner/node (Node, Deno and Bun), createProcessPool from @restact/runner/process " +
+  "(Node on Linux, for tenants who do not trust each other), createWorkerdDriver from " +
+  "@restact/runner/workerd (hosted Cloudflare Workers) or createExternalDriver from " +
+  "@restact/runner/workerd/external (self-hosted workerd, with a server on Linux). Set trustedVerbs: " +
+  "true only when every verb the store can return is your own.";
 const SAYS = "The runner says: ";
 
 describe("the refusal of a runner that cannot preempt names the runner's reason", () => {
-  it("keeps the ADR 0019 text and appends the reason", () => {
+  it("9c.02 keeps the ADR 0019 text and appends the reason at the end", () => {
     const m = refusal(reasoned("the gate is closed until the hosted contract job passes"));
     assert.ok(m.startsWith(TODAY), m);
     assert.ok(m.endsWith(`${SAYS}the gate is closed until the hosted contract job passes.`), m);

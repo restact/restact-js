@@ -1,6 +1,6 @@
 # The process executor
 
-The process pool is `createProcessPool` from `@restact/runner/process`. It runs on Linux only. This page is for the operator who will choose a host and set it up. The design is [ADR 0024](decisions/0024-process-executor.md), and work on the pool is tracked in [#247](https://github.com/restact/restact-js/issues/247). Today, run user uploads on [the thread pool](../packages/runner/README.md#node-worker-pool).
+The process pool is `createProcessPool` from `@restact/runner/process`. It runs on Linux only. This page is for the operator who will choose a host and set it up. The design is [ADR 0024](decisions/0024-process-executor.md), and work on the pool is tracked in [#247](https://github.com/restact/restact-js/issues/247). Today, run user uploads on [the thread pool](../packages/runner/README.md#node-worker-pool), or on self-hosted workerd through the [external executor](external-executor.md), which runs them on this pool.
 
 The pool runs each job in a child process of its own, with memory, CPU and file size limits. A preset wraps the child. There are two: `"bubblewrap"`, the default, gives a child namespaces of its own, and `"uid"` runs each slot under a uid of its own. The pool never falls back from one preset to the other. A launcher of your own, a command you give in place of a preset, is a third way: see [Your own launcher](#your-own-launcher).
 

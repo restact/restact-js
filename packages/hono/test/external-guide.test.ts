@@ -289,6 +289,7 @@ test("X7d.05 a second server takes over while the first finishes its open call",
     const old = client(
       (await front(later, oldDir, join(sockets, "held.sock"), keys)).url,
       keys.RESTACT_TOKEN_KEY,
+      AbortSignal.timeout(60_000),
     );
     // For "x" the verb reads a member of its owner's object, which is the import that waits. Its wall limit is the
     // largest a deploy gets, so that a slow machine does not end the call while the row holds it.
@@ -299,7 +300,7 @@ test("X7d.05 a second server takes over while the first finishes its open call",
     );
     // The second front starts, deploys and answers once before anything waits: a workerd's start is slow under load.
     const second = client((await front(later, newDir, next, keys)).url, keys.RESTACT_TOKEN_KEY);
-    await deployAndCall(second);
+    await deployAndCall(second, undefined, 30_000);
 
     let settled = false;
     const answer = old.call("x").finally(() => {

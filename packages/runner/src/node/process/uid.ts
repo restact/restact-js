@@ -28,6 +28,7 @@ import {
   SETPRIV_BIN,
   type SetprivPath,
 } from "../../process/uid.ts";
+import { childEnv } from "../childEnv.ts";
 import {
   type BinaryIo,
   type ProbeIo,
@@ -405,7 +406,7 @@ export function realHelperIo(): HelperIo {
       // An argv array, no shell, a group of its own; NODE_V8_COVERAGE undefined keeps Node from adding it.
       const proc = spawn(file, args, {
         cwd: "/",
-        env: { ...env, NODE_V8_COVERAGE: undefined },
+        env: childEnv(env, { NODE_V8_COVERAGE: undefined }),
         detached: true,
         stdio: ["pipe", "pipe", "pipe"],
         shell: false,

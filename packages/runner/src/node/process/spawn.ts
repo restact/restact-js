@@ -22,6 +22,7 @@ import {
   spawnArgv,
 } from "../../process/shell.ts";
 import { STDERR_HEAD_BYTES, type StartOutcome } from "../../process/start.ts";
+import { childEnv } from "../childEnv.ts";
 import type { HostFacts } from "./host.ts";
 import type { Launcher, UidPreset } from "./launchers.ts";
 
@@ -138,7 +139,8 @@ const ownSpec = (s: SpawnSpec): SpawnSpec => Object.assign(Object.create(null) a
 // What the limit shell is told for a spawn; the proof gives the same input to classifyStart for a refused start.
 export function shellInputOf(spec: SpawnSpec): ShellInput {
   const s = ownSpec(spec);
-  return {
+  // No prototype either: its readers ask for optional members.
+  return Object.assign(Object.create(null) as ShellInput, {
     mode: s.mode,
     ...(s.floorSkips === undefined ? {} : { floorSkips: s.floorSkips }),
     dataBytes: s.dataBytes,
@@ -151,14 +153,12 @@ export function shellInputOf(spec: SpawnSpec): ShellInput {
     root: s.launcher.root,
     packageFiles: s.host.packageFiles.map((f) => childPath(s, f)),
     ...(s.extraReachTargets === undefined ? {} : { extraReachTargets: s.extraReachTargets }),
-  };
+  });
 }
 
-// No prototype: Node copies inherited names into a child's environment too. An undefined NODE_V8_COVERAGE keeps Node
-// from adding the variable itself; an operator's env may name it.
+// An undefined NODE_V8_COVERAGE keeps Node from adding the variable itself; an operator's env may name it.
 function spawnEnv(s: SpawnSpec): NodeJS.ProcessEnv {
-  return Object.assign(
-    Object.create(null) as NodeJS.ProcessEnv,
+  return childEnv(
     { NODE_V8_COVERAGE: undefined },
     s.launcher.preset?.k === "operator" ? s.launcher.preset.env : {},
   );

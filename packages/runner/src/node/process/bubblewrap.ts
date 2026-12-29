@@ -7,6 +7,7 @@ import { BWRAP, probeArgv, type SystemLayout } from "../../process/bubblewrap.ts
 import type { Reading } from "../../process/preconditions.ts";
 import { END_EXIT_GRACE_MS, END_WAIT_MS, judgeEnd, planEnd } from "../../process/proof.ts";
 import type { Refusal } from "../../process/refusals.ts";
+import { childEnv } from "../childEnv.ts";
 import { goneBy, readStatFile, statEntry, withinOrUndefined } from "./end.ts";
 import { read, realIo, type StaticIo } from "./readings.ts";
 import type { Spawned } from "./spawn.ts";
@@ -193,7 +194,7 @@ export function makeProbeIo(
           return;
         }
         const child = spawnFn(file, argv.slice(1), {
-          env: limits.env,
+          env: childEnv(limits.env),
           stdio: ["ignore", "pipe", "pipe"],
           shell: false,
         });
@@ -300,10 +301,14 @@ async function runOnce(
   io: ProbeIo,
   argv: readonly string[],
 ): Promise<ProbeRun | { threw: string }> {
+  // No prototype on either shape: probeRun tells them apart by which members are there.
+  const bare = <T extends object>(o: T): T => Object.assign(Object.create(null) as T, o);
   try {
-    return await io.run(argv, { env: {}, timeoutMs: PROBE_TIMEOUT_MS, maxBytes: PROBE_MAX_BYTES });
+    return bare(
+      await io.run(argv, { env: {}, timeoutMs: PROBE_TIMEOUT_MS, maxBytes: PROBE_MAX_BYTES }),
+    );
   } catch (e) {
-    return { threw: errnoOf(e) };
+    return bare({ threw: errnoOf(e) });
   }
 }
 

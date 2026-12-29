@@ -9,6 +9,7 @@ import { basename } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import type { Executor, ExecutorExit, ExecutorFactory, WorkerJob } from "../scheduler.ts";
+import { childEnv } from "./childEnv.ts";
 import { decode, encode, MAX_LINE_BYTES } from "./childwire.ts";
 import { bundlerError, codeExt, here } from "./located.ts";
 
@@ -104,7 +105,7 @@ function spawnDeno(file: string, args: string[]): Proc {
   const p = new deno.Command(file, {
     args,
     cwd: root(),
-    env: {},
+    env: childEnv() as Record<string, string>,
     clearEnv: true,
     stdin: "piped",
     stdout: "piped",
@@ -156,7 +157,7 @@ function spawnNode(file: string, args: string[]): Proc {
   // The undefined key stops Node's spawn from copying NODE_V8_COVERAGE in; the host's environment is not inherited.
   const p = spawn(file, args, {
     stdio: ["pipe", "pipe", "pipe"],
-    env: { NODE_V8_COVERAGE: undefined },
+    env: childEnv({ NODE_V8_COVERAGE: undefined }),
     cwd: root(),
     shell: false,
   });

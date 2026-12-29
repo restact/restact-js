@@ -909,16 +909,20 @@ async function frameBody(
   // A delivery's waits for its signature, which authorizes it.
   const stray = delivery ? undefined : o.query?.(queryNames);
   if (stray) return stray;
-  // Before anything of the owner's authority is used; a delivery's waits for its signature.
+  // Before anything of an owner's authority is used, the authority an outer verb lent included; a delivery's waits for
+  // its signature.
   const ownerStopped = async () => {
-    if (!optedIn || !ctx.refuseSubject) return undefined;
-    const a = await ctx.refuseSubject(rec.owner as string, ctx.dl);
+    const lender = optedIn ? (rec.owner as string) : lentBelow ? caller.sub : null;
+    if (lender === null || !ctx.refuseSubject) return undefined;
+    const a = await ctx.refuseSubject(lender, ctx.dl);
     return a === "no" ? undefined : problem(503, "unavailable", {}, { detail: OWNER_REFUSED });
   };
   // The owner's principal has nothing but the subject: no roles, groups, scopes or claims (P l.1757-1758).
-  if (optedIn && !delivery) {
+  if (!delivery) {
     const stopped = await ownerStopped();
     if (stopped) return stopped;
+  }
+  if (optedIn && !delivery) {
     p = ownerPrincipal(rec.owner as string);
     asOwner = true;
   }

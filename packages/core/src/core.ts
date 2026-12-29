@@ -375,6 +375,17 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   );
   const legal = legalHeader(provider.challenge);
   if (!legal) throw new TypeError("createCore: the provider challenge is not a legal header value");
+  const { invalidChallenge } = provider;
+  if (
+    invalidChallenge !== undefined &&
+    (typeof invalidChallenge !== "string" ||
+      invalidChallenge === "" ||
+      !legalHeader(invalidChallenge))
+  ) {
+    throw new TypeError(
+      "createCore: the provider's invalidChallenge must be a non-empty string and a legal header value",
+    );
+  }
   // Each entry becomes a Vary field name, so it must be an RFC 9110 token.
   for (const f of provider.identityFields) {
     if (typeof f !== "string" || !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(f)) {
@@ -1027,7 +1038,10 @@ async function authenticate<H>(
   if (refusals && who.sub !== null) {
     const a = await refusals(who.sub, dl);
     if (a === "refused") {
-      return refusal(401, "unauthorized", { "www-authenticate": provider.challenge });
+      // As a credential that does not verify, so its holder cannot tell the two apart.
+      return refusal(401, "unauthorized", {
+        "www-authenticate": provider.invalidChallenge ?? provider.challenge,
+      });
     }
     if (a === "unknown") return down();
   }

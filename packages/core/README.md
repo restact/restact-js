@@ -624,8 +624,8 @@ The provider is asked once per request and its answer never falls back to the an
 - A malformed principal, a `refuse` with an unknown reason, or a `refuse` whose challenge is empty, not a string or
   not a legal header value, is `500` (`internal`). A `sub` that holds U+0000 or a lone surrogate is malformed.
 
-`createCore` throws when the provider's `challenge` is not a non-empty, legal header value, or when `principal` is a
-Promise (`await bearerProvider(...)` first). The principal is copied and frozen after validation. The core drops the
+`createCore` throws when the provider's `challenge`, or its optional `invalidChallenge`, is not a non-empty, legal
+header value, or when `principal` is a Promise (`await bearerProvider(...)` first). The principal is copied and frozen after validation. The core drops the
 `act` claim from `claims`, whatever its value, for a custom provider and for a principal passed to `invoke`, before it
 uses the principal; a structured `act` is not a `500`. A provider must not derive `sub`, `roles`, `groups` or `scopes`
 from `act`.
@@ -646,10 +646,12 @@ const core = createCore({
 
 - `true` refuses the subject, and `false` lets it go on. The function may return a promise.
 - The core asks it with the subject of each request that signs in. A refused request is `401` with
-  `WWW-Authenticate`, as for a credential that fails verification. It never continues as anonymous. An anonymous
+  `WWW-Authenticate`, as for a credential that fails verification: the core sends the provider's `invalidChallenge`,
+  which `bearerProvider` sets, or its `challenge` when it has none. It never continues as anonymous. An anonymous
   request is not asked about.
 - The core asks it with the owner's subject before a verb [runs as its owner](#runs-as-owner), whoever calls the verb
-  and however the call arrives, a webhook delivery included. A refused owner's verb does not run: `503` `unavailable`.
+  and however the call arrives, a webhook delivery included. It asks again before each verb that such a verb calls with
+  the owner's authority. A refused owner's verb does not run: `503` `unavailable`.
 - A throw, a rejection, any other value, or no answer before the request's deadline is `503` `unavailable` in both
   places, and the host gets a line in `console.warn`.
 - The core asks each time and keeps no answer, so a change holds from the next request or call. A verb that is already
@@ -2539,8 +2541,9 @@ writes the owner's subject. This holds for an HTTP root, `call_function`, `call_
 
 With [`refuseSubject`](#refusing-a-person), the core asks about the owner after the `execute` check and before the
 verb runs. While the host refuses the owner, the call is `503` `unavailable` with the detail "a verb in this request runs
-as its owner, and this server runs nothing as that owner now". A composed call gets `unavailable`. A webhook delivery
-is asked about after its signature verifies and claims nothing, so the sender's next try is judged again.
+as its owner, and this server runs nothing as that owner now". A composed call gets `unavailable`. For a webhook
+delivery the question comes after its signature verifies. A delivery refused this way claims nothing, so the sender's
+next try is judged again.
 
 Admission, the `Idempotency-Key` scope and the executor context stay with the real caller: the call is admitted
 against the caller's key, the key is claimed under the caller's subject, and `core.executorContext` reports the

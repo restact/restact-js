@@ -14,13 +14,20 @@ export function askRefused(
 ): AskRefused {
   return async (sub, dl) => {
     let v: unknown;
+    let asked = false;
     try {
-      v = await dl.gate(() => refuse(sub));
+      v = await dl.gate(() => {
+        asked = true;
+        return refuse(sub);
+      });
     } catch {
       v = undefined;
     }
     if (typeof v === "boolean") return v ? "refused" : "no";
-    note(NO_ANSWER);
+    // Not the function's fault when it was never called, or when the request ended before it could answer.
+    const ended =
+      dl.signal.aborted && (dl.signal.reason as Error | undefined)?.name !== "TimeoutError";
+    if (asked && !ended) note(NO_ANSWER);
     return "unknown";
   };
 }

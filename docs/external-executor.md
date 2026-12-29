@@ -374,9 +374,10 @@ the new server beside the old one, then move the front to it. The old server run
 it, so copy nothing over that tree. The new release gets a tree of its own, `/srv/restact-next`.
 
 1. Run `systemctl cat restact-front.service`. The tree that its `ExecStart=` names is in use. If that is
-   `/srv/restact-next`, swap the two trees' names wherever these steps give them, in the next command too. Then, after
-   you see that no active or enabled unit names the other tree, remove what an earlier upgrade left there:
-   `sudo rm -rf /srv/restact-next`. A copy over an old tree keeps files of the old release.
+   `/srv/restact-next`, an earlier upgrade ran: swap the names of the trees, the server's units and the sockets
+   wherever these steps give them, in the next command too. Each name with `-next` becomes the one without it, and the
+   other way round. Then, after you see that no active or enabled unit names the other tree, remove what an earlier
+   upgrade left there: `sudo rm -rf /srv/restact-next`. A copy over an old tree keeps files of the old release.
 2. In the app's directory, install the new release, run the bundle command, and set the address in `config.capnp` to
    `unix:/run/restact/executor-next.sock`.
 3. Run [the install block](#the-files-and-the-binary) with `/srv/restact-next` for `/srv/restact`. Root owns the second
@@ -400,7 +401,7 @@ it, so copy nothing over that tree. The new release gets a tree of its own, `/sr
 Keep that order: while the front unit has `Requires=` on the old server, stopping that server stops the front too. Both
 servers count against memory while they run, and the new one needs its 2.5 GiB of `MemAvailable` to start. After the
 upgrade, this page's `/srv/restact`, `restact-executor.service` and `executor.sock` are the `-next` ones on your host.
-The next upgrade goes the other way, into the tree that no unit uses.
+The next upgrade goes the other way, into the tree, the unit and the socket that are not in use.
 
 An instance such as `club` has no template for its second server. Write a plain unit,
 `/etc/systemd/system/restact-executor-club-next.service`, with the instance's user `restact-executor-club`, the tree
@@ -480,7 +481,7 @@ steps in order, and each command for the units of every deployment on the host. 
 [Set up the host](#set-up-the-host); use yours after an [upgrade](#upgrade) or for an
 [instance](#one-server-per-deployment).
 
-1. Stop every front that uses this store first, on this host and on others. On this host, run
+1. Stop this host first, then every other front that uses the same artifact store. On this host, run
    `sudo systemctl stop --no-block restact-front.service restact-executor.service`, then
    `sudo systemctl kill --signal=SIGKILL restact-executor.service`, since a plain stop waits up to `TimeoutStopSec=`
    for a server that may ignore `SIGTERM`. Then run
@@ -499,9 +500,10 @@ steps in order, and each command for the units of every deployment on the host. 
    Replace the secrets that were on the host and those that their imports could return. Done when each principal on
    the list is checked and each such secret is replaced.
 4. Install the host again with the cause patched: a package, the kernel or a setting. For every deployment, follow
-   [Set up the host](#set-up-the-host) up to [Start](#start), from the app's own sources and not from the old host's
-   trees. Restore each front's data. If a database or its credentials were on the host, restore a backup from before the
-   period, or check the whole database and not only what the listed principals could write. The setup makes new keys:
+   [Set up the host](#set-up-the-host) up to [Start](#start), and for an instance also steps 1 to 6 of
+   [One server per deployment](#one-server-per-deployment). Start nothing yet. Work from the app's own sources and not
+   from the old host's trees. Restore each front's data. If a database or its credentials were on the host, restore a
+   backup from before the period, or check the whole database and not only what the listed principals could write. The setup makes new keys:
    tokens signed with the old `TOKEN_KEY` stop working, and every front that shares a `TENANT_KEY` gets the new one.
    Done when each deployment is set up and its data is restored or checked.
 5. Delete every compiled artifact, whatever its pin. The store is a cache, so each wasm verb is built again on its next
@@ -518,8 +520,9 @@ DELETE FROM restact_artifacts WHERE ns = '';
    `sudo systemctl enable --now restact-executor.service restact-front.service`. Then start the other fronts that
    step 1 stopped. Done when the check in [Start](#start) passes for each front.
 
-The core answers 500 for a component whose listed hash a clean compiler does not give: deploy that component again. A
-`memoryStore` is empty after a restart.
+The core answers 500 for a component whose listed hash a clean compiler does not give: deploy that component again.
+Deploy again each component that was deployed in the period too, since that server named its imports. A `memoryStore`
+is empty after a restart.
 
 ## Limits
 

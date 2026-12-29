@@ -456,6 +456,40 @@ describe("6a.R06 judgeEnd and goneFrom", () => {
     assert.equal(v.check, "gone");
     assert.equal(said(v.waitMs), "1000");
   });
+  test("#1013: the refusal holds the time of each part of the end, and says which was not seen", () => {
+    const at = { pid: 4242, killedAtMs: K, exitedAtMs: K + 1008, goneAtMs: K + 990 };
+    const v = refusesWith(judgeEnd({ ...at, initPid: 4241 }), "proof-end") as Record<
+      string,
+      unknown
+    >;
+    assert.equal(v["check"], "exit");
+    assert.equal(v["exitMs"], 1008);
+    assert.equal(v["goneMs"], 990);
+    assert.equal(v["initMs"], "not seen");
+    assert.ok(!("uidMs" in v), "no uid preset, no uid time");
+    const uid = refusesWith(
+      judgeEnd({ ...at, exitedAtMs: K - 5, uid: true, uidClearAtMs: K + 1300 }),
+      "proof-end",
+    ) as Record<string, unknown>;
+    assert.equal(uid["exitMs"], -5, "an exit before the kill stays before it");
+    assert.equal(uid["uidMs"], 1300);
+    assert.ok(!("initMs" in uid), "no init, no init time");
+  });
+  test("#1013: the text gives those times, and leaves them out where the refusal has none", () => {
+    const text = (r: Refusal | undefined): string => {
+      assert.ok(r !== undefined);
+      return refusalText(r);
+    };
+    assert.ok(
+      text(
+        judgeEnd({ pid: 4242, killedAtMs: K, exitedAtMs: K + 1008, goneAtMs: K + 990, initPid: 7 }),
+      ).includes(
+        'the process 4242 was not ended within 1000 ms: the check "exit" failed (from the start of the end: exit 1008 ms, process gone 990 ms, init gone not seen).',
+      ),
+    );
+    const bare: Refusal = { code: "proof-end", values: { pid: 1, waitMs: 1000, check: "gone" } };
+    assert.ok(text(bare).includes('the check "gone" failed.'));
+  });
   test("1,000 ms is within the second and 1,001 ms is not", () => {
     passes(judgeEnd({ pid: 1, killedAtMs: K, exitedAtMs: K + 1000, goneAtMs: K + 1000 }));
     refusesWith(

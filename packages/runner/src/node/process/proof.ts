@@ -65,7 +65,12 @@ import {
   runJudgements,
   startProof,
 } from "../../process/proof.ts";
-import { ProcessPoolRefusedError, type Refusal, refuse } from "../../process/refusals.ts";
+import {
+  END_TIMES,
+  ProcessPoolRefusedError,
+  type Refusal,
+  refuse,
+} from "../../process/refusals.ts";
 import { parseFdList } from "../../process/shell.ts";
 import { classifyStart } from "../../process/start.ts";
 import {
@@ -1286,10 +1291,15 @@ const endNeverCounted = (l: Reapable, raw: { raw?: string }): Refusal => ({
   ...raw,
 });
 
-// Equal code, Raw line and values: the pid among the values keeps two canaries apart.
+// Equal code, Raw line and values: the pid among the values keeps two canaries apart. The times of an end are left out,
+// since one end told twice is still one refusal.
 function sameRefusal(a: Refusal, b: Refusal): boolean {
-  const x: Record<string, unknown> = a.values;
-  const y: Record<string, unknown> = b.values;
+  const told = (r: Refusal): Record<string, unknown> =>
+    Object.fromEntries(
+      Object.entries(r.values).filter(([k]) => !(END_TIMES as readonly string[]).includes(k)),
+    );
+  const x = told(a);
+  const y = told(b);
   const keys = Object.keys(x);
   return (
     a.code === b.code &&

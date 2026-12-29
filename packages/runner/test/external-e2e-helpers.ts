@@ -52,7 +52,7 @@ export type CannedServer = Readonly<{
   rec: Rec;
   pids(): readonly number[];
   jobs(): readonly CannedJob[];
-  waiting(): number; // the calls in the server's pool that have reached no child
+  waiting(): number; // the invokes with a tenant in the server's pool that have reached no child
   end(): Promise<void>;
 }>;
 

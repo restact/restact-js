@@ -305,6 +305,9 @@ importers:
       '@restact/runner':
         specifier: workspace:*
         version: link:../runner
+      esbuild:
+        specifier: 0.28.2
+        version: 0.28.2
       hono:
         specifier: 4.13.26
         version: 4.13.26

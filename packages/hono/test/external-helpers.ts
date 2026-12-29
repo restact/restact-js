@@ -10,7 +10,7 @@ import { ensureGen } from "../../runner/test/helpers.ts";
 import { withWorkerd } from "../../runner/test/smoke/workerd-serve.ts";
 
 let bundled: Promise<string> | undefined;
-// Neutral platform and no node: shim, so an import of node: anywhere in the app's closure fails the build.
+// Neutral platform and no node: shim, so a static import of node: anywhere in the app's closure fails the build.
 export function bundleApp(): Promise<string> {
   bundled ??= (async () => {
     ensureGen();

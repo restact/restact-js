@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
+import { tenantOf } from "../../core/src/callTree.ts";
+import { tenantNamer } from "../../runner/src/workerd/slots.ts";
 import {
   type CannedServer,
   socketParent,
@@ -227,7 +229,7 @@ describe("X6f an app on the external executor in workerd", { skip: SKIP }, () =>
     t.diagnostic(`X6f.03 tries in ms: ${await loops("alice:wspin", "\x01")}`);
   });
 
-  test("X6f.04 an import that never answers ends at the limit, and the app gives the read up", {
+  test("X6f.04 an import that never answers ends at the limit, and the gate sees the request end", {
     timeout: 60_000,
   }, async () => {
     await deploy("alice", "never", "obj.getAt('/park/never', 'x'); return 'no'", { wall: 1_000 });
@@ -327,9 +329,17 @@ describe("X6f an app on the external executor in workerd", { skip: SKIP }, () =>
     const [bobs] = tenants.splice(7, 1);
     assert.equal(new Set(tenants).size, 1, `her jobs carry one tenant: ${tenants}`);
     assert.notEqual(bobs, tenants[0]);
-    for (const name of [bobs, tenants[0]]) {
+    // The server gets the keyed name of the core's tenant, so neither that tenant nor another spelling of the caller.
+    const keyedName = tenantNamer(new TextEncoder().encode("k".repeat(32)));
+    for (const [name, user] of [
+      [bobs, "bob"],
+      [tenants[0], "alice"],
+    ] as const) {
       assert.ok(typeof name === "string" && name.length >= 16, `a tenant: ${name}`);
       assert.doesNotMatch(name, /alice|bob/i);
+      const own = (await tenantOf(true, user)) as string;
+      assert.notEqual(name, own, "the core's own tenant reached the server");
+      assert.equal(name, await keyedName(own), `${user}'s tenant is the keyed name`);
     }
   });
 

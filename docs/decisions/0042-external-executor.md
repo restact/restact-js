@@ -1379,6 +1379,23 @@ Amended 2026-12-28, X6 ([issue #319](https://github.com/restact/restact-js/issue
 
 X6 is built, so both entries are exported.
 
+Amended 2026-12-28, X7 ([issue #319](https://github.com/restact/restact-js/issues/319)):
+
+- Containers are not covered at release ([#1009](https://github.com/restact/restact-js/issues/1009)).
+- The systemd units are checked by `systemd-analyze verify` and have not been run as services
+  ([#1010](https://github.com/restact/restact-js/issues/1010)).
+- The server's unit sets `KillMode=mixed`, so that a stop signals the server alone and open calls can finish.
+- It sets `OOMPolicy=continue` beside `MemoryMax=`, so that a child the kernel kills for memory does not stop the server.
+- It starts the server through `env -i`, since systemd always sets some variables and the server's environment is to be
+  empty.
+- It clears the socket directory's ACLs as root at each start: the directory is made again at each boot, and an owner
+  outside the directory's group who sets an ACL loses the setgid bit, which the server then refuses.
+- The template unit gives each instance users of its own, since two servers of one user can reach each other's sockets.
+- The end-to-end rows X7d use a canned containment proof, except X7d.08, which runs the real one.
+- The upgrade installs into a second tree beside the running one.
+- The recovery needs the request log of the proxy that ends TLS, since the front logs events and not calls.
+- The example front listens on 127.0.0.1, behind a proxy that ends TLS.
+
 ## Consequences
 
 - Self-hosted workerd on Linux gets an untrusted-verb path once X6 is green, with the process executor's containment and

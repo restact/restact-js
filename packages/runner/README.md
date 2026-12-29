@@ -299,7 +299,7 @@ drops it once the frame is built, so a caller that keeps its own reference to a 
 - `asyncImports`: `true` on the pool, and on the in-process runner where the engine has JSPI (imports may return
   promises); `false` on the in-process runner's synchronous build (imports must return synchronously). The pool has no
   `invokeSync`.
-- `preempts`: `true` on the pool, which ends the call's worker thread at the deadline on Node and kills the call's child process on Deno and Bun; `true` on the [Dynamic Workers driver](#hosted-cloudflare) where the clock stands still, as on hosted Cloudflare; and `false` in process, where a pure-JS
+- `preempts`: `true` on the pool, which ends the call's worker thread at the deadline on Node and kills the call's child process on Deno and Bun; `true` on the [Dynamic Workers driver](#hosted-cloudflare) where the clock stands still, as on hosted Cloudflare; `true` on the [external executor](#self-hosted-workerd); and `false` in process, where a pure-JS
   loop is ended at the first interrupt tick after the deadline (not on workerd, whose clock is frozen during a run), and
   so is nearly every native builtin, since the runner's builtins poll the interrupt (restactd ADR-0182); the few it
   does not poll, such as a very long prototype chain, can run past it. `@restact/core` throws for a runner that does not report `true` unless its host sets
@@ -846,17 +846,18 @@ Both drivers apply the runner's 256 KiB source cap and 12 MiB input cap.
 
 ## Runtime matrix
 
-| Driver                  | CPU bound                              | Async imports           | Integrity at load                                  | Tested in CI                      |
-| ----------------------- | -------------------------------------- | ----------------------- | -------------------------------------------------- | --------------------------------- |
-| Node pool               | `terminate()` at the deadline          | yes, through the bridge | yes                                                | Node 22 and 24                    |
-| Node in process         | deadline at interrupt ticks            | Node 24 and later       | yes                                                | Node 22 and 24                    |
-| Deno pool               | SIGKILL of the slot's process          | yes, through the bridge | yes                                                | smoke                             |
-| Deno in process         | deadline at interrupt ticks            | yes                     | yes                                                | smoke                             |
-| Bun pool                | SIGKILL of the slot's process          | yes, through the bridge | yes                                                | smoke                             |
-| Bun in process          | deadline at interrupt ticks            | yes                     | yes                                                | smoke                             |
-| workerd in process      | platform CPU limit                     | yes                     | module names only                                  | smoke                             |
-| workerd driver (hosted) | deadline poll, then `cpuMs` (ADR 0026) | yes                     | bundle and cores hashed per kind, before first use | Node, local workerd; hosted: #318 |
-| browser                 | deadline at interrupt ticks            | with JSPI               | yes                                                | no                                |
+| Driver                     | CPU bound                              | Async imports           | Integrity at load                                  | Tested in CI                                                               |
+| -------------------------- | -------------------------------------- | ----------------------- | -------------------------------------------------- | -------------------------------------------------------------------------- |
+| Node pool                  | `terminate()` at the deadline          | yes, through the bridge | yes                                                | Node 22 and 24                                                             |
+| Node in process            | deadline at interrupt ticks            | Node 24 and later       | yes                                                | Node 22 and 24                                                             |
+| Deno pool                  | SIGKILL of the slot's process          | yes, through the bridge | yes                                                | smoke                                                                      |
+| Deno in process            | deadline at interrupt ticks            | yes                     | yes                                                | smoke                                                                      |
+| Bun pool                   | SIGKILL of the slot's process          | yes, through the bridge | yes                                                | smoke                                                                      |
+| Bun in process             | deadline at interrupt ticks            | yes                     | yes                                                | smoke                                                                      |
+| workerd in process         | platform CPU limit                     | yes                     | module names only                                  | smoke                                                                      |
+| workerd driver (hosted)    | deadline poll, then `cpuMs` (ADR 0026) | yes                     | bundle and cores hashed per kind, before first use | Node, local workerd; hosted: #318                                          |
+| workerd, external executor | SIGKILL of the child process           | yes                     | digests of both halves compared at every hello     | workerd on Linux x64 under Node 22 and 24; arm64 weekly, without a sandbox |
+| browser                    | deadline at interrupt ticks            | with JSPI               | yes                                                | no                                                                         |
 
 The in-process runner uses the same clock stubs on Deno, Bun and browsers. A dedicated
 [browser host with Web Workers](https://github.com/restact/restact-js/issues/155) is
@@ -903,8 +904,9 @@ synchronous code, so the in-process deadline does not fire at all, and the platf
 no `504`. `maxTicks` lowers the runner's tick cap (see below).
 
 Untrusted verbs, wasm included, belong on a runner
-that preempts: the pool, whose wall-clock deadline ends a native builtin call, a loop and a hung import alike, or the
-[Dynamic Workers driver](#hosted-cloudflare) on hosted Cloudflare, with its weaker bound. `createCore` requires
+that preempts: the pool, whose wall-clock deadline ends a native builtin call, a loop and a hung import alike, the
+[Dynamic Workers driver](#hosted-cloudflare) on hosted Cloudflare, with its weaker bound, or the
+[external executor](#self-hosted-workerd) on self-hosted workerd. `createCore` requires
 `trustedVerbs: true` for an in-process runner. See [untrusted verbs on workerd](#untrusted-verbs-on-workerd). Across a
 composition tree in process the overrun is a native builtin call per frame (ADR 0003).
 
@@ -1085,7 +1087,8 @@ On hosted Cloudflare, where the clock stands still during synchronous work, the 
 `preemptsReason`, provided you state containment (`externallyContained` or `uncontained`). `createCore` then takes
 untrusted verbs and advertises composition. Where the clock advances (local workerd, `wrangler dev`, self-hosted
 workerd) the driver reports `preempts: false` with the reason, and `createCore` refuses it unless
-`trustedVerbs: true`, which asserts that every verb the store can return is your own.
+`trustedVerbs: true`, which asserts that every verb the store can return is your own. For untrusted verbs on
+self-hosted workerd, use the [external executor](#self-hosted-workerd).
 
 `tenantKey` is a string or `Uint8Array` of at least 32 bytes, required with `externallyContained: true` and optional
 with `uncontained: true`. Keep it in a Workers secret, one key per deployment. The front names a tenant's slots by an
@@ -1177,6 +1180,40 @@ What refuses a wrong setup:
 | `externallyContained` without a `tenantKey` of 32 bytes                                                          | `TypeError` from `createWorkerdDriver` naming `tenantKey`                                |
 | `createWorkerdDriver` as an isolate's first build at module scope, a lazily imported module's top level included | `TypeError` from `createWorkerdDriver`                                                   |
 | `createCore` without `trustedVerbs: true` where the clock advances                                               | `TypeError` from `createCore` ([ADR 0019](../../docs/decisions/0019-trusted-verbs.md))   |
+
+## Self-hosted workerd
+
+The [external executor](../../docs/external-executor.md) runs a Worker's verbs in a process pool on the same Linux
+machine. Its guide has a whole app, the host setup and what each refusal means
+([ADR 0042](../../docs/decisions/0042-external-executor.md)).
+
+The server is `startExecutorServer(options)` from `@restact/runner/process/server`. It runs on Node on Linux, needs
+`ws` 8.23.4 or later, an optional peer dependency, and returns a promise.
+
+| Option              | Default                          | Rule                                                                                                                                                                                   |
+| ------------------- | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `socketPath`        | none                             | Set exactly one of `socketPath` and `loopback`. An absolute path of at most 107 bytes. An abstract name is refused.                                                                    |
+| `loopback`          | none                             | `{ host, port }`: `host` is `"127.0.0.1"` or `"::1"`, `port` an integer from 0 to 65,535. Needs `trustedLocalUsers: true`. For development only.                                       |
+| `trustedLocalUsers` | `false`                          | A boolean. States that every local user is trusted with the executor. `true` without `loopback` is refused.                                                                            |
+| `pool`              | `{}`                             | The [options of `createProcessPool`](../../docs/process-executor.md), without `onLog` and `onEvent`: log lines go to the front, and the server’s `onEvent` receives the pool’s events. |
+| `maxConnections`    | `maxProcesses` + `maxQueue` + 64 | An integer, at most 4,096 and at least `maxProcesses` + `maxQueue`. Set it when the default would pass 4,096.                                                                          |
+| `maxBufferedBytes`  | 268,435,456                      | An integer from 16,777,216 to `Number.MAX_SAFE_INTEGER`.                                                                                                                               |
+| `onEvent`           | prints with `console.warn`       | A function. Receives the pool’s events and the server’s own.                                                                                                                           |
+
+The front is `createExternalDriver(options)` from `@restact/runner/workerd/external`, the driver that runs in the
+Worker.
+
+| Option              | Default                    | Rule                                                                                                                                                                                    |
+| ------------------- | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `binding`           | none                       | Set exactly one of `binding` and `url`. A service binding: an object whose `fetch` is a function.                                                                                       |
+| `url`               | none                       | `http://127.0.0.1:<port>` or `http://[::1]:<port>`, port 1 to 65,535, with no path but `/`, and no query, fragment or user info. Needs `trustedLocalUsers: true`. For development only. |
+| `trustedLocalUsers` | `false`                    | A boolean. Accepts a server that listens on loopback. Required with `url`.                                                                                                              |
+| `uncontained`       | `false`                    | A boolean. Accepts a server that reports it runs uncontained. Leave it `false` for code you do not trust.                                                                               |
+| `tenantKey`         | none                       | Required. A string or `Uint8Array` of at least 32 bytes, kept in a secret binding. Every front that reaches one server has the same one.                                                |
+| `onEvent`           | prints with `console.warn` | A function. Receives the front’s events.                                                                                                                                                |
+
+The guest limits are the server's `pool` options. The front refuses `maxTicks`, `wasmMaxMemoryBytes`,
+`externallyContained`, `budget` and `slots`.
 
 ## Limits and memory
 

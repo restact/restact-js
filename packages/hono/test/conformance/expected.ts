@@ -82,8 +82,8 @@ export const HTTPV_ONLY: string[] = [
   "OPT/JSG-HTTP-",
   "OPT/JSG-JOBS-HANDLE",
   "OPT/JSG-PLAIN-HANDLE",
-  // Checks of the Objects draft, which `--profile core` leaves out: every one whose feature the core advertises, but not
-  // those that declare a property through a verb's `/props`, which the core does not serve (ADR 0008).
+  // Checks of the Objects draft, which `--profile core` leaves out: those whose feature the core advertises.
+  // ADR 0008 names the ones left out and why.
   "AUTHZ/ANCESTOR-CLAIM",
   "AUTHZ/CAS-NONREADER",
   "AUTHZ/CASCADE-",
@@ -102,7 +102,7 @@ export const HTTPV_ONLY: string[] = [
   "OPT/OBJBIND-TOKEN",
   "OPT/OBJDELETE-",
   "OPT/OBJQUERY-COMMITTED-01",
-  "OPT/OBJQUERY-PREFIX-01",
+  "OPT/OBJQUERY-PREFIX-",
   "OPT/OBJREMOVE-",
   "OPT/OBJSHAPE-COMMITTED-01",
   "OPT/OBJWRITE-RESERVED-NAME",
@@ -118,7 +118,7 @@ export const HTTPV_EXPECTED: Expected[] = [
     issue: "restact/restactd#2749",
     detail: "a GET or HEAD carries no content; send the input as ?input=",
   },
-  // The same cause: the function never runs, so the check does not reach the 403 it is about.
+  // The same cause: the function never runs, so the check stops before its last step, a function's refused removal.
   {
     id: "OPT/OBJREMOVE-01",
     outcome: "FAIL",
@@ -130,7 +130,7 @@ export const HTTPV_EXPECTED: Expected[] = [
     id: "OPT/PUTNULL-05",
     outcome: "FAIL",
     issue: "restact/restactd#2785",
-    detail: "must be 204, 400 or 422, got 200",
+    detail: 'must be 204, 400 or 422, got 200: {"a":1}',
   },
 ];
 
@@ -156,7 +156,7 @@ export const HTTPV_REQUIRED_FEATURES: string[] = [
 ];
 
 // The third pass (ADR 0039): the full profile narrowed to the accessor checks, against a core with
-// `accessors: { implicitBinding: "allow" }`. The harness runs implicit binding, which accessors refuse unless allowed.
+// `accessors: { implicitBinding: "allow" }`.
 // A bump of RESTACT_CONFORMANCE_TAG re-checks the list.
 export const ACCESSOR_ONLY: string[] = [
   "OPT/ACCESSOR-",

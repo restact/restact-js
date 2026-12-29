@@ -709,6 +709,7 @@ and that a server can answer without a verb's `/props`. It is 90 PASS, 3 FAIL, 0
   (#186): `OPT/DATAPROP-`, `OPT/PROPDEF-`, `OPT/PUTNULL-FINAL` and `OPT/OBJQUERY-ORDER-`. `OBJ/READ-TIER-GET` and
   `AUTHZ/ANCESTOR-CLAIM-VERB-FRAME` are selected and skip for the same reason.
 - `OPT/OBJBIND-IMPLICIT-DELETE` is not selected: it needs implicit binding, and every pass runs with strict binding.
+- `OBJ/READ-TIER-WRITE-REFUSED` is not selected: it needs a server without `object-data-access`, which the core advertises.
 - The checks of Python and of features the core does not advertise are not selected.
 
 ## Amendment, 2026-12-15: composition under Deno and Bun (#614)

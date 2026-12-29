@@ -60,7 +60,7 @@ the games you put there.
 ```sh
 curl -sS -X PUT "$BASE/act/shelf" -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' --data '{
-    "$policy": {"read":"public"},
+    "$policy": {"read":["public"]},
     "games": [
       {"title":"Kites", "min":2, "max":6},
       {"title":"Red Moon", "min":2, "max":4},

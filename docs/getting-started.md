@@ -146,7 +146,7 @@ To let everyone read this demo shelf again, send the policy you created it with.
 
 ```sh
 curl -sS -i -X PUT "$BASE/act/shelf" -H "Authorization: Bearer $TOKEN" \
-  -H 'Content-Type: application/json' --data '{"$policy":{"read":"public"}}'
+  -H 'Content-Type: application/json' --data '{"$policy":{"read":["public"]}}'
 ```
 
 Sending `null` for `$policy` removes it instead. An

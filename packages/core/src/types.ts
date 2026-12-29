@@ -612,6 +612,10 @@ export type CoreOptions<H = unknown> = {
   // ADR 0027 section 2: who may define or replace a verb at root scope under authentication. It receives a copy of the
   // principal with its subject alone, and only `true` counts. Absent: nobody may.
   operator?: (principal: Principal) => boolean;
+  // ADR 0050: asked before an object is created, by any write, with a copy of the principal the write runs as and the
+  // object's path ("/a/b"). Only `true` admits; a promise or a throw refuses. Needs a configured provider. Absent: any
+  // signed-in caller may create at a free path.
+  mayCreate?: (principal: Principal, path: string) => boolean;
   // ADR 0030: absent, `secrets-management` is neither advertised nor served and `value` is ordinary data.
   secrets?: SecretsOptions;
   // ADR 0033: a soft cap on what one owner holds, the owner being the one recorded when the object or verb was

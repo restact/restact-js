@@ -65,3 +65,4 @@ Numbers stay fixed. When a decision changes, a new record supersedes the old one
 - [0047. The MCP facet has six tools, split by kind](0047-mcp-six-tools.md) (accepted)
 - [0048. The CORS field lists and restactCors](0048-cors-lists.md) (accepted)
 - [0049. Site checks](0049-site-checks.md) (accepted)
+- [0050. A host can limit who creates objects](0050-may-create.md) (accepted)

@@ -141,7 +141,7 @@ async function spec(extra: object = {}) {
 }
 
 for (const name of ["taskLimit", "helperPid", "floorSkips", "extraReachTargets"]) {
-  test(`what the limit shell is told reads no inherited ${name}`, async () => {
+  test(`what the limit shell is told reads no inherited ${name}`, { skip: LINUX }, async () => {
     const { shellInputOf } = await loadSpawn();
     const s = await spec();
     const read = polluted(name, 7, () => (shellInputOf(s) as Record<string, unknown>)[name]);

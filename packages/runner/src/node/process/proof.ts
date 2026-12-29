@@ -78,7 +78,7 @@ import {
   setprivProbeArgv,
 } from "../../process/uid.ts";
 import type { CodecBreach } from "../../process/wire.ts";
-import { childEnv } from "../childEnv.ts";
+import { childEnv, ownMembers } from "../childEnv.ts";
 import {
   type BinaryKind,
   endBubblewrap,
@@ -657,13 +657,14 @@ function spawnShort(argv: readonly string[], capBytes: number): Short | undefine
 // reachable at startup, where only the package's own canary runs, and every odd result reads as denied.
 export async function readHostStateAsSlot(
   f: { pid: number; startTime: bigint },
-  o: {
+  options: {
     launcher: Launcher;
     slot: number;
     timeoutMs?: number;
     io?: Pick<ProveIo, "status" | "startTime" | "readStat">;
   },
 ): Promise<HostState> {
+  const o = ownMembers(options);
   const preset = o.launcher.preset;
   if (preset?.k !== "uid") {
     throw new Error("restact: internal error: a slot read without the uid preset");

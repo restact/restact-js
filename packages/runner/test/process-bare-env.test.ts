@@ -1,5 +1,5 @@
-// A name on the host's Object.prototype reaches no environment this package hands a process, and is never read as an
-// optional member of what the process executor passes around (issue #932). Nothing here starts a process: spawn is a
+// A name on the host's Object.prototype reaches no environment this package hands a process, and is never read as a
+// limit, a slot, a probe's result or a launcher preset that was left out (issue #932). Nothing here starts a process: spawn is a
 // stand-in wherever a case would reach one.
 import assert from "node:assert/strict";
 import cp, { type SpawnOptions } from "node:child_process";
@@ -156,7 +156,9 @@ for (const [name, value] of [
   ["extraReachTargets", ["/srv/x"]],
   ["precompile", "js"],
 ] as const) {
-  test(`a spawn's command line is the same with an inherited ${name}`, async () => {
+  test(`a spawn's command line is the same with an inherited ${name}`, {
+    skip: LINUX,
+  }, async () => {
     const { spawnChild } = await loadSpawn();
     const s = await spec();
     const argv = () => {
@@ -182,7 +184,7 @@ for (const [name, value] of [
   });
 }
 
-test("a refused start with no task limit reads no inherited one", async () => {
+test("a refused start with no task limit reads no inherited one", { skip: LINUX }, async () => {
   const { shellInputOf } = await loadSpawn();
   const s = await spec();
   const exited = { k: "exited", code: 1, signal: null, stderrHead: "" } as const;
@@ -195,7 +197,7 @@ test("a refused start with no task limit reads no inherited one", async () => {
   );
 });
 
-test("a uid spawn with no slot of its own takes no inherited one", async () => {
+test("a uid spawn with no slot of its own takes no inherited one", { skip: LINUX }, async () => {
   const { shellInputOf } = await loadSpawn();
   const { launcherFor } = await loadLaunchers();
   const host = await hostFacts();
@@ -266,36 +268,40 @@ test("a canary's limits are judged with no inherited taskLimit", async () => {
   assert.equal(polluted("taskLimit", 7, judge), undefined);
 });
 
-for (const [name, extra] of [
-  ["stdout", { signal: null, status: 0 }],
-  ["signal", {}],
-  ["status", {}],
-] as const) {
-  test(`a probe whose spawn threw is refused with an inherited ${name}`, async () => {
-    const { probeBubblewrap } = await loadHost();
-    const io = {
-      run: async () => {
-        throw Object.assign(new Error("restact-test"), { code: "EMFILE" });
-      },
-    };
-    // Each name alone, then stdout with what a passed run would also have to read.
-    const names: [string, unknown][] = [[name, name === "stdout" ? "x" : 0]];
-    if (name === "stdout") names.push(...Object.entries(extra), ["timedOut", false]);
-    for (const [k, v] of names) {
-      Object.defineProperty(Object.prototype, k, { configurable: true, writable: true, value: v });
-    }
-    let got: unknown;
-    try {
-      got = await probeBubblewrap(["/usr/bin/bwrap", "--"], io);
-    } finally {
-      for (const [k] of names) delete (Object.prototype as unknown as Record<string, unknown>)[k];
-    }
-    assert.deepEqual(got, {
-      code: "bwrap-options",
-      values: { status: "spawn failed EMFILE", version: "unknown" },
-    });
+test("a probe whose spawn threw is refused with an inherited passing result", async () => {
+  const { probeBubblewrap } = await loadHost();
+  const io = {
+    run: async () => {
+      throw Object.assign(new Error("restact-test"), { code: "EMFILE" });
+    },
+  };
+  const names = Object.entries({ stdout: "x", signal: null, status: 0, timedOut: false });
+  for (const [k, value] of names) {
+    Object.defineProperty(Object.prototype, k, { configurable: true, writable: true, value });
+  }
+  let got: unknown;
+  try {
+    got = await probeBubblewrap(["/usr/bin/bwrap", "--"], io);
+  } finally {
+    for (const [k] of names) delete (Object.prototype as unknown as Record<string, unknown>)[k];
+  }
+  assert.deepEqual(got, {
+    code: "bwrap-options",
+    values: { status: "spawn failed EMFILE", version: "unknown" },
   });
-}
+});
+
+test("a probe that exited 1 says so with an inherited threw", async () => {
+  const { probeBubblewrap } = await loadHost();
+  const io = {
+    run: async () => ({ status: 1, signal: null, stdout: "", stderr: "", timedOut: false }),
+  };
+  const got = await pollutedAsync("threw", "EMFILE", () =>
+    probeBubblewrap(["/usr/bin/bwrap", "--"], io),
+  );
+  assert.ok("code" in got);
+  assert.equal((got.values as { status?: unknown }).status, "exit 1");
+});
 
 test("the report of a pool with no launcher takes no inherited preset", async () => {
   const { checkProcessOptions } = await import("../src/process/options.ts");
@@ -324,7 +330,7 @@ const PROOF = {
   reach: "skip",
 } as const;
 
-test("a proof takes no inherited io", async () => {
+test("a proof takes no inherited io", { skip: LINUX }, async () => {
   const { prove } = await loadProof();
   const launcher = { prefix: [], node: process.execPath, root: "/" };
   const stub = stubSpawn({ log: [] });

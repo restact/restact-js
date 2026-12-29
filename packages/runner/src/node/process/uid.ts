@@ -28,7 +28,7 @@ import {
   SETPRIV_BIN,
   type SetprivPath,
 } from "../../process/uid.ts";
-import { childEnv } from "../childEnv.ts";
+import { childEnv, ownMembers } from "../childEnv.ts";
 import {
   type BinaryIo,
   type ProbeIo,
@@ -472,9 +472,11 @@ function helperCommand(o: StartHelperOptions, spare: number): readonly string[] 
  * MAX_PROCESSES slots is a TypeError before anything spawns.
  */
 export async function startHelper(
-  o: StartHelperOptions,
+  options: StartHelperOptions,
   io: HelperIo = realHelperIo(),
 ): Promise<Helper | Refusal> {
+  // Own members only: a value on Object.prototype never sets one of the two waits.
+  const o = ownMembers(options);
   const { slots } = o.range;
   if (!Number.isSafeInteger(slots) || slots < 1 || slots > MAX_PROCESSES) {
     throw new TypeError("restact: slots is a whole number from 1 to " + MAX_PROCESSES);

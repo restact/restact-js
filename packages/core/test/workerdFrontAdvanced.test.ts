@@ -22,6 +22,19 @@ const core = (runner: unknown) => {
 };
 
 describe("createCore over the real workerd front on an advancing clock", () => {
+  // The core cuts a reason to 300 characters and replaces what is not printable ASCII, so a longer one loses its end.
+  it("the front's reason reaches the message whole", async () => {
+    const { driver } = await front(HOSTED, { frozen: false });
+    const reason = (driver as { preemptsReason?: string }).preemptsReason ?? "";
+    assert.ok(reason.length > 0 && reason.length <= 300, `${reason.length} characters`);
+    assert.match(reason, /^[\x20-\x7e]+$/);
+    assert.throws(
+      () => core(driver),
+      (e: unknown) => e instanceof TypeError && e.message.endsWith(`The runner says: ${reason}.`),
+    );
+    assert.equal(reason, CLOCK_ADVANCED);
+  });
+
   for (const [name, statement] of [
     ["externallyContained", HOSTED],
     ["uncontained", { uncontained: true }],

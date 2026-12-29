@@ -75,6 +75,11 @@ export async function startCanned(o: {
   memoryLimitBytes?: number; // absent: the smallest the pool takes
   gate?: Promise<void>;
   onEvent?: (e: ExecutorEvent) => void;
+  // A server in a process of its own: it names its socket, so a later one can take the same path, and it reports its
+  // children and jobs, since the test cannot call jobs() across processes.
+  socketPath?: string;
+  onChild?: (pid: number) => void;
+  onJob?: (pid: number) => void;
 }): Promise<CannedServer> {
   const parent = socketParent();
   assert.ok("dir" in parent, "skip" in parent ? parent.skip : "");
@@ -95,6 +100,7 @@ export async function startCanned(o: {
           const n = rec.spawned.length;
           const e = f.start(slot);
           const pid = rec.spawned[n]?.pid as number;
+          o.onChild?.(pid);
           return {
             ...e,
             send(job: WorkerJob) {
@@ -108,6 +114,7 @@ export async function startCanned(o: {
                 ...(job.wasm && { op: job.wasm.op }),
                 ...(found && { tenant: found.tenant }),
               });
+              o.onJob?.(pid);
               e.send(job);
             },
           };
@@ -151,11 +158,14 @@ export async function startCanned(o: {
       ...(o.report === "contained" ? { containment: { value: CONTAINED } } : {}),
     }) as ForwardingPool;
 
-  const dir = mkdtempSync(join(parent.dir, "restact-x6-"));
-  const socketPath = join(dir, "x.sock");
+  const dir = o.socketPath === undefined ? mkdtempSync(join(parent.dir, "restact-x6-")) : undefined;
+  const socketPath = o.socketPath ?? join(dir as string, "x.sock");
+  const removeDir = () => {
+    if (dir !== undefined) rmSync(dir, { recursive: true, force: true });
+  };
   let server: ExecutorServer;
   try {
-    chmodSync(dir, 0o700);
+    if (dir !== undefined) chmodSync(dir, 0o700);
     server = await startServerWith(
       {
         socketPath,
@@ -175,7 +185,7 @@ export async function startCanned(o: {
     );
   } catch (e) {
     await reapAll(rec.spawned);
-    rmSync(dir, { recursive: true, force: true });
+    removeDir();
     throw e;
   }
   let ending: Promise<void> | undefined;
@@ -192,7 +202,7 @@ export async function startCanned(o: {
           await within("the server to close", server.close(), 12_000);
         } finally {
           await reapAll(rec.spawned);
-          rmSync(dir, { recursive: true, force: true });
+          removeDir();
         }
       })()),
   });

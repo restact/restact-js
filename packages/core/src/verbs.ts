@@ -2066,6 +2066,8 @@ async function verbPath(
       const cv = storedVerify(cur.declarations);
       if (cv === "unreadable") return unavailable(ctx.dl);
       if (typeof cv === "object") {
+        const broken = keptRecordInvariants(cur);
+        if (broken) return broken;
         const rules = parseVerbStored(merged);
         if (!rules) return unavailable(ctx.dl);
         if (!admits(rules.execute, ANONYMOUS, cur.owner)) return bad("execute", EXEC_DETAIL);

@@ -218,8 +218,9 @@ names, never the reference: `["http", "verify", "verify_secret"]`, or `["verify"
 states `http=true`, since the `http` declaration is then its own, not kept; Christopher Byrd confirmed that exception
 (Rulings, Q8). A deployment that states `verify`, and one on a verb with no gate, has no `kept` member. The
 draft asks a server to name what it kept (a SHOULD) and gives no member; restactd sends none. A `PUT …:verb/policy`
-re-checks the `execute` invariant. When `verifiers` lists more than one route, the deploy response carries the draft's
-shared-secret warning in a `warnings` array (H l.883-887). restact-js offers no `runs_as`, `llm` or `webhook`
+checks item 1 on the stored record and on the policy it would leave, so the owner of a record from another host that
+fails it redeploys the verb before changing its policy. When `verifiers` lists more than one route, the deploy
+response carries the draft's shared-secret warning in a `warnings` array (H l.883-887). restact-js offers no `runs_as`, `llm` or `webhook`
 capability, so the rules of H l.864-880 have nothing to withhold and their parameters stay unrecognized.
 
 `verify=none` (H l.848-852, l.860-862):

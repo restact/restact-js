@@ -18,6 +18,7 @@ import {
 import { END_POLL_MS } from "../../process/proof.ts";
 import type { Refusal } from "../../process/refusals.ts";
 import type { FloorSkip } from "../../process/shell.ts";
+import { childEnv } from "../childEnv.ts";
 import { goneBy, readStatFile } from "./end.ts";
 import type { EndingChild, EndVerdict, PresetRuntime } from "./executor.ts";
 import { readBounded } from "./readings.ts";
@@ -92,13 +93,8 @@ export function runEnd(
   try {
     proc = spawn(file, args, {
       cwd: "/",
-      // No prototype: Node copies inherited names into a child's environment. An undefined NODE_V8_COVERAGE keeps Node
-      // from adding the variable itself.
-      env: Object.assign(
-        Object.create(null) as NodeJS.ProcessEnv,
-        { NODE_V8_COVERAGE: undefined },
-        o.env,
-      ),
+      // An undefined NODE_V8_COVERAGE keeps Node from adding the variable itself.
+      env: childEnv({ NODE_V8_COVERAGE: undefined }, o.env),
       detached: true,
       stdio: ["ignore", "ignore", o.keepStderr ? "pipe" : "ignore"],
       shell: false,

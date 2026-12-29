@@ -321,6 +321,10 @@ export type Drive = {
   // With canary: the report the canary answers its state ask with, so the proof reaches the host's reader.
   stateReport?: Report;
   taskLimit?: number;
+  // The proof is given no onSpawn of its own.
+  noOnSpawn?: boolean;
+  // The proof is given no task limit.
+  noTaskLimit?: boolean;
   maxProcesses?: number;
   // A launcher built from the real one (the test wraps slotPrefix, say).
   launcher?: (real: Launcher) => Launcher;
@@ -518,19 +522,23 @@ export async function driveProve(d: Drive = {}): Promise<Driven> {
   try {
     err = await prove({
       memoryLimitBytes: 896 * MIB,
-      taskLimit: d.taskLimit ?? 32,
+      ...(d.noTaskLimit === true ? {} : { taskLimit: d.taskLimit ?? 32 }),
       size: 2,
       maxProcesses,
       maxQueuedBytes: 256 * MIB,
       reach: "test",
       launcher,
       ...(d.targets === undefined ? {} : { extraReachTargets: d.targets }),
-      onSpawn: (s: Spawned) => {
-        spawned.push(s);
-        log.push("onSpawn");
-        if (d.helperExitsAtFirstSpawn === true && spawned.length === 1) helper?.exit(1);
-        if (d.onSpawnThrows !== undefined && spawned.length === 1) throw d.onSpawnThrows;
-      },
+      ...(d.noOnSpawn === true
+        ? {}
+        : {
+            onSpawn: (s: Spawned) => {
+              spawned.push(s);
+              log.push("onSpawn");
+              if (d.helperExitsAtFirstSpawn === true && spawned.length === 1) helper?.exit(1);
+              if (d.onSpawnThrows !== undefined && spawned.length === 1) throw d.onSpawnThrows;
+            },
+          }),
       io,
     } as never).then(
       () => undefined,

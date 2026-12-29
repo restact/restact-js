@@ -425,7 +425,7 @@ function judgeLimits(
     limitRow("data", p.data, c.dataLimit === "unlimited" ? c.dataLimit : BigInt(c.dataLimit)) ??
     limitRow("stack", p.stack, BigInt(STACK_LIMIT_BYTES)) ??
     limitRow("file size", p.fileSize, 0n) ??
-    (c.taskLimit === undefined
+    (!Object.hasOwn(c, "taskLimit") || c.taskLimit === undefined
       ? undefined
       : limitRow("processes", p.processes, BigInt(c.taskLimit)))
   );

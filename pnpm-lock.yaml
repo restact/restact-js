@@ -305,6 +305,9 @@ importers:
       '@restact/runner':
         specifier: workspace:*
         version: link:../runner
+      esbuild:
+        specifier: 0.28.2
+        version: 0.28.2
       hono:
         specifier: 4.13.26
         version: 4.13.26
@@ -314,6 +317,9 @@ importers:
       '@bytecodealliance/jco':
         specifier: 1.44.0
         version: 1.44.0
+      miniflare:
+        specifier: 4.20260730.0
+        version: 4.20260730.0(patch_hash=f11617a42c48b49be4c99a62097c67763b15b703c82feec86337ac5132636671)(@types/node@22.20.5)
       workerd:
         specifier: 1.20261029.1
         version: 1.20261029.1

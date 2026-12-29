@@ -18,6 +18,7 @@ inside the sandbox, start with [Authoring JavaScript verbs](../../docs/authoring
 | Only your own team              | A pool, or [in-process execution](#node-in-process) if an overrun can’t harm other requests                       |
 | Your team on Cloudflare Workers | [Precompiled modules](#any-runtime) or [Dynamic Workers](#hosted-cloudflare)                                      |
 | Users on hosted Cloudflare      | [Dynamic Workers](#hosted-cloudflare). The [bound on hostile code](#hosted-cloudflare) is weaker than the pool's. |
+| Users on self-hosted workerd    | The [external executor](../../docs/external-executor.md), on Linux                                                |
 
 The [runtime matrix](#runtime-matrix) gives the limits and test coverage. For the embedding
 API, see [options and methods](#api), [errors](#error-codes) and [memory limits](#limits-and-memory).

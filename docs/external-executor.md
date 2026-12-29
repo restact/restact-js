@@ -11,6 +11,16 @@ On a self-hosted workerd installation, two processes on the same machine split t
 
 [ADR 0042](decisions/0042-external-executor.md) explains the design.
 
+## Before the first start
+
+The server's host needs Linux, Node 22.18 or later, and either bubblewrap (the default preset) or the uid preset: see [Choose by host](process-executor.md#choose-by-host).
+
+Make a tenant key from 32 random bytes and give every front that reaches one executor server the same key:
+
+```sh
+openssl rand -hex 32
+```
+
 ## Example
 
 These examples illustrate how the pieces fit together. Start by binding the Worker to the executor’s socket in the workerd configuration.

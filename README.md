@@ -162,8 +162,9 @@ can run today and what’s still in the works.
 | Hosted Cloudflare Workers | [Dynamic Workers](packages/runner/README.md#hosted-cloudflare) takes user uploads and lets verbs call other verbs. A hostile verb can run late, up to about twice its limit plus 2.3 s. | [Lowering the executor's memory use](https://github.com/restact/restact-js/issues/854) is a follow-up.                                                                                                                                                                                                                |
 | Self-hosted workerd       | The [external executor](docs/external-executor.md) runs user uploads in a process pool on the same machine, on Linux.                                                                   | Its conformance run is open in [#319](https://github.com/restact/restact-js/issues/319). An executor on [another machine](https://github.com/restact/restact-js/issues/607) comes after the first release.                                                                                                            |
 
-For user uploads today, use `createPool` from `@restact/runner/node` on Node, Deno or Bun, or
-[Dynamic Workers](packages/runner/README.md#hosted-cloudflare) on hosted Cloudflare.
+For user uploads today, use `createPool` from `@restact/runner/node` on Node, Deno or Bun,
+[Dynamic Workers](packages/runner/README.md#hosted-cloudflare) on hosted Cloudflare, or the
+[external executor](docs/external-executor.md) on self-hosted workerd.
 The pool supports [composition](packages/core/README.md#composition) on Node, Deno and Bun.
 In-process runners are for code you control. Set [`trustedVerbs: true`](packages/core/README.md#trusted-verbs)
 only if that’s true of **every** verb the store can return.

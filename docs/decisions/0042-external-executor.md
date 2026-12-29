@@ -1343,8 +1343,9 @@ Amended 2026-12-28, X6 ([issue #319](https://github.com/restact/restact-js/issue
   Unix socket. bubblewrap 0.9.0 from Ubuntu's archive does not start on that image, where AppArmor's limit on
   unprivileged user namespaces is on. Nothing is measured on arm64 with the bubblewrap preset.
 - The server refuses to run as uid 0 unless the pool's `launcher` is `"uid"` (`server-uid`, no opt-out), ruled by Nathan
-  Byrd on 2026-12-28. The uid preset needs a root host or an equal one, and there a user of its own is no boundary
-  against code that runs in the server. Read section 7's "never root" so.
+  Byrd on 2026-12-28. The uid preset needs a root host, or a host of another user with the four capabilities as ambient
+  capabilities, and there a user of its own is no boundary against code that runs in the server. Read section 7's "never
+  root" so.
 - `startExecutorServer` first runs the check of the package's own files and name that `createProcessPool` of
   `@restact/runner/process` runs ([#991](https://github.com/restact/restact-js/issues/991)).
 - The server's entry is `@restact/runner/process/server`. It exports `startExecutorServer`,

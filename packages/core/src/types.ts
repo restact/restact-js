@@ -299,6 +299,8 @@ export interface PrincipalProvider<H = unknown> {
   readonly configured: boolean;
   readonly identityFields: readonly string[];
   readonly challenge: string;
+  // The challenge of a credential that fails verification, which a refused person's gets too (ADR 0051). Default: `challenge`.
+  readonly invalidChallenge?: string;
 }
 // ADR 0007 and 0009: the runner's entry, with the frame's route and depth bound by the core.
 export type VerbLogEntry = {

@@ -16,9 +16,12 @@ credentials are answered as failing verification and no code starts with its aut
   subject. Unset, no subject is refused. A value that is not a function, or the option without a configured principal
   provider, throws a `TypeError` at construction.
 - The core asks it in two places: with the subject of each authenticated request, and with the owner's subject before a
-  verb runs as that owner. The second covers direct calls, composed calls, accessors, native verbs and webhook
-  deliveries. It is asked each time and the core keeps no answer.
-- A refused sign-in gets the `401` of a credential that fails verification. It never continues as anonymous.
+  verb runs with that owner's authority. The second covers direct calls, composed calls, accessors, native verbs,
+  webhook deliveries and the verbs a verb that runs as its owner calls. It is asked each time and the core keeps no
+  answer.
+- A refused sign-in gets the `401` of a credential that fails verification. It never continues as anonymous. A provider
+  names that answer's challenge in the optional `invalidChallenge`, as `bearerProvider` does; without it the core sends
+  the provider's `challenge`.
 - A verb whose owner is refused does not run: `503` `unavailable`, after the `execute` check, with the detail "a verb in
   this request runs as its owner, and this server runs nothing as that owner now". It names no verb and no person.
 - A throw, a rejection, a value that is not a boolean, or no answer before the request's deadline refuses with `503`

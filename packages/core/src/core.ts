@@ -420,9 +420,10 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     throw new TypeError(
       "createCore: the runner cannot preempt a running verb. For verbs you do not control, use createPool " +
         "from @restact/runner/node (Node, Deno and Bun), createProcessPool from @restact/runner/process " +
-        "(Node on Linux, for tenants who do not trust each other) or createWorkerdDriver from " +
-        "@restact/runner/workerd (hosted Cloudflare Workers). Set trustedVerbs: true only when every verb " +
-        "the store can return is your own." +
+        "(Node on Linux, for tenants who do not trust each other), createWorkerdDriver from " +
+        "@restact/runner/workerd (hosted Cloudflare Workers) or createExternalDriver from " +
+        "@restact/runner/workerd/external (self-hosted workerd, with a server on Linux). Set " +
+        "trustedVerbs: true only when every verb the store can return is your own." +
         says,
     );
   }

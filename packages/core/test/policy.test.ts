@@ -70,7 +70,7 @@ describe("policy matchers on read", () => {
     ["an OR-list admits on any one matcher", { read: ["sub:zed", "role:admin"] }, admin, 200],
     ["a bare token is a one-item list", { read: "public" }, "bob", 200],
     ["an empty list admits nobody, the owner included", { read: [] }, "alice", 404],
-    ["an omitted read takes the default (public)", { write: ["owner"] }, "bob", 200],
+    ["an omitted read is the owner's alone", { write: ["owner"] }, "bob", 404],
     // §authz: readers: is never consulted in object policy, whatever got stored.
     ["readers: in object policy is a non-match", { read: ["readers:pets/other"] }, "alice", 404],
   ];

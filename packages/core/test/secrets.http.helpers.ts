@@ -180,7 +180,7 @@ export function secretsHttpSuite(label: string, mount: Mount) {
     it("an owner without write is 403 on seal and nothing changes", async (t) => {
       const s = await start(t, mount);
       assert.equal((await seal(s, "alice", { value: VALUE })).status, 200);
-      const freeze = { read: ["owner"], write: [], delete: ["owner"] };
+      const freeze = { read: ["owner"], write: ["sub:rotator"], delete: ["owner"] };
       assert.ok((await s.send("alice", "PUT", REF, J({ $policy: freeze }))).status < 300);
       const before = (await s.m.objects.getObject(REF))?.members;
       s.backend.ops.length = 0;

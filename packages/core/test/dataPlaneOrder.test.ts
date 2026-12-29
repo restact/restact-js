@@ -274,11 +274,16 @@ describe("compare-and-swap races", () => {
       objects: (i) => {
         inner = i;
         return racing(i, async (_op, n) => {
-          if (n === 1) await bump(i, PATH, { n: "other" }, { policy: { write: ["owner"] } });
+          if (n === 1)
+            await bump(i, PATH, { n: "other" }, { policy: { read: ["public"], write: ["owner"] } });
         }).store;
       },
     });
-    await seed(r.inner, PATH, { owner: "alice", members: { n: 1 }, policy: { write: ["public"] } });
+    await seed(r.inner, PATH, {
+      owner: "alice",
+      members: { n: 1 },
+      policy: { read: ["public"], write: ["public"] },
+    });
     const res = await r.call("PUT", PATH, {
       as: "bob",
       body: { n: "bob" },
@@ -399,7 +404,10 @@ describe("order of refusals on a merge", () => {
     { pattern: "pets", name: "locked", acl: { write: ["sub:alice"] } },
     { pattern: "pets", name: "tag", final: true },
   ];
-  const setup = async (policy: Stored["policy"] = { write: ["public"] }, over = {}) => {
+  const setup = async (
+    policy: Stored["policy"] = { read: ["public"], write: ["public"] },
+    over = {},
+  ) => {
     const r = rig({ dataProperties: decls, ...over });
     await seed(r.inner, PATH, { owner: "alice", members: { locked: "a", tag: "t", n: 1 }, policy });
     return r;

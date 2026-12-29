@@ -89,6 +89,10 @@ describe("nativeVerbs: construction refusals (ADR 0040 section 1)", () => {
     it("an unknown member", () => {
       refused(withPolicy({ execute: "public", admin: "public" }), "policy");
     });
+    it("an empty list", () => {
+      refused(withPolicy({ execute: [] }), "execute");
+      refused(withPolicy({ execute: "public", read: [] }), "read");
+    });
     it("an unknown matcher and a readers: matcher", () => {
       refused(withPolicy({ execute: "nobody:x" }), "execute");
       refused(withPolicy({ execute: ["public", "readers:x"] }), "execute");

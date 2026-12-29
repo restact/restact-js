@@ -1,0 +1,178 @@
+// Runs the commands of docs/access.md, block by block and in page order, against a core on a loopback port.
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { after, before, describe, it } from "node:test";
+import { promisify } from "node:util";
+import { createCore, memoryStore } from "@restact/core";
+import { bearerProvider } from "@restact/core/bearer";
+import { SignJWT } from "jose";
+
+const page = readFileSync(new URL("../../../docs/access.md", import.meta.url), "utf8");
+
+// The sh blocks between a heading and the next one.
+function blocks(heading: string): string[] {
+  const at = page.indexOf(`\n${heading}\n`);
+  assert.ok(at >= 0, `the page has the heading ${heading}`);
+  const rest = page.slice(at + heading.length + 2);
+  const end = rest.search(/^#{2,3} /m);
+  const section = end < 0 ? rest : rest.slice(0, end);
+  return [...section.matchAll(/^```sh\n([\s\S]*?)^```$/gm)].map((m) => m[1] as string);
+}
+const SAFE = blocks("## Change a rule safely");
+const ONE = blocks("### Share with one person");
+const GROUP = blocks("### Share with a group");
+
+const key = crypto.getRandomValues(new Uint8Array(32));
+const token = (sub: string, groups: string[]) =>
+  new SignJWT({ groups })
+    .setProtectedHeader({ alg: "HS256" })
+    .setIssuer("local")
+    .setAudience("restact")
+    .setSubject(sub)
+    .setExpirationTime("1h")
+    .sign(key);
+
+let server: Server;
+const env: Record<string, string> = {};
+
+before(async () => {
+  const core = createCore({
+    basePath: "/restact",
+    // The page's commands call no verb.
+    runner: { invoke: () => Promise.reject(new Error("no verb runs here")) } as never,
+    trustedVerbs: true,
+    ...memoryStore(),
+    etagKey: crypto.getRandomValues(new Uint8Array(32)),
+    principal: bearerProvider({ issuer: "local", audience: "restact", algorithms: ["HS256"], key }),
+  });
+  server = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    const headers = new Headers();
+    for (const [name, vs] of Object.entries(req.headersDistinct))
+      for (const v of vs ?? []) headers.append(name, v);
+    const out = await core.fetch(
+      new Request(`http://${req.headers.host}${req.url}`, {
+        method: req.method as string,
+        headers,
+        ...(chunks.length ? { body: Buffer.concat(chunks) } : {}),
+      }),
+      {},
+      req.url as string,
+    );
+    res.writeHead(out.status, [...out.headers].flat());
+    res.end(Buffer.from(await out.arrayBuffer()));
+  });
+  await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
+  env.BASE = `http://127.0.0.1:${(server.address() as AddressInfo).port}/restact`;
+  env.ANN = await token("ann", ["team"]);
+  env.BOB = await token("bob", ["team"]);
+  env.CARL = await token("carl", []);
+});
+after(() => new Promise((ok) => server.close(ok)));
+
+const sh = promisify(execFile);
+// The status of each answer the block printed.
+async function runs(block: string | undefined): Promise<{ statuses: number[]; out: string }> {
+  assert.ok(block, "the page has the block");
+  const { stdout } = await sh("bash", ["-euo", "pipefail", "-c", block], {
+    env: { PATH: process.env.PATH, ...env },
+  });
+  return {
+    statuses: [...stdout.matchAll(/^HTTP\/1\.1 (\d{3})/gm)].map((m) => Number(m[1])),
+    out: stdout,
+  };
+}
+const as = async (who: "ANN" | "BOB" | "CARL" | null, path: string, body?: unknown, more = {}) => {
+  const res = await fetch(`${env.BASE}/act/${path}`, {
+    method: body === undefined ? "GET" : "PUT",
+    headers: {
+      ...(who ? { authorization: `Bearer ${env[who]}` } : {}),
+      ...(body === undefined ? {} : { "content-type": "application/json" }),
+      ...more,
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  return { status: res.status, etag: res.headers.get("etag"), text: await res.text() };
+};
+
+describe("docs/access.md", { concurrency: false }, () => {
+  it("has the blocks this test runs, and no others", () => {
+    assert.deepEqual([SAFE.length, ONE.length, GROUP.length], [1, 3, 3]);
+    assert.equal(page.match(/^```sh$/gm)?.length, 7);
+  });
+
+  it("Share with one person: Ann's note is hers alone", async () => {
+    assert.deepEqual((await runs(ONE[0])).statuses, [201]);
+    assert.equal((await as("ANN", "notes/plan")).status, 200);
+    assert.equal((await as("BOB", "notes/plan")).status, 404);
+    assert.equal((await as(null, "notes/plan")).status, 404);
+  });
+
+  it("Share with one person: Bob reads it, Carl does not, and Bob cannot write", async () => {
+    const r = await runs(ONE[1]);
+    assert.deepEqual(r.statuses, [204, 200]);
+    assert.match(r.out, /Launch in May/);
+    assert.equal((await as("CARL", "notes/plan")).status, 404);
+    assert.equal((await as("BOB", "notes/plan", { text: "x" })).status, 403);
+  });
+
+  it("Share with one person: the write rule it names lets Bob write", async () => {
+    const $policy = { read: ["owner", "sub:bob"], write: ["owner", "sub:bob"] };
+    assert.equal((await as("ANN", "notes/plan", { $policy })).status, 204);
+    assert.equal((await as("BOB", "notes/plan", { seen: true })).status, 200);
+  });
+
+  it("Change a rule safely: the new rule holds, and a tag from before it gets 412", async () => {
+    const old = (await as("ANN", "notes/plan")).etag as string;
+    assert.deepEqual((await runs(SAFE[0])).statuses, [204]);
+    assert.equal((await as("CARL", "notes/plan")).status, 200);
+    const late = await as(
+      "ANN",
+      "notes/plan",
+      { $policy: { read: ["owner"] } },
+      { "if-match": old },
+    );
+    assert.equal(late.status, 412);
+    assert.equal((await as("CARL", "notes/plan")).status, 200, "the refused rule was not stored");
+  });
+
+  it("Share with one person: Ann takes it back", async () => {
+    assert.deepEqual((await runs(ONE[2])).statuses, [204]);
+    assert.equal((await as("BOB", "notes/plan")).status, 404);
+    assert.equal((await as("ANN", "notes/plan")).status, 200);
+  });
+
+  it("Share with a group: members read and write, others see nothing, and only Ann deletes", async () => {
+    assert.deepEqual((await runs(GROUP[0])).statuses, [201]);
+    assert.equal((await as("CARL", "team/agenda")).status, 404);
+    assert.deepEqual((await runs(GROUP[1])).statuses, [200]);
+    assert.match((await as("ANN", "team/agenda")).text, /Hiring/);
+    const del = await fetch(`${env.BASE}/act/team/agenda`, {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${env.BOB}` },
+    });
+    assert.equal(del.status, 403);
+  });
+
+  it("Share with a group: Bob's minutes are his, and the team reads them", async () => {
+    assert.deepEqual((await runs(GROUP[2])).statuses, [201]);
+    assert.equal((await as("ANN", "team/minutes")).status, 200);
+    assert.equal((await as("ANN", "team/minutes", { text: "x" })).status, 403);
+    assert.equal((await as("CARL", "team/minutes")).status, 404);
+  });
+
+  it("an object does not take the rule of the one above it, and prop: is refused", async () => {
+    const $policy = { read: ["owner", "group:team"] };
+    assert.equal((await as("ANN", "club", { $policy })).status, 201);
+    assert.equal(
+      (await as("ANN", "club/private", { n: 1, $policy: { read: ["owner"] } })).status,
+      201,
+    );
+    assert.equal((await as("BOB", "club/private")).status, 404);
+    assert.equal((await as("ANN", "club/p", { $policy: { read: ["prop:members"] } })).status, 400);
+  });
+});

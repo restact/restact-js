@@ -768,6 +768,9 @@ reads it: the string `"act"`, or an array whose first segment is `"act"`. A nest
 
 ## Object data and policy
 
+[Who may do what](../../docs/access.md) explains access from the start, with recipes for sharing. This section is the
+reference.
+
 Objects are served at `<basePath>/act/<path>` with `GET`, `HEAD`, `PUT`, `DELETE` and `OPTIONS`; `PATCH` and `POST` are
 `405`. `PUT` is a member-wise merge: the members the body names are written, the members it leaves out are kept, and a
 `null` member removes its property (an unset one is a no-op, and a removal never deletes the object). A `PUT` without

@@ -22,14 +22,14 @@ const single = (code: string, cause: string, fix: string) =>
 
 const TMPFILES =
   "make the directory owned by the server's user, group workerd's user's group, mode 2750, as the tmpfiles.d line d /run/restact 2750 restact-executor restact-front - does";
-const WS_FIX = "install it beside @restact/runner: pnpm add ws@^8.23.2 (npm install ws@^8.23.2)";
+const WS_FIX = "install it beside @restact/runner: pnpm add ws@^8.23.4 (npm install ws@^8.23.4)";
 const ANCESTOR_FIX =
   "put the socket under $XDG_RUNTIME_DIR for one-user development, or in a tmpfiles.d directory under /run for production";
 const FILES_FIX =
   "raise the open-file limit (LimitNOFILE= in the systemd unit, ulimit -n in a shell), or lower maxConnections or the pool's maxProcesses";
 const SANDBOX_FIX =
   "put the socket in a directory of its own outside the package and /usr: a tmpfiles.d directory under /run for production, or one under $XDG_RUNTIME_DIR for one-user development";
-const GHSA = "8.23.2 fixes GHSA-w7p6-25gg-jppr and GHSA-rx28-c24h-x234";
+const GHSA = "8.23.4 fixes GHSA-25qv-j4h4-x525";
 
 const GOLDEN: { name: string; r: ServerRefusal; text: string }[] = [
   {
@@ -39,6 +39,15 @@ const GOLDEN: { name: string; r: ServerRefusal; text: string }[] = [
       "gen-hash",
       "gen/integrity.js records integrityDigest aaaa, but its exports hash to bbbb, so the generated files changed after the generator wrote them",
       "reinstall @restact/runner, or in a checkout run node scripts/ensure-gen.ts",
+    ),
+  },
+  {
+    name: "X6j.01 server-uid",
+    r: { code: "server-uid", values: {} },
+    text: single(
+      "server-uid",
+      "the executor server runs as uid 0 and its pool does not use the uid preset",
+      "run it as a user of its own: User= in the systemd unit, or the container's user; only the uid preset has a use for root",
     ),
   },
   {
@@ -148,12 +157,12 @@ const GOLDEN: { name: string; r: ServerRefusal; text: string }[] = [
   {
     name: "ws-version",
     r: { code: "ws-version", values: { found: "8.22.0" } },
-    text: single("ws-version", "ws 8.22.0 is outside ^8.23.2; " + GHSA, WS_FIX),
+    text: single("ws-version", "ws 8.22.0 is outside ^8.23.4; " + GHSA, WS_FIX),
   },
   {
     name: "ws-version, unreadable",
     r: { code: "ws-version", values: { found: "unreadable" } },
-    text: single("ws-version", "ws unreadable is outside ^8.23.2; " + GHSA, WS_FIX),
+    text: single("ws-version", "ws unreadable is outside ^8.23.4; " + GHSA, WS_FIX),
   },
   {
     name: "open-files, below the need (X4b2)",
@@ -184,6 +193,7 @@ describe("X4a1.05 the catalogue", () => {
       [...SERVER_CODES],
       [
         "gen-hash",
+        "server-uid",
         "socket-dir",
         "socket-ancestor",
         "socket-path",
@@ -201,6 +211,11 @@ describe("X4a1.05 the catalogue", () => {
       assert.equal(serverRefusalText(g.r), g.text);
     });
   }
+  // Root is never opted into, so the text offers no way out.
+  test("X6j.01 server-uid has no opt-out", () => {
+    const text = serverRefusalText({ code: "server-uid", values: {} } as unknown as ServerRefusal);
+    assert.match(text, /^Opt-out: none clears this\.$/m);
+  });
   test("every code has a golden text", () => {
     assert.deepEqual(new Set(GOLDEN.map((g) => g.r.code)), new Set(SERVER_CODES));
   });
@@ -222,7 +237,7 @@ describe("X4b2.04 the docs page", () => {
     const section = after.split(/^## /m)[0] as string;
     const headings = [...section.matchAll(/^### (.+)$/gm)].map((m) => m[1] as string);
     // Named as well as compared, so the page and the catalogue cannot both lack the new code.
-    for (const code of ["open-files", "socket-in-sandbox"]) {
+    for (const code of ["server-uid", "open-files", "socket-in-sandbox"]) {
       assert.ok(headings.includes(code), "no " + code + " heading: " + headings.join(", "));
     }
     assert.deepEqual(headings, [...SERVER_CODES]);

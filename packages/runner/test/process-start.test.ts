@@ -508,7 +508,7 @@ test("6a.C16 the child's import closure is exactly the note's list", () => {
   ]);
 });
 
-test("6a.C16 no entry reaches src/node/process, and no export names a process entry", () => {
+test("6a.C16 only the ./process and ./process/server entries reach src/node/process", () => {
   const entries = [
     "src/index.ts",
     "src/node/index.ts",
@@ -522,17 +522,25 @@ test("6a.C16 no entry reaches src/node/process, and no export names a process en
     reached.filter((f) => f.startsWith("src/node/process/")),
     [],
   );
+  const entry = join(PKG, "src/node/process/index.ts");
+  assert.ok(existsSync(entry), entry);
+  assert.ok(closure([entry]).includes("src/node/process/pool.ts"));
+  const server = join(PKG, "src/node/external/index.ts");
+  assert.ok(closure([server]).includes("src/node/process/pool.ts"), server);
   const pkg = JSON.parse(readFileSync(join(PKG, "package.json"), "utf8")) as {
     exports: Record<string, unknown>;
   };
   assert.deepEqual(Object.keys(pkg.exports), [
     ".",
     "./node",
+    "./process",
+    "./process/server",
     "./contract",
     "./workerd",
     "./workerd/executor",
     "./workerd/js-child",
     "./workerd/wr-child",
     "./workerd/cc-child",
+    "./workerd/external",
   ]);
 });

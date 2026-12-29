@@ -89,7 +89,7 @@ const TESTED_BUBBLEWRAP: ContainmentProof = {
 const okWs = async () => ({
   ok: true as const,
   ws: { WebSocketServer: class {} },
-  version: "8.23.2",
+  version: "8.23.4",
 });
 const sameDigest = async () => ({ recorded: "d".repeat(64), computed: "d".repeat(64) });
 
@@ -1251,5 +1251,270 @@ describe("X5c.07 a socket directory that bubblewrap binds (ADR 0042 X5)", { skip
     );
     assert.equal(loop.calls(), 0, "the loopback form has no directory");
     assert.equal(f.pool.starts.length, 2);
+  });
+});
+
+// The test's own files are owned by its uid; the server under test is told it is `as`, so the walk must see that owner.
+function asUser(f: ReturnType<typeof fixture>, as: number) {
+  const seen = { starts: [] as unknown[], probes: 0, unlinks: 0, listens: 0, wsServers: 0 };
+  const over: Partial<ServerDeps> = {
+    uid: () => as,
+    euid: () => as,
+    fs: {
+      ...defaultServerDeps.fs,
+      lstat: async (p) => {
+        const r = await defaultServerDeps.fs.lstat(p);
+        return r.uid === uid ? { ...r, uid: as } : r;
+      },
+      unlink: async (p) => {
+        seen.unlinks++;
+        await defaultServerDeps.fs.unlink(p);
+      },
+    },
+    probe: async (p, ms) => {
+      seen.probes++;
+      return defaultServerDeps.probe(p, ms);
+    },
+    loadWs: async () => ({
+      ok: true as const,
+      ws: {
+        WebSocketServer: class {
+          constructor() {
+            seen.wsServers++;
+          }
+        },
+      },
+      version: "8.23.4",
+    }),
+    // Reads nothing of the options: a test that needs the pool's reading of them does it itself.
+    startPool: async (options) => {
+      seen.starts.push(options);
+      return fakePool();
+    },
+    listen: async (at, cap, onUpgrade) => {
+      seen.listens++;
+      return defaultServerDeps.listen(at, cap, onUpgrade);
+    },
+  };
+  return {
+    seen,
+    start: (options: unknown, more: Partial<ServerDeps> = {}) =>
+      f.start(options, { ...over, ...more }),
+  };
+}
+
+const NOT_UID_POOLS: [string, () => object | undefined][] = [
+  ["no pool options", () => undefined],
+  ["uncontained: true", () => ({ uncontained: true })],
+  ["the bubblewrap preset by name", () => ({ launcher: "bubblewrap" })],
+  [
+    "an operator's launcher",
+    () => ({ launcher: { argv: ["/usr/bin/env"] }, trustedLauncher: true }),
+  ],
+  ["a launcher that is no known value", () => ({ launcher: "UID" })],
+  [
+    "a launcher that cannot be read",
+    () => ({
+      get launcher(): never {
+        throw new Error("no");
+      },
+    }),
+  ],
+  // The pool reads own properties only, so this one starts the default preset.
+  ["an inherited uid launcher", () => Object.create({ launcher: "uid" })],
+  [
+    "a launcher that answers uid only on a second read",
+    () => {
+      let reads = 0;
+      return {
+        get launcher() {
+          return ++reads === 1 ? "bubblewrap" : "uid";
+        },
+      };
+    },
+  ],
+];
+
+describe("X6j uid 0 and the pool's launcher (ADR 0042 X6)", { skip: SKIP }, () => {
+  for (const form of ["unix", "loopback"] as const) {
+    for (const [name, pool] of NOT_UID_POOLS) {
+      test("X6j.02 uid 0 refuses the " + form + " form with " + name, async (t) => {
+        const f = fixture(t);
+        const path = join(f.base, "x.sock");
+        // A dead server's socket: a check that came after the cleanup would remove it.
+        if (form === "unix") await leaveStaleSocket(f.children, path);
+        const u = asUser(f, 0);
+        const given = pool();
+        const options = {
+          ...(form === "unix"
+            ? { socketPath: path }
+            : { loopback: { host: "127.0.0.1", port: 0 }, trustedLocalUsers: true }),
+          ...(given === undefined ? {} : { pool: given }),
+        };
+        const rs = await refusalsOf(u.start(options));
+        assert.deepEqual(
+          rs.map((r) => r.code),
+          ["server-uid"],
+        );
+        assert.deepEqual(u.seen, {
+          starts: [],
+          probes: 0,
+          unlinks: 0,
+          listens: 0,
+          wsServers: 0,
+        });
+        if (form === "unix") assert.ok(lstatSync(path).isSocket(), "the file is left alone");
+      });
+    }
+  }
+
+  test("X6j.03 uid 0 beside a bad directory is one error with both codes", async (t) => {
+    const f = fixture(t);
+    const bad = sub(join(f.base, "s751"), 0o751);
+    const u = asUser(f, 0);
+    const rs = await refusalsOf(u.start({ socketPath: join(bad, "x.sock") }));
+    assert.deepEqual(
+      rs.map((r) => r.code),
+      ["server-uid", "socket-dir"],
+    );
+    assert.equal(u.seen.starts.length, 0);
+  });
+
+  test("X6j.04 uid 1000 starts without the uid preset", async (t) => {
+    const f = fixture(t);
+    const u = asUser(f, 1000);
+    const s = await u.start({ socketPath: join(f.base, "x.sock") });
+    assert.equal(u.seen.starts.length, 1);
+    assert.equal(u.seen.listens, 1);
+    await s.close();
+  });
+
+  for (const form of ["unix", "loopback"] as const) {
+    test("X6j.05 uid 0 starts the " + form + " form under the uid preset", async (t) => {
+      const f = fixture(t);
+      const u = asUser(f, 0);
+      const s = await u.start({
+        ...(form === "unix"
+          ? { socketPath: join(f.base, "x.sock") }
+          : { loopback: { host: "127.0.0.1", port: 0 }, trustedLocalUsers: true }),
+        pool: { launcher: "uid", uidBase: 100_000, maxProcesses: 3, maxQueue: 5 },
+      });
+      assert.equal(u.seen.starts.length, 1);
+      const given = checkProcessOptions(u.seen.starts[0]);
+      assert.equal(given.wrapper.k, "uid");
+      assert.deepEqual([given.maxProcesses, given.maxQueue], [3, 5]);
+      await s.close();
+    });
+  }
+
+  test("X6j.05 the launcher the check read is the one the pool gets", async (t) => {
+    const f = fixture(t);
+    const u = asUser(f, 0);
+    let reads = 0;
+    const pool = {
+      uidBase: 100_000,
+      get launcher() {
+        return ++reads === 1 ? "uid" : "bubblewrap";
+      },
+    };
+    let poolSaw: string | undefined;
+    // Either the start refuses, or the pool is given what was checked.
+    const outcome = await u
+      .start(
+        { socketPath: join(f.base, "x.sock"), pool },
+        {
+          startPool: async (options) => {
+            poolSaw = checkProcessOptions(options).wrapper.k;
+            return fakePool();
+          },
+        },
+      )
+      .then(
+        () => "started",
+        (e: Error) => e.name,
+      );
+    assert.ok(reads >= 1, "the getter fired");
+    if (poolSaw === undefined) assert.equal(outcome, "ExecutorServerRefusedError");
+    else assert.equal(poolSaw, "uid");
+  });
+});
+
+// Real and effective uid differ under a set-uid program. Root as either of the two is root.
+const MIXED: [real: number, effective: number][] = [
+  [1000, 0],
+  [0, 1000],
+];
+
+describe("X6j.06 the real and the effective uid (ADR 0042 X6)", { skip: SKIP }, () => {
+  // The walk goes by the real uid, so the test's files are shown as that uid's.
+  const asPair = (f: ReturnType<typeof fixture>, real: number, effective: number) => {
+    const u = asUser(f, real);
+    const reads = { uid: 0, euid: 0 };
+    return {
+      ...u,
+      reads,
+      start: (options: unknown) =>
+        u.start(options, {
+          uid: () => {
+            reads.uid++;
+            return real;
+          },
+          euid: () => {
+            reads.euid++;
+            return effective;
+          },
+        }),
+    };
+  };
+  const formOf = (f: ReturnType<typeof fixture>, form: "unix" | "loopback") =>
+    form === "unix"
+      ? { socketPath: join(f.base, "x.sock") }
+      : { loopback: { host: "127.0.0.1", port: 0 }, trustedLocalUsers: true };
+
+  for (const [real, effective] of MIXED) {
+    const who = "real " + real + " and effective " + effective;
+    for (const form of ["unix", "loopback"] as const) {
+      test("X6j.06 " + who + " refuses the " + form + " form", async (t) => {
+        const f = fixture(t);
+        const u = asPair(f, real, effective);
+        const rs = await refusalsOf(u.start(formOf(f, form)));
+        assert.deepEqual(
+          rs.map((r) => r.code),
+          ["server-uid"],
+        );
+        assert.deepEqual(u.seen, { starts: [], probes: 0, unlinks: 0, listens: 0, wsServers: 0 });
+        assert.deepEqual(u.reads, { uid: 1, euid: 1 }, "each uid is read once");
+      });
+    }
+
+    test("X6j.06 " + who + " starts under the uid preset, with the launcher checked", async (t) => {
+      const f = fixture(t);
+      const u = asPair(f, real, effective);
+      let reads = 0;
+      const s = await u.start({
+        ...formOf(f, "loopback"),
+        pool: {
+          uidBase: 100_000,
+          get launcher() {
+            return ++reads === 1 ? "uid" : "bubblewrap";
+          },
+        },
+      });
+      assert.equal(u.seen.starts.length, 1);
+      assert.equal(checkProcessOptions(u.seen.starts[0]).wrapper.k, "uid");
+      assert.deepEqual(u.reads, { uid: 1, euid: 1 }, "each uid is read once");
+      await s.close();
+    });
+  }
+
+  test("X6j.06 the default dependencies read the real and the effective uid", (t) => {
+    const own = process.geteuid;
+    t.after(() => {
+      process.geteuid = own;
+    });
+    process.geteuid = () => 0;
+    assert.equal(typeof defaultServerDeps.euid, "function", "an effective uid is read");
+    assert.equal(defaultServerDeps.euid(), 0);
+    assert.equal(defaultServerDeps.uid(), uid, "the real uid is still its own reading");
   });
 });

@@ -1,8 +1,6 @@
 # External executor
 
-**This design is still in development.** The package doesn’t export
-`@restact/runner/process/server` or `@restact/runner/workerd/external` yet.
-They ship once the end-to-end test in [#319](https://github.com/restact/restact-js/issues/319) passes.
+**This part is new.** It has no conformance run yet ([#319](https://github.com/restact/restact-js/issues/319)), so its options can still change.
 
 On a self-hosted workerd installation, two processes on the same machine split the work.
 
@@ -12,6 +10,16 @@ On a self-hosted workerd installation, two processes on the same machine split t
   pool. The verb runs in a child process and sends each host import call back to the front end.
 
 [ADR 0042](decisions/0042-external-executor.md) explains the design.
+
+## Before the first start
+
+The server's host needs Linux, Node 22.18 or later, and either bubblewrap (the default preset) or the uid preset: see [Choose by host](process-executor.md#choose-by-host).
+
+Make a tenant key from 32 random bytes and give every front that reaches one executor server the same key:
+
+```sh
+openssl rand -hex 32
+```
 
 ## Example
 
@@ -36,10 +44,10 @@ const config :Workerd.Config = (
 );
 ```
 
-The server runs as a user of its own. The socket's directory belongs to that user, with the group of workerd's user and mode 2750.
+The server runs as a user of its own. The socket's directory belongs to that user, with the group of workerd's user and mode 2750. The server needs `ws` installed beside the runner: see [ws-missing](#ws-missing).
 
 ```ts
-// executor.ts, illustrative
+// executor.ts
 import { startExecutorServer } from "@restact/runner/process/server";
 
 const server = await startExecutorServer({
@@ -53,11 +61,19 @@ process.once("SIGTERM", () => void server.close());
 The front builds its driver inside a handler, because the handshake is I/O and workerd refuses I/O at global scope.
 
 ```ts
-// worker.ts, illustrative
-import { createExternalHandler } from "@restact/runner/workerd/external";
+// worker.ts
+import {
+  createExternalHandler,
+  type ExternalDriverOptions,
+} from "@restact/runner/workerd/external";
 import { makeApp } from "./app.ts";
 
-export default createExternalHandler((env) => ({
+type Env = {
+  EXECUTOR: NonNullable<ExternalDriverOptions["binding"]>;
+  TENANT_KEY: string;
+};
+
+export default createExternalHandler((env: Env) => ({
   driver: { binding: env.EXECUTOR, tenantKey: env.TENANT_KEY },
   app: (runner) => makeApp(runner, env),
 }));
@@ -150,7 +166,7 @@ Opt-out: none clears this.
 
 The executor server throws `ExecutorServerRefusedError` when a start precondition fails. Its message has the same Cause, Fix, Opt-out and Docs lines as the front's, and the Docs line names one of the headings below. When several preconditions fail, the message lists one block each, in the order of this page. Values in angle brackets are the operator's own paths and numbers, which the message prints escaped on one line.
 
-The server entry is not exported from `@restact/runner` yet, so no import path starts it today.
+A bundle that inlines `@restact/runner` makes `startExecutorServer` reject with the error that [Bundle the server](mounting.md#bundle-the-server) explains.
 
 No server refusal has an opt-out.
 
@@ -165,6 +181,16 @@ Cause: `gen/integrity.js` records integrityDigest `<recorded>`, but its exports 
 Fix: reinstall `@restact/runner`, or in a checkout run `node scripts/ensure-gen.ts`.
 
 Opt-out: none clears this.
+
+### server-uid
+
+Cause: the executor server runs as uid 0 and its pool does not use the uid preset.
+
+Fix: run it as a user of its own: `User=` in the systemd unit, or the container's user; only the uid preset has a use for root.
+
+Opt-out: none clears this.
+
+Under the uid preset the server may be root; [the two ways to start the host](process-executor.md#the-two-ways-to-start-the-host) show both forms. A user of its own there guards against a wrong file being read or written, not against code that runs in the server. Without the uid preset, uid 0 of a rootless container is refused too. The real and the effective uid both count.
 
 ### socket-dir
 
@@ -218,15 +244,15 @@ Opt-out: none clears this.
 
 Cause: the `ws` package cannot be imported from `<base>`.
 
-Fix: install it beside `@restact/runner`: `pnpm add ws@^8.23.2` (`npm install ws@^8.23.2`).
+Fix: install it beside `@restact/runner`: `pnpm add ws@^8.23.4` (`npm install ws@^8.23.4`).
 
 Opt-out: none clears this.
 
 ### ws-version
 
-Cause: ws `<found>` is outside ^8.23.2; 8.23.2 fixes GHSA-w7p6-25gg-jppr and GHSA-rx28-c24h-x234.
+Cause: ws `<found>` is outside ^8.23.4; 8.23.4 fixes GHSA-25qv-j4h4-x525.
 
-Fix: install it beside `@restact/runner`: `pnpm add ws@^8.23.2` (`npm install ws@^8.23.2`).
+Fix: install it beside `@restact/runner`: `pnpm add ws@^8.23.4` (`npm install ws@^8.23.4`).
 
 Opt-out: none clears this.
 
@@ -270,7 +296,9 @@ Build the front with the same address and the same flag:
 import { createExternalHandler } from "@restact/runner/workerd/external";
 import { makeApp } from "./app.ts";
 
-export default createExternalHandler((env) => ({
+type Env = { TENANT_KEY: string };
+
+export default createExternalHandler((env: Env) => ({
   driver: { url: "http://127.0.0.1:8787", trustedLocalUsers: true, tenantKey: env.TENANT_KEY },
   app: (runner) => makeApp(runner, env),
 }));

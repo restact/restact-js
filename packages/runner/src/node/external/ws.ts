@@ -1,5 +1,5 @@
 // The server's ws check (ADR 0042 section 10): ws is the operator's install beside @restact/runner, and it is imported
-// only after its package.json names a version that carries the GHSA-w7p6-25gg-jppr and GHSA-rx28-c24h-x234 fixes.
+// only after its package.json names a version that carries the GHSA-25qv-j4h4-x525 fix.
 import { existsSync, realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
@@ -10,14 +10,14 @@ import { pathToFileURL } from "node:url";
 import { MAX_MESSAGE_BYTES } from "../../external/stream.ts";
 import type { ServerRefusal } from "./refusals.ts";
 
-export const WS_RANGE = "^8.23.2";
+export const WS_RANGE = "^8.23.4";
 
 export function wsVersionOk(v: string): boolean {
   const m = /^8\.(\d+)\.(\d+)$/.exec(v);
   if (m === null) return false;
   const minor = Number(m[1]);
   const patch = Number(m[2]);
-  return minor > 23 || (minor === 23 && patch >= 2);
+  return minor > 23 || (minor === 23 && patch >= 4);
 }
 
 export type WsLoad =

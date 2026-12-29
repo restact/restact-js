@@ -39,16 +39,39 @@ export function wasmClamp(memoryLimitBytes: number): number {
 export type Wrapper =
   | { k: "bubblewrap" }
   | { k: "uid"; uidBase: number }
-  | { k: "operator"; launcher: OperatorLauncher }
+  | { k: "operator"; launcher: CheckedLauncher }
   | { k: "none" };
-// An operator's launcher, copied and frozen to the last string: a later write to the caller's object reaches nothing.
-export type OperatorLauncher = Readonly<{
+export type OperatorLauncher = {
   argv: readonly string[];
   end?: readonly string[];
-  env: Readonly<Record<string, string>>; // no prototype, empty when absent
+  env?: Readonly<Record<string, string>>;
   node?: string;
   root?: string;
-}>;
+};
+// The checked copy, frozen to the last string: a later write to the caller's object reaches nothing.
+export type CheckedLauncher = Readonly<
+  OperatorLauncher & {
+    env: Readonly<Record<string, string>>; // no prototype, empty when absent
+  }
+>;
+export type ProcessPoolOptions = {
+  launcher?: "bubblewrap" | "uid" | OperatorLauncher;
+  trustedLauncher?: boolean;
+  uncontained?: boolean;
+  taskLimit?: number;
+  uidBase?: number;
+  memoryLimitBytes?: number;
+  size?: number;
+  maxProcesses?: number;
+  maxQueue?: number;
+  maxQueuedBytes?: number;
+  maxRunningPerKey?: number;
+  maxTicks?: number;
+  wasmMaxMemoryBytes?: number;
+  precompile?: Precompile;
+  onLog?: (e: LogEntry) => void;
+  onEvent?: (e: ExecutorEvent) => unknown;
+};
 export type Reach = "test" | "floor" | "skip";
 export type CheckedProcessOptions = Readonly<{
   wrapper: Wrapper;
@@ -117,7 +140,7 @@ function readBoolean(o: object, key: string, problems: Problem[]): boolean {
   return false;
 }
 
-type Launcher = "absent" | "bubblewrap" | "uid" | { operator: OperatorLauncher } | "invalid";
+type Launcher = "absent" | "bubblewrap" | "uid" | { operator: CheckedLauncher } | "invalid";
 
 function readLauncher(o: object, trusted: boolean, problems: Problem[]): Launcher {
   const r = readOwn(o, "launcher", problems);
@@ -263,7 +286,7 @@ function readPath(
 }
 
 // An operator's launcher with its argv already read. An unknown member is ignored, as an unknown option is.
-function readOperator(o: object, argv: readonly string[], problems: Problem[]): OperatorLauncher {
+function readOperator(o: object, argv: readonly string[], problems: Problem[]): CheckedLauncher {
   const wrong = (message: string): void => {
     problems.push({ option: "launcher", kind: "type", message });
   };
@@ -496,7 +519,7 @@ export function checkProcessOptions(o: unknown): CheckedProcessOptions {
     ? Object.freeze({
         __proto__: null,
         k: "operator",
-        launcher: (launcher as { operator: OperatorLauncher }).operator,
+        launcher: (launcher as { operator: CheckedLauncher }).operator,
       })
     : bare
       ? Object.freeze({ __proto__: null, k: "none" })

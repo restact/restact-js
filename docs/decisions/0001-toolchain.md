@@ -227,3 +227,6 @@ and approved by Nathan in [his rulings](https://github.com/restact/restact-js/is
   `ci` job's from 30 to 60.
 - `slow.yml` gains the job `destructive` on `ubuntu-26.04`: hostile children against both presets, weekly and by hand,
   never on a push or a pull request.
+
+Amended 2026-12-28 (issue #319): `slow.yml` gains the job `external-arm64` on `ubuntu-24.04-arm`, weekly and by hand,
+and it gates nothing (ADR 0042, X6).

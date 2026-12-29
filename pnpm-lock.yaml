@@ -164,7 +164,7 @@ settings:
 
 overrides:
   tar: 8.1.1
-  ws: 8.23.2
+  ws: 8.23.4
   undici: 7.30.1
   sharp: 0.35.5
   minimatch: 11.0.10
@@ -305,6 +305,9 @@ importers:
       '@restact/runner':
         specifier: workspace:*
         version: link:../runner
+      esbuild:
+        specifier: 0.28.2
+        version: 0.28.2
       hono:
         specifier: 4.13.26
         version: 4.13.26
@@ -314,12 +317,15 @@ importers:
       '@bytecodealliance/jco':
         specifier: 1.44.0
         version: 1.44.0
+      miniflare:
+        specifier: 4.20260730.0
+        version: 4.20260730.0(patch_hash=f11617a42c48b49be4c99a62097c67763b15b703c82feec86337ac5132636671)(@types/node@22.20.5)
       workerd:
         specifier: 1.20261029.1
         version: 1.20261029.1
       ws:
-        specifier: 8.23.2
-        version: 8.23.2
+        specifier: 8.23.4
+        version: 8.23.4
 
   packages/store-sql:
     devDependencies:
@@ -2509,8 +2515,8 @@ packages:
   wrappy@1.0.2:
     resolution: {integrity: sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ==}
 
-  ws@8.23.2:
-    resolution: {integrity: sha512-k8Zc7HsqpROHbKpQHKLrwhmxCjtQjinQaM0+9KTmMvwl+kKvLKS3DZWvJYcBVcc1bRX0lo9T0zgVwmmclQ9V7g==}
+  ws@8.23.4:
+    resolution: {integrity: sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -3879,7 +3885,7 @@ snapshots:
       sharp: 0.35.5(@types/node@22.20.5)
       undici: 7.30.1
       workerd: 1.20260730.1
-      ws: 8.23.2
+      ws: 8.23.4
       youch: 4.1.0-beta.10
     transitivePeerDependencies:
       - '@types/node'
@@ -4364,7 +4370,7 @@ snapshots:
 
   wrappy@1.0.2: {}
 
-  ws@8.23.2: {}
+  ws@8.23.4: {}
 
   xtend@4.0.2: {}
 

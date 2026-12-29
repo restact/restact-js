@@ -263,17 +263,20 @@ function reachable(entries: string[]): Set<string> {
   return seen;
 }
 
-test("5.08 wit.ts and process/*.ts import no node: module, stay out of the entries, and exports are unchanged", () => {
+test("5.08 wit.ts and process/*.ts import no node: module, stay out of the entries, and the export keys are these", () => {
   const exportsMap = (JSON.parse(read("package.json")) as { exports: object }).exports;
   assert.deepEqual(Object.keys(exportsMap), [
     ".",
     "./node",
+    "./process",
+    "./process/server",
     "./contract",
     "./workerd",
     "./workerd/executor",
     "./workerd/js-child",
     "./workerd/wr-child",
     "./workerd/cc-child",
+    "./workerd/external",
   ]);
 
   assert.ok(existsSync(root + "src/wit.ts"), "src/wit.ts must exist");

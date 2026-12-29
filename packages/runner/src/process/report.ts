@@ -118,7 +118,8 @@ export function containmentReport(
   yama?: YamaWarning,
   extraReachTargets?: boolean, // whether the pool was given any
 ): ContainmentReport {
-  const preset = proof.preset;
+  // Own member only: a proof with no preset launcher has none.
+  const preset = Object.hasOwn(proof, "preset") ? proof.preset : undefined;
   // An operator's launcher has no preset of its own in the proof: the options say it.
   const operator = o.wrapper.k === "operator";
   const name = operator ? "operator" : (preset?.name ?? "none");

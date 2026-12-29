@@ -78,6 +78,7 @@ import {
   setprivProbeArgv,
 } from "../../process/uid.ts";
 import type { CodecBreach } from "../../process/wire.ts";
+import { childEnv, ownMembers } from "../childEnv.ts";
 import {
   type BinaryKind,
   endBubblewrap,
@@ -584,7 +585,7 @@ function spawnShort(argv: readonly string[], capBytes: number): Short | undefine
   const proc = spawn(file, args, {
     cwd: "/",
     // An undefined key keeps Node from adding NODE_V8_COVERAGE itself.
-    env: { NODE_V8_COVERAGE: undefined },
+    env: childEnv({ NODE_V8_COVERAGE: undefined }),
     detached: true,
     stdio: ["ignore", "pipe", "ignore"],
     shell: false,
@@ -656,13 +657,14 @@ function spawnShort(argv: readonly string[], capBytes: number): Short | undefine
 // reachable at startup, where only the package's own canary runs, and every odd result reads as denied.
 export async function readHostStateAsSlot(
   f: { pid: number; startTime: bigint },
-  o: {
+  options: {
     launcher: Launcher;
     slot: number;
     timeoutMs?: number;
     io?: Pick<ProveIo, "status" | "startTime" | "readStat">;
   },
 ): Promise<HostState> {
+  const o = ownMembers(options);
   const preset = o.launcher.preset;
   if (preset?.k !== "uid") {
     throw new Error("restact: internal error: a slot read without the uid preset");
@@ -936,8 +938,9 @@ const check = (r: Refusal | undefined): void => runJudgements([() => r]);
 const helloPids = (ls: readonly Live[]): number[] =>
   ls.flatMap((l) => (l.hello === undefined ? [] : [l.hello]));
 
-export async function prove(i: ProofInput): Promise<ContainmentProof> {
-  // No prototype: the optional seams are read by their own members only.
+export async function prove(given: ProofInput): Promise<ContainmentProof> {
+  // No prototype, for the input and the seams: an optional member is read only when it is its own.
+  const i: ProofInput = Object.assign(Object.create(null) as ProofInput, given);
   const io: ProveIo = Object.assign(Object.create(null) as ProveIo, REAL_IO, i.io);
   const host = readHostFacts();
   const readings = io.readStatic();

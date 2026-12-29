@@ -547,6 +547,8 @@ type FrontWs = {
   send(data: Uint8Array, o: { binary: true }): void;
   close(code?: number, reason?: string): void;
   terminate(): void;
+  pause(): void;
+  resume(): void;
 };
 type SocketEvent = { type: string; ev: { data?: unknown; code?: number; reason?: string } };
 
@@ -573,7 +575,14 @@ export async function withFetch<T>(
 // The service binding the shipped front calls, over a live socket, with workerd's answer shape. Node's fetch cannot
 // upgrade, so this is the one seam between the halves: it passes every byte, close and error through. The Host is the
 // asked URL's on every transport, as workerd and Node's fetch send it, so a server's Host check is not hidden.
-export function frontBinding(address: At | string) {
+export function frontBinding(
+  address: At | string,
+  // Sees every message as it is read off the socket; pause() stops the reading.
+  onMessage?: (socket: { pause(): void; resume(): void }) => void,
+  // ws masks in JavaScript what a client sends, which workerd does natively. A zero mask skips that work on both
+  // sides, for a test whose answers are large enough to block the event loop.
+  options: { zeroMask?: boolean } = {},
+) {
   const WebSocket = createRequire(import.meta.url)("ws") as new (url: string, o: object) => FrontWs;
   const to: At = typeof address === "string" ? { path: address } : address;
   const open = new Set<FrontWs>();
@@ -590,7 +599,11 @@ export function frontBinding(address: At | string) {
             ":" +
             to.port +
             asked.pathname;
-      const ws = new WebSocket(target, { perMessageDeflate: false, headers: { Host: asked.host } });
+      const ws = new WebSocket(target, {
+        perMessageDeflate: false,
+        headers: { Host: asked.host },
+        ...(options.zeroMask && { generateMask: (mask: Buffer) => void mask.fill(0) }),
+      });
       open.add(ws);
 
       // Events wait for accept(), since the hello comes right behind the 101, and are delivered on a later turn, so
@@ -666,6 +679,7 @@ export function frontBinding(address: At | string) {
         req.destroy();
       }) as never);
       ws.on("message", ((data: Buffer, isBinary: boolean) => {
+        onMessage?.(ws);
         push("message", {
           data: isBinary ? new Uint8Array(data).slice().buffer : data.toString("utf8"),
         });

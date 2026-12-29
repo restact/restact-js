@@ -832,6 +832,55 @@ describe("the external executor's guide", () => {
     );
   });
 
+  // The recovery is typed by hand during an incident, so its commands are pinned whole. A span with a space is a
+  // command; a name or a setting has none.
+  test("X7c.15 the recovery's commands are these, in this order, in six numbered steps", () => {
+    const lines = readGuide().split("\n");
+    const start = lines.indexOf("### After an escape that owns the server");
+    assert.ok(start >= 0, "no recovery heading");
+    const end = lines.findIndex((l, i) => i > start && /^##(#)? /.test(l));
+    const body = lines.slice(start + 1, end < 0 ? undefined : end).join("\n");
+    // Inline code and fenced blocks as they come, so the SQL block keeps its place among the commands.
+    const found = [...body.matchAll(/^```\w*\n([\s\S]*?)^```$|`([^`]+)`/gm)].flatMap((m) => {
+      if (m[1] !== undefined) return active(m[1]).filter((l) => !l.startsWith("--"));
+      const span = (m[2] as string).replace(/\s+/g, " ");
+      return span.includes(" ") ? [span] : [];
+    });
+    const UNITS = "restact-front.service restact-executor.service";
+    assert.deepEqual(found, [
+      "sudo systemctl stop --no-block " + UNITS,
+      "sudo systemctl kill --signal=SIGKILL restact-executor.service",
+      "sudo systemctl disable " + UNITS,
+      "systemctl status " + UNITS,
+      "sudo journalctl -u restact-front.service -u restact-executor.service",
+      'node probe.mjs "$XDG_RUNTIME_DIR/restact/executor.sock"',
+      "SELECT DISTINCT substr(key, 66) FROM restact_artifacts WHERE ns = '';",
+      "DELETE FROM restact_artifacts WHERE ns = '' AND substr(key, 66) = '<pin>';",
+      "sudo systemctl daemon-reload",
+      "sudo systemctl enable --now restact-executor.service restact-front.service",
+    ]);
+    const numbered = [...outsideBlocks(body).matchAll(/^(\d+)\. /gm)].map((m) => Number(m[1]));
+    assert.deepEqual(numbered, [1, 2, 3, 4, 5, 6]);
+  });
+
+  // A path cut short would take far more than the tree: each removal is one of these, whole.
+  test("X7c.16 each rm -rf of the page names a path that the page may remove", () => {
+    const page = readGuide();
+    const commands = [
+      ...blocksOf(page).flatMap((b) => active(b.text)),
+      ...[...outsideBlocks(page).matchAll(/`([^`]+)`/g)].map((m) =>
+        (m[1] as string).replace(/\s+/g, " "),
+      ),
+    ].filter((c) => /\brm\s+-(rf|fr)\b/.test(c));
+    assert.ok(commands.length > 0, "no rm -rf was read");
+    assert.equal(
+      commands.length,
+      page.match(/\brm\s+-(rf|fr)\b/g)?.length,
+      "one outside a command",
+    );
+    for (const c of commands) assert.equal(c, "sudo rm -rf /srv/restact-next");
+  });
+
   test("X7c.08 the plugin's files and wrangler.toml are the ones that the weekly job runs", () => {
     const xw = (file: string) => read("packages/runner/test/xw/" + file);
     const plugin = xw("plugin/index.mjs").replace(

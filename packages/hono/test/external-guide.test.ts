@@ -23,7 +23,7 @@ import { test } from "node:test";
 import { socketParent } from "../../runner/test/external-e2e-helpers.ts";
 import { type Server, startServer } from "../../runner/test/external-process-helpers.ts";
 import { until, within } from "../../runner/test/external-server-helpers.ts";
-import { guideBlock } from "../../runner/test/guide-blocks.ts";
+import { guideBlock, readGuide } from "../../runner/test/guide-blocks.ts";
 import { sqliteStore } from "../../store-sql/src/sqlite.ts";
 import {
   bundle,
@@ -415,12 +415,35 @@ test(
       const sha = "a".repeat(64);
       const [old, current] = ["pin-old", "pin-current"];
       for (const pin of [old, current]) await artifacts.put(`${sha}-${pin}`, new Uint8Array([1]));
+      // The page's query for the pins that are there, which the operator reads before and after the statement.
+      const queries = [...readGuide().matchAll(/`(SELECT DISTINCT [^`]+)`/g)];
+      assert.equal(queries.length, 1, "one SELECT DISTINCT query on the page");
+      const query = String(queries[0]?.[1]).replace(/\s+/g, " ");
+      const pins = () =>
+        db
+          .prepare(query)
+          .all()
+          .map((row) => Object.values(row as Record<string, unknown>)[0])
+          .sort();
       // Another deployment's rows in the same table: the same pin, its own namespace.
       const other = sqliteStore(db, { namespace: "other" }).artifacts;
       await other.put(`${sha}-${old}`, new Uint8Array([2]));
-      db.prepare(
-        replaced(guideBlock("sql", "-- forget the compiled artifacts under one pin"), "<pin>", old),
-      ).run();
+      const forget = (pin: string) =>
+        db
+          .prepare(
+            replaced(
+              guideBlock("sql", "-- forget the compiled artifacts under one pin"),
+              "<pin>",
+              pin,
+            ),
+          )
+          .run();
+      assert.deepEqual(pins(), [current, old]);
+      // A mistyped pin removes nothing, and the query shows it.
+      forget("pin-odl");
+      assert.deepEqual(pins(), [current, old]);
+      forget(old);
+      assert.deepEqual(pins(), [current]);
       assert.equal(await artifacts.get(`${sha}-${old}`), undefined);
       assert.deepEqual(await artifacts.get(`${sha}-${current}`), new Uint8Array([1]));
       assert.deepEqual(await other.get(`${sha}-${old}`), new Uint8Array([2]));

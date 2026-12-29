@@ -332,15 +332,26 @@ describe("Core.executorContext", () => {
 });
 
 describe("createCore's refusal of a runner that cannot preempt", () => {
-  it("names each preempting driver with its import path", () => {
+  it("9c.01 names the three preempting drivers, each beside its import path, and no other path", () => {
     let message = "";
     try {
       makeCore({ runner: { invoke: () => Promise.reject(new Error("never")) } as never });
     } catch (e) {
       message = (e as Error).message;
     }
-    // Today the Node pool is the only driver of this family; the text lists a driver as "name from path".
     assert.match(message, /cannot preempt/);
-    assert.match(message, /createPool from @restact\/runner\/node/);
+    for (const [make, path] of [
+      ["createPool", "node"],
+      ["createProcessPool", "process"],
+      ["createWorkerdDriver", "workerd"],
+    ]) {
+      assert.match(message, new RegExp(`\\b${make} from @restact/runner/${path}\\b`));
+    }
+    assert.deepEqual(message.match(/@restact\/[\w/-]+/g)?.sort(), [
+      "@restact/runner/node",
+      "@restact/runner/process",
+      "@restact/runner/workerd",
+    ]);
+    assert.match(message, /trustedVerbs: true/);
   });
 });

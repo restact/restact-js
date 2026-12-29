@@ -78,6 +78,8 @@ export async function startCanned(o: {
   // A server in a process of its own: it names its socket, so a later one can take the same path, and it reports its
   // children and jobs, since the test cannot call jobs() across processes.
   socketPath?: string;
+  // Instead of a socket: a free port of 127.0.0.1, with trustedLocalUsers: true. socketPath is then "".
+  loopback?: boolean;
   onChild?: (pid: number) => void;
   onJob?: (pid: number) => void;
 }): Promise<CannedServer> {
@@ -158,8 +160,14 @@ export async function startCanned(o: {
       ...(o.report === "contained" ? { containment: { value: CONTAINED } } : {}),
     }) as ForwardingPool;
 
-  const dir = o.socketPath === undefined ? mkdtempSync(join(parent.dir, "restact-x6-")) : undefined;
-  const socketPath = o.socketPath ?? join(dir as string, "x.sock");
+  const dir =
+    o.socketPath === undefined && !o.loopback
+      ? mkdtempSync(join(parent.dir, "restact-x6-"))
+      : undefined;
+  const socketPath = o.socketPath ?? (dir === undefined ? "" : join(dir, "x.sock"));
+  const listen = o.loopback
+    ? { loopback: { host: "127.0.0.1", port: 0 }, trustedLocalUsers: true }
+    : { socketPath };
   const removeDir = () => {
     if (dir !== undefined) rmSync(dir, { recursive: true, force: true });
   };
@@ -168,7 +176,7 @@ export async function startCanned(o: {
     if (dir !== undefined) chmodSync(dir, 0o700);
     server = await startServerWith(
       {
-        socketPath,
+        ...listen,
         onEvent: o.onEvent ?? (() => {}),
         pool: {
           uncontained: true,

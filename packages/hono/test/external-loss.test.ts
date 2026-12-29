@@ -4,10 +4,8 @@
 // size 4), and no verb loops: a running one waits in an import.
 // Run under the safety wrapper: systemd-run --user --scope -q -p TasksMax=512 -p MemoryMax=8G -p MemorySwapMax=0 timeout 300
 import assert from "node:assert/strict";
-import { type ChildProcess, spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
 import { after, before, describe, test } from "node:test";
 import {
   FAILED,
@@ -18,122 +16,18 @@ import {
   withClause,
 } from "../../core/src/texts.ts";
 import { SERVER_CHANGED_FIX } from "../../runner/src/external/texts.ts";
-import type { Spawned } from "../../runner/src/node/process/spawn.ts";
 import { socketParent } from "../../runner/test/external-e2e-helpers.ts";
+import { type Server, startServer } from "../../runner/test/external-process-helpers.ts";
 import { until, within } from "../../runner/test/external-server-helpers.ts";
-import { reapAll } from "../../runner/test/process-proof-helpers.ts";
 import { defer, type Gate, startGate, withApp } from "./external-helpers.ts";
 
 const PARENT =
   process.platform === "linux" ? socketParent() : { skip: "the executor server needs linux" };
 const SKIP = "skip" in PARENT ? PARENT.skip : false;
-const PROGRAM = join(import.meta.dirname, "../../runner/test/fixtures/external/server-process.ts");
 
 type Report = "contained" | "uncontained";
 type Answer = { status: number; body: string; headers: Headers };
 type FrontEvent = { kind: string; classification: string; fix?: string };
-
-// A process id can be given to another process, so a process is named by its id and its start time.
-const startTime = (pid: number): string | undefined => {
-  try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
-  } catch {
-    return undefined;
-  }
-};
-
-// The server program, in a process group of its own.
-async function startServer(socketPath: string, report: Report) {
-  const env = { ...process.env };
-  delete env.RESTACT_PROOF_LIVE;
-  delete env.RESTACT_BWRAP;
-  delete env.RESTACT_UID;
-  const proc: ChildProcess = spawn(process.execPath, [PROGRAM, socketPath, "4", "6", report], {
-    detached: true,
-    stdio: ["ignore", "pipe", "pipe"],
-    env,
-  });
-  const children = new Map<number, string | undefined>();
-  const jobs: number[] = [];
-  const listening = defer();
-  const closing = defer();
-  let stderr = "";
-  proc.stderr?.on("data", (d) => {
-    stderr += d;
-  });
-  createInterface({ input: proc.stdout as NodeJS.ReadableStream }).on("line", (line) => {
-    const m = JSON.parse(line);
-    if (m.child !== undefined) children.set(m.child, startTime(m.child));
-    if (m.job !== undefined) jobs.push(m.job);
-    if (m.listening) listening.resolve();
-    if (m.closing) closing.resolve();
-  });
-  let running = true;
-  const exited = new Promise<number | string | null>((resolve) => {
-    proc.on("close", (code, signal) => {
-      running = false;
-      resolve(signal ?? code);
-    });
-  });
-  const alive = (pid: number) => {
-    const at = children.get(pid);
-    return at !== undefined && startTime(pid) === at;
-  };
-  const server = {
-    proc,
-    children,
-    jobs,
-    closing: closing.promise,
-    exited,
-    running: () => running,
-    alive,
-    // Every child it reported is gone, its spares too.
-    childrenGone: () =>
-      until("the server's children to be gone", () => ![...children.keys()].some(alive), 10_000),
-    async end(): Promise<void> {
-      if (running) {
-        try {
-          process.kill(-(proc.pid as number), "SIGKILL");
-        } catch {
-          // already gone
-        }
-      }
-      await within("the server process to close", exited, 5_000);
-      await reapAll(
-        [...children.keys()].map(
-          (pid) =>
-            ({
-              // A child can be reaped between the check and the signal, and a throw here would hide the row's result.
-              killGroup: () => {
-                try {
-                  if (alive(pid)) process.kill(-pid, "SIGKILL");
-                } catch {
-                  // already gone
-                }
-              },
-              exited: until(`child ${pid} to be gone`, () => !alive(pid), 5_000),
-            }) as unknown as Spawned,
-        ),
-      );
-    },
-  };
-  try {
-    await within(
-      "the server process to listen",
-      Promise.race([
-        listening.promise,
-        exited.then((e) => assert.fail(`the server process ended (${e}): ${stderr}`)),
-      ]),
-      20_000,
-    );
-  } catch (e) {
-    await server.end();
-    throw e;
-  }
-  return server;
-}
-type Server = Awaited<ReturnType<typeof startServer>>;
 
 async function startFront(socketPath: string, gatePath: string, uncontained: boolean) {
   const up = defer();

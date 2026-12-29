@@ -75,7 +75,6 @@ export const core = createCore({
   // hosts: ["app.example"], // hostnames the mount is served on
   // origins: ["https://app.example"], // cross-origin writes are refused except from these
   // operator: (p) => p.sub === "user-1", // who may deploy a verb at root scope
-  // mayCreate: (p, path) => p.roles.includes("editor"), // who may create an object
   // identity: { pairwiseKey: Buffer.from(process.env.PAIRWISE_KEY ?? "", "base64") }, // verbs may ask who called
 });
 ```
@@ -98,11 +97,12 @@ new, empty store. Call `await runner.close()` when the app shuts down.
   - `origins` lists the [other origins whose pages may call the mount](#allow-calls-from-another-origin).
   - `operator` decides who can install a verb at [root scope](../packages/core/README.md#root-scope-and-the-operator).
     It sees only the subject.
-  - `mayCreate` decides who can [create an object](../packages/core/README.md#who-may-create-an-object), and at which
-    paths. Without it any authenticated caller can.
   - `identity` lets verbs ask [who called](../packages/core/README.md#caller-identity).
     Its `pairwiseKey` must be at least 32 bytes or `createCore` throws. Set `PAIRWISE_KEY`
     to the base64 encoding of at least 32 random bytes. Give every instance the same value.
+- **Who may do what.** `createCore` takes one more function that the starter leaves out.
+  - `mayCreate` decides who can [create an object](../packages/core/README.md#who-may-create-an-object), and at which
+    paths. Without it any authenticated caller can.
 - **Storage.** Swap `memoryStore()` for [SQLite, Postgres or D1](../packages/store-sql/README.md)
   to keep objects, code and compiled artifacts. Existing app data stays separate unless you
   [connect it](existing-data.md) through host-written verbs or a store of your own.

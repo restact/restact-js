@@ -117,9 +117,11 @@ import {
   MAX_MEMORY,
   MAX_WALL_MS,
   MIN_HEAP,
+  producesOf,
   type Rec,
   replaced,
   sameJson,
+  typeList,
   UI_TYPE,
   WASM,
   withoutImports,
@@ -238,8 +240,6 @@ const ABSENT_FLAGS = ["event", "llm", "webhook"] as const;
 // compose call can run a child, and object where not even a read binds. A read-tier host implements object.
 const unimplemented = (host: HostGrants, k: (typeof GRANT_FLAGS | typeof ABSENT_FLAGS)[number]) =>
   k === "compose" ? host.compose !== "full" : k === "object" ? host.object === "none" : true;
-// What a script verb deployed without `produces` declares. A component declares nothing.
-const SCRIPT_PRODUCES = "application/json";
 // Recognized only while `verb-http-handler` is advertised (ADR 0011 section 3).
 const HTTP_PARAMS = new Set([
   "http",
@@ -259,14 +259,9 @@ const serverOnly = (produces: string | null) =>
   produces && SERVER_TYPES.includes(essence(produces))
     ? bad("produces", "parameter produces is a type only the server sends")
     : undefined;
-// The list an HTTP verb declares: `lead`, then each of `more` whose essence is not listed yet.
-function typeList(lead: string | null, more: readonly string[]): string[] {
-  const types = [lead || "application/octet-stream"];
-  for (const t of more) {
-    if (!types.some((x) => essence(x) === essence(t))) types.push(t);
-  }
-  return types;
-}
+// The list an HTTP verb stores: the declared `produces`, then the `http_produces` types. A default is not stored.
+const storedTypes = (produces: string | null, more: readonly string[]) =>
+  typeList(produces ? [produces] : [], more);
 // restactd's MAX_DECLARED_CALLS (ADR 0010 section 1).
 const MAX_CALLS = 256;
 const MAX_WASM_MEM_MB = MAX_MEMORY / (1024 * 1024);
@@ -322,6 +317,7 @@ const entryOf = (h: Head, ctx: VerbsCtx) => {
     "requiresFeatures",
     "runsAsBy",
     "role",
+    "produces",
   ];
   // A held record's opt-in is hidden where the token is off, as httpVerb and verify are.
   if (!ctx.features.includes(RUNS_AS_TOKEN)) taken.push("runsAs");
@@ -361,10 +357,14 @@ const entryOf = (h: Head, ctx: VerbsCtx) => {
     typeof h.declarations.produces === "string" &&
     essence(h.declarations.produces) === UI_TYPE &&
     !RESERVED.test(h.name);
+  const produces = producesOf(h.declarations, Array.isArray(_imports));
   return {
     route: routeKey(h),
     verb: {
       name: h.name,
+      // Named ahead of `rest`, which repeats it, so `produces` follows it whether declared or a default.
+      ...("kind" in rest ? { kind: rest.kind } : {}),
+      ...(produces === undefined ? {} : { produces }),
       ...rest,
       ...(view ? { role: "view" } : {}),
       ...req,
@@ -1052,7 +1052,7 @@ function httpDeclaration(ctx: VerbsCtx, q: URLSearchParams, produces: string | n
   return {
     requestHeaders: [...names].sort(),
     requestQuery: [...new Set(query), ...(entries.includes(ANY_QUERY) ? [ANY_QUERY] : [])],
-    produces: typeList(produces, extra),
+    produces: storedTypes(produces, extra),
     redirects,
     // As sent, so a later redeploy that keeps the declaration can rebuild `produces`.
     ...(q.has("http_produces") ? { httpProduces: extra } : {}),
@@ -1228,7 +1228,7 @@ async function gateOf(
       );
       base = {
         ...rest,
-        produces: typeList(a.produces, more),
+        produces: storedTypes(a.produces, more),
         ...(more.length ? { httpProduces: more } : {}),
       };
     }
@@ -1580,11 +1580,10 @@ async function modules(
   if (exec !== null && exec !== "public" && exec !== "owner") {
     return bad("exec", "parameter exec must be public or owner");
   }
-  const written = q.get("produces");
-  if (written !== null && !(MEDIA_TYPE.test(written) && legalHeader(written))) {
+  const produces = q.get("produces");
+  if (produces !== null && !(MEDIA_TYPE.test(produces) && legalHeader(produces))) {
     return bad("produces", "parameter produces must be a media type");
   }
-  const produces = written ?? (wasm ? null : SCRIPT_PRODUCES);
   if (produces) decl.produces = produces;
   // Before any store read: the value, then who may lend (ADR 0038 section 2). An act-carrying credential holds less than
   // its subject's authority, and the opt-in would lend all of it.

@@ -1213,12 +1213,13 @@ Use each parameter at most once. An unknown or repeated parameter gets `400`. Ch
 | `http`, `request_headers`, `request_query`, `http_produces`, `redirects` | Require [HTTP verbs](#http-verbs).                                                 |
 | `verify`, `verify_secret`                                                | Require [webhook verification](#webhook-verification).                             |
 
-A script verb deployed without `produces` declares `application/json`. It is stored as a declaration, so the deploy
-answer, discovery, `meta`, the MCP verb listing, the response's `Content-Type` and `core.invoke`'s `contentType` show
-it. A redeploy without `produces` declares `application/json` again. A returned string is sent as it is, not
+A verb without `produces` answers the default of its current code: `application/json` for a script and
+`application/octet-stream` for a [component](#webassembly-components). The deploy answer, discovery, `meta` and the MCP
+verb listing show the script default and leave `produces` out for a component. The default is never stored, so it follows
+the code: after a `PUT …:verb/code` that replaces a script with a component, a verb that declares no `produces` answers
+`application/octet-stream`. A redeploy without `produces` drops an earlier declared type. A returned string is sent as it is, not
 JSON-encoded, so a verb that returns text sets `produces=text/plain`, and a verb that returns bytes sets its own type.
-A [component](#webassembly-components) deployed without `produces` stores none and answers `application/octet-stream`,
-as do a [native verb](#native-verbs) that declares none and a stored record without one.
+A [native verb](#native-verbs) that declares none answers `application/octet-stream`.
 
 #### Routes and encoding
 
@@ -2057,8 +2058,8 @@ Deploy parameters of an HTTP verb (stored as `declarations.httpVerb`, shown in d
 | `http_produces`   | comma-separated extra media types the verb may set, at most 16                         |
 | `redirects`       | `none` (default), `same-origin` or `listed-origins` (the host's `redirectOrigins`)     |
 
-`httpVerb.produces` lists the types the verb may set. A deploy that sends `http=true` stores the verb's `produces`
-followed by the `http_produces` types not already listed. When such a deploy sends no `produces`, a script's list
+`httpVerb.produces` lists the types the verb may set: the verb's `produces`, then the `http_produces` types not already
+listed. When the verb declares no `produces`, a script's list
 starts with `application/json`, so the verb may set `application/octet-stream` only when `http_produces` lists it, and
 a component's list starts with `application/octet-stream`.
 
@@ -3330,7 +3331,7 @@ choose refuses the name `{id}`.
 
 The verb's stored `execute` policy decides, then `requires` (`501` for an unadvertised token), then the 12 MiB input cap
 (`413`). The runner's deadline is the verb's `wall_ms`, 2000 ms when it declares none. A success is `200` with the
-output and the verb's `produces` as `Content-Type` (`application/octet-stream` for a record that declares none; see
+output and the verb's `produces` as `Content-Type` (the default of its code when it declares none; see
 [deploy parameters](#deploy-parameters)), plus
 `X-Content-Type-Options: nosniff` and a `Content-Security-Policy` that allows no script; a script-capable type other
 than `text/html` is also sent with `Content-Disposition: attachment`. Every answer to a function's `GET` or `HEAD`

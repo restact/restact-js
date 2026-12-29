@@ -837,7 +837,7 @@ describe("a replacement that keeps the gate rebuilds the produces list", () => {
       for (const [i, [produces, want]] of steps.entries()) {
         const res = await redeploy(r, produces === null ? {} : { produces });
         assert.equal(res.status, 200, await res.clone().text());
-        const hv = await storedHttp(r);
+        const hv = (await metaOf(r)).httpVerb as Record<string, unknown>;
         assert.deepEqual(hv.produces, want, `redeploy ${i + 1}`);
       }
       // After the lists, so a lost type is what a failure reports.
@@ -976,7 +976,7 @@ describe("a replacement that keeps the gate rebuilds the produces list", () => {
     assert.equal(made.status, 201, await made.clone().text());
     const res = await deployWasm(r, ROUTE, { query: "exec=public" });
     assert.equal(res.status, 200, await res.clone().text());
-    const hv = (await verbRecord(r))?.declarations.httpVerb as { produces?: unknown } | undefined;
+    const hv = (await metaOf(r)).httpVerb as { produces?: unknown } | undefined;
     assert.deepEqual(hv?.produces, ["application/octet-stream"]);
   });
 

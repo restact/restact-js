@@ -992,14 +992,14 @@ test("X3b.13 a call in flight at close() completes ok", async () => {
   assert.ok(res.ok && res.value.ok === true, "the in-flight call finished ok");
 });
 
-// ---- X3b.14 and X3b.15 nothing is exported yet, and the entry loads nothing from node: or the in-process engine ----
+// ---- X3b.14 and X3b.15 only the two new keys reach the external parts, and the entry loads nothing from node: or the in-process engine ----
 
-test("X3b.14 no export and no entry reaches the external front", () => {
+test("X3b.14 both keys are exported, and no other entry reaches the external front or the server", () => {
   const pkg = JSON.parse(readFileSync(PKG + "/package.json", "utf8")) as {
     exports: Record<string, unknown>;
   };
-  assert.equal(Object.hasOwn(pkg.exports, "./workerd/external"), false);
-  assert.equal(Object.hasOwn(pkg.exports, "./process/server"), false);
+  assert.equal(Object.hasOwn(pkg.exports, "./workerd/external"), true);
+  assert.equal(Object.hasOwn(pkg.exports, "./process/server"), true);
   for (const entry of ["src/index.ts", "src/workerd/index.ts", "src/node/index.ts"]) {
     const reached = importClosure(entry).files.filter(
       (f) => f.startsWith("src/external/") || f.startsWith("src/node/external/"),

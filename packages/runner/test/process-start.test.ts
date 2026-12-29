@@ -532,11 +532,13 @@ test("6a.C16 the ./process entry alone reaches src/node/process", () => {
     ".",
     "./node",
     "./process",
+    "./process/server",
     "./contract",
     "./workerd",
     "./workerd/executor",
     "./workerd/js-child",
     "./workerd/wr-child",
     "./workerd/cc-child",
+    "./workerd/external",
   ]);
 });

@@ -1292,17 +1292,18 @@ test("7h.12 pool.ts is published by the ./process entry and by no other", () => 
     ".",
     "./node",
     "./process",
+    "./process/server",
     "./contract",
     "./workerd",
     "./workerd/executor",
     "./workerd/js-child",
     "./workerd/wr-child",
     "./workerd/cc-child",
-    ...Object.keys(pkg.exports).slice(9),
+    "./workerd/external",
   ]);
   assert.deepEqual(
     Object.keys(pkg.exports).filter((k) => /process|pool/.test(k)),
-    ["./process"],
+    ["./process", "./process/server"],
   );
 });
 

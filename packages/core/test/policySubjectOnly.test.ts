@@ -1,8 +1,10 @@
 // ADR 0032 section 5: the owner's read at step 5 is decided for a principal holding the owner's subject alone.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { admitsSubjectOnly, parseStored } from "../src/policy.ts";
+import { admits, type Matcher, parseStored, subjectOnly } from "../src/policy.ts";
 
+const admitsSubjectOnly = (rules: Matcher[], subject: string | null, owner: string | null) =>
+  admits(rules, subjectOnly(subject), owner);
 const read = (policy: Record<string, unknown>) => {
   const rules = parseStored(policy);
   assert.ok(rules, "the policy parses");
@@ -14,7 +16,7 @@ const reads = (
   owner: string | null = "alice",
 ) => admitsSubjectOnly(read(policy), subject, owner);
 
-describe("admitsSubjectOnly", () => {
+describe("a read admitted for a principal with the subject alone", () => {
   const cases: [string, Record<string, unknown>, string | null, boolean][] = [
     ["owner admits the owner's subject", { read: ["owner"] }, "alice", true],
     ["owner refuses another subject", { read: ["owner"] }, "bob", false],

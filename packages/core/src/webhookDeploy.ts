@@ -3,18 +3,11 @@
 
 import type { Deadline } from "./deadline.ts";
 import { checkCaps } from "./idempotency.ts";
-import { decide, FAIL, guard, unavailable } from "./objects.ts";
+import { unavailable } from "./objects.ts";
+import { subjectOnly } from "./policy.ts";
 import { problem } from "./problem.ts";
-import type { Secrets } from "./secrets.ts";
-import type {
-  CoreOptions,
-  Json,
-  LedgerCaps,
-  ObjectStore,
-  Principal,
-  RequestLedger,
-  WebhookAudit,
-} from "./types.ts";
+import { type Lookup, nameOf } from "./secretLookup.ts";
+import type { CoreOptions, LedgerCaps, Principal, RequestLedger, WebhookAudit } from "./types.ts";
 import { KEY_FLOOR, keyBytes, SCHEMES, type Scheme } from "./webhook.ts";
 import type { DeliveryVerifier } from "./webhookDelivery.ts";
 
@@ -28,8 +21,12 @@ export type WebhooksConfig = {
   sweep: { last: number };
   audit?: (r: WebhookAudit) => void;
 };
-// What createCore adds: the claim's lease and the verifier of steps 1 to 6.
-export type WebhooksCtx = WebhooksConfig & { leaseMs: number; verifier: DeliveryVerifier };
+// What createCore adds: the claim's lease, where keys come from and the verifier of steps 1 to 6.
+export type WebhooksCtx = WebhooksConfig & {
+  leaseMs: number;
+  lookup: Lookup;
+  verifier: DeliveryVerifier;
+};
 export type StoredVerify = { scheme: Scheme; secret: string; acceptedBy: string };
 
 const DEFAULT_DELIVERIES_PER_DAY = 65536;
@@ -83,13 +80,7 @@ export function checkWebhooks(
   };
 }
 
-export const ANONYMOUS: Principal = {
-  sub: null,
-  roles: [],
-  groups: [],
-  scopes: [],
-  claims: new Map(),
-};
+export const ANONYMOUS: Principal = subjectOnly(null);
 
 // The stored `httpVerb.verify`, read defensively: a record from another host may hold anything. "malformed" is a
 // `verify` member that is not {scheme, secret, acceptedBy}; "unreadable" is a read that throws.
@@ -127,44 +118,35 @@ export const SHARED_SECRET_WARNING =
 
 const refuse = (code: string) => problem(403, code);
 
-type Reader = {
-  store: ObjectStore;
-  secrets?: Secrets;
-  dl: Deadline;
-};
-
-// Item 4 of section 4, first refusal that applies. The route is written as discovery writes it and the deployer's
-// subject is compared byte for byte. Returns the number of distinct routes the reference lists.
+// Item 4 of section 4, first refusal that applies. The route is written as discovery writes it and the deployer, who
+// owns the verb, is the principal. Returns the number of distinct routes the reference lists.
 export async function checkReference(
-  ctx: Reader,
+  ctx: { lookup: Lookup; dl: Deadline },
   p: Principal,
   route: string,
   secret: string,
   scheme: Scheme,
 ): Promise<Response | { listed: number }> {
-  const secrets = ctx.secrets as Secrets;
-  // Canonical as restactd judges it: every segment non-empty, so a "{id}" segment cannot match an empty one.
-  const canonical =
-    secret.startsWith("/") &&
-    secret
-      .slice(1)
-      .split("/")
-      .every((s) => s !== "");
-  if (!canonical || !secrets.isMount(secret)) return refuse("secret-not-mount");
-  const got = await guard(() => ctx.dl.gate((o) => ctx.store.getObject(secret, o)));
-  if (got === FAIL) return unavailable(ctx.dl);
-  // An absent reference and an unreadable one answer alike; a stored policy that does not parse is 503 (ADR 0032).
-  if (!got) return refuse("secret-denied");
-  const d = decide(got, p);
-  if (!d) return unavailable(ctx.dl);
-  if (!d.canRead) return refuse("secret-denied");
-  const listed = verifiersOf(got.members.verifiers, route, p.sub);
-  if (listed === undefined) return refuse("secret-not-bound");
-  const version = got.members.version;
-  if (typeof version !== "string") return refuse("secret-too-short");
+  if (p.sub === null) return refuse("secret-denied");
+  const use = { kind: "webhook", route, owner: p.sub } as const;
+  const found = await ctx.lookup.find({ name: nameOf(secret), principal: p, use }, ctx.dl);
+  if ("refused" in found) {
+    switch (found.refused) {
+      case "not-mount":
+        return refuse("secret-not-mount");
+      case "denied":
+        return refuse("secret-denied");
+      case "not-bound":
+        return refuse("secret-not-bound");
+      case "no-version":
+        return refuse("secret-too-short");
+      case "failed":
+        return unavailable(ctx.dl);
+    }
+  }
   let value: unknown;
   try {
-    value = await ctx.dl.gate((o) => secrets.backend.resolve({ path: secret, version }, o));
+    value = await found.value(ctx.dl);
   } catch {
     // The backend's text is dropped: it may quote the key.
     return unavailable(ctx.dl);
@@ -174,34 +156,5 @@ export async function checkReference(
   const bytes = typeof value === "string" ? keyBytes(scheme, value) : undefined;
   const short = bytes === undefined || bytes.length < KEY_FLOOR;
   bytes?.fill(0);
-  return short ? refuse("secret-too-short") : { listed };
-}
-
-// The routes a `verifiers` member lists for this owner, or undefined when it does not list this route. A member that
-// does not parse lists nothing.
-export function verifiersOf(
-  member: Json | undefined,
-  route: string,
-  owner: string | null,
-): number | undefined {
-  if (typeof member !== "string") return undefined;
-  let list: unknown;
-  try {
-    list = JSON.parse(member);
-  } catch {
-    return undefined;
-  }
-  if (!Array.isArray(list)) return undefined;
-  const mine = list.filter((e): e is { route: string; owner: string } => {
-    const o = e as Record<string, unknown> | null;
-    return (
-      typeof o === "object" &&
-      o !== null &&
-      typeof o.route === "string" &&
-      typeof o.owner === "string"
-    );
-  });
-  return mine.some((e) => e.route === route && e.owner === owner)
-    ? new Set(mine.map((e) => e.route)).size
-    : undefined;
+  return short ? refuse("secret-too-short") : { listed: found.listed };
 }

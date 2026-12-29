@@ -429,6 +429,15 @@ describe("owner-only birth (section 5)", () => {
     assert.equal(r.writes.length, 1);
   });
 
+  it("a stored empty write list refuses the owner's seal before the backend", async () => {
+    const r = mounted();
+    await seed(r.inner, REF, { policy: { read: ["owner"], write: [] } });
+    const before = await stored(r);
+    await assertProblem(await SEAL(r, "alice", { value: VALUE }), 403, "forbidden");
+    assert.deepEqual(r.b.ops, []);
+    assert.deepEqual(await stored(r), before);
+  });
+
   it("the same write by another caller is refused and nothing reaches the backend", async () => {
     const r = mounted();
     await seed(r.inner, REF, { members: { label: "planted" } });

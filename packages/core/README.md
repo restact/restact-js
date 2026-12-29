@@ -2392,7 +2392,7 @@ While `secrets` is set, the name `seal` belongs to the server at every path, mou
   previous one, since the write may have landed.
 - A write that creates the object, by `seal` or otherwise, is born with `{ "read": ["owner"], "write": ["owner"],
   "delete": ["owner"] }` in the same store write when it carries no `$policy`. A creating `$policy` that lets any
-  matcher other than `owner` read, write or delete is `400` `invalid-input`. A narrower one stands. A `seal` onto an
+  matcher other than `owner` read, write or delete is `400` `invalid-input`. One that admits the owner alone stands. A `seal` onto an
   object that has no policy of its own writes the owner-only policy with it. After birth the owner widens the policy
   with an ordinary `$policy` write; a `read` grant shows the metadata and never the value.
 - A caller who may not read an existing object gets the free path's answer: the birth refusal (`400`), then the size

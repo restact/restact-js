@@ -202,6 +202,16 @@ describe("a stored policy that no write may store now is still read", () => {
     }
   });
 
+  it("an empty write or delete list refuses the owner too", async () => {
+    const r = rig();
+    await seed(r.inner, PATH, { policy: { read: ["owner"], write: [], delete: [] } });
+    const before = await r.inner.getObject(PATH);
+    const put = await r.call("PUT", PATH, { as: "alice", body: { n: 2 } });
+    await assertProblem(put, 403, "forbidden");
+    await assertProblem(await r.call("DELETE", PATH, { as: "alice" }), 403, "forbidden");
+    assert.deepEqual(await r.inner.getObject(PATH), before);
+  });
+
   it("a verb's empty execute list admits nobody, and a patch of another list is accepted", async () => {
     const r = objectRig();
     await putRaw(r, "a/b:v", { policy: { execute: [] } });

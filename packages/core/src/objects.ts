@@ -73,7 +73,7 @@ export const PRIVATE = (ctx: Pick<ObjectsCtx, "vary">) => ({
 export const unavailable = (dl?: Deadline) =>
   dl?.expired() ? requestTimeout() : problem(503, "unavailable");
 
-// Stored size of a policy: it is kept re-serialized, so a number like 9e15 grows past its request bytes.
+// Stored size of a policy. It is kept re-serialized, and a verb's is merged from several requests.
 export const policyBytes = (policy: ObjectPolicy): number =>
   new TextEncoder().encode(JSON.stringify(policy)).length;
 

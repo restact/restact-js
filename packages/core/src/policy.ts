@@ -1,3 +1,4 @@
+import { cut } from "./json.ts";
 import type { ObjectPolicy, Principal } from "./types.ts";
 
 // Simple profile only (§simple-profile): one allow list per action, no deny rules.
@@ -90,7 +91,7 @@ export function parseStored(policy: ObjectPolicy | undefined): Rules | undefined
 }
 
 // A refusal names a client's member cut short, and never a matcher, which can hold a claim or a subject.
-const unknownMember = (k: string) => `unknown member ${JSON.stringify(k.slice(0, 64))}`;
+const unknownMember = (k: string) => `unknown member ${JSON.stringify(cut(k, 64))}`;
 
 function listFault(name: string, v: unknown): string | undefined {
   if (list(v, false)) return undefined;

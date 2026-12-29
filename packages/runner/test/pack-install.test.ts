@@ -577,3 +577,48 @@ console.log(JSON.stringify(out));
     b: { ok: true, text: "hello y" },
   });
 });
+
+// A consumer without @types/node: a declaration that reaches a node: module fails its type check.
+test(
+  "9a.14 the ./process declarations type-check without @types/node, as ./node does",
+  slow,
+  () => {
+    const tsc = join(PKG, "../../node_modules/typescript/bin/tsc");
+    const check = (file: string, source: string): string => {
+      writeFileSync(join(proj, file), source);
+      const config = join(proj, `${file}.json`);
+      writeFileSync(
+        config,
+        JSON.stringify({
+          // skipLibCheck stays off: it would hide the errors inside the package's declarations.
+          compilerOptions: {
+            strict: true,
+            module: "nodenext",
+            target: "es2023",
+            noEmit: true,
+            types: [],
+          },
+          files: [file],
+        }),
+      );
+      try {
+        execFileSync(process.execPath, [tsc, "-p", config], {
+          cwd: proj,
+          stdio: "pipe",
+          timeout: 60_000,
+        });
+        return "";
+      } catch (e) {
+        return String((e as { stdout?: Buffer }).stdout || e);
+      }
+    };
+    assert.ok(!existsSync(join(proj, "node_modules/@types/node")), "the project has @types/node");
+    // The expected error shows that the types are real ones, not any.
+    const use = (name: string, entry: string) => `import { ${name} } from "${NAME}/${entry}";
+// @ts-expect-error options are an object
+export const pool = () => ${name}(5);
+`;
+    assert.equal(check("node-consumer.ts", use("createPool", "node")), "", "control: ./node");
+    assert.equal(check("process-consumer.ts", use("createProcessPool", "process")), "");
+  },
+);

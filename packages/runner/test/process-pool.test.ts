@@ -1267,13 +1267,12 @@ test("7h.11 close(): a queued call is unavailable, a running call reaches its de
   }
 });
 
-// ---- 7h.12: nothing is exported -------------------------------------------------------------------------------------
+// ---- 7h.12: one entry publishes the pool -------------------------------------------------------------------------------------
 
-test("7h.12 pool.ts exists, no entry names it, and the exports keys are slice 9's to change", () => {
-  assert.ok(
-    existsSync(join(PKG, "src/node/process/pool.ts")),
-    "src/node/process/pool.ts must exist",
-  );
+test("7h.12 pool.ts is published by the ./process entry and by no other", () => {
+  for (const f of ["pool.ts", "index.ts"]) {
+    assert.ok(existsSync(join(PKG, "src/node/process", f)), `src/node/process/${f} must exist`);
+  }
   for (const e of [
     "src/index.ts",
     "src/node/index.ts",
@@ -1292,17 +1291,18 @@ test("7h.12 pool.ts exists, no entry names it, and the exports keys are slice 9'
   assert.deepEqual(Object.keys(pkg.exports), [
     ".",
     "./node",
+    "./process",
     "./contract",
     "./workerd",
     "./workerd/executor",
     "./workerd/js-child",
     "./workerd/wr-child",
     "./workerd/cc-child",
-    ...Object.keys(pkg.exports).slice(8),
+    ...Object.keys(pkg.exports).slice(9),
   ]);
-  assert.equal(
-    Object.keys(pkg.exports).some((k) => /process|pool/.test(k)),
-    false,
+  assert.deepEqual(
+    Object.keys(pkg.exports).filter((k) => /process|pool/.test(k)),
+    ["./process"],
   );
 });
 

@@ -82,11 +82,11 @@ for (const kind of CHILDREN) {
 }
 
 // A pattern key would export any future file of its shape without a review, and check-pack.mts cannot read one.
-test("the export keys are exactly the three existing and the five workerd ones, with no pattern and no source target", () => {
+test("the export keys are exactly the four Node and portable ones and the five workerd ones, with no pattern and no source target", () => {
   const { exports } = manifest();
   assert.deepEqual(
     Object.keys(exports).sort(),
-    [".", "./node", "./contract", ...WORKERD_KEYS].sort(),
+    [".", "./node", "./process", "./contract", ...WORKERD_KEYS].sort(),
   );
   for (const [key, conds] of Object.entries(exports)) {
     assert.ok(!key.includes("*"), `${key} is a pattern key`);

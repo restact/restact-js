@@ -84,6 +84,8 @@ The pool's containment report lists what the preset does not contain:
 - An escaped verb can read the system directories, Node and the package, read-only.
 - A workspace checkout's .env in the package is readable inside the sandbox.
 
+Limit the memory of the whole app, so that an escaped verb cannot use up the machine's. In a container, set the container's memory limit. As a systemd service, set `MemoryMax=` and `OOMPolicy=continue`: with the second, by reading `systemd.service(5)`, a child that the kernel kills for memory does not stop the service. The children count against this limit, so take the figure from [Sizing](#sizing) and add what the app itself needs. The kernel may still end the app when the limit is reached.
+
 ## The uid preset
 
 The host starts each slot through util-linux's `setpriv` as a uid of its own, on the host's own Node, package, network and files. It needs:

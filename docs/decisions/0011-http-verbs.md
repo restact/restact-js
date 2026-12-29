@@ -443,6 +443,9 @@ H§http-discovery, H§http-codes, §errors.
 
 ### 12. Webhook verification
 
+Amended 2026-12-27, for #982 and #983: the `secrets` option in either form is enough, `secrets-management` is not needed, and
+there is no mount. See the amendment line at the top and [ADR 0032](0032-webhook-verification.md).
+
 H§http-webhooks and its subsections, C§secrets-mount, C§egress-codes.
 
 `webhook-verification` is a separate program after #4's secrets mount (N7). `verb-http-handler` does not wait for it.

@@ -709,8 +709,11 @@ async function readPut(
     if (k === "$policy") {
       removePolicy = v === null;
       if (!removePolicy) {
-        policy = parseWritten(v);
-        if (!policy) return bad;
+        const written = parseWritten(v);
+        if (typeof written === "string") {
+          return problem(400, "invalid-input", {}, { detail: written });
+        }
+        policy = written;
       }
     } else if (k === "$owner") {
       if (v === null) return bad;

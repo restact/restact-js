@@ -2045,7 +2045,9 @@ async function verbPath(
     const { owner: o, ...rest } = obj;
     if (Object.hasOwn(obj, "owner") && typeof o !== "string") return problem(400, "invalid-input");
     const written = parseVerbWritten(rest);
-    if (!written) return problem(400, "invalid-input");
+    if (typeof written === "string") {
+      return problem(400, "invalid-input", {}, { detail: written });
+    }
     owner = o as string | undefined;
     patch = written;
   }

@@ -882,17 +882,25 @@ reasoning.
 ### The policy profile
 
 Policy is the simple profile: `read`, `write` and `delete`, each a matcher or a list of them (any one admits), set
-through `$policy` on a `PUT`. The defaults are `read: public`, `write: owner`, `delete: owner`; only an absent member
-takes its default. Matchers are `public`, `owner`, `sub:<id>`, `role:<r>`, `group:<g>`, `scope:<s>` and
-`claim:<k>=<v>` (the claim's RFC 8785 text for a number or boolean). `inherit` is stored as written and ignored when
-deciding. There are no deny rules and the core does not advertise `policy-deny-rules`: a `$policy` with a
-`deny` member, an unknown matcher (`prop:` and `readers:` included) or any other member is `400` and nothing is stored.
+through `$policy` on a `PUT`. A `$policy` must name `read`; an omitted `write` or `delete` is the owner's. An object
+that stores no policy at all is public to read, and only its owner writes or deletes it. Matchers are `public`, `owner`,
+`sub:<id>`, `role:<r>`, `group:<g>`, `scope:<s>` and `claim:<k>=<v>` (the claim's RFC 8785 text for a number or
+boolean). A list is never empty: `["owner"]` admits nobody else. There are no deny rules and the core does not
+advertise `policy-deny-rules`, and it applies no inheritance, so `inherit` takes only `false`.
+
+A `$policy` that omits `read`, or holds an empty list, an unknown matcher (`prop:` and `readers:` included), an
+`inherit` other than `false`, a `deny` member or any other member is `400` `invalid-input`, and nothing of the request
+is stored. The `detail` names the list or member at fault and never repeats a matcher. `PUT …:verb/policy` refuses an
+empty list, an unknown matcher and an unknown member (`inherit` included) the same way. Its body is a patch, so it may
+omit any action. An empty list in a native verb's `policy` or in a data property's `acl` makes `createCore` throw a
+`TypeError`.
 
 The matcher `claim:act=<v>` is accepted in a written policy and in a stored one, and it matches no caller, because the
 `act` claim is never on a principal. The other matchers in the same list keep working. The same holds for a verb
 policy and for data-property access lists.
 A stored policy the core cannot parse, with a member outside the profile, a stored `deny`, or a present `null`
-or non-profile value, is `503`.
+or non-profile value, is `503`. In a stored policy an empty list admits nobody, an omitted `read` is the owner's alone and
+`inherit` is ignored.
 
 ### Setting a policy
 
@@ -900,7 +908,7 @@ Only the owner may set `$policy`; the creator at a free path is the owner. A `PU
 `"$policy": null` is the owner's `manage` action: it needs no `read` or `write` grant, keeps the stored members, and
 answers `204` with no body and no `ETag`; `If-Match` and `If-None-Match` still apply. A non-owner who may read the
 object gets `403`, one who may not gets the answer a free path gives, and nothing is written. A `$policy` replaces the
-stored policy as a whole, so `{}` resets the object to the defaults. Ownership is fixed: `$owner` may only restate the
+stored policy as a whole, and `"$policy": null` removes it. Ownership is fixed: `$owner` may only restate the
 owner (a `$owner` that is not a string is `403`, `null` is `400`, and any other name than the owner's is `403`), and an
 `owner` member in `$policy` is `400` like any other unknown member. The core does not serve a policy back: reading an
 object's policy is an optional feature it does not offer.
@@ -2192,7 +2200,7 @@ literal segments and `{id}`, no leading `/`) and a `name`, and may have `scope` 
 `shared`), `final`, `inherit`, `default`, `type` and `acl` with `read` and `write` lists of the object-policy
 matchers. `createCore` throws a `TypeError` naming the entry for a member outside that list, so a misspelt `acl`
 cannot leave a property public. It also throws for a `default` without `inherit`, `inherit` on a `shared`
-declaration, an `acl` that uses `readers:` or `prop:`, two entries with one `pattern` and `name`, and a `shared`
+declaration, an `acl` that uses `readers:` or `prop:` or holds an empty list, two entries with one `pattern` and `name`, and a `shared`
 entry that overlaps another entry of its name. `type` is advisory and not checked.
 
 For a name on a path, the nearest level that declares it governs: the path itself, then each ancestor in turn. Every

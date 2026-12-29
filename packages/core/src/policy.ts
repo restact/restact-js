@@ -6,7 +6,7 @@ export type Rules = { read: Matcher[]; write: Matcher[]; delete: Matcher[]; publ
 
 const PUBLIC: Matcher = () => true;
 const OWNER: Matcher = (p, o) => p.sub === o;
-const DEFAULTS = { read: ["public"], write: ["owner"], delete: ["owner"] } as const;
+const DEFAULTS = { read: ["owner"], write: ["owner"], delete: ["owner"] } as const;
 const ACTIONS = ["read", "write", "delete"] as const;
 
 const MEMBERS = new Set<string>(ACTIONS);
@@ -49,7 +49,8 @@ function matcher(tok: unknown, stored: boolean): Matcher | undefined {
 
 function list(v: unknown, stored: boolean): Matcher[] | undefined {
   const toks = typeof v === "string" ? [v] : Array.isArray(v) ? v : undefined;
-  if (!toks) return undefined;
+  // An empty list is never written; a stored one admits nobody.
+  if (!toks || (!stored && toks.length === 0)) return undefined;
   const out: Matcher[] = [];
   for (const t of toks) {
     const m = matcher(t, stored);
@@ -80,26 +81,40 @@ function build(src: Record<string, unknown>, stored: boolean): Rules | undefined
 // Any member outside the profile (a `deny` among them) cannot be enforced here, so it fails closed.
 // `inherit` is carried but not evaluated.
 export function parseStored(policy: ObjectPolicy | undefined): Rules | undefined {
-  if (policy === undefined) return build({}, true);
+  // Only an object with no policy at all is public to read.
+  if (policy === undefined) return build({ read: "public" }, true);
   if (!isPlain(policy) || Object.keys(policy).some((k) => k !== "inherit" && !MEMBERS.has(k))) {
     return undefined;
   }
   return build(policy, true);
 }
 
-// A `$policy` from a client: the profile's members and `inherit`, every matcher known. Ownership is set only
-// through `$owner`, so an `owner` member is refused like any other unknown member (as restactd does).
-export function parseWritten(p: unknown): ObjectPolicy | undefined {
-  if (!isPlain(p)) return undefined;
-  const policy: ObjectPolicy = {};
-  for (const [k, v] of Object.entries(p)) {
-    if ((ACTIONS as readonly string[]).includes(k)) {
-      if (!list(v, false)) return undefined;
-      policy[k] = v;
-    } else if (k === "inherit") policy[k] = v;
-    else return undefined;
+// A refusal names a client's member cut short, and never a matcher, which can hold a claim or a subject.
+const unknownMember = (k: string) => `unknown member ${JSON.stringify(k.slice(0, 64))}`;
+
+function listFault(name: string, v: unknown): string | undefined {
+  if (list(v, false)) return undefined;
+  if (Array.isArray(v) && v.length === 0) {
+    return `"${name}" is an empty list; ["owner"] admits nobody else`;
   }
-  return policy;
+  return `"${name}" must be a matcher this server supports, or a list of them`;
+}
+
+// A `$policy` from a client, or the detail of its refusal. Ownership is set only through `$owner`, so an `owner`
+// member is refused like any other unknown member (as restactd does).
+export function parseWritten(p: unknown): ObjectPolicy | string {
+  if (!isPlain(p)) return '"$policy" must be an object or null';
+  for (const [k, v] of Object.entries(p)) {
+    if (MEMBERS.has(k)) {
+      const fault = listFault(k, v);
+      if (fault) return fault;
+    } else if (k === "inherit") {
+      // Nothing here applies another form, and a stored one would look as if it did.
+      if (v !== false) return '"inherit" takes only false on this server';
+    } else return unknownMember(k);
+  }
+  if (!Object.hasOwn(p, "read")) return '"read" is missing; ["owner"] admits nobody else';
+  return p as ObjectPolicy;
 }
 
 // A declared property's ACL (ADR 0018 section 3): `readers:` and `prop:` are refused as in a written policy.
@@ -150,10 +165,13 @@ export function parseVerbStored(policy: ObjectPolicy | undefined): VerbRules | u
   return out as VerbRules;
 }
 
-export function parseVerbWritten(p: unknown): ObjectPolicy | undefined {
-  if (!isPlain(p)) return undefined;
+// A patch, so an absent action is left as it is. The policy, or the detail of its refusal.
+export function parseVerbWritten(p: unknown): ObjectPolicy | string {
+  if (!isPlain(p)) return "a verb's policy must be an object";
   for (const [k, v] of Object.entries(p)) {
-    if (!(VERB_ACTIONS as readonly string[]).includes(k) || !list(v, false)) return undefined;
+    if (!(VERB_ACTIONS as readonly string[]).includes(k)) return unknownMember(k);
+    const fault = listFault(k, v);
+    if (fault) return fault;
   }
   return p as ObjectPolicy;
 }

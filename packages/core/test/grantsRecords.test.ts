@@ -154,6 +154,7 @@ describe("a stored httpVerb is shown as the frame enforces it (ADR 0011 sections
     await putRaw(r, "a/b:h", {
       declarations: {
         kind: "action",
+        produces: "text/plain",
         httpVerb: {
           requestHeaders: ["X-Foo", 5, "accept", null],
           produces: ["text/plain", 7, null, "application/json"],
@@ -188,11 +189,12 @@ describe("a stored httpVerb is shown as the frame enforces it (ADR 0011 sections
           httpVerb: { requestHeaders: [], produces: [], redirects: g },
         },
       });
-      assert.deepEqual(await shown(r, `a/${g}:h`), { ...SHOWN, redirects: g });
+      const want = { ...SHOWN, produces: ["application/json"], redirects: g };
+      assert.deepEqual(await shown(r, `a/${g}:h`), want);
     }
   });
 
-  it("for a record this core wrote, it equals the stored member less httpProduces, byte for byte", async () => {
+  it("for a record this core wrote, it equals the stored member less httpProduces, after the default type", async () => {
     const r = objectRig({ http: true });
     const d = await deploy(r, "a/b:h", {
       as: "alice",
@@ -206,7 +208,8 @@ describe("a stored httpVerb is shown as the frame enforces it (ADR 0011 sections
       ["text/plain"],
       "the list as sent is stored (ADR 0011 section 3)",
     );
-    assert.equal(JSON.stringify(await shown(r, "a/b:h")), JSON.stringify(rest));
+    const want = { ...rest, produces: ["application/json", "text/plain"] };
+    assert.equal(JSON.stringify(await shown(r, "a/b:h")), JSON.stringify(want));
   });
 });
 

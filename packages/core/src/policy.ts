@@ -81,9 +81,12 @@ function build(src: Record<string, unknown>, stored: boolean): Rules | undefined
 // The whole stored policy is parsed up front, so a bad field fails even an action that does not read it.
 // Any member outside the profile (a `deny` among them) cannot be enforced here, so it fails closed.
 // `inherit` is carried but not evaluated.
-export function parseStored(policy: ObjectPolicy | undefined): Rules | undefined {
-  // Only an object with no policy at all is public to read.
-  if (policy === undefined) return build({ read: "public" }, true);
+export function parseStored(
+  policy: ObjectPolicy | undefined,
+  owner: string | null,
+): Rules | undefined {
+  // With no policy: the recorded owner's alone, and read by everyone only where none is recorded.
+  if (policy === undefined) return build(owner === null ? { read: "public" } : {}, true);
   if (!isPlain(policy) || Object.keys(policy).some((k) => k !== "inherit" && !MEMBERS.has(k))) {
     return undefined;
   }

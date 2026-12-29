@@ -883,9 +883,8 @@ reasoning.
 ### The policy profile
 
 Policy is the simple profile: `read`, `write` and `delete`, each a matcher or a list of them (any one admits), set
-through `$policy` on a `PUT`. A `$policy` must name `read`; an omitted `write` or `delete` is the owner's. An object
-that stores no policy at all is public to read, and only its owner writes or deletes it. Matchers are `public`, `owner`,
-`sub:<id>`, `role:<r>`, `group:<g>`, `scope:<s>` and `claim:<k>=<v>` (the claim's RFC 8785 text for a number or
+through `$policy` on a `PUT`. A `$policy` must name `read`; an omitted `write` or `delete` is the owner's. Matchers are
+`public`, `owner`, `sub:<id>`, `role:<r>`, `group:<g>`, `scope:<s>` and `claim:<k>=<v>` (the claim's RFC 8785 text for a number or
 boolean). A list is never empty: `["owner"]` admits nobody else. There are no deny rules and the core does not
 advertise `policy-deny-rules`, and it applies no inheritance, so `inherit` takes only `false`.
 
@@ -902,6 +901,20 @@ policy and for data-property access lists.
 A stored policy the core cannot parse, with a member outside the profile, a stored `deny`, or a present `null`
 or non-profile value, is `503`. In a stored policy an empty list admits nobody, an omitted `read` is the owner's alone and
 `inherit` is ignored.
+
+### An object without a policy
+
+An object that stores no `$policy` is its recorded owner's: only the owner reads, writes or deletes it, and its answers
+carry `Cache-Control: private`. To let everyone read it, the owner sends `{"$policy":{"read":["public"]}}`.
+`"$policy": null` returns an object to this default. Where no owner is recorded, which includes what an anonymous caller
+creates, everyone reads it. A core without a principal provider records no owner, so there everyone reads, writes and
+deletes.
+
+The default is the same for `GET`, `HEAD`, `PUT`, `DELETE`, the MCP `get_object` tool and every `obj` call in a verb:
+another caller gets the answers of a free path, so its `PUT` with `If-Match: *` is `412`. It also covers
+[property inheritance](#declared-data-properties): an ancestor without a policy hands its values only to its own owner. A secret
+reference without one is readable by its owner alone, so [webhook verification](#webhook-verification) accepts it only
+for a verb of that owner. A store of your own that returns an owner and no policy serves a private object.
 
 ### Setting a policy
 
@@ -1006,7 +1019,8 @@ The anchor of a pattern is its deepest concrete ancestor: the literal segments b
 | `{id}`, `{id}/x`  | none        |
 
 Under `strict`, a define, a replace or a `policy` write needs its anchor to exist, to be owned by the caller and to
-admit the caller's `write`. A pattern that begins with `{id}` is `409` `object-binding`, because it has no anchor. A
+admit the caller's `write`. An anchor the caller may not read, such as another owner's object with no `$policy`,
+answers like an absent one. A pattern that begins with `{id}` is `409` `object-binding`, because it has no anchor. A
 `PUT /a/b/c:verb/code` writes the definition on the exact pattern `a/b/c`, so it is anchored at `/a/b/c` whatever
 definition it shadows. Resolution and invocation never read the anchor.
 
@@ -2218,14 +2232,16 @@ chooses a verb. So with `notes/{id}` and `notes/1` both declaring `color`, the f
 object's policy alone.
 
 - An omitted `acl.read` is public and an omitted `acl.write` is `owner`, for every scope. A property `acl` narrows the
-  object's policy and never widens it: a caller needs both. `owner` matches the object's `$owner`, or the caller at a
+  object's policy and never widens it: a caller needs both. The object's rule is asked first, so on an object with no
+  `$policy` a public `acl.read` shows the property to nobody but [its owner](#an-object-without-a-policy). `owner` matches the object's `$owner`, or the caller at a
   path that holds no object. In a `shared` acl `owner` matches no one, so a `shared` property that anyone should write
   names its writers.
 - `GET` leaves out the members whose `read` refuses the caller and adds the inherited ones. `PUT` merges and `null`
   removes; a `PUT` that names a property whose `write` refuses the caller is `403`. A `shared` name is left out of
   `GET` and is `403` in a `PUT`.
 - An `inherit` property that an object does not hold, or holds where the caller may not read it, takes the value of
-  the nearest ancestor object that holds one the caller may read. With none, it takes `default` where that is
+  the nearest ancestor object that holds one the caller may read, so an ancestor with no `$policy` hands its values
+  only to its own owner. With none, it takes `default` where that is
   declared. An object that does not exist inherits nothing. A fault on any ancestor is `503`.
 - A `final` property that is set can be neither changed nor removed: `409` `property-final`. Removing one that is not
   set succeeds.

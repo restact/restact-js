@@ -334,7 +334,7 @@ export function createDeliveryVerifier(o: {
       return dl.expired() ? requestTimeout() : refuse("secret-unavailable", cannotVerify());
     // An absent reference answers as a read that is denied; a policy that does not parse leaves the key unresolved.
     if (!got) return refuse("secret-denied", cannotVerify());
-    const rules = parseStored(got.policy);
+    const rules = parseStored(got.policy, got.owner);
     if (!rules) return refuse("secret-unavailable", cannotVerify());
     if (!admitsSubjectOnly(rules.read, record.owner, got.owner)) {
       return refuse("secret-denied", cannotVerify());

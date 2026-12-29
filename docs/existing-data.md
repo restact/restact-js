@@ -142,10 +142,11 @@ objects members create.
 ```ts
 // A native verb runs without its anchor object. The host creates it anyway so no member can: the first to PUT a path
 // owns it and can deploy verbs there. On a restart the write answers false because the object exists, so the check
-// reads the owner back and stops startup if it is not the host's.
+// reads the owner back and stops startup if it is not the host's. An anchor holds nothing, so anyone may read it and
+// a member's write there is 403.
 export async function claimAnchors(objects: ObjectStore): Promise<void> {
   for (const path of ["/loans", "/members"]) {
-    await objects.putObject?.(path, { owner: CLUB, members: {} }, null);
+    await objects.putObject?.(path, { owner: CLUB, members: {}, policy: { read: "public" } }, null);
     if ((await objects.getObject(path))?.owner !== CLUB)
       throw new Error(`${path} is not owned by the host`);
   }
@@ -245,7 +246,9 @@ export function gamesStore(db: ClubDb): ObjectStore {
 }
 ```
 
-The store supplies the owner, the policy and a version. The version drives the ETag. For a caller of the example:
+The store supplies the owner, the policy and a version. The version drives the ETag. Without the `policy` member the
+row would be [its owner's alone](../packages/core/README.md#an-object-without-a-policy): a store that returns an owner
+has to return a policy for anyone else to read the object. For a caller of the example:
 
 - `GET /act/games/1` answers `200` with the row and an `ETag`.
 - The same request with `If-None-Match` set to that ETag answers `304`.

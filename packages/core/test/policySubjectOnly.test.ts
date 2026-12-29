@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import { admitsSubjectOnly, parseStored } from "../src/policy.ts";
 
 const read = (policy: Record<string, unknown>) => {
-  const rules = parseStored(policy);
+  const rules = parseStored(policy, null);
   assert.ok(rules, "the policy parses");
   return rules.read;
 };

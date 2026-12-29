@@ -24,7 +24,8 @@ This page is the reference for the pre-release API.
 Start a client with `GET <base>/.well-known/restact`. The response has two parts.
 
 - `service` describes this server. Check `service.features` before relying on an optional feature.
-- `verbs` lists verbs the caller owns or may read or execute. A listing alone doesn’t grant
+- `verbs` lists verbs the caller owns or may read or execute, less those that
+  [`trustedAuthor`](#whose-verbs-may-run-for-others) refuses to the caller. A listing alone doesn’t grant
   permission to run one. The [agent walkthrough](../../docs/agents.md) uses this same list over MCP.
 
 The server marks discovery responses `Cache-Control: private`, even for anonymous callers.
@@ -1047,6 +1048,45 @@ const core = createCore({
 - The core's own shared records are not asked about, and neither is a record that the host writes to its store.
 
 See [ADR 0050](../../docs/decisions/0050-may-create.md).
+
+### Whose verbs may run for others
+
+By default a verb runs with the authority of whoever calls it, so a signed-in person who calls somebody else's verb lets
+that code read and write what they may. `trustedAuthor` limits that to authors the host trusts:
+
+```ts
+const core = createCore({
+  basePath: "/restact",
+  runner,
+  ...memoryStore(),
+  principal, // trustedAuthor needs a configured provider
+  trustedAuthor: (sub) => sub !== null && staff.has(sub),
+});
+```
+
+With it, a verb runs only when one of these is true:
+
+- It is a native verb, or it [runs as its owner](#runs-as-owner).
+- It would run as nobody: the caller is anonymous, or the call is a webhook delivery to a verb that runs as its caller.
+- It is granted neither `object` nor `compose`, so it can do nothing with the caller's authority.
+- The person it would run as owns it and saved its current code.
+- Its owner saved its current code with a full, not delegated, credential, and `trustedAuthor` answers `true` for the owner.
+- It has no owner and no recorded writer, and `trustedAuthor` answers `true` for `null`.
+
+Any other call is `403` `forbidden`, and nothing of the verb runs. A composed call gets `forbidden`, which the calling
+verb can catch.
+
+- The core asks about each verb in a call, after its `execute` check: a direct call, a composed call, an accessor, a call
+  through `/mcp` and `core.invoke`. A refused accessor does not fall back to the stored data.
+- Discovery, the MCP list and `shape` leave out a verb that the caller would be refused. Its owner still sees it.
+- When somebody else saves the code, the verb is refused to every signed-in caller, its owner included, until the owner
+  saves it again.
+- It is a synchronous function. Only `true` trusts. Any other value, a promise or a throw does not. A non-function, or the
+  option without a configured provider, throws a `TypeError` at construction.
+- It holds for the whole path tree and says nothing about who may deploy.
+- It does not cover what a caller types into a verb, or what a trusted author's code does.
+
+See [ADR 0052](../../docs/decisions/0052-trusted-author.md).
 
 ### The anchor
 

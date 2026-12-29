@@ -67,3 +67,4 @@ Numbers stay fixed. When a decision changes, a new record supersedes the old one
 - [0049. Site checks](0049-site-checks.md) (accepted)
 - [0050. A host can limit who creates objects](0050-may-create.md) (accepted)
 - [0051. A host can refuse a subject](0051-refuse-subject.md) (accepted)
+- [0052. A host decides whose code runs with a caller's authority](0052-trusted-author.md) (accepted)

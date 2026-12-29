@@ -72,8 +72,10 @@ import {
   RUNS_AS_HELD,
   RUNS_AS_TOKEN,
   retryAfterSeconds,
+  UNTRUSTED_AUTHOR,
   withClause,
 } from "./texts.ts";
+import { mayBorrow } from "./trustedAuthor.ts";
 import type {
   InvokeResult,
   Principal,
@@ -791,6 +793,14 @@ async function frameBody(
     if (codeFullAuthority !== true) {
       return problem(403, "delegation-bound", {}, { detail: LENT_CHILD_DELEGATED });
     }
+  }
+  // After every check on lent authority, so a chain those refuse answers as it does without the option (ADR 0052).
+  try {
+    if (!mayBorrow(ctx, rec, p, nat !== undefined)) {
+      return problem(403, "forbidden", PRIVATE(ctx), { detail: UNTRUSTED_AUTHOR });
+    }
+  } catch {
+    return unavailable(ctx.dl);
   }
   // Before admission, the identity computation and the body read, and reading nothing at a write target: under a
   // scope a verb that runs as another principal may not write for the caller who bound itself to it (ADR 0038

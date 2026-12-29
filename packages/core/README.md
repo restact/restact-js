@@ -625,8 +625,8 @@ The provider is asked once per request and its answer never falls back to the an
 - A malformed principal, a `refuse` with an unknown reason, or a `refuse` whose challenge is empty, not a string or
   not a legal header value, is `500` (`internal`). A `sub` that holds U+0000 or a lone surrogate is malformed.
 
-`createCore` throws when the provider's `challenge` is not a non-empty, legal header value, or when `principal` is a
-Promise (`await bearerProvider(...)` first). The principal is copied and frozen after validation. The core drops the
+`createCore` throws when the provider's `challenge`, or its optional `invalidChallenge`, is not a non-empty, legal
+header value, or when `principal` is a Promise (`await bearerProvider(...)` first). The principal is copied and frozen after validation. The core drops the
 `act` claim from `claims`, whatever its value, for a custom provider and for a principal passed to `invoke`, before it
 uses the principal; a structured `act` is not a `500`. A provider must not derive `sub`, `roles`, `groups` or `scopes`
 from `act`.
@@ -647,10 +647,12 @@ const core = createCore({
 
 - `true` refuses the subject, and `false` lets it go on. The function may return a promise.
 - The core asks it with the subject of each request that signs in. A refused request is `401` with
-  `WWW-Authenticate`, as for a credential that fails verification. It never continues as anonymous. An anonymous
+  `WWW-Authenticate`, as for a credential that fails verification: the core sends the provider's `invalidChallenge`,
+  which `bearerProvider` sets, or its `challenge` when it has none. It never continues as anonymous. An anonymous
   request is not asked about.
 - The core asks it with the owner's subject before a verb [runs as its owner](#runs-as-owner), whoever calls the verb
-  and however the call arrives, a webhook delivery included. A refused owner's verb does not run: `503` `unavailable`.
+  and however the call arrives, a webhook delivery included. It asks again before each verb that such a verb calls with
+  the owner's authority. A refused owner's verb does not run: `503` `unavailable`.
 - A throw, a rejection, any other value, or no answer before the request's deadline is `503` `unavailable` in both
   places, and the host gets a line in `console.warn`.
 - The core asks each time and keeps no answer, so a change holds from the next request or call. A verb that is already
@@ -1082,8 +1084,9 @@ verb can catch.
 - The core asks about each verb in a call, after its `execute` check: a direct call, a composed call, an accessor, a call
   through `/mcp` and `core.invoke`. A refused accessor does not fall back to the stored data.
 - Discovery, the MCP list and `shape` leave out a verb that the caller would be refused. Its owner still sees it.
-- When somebody else saves the code, the verb is refused to every signed-in caller, its owner included, until the owner
-  saves it again.
+- When somebody else saves the code of a verb with `object` or `compose`, it is refused to every signed-in caller, its
+  owner included. The owner ends that by saving it again: it then runs for the owner, and for others if the owner is
+  trusted.
 - It is a synchronous function. Only `true` trusts. Any other value, a promise or a throw does not. A non-function, or the
   option without a configured provider, throws a `TypeError` at construction.
 - It holds for the whole path tree and says nothing about who may deploy.
@@ -1676,7 +1679,10 @@ list a pin by redeploying while read-only replicas run on another one.
   through `put` and `get`, and put them on the headers `list` and `candidates` return. A put replaces them and does
   not merge. A store that drops `codeBy` or `declBy` makes `ownedByCaller` read `false` for every owner
   ([ownedByCaller](#ownedbycaller)). A store that drops `codeFullAuthority` makes every composed child below a switch
-  `403` `delegation-bound`.
+  `403` `delegation-bound`. With [`trustedAuthor`](#whose-verbs-may-run-for-others) set, a store that drops `codeBy`
+  gets every owned verb with `object` or `compose` refused to all signed-in callers, and one that drops
+  `codeFullAuthority` gets them refused to everyone but the owner. Dropped only from the headers, they hide verbs that
+  would run.
 - A custom `VerbStore` must also keep the member `callOwners` (edge key to owner subject) through `put` and `get`,
   as it keeps `codeBy`; `list` and `candidates` do not carry it. A store that drops it makes every composed child of
   another owner below a switch `503` `unavailable`, and saving the caller again does not end it, since the store
@@ -2582,8 +2588,9 @@ writes the owner's subject. This holds for an HTTP root, `call_function`, `call_
 
 With [`refuseSubject`](#refusing-a-person), the core asks about the owner after the `execute` check and before the
 verb runs. While the host refuses the owner, the call is `503` `unavailable` with the detail "a verb in this request runs
-as its owner, and this server runs nothing as that owner now". A composed call gets `unavailable`. A webhook delivery
-is asked about after its signature verifies and claims nothing, so the sender's next try is judged again.
+as its owner, and this server runs nothing as that owner now". A composed call gets `unavailable`. For a webhook
+delivery the question comes after its signature verifies. A delivery refused this way claims nothing, so the sender's
+next try is judged again.
 
 Admission, the `Idempotency-Key` scope and the executor context stay with the real caller: the call is admitted
 against the caller's key, the key is claimed under the caller's subject, and `core.executorContext` reports the

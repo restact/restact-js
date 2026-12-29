@@ -2,6 +2,7 @@
 // and the host trusts the owner.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { adm } from "./admission.helpers.ts";
 import { rig, seed } from "./dataPlane.helpers.ts";
 import { deploy, listing, putCode, putPolicy, routeOf } from "./deploy.helpers.ts";
 import { assertProblem, BASE } from "./helpers.ts";
@@ -20,6 +21,7 @@ import {
   verbAt,
 } from "./runsAsFrame.helpers.ts";
 import { backendOf, MOUNTS } from "./secrets.helpers.ts";
+import { envelope, fakeWasm, putWasmRaw, wasmRig } from "./wasm.helpers.ts";
 import { dep, KEY, putRef } from "./webhook.helpers.ts";
 import { signed } from "./webhookDelivery.helpers.ts";
 
@@ -27,6 +29,9 @@ const DETAIL =
   "a verb in this request would run with the authority of someone who did not save its code, and this server allows that only for authors its operator trusts";
 const R = "a/b:v";
 const SET: Step[] = [["set", "n", "x"]];
+const HOST = "rest-act:plugin/host";
+const COMPOSE = "rest-act:plugin/compose";
+const OBJECT = "rest-act:plugin/object";
 
 // The authors the host trusts, with every question it was asked.
 const trust = (...names: (string | null)[]) => {
@@ -219,6 +224,8 @@ describe("trustedAuthor: which verbs run", () => {
 
   for (const [name, f] of [
     ["a promise of true", () => Promise.resolve(true)],
+    // Left unhandled, its rejection would end the process.
+    ["a promise that rejects", () => Promise.reject(new Error("db down"))],
     ["1", () => 1],
     [
       "a throw",
@@ -227,11 +234,17 @@ describe("trustedAuthor: which verbs run", () => {
       },
     ],
   ] as [string, () => unknown][]) {
-    it(`${name} does not trust`, async () => {
+    it(`${name} does not trust`, async (t) => {
+      const loose: unknown[] = [];
+      const on = (e: unknown) => loose.push(e);
+      process.on("unhandledRejection", on);
+      t.after(() => process.off("unhandledRejection", on));
       const r = await world({ trustedAuthor: f });
       await verbAt(r, R, SET, HERS);
       await refused((await run(r, R, "bob")).res, r);
       assert.equal(await shown(r, "bob"), false);
+      await new Promise((ok) => setImmediate(ok));
+      assert.deepEqual(loose, []);
     });
   }
 
@@ -382,7 +395,6 @@ describe("trustedAuthor: every way a verb is reached", () => {
   });
 
   it("a webhook delivery runs as nobody, so it runs", async () => {
-    const BODY = enc("{}");
     const r = await world({
       trustedAuthor: trust().trustedAuthor,
       http: true,
@@ -392,19 +404,161 @@ describe("trustedAuthor: every way a verb is reached", () => {
     await putRef(r);
     const res = await dep(r, { src: JSON.stringify([["id"]]) });
     assert.equal(res.status, 201, await res.clone().text());
-    const deliver = (as: string | null, id: string) =>
-      r.call("POST", "/a/b:v", {
+    const deliver = (as: string | null, id: string, text: string) => {
+      const body = enc(text);
+      return r.call("POST", "/a/b:v", {
         as,
-        body: BODY,
+        body,
         headers: {
           "content-type": "application/octet-stream",
-          ...signed("github", KEY, BODY, { t: Math.floor(Date.now() / 1000), id }),
+          ...signed("github", KEY, body, { t: Math.floor(Date.now() / 1000), id }),
         },
       });
-    assert.equal((await deliver(null, "msg_1")).status, 200);
-    // A signed-in sender's delivery runs as nobody as well.
-    const second = await deliver("bob", "msg_2");
-    assert.equal(second.status, 200, await second.clone().text());
+    };
+    const viewOf = async (res: Response) => {
+      const text = await res.text();
+      assert.equal(res.status, 200, text);
+      return trace(JSON.parse(text)).view;
+    };
+    const nobody = await viewOf(await deliver(null, "msg_1", "{}"));
+    assert.ok(nobody);
+    // A signed-in sender's delivery runs as nobody as well. Another body, since the same one is a replay.
+    assert.deepEqual(await viewOf(await deliver("bob", "msg_2", '{"n":2}')), nobody);
+    assert.equal(r.calls.length, 2);
     assert.equal(await shown(r, "bob"), true);
   });
+});
+
+describe("trustedAuthor: where the check sits", () => {
+  it("a chain that lent authority refuses keeps that answer", async () => {
+    const r = await world({ trustedAuthor: trust().trustedAuthor });
+    await verbAt(r, "a/c:v", [["id"]], { owner: "dave", codeBy: "dave" });
+    await verbAt(r, "a/r:v", [["call", "a/c:v"]], { runs: true });
+    const res = await run(r, "a/r:v", "bob");
+    assert.deepEqual(trace(res.out).codes, ["unavailable"]);
+  });
+
+  it("a caller at the call limit is refused all the same, so a refusal takes no slot", async () => {
+    const r = await world({
+      trustedAuthor: trust("carol").trustedAuthor,
+      admission: adm({ calls: 1 }),
+    });
+    await verbAt(r, R, SET, HERS);
+    await verbAt(r, "a/b:slow", [["id"]], { owner: "carol", codeBy: "carol" });
+    let entered = () => {};
+    let release = () => {};
+    const running = new Promise<void>((ok) => {
+      entered = ok;
+    });
+    const gate = new Promise<void>((ok) => {
+      release = ok;
+    });
+    r.use(async () => {
+      entered();
+      await gate;
+    });
+    const slow = r.call("POST", "/a/b:slow", { as: "bob", body: "x" });
+    await running;
+    try {
+      const again = await r.call("POST", "/a/b:slow", { as: "bob", body: "x" });
+      assert.equal(again.status, 429, "the premise: bob is at the limit");
+      await assertProblem(
+        await r.call("POST", "/a/b:v", { as: "bob", body: "x" }),
+        403,
+        "forbidden",
+      );
+    } finally {
+      release();
+      await slow;
+    }
+  });
+
+  it("a stored answer is not replayed once the owner is no longer trusted", async () => {
+    const names = new Set<string | null>(["alice"]);
+    const led = recordingLedger();
+    const r = await world({
+      trustedAuthor: (s: string | null) => names.has(s),
+      idempotency: { ledger: led.ledger },
+    });
+    await verbAt(r, R, [["id"]], HERS);
+    const send = () =>
+      r.call("POST", "/a/b:v", { as: "bob", body: "x", headers: { "idempotency-key": "k-1" } });
+    assert.equal((await send()).status, 200);
+    assert.equal((await send()).status, 200);
+    assert.equal(r.calls.length, 1, "the premise: the second is a replay");
+    const claims = led.claims.length;
+    names.clear();
+    await assertProblem(await send(), 403, "forbidden");
+    assert.equal(led.claims.length, claims);
+  });
+
+  it("the refusal is cached as the execute refusal is", async () => {
+    const r = await world({ trustedAuthor: trust().trustedAuthor });
+    await verbAt(r, R, SET, HERS);
+    await verbAt(r, "a/b:mine", SET, { ...HERS, execute: ["owner"] });
+    const cache = async (route: string) =>
+      (await run(r, route, "bob")).res.headers.get("cache-control");
+    assert.ok(await cache("a/b:mine"));
+    assert.equal(await cache(R), await cache("a/b:mine"));
+  });
+
+  it("an owner that is not a string is never trusted", async () => {
+    const r = await world({ trustedAuthor: () => true });
+    await verbAt(r, R, SET, { owner: 5, codeBy: 5, fullAuthority: true } as unknown as VOpts);
+    await refused((await run(r, R, "bob")).res, r);
+  });
+
+  it("a record whose runsAs changes between two reads is judged by what the call runs on", async () => {
+    let reads = 0;
+    const r = fRig(
+      { trustedAuthor: trust().trustedAuthor },
+      {
+        verbs: (v) => ({
+          ...v,
+          get: async (p, n) => {
+            const rec = await v.get(p, n);
+            if (!rec) return rec;
+            const declarations = Object.defineProperty(
+              { ...(rec.declarations as object) },
+              "runsAs",
+              { enumerable: true, get: () => (reads++ === 0 ? undefined : "owner") },
+            );
+            return { ...rec, declarations } as typeof rec;
+          },
+        }),
+      },
+    );
+    await seed(r.inner, "/a/b", { owner: "alice", policy: OPEN, members: {} });
+    await verbAt(r, R, SET, HERS);
+    await refused((await run(r, R, "bob")).res, r);
+    assert.ok(reads > 0, "the getter was read (the intercept fired)");
+  });
+});
+
+describe("trustedAuthor: components", () => {
+  for (const [name, imports, runs] of [
+    ["object", [HOST, OBJECT], false],
+    ["compose", [HOST, COMPOSE], false],
+    ["neither", [HOST], true],
+  ] as const) {
+    it(`one that imports ${name} ${runs ? "runs" : "is refused"} for somebody else`, async () => {
+      const r = wasmRig({
+        composes: true,
+        wasm: fakeWasm(() => envelope()),
+        trustedAuthor: trust().trustedAuthor,
+      } as Parameters<typeof wasmRig>[0]);
+      await seed(r.inner, "/a/b", { owner: "alice", policy: OPEN, members: {} });
+      await putWasmRaw(r, R, { imports });
+      const pol = await putPolicy(r, "/a/b:v", { execute: ["public"] });
+      assert.ok(pol.ok, await pol.clone().text());
+      const res = await r.call("POST", "/a/b:v", { as: "bob", body: "x" });
+      assert.equal(res.status, runs ? 200 : 403, await res.clone().text());
+      if (!runs) assert.match(await res.text(), /authors its operator trusts/);
+      assert.equal(r.wasm.invokes.length, runs ? 1 : 0);
+      assert.equal(
+        (await listing(r, "bob")).some((e) => routeOf(e) === R),
+        runs,
+      );
+    });
+  }
 });

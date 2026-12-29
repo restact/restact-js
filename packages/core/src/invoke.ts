@@ -795,8 +795,12 @@ async function frameBody(
     }
   }
   // After every check on lent authority, so a chain those refuse answers as it does without the option (ADR 0052).
+  // The grants are read once per frame: every import below is built from them (ADR 0025).
+  let eff: EffectiveGrants;
   try {
-    if (!mayBorrow(ctx, rec, p, nat !== undefined)) {
+    eff = effectiveGrants(rec, ctx.grants);
+    const read = { borrowsNothing: optedIn || gated, grants: eff };
+    if (!mayBorrow(ctx, rec, p, nat !== undefined, read)) {
       return problem(403, "forbidden", PRIVATE(ctx), { detail: UNTRUSTED_AUTHOR });
     }
   } catch {
@@ -829,9 +833,6 @@ async function frameBody(
   if (Array.isArray(required) && required.some((t) => !ctx.features.includes(t as string))) {
     return problem(501, "unsupported-feature");
   }
-  // Once per frame, after authority since it reads the declarations: the bindings every import below is built from
-  // (ADR 0025).
-  const eff = effectiveGrants(rec, ctx.grants);
   // After authority, so a caller who may not run the verb learns nothing of the names it declared (ADR 0011 section 5).
   // The synthetic request's URL is that of this frame's own route, with no query.
   let view: View = {
@@ -919,16 +920,20 @@ async function frameBody(
   // A delivery's waits for its signature, which authorizes it.
   const stray = delivery ? undefined : o.query?.(queryNames);
   if (stray) return stray;
-  // Before anything of the owner's authority is used; a delivery's waits for its signature.
+  // Before anything of an owner's authority is used, the authority an outer verb lent included; a delivery's waits for
+  // its signature.
   const ownerStopped = async () => {
-    if (!optedIn || !ctx.refuseSubject) return undefined;
-    const a = await ctx.refuseSubject(rec.owner as string, ctx.dl);
+    const lender = optedIn ? (rec.owner as string) : lentBelow ? caller.sub : null;
+    if (lender === null || !ctx.refuseSubject) return undefined;
+    const a = await ctx.refuseSubject(lender, ctx.dl, o.until);
     return a === "no" ? undefined : problem(503, "unavailable", {}, { detail: OWNER_REFUSED });
   };
   // The owner's principal has nothing but the subject: no roles, groups, scopes or claims (P l.1757-1758).
-  if (optedIn && !delivery) {
+  if (!delivery) {
     const stopped = await ownerStopped();
     if (stopped) return stopped;
+  }
+  if (optedIn && !delivery) {
     p = ownerPrincipal(rec.owner as string);
     asOwner = true;
   }

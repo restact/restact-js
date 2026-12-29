@@ -2,8 +2,12 @@
 // runs as them when somebody else calls it.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { rig, seed } from "./dataPlane.helpers.ts";
-import { assertProblem, BASE } from "./helpers.ts";
+import { SignJWT } from "jose";
+import { bearerProvider } from "../src/bearer.ts";
+import { startDeadline } from "../src/deadline.ts";
+import { askRefused } from "../src/refuseSubject.ts";
+import { rig, seed, varyHas } from "./dataPlane.helpers.ts";
+import { assertProblem, BASE, DISCOVERY, get, makeCore } from "./helpers.ts";
 import { who } from "./invoke.helpers.ts";
 import { recordingLedger } from "./ledgerFakes.ts";
 import { act, enc } from "./native.helpers.ts";
@@ -88,7 +92,8 @@ describe("refuseSubject: a request", () => {
     const r = rig({ refuseSubject: l.refuseSubject });
     await seed(r.inner, "/pub", { policy: { read: ["public"] }, members: { n: 1 } });
     const res = await r.call("GET", "/pub", { as: "alice" });
-    assert.ok(res.headers.get("www-authenticate"));
+    assert.equal(res.headers.get("www-authenticate"), 'Bearer realm="restact"');
+    assert.ok(varyHas(res, "authorization"), "the answer varies on the identity field");
     await assertProblem(res, 401, "unauthorized");
     assert.equal((await r.call("GET", "/pub", { as: "bob" })).status, 200);
     assert.deepEqual(l.asked, ["alice", "bob"]);
@@ -120,6 +125,17 @@ describe("refuseSubject: a request", () => {
     });
   }
 
+  it("a sign-in with no usable answer says that nothing of the verb ran", async () => {
+    const r = await world({ refuseSubject: () => undefined });
+    await verbAt(r, R, SET);
+    const { res } = await run(r, R, "bob");
+    assert.ok(res.headers.get("retry-after"));
+    const b = (await res.clone().json()) as { detail?: string };
+    assert.match(String(b.detail), /nothing ran/);
+    await assertProblem(res, 503, "unavailable");
+    assert.equal(r.calls.length, 0);
+  });
+
   it("tells the host, without the error's text", async (t) => {
     const lines: string[] = [];
     t.mock.method(console, "warn", (s: string) => lines.push(s));
@@ -134,9 +150,32 @@ describe("refuseSubject: a request", () => {
     assert.doesNotMatch(lines[0] as string, /from the backend|alice/);
   });
 
-  it("no answer before the request's deadline is 503", async () => {
+  it("no answer before the request's deadline is 503, and the host is told", async (t) => {
+    const lines: string[] = [];
+    t.mock.method(console, "warn", (s: string) => lines.push(s));
     const r = rig({ requestTimeoutMs: 50, refuseSubject: () => new Promise(() => {}) });
     await assertProblem(await r.call("GET", "/x", { as: "alice" }), 503, "unavailable");
+    assert.equal(lines.filter((x) => x.includes("refuseSubject")).length, 1);
+  });
+
+  it("is not asked, and nobody is blamed, once the deadline has passed", async () => {
+    const lines: string[] = [];
+    let asked = 0;
+    const ask = askRefused(
+      () => {
+        asked++;
+        return false;
+      },
+      (s) => lines.push(s),
+    );
+    const { dl, done } = startDeadline(0);
+    try {
+      assert.equal(await ask("alice", dl), "unknown");
+    } finally {
+      done();
+    }
+    assert.equal(asked, 0);
+    assert.deepEqual(lines, []);
   });
 
   it("covers a call through /mcp", async () => {
@@ -158,6 +197,46 @@ describe("refuseSubject: a request", () => {
     );
     assert.equal(res.status, 401, await res.clone().text());
   });
+});
+
+describe("refuseSubject: the challenge of a refused sign-in", () => {
+  const secret = new Uint8Array(32).fill(7);
+  const opts = { issuer: "i", audience: "a", algorithms: ["HS256"], key: secret };
+  const ask = async (token: string) => {
+    const core = makeCore({ principal: bearerProvider(opts), refuseSubject: () => true });
+    const headers = { authorization: `Bearer ${token}` };
+    const res = await core.fetch(get(DISCOVERY, "localhost", { headers }), {}, null);
+    return {
+      status: res.status,
+      challenge: res.headers.get("www-authenticate"),
+      vary: res.headers.get("vary"),
+      body: await res.text(),
+    };
+  };
+
+  it("bearerProvider: a refused person's token is answered as one that does not verify", async () => {
+    const good = await new SignJWT({})
+      .setProtectedHeader({ alg: "HS256" })
+      .setIssuer("i")
+      .setAudience("a")
+      .setSubject("alice")
+      .setExpirationTime("5m")
+      .sign(secret);
+    const refused = await ask(good);
+    assert.equal(refused.status, 401);
+    assert.equal(refused.challenge, 'Bearer error="invalid_token"');
+    assert.deepEqual(refused, await ask("garbage"));
+  });
+
+  for (const v of ["", 5, null, "a\nb"]) {
+    it(`a provider's invalidChallenge ${JSON.stringify(v)} throws at construction`, () => {
+      const principal = { ...bearerProvider(opts), invalidChallenge: v } as never;
+      assert.throws(
+        () => makeCore({ principal }),
+        (e: unknown) => e instanceof TypeError && /invalidChallenge/.test(e.message),
+      );
+    });
+  }
 });
 
 describe("refuseSubject: a verb that runs as its owner", () => {
@@ -249,6 +328,153 @@ describe("refuseSubject: a verb that runs as its owner", () => {
     assert.equal(out.ok, true);
     assert.deepEqual(l.asked, ["alice"]);
   });
+
+  // Her verb below the switch carries no opt-in and runs with the authority she lent.
+  for (const kind of ["script", "native"] as const) {
+    it(`a ${kind} verb below it does not start once its owner is refused`, async () => {
+      const l = list();
+      let ran = false;
+      const n = act("a/n:h", async () => {
+        ran = true;
+        return enc("ran");
+      });
+      const r = await world({
+        nativeVerbs: [n],
+        refuseSubject: (s: string) => {
+          const no = l.refuseSubject(s);
+          // Refused right after her outer verb was let go on.
+          if (s === "alice") l.names.add("alice");
+          return no;
+        },
+      });
+      await verbAt(r, "a/b:h", SET, { codeBy: "alice" });
+      await verbAt(r, R, [["call", kind === "native" ? "a/n:h" : "a/b:h"]], { runs: true });
+      const res = await run(r, R, "bob");
+      assert.equal(res.status, 200, JSON.stringify(res.out));
+      assert.deepEqual(trace(res.out).codes, ["unavailable"]);
+      assert.deepEqual(l.asked, ["bob", "alice", "alice"]);
+      assert.equal(ran, false);
+      assert.equal((await members(r))?.n, undefined);
+    });
+  }
+
+  it("a verb of hers that runs as its owner does not run below another owner's", async () => {
+    const l = list("alice");
+    const r = await world({ refuseSubject: l.refuseSubject });
+    await verbAt(r, R, SET, { runs: true });
+    await verbAt(r, "a/r:v", [["call", R]], { owner: "carol", runs: true });
+    const res = await run(r, "a/r:v", "bob");
+    assert.deepEqual(trace(res.out).codes, ["unavailable"]);
+    assert.deepEqual(l.asked, ["bob", "carol", "alice"]);
+    assert.equal((await members(r))?.n, undefined);
+  });
+
+  it("a verb of another owner's that hers may call does not start on her authority either", async () => {
+    const l = list();
+    const r = await world({
+      refuseSubject: (s: string) => {
+        const no = l.refuseSubject(s);
+        if (s === "alice") l.names.add("alice");
+        return no;
+      },
+    });
+    await verbAt(r, "a/b:h", SET, { owner: "carol", codeBy: "carol" });
+    await verbAt(r, R, [["call", "a/b:h"]], { runs: true, pins: { "a/b:h": "carol" } });
+    const res = await run(r, R, "bob");
+    assert.deepEqual(trace(res.out).codes, ["unavailable"]);
+    assert.deepEqual(l.asked, ["bob", "alice", "alice"]);
+    assert.equal((await members(r))?.n, undefined);
+  });
+
+  it("no answer about the owner before the deadline is 503 and nothing runs", async (t) => {
+    const lines: string[] = [];
+    t.mock.method(console, "warn", (s: string) => lines.push(s));
+    const r = await world({
+      requestTimeoutMs: 80,
+      refuseSubject: (s: string) => (s === "alice" ? new Promise(() => {}) : false),
+    });
+    await verbAt(r, R, SET, { runs: true });
+    const res = await run(r, R, "bob");
+    assert.equal(res.status, 503);
+    assert.equal(r.calls.length, 0);
+    assert.equal(lines.filter((x) => x.includes("refuseSubject")).length, 1);
+  });
+
+  it("a stored answer is not replayed while the owner is refused, and no key is claimed", async () => {
+    const l = list();
+    const led = recordingLedger({ durable: true });
+    const r = await world({ refuseSubject: l.refuseSubject, idempotency: { ledger: led.ledger } });
+    await verbAt(r, R, SET, { runs: true });
+    const send = () =>
+      r.call("POST", `/${R}`, { as: "bob", headers: { "idempotency-key": '"k1"' } });
+    assert.equal((await send()).status, 200);
+    const claims = led.claims.length;
+    r.calls.length = 0;
+    l.names.add("alice");
+    await stopped(await send(), r);
+    assert.equal(led.claims.length, claims);
+    l.names.delete("alice");
+    assert.equal((await send()).status, 200);
+    assert.equal(r.calls.length, 0, "the first answer is replayed");
+  });
+
+  it("a call through /mcp does not run it", async () => {
+    const l = list("alice");
+    const r = await world({ mcp: true, refuseSubject: l.refuseSubject });
+    await verbAt(r, R, SET, { runs: true });
+    const res = await r.core.fetch(
+      new Request(`http://localhost${BASE}/mcp`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-as": "bob" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "call_action", arguments: { route: R } },
+        }),
+      }),
+      {},
+      null,
+    );
+    const { result } = (await res.json()) as {
+      result: { isError?: boolean; structuredContent?: { restact_code?: string } };
+    };
+    assert.equal(result.isError, true);
+    assert.equal(result.structuredContent?.restact_code, "unavailable");
+    assert.equal(r.calls.length, 0);
+  });
+
+  // The calling verb has less time than the request, so the request ends before its deadline in both rows.
+  for (const [name, remainingMs, told] of [
+    ["a question the end of the request cut off is not blamed on the function", 5000, 0],
+    ["no answer in the time the calling verb had left is told to the host", 2, 1],
+  ] as const) {
+    it(name, async (t) => {
+      const lines: string[] = [];
+      t.mock.method(console, "warn", (s: string) => lines.push(s));
+      let asked = false;
+      const r = await world({
+        refuseSubject: (s: string) => {
+          if (s !== "alice") return false;
+          asked = true;
+          return new Promise((ok) => setTimeout(() => ok(false), 25));
+        },
+      });
+      await verbAt(r, R, SET, { runs: true });
+      await verbAt(r, "a/r:v", [["call", R]], { owner: "carol" });
+      r.use((_o, c) => {
+        const { compose } = c.opts.imports as {
+          compose: { invoke(r: string, i: Uint8Array, o: object): Promise<unknown> };
+        };
+        void Promise.resolve(compose.invoke(R, enc(""), { remainingMs })).catch(() => {});
+        return new Promise((ok) => setTimeout(() => ok("done"), 10));
+      });
+      assert.equal((await run(r, "a/r:v", "bob")).status, 200);
+      await new Promise((ok) => setTimeout(ok, 40));
+      assert.equal(asked, true);
+      assert.equal(lines.filter((x) => x.includes("refuseSubject")).length, told);
+    });
+  }
 
   it("core.invoke is stopped too", async () => {
     const l = list("alice");

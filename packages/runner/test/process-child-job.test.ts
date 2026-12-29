@@ -6,9 +6,9 @@
 // Bounds, by construction:
 //  - At most 1 child alive at once (the plan allows 2): every test starts its children one after another and ends each
 //    before the next. A child is the shell, then Node; the runner it builds is about 100 MiB under the shell's RLIMIT_DATA
-//    (1 GiB, the default memoryLimitBytes) and --max-old-space-size=128. No test grows memory beyond a 12 MiB verb string,
-//    except 7d.22 (B3): its component holds up to 65 MiB, under the 96 MiB the default limit's clamp allows,
-//    and the runner up to about four times that.
+//    (1 GiB, the default memoryLimitBytes; 1,152 MiB for 7d.22) and --max-old-space-size=128. No test grows memory beyond
+//    a 12 MiB verb string, except 7d.22 (B3): its component holds up to 65 MiB, under the 96 MiB the clamp allows at
+//    1,152 MiB, and the runner up to about four times that.
 //  - Verbs return at once, except 7d.18's loop, which ends by itself. A call has a 20 s deadline; a test has a 60 s
 //    timeout.
 //  - Files only in a mkdtemp directory under the OS temp directory (7d.07's package copy), removed in after().
@@ -54,6 +54,7 @@ import { fixture, type WasmRunner, wasmVerbsOf } from "./wasm-contract.ts";
 
 const OPTS = { skip: LINUX, timeout: 60_000 };
 const DATA = 1_073_741_824; // memoryLimitBytes' default
+const B3_DATA = 1_207_959_552; // 1,152 MiB: the least limit here whose clamp holds 7d.22's 80 MiB
 const CALL_MS = 20_000;
 const HELLO_MS = 10_000;
 const MiB = 1024 * 1024;
@@ -85,7 +86,13 @@ async function host(): Promise<HostFacts> {
 
 // Spawns one child with the given precompile and pumps its stdout through the host channel.
 async function begin(
-  o: { precompile?: Precompile; host?: HostFacts; launcher?: Launcher; taskLimit?: number } = {},
+  o: {
+    precompile?: Precompile;
+    host?: HostFacts;
+    launcher?: Launcher;
+    taskLimit?: number;
+    dataBytes?: number;
+  } = {},
 ): Promise<Session> {
   const h = o.host ?? (await host());
   const { spawnChild } = await import("../src/node/process/spawn.ts");
@@ -93,7 +100,7 @@ async function begin(
     launcher: o.launcher ?? { prefix: [], node: h.node, root: h.root },
     host: h,
     mode: "skip",
-    dataBytes: DATA,
+    dataBytes: o.dataBytes ?? DATA,
     ...(o.taskLimit === undefined ? {} : { taskLimit: o.taskLimit }),
     extraDescriptor: false,
     precompile: o.precompile ?? "none",
@@ -867,16 +874,18 @@ test("7d.22 B3, 1 child at a time: a component's call argument over 64 MiB ends 
   skip: B3,
   timeout: 60_000,
 }, async () => {
-  const memory = wasmClamp(DATA);
+  const memory = wasmClamp(B3_DATA);
+  const limit = { dataBytes: B3_DATA };
   assert.ok(memory >= 80 * MiB, "the clamp leaves room for the argument: " + String(memory));
-  const compile = await oneJob(compileJob(fixture("byte-writer")));
+  const compile = await oneJob(compileJob(fixture("byte-writer")), undefined, limit);
   const c = plain(compile.done.outcome) as { ok: boolean; value: Env };
   assert.equal(c.ok, true, "the compile job is ok: " + JSON.stringify(c));
   const write = (mib: number) =>
-    oneJob(wasmRunJob(c.value.artifact, c.value.artifactSha256, bytes(mib), memory), () => ({
-      k: "ok",
-      v: undefined,
-    }));
+    oneJob(
+      wasmRunJob(c.value.artifact, c.value.artifactSha256, bytes(mib), memory),
+      () => ({ k: "ok", v: undefined }),
+      limit,
+    );
 
   const fits = await write(63);
   const [call] = fits.s.calls;

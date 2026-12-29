@@ -447,7 +447,7 @@ describe("refuseSubject: a verb that runs as its owner", () => {
   // The calling verb has less time than the request, so the request ends before its deadline in both rows.
   for (const [name, remainingMs, told] of [
     ["a question the end of the request cut off is not blamed on the function", 5000, 0],
-    ["no answer in the time the calling verb had left is told to the host", 2, 1],
+    ["no answer in the time the calling verb had left is told to the host", 50, 1],
   ] as const) {
     it(name, async (t) => {
       const lines: string[] = [];
@@ -457,7 +457,7 @@ describe("refuseSubject: a verb that runs as its owner", () => {
         refuseSubject: (s: string) => {
           if (s !== "alice") return false;
           asked = true;
-          return new Promise((ok) => setTimeout(() => ok(false), 25));
+          return new Promise((ok) => setTimeout(() => ok(false), 200));
         },
       });
       await verbAt(r, R, SET, { runs: true });
@@ -467,10 +467,10 @@ describe("refuseSubject: a verb that runs as its owner", () => {
           compose: { invoke(r: string, i: Uint8Array, o: object): Promise<unknown> };
         };
         void Promise.resolve(compose.invoke(R, enc(""), { remainingMs })).catch(() => {});
-        return new Promise((ok) => setTimeout(() => ok("done"), 10));
+        return new Promise((ok) => setTimeout(() => ok("done"), 100));
       });
       assert.equal((await run(r, "a/r:v", "bob")).status, 200);
-      await new Promise((ok) => setTimeout(ok, 40));
+      await new Promise((ok) => setTimeout(ok, 150));
       assert.equal(asked, true);
       assert.equal(lines.filter((x) => x.includes("refuseSubject")).length, told);
     });

@@ -246,7 +246,9 @@ default; any other value, or both, is a `TypeError` (ADR 0019), and the error fo
 and the README say: on Cloudflare's hosted platform, set `externallyContained: true`; on self-hosted workerd it asserts
 only that your sandbox keeps an escape off the machine, and never keeps callers in this process apart; untrusted verbs
 belong on the Node process executor, and trusted code sets `uncontained: true`. The Cloudflare quickstart's line carries
-that comment.
+that comment. Amended 2026-12-28 ([#319](https://github.com/restact/restact-js/issues/319), ADR 0042 X7): the refusal
+says that on self-hosted workerd untrusted verbs belong on `createExternalDriver` from
+`@restact/runner/workerd/external`.
 
 ### 7. Deno and Bun
 

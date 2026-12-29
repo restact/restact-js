@@ -919,8 +919,8 @@ set `$policy`.
 The default is the same for `GET`, `HEAD`, `PUT`, `DELETE`, the MCP `get_object` tool and every `obj` call in a verb.
 To another caller the object is hidden. `GET`, `HEAD` and `DELETE` answer `404`, whatever precondition they carry. A
 `PUT` is refused as a free path refuses it, and is `404` where a free path would take it with `201`. A failed precondition
-on a `PUT` is `412`, and an anonymous write is `401`. In a verb, a read finds nothing, and a write is refused as at a free path, or as `not-found` where a free
-path would take it. The default also covers
+on a `PUT` is `412`, and an anonymous write is `401`. In a verb, a read finds nothing, and a write is refused as at a
+free path, or as `not-found` where a free path would take it. The default also covers
 [property inheritance](#declared-data-properties): an ancestor without a policy hands its values only to its own owner. A secret
 reference at a mount without one is readable by its owner alone, so [webhook verification](#webhook-verification) accepts
 it only for a verb of that owner. With your own lookup (`secrets.resolve`), that function decides and no object policy is

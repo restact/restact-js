@@ -14,11 +14,28 @@ export const EXPECTED: Expected[] = [
   // WARN, a SHOULD the core meets a different way: a runaway loop meets the 2 s deadline (504 timeout) before the
   // runner's tick cap (429 cpu-budget) at its default; the pool's maxTicks could make 429 come first.
   { id: "CORE/LIM-02", outcome: "WARN", issue: "#17" },
+  // Both checks create an object with no policy and want 403 for another caller's deploy. That object is private here,
+  // so the Objects draft requires the answer of an absent one, 409. A release with restact/restactd#2799 fixed drops
+  // the entries.
+  {
+    id: "OPT/CODE-OVERRIDE-04",
+    outcome: "FAIL",
+    issue: "#948",
+    detail:
+      'the inherited owner must not write it: status 409 (wanted 403); body={"type":"about:blank","title":"object-binding","status":409,"restact_code":"object-binding","detail":"no object exists at /confco-',
+  },
+  {
+    id: "AUTHZ/REDEPLOY-NONGRANTEE-403",
+    outcome: "FAIL",
+    issue: "restact/restactd#2799",
+    detail:
+      'status 409 (wanted 403); body={"type":"about:blank","title":"object-binding","status":409,"restact_code":"object-binding","detail":"no object exists at /confrd1; create it first',
+  },
 ];
 
 // PASS lines of the pinned run: a pass that becomes a SKIP or disappears shows as fewer, so the count moves with the
 // list.
-export const EXPECTED_PASSES = 193;
+export const EXPECTED_PASSES = 191;
 
 // SKIP lines of the pinned run: a check that starts or stops being skipped (a feature newly advertised, a fixture gone)
 // moves the count. A pin bump (ADR 0008) updates it in the same PR. The strict-binding skips are listed in its

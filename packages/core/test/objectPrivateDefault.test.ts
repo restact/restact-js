@@ -4,11 +4,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ObjectPolicy } from "../src/index.ts";
+import { composeRig, fn } from "./compose.helpers.ts";
 import { isPrivate, PATH, type Rig, rig, seed, snapshot, varyHas } from "./dataPlane.helpers.ts";
 import { assertProblem, BASE } from "./helpers.ts";
 import { putPublic } from "./invoke.helpers.ts";
 import { NONE, type Obj, objectRig, refusal, rewrite, run, text } from "./object.helpers.ts";
 import { ask, type PV, paths } from "./objectQuery.helpers.ts";
+import { at, PLAN, refusedResult, type SitePrepareCall } from "./siteChecks.helpers.ts";
+import { dep, listing, putRef, ROUTE, refused, REF as VAULT, whRig } from "./webhook.helpers.ts";
 import { bindRef, deliver, dRig, isRefusal, REF } from "./webhookDelivery.helpers.ts";
 
 const OWNER = { read: ["owner"], write: ["owner"], delete: ["owner"] };
@@ -115,6 +118,14 @@ describe("the data plane: an object without a policy", () => {
     for (const who of ["bob", null]) {
       await assertProblem(await r.call("GET", PATH, { as: who }), 404, "not-found");
     }
+  });
+
+  it("a merge PUT by the owner leaves it without a policy", async () => {
+    const r = rig();
+    await seed(r.inner, PATH, { policy: undefined });
+    assert.equal((await r.call("PUT", PATH, { as: "alice", body: { m: 2 } })).status, 200);
+    const o = await r.inner.getObject(PATH);
+    assert.deepEqual([o?.policy, o?.members], [undefined, { n: 1, m: 2 }]);
   });
 
   it('"$policy": null takes a public object back to private', async () => {
@@ -426,6 +437,47 @@ describe("a stored owner that is not a string, on an object without a policy", (
       await putPublic(r, "z:v");
       r.use((o) => o.getAt?.(PATH.slice(1), "n"));
       assert.equal((await run(r, "z:v", "alice")).status, 503);
+    });
+  }
+});
+
+describe("a site check's read of an object without a policy", () => {
+  // The read is decided for the request's caller, here alice or bob, against an object of alice's.
+  for (const [who, reads] of [
+    ["alice", true],
+    ["bob", false],
+  ] as const) {
+    it(`by ${who}: ${reads ? "read" : "refused"}`, async () => {
+      const got: unknown[] = [];
+      const prepare = async (call: SitePrepareCall) => {
+        got.push(await call.read({ path: "lineup", member: "games", owner: "alice" }));
+        return { accept: () => true };
+      };
+      const r = composeRig({ siteChecks: [at(PLAN, prepare)] });
+      await seed(r.inner, "/lineup", { policy: undefined, members: { games: ["ada"] } });
+      await fn(r, PLAN, [["out", '["bel"]']], [], "exec=public");
+      const res = await r.call("GET", `/${PLAN}`, { as: who });
+      if (reads) assert.equal(res.status, 200, await res.clone().text());
+      else await refusedResult(res, ":plan", "ada");
+      assert.deepEqual(got, reads ? [["ada"]] : []);
+    });
+  }
+});
+
+describe("a webhook deploy whose secret reference stores no policy", () => {
+  // [the reference's owner, whether alice may deploy with it]
+  for (const [owner, deploys] of [
+    ["alice", true],
+    ["bob", false],
+  ] as const) {
+    it(`owned by ${owner}: ${deploys ? "deployed" : "secret-denied"}`, async () => {
+      const r = whRig();
+      await putRef(r, { as: owner, verifiers: listing({ route: ROUTE, owner: "alice" }) });
+      await rewrite(r.inner, VAULT, { policy: undefined });
+      assert.equal((await r.inner.getObject(VAULT))?.policy, undefined, "the premise");
+      const res = await dep(r);
+      if (deploys) assert.equal(res.status, 201, await res.clone().text());
+      else await refused(r, res, 403, "secret-denied");
     });
   }
 });

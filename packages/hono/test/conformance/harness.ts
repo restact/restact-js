@@ -425,8 +425,7 @@ export const deployPorts = async (
         "content-type": "application/json",
         "if-none-match": "*",
       },
-      // The suite's other principals meet these as objects they may read.
-      body: '{"$policy":{"read":["public"]}}',
+      body: "{}",
     });
     if (!res.ok) throw new Error(`anchor ${path} answered ${res.status}: ${await res.text()}`);
   }

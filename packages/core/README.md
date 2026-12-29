@@ -906,16 +906,21 @@ or non-profile value, is `503`. In a stored policy an empty list admits nobody, 
 ### An object without a policy
 
 An object that stores no `$policy` is its recorded owner's: only the owner reads, writes or deletes it, and its answers
-carry `Cache-Control: private`. To let everyone read it, the owner sends `{"$policy":{"read":["public"]}}`.
+to `GET` and `HEAD` carry `Cache-Control: private`. To let everyone read it, the owner sends `{"$policy":{"read":["public"]}}`.
 `"$policy": null` returns an object to this default. Where no owner is recorded, which includes what an anonymous caller
 creates, everyone reads it. A core without a principal provider records no owner, so there everyone reads, writes and
-deletes.
+deletes. An object a verb creates is private in the same way, to the principal the verb runs as, and a verb cannot
+set `$policy`.
 
-The default is the same for `GET`, `HEAD`, `PUT`, `DELETE`, the MCP `get_object` tool and every `obj` call in a verb:
-another caller gets the answers of a free path, so its `PUT` with `If-Match: *` is `412`. It also covers
+The default is the same for `GET`, `HEAD`, `PUT`, `DELETE`, the MCP `get_object` tool and every `obj` call in a verb.
+To another caller the object is hidden. `GET`, `HEAD` and `DELETE` answer `404`. A `PUT` is refused as a free path
+refuses it, and is `404` where a free path would take it with `201`. A failed precondition is `412`, and an anonymous
+write is `401`. In a verb, a read finds nothing, and a write is refused as at a free path, or as `not-found` where a free
+path would take it. The default also covers
 [property inheritance](#declared-data-properties): an ancestor without a policy hands its values only to its own owner. A secret
 reference without one is readable by its owner alone, so [webhook verification](#webhook-verification) accepts it only
-for a verb of that owner. A store of your own that returns an owner and no policy serves a private object.
+for a verb of that owner. A webhook delivery that does not run as its owner reads nothing from that owner's objects
+without a policy, and a [site check](#site-checks) reads one only where the request's caller is its owner. A store of your own that returns an owner and no policy serves a private object.
 
 ### Setting a policy
 

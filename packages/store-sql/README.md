@@ -273,9 +273,10 @@ The [runner README](../runner/README.md#any-runtime) shows the in-process runner
   on the free plan, not limits, and they say nothing about the paid plan, where artifact reads were not measured. Wasm
   verbs on Workers need the paid plan. At the ratio ADR 0015's calibration measured at 10 MiB (about 1.7 times the
   component, [ADR 0015](../../docs/decisions/0015-wasm-verbs.md) section 8), the default 1 MiB component cap gives an
-  artifact of about 1.7 MiB.- The automated tests run against miniflare's D1 from Node, not against real D1 and not inside a Worker. Miniflare does
-  not enforce the 2,000,000-byte limit. In one manual run, the store code on Node against real D1 through a
-  remote binding: `d1.test.ts`, `d1Contract.test.ts` and `d1ContractPaged.test.ts` passed 184 of 184, as under
+  artifact of about 1.7 MiB.
+- The automated tests run against miniflare's D1 from Node, not against real D1 and not inside a Worker. Miniflare does
+  not enforce the 2,000,000-byte limit. In one manual run of the store code on Node against real D1 through a
+  remote binding, `d1.test.ts`, `d1Contract.test.ts` and `d1ContractPaged.test.ts` passed 184 of 184, as under
   miniflare, with the same `rows_read` and `rows_written` counts. The same run deployed `d1Store` in a Worker: every
   `verbs.candidates` answer matched the expected headers, with at most 4 queries per request.
 

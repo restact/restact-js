@@ -33,6 +33,7 @@ export type ExecutorServer = {
 };
 export type ServerDeps = {
   uid(): number;
+  euid(): number;
   fs: WalkFs & { unlink(p: string): Promise<void>; chmod(p: string, mode: number): Promise<void> };
   probe(path: string, timeoutMs: number): Promise<"answers" | "silent">;
   loadWs(): Promise<WsLoad>;
@@ -111,7 +112,10 @@ function uidPresetPool(pool: object): object | undefined {
 export async function startServerWith(options: unknown, deps: ServerDeps): Promise<ExecutorServer> {
   const o = checkServerOptions(options);
   const uid = deps.uid();
-  const rootPool = uid === 0 ? uidPresetPool(o.pool) : undefined;
+  // Either one being 0 is root.
+  const euid = deps.euid();
+  const root = uid === 0 || euid === 0;
+  const rootPool = root ? uidPresetPool(o.pool) : undefined;
   const refusals: ServerRefusal[] = [];
   const ws = await deps.loadWs();
   const digest = await deps.ownDigest();
@@ -121,7 +125,7 @@ export async function startServerWith(options: unknown, deps: ServerDeps): Promi
       values: { recorded: digest.recorded, computed: digest.computed },
     });
   }
-  if (uid === 0 && rootPool === undefined) refusals.push({ code: "server-uid", values: {} });
+  if (root && rootPool === undefined) refusals.push({ code: "server-uid", values: {} });
   const unix = o.listen.k === "unix" ? o.listen.path : undefined;
   let walkReal: string | undefined;
   let socketAt = "";
@@ -294,6 +298,7 @@ export function probeWith(
 
 export const defaultServerDeps: ServerDeps = {
   uid: () => process.getuid?.() ?? -1,
+  euid: () => process.geteuid?.() ?? -1,
   fs: defaultFs,
   probe: (path, ms) => probeWith(connect, path, ms),
   loadWs: () => loadWs(import.meta.url),

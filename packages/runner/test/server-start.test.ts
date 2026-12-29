@@ -1259,6 +1259,7 @@ function asUser(f: ReturnType<typeof fixture>, as: number) {
   const seen = { starts: [] as unknown[], probes: 0, unlinks: 0, listens: 0, wsServers: 0 };
   const over: Partial<ServerDeps> = {
     uid: () => as,
+    euid: () => as,
     fs: {
       ...defaultServerDeps.fs,
       lstat: async (p) => {
@@ -1435,5 +1436,85 @@ describe("X6j uid 0 and the pool's launcher (ADR 0042 X6)", { skip: SKIP }, () =
     assert.ok(reads >= 1, "the getter fired");
     if (poolSaw === undefined) assert.equal(outcome, "ExecutorServerRefusedError");
     else assert.equal(poolSaw, "uid");
+  });
+});
+
+// Real and effective uid differ under a set-uid program. Root as either of the two is root.
+const MIXED: [real: number, effective: number][] = [
+  [1000, 0],
+  [0, 1000],
+];
+
+describe("X6j.06 the real and the effective uid (ADR 0042 X6)", { skip: SKIP }, () => {
+  // The walk goes by the real uid, so the test's files are shown as that uid's.
+  const asPair = (f: ReturnType<typeof fixture>, real: number, effective: number) => {
+    const u = asUser(f, real);
+    const reads = { uid: 0, euid: 0 };
+    return {
+      ...u,
+      reads,
+      start: (options: unknown) =>
+        u.start(options, {
+          uid: () => {
+            reads.uid++;
+            return real;
+          },
+          euid: () => {
+            reads.euid++;
+            return effective;
+          },
+        }),
+    };
+  };
+  const formOf = (f: ReturnType<typeof fixture>, form: "unix" | "loopback") =>
+    form === "unix"
+      ? { socketPath: join(f.base, "x.sock") }
+      : { loopback: { host: "127.0.0.1", port: 0 }, trustedLocalUsers: true };
+
+  for (const [real, effective] of MIXED) {
+    const who = "real " + real + " and effective " + effective;
+    for (const form of ["unix", "loopback"] as const) {
+      test("X6j.06 " + who + " refuses the " + form + " form", async (t) => {
+        const f = fixture(t);
+        const u = asPair(f, real, effective);
+        const rs = await refusalsOf(u.start(formOf(f, form)));
+        assert.deepEqual(
+          rs.map((r) => r.code),
+          ["server-uid"],
+        );
+        assert.deepEqual(u.seen, { starts: [], probes: 0, unlinks: 0, listens: 0, wsServers: 0 });
+        assert.deepEqual(u.reads, { uid: 1, euid: 1 }, "each uid is read once");
+      });
+    }
+
+    test("X6j.06 " + who + " starts under the uid preset, with the launcher checked", async (t) => {
+      const f = fixture(t);
+      const u = asPair(f, real, effective);
+      let reads = 0;
+      const s = await u.start({
+        ...formOf(f, "loopback"),
+        pool: {
+          uidBase: 100_000,
+          get launcher() {
+            return ++reads === 1 ? "uid" : "bubblewrap";
+          },
+        },
+      });
+      assert.equal(u.seen.starts.length, 1);
+      assert.equal(checkProcessOptions(u.seen.starts[0]).wrapper.k, "uid");
+      assert.deepEqual(u.reads, { uid: 1, euid: 1 }, "each uid is read once");
+      await s.close();
+    });
+  }
+
+  test("X6j.06 the default dependencies read the real and the effective uid", (t) => {
+    const own = process.geteuid;
+    t.after(() => {
+      process.geteuid = own;
+    });
+    process.geteuid = () => 0;
+    assert.equal(typeof defaultServerDeps.euid, "function", "an effective uid is read");
+    assert.equal(defaultServerDeps.euid(), 0);
+    assert.equal(defaultServerDeps.uid(), uid, "the real uid is still its own reading");
   });
 });

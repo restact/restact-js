@@ -19,8 +19,7 @@ import type {
   ContainmentReport,
   ExecutorEvent as PoolExecutorEvent,
 } from "../src/node/process/index.ts";
-import type { AppHandler, ExternalDriver, ExternalDriverOptions } from "../src/workerd/external.ts";
-import { createExternalHandler } from "../src/workerd/external.ts";
+import { typeCheckGuide } from "./guide-types.ts";
 import { PKG } from "./helpers.ts";
 
 const SERVER = "src/node/external/index.ts";
@@ -77,8 +76,6 @@ function exportedNames(file: string): string[] {
   ].map((m) => m[1] as string);
   return [...listed, ...declared].sort();
 }
-const INTERNAL = ["ServerDeps", "PoolDeps", "startServerWith", "extraReachTargets"];
-
 test("X6k.02 the server's entry exports the public names and no seam", () => {
   assert.deepEqual(exportedNames(SERVER), [
     "Containment",
@@ -93,13 +90,18 @@ test("X6k.02 the server's entry exports the public names and no seam", () => {
   ]);
 });
 
-test("X6k.02 the front's entry exports no seam", () => {
-  const names = exportedNames(FRONT);
-  assert.ok(names.includes("createExternalHandler"), names.join(" "));
-  assert.deepEqual(
-    names.filter((n) => INTERNAL.includes(n)),
-    [],
-  );
+test("X6k.02 the front's entry exports the public names and no seam", () => {
+  assert.deepEqual(exportedNames(FRONT), [
+    "AppHandler",
+    "ExternalDriver",
+    "ExternalDriverOptions",
+    "ExternalExecutorRefusedError",
+    "ExternalHandler",
+    "ExternalHandlerSpec",
+    "HandlerContext",
+    "createExternalDriver",
+    "createExternalHandler",
+  ]);
 });
 
 // Loaded in a process of its own: a clean module load, with every way to start a process or a timer counted and every
@@ -182,7 +184,7 @@ test("X6k.03 the server's entry loads without ws, starts nothing, and the start 
   assert.deepEqual(out.after, []);
 });
 
-// ---- X6k.04, judged by `pnpm typecheck`: nothing below is called ------------------------------------------------------
+// ---- X6k.04: the types below are judged by `pnpm typecheck`, the guide's examples by the test ----------------------
 
 type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 export const sameEvent: Same<ExecutorEvent, PoolExecutorEvent> = true;
@@ -210,27 +212,13 @@ export const poolOnEvent: ServerOptions = {
   pool: { onEvent: () => {} },
 };
 
-// A type only, so a missing entry does not stop the tests above from loading.
-declare const startExecutorServer: typeof import("../src/node/external/index.ts").startExecutorServer;
-
-// The two examples of docs/external-executor.md, as written there.
-export async function docsServerExample() {
-  const server = await startExecutorServer({
-    socketPath: "/run/restact/executor.sock",
-    pool: { memoryLimitBytes: 1024 * 1024 * 1024 },
-  });
-  console.log(server.address, server.containment);
-  process.once("SIGTERM", () => void server.close());
-}
-
-declare function makeApp<Env>(runner: ExternalDriver, env: Env): AppHandler<Env>;
-type Env = {
-  EXECUTOR: NonNullable<ExternalDriverOptions["binding"]>;
-  TENANT_KEY: string;
-};
-
-export const docsFrontExample = () =>
-  createExternalHandler((env: Env) => ({
-    driver: { binding: env.EXECUTOR, tenantKey: env.TENANT_KEY },
-    app: (runner) => makeApp(runner, env),
-  }));
+// The guide's examples, with an app that is exactly what the front's types ask for. The Hono app of the adapter is in
+// packages/hono/test/external-types.test.ts.
+test("X6k.04 the guide's examples type-check as written", () => {
+  assert.equal(
+    typeCheckGuide(`import type { AppHandler, ExternalDriver } from "@restact/runner/workerd/external";
+export declare function makeApp<Env>(runner: ExternalDriver, env: Env): AppHandler<Env>;
+`),
+    "",
+  );
+});

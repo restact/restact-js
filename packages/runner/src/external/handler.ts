@@ -12,7 +12,12 @@ export const HANDLER_STEPS_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000] as 
 export const UNAVAILABLE_BODY =
   '{"type":"about:blank","title":"Service unavailable","status":503,"restact_code":"unavailable","detail":"the verb runner is unavailable; nothing ran, so the request can be retried"}';
 
-export type HandlerContext = { waitUntil(p: Promise<unknown>): void };
+// workerd's own context, so that an app typed for it (Hono's ExecutionContext) fits.
+export type HandlerContext = {
+  waitUntil(p: Promise<unknown>): void;
+  passThroughOnException(): void;
+  readonly props: unknown;
+};
 export type AppHandler<Env> = {
   fetch(request: Request, env: Env, ctx: HandlerContext): Response | Promise<Response>;
 };

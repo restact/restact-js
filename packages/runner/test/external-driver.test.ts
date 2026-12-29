@@ -1000,9 +1000,22 @@ test("X3b.14 both keys are exported, and no other entry reaches the external fro
   };
   assert.equal(Object.hasOwn(pkg.exports, "./workerd/external"), true);
   assert.equal(Object.hasOwn(pkg.exports, "./process/server"), true);
-  for (const entry of ["src/index.ts", "src/workerd/index.ts", "src/node/index.ts"]) {
+  // The pool's interface lies under src/external/ and ./process names its types. It stays types only.
+  const types = "src/external/pool.ts";
+  assert.doesNotMatch(
+    readFileSync(PKG + "/" + types, "utf8"),
+    /^export (?!type\b)(?:async |default )?(?:const|let|function|class|\*)/m,
+  );
+  for (const entry of [
+    "src/index.ts",
+    "src/node/index.ts",
+    "src/node/process/index.ts",
+    "src/contract/index.ts",
+    "src/workerd/index.ts",
+    "src/workerd/executor-script.ts",
+  ]) {
     const reached = importClosure(entry).files.filter(
-      (f) => f.startsWith("src/external/") || f.startsWith("src/node/external/"),
+      (f) => f !== types && (f.startsWith("src/external/") || f.startsWith("src/node/external/")),
     );
     assert.deepEqual(
       reached,

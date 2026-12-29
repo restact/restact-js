@@ -1,5 +1,5 @@
 // The Node pool reads its worker entry and wasm beside its own module. A bundler that inlines the package leaves those
-// files behind (and in a CJS bundle import.meta.url is undefined), so createPool, createRunner and createProcessPool check
+// files behind (and in a CJS bundle import.meta.url is undefined), so createPool, createRunner, createProcessPool and startExecutorServer check
 // them up front and name the cause instead of letting every call answer unavailable.
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";

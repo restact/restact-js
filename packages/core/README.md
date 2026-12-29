@@ -1079,8 +1079,9 @@ verb can catch.
 - The core asks about each verb in a call, after its `execute` check: a direct call, a composed call, an accessor, a call
   through `/mcp` and `core.invoke`. A refused accessor does not fall back to the stored data.
 - Discovery, the MCP list and `shape` leave out a verb that the caller would be refused. Its owner still sees it.
-- When somebody else saves the code, the verb is refused to every signed-in caller, its owner included, until the owner
-  saves it again.
+- When somebody else saves the code of a verb with `object` or `compose`, it is refused to every signed-in caller, its
+  owner included. The owner ends that by saving it again: it then runs for the owner, and for others if the owner is
+  trusted.
 - It is a synchronous function. Only `true` trusts. Any other value, a promise or a throw does not. A non-function, or the
   option without a configured provider, throws a `TypeError` at construction.
 - It holds for the whole path tree and says nothing about who may deploy.
@@ -1673,7 +1674,10 @@ list a pin by redeploying while read-only replicas run on another one.
   through `put` and `get`, and put them on the headers `list` and `candidates` return. A put replaces them and does
   not merge. A store that drops `codeBy` or `declBy` makes `ownedByCaller` read `false` for every owner
   ([ownedByCaller](#ownedbycaller)). A store that drops `codeFullAuthority` makes every composed child below a switch
-  `403` `delegation-bound`.
+  `403` `delegation-bound`. With [`trustedAuthor`](#whose-verbs-may-run-for-others) set, a store that drops `codeBy`
+  gets every owned verb with `object` or `compose` refused to all signed-in callers, and one that drops
+  `codeFullAuthority` gets them refused to everyone but the owner. Dropped only from the headers, they hide verbs that
+  would run.
 - A custom `VerbStore` must also keep the member `callOwners` (edge key to owner subject) through `put` and `get`,
   as it keeps `codeBy`; `list` and `candidates` do not carry it. A store that drops it makes every composed child of
   another owner below a switch `503` `unavailable`, and saving the caller again does not end it, since the store

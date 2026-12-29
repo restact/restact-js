@@ -35,10 +35,10 @@ person who calls somebody else's verb lends that code what they may read and wri
   alone is not enough.
 - The function gets a subject and nothing else, because that is all a record keeps of its author. A role would stay in the
   record after the person lost it.
-- A record without a writer is refused, as it is for lent authority.
+- A record that has an owner and no recorded writer is refused, as it is for lent authority.
 
 ## Consequences
 
 - The option does not cover what a caller types into a verb, or what a trusted author's code does.
-- After somebody other than the owner saves the code, the verb is refused to every signed-in caller until its owner saves
-  it again.
+- After somebody other than the owner saves the code, a verb with `object` or `compose` is refused to every signed-in
+  caller. Its owner ends that by saving it again: it then runs for the owner, and for others if the owner is trusted.

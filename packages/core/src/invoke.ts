@@ -795,8 +795,12 @@ async function frameBody(
     }
   }
   // After every check on lent authority, so a chain those refuse answers as it does without the option (ADR 0052).
+  // The grants are read once per frame: every import below is built from them (ADR 0025).
+  let eff: EffectiveGrants;
   try {
-    if (!mayBorrow(ctx, rec, p, nat !== undefined)) {
+    eff = effectiveGrants(rec, ctx.grants);
+    const read = { borrowsNothing: optedIn || gated, grants: eff };
+    if (!mayBorrow(ctx, rec, p, nat !== undefined, read)) {
       return problem(403, "forbidden", PRIVATE(ctx), { detail: UNTRUSTED_AUTHOR });
     }
   } catch {
@@ -829,9 +833,6 @@ async function frameBody(
   if (Array.isArray(required) && required.some((t) => !ctx.features.includes(t as string))) {
     return problem(501, "unsupported-feature");
   }
-  // Once per frame, after authority since it reads the declarations: the bindings every import below is built from
-  // (ADR 0025).
-  const eff = effectiveGrants(rec, ctx.grants);
   // After authority, so a caller who may not run the verb learns nothing of the names it declared (ADR 0011 section 5).
   // The synthetic request's URL is that of this frame's own route, with no query.
   let view: View = {

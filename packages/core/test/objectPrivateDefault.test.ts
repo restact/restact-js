@@ -401,6 +401,35 @@ describe("a core without a principal provider", () => {
   });
 });
 
+// A host store at fault: with no policy to decide by, the owner is all there is, so it answers 503 and never a default.
+describe("a stored owner that is not a string, on an object without a policy", () => {
+  for (const [what, owner] of [
+    ["missing", undefined],
+    ["a number", 7],
+  ] as const) {
+    for (const [method, init] of [
+      ["GET", {}],
+      ["PUT", { body: { n: 2 } }],
+    ] as const) {
+      it(`${what}: ${method} is 503`, async () => {
+        const r = rig();
+        await seed(r.inner, PATH, { owner: owner as unknown as string, policy: undefined });
+        const res = await r.call(method, PATH, { as: "alice", ...init });
+        await assertProblem(res, 503, "unavailable");
+        assert.deepEqual((await r.inner.getObject(PATH))?.members, { n: 1 });
+      });
+    }
+
+    it(`${what}: obj.getAt is 503`, async () => {
+      const r = objectRig();
+      await seed(r.inner, PATH, { owner: owner as unknown as string, policy: undefined });
+      await putPublic(r, "z:v");
+      r.use((o) => o.getAt?.(PATH.slice(1), "n"));
+      assert.equal((await run(r, "z:v", "alice")).status, 503);
+    });
+  }
+});
+
 describe("a webhook delivery whose secret reference stores no policy", () => {
   // [the reference's owner, whether alice's verb verifies with it]
   for (const [owner, verifies] of [

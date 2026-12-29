@@ -85,8 +85,12 @@ export function parseStored(
   policy: ObjectPolicy | undefined,
   owner: string | null,
 ): Rules | undefined {
-  // With no policy: the recorded owner's alone, and read by everyone only where none is recorded.
-  if (policy === undefined) return build(owner === null ? { read: "public" } : {}, true);
+  // With no policy: the recorded owner's alone, and read by everyone only where none is recorded. Any other owner is a
+  // store at fault.
+  if (policy === undefined) {
+    if (owner !== null && typeof owner !== "string") return undefined;
+    return build(owner === null ? { read: "public" } : {}, true);
+  }
   if (!isPlain(policy) || Object.keys(policy).some((k) => k !== "inherit" && !MEMBERS.has(k))) {
     return undefined;
   }

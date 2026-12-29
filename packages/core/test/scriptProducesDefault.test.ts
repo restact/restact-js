@@ -324,7 +324,20 @@ describe("a code replacement in the other language", () => {
         assert.equal((own.declarations as Record<string, unknown>).produces, undefined);
         assert.equal(member(await meta(r), "produces"), type);
         assert.equal((await call(r)).headers.get("content-type"), type ?? OCTETS);
+        if (q === "") continue;
+        const http = member(await meta(r), "httpVerb") as { produces: string[] };
+        assert.deepEqual(http.produces, [type ?? OCTETS]);
       }
+    }
+  });
+
+  it("a type is named right after the kind, declared or not", async () => {
+    for (const query of ["", "produces=text/plain"]) {
+      const r = rig();
+      await deployed(r, { query });
+      const entry = (await entryFor(r, ROUTE, "alice")) as { verb: object };
+      const keys = Object.keys(entry.verb);
+      assert.equal(keys[keys.indexOf("kind") + 1], "produces", query);
     }
   });
 
@@ -360,7 +373,9 @@ describe("a native verb without produces", () => {
         act(ROUTE, () => enc("woof"), { owner: "alice", policy: { execute: "public" } }),
       ],
     });
-    assert.equal(member(await entryFor(r, ROUTE, "alice"), "produces"), undefined);
+    const entry = await entryFor(r, ROUTE, "alice");
+    assert.ok(entry, "discovery lists the native verb");
+    assert.equal(member(entry, "produces"), undefined);
     assert.equal(member(await meta(r), "produces"), undefined);
     const list = await mcpTool(r, "list_verbs", {});
     const verbs = list.structuredContent?.verbs as Record<string, unknown>[] | undefined;

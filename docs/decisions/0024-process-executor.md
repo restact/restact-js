@@ -863,6 +863,12 @@ Amended 2026-12-26 (issue [#247](https://github.com/restact/restact-js/issues/24
   then no other is started and the attempt is `end-running`.
 - `reach-failed` in this section's list of events also carries `shell-unfinished` and `launcher-floor`.
 
+Ruled by Nathan, 2026-12-27 (https://github.com/restact/restact-js/issues/247#issuecomment-8125566149), an amendment of
+this section's definition of the end under an operator's `end`: besides the exit and an `end` that has exited 0, the
+child's Node process, where the host identified it at hello by pid and start time, is gone from the host's `/proc`. The
+startup proof checks it, and the pool checks it after every call. Until it holds, the attempt is `child-left` and the
+slot stays held, so an `end` that exits 0 while the program runs does not free the slot.
+
 ### 9. Loss
 
 | Event                                                       | Code                                                       | Core's answer           |
@@ -1093,7 +1099,8 @@ Measured 2026-12-26, one [run](https://github.com/restact/restact-js/actions/run
 - O1, a rootless podman container per child, with `--cgroup-manager=cgroupfs` and `--cgroups=disabled`: a pool of `size`
   2 and `maxProcesses` 3 ran a JS and a wasm verb, ended a loop and left no container. Without `end` two containers were
   left and startup refused with `proof-end` (`gone`); with an `end` for another name it refused with `proof-end` (`exit`).
-  After the host was killed with `SIGKILL` the idle container was gone within 615 ms and none was left, seen once. The
+  After the host was killed with `SIGKILL` the idle container was gone within 615 ms and none was left. A second
+  [run](https://github.com/restact/restact-js/actions/runs/52062689487) on 2026-12-27 showed 655 ms. The
   slowest end of the proof took 451 ms of the 1,000 allowed. The recipe without the two flags has not been run.
 - O2, `systemd-run`: a root service was refused (`launcher-floor`, `core-pattern`, then `dev-null-owner`), as was an added
   `CAP_NET_RAW` (`launcher-floor`, `cap-prm`). A user scope under `uncontained: true` started and served a call, slowest
@@ -1210,6 +1217,9 @@ nothing is exported. It was built by [#721](https://github.com/restact/restact-j
 [ADR 0042](0042-external-executor.md) is internal. Spares for each kind of job were not built. The core does not read
 `maxOutputBytes` yet, so discovery does not advertise section 3's cap. It does not read `memoryLimitBytes`, which a host
 checks itself (ADR 0023 section 2).
+
+2026-12-28: the core now reads `maxOutputBytes`, and discovery advertises it for a component verb
+([#792](https://github.com/restact/restact-js/issues/792)).
 
 The contract suite runs on the pool under no preset, bubblewrap and uid. Its process pools use `size` 4, since the queued
 checks need the pool full at the suite's concurrency. Four checks allow for a child's start, for every driver (rulings by

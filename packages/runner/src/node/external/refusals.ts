@@ -9,6 +9,7 @@ const SUBJECT = "the executor server";
 
 export const SERVER_CODES = [
   "gen-hash",
+  "server-uid",
   "socket-dir",
   "socket-ancestor",
   "socket-path",
@@ -38,7 +39,7 @@ function val(v: Values, key: string): string {
   return escapeAndCut(String(x)).line.slice(1, -1);
 }
 
-const WS_FIX = "install it beside @restact/runner: pnpm add ws@^8.23.2 (npm install ws@^8.23.2)";
+const WS_FIX = "install it beside @restact/runner: pnpm add ws@^8.23.4 (npm install ws@^8.23.4)";
 
 const ENTRIES: Record<ServerCode, Entry> = {
   "gen-hash": {
@@ -49,6 +50,10 @@ const ENTRIES: Record<ServerCode, Entry> = {
       val(v, "computed") +
       ", so the generated files changed after the generator wrote them",
     fix: "reinstall @restact/runner, or in a checkout run node scripts/ensure-gen.ts",
+  },
+  "server-uid": {
+    cause: () => "the executor server runs as uid 0 and its pool does not use the uid preset",
+    fix: "run it as a user of its own: User= in the systemd unit, or the container's user; only the uid preset has a use for root",
   },
   "socket-dir": {
     cause: (v) => "the socket's directory " + val(v, "dir") + " " + val(v, "why"),
@@ -107,10 +112,7 @@ const ENTRIES: Record<ServerCode, Entry> = {
     fix: WS_FIX,
   },
   "ws-version": {
-    cause: (v) =>
-      "ws " +
-      val(v, "found") +
-      " is outside ^8.23.2; 8.23.2 fixes GHSA-w7p6-25gg-jppr and GHSA-rx28-c24h-x234",
+    cause: (v) => "ws " + val(v, "found") + " is outside ^8.23.4; 8.23.4 fixes GHSA-25qv-j4h4-x525",
     fix: WS_FIX,
   },
   "open-files": {

@@ -11,6 +11,14 @@
 // wants the suite.
 import { concurrencyOf, contractChecks, queuedLimitOf } from "./checks.ts";
 
+export {
+  type ContractFault,
+  type FaultCheck,
+  faultChecks,
+  type MakeFaulty,
+  notApplicable,
+  runFaultChecks,
+} from "./faults.ts";
 export { contractChecks };
 
 export type ContractError = { code: string; message: string; minted: boolean };

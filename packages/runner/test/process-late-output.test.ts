@@ -8,6 +8,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { PassThrough } from "node:stream";
 import { mock, test } from "node:test";
 import { parseStatusStream } from "../src/process/bubblewrap.ts";
+import { pollutedAsync } from "./pollute.ts";
 import { loadProof, loadSpawn, spyKills } from "./process-bwrap-helpers.ts";
 import { hostFacts } from "./process-proof-helpers.ts";
 
@@ -120,5 +121,26 @@ test("the slot reader's answer is kept when it is ready as the drain ends late",
     child.stdout.write("extra=closed\nenv=denied\n");
     // EIO is the reader's word for an answer that did not arrive.
     assert.deepEqual((await read).environ, { denied: "EACCES" });
+  });
+});
+
+test("the slot reader takes no inherited timeout", { skip: LINUX }, async (t) => {
+  const { readHostStateAsSlot } = await loadProof();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await withFake(async (child) => {
+    const launcher = {
+      preset: { k: "uid", range: { uidBase: 1, slots: 1 }, slotPrefix: () => [] },
+    } as never;
+    const state = await pollutedAsync("timeoutMs", 1, async () => {
+      const read = readHostStateAsSlot({ pid: process.pid, startTime: 0n }, { launcher, slot: 0 });
+      await reactions();
+      t.mock.timers.tick(5);
+      await reactions();
+      child.stdout.write("extra=closed\nenv=denied\n");
+      child.emit("exit", 0, null);
+      t.mock.timers.tick(200);
+      return await read;
+    });
+    assert.deepEqual(state.environ, { denied: "EACCES" });
   });
 });

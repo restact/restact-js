@@ -71,6 +71,7 @@ import { fileURLToPath } from "node:url";
 import { parseStat, parseStatus, type Status } from "../src/process/procfs.ts";
 import { END_WAIT_MS } from "../src/process/proof.ts";
 import { HELPER_CAPS, helperArgv, judgeIdState, MAX_PROCESSES } from "../src/process/uid.ts";
+import { pollutedAsync } from "./pollute.ts";
 import { show, sleep } from "./process-proof-helpers.ts";
 import {
   holdersOfRange,
@@ -639,6 +640,7 @@ function fakeIo(o: {
   onEnd?: "end0" | "end1" | "silent" | "refuse" | "no-exit";
   endDelayMs?: number; // the answer to the end of stdin comes this late
   exitDelayMs?: number; // the end line comes at once and the helper's exit this long after the end of stdin
+  lineDelayMs?: number; // each line comes this late
   stderr?: string; // the helper's first stderr line, as the child reports it
   startTimes?: bigint[]; // the start time of each read, in order; the last one repeats
 }): FakeIo {
@@ -657,6 +659,7 @@ function fakeIo(o: {
   const lines: AsyncIterable<string> = {
     async *[Symbol.asyncIterator]() {
       for await (const l of ch.iter) {
+        if (o.lineDelayMs !== undefined) await sleep(o.lineDelayMs);
         events.push("line:" + l);
         yield l;
       }
@@ -853,6 +856,18 @@ test("6c.P03 B2: no hello within helloMs is helper-start and the helper is ended
   assert.deepEqual(f.signals(), ["signal:SIGKILL"]);
   assert.deepEqual(f.writes(), []);
 });
+
+for (const name of ["helloMs", "replyMs"] as const) {
+  test(`6c.P03 B2: an inherited ${name} shortens no wait for the helper`, async () => {
+    const { startHelper } = await uidMod();
+    const f = fakeIo({ lineDelayMs: 30 });
+    const r = await pollutedAsync(name, 1, async () => {
+      const h = await startHelper(START, f.io);
+      return isRefusal(h) ? h : await h.kill(1);
+    });
+    assert.deepEqual(r, { ok: true });
+  });
+}
 
 test("6c.P03 B2: a hello timeout carries the helper's first stderr line as raw", async () => {
   const { startHelper } = await uidMod();

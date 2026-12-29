@@ -45,6 +45,11 @@ ADR 0024 slices 6a to 6c, and X6 also for slice 8's images (R9).
 Amended 2026-12-26 ([#247](https://github.com/restact/restact-js/issues/247)): the sentence above on the uid preset and an operator's launcher describes 769f74c. Both are
 built, in ADR 0024 slices 6c and 6d, and `launchers.ts` refuses neither. `createProcessPool` is still not exported.
 
+Amended 2026-12-28 ([#247](https://github.com/restact/restact-js/issues/247)): the pool is exported from `@restact/runner/process`.
+
+Amended 2026-12-28, X6 ([issue #319](https://github.com/restact/restact-js/issues/319)): both entries of this record are
+exported ([Amendments](#amendments)).
+
 Evidence labels follow ADR 0026. Measured is a probe listed under Evidence: this record's of 2026-12-13, or the expert
 board's research of 2026-12-14. By reading is source or documentation. Unmeasured is neither.
 
@@ -1072,6 +1077,7 @@ Nothing is exported before X6 passes; X3 and X4 build their entries unexported. 
   `uncontained: true` on both halves. An `ubuntu-24.04-arm` leg in `slow.yml`, non-gating at first, runs the server and
   the front with the workerd smoke and contract suites, prints the AppArmor setting for unprivileged user namespaces as
   `ci.yml:161` does, and records whether bubblewrap starts.
+  Amended 2026-12-28: what was built is under [Amendments](#amendments).
 - X6b (or a leg of X6), conformance, before release: a `restact-conformance` leg against a workerd front with the
   external driver and a server under the bubblewrap preset. The binary is a black-box client configured by environment
   (research C5); the slice adds a second `startServer` to the harness (`packages/hono/test/conformance/harness.ts`) that
@@ -1324,6 +1330,87 @@ Amended 2026-12-27, X5 ([issue #319](https://github.com/restact/restact-js/issue
   looser mode that no child can use goes unseen, and only root or the server's user can set one.
 
 X5 is built, so the pool takes a non-empty list and R9's sentence of 2026-12-22 no longer holds.
+
+Amended 2026-12-28, X6 ([issue #319](https://github.com/restact/restact-js/issues/319)):
+
+- The minimum of `ws` is 8.23.4
+  ([GHSA-25qv-j4h4-x525](https://github.com/websockets/ws/security/advisories/GHSA-25qv-j4h4-x525)), ruled by
+  Nathan Byrd on 2026-12-28. Where this record gives 8.23.2 or `^8.23.2` as the minimum, read 8.23.4 or `^8.23.4`.
+- arm64 was run once, on 2026-12-28, by the job `external-arm64` of `slow.yml`
+  ([run](https://github.com/restact/restact-js/actions/runs/52410424478), commit `2842ddde`, image `ubuntu-24.04-arm`,
+  Node 22.23.4). Without a sandbox, the workerd smoke and the three test files pass: 21 pass, 0 fail, and 2 are skipped
+  because they need a sandbox. Among them are the contract suite's 29 checks inside workerd (65 s) and the server over a
+  Unix socket. bubblewrap 0.9.0 from Ubuntu's archive does not start on that image, where AppArmor's limit on
+  unprivileged user namespaces is on. Nothing is measured on arm64 with the bubblewrap preset.
+- The server refuses to run with a real or an effective uid of 0 unless the pool's `launcher` is `"uid"` (`server-uid`,
+  no opt-out), ruled by Nathan Byrd on 2026-12-28. The uid preset needs a root host, or a host of another user with the
+  capabilities that [its guide](../process-executor.md#the-two-ways-to-start-the-host) names, and there a user of its own
+  is no boundary against code that runs in the server. Read section 7's "never root" so.
+- `startExecutorServer` first runs the check of the package's own files and name that `createProcessPool` of
+  `@restact/runner/process` runs ([#991](https://github.com/restact/restact-js/issues/991)).
+- The server's entry is `@restact/runner/process/server`. It exports `startExecutorServer`,
+  `ExecutorServerRefusedError` and `ProcessPoolRefusedError`, and the types `Containment`, `ExecutorEvent`,
+  `ExecutorServer`, `ServerCode`, `ServerOptions` and `ServerRefusal`. `ServerOptions.pool` is `ProcessPoolOptions`
+  without `onLog` and `onEvent`.
+- The front's entry is `@restact/runner/workerd/external`. It exports `createExternalDriver`, `createExternalHandler`
+  and `ExternalExecutorRefusedError`, and the types `AppHandler`, `ExternalDriver`, `ExternalDriverOptions`,
+  `ExternalHandler`, `ExternalHandlerSpec` and `HandlerContext`.
+- The front's encoder counts the list items of an import's answer as it writes them, the nested lists included. The
+  front gives the encoder the limit the server reads with, 65,536
+  ([#985](https://github.com/restact/restact-js/pull/985)). The process pool without the front gives none
+  ([Limits](../external-executor.md#limits)).
+- The end-to-end tests are of four kinds: the contract suite and the driver's rows inside workerd (X6e), a Hono app in
+  workerd (X6f and X6g), miniflare (X6h), and a sandboxed server (X4b6.L01 to L03, the last also named X6i.01, and X6i.02
+  to X6i.04). Where a row of X6e to X6h starts an executor server, its containment proof is canned and its children have
+  no sandbox. X4b6.L01 to L03 and X6i.02 to X6i.04 run the real proof under the bubblewrap preset. The uid preset has no
+  end-to-end row.
+- X6e.04 holds three outcomes of 60 MiB at a pool of 3 processes and the default memory limit. The smallest limit is too
+  tight for such an answer on Node 24 ([#994](https://github.com/restact/restact-js/issues/994)). The matrix's row on
+  caps asks for 64 MiB; read 60 MiB there.
+- X6f.07's leader is a parent that composes, since a root's wait for a build is bounded by the request deadline and not
+  by `wall_ms`.
+- `miniflare` 4.20260730.0 is a devDependency of the runner.
+- The end-to-end tests stay in the CI jobs `ci` and `test-node24`, ruled by Nathan Byrd on 2026-12-28, and may be split
+  out later. Read the X6 entry's "its own CI step" so. In
+  [this run](https://github.com/restact/restact-js/actions/runs/52428960016) of commit `72ab328c`, `ci` took 25.4
+  minutes and `test-node24` 21.1 with them. X6e.01's 29 checks took 77 s in `ci` and 80 s in `test-node24`.
+- Not measured: arm64 with a sandbox, the uid preset behind the external front, and a remote server
+  ([#607](https://github.com/restact/restact-js/issues/607)).
+
+X6 is built, so both entries are exported.
+
+Amended 2026-12-28, X7 ([issue #319](https://github.com/restact/restact-js/issues/319)):
+
+- Containers are not covered at release ([#1009](https://github.com/restact/restact-js/issues/1009)).
+- The systemd units are checked by `systemd-analyze verify` and have not been run as services
+  ([#1010](https://github.com/restact/restact-js/issues/1010)).
+- The server's unit sets `KillMode=mixed`, so that a stop signals the server alone and open calls can finish.
+- It sets `OOMPolicy=continue` beside `MemoryMax=`, so that a child the kernel kills for memory does not stop the server.
+- It starts the server through `env -i`, since systemd always sets some variables and the server's environment is to be
+  empty.
+- It clears the socket directory's ACLs as root at each start: the directory is made again at each boot, and an owner
+  outside the directory's group who sets an ACL loses the setgid bit, which the server then refuses.
+- The template unit gives each instance users of its own, since two servers of one user can reach each other's sockets.
+- The end-to-end rows X7d use a canned containment proof, except X7d.08, which runs the real one.
+- The upgrade installs into a second tree beside the running one.
+- The recovery needs the request log of the proxy that ends TLS, since the front logs events and not calls. That log
+  names no caller, so the guide asks the app to log the subject of each authenticated request.
+- The recovery always installs the host again. That is more than the Threat model asks, which is to delete the
+  artifacts under the pin: an escape that owns the server can have gone through the kernel, so the guide keeps nothing
+  of the old host's programs, units or trees. It therefore covers every deployment on that host.
+- It deletes every artifact of the namespace, whatever its pin. The artifacts live in the database and the store is a
+  cache, which the core fills again. The pin of the release that ran need not be listed, and an earlier release of the
+  period has another one.
+- The period that it reviews runs from the earliest time the escape can have happened until the artifacts are deleted,
+  for every front that uses the same artifact store. A planted artifact runs in later calls after the escape is gone.
+- The review covers the callers, the owners of the verbs they called and the owners of every verb that those callers or
+  owners may compose, repeated until the list stops growing. A frame that runs as its owner composes with the owner's
+  rights.
+- The front unit keeps `Requires=`, so by reading a restart of the server restarts workerd too
+  ([#1010](https://github.com/restact/restact-js/issues/1010)).
+- An instance's upgrade uses a plain unit `restact-executor-<name>-next.service`. No instance is named `next` or ends in
+  `-next`.
+- The example front listens on 127.0.0.1, behind a proxy that ends TLS.
 
 ## Consequences
 

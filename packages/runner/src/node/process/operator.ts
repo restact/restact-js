@@ -7,7 +7,7 @@ import { spawn } from "node:child_process";
 import { closeSync, constants, openSync, readFileSync, readlinkSync, statSync } from "node:fs";
 import type { Socket } from "node:net";
 import { judgeFloor, type Privileges, privilegesOf } from "../../process/floor.ts";
-import type { OperatorLauncher } from "../../process/options.ts";
+import type { CheckedLauncher } from "../../process/options.ts";
 import {
   type IdRange,
   parseIdMap,
@@ -18,6 +18,7 @@ import {
 import { END_POLL_MS } from "../../process/proof.ts";
 import type { Refusal } from "../../process/refusals.ts";
 import type { FloorSkip } from "../../process/shell.ts";
+import { childEnv } from "../childEnv.ts";
 import { goneBy, readStatFile } from "./end.ts";
 import type { EndingChild, EndVerdict, PresetRuntime } from "./executor.ts";
 import { readBounded } from "./readings.ts";
@@ -73,7 +74,7 @@ const killOwnGroup = (group: number): void => {
 export function runEnd(
   options: {
     end: readonly string[];
-    env: OperatorLauncher["env"];
+    env: CheckedLauncher["env"];
     id: string;
     keepStderr: boolean;
     left: EndsLeft;
@@ -92,13 +93,8 @@ export function runEnd(
   try {
     proc = spawn(file, args, {
       cwd: "/",
-      // No prototype: Node copies inherited names into a child's environment. An undefined NODE_V8_COVERAGE keeps Node
-      // from adding the variable itself.
-      env: Object.assign(
-        Object.create(null) as NodeJS.ProcessEnv,
-        { NODE_V8_COVERAGE: undefined },
-        o.env,
-      ),
+      // An undefined NODE_V8_COVERAGE keeps Node from adding the variable itself.
+      env: childEnv({ NODE_V8_COVERAGE: undefined }, o.env),
       detached: true,
       stdio: ["ignore", "ignore", o.keepStderr ? "pipe" : "ignore"],
       shell: false,
@@ -339,7 +335,7 @@ const CHILD_GONE_MS = 250;
 
 export function operatorRuntime(options: {
   end?: readonly string[];
-  env: OperatorLauncher["env"];
+  env: CheckedLauncher["env"];
   floor: boolean;
   runEnd?: typeof runEnd; // a seam for tests
   readFloorHost?: () => FloorHost | Refusal;

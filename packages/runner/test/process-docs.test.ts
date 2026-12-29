@@ -1,8 +1,10 @@
-// The operator's guide against the texts and jobs it repeats (ADR 0024 slice 8, task 7). Pure: it needs no build.
+// The operator's guides against the texts and jobs they repeat (ADR 0024 slice 8, task 7; ADR 0042 X7, whose rows are in
+// external-guide-checks.ts). Pure: it needs no build. lint runs this file on a docs-only change.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import { runInNewContext } from "node:vm";
+import "./external-guide-checks.ts";
 import {
   REFUSAL_CODES,
   type Refusal,
@@ -345,7 +347,9 @@ describe("the process executor's guide", () => {
   test("6d.D08 the guide's launcher section names each member of the launcher and each event word", () => {
     // Read from the source, so that a new member fails here until the guide has its row.
     const source = readFileSync(new URL("packages/runner/src/process/options.ts", repo), "utf8");
-    const type = /export type OperatorLauncher = Readonly<\{\n([\s\S]*?)\n\}>;/.exec(source)?.[1];
+    const type = /export type OperatorLauncher = (?:Readonly<)?\{\n([\s\S]*?)\n\}>?;/.exec(
+      source,
+    )?.[1];
     const members = [...(type ?? "").matchAll(/^ {2}(\w+)\??:/gm)].map((m) => m[1] as string);
     assert.ok(members.length >= 5, "OperatorLauncher was not read: " + members.join(", "));
     const lines = section("Your own launcher");

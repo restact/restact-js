@@ -252,11 +252,10 @@ The [runner README](../runner/README.md#any-runtime) shows the in-process runner
   take about 2.4 KB at the default `maxPathBytes`, plus the owner, so the figure covers an object row. A verb's code and
   its policy are each capped, and its declarations have no total cap, so the figure does not cover the whole verb row. A
   write past the limit gets the driver's error, which the core answers `503`. Artifacts are stored in 1 MiB chunks,
-  which fit. A run of plain SQL against real D1 on the free plan on 2026-11-28
-  ([#187](https://github.com/restact/restact-js/issues/187)) stored and read back single BLOBs of 4,000,000 and
+  which fit. A run of plain SQL against real D1 on the free plan
+  stored and read back single BLOBs of 4,000,000 and
   8,000,000 bytes and refused 8,500,000 bytes and every larger size tried (`SQLITE_TOOBIG`); two 6,000,000-byte BLOBs in
-  one row were refused, so the limit is on the row. That is about four times the documented figure, on one plan and one
-  date. Cloudflare may enforce the documented limit, and 2,000,000 bytes stays the bound to plan for.
+  one row were refused, so the limit is on the row. That is about four times the documented figure, on one plan. Cloudflare may enforce the documented limit, and 2,000,000 bytes stays the bound to plan for.
 - Artifacts cost one query per MiB to write, plus one sweep statement on the put that runs the sweep (at most once per
   interval), and one per MiB to read. D1 documents a limit of 50 queries per Worker
   invocation on the free plan and 1,000 on the paid plan, so a large artifact uses a large share of that. The first call
@@ -267,7 +266,7 @@ The [runner README](../runner/README.md#any-runtime) shows the in-process runner
   then the driver's error propagates. Faster BLOB reads on D1 are tracked in
   [#179](https://github.com/restact/restact-js/issues/179). In the same run, requests of 51 and 55 plain D1 queries and
   a 51-query artifact read succeeded on the free plan; that is an observation, and the documented limits stay the bound.
-- Artifact reads inside a deployed Worker on the Workers Free plan, measured on 2026-11-28: 1, 5 and 20 MiB came back
+- Artifact reads inside a deployed Worker on the Workers Free plan, measured in one run: 1, 5 and 20 MiB came back
   byte-exact on all 3 reads each (4, 8 and 23 queries). At 44 MiB and at 48 MiB, 1 of 2 reads each ended with
   Cloudflare's "Worker exceeded resource limits" page (HTTP 503), and at 60 MiB all 3 did. No failed read returned
   partial bytes. The page does not say which resource ran out, so the cause is not established. These are observations
@@ -276,8 +275,8 @@ The [runner README](../runner/README.md#any-runtime) shows the in-process runner
   component, [ADR 0015](../../docs/decisions/0015-wasm-verbs.md) section 8), the default 1 MiB component cap gives an
   artifact of about 1.7 MiB. See [#302](https://github.com/restact/restact-js/issues/302).
 - The automated tests run against miniflare's D1 from Node, not against real D1 and not inside a Worker. Miniflare does
-  not enforce the 2,000,000-byte limit. A manual run on 2026-11-28
-  ([#285](https://github.com/restact/restact-js/issues/285)) ran the store code on Node against real D1 through a
+  not enforce the 2,000,000-byte limit. A manual run
+  ran the store code on Node against real D1 through a
   remote binding: `d1.test.ts`, `d1Contract.test.ts` and `d1ContractPaged.test.ts` passed 184 of 184, as under
   miniflare, with the same `rows_read` and `rows_written` counts. The same run deployed `d1Store` in a Worker: every
   `verbs.candidates` answer matched the expected headers, with at most 4 queries per request.

@@ -427,7 +427,7 @@ A composed child ends with the frame that composed it. When a frame settles by a
 a queued one ends `unavailable` with "the frame that composed this call has ended and nothing ran". A composed call made
 after its composer's frame has ended, while that frame's compose import is still running, is refused the same way, and a
 composed frame answers only once its own compose import has returned, so two frames of one tree never run at once
-([ADR 0023](../../docs/decisions/0023-executor-family.md), Amendment, 2026-12-15). The pool on Deno and Bun runs the same
+([ADR 0023](../../docs/decisions/0023-executor-family.md)). The pool on Deno and Bun runs the same
 scheduler. A child on another driver of the same tree and an uploaded child below a native frame are not ended early
 ([#646](https://github.com/restact/restact-js/issues/646)).
 

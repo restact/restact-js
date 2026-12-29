@@ -631,7 +631,8 @@ jobs:
         env:
           RESTACT_PROOF_LIVE: "1"
           RESTACT_BWRAP: "1"
-      # The Hono adapter's suite again on Hono 5; every other step has Hono 4.
+      # The Hono adapter's suite again on Hono 5; every other step has Hono 4. Without RESTACT_PROOF_LIVE and RESTACT_BWRAP
+      # the live rows skip here: they test the process pool, which ran above.
       - run: pnpm --filter @restact/hono test:hono5
         timeout-minutes: 8
 

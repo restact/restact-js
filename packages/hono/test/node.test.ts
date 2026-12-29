@@ -61,7 +61,8 @@ describe("restact(core) on @hono/node-server", () => {
   });
 
   // ADR 0004 "target": WHATWG parsing removes dot segments, so only the raw target shows them to the core. From
-  // @hono/node-server 2.1.13 (the Hono 5 run) the server refuses an encoded one itself, with an empty 400.
+  // @hono/node-server 2.1.13 the server refuses an encoded one itself, with an empty 400: the Hono 5 run has such a
+  // version, the Hono 4 run has 2.1.6 and must see the core's answer.
   for (const t of [
     "/restact/act/a/../b",
     "/restact/act/a/./b",
@@ -79,8 +80,9 @@ describe("restact(core) on @hono/node-server", () => {
       ]);
       assert.equal(res.status, 400, res.head);
       if (byServer) {
-        assert.doesNotMatch(res.body, /restact_code/);
-        assert.equal(r.fetched.length, before, "core.fetch was not called");
+        // An empty body, or the last chunk of an empty chunked one.
+        assert.match(res.body, /^(0\r\n\r\n)?$/);
+        assert.equal(r.fetched.length, before, "core.fetch was not called, so no verb ran");
         return;
       }
       assert.equal(problemCode(res.body), "invalid-input");

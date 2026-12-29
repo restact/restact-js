@@ -1,5 +1,6 @@
 // `node --import` this file and every import of hono and @hono/node-server resolves to the dev aliases for Hono 5, so the
-// tests written for Hono 4 run on both majors.
+// tests written for Hono 4 run on both majors. A child process a test starts does not inherit it: the conformance tests'
+// children check the judge, not the adapter, and run on Hono 4.
 import { registerHooks } from "node:module";
 
 const ALIASES: Record<string, string> = {

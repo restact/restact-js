@@ -1,5 +1,4 @@
 // What the adapter's core sees when the client leaves: the request's signal, and the cancel of a body still streaming.
-import assert from "node:assert/strict";
 import { once } from "node:events";
 import { connect } from "node:net";
 import { it } from "node:test";

@@ -172,8 +172,9 @@ the mount too (honojs/hono#5634). Earlier versions ignore the option and still r
   serves the path as the runtime normalized it.
 - `@hono/node-server` answers an empty `400` for a single malformed `Host`, and for a backslash in the request path
   (2.1.6 and later, GHSA-jpvv-r467-5p4w) or a percent-encoded dot segment there (2.1.13 and later), before the adapter
-  runs, so those answers have no `restact_code`. A `Host` it lets
+  runs, so those answers lack the core's `restact_code`. A `Host` it lets
   through that the URL parser then refuses, such as `1.2.3.999`, is the core's `400` `invalid-input`.
+  Serve with 2.1.13 or later: it also refuses a `Host` that would change the path the app routes on.
 - When the core, or `restactCors` with a preflight answer, answers an HTTP/1.1 request before its body has fully
   arrived, such as a `413` for an oversized upload, the adapter adds `Connection: close`, and Node closes the
   connection once the answer is written. Otherwise `@hono/node-server` may destroy the socket up to 500 ms later, under a keep-alive client's next request
@@ -183,14 +184,19 @@ the mount too (honojs/hono#5634). Earlier versions ignore the option and still r
 ## Runtimes
 
 The adapter has no `node:` import. It runs on Node through `@hono/node-server`, and on Deno, Bun and workerd, where
-the core reads the request's `url`. `hono` and `@restact/core` are peer dependencies. Hono 4.13.26 and 5.0.6 are
-tested, both in the test suite, under the peer range `^4.13.16 || ^5.0.0`.
+the core reads the request's `url`. `hono` and `@restact/core` are peer dependencies. The test
+suite runs on Hono 4.13.26 with `@hono/node-server` 2.1.6 and on Hono 5.0.6 with 2.2.0, under the peer range
+`^4.13.16 || ^5.0.0`.
 
 ## Conformance run
 
 Run `pnpm conformance` from the repository root after configuring the binary below.
 The test harness serves the core through Hono on Node with `objectBinding: "strict"`,
 the default under authentication. The runner and harness create the objects their verbs need.
+
+The run uses Hono 4.13.26 on `@hono/node-server` 2.1.6, and its result is for those versions. With
+`@hono/node-server` 2.1.13 or later, that server answers a path with a percent-encoded dot segment itself, `400` with
+an empty body, and the check `CORE/ADDR-04` fails: it wants `restact_code` `invalid-input`.
 
 The three passes use restactd’s `restact-conformance`. Each link shows the recorded
 output for the pinned version.

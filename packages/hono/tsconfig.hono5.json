@@ -1,5 +1,5 @@
 {
-  // The adapter and its tests against the types of Hono 5.
+  // The adapter and its tests against the types of Hono 5. A subpath of hono not listed in `paths` gets the types of Hono 4.
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "paths": {

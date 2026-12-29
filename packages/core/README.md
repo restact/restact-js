@@ -2075,12 +2075,12 @@ resolves the request is served from storage as it is with the option off.
 
 ## The path of the API root
 
-Every verb can call `apiRoot()`, for the links it writes into its output. It returns `publicBasePath` (else `basePath`)
+Every uploaded verb can call `apiRoot()`, for the links it writes into its output. It returns `publicBasePath` (else `basePath`)
 followed by `/act`, such as `/restact/act`, and `/act` with the empty prefix. The value has no scheme, authority or
 trailing slash. A link is the value and an object or verb path, joined as text: `apiRoot() + "/orders/17"`.
 
 The value is the server's and never the request's, so every frame reads the same one: a function or an action, a script
-or a component, an HTTP verb or not, a route entry, a composed call, a hook, an MCP call and `core.invoke`. It takes no
+or a component, an HTTP verb or not, a route entry, a composed call, a webhook delivery, an MCP call and `core.invoke`. It takes no
 grant and no option, and `httpVerbs` is not needed. The core advertises `host-api-root`, which a verb may name in
 `requires`. A component imports it as `api-root` of the `host` interface.
 

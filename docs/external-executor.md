@@ -148,7 +148,9 @@ use `sudo`, from the app's directory, after the bundle command. The host needs:
 
 - Linux, Node 22.18 or later, `setfacl` and `openssl`;
 - bubblewrap, as [Choose by host](process-executor.md#choose-by-host) describes, Ubuntu 24.04's profile included;
-- 2.5 GiB of `MemAvailable` for the server's startup proof (see [mem-available](process-executor.md#mem-available)).
+- 2.5 GiB of `MemAvailable` for the server's startup proof (see [mem-available](process-executor.md#mem-available));
+- `kernel.yama.ptrace_scope` at 1, 2 or 3 ([Set Yama scope 1](process-executor.md#set-yama-scope-1)). At 0 an escaped
+  verb can keep processes running after its call.
 
 The uid preset needs another unit: see
 [the two ways to start the host](process-executor.md#the-two-ways-to-start-the-host). It is not measured behind this
@@ -297,11 +299,17 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now restact-executor.service restact-front.service
 ```
 
-The front unit has `Requires=` on the server, so stopping or restarting the server by hand stops or restarts workerd
-too. The server listens only after its startup proof has passed. Until the front reaches it, the front answers 503 and
-writes the reason to its own log. It tries again when a request arrives after a wait of 1, 2, 4, 8, 16 and then every
+The front unit has `Requires=` on the server, so stopping the server by hand stops workerd too. A restart of the
+server, by hand or by its `Restart=on-failure`, restarts workerd as well. That cuts every open request and empties a
+`memoryStore`. The restart after a failure is by reading `systemd.unit(5)` and `systemd.service(5)`
+([#1010](https://github.com/restact/restact-js/issues/1010)). The server listens only after its startup proof has
+passed. Until the front reaches it, the front answers 503 and writes the reason to its own log. It tries again when a request arrives after a wait of 1, 2, 4, 8, 16 and then every
 30 s. A front that has started and then loses its server waits less
 ([Upgrade](#upgrade)). Both services log to the journal, which root and the members of the journal's groups can read.
+
+The front connects on its first request, so send one: `curl -i http://127.0.0.1:8080/restact/.well-known/restact`. A 503
+means that the front does not reach the server. Once it does, `journalctl -u restact-front.service` holds a line that
+starts `restact: external executor containment:`, followed by the server's containment as JSON.
 
 ### One server per deployment
 
@@ -354,7 +362,8 @@ most 14.
 7. Start both: `sudo systemctl daemon-reload`, then
    `sudo systemctl enable --now restact-executor@club.service restact-front-club.service`.
 
-Each instance needs its own memory: count `MemoryMax` for every server on the machine.
+Name no instance `next` and none that ends in `-next`: [an upgrade](#upgrade) uses those names. Each instance needs
+its own memory: count `MemoryMax` for every server on the machine.
 
 ## Operate
 
@@ -362,27 +371,38 @@ Each instance needs its own memory: count `MemoryMax` for every server on the ma
 
 Both halves run one `@restact/runner` version and refuse each other otherwise ([external-pin](#external-pin)). Start
 the new server beside the old one, then move the front to it. The old server runs from `/srv/restact` until you stop
-it, so copy nothing over that tree. The new release gets a tree of its own, `/srv/restact-next`. A `/srv/restact-next`
-that is left from an earlier upgrade and that no unit uses can be removed first.
+it, so copy nothing over that tree. The new release gets a tree of its own, `/srv/restact-next`.
 
-1. In the app's directory, install the new release, run the bundle command, and set the address in `config.capnp` to
+1. Remove the tree that an earlier upgrade left, after you see that no unit names it:
+   `sudo rm -rf /srv/restact-next`. A copy over an old tree keeps files of the old release.
+2. In the app's directory, install the new release, run the bundle command, and set the address in `config.capnp` to
    `unix:/run/restact/executor-next.sock`.
-2. Run [the install block](#the-files-and-the-binary) with `/srv/restact-next` for `/srv/restact`. Root owns the second
+3. Run [the install block](#the-files-and-the-binary) with `/srv/restact-next` for `/srv/restact`. Root owns the second
    tree, with the same modes as the first.
-3. Copy `/etc/systemd/system/restact-executor.service` to `restact-executor-next.service`. In the copy, `ExecStart=`
+4. Run the block that installs the workerd binary, with the new release's workerd in `node_modules`. Every front on the
+   machine runs `/usr/local/bin/workerd` from its next start.
+5. Copy `/etc/systemd/system/restact-executor.service` to `restact-executor-next.service`. In the copy, `ExecStart=`
    names `/srv/restact-next/server/executor.ts` and `/run/restact/executor-next.sock`. The directory and its setup stay
    as they are.
-4. Run `sudo systemctl daemon-reload` and `sudo systemctl enable --now restact-executor-next.service`. Wait until
+6. Run `sudo systemctl daemon-reload` and `sudo systemctl enable --now restact-executor-next.service`. Wait until
    `journalctl -u restact-executor-next.service` shows the server's address.
-5. In `restact-front.service`, set the path in `ExecStart=` to `/srv/restact-next/front/config.capnp`, and set both
+7. In `restact-front.service`, set the path in `ExecStart=` to `/srv/restact-next/front/config.capnp`, and set both
    `Requires=` and `After=` to `restact-executor-next.service`. Run `sudo systemctl daemon-reload`, then
    `sudo systemctl restart restact-front.service`. Requests that are open at the restart can end.
-6. Run `sudo systemctl disable --now restact-executor.service`.
+8. Send the request of [Start](#start). Go on when it is not a 503 and the front's log holds a new containment line.
+   Otherwise go back: restore the three lines of `restact-front.service` that step 7 changed, then run its two commands.
+   The old server is still running.
+9. Run `sudo systemctl disable --now restact-executor.service`.
 
 Keep that order: while the front unit has `Requires=` on the old server, stopping that server stops the front too. Both
 servers count against memory while they run, and the new one needs its 2.5 GiB of `MemAvailable` to start. After the
 upgrade, this page's `/srv/restact`, `restact-executor.service` and `executor.sock` are the `-next` ones on your host.
-The next upgrade goes the other way, into the tree that no unit uses.
+The next upgrade goes the other way, into the tree that no unit uses, and removes that tree first too.
+
+An instance such as `club` has no template for its second server. Write a plain unit,
+`/etc/systemd/system/restact-executor-club-next.service`, with the instance's user `restact-executor-club`, the tree
+`/srv/restact-club-next` and the socket `/run/restact-club/executor-next.sock`. Then follow the steps with those names,
+with `restact-front-club.service` as the front, and disable `restact-executor@club.service` at the end.
 
 The wait of up to 30 s in [Start](#start) is for a front that has not started yet. A front that has started and then
 loses its server tries to connect again when a call arrives after 1, 2, 4 and then every 5 s.
@@ -426,6 +446,9 @@ while the core still knows the id, which it does for running calls and the last 
 `correlation=<id>` with the same id. A burst of one kind of event prints at most one line a second and counts the rest
 as `dropped`. A value under `untrustedHead` comes from outside the front, and `JSON.stringify` keeps it on one line.
 
+A proxy's request log names no caller. Have the app log the subject of each request that it authenticates, with the
+time, and never the `Authorization` header. [Recovery](#after-an-escape-that-owns-the-server) needs that list.
+
 ### A lost call
 
 The front reports `executor-lost` when the connection ends before the call has an answer. With the classification
@@ -442,25 +465,56 @@ on the shorter wait that [Upgrade](#upgrade) gives, at most 5 s between attempts
 
 A server that a verb has taken over reaches the calls whose sockets are open. It can read their inputs and sources, call
 their imports with the authority of the caller, or of the verb's owner where the verb runs as its owner, and answer
-them. It can also answer compile requests, so a stored artifact can carry the change into later calls
+them. Through a call's `compose` it reaches every verb that the caller or owner may compose, with that verb's imports.
+It can also answer compile requests, so a stored artifact can carry the change into later calls
 ([ADR 0042, Threat model](decisions/0042-external-executor.md#threat-model)).
 
-1. Stop both units: `sudo systemctl stop restact-front.service restact-executor.service`.
-2. Find the calls that were open in that time. The front logs events, not every call, so use the request log of the
-   proxy that ends TLS as well. Review everything that those callers, and the owners of those verbs, could write.
-   Replace secrets that their imports could return.
-3. Patch the cause.
-4. Delete the compiled artifacts under the pin. Read the pin from a clean install of the release that ran: start the
-   server alone, run the [probe](#read-a-servers-hello) and take its second line. Read it before you move to another
-   release. For `@restact/store-sql` with its default prefix and namespace, run this statement with the pin for `<pin>`:
+Do the steps in order. The names are those of [Set up the host](#set-up-the-host); use yours after an
+[upgrade](#upgrade) or for an [instance](#one-server-per-deployment).
+
+1. Stop. Run `sudo systemctl stop --no-block restact-front.service restact-executor.service`, then
+   `sudo systemctl kill --signal=SIGKILL restact-executor.service`. A plain stop waits up to `TimeoutStopSec=` for a
+   server that may ignore `SIGTERM`. Then run `sudo systemctl disable` on both units, so that a reboot starts neither.
+   Done when `systemctl status` shows neither unit active or deactivating.
+2. Install the host again, unless you can show that nothing of the server's user remains. First copy the proxy's request
+   log, the app's log and the output of `journalctl -u restact-front.service -u restact-executor.service` off the host.
+   To keep the host, all of these must hold:
+   - `pgrep -u restact-executor` prints no process;
+   - `sudo crontab -l -u restact-executor` shows no job, and `sudo atq` lists none of that user;
+   - no other unit, timer or service runs as that user, and `/var/lib/systemd/linger` holds no file of its name;
+   - `sudo find / -path /proc -prune -o -user restact-executor -print` lists nothing but `/run/restact` and what is in
+     it. It must reach every local file system, `/tmp`, `/var/tmp`, `/dev/shm` and `/run` included.
+
+   A check that finds something, or that you cannot run, means install again: follow [Set up the host](#set-up-the-host)
+   up to [Start](#start), which waits for step 7. Done when every check holds, or when the new host is set up that far.
+3. Review. List the calls that were open in that time from the proxy's request log and the
+   [subjects the app logged](#join-the-logs); the front logs events, not every call. Without the subjects, take every
+   caller who could reach the front in that time. Add the owners of the verbs they called and the owners of every verb
+   those callers may compose. Check everything that these principals could write, and replace the secrets that their
+   imports could return. Done when each principal on the list is checked and each such secret is replaced.
+4. Patch. Note the installed `@restact/runner` version, then fix what let the verb out: a package, the kernel or a
+   setting. Install a changed tree with [the install block](#the-files-and-the-binary). Done when the host has the fix.
+5. Delete the compiled artifacts under the pin of the release that ran. Read that pin from a clean install of that
+   release, on a machine that meets the host needs: start the server alone with a socket in a directory of mode 0700, as
+   under [miniflare](#miniflare), run the [probe](#read-a-servers-hello) on it and take its second line. For
+   `@restact/store-sql` with its default prefix and namespace, run this statement with the pin for `<pin>`. Done when
+   `SELECT count(*) FROM restact_artifacts WHERE ns = '' AND substr(key, 66) = '<pin>';` gives 0.
 
 ```sql
 -- forget the compiled artifacts under one pin
 DELETE FROM restact_artifacts WHERE ns = '' AND substr(key, 66) = '<pin>';
 ```
 
-5. Start both units. The core builds each component anew, and answers 500 for one whose listed hash a clean compiler
-   does not give: deploy that component again. A `memoryStore` is empty after a restart.
+6. Make the socket's directory again: `sudo rm -rf /run/restact`, then
+   `sudo systemd-tmpfiles --create /etc/tmpfiles.d/restact.conf` and `sudo setfacl -b -k /run/restact`. Done when
+   `sudo ls -ld /run/restact` shows owner `restact-executor`, group `restact-front` and mode `drwxr-s---`, and
+   `sudo ls -A /run/restact` prints nothing.
+7. Start: `sudo systemctl daemon-reload`, then
+   `sudo systemctl enable --now restact-executor.service restact-front.service`. Done when the check in
+   [Start](#start) passes.
+
+The core builds each component anew after step 7, and answers 500 for one whose listed hash a clean compiler does not
+give: deploy that component again. A `memoryStore` is empty after a restart.
 
 The front's keys, `TENANT_KEY` among them, were not in the server. The server saw each call's call-tree token, its
 tenant keyed under `TENANT_KEY` and its correlation id. None of the three names a subject or lets the server confirm a
@@ -682,7 +736,7 @@ Node raises its soft limit to the hard limit when it starts, so a limit below th
 
 | Your machine                         | Path                                                                                          | State                                  |
 | ------------------------------------ | --------------------------------------------------------------------------------------------- | -------------------------------------- |
-| Linux, `workerd serve`               | the binding over the Unix socket ([Set up the host](#set-up-the-host))                        | tested in CI on x64                    |
+| Linux, `workerd serve`               | the binding over the Unix socket ([Set up the host](#set-up-the-host))                        | the binding is tested in CI on x64     |
 | Linux, `wrangler dev`                | the [plugin binding](#plugin-binding); the [URL form](#url-form) if it fails                  | a weekly job at wrangler 4.173.1       |
 | Linux, miniflare                     | [`dev.ts`](#miniflare)                                                                        | tested in CI at miniflare 4.20260730.0 |
 | macOS                                | the server in a [Lima virtual machine](#a-virtual-machine), reached by the URL form           | not measured                           |
@@ -702,7 +756,9 @@ red, use the URL form.
 (`npm install --save-dev miniflare@4.20260730.0`) and run the bundle command. One user can run both halves, with the
 socket in a directory of mode 0700: `mkdir -m 0700 "$XDG_RUNTIME_DIR/restact"`, then
 `node executor.ts "$XDG_RUNTIME_DIR/restact/executor.sock"`. With one user an escape also reaches the front's keys, so
-this is for development. `dev.ts` takes the socket's path as its argument and the three keys from the environment:
+this is for development. Each of the three keys has at least 32 bytes; make each with `openssl rand -hex 32`, as in
+`export RESTACT_TENANT_KEY="$(openssl rand -hex 32)"`. `dev.ts` takes the socket's path as its argument
+and the three keys from the environment:
 export `RESTACT_TENANT_KEY`, `RESTACT_ETAG_KEY` and `RESTACT_TOKEN_KEY`, then run
 `node dev.ts "$XDG_RUNTIME_DIR/restact/executor.sock"`.
 
@@ -735,8 +791,9 @@ binding upgrades to 101 over the Unix socket. It needs no loopback and no `trust
 "unsafe" fields are experimental and may change or break at any time. Wrangler 4.173.1 was measured with it on
 2026-12-15 ([ADR 0042](decisions/0042-external-executor.md), evidence M1 to M10).
 
-Save the plugin's two files in a directory `restact-ext-plugin` in the app, and run
-`npm install ./restact-ext-plugin`.
+Save the plugin's two files in a directory `restact-ext-plugin` in the app: the script below as
+`restact-ext-plugin/index.mjs` and the JSON after it as `restact-ext-plugin/package.json`. Then run
+`npm install ./restact-ext-plugin` and `npm install --save-dev wrangler@4.173.1`.
 
 ```js
 // restact-ext-plugin/index.mjs
@@ -778,7 +835,9 @@ export const plugins = {
 ```
 
 In `wrangler.toml`, `socket` is the server's socket path; change it if yours is elsewhere. Wrangler reads the Worker's
-keys, `TENANT_KEY`, `ETAG_KEY` and `TOKEN_KEY`, from a `.dev.vars` file; keep it out of version control.
+keys, `TENANT_KEY`, `ETAG_KEY` and `TOKEN_KEY`, from a `.dev.vars` file, one `NAME=value` line each; keep it out of version
+control. Each key has at least 32 bytes:
+use the output of `openssl rand -hex 32` for each. Start with `npx wrangler dev`.
 
 ```toml
 # wrangler.toml
@@ -861,12 +920,18 @@ Node host, so the verbs cannot reach the Worker's own bindings (D1, KV, Durable 
 - The units, the users and the `systemctl` and `sudo -u` lines as running services, the upgrade and the recovery steps
   among them. systemd's own commands check the unit files
   ([#1010](https://github.com/restact/restact-js/issues/1010)).
+- Of the recovery: that `systemctl kill` after `stop --no-block` leaves the server stopped (by reading), and the
+  checks of step 2.
+- That the front restarts when `Restart=` restarts the server, an instance's upgrade, and going back during an upgrade.
+- The workerd install line on arm64.
+- [The thin proxy](#another-deployment) in front of a Hono or Express host.
 - arm64 with a sandbox. On the hosted Ubuntu 24.04 image bubblewrap 0.9.0 did not start, and the tests without a
   sandbox passed on 2026-12-28.
 - The uid preset behind the external front.
 - macOS and virtual machines.
 - The recovery statement on Postgres and D1.
-- The example app under `wrangler dev` and its `.dev.vars`: the weekly job runs a Worker of its own.
+- The example app under `wrangler dev`, its `.dev.vars` and the commands that start it: the weekly job runs a Worker of
+  its own.
 
 Containers are not covered at release: the socket's directory needs an owner, a mode and parents that a volume does not
 have by default ([#1009](https://github.com/restact/restact-js/issues/1009)).

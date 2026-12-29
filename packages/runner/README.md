@@ -1188,7 +1188,7 @@ machine. Its guide has a whole app, the host setup and what each refusal means
 ([ADR 0042](../../docs/decisions/0042-external-executor.md)).
 
 The server is `startExecutorServer(options)` from `@restact/runner/process/server`. It runs on Node on Linux, needs
-`ws` 8.23.4 or later, an optional peer dependency, and returns a promise.
+`ws` `^8.23.4`, an optional peer dependency, and returns a promise.
 
 | Option              | Default                          | Rule                                                                                                                                                                                   |
 | ------------------- | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

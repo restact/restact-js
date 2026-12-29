@@ -1393,7 +1393,14 @@ Amended 2026-12-28, X7 ([issue #319](https://github.com/restact/restact-js/issue
 - The template unit gives each instance users of its own, since two servers of one user can reach each other's sockets.
 - The end-to-end rows X7d use a canned containment proof, except X7d.08, which runs the real one.
 - The upgrade installs into a second tree beside the running one.
-- The recovery needs the request log of the proxy that ends TLS, since the front logs events and not calls.
+- The recovery needs the request log of the proxy that ends TLS, since the front logs events and not calls. That log
+  names no caller, so the guide asks the app to log the subject of each authenticated request.
+- The recovery installs the host again unless the operator can show that nothing of the server's user remains. It covers
+  the owners of every verb that the affected callers may compose, and it makes the socket's directory again.
+- The front unit keeps `Requires=`, so by reading a restart of the server restarts workerd too
+  ([#1010](https://github.com/restact/restact-js/issues/1010)).
+- An instance's upgrade uses a plain unit `restact-executor-<name>-next.service`. No instance is named `next` or ends in
+  `-next`.
 - The example front listens on 127.0.0.1, behind a proxy that ends TLS.
 
 ## Consequences

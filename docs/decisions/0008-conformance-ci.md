@@ -675,18 +675,18 @@ The second pass also selects `OPT/PRES-`, `OPT/SECRETS-`, `OPT/FAILDETAIL-TRAP`,
 Verbs draft (and `OPT/JSG-JOBS-HANDLED`, which shares a prefix with one of them), and `OPT/DELETE-REFUSE-CASCADE` and `AUTHZ/CASCADE-REFUSE-PARITY`, which the Objects draft holds and
 `--profile core` leaves out. It gets the mount's path in
 `RESTACT_CONFORMANCE_SECRETS_PATH` and the fixture `http_probe_query.wasm` in `RESTACT_FIX_HTTP_QUERY`, and requires
-`secrets-management`. It is 54 PASS, 0 FAIL, 0 WARN and 11 SKIP. The MCP checks call the six tools, the webhook checks
-write their keys through `seal`, and `OPT/HTTPV-LOCATION` leaves the relative reference to `OPT/HTTPV-LOCATION-RELATIVE`,
-so its list is empty. The third pass also runs `OPT/ACCESSOR-QUERY-01`, which its prefix selects, and
+`secrets-management`. The MCP checks call the six tools, the webhook checks
+write their keys through `seal`, and `OPT/HTTPV-LOCATION` leaves the relative reference to `OPT/HTTPV-LOCATION-RELATIVE`.
+The third pass also runs `OPT/ACCESSOR-QUERY-01`, which its prefix selects, and
 `OPT/PRES-VIEW-01`, whose verb `get` this core deploys only with accessors on; it is 14 PASS and 0 SKIP. No entry under
 #761 is left, so `conformancePinGuard.test.ts` is removed with it.
 
-Amendment line, 2026-12-26 (#706): the core advertises `request-api-root`, so `OPT/HTTPV-API-ROOT` runs. The second pass
-is 55 PASS, 0 FAIL, 0 WARN and 10 SKIP. The pin and the other passes are unchanged.
+Amendment line, 2026-12-26 (#706): the core advertises `request-api-root`, so `OPT/HTTPV-API-ROOT` runs. The pin
+and the other passes are unchanged.
 
 Amendment line, 2026-12-26 (#689): the core advertises `verb-http-query` with `verb-http-handler`, so the six
-`OPT/HTTPV-QUERY-` checks run in the second pass, which now requires the token. The second pass is 61 PASS, 0 FAIL,
-0 WARN and 4 SKIP. The pin and the other passes are unchanged.
+`OPT/HTTPV-QUERY-` checks run in the second pass, which now requires the token. The pin and the other
+passes are unchanged.
 
 Amendment line, 2026-12-26 (#703): the core advertises `object-delete`, and `REQUIRED_FEATURES` has it. The second pass
 also selects `OPT/OBJDELETE-`, seven checks of the Objects draft. Six pass. `OPT/OBJDELETE-FUNCTION` sends a function's
@@ -694,7 +694,7 @@ input as `GET` content, which the core draft makes a MAY and this core refuses, 
 Nathan Byrd ruled on 2026-12-26 that it is an expected FAIL, pinned to that refusal, until a checker with
 [restact/restactd#2749](https://github.com/restact/restactd/issues/2749) fixed is pinned.
 [`objectDelete.test.ts`](../../packages/core/test/objectDelete.test.ts) covers a function's refused delete until then. The
-second pass is 67 PASS, 1 FAIL, 0 WARN and 4 SKIP. The pin and the other passes are unchanged.
+pin and the other passes are unchanged.
 
 ### The Objects checks
 

@@ -1,0 +1,12 @@
+{
+  // The adapter and its tests against the types of Hono 5. A subpath of hono not listed in `paths` gets the types of Hono 4.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "paths": {
+      "@restact/core": ["../core/src/index.ts"],
+      "hono": ["./node_modules/hono-5/dist/index.d.ts"],
+      "hono/secure-headers": ["./node_modules/hono-5/dist/middleware/secure-headers/index.d.ts"],
+      "@hono/node-server": ["./node_modules/hono-5-node-server/dist/index.d.mts"]
+    }
+  }
+}

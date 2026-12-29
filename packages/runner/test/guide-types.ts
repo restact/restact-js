@@ -40,7 +40,14 @@ export function typeCheckGuide(): string {
       "@restact/runner/process/server": [at("packages/runner/src/node/external/index.ts")],
       "@restact/runner/workerd/external": [at("packages/runner/src/workerd/external.ts")],
       miniflare: [at("packages/runner/node_modules/miniflare/dist/src/index.d.ts")],
-      hono: [at("packages/hono/node_modules/hono/dist/types/index.d.ts")],
+      // As in packages/hono/test/harness.ts: the Hono under test.
+      hono: [
+        at(
+          process.env.RESTACT_TEST_HONO === "hono-5"
+            ? "packages/hono/node_modules/hono-5/dist/index.d.ts"
+            : "packages/hono/node_modules/hono/dist/types/index.d.ts",
+        ),
+      ],
     };
     writeFileSync(
       join(dir, "tsconfig.json"),

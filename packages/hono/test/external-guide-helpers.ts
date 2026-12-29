@@ -11,6 +11,7 @@ import { within } from "../../runner/test/external-server-helpers.ts";
 import { guideBlock } from "../../runner/test/guide-blocks.ts";
 import { ensureGen } from "../../runner/test/helpers.ts";
 import { bin as WORKERD } from "../../runner/test/smoke/workerd-serve.ts";
+import { HONO } from "./harness.ts";
 
 const ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 const at = (path: string) => join(ROOT, path);
@@ -37,7 +38,7 @@ export function guideProject(dir: string): void {
   writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({ compilerOptions: { paths } }));
   mkdirSync(join(dir, "node_modules"), { recursive: true });
   for (const [name, from] of [
-    ["hono", "packages/hono/node_modules/hono"],
+    ["hono", `packages/hono/node_modules/${HONO}`],
     ["miniflare", "packages/runner/node_modules/miniflare"],
     ["ws", "packages/runner/node_modules/ws"],
   ] as const) {

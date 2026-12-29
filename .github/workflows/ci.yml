@@ -631,6 +631,10 @@ jobs:
         env:
           RESTACT_PROOF_LIVE: "1"
           RESTACT_BWRAP: "1"
+      # The Hono adapter's suite again on Hono 5; every other step has Hono 4. Without RESTACT_PROOF_LIVE and RESTACT_BWRAP
+      # the live rows skip here: they test the process pool, which ran above.
+      - run: pnpm --filter @restact/hono test:hono5
+        timeout-minutes: 8
 
   # Runs only `gh release download`, `sha256sum` and tar, plus GitHub's upload action; it runs no npm, cargo or repository
   # code. restactd is public, so the job's own read-only token reads the release.

@@ -171,8 +171,10 @@ the mount too (honojs/hono#5634). Earlier versions ignore the option and still r
   reads, with the same `400`. Where the runtime parsed the URL first (Bun), the core
   serves the path as the runtime normalized it.
 - `@hono/node-server` answers an empty `400` for a single malformed `Host`, and for a backslash in the request path
-  (2.1.6 and later, GHSA-jpvv-r467-5p4w), before the adapter runs. A `Host` it lets
+  (2.1.6 and later, GHSA-jpvv-r467-5p4w) or a percent-encoded dot segment there (2.1.13 and later), before the adapter
+  runs, so those answers lack the core's `restact_code`. A `Host` it lets
   through that the URL parser then refuses, such as `1.2.3.999`, is the core's `400` `invalid-input`.
+  See [Runtimes](#runtimes) for the version to serve with.
 - When the core, or `restactCors` with a preflight answer, answers an HTTP/1.1 request before its body has fully
   arrived, such as a `413` for an oversized upload, the adapter adds `Connection: close`, and Node closes the
   connection once the answer is written. Otherwise `@hono/node-server` may destroy the socket up to 500 ms later, under a keep-alive client's next request
@@ -182,13 +184,23 @@ the mount too (honojs/hono#5634). Earlier versions ignore the option and still r
 ## Runtimes
 
 The adapter has no `node:` import. It runs on Node through `@hono/node-server`, and on Deno, Bun and workerd, where
-the core reads the request's `url`. `hono` and `@restact/core` are peer dependencies.
+the core reads the request's `url`. `hono` and `@restact/core` are peer dependencies. The test
+suite runs on Hono 4.13.28 and 5.0.6, under the peer range `^4.13.28 || ^5.0.5`, whose lower ends carry security fixes.
+
+Serve with `@hono/node-server` 2.1.13 or later, which has
+[security fixes](https://github.com/honojs/node-server/releases/tag/v2.1.13). The full
+[conformance result](#conformance-run) was made with 2.1.6: later versions answer a path with a percent-encoded dot
+segment themselves, `400` with an empty body, so the check `CORE/ADDR-04` fails there. It wants `restact_code`
+`invalid-input`. The request is refused either way.
 
 ## Conformance run
 
 Run `pnpm conformance` from the repository root after configuring the binary below.
 The test harness serves the core through Hono on Node with `objectBinding: "strict"`,
 the default under authentication. The runner and harness create the objects their verbs need.
+
+The run uses Hono 4.13.28 on `@hono/node-server` 2.1.6, and its result is for those versions. On 2.1.13 or later one
+check fails: see [Runtimes](#runtimes).
 
 The three passes use restactd’s `restact-conformance`. Each link shows the recorded
 output for the pinned version.

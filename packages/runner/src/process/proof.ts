@@ -339,10 +339,14 @@ export function judgeEnd(input: {
       pid,
       waitMs: END_WAIT_MS,
       check,
+      ...(e.end === true ? { endMs: ms(e.endAtMs) } : {}),
       exitMs: ms(e.exitedAtMs),
       goneMs: ms(e.goneAtMs),
       ...(e.initPid === undefined ? {} : { initMs: ms(e.initGoneAtMs) }),
-      ...(e.uid === true ? { uidMs: ms(e.uidClearAtMs) } : {}),
+      // Neither a clear time nor a pid left: the helper confirmed no kill, so nothing looked for the id.
+      ...(e.uid === true && (e.uidClearAtMs !== undefined || e.uidPid !== undefined)
+        ? { uidMs: ms(e.uidClearAtMs) }
+        : {}),
     },
   });
   if (e.end === true && !within(e.endAtMs)) {

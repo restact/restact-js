@@ -943,7 +943,7 @@ Opt-out: `uncontained: true` with no `launcher`.
 
 ### proof-end
 
-Cause: A process was not ended in time. After an end the host judged, the text gives when it saw each part, in ms from the start of that end: the child's exit, the child's process gone and, by preset, the sandbox's init gone or the slot's id clear. A time a little over 1000 ms on a busy host is the kernel freeing the canary's memory late, not a survivor: start the server when the host is less loaded. A part that is `not seen` had not ended when the host stopped looking.
+Cause: A process was not ended in time. Where the host judged an end, the text gives when it saw each part, in ms from the start of that end: the exit 0 of an operator's `end`, the child's exit, the child's process gone and, by preset, the sandbox's init gone or the slot's id clear. `not seen` is a part the host did not see in time or could not read. The host waits 250 ms longer for the child's exit than for the other parts. So an exit a little over 1000 ms on a busy host, with the other parts `not seen` or a little over 1000 ms too, is most likely the kernel freeing the canary's memory late: start the server again when the host is less loaded.
 
 Fix: Where the host could not list `/proc`: run it where it can list `/proc` and read every `/proc/<pid>/status`. Where the helper did not confirm its kill: check the helper's refusal above this one, and start the host again. Check `end`, of an operator's launcher: make `end` exit 0 within 1 s, and only once nothing of that child is left, also when it finds none; `end` must start nothing that outlives it. Otherwise: use a launcher whose group `SIGKILL` ends every process of the child within 1 s; one that starts a new session needs an `end`.
 

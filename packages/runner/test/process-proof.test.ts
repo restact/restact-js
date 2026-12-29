@@ -474,6 +474,16 @@ describe("6a.R06 judgeEnd and goneFrom", () => {
     assert.equal(uid["exitMs"], -5, "an exit before the kill stays before it");
     assert.equal(uid["uidMs"], 1300);
     assert.ok(!("initMs" in uid), "no init, no init time");
+    const left = { ...at, uid: true };
+    const held = refusesWith(judgeEnd({ ...left, uidPid: 9001 }), "proof-end") as object;
+    assert.equal((held as { uidMs?: unknown }).uidMs, "not seen", "a holder was seen to stay");
+    const unread = refusesWith(judgeEnd(left), "proof-end") as object;
+    assert.ok(!("uidMs" in unread), "nothing looked for the id");
+    const command = { pid: 4242, killedAtMs: K, exitedAtMs: K + 300, goneAtMs: K + 310, end: true };
+    const late = refusesWith(judgeEnd({ ...command, endAtMs: K + 1100 }), "proof-end") as object;
+    assert.equal((late as { endMs?: unknown }).endMs, 1100);
+    const failed = refusesWith(judgeEnd(command), "proof-end") as object;
+    assert.equal((failed as { endMs?: unknown }).endMs, "not seen");
   });
   test("#1013: the text gives those times, and leaves them out where the refusal has none", () => {
     const text = (r: Refusal | undefined): string => {

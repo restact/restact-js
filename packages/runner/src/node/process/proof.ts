@@ -1291,8 +1291,8 @@ const endNeverCounted = (l: Reapable, raw: { raw?: string }): Refusal => ({
   ...raw,
 });
 
-// Equal code, Raw line and values: the pid among the values keeps two canaries apart. The times of an end are left out,
-// since one end told twice is still one refusal.
+// Equal code, Raw line and values: the pid among the values keeps two canaries apart. The times of an end are left out:
+// a step's refusal holds them and the clean-up's has none, and the two are still one failure.
 function sameRefusal(a: Refusal, b: Refusal): boolean {
   const told = (r: Refusal): Record<string, unknown> =>
     Object.fromEntries(

@@ -103,9 +103,10 @@ export type HostFileReason =
   | "outside-cgroup-root";
 type YesNo = "yes" | "no";
 // When each part of a judged end was seen, in ms from the start of that end; an end that was not judged has none.
-export const END_TIMES = ["exitMs", "goneMs", "initMs", "uidMs"] as const;
+export const END_TIMES = ["endMs", "exitMs", "goneMs", "initMs", "uidMs"] as const;
 export type EndTimes = Readonly<Partial<Record<(typeof END_TIMES)[number], number | "not seen">>>;
 const END_PARTS = {
+  endMs: "`end` exit 0",
   exitMs: "exit",
   goneMs: "process gone",
   initMs: "init gone",

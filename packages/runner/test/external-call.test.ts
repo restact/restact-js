@@ -577,18 +577,30 @@ test("X2c.27 a hello that arrives at the limit loses to the deadline: timeout an
 // ---- sizes ----
 
 test("X2c.28 an import value that encodes over 64 MiB ends the call host-error and sends no result frame", async () => {
+  const T = await loadTexts();
   let conn: ServerConn | undefined;
-  const { out } = await run(
+  const { out, events } = await run(
     {
       onJob: async (c) => {
         conn = c;
         void c.call("object", "get", ["k"]);
       },
     },
-    { imports: { object: { get: async () => ({ tag: "text", val: "x".repeat(67_108_900) }) } } },
+    {
+      correlationId: "c-28",
+      imports: { object: { get: async () => ({ tag: "text", val: "x".repeat(67_108_900) }) } },
+    },
   );
   assert.deepEqual(out, hostFailed);
   assert.equal(conn?.socket.sent.length, 1, "only the job was sent");
+  assert.deepEqual(only(events), {
+    kind: "answer-too-large",
+    slot: null,
+    correlationId: "c-28",
+    classification: "object.get",
+    security: false,
+    fix: T.ANSWER_TOO_LARGE_FIX,
+  });
 });
 
 test("X6c.05 an import answer of 65,537 list items ends the call host-error and sends no result frame; 65,536 are sent", async () => {
@@ -615,15 +627,29 @@ test("X6c.05 an import answer of 65,537 list items ends the call host-error and 
     );
     assert.equal(asked, 1, "the import ran");
     await r.server.settled();
-    return { out: r.out, conn: conn as ServerConn };
+    return { out: r.out, events: r.events, conn: conn as ServerConn };
   };
   const at = await answer(65_536);
   assert.deepEqual(at.out, { ok: true, value: OK_BYTES });
+  assert.deepEqual(at.events, [], "an answer that fits is no event");
   assert.equal(at.conn.resultFrames, 1, "65,536 items are sent");
   const over = await answer(65_537);
   assert.deepEqual(over.out, hostFailed);
   assert.equal(over.conn.socket.sent.length, 1, "only the job was sent");
   assert.equal(over.conn.frontClosed, true, "the front closed its socket");
+  const e = only(over.events);
+  assert.equal(e.kind, "answer-too-large");
+  assert.equal(e.classification, "identity.roles");
+  assert.equal(e.security, false);
+});
+
+test("an import answer of the wrong type ends the call host-error with no answer-too-large event", async () => {
+  const { out, events } = await run(
+    { onJob: async (c) => void c.call("identity", "roles", []) },
+    { imports: { identity: { roles: async () => "admin" } } },
+  );
+  assert.deepEqual(out, hostFailed);
+  assert.deepEqual(events, []);
 });
 
 // A done of exactly n bytes of value; over by one is written by hand because the encoder refuses it.

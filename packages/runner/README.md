@@ -1210,7 +1210,7 @@ Worker.
 | `trustedLocalUsers` | `false`                    | A boolean. Accepts a server that listens on loopback. Required with `url`.                                                                                                              |
 | `uncontained`       | `false`                    | A boolean. Accepts a server that reports it runs uncontained. Leave it `false` for code you do not trust.                                                                               |
 | `tenantKey`         | none                       | Required. A string or `Uint8Array` of at least 32 bytes, kept in a secret binding. Every front that reaches one server has the same one.                                                |
-| `onEvent`           | prints with `console.warn` | A function. Receives the front’s events.                                                                                                                                                |
+| `onEvent`           | prints with `console.warn` | A function. Receives the front’s events. `answer-too-large` says that an import’s answer was over a [limit](../../docs/external-executor.md#limits).                                    |
 
 The guest limits are the server's `pool` options. The front refuses `maxTicks`, `wasmMaxMemoryBytes`,
 `externallyContained`, `budget` and `slots`.

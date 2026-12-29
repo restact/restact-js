@@ -275,7 +275,7 @@ test("X6i.04 a server killed under a looping verb: 500, and the sandbox's proces
 
 // ADR 0042 X7: the packed server, run as the guide tells an operator to run it: from an install, with ws beside it and
 // an empty environment. Packing skips the prepack script, which would write dist/ while other suites read it, so dist/
-// must be built already. The program ends itself before the row's limit, a lost test run included.
+// must be built already. The program ends itself after 100 s, a lost test run included.
 const PACKED_SERVER = `import { startExecutorServer } from "@restact/runner/process/server";
 setTimeout(() => process.exit(124), 100_000).unref();
 const server = await startExecutorServer({
@@ -291,9 +291,12 @@ test("X7b.03 the packed server starts sandboxed with an empty environment and st
   timeout: 120_000,
 }, async () => {
   const runner = join(import.meta.dirname, "../../runner");
-  const root = mkdtempSync(join(tmpdir(), "restact-x7b-"));
-  const at = socketDir();
+  // Every wait below is bounded, and together they stay under the row's limit, so that the cleanup still runs.
+  let root: string | undefined;
+  let at: ReturnType<typeof socketDir> | undefined;
   try {
+    root = mkdtempSync(join(tmpdir(), "restact-x7b-"));
+    at = socketDir();
     const out = join(root, "out");
     const proj = join(root, "proj");
     mkdirSync(out);
@@ -301,14 +304,14 @@ test("X7b.03 the packed server starts sandboxed with an empty environment and st
     execFileSync("pnpm", ["pack", "--config.ignore-scripts=true", "--pack-destination", out], {
       cwd: runner,
       stdio: "pipe",
-      timeout: 60_000,
+      timeout: 20_000,
     });
     const tgz = join(out, readdirSync(out).find((f) => f.endsWith(".tgz")) ?? "missing.tgz");
     writeFileSync(join(proj, "package.json"), '{"name":"smoke","private":true,"type":"module"}');
     execFileSync(
       "npm",
       ["install", "--offline", "--no-audit", "--no-fund", "--cache", join(root, "npm-cache"), tgz],
-      { cwd: proj, stdio: "pipe", timeout: 60_000 },
+      { cwd: proj, stdio: "pipe", timeout: 20_000 },
     );
     cpSync(realpathSync(join(runner, "node_modules/ws")), join(proj, "node_modules/ws"), {
       recursive: true,
@@ -326,22 +329,46 @@ test("X7b.03 the packed server starts sandboxed with an empty environment and st
     const exited = new Promise<number | string | null>((resolve) => {
       proc.on("close", (code, signal) => resolve(signal ?? code));
     });
+    // The sandbox's processes are noted while the server lives: after its end they are no longer below it.
+    const sandbox = new Map<number, string>();
+    const note = () => {
+      if (proc.pid === undefined || proc.exitCode !== null || proc.signalCode !== null) return;
+      for (const [pid, start] of below(proc.pid)) sandbox.set(pid, start);
+    };
+    const left = () => [...sandbox].filter(([pid, start]) => procStat(pid)?.start === start);
     try {
       const first = new Promise<string>((resolve, reject) => {
         createInterface({ input: proc.stdout }).once("line", resolve);
         exited.then((end) => reject(new Error(`the server ended with ${end}: ${stderr}`)));
       });
-      const said = JSON.parse(await within("the server's address", first, 60_000));
+      const said = JSON.parse(await within("the server's address", first, 45_000));
       assert.deepEqual(said, { address: at.path, preset: "bubblewrap" });
       assert.ok(existsSync(at.path), "the socket file");
+      note();
       proc.kill("SIGTERM");
-      assert.equal(await within("the server's exit", exited, 30_000), 0, stderr);
+      assert.equal(await within("the server's exit", exited, 15_000), 0, stderr);
       assert.ok(!existsSync(at.path), "the socket file is left");
     } finally {
+      note();
       proc.kill("SIGKILL");
+      try {
+        await within("the killed server's end", exited, 5_000);
+        await until("the sandbox's processes to be gone", () => left().length === 0, 5_000);
+      } finally {
+        for (const [pid] of left()) {
+          try {
+            process.kill(pid, "SIGKILL");
+          } catch {
+            // gone between the reading and the signal
+          }
+        }
+      }
     }
   } finally {
-    at.remove();
-    rmSync(root, { recursive: true, force: true });
+    try {
+      at?.remove();
+    } finally {
+      if (root !== undefined) rmSync(root, { recursive: true, force: true });
+    }
   }
 });

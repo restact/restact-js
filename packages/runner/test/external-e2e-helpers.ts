@@ -1,5 +1,6 @@
 // Shared by the slice X6 tests (ADR 0042): the socket directory, an executor server whose containment proof alone is
-// canned unless a gated row asks for a live one (real children run the verbs), and the front's modules for a runtime that imports no node: module.
+// canned unless a gated row asks for a live one (real children run the verbs), and the front's modules for a runtime that
+// imports no node: module.
 import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";

@@ -199,8 +199,7 @@ function below(root: number): Map<number, string> {
 // reads no clock, and the call's deadline of 2 s is held by the server, so after the kill the deadline ends nothing. What
 // bounds the loop then: --die-with-parent ends the sandbox's processes with the server. The row allows 5 s for that, by
 // the id and start time of each process it saw below the server; with no sandbox the child would outlive those 5 s. It
-// kills what is left in its finally, the server program ends itself after 120 s, and the child's CPU limit of 300 s is the
-// last bound. It never runs ungated.
+// kills what is left in its finally, and the child's CPU limit of 300 s is the last bound. It never runs ungated.
 test("X6i.04 a server killed under a looping verb: 500, and the sandbox's processes are gone", {
   skip: SKIP,
   timeout: 150_000,

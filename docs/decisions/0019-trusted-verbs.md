@@ -36,6 +36,8 @@ createCore({
    Amended 2026-12-28 ([#792](https://github.com/restact/restact-js/issues/792)): the message names the three
    preempting drivers: `createPool` from `@restact/runner/node`, `createProcessPool` from `@restact/runner/process` and
    `createWorkerdDriver` from `@restact/runner/workerd`.
+   Amended 2026-12-28 ([#319](https://github.com/restact/restact-js/issues/319), ADR 0042 X7): the message names a
+   fourth, `createExternalDriver` from `@restact/runner/workerd/external`, for self-hosted workerd.
 4. The throw replaces the construction warning. An accepted opt-in logs nothing.
 5. `trustedVerbs` changes nothing else: no check, limit, import or discovery token reads it. Composition still needs
    `preempts` (ADR 0010).

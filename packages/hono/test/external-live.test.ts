@@ -3,8 +3,22 @@
 // which grows memory. One server at a time, each closed in a finally.
 // Run under the safety wrapper: systemd-run --user --scope -q -p TasksMax=512 -p MemoryMax=8G -p MemorySwapMax=0 timeout 300
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { after, before, describe, test } from "node:test";
 import { FAILED, MAY_HAVE_WRITTEN, OPERATOR, withClause } from "../../core/src/texts.ts";
 import { SERVER_CHANGED_FIX } from "../../runner/src/external/texts.ts";
@@ -255,6 +269,106 @@ test("X6i.04 a server killed under a looping verb: 500, and the sandbox's proces
       await server?.end();
     } finally {
       at.remove();
+    }
+  }
+});
+
+// ADR 0042 X7: the packed server, run as the guide tells an operator to run it: from an install, with ws beside it and
+// an empty environment. Packing skips the prepack script, which would write dist/ while other suites read it, so dist/
+// must be built already. The program ends itself after 100 s, a lost test run included.
+const PACKED_SERVER = `import { startExecutorServer } from "@restact/runner/process/server";
+setTimeout(() => process.exit(124), 100_000).unref();
+const server = await startExecutorServer({
+  socketPath: process.argv[2],
+  pool: { memoryLimitBytes: 1024 * 1024 * 1024 },
+});
+process.once("SIGTERM", () => void server.close());
+console.log(JSON.stringify({ address: server.address, preset: server.containment.preset }));
+`;
+
+test("X7b.03 the packed server starts sandboxed with an empty environment and stops at SIGTERM", {
+  skip: SKIP,
+  timeout: 120_000,
+}, async () => {
+  const runner = join(import.meta.dirname, "../../runner");
+  // Every wait below is bounded, and together they stay under the row's limit, so that the cleanup still runs.
+  let root: string | undefined;
+  let at: ReturnType<typeof socketDir> | undefined;
+  try {
+    root = mkdtempSync(join(tmpdir(), "restact-x7b-"));
+    at = socketDir();
+    const out = join(root, "out");
+    const proj = join(root, "proj");
+    mkdirSync(out);
+    mkdirSync(proj);
+    execFileSync("pnpm", ["pack", "--config.ignore-scripts=true", "--pack-destination", out], {
+      cwd: runner,
+      stdio: "pipe",
+      timeout: 20_000,
+    });
+    const tgz = join(out, readdirSync(out).find((f) => f.endsWith(".tgz")) ?? "missing.tgz");
+    writeFileSync(join(proj, "package.json"), '{"name":"smoke","private":true,"type":"module"}');
+    execFileSync(
+      "npm",
+      ["install", "--offline", "--no-audit", "--no-fund", "--cache", join(root, "npm-cache"), tgz],
+      { cwd: proj, stdio: "pipe", timeout: 20_000 },
+    );
+    cpSync(realpathSync(join(runner, "node_modules/ws")), join(proj, "node_modules/ws"), {
+      recursive: true,
+    });
+    writeFileSync(join(proj, "server.mjs"), PACKED_SERVER);
+
+    const proc = spawn("/usr/bin/env", ["-i", process.execPath, "server.mjs", at.path], {
+      cwd: proj,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stderr = "";
+    proc.stderr.on("data", (d) => {
+      stderr += d;
+    });
+    const exited = new Promise<number | string | null>((resolve) => {
+      proc.on("close", (code, signal) => resolve(signal ?? code));
+    });
+    // The sandbox's processes are noted while the server lives: after its end they are no longer below it.
+    const sandbox = new Map<number, string>();
+    const note = () => {
+      if (proc.pid === undefined || proc.exitCode !== null || proc.signalCode !== null) return;
+      for (const [pid, start] of below(proc.pid)) sandbox.set(pid, start);
+    };
+    const left = () => [...sandbox].filter(([pid, start]) => procStat(pid)?.start === start);
+    try {
+      const first = new Promise<string>((resolve, reject) => {
+        createInterface({ input: proc.stdout }).once("line", resolve);
+        exited.then((end) => reject(new Error(`the server ended with ${end}: ${stderr}`)));
+      });
+      const said = JSON.parse(await within("the server's address", first, 45_000));
+      assert.deepEqual(said, { address: at.path, preset: "bubblewrap" });
+      assert.ok(existsSync(at.path), "the socket file");
+      note();
+      proc.kill("SIGTERM");
+      assert.equal(await within("the server's exit", exited, 15_000), 0, stderr);
+      assert.ok(!existsSync(at.path), "the socket file is left");
+    } finally {
+      note();
+      proc.kill("SIGKILL");
+      try {
+        await within("the killed server's end", exited, 5_000);
+        await until("the sandbox's processes to be gone", () => left().length === 0, 5_000);
+      } finally {
+        for (const [pid] of left()) {
+          try {
+            process.kill(pid, "SIGKILL");
+          } catch {
+            // gone between the reading and the signal
+          }
+        }
+      }
+    }
+  } finally {
+    try {
+      at?.remove();
+    } finally {
+      if (root !== undefined) rmSync(root, { recursive: true, force: true });
     }
   }
 });

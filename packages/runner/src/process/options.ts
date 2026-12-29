@@ -27,8 +27,8 @@ const POOL_RANGES = {
 export const UID_MIN_PROCESSES = 2;
 const DEFAULT_SIZE = 2;
 const DEFAULT_QUEUED_BYTES = 256 * MIB;
-// What a child needs beside the wasm verb's share, code range included: up to 714 MiB measured on Node 24 (ADR 0024
-// section 5). Lower, and a verb can meet RLIMIT_DATA before the clamp.
+// What a child needs beside the wasm verb's share, code range included: up to 714 MiB on Node 24, a measured limit less
+// the modelled buffers (ADR 0024 section 5). With a lower base a verb could meet RLIMIT_DATA before the clamp.
 export const CHILD_BASE_BYTES = 768 * MIB;
 // A runner holds just under four times a verb's wasm memory while it grows (ADR 0015 and ADR 0024 section 5), so the
 // clamp leaves a quarter of what is above the base, in whole wasm pages.

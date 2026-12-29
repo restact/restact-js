@@ -390,7 +390,8 @@ growth only (Evidence): the clamp held on Node 22.23.4 and did not hold on Node 
 714 MiB beside the modelled buffers, against 120 to 122 MiB on Node 22. It is inferred from those numbers and the model
 that a verb whose growth makes the runner hold close to four times its memory could meet `RLIMIT_DATA` before the clamp
 (at the default limit, 714 + 4 x 96 = 1,098 MiB against 1,024). No such verb was run. The measurement covers growth only,
-not a large component or a large output.
+not a large component or a large output. An import's answer has to fit in the verb's memory, so at 896 MiB an answer over
+32 MiB is refused, where 48 MiB passed before.
 
 ### 6. The proof
 
@@ -1119,7 +1120,8 @@ growth only. The pass mark is the highest limit at which the clamp's arithmetic 
 | 96 MiB  | 816       | 304, holds         | 896, does not      | 880, does not           | 1,024 (default)             |
 | 128 MiB | 1,008     | 496, holds         | 1,040, does not    | 1,056, does not         | 1,152                       |
 
-The probe's growth makes the runner hold about 182, 182 and 376 MiB, less than the four times M that the clamp reserves.
+By the model in `test/bench/m3-clamp.ts` the probe's growth makes the runner hold about 182, 182 and 376 MiB, less than the
+four times M that the clamp reserves. The 650 to 714 MiB of section 5 are the limits that passed less these figures.
 An idle child counts 580 MiB (`js`) and 614 to 615 MiB (`compile`) on Node 24, and 61 MiB on Node 22.
 
 P: the pool, Node 22.23.4, 896 MiB a child, `size` 2, beside the bubblewrap leg of task 12. Times are milliseconds.

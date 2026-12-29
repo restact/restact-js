@@ -54,7 +54,7 @@ import { fixture, type WasmRunner, wasmVerbsOf } from "./wasm-contract.ts";
 
 const OPTS = { skip: LINUX, timeout: 60_000 };
 const DATA = 1_073_741_824; // memoryLimitBytes' default
-const B3_DATA = 1_207_959_552; // 1,152 MiB: the least limit here whose clamp holds 7d.22's 80 MiB
+const B3_DATA = 1_207_959_552; // 1,152 MiB: a clamp of 96 MiB, over the 80 MiB that 7d.22 needs
 const CALL_MS = 20_000;
 const HELLO_MS = 10_000;
 const MiB = 1024 * 1024;

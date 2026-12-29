@@ -1,6 +1,6 @@
 // The fault hook of ADR 0023 section 2: checks that need a driver to fail on purpose. A driver author implements MakeFaulty,
-// which builds a driver that makes one named fault happen, and runs runFaultChecks against it. Internal until slice 9
-// exports it: ./contract's closure does not reach this file, because a new check can fail a driver that passed.
+// which builds a driver that makes one named fault happen, and runs runFaultChecks against it. ./contract exports them;
+// runContract does not run them, so they cannot change its report.
 //
 // A MakeFaulty that cannot make a fault throws the error notApplicable(reason) returns, and that check reports
 // not-applicable. Any other throw fails the check.
@@ -30,12 +30,18 @@ import type {
   ContractReport,
 } from "./index.ts";
 
+/** The fault that a MakeFaulty driver makes happen. */
 export type ContractFault =
-  | { kind: "exit-in-run" } // the second call's executor ends mid-run; the first waits in an import
-  | { kind: "exit-in-import" } // ... ends while its first import is outstanding
-  | { kind: "fail-starts"; count: number } // the next count starts fail before ready
-  | { kind: "late-end"; ms: number } // an asked end is observed ms later; the driver has exactly one executor slot and no spare
-  | { kind: "breach" }; // the next call's executor sends a message the protocol forbids
+  /** The second call's executor ends mid-run, while the first call waits in an import. */
+  | { kind: "exit-in-run" }
+  /** The first call's executor ends while its first import is outstanding. One executor slot and no spare. */
+  | { kind: "exit-in-import" }
+  /** The next count executor starts fail before the executor is ready. One executor slot and no spare. */
+  | { kind: "fail-starts"; count: number }
+  /** The driver observes an end it asks for ms milliseconds late. One executor slot and no spare. */
+  | { kind: "late-end"; ms: number }
+  /** The next call's executor sends a message the protocol forbids. One executor slot and no spare. */
+  | { kind: "breach" };
 
 /** Builds a driver in which the fault will happen. Throw notApplicable(reason) when the driver cannot make it. */
 export type MakeFaulty = (fault: ContractFault) => ContractDriver | Promise<ContractDriver>;
@@ -428,7 +434,7 @@ const SPECS: readonly Spec[] = [
 
 /** A contract check whose driver is made for one fault. */
 export type FaultCheck = Omit<ContractCheck, "run"> & {
-  run(make: MakeFaulty, opts?: ContractOptions): Promise<CheckResult>;
+  run(make: MakeFaulty, opts?: Pick<ContractOptions, "concurrency">): Promise<CheckResult>;
 };
 
 function toCheck(spec: Spec): FaultCheck {
@@ -443,7 +449,7 @@ function toCheck(spec: Spec): FaultCheck {
     promises: spec.promises,
     rule: spec.rule,
     title: spec.title,
-    async run(make: MakeFaulty, opts?: ContractOptions): Promise<CheckResult> {
+    async run(make, opts) {
       const t0 = performance.now();
       const elapsed = () => performance.now() - t0;
       const na = (why: string): CheckResult => ({

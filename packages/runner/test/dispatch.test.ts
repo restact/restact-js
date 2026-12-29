@@ -278,6 +278,25 @@ for (const [iface, fn] of lookups) {
   );
 }
 
+// #939: host is in the table for apiRoot alone, so the host.log refusal above is about the function, not the interface.
+test("dispatch: host.apiRoot is served with no argument, one argument is malformed, and request.apiRoot is outside the WIT", async () => {
+  const sig: Sig = { iface: "host", fn: "apiRoot", params: [] };
+  const served = await tryCall(sig, []);
+  assert.deepEqual(served.s.calls, [[]]);
+  assert.equal(served.r.breaches().length, 0);
+  assert.equal(served.exec.replies[0]?.id, 1);
+  await served.r.finish();
+  for (const [bad, args] of [
+    [sig, ["x"]],
+    [{ ...sig, iface: "request" }, []],
+  ] as [Sig, unknown[]][]) {
+    const { r, s, exec } = await tryCall(bad, args);
+    assert.equal(s.calls.length, 0, `${bad.iface}.apiRoot(${args}) was dispatched`);
+    assert.ok(exec.replies.every((x) => (x.r as { k?: string }).k !== "ok"));
+    await r.finish();
+  }
+});
+
 test("dispatch: a call is served from its own imports object, never another call's", async () => {
   const r = await makeRig();
   const mine = spy();

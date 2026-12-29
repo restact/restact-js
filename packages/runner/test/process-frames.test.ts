@@ -228,6 +228,7 @@ test("5.27 a call that names anything but the table's own interface and function
     ...names.map((n): [string, string] => [n, "get"]),
     ...names.map((n): [string, string] => ["object", n]),
     ["host", "log"],
+    ["request", "apiRoot"],
     ["Object", "get"],
     ["object ", "get"],
     ["object" + nul, "get"],
@@ -243,6 +244,7 @@ test("5.27 a call that names anything but the table's own interface and function
   // A name that is in the table decodes, so the refusals above are about the names.
   const control = decodeFromChild(raw(0x03, 1, strh("object") + strh("get") + strh("a")));
   assert.equal(control.k, "message");
+  assert.equal(decodeFromChild(raw(0x03, 1, strh("host") + strh("apiRoot"))).k, "message");
   assert.equal(Object.getOwnPropertyNames(Object.prototype).join(","), before);
   assert.equal(Object.keys(Object.prototype).length, 0);
 });
@@ -772,6 +774,7 @@ test("5.37 encodeResult writes the host frame for a value that does not fit its 
     ["a string for a list", "identity", "roles", "admin"],
     ["a string for bytes", "compose", "invoke", "abc"],
     ["a string where a bool", "identity", "isAnonymous", "yes"],
+    ["a number where a string", "host", "apiRoot", 42],
   ];
   for (const [name, iface, fn, v] of mistyped) {
     const e = encodeResult(id, { k: "ok", v }, iface, fn);

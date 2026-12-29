@@ -1,12 +1,12 @@
 // CONTRACT, import wiring and host.log.
-// Imports come in `invoke(..., {imports})` keyed by interface (compose, event, llm, identity,
+// Imports come in `invoke(..., {imports})` keyed by interface (compose, event, host, llm, identity,
 // object) then function (jco camelCase); see contract.ts. Calls are synchronous in process and get
 // the WIT arguments (property-values as {tag:'text'|'json', val}); the result reaches the guest.
 // Unsupplied functions:
 //  - with a result type in the WIT (compose.invoke, event.publish, llm.complete, object.set, setAt,
 //    setAtIf, remove, removeAt, delete, deleteAt, removeBytes, removeBytesAt, request.query, queryAll): the guest gets
 //    err(unsupported-feature), which it can catch;
-//  - without one (host.log aside, identity.*, request.apiRoot, object.path/get/getAt/getBytes/getBytesAt/query/shape/
+//  - without one (host.log aside, identity.*, host.apiRoot, object.path/get/getAt/getBytes/getBytesAt/query/shape/
 //    shapeAt): nothing can carry an err, so the invocation aborts with unsupported-feature
 //    (minted) even if the verb tries to catch it, and the next invocation is unaffected.
 // host.log is the runner's own: entries reach onLog as {stream:'log', level, line, truncated}, `line`
@@ -18,6 +18,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { LogEntry } from "./contract.ts";
 import { bytes, fail, makeRunner, ok, text, verb } from "./invoke-helpers.ts";
+import { makePool } from "./pool-helpers.ts";
 
 const D = 30_000;
 
@@ -91,7 +92,7 @@ for (const [name, call] of [
   ["identity.claim", "caller.claim('c')"],
   ["identity.invoker", "caller.invoker()"],
   ["identity.actor", "caller.actor()"],
-  ["request.apiRoot", "request.apiRoot()"],
+  ["host.apiRoot", "apiRoot()"],
   ["object.path", "obj.path()"],
   ["object.get", "obj.get('k')"],
   ["object.getAt", "obj.getAt('/p', 'k')"],
@@ -129,6 +130,52 @@ test("a supplied no-result import that throws a plain Error aborts with host-err
   assert.equal(e.code, "host-error");
   assert.equal(e.minted, true);
 });
+
+// #939: host holds the runner's own log beside a supplied apiRoot, so neither may displace the other.
+for (const [name, make] of [
+  ["in process", makeRunner],
+  ["on the pool", makePool],
+] as const) {
+  test(`${name}, a supplied host.apiRoot answers, and a supplied host.log is never called`, async () => {
+    const seen: LogEntry[] = [];
+    let forged = 0;
+    const r = await make({ onLog: (e: LogEntry) => seen.push(e) });
+    try {
+      const host = { apiRoot: () => "/pub/act", log: () => void forged++ };
+      const o = await r.invoke(verb("log('mine'); return apiRoot()"), bytes(""), {
+        deadlineMs: D,
+        imports: { host } as never,
+      });
+      assert.equal(text(ok(o)), "/pub/act");
+      assert.equal(forged, 0, "the supplied log was called");
+      assert.deepEqual(
+        seen.filter((e) => e.stream === "log").map((e) => e.line),
+        ['"mine"'],
+      );
+    } finally {
+      await r.close();
+    }
+  });
+
+  test(`${name}, a host.apiRoot that answers no string is host-error, and the verb cannot catch it`, async () => {
+    const r = await make();
+    try {
+      for (const v of [42, undefined, { path: "/act" }]) {
+        const e = fail(
+          await r.invoke(
+            verb("try { return apiRoot() } catch (e) { return 'swallowed' }"),
+            bytes(""),
+            { deadlineMs: D, imports: { host: { apiRoot: () => v } } as never },
+          ),
+        );
+        assert.equal(e.code, "host-error", String(v));
+        assert.equal(e.minted, true);
+      }
+    } finally {
+      await r.close();
+    }
+  });
+}
 
 test("host.log reaches onLog JSON-escaped", async () => {
   const seen: LogEntry[] = [];

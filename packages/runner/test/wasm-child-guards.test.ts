@@ -159,6 +159,29 @@ test("the imports hold every plugin function and fuel.compose and settle, and ea
   );
 });
 
+// #939: the core supplies host.api-root, and the runner's own log stays beside it.
+test("the host import holds the bridged apiRoot and the child's own log, which never crosses as a call", async () => {
+  const g = fakeGlue((imports) => ({
+    invoke: async () => {
+      const host = imports[
+        Object.keys(imports).find((k) => /^rest-act:plugin\/host(@|$)/.test(k)) ?? ""
+      ] as { apiRoot(): Promise<string>; log(level: string, message: string): void };
+      assert.equal(typeof host?.log, "function", "no host.log");
+      assert.equal(typeof host?.apiRoot, "function", "no host.apiRoot");
+      host.log("info", "mine");
+      return utf8(await host.apiRoot());
+    },
+  }));
+  const f = wrFwd({ host: { apiRoot: () => "/pub/act" } } as never);
+  const child = await loadWasmChild({ instantiate: g.instantiate, modules: {} });
+  assert.deepEqual(okValue(await child.run(frame(), f.fwd, { kind: "wr" })), utf8("/pub/act"));
+  assert.deepEqual(
+    f.calls.map((c) => `${c.iface}.${c.fn}`),
+    ["host.apiRoot"],
+  );
+  assert.equal(f.logs.length, 1, "the log line did not reach the front");
+});
+
 test("the guest's environment is empty and a caller cannot widen it through opts", async () => {
   const g = fakeGlue();
   const child = await loadWasmChild({ instantiate: g.instantiate, modules: {} });

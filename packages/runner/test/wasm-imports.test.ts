@@ -12,10 +12,22 @@ const exported = (src: string) =>
   [...plainExports(src).matchAll(/export function (\w+)/g)].map((m) => m[1]);
 
 test("every plugin function the runtime build imports is wired", () => {
-  for (const iface of ["object", "request", "response", "event", "identity", "llm"] as const) {
-    const fns = exported(gen("interfaces", `rest-act-plugin-${iface}.d.ts`));
+  for (const iface of [
+    "object",
+    "request",
+    "response",
+    "event",
+    "identity",
+    "llm",
+    "host",
+  ] as const) {
+    // host.log is the runner's own stub.
+    const fns = exported(gen("interfaces", `rest-act-plugin-${iface}.d.ts`)).filter(
+      (f) => iface !== "host" || f !== "log",
+    );
     assert.ok(fns.length > 0, `${iface} typings declare no functions`);
-    const wired: readonly string[] = pluginFunctions[iface];
+    const wired: readonly string[] =
+      (pluginFunctions as Record<string, readonly string[]>)[iface] ?? [];
     const missing = fns.filter((f) => !wired.includes(f as string));
     assert.deepEqual(missing, [], `${iface} functions not in pluginFunctions`);
   }

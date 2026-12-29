@@ -253,9 +253,10 @@ describe("invoking a component: outcomes settle as a script's do", () => {
 });
 
 describe("invoking a component: only the granted imports are supplied (H5, H8)", () => {
+  // host is ambient, not a grant: the test after the table asserts it.
   const supplied = (r: { wasm: ReturnType<typeof fakeWasm> }) =>
     Object.entries(r.wasm.invokes[0]?.opts.imports ?? {})
-      .filter(([, v]) => v !== undefined)
+      .filter(([k, v]) => k !== "host" && v !== undefined)
       .map(([k]) => k)
       .sort();
   const withImports = (...names: string[]) => {
@@ -277,6 +278,24 @@ describe("invoking a component: only the granted imports are supplied (H5, H8)",
       assert.equal((await send(r)).status, 200);
       assert.equal(r.wasm.invokes.length, 1);
       assert.deepEqual(supplied(r), [...expected].sort());
+    });
+  }
+
+  for (const [name, o] of [
+    ["with httpVerbs", {}],
+    ["without httpVerbs", { httpVerbs: undefined }],
+  ] as const) {
+    it(`${name} a component importing host is handed apiRoot, and no log of the core's`, async () => {
+      const r = rigWith(undefined, {
+        wasm: withImports("host", "types"),
+        publicBasePath: "/pub",
+        ...o,
+      });
+      await deployed(r, ROUTE);
+      assert.equal((await send(r)).status, 200);
+      const host = r.wasm.invokes[0]?.opts.imports?.host as { apiRoot?(): unknown } | undefined;
+      assert.deepEqual(Object.keys(host ?? {}), ["apiRoot"]);
+      assert.equal(host?.apiRoot?.(), "/pub/act");
     });
   }
 

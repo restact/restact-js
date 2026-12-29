@@ -236,7 +236,7 @@ describe("a verb's relative Location carries the public base", () => {
   }
 });
 
-describe("request.apiRoot() is the public base path followed by /act, in every frame", () => {
+describe("host.apiRoot() is the public base path followed by /act, in every frame", () => {
   // [routing base, public base (absent: the routing base), the value]
   const CASES: [string, string | undefined, string][] = [
     ["", "/restact", "/restact/act"],
@@ -262,11 +262,11 @@ describe("request.apiRoot() is the public base path followed by /act, in every f
         ...(pub === undefined ? {} : { publicBasePath: pub }),
       });
       await putFn(r, "a:child", {
-        src: prog(["req", "apiRoot"], ["out", "c"]),
+        src: prog(["host", "apiRoot"], ["out", "c"]),
         query: "http=true",
       });
       await put(r, "a:root", {
-        src: prog(["req", "apiRoot"], ["call", "a:child"]),
+        src: prog(["host", "apiRoot"], ["call", "a:child"]),
         query: `${calls("a:child")}&http=true`,
       });
       const post = (path: string, headers: Record<string, string>, body: string) =>
@@ -304,6 +304,77 @@ describe("request.apiRoot() is the public base path followed by /act, in every f
       assert.deepEqual(values(), [want, want], "through core.invoke");
     });
   }
+
+  // #939: ambient, so http=true, the kind and httpVerbs change neither whether it answers nor the value.
+  for (const [name, httpVerbs, http] of [
+    ["an HTTP verb", {}, "http=true"],
+    ["a plain verb", {}, ""],
+    ["a verb on a core without httpVerbs", undefined, ""],
+  ] as const) {
+    it(`${name}: a function, an action and a composed plain child read one value, whatever the caller forwards`, async () => {
+      const runner = Object.assign(composeStub(), { httpFrames: true });
+      const r = rig({
+        runner,
+        ...(httpVerbs ? { httpVerbs } : {}),
+        basePath: "/api",
+        publicBasePath: "/pub",
+      });
+      await putFn(r, "a:child", { src: prog(["host", "apiRoot"], ["out", "c"]) });
+      const src = prog(["host", "apiRoot"], ["call", "a:child"]);
+      const query = [calls("a:child"), http].filter(Boolean).join("&");
+      await putFn(r, "a:fn", { src, query });
+      await put(r, "a:act", { src, query });
+      for (const [method, route] of [
+        ["GET", "a:fn"],
+        ["POST", "a:act"],
+      ] as const) {
+        for (const headers of [{}, FORGED] as Record<string, string>[]) {
+          const p = `/api/act/${route}`;
+          const res = await r.core.fetch(
+            new Request(`http://localhost${p}`, {
+              method,
+              headers: { "x-as": "alice", ...headers },
+              ...(method === "POST" ? { body: "x" } : {}),
+            }),
+            {},
+            p,
+          );
+          assert.equal(res.status, 200, `${route}: ${await res.clone().text()}`);
+          assert.deepEqual(
+            runner.seen.splice(0).map((s) => s.value),
+            ["/pub/act", "/pub/act"],
+            route,
+          );
+        }
+      }
+    });
+  }
+
+  it("a frame that runs as its verb's owner reads the same value", async () => {
+    const runner = Object.assign(composeStub(), { httpFrames: true });
+    const r = rig({ runner, runsAsOwner: true, basePath: "/api", publicBasePath: "/pub" });
+    await putRaw(r, "k:v", {
+      owner: "alice",
+      codeBy: "alice",
+      policy: { execute: ["public"] },
+      src: prog(["host", "apiRoot"], ["out", "ok"]),
+      declarations: { kind: "action", runsAs: "owner", runsAsBy: "alice" },
+    });
+    const res = await r.core.fetch(
+      new Request("http://localhost/api/act/k:v", {
+        method: "POST",
+        headers: { "x-as": "bob" },
+        body: "x",
+      }),
+      {},
+      "/api/act/k:v",
+    );
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.deepEqual(
+      runner.seen.map((s) => s.value),
+      ["/pub/act"],
+    );
+  });
 });
 
 describe("MCP stays on the routing base", () => {

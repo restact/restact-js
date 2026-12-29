@@ -41,7 +41,14 @@ async function instantiateJspi(plugin: Imports, clock: () => unknown) {
       if (!m) throw new Error(`missing core module ${name}`);
       return m;
     },
-    { ...stubs, ...plugin },
+    {
+      ...stubs,
+      ...plugin,
+      "rest-act:plugin/host": {
+        ...plugin["rest-act:plugin/host"],
+        ...(stubs["rest-act:plugin/host"] as object),
+      },
+    },
   );
 }
 

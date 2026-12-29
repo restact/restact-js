@@ -72,8 +72,9 @@ is saved.
 **At a call.** A server compiles a stored component again when it has no artifact for its runner, for example
 [after an upgrade](../packages/core/README.md#upgrading-the-runner). Callers of that verb share one build, which belongs to
 none of their requests. A caller waits at most 30 s and then gets `503`, or `504` when the request's time is up first. It
-gets the `503` sooner if the build itself runs out of time. The verb did not run, though in a composed call its caller already has. The build goes on
-without a caller that left, up to the pool's limits, and the server keeps a finished one if its artifact store takes it.
+gets the `503` sooner if the build itself runs out of time. The verb did not run, though in a composed call its caller
+already has. The build goes on without a caller that left, up to the pool's limits, and the server keeps a finished one
+if its artifact store takes it.
 
 ## Asynchronous imports
 
@@ -85,9 +86,11 @@ verb's time is up:
 2. No further import of that verb starts.
 3. An import that had already started is not stopped by the pool. Its reply is dropped.
 
-Once the request is answered, the core aborts the signal that it gave to each store call and starts no further store call for
-the request, apart from a shared build's own writes. A write that has already reached the database can still land. The SQL
-stores [do not cancel a statement that is running](../packages/store-sql/README.md#request-deadlines).
+Once the request is answered, the core aborts the signal that it gave to each store call and starts no further store call
+for the request, with two exceptions: a shared build's own writes, and the write that settles the claim of an
+[idempotency key](../packages/core/README.md#idempotency-key) or a signed delivery, which has up to 5 s of its own. A write
+that has already reached the database can still land. The SQL stores
+[do not cancel a statement that is running](../packages/store-sql/README.md#request-deadlines).
 
 A composed call ends with the verb that made it. If that verb runs out of time, a child that is running is stopped and a
 child in the queue never runs.
@@ -116,9 +119,9 @@ A verb can also succeed with too little time left to save what it held:
 The verb's own limit is not checked before a `shared` property or the verb's own object is saved, so those can be written
 after it, while the request has time.
 
-A verb whose held writes are cut short this way ends in a `504`, or a `timeout` that the caller of a composed verb may catch. For a composed verb, the time that
-counts is what its caller had left. No write spans two objects, and nothing is rolled back. A `504` from a verb that may write
-therefore means "check, then retry": see
+A verb whose held writes are cut short this way ends in a `504`, or a `timeout` that the caller of a composed verb may
+catch. For a composed verb, the time that counts is what its caller had left. No write spans two objects, and nothing is
+rolled back. A `504` from a verb that may write therefore means "check, then retry": see
 [partial commits and retries](../packages/core/README.md#partial-commits-and-retries) for verbs that are safe to run twice.
 
 ## After the stop

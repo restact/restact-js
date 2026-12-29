@@ -154,8 +154,9 @@ never by the signal. The principal provider's `authenticate` gets no signal; the
 deadline, and the bundled bearer provider's key fetch has its own 5 s bound. A client that disconnects does not abort
 the signal.
 
-Once the deadline has passed the core makes no further store write for the request. A write already issued is not rolled
-back (see [Partial commits and retries](#partial-commits-and-retries)). A body that an adapter read before it called
+Once the deadline has passed the core starts no further store write for the request, except to settle the claim of its
+[idempotency key](#idempotency-key) or signed delivery, which has up to 5 s of its own. A write already issued is not
+rolled back (see [Partial commits and retries](#partial-commits-and-retries)). A body that an adapter read before it called
 `core.fetch`, such as Express's `express.raw`, is read outside the deadline.
 
 ## Admission
@@ -1620,9 +1621,9 @@ refusal's status, not the verb's.
 A frame holds a bounded amount: held writes to other paths share a budget of
 `maxObjectBytes` (names and values, a removal counting by its name, and every entry a fixed 32 bytes more) over at most
 64 paths, and the bound path's held removals have a budget of their own; a call past a limit is a catchable
-`object-too-large`. The commit stops at the frame's deadline with `504` and starts no further write once the request
-deadline has passed. In an HTTP verb a `setAtIf` is `unsupported-consistency` and a path that does not parse is
-`unsupported-feature`, both with no store call (a delete of such a path is `forbidden`).
+`object-too-large`. The commit checks the frame's deadline before each of the other paths, not before the bound one, and
+stops with `504` once it has passed. It starts no further write once the request deadline has passed. In an HTTP verb a
+`setAtIf` is `unsupported-consistency` and a path that does not parse is `unsupported-feature`, both with no store call (a delete of such a path is `forbidden`).
 
 Under the full tier, `getBytes` and `getBytesAt` answer none (no object
 holds a binary value until `binary-values`, #344), and `setSubject` and `setSubjectAt` are supplied only while
@@ -1759,8 +1760,9 @@ What is written, and when, is in [The object import](#the-object-import). In sho
   may neither read nor delete it ([Deleting an object](#deleting-an-object)). A `shared` value set in the same call is already written.
 - The commit stops at the first refusal: a record another request moved (`409` `conflict`), a held delete whose
   object is gone or that the caller may neither read nor delete (also `409` `conflict`), a policy that changed
-  against the caller, an owner quota (`429` `quota`), a store failure (`503`) or the frame's deadline (`504`). Every earlier write stays written, the
-  later ones are not attempted, and the caller gets the refusal's status with the verb's own body dropped.
+  against the caller, an owner quota (`429` `quota`), a store failure (`503`), the
+  request deadline (`504`), or the frame's deadline (`504`), checked only before each path other than the bound one in an
+  HTTP verb. Every earlier write stays written, the later ones are not attempted, and the caller gets the refusal's status with the verb's own body dropped.
 
 That makes a read-modify-write unsafe to replay. Say a verb adds one to an `adoptions` counter declared `shared` on the
 root pattern and then sets a `shared` name declared on `shelters/{id}`. The two live in different records. If the

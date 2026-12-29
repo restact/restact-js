@@ -22,7 +22,7 @@ pool is inside the app's own process, and the process pool's release tests are n
 | Runtime           | Node 22.18 or later. [Deno and Bun](../packages/runner/README.md#the-pool-on-deno-and-bun) run it too                                       | Node 22.18 or later, on Linux. [Choose by host](process-executor.md#choose-by-host)                                                         |
 | What runs a verb  | On Node, a worker thread in the app's process. On Deno and Bun, a child process                                                             | A child process for each job, inside bubblewrap, under a uid of its own or under [your own launcher](process-executor.md#your-own-launcher) |
 | How it is stopped | The thread is terminated, or on Deno and Bun the process is killed                                                                          | The child is killed                                                                                                                         |
-| Memory            | 24 MiB for the JavaScript heap, and a [ceiling for wasm](../packages/runner/README.md#the-memory-ceiling-option). No operating system limit | The same heap and a lower wasm ceiling, inside an operating system limit for each process. [Sizing](process-executor.md#sizing)             |
+| Memory            | 24 MiB for the JavaScript heap, and a [ceiling for wasm](../packages/runner/README.md#the-memory-ceiling-option). No operating system limit | The same heap and a lower default wasm ceiling, inside an operating system limit for each process. [Sizing](process-executor.md#sizing)     |
 
 The rest of the setup belongs to the core and is the same for both pools:
 
@@ -43,12 +43,12 @@ The rest of the setup belongs to the core and is the same for both pools:
 
 ## The time limits
 
-| Limit                    | Default | Set by                             | Counts                                                                             |
-| ------------------------ | ------- | ---------------------------------- | ---------------------------------------------------------------------------------- |
-| The request              | 45 s    | `requestTimeoutMs` of `createCore` | Everything from the call to `fetch` to the answer                                  |
-| A verb's run             | 2 s     | `wall_ms` at deploy, at most 30 s  | The wait for a place in the pool, the run and its imports. Not a component's build |
-| A validate or a compile  | 10 s    | Fixed                              | The work itself, once it is on a worker or child that is up                        |
-| The same, with its waits | 45 s    | Fixed                              | The worker pool's first load, the queue, the start and the work                    |
+| Limit                    | Default | Set by                             | Counts                                                                                                                             |
+| ------------------------ | ------- | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| The request              | 45 s    | `requestTimeoutMs` of `createCore` | Everything from the call to `fetch` to the answer                                                                                  |
+| A verb's run             | 2 s     | `wall_ms` at deploy, at most 30 s  | The worker pool's first load, the wait for a place in the pool, the run and its imports. Not the build of the verb's own component |
+| A validate or a compile  | 10 s    | Fixed                              | The work itself, once it is on a worker or child that is up                                                                        |
+| The same, with its waits | 45 s    | Fixed                              | The worker pool's first load, the queue, the start and the work                                                                    |
 
 The shortest one that applies wins. A composed call gets no more time than its caller has left.
 
@@ -87,10 +87,11 @@ verb's time is up:
 3. An import that had already started is not stopped by the pool. Its reply is dropped.
 
 Once the request is answered, the core aborts the signal that it gave to each store call and starts no further store call
-for the request, with two exceptions: a shared build's own writes, and the write that settles the claim of an
-[idempotency key](../packages/core/README.md#idempotency-key) or a signed delivery, which has up to 5 s of its own. A write
-that has already reached the database can still land. The SQL stores
-[do not cancel a statement that is running](../packages/store-sql/README.md#request-deadlines).
+for the request, apart from a shared build's own writes. A write that has already reached the database can still land. The
+SQL stores [do not cancel a statement that is running](../packages/store-sql/README.md#request-deadlines).
+
+Before it answers, the core settles the claim of an [idempotency key](../packages/core/README.md#idempotency-key) or a
+signed delivery. That happens even when the request's time is up, and can delay the answer by up to 5 s.
 
 A composed call ends with the verb that made it. If that verb runs out of time, a child that is running is stopped and a
 child in the queue never runs.
@@ -103,10 +104,10 @@ the `timeout`.
 
 Which writes stay depends on when each one is saved.
 
-| The write                                                                                 | When the verb runs out of time                                      |
-| ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| `setAt`, `removeAt` or `deleteAt` of another object, or `setAtIf`, outside an HTTP verb   | Saved at the call. A finished one stays, and one in flight may land |
-| A write to the verb's own object, a `shared` property, or any other write of an HTTP verb | Held until the verb succeeds, so it is dropped                      |
+| The write                                                                                                   | When the verb runs out of time                                      |
+| ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| `setAt`, `setSubjectAt`, `removeAt` or `deleteAt` of another object, or any `setAtIf`, outside an HTTP verb | Saved at the call. A finished one stays, and one in flight may land |
+| Any other write to the verb's own object, a `shared` property, or any other write of an HTTP verb           | Held until the verb succeeds, so it is dropped                      |
 
 A composed verb saves its held writes when it returns. They stay if its caller later runs out of time.
 
@@ -120,8 +121,9 @@ The verb's own limit is not checked before a `shared` property or the verb's own
 after it, while the request has time.
 
 A verb whose held writes are cut short this way ends in a `504`, or a `timeout` that the caller of a composed verb may
-catch. For a composed verb, the time that counts is what its caller had left. No write spans two objects, and nothing is
-rolled back. A `504` from a verb that may write therefore means "check, then retry": see
+catch. For a composed verb, the time that its caller had left must not be up when the saving starts. After that, the
+request's time counts. No write spans two objects, and nothing is rolled back. A `504` from a verb that may write
+therefore means "check, then retry": see
 [partial commits and retries](../packages/core/README.md#partial-commits-and-retries) for verbs that are safe to run twice.
 
 ## After the stop

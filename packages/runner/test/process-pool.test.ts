@@ -42,7 +42,7 @@ import { classifyStart } from "../src/process/start.ts";
 import type { ExecutorFactory } from "../src/scheduler.ts";
 import { escapeAndCut } from "../src/stubs.ts";
 import { bytes, verb } from "./invoke-helpers.ts";
-import { polluted } from "./pollute.ts";
+import { polluted, pollutedAsync } from "./pollute.ts";
 import { fakeSpawned, micro, tick } from "./process-helpers.ts";
 import { hostFacts, LINUX, reapAll, sleep } from "./process-proof-helpers.ts";
 import { needUid } from "./process-uid-helpers.ts";
@@ -1689,6 +1689,35 @@ test("7h.18 heapBytes is capped as createPool caps it: no lower than the built-i
     assert.equal(sources(r).includes("bad"), false);
   });
 });
+
+for (const [name, value] of [
+  ["runMs", 5],
+  ["heapBytes", 1000],
+] as const)
+  test(`7h.18 an inherited ${name} is no limit of a call that names none`, async () => {
+    const r = rig();
+    await withPool(NONE, r, async (p) => {
+      for (const kind of ["invoke", "validate"] as const) {
+        const w = await pollutedAsync(name, value, async () => {
+          const pending = watch(
+            kind === "invoke"
+              ? p.invoke(kind, bytes(""), { deadlineMs: 20_000 })
+              : p.validate(kind, {}),
+          );
+          await flush();
+          await sleep(30);
+          return pending;
+        });
+        assert.equal(w.done, false, kind + " ended early: " + JSON.stringify(w.value));
+        // A validate job's outcome carries no value, as the dispatch checks.
+        execOf(r, kind).done(
+          kind === "validate" ? { ok: true, value: undefined as never } : undefined,
+        );
+        await flush();
+        assert.equal(code(w.value as Outcome), "ok", kind);
+      }
+    });
+  });
 
 test("7h.19 the pool's deps are own reads: a member on Object.prototype is never used", async () => {
   const mod = await load();

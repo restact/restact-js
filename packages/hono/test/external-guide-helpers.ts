@@ -154,10 +154,10 @@ export function client(url: string, key: string, signal?: AbortSignal) {
   return {
     discovery: () => send("GET", "/restact/.well-known/restact"),
     put: () => send("PUT", "/restact/act/ada", "{}"),
-    deploy: (code: string) =>
+    deploy: (code: string, wallMs?: number) =>
       send(
         "POST",
-        "/restact/act/modules?verb=ada:hi&kind=action",
+        `/restact/act/modules?verb=ada:hi&kind=action${wallMs === undefined ? "" : `&wall_ms=${wallMs}`}`,
         `function invoke(input) { ${code} }`,
         "text/javascript",
       ),
@@ -168,11 +168,15 @@ export function client(url: string, key: string, signal?: AbortSignal) {
 export type Client = ReturnType<typeof client>;
 
 // Discovery, the owner's object, the verb and one call of it.
-export async function deployAndCall(c: Client, code = "return 'hi ' + input"): Promise<void> {
+export async function deployAndCall(
+  c: Client,
+  code = "return 'hi ' + input",
+  wallMs?: number,
+): Promise<void> {
   const is = (r: Reply, status: number) => assert.equal(r.status, status, r.body);
   is(await c.discovery(), 200);
   is(await c.put(), 201);
-  is(await c.deploy(code), 201);
+  is(await c.deploy(code, wallMs), 201);
   const called = await c.call("there");
   is(called, 200);
   assert.equal(called.body, "hi there");

@@ -290,11 +290,17 @@ test("X7d.05 a second server takes over while the first finishes its open call",
       (await front(later, oldDir, join(sockets, "held.sock"), keys)).url,
       keys.RESTACT_TOKEN_KEY,
     );
-    // For "x" the verb reads a member of its owner's object, which is the import that waits.
+    // For "x" the verb reads a member of its owner's object, which is the import that waits. Its wall limit is the
+    // largest a deploy gets, so that a slow machine does not end the call while the row holds it.
     await deployAndCall(
       old,
       "if (input === 'x') { obj.getAt('/ada', 'parkmarker'); return 'waited ' + input } return 'hi ' + input",
+      30_000,
     );
+    // The second front starts, deploys and answers once before anything waits: a workerd's start is slow under load.
+    const second = client((await front(later, newDir, next, keys)).url, keys.RESTACT_TOKEN_KEY);
+    await deployAndCall(second);
+
     let settled = false;
     const answer = old.call("x").finally(() => {
       settled = true;
@@ -303,12 +309,16 @@ test("X7d.05 a second server takes over while the first finishes its open call",
     later(() => between.release());
     await until("the call to wait in its import", between.parked, 10_000);
 
-    const second = client((await front(later, newDir, next, keys)).url, keys.RESTACT_TOKEN_KEY);
-    await deployAndCall(second);
+    const during = await second.call("there");
+    assert.equal(during.status, 200, during.body);
 
     s.proc.kill("SIGTERM");
     await within("the first server to close", s.closing, 10_000);
-    assert.equal(settled, false, "the call ended before its import was answered");
+    if (settled) {
+      // The status and body tell the verb's own timeout (504) from a call that the SIGTERM ended.
+      const early = await answer;
+      assert.fail(`the call ended before its import was answered: ${early.status} ${early.body}`);
+    }
     between.release();
     const r = await within("the waiting call", answer, 15_000);
     assert.equal(r.status, 200, r.body);

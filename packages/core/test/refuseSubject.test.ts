@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { SignJWT } from "jose";
 import { bearerProvider } from "../src/bearer.ts";
+import { startDeadline } from "../src/deadline.ts";
+import { askRefused } from "../src/refuseSubject.ts";
 import { rig, seed, varyHas } from "./dataPlane.helpers.ts";
 import { assertProblem, BASE, DISCOVERY, get, makeCore } from "./helpers.ts";
 import { who } from "./invoke.helpers.ts";
@@ -148,9 +150,32 @@ describe("refuseSubject: a request", () => {
     assert.doesNotMatch(lines[0] as string, /from the backend|alice/);
   });
 
-  it("no answer before the request's deadline is 503", async () => {
+  it("no answer before the request's deadline is 503, and the host is told", async (t) => {
+    const lines: string[] = [];
+    t.mock.method(console, "warn", (s: string) => lines.push(s));
     const r = rig({ requestTimeoutMs: 50, refuseSubject: () => new Promise(() => {}) });
     await assertProblem(await r.call("GET", "/x", { as: "alice" }), 503, "unavailable");
+    assert.equal(lines.filter((x) => x.includes("refuseSubject")).length, 1);
+  });
+
+  it("is not asked, and nobody is blamed, once the deadline has passed", async () => {
+    const lines: string[] = [];
+    let asked = 0;
+    const ask = askRefused(
+      () => {
+        asked++;
+        return false;
+      },
+      (s) => lines.push(s),
+    );
+    const { dl, done } = startDeadline(0);
+    try {
+      assert.equal(await ask("alice", dl), "unknown");
+    } finally {
+      done();
+    }
+    assert.equal(asked, 0);
+    assert.deepEqual(lines, []);
   });
 
   it("covers a call through /mcp", async () => {
@@ -344,7 +369,26 @@ describe("refuseSubject: a verb that runs as its owner", () => {
     assert.equal((await members(r))?.n, undefined);
   });
 
-  it("no answer about the owner before the deadline is 503 and nothing runs", async () => {
+  it("a verb of another owner's that hers may call does not start on her authority either", async () => {
+    const l = list();
+    const r = await world({
+      refuseSubject: (s: string) => {
+        const no = l.refuseSubject(s);
+        if (s === "alice") l.names.add("alice");
+        return no;
+      },
+    });
+    await verbAt(r, "a/b:h", SET, { owner: "carol", codeBy: "carol" });
+    await verbAt(r, R, [["call", "a/b:h"]], { runs: true, pins: { "a/b:h": "carol" } });
+    const res = await run(r, R, "bob");
+    assert.deepEqual(trace(res.out).codes, ["unavailable"]);
+    assert.deepEqual(l.asked, ["bob", "alice", "alice"]);
+    assert.equal((await members(r))?.n, undefined);
+  });
+
+  it("no answer about the owner before the deadline is 503 and nothing runs", async (t) => {
+    const lines: string[] = [];
+    t.mock.method(console, "warn", (s: string) => lines.push(s));
     const r = await world({
       requestTimeoutMs: 80,
       refuseSubject: (s: string) => (s === "alice" ? new Promise(() => {}) : false),
@@ -353,6 +397,7 @@ describe("refuseSubject: a verb that runs as its owner", () => {
     const res = await run(r, R, "bob");
     assert.equal(res.status, 503);
     assert.equal(r.calls.length, 0);
+    assert.equal(lines.filter((x) => x.includes("refuseSubject")).length, 1);
   });
 
   it("a stored answer is not replayed while the owner is refused, and no key is claimed", async () => {
@@ -399,34 +444,37 @@ describe("refuseSubject: a verb that runs as its owner", () => {
     assert.equal(r.calls.length, 0);
   });
 
-  it("a question the end of the request cut off is not blamed on the function", async (t) => {
-    const lines: string[] = [];
-    t.mock.method(console, "warn", (s: string) => lines.push(s));
-    let asked = false;
-    const r = await world({
-      refuseSubject: (s: string) => {
-        if (s !== "alice") return false;
-        asked = true;
-        return new Promise((ok) => setTimeout(() => ok(false), 25));
-      },
+  // The calling verb has less time than the request, so the request ends before its deadline in both rows.
+  for (const [name, remainingMs, told] of [
+    ["a question the end of the request cut off is not blamed on the function", 5000, 0],
+    ["no answer in the time the calling verb had left is told to the host", 2, 1],
+  ] as const) {
+    it(name, async (t) => {
+      const lines: string[] = [];
+      t.mock.method(console, "warn", (s: string) => lines.push(s));
+      let asked = false;
+      const r = await world({
+        refuseSubject: (s: string) => {
+          if (s !== "alice") return false;
+          asked = true;
+          return new Promise((ok) => setTimeout(() => ok(false), 25));
+        },
+      });
+      await verbAt(r, R, SET, { runs: true });
+      await verbAt(r, "a/r:v", [["call", R]], { owner: "carol" });
+      r.use((_o, c) => {
+        const { compose } = c.opts.imports as {
+          compose: { invoke(r: string, i: Uint8Array, o: object): Promise<unknown> };
+        };
+        void Promise.resolve(compose.invoke(R, enc(""), { remainingMs })).catch(() => {});
+        return new Promise((ok) => setTimeout(() => ok("done"), 10));
+      });
+      assert.equal((await run(r, "a/r:v", "bob")).status, 200);
+      await new Promise((ok) => setTimeout(ok, 40));
+      assert.equal(asked, true);
+      assert.equal(lines.filter((x) => x.includes("refuseSubject")).length, told);
     });
-    await verbAt(r, R, SET, { runs: true });
-    await verbAt(r, "a/r:v", [["call", R]], { owner: "carol" });
-    r.use((_o, c) => {
-      const { compose } = c.opts.imports as {
-        compose: { invoke(r: string, i: Uint8Array, o: object): Promise<unknown> };
-      };
-      void Promise.resolve(compose.invoke(R, enc(""), { remainingMs: 5000 })).catch(() => {});
-      return new Promise((ok) => setTimeout(() => ok("done"), 5));
-    });
-    assert.equal((await run(r, "a/r:v", "bob")).status, 200);
-    await new Promise((ok) => setTimeout(ok, 40));
-    assert.equal(asked, true);
-    assert.deepEqual(
-      lines.filter((x) => x.includes("refuseSubject")),
-      [],
-    );
-  });
+  }
 
   it("core.invoke is stopped too", async () => {
     const l = list("alice");

@@ -176,7 +176,9 @@ The provider's other members tell the core how to treat it:
 - `identityFields` names the request fields the provider reads. Answers that depend on the caller, object
   reads included, carry `Vary` for them, so a cache does not hand one cookie's answer to another.
 - `challenge` is the `WWW-Authenticate` value on a `401`. `createCore` throws if it is not a non-empty, legal
-  header value.
+  header value. If `authenticate` answers a failed sign-in with a challenge of its own, set the optional
+  `invalidChallenge` to the same value. The `401` for a person
+  [`refuseSubject` refuses](../packages/core/README.md#refusing-a-person) then looks the same as a failed sign-in.
 
 A browser attaches the cookie on its own, so the core refuses an unsafe
 [cross-site request](../packages/core/README.md#cross-site-requests) with `403` before it asks the provider.

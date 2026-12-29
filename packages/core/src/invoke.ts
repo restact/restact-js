@@ -914,7 +914,7 @@ async function frameBody(
   const ownerStopped = async () => {
     const lender = optedIn ? (rec.owner as string) : lentBelow ? caller.sub : null;
     if (lender === null || !ctx.refuseSubject) return undefined;
-    const a = await ctx.refuseSubject(lender, ctx.dl);
+    const a = await ctx.refuseSubject(lender, ctx.dl, o.until);
     return a === "no" ? undefined : problem(503, "unavailable", {}, { detail: OWNER_REFUSED });
   };
   // The owner's principal has nothing but the subject: no roles, groups, scopes or claims (P l.1757-1758).

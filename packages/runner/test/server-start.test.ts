@@ -89,7 +89,7 @@ const TESTED_BUBBLEWRAP: ContainmentProof = {
 const okWs = async () => ({
   ok: true as const,
   ws: { WebSocketServer: class {} },
-  version: "8.23.2",
+  version: "8.23.4",
 });
 const sameDigest = async () => ({ recorded: "d".repeat(64), computed: "d".repeat(64) });
 

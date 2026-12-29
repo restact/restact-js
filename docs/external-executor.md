@@ -218,15 +218,15 @@ Opt-out: none clears this.
 
 Cause: the `ws` package cannot be imported from `<base>`.
 
-Fix: install it beside `@restact/runner`: `pnpm add ws@^8.23.2` (`npm install ws@^8.23.2`).
+Fix: install it beside `@restact/runner`: `pnpm add ws@^8.23.4` (`npm install ws@^8.23.4`).
 
 Opt-out: none clears this.
 
 ### ws-version
 
-Cause: ws `<found>` is outside ^8.23.2; 8.23.2 fixes GHSA-w7p6-25gg-jppr and GHSA-rx28-c24h-x234.
+Cause: ws `<found>` is outside ^8.23.4; 8.23.4 fixes GHSA-25qv-j4h4-x525.
 
-Fix: install it beside `@restact/runner`: `pnpm add ws@^8.23.2` (`npm install ws@^8.23.2`).
+Fix: install it beside `@restact/runner`: `pnpm add ws@^8.23.4` (`npm install ws@^8.23.4`).
 
 Opt-out: none clears this.
 

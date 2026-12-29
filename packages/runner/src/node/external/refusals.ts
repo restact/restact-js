@@ -38,7 +38,7 @@ function val(v: Values, key: string): string {
   return escapeAndCut(String(x)).line.slice(1, -1);
 }
 
-const WS_FIX = "install it beside @restact/runner: pnpm add ws@^8.23.2 (npm install ws@^8.23.2)";
+const WS_FIX = "install it beside @restact/runner: pnpm add ws@^8.23.4 (npm install ws@^8.23.4)";
 
 const ENTRIES: Record<ServerCode, Entry> = {
   "gen-hash": {
@@ -107,10 +107,7 @@ const ENTRIES: Record<ServerCode, Entry> = {
     fix: WS_FIX,
   },
   "ws-version": {
-    cause: (v) =>
-      "ws " +
-      val(v, "found") +
-      " is outside ^8.23.2; 8.23.2 fixes GHSA-w7p6-25gg-jppr and GHSA-rx28-c24h-x234",
+    cause: (v) => "ws " + val(v, "found") + " is outside ^8.23.4; 8.23.4 fixes GHSA-25qv-j4h4-x525",
     fix: WS_FIX,
   },
   "open-files": {

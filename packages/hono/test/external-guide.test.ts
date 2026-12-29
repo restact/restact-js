@@ -207,6 +207,8 @@ test(
 
       const r = probe(socketPath);
       assert.equal(r.status, 0, r.stdout + r.stderr);
+      // The recovery's SQL takes line 2 as it stands, so nothing may be on it beside the pin.
+      assert.deepEqual(r.stdout.split("\n").slice(0, 2), [runnerVersion, pin], r.stdout);
       let from = 0;
       for (const value of [runnerVersion, pin, integrityDigest, "canned"]) {
         const found = r.stdout.indexOf(value, from);
@@ -413,11 +415,15 @@ test(
       const sha = "a".repeat(64);
       const [old, current] = ["pin-old", "pin-current"];
       for (const pin of [old, current]) await artifacts.put(`${sha}-${pin}`, new Uint8Array([1]));
+      // Another deployment's rows in the same table: the same pin, its own namespace.
+      const other = sqliteStore(db, { namespace: "other" }).artifacts;
+      await other.put(`${sha}-${old}`, new Uint8Array([2]));
       db.prepare(
         replaced(guideBlock("sql", "-- forget the compiled artifacts under one pin"), "<pin>", old),
       ).run();
       assert.equal(await artifacts.get(`${sha}-${old}`), undefined);
       assert.deepEqual(await artifacts.get(`${sha}-${current}`), new Uint8Array([1]));
+      assert.deepEqual(await other.get(`${sha}-${old}`), new Uint8Array([2]));
     } finally {
       db.close();
     }

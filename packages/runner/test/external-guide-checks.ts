@@ -440,6 +440,46 @@ describe("the external executor's guide", () => {
     assert.ok(deadline, "the deadline's default was not read");
     const stop = Number(deadline.replaceAll("_", "")) / 1000 + 5;
 
+    // The page's own numbers: an operator sizes the host from the text, not from the code.
+    const perChild = /memoryLimitBytes: (\d+) \* (\d+) \* (\d+)/.exec(
+      guideBlock("ts", "// executor.ts"),
+    );
+    assert.ok(perChild, "executor.ts's memoryLimitBytes was not read");
+    const limit = Number(perChild[1]) * Number(perChild[2]) * Number(perChild[3]);
+    assert.equal(limit + 64 * 2 ** 20, 1_140_850_688, "the sum's share of one child");
+    const gib = (memory / 2 ** 30).toFixed(1);
+
+    const rows = tables(section(readGuide(), "Set up the host", GUIDE)).flat();
+    const why = (setting: string): string => {
+      const found = rows.filter((r) => (r[0] ?? "").startsWith("`" + setting));
+      assert.equal(found.length, 1, "one table row for " + setting);
+      return (found[0] as string[])[1] as string;
+    };
+    const numbers = (text: string): string[] => (text.match(/\d+(\.\d+)?/g) ?? []).sort();
+    const files_ = why("LimitNOFILE=");
+    assert.deepEqual(
+      numbers(files_),
+      [files, maxConnections, 4, maxProcesses, 64].map(String).sort(),
+      "the numbers in the LimitNOFILE= row",
+    );
+    assert.match(files_, new RegExp("maxConnections`? \\(" + maxConnections + "\\)"));
+    assert.match(files_, new RegExp("maxProcesses`? \\(" + maxProcesses + "\\)"));
+    assert.deepEqual(numbers(why("MemoryMax=")), [gib, "64"].sort(), "the MemoryMax= row");
+    assert.match(why("MemoryMax="), new RegExp(gib.replace(".", "\\.") + " GiB"));
+    assert.deepEqual(numbers(why("TimeoutStopSec=")), ["5"], "the TimeoutStopSec= row");
+    // 2.5 GiB is the startup proof's floor, which process-executor.md holds.
+    assert.ok(read("docs/process-executor.md").includes("2.5 GiB"), "the floor moved");
+    const sizes = [...readGuide().matchAll(/([\d.]+)\s+GiB/g)].map((m) => m[1] as string);
+    assert.deepEqual([...new Set(sizes)].sort(), [gib, "2.5"].sort(), "each GiB on the page");
+    // A row's setting, when it has a value, is the units' value.
+    for (const row of rows) {
+      const setting = /^`([A-Za-z]+)=([^`]+)`$/.exec(row[0] ?? "");
+      if (setting === null) continue;
+      for (const name of [EXECUTOR_UNIT, TEMPLATE_UNIT]) {
+        assert.equal(one(unit(name), setting[1] as string), setting[2], name + ": " + row[0]);
+      }
+    }
+
     const UNIT_OF: Record<string, number> = { K: 2 ** 10, M: 2 ** 20, G: 2 ** 30, T: 2 ** 40 };
     for (const name of [EXECUTOR_UNIT, TEMPLATE_UNIT]) {
       const text = unit(name);
@@ -549,6 +589,9 @@ describe("the external executor's guide", () => {
           "/executor.sock",
         name + ": an empty environment and the server's socket",
       );
+      assert.equal(one(text, "KillMode"), "mixed", name);
+      assert.equal(one(text, "OOMPolicy"), "continue", name);
+      assert.equal(one(text, "Restart"), "on-failure", name);
     }
 
     assert.deepEqual(
@@ -567,6 +610,9 @@ describe("the external executor's guide", () => {
       ].sort(),
     );
     const front = unit(FRONT_UNIT);
+    assert.equal(one(front, "Restart"), "on-failure");
+    assert.equal(one(front, "Requires"), EXECUTOR_UNIT);
+    assert.equal(one(front, "After"), EXECUTOR_UNIT);
     assert.equal(one(front, "User"), group);
     assert.equal(one(front, "EnvironmentFile"), ENV_FILE);
     assert.equal(
@@ -626,6 +672,164 @@ describe("the external executor's guide", () => {
       assert.doesNotMatch(b.text, /\b0\.0\.0\.0\b|\[::\]|["'`]\*(:\d+)?["'`]/, firstLine(b));
     }
     assert.ok(addresses >= 4, "the blocks' addresses were not read");
+  });
+
+  test("X7c.11 the blocks give each directory and file its exact mode", () => {
+    // chmod -R repairs some wider modes afterwards, so a run of the block does not show them.
+    const set = [
+      "# make the front's environment file",
+      "# install the server and the front",
+      "# install the workerd binary",
+    ].flatMap((first) =>
+      active(guideBlock("sh", first))
+        .filter((l) => /\b(install|chmod)\b/.test(l))
+        .map((l) => l.replace(/^sudo /, "").replace(/"\$\(.*\)"/, "<binary>")),
+    );
+    assert.deepEqual(set, [
+      "install -d -m 0755 /etc/restact",
+      "install -m 0600 /dev/null " + ENV_FILE,
+      "install -d -m 0755 /srv/restact/server /srv/restact/front/dist",
+      "install -m 0644 config.capnp /srv/restact/front/config.capnp",
+      "install -m 0644 dist/worker.js /srv/restact/front/dist/worker.js",
+      "chmod -R a+rX,go-w /srv/restact",
+      "install -m 0755 <binary> /usr/local/bin/workerd",
+    ]);
+  });
+
+  test("X7c.12 config.capnp has the two services and the block's bindings, and no literal value", () => {
+    const code = config().replace(/#.*$/gm, "");
+    // Every named thing with the kind of its value, so a third service or a text binding is one more entry.
+    const named = [...code.matchAll(/\bname\s*=\s*"([^"]*)"\s*,\s*(\w+)\s*=\s*("[^"]*")?/g)].map(
+      (m) => [m[1], m[2], m[3]?.slice(1, -1)].filter((v) => v !== undefined).join(" "),
+    );
+    assert.equal(code.match(/\bname\s*=/g)?.length, named.length, "a name that was not read");
+    assert.deepEqual(named, [
+      "app worker",
+      "worker.js esModule",
+      "EXECUTOR service restact-executor",
+      "TENANT_KEY fromEnvironment RESTACT_TENANT_KEY",
+      "ETAG_KEY fromEnvironment RESTACT_ETAG_KEY",
+      "TOKEN_KEY fromEnvironment RESTACT_TOKEN_KEY",
+      "restact-executor external",
+      "http address 127.0.0.1:8080",
+    ]);
+    assert.doesNotMatch(code, /\b(text|data|json)\s*=/, "a literal value in the config");
+  });
+
+  // The numbered steps under a heading, each with its wrapped lines, and the inline code of a text.
+  function stepsUnder(heading: string): { all: string; steps: string[] } {
+    const lines = readGuide().split("\n");
+    const start = lines.indexOf("### " + heading);
+    assert.ok(start >= 0, 'no "### ' + heading + '" heading');
+    const end = lines.findIndex((l, i) => i > start && /^###? /.test(l));
+    const all = lines.slice(start + 1, end < 0 ? undefined : end).join("\n");
+    const prose = outsideBlocks(all);
+    const steps = prose.match(/^\d+\. .*(?:\n(?: {2,}.*|[ \t]*(?=\n {2})))*/gm) ?? [];
+    assert.ok(steps.length >= 5, "the numbered steps under " + heading + " were not read");
+    return { all: prose, steps };
+  }
+  const spans = (text: string): string[] =>
+    [...text.matchAll(/`([^`]+)`/g)].map((m) => (m[1] as string).replace(/\s+/g, " "));
+  const unique = (values: string[]): string[] => [...new Set(values)].sort();
+
+  test("X7c.13 the template's steps give an instance its own users, directory, tree, key file and front", () => {
+    const { steps } = stepsUnder("One server per deployment");
+    const code = spans(steps.join("\n"));
+    const starting = (prefix: string) => unique(code.filter((c) => c.startsWith(prefix)));
+
+    assert.deepEqual(
+      starting("u ").map((c) => c.split(" ")[1]),
+      ["restact-executor-club", "restact-front-club"],
+    );
+    assert.deepEqual(starting("m "), [], "a user in another group");
+    assert.deepEqual(starting("d "), [
+      "d /run/restact-club 2750 restact-executor-club restact-front-club -",
+    ]);
+    for (const value of ["/srv/restact-club", "unix:/run/restact-club/executor.sock"]) {
+      assert.ok(code.includes(value), "the steps do not name " + value);
+    }
+
+    const KEYS = "/etc/restact/front-club.env";
+    assert.deepEqual(unique(code.filter((c) => /^\/etc\/restact\/.*\.env$/.test(c))), [
+      KEYS,
+      ENV_FILE,
+    ]);
+    // Named once where the keys are made and once in the front's unit, so neither shares the first front's file.
+    assert.ok(steps.filter((s) => s.includes(KEYS)).length >= 2, "no step makes " + KEYS);
+
+    for (const [key, value] of [
+      ["User", "restact-front-club"],
+      ["EnvironmentFile", KEYS],
+      ["Requires", "restact-executor@club.service"],
+      ["After", "restact-executor@club.service"],
+      ["ExecStart", "/usr/local/bin/workerd serve /srv/restact-club/front/config.capnp"],
+    ] as const) {
+      // "Requires=" alone is the key's name, not a line of the unit.
+      const lines = starting(key + "=").filter((c) => c !== key + "=");
+      assert.deepEqual(lines, [key + "=" + value]);
+    }
+  });
+
+  test("X7c.14 the upgrade names one second tree, socket and unit, and installs into no tree in use", () => {
+    const { steps } = stepsUnder("Upgrade");
+    const code = spans(steps.join("\n"));
+
+    // An instance's upgrade (the -club- names) may stand beside the plain one.
+    const sockets = code.flatMap((c) => c.match(/[\w/.-]*\.sock\b/g) ?? []);
+    assert.ok(sockets.length >= 2, "the second socket was not read");
+    for (const s of sockets) assert.match(s, /^\/run\/restact(-club)?\/executor-next\.sock$/);
+    assert.ok(sockets.includes("/run/restact/executor-next.sock"));
+
+    // A tree that is not a -next one is the one in use: a step may name it only as the thing that "for" replaces.
+    let second = 0;
+    for (const step of steps) {
+      for (const m of step.matchAll(/(for\s+`)?(\/srv\/restact[\w-]*)/g)) {
+        const tree = m[2] as string;
+        if (tree.endsWith("-next")) second++;
+        else assert.ok(m[1], "a step names the tree in use, " + tree + ":\n" + step);
+      }
+    }
+    assert.ok(second >= 3, "the second tree was not read");
+    assert.match(steps.join("\n"), /`\/srv\/restact-next`\s+for\s+`\/srv\/restact`/);
+    for (const path of [
+      "/srv/restact-next/server/executor.ts",
+      "/srv/restact-next/front/config.capnp",
+    ]) {
+      assert.ok(
+        code.some((c) => c.includes(path)),
+        "no step names " + path,
+      );
+    }
+
+    const OLD = EXECUTOR_UNIT;
+    const NEXT = "restact-executor-next.service";
+    const units = code.flatMap((c) => c.match(/restact-executor[\w@-]*\.service/g) ?? []);
+    for (const u of units) {
+      assert.match(
+        u,
+        /^restact-executor(-club)?(-next)?\.service$|^restact-executor@club\.service$/,
+      );
+    }
+    const at = (what: string, found: (step: string) => boolean): number => {
+      const i = steps.findIndex(found);
+      assert.ok(i >= 0, "no step " + what);
+      return i;
+    };
+    const command = (c: string) => (step: string) => spans(step).includes(c);
+    const copy = at("copies the unit", (s) => s.includes("/etc/systemd/system/" + OLD));
+    assert.ok(spans(steps[copy] as string).includes(NEXT), "the copy is not " + NEXT);
+    const enable = at("starts " + NEXT, command("sudo systemctl enable --now " + NEXT));
+    assert.ok(command("journalctl -u " + NEXT)(steps[enable] as string), "the second unit's log");
+    const move = at("moves the front", (s) => s.includes("`Requires=`"));
+    const moved = spans(steps[move] as string);
+    assert.ok(moved.includes("After=") && moved.includes(NEXT) && !moved.includes(OLD));
+    const disable = at("stops the old unit", command("sudo systemctl disable --now " + OLD));
+    assert.ok(copy < enable && enable < move && move < disable, "the steps' order");
+    assert.deepEqual(
+      code.filter((c) => /systemctl (disable|stop|kill)\b/.test(c) && c.includes(NEXT)),
+      [],
+      "a step stops the new server",
+    );
   });
 
   test("X7c.08 the plugin's files and wrangler.toml are the ones that the weekly job runs", () => {

@@ -64,6 +64,19 @@ const CONTAINED: Containment = {
   notContained: [],
 };
 
+// The live mode runs the growing proof, so both gate variables must be set. They are read by name from a list: 8.C01
+// takes a helper that reads env.<gate> for a gated one, and these helpers serve ungated files too.
+const LIVE_GATES = ["RESTACT_PROOF_LIVE", "RESTACT_BWRAP"] as const;
+export function liveGates(): Record<string, string> {
+  const missing = LIVE_GATES.filter((name) => process.env[name] !== "1");
+  if (missing.length > 0) {
+    throw new Error(
+      `a live server runs the growing proof: set ${missing.join(" and ")} to 1 (CI only)`,
+    );
+  }
+  return Object.fromEntries(LIVE_GATES.map((name) => [name, "1"]));
+}
+
 type Asked = { source: string | undefined; input: Uint8Array | undefined; tenant: string };
 const same = (a: Uint8Array | undefined, b: Uint8Array | undefined): boolean =>
   a === b || (a !== undefined && b !== undefined && Buffer.compare(a, b) === 0);
@@ -86,6 +99,7 @@ export async function startCanned(o: {
   onChild?: (pid: number) => void;
   onJob?: (pid: number) => void;
 }): Promise<CannedServer> {
+  if (o.live !== undefined) liveGates();
   const parent = socketParent();
   assert.ok("dir" in parent, "skip" in parent ? parent.skip : "");
   const rec = newRec();
@@ -160,7 +174,9 @@ export async function startCanned(o: {
           ) => noting(undefined, input, call, () => p.wasmVerbs.invoke(a, input, call)),
         },
       },
-      ...(o.report === "contained" ? { containment: { value: CONTAINED } } : {}),
+      ...(o.live === undefined && o.report === "contained"
+        ? { containment: { value: CONTAINED } }
+        : {}),
     }) as ForwardingPool;
 
   const dir =

@@ -1,6 +1,6 @@
 // ADR 0042 slice X6i: the app of external.test.ts in workerd, in front of an executor server on a bubblewrap pool, with no
-// front opting in to an uncontained server. Every row is gated, since each server here runs the startup proof, which grows
-// memory. One server at a time, each closed in a finally.
+// front opting in to an uncontained server. Every row that starts a server is gated, since each runs the startup proof,
+// which grows memory. One server at a time, each closed in a finally.
 // Run under the safety wrapper: systemd-run --user --scope -q -p TasksMax=512 -p MemoryMax=8G -p MemorySwapMax=0 timeout 300
 import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
@@ -15,9 +15,11 @@ import {
 } from "../../runner/test/external-e2e-helpers.ts";
 import { type Server, startServer } from "../../runner/test/external-process-helpers.ts";
 import { until, within } from "../../runner/test/external-server-helpers.ts";
+import { fixture } from "../../runner/test/wasm-contract.ts";
 import {
   depthEight,
   externalApp,
+  is,
   jsLoop,
   jsWasmAndWrite,
   neverAnswers,
@@ -42,6 +44,28 @@ function socketDir(): { path: string; remove(): void } {
   return { path: join(dir, "x.sock"), remove: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
+// The helpers' live mode starts the growing proof, so they refuse it without both gates. The socket path is not absolute,
+// which a server refuses before its pool: a helper that did not refuse would still start no proof.
+test("X6i.05 a live server is refused unless both gate variables are set", async () => {
+  const gates = ["RESTACT_PROOF_LIVE", "RESTACT_BWRAP"] as const;
+  const saved = gates.map((name) => [name, process.env[name]] as const);
+  const refused = /a live server runs the growing proof: set RESTACT_\w+( and RESTACT_\w+)? to 1/;
+  try {
+    for (const set of [[], [gates[0]], [gates[1]]]) {
+      for (const name of gates) delete process.env[name];
+      for (const name of set) process.env[name] = "1";
+      const canned = { live: "contained", socketPath: "x.sock", size: 1, maxProcesses: 1 } as const;
+      await assert.rejects(startCanned(canned), refused);
+      await assert.rejects(startServer("x.sock", "live"), refused);
+    }
+  } finally {
+    for (const [name, value] of saved) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});
+
 // The same size as the canned rows: X6f.05 holds 8 children and X6f.06 a share of 7 of 8 places.
 describe("X6i.02 the X6f rows on a sandboxed executor server", { skip: SKIP }, () => {
   const h = externalApp<CannedServer>(
@@ -53,6 +77,7 @@ describe("X6i.02 the X6f rows on a sandboxed executor server", { skip: SKIP }, (
       await h.before();
       assert.equal(h.server.server.containment.preset, "bubblewrap");
       assert.equal(h.server.server.containment.uncontained, false);
+      assert.notEqual(h.server.server.containment.presetVersion, "canned");
     },
     { timeout: 120_000 },
   );
@@ -131,8 +156,11 @@ test("X6i.03 a server that comes back uncontained gets no job: 503 for the opera
     assert.ok(fix.endsWith(`; ${SERVER_CHANGED_FIX}`), fix);
   } finally {
     try {
-      await second?.end();
-      await h.after();
+      try {
+        await second?.end();
+      } finally {
+        await h.after();
+      }
     } finally {
       at.remove();
     }
@@ -167,10 +195,12 @@ function below(root: number): Map<number, string> {
   return found;
 }
 
-// The one row whose verb loops when its server is killed. What bounds that loop: the call's deadline of 2 s; then
-// --die-with-parent ends the sandbox's processes with the server, which the row checks by the id and start time of each
-// process it saw below the server, and it kills what is left of them in its finally; the server program ends itself after
-// 120 s; and the child's CPU limit of 300 s is the last bound. It never runs ungated.
+// The one row whose verb loops when its server is killed. The loop is in wasm (the probe, input byte 1): the wasm runner
+// reads no clock, and the call's deadline of 2 s is held by the server, so after the kill the deadline ends nothing. What
+// bounds the loop then: --die-with-parent ends the sandbox's processes with the server. The row allows 5 s for that, by
+// the id and start time of each process it saw below the server; with no sandbox the child would outlive those 5 s. It
+// kills what is left in its finally, the server program ends itself after 120 s, and the child's CPU limit of 300 s is the
+// last bound. It never runs ungated.
 test("X6i.04 a server killed under a looping verb: 500, and the sandbox's processes are gone", {
   skip: SKIP,
   timeout: 150_000,
@@ -187,22 +217,24 @@ test("X6i.04 a server killed under a looping verb: 500, and the sandbox's proces
   try {
     await h.before();
     const s = server as Server;
-    await h.deploy("alice", "loop", "obj.getAt('/park/i04', 'x'); for (;;) {}", { wall: 2_000 });
+    await h.deploy("alice", "loop", fixture("probe"), { wall: 2_000 });
+    // The first call builds the component, so that the next job is the loop's own run. Byte 0 returns at once.
+    is(await h.call("alice", "alice:loop", "\0warm"), 200, "warm");
     const before = s.jobs.length;
     let settled = false;
-    const answer = h.call("alice", "alice:loop").finally(() => {
+    const answer = h.call("alice", "alice:loop", "\x01").finally(() => {
       settled = true;
     });
     answer.catch(() => {});
-    await within("the verb to park", h.gate.waiting("i04"), 2_000);
-    // The job lines come over a pipe, so one can follow the park.
+    // The job lines come over a pipe.
     await until("the job to be reported", () => s.jobs.length > before);
+    // At once, so that the finally has the processes if a later assertion fails.
+    sandbox = below(s.proc.pid as number);
     const child = s.jobs[before] as number;
-    h.gate.release("i04");
-    // Time for the import's answer to reach the child, well inside the deadline.
+    // Time for the child to reach the loop, well inside the deadline.
     await new Promise((resolve) => setTimeout(resolve, 300));
     assert.equal(settled, false, "the verb still loops");
-    sandbox = below(s.proc.pid as number);
+    assert.equal(s.jobs.length, before + 1, "the loop is the one job since the warm call");
     assert.ok(sandbox.has(child), "the looping child is below the server");
     assert.ok(below(child).size > 0, "the sandbox has processes of its own");
 
@@ -210,9 +242,8 @@ test("X6i.04 a server killed under a looping verb: 500, and the sandbox's proces
     const r = await within("the answer", answer, 10_000);
     assert.equal(r.status, 500, r.body);
     assert.equal(JSON.parse(r.body).detail, withClause(FAILED, MAY_HAVE_WRITTEN));
-    await until("the sandbox's processes to be gone", () => left().length === 0, 10_000);
+    await until("the sandbox's processes to be gone", () => left().length === 0, 5_000);
   } finally {
-    h.gate?.release("i04");
     for (const [pid] of left()) {
       try {
         process.kill(pid, "SIGKILL");

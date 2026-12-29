@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import type { Spawned } from "../src/node/process/spawn.ts";
+import { liveGates } from "./external-e2e-helpers.ts";
 import { until, within } from "./external-server-helpers.ts";
 import { reapAll } from "./process-proof-helpers.ts";
 
@@ -35,10 +36,11 @@ export async function startServer(
   socketPath: string,
   report: "contained" | "uncontained" | "live",
 ) {
-  // The argument alone says what the program does: it gets no gate and no other setting of the test run.
+  // The program gets no setting of the test run. A live start alone gets the two gates, and only where both are set.
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([name]) => !name.startsWith("RESTACT_")),
   );
+  if (report === "live") Object.assign(env, liveGates());
   const proc: ChildProcess = spawn(process.execPath, [PROGRAM, socketPath, "4", "6", report], {
     detached: true,
     stdio: ["ignore", "pipe", "pipe"],

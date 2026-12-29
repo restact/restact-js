@@ -792,6 +792,7 @@ describe("the external executor's guide", () => {
       "journalctl -u restact-executor-next.service",
       "sudo systemctl daemon-reload",
       "sudo systemctl restart restact-front.service",
+      "sudo systemctl disable --now restact-executor-next.service",
       "sudo systemctl disable --now restact-executor.service",
     ]);
     // A step taken out leaves a gap or a shorter list; the new workerd goes in before the new server starts.
@@ -872,10 +873,14 @@ describe("the external executor's guide", () => {
     assert.ok(moved.includes("After=") && moved.includes(NEXT) && !moved.includes(OLD));
     const disable = at("stops the old unit", command("sudo systemctl disable --now " + OLD));
     assert.ok(copy < enable && enable < move && move < disable, "the steps' order");
+    // Only going back stops the new server: after the front has moved, in the step that sends the request.
+    const stops = (c: string) => /systemctl (disable|stop|kill)\b/.test(c) && c.includes(NEXT);
+    const back = at("goes back", (s) => spans(s).some(stops));
+    assert.ok(move < back && back < disable, "going back is out of order");
     assert.deepEqual(
-      code.filter((c) => /systemctl (disable|stop|kill)\b/.test(c) && c.includes(NEXT)),
-      [],
-      "a step stops the new server",
+      code.filter(stops),
+      ["sudo systemctl disable --now " + NEXT],
+      "another step stops the new server",
     );
   });
 

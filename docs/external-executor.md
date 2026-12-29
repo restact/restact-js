@@ -395,7 +395,8 @@ it, so copy nothing over that tree. The new release gets a tree of its own, `/sr
 8. Send the request of [Start](#start). Go on when it is not a 503 and the front's log holds a new containment line.
    Otherwise go back: restore the three lines of `restact-front.service` that step 7 changed. Put the old workerd
    back: run the block that installs the binary in the `server` directory of the tree that the front used before. Then
-   run step 7's two commands. The old server is still running.
+   run step 7's two commands; the old server is still running. Last, run
+   `sudo systemctl disable --now restact-executor-next.service`, so that no enabled unit names the new tree.
 9. Run `sudo systemctl disable --now restact-executor.service`.
 
 Keep that order: while the front unit has `Requires=` on the old server, stopping that server stops the front too. Both
@@ -500,7 +501,7 @@ steps in order, and each command for the units of every deployment on the host. 
    Replace the secrets that were on the host and those that their imports could return. Done when each principal on
    the list is checked and each such secret is replaced.
 4. Install the host again with the cause patched: a package, the kernel or a setting. For every deployment, follow
-   [Set up the host](#set-up-the-host) up to [Start](#start), and for an instance also steps 1 to 6 of
+   [Set up the host](#set-up-the-host) up to [Start](#start), and for an instance also the template and steps 1 to 6 of
    [One server per deployment](#one-server-per-deployment). Start nothing yet. Work from the app's own sources and not
    from the old host's trees. Restore each front's data. If a database or its credentials were on the host, restore a
    backup from before the period, or check the whole database and not only what the listed principals could write. The setup makes new keys:

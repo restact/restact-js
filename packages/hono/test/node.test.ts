@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import http2 from "node:http2";
 import { after, before, describe, it } from "node:test";
-import { anchored, BASE, deploy, listen, problemCode, raw, rig } from "./harness.ts";
+import { anchored, BASE, deploy, HONO, listen, problemCode, raw, rig } from "./harness.ts";
 
 // The adapter on @hono/node-server over a real socket (ADR 0004; ADR 0008 serves the harness this way).
 describe("restact(core) on @hono/node-server", () => {
@@ -60,7 +60,8 @@ describe("restact(core) on @hono/node-server", () => {
     }
   });
 
-  // ADR 0004 "target": WHATWG parsing removes dot segments, so only the raw target shows them to the core.
+  // ADR 0004 "target": WHATWG parsing removes dot segments, so only the raw target shows them to the core. From
+  // @hono/node-server 2.1.13 (the Hono 5 run) the server refuses an encoded one itself, with an empty 400.
   for (const t of [
     "/restact/act/a/../b",
     "/restact/act/a/./b",
@@ -68,7 +69,8 @@ describe("restact(core) on @hono/node-server", () => {
     "/restact/act/a/%2E/b",
     "/restact/act/a/.%2e/b",
   ]) {
-    it(`refuses ${JSON.stringify(t)} 400 invalid-input, proving the raw target reached the core`, async () => {
+    const byServer = HONO === "hono-5" && /%2e/i.test(t);
+    it(`refuses ${JSON.stringify(t)} 400 ${byServer ? "before the adapter runs" : "invalid-input, proving the raw target reached the core"}`, async () => {
       const before = r.fetched.length;
       const res = await raw(srv.port, [
         `GET ${t} HTTP/1.1`,
@@ -76,6 +78,11 @@ describe("restact(core) on @hono/node-server", () => {
         "Connection: close",
       ]);
       assert.equal(res.status, 400, res.head);
+      if (byServer) {
+        assert.doesNotMatch(res.body, /restact_code/);
+        assert.equal(r.fetched.length, before, "core.fetch was not called");
+        return;
+      }
       assert.equal(problemCode(res.body), "invalid-input");
       const last = r.fetched.at(-1);
       assert.equal(r.fetched.length, before + 1, "core.fetch was called");

@@ -171,7 +171,8 @@ the mount too (honojs/hono#5634). Earlier versions ignore the option and still r
   reads, with the same `400`. Where the runtime parsed the URL first (Bun), the core
   serves the path as the runtime normalized it.
 - `@hono/node-server` answers an empty `400` for a single malformed `Host`, and for a backslash in the request path
-  (2.1.6 and later, GHSA-jpvv-r467-5p4w), before the adapter runs. A `Host` it lets
+  (2.1.6 and later, GHSA-jpvv-r467-5p4w) or a percent-encoded dot segment there (2.1.13 and later), before the adapter
+  runs, so those answers have no `restact_code`. A `Host` it lets
   through that the URL parser then refuses, such as `1.2.3.999`, is the core's `400` `invalid-input`.
 - When the core, or `restactCors` with a preflight answer, answers an HTTP/1.1 request before its body has fully
   arrived, such as a `413` for an oversized upload, the adapter adds `Connection: close`, and Node closes the
@@ -182,7 +183,8 @@ the mount too (honojs/hono#5634). Earlier versions ignore the option and still r
 ## Runtimes
 
 The adapter has no `node:` import. It runs on Node through `@hono/node-server`, and on Deno, Bun and workerd, where
-the core reads the request's `url`. `hono` and `@restact/core` are peer dependencies.
+the core reads the request's `url`. `hono` and `@restact/core` are peer dependencies. Hono 4.13.26 and 5.0.6 are
+tested, both in the test suite, under the peer range `^4.13.16 || ^5.0.0`.
 
 ## Conformance run
 

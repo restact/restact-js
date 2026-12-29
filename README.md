@@ -131,7 +131,7 @@ app.use("/restact", restact(core));
 
 | Where you’re working | Start here                                                                                                                                                         |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Hono                 | [Run the Node example](examples/hono-node/README.md) · [Mount with `app.all`](packages/hono/README.md)                                                             |
+| Hono 4 or 5          | [Run the Node example](examples/hono-node/README.md) · [Mount with `app.all`](packages/hono/README.md)                                                             |
 | Express 4 or 5       | [Run the Node example](examples/express-node/README.md) · [Mount before body parsers](packages/express/README.md)                                                  |
 | Direct HTTP handlers | [Shared setup](docs/mounting.md#serve-the-core-directly) · [Deno](docs/mounting.md#deno) · [Bun](docs/mounting.md#bun) · [Node `http`](docs/mounting.md#node-http) |
 | Cloudflare Workers   | [Hono with D1](packages/hono/README.md#cloudflare-workers) · [Dynamic Workers](packages/runner/README.md#hosted-cloudflare)                                        |

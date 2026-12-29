@@ -311,6 +311,12 @@ importers:
       hono:
         specifier: 4.13.26
         version: 4.13.26
+      hono-5:
+        specifier: npm:hono@5.0.6
+        version: hono@5.0.6
+      hono-5-node-server:
+        specifier: npm:@hono/node-server@2.2.0
+        version: '@hono/node-server@2.2.0(hono@4.13.26)'
 
   packages/runner:
     devDependencies:
@@ -907,6 +913,12 @@ packages:
   '@hono/node-server@2.1.6':
     resolution: {integrity: sha512-p/KH9MnfNcsm3sR6x4lNgm5j+QN4Et8srKredl9DZfXiyZ1UQ3aQ2YVpFLbqktYN5JI+DB+VZFKM2PqE5hLKjQ==}
     engines: {node: '>=20'}
+    peerDependencies:
+      hono: ^4 || ^5.0.0-0
+
+  '@hono/node-server@2.2.0':
+    resolution: {integrity: sha512-eRiJ2DMgLE5RPSUmU/MApJpXf5TqK3RnGdqXldPExzX/90FdXN4o92r4TDSXowMSEJ6HSNJB6XfBiuiGsqdP4g==}
+    engines: {node: '>=22.12.0'}
     peerDependencies:
       hono: ^4 || ^5.0.0-0
 
@@ -2080,6 +2092,10 @@ packages:
     resolution: {integrity: sha512-VHFrQfA69ha3J0bpxZ0P0GgoKVv6vMH6kmhYC5jmWfRrDt3z5GspR7UrCSyDAc63reI9VvsfdWvPUXjzNU3xYQ==}
     engines: {node: '>=16.9.0'}
 
+  hono@5.0.6:
+    resolution: {integrity: sha512-1mYlei4WmYX7vg/+hN1Ok4MLmC2U6quQBOG4xBfwVIuAzmfWMckdF8N7oNqRNZrsGLF7iuhMvvxt660gf/C5SQ==}
+    engines: {node: '>=22.12.0'}
+
   http-errors@2.0.1:
     resolution: {integrity: sha512-4FbRdAX+bSdmo4AUFuS0WNiPz8NgFt+r8ThgNWmlrjQjt1Q7ZR9+zTlce2859x4KSXrwIsaeTqDoKQmtP8pLmQ==}
     engines: {node: '>= 0.8'}
@@ -2938,6 +2954,10 @@ snapshots:
     optional: true
 
   '@hono/node-server@2.1.6(hono@4.13.26)':
+    dependencies:
+      hono: 4.13.26
+
+  '@hono/node-server@2.2.0(hono@4.13.26)':
     dependencies:
       hono: 4.13.26
 
@@ -3822,6 +3842,8 @@ snapshots:
       function-bind: 1.1.2
 
   hono@4.13.26: {}
+
+  hono@5.0.6: {}
 
   http-errors@2.0.1:
     dependencies:

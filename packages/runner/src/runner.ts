@@ -80,8 +80,8 @@ export type PropertyValue = { tag: "text"; val: string } | { tag: "json"; val: s
 
 // Imports are synchronous on the synchronous build; where the engine has JSPI (`asyncImports` is true) they may return
 // promises, see AsyncImports. To refuse, throw a plain `{code, message}`; any other throw is host-error.
-// Every embedder-suppliable function of the WIT interfaces, typed from the generated declarations (`host` is
-// the runner's own). compose.invoke is the exception: it takes the tree's remaining time as a third argument.
+// Every embedder-suppliable function of the WIT interfaces, typed from the generated declarations. compose.invoke is the
+// exception: it takes the tree's remaining time as a third argument. host.log is the runner's own, never supplied.
 type Plugin<K extends "event" | "identity" | "llm" | "object" | "request" | "response"> = Partial<
   ImportObject[`rest-act:plugin/${K}` & keyof ImportObject]
 >;
@@ -91,6 +91,7 @@ export type Imports = {
     invoke?(verb: string, input: Uint8Array, call: { remainingMs: number }): Uint8Array;
   };
   event?: Plugin<"event">;
+  host?: { apiRoot?(): string };
   llm?: Plugin<"llm">;
   identity?: Plugin<"identity">;
   object?: Plugin<"object">;

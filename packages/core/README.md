@@ -45,7 +45,7 @@ The runner also applies its own [limits](../runner/README.md#limits-and-memory).
 
 | When the server advertises them           | Tokens in `service.features`                                                                                                                                                        |
 | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Always                                    | `query-input`, `invocation-write-scope`, `presentation-verbs`                                                                                                                       |
+| Always                                    | `query-input`, `invocation-write-scope`, `host-api-root`, `presentation-verbs`                                                                                                      |
 | Writable object store                     | `conditional-requests`, `data-plane`, `atomic-conditional`, `typed-values`, `object-policy`, `data-properties`, `put-null-removes`, `property-inheritance`, `delete-refuse-cascade` |
 | Verbs can read objects                    | `object-data-read`, `object-self-path`                                                                                                                                              |
 | Reads plus a store with `scan`            | `verb-object-query`                                                                                                                                                                 |
@@ -55,7 +55,7 @@ The runner also applies its own [limits](../runner/README.md#limits-and-memory).
 | Strict binding                            | `object-binding`, plus `ancestor-creation-guard` with authentication                                                                                                                |
 | `identity` enabled                        | `caller-identity`, `identity-subject-kind`, `caller-groups`, plus `identity-real` with real identity disclosure and `object-set-subject` with full object access                    |
 | `accessors` enabled                       | `active-properties`, `set-list-accessors`, `bare-path-accessor-dispatch`                                                                                                            |
-| `httpVerbs`, `webhooks` or `mcp`          | In turn `verb-http-handler` with `verb-relative-location`, `request-api-root` and `verb-http-query`, `webhook-verification` or `mcp-facet`                                          |
+| `httpVerbs`, `webhooks` or `mcp`          | In turn `verb-http-handler` with `verb-relative-location` and `verb-http-query`, `webhook-verification` or `mcp-facet`                                                              |
 | `secrets`, `idempotency` or `runsAsOwner` | Respectively `secrets-management` (only with a `backend`), `idempotency-key` or `runs-as-owner`                                                                                     |
 
 See [grant ceiling](#grant-ceiling) for how the runner, stores and host options determine
@@ -521,7 +521,7 @@ request header field such as `X-Forwarded-Prefix`. A request is inside the base 
 
 `publicBasePath` is the prefix clients use, for every URI reference the core writes. Today that is the `Content-Location`
 of a verb property read through an ancestor's definition, the `uri` of an MCP binary resource, a verb's relative
-[`Location`](#http-verbs) and the value of [`request.apiRoot()`](#http-verbs). It takes the same grammar as `basePath`
+[`Location`](#http-verbs) and the value of [`apiRoot()`](#the-path-of-the-api-root). It takes the same grammar as `basePath`
 (`createCore` throws on anything else) and defaults to `basePath`. Set it when a proxy removes the prefix before the
 request arrives:
 with `basePath: ""` and `publicBasePath: "/restact"`, a client at `/restact/act/a/b:v/code` reaches the core as
@@ -1573,10 +1573,10 @@ and H19 are rules of restactd's
    read and the authority decision, as the `PUT` is.
 3. On a host that grants only the read tier of `object`, a function of it outside `path`, `get` and `get-at` is `403`
    `disallowed-import` naming each one once, before H15's check below. Then every function entry outside `wasi:` is
-   `403` `disallowed-import` unless restact-js implements it (H15): `log` on
+   `403` `disallowed-import` unless restact-js implements it (H15): `log` and `api-root` on
    `host`, `invoke` on `compose`, and `path`, `get`, `get-at`, `set`, `set-at`, `set-at-if`, `remove`, `remove-at`,
    `shape`, `shape-at`, `delete` and `delete-at` on `object` (and `query`, where `verb-object-query` is advertised), `method`, `header`,
-   `api-root`, `query` and `query-all` on `request`, `subject`, `subject-kind`, `is-anonymous`, `roles`, `scopes`, `groups` and `claim` on
+   `query` and `query-all` on `request`, `subject`, `subject-kind`, `is-anonymous`, `roles`, `scopes`, `groups` and `claim` on
    `identity` while `identity` is configured, and `set-status`, `set-header` and `set-content-type` on `response`. A
    `request` or `response` entry counts only when its interface is imported. `types` has none. `set-subject` and
    `set-subject-at` on `object` are implemented while `object-set-subject` is advertised. `get-bytes`, `set-bytes`
@@ -2073,6 +2073,20 @@ resolves the request is served from storage as it is with the option off.
   writes the object under the object policy whatever `update` validates. The accessor's `execute` policy governs every invocation of the accessor, whether dispatched from the bare path, called
   as `GET /x:get` or composed; it does not govern the stored object, which the object policy still governs ([ADR 0039](../../docs/decisions/0039-active-properties.md) section 12).
 
+## The path of the API root
+
+Every verb can call `apiRoot()`, for the links it writes into its output. It returns `publicBasePath` (else `basePath`)
+followed by `/act`, such as `/restact/act`, and `/act` with the empty prefix. The value has no scheme, authority or
+trailing slash. A link is the value and an object or verb path, joined as text: `apiRoot() + "/orders/17"`.
+
+The value is the server's and never the request's, so every frame reads the same one: a function or an action, a script
+or a component, an HTTP verb or not, a route entry, a composed call, a hook, an MCP call and `core.invoke`. It takes no
+grant and no option, and `httpVerbs` is not needed. The core advertises `host-api-root`, which a verb may name in
+`requires`. A component imports it as `api-root` of the `host` interface.
+
+A relative [`Location`](#http-verbs) follows the URL the caller used, so a verb that an object inherits and that names a
+fixed object writes `apiRoot()` plus a path in a `Location` too.
+
 ## HTTP verbs
 
 A verb deployed with `http=true` reads the request header fields it declared, reads the query parameters it declared
@@ -2153,7 +2167,7 @@ than one field line reaches the verb as the Fetch API combines the lines, joined
 lines apart cannot have them.
 
 On a core with `httpVerbs`, a verb that is not an HTTP verb holds neither `request` nor `response`: a call of
-`request.method()`, `request.header()`, `request.query()`, `request.queryAll()`, `request.apiRoot()` or any setter ends
+`request.method()`, `request.header()`, `request.query()`, `request.queryAll()` or any setter ends
 the invocation with `500` `trap` and the detail "the verb is not an HTTP verb; deploy it with http=true". The verb's
 `catch` does not run, and this wins over a later timeout. In an HTTP verb, `request.header()` of a name it did not
 declare throws `invalid-input` ("the field is not declared in request_headers"); the verb can catch it, and uncaught it
@@ -2189,16 +2203,6 @@ and a [verify-gated](#webhook-verification) verb may not declare any, `*` includ
 function that may send `text/html` and declares no `*` is deployed with a warning in `warnings`: a shared link that
 gains a tracking parameter would be refused.
 
-In an HTTP verb, `request.apiRoot()` returns `publicBasePath` (else `basePath`) followed by `/act`, such as
-`/restact/act`, and `/act` with the empty prefix. The value has no scheme, authority or trailing slash. It is the
-server's value, so every frame reads the same one: a route entry, a composed call, an MCP call and `core.invoke`. It is
-for the links a verb writes into a body, joined as text: `request.apiRoot() + "/orders/17"`. A relative `Location`
-follows the URL the caller used, so a verb that an object inherits and that names a fixed object uses
-`request.apiRoot()` plus a path in a `Location` too. The core advertises `request-api-root` exactly when it advertises
-`verb-http-handler`. Where it does, a script of a verb that is not an HTTP verb ends `500` `trap` on the call, as for
-`request.method()`, and a component that imports `api-root` deploys with `http=true`: without it the deploy is the `400`
-naming `http`. Without the token the component's deploy is `403` `disallowed-import`.
-
 A `Location` is a path on the server's origin (`/restact/act/orders/17`), a reference relative to the request URL
 (`orders/17`) or, under `listed-origins`, an `https` URL on a listed origin. The core advertises
 `verb-relative-location` with `verb-http-handler`. A relative reference is resolved as a client would resolve it, with
@@ -2231,10 +2235,9 @@ CORS stays the host's, and the core sends no CORS field. With `httpVerbs`,
 must not vary that list by verb ("Caching and validators" in the [HTTP verbs draft](https://github.com/restact/restact/blob/main/draft-byrd-restact-http-verbs-00.md)).
 
 A script of an HTTP verb on a core with `httpVerbs` gets the frame's `request` and `response`. Any other script on such a
-core gets imports that end the invocation as above. On a core without the option a call of `request.method()`,
-`request.header()`, `request.query()`, `request.queryAll()` or a setter throws `unsupported-feature`, and a call of
-`request.apiRoot()` ends the invocation with `500` `trap` and the detail "this server does not offer request.apiRoot()".
-The runner calls `handle` only for an HTTP verb; a verb that does not define it, or any other verb, runs
+core gets imports that end the invocation as above. On a core without the option, `request.method()` ends the call
+`501` `unsupported-feature`, and `request.header()`, `request.query()`, `request.queryAll()` and the setters throw a
+catchable `unsupported-feature`. The runner calls `handle` only for an HTTP verb; a verb that does not define it, or any other verb, runs
 `invoke`, which can call `response.setStatus`, `response.setHeader` and `response.setContentType` itself.
 The design is in [ADR 0011](../../docs/decisions/0011-http-verbs.md); the black-box tests are
 `packages/hono/test/httpVerbs.test.ts`.

@@ -4,6 +4,7 @@
 export const pluginFunctions = {
   compose: ["invoke"],
   event: ["publish"],
+  host: ["apiRoot"],
   identity: [
     "actor",
     "claim",
@@ -39,6 +40,6 @@ export const pluginFunctions = {
     "shape",
     "shapeAt",
   ],
-  request: ["apiRoot", "header", "method", "query", "queryAll"],
+  request: ["header", "method", "query", "queryAll"],
   response: ["setContentType", "setHeader", "setStatus"],
 } as const;

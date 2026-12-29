@@ -192,7 +192,7 @@ When the host refuses a call, one of two things happens:
   `request.header`, `request.query`, `request.queryAll` and the `response` setters) throw a catchable `Error` that
   carries the refusal's code. See [Telling host errors apart](#telling-host-errors-apart).
 - Functions with no error result (`obj.get`, `obj.getAt`, `obj.path`, `obj.query`, `obj.shape`, `obj.shapeAt`,
-  `request.method`, `request.apiRoot` and every `caller` function) end the call when the host refuses them. `try`/`catch` cannot
+  `request.method`, `apiRoot` and every `caller` function) end the call when the host refuses them. `try`/`catch` cannot
   stop that.
 
 ### `log`
@@ -207,6 +207,27 @@ cannot be formatted, such as an object with a cycle, throws, and nothing is writ
 
 A call writes at most 64 lines, each cut to 4096 bytes, and a call tree at most 256 lines and 256 KiB. Lines go to
 the `log` option of `createCore`; without one they are dropped.
+
+### `apiRoot`: the path of the API root
+
+| Global      | Returns | Notes                                             |
+| ----------- | ------- | ------------------------------------------------- |
+| `apiRoot()` | string  | The path of the API root, such as `/restact/act`. |
+
+Every verb can call it, for the links it writes into its output. It returns the core's `publicBasePath` (else
+`basePath`) followed by `/act`, with no scheme, authority or trailing slash, and `/act` when the prefix is empty. The
+value is the server's and never the request's. Add a path to it as text:
+
+```js
+function invoke(input) {
+  const id = Number(JSON.parse(input).id);
+  return { order: apiRoot() + "/orders/" + id };
+}
+```
+
+Under `/restact` the link is `/restact/act/orders/17` for the id `17`. The id is the caller's input, and `Number` keeps
+any other text out of the link. Pass an id that is text through `encodeURIComponent`, and refuse `.` and `..`, which it
+leaves as they are and a client resolves to another path.
 
 ### `obj`: the bound object and others
 
@@ -350,16 +371,15 @@ statuses and fields each kind may send.
 | `request.header(name)`            | string or `null` | A field the verb declared in `request_headers`; `null` when the request lacks it. An undeclared name throws `invalid-input`. |
 | `request.query(name)`             | string or `null` | The first value of a parameter declared in `request_query`. An undeclared name throws `invalid-input`.                       |
 | `request.queryAll(name)`          | array of strings | Every value in the order sent, or `[]`.                                                                                      |
-| `request.apiRoot()`               | string           | The path of the API root, such as `/restact/act`. See the link example below.                                                |
 | `response.setStatus(status)`      | nothing          | An integer status the verb's kind may send.                                                                                  |
 | `response.setHeader(name, value)` | nothing          | `Content-Disposition`, `Cache-Control` (functions only), `Content-Language` or `Location` (may be relative).                 |
 | `response.setContentType(type)`   | nothing          | One of the verb's `produces` and `http_produces` types.                                                                      |
 
 A refused setter throws `invalid-verb-response`, and the call then ends `500` with the rule in `detail`, even if the
 script catches it, as the spec's HTTP verbs draft requires. On a core with `httpVerbs`, any `request` or `response` call
-in a verb deployed without `http=true` ends the call `500` `trap`. On a core without it, `request.apiRoot()` ends the
-call `500` `trap`, `request.method()` ends it `501` `unsupported-feature`, and `request.header()`, `request.query()`,
-`request.queryAll()` and the setters throw a catchable `unsupported-feature`.
+in a verb deployed without `http=true` ends the call `500` `trap`. On a core without it, `request.method()` ends the
+call `501` `unsupported-feature`, and `request.header()`, `request.query()`, `request.queryAll()` and the setters throw
+a catchable `unsupported-feature`.
 
 An HTTP verb may define `handle(input)` and return the response in one value instead of calling the setters. This one is
 deployed as `notes:add`:
@@ -386,23 +406,8 @@ in `restact_failure` for a caller who may replace the verb's code. A symbol key 
 `setHeader`. `body` follows the [return value](#what-a-return-value-becomes) rules, except that a promise there is not
 awaited. An HTTP verb's writes commit only when its status is below 400.
 
-`request.apiRoot()` is for the links a verb writes into a body. It returns the core's `publicBasePath` (else
-`basePath`) followed by `/act`, with no scheme, authority or trailing slash, and `/act` when the prefix is empty. Add a
-path to it as text. This verb is deployed with `http=true`:
-
-```js
-function handle(input) {
-  const id = Number(JSON.parse(input).id);
-  return { body: { order: request.apiRoot() + "/orders/" + id } };
-}
-```
-
-Under `/restact` the link is `/restact/act/orders/17` for the id `17`. The id is the caller's input, and `Number` keeps
-any other text out of the link. Pass an id that is text through `encodeURIComponent`, and refuse `.` and `..`, which it
-leaves as they are and a client resolves to another path.
-
 A relative `Location` follows the URL the caller used. A verb that an object inherits and that names a fixed object
-therefore uses `request.apiRoot()` plus a path in a `Location` too.
+therefore uses [`apiRoot()`](#apiroot-the-path-of-the-api-root) plus a path in a `Location` too.
 
 ### Not supplied
 

@@ -5,7 +5,7 @@
 import { wasmRunnerJspi } from "../../gen/integrity.js";
 import { failed, isU8, runOnAsync, type Slot } from "../call.ts";
 import { FRAME_HTTP, FRAME_RUN } from "../frame.ts";
-import { createWasiStubs } from "../stubs.ts";
+import { createWasiStubs, withHost } from "../stubs.ts";
 import { composeRefusal, WASM_CODES } from "../wasmCodes.ts";
 import { FUEL_IMPORT } from "../wasmFrame.ts";
 import { coreGetter } from "./cores.ts";
@@ -75,8 +75,7 @@ export function createWasmChild({ instantiate, modules }: WasmChildDeps) {
       let root: Awaited<ReturnType<WasmChildDeps["instantiate"]>>;
       try {
         root = await instantiate(getCoreModule, {
-          ...wasi,
-          ...plugin,
+          ...withHost(wasi, plugin),
           [FUEL_IMPORT]: fuel,
         } as Imports);
       } catch {

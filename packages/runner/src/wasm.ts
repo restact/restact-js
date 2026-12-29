@@ -30,7 +30,7 @@ import {
   type Spare,
 } from "./runner.ts";
 import { isAborted, notSignal } from "./signal.ts";
-import { createWasiStubs } from "./stubs.ts";
+import { createWasiStubs, withHost } from "./stubs.ts";
 import type { Gate, Place } from "./suspend.ts";
 import { checkTree, readOptions, type Tree } from "./tree.ts";
 import { composeRefusal, mapValidateTrap, WASM_CODES } from "./wasmCodes.ts";
@@ -299,15 +299,13 @@ export function createWasmVerbs(
           // The casts: w.plugin's type names no interface, and jco's typings show the async compose as synchronous.
           const root = glue
             ? await glue.instantiate(get, {
-                ...stubs,
-                ...w.plugin,
+                ...withHost(stubs, w.plugin),
                 [FUEL_IMPORT]: fuelImportAsync(
                   compose as (v: string, i: Uint8Array) => Promise<unknown>,
                 ),
               } as never)
             : await instantiateRunner(get, {
-                ...stubs,
-                ...w.plugin,
+                ...withHost(stubs, w.plugin),
                 [FUEL_IMPORT]: fuelImport(compose as (v: string, i: Uint8Array) => unknown),
               } as never);
           if (isClosed()) return closed();

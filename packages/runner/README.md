@@ -457,14 +457,15 @@ A verb that returns `forbidden` of its own accord is therefore distinguishable f
 turns a verb's forged reserved code into `invalid-input`. A core that wants to trust a code should act on it only
 when `minted` is `true`.
 
-`imports` is keyed by WIT interface: `compose`, `event`, `llm`, `identity`, `object`, `request`, `response`. Each maps
+`imports` is keyed by WIT interface: `compose`, `event`, `host`, `llm`, `identity`, `object`, `request`, `response`. Each maps
 the interface's function names (`identity.subject`, `object.get`, `event.publish`) to your functions (`request`:
-`method`, `header`, `query`, `queryAll`, `apiRoot`; `response`: `setStatus`, `setHeader`, `setContentType`).
+`method`, `header`, `query`, `queryAll`; `response`: `setStatus`, `setHeader`, `setContentType`). Of `host` you supply
+`apiRoot`, the global `apiRoot()` of a script; `host.log` is the runner's own, and a `log` you supply is never called.
 
 To refuse,
 throw a plain `{ code, message }` object. Where the WIT function returns a result (`compose.invoke`, `event.publish`,
 `llm.complete`, every `object` write, `request.header`, `query` and `queryAll`, `response.set*`) the verb receives it
-as an `err` it can catch; for the others (`request.method`, `request.apiRoot`, `identity.*`, `object.get` and the other
+as an `err` it can catch; for the others (`request.method`, `host.apiRoot`, `identity.*`, `object.get` and the other
 `object` reads) it ends the invocation. Any other throw is `host-error` and ends the invocation, as do a deadline and a stack overflow: the verb's
 `catch` does not run. Functions you do not supply are refused with `unsupported-feature`, catchable on the same terms.
 

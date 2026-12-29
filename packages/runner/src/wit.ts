@@ -30,6 +30,9 @@ export const WIT_ARG_TYPES: {
   event: {
     publish: ["string", "string", "string"],
   },
+  host: {
+    apiRoot: [],
+  },
   identity: {
     subject: [],
     isAnonymous: [],
@@ -77,7 +80,6 @@ export const WIT_ARG_TYPES: {
   request: {
     method: [],
     header: ["string"],
-    apiRoot: [],
     query: ["string"],
     queryAll: ["string"],
   },
@@ -92,6 +94,7 @@ export const WIT_ARG_TYPES: {
 export const WIT_RESULT_TYPES: { readonly [iface: string]: { readonly [fn: string]: string } } = {
   compose: { invoke: "Uint8Array" },
   event: { publish: "void" },
+  host: { apiRoot: "string" },
   identity: {
     subject: "string | undefined",
     isAnonymous: "boolean",
@@ -130,7 +133,6 @@ export const WIT_RESULT_TYPES: { readonly [iface: string]: { readonly [fn: strin
   request: {
     method: "string",
     header: "string | undefined",
-    apiRoot: "string",
     query: "string | undefined",
     queryAll: "Array<string>",
   },

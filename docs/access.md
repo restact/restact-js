@@ -14,8 +14,8 @@ with [one person](#share-with-one-person) and with [a group](#share-with-a-group
 - Every request is checked when it arrives, so a changed rule counts from the next request.
 
 These rules need to know who is calling. Where the [principal provider](mounting.md) identifies nobody
-(`configured: false`), every caller is the same anonymous person, who owns everything, so everyone can read and change it
-all.
+(`configured: false`), every caller is the same anonymous person. That person owns whatever is created that way, so
+everyone can read and change it. An object with a recorded owner keeps its rule.
 
 ## Who can be named
 
@@ -33,20 +33,22 @@ A list is exact. `"read": ["sub:bob"]` on an object lets Bob in and leaves the o
 
 ## Which list decides
 
-| Request                                   | What decides                                                                   | If you set nothing |
-| ----------------------------------------- | ------------------------------------------------------------------------------ | ------------------ |
-| Read an object                            | `read` in its `$policy`                                                        | its owner          |
-| Change an object                          | `write` in its `$policy`                                                       | its owner          |
-| Delete an object                          | `delete` in its `$policy`, and [its verbs](#deleting-an-object-that-has-verbs) | its owner          |
-| Change a `$policy`                        | no list, only the owner                                                        | its owner          |
-| Create an object                          | `mayCreate`, set by the host                                                   | whoever signed in  |
-| Call a verb                               | `execute` in the verb's policy                                                 | the verb's owner   |
-| Read a verb's code, policy or description | `read` in the verb's policy; its owner always can                              | the verb's owner   |
-| Add a verb to an object                   | owning the object, and `write` in its `$policy`                                | the object's owner |
-| Replace a verb's code                     | `write` in the verb's policy, and what adding a verb needs                     | the verb's owner   |
-| Change a verb's policy                    | owning the verb, and what adding a verb needs                                  | the verb's owner   |
+| Request                      | What decides                                                                   | If you set nothing |
+| ---------------------------- | ------------------------------------------------------------------------------ | ------------------ |
+| Read an object               | `read` in its `$policy`                                                        | its owner          |
+| Change an object             | `write` in its `$policy`                                                       | its owner          |
+| Delete an object             | `delete` in its `$policy`, and [its verbs](#deleting-an-object-that-has-verbs) | its owner          |
+| Change a `$policy`           | no list, only the owner                                                        | its owner          |
+| Create an object             | `mayCreate`, set by the host                                                   | whoever signed in  |
+| Call a verb                  | `execute` in the verb's policy                                                 | the verb's owner   |
+| Read a verb's code or policy | `read` in the verb's policy; its owner always can                              | the verb's owner   |
+| Add a verb to an object      | owning the object, and `write` in its `$policy`                                | the object's owner |
+| Replace a verb's code        | `write` in the verb's policy, and what adding a verb needs                     | the verb's owner   |
+| Change a verb's policy       | owning the verb, and what adding a verb needs                                  | the verb's owner   |
+| Remove a verb                | owning the verb, and `write` in the object's `$policy`                         | the verb's owner   |
 
-A verb's policy names people, and whoever may read the verb can read the names.
+A verb's policy names people, and whoever may read the verb can read the names. Whoever may read or call a verb also finds
+it in discovery, with its description.
 
 An object that has no recorded owner and no `$policy` can be read by everyone.
 
@@ -56,7 +58,10 @@ A caller who may not read an object gets `404`, as if it were not there. One who
 ### Deleting an object that has verbs
 
 Deleting an object deletes the verbs on it. So the caller also needs `write` on the object and must own every one of those
-verbs. The [core reference](../packages/core/README.md#object-binding) has the rest.
+verbs. A verb with `runs_as=owner` stops the delete with `409` until you delete that verb first.
+
+With `objectBinding: "implicit"` the object's owner and rule don't count for its verbs, and deleting the object leaves
+them in place. [The cascade](../packages/core/README.md#the-cascade) has the details.
 
 ## How the rules work together
 

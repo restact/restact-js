@@ -188,31 +188,49 @@ describe("docs/access.md", { concurrency: false }, () => {
     assert.deepEqual((await runs(GROUP[1], { BOB: "expired" })).statuses, []);
   });
 
-  it("an owner outside an object's write list cannot change the verbs on it", async () => {
-    assert.equal((await as("ANN", "desk", { n: 1 })).status, 201);
-    const add = (who: "ANN" | "BOB") =>
-      fetch(`${env.BASE}/act/modules?verb=desk:v&kind=action&exec=public`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${env[who]}`, "content-type": "text/javascript" },
-        body: "function invoke() {}",
-      });
-    assert.ok((await add("BOB")).status >= 400, "Bob does not own the object");
-    assert.equal((await add("ANN")).status, 201);
-    const policy = "desk:v/policy";
-    assert.equal((await as("BOB", policy)).status, 403);
-    assert.equal((await as("ANN", policy, { read: ["sub:bob"] })).status, 200);
-    assert.match((await as("BOB", policy)).text, /sub:bob/);
-    const open = { read: ["public"], write: ["public"], delete: ["public"] };
-    assert.equal((await as("ANN", "desk", { $policy: open })).status, 204);
-    assert.equal((await as(null, "desk", { n: 2 })).status, 401);
-    const gone = await fetch(`${env.BASE}/act/desk`, {
-      method: "DELETE",
-      headers: { authorization: `Bearer ${env.BOB}` },
+  const call = (who: "ANN" | "BOB" | "CARL", method: string, path: string, body?: string) =>
+    fetch(`${env.BASE}/${path}`, {
+      method,
+      headers: {
+        authorization: `Bearer ${env[who]}`,
+        ...(body === undefined ? {} : { "content-type": "text/javascript" }),
+      },
+      ...(body === undefined ? {} : { body }),
     });
-    assert.equal(gone.status, 403, "Bob does not own the verb on it");
+  const VERB = "act/modules?verb=desk:v&kind=action&exec=public&description=Tidies";
+
+  it("adding a verb needs its object, and its policy shows to whoever may read it", async () => {
+    assert.equal((await as("ANN", "desk", { n: 1 })).status, 201);
+    assert.ok((await call("BOB", "POST", VERB, "function invoke() {}")).status >= 400);
+    assert.equal((await call("ANN", "POST", VERB, "function invoke() {}")).status, 201);
+    assert.equal((await as("BOB", "desk:v/policy")).status, 403);
+    const found = await (await call("BOB", "GET", ".well-known/restact")).text();
+    assert.match(found, /Tidies/, "who may call it finds it, with its description");
+    assert.equal((await as("ANN", "desk:v/policy", { read: ["sub:bob"] })).status, 200);
+    assert.match((await as("BOB", "desk:v/policy")).text, /sub:bob/);
+  });
+
+  it("public never lets an anonymous caller write, and a verb keeps others from deleting its object", async () => {
+    const $policy = { read: ["public"], write: ["public"], delete: ["public"] };
+    assert.equal((await as("ANN", "desk", { $policy })).status, 204);
+    assert.equal((await as(null, "desk", { n: 2 })).status, 401);
+    assert.equal((await call("BOB", "DELETE", "act/desk")).status, 403);
+  });
+
+  it("an owner outside the object's write list can neither change nor remove the verbs on it", async () => {
     const out = { read: ["owner"], write: ["sub:bob"] };
     assert.equal((await as("ANN", "desk", { $policy: out })).status, 204);
-    assert.equal((await as("ANN", policy, { execute: ["owner"] })).status, 403);
+    assert.equal((await as("ANN", "desk:v/policy", { execute: ["owner"] })).status, 403);
+    assert.equal((await call("ANN", "DELETE", "act/desk:v/code")).status, 403);
+    const back = { read: ["owner"], write: ["owner"] };
+    assert.equal((await as("ANN", "desk", { $policy: back })).status, 204);
+    assert.equal((await call("ANN", "DELETE", "act/desk")).status, 204);
+    assert.equal((await as("ANN", "desk:v/policy")).status, 404, "its verb went with it");
+  });
+
+  it("owning an object does not reserve the paths below it", async () => {
+    assert.equal((await as("ANN", "shelf", { $policy: { read: ["owner"] } })).status, 201);
+    assert.equal((await as("CARL", "shelf/x", { n: 1 })).status, 201);
   });
 
   it("an object does not take the rule of the one above it, and prop: is refused", async () => {

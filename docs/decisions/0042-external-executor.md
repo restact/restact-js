@@ -47,6 +47,9 @@ built, in ADR 0024 slices 6c and 6d, and `launchers.ts` refuses neither. `create
 
 Amended 2026-12-28 ([#247](https://github.com/restact/restact-js/issues/247)): the pool is exported from `@restact/runner/process`.
 
+Amended 2026-12-28, X6 ([issue #319](https://github.com/restact/restact-js/issues/319)): both entries of this record are
+exported ([Amendments](#amendments)).
+
 Evidence labels follow ADR 0026. Measured is a probe listed under Evidence: this record's of 2026-12-13, or the expert
 board's research of 2026-12-14. By reading is source or documentation. Unmeasured is neither.
 
@@ -1074,6 +1077,7 @@ Nothing is exported before X6 passes; X3 and X4 build their entries unexported. 
   `uncontained: true` on both halves. An `ubuntu-24.04-arm` leg in `slow.yml`, non-gating at first, runs the server and
   the front with the workerd smoke and contract suites, prints the AppArmor setting for unprivileged user namespaces as
   `ci.yml:161` does, and records whether bubblewrap starts.
+  Amended 2026-12-28: what was built is under [Amendments](#amendments).
 - X6b (or a leg of X6), conformance, before release: a `restact-conformance` leg against a workerd front with the
   external driver and a server under the bubblewrap preset. The binary is a black-box client configured by environment
   (research C5); the slice adds a second `startServer` to the harness (`packages/hono/test/conformance/harness.ts`) that
@@ -1338,6 +1342,40 @@ Amended 2026-12-28, X6 ([issue #319](https://github.com/restact/restact-js/issue
   because they need a sandbox. Among them are the contract suite's 29 checks inside workerd (65 s) and the server over a
   Unix socket. bubblewrap 0.9.0 from Ubuntu's archive does not start on that image, where AppArmor's limit on
   unprivileged user namespaces is on. Nothing is measured on arm64 with the bubblewrap preset.
+- The server refuses to run as uid 0 unless the pool's `launcher` is `"uid"` (`server-uid`, no opt-out), ruled by Nathan
+  Byrd on 2026-12-28. The uid preset needs a root host or an equal one, and there a user of its own is no boundary
+  against code that runs in the server. Read section 7's "never root" so.
+- `startExecutorServer` first runs the check of the package's own files and name that `createProcessPool` of
+  `@restact/runner/process` runs ([#991](https://github.com/restact/restact-js/issues/991)).
+- The server's entry is `@restact/runner/process/server`. It exports `startExecutorServer`,
+  `ExecutorServerRefusedError` and `ProcessPoolRefusedError`, and the types `Containment`, `ExecutorEvent`,
+  `ExecutorServer`, `ServerCode`, `ServerOptions` and `ServerRefusal`. `ServerOptions.pool` is `ProcessPoolOptions`
+  without `onLog` and `onEvent`.
+- The front's entry is `@restact/runner/workerd/external`. It exports `createExternalDriver`, `createExternalHandler`
+  and `ExternalExecutorRefusedError`, and the types `AppHandler`, `ExternalDriver`, `ExternalDriverOptions`,
+  `ExternalHandler`, `ExternalHandlerSpec` and `HandlerContext`.
+- The front's encoder counts the list items of an import's answer as it writes them, the nested lists included. The
+  front gives the encoder the limit the server reads with, 65,536
+  ([#985](https://github.com/restact/restact-js/pull/985)). The process pool without the front gives none
+  ([Limits](../external-executor.md#limits)).
+- The end-to-end tests are of four kinds: the contract suite and the driver's rows inside workerd (X6e), a Hono app in
+  workerd (X6f and X6g), miniflare (X6h), and a sandboxed server (X4b6.L01 to L03, the last also named X6i.01, and X6i.02
+  to X6i.04). Where a row of X6e to X6h starts an executor server, its containment proof is canned and its children have
+  no sandbox. X4b6.L01 to L03 and X6i.02 to X6i.04 run the real proof under the bubblewrap preset. The uid preset has no
+  end-to-end row.
+- X6e.04 holds three outcomes of 60 MiB at a pool of 3 processes and the default memory limit. The smallest limit is too
+  tight for such an answer on Node 24 ([#994](https://github.com/restact/restact-js/issues/994)).
+- X6f.07's leader is a parent that composes, since a root's wait for a build is bounded by the request deadline and not
+  by `wall_ms`.
+- `miniflare` 4.20260730.0 is a devDependency of the runner.
+- The end-to-end tests stay in the CI jobs `ci` and `test-node24`, ruled by Nathan Byrd on 2026-12-28, and may be split
+  out later. Read the X6 entry's "its own CI step" so. In
+  [this run](https://github.com/restact/restact-js/actions/runs/52428960016) of commit `72ab328c`, `ci` took 25.4
+  minutes and `test-node24` 21.1 with them. X6e.01's 29 checks took 77 s in `ci` and 80 s in `test-node24`.
+- Not measured: arm64 with a sandbox, the uid preset behind the external front, and a remote server
+  ([#607](https://github.com/restact/restact-js/issues/607)).
+
+X6 is built, so both entries are exported.
 
 ## Consequences
 

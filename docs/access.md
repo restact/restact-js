@@ -2,8 +2,9 @@
 
 [Documentation](README.md) · [Core reference](../packages/core/README.md)
 
-This page explains how the core decides whether a request may read, change or run something. Two recipes at the end share
-an object with [one person](#share-with-one-person) and with [a group](#share-with-a-group).
+This page explains how the core decides whether a request may read, change or run something. Two recipes share an object
+with [one person](#share-with-one-person) and with [a group](#share-with-a-group), and a third
+[changes a rule safely](#change-a-rule-safely).
 
 ## The model in short
 
@@ -12,91 +13,84 @@ an object with [one person](#share-with-one-person) and with [a group](#share-wi
 - No entry keeps a person out. To keep somebody out, leave them off the list.
 - Every request is checked when it arrives, so a changed rule counts from the next request.
 
-These rules need to know who is calling. A core without a [principal provider](mounting.md) treats every caller as the
-same anonymous person, who owns everything, so everyone can read and change it all.
+These rules need to know who is calling. Where the [principal provider](mounting.md) identifies nobody
+(`configured: false`), every caller is the same anonymous person, who owns everything, so everyone can read and change it
+all.
 
 ## Who can be named
 
-| Entry                                | Who it lets in                                           |
-| ------------------------------------ | -------------------------------------------------------- |
-| `owner`                              | the owner of the object or verb                          |
-| `public`                             | everyone, also without signing in                        |
-| `sub:<id>`                           | one person or service, by the subject the provider gives |
-| `group:<g>`, `role:<r>`, `scope:<s>` | whoever the provider says has it                         |
-| `claim:<k>=<v>`                      | whoever has that claim with that value                   |
+| Entry                                | Who it lets in                                                 |
+| ------------------------------------ | -------------------------------------------------------------- |
+| `owner`                              | the owner of the object or verb                                |
+| `public`                             | everyone; changing or deleting an object still needs a sign-in |
+| `sub:<id>`                           | one person or service, by the subject the provider gives       |
+| `group:<g>`, `role:<r>`, `scope:<s>` | whoever the provider says has it                               |
+| `claim:<k>=<v>`                      | whoever has that claim with that value                         |
 
-A list is exact. `"read": ["sub:bob"]` lets Bob in and leaves the owner out, so name `owner` too. The
+A list is exact. `"read": ["sub:bob"]` on an object lets Bob in and leaves the owner out. Name `owner` in both `read` and
+`write`: an owner outside an object's `write` can't change the verbs on it either. The
 [policy profile](../packages/core/README.md#the-policy-profile) has the details.
 
 ## Which list decides
 
-| Request                | What decides                                        | If you set nothing |
-| ---------------------- | --------------------------------------------------- | ------------------ |
-| Read an object         | `read` in its `$policy`                             | its owner          |
-| Change an object       | `write` in its `$policy`                            | its owner          |
-| Delete an object       | `delete` in its `$policy`                           | its owner          |
-| Change a `$policy`     | no list, only the owner                             | its owner          |
-| Create an object       | `mayCreate`, set by the host                        | whoever signed in  |
-| Call a verb            | `execute` in the verb's policy                      | the verb's owner   |
-| Read a verb's code     | `read` in the verb's policy                         | the verb's owner   |
-| Replace a verb's code  | `write` in the verb's policy, and owning its object | the verb's owner   |
-| Change a verb's policy | no list, only the owner                             | the verb's owner   |
+| Request                                   | What decides                                                                   | If you set nothing |
+| ----------------------------------------- | ------------------------------------------------------------------------------ | ------------------ |
+| Read an object                            | `read` in its `$policy`                                                        | its owner          |
+| Change an object                          | `write` in its `$policy`                                                       | its owner          |
+| Delete an object                          | `delete` in its `$policy`, and [its verbs](#deleting-an-object-that-has-verbs) | its owner          |
+| Change a `$policy`                        | no list, only the owner                                                        | its owner          |
+| Create an object                          | `mayCreate`, set by the host                                                   | whoever signed in  |
+| Call a verb                               | `execute` in the verb's policy                                                 | the verb's owner   |
+| Read a verb's code, policy or description | `read` in the verb's policy; its owner always can                              | the verb's owner   |
+| Add a verb to an object                   | owning the object, and `write` in its `$policy`                                | the object's owner |
+| Replace a verb's code                     | `write` in the verb's policy, and what adding a verb needs                     | the verb's owner   |
+| Change a verb's policy                    | owning the verb, and what adding a verb needs                                  | the verb's owner   |
+
+A verb's policy names people, and whoever may read the verb can read the names.
 
 An object that has no recorded owner and no `$policy` can be read by everyone.
 
 A caller who may not read an object gets `404`, as if it were not there. One who may read it and not change it gets
 `403`. A verb the caller may not call answers `403`, or `401` without a sign-in.
 
+### Deleting an object that has verbs
+
+Deleting an object deletes the verbs on it. So the caller also needs `write` on the object and must own every one of those
+verbs. The [core reference](../packages/core/README.md#object-binding) has the rest.
+
 ## How the rules work together
 
 - **Each object has its own rule.** `team/agenda` doesn't take the rule of `team`. Send a `$policy` with every object
-  that others should reach.
+  that others should reach. Owning an object doesn't reserve the paths below it: anyone who may create objects can create
+  `team/x` below your `team`, and owns it.
 - **A property can be stricter than its object.** The host can [declare a property](../packages/core/README.md#declared-data-properties)
   with an access list of its own. The object's rule is asked first, then the property's, and the caller needs both.
 - **A verb's rule and an object's rule are separate.** `execute` lets somebody run the code. It gives them nothing on
   the objects the code touches.
-- **A verb acts for its caller.** If Bob may not read an object, a verb that Bob calls can't read it for him. So Alice's
+- **A verb acts for its caller.** If Bob may not read an object, a verb that Bob calls can't read it for him. So Ann's
   verb can touch whatever Bob may touch when Bob runs it.
-- **A verb can act for its owner instead.** One deployed with `runs_as=owner` uses its owner's permissions, where the
-  host allows it. Its `execute` list decides who may call it, and its code decides what they get. See
-  [Runs as owner](../packages/core/README.md#runs-as-owner).
+- **A verb can act for its owner instead.** One deployed with `runs_as=owner` acts as its owner, where the host
+  allows it. It has the owner's name and none of their groups, roles, scopes or claims, so what the owner reaches only
+  through `group:team` is closed to it. Its `execute` list decides who may call it, and its code decides what they get.
+  See [Runs as owner](../packages/core/README.md#runs-as-owner).
 - **A caller can narrow one call.** [`Restact-Write-Scope`](../packages/core/README.md#write-scope) limits what a verb may
   write during that request.
 
 ## What the host decides
 
-Owners set the rules above. Whoever mounts the core sets these through `createCore`. Apart from `principal`,
-`operator` and `runsAsOwner`, they can only take access away.
+Owners set the rules above. Whoever mounts the core sets these through `createCore`. `principal`,
+`operator`, `objectBinding` and `runsAsOwner` can widen access. The others can only take it away.
 
-| Option          | What it decides                                                                                                            |
-| --------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `principal`     | [who the caller is](mounting.md), with their roles, groups, scopes and claims                                              |
-| `operator`      | who may deploy a verb [at root scope](../packages/core/README.md#root-scope-and-the-operator), where it reaches every path |
-| `objectBinding` | whether a verb needs an object that [its deployer owns](../packages/core/README.md#object-binding), which is the default   |
-| `grants`        | whether verbs may [reach objects or call each other](../packages/core/README.md#grant-ceiling) at all                      |
-| `runsAsOwner`   | whether a verb may [run as its owner](../packages/core/README.md#runs-as-owner); off by default                            |
-| `mayCreate`     | who may [create an object](../packages/core/README.md#who-may-create-an-object), and where                                 |
-| `trustedAuthor` | [whose verbs may act for others](../packages/core/README.md#whose-verbs-may-run-for-others)                                |
-| `refuseSubject` | [who is refused everywhere](../packages/core/README.md#refusing-a-person), whatever the lists say                          |
-
-## Change a rule safely
-
-A `$policy` is replaced as a whole. If you send only the entry you want to add, the entries you had are gone. The core
-doesn't send a policy back, so keep your own copy of what you set.
-
-Read the object's `ETag` before you change the rule, and send it back with `If-Match`. The tag covers the policy too.
-
-```sh
-ETAG=$(curl -fsS -o /dev/null -w '%header{etag}' -H "Authorization: Bearer $ANN" "$BASE/act/notes/plan")
-curl -sS -i -X PUT "$BASE/act/notes/plan" -H "Authorization: Bearer $ANN" \
-  -H 'Content-Type: application/json' -H "If-Match: $ETAG" \
-  --data '{"$policy":{"read":["owner","sub:bob","sub:carl"]}}'
-```
-
-`204` means the new rule holds. `412` means somebody changed the object in the meantime: read it again and decide again.
-Keep `owner` in `read`. An owner who can't read the object gets no tag, and `If-Match` then never matches.
-
-A verb's policy works differently. `PUT …:verb/policy` keeps the actions you leave out, and `GET` shows it to its owner.
+| Option          | What it decides                                                                                                                                                                                            |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `principal`     | [who the caller is](mounting.md), with their roles, groups, scopes and claims                                                                                                                              |
+| `operator`      | who may deploy a verb [at root scope](../packages/core/README.md#root-scope-and-the-operator), where it reaches every path                                                                                 |
+| `objectBinding` | whether a verb needs an object that [its deployer owns](../packages/core/README.md#object-binding), the default with sign-in; `"implicit"` lets anyone who may deploy put a verb on somebody else's object |
+| `grants`        | whether verbs may [reach objects or call each other](../packages/core/README.md#grant-ceiling) at all                                                                                                      |
+| `runsAsOwner`   | whether a verb may [run as its owner](../packages/core/README.md#runs-as-owner); off by default                                                                                                            |
+| `mayCreate`     | who may [create an object](../packages/core/README.md#who-may-create-an-object), and where                                                                                                                 |
+| `trustedAuthor` | [whose verbs may act for others](../packages/core/README.md#whose-verbs-may-run-for-others)                                                                                                                |
+| `refuseSubject` | [who is refused everywhere](../packages/core/README.md#refusing-a-person), whatever the lists say                                                                                                          |
 
 ## The recipes
 
@@ -149,7 +143,7 @@ Bob adds an item. He sends the whole list with the tag he read, so that two chan
 ```sh
 ETAG=$(curl -fsS -o /dev/null -w '%header{etag}' -H "Authorization: Bearer $BOB" "$BASE/act/team/agenda")
 curl -sS -i -X PUT "$BASE/act/team/agenda" -H "Authorization: Bearer $BOB" \
-  -H 'Content-Type: application/json' -H "If-Match: $ETAG" --data '{"items":["Budget","Hiring"]}'
+  -H 'Content-Type: application/json' -H "If-Match: ${ETAG:?no tag}" --data '{"items":["Budget","Hiring"]}'
 ```
 
 Then he writes the minutes. He owns what he creates, so he names the group too.
@@ -163,6 +157,31 @@ curl -sS -i -X PUT "$BASE/act/team/minutes" -H "Authorization: Bearer $BOB" \
 - Manage the members where the provider gets them. Someone who leaves the group is refused as soon as the provider stops
   naming it. A token keeps its groups until it expires, so keep tokens short.
 - `prop:`, which takes the members from a property of the object, is not supported. A `$policy` that uses it is `400`.
+
+### Change a rule safely
+
+A `$policy` is replaced as a whole. If you send only the entry you want to add, the entries you had are gone. The core
+doesn't send a policy back, so keep your own copy of what you set.
+
+Read the object's `ETag` before you change the rule, and send it back with `If-Match`. The tag covers the policy too. Here
+Ann lets Bob and Carl read her note.
+
+```sh
+ETAG=$(curl -fsS -o /dev/null -w '%header{etag}' -H "Authorization: Bearer $ANN" "$BASE/act/notes/plan")
+curl -sS -i -X PUT "$BASE/act/notes/plan" -H "Authorization: Bearer $ANN" \
+  -H 'Content-Type: application/json' -H "If-Match: ${ETAG:?no tag}" \
+  --data '{"$policy":{"read":["owner","sub:bob","sub:carl"]}}'
+```
+
+`204` means the new rule holds. `412` means somebody changed the object in the meantime: read it again and decide again.
+`no tag` means the first command failed, and nothing was sent. Without that check `curl` would drop the empty field and
+change the rule unguarded.
+
+Keep `owner` in `read`. An owner who can't read the object gets no tag. To repair that, send the `$policy` alone,
+without `If-Match`.
+
+A verb's policy works differently. `PUT …:verb/policy` keeps the actions you leave out, and `GET` shows it to
+whoever may read the verb.
 
 ## Next steps
 

@@ -21,7 +21,7 @@ function blocks(heading: string): string[] {
   const section = end < 0 ? rest : rest.slice(0, end);
   return [...section.matchAll(/^```sh\n([\s\S]*?)^```$/gm)].map((m) => m[1] as string);
 }
-const SAFE = blocks("## Change a rule safely");
+const SAFE = blocks("### Change a rule safely");
 const ONE = blocks("### Share with one person");
 const GROUP = blocks("### Share with a group");
 
@@ -37,6 +37,8 @@ const token = (sub: string, groups: string[]) =>
 
 let server: Server;
 const env: Record<string, string> = {};
+// The If-Match of every PUT the core received.
+const guards: (string | null)[] = [];
 
 before(async () => {
   const core = createCore({
@@ -54,6 +56,7 @@ before(async () => {
     const headers = new Headers();
     for (const [name, vs] of Object.entries(req.headersDistinct))
       for (const v of vs ?? []) headers.append(name, v);
+    if (req.method === "PUT") guards.push(headers.get("if-match"));
     const out = await core.fetch(
       new Request(`http://${req.headers.host}${req.url}`, {
         method: req.method as string,
@@ -76,11 +79,15 @@ after(() => new Promise((ok) => server.close(ok)));
 
 const sh = promisify(execFile);
 // The status of each answer the block printed.
-async function runs(block: string | undefined): Promise<{ statuses: number[]; out: string }> {
+// A plain shell, as a reader's is: it goes on after a command that failed. `over` replaces a token.
+async function runs(
+  block: string | undefined,
+  over: Record<string, string> = {},
+): Promise<{ statuses: number[]; out: string }> {
   assert.ok(block, "the page has the block");
-  const { stdout } = await sh("bash", ["-euo", "pipefail", "-c", block], {
-    env: { PATH: process.env.PATH, ...env },
-  });
+  const { stdout } = await sh("bash", ["-c", block], {
+    env: { PATH: process.env.PATH, ...env, ...over },
+  }).catch((e: { stdout?: string }) => ({ stdout: e.stdout ?? "" }));
   return {
     statuses: [...stdout.matchAll(/^HTTP\/1\.1 (\d{3})/gm)].map((m) => Number(m[1])),
     out: stdout,
@@ -116,6 +123,7 @@ describe("docs/access.md", { concurrency: false }, () => {
     const r = await runs(ONE[1]);
     assert.deepEqual(r.statuses, [204, 200]);
     assert.match(r.out, /Launch in May/);
+    assert.equal((await as("ANN", "notes/plan")).status, 200);
     assert.equal((await as("CARL", "notes/plan")).status, 404);
     assert.equal((await as("BOB", "notes/plan", { text: "x" })).status, 403);
   });
@@ -124,20 +132,6 @@ describe("docs/access.md", { concurrency: false }, () => {
     const $policy = { read: ["owner", "sub:bob"], write: ["owner", "sub:bob"] };
     assert.equal((await as("ANN", "notes/plan", { $policy })).status, 204);
     assert.equal((await as("BOB", "notes/plan", { seen: true })).status, 200);
-  });
-
-  it("Change a rule safely: the new rule holds, and a tag from before it gets 412", async () => {
-    const old = (await as("ANN", "notes/plan")).etag as string;
-    assert.deepEqual((await runs(SAFE[0])).statuses, [204]);
-    assert.equal((await as("CARL", "notes/plan")).status, 200);
-    const late = await as(
-      "ANN",
-      "notes/plan",
-      { $policy: { read: ["owner"] } },
-      { "if-match": old },
-    );
-    assert.equal(late.status, 412);
-    assert.equal((await as("CARL", "notes/plan")).status, 200, "the refused rule was not stored");
   });
 
   it("Share with one person: Ann takes it back", async () => {
@@ -163,6 +157,62 @@ describe("docs/access.md", { concurrency: false }, () => {
     assert.equal((await as("ANN", "team/minutes")).status, 200);
     assert.equal((await as("ANN", "team/minutes", { text: "x" })).status, 403);
     assert.equal((await as("CARL", "team/minutes")).status, 404);
+  });
+
+  it("Change a rule safely: the new rule holds, and a tag from before it gets 412", async () => {
+    const old = (await as("ANN", "notes/plan")).etag as string;
+    guards.length = 0;
+    assert.deepEqual((await runs(SAFE[0])).statuses, [204]);
+    assert.deepEqual(guards, [old]);
+    assert.equal((await as("BOB", "notes/plan")).status, 200);
+    assert.equal((await as("CARL", "notes/plan")).status, 200);
+    const late = await as(
+      "ANN",
+      "notes/plan",
+      { $policy: { read: ["owner"] } },
+      { "if-match": old },
+    );
+    assert.equal(late.status, 412);
+    assert.equal((await as("CARL", "notes/plan")).status, 200, "the refused rule was not stored");
+  });
+
+  it("Change a rule safely: without a tag nothing is sent, and a policy alone repairs the rule", async () => {
+    const only = { $policy: { read: ["sub:bob"] } };
+    assert.equal((await as("ANN", "notes/plan", only)).status, 204);
+    guards.length = 0;
+    assert.deepEqual((await runs(SAFE[0])).statuses, []);
+    assert.deepEqual(guards, []);
+    assert.equal((await as("CARL", "notes/plan")).status, 404);
+    assert.equal((await as("ANN", "notes/plan", { $policy: { read: ["owner"] } })).status, 204);
+    assert.equal((await as("ANN", "notes/plan")).status, 200);
+    assert.deepEqual((await runs(GROUP[1], { BOB: "expired" })).statuses, []);
+  });
+
+  it("an owner outside an object's write list cannot change the verbs on it", async () => {
+    assert.equal((await as("ANN", "desk", { n: 1 })).status, 201);
+    const add = (who: "ANN" | "BOB") =>
+      fetch(`${env.BASE}/act/modules?verb=desk:v&kind=action&exec=public`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${env[who]}`, "content-type": "text/javascript" },
+        body: "function invoke() {}",
+      });
+    assert.ok((await add("BOB")).status >= 400, "Bob does not own the object");
+    assert.equal((await add("ANN")).status, 201);
+    const policy = "desk:v/policy";
+    assert.equal((await as("BOB", policy)).status, 403);
+    assert.equal((await as("ANN", policy, { read: ["sub:bob"] })).status, 200);
+    assert.match((await as("BOB", policy)).text, /sub:bob/);
+    const open = { read: ["public"], write: ["public"], delete: ["public"] };
+    assert.equal((await as("ANN", "desk", { $policy: open })).status, 204);
+    assert.equal((await as(null, "desk", { n: 2 })).status, 401);
+    const gone = await fetch(`${env.BASE}/act/desk`, {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${env.BOB}` },
+    });
+    assert.equal(gone.status, 403, "Bob does not own the verb on it");
+    const out = { read: ["owner"], write: ["sub:bob"] };
+    assert.equal((await as("ANN", "desk", { $policy: out })).status, 204);
+    assert.equal((await as("ANN", policy, { execute: ["owner"] })).status, 403);
   });
 
   it("an object does not take the rule of the one above it, and prop: is refused", async () => {

@@ -921,6 +921,8 @@ reasoning.
 
 ### The policy profile
 
+[Who can be named](../../docs/access.md#who-can-be-named) explains the entries.
+
 Policy is the simple profile: `read`, `write` and `delete`, each a matcher or a list of them (any one admits), set
 through `$policy` on a `PUT`. The defaults are `read: public`, `write: owner`, `delete: owner`; only an absent member
 takes its default. Matchers are `public`, `owner`, `sub:<id>`, `role:<r>`, `group:<g>`, `scope:<s>` and
@@ -2003,6 +2005,8 @@ passes it up answers `429` with "the verb may have written" and no `Retry-After`
 
 ### Verb properties
 
+[Which list decides](../../docs/access.md#which-list-decides) says who may read and change them.
+
 Verb properties, at `<base>/act/<path>:<verb>/<property>`:
 
 | Property | Methods                        | Notes                                                                                        |
@@ -2279,6 +2283,8 @@ The design is in [ADR 0011](../../docs/decisions/0011-http-verbs.md); the black-
 
 ## Declared data properties
 
+[How the rules work together](../../docs/access.md#how-the-rules-work-together) shows where these fit.
+
 ```ts
 const core = createCore({
   basePath: "/restact",
@@ -2518,6 +2524,9 @@ in the backend): the request answers `503` or `504` while the write may still la
 [ADR 0030](../../docs/decisions/0030-secrets-mount.md).
 
 ## Runs as owner
+
+[How the rules work together](../../docs/access.md#how-the-rules-work-together) compares this with a verb that acts for its
+caller.
 
 ```ts
 const core = createCore({
@@ -3609,6 +3618,8 @@ identity, so a repeat with another scope, or none, replays. A malformed field is
 The conformance check `REC/IDEM-01` is an expected pass.
 
 ### Write scope
+
+[How the rules work together](../../docs/access.md#how-the-rules-work-together) shows where this fits.
 
 A caller bounds what a verb can write for one request with the `Restact-Write-Scope` field. The field names up to 16
 object paths, as written after `/act/` with no leading `/`, or the token `none`. A member sent with one leading `/`

@@ -105,6 +105,12 @@ jobs:
       - name: Check docs/process-executor.md against the refusal texts and the job names
         timeout-minutes: 2
         run: node --test packages/runner/test/process-docs.test.ts
+      # This one runs the page's commands, so it needs the built core.
+      - name: Run the commands of docs/access.md
+        timeout-minutes: 5
+        run: |
+          pnpm --filter @restact/core build
+          node --test examples/two-principal-node/test/access.test.ts
       - run: node --test scripts/conformance-pin.test.mts
       - run: node --test scripts/tap-check.test.mts
 

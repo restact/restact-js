@@ -1396,7 +1396,7 @@ Amended 2026-12-28, X7 ([issue #319](https://github.com/restact/restact-js/issue
 - The recovery needs the request log of the proxy that ends TLS, since the front logs events and not calls. That log
   names no caller, so the guide asks the app to log the subject of each authenticated request.
 - The recovery always installs the host again. That is more than the Threat model asks, which is to delete the
-  artifacts under the pin: an escape that owns the server most often went through the kernel, so the guide keeps nothing
+  artifacts under the pin: an escape that owns the server can have gone through the kernel, so the guide keeps nothing
   of the old host's programs, units or trees. The artifacts live in the database and are still deleted.
 - The review covers the callers, the owners of the verbs they called and the owners of every verb that those callers or
   owners may compose, repeated until the list stops growing. A frame that runs as its owner composes with the owner's

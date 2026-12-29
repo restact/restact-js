@@ -470,7 +470,7 @@ them. Through a call's `compose` it reaches every verb that the caller or owner 
 It can also answer compile requests, so a stored artifact can carry the change into later calls
 ([ADR 0042, Threat model](decisions/0042-external-executor.md#threat-model)).
 
-The recovery always installs the host again, since an escape that owns the server most often went through the kernel.
+The recovery always installs the host again, since an escape that owns the server can have gone through the kernel.
 Do the steps in order. The names are those of [Set up the host](#set-up-the-host); use yours after an
 [upgrade](#upgrade) or for an [instance](#one-server-per-deployment).
 

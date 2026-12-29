@@ -18,7 +18,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
 import { after, before, describe, test } from "node:test";
 import { FAILED, MAY_HAVE_WRITTEN, OPERATOR, withClause } from "../../core/src/texts.ts";
 import { SERVER_CHANGED_FIX } from "../../runner/src/external/texts.ts";
@@ -29,7 +28,18 @@ import {
 } from "../../runner/test/external-e2e-helpers.ts";
 import { type Server, startServer } from "../../runner/test/external-process-helpers.ts";
 import { until, within } from "../../runner/test/external-server-helpers.ts";
+import { guideBlock } from "../../runner/test/guide-blocks.ts";
 import { fixture } from "../../runner/test/wasm-contract.ts";
+import {
+  bundle,
+  client,
+  deployAndCall,
+  guideKeys,
+  guideProject,
+  startWorkerd,
+  writeConfig,
+  writeSources,
+} from "./external-guide-helpers.ts";
 import {
   depthEight,
   externalApp,
@@ -273,25 +283,19 @@ test("X6i.04 a server killed under a looping verb: 500, and the sandbox's proces
   }
 });
 
-// ADR 0042 X7: the packed server, run as the guide tells an operator to run it: from an install, with ws beside it and
-// an empty environment. Packing skips the prepack script, which would write dist/ while other suites read it, so dist/
-// must be built already. The program ends itself after 100 s, a lost test run included.
-const PACKED_SERVER = `import { startExecutorServer } from "@restact/runner/process/server";
-setTimeout(() => process.exit(124), 100_000).unref();
-const server = await startExecutorServer({
-  socketPath: process.argv[2],
-  pool: { memoryLimitBytes: 1024 * 1024 * 1024 },
-});
-process.once("SIGTERM", () => void server.close());
-console.log(JSON.stringify({ address: server.address, preset: server.containment.preset }));
-`;
+// ADR 0042 X7: the guide end to end. The packed server is its executor.ts, run as it tells an operator to run it: from
+// an install, with ws beside it and an empty environment. In front of it is the guide's bundle in workerd. Packing skips
+// the prepack script, which would write dist/ while other suites read it, so dist/ must be built already. The limit
+// module ends the server after 175 s, a lost test run included.
+const SERVER_LIMIT = "setTimeout(() => process.exit(124), 175_000).unref();\n";
 
-test("X7b.03 the packed server starts sandboxed with an empty environment and stops at SIGTERM", {
+test("X7d.08 the guide runs end to end: its packed executor.ts, sandboxed, behind its Worker", {
   skip: SKIP,
-  timeout: 120_000,
+  timeout: 180_000,
 }, async () => {
   const runner = join(import.meta.dirname, "../../runner");
-  // Every wait below is bounded, and together they stay under the row's limit, so that the cleanup still runs.
+  // Every wait below is bounded, and together they stay under the row's limit, so that the cleanup still runs: pack 20 s,
+  // install 20, bundle 15, address 45, workerd 10, requests 30, exit 15 and the cleanups 15.
   let root: string | undefined;
   let at: ReturnType<typeof socketDir> | undefined;
   try {
@@ -316,11 +320,24 @@ test("X7b.03 the packed server starts sandboxed with an empty environment and st
     cpSync(realpathSync(join(runner, "node_modules/ws")), join(proj, "node_modules/ws"), {
       recursive: true,
     });
-    writeFileSync(join(proj, "server.mjs"), PACKED_SERVER);
+    writeFileSync(join(proj, "executor.ts"), guideBlock("ts", "// executor.ts"));
+    writeFileSync(join(proj, "limit.mjs"), SERVER_LIMIT);
+    const front = join(root, "front");
+    mkdirSync(front);
+    guideProject(front);
+    writeSources(front);
+    const bundled = bundle(front);
+    assert.equal(bundled.status, 0, bundled.out);
+    writeConfig(front, at.path);
 
-    const proc = spawn("/usr/bin/env", ["-i", process.execPath, "server.mjs", at.path], {
-      cwd: proj,
-      stdio: ["ignore", "pipe", "pipe"],
+    const proc = spawn(
+      "/usr/bin/env",
+      ["-i", process.execPath, "--import", "./limit.mjs", "executor.ts", at.path],
+      { cwd: proj, stdio: ["ignore", "pipe", "pipe"] },
+    );
+    let stdout = "";
+    proc.stdout.on("data", (d) => {
+      stdout += d;
     });
     let stderr = "";
     proc.stderr.on("data", (d) => {
@@ -336,14 +353,25 @@ test("X7b.03 the packed server starts sandboxed with an empty environment and st
       for (const [pid, start] of below(proc.pid)) sandbox.set(pid, start);
     };
     const left = () => [...sandbox].filter(([pid, start]) => procStat(pid)?.start === start);
+    let workerd: Awaited<ReturnType<typeof startWorkerd>> | undefined;
     try {
-      const first = new Promise<string>((resolve, reject) => {
-        createInterface({ input: proc.stdout }).once("line", resolve);
-        exited.then((end) => reject(new Error(`the server ended with ${end}: ${stderr}`)));
-      });
-      const said = JSON.parse(await within("the server's address", first, 45_000));
-      assert.deepEqual(said, { address: at.path, preset: "bubblewrap" });
+      // executor.ts prints the address and then the containment report, over several lines.
+      await within(
+        "the server's address",
+        Promise.race([
+          until("the containment report", () => /uncontained: \w+/.test(stdout), 45_000),
+          exited.then((end) => assert.fail(`the server ended with ${end}: ${stderr}`)),
+        ]),
+        45_000,
+      );
+      assert.ok(stdout.startsWith(`${at.path} {`), stdout);
+      assert.match(stdout, /preset: 'bubblewrap'/);
+      assert.match(stdout, /uncontained: false/);
       assert.ok(existsSync(at.path), "the socket file");
+
+      const keys = guideKeys();
+      workerd = await startWorkerd(front, keys, 10_000);
+      await deployAndCall(client(workerd.url, keys.RESTACT_TOKEN_KEY, AbortSignal.timeout(30_000)));
       note();
       proc.kill("SIGTERM");
       assert.equal(await within("the server's exit", exited, 15_000), 0, stderr);
@@ -352,6 +380,7 @@ test("X7b.03 the packed server starts sandboxed with an empty environment and st
       note();
       proc.kill("SIGKILL");
       try {
+        await workerd?.end();
         await within("the killed server's end", exited, 5_000);
         await until("the sandbox's processes to be gone", () => left().length === 0, 5_000);
       } finally {

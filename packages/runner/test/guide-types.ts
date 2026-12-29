@@ -1,5 +1,5 @@
 // Type-checks the TypeScript blocks of docs/external-executor.md as written there, so that no copy can drift from the
-// guide. Each caller brings the app.ts that the front examples import. The package names resolve to the sources.
+// guide. The package names resolve to the sources.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -13,13 +13,15 @@ const at = (path: string) => join(ROOT, path);
 // Named by their first lines: a block that is added, dropped or renamed fails here and is not passed over.
 const BLOCKS: Record<string, string> = {
   "// executor.ts": "executor.ts",
+  "// app.ts": "app.ts",
   "// worker.ts": "worker.ts",
+  "// dev.ts, development only": "dev.ts",
   "// executor.ts, development only": "executor-dev.ts",
   "// worker.ts, development only": "worker-dev.ts",
 };
 
 // Returns what the compiler printed: empty when every block type-checks.
-export function typeCheckGuide(appTs: string): string {
+export function typeCheckGuide(): string {
   const guide = readFileSync(at("docs/external-executor.md"), "utf8");
   const blocks = [...guide.matchAll(/^```ts\n([\s\S]*?)^```$/gm)].map((m) => m[1] as string);
   const firstLines = blocks.map((b) => b.slice(0, b.indexOf("\n")));
@@ -29,14 +31,15 @@ export function typeCheckGuide(appTs: string): string {
   try {
     for (const [i, block] of blocks.entries())
       writeFileSync(join(dir, BLOCKS[firstLines[i] as string] as string), block);
-    writeFileSync(join(dir, "app.ts"), appTs);
     writeFileSync(join(dir, "package.json"), '{ "type": "module" }');
     const paths = {
       "@restact/core": [at("packages/core/src/index.ts")],
+      "@restact/core/bearer": [at("packages/core/src/bearer.ts")],
       "@restact/hono": [at("packages/hono/src/index.ts")],
       "@restact/runner": [at("packages/runner/src/index.ts")],
       "@restact/runner/process/server": [at("packages/runner/src/node/external/index.ts")],
       "@restact/runner/workerd/external": [at("packages/runner/src/workerd/external.ts")],
+      miniflare: [at("packages/runner/node_modules/miniflare/dist/src/index.d.ts")],
       hono: [at("packages/hono/node_modules/hono/dist/types/index.d.ts")],
     };
     writeFileSync(

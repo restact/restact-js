@@ -1364,7 +1364,8 @@ Amended 2026-12-28, X6 ([issue #319](https://github.com/restact/restact-js/issue
   no sandbox. X4b6.L01 to L03 and X6i.02 to X6i.04 run the real proof under the bubblewrap preset. The uid preset has no
   end-to-end row.
 - X6e.04 holds three outcomes of 60 MiB at a pool of 3 processes and the default memory limit. The smallest limit is too
-  tight for such an answer on Node 24 ([#994](https://github.com/restact/restact-js/issues/994)).
+  tight for such an answer on Node 24 ([#994](https://github.com/restact/restact-js/issues/994)). The matrix's row on
+  caps asks for 64 MiB; read 60 MiB there.
 - X6f.07's leader is a parent that composes, since a root's wait for a build is bounded by the request deadline and not
   by `wall_ms`.
 - `miniflare` 4.20260730.0 is a devDependency of the runner.

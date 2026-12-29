@@ -50,9 +50,9 @@ Which runner takes uploaded code depends on where workerd runs.
 
 - **Hosted Cloudflare Workers.** The [Dynamic Workers driver](#hosted-cloudflare) takes untrusted verbs.
 - **Self-hosted workerd and `wrangler dev`.** The Dynamic Workers driver refuses untrusted verbs there, because
-  nothing ends a loop. The plan is to send work to a
-  [separate process on the same machine](https://github.com/restact/restact-js/issues/319). An executor on
-  [another machine](https://github.com/restact/restact-js/issues/607) is a question for after the first release.
+  nothing ends a loop. The [external executor](../../docs/external-executor.md) sends untrusted verbs to a process
+  pool on the same machine: `@restact/runner/workerd/external` in the Worker and
+  `@restact/runner/process/server` in Node on Linux. An executor on [another machine](https://github.com/restact/restact-js/issues/607) is a question for after the first release.
 
 The in-process runner takes trusted verbs only, on hosted Cloudflare too. Changing `trustedVerbs` can’t add
 isolation or make a runner interruptible.

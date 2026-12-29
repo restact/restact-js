@@ -3,6 +3,7 @@
 // The unsafe shape, loopback, refuses unless the operator names the opt-out. The connection limits are a second step:
 // their floor is the started pool's, so checkServerOptions never reads maxProcesses or maxQueue from the pool option.
 import type { ExecutorEvent } from "../../events.ts";
+import type { ProcessPoolOptions } from "../../process/options.ts";
 
 export const SERVER_LIMITS = {
   slack: 64,
@@ -15,7 +16,11 @@ export type ServerOptions = {
   socketPath?: string;
   loopback?: { host: "127.0.0.1" | "::1"; port: number };
   trustedLocalUsers?: boolean;
-  pool?: object;
+  /**
+   * The process pool's options, without onLog and onEvent: log lines go to the front, and the server's onEvent receives
+   * the pool's events. See docs/process-executor.md.
+   */
+  pool?: Omit<ProcessPoolOptions, "onLog" | "onEvent">;
   maxConnections?: number;
   maxBufferedBytes?: number;
   onEvent?: (e: ExecutorEvent) => unknown;

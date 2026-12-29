@@ -33,6 +33,7 @@ export type ExecutorServer = {
 };
 export type ServerDeps = {
   uid(): number;
+  euid(): number;
   fs: WalkFs & { unlink(p: string): Promise<void>; chmod(p: string, mode: number): Promise<void> };
   probe(path: string, timeoutMs: number): Promise<"answers" | "silent">;
   loadWs(): Promise<WsLoad>;
@@ -91,8 +92,30 @@ async function closeServer(
   if (failure !== undefined) throw failure.e;
 }
 
+// Root is for the uid preset alone. The launcher is read once, as the pool reads it (an own property), and the pool is
+// given a copy that holds what was read, so a getter cannot pass this check and then start another preset. A read
+// that fails is not "uid".
+function uidPresetPool(pool: object): object | undefined {
+  try {
+    if (!Object.hasOwn(pool, "launcher")) return undefined;
+    if ((pool as { launcher?: unknown }).launcher !== "uid") return undefined;
+    // Descriptors, so that only own properties stay own: an inherited opt-out must not become one.
+    return Object.create(null, {
+      ...Object.getOwnPropertyDescriptors(pool),
+      launcher: { value: "uid", enumerable: true },
+    }) as object;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function startServerWith(options: unknown, deps: ServerDeps): Promise<ExecutorServer> {
   const o = checkServerOptions(options);
+  const uid = deps.uid();
+  // Either one being 0 is root.
+  const euid = deps.euid();
+  const root = uid === 0 || euid === 0;
+  const rootPool = root ? uidPresetPool(o.pool) : undefined;
   const refusals: ServerRefusal[] = [];
   const ws = await deps.loadWs();
   const digest = await deps.ownDigest();
@@ -102,7 +125,7 @@ export async function startServerWith(options: unknown, deps: ServerDeps): Promi
       values: { recorded: digest.recorded, computed: digest.computed },
     });
   }
-  const uid = deps.uid();
+  if (root && rootPool === undefined) refusals.push({ code: "server-uid", values: {} });
   const unix = o.listen.k === "unix" ? o.listen.path : undefined;
   let walkReal: string | undefined;
   let socketAt = "";
@@ -140,7 +163,7 @@ export async function startServerWith(options: unknown, deps: ServerDeps): Promi
 
   // checkServerOptions has no refusal left here, so a ws that did not load has already been thrown.
   const { WebSocketServer } = (ws as Extract<WsLoad, { ok: true }>).ws;
-  const pool = await deps.startPool(o.pool, {
+  const pool = await deps.startPool(rootPool ?? o.pool, {
     extraReachTargets: walkReal === undefined ? [] : [walkReal],
     ...(o.onEvent === undefined ? {} : { onEvent: o.onEvent }),
   });
@@ -275,6 +298,7 @@ export function probeWith(
 
 export const defaultServerDeps: ServerDeps = {
   uid: () => process.getuid?.() ?? -1,
+  euid: () => process.geteuid?.() ?? -1,
   fs: defaultFs,
   probe: (path, ms) => probeWith(connect, path, ms),
   loadWs: () => loadWs(import.meta.url),

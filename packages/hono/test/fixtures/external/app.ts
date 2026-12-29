@@ -4,7 +4,10 @@
 import { createCore, memoryStore, type PrincipalProvider } from "@restact/core";
 import { Hono } from "hono";
 import type { ExternalDriverOptions } from "../../../../runner/src/external/options.ts";
-import { createExternalHandler } from "../../../../runner/src/workerd/external.ts";
+import {
+  createExternalHandler,
+  type HandlerContext,
+} from "../../../../runner/src/workerd/external.ts";
 import { restact } from "../../../src/index.ts";
 
 type Env = {
@@ -65,12 +68,12 @@ const handler = createExternalHandler<Env>((env) => ({
     });
     const app = new Hono();
     app.all("*", restact(core));
-    return { fetch: (req, e, ctx) => app.fetch(req, e as object, ctx as never) };
+    return { fetch: (req, e, ctx) => app.fetch(req, e as object, ctx) };
   },
 }));
 
 export default {
-  async fetch(req: Request, env: Env, ctx: { waitUntil(p: Promise<unknown>): void }) {
+  async fetch(req: Request, env: Env, ctx: HandlerContext) {
     const url = new URL(req.url);
     // Outside the handler, so they answer when the driver was refused too.
     if (url.pathname === "/__test/events") return Response.json(events);

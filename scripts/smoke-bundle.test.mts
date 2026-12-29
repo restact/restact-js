@@ -131,6 +131,20 @@ async function main() {
 main();
 `;
 
+// The executor server runs the same check of the package as the pool (#991). Empty options: the check comes first, and a
+// bundle that passes it is refused for the options, so nothing can start.
+const serverConsumer = `import { startExecutorServer } from "@restact/runner/process/server";
+async function main() {
+  try {
+    await startExecutorServer({});
+    console.log("CREATED");
+  } catch (e) {
+    console.log("CREATE_ERROR " + e.name + ": " + e.message);
+  }
+}
+main();
+`;
+
 const spawnConsumer = `import { spawn } from "node:child_process";
 try {
   spawn("/bin/true");
@@ -159,6 +173,7 @@ before(() => {
   writeFileSync(join(dir, "pool.mjs"), poolConsumer);
   writeFileSync(join(dir, "spawns.mjs"), spawnConsumer);
   writeFileSync(join(dir, "badoption.mjs"), badOptionConsumer);
+  writeFileSync(join(dir, "server.mjs"), serverConsumer);
   writeFileSync(join(dir, "recorder.cjs"), recorder);
   // The worst case: a bundler that copies the limit shell beside the bundle.
   copyFileSync(
@@ -315,6 +330,33 @@ for (const format of ["esm", "cjs"] as const) {
     async () => {
       const r = run(await bundle(format, ["@restact/runner"], "badoption.mjs"), recorded());
       assert.match(r.out, /CREATE_ERROR TypeError: .*size/, r.out);
+      assert.match(r.out, /SPAWNS \[\]/, r.out);
+    },
+  );
+}
+
+for (const format of ["esm", "cjs"] as const) {
+  test(
+    `X6k.05 a ${format} bundle that inlines the runner is refused at startExecutorServer as at createProcessPool`,
+    slow,
+    async () => {
+      const line = (out: string) => out.split("\n").find((l) => l.startsWith("CREATE_ERROR"));
+      const pool = run(await bundle(format, [], "pool.mjs"), recorded());
+      const server = run(await bundle(format, [], "server.mjs"), recorded());
+      assert.match(server.out, /CREATE_ERROR Error: the runner package's files were not found/);
+      // Each bundle has its own file name, which the text holds.
+      const unnamed = (l?: string) => l?.replace(/out-(pool|server)\.mjs/g, "out-X.mjs");
+      assert.equal(unnamed(line(server.out)), unnamed(line(pool.out)), server.out);
+      assert.match(server.out, /SPAWNS \[\]/, server.out);
+    },
+  );
+
+  test(
+    `X6k.05 startExecutorServer from a ${format} bundle that keeps the runner external passes the package check`,
+    slow,
+    async () => {
+      const r = run(await bundle(format, ["@restact/runner"], "server.mjs"), recorded());
+      assert.match(r.out, /CREATE_ERROR TypeError: .*socketPath/, r.out);
       assert.match(r.out, /SPAWNS \[\]/, r.out);
     },
   );

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -88,6 +88,57 @@ async function main() {
 main();
 `;
 
+// The process pool starts sandboxes, so its bundles run under this preload: it records and refuses every start through
+// node:child_process, and the process code starts its processes with spawn alone. It does not stop process.binding or a
+// worker with execArgv: []. It also covers the red run, where no file check stands before the pool.
+const recorder = `const cp = require("node:child_process");
+const { syncBuiltinESMExports } = require("node:module");
+const calls = [];
+const record = (name) => function (...a) {
+  calls.push(name + " " + String(a[0]));
+  throw new Error("the recorder starts nothing");
+};
+for (const name of ["spawn", "spawnSync", "execFile", "execFileSync", "exec", "execSync", "fork"])
+  cp[name] = record(name);
+cp.ChildProcess.prototype.spawn = record("ChildProcess.spawn");
+syncBuiltinESMExports();
+process.on("exit", () => console.log("SPAWNS " + JSON.stringify(calls)));
+`;
+
+const poolConsumer = `import { createProcessPool } from "@restact/runner/process";
+async function main() {
+  try {
+    const pool = await createProcessPool();
+    console.log("CREATED");
+    await pool.close();
+  } catch (e) {
+    console.log("CREATE_ERROR " + e.name + ": " + e.message);
+  }
+}
+main();
+`;
+
+// A bad option: the TypeError shows that the package's own check passed first, and nothing is started either way.
+const badOptionConsumer = `import { createProcessPool } from "@restact/runner/process";
+async function main() {
+  try {
+    await createProcessPool({ size: "x" });
+    console.log("CREATED");
+  } catch (e) {
+    console.log("CREATE_ERROR " + e.name + ": " + e.message);
+  }
+}
+main();
+`;
+
+const spawnConsumer = `import { spawn } from "node:child_process";
+try {
+  spawn("/bin/true");
+} catch (e) {
+  console.log(e.message);
+}
+`;
+
 let dir = "";
 const clean = () => {
   try {
@@ -105,6 +156,15 @@ before(() => {
   );
   writeFileSync(join(dir, "main.mjs"), consumer);
   writeFileSync(join(dir, "runner.mjs"), runnerConsumer);
+  writeFileSync(join(dir, "pool.mjs"), poolConsumer);
+  writeFileSync(join(dir, "spawns.mjs"), spawnConsumer);
+  writeFileSync(join(dir, "badoption.mjs"), badOptionConsumer);
+  writeFileSync(join(dir, "recorder.cjs"), recorder);
+  // The worst case: a bundler that copies the limit shell beside the bundle.
+  copyFileSync(
+    join(repo, "packages", "runner", "src", "node", "process", "limit.sh"),
+    join(dir, "limit.sh"),
+  );
   const gen = join(repo, "packages", "runner", "gen");
   writeFileSync(
     join(dir, "ownwasm.mjs"),
@@ -139,8 +199,8 @@ async function bundle(
 }
 
 // No ambient environment for the code under test, and a kill when it hangs.
-function run(file: string) {
-  const r = spawnSync(process.execPath, [file], {
+function run(file: string, flags: string[] = []) {
+  const r = spawnSync(process.execPath, [...flags, file], {
     cwd: dir,
     env: { PATH: process.env.PATH ?? "" },
     encoding: "utf8",
@@ -217,3 +277,45 @@ test(
     assert.match(r.out, /RESULT HI/);
   },
 );
+
+const recorded = () => ["--require", join(dir, "recorder.cjs")];
+
+for (const format of ["esm", "cjs"] as const) {
+  test(`the recorder stops a start from a ${format} bundle`, slow, async () => {
+    const r = run(await bundle(format, [], "spawns.mjs"), recorded());
+    assert.match(r.out, /the recorder starts nothing/, r.out);
+    assert.match(r.out, /SPAWNS \["spawn \/bin\/true"\]/, r.out);
+  });
+}
+
+for (const [id, format] of [
+  ["9a.B1", "esm"],
+  ["9a.B2", "cjs"],
+] as const) {
+  test(
+    `${id} a ${format} bundle that inlines the runner is refused by name at createProcessPool`,
+    slow,
+    async () => {
+      const r = run(await bundle(format, [], "pool.mjs"), recorded());
+      assert.ok(!r.out.includes("TypeError"), r.out);
+      assert.match(r.out, /CREATE_ERROR Error: the runner package's files were not found/, r.out);
+      assert.match(r.out, /bundl/i);
+      assert.ok(r.out.includes("external"), r.out);
+      assert.match(r.out, /SPAWNS \[\]/, r.out);
+    },
+  );
+}
+
+// The built files have other names than the sources (child.js, not child.ts), so only this shows that the check passes
+// on a right install.
+for (const format of ["esm", "cjs"] as const) {
+  test(
+    `9a.13 createProcessPool from a ${format} bundle that keeps the runner external passes the package check`,
+    slow,
+    async () => {
+      const r = run(await bundle(format, ["@restact/runner"], "badoption.mjs"), recorded());
+      assert.match(r.out, /CREATE_ERROR TypeError: .*size/, r.out);
+      assert.match(r.out, /SPAWNS \[\]/, r.out);
+    },
+  );
+}

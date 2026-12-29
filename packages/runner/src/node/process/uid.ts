@@ -436,7 +436,9 @@ export function realHelperIo(): HelperIo {
 }
 
 // The helper's program ships beside this module (src/ or dist/); it needs its own file and the pure module it imports.
-const CODE = import.meta.url.endsWith(".ts") ? "src" : "dist";
+// Undefined in a CJS bundle, where loading must not throw: the entry's file check names the cause.
+const OWN_URL = import.meta.url as string | undefined;
+const CODE = OWN_URL?.replace(/[?#].*$/, "").endsWith(".ts") ? "src" : "dist";
 const EXT = CODE === "src" ? ".ts" : ".js";
 
 /** Setpriv's options, then Node with the child's flags and the helper's entry, then the program's words. */

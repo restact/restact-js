@@ -535,6 +535,8 @@ The process pool is built and not exported. On it, sections 4 and 5 read as on t
 - `unavailable` (`503`) also covers a child that failed to start, the uid preset's helper being down and every slot
   lost. A child that dies in `validate`, out of memory included, is `host-error`, which section 4 answers `503` at deploy.
 
+Amended 2026-12-28 ([#247](https://github.com/restact/restact-js/issues/247)): the pool is exported from `@restact/runner/process`.
+
 ## Amendment, 2026-12-24: a new verb is its owner's alone
 
 For [#897](https://github.com/restact/restact-js/issues/897). Nathan Byrd ruled on 2026-12-24, on

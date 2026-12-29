@@ -1679,7 +1679,8 @@ list a pin by redeploying while read-only replicas run on another one.
   `403` `delegation-bound`. With [`trustedAuthor`](#whose-verbs-may-run-for-others) set, a store that drops `codeBy`
   gets every owned verb with `object` or `compose` refused to all signed-in callers, and one that drops
   `codeFullAuthority` gets them refused to everyone but the owner. Dropped only from the headers, they hide verbs that
-  would run.
+  would run. Where `trustedAuthor` answers `true` for `null`, a store that drops `codeBy` also lets a verb without an
+  owner run for others after somebody has replaced its code.
 - A custom `VerbStore` must also keep the member `callOwners` (edge key to owner subject) through `put` and `get`,
   as it keeps `codeBy`; `list` and `candidates` do not carry it. A store that drops it makes every composed child of
   another owner below a switch `503` `unavailable`, and saving the caller again does not end it, since the store

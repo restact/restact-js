@@ -6,8 +6,8 @@
 import { lstatSync } from "node:fs";
 import { bwrapArgv, INSIDE, STATUS_FD, type SystemLayout } from "../../process/bubblewrap.ts";
 import {
+  type CheckedLauncher,
   type CheckedProcessOptions,
-  type OperatorLauncher,
   UID_MIN_PROCESSES,
 } from "../../process/options.ts";
 import {
@@ -42,7 +42,7 @@ export type BubblewrapPreset = Readonly<{
 export type OperatorPreset = Readonly<{
   k: "operator";
   end?: readonly string[];
-  env: OperatorLauncher["env"];
+  env: CheckedLauncher["env"];
 }>;
 
 // slots is the range's slot count (maxProcesses); the spare id, uidBase + slots, is the helper's alone.

@@ -7,7 +7,7 @@ import { spawn } from "node:child_process";
 import { closeSync, constants, openSync, readFileSync, readlinkSync, statSync } from "node:fs";
 import type { Socket } from "node:net";
 import { judgeFloor, type Privileges, privilegesOf } from "../../process/floor.ts";
-import type { OperatorLauncher } from "../../process/options.ts";
+import type { CheckedLauncher } from "../../process/options.ts";
 import {
   type IdRange,
   parseIdMap,
@@ -73,7 +73,7 @@ const killOwnGroup = (group: number): void => {
 export function runEnd(
   options: {
     end: readonly string[];
-    env: OperatorLauncher["env"];
+    env: CheckedLauncher["env"];
     id: string;
     keepStderr: boolean;
     left: EndsLeft;
@@ -339,7 +339,7 @@ const CHILD_GONE_MS = 250;
 
 export function operatorRuntime(options: {
   end?: readonly string[];
-  env: OperatorLauncher["env"];
+  env: CheckedLauncher["env"];
   floor: boolean;
   runEnd?: typeof runEnd; // a seam for tests
   readFloorHost?: () => FloorHost | Refusal;

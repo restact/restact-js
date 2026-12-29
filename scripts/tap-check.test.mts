@@ -62,7 +62,16 @@ test("a not ok fails, at any depth", () => {
 });
 
 // The other tests A2 must see pass, besides 7j.L01.
-const A2_NAMES = ["6b.L14", "6b.L15", "6b.L16", "6b.L17", "7h.L03", "X4b6.L01", "X4b6.L02"];
+const A2_NAMES = [
+  "6b.L14",
+  "6b.L15",
+  "6b.L16",
+  "6b.L17",
+  "7h.L03",
+  "X4b6.L01",
+  "X4b6.L02",
+  "X4b6.L03",
+];
 const A2_REST = A2_NAMES.map((name) => ok(`${name} a test`));
 
 test("only the listed skips pass, each once", () => {

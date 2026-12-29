@@ -45,6 +45,8 @@ ADR 0024 slices 6a to 6c, and X6 also for slice 8's images (R9).
 Amended 2026-12-26 ([#247](https://github.com/restact/restact-js/issues/247)): the sentence above on the uid preset and an operator's launcher describes 769f74c. Both are
 built, in ADR 0024 slices 6c and 6d, and `launchers.ts` refuses neither. `createProcessPool` is still not exported.
 
+Amended 2026-12-28 ([#247](https://github.com/restact/restact-js/issues/247)): the pool is exported from `@restact/runner/process`.
+
 Evidence labels follow ADR 0026. Measured is a probe listed under Evidence: this record's of 2026-12-13, or the expert
 board's research of 2026-12-14. By reading is source or documentation. Unmeasured is neither.
 
@@ -583,6 +585,8 @@ event classified `refused-<reason>`, a fixed word that never carries the server'
   and are not in the sum. The figure
   holds for `ws` 8.23.2 or later: before it, the retained backing buffers of a fragmented message escape `maxPayload`
   (GHSA-rx28-c24h-x234, research B1.6).
+- Towards a child, the process executor holds at most one unread reply, of at most 64 MiB (ADR 0024 section 3,
+  2026-12-27). It is outside the sum above, which is for verbs that stay in the engine.
 
 ### 10. Configuration
 
@@ -1322,6 +1326,18 @@ Amended 2026-12-27, X5 ([issue #319](https://github.com/restact/restact-js/issue
   looser mode that no child can use goes unseen, and only root or the server's user can set one.
 
 X5 is built, so the pool takes a non-empty list and R9's sentence of 2026-12-22 no longer holds.
+
+Amended 2026-12-28, X6 ([issue #319](https://github.com/restact/restact-js/issues/319)):
+
+- The minimum of `ws` is 8.23.4
+  ([GHSA-25qv-j4h4-x525](https://github.com/websockets/ws/security/advisories/GHSA-25qv-j4h4-x525)), ruled by
+  Nathan Byrd on 2026-12-28. Where this record gives 8.23.2 or `^8.23.2` as the minimum, read 8.23.4 or `^8.23.4`.
+- arm64 was run once, on 2026-12-28, by the job `external-arm64` of `slow.yml`
+  ([run](https://github.com/restact/restact-js/actions/runs/52410424478), commit `2842ddde`, image `ubuntu-24.04-arm`,
+  Node 22.23.4). Without a sandbox, the workerd smoke and the three test files pass: 21 pass, 0 fail, and 2 are skipped
+  because they need a sandbox. Among them are the contract suite's 29 checks inside workerd (65 s) and the server over a
+  Unix socket. bubblewrap 0.9.0 from Ubuntu's archive does not start on that image, where AppArmor's limit on
+  unprivileged user namespaces is on. Nothing is measured on arm64 with the bubblewrap preset.
 
 ## Consequences
 

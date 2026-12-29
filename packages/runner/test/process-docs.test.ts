@@ -345,7 +345,9 @@ describe("the process executor's guide", () => {
   test("6d.D08 the guide's launcher section names each member of the launcher and each event word", () => {
     // Read from the source, so that a new member fails here until the guide has its row.
     const source = readFileSync(new URL("packages/runner/src/process/options.ts", repo), "utf8");
-    const type = /export type OperatorLauncher = Readonly<\{\n([\s\S]*?)\n\}>;/.exec(source)?.[1];
+    const type = /export type OperatorLauncher = (?:Readonly<)?\{\n([\s\S]*?)\n\}>?;/.exec(
+      source,
+    )?.[1];
     const members = [...(type ?? "").matchAll(/^ {2}(\w+)\??:/gm)].map((m) => m[1] as string);
     assert.ok(members.length >= 5, "OperatorLauncher was not read: " + members.join(", "));
     const lines = section("Your own launcher");

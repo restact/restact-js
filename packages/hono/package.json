@@ -39,6 +39,7 @@
     "@restact/core": "workspace:*",
     "@restact/runner": "workspace:*",
     "@hono/node-server": "2.1.6",
+    "esbuild": "0.28.2",
     "hono": "4.13.26"
   },
   "files": [

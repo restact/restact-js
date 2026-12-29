@@ -22,14 +22,14 @@ const single = (code: string, cause: string, fix: string) =>
 
 const TMPFILES =
   "make the directory owned by the server's user, group workerd's user's group, mode 2750, as the tmpfiles.d line d /run/restact 2750 restact-executor restact-front - does";
-const WS_FIX = "install it beside @restact/runner: pnpm add ws@^8.23.2 (npm install ws@^8.23.2)";
+const WS_FIX = "install it beside @restact/runner: pnpm add ws@^8.23.4 (npm install ws@^8.23.4)";
 const ANCESTOR_FIX =
   "put the socket under $XDG_RUNTIME_DIR for one-user development, or in a tmpfiles.d directory under /run for production";
 const FILES_FIX =
   "raise the open-file limit (LimitNOFILE= in the systemd unit, ulimit -n in a shell), or lower maxConnections or the pool's maxProcesses";
 const SANDBOX_FIX =
   "put the socket in a directory of its own outside the package and /usr: a tmpfiles.d directory under /run for production, or one under $XDG_RUNTIME_DIR for one-user development";
-const GHSA = "8.23.2 fixes GHSA-w7p6-25gg-jppr and GHSA-rx28-c24h-x234";
+const GHSA = "8.23.4 fixes GHSA-25qv-j4h4-x525";
 
 const GOLDEN: { name: string; r: ServerRefusal; text: string }[] = [
   {
@@ -148,12 +148,12 @@ const GOLDEN: { name: string; r: ServerRefusal; text: string }[] = [
   {
     name: "ws-version",
     r: { code: "ws-version", values: { found: "8.22.0" } },
-    text: single("ws-version", "ws 8.22.0 is outside ^8.23.2; " + GHSA, WS_FIX),
+    text: single("ws-version", "ws 8.22.0 is outside ^8.23.4; " + GHSA, WS_FIX),
   },
   {
     name: "ws-version, unreadable",
     r: { code: "ws-version", values: { found: "unreadable" } },
-    text: single("ws-version", "ws unreadable is outside ^8.23.2; " + GHSA, WS_FIX),
+    text: single("ws-version", "ws unreadable is outside ^8.23.4; " + GHSA, WS_FIX),
   },
   {
     name: "open-files, below the need (X4b2)",

@@ -234,6 +234,7 @@ function world(log: string[], o: { slot?: number; dieAfterMs?: number } = {}) {
         argv: [],
         exited,
         reaped: () => !alive,
+        unsentBytes: () => 0,
         closeStdin(): void {},
         killGroup(): boolean {
           log.push("group");
@@ -1268,6 +1269,7 @@ function asChild(slot: Slot, n: number): RunningChild {
     argv: [],
     exited,
     reaped: () => reaped,
+    unsentBytes: () => 0,
     closeStdin(): void {},
     killGroup(): boolean {
       if (reaped) return false;

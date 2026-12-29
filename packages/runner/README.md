@@ -31,9 +31,10 @@ a program that takes a lot of memory to compile.
 The Node pool runs workers in the app’s process. Deno and Bun use child processes.
 For sites that host mutually untrusted tenants, a separate
 [Linux process executor](../../docs/decisions/0024-process-executor.md) is
-[in development for the first release](https://github.com/restact/restact-js/issues/247).
+exported as `createProcessPool` from `@restact/runner/process`; its release tests are open in
+[#247](https://github.com/restact/restact-js/issues/247).
 It’s designed to enforce OS limits during JavaScript validation, WebAssembly
-compilation and execution. Its public `createProcessPool` API isn’t available yet.
+compilation and execution.
 The [process executor guide](../../docs/process-executor.md) says which preset fits
 [which host](../../docs/process-executor.md#choose-by-host), how to set it up and what each
 [startup refusal](../../docs/process-executor.md#refusals) means.
@@ -464,7 +465,7 @@ An event is `{ kind, slot, correlationId, classification, security, dropped, fix
 untrustedHead?, pid? }`: `slot` is the 0-based worker slot, or `null` for the whole pool; `correlationId` is the id of
 the call it concerns, or `null`; `classification` is a fixed word and never a worker's own text; `security` is `true`
 for a `protocol-breach` (and for the process executor's `host-setting`, below); `dropped` counts events of this kind held back (below). `pid` is set by the process executor
-(not exported yet) on `slot-lost` and `end-rerun` (an attempt to end a child did not count, and the executor tries
+on `slot-lost` and `end-rerun` (an attempt to end a child did not count, and the executor tries
 again).
 
 The process executor's bubblewrap preset also emits `host-setting` (`security: true`, always printed) once when
@@ -490,7 +491,7 @@ and is never printed.
 | `compose-stalled` | `every-slot-waiting`                                                                                                              | Every worker waits on a composed call queued behind it; the pool refused one queued child (above). `fix` says to raise `maxWorkers`.   |
 
 A worker is hostile input: the pool re-checks every message it sends. A `protocol-breach` ends the worker, resolves a call
-in progress `host-error` (`unavailable` before the worker has reported ready, see below), and leaves a call that had finished with its outcome (`unread-reply`). The breaches are a
+in progress `host-error` (`unavailable` before the worker has reported ready, see below), and leaves a call that had finished with its outcome (a reply left unread when a job ends is `unread-reply`; the process executor gives the same word, and `host-error`, to a child that sends again during a call without reading its reply). The breaches are a
 request id that is not the next one, any message while an import request is outstanding or from an idle worker (a `ready` is accepted only as the
 worker's first message), an import name outside the WIT or an argument of the wrong type or count, more than 64 log lines in a call, a log
 `stream` or `level` outside the lists, and an outcome that is not the shape of one.
@@ -665,7 +666,8 @@ The promises of a `preempts: true` driver, each shown through what the host can 
    promise 3's silence.
 3. Once settled, no import of that call is dispatched, no log line reaches a sink and a late reply is dropped.
 4. Ending one call ends no other.
-5. A slot is free once its executor's end is observed. The suite does not check this promise yet.
+5. A slot is free once its executor's end is observed. `runContract` does not check this promise; one of the
+   [fault checks](#fault-checks) does.
 
 `validate` and a wasm `compile` that find a free executor settle within 10 s too. Two slow checks fill the executors with
 busy loops and show that a queued `validate` or `compile` ends as a `timeout` at the driver's own limit.
@@ -743,13 +745,82 @@ throws, rejects, returns something that is not a driver, or does not settle with
 on the gate. Without `makeGated` the four cold checks are `skipped`, and a skip is not ok: `report.ok` is false until
 the option is given. A check that is both `skipped` and `not-applicable` is reported `skipped`.
 
-Two cases have no black-box check. Promise 5 shows only in an executor's own accounting, and an abort during the run of
-`validate` or `compile` cannot be placed from outside, since neither takes an import to park in.
+Two cases have no black-box check in `runContract`. Promise 5 shows only when an executor's end is made to come late
+(see [Fault checks](#fault-checks)), and an abort during the run of `validate` or `compile` cannot be placed from
+outside, since neither takes an import to park in.
 
 The suite is part of the public driver interface. A new check or a changed pass condition is a minor change named in
 the changelog, because it can fail a custom driver that passed before. The core cannot check a custom driver's claim
 that it keeps the promises (ADR 0023 section 2); the suite is how an author shows it, and the host that runs the driver
 is the one that decides to trust it.
+
+### Fault checks
+
+Some promises can be tested only when the driver fails on purpose. `runFaultChecks(makeFaulty, { concurrency })` runs
+five such checks. `runContract` does not run them. The author of a driver writes `makeFaulty`: it gets one fault and
+returns a fresh driver in which that fault will happen. No pool of this package has a public option for a fault.
+
+```ts
+import {
+  type ContractDriver,
+  type MakeFaulty,
+  notApplicable,
+  runFaultChecks,
+} from "@restact/runner/contract";
+
+// Your driver's factory, with switches of your own that make it fail.
+declare function createMyDriver(faults: {
+  failStarts?: number;
+  exitInImport?: boolean;
+}): ContractDriver;
+
+const makeFaulty: MakeFaulty = (fault) => {
+  switch (fault.kind) {
+    case "fail-starts":
+      return createMyDriver({ failStarts: fault.count });
+    case "exit-in-import":
+      return createMyDriver({ exitInImport: true });
+    default:
+      throw notApplicable(`no switch for ${fault.kind}`);
+  }
+};
+
+const report = await runFaultChecks(makeFaulty);
+for (const line of report.lines) console.log(line);
+if (!report.ok) throw new Error("the driver does not keep the promises");
+```
+
+| `fault.kind`     | The driver that `makeFaulty` returns                                                                                | Check               |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------- | ------------------- |
+| `exit-in-import` | It has one executor slot and no spare. The first call's executor ends while its first import is outstanding.        | `f3-exit-in-import` |
+| `exit-in-run`    | The second call's executor ends mid-run, while the first call waits in an import.                                   | `f4-exit-in-run`    |
+| `late-end`       | It has exactly one executor slot and no spare, and it observes the end it asks for `fault.ms` milliseconds late.    | `f5-late-end`       |
+| `fail-starts`    | It has one executor slot and no spare. The next `fault.count` executor starts fail before the executor is ready.    | `f1-fail-starts`    |
+| `breach`         | It has one executor slot and no spare. The next call's executor sends a message that the driver's protocol forbids. | `f3-breach`         |
+
+A second executor slot, or a spare, can serve the next call. A correct driver then fails `f1-fail-starts`, and a driver
+that hands the next call a dead executor's stale reply can pass `f3-exit-in-import` and `f3-breach`.
+
+The fault checks do not read `preempts` or `asyncImports`. They are written for a driver with both `true`, so the
+author of a driver without them declines each fault: `makeFaulty` throws `notApplicable(reason)` and the check is
+`not-applicable`. The same holds for any fault the driver cannot make. Any other throw fails the check.
+
+Read the report as follows:
+
+- A driver in which the fault never happens fails the check, and so does a `makeFaulty` that returns nothing.
+- A hung driver fails the check and `run` does not reject. `makeFaulty` has 30 s, the calls of one check end within
+  62 s and `close` has 5 s, so a check ends within 97 s.
+- `report.ok` is true when every check that ran passed and at least one passed, so read the `not-applicable` lines
+  too. A `makeFaulty` that declines all five faults gives `ok` false.
+
+`concurrency` means what it means for `runContract`; at 1, `f4-exit-in-run` is `not-applicable`. `faultChecks` is the
+list, and `faultChecks.find((c) => c.id === "f3-breach")?.run(makeFaulty)` runs one.
+
+In the rule of a check, `§limits`, `§errors` and `§security` are sections of the
+[REST:ACT protocol draft](https://github.com/restact/restact/blob/main/draft-byrd-restact-protocol-00.md) (Resource
+Limits, Errors, Security Considerations), and `ADR 0023` is
+[this decision record](https://github.com/restact/restact-js/blob/main/docs/decisions/0023-executor-family.md), with the
+five promises in its section 1.
 
 ## Error codes
 

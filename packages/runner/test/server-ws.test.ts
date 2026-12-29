@@ -6,16 +6,23 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { loadWs, WS_OPTIONS, WS_RANGE, wsVersionOk } from "../src/node/external/ws.ts";
+import { serverRefusalText } from "../src/node/external/refusals.ts";
+import {
+  loadWs,
+  MAX_BUFFERED_CHUNKS,
+  WS_OPTIONS,
+  WS_RANGE,
+  wsVersionOk,
+} from "../src/node/external/ws.ts";
 
 describe("X4a1.09 wsVersionOk", () => {
   test("the range", () => {
-    assert.equal(WS_RANGE, "^8.23.2");
+    assert.equal(WS_RANGE, "^8.23.4");
   });
-  for (const v of ["8.23.2", "8.23.10", "8.24.0", "8.100.0"]) {
+  for (const v of ["8.23.4", "8.23.10", "8.24.0", "8.100.0"]) {
     test(v + " passes", () => assert.equal(wsVersionOk(v), true));
   }
-  for (const v of ["8.22.0", "8.23.1", "9.0.0", "7.5.10", "8.24.0-rc.1", ""]) {
+  for (const v of ["8.22.0", "8.23.1", "8.23.2", "9.0.0", "7.5.10", "8.24.0-rc.1", ""]) {
     test(JSON.stringify(v) + " fails", () => assert.equal(wsVersionOk(v), false));
   }
 });
@@ -54,7 +61,7 @@ const pkgOf = (version: string): string =>
   });
 
 describe("X4a1.10 loadWs", () => {
-  for (const version of ["8.23.2", "8.24.0"]) {
+  for (const version of ["8.23.4", "8.24.0"]) {
     test(version + " loads", async (t) => {
       const before = imports();
       const r = await loadWs(fixture(t, pkgOf(version), true));
@@ -65,7 +72,7 @@ describe("X4a1.10 loadWs", () => {
       assert.equal(imports(), before + 1);
     });
   }
-  for (const version of ["8.22.0", "8.23.1", "9.0.0"]) {
+  for (const version of ["8.22.0", "8.23.2", "9.0.0"]) {
     test(version + " is ws-version and is never imported", async (t) => {
       const before = imports();
       const r = await loadWs(fixture(t, pkgOf(version), false));
@@ -174,10 +181,10 @@ describe("X4a1.12 the module's shape", () => {
 
 // The package's own install, resolved as the server resolves it: from the module that loads ws.
 describe("X4b2.05 the server's ws options on the installed ws", () => {
-  test("X4b2.05 ws 8.23.2 holds them", async () => {
+  test("X4b2.05 ws 8.23.4 holds them", async () => {
     const r = await loadWs(new URL("../src/node/external/ws.ts", import.meta.url));
     assert.ok(r.ok, JSON.stringify(r));
-    assert.equal(r.version, "8.23.2");
+    assert.equal(r.version, "8.23.4");
     const Server = r.ws.WebSocketServer as new (
       o: object,
     ) => {
@@ -206,9 +213,46 @@ describe("X4b2.06 package.json", () => {
     const pkg = JSON.parse(
       readFileSync(new URL("../package.json", import.meta.url), "utf8"),
     ) as Record<string, Record<string, unknown> | undefined>;
-    assert.deepEqual(pkg.peerDependencies, { ws: "^8.23.2" });
+    assert.deepEqual(pkg.peerDependencies, { ws: "^8.23.4" });
     assert.deepEqual(pkg.peerDependenciesMeta?.ws, { optional: true });
-    assert.equal(pkg.devDependencies?.ws, "8.23.2");
+    assert.equal(pkg.devDependencies?.ws, "8.23.4");
     assert.equal(pkg.dependencies, undefined);
   });
+});
+
+test("X6a.01 the minimum of ws is 8.23.4", () => {
+  for (const v of ["8.23.2", "8.23.3"]) assert.equal(wsVersionOk(v), false, v);
+  for (const v of ["8.23.4", "8.24.0"]) assert.equal(wsVersionOk(v), true, v);
+});
+
+// An operator follows the refusal text and the page it links, so a stale number there installs a refused ws.
+test("X6a.02 the manifest, the range, the refusal's fix and the docs name one minimum", () => {
+  const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8");
+  const pkg = JSON.parse(read("../package.json")) as { peerDependencies: { ws: string } };
+  const docs = read("../../../docs/external-executor.md");
+  const texts: [string, string][] = [
+    ["package.json's peer range", pkg.peerDependencies.ws],
+    ["WS_RANGE", WS_RANGE],
+    ["WS_FIX", serverRefusalText({ code: "ws-missing", values: { base: "x" } })],
+  ];
+  for (const code of ["ws-missing", "ws-version"]) {
+    const section = docs.split(`\n### ${code}\n`)[1]?.split(/\n##/)[0];
+    assert.ok(section, `the docs have no heading ${code}`);
+    texts.push([`the docs under ${code}`, section]);
+  }
+  for (const [where, text] of texts) {
+    const found = text.match(/\^?\b8\.\d+\.\d+/g) ?? [];
+    assert.ok(found.length > 0, `${where} names no version`);
+    for (const v of found) assert.equal(v.replace("^", ""), "8.23.4", where);
+  }
+});
+
+test("X6a.03 the server still passes ws 4,096 as maxBufferedChunks", async () => {
+  assert.equal(MAX_BUFFERED_CHUNKS, 4_096);
+  const r = await loadWs(new URL("../src/node/external/ws.ts", import.meta.url));
+  assert.ok(r.ok, JSON.stringify(r));
+  const Server = r.ws.WebSocketServer as new (
+    o: object,
+  ) => { options: { maxBufferedChunks: number } };
+  assert.equal(new Server(WS_OPTIONS).options.maxBufferedChunks, 4_096);
 });

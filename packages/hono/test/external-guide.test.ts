@@ -406,47 +406,28 @@ test("X7d.06 dev.ts serves the bundle under miniflare and leaves no workerd", LI
 );
 
 test(
-  "X7d.07 the guide's statement removes the artifacts of one pin and no other",
+  "X7d.07 the guide's statement removes every artifact of its namespace and no other",
   LIMIT,
   async () => {
     const db = new DatabaseSync(":memory:");
     try {
       const { artifacts } = sqliteStore(db);
       const sha = "a".repeat(64);
-      const [old, current] = ["pin-old", "pin-current"];
-      for (const pin of [old, current]) await artifacts.put(`${sha}-${pin}`, new Uint8Array([1]));
-      // The page's query for the pins that are there, which the operator reads before and after the statement.
-      const queries = [...readGuide().matchAll(/`(SELECT DISTINCT [^`]+)`/g)];
-      assert.equal(queries.length, 1, "one SELECT DISTINCT query on the page");
-      const query = String(queries[0]?.[1]).replace(/\s+/g, " ");
-      const pins = () =>
-        db
-          .prepare(query)
-          .all()
-          .map((row) => Object.values(row as Record<string, unknown>)[0])
-          .sort();
-      // Another deployment's rows in the same table: the same pin, its own namespace.
+      const keys = ["pin-old", "pin-current"].map((pin) => `${sha}-${pin}`);
+      for (const key of keys) await artifacts.put(key, new Uint8Array([1]));
+      // Another deployment's row in the same table, under its own namespace.
       const other = sqliteStore(db, { namespace: "other" }).artifacts;
-      await other.put(`${sha}-${old}`, new Uint8Array([2]));
-      const forget = (pin: string) =>
-        db
-          .prepare(
-            replaced(
-              guideBlock("sql", "-- forget the compiled artifacts under one pin"),
-              "<pin>",
-              pin,
-            ),
-          )
-          .run();
-      assert.deepEqual(pins(), [current, old]);
-      // A mistyped pin removes nothing, and the query shows it.
-      forget("pin-odl");
-      assert.deepEqual(pins(), [current, old]);
-      forget(old);
-      assert.deepEqual(pins(), [current]);
-      assert.equal(await artifacts.get(`${sha}-${old}`), undefined);
-      assert.deepEqual(await artifacts.get(`${sha}-${current}`), new Uint8Array([1]));
-      assert.deepEqual(await other.get(`${sha}-${old}`), new Uint8Array([2]));
+      await other.put(keys[0] as string, new Uint8Array([2]));
+      // The page's count, which the operator reads to see that the step is done.
+      const counts = [...readGuide().matchAll(/`(SELECT count\(\*\) [^`]+)`/g)];
+      assert.equal(counts.length, 1, "one SELECT count(*) query on the page");
+      const query = String(counts[0]?.[1]).replace(/\s+/g, " ");
+      const count = () => Object.values(db.prepare(query).get() as Record<string, unknown>)[0];
+      assert.equal(count(), 2);
+      db.prepare(guideBlock("sql", "-- forget every compiled artifact")).run();
+      for (const key of keys) assert.equal(await artifacts.get(key), undefined);
+      assert.equal(count(), 0);
+      assert.deepEqual(await other.get(keys[0] as string), new Uint8Array([2]));
     } finally {
       db.close();
     }

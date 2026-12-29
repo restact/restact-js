@@ -45,7 +45,7 @@ const BLOCKS: readonly (readonly [string, string])[] = [
   ["ini", "# /etc/systemd/system/restact-executor@.service"],
   ["sh", "# start both"],
   ["js", "// probe.mjs"],
-  ["sql", "-- forget the compiled artifacts under one pin"],
+  ["sql", "-- forget every compiled artifact"],
   ["js", "// restact-ext-plugin/index.mjs"],
   ["json", '{ "name": "restact-ext-plugin"'],
   ["toml", "# wrangler.toml"],
@@ -730,11 +730,21 @@ describe("the external executor's guide", () => {
   }
   const spans = (text: string): string[] =>
     [...text.matchAll(/`([^`]+)`/g)].map((m) => (m[1] as string).replace(/\s+/g, " "));
+  // A span that a shell takes: an operator pastes it whole, so the rows below compare it whole.
+  const commandsOf = (text: string): string[] =>
+    spans(text).filter((c) => /^(sudo|systemctl|journalctl|setfacl|systemd-[\w-]+) /.test(c));
   const unique = (values: string[]): string[] => [...new Set(values)].sort();
 
   test("X7c.13 the template's steps give an instance its own users, directory, tree, key file and front", () => {
     const { steps } = stepsUnder("One server per deployment");
     const code = spans(steps.join("\n"));
+    assert.deepEqual(commandsOf(steps.join("\n")), [
+      "sudo systemd-sysusers /etc/sysusers.d/restact-club.conf",
+      "sudo systemd-tmpfiles --create /etc/tmpfiles.d/restact-club.conf",
+      "sudo setfacl -b -k /run/restact-club",
+      "sudo systemctl daemon-reload",
+      "sudo systemctl enable --now restact-executor@club.service restact-front-club.service",
+    ]);
     const starting = (prefix: string) => unique(code.filter((c) => c.startsWith(prefix)));
 
     assert.deepEqual(
@@ -771,8 +781,45 @@ describe("the external executor's guide", () => {
   });
 
   test("X7c.14 the upgrade names one second tree, socket and unit, and installs into no tree in use", () => {
-    const { steps } = stepsUnder("Upgrade");
+    const { all, steps } = stepsUnder("Upgrade");
     const code = spans(steps.join("\n"));
+
+    assert.deepEqual(commandsOf(steps.join("\n")), [
+      "systemctl cat restact-front.service",
+      "sudo rm -rf /srv/restact-next",
+      "sudo systemctl daemon-reload",
+      "sudo systemctl enable --now restact-executor-next.service",
+      "journalctl -u restact-executor-next.service",
+      "sudo systemctl daemon-reload",
+      "sudo systemctl restart restact-front.service",
+      "sudo systemctl disable --now restact-executor.service",
+    ]);
+    // A step taken out leaves a gap or a shorter list; the new workerd goes in before the new server starts.
+    assert.deepEqual(
+      steps.map((s) => Number.parseInt(s, 10)),
+      [1, 2, 3, 4, 5, 6, 7, 8, 9],
+    );
+    const binary = steps.findIndex((s) => spans(s).includes("/usr/local/bin/workerd"));
+    const started = steps.findIndex((s) =>
+      spans(s).includes("sudo systemctl enable --now restact-executor-next.service"),
+    );
+    assert.ok(binary >= 0 && binary < started, "no step installs the new workerd first");
+
+    // An instance's second server has no template, so its names are given outside the list.
+    const listed = steps.reduce((text, step) => text.replace(step, ""), all);
+    assert.deepEqual(
+      unique(spans(listed).filter((c) => c.includes("club"))),
+      unique([
+        "club",
+        "/etc/systemd/system/restact-executor-club-next.service",
+        "restact-executor-club",
+        "/srv/restact-club-next",
+        "/run/restact-club/executor-next.sock",
+        "/run/restact-club",
+        "restact-front-club.service",
+        "restact-executor@club.service",
+      ]),
+    );
 
     // An instance's upgrade (the -club- names) may stand beside the plain one.
     const sockets = code.flatMap((c) => c.match(/[\w/.-]*\.sock\b/g) ?? []);
@@ -853,9 +900,9 @@ describe("the external executor's guide", () => {
       "sudo systemctl disable " + UNITS,
       "systemctl status " + UNITS,
       "sudo journalctl -u restact-front.service -u restact-executor.service",
-      'node probe.mjs "$XDG_RUNTIME_DIR/restact/executor.sock"',
-      "SELECT DISTINCT substr(key, 66) FROM restact_artifacts WHERE ns = '';",
-      "DELETE FROM restact_artifacts WHERE ns = '' AND substr(key, 66) = '<pin>';",
+      "sudo systemctl poweroff",
+      "SELECT count(*) FROM restact_artifacts WHERE ns = '';",
+      "DELETE FROM restact_artifacts WHERE ns = '';",
       "sudo systemctl daemon-reload",
       "sudo systemctl enable --now restact-executor.service restact-front.service",
     ]);
@@ -863,22 +910,23 @@ describe("the external executor's guide", () => {
     assert.deepEqual(numbered, [1, 2, 3, 4, 5, 6]);
   });
 
-  // A path cut short would take far more than the tree: each removal is one of these, whole.
-  test("X7c.16 each rm -rf of the page names a path that the page may remove", () => {
+  // A path cut short would take far more than the tree: each removal is one of these, whole. SQL is X7c.15's.
+  test("X7c.16 each command of the page that removes files names a path that it may remove", () => {
     const page = readGuide();
+    const removes =
+      /\b(rm|rmdir|shred|unlink|userdel|groupdel)\s+[-/"$~.*]|(^|\s)(-delete|--delete)\b/g;
     const commands = [
       ...blocksOf(page).flatMap((b) => active(b.text)),
       ...[...outsideBlocks(page).matchAll(/`([^`]+)`/g)].map((m) =>
         (m[1] as string).replace(/\s+/g, " "),
       ),
-    ].filter((c) => /\brm\s+-(rf|fr)\b/.test(c));
-    assert.ok(commands.length > 0, "no rm -rf was read");
+    ].filter((c) => c.search(removes) >= 0);
     assert.equal(
-      commands.length,
-      page.match(/\brm\s+-(rf|fr)\b/g)?.length,
+      commands.flatMap((c) => c.match(removes) ?? []).length,
+      page.match(removes)?.length,
       "one outside a command",
     );
-    for (const c of commands) assert.equal(c, "sudo rm -rf /srv/restact-next");
+    assert.deepEqual(commands, ["sudo rm -rf /srv/restact-next"]);
   });
 
   test("X7c.08 the plugin's files and wrangler.toml are the ones that the weekly job runs", () => {

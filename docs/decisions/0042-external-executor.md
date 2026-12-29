@@ -1397,7 +1397,12 @@ Amended 2026-12-28, X7 ([issue #319](https://github.com/restact/restact-js/issue
   names no caller, so the guide asks the app to log the subject of each authenticated request.
 - The recovery always installs the host again. That is more than the Threat model asks, which is to delete the
   artifacts under the pin: an escape that owns the server can have gone through the kernel, so the guide keeps nothing
-  of the old host's programs, units or trees. The artifacts live in the database and are still deleted.
+  of the old host's programs, units or trees. It therefore covers every deployment on that host.
+- It deletes every artifact of the namespace, whatever its pin. The artifacts live in the database and the store is a
+  cache, which the core fills again. The pin of the release that ran need not be listed, and an earlier release of the
+  period has another one.
+- The period that it reviews runs from the earliest time the escape can have happened until the artifacts are deleted,
+  for every front that uses the same artifact store. A planted artifact runs in later calls after the escape is gone.
 - The review covers the callers, the owners of the verbs they called and the owners of every verb that those callers or
   owners may compose, repeated until the list stops growing. A frame that runs as its owner composes with the owner's
   rights.

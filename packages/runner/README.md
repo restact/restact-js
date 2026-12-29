@@ -214,8 +214,8 @@ and any deployer can write such a verb. One worker per deepest tree level is blo
 2112 MiB at the default 512 MiB ceiling (`maxWorkers` x (4 x ceiling + 64 MiB) in general), so 4 gives about 8.25 GiB,
 at the price of queueing and `503`s under load. In process the ceiling is 16 MiB and the 32 MiB default clamps to it.
 The worst growth measured at that ceiling, restactd's D12 pattern (`size+1` pages until refused, then one page), peaks
-at 65.4 MiB of runner linear memory (`test/wasm-memory.test.ts`), inside the 84 MiB of a 128 MB isolate that ADR 0015
-ruling K allows it.
+at 65.4 MiB of runner linear memory (`test/wasm-memory.test.ts`), inside the 84 MiB of a 128 MB isolate that
+[ADR 0015](../../docs/decisions/0015-wasm-verbs.md) allows it.
 
 ### The memory ceiling option
 
@@ -427,7 +427,7 @@ A composed child ends with the frame that composed it. When a frame settles by a
 a queued one ends `unavailable` with "the frame that composed this call has ended and nothing ran". A composed call made
 after its composer's frame has ended, while that frame's compose import is still running, is refused the same way, and a
 composed frame answers only once its own compose import has returned, so two frames of one tree never run at once
-([ADR 0023](../../docs/decisions/0023-executor-family.md)). The pool on Deno and Bun runs the same
+([ADR 0023](../../docs/decisions/0023-executor-family.md#amendment-2026-12-15)). The pool on Deno and Bun runs the same
 scheduler. A child on another driver of the same tree and an uploaded child below a native frame are not ended early
 ([#646](https://github.com/restact/restact-js/issues/646)).
 

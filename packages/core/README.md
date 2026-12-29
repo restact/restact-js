@@ -729,7 +729,8 @@ The `act` claim (RFC 8693 actor) never reaches the principal. A token with an `a
 `sub`, with the roles, groups, scopes and other claims it has without `act`, and no token is refused because of it. This
 core advertises no extension that gives `act` a meaning (the draft names `delegated-tokens`), so `act` confers no
 identity and no authority. A token that names an actor carries its subject's full authority here, so accept such tokens
-only when that is intended (see "Authentication" in the [protocol draft](https://github.com/restact/restact/blob/main/draft-byrd-restact-protocol-00.md)). Construction throws on a `claims` mapping that
+only when that is intended (see "Authentication", and "Tokens that name an actor" in the security considerations, of the
+[protocol draft](https://github.com/restact/restact/blob/main/draft-byrd-restact-protocol-00.md)). Construction throws on a `claims` mapping that
 reads it: the string `"act"`, or an array whose first segment is `"act"`. A nested `act` under another claim
 (`["realm", "act"]`) and names such as `actor`, `act2` and `may_act` are ordinary claims.
 
@@ -2081,7 +2082,7 @@ At the root of a request the verb reads its declared fields, after `execute` and
 declared name is checked first: `501` when the ceiling has since dropped it, or when it became an identity or deny
 field, whatever the values. A value with a byte other than visible ASCII, space or tab is `400`. A field sent on more
 than one field line reaches the verb as the Fetch API combines the lines, joined with `, `, on every runtime
-("Request access" in the [HTTP verbs draft](https://github.com/restact/restact/blob/main/draft-byrd-restact-http-verbs-00.md); the Express adapter joins `req.rawHeaders` the same way, see
+("Values" under "Request access" in the [HTTP verbs draft](https://github.com/restact/restact/blob/main/draft-byrd-restact-http-verbs-00.md); the Express adapter joins `req.rawHeaders` the same way, see
 [ADR 0011](../../docs/decisions/0011-http-verbs.md) section 5). There is no `400` for it, and a verb that needs the
 lines apart cannot have them.
 

@@ -344,10 +344,11 @@ await build({
 });
 ```
 
-For an Express app, use `packages: "external"` in place of the `external` line and ship all of `node_modules`. Express is
-CommonJS, and an ESM bundle that inlines it stops at start with `Dynamic require of "tty" is not supported`.
+For an Express app, use `packages: "external"` in place of the `external` line and ship all of `node_modules`. Your own
+source files are still bundled. Express is CommonJS, and an ESM bundle that inlines it stops at start with
+`Dynamic require of "tty" is not supported` (Express 5) or the same error for `"path"` (Express 4).
 
-The same setting in the other tools:
+To keep `@restact/runner` external in the other tools:
 
 | Tool     | Setting                                                                              | Needed                                                                                      |
 | -------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------- |

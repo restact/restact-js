@@ -750,38 +750,23 @@ describe("a stored record whose httpVerb getter throws is unavailable, never a c
   });
 });
 
-// A component whose `imports` read succeeds where runVerb checks it and throws where the grants are computed has
-// unreadable imports there: it must be given nothing, never the grants of a script (ADR 0025 section 7).
+// A component whose `imports` read throws where the grants are computed and succeeds later has unreadable imports: it must be given nothing, never the grants of a script (ADR 0025 section 7).
 describe("a stored component whose imports read throws part-way is given and lists no import (ADR 0025 section 7)", () => {
   const REQUEST = "rest-act:plugin/request";
   const RESPONSE = "rest-act:plugin/response";
   const ALL = [COMPOSE, OBJECT, HOST, REQUEST, RESPONSE];
   const FOUR = ["compose", "object", "request", "response"];
   const ROUTE = "a/b:g";
-  // "arm": imports reads fine until requiresFeatures is read (runVerb reads it right after the lang check and before
-  // the grants). "first": the first imports read throws and later ones answer (the listing reads the grants first).
-  const flaky = (mode: "arm" | "first") => (d: Decl) => {
-    let armed = false;
+  // The first imports read throws and later ones answer: a run and a listing both read the grants first.
+  const flaky = (d: Decl) => {
     let reads = 0;
-    return Object.defineProperties(
-      { ...d },
-      {
-        imports: {
-          enumerable: true,
-          get() {
-            if (mode === "arm" ? armed : reads++ === 0) throw new Error("trap imports");
-            return d.imports;
-          },
-        },
-        requiresFeatures: {
-          enumerable: true,
-          get() {
-            armed = true;
-            return d.requiresFeatures;
-          },
-        },
+    return Object.defineProperty({ ...d }, "imports", {
+      enumerable: true,
+      get() {
+        if (reads++ === 0) throw new Error("trap imports");
+        return d.imports;
       },
-    );
+    });
   };
   const mkRig = (edit?: (d: Decl) => unknown, hits = { n: 0 }) =>
     grantWasmRig({
@@ -801,7 +786,7 @@ describe("a stored component whose imports read throws part-way is given and lis
 
   it("a run is handed no compose, object, request or response", async () => {
     const hits = { n: 0 };
-    const r = mkRig(flaky("arm"), hits);
+    const r = mkRig(flaky, hits);
     await putWasmRaw(r, ROUTE, { imports: ALL, httpVerb: JS_HTTP });
     const res = await r.call("POST", "/" + ROUTE, { as: "alice", body: "x" });
     assert.ok(hits.n > 0, "the record was handed back through the interception");
@@ -813,7 +798,7 @@ describe("a stored component whose imports read throws part-way is given and lis
 
   it("discovery and meta list none of the four", async () => {
     const hits = { n: 0 };
-    const r = mkRig(flaky("first"), hits);
+    const r = mkRig(flaky, hits);
     await putWasmRaw(r, ROUTE, { imports: ALL, httpVerb: JS_HTTP });
     const entry = await entryFor(r, ROUTE, "alice");
     assert.ok(hits.n > 0, "the record was handed back through the interception");

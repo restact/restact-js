@@ -508,31 +508,46 @@ describe("trustedAuthor: where the check sits", () => {
     await refused((await run(r, R, "bob")).res, r);
   });
 
-  it("a record whose runsAs changes between two reads is judged by what the call runs on", async () => {
-    let reads = 0;
-    const r = fRig(
-      { trustedAuthor: trust().trustedAuthor },
-      {
-        verbs: (v) => ({
-          ...v,
-          get: async (p, n) => {
-            const rec = await v.get(p, n);
-            if (!rec) return rec;
-            const declarations = Object.defineProperty(
-              { ...(rec.declarations as object) },
-              "runsAs",
-              { enumerable: true, get: () => (reads++ === 0 ? undefined : "owner") },
-            );
-            return { ...rec, declarations } as typeof rec;
+  // The first read lets the verb have what the later one says it borrows nothing with.
+  for (const [member, first, later] of [
+    ["runsAs", undefined, "owner"],
+    ["grants", undefined, { object: "deny", compose: "deny" }],
+  ] as const) {
+    it(`a record whose ${member} changes between two reads is judged by what the call runs on`, async () => {
+      let asked = false;
+      let reads = 0;
+      const r = fRig(
+        {
+          trustedAuthor: () => {
+            asked = true;
+            return false;
           },
-        }),
-      },
-    );
-    await seed(r.inner, "/a/b", { owner: "alice", policy: OPEN, members: {} });
-    await verbAt(r, R, SET, HERS);
-    await refused((await run(r, R, "bob")).res, r);
-    assert.ok(reads > 0, "the getter was read (the intercept fired)");
-  });
+        },
+        {
+          verbs: (v) => ({
+            ...v,
+            get: async (p, n) => {
+              const rec = await v.get(p, n);
+              if (!rec) return rec;
+              const declarations = Object.defineProperty(
+                { ...(rec.declarations as object) },
+                member,
+                {
+                  enumerable: true,
+                  get: () => (reads++ === 0 || (member === "grants" && !asked) ? first : later),
+                },
+              );
+              return { ...rec, declarations } as typeof rec;
+            },
+          }),
+        },
+      );
+      await seed(r.inner, "/a/b", { owner: "alice", policy: OPEN, members: {} });
+      await verbAt(r, R, SET, HERS);
+      await refused((await run(r, R, "bob")).res, r);
+      assert.ok(reads > 0, "the getter was read (the intercept fired)");
+    });
+  }
 });
 
 describe("trustedAuthor: components", () => {

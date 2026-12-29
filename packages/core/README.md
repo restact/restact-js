@@ -272,14 +272,15 @@ and ADR 0015 section 5 the reasoning.
 For uploads from users or agents, use `createPool` from `@restact/runner/node` on
 Node, Deno or Bun. The pool stops running verbs at the deadline. On Deno and Bun it
 uses child processes and needs JSPI. Deno also needs `--allow-run`. See
-[pool requirements](../runner/README.md#the-pool-on-deno-and-bun) and the
-[Linux process executor for shared hosts](../runner/README.md#isolation-for-shared-hosts).
+[pool requirements](../runner/README.md#the-pool-on-deno-and-bun). For shared hosts whose tenants do not trust each
+other, use `createProcessPool` from `@restact/runner/process` (Node on Linux); see
+[isolation for shared hosts](../runner/README.md#isolation-for-shared-hosts).
 
 The in-process runner requires `trustedVerbs: true` everywhere. On hosted Cloudflare the
 [Dynamic Workers driver](../runner/README.md#hosted-cloudflare) (`@restact/runner/workerd`) preempts, so it takes
 untrusted verbs without the option; its bound on hostile code is weaker than the pool's. Under `wrangler dev` and on
-self-hosted workerd it reports `preempts: false`, and
-[a separate executor](https://github.com/restact/restact-js/issues/319) is planned.
+self-hosted workerd it reports `preempts: false`, and the
+[external executor](../../docs/external-executor.md) takes untrusted verbs there.
 
 The rule is the same for a writable and a read-only verb store: a read-only store may still hold verbs that
 another host wrote to the same table, and the core cannot see who wrote them. With a writable store,
@@ -1587,6 +1588,10 @@ replaces a script gets the 32 MiB default. Fuel is the stored `maxComputeUnits` 
 also caps it at 1e8 per second of the verb's wall limit. Discovery shows the same `maxMemoryBytes`, and the same
 `maxComputeUnits` only on a core that does not compose: a composing core (the pool) omits it, since each frame
 gets its own fuel and a tree can spend more than its root's (restactd's per-frame mode and rule H19).
+
+A runner's `maxOutputBytes`, the largest output it returns, is shown in a component's `capabilities` when it is a
+positive safe integer. An output over that cap ends the call `507` `memory-limit`. A script verb does not show the
+member.
 
 A component record
 on a core without a driver or an `artifacts` store is `501`. Nothing on the request changes any of this.

@@ -269,12 +269,14 @@ test("5.08 wit.ts and process/*.ts import no node: module, stay out of the entri
     ".",
     "./node",
     "./process",
+    "./process/server",
     "./contract",
     "./workerd",
     "./workerd/executor",
     "./workerd/js-child",
     "./workerd/wr-child",
     "./workerd/cc-child",
+    "./workerd/external",
   ]);
 
   assert.ok(existsSync(root + "src/wit.ts"), "src/wit.ts must exist");

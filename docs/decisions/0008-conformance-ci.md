@@ -696,6 +696,21 @@ Nathan Byrd ruled on 2026-12-26 that it is an expected FAIL, pinned to that refu
 [`objectDelete.test.ts`](../../packages/core/test/objectDelete.test.ts) covers a function's refused delete until then. The
 second pass is 67 PASS, 1 FAIL, 0 WARN and 4 SKIP. The pin and the other passes are unchanged.
 
+### The Objects checks
+
+`--profile core` leaves out the checks of the Objects draft. The second pass runs those whose feature the core advertises
+and that a server can answer without a verb's `/props`. It is 90 PASS, 3 FAIL, 0 WARN and 5 SKIP.
+
+- Two FAILs, `OPT/OBJDELETE-FUNCTION` and `OPT/OBJREMOVE-01`, send a function's input as `GET` content, which this core
+  refuses ([restact/restactd#2749](https://github.com/restact/restactd/issues/2749)). The third, `OPT/PUTNULL-05`, refuses
+  the `200` that this core answers to a `PUT` that replaces an object
+  ([restact/restactd#2785](https://github.com/restact/restactd/issues/2785)).
+- The checks that declare a property through `/props` are not selected, since the core serves no `/props` for a verb
+  (#186): `OPT/DATAPROP-`, `OPT/PROPDEF-`, `OPT/PUTNULL-FINAL` and `OPT/OBJQUERY-ORDER-`. `OBJ/READ-TIER-GET` and
+  `AUTHZ/ANCESTOR-CLAIM-VERB-FRAME` are selected and skip for the same reason.
+- `OPT/OBJBIND-IMPLICIT-DELETE` is not selected: it needs implicit binding, and every pass runs with strict binding.
+- The checks of Python and of features the core does not advertise are not selected.
+
 ## Amendment, 2026-12-15: composition under Deno and Bun (#614)
 
 Nathan Byrd's ruling on [#614](https://github.com/restact/restact-js/issues/614) lists composition on the pool over

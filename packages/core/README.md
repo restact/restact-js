@@ -630,6 +630,40 @@ Promise (`await bearerProvider(...)` first). The principal is copied and frozen 
 uses the principal; a structured `act` is not a `500`. A provider must not derive `sub`, `roles`, `groups` or `scopes`
 from `act`.
 
+### Refusing a person
+
+`refuseSubject` stops somebody whose account the host has closed or suspended:
+
+```ts
+const core = createCore({
+  basePath: "/restact",
+  runner,
+  ...memoryStore(),
+  principal, // refuseSubject needs a configured provider
+  refuseSubject: (sub) => suspended.has(sub),
+});
+```
+
+- `true` refuses the subject, and `false` lets it go on. The function may return a promise.
+- The core asks it with the subject of each request that signs in. A refused request is `401` with
+  `WWW-Authenticate`, as for a credential that fails verification. It never continues as anonymous. An anonymous
+  request is not asked about.
+- The core asks it with the owner's subject before a verb [runs as its owner](#runs-as-owner), whoever calls the verb
+  and however the call arrives, a webhook delivery included. A refused owner's verb does not run: `503` `unavailable`.
+- A throw, a rejection, any other value, or no answer before the request's deadline is `503` `unavailable` in both
+  places, and the host gets a line in `console.warn`.
+- The core asks each time and keeps no answer, so a change holds from the next request or call. A verb that is already
+  running is not stopped.
+- Nothing is deleted. A refused person's verbs that run as their caller still run for others, and the rest runs again
+  when the function stops refusing.
+- The core sees the subject of a delegated request and not its actor. A provider that accepts delegated credentials
+  refuses a refused actor itself.
+- The principal that a host passes to `core.invoke` is the host's own choice and is not asked about.
+- A non-function, or the option without a configured provider, throws a `TypeError` at construction.
+
+A provider can refuse a sign-in too, but it is never asked about the owner of a verb that somebody else calls. See
+[ADR 0051](../../docs/decisions/0051-refuse-subject.md).
+
 ### What the host sees
 
 The caller's response says nothing about the cause, so the core tells the host process. A provider that returns
@@ -2502,6 +2536,11 @@ principal: the owner's subject with no roles, groups, scopes or claims. Reads, w
 that principal, and an object the frame creates at a free path records the owner as its `$owner`. The identity import
 shows the owner's view (its pairwise identifier, not anonymous, no roles, scopes, groups or claims), and `setSubject`
 writes the owner's subject. This holds for an HTTP root, `call_function`, `call_action` and `core.invoke`.
+
+With [`refuseSubject`](#refusing-a-person), the core asks about the owner after the `execute` check and before the
+verb runs. While the host refuses the owner, the call is `503` `unavailable` with the detail "a verb in this request runs
+as its owner, and this server runs nothing as that owner now". A composed call gets `unavailable`. A webhook delivery
+is asked about after its signature verifies and claims nothing, so the sender's next try is judged again.
 
 Admission, the `Idempotency-Key` scope and the executor context stay with the real caller: the call is admitted
 against the caller's key, the key is claimed under the caller's subject, and `core.executorContext` reports the

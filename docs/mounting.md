@@ -75,6 +75,7 @@ export const core = createCore({
   // hosts: ["app.example"], // hostnames the mount is served on
   // origins: ["https://app.example"], // cross-origin writes are refused except from these
   // operator: (p) => p.sub === "user-1", // who may deploy a verb at root scope
+  // refuseSubject: (sub) => suspended.has(sub), // whom the mount refuses
   // mayCreate: (p, path) => p.roles.includes("editor"), // who may create an object
   // identity: { pairwiseKey: Buffer.from(process.env.PAIRWISE_KEY ?? "", "base64") }, // verbs may ask who called
 });
@@ -98,6 +99,8 @@ new, empty store. Call `await runner.close()` when the app shuts down.
   - `origins` lists the [other origins whose pages may call the mount](#allow-calls-from-another-origin).
   - `operator` decides who can install a verb at [root scope](../packages/core/README.md#root-scope-and-the-operator).
     It sees only the subject.
+  - `refuseSubject` [refuses a person](../packages/core/README.md#refusing-a-person): their own requests, and the verbs
+    that run as them.
   - `mayCreate` decides who can [create an object](../packages/core/README.md#who-may-create-an-object), and at which
     paths. Without it any authenticated caller can.
   - `identity` lets verbs ask [who called](../packages/core/README.md#caller-identity).

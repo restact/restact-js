@@ -66,6 +66,7 @@ import {
   NATIVE_FULL,
   NOT_STARTED,
   NOTHING_RAN,
+  OWNER_REFUSED,
   OWNER_RUN_OUTSIDE_SCOPE,
   RUNS_AS_CANNOT,
   RUNS_AS_HELD,
@@ -908,8 +909,16 @@ async function frameBody(
   // A delivery's waits for its signature, which authorizes it.
   const stray = delivery ? undefined : o.query?.(queryNames);
   if (stray) return stray;
+  // Before anything of the owner's authority is used; a delivery's waits for its signature.
+  const ownerStopped = async () => {
+    if (!optedIn || !ctx.refuseSubject) return undefined;
+    const a = await ctx.refuseSubject(rec.owner as string, ctx.dl);
+    return a === "no" ? undefined : problem(503, "unavailable", {}, { detail: OWNER_REFUSED });
+  };
   // The owner's principal has nothing but the subject: no roles, groups, scopes or claims (P l.1757-1758).
   if (optedIn && !delivery) {
+    const stopped = await ownerStopped();
+    if (stopped) return stopped;
     p = ownerPrincipal(rec.owner as string);
     asOwner = true;
   }
@@ -944,6 +953,9 @@ async function frameBody(
     // delivery without it still runs.
     const unsigned = o.query?.(queryNames);
     if (unsigned) return unsigned;
+    // Before the claim, so the sender's next try is judged again.
+    const stopped = await ownerStopped();
+    if (stopped) return stopped;
     const answer = await admitDelivery(wh, ctx.dl, rec, v, o.hook);
     if (answer) return answer;
     // The verb's owner when it opted in, else anonymous. The caller-tree tenant stays anonymous either way.

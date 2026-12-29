@@ -73,6 +73,7 @@ import {
   storedQuery,
 } from "./queryParams.ts";
 import { type Dim, quotaProblem, usageOf } from "./quota.ts";
+import type { AskRefused } from "./refuseSubject.ts";
 import { serveSeal, withoutStoredSeals } from "./seal.ts";
 import { RESERVED_DETAIL, SEAL } from "./secrets.ts";
 import { TOKEN } from "./settle.ts";
@@ -147,6 +148,8 @@ export type VerbsCtx = ObjectsCtx & {
   grants: HostGrants;
   // Present when identity is configured (ADR 0028).
   identity?: IdentityCtx;
+  // Whom the host refuses (ADR 0051); asked before a verb runs as its owner.
+  refuseSubject?: AskRefused;
   // The request's applied-scope cell (core.fetch); a replayed answer overwrites it with the stored original's scope.
   applied?: { text: string | null };
   base: string;

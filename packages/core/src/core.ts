@@ -26,6 +26,7 @@ import { createPrincipalNotes } from "./principalNotes.ts";
 import { problem } from "./problem.ts";
 import { makeProps, parseDecls } from "./props.ts";
 import { checkOwnerQuota } from "./quota.ts";
+import { type AskRefused, askRefused } from "./refuseSubject.ts";
 import { sealEntries } from "./seal.ts";
 import { checkSecrets, SEAL } from "./secrets.ts";
 import { checkSiteChecks } from "./siteChecks.ts";
@@ -464,6 +465,16 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   const siteCheckTimeMs = checkSiteCheckTime(opts.siteCheckTimeMs);
   // One per core: the slots are fixed lines, never shared between cores.
   const note = createPrincipalNotes(() => performance.now());
+  const { refuseSubject } = opts;
+  if (refuseSubject !== undefined && typeof refuseSubject !== "function") {
+    throw new TypeError("createCore: refuseSubject must be a function when present");
+  }
+  if (refuseSubject !== undefined && !provider.configured) {
+    throw new TypeError(
+      "createCore: refuseSubject needs a configured principal provider; without one every caller is anonymous",
+    );
+  }
+  const refusals = refuseSubject === undefined ? undefined : askRefused(refuseSubject, note);
   if (opts.runsAsOwner !== undefined && typeof opts.runsAsOwner !== "boolean") {
     throw new TypeError("createCore: runsAsOwner must be a boolean");
   }
@@ -676,6 +687,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       : {}),
     ...(http ? { http } : {}),
     ...(webhooks ? { webhooks } : {}),
+    ...(refusals ? { refuseSubject: refusals } : {}),
     ...(opts.log ? { log: opts.log } : {}),
     maxTreeLogLines,
     maxTreeLogBytes,
@@ -830,7 +842,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
           publicOrigin: publicOrigin ?? url.origin,
         };
         return serveMcp(mctx, request, () =>
-          authenticate(provider, request, host, objectsCtx.vary, dl, note, true),
+          authenticate(provider, refusals, request, host, objectsCtx.vary, dl, note, true),
         );
       }
 
@@ -876,7 +888,16 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         if (res) return tagged(res, verbTag(route));
       }
       const invokes = route?.kind === "verb" && route.prop === undefined && !route.extra;
-      const auth = await authenticate(provider, request, host, objectsCtx.vary, dl, note, invokes);
+      const auth = await authenticate(
+        provider,
+        refusals,
+        request,
+        host,
+        objectsCtx.vary,
+        dl,
+        note,
+        invokes,
+      );
       if (auth instanceof Response)
         return route?.kind === "verb" ? tagged(auth, verbTag(route)) : auth;
       // The scoping caller is the authenticated principal, never the owner a verb switches to.
@@ -940,6 +961,7 @@ function pathRewritten(target: string): boolean {
 
 async function authenticate<H>(
   provider: PrincipalProvider<H>,
+  refusals: AskRefused | undefined,
   request: Request,
   host: H,
   vary: string,
@@ -950,6 +972,17 @@ async function authenticate<H>(
   // A refusal depends on the credential like the answer it stands in for, so a cache must key it on the same fields.
   const refusal = (status: number, code: string, headers: Record<string, string> = {}) =>
     problem(status, code, { ...headers, vary });
+  // The provider's error text can carry backend internals, so the detail is fixed. No frame has run yet, and an
+  // invocation says so like any other 503 raised before its frame (ADR 0023 section 5).
+  const down = () =>
+    invokes
+      ? problem(
+          503,
+          "unavailable",
+          { "retry-after": retryAfterSeconds(undefined), vary },
+          { detail: withClause(NOT_STARTED, NOTHING_RAN) },
+        )
+      : refusal(503, "unavailable");
   let out: Awaited<ReturnType<typeof provider.authenticate>>;
   try {
     // Raced only: the provider is not handed the signal.
@@ -957,19 +990,12 @@ async function authenticate<H>(
   } catch {
     if (dl.expired()) return requestTimeout({ vary });
     note(UNAVAILABLE);
-    // The provider's error text can carry backend internals, so the detail is fixed. No frame has run yet, and an
-    // invocation says so like any other 503 raised before its frame (ADR 0023 section 5).
-    if (!invokes) return refusal(503, "unavailable");
-    return problem(
-      503,
-      "unavailable",
-      { "retry-after": retryAfterSeconds(undefined), vary },
-      { detail: withClause(NOT_STARTED, NOTHING_RAN) },
-    );
+    return down();
   }
   // The provider is untrusted: a throwing getter or an illegal header value is a 500, not a rejected fetch. `stage`
   // names what was under way if one throws; the lines hold no value from the answer.
   let stage: Rule = "notObject";
+  let who: Principal;
   const refused = (rule: Rule) => {
     note(line(ANSWER, rule));
     return refusal(500, "internal");
@@ -993,8 +1019,17 @@ async function authenticate<H>(
       note(line(PROVIDER, v));
       return refusal(500, "internal");
     }
-    return v;
+    who = v;
   } catch {
     return refused(stage);
   }
+  // A refused person never continues as anonymous (ADR 0051).
+  if (refusals && who.sub !== null) {
+    const a = await refusals(who.sub, dl);
+    if (a === "refused") {
+      return refusal(401, "unauthorized", { "www-authenticate": provider.challenge });
+    }
+    if (a === "unknown") return down();
+  }
+  return who;
 }

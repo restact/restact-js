@@ -60,6 +60,9 @@ one caller holding the process pool, is replaced.
 Amended 2026-12-26 for slice 6d, an operator's launcher, issue [#247](https://github.com/restact/restact-js/issues/247) (sections 2, 4, 6, 7 and 8 and the Evidence). Each
 amendment says whether it is Nathan's ruling or this record's design.
 
+Amended 2026-12-29 (issue [#790](https://github.com/restact/restact-js/issues/790), ruled by Nathan): the base of the wasm
+clamp is 768 MiB (section 5 and the Evidence).
+
 ## Context
 
 Ruled (ruling B, Nathan, 2026-11-24): an in-repo child process with memory and time limits, an empty environment, a
@@ -366,19 +369,28 @@ Nathan, 2026-12-03, issue #424). On Node 22.23.4 at 320 MiB 7 of 16 valid compil
 2 MiB component unmeasured. V8 from 12.5 makes its code range (512 MiB on x64, 256 MiB on arm64, source) writable at
 start, and `RLIMIT_DATA` counts it. On Node 24.22.3 a child does not start at 384, 512 or 576 MiB and starts from 640
 MiB; an idle child counts 600 MiB there against 84 MiB on Node 22.23.4, with resident memory of 94 to 97 MiB on both
-(measured). The floor is Node 22.23.4's measured 384 MiB plus the 512 MiB code range; the ceiling is where the clamp
-reaches 512 MiB. `wasmVerbs.maxMemoryBytes` is (limit − 640 MiB) / 4, at most 512 MiB, since a runner holds just under
-four times a verb's memory: 64 MiB at the minimum, 96 MiB by default, 512 MiB at the maximum, and growth to 64 and 96
-MiB held with a 12 MiB input. A lower `wasmMaxMemoryBytes` (#280) lowers it; a higher
-one is a `RangeError` that names the `memoryLimitBytes` it needs. The 128 MiB share of the 640 MiB is an estimate from
-before #279; slice 7 measures it. The clamp has to bind first: a verb that meets `RLIMIT_DATA` can end `trap`, where
-§limits asks for `507`.
+(measured). The floor is Node 22.23.4's measured 384 MiB plus the 512 MiB code range; the ceiling was chosen as the
+limit at which the clamp reached 512 MiB over a base of 640 MiB. `wasmVerbs.maxMemoryBytes` is (limit − 768 MiB) / 4 in
+whole wasm pages, since a runner holds just under four times a verb's memory: 32 MiB at the minimum, 64 MiB by default,
+96 MiB at 1,152 MiB and 480 MiB at the maximum. A lower `wasmMaxMemoryBytes` (#280) lowers it; a higher one is a
+`RangeError`, which names the `memoryLimitBytes` it needs where the range holds one. The 768 MiB base is the code range
+and the child's own memory. The clamp has to bind first: a verb that meets `RLIMIT_DATA` can end `trap`, where §limits
+asks for `507`.
 
 Amended 2026-12-22 (issue #247): slice 7 measured part of the share (Evidence, task 11). On Node 24 the limit that
 passed was 624 MiB for a JS run that allocates about 20 MiB of its 24 MiB heap and 816 MiB for the 2 MiB compile, 112
 and 304 MiB above the 512 MiB code range. On Node 22, which does not count the code range, the compile needed 304 MiB.
 The wasm grow's limits measure no share: its verb returns when a growth is refused, and the probe did not check the
 memory it reached. The four-times term is neither confirmed nor refuted. The clamp and its 640 MiB base are unchanged.
+
+Amended 2026-12-29 (issue [#790](https://github.com/restact/restact-js/issues/790), [ruled by
+Nathan](https://github.com/restact/restact-js/issues/247#issuecomment-8202584570)): the base is 768 MiB, not 640. The
+default of `memoryLimitBytes` and its range are unchanged, and there is no new option. Measured with a 12 MiB input,
+growth only (Evidence): the clamp held on Node 22.23.4 and did not hold on Node 24.22.2, where the child needs 650 to
+714 MiB beside the modelled buffers, against 120 to 122 MiB on Node 22. It is inferred from those numbers and the model
+that a verb whose growth makes the runner hold close to four times its memory could meet `RLIMIT_DATA` before the clamp
+(at the default limit, 714 + 4 x 96 = 1,098 MiB against 1,024). No such verb was run. The measurement covers growth only,
+not a large component or a large output.
 
 ### 6. The proof
 
@@ -1092,6 +1104,39 @@ start. Each figure has the load around its run:
 - identity read, p50 / p95 (load 9.50 to 9.68): 1.2 / 3.36, scanning 6 `/proc` entries, so this is not its cost on a
   host with many processes. The preset has no `afterHello`.
 
+### The clamp's base and the pool (2026-12-29)
+
+Measured 2026-12-29, 07:41 to 07:43 UTC, on the development machine: x64, Linux 7.3.11, bubblewrap preset, commit
+`e9113832`, each line once, load 0.7 at the start and at most 3.4 on 8 CPUs
+([numbers](https://github.com/restact/restact-js/issues/790#issuecomment-8178438496)).
+
+W: the smallest data limit in MiB, on 16 MiB steps, at which a verb reached M in 5 runs of 5, with a 12 MiB input,
+growth only. The pass mark is the highest limit at which the clamp's arithmetic held over the 640 MiB base of that day.
+
+| M       | Pass mark | Node 22.23.4, `js` | Node 24.22.2, `js` | Node 24.22.2, `compile` | The pool's limit for M then |
+| ------- | --------- | ------------------ | ------------------ | ----------------------- | --------------------------- |
+| 64 MiB  | 816       | 304, holds         | 832, does not      | 848, does not           | 896                         |
+| 96 MiB  | 816       | 304, holds         | 896, does not      | 880, does not           | 1,024 (default)             |
+| 128 MiB | 1,008     | 496, holds         | 1,040, does not    | 1,056, does not         | 1,152                       |
+
+The probe's growth makes the runner hold about 182, 182 and 376 MiB, less than the four times M that the clamp reserves.
+An idle child counts 580 MiB (`js`) and 614 to 615 MiB (`compile`) on Node 24, and 61 MiB on Node 22.
+
+P: the pool, Node 22.23.4, 896 MiB a child, `size` 2, beside the bubblewrap leg of task 12. Times are milliseconds.
+
+| Measurement                                   | 2026-12-29         | 2026-12-22         |
+| --------------------------------------------- | ------------------ | ------------------ |
+| pool start, 5 runs, to resolve                | 1952.61 to 2115.64 | 5713.65 to 6528.23 |
+| pool start, to spares ready                   | 2193.26 to 2369.04 | 6771.95 to 7641.93 |
+| echo invoke on a ready spare, p50 / p95 of 50 | 20.63 / 27.66      | 40.98 / 72.82      |
+| wait until the spares are ready, p50 / p95    | 199.8 / 223.94     | 1054.03 / 1463.28  |
+| `done` to `ended`, p50 / p95 of 20            | 10.64 / 11.66      | 10.67 / 11.48      |
+| depth-8 tree, 5 runs                          | 299.01 to 341.1    | 1377.61 to 1460.1  |
+| identity read, p50 / p95 of 20                | 14.15 / 23.27      | 12.8 / 21.46       |
+| `afterHello`, p50 / p95                       | 14.41 / 22.01      | 13.06 / 16.94      |
+
+The scope's `memory.peak` over a start was 1622.87 to 1638.64 MiB, and the identity read scanned 367 `/proc` entries.
+
 ### Slice 6d, an operator's launcher (task 6)
 
 Measured 2026-12-26, one [run](https://github.com/restact/restact-js/actions/runs/52021291992) of the `uid` job on
@@ -1287,7 +1332,7 @@ Beyond the process column of ADR 0023's:
   `end` adds a start per frame. A host sizes `maxProcesses` at about 8 per concurrent tree.
 - A component's output and import arguments gain a 64 MiB cap off the pool, and one whose compile needs more than the
   limit deploys on the pool and is 400 here. A component's `maxMemoryBytes` in discovery is clamped to
-  `wasmVerbs.maxMemoryBytes` (ADR 0015 section 5), 96 MiB by default against up to 512 MiB on the pool, and a record
+  `wasmVerbs.maxMemoryBytes` (ADR 0015 section 5), 64 MiB by default against up to 512 MiB on the pool, and a record
   deployed through another executor runs clamped here (ADR 0015 section 2); `memoryLimitBytes` raises it. The docs tell
   verb authors these differences, and that a composed call spends about 120 to 215 ms of the tree's wall starting its
   child, with the `createPool` settings that reproduce its guest caps.

@@ -493,7 +493,8 @@ Do the steps in order. The names are those of [Set up the host](#set-up-the-host
    those callers may compose. Check everything that these principals could write, and replace the secrets that their
    imports could return. Done when each principal on the list is checked and each such secret is replaced.
 4. Patch. Note the installed `@restact/runner` version, then fix what let the verb out: a package, the kernel or a
-   setting. Install a changed tree with [the install block](#the-files-and-the-binary). Done when the host has the fix.
+   setting. For a changed tree, run `sudo rm -rf /srv/restact`, then [the install block](#the-files-and-the-binary).
+   Done when the host has the fix.
 5. Delete the compiled artifacts under the pin of the release that ran. Read that pin from a clean install of that
    release, on a machine that meets the host needs: start the server alone with a socket in a directory of mode 0700, as
    under [miniflare](#miniflare), run the [probe](#read-a-servers-hello) on it and take its second line. For

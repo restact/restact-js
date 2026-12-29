@@ -1,6 +1,7 @@
 // ADR 0042 slice X6g: an executor server that is lost, comes back, or comes back changed, seen through an app of
 // createCore and the Hono adapter in the pinned workerd. The server is a process of its own with a canned containment
-// proof. At most 4 children at once per server, and no verb loops: a running one waits in an import.
+// proof. At most 6 children at once per server (maxProcesses; the blocked levels of a composition do not count against
+// size 4), and no verb loops: a running one waits in an import.
 // Run under the safety wrapper: systemd-run --user --scope -q -p TasksMax=512 -p MemoryMax=8G -p MemorySwapMax=0 timeout 300
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
@@ -103,7 +104,14 @@ async function startServer(socketPath: string, report: Report) {
         [...children.keys()].map(
           (pid) =>
             ({
-              killGroup: () => alive(pid) && process.kill(-pid, "SIGKILL"),
+              // A child can be reaped between the check and the signal, and a throw here would hide the row's result.
+              killGroup: () => {
+                try {
+                  if (alive(pid)) process.kill(-pid, "SIGKILL");
+                } catch {
+                  // already gone
+                }
+              },
               exited: until(`child ${pid} to be gone`, () => !alive(pid), 5_000),
             }) as unknown as Spawned,
         ),
@@ -293,6 +301,8 @@ describe("X6g a lost, a restarted and a changed executor server", { skip: SKIP }
     try {
       const before = s.jobs.length;
       const { answer } = await parked("c1", "g02");
+      // The job lines come over a pipe, so one can follow the park.
+      await until("three jobs to be reported", () => s.jobs.length >= before + 3);
       const pids = s.jobs.slice(before);
       assert.equal(new Set(pids).size, 3, `one child per level: ${pids}`);
       assert.ok(pids.every(s.alive), "all three are alive");
@@ -332,10 +342,16 @@ describe("X6g a lost, a restarted and a changed executor server", { skip: SKIP }
   test("X6g.04 a new server on the same path starts, and the same front uses it", {
     timeout: 60_000,
   }, async () => {
-    // What X6g.03 left: a dead server's file, and a front that has waited out its backoff.
+    // The row makes its own lost server, so it also runs alone: a dead server's file, one refused call, and the
+    // front's backoff waited out.
     for (const s of servers) if (s.running()) await s.end();
+    const refused = await front.call("park", "g04-refused");
+    assert.equal(refused.status, 503, refused.body);
+    await new Promise((resolve) =>
+      setTimeout(resolve, Number(refused.headers.get("retry-after")) * 1_000 + 100),
+    );
     const kept = (await front.events()).length;
-    assert.ok(kept > 0, "the front has events from the rows before");
+    assert.ok(kept > 0, "the front has an event of the lost server");
     await server();
     gate.release("g04");
     const r = await front.call("park", "g04");
@@ -379,6 +395,9 @@ describe("X6g a lost, a restarted and a changed executor server", { skip: SKIP }
       assert.ok(act.body.includes(OPERATOR), act.body);
       assert.equal(JSON.parse(act.body).result?.isError, true, act.body);
 
+      assert.deepEqual(second.jobs, [], "the new server got no job");
+      // The job lines come over a pipe; end() waits for its close, so for every line.
+      await second.end();
       assert.deepEqual(second.jobs, [], "the new server got no job");
       const changed = (await own.events()).filter((e) => e.classification === "server-changed");
       assert.equal(changed[0]?.kind, "start-failed", JSON.stringify(changed));

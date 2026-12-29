@@ -207,8 +207,9 @@ output for the pinned version.
 
 1. [Core](test/conformance/pinned-run.txt) runs `--profile core`.
 2. [HTTP verbs, MCP, webhooks and secrets](test/conformance/pinned-run-http-verbs.txt) enables
-   `httpVerbs`, `webhooks` and a secrets mount and runs the full profile filtered to `OPT/HTTPV-`,
-   `OPT/PRES-`, `OPT/SECRETS-`, `OPT/WEBHOOK-`, `OPT/FAILDETAIL-TRAP` and `OBJ/READ-TIER-GET`.
+   `httpVerbs`, `webhooks` and a secrets mount and runs the full profile filtered to the checks of those
+   features, the HTTP guest contract, the Presentation draft and the Objects draft (`HTTPV_ONLY` in
+   [the expected results](test/conformance/expected.ts)).
 3. [Accessors](test/conformance/pinned-run-accessors.txt) enables
    `accessors: { implicitBinding: "allow" }` and filters the full profile to
    `OPT/ACCESSOR-`, `OPT/QINPUT-ACCESSOR-01`, `OPT/FNCOND-ACCESSOR-01`, `OPT/WSCOPE-PATCH`,

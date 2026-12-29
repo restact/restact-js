@@ -202,8 +202,8 @@ and gives the values to workerd. The server gets none of them: put no key into i
 
 ### The files and the binary
 
-The next block also copies `probe.mjs`, the script in the operating part of this page that reads a running server's
-hello. Save it beside `executor.ts` first.
+The next block also copies `probe.mjs`, the script that [reads a running server's
+hello](#read-a-servers-hello). Save it beside `executor.ts` first.
 
 ```sh
 # install the server and the front
@@ -300,7 +300,8 @@ sudo systemctl enable --now restact-executor.service restact-front.service
 The front unit has `Requires=` on the server, so stopping or restarting the server by hand stops or restarts workerd
 too. The server listens only after its startup proof has passed. Until the front reaches it, the front answers 503 and
 writes the reason to its own log. It tries again when a request arrives after a wait of 1, 2, 4, 8, 16 and then every
-30 s. Both services log to the journal, which root and the members of the journal's groups can read.
+30 s. A front that has started and then loses its server waits less
+([Upgrade](#upgrade)). Both services log to the journal, which root and the members of the journal's groups can read.
 
 ### One server per deployment
 
@@ -355,9 +356,144 @@ most 14.
 
 Each instance needs its own memory: count `MemoryMax` for every server on the machine.
 
+## Operate
+
+### Upgrade
+
+Both halves run one `@restact/runner` version and refuse each other otherwise ([external-pin](#external-pin)). Start
+the new server beside the old one, then move the front to it. The old server runs from `/srv/restact` until you stop
+it, so copy nothing over that tree. The new release gets a tree of its own, `/srv/restact-next`. A `/srv/restact-next`
+that is left from an earlier upgrade and that no unit uses can be removed first.
+
+1. In the app's directory, install the new release, run the bundle command, and set the address in `config.capnp` to
+   `unix:/run/restact/executor-next.sock`.
+2. Run [the install block](#the-files-and-the-binary) with `/srv/restact-next` for `/srv/restact`. Root owns the second
+   tree, with the same modes as the first.
+3. Copy `/etc/systemd/system/restact-executor.service` to `restact-executor-next.service`. In the copy, `ExecStart=`
+   names `/srv/restact-next/server/executor.ts` and `/run/restact/executor-next.sock`. The directory and its setup stay
+   as they are.
+4. Run `sudo systemctl daemon-reload` and `sudo systemctl enable --now restact-executor-next.service`. Wait until
+   `journalctl -u restact-executor-next.service` shows the server's address.
+5. In `restact-front.service`, set the path in `ExecStart=` to `/srv/restact-next/front/config.capnp`, and set both
+   `Requires=` and `After=` to `restact-executor-next.service`. Run `sudo systemctl daemon-reload`, then
+   `sudo systemctl restart restact-front.service`. Requests that are open at the restart can end.
+6. Run `sudo systemctl disable --now restact-executor.service`.
+
+Keep that order: while the front unit has `Requires=` on the old server, stopping that server stops the front too. Both
+servers count against memory while they run, and the new one needs its 2.5 GiB of `MemAvailable` to start. After the
+upgrade, this page's `/srv/restact`, `restact-executor.service` and `executor.sock` are the `-next` ones on your host.
+The next upgrade goes the other way, into the tree that no unit uses.
+
+The wait of up to 30 s in [Start](#start) is for a front that has not started yet. A front that has started and then
+loses its server tries to connect again when a call arrives after 1, 2, 4 and then every 5 s.
+
+### Read a server's hello
+
+A server tells each front its version and digests when it connects. The event `server-changed` already names the fields
+that differ, with the server's values. For a server that no front accepts, save this file as `probe.mjs` beside
+`executor.ts`; the install block copies it.
+
+<!-- biome-ignore format: the line is kept short on purpose -->
+```js
+// probe.mjs
+import { WebSocket } from "ws";
+
+const socket = new WebSocket(`ws+unix:${process.argv[2]}:/restact-executor`, {
+  headers: { Host: "restact-executor" },
+  maxPayload: 65_536,
+  perMessageDeflate: false,
+});
+socket.once("message", (hello) => {
+  console.log(hello.toString("latin1").match(/[\w./:;, -]{4,}/g)?.join("\n"));
+  socket.close();
+});
+socket.once("error", (e) => {
+  console.error(e.message);
+  process.exitCode = 1;
+});
+```
+
+Run it as workerd's user, which may reach the socket:
+`sudo -u restact-front /usr/bin/node /srv/restact/server/probe.mjs /run/restact/executor.sock`. Use the Node of the
+server's unit. The first lines it prints are the runner's version, the pin, the `integrityDigest` and the preset's
+version. It exits 1 if it cannot connect.
+
+### Join the logs
+
+`logEvent` in the example prints one JSON line per event, with the `correlationId`. It adds the route and the depth
+while the core still knows the id, which it does for running calls and the last 256 that ended. The server's
+`executor.ts` passes no `onEvent`, so its events print as text lines; one that is about a call holds
+`correlation=<id>` with the same id. A burst of one kind of event prints at most one line a second and counts the rest
+as `dropped`. A value under `untrustedHead` comes from outside the front, and `JSON.stringify` keeps it on one line.
+
+### A lost call
+
+The front reports `executor-lost` when the connection ends before the call has an answer. With the classification
+`no-import-served` the call wrote nothing through the front, since the front answered no import. It says nothing about
+anything else that the child did. With either classification the caller gets 500, and the verb may have written.
+
+### A server that stops answering
+
+The front answers 504 at the call's limit and serves no later import of that call. The child runs on until the server
+resumes or dies, or until it has used 300 s of CPU time (`RLIMIT_CPU`). A server that has gone is connected to again
+on the shorter wait that [Upgrade](#upgrade) gives, at most 5 s between attempts.
+
+### After an escape that owns the server
+
+A server that a verb has taken over reaches the calls whose sockets are open. It can read their inputs and sources, call
+their imports with the authority of the caller, or of the verb's owner where the verb runs as its owner, and answer
+them. It can also answer compile requests, so a stored artifact can carry the change into later calls
+([ADR 0042, Threat model](decisions/0042-external-executor.md#threat-model)).
+
+1. Stop both units: `sudo systemctl stop restact-front.service restact-executor.service`.
+2. Find the calls that were open in that time. The front logs events, not every call, so use the request log of the
+   proxy that ends TLS as well. Review everything that those callers, and the owners of those verbs, could write.
+   Replace secrets that their imports could return.
+3. Patch the cause.
+4. Delete the compiled artifacts under the pin. Read the pin from a clean install of the release that ran: start the
+   server alone, run the [probe](#read-a-servers-hello) and take its second line. Read it before you move to another
+   release. For `@restact/store-sql` with its default prefix and namespace, run this statement with the pin for `<pin>`:
+
+```sql
+-- forget the compiled artifacts under one pin
+DELETE FROM restact_artifacts WHERE ns = '' AND substr(key, 66) = '<pin>';
+```
+
+5. Start both units. The core builds each component anew, and answers 500 for one whose listed hash a clean compiler
+   does not give: deploy that component again. A `memoryStore` is empty after a restart.
+
+The front's keys, `TENANT_KEY` among them, were not in the server. The server saw each call's call-tree token, its
+tenant keyed under `TENANT_KEY` and its correlation id. None of the three names a subject or lets the server confirm a
+guessed one. All of this holds for an escape that stayed the server's user. If you cannot rule out that it went
+further, or if one user ran both halves, treat the front's keys and files as taken too: install the host again and make
+new keys.
+
 ## Limits
 
 An import's answer may hold at most 65,536 list items in all and 64 MiB. Past either the front ends the call as `host-error`. Neither half reports an event for it. The process pool without the external front has only the 64 MiB limit.
+
+## What refuses a wrong setup
+
+Each mistake below stops the setup with a code. Behind `createExternalHandler`, a front code makes every request 503,
+and the text is in the front's log; `external-global-scope` is thrown where the driver is built. A server code ends the
+server with the text on stderr.
+
+| Mistake                                                                                                          | Refused as                                        |
+| ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| The server is not running, its path differs from the config's, or workerd's user is not in the directory's group | [`external-unreachable`](#external-unreachable)   |
+| The binding leads to another HTTP service, or the server is at its `maxConnections`                              | [`external-upgrade`](#external-upgrade)           |
+| What answers is not an executor server, or sends no hello within 5 s                                             | [`external-hello`](#external-hello)               |
+| The halves speak two wire versions                                                                               | [`external-wire`](#external-wire)                 |
+| The halves come from two releases, or the front's runner files changed after its build                           | [`external-pin`](#external-pin)                   |
+| The server listens on loopback and the front has no `trustedLocalUsers: true`                                    | [`external-loopback`](#external-loopback)         |
+| The server's pool is uncontained and the front has no `uncontained: true`                                        | [`external-uncontained`](#external-uncontained)   |
+| The driver is built at module scope                                                                              | [`external-global-scope`](#external-global-scope) |
+| The socket's directory is missing, is no directory of its own, or has another owner or a wider mode              | [`socket-dir`](#socket-dir)                       |
+| A part of the way to the directory has another owner or can be written by group or others, as `/tmp`             | [`socket-ancestor`](#socket-ancestor)             |
+| The path holds something that is no socket, or another user's socket                                             | [`socket-path`](#socket-path)                     |
+| Another server listens there                                                                                     | [`socket-in-use`](#socket-in-use)                 |
+| The socket does not get the directory's group                                                                    | [`socket-group`](#socket-group)                   |
+| The directory lies in the package or under `/usr`                                                                | [`socket-in-sandbox`](#socket-in-sandbox)         |
 
 ## Refusals
 
@@ -544,15 +680,128 @@ Node raises its soft limit to the hard limit when it starts, so a limit below th
 
 ## wrangler-dev
 
-Wrangler 4.173.1 has no binding to an external address in its config, so `wrangler dev` cannot use the binding form above. Two ways reach the server, both measured on 2026-12-15 with wrangler 4.173.1 (ADR 0042, evidence M1 to M10).
+| Your machine                         | Path                                                                                          | State                                  |
+| ------------------------------------ | --------------------------------------------------------------------------------------------- | -------------------------------------- |
+| Linux, `workerd serve`               | the binding over the Unix socket ([Set up the host](#set-up-the-host))                        | tested in CI on x64                    |
+| Linux, `wrangler dev`                | the [plugin binding](#plugin-binding); the [URL form](#url-form) if it fails                  | a weekly job at wrangler 4.173.1       |
+| Linux, miniflare                     | [`dev.ts`](#miniflare)                                                                        | tested in CI at miniflare 4.20260730.0 |
+| macOS                                | the server in a [Lima virtual machine](#a-virtual-machine), reached by the URL form           | not measured                           |
+| Any, with Docker Desktop             | none: it does not forward a container's loopback listener                                     | not a path                             |
+| Any, for verbs that are all your own | `trustedVerbs: true` with the in-process runner ([ADR 0019](decisions/0019-trusted-verbs.md)) | no server needed                       |
+
+Wrangler 4.173.1 has no binding to an external address in its config, so `wrangler dev` cannot use the binding form
+above ([#612](https://github.com/restact/restact-js/issues/612)). Three ways reach the server from a development
+machine: miniflare, a plugin binding and a URL. Before you choose between the last two, open the last run of
+[the weekly workflow](https://github.com/restact/restact-js/actions/workflows/slow.yml) and look at its job
+`wrangler-xw`, since the run passes even when that job fails. While the job is green, use the plugin binding. If it is
+red, use the URL form.
+
+### miniflare
+
+[miniflare](https://www.npmjs.com/package/miniflare) takes the socket as a binding. Install it
+(`npm install --save-dev miniflare@4.20260730.0`) and run the bundle command. One user can run both halves, with the
+socket in a directory of mode 0700: `mkdir -m 0700 "$XDG_RUNTIME_DIR/restact"`, then
+`node executor.ts "$XDG_RUNTIME_DIR/restact/executor.sock"`. With one user an escape also reaches the front's keys, so
+this is for development. `dev.ts` takes the socket's path as its argument and the three keys from the environment:
+export `RESTACT_TENANT_KEY`, `RESTACT_ETAG_KEY` and `RESTACT_TOKEN_KEY`, then run
+`node dev.ts "$XDG_RUNTIME_DIR/restact/executor.sock"`.
+
+```ts
+// dev.ts, development only
+import { Miniflare } from "miniflare";
+
+const socket = process.argv[2] ?? "/run/restact/executor.sock";
+const { RESTACT_TENANT_KEY = "", RESTACT_ETAG_KEY = "", RESTACT_TOKEN_KEY = "" } = process.env;
+
+const mf = new Miniflare({
+  modules: [{ type: "ESModule", path: "dist/worker.js" }],
+  compatibilityDate: "2026-07-01",
+  host: "127.0.0.1",
+  port: 8080,
+  serviceBindings: { EXECUTOR: { external: { address: `unix:${socket}`, http: {} } } },
+  bindings: {
+    TENANT_KEY: RESTACT_TENANT_KEY,
+    ETAG_KEY: RESTACT_ETAG_KEY,
+    TOKEN_KEY: RESTACT_TOKEN_KEY,
+  },
+});
+console.log((await mf.ready).href);
+```
 
 ### Plugin binding
 
-A Miniflare plugin loaded through `unsafe.bindings` and `dev.plugin` declares the external service, and the Worker's binding upgrades to 101 over the Unix socket. It needs no loopback and no `trustedLocalUsers`. Wrangler prints that "unsafe" fields are experimental and may change or break at any time.
+A Miniflare plugin loaded through `unsafe.bindings` and `dev.plugin` declares the external service, and the Worker's
+binding upgrades to 101 over the Unix socket. It needs no loopback and no `trustedLocalUsers`. Wrangler prints that
+"unsafe" fields are experimental and may change or break at any time. Wrangler 4.173.1 was measured with it on
+2026-12-15 ([ADR 0042](decisions/0042-external-executor.md), evidence M1 to M10).
+
+Save the plugin's two files in a directory `restact-ext-plugin` in the app, and run
+`npm install ./restact-ext-plugin`.
+
+```js
+// restact-ext-plugin/index.mjs
+const NAME = "restact-ext";
+
+function entries(options) {
+  const env = options?.config?.env ?? {};
+  return Object.entries(env).filter(
+    ([, b]) => b?.type === "unsafe:restact-ext" && b.dev?.plugin?.name === NAME,
+  );
+}
+
+export const plugins = {
+  [NAME]: {
+    getBindings(options) {
+      return entries(options).map(([name]) => ({ name, service: { name: `restact-ext-${name}` } }));
+    },
+    getNodeBindings() {
+      return {};
+    },
+    getServices({ options }) {
+      return entries(options).map(([name, b]) => ({
+        name: `restact-ext-${name}`,
+        external: { address: `unix:${b.dev.options.socket}`, http: {} },
+      }));
+    },
+  },
+};
+```
+
+```json
+{
+  "name": "restact-ext-plugin",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "index.mjs"
+}
+```
+
+In `wrangler.toml`, `socket` is the server's socket path; change it if yours is elsewhere. Wrangler reads the Worker's
+keys, `TENANT_KEY`, `ETAG_KEY` and `TOKEN_KEY`, from a `.dev.vars` file; keep it out of version control.
+
+```toml
+# wrangler.toml
+name = "restact-app"
+main = "worker.ts"
+compatibility_date = "2026-10-01"
+
+[[unsafe.bindings]]
+name = "EXECUTOR"
+type = "restact-ext"
+
+[unsafe.bindings.dev.plugin]
+package = "restact-ext-plugin"
+name = "restact-ext"
+
+[unsafe.bindings.dev.options]
+socket = "/run/restact/executor.sock"
+```
 
 ### URL form
 
-Start the server on a loopback port with `trustedLocalUsers: true`:
+This form was measured with wrangler 4.173.1 on 2026-12-15 too. Start the server on a loopback port with
+`trustedLocalUsers: true`:
 
 ```ts
 // executor.ts, development only
@@ -570,9 +819,9 @@ Build the front with the same address and the same flag:
 ```ts
 // worker.ts, development only
 import { createExternalHandler } from "@restact/runner/workerd/external";
-import { makeApp } from "./app.ts";
+import { type AppEnv, makeApp } from "./app.ts";
 
-type Env = { TENANT_KEY: string };
+type Env = AppEnv & { TENANT_KEY: string };
 
 export default createExternalHandler((env: Env) => ({
   driver: { url: "http://127.0.0.1:8787", trustedLocalUsers: true, tenantKey: env.TENANT_KEY },
@@ -591,3 +840,33 @@ Under `wrangler dev` the upgrade, binary messages, 31 MiB messages, an unfollowe
 ### Message limit
 
 A 33 MiB message from the server to the Worker is dropped with no close and no refusal, in both forms. The server sees close 1006. Messages up to 31 MiB arrive.
+
+### A virtual machine
+
+On macOS, run the server in a Linux virtual machine and reach it by the URL form over a forwarded port. The forward's
+host side must listen on 127.0.0.1 only. By reading, Lima forwards a guest's 127.0.0.1 listener to the host's
+127.0.0.1, while Colima and OrbStack can expose it on 0.0.0.0 or on the LAN. A forward that the LAN can reach gives the
+server to every machine there, and no header check stops that. An Ubuntu 24.04 guest needs the
+`bwrap-userns-restrict` profile ([Bubblewrap](process-executor.md#bubblewrap)), or `uncontained: true` on both halves at
+[its cost](#external-uncontained).
+
+### Another deployment
+
+workerd can also be a thin proxy to a Hono or Express host on Node that runs
+[`createProcessPool`](process-executor.md). That needs nothing on this page. The stores and imports then live in the
+Node host, so the verbs cannot reach the Worker's own bindings (D1, KV, Durable Objects).
+
+## Not measured
+
+- The units, the users and the `systemctl` and `sudo -u` lines as running services, the upgrade and the recovery steps
+  among them. systemd's own commands check the unit files
+  ([#1010](https://github.com/restact/restact-js/issues/1010)).
+- arm64 with a sandbox. On the hosted Ubuntu 24.04 image bubblewrap 0.9.0 did not start, and the tests without a
+  sandbox passed on 2026-12-28.
+- The uid preset behind the external front.
+- macOS and virtual machines.
+- The recovery statement on Postgres and D1.
+- The example app under `wrangler dev` and its `.dev.vars`: the weekly job runs a Worker of its own.
+
+Containers are not covered at release: the socket's directory needs an owner, a mode and parents that a volume does not
+have by default ([#1009](https://github.com/restact/restact-js/issues/1009)).

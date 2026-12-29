@@ -12,7 +12,7 @@ export const HANDLER_STEPS_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000] as 
 export const UNAVAILABLE_BODY =
   '{"type":"about:blank","title":"Service unavailable","status":503,"restact_code":"unavailable","detail":"the verb runner is unavailable; nothing ran, so the request can be retried"}';
 
-// workerd's own context, so that an app typed for it (Hono's ExecutionContext) fits.
+// The members of workerd's context that an app typed for it (Hono's ExecutionContext) needs.
 export type HandlerContext = {
   waitUntil(p: Promise<unknown>): void;
   passThroughOnException(): void;

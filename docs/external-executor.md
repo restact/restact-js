@@ -190,7 +190,7 @@ Fix: run it as a user of its own: `User=` in the systemd unit, or the container'
 
 Opt-out: none clears this.
 
-Under the uid preset the server may be root; [the two ways to start the host](process-executor.md#the-two-ways-to-start-the-host) show both forms. A user of its own there guards against a wrong file being read or written, not against code that runs in the server. Without the uid preset, uid 0 of a rootless container is refused too.
+Under the uid preset the server may be root; [the two ways to start the host](process-executor.md#the-two-ways-to-start-the-host) show both forms. A user of its own there guards against a wrong file being read or written, not against code that runs in the server. Without the uid preset, uid 0 of a rootless container is refused too. The real and the effective uid both count.
 
 ### socket-dir
 

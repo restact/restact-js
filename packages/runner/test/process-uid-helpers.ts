@@ -137,7 +137,7 @@ export const waitRangeGone = (base: number, count: number) =>
       const l = readLeftover(h.pid);
       if (l === undefined) return [];
       // An entry the scan could not read stays one, so it is never excused.
-      return [h.ids[0] === -1 ? { ...l, state: h.state } : l];
+      return [{ ...l, ids: h.ids, state: h.ids[0] === -1 ? h.state : l.state }];
     }),
   );
 

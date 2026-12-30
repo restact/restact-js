@@ -25,6 +25,8 @@ export type Leftover = {
   sigPnd: string;
   shdPnd: string;
   wchan: string;
+  // The ids of a range it holds, where the scan was for a range.
+  ids?: number[];
 };
 
 // undefined is gone. Every other failure to read or parse gives a leftover with "?" or a state that is never excused.
@@ -63,7 +65,7 @@ export function readLeftover(pid: number): Leftover | undefined {
 }
 
 export const describe = (l: Leftover): string =>
-  `pid ${l.pid} (start ${l.start}, comm ${l.comm}, state ${l.state}, SigPnd ${l.sigPnd}, ShdPnd ${l.shdPnd}, wchan ${l.wchan})`;
+  `pid ${l.pid} (start ${l.start}, comm ${l.comm}, state ${l.state}, SigPnd ${l.sigPnd}, ShdPnd ${l.shdPnd}, wchan ${l.wchan}${l.ids ? `, ids ${[...new Set(l.ids)].join(" ")}` : ""})`;
 
 export type Clock = {
   now(): number;

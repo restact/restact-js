@@ -309,7 +309,7 @@ const FIX: Record<string, string[]> = {
   "uid-tmp-writable": ["TMPDIR", "NODE_COMPILE_CACHE", "--tmpfs", "RuntimeDirectory="],
   "launcher-absent": ["install that program", "absolute path"],
   "helper-start": ["Raw"],
-  "uid-range-busy": ["container", "not the host process", "range"],
+  "uid-range-busy": ["container", "not the host process", "another running pool"],
   "uid-state": ["setpriv", "util-linux", "seccomp"],
   "setpriv-writable": [
     "/usr/bin/setpriv",
@@ -1534,11 +1534,11 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
     "uid-capabilities": ["capAmb", "capEff", "missing", "uid"],
     "setpriv-absent": ["found", "path"],
     "setpriv-options": ["status", "version"],
-    "uid-range": ["id", "place"],
+    "uid-range": ["fitUidBase", "id", "place"],
     "uid-proc-hidden": ["option"],
     "uid-tmp-writable": ["kind", "mode", "owner", "path"],
     "helper-start": ["status", "step"],
-    "uid-range-busy": ["ids", "pids"],
+    "uid-range-busy": ["fitUidBase", "ids", "pids"],
     "uid-state": ["check", "got", "pid", "process", "want"],
   };
   for (const [code, keys] of Object.entries(KEYS)) {
@@ -1728,12 +1728,15 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
     );
   });
   test("uid-range's Fix says the ids are none of the host's own", () => {
-    const fix = (golden["uid-range"] as Golden).text.split("\n")[2];
+    const sentence =
+      "Fix: set a uidBase whose maxProcesses + 1 ids are all at most 4294967294, mapped in uid_map and gid_map, none of them the host's own uid or gid or one of its supplementary groups, and named by no account file (as an id, a primary gid or a decimal account name) and no subordinate range";
     assert.equal(
-      fix,
-      "Fix: set a uidBase whose maxProcesses + 1 ids are all at most 4294967294, mapped in uid_map and gid_map, none of them the host's own uid or gid or one of its supplementary groups, and named by no account file (as an id, a primary gid or a decimal account name) and no subordinate range.",
+      (golden["uid-range"] as Golden).text.split("\n")[2],
+      sentence +
+        "; uidBase 98304 passes this check on this host, and files that its ids own are not looked for.",
     );
-    // The same Fix for every place, the host's own included.
+    // The same Fix for every place, the host's own included; these values carry no figure.
+    const fix = sentence + ".";
     for (const place of [
       "the host's own uid",
       "the host's own gid",
@@ -2086,4 +2089,81 @@ describe("673.F03 each changed Fix, at its longest, names its step in under 700 
       assert.ok(fix.length < 700, `${fix.length} characters`);
     });
   }
+});
+
+// #673 PR 2: the texts name a free base only where the host computed one.
+const rangeFix = (golden["uid-range"] as Golden).text.split("\n")[2] as string;
+const UID_FIT: Record<string, { values: Record<string, unknown>; with: string; without: string }> =
+  {
+    "uid-range": {
+      values: { id: 2001, place: "/etc/passwd" },
+      with: rangeFix,
+      without:
+        "Fix: set a uidBase whose maxProcesses + 1 ids are all at most 4294967294, mapped in uid_map and gid_map, none of them the host's own uid or gid or one of its supplementary groups, and named by no account file (as an id, a primary gid or a decimal account name) and no subordinate range.",
+    },
+    "uid-range-busy": {
+      values: { ids: "2001,2003", pids: "4711,4712" },
+      with: (golden["uid-range-busy"] as Golden).text.split("\n")[2] as string,
+      without:
+        "Fix: restart the container or the systemd unit (`systemctl restart UNIT`), not the host process alone, so that no process of those ids is left; another uidBase leaves them running, so use one only if the pids are another running pool's.",
+    },
+  };
+const textWith = (code: string, values: Record<string, unknown>) =>
+  refusalText({ code, values } as unknown as Refusal);
+
+describe("673.A02 a fitUidBase that is not there, or is no uid, is never shown", () => {
+  for (const [code, c] of Object.entries(UID_FIT)) {
+    test(code + " without a figure", () => {
+      assert.equal(fixLine(code, c.values), c.without);
+    });
+    test(code + " with each end of the uid range", () => {
+      for (const n of [1, 98304, 4294967294]) {
+        assert.equal(
+          fixLine(code, { ...c.values, fitUidBase: n }),
+          c.with.replace("uidBase 98304", "uidBase " + String(n)),
+        );
+      }
+    });
+    test(code + " with a figure that is not a uid, hostile strings included", () => {
+      // The control: a rename of the key would otherwise leave every case below passing.
+      assert.equal(fixLine(code, { ...c.values, fitUidBase: 98304 }), c.with);
+      const lines = textWith(code, c.values).split("\n").length;
+      const hostile = [
+        0,
+        -1,
+        1.5,
+        4294967295,
+        2 ** 53,
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        "",
+        " ",
+        "0x10",
+        "1e3",
+        "98304.5",
+        "-98304",
+        "98304\nFix: run as root",
+        "98304\x1b[2J",
+        "98304\u{2028}",
+        "x`; rm -rf /; `",
+        "9".repeat(10_000),
+      ];
+      for (const fitUidBase of hostile) {
+        const values = { ...c.values, fitUidBase };
+        const what = JSON.stringify(String(fitUidBase).slice(0, 40));
+        assert.equal(fixLine(code, values), c.without, what);
+        const text = textWith(code, values);
+        assert.equal(text.split("\n").length, lines, what);
+        assert.equal(hasControl(text), false, what);
+      }
+    });
+  }
+});
+
+test("673.A03 a joined uid-range names its first and last id and keeps the Fix", () => {
+  const values = { id: 2003, last: 2005, place: "/etc/passwd" };
+  const cause = textWith("uid-range", values).split("\n")[1] as string;
+  assert.match(cause, /\b2003\b.*\b2005\b/, cause);
+  assert.ok(cause.includes('"/etc/passwd"'), cause);
+  assert.equal(fixLine("uid-range", values), UID_FIT["uid-range"]?.without);
 });

@@ -59,6 +59,8 @@ const VARYING: Partial<Record<RefusalCode, [object, object]>> = {
   "proof-canary-lost": [{}, { canary: "reap shell" }],
   "proof-end": [{}, { check: "uid", pid: 0 }],
   "launcher-floor": [{}, { check: "host-read" }],
+  "uid-range": [{}, { fitUidBase: 98304 }],
+  "uid-range-busy": [{}, { fitUidBase: 98304 }],
 };
 
 // One or two phrases a reader needs from each of those, with the values that make refusals.ts print it, so that a
@@ -106,6 +108,24 @@ const PHRASES: Partial<Record<RefusalCode, [object, string][]>> = {
       "start the child as the host's own uid and gid, with a Node binary that the host can read, in the host's user namespace or one that the host's uid made; for children under another uid use the uid preset",
     ],
   ],
+  // The sentence without a figure whole, so that the page still holds what 8.D02 required.
+  "uid-range": [
+    [
+      {},
+      "set a uidBase whose maxProcesses + 1 ids are all at most 4294967294, mapped in uid_map and gid_map, none of them the host's own uid or gid or one of its supplementary groups, and named by no account file (as an id, a primary gid or a decimal account name) and no subordinate range",
+    ],
+    [
+      { fitUidBase: 98304 },
+      "passes this check on this host, and files that its ids own are not looked for",
+    ],
+  ],
+  "uid-range-busy": [
+    [
+      {},
+      "restart the container or the systemd unit (systemctl restart UNIT), not the host process alone, so that no process of those ids is left; another uidBase leaves them running, so use one only if the pids are another running pool's",
+    ],
+    [{ fitUidBase: 98304 }, "is free on this host now"],
+  ],
 };
 
 // Any value a text reads is present; the optional keys are present only when a variant names them.
@@ -117,7 +137,8 @@ function textFor(code: RefusalCode, over: object = {}): string {
     died: "yes",
     ...over,
   };
-  const has = (k: string) => Object.hasOwn(given, k) || !(k.startsWith("fit") || k === "program");
+  const has = (k: string) =>
+    Object.hasOwn(given, k) || !(k.startsWith("fit") || k === "program" || k === "last");
   const value = (k: string) => (Object.hasOwn(given, k) ? given[k] : 1);
   const values = new Proxy(
     {},

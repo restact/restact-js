@@ -218,6 +218,30 @@ export function judgeRange(
   return out;
 }
 
+// Where a free base is looked for, in order. The 98304 group lies above regular users (to 60000) and systemd's own
+// ranges, and below subordinate ids (from 100000), sssd's default mapping (from 200000) and systemd's container ids
+// (from 524288). 60928, unassigned on systemd's list, fits a namespace of 65,536 ids.
+export const BASE_CANDIDATES = [98304, 98560, 98816, 99072, 99328, 99584, 60928] as const;
+
+// The last id a candidate's range may reach: subordinate ids start at 100000, and systemd's dynamic service users at
+// 61184, which no account file names, so judgeRange cannot see them.
+const lastAllowed = (uidBase: number): number => (uidBase === 60928 ? 61183 : 99999);
+
+// The first candidate whose range stays within its bound and passes judgeRange with no id in held.
+export function freeBase(
+  slots: number,
+  maps: IdMaps,
+  files: IdFiles,
+  host: Parameters<typeof judgeRange>[3],
+  held: ReadonlySet<number>,
+): number | undefined {
+  return BASE_CANDIDATES.find((uidBase) => {
+    if (uidBase + slots > lastAllowed(uidBase)) return false;
+    for (let id = uidBase; id <= uidBase + slots; id++) if (held.has(id)) return false;
+    return judgeRange({ uidBase, slots }, maps, files, host).length === 0;
+  });
+}
+
 export type ProcMount = Pick<Mount, "point" | "fsType"> & { superOptions: readonly string[] };
 
 // hidepid is a superblock option. Any value but 0 or off hides processes of other uids from the host. Every mount at

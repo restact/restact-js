@@ -34,7 +34,7 @@ The uid preset runs `/bin/setpriv` where `/usr/bin/setpriv` does not exist, as o
 issue #858 (section 7).
 The uid preset's `maxProcesses` is at least 2, ruled by Nathan, 2026-12-23, issue #857 (section 1).
 What setpriv's loader and libraries, and the shell's utilities, leave open is issue #635 (section 4). The
-other details of the uid preset stay proposed (Proposals). The slice's measured runs of 2026-12-06 and its CI job are
+other details of the uid preset were accepted by Nathan, 2026-12-29 (Proposals). The slice's measured runs of 2026-12-06 and its CI job are
 under Evidence.
 
 The wire layout, the item cap and the version rule of section 3, the order of the option check and what the limits and
@@ -117,7 +117,7 @@ own write-access test of the path to agree; where the reach test is skipped, the
 write-access test there could refuse a host whose container runtime denies the access system call, and it guards
 nothing in that mode. If the check fails, the shell ends at once with the one refusal `dev-null-write`, which no opt-out
 clears: every later step sends its errors to `/dev/null`, so with one that does not open none of those commands runs and
-their results cannot be trusted (decided 2026-12-04, issue #247; open to the maintainer's ruling).
+their results cannot be trusted (decided 2026-12-04, issue #247; ruled by Nathan, 2026-12-29).
 Under the uid preset the host also passes the slot's id, as one more argument after the helper's pid (`-` under
 bubblewrap and an operator's argv, which check nothing new, as for the task limit and the helper's pid). The shell then
 reads the real, effective, saved and file-system uids and gids of its own `/proc/self/status`, in both modes, right
@@ -571,7 +571,8 @@ ambient form is the supported one, and startup requires the ambient set). The re
 (capabilities(7); by reading, not measured): a process that is not uid 0 passes only its ambient set to a program
 without file capabilities, so `setpriv`, started by a non-root host, holds what the host's `CapAmb` holds. The preset
 also needs util-linux's `setpriv` and a range of unused ids. Startup refuses and names what is missing; the
-`uid-capabilities` refusal carries `CapEff` and `CapAmb`. The rest of this paragraph is proposed.
+`uid-capabilities` refusal carries `CapEff` and `CapAmb`. The rest of this paragraph was accepted by
+Nathan, 2026-12-29.
 `uidBase` is the first of `maxProcesses` + 1 ids, each a slot's uid and gid and the last the helper's (section 8);
 without `"uid"` it is a `TypeError`, and with it a value that is not a whole number from 1 a `RangeError`. Under
 `"uid"` `maxProcesses` is at least 2, so the range holds at least 3 ids; 1 is a `RangeError` (ruled, Nathan,
@@ -769,7 +770,7 @@ process has exited and the Node process the host found at hello, matched by pid 
 host's `/proc` or present with another start time. Until both hold, the attempt is not counted and the reruns and the
 loss below apply.
 
-The uid preset ends a child by a helper under the range's spare uid (ruling 15; its details are proposed): one Node
+The uid preset ends a child by a helper under the range's spare uid (ruling 15; its details accepted by Nathan, 2026-12-29): one Node
 process a pool, started before any canary and the range scan of section 7 and kept until every end is known, by section
 7's argv with `,+setuid` after each `-all` and `--ambient-caps=-all,+setuid`.
 
@@ -1365,9 +1366,7 @@ cost.
 
 ## Proposals
 
-Ruling (Nathan, 2026-12-29): the names, the refusal codes and the event names below are accepted as they stand, and so is the
-`/dev/null` type check. Still proposed: the range of `taskLimit`, that no preset falls back to the other, the uid range and
-the helper's details, and the wording of `NOT_CONTAINED`.
+None is open. Ruling (Nathan, 2026-12-29): everything in this table is accepted as built.
 
 | Proposal                                                     | Where            |
 | ------------------------------------------------------------ | ---------------- |

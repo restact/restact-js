@@ -129,16 +129,16 @@ app.all("/restact/*", restact(core));
 app.use("/restact", restact(core));
 ```
 
-| Where you’re working | Start here                                                                                                                                                         |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Hono 4 or 5          | [Run the Node example](examples/hono-node/README.md) · [Mount with `app.all`](packages/hono/README.md)                                                             |
-| Express 4 or 5       | [Run the Node example](examples/express-node/README.md) · [Mount before body parsers](packages/express/README.md)                                                  |
-| Untrusted verbs      | [Run the process pool example](examples/process-pool-node/README.md) · [The process executor](docs/process-executor.md)                                            |
-| Direct HTTP handlers | [Shared setup](docs/mounting.md#serve-the-core-directly) · [Deno](docs/mounting.md#deno) · [Bun](docs/mounting.md#bun) · [Node `http`](docs/mounting.md#node-http) |
-| Cloudflare Workers   | [Hono with D1](packages/hono/README.md#cloudflare-workers) · [Dynamic Workers](packages/runner/README.md#hosted-cloudflare)                                        |
-| Persistent storage   | [SQLite](packages/store-sql/README.md#sqlite) · [Postgres](packages/store-sql/README.md#postgres) · [Cloudflare D1](packages/store-sql/README.md#cloudflare-d1)    |
-| Your app’s own data  | [Native verbs or your own store](docs/existing-data.md)                                                                                                            |
-| Agents               | [Find and call a verb over MCP](docs/agents.md) · [Describe inputs and outputs](packages/core/README.md#verb-schemas)                                              |
+| Where you’re working  | Start here                                                                                                                                                         |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Hono 4 or 5           | [Run the Node example](examples/hono-node/README.md) · [Mount with `app.all`](packages/hono/README.md)                                                             |
+| Express 4 or 5        | [Run the Node example](examples/express-node/README.md) · [Mount before body parsers](packages/express/README.md)                                                  |
+| Process pool on Linux | [Run the process pool example](examples/process-pool-node/README.md) · [The process executor](docs/process-executor.md)                                            |
+| Direct HTTP handlers  | [Shared setup](docs/mounting.md#serve-the-core-directly) · [Deno](docs/mounting.md#deno) · [Bun](docs/mounting.md#bun) · [Node `http`](docs/mounting.md#node-http) |
+| Cloudflare Workers    | [Hono with D1](packages/hono/README.md#cloudflare-workers) · [Dynamic Workers](packages/runner/README.md#hosted-cloudflare)                                        |
+| Persistent storage    | [SQLite](packages/store-sql/README.md#sqlite) · [Postgres](packages/store-sql/README.md#postgres) · [Cloudflare D1](packages/store-sql/README.md#cloudflare-d1)    |
+| Your app’s own data   | [Native verbs or your own store](docs/existing-data.md)                                                                                                            |
+| Agents                | [Find and call a verb over MCP](docs/agents.md) · [Describe inputs and outputs](packages/core/README.md#verb-schemas)                                              |
 
 ## What happens when someone else calls your code?
 

@@ -3,9 +3,11 @@
 [Documentation](../../docs/README.md) · [Project overview](../../README.md)
 
 This example needs Linux, Node, bubblewrap 0.8.0 or later at `/usr/bin/bwrap` and about
-2.5 GiB of available memory. It is the [Hono server](../hono-node/README.md) with one change:
-verbs run in [child processes inside a sandbox](../../docs/process-executor.md), so you can
-use it for code you don't trust, within [what the sandbox leaves open](../../docs/process-executor.md#what-an-escape-keeps-under-bubblewrap).
+2.5 GiB of available memory. Run it as a normal user, not as root.
+
+It is the [Hono server](../hono-node/README.md) with one change: verbs run in
+[child processes inside a sandbox](../../docs/process-executor.md), so you can
+use it for code you don’t trust, within [what the sandbox leaves open](../../docs/process-executor.md#what-an-escape-keeps-under-bubblewrap).
 
 ## Run
 
@@ -32,7 +34,7 @@ other examples.
 
 ## What `CONTAINMENT=` shows
 
-The line before the token is the pool's report of what it established at startup.
+The line before the token is the pool’s report of what it established at startup.
 
 - `preset` is the sandbox in use. It is `bubblewrap` here.
 - `reach` is `test` when the pool tested what an escaped verb can reach on this host.

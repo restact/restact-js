@@ -17,11 +17,10 @@ import { join } from "node:path";
 import { after, afterEach, before, beforeEach, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { coreCopies } from "./core-copies.mts";
-// A namespace too, so a judge that is not exported yet fails its own tests and not the load of the whole file.
-import * as smokePack from "./smoke-pack.mts";
 import {
   type App,
   cooldown,
+  judgeStart,
   packAll,
   SmokeError,
   type Stage,
@@ -589,15 +588,8 @@ test("a failing pnpm pack names the package, the exit code and pnpm's output", s
 
 // ---- the process pool example (ADR 0024 slice 9, task 7) -----------------------------------------------------------
 
-const POOL = "process-pool" as App;
+const POOL: App = "process-pool";
 const repo = join(import.meta.dirname, "..");
-
-// The judge of what a started server printed: it returns for a contained pool and throws a start-stage SmokeError.
-function judge(output: string): void {
-  const f = (smokePack as Record<string, unknown>).judgeStart;
-  assert.equal(typeof f, "function", "smoke-pack.mts exports no judgeStart");
-  (f as (output: string) => void)(output);
-}
 
 const CONTAINED = { preset: "bubblewrap", reach: "test", uncontained: false, notContained: [] };
 const printed = (report: object) =>
@@ -605,7 +597,7 @@ const printed = (report: object) =>
 
 function judged(output: string, message?: RegExp) {
   assert.throws(
-    () => judge(output),
+    () => judgeStart(output),
     (e) => {
       assert.ok(e instanceof SmokeError, `expected SmokeError, got ${String(e)}`);
       assert.equal(e.stage, "start", e.message);
@@ -617,11 +609,11 @@ function judged(output: string, message?: RegExp) {
 }
 
 test("9f.01 a report of a tested bubblewrap pool passes the judge", () => {
-  judge(printed(CONTAINED));
+  judgeStart(printed(CONTAINED));
 });
 
 test("9f.01 any other report, no report, a TypeError and a crash fail the judge", () => {
-  judge(printed(CONTAINED)); // the control: the judge does not fail everything
+  judgeStart(printed(CONTAINED)); // the control: the judge does not fail everything
   const { uncontained: _, ...unsaid } = CONTAINED;
   for (const report of [
     { ...CONTAINED, preset: "uid" },
@@ -636,6 +628,8 @@ test("9f.01 any other report, no report, a TypeError and a crash fail the judge"
     judged(printed(report));
   judged("listening on http://127.0.0.1:8789/restact\nTOKEN=t\n");
   judged("CONTAINMENT=not-json\nTOKEN=t\n");
+  judged(printed(CONTAINED) + printed({ ...CONTAINED, uncontained: true }));
+  judged(printed(CONTAINED) + printed(CONTAINED));
   judged("TypeError: createProcessPool is not a function\n    at file:///app/src/server.ts:9:1\n");
   judged("Segmentation fault (core dumped)\n");
   judged("");

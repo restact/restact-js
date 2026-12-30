@@ -326,9 +326,10 @@ async function start(server: Child, port: number, ms: number): Promise<string> {
 // A process pool that started is not enough: its report has to say that it is contained and that the reach was tested.
 export function judgeStart(output: string): void {
   let report: { preset?: unknown; reach?: unknown; uncontained?: unknown } | undefined;
+  const lines = [...output.matchAll(/^CONTAINMENT=(.*)$/gm)];
   try {
-    report = JSON.parse(/^CONTAINMENT=(.*)$/m.exec(output)?.[1] ?? "") ?? undefined;
-  } catch {} // no line, or not JSON
+    if (lines.length === 1) report = JSON.parse(lines[0]?.[1] ?? "") ?? undefined;
+  } catch {} // not JSON
   if (report?.preset !== "bubblewrap" || report.reach !== "test" || report.uncontained !== false)
     throw new SmokeError("start", `not a tested bubblewrap pool\n${output}`);
 }

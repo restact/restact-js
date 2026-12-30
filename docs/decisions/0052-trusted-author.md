@@ -17,7 +17,8 @@ person who calls somebody else's verb lends that code what they may read and wri
 - When it is set, a verb runs only if one of these holds:
   1. It is native, or it runs as its owner.
   2. The principal it would run as is anonymous.
-  3. It is granted neither `object` nor `compose`.
+  3. It is granted neither `object` nor `compose`. A capability added later counts as `object` and `compose` do, unless
+     its own record says why not.
   4. That principal owns it and saved its current code.
   5. Its owner saved its current code with full authority, and `trustedAuthor` answers `true` for the owner.
   6. It has no owner and no recorded writer, and `trustedAuthor` answers `true` for `null`.
@@ -26,6 +27,8 @@ person who calls somebody else's verb lends that code what they may read and wri
 - It is asked for every verb in a call, after the `execute` check and the checks on lent authority: root calls, composed
   calls, accessors, `/mcp` and `core.invoke`. An accessor that is refused does not fall back to the stored data.
 - Discovery, the MCP list and `shape` leave out a verb this rule refuses to the caller. Its owner still sees it.
+- A deploy whose stored verb would be refused to signed-in callers other than its owner says so in `warnings`, and so does
+  a write of a verb's code.
 - Only `true` trusts. Any other value, a promise included, or a throw does not.
 - The rule holds for the whole path tree. There is no feature token.
 

@@ -24,23 +24,27 @@
   "types": "./dist/index.d.ts",
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "typecheck": "node ../runner/scripts/ensure-gen.ts && tsc --noEmit",
-    "test": "node ../runner/scripts/ensure-gen.ts && node --test test/*.test.ts",
-    "test:coverage": "node ../runner/scripts/ensure-gen.ts && node --experimental-test-coverage --test-coverage-include=\"src/**\" --test test/*.test.ts",
+    "typecheck": "node ../runner/scripts/ensure-gen.ts && tsc --noEmit && tsc -p tsconfig.hono5.json",
+    "test": "node ../runner/scripts/ensure-gen.ts && node scripts/run-tests.ts",
+    "test:hono5": "node ../runner/scripts/ensure-gen.ts && RESTACT_TEST_HONO=hono-5 node scripts/run-tests.ts --import ./scripts/hono5.ts",
+    "test:coverage": "node ../runner/scripts/ensure-gen.ts && node scripts/run-tests.ts --experimental-test-coverage --test-coverage-include=\"src/**\"",
     "conformance": "node ../runner/scripts/ensure-gen.ts && node test/conformance/main.ts",
-    "conformance:deno": "node ../runner/scripts/ensure-gen.ts && deno run --no-prompt --allow-net=127.0.0.1 --allow-read=gen,src,test,../core/src,../runner/gen,../runner/src,../../node_modules,\"${RESTACT_CONFORMANCE_BIN:-${RESTACTD_DIR:-/nonexistent}/target/debug/restact-conformance}\",\"${RESTACT_CONFORMANCE_FIXTURES:-/nonexistent}\" --allow-env=PATH,NODE_V8_COVERAGE,RESTACTD_DIR,RESTACT_CONFORMANCE_BIN,RESTACT_CONFORMANCE_FIXTURES --allow-run=\"$(deno eval -A 'console.log(Deno.execPath())'),${RESTACT_CONFORMANCE_BIN:-${RESTACTD_DIR:-/nonexistent}/target/debug/restact-conformance}\" test/conformance/main.ts --composition --runtime deno",
+    "conformance:process": "node ../runner/scripts/ensure-gen.ts && node test/conformance/main.ts --driver process",
+    "conformance:deno": "node ../runner/scripts/ensure-gen.ts && deno run --no-prompt --allow-net=127.0.0.1 --allow-read=gen,src,test,../core/src,../runner/gen,../runner/src,../../node_modules,\"${RESTACT_CONFORMANCE_BIN:-${RESTACTD_DIR:-/nonexistent}/target/debug/restact-conformance}\",\"${RESTACT_CONFORMANCE_FIXTURES:-/nonexistent}\" --allow-env=PATH,NODE_V8_COVERAGE,RESTACTD_DIR,RESTACT_CONFORMANCE_BIN,RESTACT_CONFORMANCE_FIXTURES,RESTACT_TEST_HONO --allow-run=\"$(deno eval -A 'console.log(Deno.execPath())'),${RESTACT_CONFORMANCE_BIN:-${RESTACTD_DIR:-/nonexistent}/target/debug/restact-conformance}\" test/conformance/main.ts --composition --runtime deno",
     "conformance:bun": "node ../runner/scripts/ensure-gen.ts && bun test/conformance/main.ts --composition --runtime bun"
   },
   "peerDependencies": {
     "@restact/core": "workspace:^",
-    "hono": "^4.13.16"
+    "hono": "^4.13.28 || ^5.0.5"
   },
   "devDependencies": {
     "@restact/core": "workspace:*",
     "@restact/runner": "workspace:*",
     "@hono/node-server": "2.1.6",
     "esbuild": "0.28.2",
-    "hono": "4.13.26"
+    "hono": "4.13.28",
+    "hono-5": "npm:hono@5.0.6",
+    "hono-5-node-server": "npm:@hono/node-server@2.2.0"
   },
   "files": [
     "dist"

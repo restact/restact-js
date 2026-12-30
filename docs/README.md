@@ -40,6 +40,7 @@ to run other people’s code. For an existing Node app, start with
 | ---------------------- | --------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
 | Hono on Node           | [Hono server](../examples/hono-node/README.md)                  | [Routing and response headers](../packages/hono/README.md#mount-rule)                  |
 | Express on Node        | [Express server](../examples/express-node/README.md)            | [Router paths and body parsers](../packages/express/README.md#mount-rule)              |
+| Hono on Linux, sandbox | [Process pool server](../examples/process-pool-node/README.md)  | [The process executor](process-executor.md)                                            |
 | Deno, Bun or Node HTTP | [Set up the shared module](mounting.md#serve-the-core-directly) | [Deno](mounting.md#deno) · [Bun](mounting.md#bun) · [Node HTTP](mounting.md#node-http) |
 | Cloudflare Workers     | [Hono with D1](../packages/hono/README.md#cloudflare-workers)   | [Dynamic Workers and current limits](../packages/runner/README.md#hosted-cloudflare)   |
 
@@ -53,6 +54,7 @@ see how to [use your existing data](existing-data.md).
 - [Core](../packages/core/README.md) covers HTTP requests, discovery, policies and invocation.
 - [Runner](../packages/runner/README.md) covers execution, resource limits and isolation.
 - [Process executor](process-executor.md) explains which hosts can run the Linux process pool and why it might refuse to start.
+- [When a verb runs out of time](when-time-runs-out.md) says what is stopped, what is saved and what the caller gets.
 - [External executor](external-executor.md) explains how to connect the front end to the execution server and diagnose startup failures.
 - [Hono](../packages/hono/README.md) and [Express](../packages/express/README.md) cover the adapters.
 - [SQL storage](../packages/store-sql/README.md) covers schemas, migrations and storage guarantees.

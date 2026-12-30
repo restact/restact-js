@@ -14,6 +14,7 @@ export type PoolEventKind =
   | "helper-restarted"
   | "end-rerun"
   | "reach-failed"
+  | "answer-too-large"
   | "host-setting";
 
 export type ExecutorEvent = {
@@ -51,6 +52,7 @@ const PER_CALL: ReadonlySet<string> = new Set([
   "compose-stalled",
   "end-rerun",
   "reach-failed",
+  "answer-too-large",
 ]);
 
 // The default sink's one line (ruling 20).

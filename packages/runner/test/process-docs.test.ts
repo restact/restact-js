@@ -1,8 +1,10 @@
-// The operator's guide against the texts and jobs it repeats (ADR 0024 slice 8, task 7). Pure: it needs no build.
+// The operator's guides against the texts and jobs they repeat (ADR 0024 slice 8, task 7; ADR 0042 X7, whose rows are in
+// external-guide-checks.ts). Pure: it needs no build. lint runs this file on a docs-only change.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import { runInNewContext } from "node:vm";
+import "./external-guide-checks.ts";
 import {
   REFUSAL_CODES,
   type Refusal,
@@ -93,7 +95,7 @@ const PHRASES: Partial<Record<RefusalCode, [object, string][]>> = {
 };
 
 // Any value a text reads is present; the optional keys are present only when a variant names them.
-function lineOf(code: RefusalCode, label: "Fix" | "Opt-out", over: object = {}): string {
+function textFor(code: RefusalCode, over: object = {}): string {
   const given: Record<string, unknown> = {
     reason: "absent",
     helper: "no",
@@ -111,7 +113,11 @@ function lineOf(code: RefusalCode, label: "Fix" | "Opt-out", over: object = {}):
         has(String(k)) ? { configurable: true, value: value(String(k)) } : undefined,
     },
   );
-  const line = refusalText({ code, values } as unknown as Refusal)
+  return refusalText({ code, values } as unknown as Refusal);
+}
+
+function lineOf(code: RefusalCode, label: "Fix" | "Opt-out", over: object = {}): string {
+  const line = textFor(code, over)
     .split("\n")
     .find((l) => l.startsWith(label + ": "));
   assert.ok(line !== undefined, code + " prints no " + label + " line");
@@ -136,6 +142,42 @@ describe("the process executor's guide", () => {
       .filter((l) => l.startsWith("### "))
       .map((l) => l.slice(4));
     assert.deepEqual(headings, [...REFUSAL_CODES]);
+  });
+
+  // A host that installed the package has no docs directory, so only a full URL opens.
+  test("9a.09 every refusal's last Docs line is an https URL to a heading of the guide", () => {
+    const url = "https://github.com/restact/restact-js/blob/main/docs/process-executor.md";
+    const anchors = new Set(
+      page()
+        .split("\n")
+        .filter((l) => /^#{1,6} /.test(l))
+        .map((l) =>
+          l
+            .replace(/^#+ /, "")
+            .toLowerCase()
+            .replace(/[^a-z0-9 _-]/g, "")
+            .replaceAll(" ", "-"),
+        ),
+    );
+    assert.ok(anchors.has("choose-by-host"), "the control: the headings were read");
+    const bad: string[] = [];
+    for (const code of REFUSAL_CODES) {
+      const text = textFor(code);
+      const last = text
+        .split("\n")
+        .filter((l) => l.startsWith("Docs: "))
+        .at(-1);
+      if (last !== "Docs: " + url + "#" + code || !anchors.has(code)) {
+        bad.push(code + ": " + String(last));
+      }
+      // The Fix lines that send a reader to the table of hosts name the guide too.
+      for (const m of text.matchAll(/[^\s`]*process-executor\.md#([a-z0-9_-]+)/g)) {
+        if (m[0] !== url + "#" + m[1] || !anchors.has(m[1] as string)) {
+          bad.push(code + ": " + m[0]);
+        }
+      }
+    }
+    assert.deepEqual(bad, []);
   });
 
   test("8.D02 each static Fix sentence is under its code's heading", () => {

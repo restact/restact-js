@@ -423,6 +423,90 @@ describe("a replacement that keeps verify re-checks the reference", () => {
     });
   }
 
+  // A policy write checks the same invariants (H§http-webhooks), so the owner redeploys such a record first.
+  for (const [name, change, over, param] of [
+    ["a kind that is not action", { kind: "function" }, {}, "kind"],
+    ["a redirect grant", { httpVerb: { redirects: "same-origin" } }, {}, "redirects"],
+    ["a declared query parameter", { httpVerb: { requestQuery: ["tag"] } }, {}, "request_query"],
+    ["a pattern route", {}, { pattern: "a/{id}" }, "verb"],
+    ["an accessor name", {}, { name: "get" }, "verb"],
+    ["a lifecycle hook name", {}, { name: "onChange" }, "verb"],
+  ] as [string, Record<string, unknown>, object, string][]) {
+    it("PUT policy over a gated record with " + name + " is 400 and keeps the record", async () => {
+      const r = await ready();
+      assert.equal((await dep(r)).status, 201);
+      const rec = (await verbRecord(r)) as NonNullable<Awaited<ReturnType<typeof verbRecord>>>;
+      const decl = rec.declarations as Record<string, unknown>;
+      const hv = { ...(decl.httpVerb as object), ...((change.httpVerb as object) ?? {}) };
+      const { version: v, ...bare } = rec;
+      const seeded = { ...bare, ...over, declarations: { ...decl, ...change, httpVerb: hv } };
+      if ("pattern" in over) {
+        // The object the pattern is anchored at, so the binding decision admits the owner.
+        assert.equal((await r.call("PUT", "/a", { as: "alice", body: {} })).status, 201);
+      }
+      await r.innerVerbs.put?.(seeded, Object.keys(over).length ? null : v);
+      const read = async () => r.innerVerbs.get?.(seeded.pattern, seeded.name);
+      const before = await read();
+      assert.ok(before, "seeded");
+      const path = "/" + encodeURI(seeded.pattern) + ":" + seeded.name;
+      const res = await putPolicy(r, path, { read: "public" });
+      const problem = await assertProblem(res, 400, "invalid-input");
+      assert.deepEqual(errParam(problem), [param]);
+      assert.deepEqual(await read(), before);
+    });
+  }
+
+  for (const member of ["kind", "redirects", "requestQuery"]) {
+    it("a stored " + member + " that throws on read is 503 and keeps the record", async () => {
+      const r = await ready();
+      assert.equal((await dep(r)).status, 201);
+      const before = await verbRecord(r);
+      const trap = (o: object) =>
+        Object.defineProperty({ ...o }, member, {
+          enumerable: true,
+          get: () => {
+            throw new Error("trap " + member);
+          },
+        });
+      const get = r.innerVerbs.get.bind(r.innerVerbs);
+      r.innerVerbs.get = async (...a: Parameters<typeof get>) => {
+        const rec = await get(...a);
+        if (!rec) return rec;
+        const d = rec.declarations as Record<string, unknown>;
+        const declarations =
+          member === "kind" ? trap(d) : { ...d, httpVerb: trap(d.httpVerb as object) };
+        return { ...rec, declarations } as typeof rec;
+      };
+      for (const res of [
+        await putPolicy(r, PATH, { read: "public" }),
+        await putCode(r, PATH, { as: "alice", src: NEW }),
+      ]) {
+        await assertProblem(res, 503, "unavailable");
+      }
+      r.innerVerbs.get = get;
+      assert.deepEqual(await verbRecord(r), before);
+    });
+  }
+
+  it("PUT policy over a gated record that keeps every invariant is 200", async () => {
+    const r = await ready();
+    assert.equal((await dep(r)).status, 201);
+    assert.equal((await putPolicy(r, PATH, { read: "public" })).status, 200);
+  });
+
+  it("PUT policy by a caller who is not the owner is 403 before the record's invariants", async () => {
+    const r = await ready();
+    assert.equal((await dep(r)).status, 201);
+    const rec = (await verbRecord(r)) as NonNullable<Awaited<ReturnType<typeof verbRecord>>>;
+    const { version: v, ...bare } = rec;
+    const decl = { ...(rec.declarations as Record<string, unknown>), kind: "function" };
+    await r.innerVerbs.put?.({ ...bare, declarations: decl } as typeof bare, v);
+    const before = await verbRecord(r);
+    const res = await putPolicy(r, PATH, { read: "public" }, "bob");
+    await assertProblem(res, 403, "forbidden");
+    assert.deepEqual(await verbRecord(r), before);
+  });
+
   it("PUT code over a gated record at a pattern route is 400 and keeps the record", async () => {
     const r = await ready();
     assert.equal((await dep(r)).status, 201);
@@ -837,7 +921,7 @@ describe("a replacement that keeps the gate rebuilds the produces list", () => {
       for (const [i, [produces, want]] of steps.entries()) {
         const res = await redeploy(r, produces === null ? {} : { produces });
         assert.equal(res.status, 200, await res.clone().text());
-        const hv = await storedHttp(r);
+        const hv = (await metaOf(r)).httpVerb as Record<string, unknown>;
         assert.deepEqual(hv.produces, want, `redeploy ${i + 1}`);
       }
       // After the lists, so a lost type is what a failure reports.
@@ -976,7 +1060,7 @@ describe("a replacement that keeps the gate rebuilds the produces list", () => {
     assert.equal(made.status, 201, await made.clone().text());
     const res = await deployWasm(r, ROUTE, { query: "exec=public" });
     assert.equal(res.status, 200, await res.clone().text());
-    const hv = (await verbRecord(r))?.declarations.httpVerb as { produces?: unknown } | undefined;
+    const hv = (await metaOf(r)).httpVerb as { produces?: unknown } | undefined;
     assert.deepEqual(hv?.produces, ["application/octet-stream"]);
   });
 

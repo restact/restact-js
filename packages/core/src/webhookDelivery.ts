@@ -5,12 +5,11 @@
 
 import type { Deadline } from "./deadline.ts";
 import { requestTimeout } from "./deadline.ts";
-import { FAIL, guard, readBytes } from "./objects.ts";
+import { readBytes } from "./objects.ts";
 import { logSafe } from "./path.ts";
-import { admitsSubjectOnly, parseStored } from "./policy.ts";
+import { subjectOnly } from "./policy.ts";
 import { problem } from "./problem.ts";
-import type { Secrets } from "./secrets.ts";
-import type { ObjectStore } from "./types.ts";
+import { type Found, type Lookup, nameOf } from "./secretLookup.ts";
 import {
   type AuditReason,
   GITHUB_RETAIN_MS,
@@ -25,7 +24,7 @@ import {
   type Scheme,
   signedContent,
 } from "./webhook.ts";
-import { storedVerify, verifiersOf, type WebhooksConfig } from "./webhookDeploy.ts";
+import { storedVerify, type WebhooksConfig } from "./webhookDeploy.ts";
 
 export type DeliveryRecord = {
   owner: string | null;
@@ -95,14 +94,13 @@ type Loaded = CryptoKey | Failure | "timeout";
 type Shared = CryptoKey | Failure | "timeout" | "leader-timeout";
 
 export function createDeliveryVerifier(o: {
-  store: ObjectStore;
-  secrets: Secrets;
+  lookup: Lookup;
   webhooks: WebhooksConfig;
   now: () => number;
   setTimeout?: (fn: () => void, ms: number) => unknown;
   clearTimeout?: (t: unknown) => void;
 }): DeliveryVerifier {
-  const { store, secrets, webhooks, now } = o;
+  const { lookup, webhooks, now } = o;
   const setTimer =
     o.setTimeout ??
     ((fn: () => void, ms: number) => {
@@ -191,15 +189,10 @@ export function createDeliveryVerifier(o: {
     }
   }
 
-  async function load(
-    path: string,
-    version: string,
-    scheme: Scheme,
-    dl: Deadline,
-  ): Promise<Loaded> {
+  async function load(found: Found, scheme: Scheme, dl: Deadline): Promise<Loaded> {
     let value: unknown;
     try {
-      value = await dl.gate((g) => secrets.backend.resolve({ path, version }, g));
+      value = await found.value(dl);
     } catch {
       // The backend's text is dropped: it may quote the key.
       return dl.expired() ? "timeout" : "secret-unavailable";
@@ -219,16 +212,10 @@ export function createDeliveryVerifier(o: {
 
   // One load per cache id at a time: a delivery that finds one pending waits on it under its own deadline. The
   // leader's deadline is not a waiter's, so its timeout reads as an unavailable secret to the others.
-  async function shared(
-    id: string,
-    path: string,
-    version: string,
-    scheme: Scheme,
-    dl: Deadline,
-  ): Promise<Shared> {
+  async function shared(id: string, found: Found, scheme: Scheme, dl: Deadline): Promise<Shared> {
     let p = pending.get(id);
     if (!p) {
-      p = load(path, version, scheme, dl).finally(() => pending.delete(id));
+      p = load(found, scheme, dl).finally(() => pending.delete(id));
       pending.set(id, p);
     }
     try {
@@ -324,29 +311,47 @@ export function createDeliveryVerifier(o: {
     if (!fields.ok) return refuse(fields.reason, invalid(fields.reason));
     const { parsed } = fields;
 
-    // Step 5: every delivery re-reads the reference, so a revoked listing or a narrowed read stops it at once.
-    if (record.owner === null || record.owner !== v.acceptedBy)
-      return refuse("owner-changed", cannotVerify());
-    if (!v.secret.startsWith("/") || !secrets.isMount(v.secret))
-      return refuse("not-bound", cannotVerify());
-    const got = await guard(() => dl.gate((g) => store.getObject(v.secret, g)));
-    if (got === FAIL)
-      return dl.expired() ? requestTimeout() : refuse("secret-unavailable", cannotVerify());
-    // An absent reference answers as a read that is denied; a policy that does not parse leaves the key unresolved.
-    if (!got) return refuse("secret-denied", cannotVerify());
-    const rules = parseStored(got.policy);
-    if (!rules) return refuse("secret-unavailable", cannotVerify());
-    if (!admitsSubjectOnly(rules.read, record.owner, got.owner)) {
-      return refuse("secret-denied", cannotVerify());
+    // Step 5: every delivery asks again, so a revoked listing, a narrowed read or a host's refusal stops it at once.
+    const { owner } = record;
+    if (owner === null || owner !== v.acceptedBy) return refuse("owner-changed", cannotVerify());
+    const use = { kind: "webhook", route, owner } as const;
+    const found = await lookup.find(
+      { name: nameOf(v.secret), principal: subjectOnly(owner), use },
+      dl,
+    );
+    if ("refused" in found) {
+      switch (found.refused) {
+        case "denied":
+          return refuse("secret-denied", cannotVerify());
+        case "not-mount":
+        case "not-bound":
+          return refuse("not-bound", cannotVerify());
+        case "no-version":
+        case "failed":
+          return dl.expired() ? requestTimeout() : refuse("secret-unavailable", cannotVerify());
+      }
     }
-    if (verifiersOf(got.members.verifiers, route, record.owner) === undefined) {
-      return refuse("not-bound", cannotVerify());
+
+    // The scope is a digest of the MAC the delivery matched, so a replay of any candidate it carried is one delivery.
+    const accepted = async (computed: Uint8Array): Promise<Verified> => ({
+      body,
+      scope: await replayScope(route, v.secret, computed),
+      retainUntil: retainUntilMs(parsed, t),
+      ...(parsed.timestamp === undefined ? { retainFloorMs: GITHUB_RETAIN_MS } : {}),
+    });
+
+    // A host's value has no version: it serves this delivery alone, with no cache, no shared load and no refresh.
+    if (found.version === undefined) {
+      const k = await load(found, scheme, dl);
+      if (k === "timeout") return requestTimeout();
+      if (typeof k === "string") return refuse(k, cannotVerify());
+      const computed = await mac(k, signedContent(parsed, body));
+      if (matches(parsed.candidates, computed)) return await accepted(computed);
+      return refuse("mismatch", mismatch());
     }
-    const version = got.members.version;
-    if (typeof version !== "string") return refuse("secret-unavailable", cannotVerify());
 
     // The scheme is part of the id: one reference can serve routes of two schemes, which decode the key differently.
-    const id = JSON.stringify([scheme, v.secret, version]);
+    const id = JSON.stringify([scheme, v.secret, found.version]);
     let entry = keys.get(id);
     if (entry && t - entry.at >= KEY_TTL_MS) {
       keys.delete(id);
@@ -356,7 +361,7 @@ export function createDeliveryVerifier(o: {
     if (!entry) {
       const f = failed.get(id);
       if (f && t - f.at < REFRESH_MS) return refuse(f.reason, cannotVerify());
-      const k = await shared(id, v.secret, version, scheme, dl);
+      const k = await shared(id, found, scheme, dl);
       if (typeof k === "string") {
         if (k === "timeout") return requestTimeout();
         if (k === "leader-timeout") return refuse("secret-unavailable", cannotVerify());
@@ -367,14 +372,6 @@ export function createDeliveryVerifier(o: {
       entry = keys.get(id) ?? keep(id, k, t);
       fresh = true;
     }
-
-    // The scope is a digest of the MAC the delivery matched, so a replay of any candidate it carried is one delivery.
-    const accepted = async (computed: Uint8Array): Promise<Verified> => ({
-      body,
-      scope: await replayScope(route, v.secret, computed),
-      retainUntil: retainUntilMs(parsed, t),
-      ...(parsed.timestamp === undefined ? { retainFloorMs: GITHUB_RETAIN_MS } : {}),
-    });
 
     // Step 6.
     const content = signedContent(parsed, body);
@@ -391,7 +388,7 @@ export function createDeliveryVerifier(o: {
       return refuse("rate-limited", mismatch());
     }
     entry.refreshedAt = t;
-    const k = await shared(id, v.secret, version, scheme, dl);
+    const k = await shared(id, found, scheme, dl);
     if (typeof k === "string") {
       if (k === "timeout") return requestTimeout();
       // The sender was wrong against the key the server holds; an outage of the backend is not told apart from that.

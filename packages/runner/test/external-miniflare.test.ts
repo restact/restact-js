@@ -27,6 +27,7 @@ const SKIP = "skip" in PARENT ? PARENT.skip : false;
 // /tree composes to depth 8 through the driver's own compose import. /call?form=... builds a driver of one form and
 // runs one pass-through verb; /kept does the same with one driver that outlives the request.
 const WORKER = `
+import { waitUntil } from "cloudflare:workers";
 import * as ext from "./src/workerd/external.ts";
 
 const KEY = "k".repeat(32);
@@ -52,7 +53,7 @@ const forms = (env) => ({
     uncontained: true,
   },
 });
-const make = (env, form) => ext.createExternalDriver({ ...forms(env)[form], tenantKey: KEY, onEvent });
+const make = (env, form) => ext.createExternalDriver({ ...forms(env)[form], waitUntil, tenantKey: KEY, onEvent });
 let kept;
 
 export default {

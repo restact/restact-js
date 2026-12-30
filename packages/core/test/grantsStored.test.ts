@@ -232,7 +232,7 @@ describe("an ORM-shaped httpVerb is read: produces and header names come through
         httpVerbs: {},
         verbs: through(["g"], (d) => ({ ...d, httpVerb: build(STORED) }), hits),
       });
-      await putRaw(r, "a/b:g", { declarations: { kind: "action" } });
+      await putRaw(r, "a/b:g", { declarations: { kind: "action", produces: "text/plain" } });
       r.runner.use(async (c) => {
         const im = c.opts.imports as { request?: { header(n: string): unknown } };
         return outOk(JSON.stringify({ accept: (await im.request?.header("accept")) ?? null }));

@@ -4,6 +4,7 @@
 import { GRANTS, type Grant } from "./http.ts";
 import { storedQuery } from "./queryParams.ts";
 import type { VerbHeader, VerbRunner } from "./types.ts";
+import { servedType, typeList } from "./verbRecord.ts";
 
 export type Ceiling = Readonly<{ compose: "allow" | "deny"; object: "allow" | "deny" }>;
 
@@ -125,7 +126,8 @@ const nothing = (): Declared => ({
 
 // The stored `httpVerb`, read defensively: a record from another host may hold anything. Any non-null value marks an
 // HTTP verb, so a core without the token holds it; a malformed one, or one whose members throw on read, declares nothing.
-function httpDecl(rec: Pick<VerbHeader, "declarations">): Declared | undefined {
+// `component` picks the default type; the caller reads `imports`, so one read decides the type and the grants.
+function httpDecl(rec: Pick<VerbHeader, "declarations">, component: boolean): Declared | undefined {
   let decls: unknown;
   try {
     decls = rec.declarations;
@@ -156,7 +158,10 @@ function httpDecl(rec: Pick<VerbHeader, "declarations">): Declared | undefined {
       const rh = strs(s.requestHeaders).map((n) => n.toLowerCase());
       // No scheme signs the query, so a verify-gated record declares none.
       const rq = "verify" in s ? [] : storedQuery(s.requestQuery);
-      const pr = strs(s.produces);
+      // The declared type leads the stored list; a default is never stored, so it is put first here (ADR 0046).
+      const d = decls as Record<string, unknown>;
+      const own = strs(s.produces);
+      const pr = typeof d.produces === "string" ? own : typeList([servedType(d, component)], own);
       const rd = s.redirects;
       requestHeaders = rh;
       requestQuery = rq;
@@ -176,7 +181,8 @@ function httpDecl(rec: Pick<VerbHeader, "declarations">): Declared | undefined {
 }
 
 // Whether a stored record is an HTTP verb: the one test every path shares.
-export const isHttpVerb = (rec: Pick<VerbHeader, "declarations">) => httpDecl(rec) !== undefined;
+export const isHttpVerb = (rec: Pick<VerbHeader, "declarations">) =>
+  httpDecl(rec, true) !== undefined;
 
 // A stored `httpVerb` with a `verify` member, own or inherited, is held where webhook-verification is not advertised
 // (ADR 0025 section 7). A read that throws counts as gated, so a trap cannot hide it.
@@ -204,7 +210,6 @@ export function effectiveGrants(
   host: HostGrants,
 ): EffectiveGrants {
   const w = { compose: withheld(rec, "compose"), object: withheld(rec, "object") };
-  const decl = httpDecl(rec);
   let stored: unknown;
   try {
     stored = rec.declarations.imports;
@@ -212,6 +217,7 @@ export function effectiveGrants(
     // Unreadable, so it is judged as a component that imports nothing, which is granted nothing.
     stored = [];
   }
+  const decl = httpDecl(rec, Array.isArray(stored));
   let compose: EffectiveGrants["compose"];
   let object: EffectiveGrants["object"];
   let identity: EffectiveGrants["identity"];

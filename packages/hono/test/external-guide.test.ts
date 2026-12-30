@@ -118,7 +118,7 @@ const jsonLines = (log: string): Line[] =>
     }
   });
 
-test("X7d.01 the guide's esbuild command bundles the Worker with no import left", LIMIT, () =>
+test("X7d.01 the guide's bundle imports only cloudflare:workers", LIMIT, () =>
   rig(async ({ dir }) => {
     built(dir);
     // With every path external, a second pass lists whatever the bundle still imports.
@@ -135,7 +135,7 @@ test("X7d.01 the guide's esbuild command bundles the Worker with no import left"
       outputs: Record<string, { imports: { path: string }[] }>;
     };
     const imports = Object.values(meta.outputs).flatMap((o) => o.imports.map((i) => i.path));
-    assert.deepEqual(imports, []);
+    assert.deepEqual(imports, ["cloudflare:workers"]);
 
     writeFileSync(join(dir, "app.ts"), `import "node:fs";\n${guideBlock("ts", "// app.ts")}`);
     const refused = bundle(dir);

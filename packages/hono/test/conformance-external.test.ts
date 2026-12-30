@@ -1,9 +1,13 @@
 // The conformance leg on the external executor (ADR 0042, slice X6b). No gate: none of these starts a proof.
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import {
   chmodSync,
+  closeSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   readlinkSync,
@@ -31,6 +35,7 @@ import {
   type Server,
   startServer,
 } from "./conformance/harness.ts";
+import { jsonLines, PINNED, type Run, SWAPPED, standIn } from "./conformance-standin.ts";
 import { CONTAINED, canned } from "./fixtures/conformance/canned-executor.ts";
 import "./fixtures/conformance/use-canned-external.ts";
 
@@ -505,6 +510,399 @@ describe("the conformance app in workerd on an executor server", () => {
     } finally {
       useBin();
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+// --- The leg: main.ts --driver external (X6b.09 to X6b.15, X6b.18, X6b.19) ---
+
+// Each run is main.ts as a process of its own, with the canned server preloaded. The second preload ends the process
+// before main.ts when the swap did not take, so no run here can start a real proof.
+const HOOKS = ["use-canned-external.ts", "check-canned.ts"].map(
+  (f) => `${here}fixtures/conformance/${f}`,
+);
+const EXTERNAL = ["--driver", "external"];
+const RUN_MS = 120_000;
+const PASS_NAMES = ["core", "http-verbs", "accessors"] as const;
+
+type Note = {
+  event: string;
+  pass: number;
+  kind?: string;
+  socketPath?: string;
+  dir?: { path: string; mode: number };
+  children?: number[];
+};
+type FrontStart = { pid: number; cwd: string; token: string; tenant: string };
+type LegRun = {
+  status: number | null;
+  out: string; // stdout and stderr in the order written
+  runs: Run[];
+  notes: Note[];
+  fronts: FrontStart[]; // one for each workerd
+  secrets: string[]; // the token keys, the tenant keys and every bearer token the binary was given
+  left: string[]; // what the run did not end or remove
+};
+
+type LegSpec = {
+  args?: string[];
+  passes?: (root: string) => Record<string, unknown>[];
+  tables?: Partial<typeof PINNED>;
+  during?: (root: string) => string;
+  // The preload and the program; the process leg's comparison run has other ones.
+  preload?: string[];
+  env?: (root: string) => Record<string, string>;
+};
+
+const quote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
+
+const runLeg = async (spec: LegSpec = {}): Promise<LegRun> => {
+  const root = mkdtempSync(join(tmpdir(), "restact-x6b-leg-"));
+  const watch = watchProcesses();
+  let notes: Note[] = [];
+  try {
+    ensureGen();
+    mkdirSync(join(root, "tmp"));
+    const tokens = join(root, "tokens.jsonl");
+    const stand = standIn(root, {
+      ...(spec.tables ? { tables: spec.tables } : {}),
+      during: `fs.appendFileSync(${JSON.stringify(tokens)}, JSON.stringify(Object.entries(env).filter(([k]) => k.includes("TOKEN")).map(([, v]) => v)) + "\\n");
+${spec.during?.(root) ?? ""}`,
+    });
+    const log = join(root, "canned.jsonl");
+    writeFileSync(
+      join(root, "scenario.json"),
+      JSON.stringify({ log, passes: spec.passes?.(root) ?? [] }),
+    );
+    // workerd behind a script that notes what it was started with. It keeps the pid, and its marker is in workerd's log.
+    const fronts = join(root, "fronts.jsonl");
+    const workerd = join(root, "workerd");
+    writeFileSync(
+      workerd,
+      `#!/bin/sh
+printf '{"pid":%s,"cwd":"%s","token":"%s","tenant":"%s"}\\n' "$$" "$PWD" "$RESTACT_TOKEN_KEY" "$RESTACT_TENANT_KEY" >>${quote(fronts)}
+echo "restact-x6b-marker-$$" >&2
+exec ${quote(WORKERD)} "$@"
+`,
+    );
+    chmodSync(workerd, 0o700);
+    const preload = spec.preload ?? HOOKS;
+    for (const hook of preload) assert.ok(existsSync(hook), `no preload ${hook}: nothing is run`);
+    const env = {
+      PATH: process.env.PATH ?? "",
+      TMPDIR: join(root, "tmp"),
+      ...(process.env.XDG_RUNTIME_DIR ? { XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR } : {}),
+      ...stand.env,
+      ...(spec.env?.(root) ?? {
+        CANNED_SCENARIO: join(root, "scenario.json"),
+        CANNED_WORKERD: workerd,
+      }),
+    };
+    const out = join(root, "out.log");
+    const fd = openSync(out, "w");
+    const child = spawn(
+      process.execPath,
+      [
+        ...preload.flatMap((hook) => ["--import", hook]),
+        `${here}conformance/main.ts`,
+        ...(spec.args ?? EXTERNAL),
+      ],
+      // A group of its own, so that the bound ends the binary and workerd too.
+      { env, stdio: ["ignore", fd, fd], detached: true },
+    );
+    closeSync(fd);
+    const status = await new Promise<number | null>((resolve, reject) => {
+      const timer = setTimeout(() => process.kill(-(child.pid as number), "SIGKILL"), RUN_MS);
+      child.on("error", reject);
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        resolve(code);
+      });
+    });
+    notes = jsonLines<Note>(log);
+    const starts = notes.filter((n) => n.event === "start");
+    const started = jsonLines<FrontStart>(fronts);
+    const left = await watch.left();
+    for (const s of starts) {
+      for (const pid of s.children ?? []) if (statOf(pid)) left.push(`child ${pid}`);
+      if (s.socketPath && listening(s.socketPath)) left.push(`listener ${s.socketPath}`);
+      if (s.dir && existsSync(s.dir.path)) left.push(s.dir.path);
+    }
+    for (const f of started) {
+      if (statOf(f.pid)) left.push(`workerd ${f.pid}`);
+      if (existsSync(f.cwd)) left.push(f.cwd);
+    }
+    left.push(...readdirSync(join(root, "tmp")).filter((f) => f.startsWith("restact-x6b")));
+    return {
+      status,
+      out: readFileSync(out, "utf8"),
+      runs: stand.runs(),
+      notes,
+      fronts: started,
+      secrets: [
+        ...started.flatMap((f) => [f.token, f.tenant]),
+        ...jsonLines<string[]>(tokens).flat(),
+      ],
+      left,
+    };
+  } finally {
+    watch.stop();
+    for (const n of notes) if (n.dir) rmSync(n.dir.path, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
+  }
+};
+
+// One run for all the rows that only read its output.
+const once = <T>(run: () => Promise<T>) => {
+  let result: Promise<T> | undefined;
+  return () => {
+    result ??= run();
+    return result;
+  };
+};
+
+const said = (r: LegRun) => `status ${r.status}\n${r.out.slice(-3000)}`;
+// The part of the output that belongs to one pass.
+const section = (r: LegRun, pass: (typeof PASS_NAMES)[number]) => {
+  const part = r.out.split(/^conformance: pass /m).find((p) => p.startsWith(`${pass}\n`));
+  assert.ok(part, `no pass ${pass}: ${said(r)}`);
+  return part;
+};
+const asExpected = (r: LegRun, pass: string) => r.out.includes(`conformance: ${pass}: as expected`);
+const passesOf = (r: LegRun, event: string) =>
+  r.notes.filter((n) => n.event === event).map((n) => n.pass);
+
+const green = once(() =>
+  runLeg({
+    tables: {
+      core: PINNED.core
+        .replace(/(PASS OPT\/COMP-05 .*)\[\d+ ms\]/, "$1[4321 ms]")
+        .replace(/(PASS OPT\/COMP-06 .*)\[\d+ ms\]/, "$1[8765 ms]"),
+    },
+  }),
+);
+
+// The pool's passes go wrong in three ways that each give 1: a changed table, the server's breach and the front's event.
+const red = once(() =>
+  runLeg({
+    tables: { core: SWAPPED },
+    passes: (root) => [{}, { breach: join(root, "arm") }, { frontSecurity: true }],
+    // The stand-in arms the breach and then calls a verb whose child talks to the host.
+    during: (root) => `if (name === "http") {
+  fs.writeFileSync(${JSON.stringify(join(root, "arm"))}, "");
+  await fetch(env.RESTACT_BASE_URL + "/act/conf:run", {
+    method: "POST",
+    headers: { authorization: "Bearer " + env.RESTACT_CONFORMANCE_TOKEN, "content-type": "text/plain" },
+    body: "call conf:other echo x",
+    signal: AbortSignal.timeout(20000),
+  }).then((r) => r.text()).catch(() => {});
+}`,
+  }),
+);
+
+// workerd is killed during the first pass; the second's front cannot be read a second time; the third is left alone.
+const lost = once(() =>
+  runLeg({
+    passes: () => [{}, { frontUnreadable: true }],
+    during: (root) => `if (name === "core") {
+  const last = fs.readFileSync(${JSON.stringify(join(root, "fronts.jsonl"))}, "utf8").trim().split("\\n").pop();
+  process.kill(JSON.parse(last).pid, "SIGKILL");
+  await new Promise((r) => setTimeout(r, 300));
+}`,
+  }),
+);
+
+const assertNoSecret = (r: LegRun) => {
+  // Three of each key and each pass's tokens, so that a run that recorded none cannot pass.
+  assert.ok(r.fronts.length === 3 && r.secrets.length > 9, `secrets not seen: ${said(r)}`);
+  const out = r.out.toLowerCase();
+  for (const [i, secret] of r.secrets.entries()) {
+    assert.ok(secret.length >= 32, `secret ${i} is only ${secret.length} long`);
+    // Also a token's signature alone. The message names no secret.
+    const parts = [secret, secret.split(".").at(-1) as string];
+    for (const p of parts)
+      assert.ok(!out.includes(p.toLowerCase()), `secret ${i} is in the leg's output`);
+  }
+};
+
+describe("main.ts --driver external", () => {
+  test("X6b.09: --driver external is taken; with --composition, or any other name, it exits 2 and starts nothing", {
+    timeout: 300_000,
+  }, async () => {
+    const taken = await green();
+    assert.equal(passesOf(taken, "start").length, 3, `not taken: ${said(taken)}`);
+    for (const args of [
+      [...EXTERNAL, "--composition", "--runtime", "node"],
+      ["--driver", "externa"],
+      ["--driver", "External"],
+      ["--driver=external"],
+      [...EXTERNAL, "--verbose"],
+    ]) {
+      const r = await runLeg({ args });
+      const what = args.join(" ");
+      assert.equal(r.status, 2, `${what}: ${said(r)}`);
+      assert.deepEqual(
+        [r.notes.length, r.fronts.length, r.runs.length],
+        [0, 0, 0],
+        `${what}: something started: ${said(r)}`,
+      );
+      assert.deepEqual(r.left, [], what);
+    }
+  });
+
+  test("X6b.10: the process leg's three passes, each with a workerd, a socket and a token key of its own", {
+    timeout: 300_000,
+  }, async () => {
+    const r = await green();
+    assert.equal(r.status, 0, said(r));
+    for (const pass of PASS_NAMES) assert.ok(asExpected(r, pass), `${pass}: ${said(r)}`);
+    assert.equal(r.runs.length, 3);
+
+    // What the process leg asks of the binary, from that leg itself.
+    const pool = await runLeg({
+      args: ["--driver", "process"],
+      preload: [`${here}fixtures/conformance/use-fake-process.ts`],
+      env: (root) => {
+        const s = join(root, "pool-scenario.json");
+        writeFileSync(s, JSON.stringify({ log: join(root, "pool.jsonl") }));
+        return { FAKE_PROCESS_SCENARIO: s };
+      },
+    });
+    assert.equal(pool.status, 0, said(pool));
+    const asked = (runs: Run[]) => runs.map(({ args, only, require }) => ({ args, only, require }));
+    assert.deepEqual(asked(r.runs), asked(pool.runs));
+
+    const starts = r.notes.filter((n) => n.event === "start");
+    assert.equal(starts.length, 3);
+    assert.equal(r.fronts.length, 3);
+    const distinct = (values: unknown[]) => new Set(values).size;
+    assert.equal(distinct(r.fronts.map((f) => f.pid)), 3, "a workerd served two passes");
+    assert.equal(distinct(starts.map((s) => s.socketPath)), 3, "a socket served two passes");
+    assert.equal(distinct(r.fronts.map((f) => f.token)), 3, "a token key served two passes");
+    for (const s of starts) assert.equal(s.dir?.mode, 0o700);
+    assert.deepEqual(r.left, []);
+
+    for (const pass of PASS_NAMES) {
+      const part = section(r, pass);
+      // Both reports, with bubblewrap's version.
+      assert.ok((part.match(/bubblewrap/g)?.length ?? 0) >= 2, `${pass}: not two reports\n${part}`);
+      assert.match(part, /canned/, `${pass}: no version of bubblewrap`);
+    }
+    // The depth-8 and fan checks' times outside the table, as the process leg prints them.
+    assert.match(section(r, "core"), /^(?! +PASS ).*COMP-05.*4321/m);
+    assert.match(section(r, "core"), /^(?! +PASS ).*COMP-06.*8765/m);
+  });
+
+  test("X6b.11: a report that is not bubblewrap with a reach test, on either side, ends with 2 before the binary", {
+    timeout: 300_000,
+  }, async () => {
+    // One case for each pass. A case of one side leaves the other's report good, so that each check is needed.
+    const cases: Record<string, unknown>[][] = [
+      [{ server: { preset: "uid" } }, { server: { reach: "skip" } }, { front: { preset: "uid" } }],
+      [{ front: "absent" }, { server: { uncontained: true } }, { front: { reach: "skip" } }],
+    ];
+    for (const passes of cases) {
+      const r = await runLeg({ passes: () => passes });
+      const what = JSON.stringify(passes);
+      assert.equal(passesOf(r, "start").length, 3, `${what}: ${said(r)}`);
+      // A changed report is noted at each read of it, so each pass once.
+      const altered = new Set(
+        r.notes.filter((n) => n.event.endsWith("-altered")).map((n) => n.pass),
+      );
+      assert.deepEqual([...altered], [0, 1, 2], `${what}: a report was not changed`);
+      assert.equal(r.status, 2, `${what}: ${said(r)}`);
+      assert.deepEqual(r.runs, [], `${what}: the binary ran`);
+      for (const pass of PASS_NAMES) assert.match(section(r, pass), /bubblewrap|contain/i, what);
+      assert.deepEqual(r.left, [], what);
+    }
+  });
+
+  test("X6b.12: a PASS and a SKIP that change places give 1 and both ids", {
+    timeout: 300_000,
+  }, async () => {
+    const r = await red();
+    assert.equal(r.status, 1, said(r));
+    const part = section(r, "core");
+    assert.match(part, /REC\/IDEM-01 is SKIP, pinned as PASS/);
+    assert.match(part, /IDENT\/INVOKER is PASS, pinned as SKIP/);
+    assert.equal(r.runs.length, 3, "a red pass stops no other");
+    assert.deepEqual(r.left, []);
+  });
+
+  test("X6b.13: the chain's and the fan's walls are 2,000 ms plus 9 and 18 times the printed start, at most 30,000", {
+    timeout: 300_000,
+  }, async () => {
+    const r = await green();
+    assert.equal(r.runs.length, 3, said(r));
+    for (const [i, pass] of PASS_NAMES.entries()) {
+      const start = Number(/one start took (\d+) ms/.exec(section(r, pass))?.[1]);
+      assert.ok(start > 0, `${pass}: no start was printed`);
+      const wall = (starts: number) => Math.min(2_000 + starts * start, 30_000) / 1000;
+      assert.deepEqual(r.runs[i]?.walls, Array(9).fill(wall(9)), `${pass}: the chain`);
+      assert.equal(r.runs[i]?.fan, wall(18), `${pass}: conf:fan`);
+    }
+  });
+
+  test("X6b.14: a protocol breach, or an event marked security, gives 1 although every cell is as pinned", {
+    timeout: 300_000,
+  }, async () => {
+    const r = await red();
+    assert.ok(
+      r.notes.some(
+        (n) => n.event === "server-event" && n.pass === 1 && n.kind === "protocol-breach",
+      ),
+      `no child broke the protocol: ${said(r)}`,
+    );
+    assert.deepEqual(passesOf(r, "front-security").slice(0, 1), [2], "no event was added");
+    assert.equal(r.status, 1, said(r));
+    for (const [pass, event] of [
+      ["http-verbs", /server\b.*protocol-breach/],
+      ["accessors", /front\b.*canned-security/],
+    ] as const) {
+      const part = section(r, pass);
+      assert.ok(!asExpected(r, pass), `${pass} passed: ${part}`);
+      assert.match(part, event, `${pass}: the side and the kind are not named`);
+      assert.match(part, new RegExp(`conformance: ${pass}: \\d+ problem`));
+      // The table was the pinned one, so no cell is a problem.
+      assert.doesNotMatch(part, /, pinned as /);
+    }
+    assert.deepEqual(r.left, []);
+  });
+
+  test("X6b.15: when workerd dies during a pass, the leg does not pass and shows its exit and the end of its log", {
+    timeout: 300_000,
+  }, async () => {
+    const r = await lost();
+    assert.equal(r.runs.length, 3, said(r));
+    assert.ok(r.status === 1 || r.status === 2, said(r));
+    const part = section(r, "core");
+    assert.ok(!asExpected(r, "core"), part);
+    assert.match(part, /workerd\b.*SIGKILL/);
+    assert.ok(
+      part.includes(`restact-x6b-marker-${r.fronts[0]?.pid}`),
+      `no end of its log: ${part}`,
+    );
+    assert.ok(asExpected(r, "accessors"), `the next pass: ${said(r)}`);
+    assert.deepEqual(r.left, []);
+  });
+
+  test("X6b.18: a run whose front events cannot be read is not a pass", {
+    timeout: 300_000,
+  }, async () => {
+    const r = await lost();
+    assert.ok(passesOf(r, "unreadable").includes(1), `/__leg was not read again: ${said(r)}`);
+    assert.ok(r.status === 1 || r.status === 2, said(r));
+    const part = section(r, "http-verbs");
+    assert.ok(!asExpected(r, "http-verbs"), part);
+    assert.match(part, /events could not be read/);
+  });
+
+  test("X6b.19: no token key, tenant key or bearer token is in the output, of a green run or a failing one", {
+    timeout: 300_000,
+  }, async () => {
+    for (const run of [green, red, lost]) {
+      const r = await run();
+      assertNoSecret(r);
     }
   });
 });

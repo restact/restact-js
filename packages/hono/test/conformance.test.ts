@@ -4,7 +4,6 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
-  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -48,6 +47,7 @@ import {
   startServer,
   type Tokens,
 } from "./conformance/harness.ts";
+import { jsonLines, PINNED, type Run, SWAPPED, standIn } from "./conformance-standin.ts";
 import { problemCode } from "./harness.ts";
 
 const here = new URL(".", import.meta.url).pathname;
@@ -1570,39 +1570,14 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
 
 describe("the leg on the process pool (ADR 0024 slice 9, task 6)", () => {
   const conf = `${here}conformance/`;
-  const PINNED = {
-    core: readFileSync(`${conf}pinned-run.txt`, "utf8"),
-    http: pinnedHttp,
-    accessors: pinnedAccessors,
-  };
-  const FIXTURES = [
-    "demo.wasm",
-    "word_count.wasm",
-    "netizen.wasm",
-    "counter.js",
-    "http_probe.wasm",
-    "http_probe_query.wasm",
-    "obj_probe_wscope_sdk.wasm",
-    "bytes_sdk.wasm",
-  ];
   const dirs: string[] = [];
   after(() => {
     for (const d of dirs) rmSync(d, { recursive: true, force: true });
   });
 
-  type Wall = number | null | "absent";
-  type Run = {
-    args: string[];
-    only: string;
-    require: string;
-    walls: (number | null)[];
-    fan: Wall;
-    at: number;
-  };
   type Event = { event: string; pool: number; options?: unknown; at?: number };
 
-  // Runs main.ts with the fake pool and a stand-in binary that records how it was called, and the wall of each of the
-  // chain's verbs, then prints the pass's table.
+  // Runs main.ts with the fake pool and the stand-in binary of conformance-standin.ts.
   const leg = (
     args: string[],
     scenario: Record<string, unknown> = {},
@@ -1610,82 +1585,33 @@ describe("the leg on the process pool (ADR 0024 slice 9, task 6)", () => {
   ) => {
     const d = mkdtempSync(join(tmpdir(), "restact-leg-"));
     dirs.push(d);
-    mkdirSync(join(d, "target/debug"), { recursive: true });
-    mkdirSync(join(d, "fixtures"));
-    for (const f of FIXTURES) writeFileSync(join(d, "fixtures", f), "x");
-    const all = { ...PINNED, ...tables };
-    for (const [name, text] of Object.entries(all)) writeFileSync(join(d, name), text);
-    const runs = join(d, "runs.jsonl");
+    const stand = standIn(d, { tables });
     const events = join(d, "pool.jsonl");
     writeFileSync(join(d, "scenario.json"), JSON.stringify({ log: events, ...scenario }));
-    const bin = join(d, "target/debug/restact-conformance");
-    writeFileSync(
-      bin,
-      `#!${process.execPath}
-const fs = require("node:fs");
-const env = process.env;
-(async () => {
-  const res = await fetch(env.RESTACT_BASE_URL + "/.well-known/restact", {
-    headers: { authorization: "Bearer " + env.RESTACT_CONFORMANCE_TOKEN },
-  });
-  const doc = await res.json();
-  const at = Date.now();
-  const wallOf = (name) => {
-    const found = doc.verbs.find((e) => e.verb.name === name);
-    if (!found) return "absent";
-    return found.verb.capabilities.maxDurationSeconds ?? null;
-  };
-  const walls = Array.from({ length: 9 }, (_, i) => wallOf("c" + i));
-  const fan = wallOf("fan");
-  const args = process.argv.slice(2);
-  const only = env.RESTACT_CONFORMANCE_ONLY || "";
-  const require_ = env.RESTACT_CONFORMANCE_REQUIRE_FEATURES;
-  fs.appendFileSync(${JSON.stringify(runs)}, JSON.stringify({ args, only, require: require_, walls, fan, at }) + "\\n");
-  const name = args[0] === "--profile" ? "core" : only.startsWith("OPT/HTTPV-") ? "http" : "accessors";
-  const table = fs.readFileSync(${JSON.stringify(d)} + "/" + name, "utf8");
-  process.stdout.write(table, () => process.exit(/^  FAIL /m.test(table) ? 1 : 0));
-})();
-`,
-    );
-    chmodSync(bin, 0o755);
     const r = spawnSync(
       process.execPath,
       ["--import", `${here}fixtures/conformance/use-fake-process.ts`, `${conf}main.ts`, ...args],
       {
         env: {
           PATH: process.env.PATH,
-          RESTACTD_DIR: d,
-          RESTACT_CONFORMANCE_FIXTURES: join(d, "fixtures"),
+          ...stand.env,
           FAKE_PROCESS_SCENARIO: join(d, "scenario.json"),
         },
         encoding: "utf8",
         timeout: 120_000,
       },
     );
-    const lines = <T>(f: string): T[] =>
-      existsSync(f)
-        ? readFileSync(f, "utf8")
-            .split("\n")
-            .filter(Boolean)
-            .map((l) => JSON.parse(l) as T)
-        : [];
     return {
       status: r.status,
       out: r.stdout,
       err: r.stderr,
-      runs: lines<Run>(runs),
-      events: lines<Event>(events),
+      runs: stand.runs(),
+      events: jsonLines<Event>(events),
     };
   };
   const PROCESS = ["--driver", "process"];
   const count = (events: Event[], name: string) => events.filter((e) => e.event === name).length;
   const said = (r: { out: string; err: string }) => r.out.slice(-1500) + r.err.slice(-1500);
-  // One PASS and one SKIP change places: every count stays, and no FAIL or WARN appears.
-  const swapped = PINNED.core
-    .replace(/PASS (REC\/IDEM-01) /, "SWAP $1 ")
-    .replace(/SKIP (IDENT\/INVOKER) /, "PASS $1 ")
-    .replace(/SWAP (REC\/IDEM-01) /, "SKIP $1 ");
-
   test("9e.01: an unknown or missing driver, or one with --composition, exits 2 and starts nothing", () => {
     for (const args of [
       ["--driver", "proces"],
@@ -1722,7 +1648,7 @@ const env = process.env;
   });
 
   test("9e.03: a PASS and a SKIP that change places fail the process leg, naming both ids", () => {
-    const r = leg(PROCESS, {}, { core: swapped });
+    const r = leg(PROCESS, {}, { core: SWAPPED });
     assert.equal(r.status, 1, said(r));
     assert.equal(r.runs.length, 3, "a red pass stops no other");
     assert.match(r.err, /REC\/IDEM-01/);
@@ -1730,7 +1656,7 @@ const env = process.env;
   });
 
   test("9e.03: the same change fails the pool leg", () => {
-    const r = leg([], {}, { core: swapped });
+    const r = leg([], {}, { core: SWAPPED });
     assert.deepEqual(r.events, [], "the pool leg started a process pool");
     assert.equal(r.status, 1, said(r));
     assert.match(r.err, /REC\/IDEM-01/);

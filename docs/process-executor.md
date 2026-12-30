@@ -1,6 +1,6 @@
 # The process executor
 
-The process pool is `createProcessPool` from `@restact/runner/process`. It runs on Linux only. This page is for the operator who will choose a host and set it up. The design is [ADR 0024](decisions/0024-process-executor.md), and work on the pool is tracked in [#247](https://github.com/restact/restact-js/issues/247). Today, run user uploads on [the thread pool](../packages/runner/README.md#node-worker-pool), or on self-hosted workerd through the [external executor](external-executor.md), which runs them on this pool.
+The process pool is `createProcessPool` from `@restact/runner/process`. It runs on Node on Linux only. This page is for the operator who will choose a host and set it up. The design is [ADR 0024](decisions/0024-process-executor.md), and work on the pool is tracked in [#247](https://github.com/restact/restact-js/issues/247). Today, run user uploads on [the thread pool](../packages/runner/README.md#node-worker-pool), or on self-hosted workerd through the [external executor](external-executor.md), which runs them on this pool.
 
 The pool runs each job in a child process of its own, with memory, CPU and file size limits. A preset wraps the child. There are two: `"bubblewrap"`, the default, gives a child namespaces of its own, and `"uid"` runs each slot under a uid of its own. The pool never falls back from one preset to the other. A launcher of your own, a command you give in place of a preset, is a third way: see [Your own launcher](#your-own-launcher).
 
@@ -323,6 +323,8 @@ Under `uncontained: true` the report adds that the reach test did not run.
 
 A wasm verb gets at most (`memoryLimitBytes` − 768 MiB) / 4 of memory: 32 MiB at 896 MiB, 64 MiB at the default 1024 MiB, 96 MiB at 1152 MiB and 480 MiB at 2688 MiB. Raise `memoryLimitBytes` to give a verb more. What a verb reads from an object or another verb has to fit in that memory too. `wasmMaxMemoryBytes` lowers the figure, and a value above it is refused with a `RangeError`.
 
+Keep the default limit or more if verbs read large values. At 896 MiB a wasm verb cannot take an answer over 32 MiB, and on Node 24, where an idle child already uses about 600 MiB of its limit, a refused answer near 60 MiB may end `trap` or `host-error` and not `memory-limit`. Only that call fails.
+
 The worst case in memory is `maxProcesses` times (`memoryLimitBytes` plus 64 MiB), plus `maxQueuedBytes` (256 MiB by default). It assumes verbs that stay in the engine. A composed call holds one child per level, and a tree holds at most 8, so `maxProcesses` bounds the depth of one tree.
 
 | `maxProcesses` | Deepest single tree     | Worst case at 896 MiB | Worst case at 1024 MiB |
@@ -374,6 +376,14 @@ An opt-out, where one exists, has this cost: an engine escape owns a process of 
 Cause: The host is not Linux.
 
 Fix: run the pool on Linux; on macOS, createPool serves local testing.
+
+Opt-out: none clears this.
+
+### not-node
+
+Cause: The runtime is Bun or Deno. The pool runs on Node only.
+
+Fix: run the host on Node; on Deno and Bun, createPool is the driver.
 
 Opt-out: none clears this.
 
@@ -437,7 +447,7 @@ Opt-out: none clears this.
 
 Cause: `/usr/bin/bwrap` is not a file the preset can run.
 
-Fix: install bubblewrap 0.8.0 or later so that /usr/bin/bwrap exists, or use the uid preset; `docs/process-executor.md#choose-by-host` lists what runs on each host.
+Fix: install bubblewrap 0.8.0 or later so that /usr/bin/bwrap exists, or use the uid preset; `https://github.com/restact/restact-js/blob/main/docs/process-executor.md#choose-by-host` lists what runs on each host.
 
 Opt-out: `uncontained: true` with no `launcher`.
 
@@ -445,7 +455,7 @@ Opt-out: `uncontained: true` with no `launcher`.
 
 Cause: `/usr/bin/bwrap` is set-uid.
 
-Fix: use the uid preset, or, where the kernel allows user namespaces, put an unprivileged bubblewrap 0.8.0 or later, with no set-uid bit, at /usr/bin/bwrap (on one that is already 0.8.0 or later, `chmod u-s /usr/bin/bwrap` clears the bit); `docs/process-executor.md#choose-by-host` lists what runs on each host.
+Fix: use the uid preset, or, where the kernel allows user namespaces, put an unprivileged bubblewrap 0.8.0 or later, with no set-uid bit, at /usr/bin/bwrap (on one that is already 0.8.0 or later, `chmod u-s /usr/bin/bwrap` clears the bit); `https://github.com/restact/restact-js/blob/main/docs/process-executor.md#choose-by-host` lists what runs on each host.
 
 Opt-out: `uncontained: true` with no `launcher`.
 
@@ -453,7 +463,7 @@ Opt-out: `uncontained: true` with no `launcher`.
 
 Cause: bubblewrap refused an option of the preset, as a version before 0.8.0 does.
 
-Fix: install bubblewrap 0.8.0 or later; Ubuntu 22.04, Debian 11 and RHEL 9 ship an older one, where the uid preset with an init (`--init`) or a newer distribution serves instead; `docs/process-executor.md#choose-by-host` lists what runs on each host.
+Fix: install bubblewrap 0.8.0 or later; Ubuntu 22.04, Debian 11 and RHEL 9 ship an older one, where the uid preset with an init (`--init`) or a newer distribution serves instead; `https://github.com/restact/restact-js/blob/main/docs/process-executor.md#choose-by-host` lists what runs on each host.
 
 Opt-out: `uncontained: true` with no `launcher`.
 
@@ -533,7 +543,7 @@ Opt-out: `uncontained: true` with no `launcher`.
 
 Cause: bubblewrap could not create a user namespace.
 
-Fix: run where the host's uid may create a user namespace, or use the uid preset (with `--init` in default Docker, which refuses a nested user namespace); `docs/process-executor.md#choose-by-host` lists what runs on each host.
+Fix: run where the host's uid may create a user namespace, or use the uid preset (with `--init` in default Docker, which refuses a nested user namespace); `https://github.com/restact/restact-js/blob/main/docs/process-executor.md#choose-by-host` lists what runs on each host.
 
 Opt-out: `uncontained: true` with no `launcher`.
 

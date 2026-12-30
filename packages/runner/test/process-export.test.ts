@@ -1,4 +1,4 @@
-// The ./process entry (ADR 0024 slice 9, task 1; tests 9a.01 to 9a.06). The recorder below stands in the place of every
+// The ./process entry (ADR 0024 slice 9, tasks 1 and 2; tests 9a.01 to 9a.07 and 9a.15). The recorder below stands in the place of every
 // way the package starts a process, so that no test here can start a sandbox, also not against a wrong entry. 9a.12 is
 // here too. 9a.13 is in scripts/smoke-bundle.test.mts and 9a.14 in pack-install.test.ts: both need the build. 9a.03 and
 // 9a.04 have a compile-time half that `pnpm typecheck` judges.
@@ -237,6 +237,83 @@ test("9a.06 a package with a file missing is refused by name, and nothing starts
     assert.deepEqual(spawned, [], file);
     assert.deepEqual(hostReads, [], file);
   }
+});
+
+// The proof was never run on Deno or Bun, so the entry refuses them by name. A forged global only makes it refuse.
+test("9a.07 with a Bun or Deno global or version the entry rejects with not-node, and reads no host file", async () => {
+  const create = await creator(ENTRY);
+  // Control: the read recorder sees the pool's own reading of the host.
+  const host = (await import("../src/node/process/host.ts")) as { readHostFacts: () => unknown };
+  hostReads.length = 0;
+  host.readHostFacts();
+  assert.ok(hostReads.includes("readFileSync /proc/self/uid_map"), hostReads.join(", "));
+
+  const parent = Object.getPrototypeOf(globalThis) as object;
+  assert.notEqual(parent, Object.prototype, "the two inherited cases differ");
+  // Each place a host can leave the name: a deleted or emptied global must not pass where the runtime is still there.
+  const places: [string, (name: string) => [object, string, unknown]][] = [
+    ["an own global", (name) => [globalThis, name, {}]],
+    ["a global set to undefined", (name) => [globalThis, name, undefined]],
+    ["on a prototype of globalThis", (name) => [parent, name, {}]],
+    ["on Object.prototype", (name) => [Object.prototype, name, {}]],
+    ["process.versions alone", (name) => [process.versions, name.toLowerCase(), "1.0.0"]],
+  ];
+  for (const runtime of ["Bun", "Deno"]) {
+    for (const [place, at] of places) {
+      for (const options of [undefined, { uncontained: true }]) {
+        const name = `${runtime}, ${place}, ${JSON.stringify(options)}`;
+        const [target, key, value] = at(runtime);
+        assert.equal(key in target, false, `${name}: the test runs on Node`);
+        hostReads.length = 0;
+        let e: Error;
+        let started: string[] = [];
+        Object.defineProperty(target, key, { value, configurable: true });
+        try {
+          assert.ok(key in target, name);
+          e = await rejection(create(options));
+        } finally {
+          Reflect.deleteProperty(target, key);
+          // Taken here, so a failure below leaves nothing for the next test.
+          started = spawned.splice(0);
+        }
+        assert.ok(e instanceof ProcessPoolRefusedError, `${name}: ${e.message}`);
+        assert.equal(e.code, "not-node", `${name}: ${e.message}`);
+        assert.equal(e.refusals.length, 1, name);
+        assert.match(JSON.stringify(e.refusals[0]?.values), new RegExp(runtime, "i"), name);
+        assert.ok(e.message.includes("Opt-out: none clears this."), e.message);
+        assert.deepEqual(hostReads, [], name);
+        assert.deepEqual(started, [], name);
+      }
+    }
+  }
+});
+
+// A host may reuse or change its options object after the call, so the pool must have read them by then. Both options
+// below are bad, so the call ends at the option check and reads nothing from the host.
+test("9a.15 the options are read before createProcessPool returns", async () => {
+  const create = await creator(ENTRY);
+  hostReads.length = 0;
+
+  let reads = 0;
+  const counted = rejection(
+    create(Object.defineProperty({}, "size", { get: () => `x${++reads}` })),
+  );
+  const atReturn = reads;
+  assert.equal((await counted).name, "TypeError");
+  assert.equal(reads, 1, "the getter fired");
+  assert.equal(atReturn, 1, "the getter is read during the call");
+
+  const options: Record<string, unknown> = { size: "x" };
+  const changed = rejection(create(options));
+  options.size = 1;
+  options.maxQueue = "written after the call";
+  const e = await changed;
+  assert.equal(e.name, "TypeError", e.message);
+  assert.match(e.message, /size: /);
+  assert.doesNotMatch(e.message, /maxQueue/);
+
+  assert.deepEqual(hostReads, []);
+  assert.deepEqual(spawned, []);
 });
 
 // A bundle or a copied tree can put every file the check looks for under an application's directory. The pool would

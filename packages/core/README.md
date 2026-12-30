@@ -1566,7 +1566,10 @@ list a pin by redeploying while read-only replicas run on another one.
   that has run for 10 s, or 45 s after it was asked for; in process nothing does.
 - A shared build belongs to no request. Its compile gets no signal, and its bookkeeping writes (the artifact put and
   each waiting caller's record write) get none and are not stopped by the deadline of the request that started them,
-  so a build that every caller gave up on is still stored.
+  so a build that every caller gave up on can still be stored. A driver may implement `WasmVerbDriver.hold(build)`
+  to keep the initiating request alive after its response. The core calls it once per shared build. The promise
+  settles after the compile and the leader's writes finish, or 30 seconds from compile start, whichever comes first.
+  Releasing the hold does not cancel the writes.
 - A record lists at most four pins, in the order they were added. A fifth drops the first, however often it is used.
   Five live pins keep rebuilding, and a read-only replica on a dropped pin answers `500` until a writable replica on
   that pin runs the verb.
@@ -2634,7 +2637,9 @@ A deployment that sets `verify` is checked in this order, and nothing is written
 
 A replacement that omits `verify` keeps the scheme, the reference and the HTTP declaration (its `produces` list is
 [rebuilt](#http-verbs)), is checked as an HTTP verb (its imports and its `calls`) and checks items 1 and 4 again, so an owner who removes the route from `verifiers` stops the
-next redeploy. `PUT …:verb/policy` re-checks the `exec` rule.
+next redeploy. `PUT …:verb/policy` checks item 1 too, on the stored verb and its new policy. A stored verb that
+fails it was written by another server. When its kind, its redirect grant or its query parameters fail, redeploy it, then
+change its policy.
 When the reference lists more than one route the deploy answer carries a `warnings` array with the shared-secret warning.
 The answer of a replacement or a `PUT …:verb/code` that keeps the gate carries `kept`, an array naming the kept
 declarations (`http`, `verify`, `verify_secret`; `http` is left out when the redeploy sets it), and never the reference or the key.

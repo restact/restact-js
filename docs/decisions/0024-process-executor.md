@@ -393,6 +393,14 @@ that a verb whose growth makes the runner hold close to four times its memory co
 not a large component or a large output. An import's answer has to fit in the verb's memory, so at 896 MiB an answer over
 32 MiB is refused, where 48 MiB passed before.
 
+Amended 2026-12-30 (issue [#994](https://github.com/restact/restact-js/issues/994), [ruled by
+Nathan](https://github.com/restact/restact-js/issues/994#issuecomment-8204442452)): a large answer of an import at
+the smallest limit is a known limit. On Node 24 at 896 MiB the clamp does not always bind first: the child holds at least
+120 MiB of buffers for a 60 MiB answer before the verb's memory refuses it (by reading), so the call may end `trap` or
+`host-error` where §limits asks for `507`. With the 64 MiB clamp of that time, a 60 MiB answer failed in most runs there
+and passed 10 of 10 at the default limit. The minimum stays 896 MiB, and neither it nor the clamp counts the largest
+answer.
+
 ### 6. The proof
 
 A limit is shown by behaviour, never read from configuration. Canaries run the argv of real children, but for the

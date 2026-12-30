@@ -148,6 +148,8 @@ export type SchedulerOptions = {
   factory: ExecutorFactory;
   size: number;
   maxWorkers: number;
+  // The pool's own name for that option, for the compose-stalled fix. Absent: maxWorkers.
+  workersOption?: string;
   maxQueue?: number;
   // Absent: no byte ceiling at the scheduler. createPool passes its checked value.
   maxQueuedBytes?: number;
@@ -208,7 +210,9 @@ export const unavailable = (message: string, reason: UnavailableReason): Outcome
 export const ALL_LOST_MESSAGE = "operator: every executor slot is lost; restart the host process";
 export const COMPOSE_STALLED_MESSAGE =
   "the pool is at capacity: every executor waits on a composed call";
-export const COMPOSE_STALLED_FIX = "raise maxWorkers: every executor waits on a composed call";
+const composeStalledFix = (option: string): string =>
+  "raise " + option + ": every executor waits on a composed call";
+export const COMPOSE_STALLED_FIX = composeStalledFix("maxWorkers");
 const ALL_LOST_FIX = "every worker this pool ended is still running; restart the host process";
 const BLOCKED_MESSAGE = "operator: the process pool cannot start a child now";
 const START_CLASS = /^[a-z][a-z0-9-]{0,63}$/;
@@ -759,7 +763,7 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
     victim.settle(unavailable(COMPOSE_STALLED_MESSAGE, "queue-full"));
     // After the refusal settles, so a subscriber that submits from inside the event meets a queue without the child.
     emit("compose-stalled", null, victim.correlationId ?? null, "every-slot-waiting", {
-      fix: COMPOSE_STALLED_FIX,
+      fix: composeStalledFix(o.workersOption ?? "maxWorkers"),
     });
     return true;
   };

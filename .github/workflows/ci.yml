@@ -673,8 +673,8 @@ jobs:
     if: ${{ !cancelled() && needs.classify.outputs.docs_only != 'true' }}
     runs-on: ubuntu-26.04
     # The harness kills the binary at 5 minutes per pass, so a hung check fails there first. The Deno and Bun legs add two
-    # steps of at most 8 minutes each.
-    timeout-minutes: 30
+    # steps of at most 8 minutes each, and the process pool leg one of at most 20.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -711,6 +711,22 @@ jobs:
           RESTACT_CONFORMANCE_FIXTURES: ${{ github.workspace }}/restact-conformance/share/restact-conformance/fixtures
       - run: pnpm conformance:bun
         timeout-minutes: 8
+        env:
+          RESTACT_CONFORMANCE_BIN: ${{ github.workspace }}/restact-conformance/bin/restact-conformance
+          RESTACT_CONFORMANCE_FIXTURES: ${{ github.workspace }}/restact-conformance/share/restact-conformance/fixtures
+      # The three passes again on the process pool under bubblewrap (ADR 0024).
+      - run: |
+          (
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-26.04 || exit 1
+          set -eu
+          /usr/bin/bwrap --version
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-26.04 user 1024 12288 1080 \
+            env "RESTACT_CONFORMANCE_BIN=$RESTACT_CONFORMANCE_BIN" \
+            "RESTACT_CONFORMANCE_FIXTURES=$RESTACT_CONFORMANCE_FIXTURES" \
+            "$(command -v node)" test/conformance/main.ts --driver process
+          )
+        working-directory: packages/hono
+        timeout-minutes: 20
         env:
           RESTACT_CONFORMANCE_BIN: ${{ github.workspace }}/restact-conformance/bin/restact-conformance
           RESTACT_CONFORMANCE_FIXTURES: ${{ github.workspace }}/restact-conformance/share/restact-conformance/fixtures

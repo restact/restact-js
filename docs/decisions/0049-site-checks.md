@@ -281,7 +281,7 @@ computing is not measured there. Time spent waiting for a promise is.
 
 ## Consequences
 
-- A script deployed without `produces` declares JSON (ADR 0046), and a string it returns is sent as it is. Under a check, one that
+- A script deployed without `produces` answers JSON (ADR 0046), and a string it returns is sent as it is. Under a check, one that
   returns plain text answers `422` until its owner declares `text/plain`. A function's empty JSON answer is refused too.
 - A site that keeps a name in `skip` from before the server could check that kind keeps the gap until it removes the name.
   The changelog says so.

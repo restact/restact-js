@@ -485,7 +485,7 @@ describe("slice 7 options", () => {
     assert.equal(d.maxQueue, 64);
     assert.equal(d.maxQueuedBytes, 268435456);
     assert.equal(d.maxRunningPerKey, 1);
-    assert.equal(d.wasmMaxMemoryBytes, 100663296);
+    assert.equal(d.wasmMaxMemoryBytes, 67108864);
     for (const k of ["maxTicks", "onLog", "onEvent"]) assert.equal(d[k], undefined, k);
     assert.equal(fields({ ...U, size: 5 }).maxRunningPerKey, 4);
     assert.equal(fields({ ...U, size: 1 }).maxRunningPerKey, 1);
@@ -632,14 +632,15 @@ describe("slice 7 options", () => {
   });
 
   test("7a.08 the clamp", () => {
-    assert.equal(CHILD_BASE_BYTES, 640 * MIB);
+    assert.equal(CHILD_BASE_BYTES, 768 * MIB);
     const cases: [number, number][] = [
-      [939524096, 67108864],
-      [939524097, 67108864],
-      [939720704, 67108864], // 896 MiB plus 192 KiB: one wasm page short of the next step
-      [1048576000, 94371840],
-      [1073741824, 100663296],
-      [2818572288, 536870912],
+      [939524096, 33554432],
+      [939524097, 33554432],
+      [939720704, 33554432], // 896 MiB plus 192 KiB: one wasm page short of the next step
+      [1048576000, 60817408],
+      [1073741824, 67108864],
+      [1207959552, 100663296],
+      [2818572288, 503316480],
     ];
     for (const [limit, want] of cases) {
       const got = wasmClamp(limit);
@@ -650,33 +651,56 @@ describe("slice 7 options", () => {
 
   test("7a.09 wasmMaxMemoryBytes", () => {
     assert.equal(fields({ ...U, wasmMaxMemoryBytes: 65536 }).wasmMaxMemoryBytes, 65536);
-    assert.equal(fields({ ...U, wasmMaxMemoryBytes: 100663296 }).wasmMaxMemoryBytes, 100663296);
-    assert.throws(() => check({ ...U, wasmMaxMemoryBytes: 100728832 }), isRange);
+    assert.equal(fields({ ...U, wasmMaxMemoryBytes: 67108864 }).wasmMaxMemoryBytes, 67108864);
+    assert.throws(() => check({ ...U, wasmMaxMemoryBytes: 67174400 }), isRange);
     assert.equal(
-      messageOf({ ...U, wasmMaxMemoryBytes: 100728832 }).includes(
-        "wasmMaxMemoryBytes: 100728832 needs a memoryLimitBytes of at least 1025 MiB (640 MiB plus four times it); at 1024 MiB it can be at most 100663296",
+      messageOf({ ...U, wasmMaxMemoryBytes: 67174400 }).includes(
+        "wasmMaxMemoryBytes: 67174400 needs a memoryLimitBytes of at least 1025 MiB (768 MiB plus four times it); at 1024 MiB it can be at most 67108864",
       ),
       true,
     );
     // The clamp follows memoryLimitBytes at both ends of its range.
-    assert.equal(fields({ ...U, memoryLimitBytes: 896 * MIB }).wasmMaxMemoryBytes, 67108864);
-    assert.equal(fields({ ...U, memoryLimitBytes: 2688 * MIB }).wasmMaxMemoryBytes, 536870912);
-    const low = { ...U, memoryLimitBytes: 896 * MIB, wasmMaxMemoryBytes: 100663296 };
+    assert.equal(fields({ ...U, memoryLimitBytes: 896 * MIB }).wasmMaxMemoryBytes, 33554432);
+    assert.equal(fields({ ...U, memoryLimitBytes: 2688 * MIB }).wasmMaxMemoryBytes, 503316480);
+    const low = { ...U, memoryLimitBytes: 896 * MIB, wasmMaxMemoryBytes: 67108864 };
     assert.throws(() => check(low), isRange);
     assert.ok(
       messageOf(low).includes(
-        "wasmMaxMemoryBytes: 100663296 needs a memoryLimitBytes of at least 1024 MiB (640 MiB plus four times it); at 896 MiB it can be at most 67108864",
+        "wasmMaxMemoryBytes: 67108864 needs a memoryLimitBytes of at least 1024 MiB (768 MiB plus four times it); at 896 MiB it can be at most 33554432",
       ),
     );
     // A limit that is not a whole number of MiB is named in bytes, not rounded into a wrong MiB figure.
-    const odd = { ...U, memoryLimitBytes: 1073741825, wasmMaxMemoryBytes: 100728832 };
+    const odd = { ...U, memoryLimitBytes: 1073741825, wasmMaxMemoryBytes: 67174400 };
     assert.throws(() => check(odd), isRange);
     const oddText = messageOf(odd);
-    assert.ok(oddText.includes("at 1073741825 bytes it can be at most 100663296"), oddText);
+    assert.ok(oddText.includes("at 1073741825 bytes it can be at most 67108864"), oddText);
     assert.equal(oddText.includes("MiB it can be at most"), false, oddText);
     assert.throws(() => check({ ...U, wasmMaxMemoryBytes: 65535 }), isRange);
     assert.ok(messageOf({ ...U, wasmMaxMemoryBytes: 65535 }).includes("from 65536 to 536870912"));
     assert.throws(() => check({ ...U, wasmMaxMemoryBytes: "x" }), isType);
+  });
+
+  test("7a.09 a ceiling no memoryLimitBytes in the range can give", () => {
+    const top = { ...U, memoryLimitBytes: 2688 * MIB, wasmMaxMemoryBytes: 503316480 };
+    assert.equal(fields(top).wasmMaxMemoryBytes, 503316480);
+    // The last figure a limit can give still names that limit.
+    assert.ok(
+      messageOf({ ...U, wasmMaxMemoryBytes: 503316480 }).includes(
+        "wasmMaxMemoryBytes: 503316480 needs a memoryLimitBytes of at least 2688 MiB (768 MiB plus four times it); at 1024 MiB it can be at most 67108864",
+      ),
+    );
+    for (const limit of [1024 * MIB, 2688 * MIB]) {
+      for (const want of [503316480 + 65536, 536870912]) {
+        const o = { ...U, memoryLimitBytes: limit, wasmMaxMemoryBytes: want };
+        const label = `${want} at ${limit}`;
+        assert.throws(() => check(o), isRange, label);
+        const text = messageOf(o);
+        assert.ok(text.includes("wasmMaxMemoryBytes: "), text);
+        assert.ok(text.includes("at most 503316480"), text);
+        // Advice to set a limit the pool refuses would be a dead end.
+        for (const [, mib] of text.matchAll(/(\d+) MiB/g)) assert.ok(Number(mib) <= 2688, text);
+      }
+    }
   });
 
   test("7a.10 onLog and onEvent", () => {

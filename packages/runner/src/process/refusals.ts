@@ -102,8 +102,25 @@ export type HostFileReason =
   | "no-cgroup2-mount"
   | "outside-cgroup-root";
 type YesNo = "yes" | "no";
-// The values each code's text reads, under the keys the limit shell and the reach checks use. A fit* key is the one
-// optional kind: the Fix shows the figure when a precondition computed it.
+// When each part of a judged end was seen, in ms from the start of that end; an end that was not judged has none.
+export const END_TIMES = ["endMs", "exitMs", "goneMs", "initMs", "uidMs"] as const;
+export type EndTimes = Readonly<Partial<Record<(typeof END_TIMES)[number], number | "not seen">>>;
+const END_PARTS = {
+  endMs: "`end` exit 0",
+  exitMs: "exit",
+  goneMs: "process gone",
+  initMs: "init gone",
+  uidMs: "id clear",
+};
+function endTimes(v: EndTimes): string {
+  const seen = END_TIMES.filter((k) => Object.hasOwn(v, k)).map(
+    (k) => END_PARTS[k] + (typeof v[k] === "number" ? " " + String(v[k]) + " ms" : " not seen"),
+  );
+  return seen.length === 0 ? "" : " (from the start of the end: " + seen.join(", ") + ")";
+}
+
+// The values each code's text reads, under the keys the limit shell and the reach checks use. Two kinds are
+// optional: a fit* key, whose figure the Fix shows when a precondition computed it, and the times of an end.
 type ValuesByCode = {
   "not-linux": { platform: Scalar };
   "mem-available": { memAvailable: Scalar; limit: Scalar; needed: Scalar };
@@ -204,7 +221,7 @@ type ValuesByCode = {
   "proof-identity": { id: Scalar; matches: Scalar; nspid: Scalar };
   "bwrap-init": { childPid: Scalar; check: Scalar };
   "uid-state": { process: Scalar; pid: Scalar; check: Scalar; want: Scalar; got: Scalar };
-  "proof-end": { pid: Scalar; waitMs: Scalar; check: Scalar };
+  "proof-end": { pid: Scalar; waitMs: Scalar; check: Scalar } & EndTimes;
   "proof-reap": { pid: Scalar; waitMs: Scalar };
   "proof-descriptors": { descriptor: Scalar; read: "child" | "host" };
   "proof-environment": { count: Scalar; names: Scalar };
@@ -1203,7 +1220,8 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
             val(v, "waitMs") +
             " ms: the check " +
             val(v, "check") +
-            " failed",
+            " failed" +
+            endTimes(v),
     fix: (v) =>
       v.check === "uid" && String(v.pid) === "0"
         ? "run the host where it can list /proc and read every /proc/<pid>/status in it"

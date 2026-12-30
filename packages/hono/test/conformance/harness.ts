@@ -337,7 +337,7 @@ export const startServer = async (
     // The MCP checks run only with verb-http-handler (ADR 0017), so the second pass turns `httpVerbs` on.
     mcp: true,
     ...(opts.httpVerbs ? { httpVerbs: opts.httpVerbs } : {}),
-    // The third pass: this core binds objects implicitly, so only the implicit-binding opt-in is accepted (ADR 0039).
+    // The third pass (ADR 0039).
     ...(opts.accessors ? { accessors: opts.accessors } : {}),
     // ADR 0032: the webhook checks need secrets and a durable ledger. The ledger is in memory and one run is one process,
     // so the durability the core asks for (a restart keeps it) is claimed, not kept.

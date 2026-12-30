@@ -1,3 +1,4 @@
+import { essence } from "./objects.ts";
 import type { Json, VerbRecord } from "./types.ts";
 
 // Shared by the deploy path and the invoke path, so invoke.ts needs only a type from verbs.ts.
@@ -8,6 +9,41 @@ export const WASM = "application/wasm";
 // registration is held to the same.
 export const MAX_DESCRIPTION = 4096;
 export const UI_TYPE = "application/vnd.restact.ui+json";
+const OCTETS = "application/octet-stream";
+// Native verbs' declarations, frozen by the registry: their author states the type, so no default is shown.
+const nativeDeclarations = new WeakSet<object>();
+export const markNative = (declarations: object) => void nativeDeclarations.add(declarations);
+
+// ADR 0046: the type a verb shows, the declared one, else the default of a script. Worked out from the current code at
+// each read and never stored, so it follows a code replacement. A component is a record whose `imports` is an array, as
+// in ADR 0025 section 3; a list header carries no `lang`.
+export const producesOf = (d: Record<string, unknown>, component = isComponent(d)) =>
+  typeof d.produces === "string"
+    ? d.produces
+    : component || nativeDeclarations.has(d)
+      ? undefined
+      : "application/json";
+function isComponent(d: Record<string, unknown>): boolean {
+  try {
+    return Array.isArray(d.imports);
+  } catch {
+    // Unreadable, so judged as a component, as its grants are.
+    return true;
+  }
+}
+// The type a verb answers: the shown one, else octet-stream.
+export const servedType = (d: Record<string, unknown>, component?: boolean) =>
+  producesOf(d, component) ?? OCTETS;
+
+// `first` types, then each of `more` whose essence is not listed yet.
+export function typeList(first: readonly string[], more: readonly string[]): string[] {
+  const types = [...first];
+  for (const t of more) {
+    if (!types.some((x) => essence(x) === essence(t))) types.push(t);
+  }
+  return types;
+}
+
 // The runner's QuickJS heap (ADR 0009 section 4), and the least a per-call heap cap may lower it to.
 export const HEAP = 24 * 1024 * 1024;
 export const MIN_HEAP = 1024 * 1024;

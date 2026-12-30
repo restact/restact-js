@@ -17,7 +17,7 @@ import {
   REVOKED,
 } from "./texts.ts";
 import type { NativeContext, Principal, VerbLogEntry, VerbRecord } from "./types.ts";
-import { MAX_DESCRIPTION, MAX_WALL_MS, UI_TYPE } from "./verbRecord.ts";
+import { MAX_DESCRIPTION, MAX_WALL_MS, markNative, UI_TYPE } from "./verbRecord.ts";
 
 // Brand on every instance, so a second loaded copy of this package still reads another copy's VerbError as one.
 const BRAND = Symbol.for("@restact/core.VerbError");
@@ -223,6 +223,7 @@ export function checkNativeVerbs(opt: unknown, maxPathBytes: number): NativeRegi
     }
     if (typeof handler !== "function") throw fail("handler", "must be a function");
 
+    markNative(decl);
     const record = Object.freeze({
       pattern: parsed.pattern,
       name: parsed.name,

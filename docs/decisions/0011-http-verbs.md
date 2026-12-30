@@ -181,10 +181,10 @@ them, and the stored shape gains `requestQuery` (Amendment, 2026-12-26, #689).
   is not advertised, so no `*:` edge exists to refuse.
 
 These are `400`s and sit with the other `400`s of a deploy, before its `415` and `501` (ADR 0009, ADR 0010). The record
-stores `declarations.httpVerb = { requestHeaders, produces, redirects, httpProduces }`: the declared names sorted, then the effective
-`produces` type (the declared one, or `application/octet-stream`) followed by the `http_produces` types not already
-listed, then the grant (for a script verb's default, see
-[ADR 0046](0046-script-produces-default.md)). `httpProduces` is the `http_produces` list as sent, present only when the
+stores `declarations.httpVerb = { requestHeaders, produces, redirects, httpProduces }`: the declared names sorted, then the declared
+`produces` type, if any, followed by the `http_produces` types not already listed, then the grant. When none is declared,
+discovery, `meta` and the frame put the default of the current code first
+([ADR 0046](0046-script-produces-default.md)). `httpProduces` is the `http_produces` list as sent, present only when the
 parameter was sent. Discovery and `meta` never show it; a redeploy that keeps the declaration reads it
 ([ADR 0032](0032-webhook-verification.md) section 4). A verb that is not an HTTP verb has no `httpVerb` member. `PUT …:verb/code` keeps it and a
 redeploy re-declares it, which `replaced()` and `serveModules` already do (H§http-deploy last paragraph).
@@ -340,7 +340,7 @@ Fields:
   object path (ADR 0039) is the root of the request, so its base is the object path the client requested.
 
 Content type: exactly one media type that is a legal header value, whose essence equals the essence of a declared type
-(the `produces` type or one of `http_produces`), parameters kept.
+(the `produces` type or its default, or one of `http_produces`), parameters kept.
 
 Assembled: a `204` has an empty body; `Location` comes only with `201`, `302` or `303`, so a `202` never has one; a
 `302` or `303` needs a `Location`.
@@ -352,7 +352,8 @@ H§http-caching, H§http-content-type, §security.
 For the root's HTTP outcome the core answers:
 
 - the verb's status and the stored field values;
-- `Content-Type`: the type the verb set, else its `produces`, else `application/octet-stream`;
+- `Content-Type`: the type the verb set, else its `produces`, else the default of its code
+  ([ADR 0046](0046-script-produces-default.md));
 - the hardening of `outputHeaders` after the verb's fields: `nosniff`, the policy, and for a script-capable type other
   than `text/html` a disposition of `attachment`, rebuilt with the verb's file name (§security "Verb output on the
   server's origin");

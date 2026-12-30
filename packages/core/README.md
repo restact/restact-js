@@ -553,13 +553,13 @@ On Node the target is `req.originalUrl` (Express) or the incoming request's `url
 Deno and workerd hand over `url` as received, so `null` still catches a dot segment and a `\` there; where the runtime
 parsed it (Bun), the core serves the path as the runtime normalized it. The smokes assert this: `..` and `\` get
 `400` on Deno and workerd and `200` on Bun, where Bun normalizes before the core sees the URL. A Worker on
-`workers.dev` got `url` as sent too, over HTTP/1.1 and HTTP/2, in a check by hand (#120, 2026-11-14); no smoke
-covers it, and a custom-domain zone with Cloudflare's URL normalization is not checked.
+`workers.dev` got `url` as sent too, over HTTP/1.1 and HTTP/2, in a check by hand; no smoke covers it, and a
+custom-domain zone with Cloudflare's URL normalization is not checked.
 
 A proxy or router in
 front of such a runtime that admits, refuses or routes requests by path should decide on the normalized path, or
 refuse a `.` or `..` segment (literal or percent-encoded) and a `\`, or it can admit one path while the core serves
-another (draft §security, "Paths a platform normalizes").
+another ("Paths a platform normalizes" in the security considerations of the [protocol draft](https://github.com/restact/restact/blob/main/draft-byrd-restact-protocol-00.md)).
 
 ## Host allowlist
 
@@ -729,7 +729,8 @@ The `act` claim (RFC 8693 actor) never reaches the principal. A token with an `a
 `sub`, with the roles, groups, scopes and other claims it has without `act`, and no token is refused because of it. This
 core advertises no extension that gives `act` a meaning (the draft names `delegated-tokens`), so `act` confers no
 identity and no authority. A token that names an actor carries its subject's full authority here, so accept such tokens
-only when that is intended (§authentication, security considerations). Construction throws on a `claims` mapping that
+only when that is intended (see "Authentication", and "Tokens that name an actor" in the security considerations, of the
+[protocol draft](https://github.com/restact/restact/blob/main/draft-byrd-restact-protocol-00.md)). Construction throws on a `claims` mapping that
 reads it: the string `"act"`, or an array whose first segment is `"act"`. A nested `act` under another claim
 (`["realm", "act"]`) and names such as `actor`, `act2` and `may_act` are ordinary claims.
 
@@ -924,7 +925,8 @@ path with `If-Match` is `412`; `DELETE` there is `404` whatever it carries. A ca
 representation to name, so for it `If-Match` never matches (`412`, nothing written) and an `If-None-Match` tag never
 matches; `If-None-Match: *` is judged against existence. A write that loses the compare-and-swap is tried up to three
 times, each decided from a fresh read, then answered `409` (`conflict`). A successful `PUT` from a caller who may not
-read the object as written carries no `ETag`, since the tag would name a representation that caller cannot see (§non-reader).
+read the object as written carries no `ETag`, since the tag would name a representation that caller cannot see
+("Refusing a caller who may not read" in the [protocol draft](https://github.com/restact/restact/blob/main/draft-byrd-restact-protocol-00.md)).
 
 A request body that nests JSON containers deeper than 64 (the top level is 1), or holds a lone surrogate in a string or
 member name, is `400` before anything is stored. `identityFields` of a provider must be legal header field names
@@ -1209,12 +1211,13 @@ Use each parameter at most once. An unknown or repeated parameter gets `400`. Ch
 | `http`, `request_headers`, `request_query`, `http_produces`, `redirects` | Require [HTTP verbs](#http-verbs).                                                 |
 | `verify`, `verify_secret`                                                | Require [webhook verification](#webhook-verification).                             |
 
-A script verb deployed without `produces` declares `application/json`. It is stored as a declaration, so the deploy
-answer, discovery, `meta`, the MCP verb listing, the response's `Content-Type` and `core.invoke`'s `contentType` show
-it. A redeploy without `produces` declares `application/json` again. A returned string is sent as it is, not
+A verb without `produces` answers the default of its current code: `application/json` for a script and
+`application/octet-stream` for a [component](#webassembly-components). The deploy answer, discovery, `meta` and the MCP
+verb listing show the script default and leave `produces` out for a component. The default is never stored, so it follows
+the code: after a `PUT …:verb/code` that replaces a script with a component, a verb that declares no `produces` answers
+`application/octet-stream`. A redeploy without `produces` drops an earlier declared type. A returned string is sent as it is, not
 JSON-encoded, so a verb that returns text sets `produces=text/plain`, and a verb that returns bytes sets its own type.
-A [component](#webassembly-components) deployed without `produces` stores none and answers `application/octet-stream`,
-as do a [native verb](#native-verbs) that declares none and a stored record without one.
+A [native verb](#native-verbs) that declares none answers `application/octet-stream`.
 
 #### Routes and encoding
 
@@ -1923,9 +1926,9 @@ ignores the query.
 An override is `409` `conflict` when the inherited verb runs as its owner, verifies webhooks or holds a redirect grant. A
 deployment has to ask for each of those, so the `detail` names `POST /act/modules`.
 
-`GET` is open to whoever the verb's `read` action admits, and to its owner. Verb acts never read the object at the
-verb's path, because verbs bind `implicit`ly (draft l.322-327, l.1944): a refused caller gets `403` (`401` with
-the challenge when anonymous) whether or not an object is stored there. An unparseable stored verb policy is `503`.
+`GET` is open to whoever the verb's `read` action admits, and to its owner. It never reads the object at the
+verb's path: a refused caller gets `403` (`401` with the challenge when anonymous) whether or not an object is stored
+there. An unparseable stored verb policy is `503`.
 `GET …/code` carries the output header fields
 described below. A registry without `put` and `delete` is read-only: writes are `405` with `Allow`. `HEAD` answers as
 `GET` does, under the same authorization and without a body, and `Allow` on these paths names it beside `GET`.
@@ -2051,8 +2054,8 @@ Deploy parameters of an HTTP verb (stored as `declarations.httpVerb`, shown in d
 | `http_produces`   | comma-separated extra media types the verb may set, at most 16                         |
 | `redirects`       | `none` (default), `same-origin` or `listed-origins` (the host's `redirectOrigins`)     |
 
-`httpVerb.produces` lists the types the verb may set. A deploy that sends `http=true` stores the verb's `produces`
-followed by the `http_produces` types not already listed. When such a deploy sends no `produces`, a script's list
+`httpVerb.produces` lists the types the verb may set: the verb's `produces`, then the `http_produces` types not already
+listed. When the verb declares no `produces`, a script's list
 starts with `application/json`, so the verb may set `application/octet-stream` only when `http_produces` lists it, and
 a component's list starts with `application/octet-stream`.
 
@@ -2076,7 +2079,7 @@ At the root of a request the verb reads its declared fields, after `execute` and
 declared name is checked first: `501` when the ceiling has since dropped it, or when it became an identity or deny
 field, whatever the values. A value with a byte other than visible ASCII, space or tab is `400`. A field sent on more
 than one field line reaches the verb as the Fetch API combines the lines, joined with `, `, on every runtime
-(H§http-request "Values"; the Express adapter joins `req.rawHeaders` the same way, see
+("Values" under "Request access" in the [HTTP verbs draft](https://github.com/restact/restact/blob/main/draft-byrd-restact-http-verbs-00.md); the Express adapter joins `req.rawHeaders` the same way, see
 [ADR 0011](../../docs/decisions/0011-http-verbs.md) section 5). There is no `400` for it, and a verb that needs the
 lines apart cannot have them.
 
@@ -2156,7 +2159,7 @@ functions only, and as a child its `4xx` reaches the parent as the matching code
 
 CORS stays the host's, and the core sends no CORS field. With `httpVerbs`,
 [`core.cors.exposeHeaders`](#cross-origin-scripts) holds `Content-Disposition` and `Location` among the rest. A host
-must not vary that list by verb (H§http-caching).
+must not vary that list by verb ("Caching and validators" in the [HTTP verbs draft](https://github.com/restact/restact/blob/main/draft-byrd-restact-http-verbs-00.md)).
 
 A script of an HTTP verb on a core with `httpVerbs` gets the frame's `request` and `response`. Any other script on such a
 core gets imports that end the invocation as above. On a core without the option a call of `request.method()`,
@@ -3270,7 +3273,7 @@ choose refuses the name `{id}`.
 
 The verb's stored `execute` policy decides, then `requires` (`501` for an unadvertised token), then the 12 MiB input cap
 (`413`). The runner's deadline is the verb's `wall_ms`, 2000 ms when it declares none. A success is `200` with the
-output and the verb's `produces` as `Content-Type` (`application/octet-stream` for a record that declares none; see
+output and the verb's `produces` as `Content-Type` (the default of its code when it declares none; see
 [deploy parameters](#deploy-parameters)), plus
 `X-Content-Type-Options: nosniff` and a `Content-Security-Policy` that allows no script; a script-capable type other
 than `text/html` is also sent with `Content-Disposition: attachment`. Every answer to a function's `GET` or `HEAD`

@@ -19,7 +19,9 @@ import {
   IN,
   imports,
   isErr,
+  isSettled,
   mk,
+  nest,
   never,
   okRun,
   opts,
@@ -524,3 +526,73 @@ for (const name of ["fix", "message"] as const)
     assert.ok(e, JSON.stringify(events));
     assert.ok(!JSON.stringify(e).includes("evil"), JSON.stringify(e));
   });
+
+// The compose import's signal on the workerd front (#646).
+async function composingFrame(nested: boolean) {
+  const rootEnd = deferred<void>();
+  const childDone = deferred<void>();
+  const entered = deferred<unknown>();
+  const release = deferred<void>();
+  let runs = 0;
+  const { raw } = await mk({
+    run: async (r) => {
+      // The root of a nested case only holds the tree open.
+      if (nested && ++runs === 1) await rootEnd.promise;
+      else await compose(r, "v");
+      return okRun();
+    },
+  });
+  const root = nested ? owner(raw, { imports: imports({}) }) : undefined;
+  if (nested) await until(() => runs === 1, "the root's run");
+  const ac = new AbortController();
+  const given = {
+    signal: ac.signal,
+    imports: {
+      compose: {
+        invoke: async (_v: string, _i: Uint8Array, c: { signal?: unknown }) => {
+          entered.resolve(c.signal);
+          await release.promise;
+          childDone.resolve();
+          return IN;
+        },
+      },
+    },
+  };
+  const call = (nested ? nest : owner)(raw, given);
+  const signal = await entered.promise;
+  assert.ok(signal instanceof AbortSignal, "compose was given no signal");
+  return {
+    signal,
+    ac,
+    call,
+    release,
+    async close() {
+      release.resolve();
+      rootEnd.resolve();
+      await call;
+      await root;
+    },
+  };
+}
+
+for (const nested of [false, true])
+  test(`compose signal: a ${nested ? "nested" : "root"} frame ended while composing aborts it`, async () => {
+    const f = await composingFrame(nested);
+    try {
+      assert.equal(f.signal.aborted, false);
+      f.ac.abort();
+      assert.equal(f.signal.aborted, true);
+      if (nested) assert.equal(await isSettled(f.call), false, "held until the import returns");
+    } finally {
+      await f.close();
+    }
+  });
+
+test("compose signal: a frame that ends after its import returned aborts nothing", async () => {
+  const f = await composingFrame(false);
+  f.release.resolve();
+  assert.equal((await f.call).ok, true);
+  f.ac.abort();
+  assert.equal(f.signal.aborted, false);
+  await f.close();
+});

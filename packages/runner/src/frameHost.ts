@@ -91,6 +91,7 @@ export function createFrameHost(given: FrameHostOptions): FrameHost {
   let served = false;
   let logFailed = false;
   let pending: ((r: Reply) => void) | undefined;
+  let composeCtl: AbortController | undefined; // the open compose import's
   let final: Outcome<unknown> | undefined;
   let resolveOutcome!: (v: Outcome<unknown>) => void;
   const outcome = new Promise<Outcome<unknown>>((r) => {
@@ -111,6 +112,8 @@ export function createFrameHost(given: FrameHostOptions): FrameHost {
     } catch {
       // the front's cleanup must not stop the frame from settling
     }
+    // After onSettle, where a front ends the frame's descendants, and before the outcome goes out.
+    composeCtl?.abort();
     resolveOutcome(out);
   };
   const hostFailed = () => failed("host-error", WORKER_FAILED);
@@ -151,12 +154,21 @@ export function createFrameHost(given: FrameHostOptions): FrameHost {
       served = true;
       // compose gets the tree's time left; dispatch.ts allows the child no extra argument.
       const comp = iface === "compose";
-      if (comp) o.onCompose?.(true);
+      // Its own signal, for the core to end the child with.
+      const ctl = comp ? new AbortController() : undefined;
+      if (comp) {
+        composeCtl = ctl;
+        o.onCompose?.(true);
+      }
       let v: unknown;
       try {
-        v = await f.apply(target, comp ? [...args, { remainingMs: left }] : args);
+        const given = ctl ? [...args, { remainingMs: left, signal: ctl.signal }] : args;
+        v = await f.apply(target, given);
       } finally {
-        if (comp) o.onCompose?.(false);
+        if (comp) {
+          composeCtl = undefined;
+          o.onCompose?.(false);
+        }
       }
       // Only the view's own bytes cross, never its parent buffer. Anything else is copied so a function, a getter or a
       // shared reference never reaches the child; a value that cannot be cloned is answered host.

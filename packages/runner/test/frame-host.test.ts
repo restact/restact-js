@@ -9,6 +9,7 @@ import { aborted } from "../src/call.ts";
 import { WORKER_FAILED } from "../src/dispatch.ts";
 import { createFrameHost, type FrameHostOptions, type HostBreachEvent } from "../src/frameHost.ts";
 import { sha256Hex } from "../src/workerd/digest.ts";
+import { timeLeft } from "./bridge-serve-cases.ts";
 import { LEVELS, proxied } from "./guard-proxy.ts";
 import { pollutedAsync } from "./pollute.ts";
 import { FakeClock } from "./scheduler-helpers.ts";
@@ -127,7 +128,7 @@ test("X2a.03 compose.invoke gets remainingMs from the injected clock", async () 
   await host.call(1, "compose", "invoke", ["a", new Uint8Array(0)]);
   clock.t = 10_000;
   await host.call(2, "compose", "invoke", ["b", new Uint8Array(0)]);
-  assert.deepEqual(seen, [{ remainingMs: LIMIT }, { remainingMs: LIMIT - 10_000 }]);
+  assert.deepEqual(seen.map(timeLeft), [{ remainingMs: LIMIT }, { remainingMs: LIMIT - 10_000 }]);
 });
 
 test("X2a.03 compose with no time left settles aborted and never reaches the import", async () => {
@@ -527,3 +528,93 @@ for (const name of [
       [null],
     );
   });
+
+// The compose import's signal (#646).
+function composingHost(over: Partial<FrameHostOptions> = {}) {
+  const calls: { signal?: unknown }[] = [];
+  const answers: (() => void)[] = [];
+  const r = mk({
+    imports: {
+      compose: {
+        invoke: (_v: string, _i: Uint8Array, call: { signal?: unknown }) => {
+          calls.push(call);
+          return new Promise<Uint8Array>((res) => answers.push(() => res(bytes(1))));
+        },
+      },
+    },
+    ...over,
+  });
+  const open = async (id = 1) => {
+    void r.host.call(id, "compose", "invoke", ["a", new Uint8Array(0)]);
+    await new Promise((res) => setImmediate(res));
+  };
+  const signal = (i = 0): AbortSignal => {
+    const s = calls[i]?.signal;
+    assert.ok(s instanceof AbortSignal, `compose import ${i} was given no signal`);
+    return s;
+  };
+  return { ...r, open, signal, answer: (i = 0) => answers[i]?.() };
+}
+
+for (const [name, lose] of [
+  ["expiry", (r: ReturnType<typeof composingHost>) => r.host.expire()],
+  ["a breach", (r: ReturnType<typeof composingHost>) => r.host.breach("malformed")],
+  ["a settle from outside", (r: ReturnType<typeof composingHost>) => r.host.settle(aborted())],
+  [
+    "a second call, a protocol breach,",
+    (r: ReturnType<typeof composingHost>) => void r.host.call(9, "object", "get", ["k"]),
+  ],
+] as const)
+  test(`compose signal: ${name} while the import is open aborts it`, async () => {
+    const r = composingHost();
+    await r.open();
+    const signal = r.signal();
+    assert.equal(signal.aborted, false);
+    lose(r);
+    assert.equal(r.host.settled, true, "setup: the frame did not settle");
+    assert.equal(signal.aborted, true);
+    r.answer();
+  });
+
+test("compose signal: it aborts after onSettle, where a front ends the frame's descendants", async () => {
+  let settledDone = false;
+  const r = composingHost({
+    onSettle: () => {
+      settledDone = true;
+    },
+  });
+  await r.open();
+  let afterOnSettle: boolean | undefined;
+  r.signal().addEventListener("abort", () => {
+    afterOnSettle = settledDone;
+  });
+  r.host.expire();
+  assert.equal(afterOnSettle, true);
+  r.answer();
+});
+
+test("compose signal: an import that returned is never aborted, and each import has its own", async () => {
+  const r = composingHost();
+  await r.open(1);
+  const first = r.signal(0);
+  r.answer(0);
+  await new Promise((res) => setImmediate(res));
+  await r.open(2);
+  const second = r.signal(1);
+  assert.notEqual(first, second);
+  r.host.expire();
+  assert.equal(second.aborted, true);
+  assert.equal(first.aborted, false);
+  r.answer(1);
+});
+
+test("compose signal: a normal end aborts nothing", async () => {
+  const r = composingHost();
+  await r.open();
+  const signal = r.signal();
+  r.answer();
+  await new Promise((res) => setImmediate(res));
+  r.host.finishWith(await r.host.deriveDone({ ok: true, value: bytes(7) }));
+  assert.deepEqual(await r.host.outcome, { ok: true, value: bytes(7) });
+  assert.equal(signal.aborted, false);
+});

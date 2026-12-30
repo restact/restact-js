@@ -87,8 +87,13 @@ type Plugin<K extends "event" | "identity" | "llm" | "object" | "request" | "res
 >;
 export type Imports = {
   compose?: {
-    // `remainingMs` is the tree's time left; the embedder runs the child under min(its own limit, this).
-    invoke?(verb: string, input: Uint8Array, call: { remainingMs: number }): Uint8Array;
+    // `remainingMs` is the tree's time left; the embedder runs the child under min(its own limit, this). `signal`,
+    // where a driver gives one, aborts if the composing frame ends while this import is open: end the child then.
+    invoke?(
+      verb: string,
+      input: Uint8Array,
+      call: { remainingMs: number; signal?: AbortSignal },
+    ): Uint8Array;
   };
   event?: Plugin<"event">;
   llm?: Plugin<"llm">;

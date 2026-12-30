@@ -5,6 +5,12 @@
 import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
 import { describe, it, type TestContext } from "node:test";
+import {
+  FakeClock,
+  fakeFactory,
+  finish as finishSched,
+  makeSched,
+} from "../../runner/test/scheduler-helpers.ts";
 import { startDeadline } from "../src/deadline.ts";
 import { calls } from "./compose.helpers.ts";
 import { aliceOperator, rig, seed } from "./dataPlane.helpers.ts";
@@ -1181,6 +1187,446 @@ describe("an answered child's imports end with the request (#646)", () => {
       assert.equal(slow.calls.length, before, "no further store call");
       assert.equal((await w.inner.getObject("/x/y"))?.members.n, 1, "nothing stored");
       assert.equal(x.settled(), "timeout");
+    });
+  }
+});
+
+// The composer's driver may learn of its end before its driver call settles (a frame held until its compose import
+// returned), so it gives the compose import a signal and the child ends with that too.
+
+type Composes = { invoke(route: string, input: Uint8Array, call: object): Promise<unknown> };
+const composeWith = (c: StubCall, route: string, signal: unknown) =>
+  attempt(() =>
+    (c.opts.imports as { compose: Composes }).compose.invoke(route, new Uint8Array(), {
+      remainingMs: c.opts.deadlineMs,
+      signal,
+    }),
+  );
+
+// m/b gives `signal` to its compose of the child and keeps running until the child ended.
+async function given(
+  w: World,
+  o: {
+    signal: AbortSignal | unknown;
+    edges?: string[];
+    query?: string;
+    after?: Program;
+  },
+) {
+  const started = gate();
+  const release = gate();
+  const rootEnd = gate();
+  const seen: { signal?: AbortSignal; composer?: AbortSignal } = {};
+  let done: Promise<string> | undefined;
+  await w.verb(
+    "a/b:v",
+    async (c) => {
+      seen.signal = signalOf(c);
+      started.open();
+      await release.p;
+      return o.after ? o.after(c) : outOk("child");
+    },
+    o.edges,
+    o.query,
+  );
+  await w.verb(
+    "m/b:v",
+    async (c) => {
+      seen.composer = signalOf(c);
+      done = composeWith(c, "a/b:v", o.signal);
+      await done;
+      return outOk("mid");
+    },
+    ["a/b:v"],
+  );
+  await w.verb(
+    "r/a:v",
+    async (c) => {
+      await attempt(() => composeFrom(c, "m/b:v"));
+      await rootEnd.p;
+      return outOk("root");
+    },
+    ["m/b:v"],
+  );
+  w.spy.calls.length = 0;
+  const res = w.post("r/a:v");
+  // A child that was born ended may never reach its driver.
+  let ran = false;
+  void started.p.then(() => {
+    ran = true;
+  });
+  await until(() => ran || done !== undefined, "the child was composed");
+  await flush();
+  return {
+    seen,
+    async childRuns() {
+      release.open();
+      assert.ok(done, "the child was composed");
+      const code = await done;
+      await flush();
+      return code;
+    },
+    async finish() {
+      release.open();
+      rootEnd.open();
+      assert.equal((await res).status, 200);
+    },
+  };
+}
+
+describe("a child ends when the signal its compose import was given aborts (#646)", () => {
+  it("its signal aborts, and its composer's does not", async () => {
+    const w = world();
+    const ac = new AbortController();
+    const t = await given(w, { signal: ac.signal });
+    try {
+      assert.equal(t.seen.signal?.aborted, false);
+      ac.abort();
+      assert.equal(t.seen.signal?.aborted, true);
+      assert.equal(t.seen.composer?.aborted, false);
+    } finally {
+      await t.finish();
+    }
+  });
+
+  for (const b of BUFFERS) {
+    it(`${b.name}: nothing is committed`, async () => {
+      const w = world(b.over?.() ?? {});
+      await seed(w.inner, "/a/b", { members: { n: 1 } });
+      await seed(w.inner, "/x/y", { members: { n: 1 } });
+      const ac = new AbortController();
+      let code = "not run";
+      const t = await given(w, {
+        signal: ac.signal,
+        ...(b.query ? { query: b.query } : {}),
+        after: async (c) => {
+          code = await attempt(() => b.write(objOf(c)));
+          return outOk("child");
+        },
+      });
+      try {
+        ac.abort();
+        w.spy.calls.length = 0;
+        await t.childRuns();
+        assert.notEqual(code, "not run", "the child reached its write");
+        assert.equal(w.puts(), 0);
+      } finally {
+        await t.finish();
+      }
+    });
+  }
+
+  it("it starts no further store call and no composed call", async () => {
+    const w = world();
+    await seed(w.inner, "/x/y", { members: { n: 1 } });
+    let grandchildRan = false;
+    await w.verb("x/y:v", () => {
+      grandchildRan = true;
+      return outOk("leaf");
+    });
+    const ac = new AbortController();
+    const codes: string[] = [];
+    const t = await given(w, {
+      signal: ac.signal,
+      edges: ["x/y:v"],
+      after: async (c) => {
+        codes.push(await attempt(() => objOf(c).getAt?.("x/y", "n")));
+        codes.push(await attempt(() => composeFrom(c, "x/y:v")));
+        return outOk("child");
+      },
+    });
+    try {
+      ac.abort();
+      w.spy.calls.length = 0;
+      await t.childRuns();
+      assert.equal(codes.length, 2, "the child reached its steps");
+      assert.ok(!codes.includes("ok"), `both are refused: ${codes}`);
+      assert.equal(grandchildRan, false);
+      assert.deepEqual(w.spy.calls, []);
+    } finally {
+      await t.finish();
+    }
+  });
+
+  it("a signal already aborted at the call ends the child from the start", async () => {
+    const w = world();
+    await seed(w.inner, "/a/b", { members: { n: 1 } });
+    const t = await given(w, {
+      signal: AbortSignal.abort(),
+      after: async (c) => {
+        await attempt(() => objOf(c).set?.("n", text("2")));
+        return outOk("child");
+      },
+    });
+    try {
+      const code = await t.childRuns();
+      assert.notEqual(code, "ok");
+      assert.equal(w.puts(), 0);
+    } finally {
+      await t.finish();
+    }
+  });
+
+  it("a native child's ctx.signal aborts and it commits nothing", async () => {
+    const started = gate();
+    const release = gate();
+    let signal: AbortSignal | undefined;
+    const w = world({
+      nativeVerbs: [
+        nativeAct(
+          "n/c:v",
+          async (ctx: {
+            signal: AbortSignal;
+            objects: { set(n: string, v: unknown): Promise<unknown> };
+          }) => {
+            signal = ctx.signal;
+            await ctx.objects.set("n", "2");
+            started.open();
+            await release.p;
+            return new Uint8Array();
+          },
+        ),
+      ],
+    });
+    await seed(w.inner, "/n/c", { members: { n: 1 } });
+    const ac = new AbortController();
+    let done: Promise<string> | undefined;
+    await w.verb(
+      "m/b:v",
+      async (c) => {
+        done = composeWith(c, "n/c:v", ac.signal);
+        await done;
+        return outOk("mid");
+      },
+      ["n/c:v"],
+    );
+    w.spy.calls.length = 0;
+    const res = w.post("m/b:v");
+    await started.p;
+    try {
+      ac.abort();
+      assert.equal(signal?.aborted, true);
+      release.open();
+      await done;
+      await flush();
+      assert.equal(w.puts(), 0);
+    } finally {
+      release.open();
+      await res;
+    }
+  });
+
+  for (const [name, value] of [
+    ["null", null],
+    ["a string", "abort"],
+    ["an object that says it is aborted", { aborted: true }],
+    ["an aborted look-alike with listeners", { aborted: true, addEventListener() {} }],
+  ] as const) {
+    it(`control: ${name} in place of a signal is ignored`, async () => {
+      const w = world();
+      await seed(w.inner, "/a/b", { members: { n: 1 } });
+      const t = await given(w, {
+        signal: value,
+        after: async (c) => {
+          await objOf(c).set?.("n", text("2"));
+          return outOk("child");
+        },
+      });
+      try {
+        assert.equal(t.seen.signal?.aborted, false);
+        assert.equal(await t.childRuns(), "ok");
+        assert.equal((await w.inner.getObject("/a/b"))?.members.n, "2");
+      } finally {
+        await t.finish();
+      }
+    });
+  }
+
+  it("control: no listener is left on the signal after the child calls", async () => {
+    const w = world();
+    const ac = new AbortController();
+    await w.verb("a/b:v", () => outOk("child"));
+    await w.verb(
+      "m/b:v",
+      async (c) => {
+        for (let i = 0; i < 8; i++) assert.equal(await composeWith(c, "a/b:v", ac.signal), "ok");
+        assert.equal(getEventListeners(ac.signal, "abort").length, 0);
+        return outOk("mid");
+      },
+      ["a/b:v"],
+    );
+    assert.equal((await w.post("m/b:v")).status, 200);
+  });
+
+  it("control: a commit that has started is not cut by the signal", async (t) => {
+    const slow = slowStore(t);
+    const w = world({
+      objects: slow.objects,
+      dataProperties: [
+        { pattern: "a/b", name: "count", scope: "shared", acl: { write: ["public"] } },
+      ],
+    });
+    await seed(w.inner, "/a/b", { members: { n: 1 } });
+    const first = slow.queue("objects.putObject");
+    const ac = new AbortController();
+    let done: Promise<string> | undefined;
+    await w.verb("a/b:v", async (c) => {
+      await objOf(c).set?.("count", text("2"));
+      await objOf(c).set?.("n", text("2"));
+      return outOk("child");
+    });
+    await w.verb(
+      "m/b:v",
+      async (c) => {
+        done = composeWith(c, "a/b:v", ac.signal);
+        await done;
+        return outOk("mid");
+      },
+      ["a/b:v"],
+    );
+    slow.calls.length = 0;
+    const res = w.post("m/b:v");
+    try {
+      await slow.reached("objects.putObject");
+      ac.abort();
+      await flush();
+      await first.release();
+      assert.equal(await done, "ok");
+      assert.equal((await w.inner.getObject("/a/b"))?.members.n, "2", "the second write");
+    } finally {
+      await res;
+    }
+  });
+});
+
+// The composer runs on the pool's scheduler (fake executor and fake time) and its child on a second driver, which the
+// scheduler's own end of the composer's descendants cannot reach.
+async function lostComposer(second: "a component" | "a native verb") {
+  const started = gate();
+  const release = gate();
+  const seen: { child?: AbortSignal; answered: boolean } = { answered: false };
+  const write = (objects: unknown) =>
+    (objects as { set(n: string, v: unknown): unknown }).set(
+      "n",
+      second === "a component" ? text("2") : "2",
+    );
+  const wasm = fakeWasm();
+  wasm.run = async (input, opts) => {
+    const o = opts as unknown as { signal: AbortSignal; imports: { object: unknown } };
+    seen.child = o.signal;
+    await write(o.imports.object);
+    started.open();
+    await release.p;
+    return { ok: true, value: input } as RunOutcome;
+  };
+  const w = world(
+    {
+      nativeVerbs: [
+        nativeAct("n/c:v", async (ctx: { signal: AbortSignal; objects: unknown }) => {
+          seen.child = ctx.signal;
+          await write(ctx.objects);
+          started.open();
+          await release.p;
+          return new Uint8Array();
+        }),
+      ],
+    },
+    { wasmVerbs: wasm },
+  );
+  const child = second === "a component" ? "w/c:v" : "n/c:v";
+  if (second === "a component") {
+    const res = await deploy(w, child, { as: "alice", kind: "action", ct: WASM, src: COMPONENT });
+    assert.equal(res.status, 201, await res.clone().text());
+  }
+  await seed(w.inner, `/${child.slice(0, 3)}`, { members: { n: 1 } });
+
+  const time = new FakeClock();
+  const factory = fakeFactory();
+  const pool = await makeSched({ size: 1, maxWorkers: 1, factory, clock: time });
+  await w.verb(
+    "m/b:v",
+    (c) =>
+      pool.s.submit({
+        kind: "run",
+        source: "m",
+        input: new Uint8Array(),
+        imports: c.opts.imports,
+        ...(c.opts as object),
+      } as never) as Promise<StubOutcome>,
+    [child],
+  );
+  await w.verb(
+    "r/a:v",
+    async (c) => {
+      await attempt(() => composeFrom(c, "m/b:v"));
+      seen.answered = true;
+      return outOk("root");
+    },
+    ["m/b:v"],
+  );
+  w.spy.calls.length = 0;
+  const res = w.post("r/a:v");
+  await until(() => factory.execs.length === 1, "the composer is on an executor");
+  const exec = factory.execs[0];
+  assert.ok(exec);
+  exec.post({
+    t: "bridge",
+    id: 1,
+    iface: "compose",
+    fn: "invoke",
+    args: [child, new Uint8Array()],
+  });
+  await started.p;
+  return {
+    w,
+    seen,
+    exec,
+    time,
+    async finish() {
+      release.open();
+      assert.equal((await res).status, 200);
+      await finishSched(pool, time);
+    },
+    release: () => release.open(),
+  };
+}
+
+describe("a composer lost on the pool ends its child on a second driver (#646)", () => {
+  for (const second of ["a component", "a native verb"] as const) {
+    for (const [how, lose] of [
+      ["its executor is lost", (t: Awaited<ReturnType<typeof lostComposer>>) => t.exec.crash()],
+      ["its timer fires", (t: Awaited<ReturnType<typeof lostComposer>>) => t.time.advance(120_000)],
+    ] as const) {
+      it(`${second}, ${how}: the child ends at once and commits nothing`, async () => {
+        const t = await lostComposer(second);
+        try {
+          await lose(t);
+          await flush();
+          assert.equal(t.seen.child?.aborted, true, "the child's signal");
+          // A native child answers at its signal, as at its own time limit, so its import has returned already.
+          if (second === "a component")
+            assert.equal(t.seen.answered, false, "the composer's outcome waits for its import");
+          t.release();
+          await until(() => t.seen.answered, "the composer's outcome");
+          await flush();
+          assert.equal(t.w.puts(), 0);
+        } finally {
+          await t.finish();
+        }
+      });
+    }
+
+    it(`control: ${second} under a composer that lives commits`, async () => {
+      const t = await lostComposer(second);
+      try {
+        t.release();
+        await until(() => t.exec.replies.length === 1, "the import's reply");
+        t.exec.done();
+        await until(() => t.seen.answered, "the composer's outcome");
+        assert.ok(t.w.puts() > 0);
+      } finally {
+        await t.finish();
+      }
     });
   }
 });

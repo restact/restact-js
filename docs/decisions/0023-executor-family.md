@@ -180,10 +180,13 @@ Nothing is retried, because an import may already have written. Object writes he
 are dropped with the frame; a write that commits at its call, and a composed child's commit, stay. An import running in
 the host runs to its end, and its write can land after the `timeout`; none starts at or past the request deadline, and
 one already issued is not rolled back (ADR 0022 section 5). A composed child whose parent frame ends, lost or otherwise,
-ends with it on its own driver, and the writes it holds for the commit are dropped (ruling 36); a child on a second
-driver of its tree runs to its own deadline ([#646](https://github.com/restact/restact-js/issues/646)). These rules hold
-at the levels the core can advertise, `eventual` and `conditional` (`types.ts:13`); `atomic-invocation`, whose discard
-on a limit failure a write that commits at its call would break (§consistency), is never claimed (ADR 0013 section 7). A
+ends with it on its own driver, and the writes it holds for the commit are dropped (ruling 36). The core does the same
+for a child on a second driver of its tree once it sees the parent frame's end, up to the start of the child's commit. A
+nested frame's outcome reaches the core only once its compose import has returned (rule H), so below a nested frame such
+a child can run to that frame's deadline and commit ([#646](https://github.com/restact/restact-js/issues/646)). These
+rules hold at the levels the core can advertise, `eventual` and `conditional` (`types.ts:13`); `atomic-invocation`,
+whose discard on a limit failure a write that commits at its call would break (§consistency), is never claimed (ADR 0013
+section 7). A
 host import that calls out, a model call or a fetch, should take the request's signal (ADR 0022), so that the host stops
 waiting and makes no further call past the deadline; whether a provider stops billing on an abort is the provider's
 behaviour, which this record does not claim.
@@ -1116,10 +1119,11 @@ the scheduler:
 
 `validate` and `compile` jobs are exempt: they carry no tree record. The end of a descendant is issued, not awaited:
 the scheduler does not wait for a killed executor's end before it delivers the ancestor's outcome (the slot's end is
-still observed within `END_MS`), so the order is a promise about when ends are issued. A child on a second driver of the
-same tree and an uploaded child below a native frame are not ended early by this change
-([#646](https://github.com/restact/restact-js/issues/646)); rule 3 still holds there through rule H and ADR 0040
-section 7. The in-process runner with JSPI is not covered ([#647](https://github.com/restact/restact-js/issues/647)).
+still observed within `END_MS`), so the order is a promise about when ends are issued. This scheduler cannot see a child
+on a second driver of the same tree. The core ends that child when it sees the frame's end, which for a nested frame is
+once the import has returned ([#646](https://github.com/restact/restact-js/issues/646)); rule 3 holds there through
+rule H. A native frame answers only after its running child (ADR 0040 section 7). The in-process runner with JSPI is not
+covered ([#647](https://github.com/restact/restact-js/issues/647)).
 
 It amends section 5's lost-parent sentence (ruling 36) and the Amendment, 2026-12-13's "The victim", which no longer
 meets two queued jobs of one tree. ADR 0040 section 7 and ADR 0036's Consequences are amended to match.

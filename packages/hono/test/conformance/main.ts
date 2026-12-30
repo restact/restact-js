@@ -296,6 +296,38 @@ const prepareContained = async (
   await allSpares(pool);
 };
 
+// Node's default for these ends the process without close(), which would leave workerd and both directories.
+const STOP_CODES = { SIGINT: 130, SIGTERM: 143 } as const;
+const CLOSE_LIMIT_MS = 20_000;
+const stop = new AbortController();
+
+// Until the returned function is called, a signal ends the external pass and then the process; a second one, or a close
+// that hangs, ends the process as it is.
+const stopOnSignal = (opening: () => Promise<ExternalServer> | undefined): (() => void) => {
+  const signals = Object.keys(STOP_CODES) as (keyof typeof STOP_CODES)[];
+  const onSignal = (signal: NodeJS.Signals) => {
+    const code = STOP_CODES[signal as keyof typeof STOP_CODES];
+    if (stop.signal.aborted) process.exit(code);
+    setTimeout(() => process.exit(code), CLOSE_LIMIT_MS);
+    // Also kills the binary and workerd, and rejects a start that is on its way.
+    stop.abort(new Error(`conformance: ${signal}: the pass is ended`));
+    void Promise.resolve(opening())
+      // A start that was rejected has already ended what it had.
+      .then(
+        (server) => server?.close(),
+        () => {},
+      )
+      .catch((e: unknown) => console.error(e instanceof Error ? e.message : e))
+      .finally(() => process.exit(code));
+  };
+  for (const s of signals) process.on(s, onSignal);
+  return () => {
+    // Kept once a signal has come, so that a second one still gives its code.
+    if (stop.signal.aborted) return;
+    for (const s of signals) process.off(s, onSignal);
+  };
+};
+
 const printReport = async (pass: string, server: ExternalServer): Promise<void> => {
   console.error(`conformance: ${pass}: what the server and the front report:`);
   for (const line of await server.report()) console.error(line);
@@ -305,6 +337,8 @@ const printReport = async (pass: string, server: ExternalServer): Promise<void> 
 const runPass = async (pass: Pass, inputs: Inputs): Promise<number> => {
   let server: Contained | undefined;
   let external: ExternalServer | undefined;
+  let opening: Promise<ExternalServer> | undefined;
+  const release = DRIVER === "external" ? stopOnSignal(() => opening) : undefined;
   try {
     const { bin, fixtures } = inputs;
     console.log(`\nconformance: pass ${pass.name}`);
@@ -338,7 +372,8 @@ const runPass = async (pass: Pass, inputs: Inputs): Promise<number> => {
     } else if (DRIVER === "external") {
       // Loaded here: it brings the bundler and workerd, which no other leg needs.
       const { startExternalServer } = await import("./external.ts");
-      external = await startExternalServer(options);
+      opening = startExternalServer(options, stop.signal);
+      external = await opening;
       server = external;
       const { containment } = external;
       console.log(
@@ -371,8 +406,11 @@ const runPass = async (pass: Pass, inputs: Inputs): Promise<number> => {
         return 1;
       }
     }
+    stop.signal.throwIfAborted();
     // Async: the server shares this process, and a synchronous spawn would starve it.
     const child = spawn(bin, pass.args, {
+      signal: stop.signal,
+      killSignal: "SIGKILL",
       env: binaryEnv({
         parent: process.env,
         baseUrl: server.baseUrl,
@@ -419,12 +457,15 @@ const runPass = async (pass: Pass, inputs: Inputs): Promise<number> => {
     const problems = judge(parsed, exit, pass.expected, pass.passes, pass.skips, pass.names);
     const pinned = COMPOSITION ? pinnedCells(pass.name) : pinnedTable(pass.name);
     problems.push(...sameCells(parsed.results, pinned));
+    let others: string[] = [];
     if (external) {
       // A child that replaces a used one starts after the binary's last call, and can break the protocol then.
       await allSpares(external.pool).catch((e: Error) => {
         problems.push(e.message.replace(/^conformance: /, ""));
       });
-      problems.push(...(await external.breaches()));
+      const events = await external.events();
+      problems.push(...events.breaches);
+      others = events.others;
     }
     if (timedOut) problems.push(`the binary ran past ${LIMIT_MS / 1000} s and was killed`);
     for (const p of problems) console.error(`conformance: ${p}`);
@@ -433,7 +474,9 @@ const runPass = async (pass: Pass, inputs: Inputs): Promise<number> => {
         ? `\nconformance: ${pass.name}: ${problems.length} problem(s)`
         : `\nconformance: ${pass.name}: as expected`,
     );
+    // A failing pass's report has every event.
     if (problems.length && external) await printReport(pass.name, external);
+    else for (const line of others) console.log(`conformance: ${pass.name}: event: ${line}`);
     return problems.length ? 1 : 0;
   } catch (e) {
     console.error(e instanceof Error ? e.message : e);
@@ -442,6 +485,7 @@ const runPass = async (pass: Pass, inputs: Inputs): Promise<number> => {
     return 2;
   } finally {
     await server?.close();
+    release?.();
   }
 };
 
@@ -468,8 +512,10 @@ const main = async (): Promise<number> => {
     }
   }
   let worst = 0;
-  for (const pass of COMPOSITION ? PASSES.map(narrowed) : PASSES)
+  for (const pass of COMPOSITION ? PASSES.map(narrowed) : PASSES) {
+    if (stop.signal.aborted) break;
     worst = Math.max(worst, await runPass(pass, inputs));
+  }
   return worst;
 };
 

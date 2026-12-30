@@ -28,12 +28,19 @@ export async function bundleWorker(entry: string): Promise<string> {
   return out.outputFiles[0]?.text as string;
 }
 
-// workerd on dir/config.capnp with that environment and no more. A start that fails leaves no process.
-export async function startWorkerd(dir: string, env: Record<string, string>, ms = 20_000) {
+// workerd on dir/config.capnp with that environment and no more. A start that fails leaves no process, and `stop` kills
+// it at any point, also while it is starting.
+export async function startWorkerd(
+  dir: string,
+  env: Record<string, string>,
+  ms = 20_000,
+  stop?: AbortSignal,
+) {
   const proc = spawn(WORKERD, ["serve", "--control-fd=3", "config.capnp"], {
     cwd: dir,
     env,
     stdio: ["ignore", "pipe", "pipe", "pipe"],
+    ...(stop ? { signal: stop, killSignal: "SIGKILL" as const } : {}),
   });
   let log = "";
   for (const pipe of [proc.stdout, proc.stderr]) {

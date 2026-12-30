@@ -19,6 +19,8 @@ export type ExternalServer = Omit<Server, "objects"> & {
   containment: { server: Containment; front: Containment };
   report(): Promise<string[]>; // the lines of the leg's failure output
   breaches(): Promise<string[]>; // protocol-breach and security events of either side
+  // The same read's breaches, and a line for each side and kind of all the other events, which fail nothing.
+  events(): Promise<{ breaches: string[]; others: string[] }>;
 };
 
 type Seen = Pick<ExecutorEvent, "kind" | "classification" | "security"> & { dropped?: number };
@@ -78,7 +80,11 @@ const readLeg = async (url: string): Promise<Leg> => {
 
 let bundled: Promise<string> | undefined;
 
-export async function startExternalServer(opts: PassOptions): Promise<ExternalServer> {
+// `stop` rejects a start that is still on its way, after ending what it had started.
+export async function startExternalServer(
+  opts: PassOptions,
+  stop?: AbortSignal,
+): Promise<ExternalServer> {
   bundled ??= bundleWorker(join(import.meta.dirname, "../fixtures/conformance/worker.ts"));
   const worker = await bundled;
   const parent = socketParent();
@@ -89,7 +95,7 @@ export async function startExternalServer(opts: PassOptions): Promise<ExternalSe
 
   // What has started, undone in reverse order. Every step runs although an earlier one fails.
   const started: (() => unknown)[] = [];
-  const end = async (): Promise<void> => {
+  const undoAll = async (): Promise<void> => {
     const failures: unknown[] = [];
     for (const undo of started.splice(0).reverse()) {
       try {
@@ -100,6 +106,12 @@ export async function startExternalServer(opts: PassOptions): Promise<ExternalSe
     }
     if (failures.length) throw failures[0];
   };
+  // Shared, so that a second close() waits for the first instead of finding nothing to do.
+  let ending: Promise<void> | undefined;
+  const end = (): Promise<void> => {
+    ending ??= undoAll();
+    return ending;
+  };
   const newDir = (prefix: string) => {
     const dir = mkdtempSync(prefix);
     started.push(() => rmSync(dir, { recursive: true, force: true }));
@@ -108,6 +120,8 @@ export async function startExternalServer(opts: PassOptions): Promise<ExternalSe
   };
 
   try {
+    // Each step registers its undo before the next look, so that a stop leaves nothing behind.
+    stop?.throwIfAborted();
     const socketPath = join(newDir(join(parent.dir, "restact-x6b-")), "e.sock");
     const { server, pool } = await startExecutor({
       socketPath,
@@ -116,15 +130,21 @@ export async function startExternalServer(opts: PassOptions): Promise<ExternalSe
       },
     });
     started.push(() => server.close());
+    stop?.throwIfAborted();
 
     const front = newDir(join(tmpdir(), "restact-x6b-front-"));
     writeFileSync(join(front, "worker.js"), worker);
     writeFileSync(join(front, "config.capnp"), config(socketPath));
-    const workerd: Workerd = await startWorkerd(front, {
-      RESTACT_TOKEN_KEY: hex(secret),
-      RESTACT_TENANT_KEY: hex(newSecret()),
-      RESTACT_PASS: JSON.stringify(opts),
-    });
+    const workerd: Workerd = await startWorkerd(
+      front,
+      {
+        RESTACT_TOKEN_KEY: hex(secret),
+        RESTACT_TENANT_KEY: hex(newSecret()),
+        RESTACT_PASS: JSON.stringify(opts),
+      },
+      undefined,
+      stop,
+    );
     started.push(workerd.end);
 
     let leg: Leg;
@@ -151,16 +171,31 @@ export async function startExternalServer(opts: PassOptions): Promise<ExternalSe
       return { all: [...events.map((e): [string, Seen] => ["server", e]), ...front], unread };
     };
 
+    const judged = async () => {
+      const { all, unread } = await sides();
+      const fails = ([, e]: [string, Seen]) => e.kind === "protocol-breach" || e.security;
+      return {
+        breaches: [
+          ...tally(all.filter(fails), (side, e) => `${side} ${e.kind} ${e.classification}`),
+          ...unread,
+        ],
+        others: tally(
+          all.filter((s) => !fails(s)),
+          (side, e) => `${side} ${e.kind}`,
+        ),
+      };
+    };
+
+    stop?.throwIfAborted();
     return {
       baseUrl: `${workerd.url}${BASE}`,
       secret,
       tokens,
       pool,
       containment: { server: server.containment, front: leg.containment },
+      events: judged,
       async breaches() {
-        const { all, unread } = await sides();
-        const bad = all.filter(([, e]) => e.kind === "protocol-breach" || e.security);
-        return [...tally(bad, (side, e) => `${side} ${e.kind} ${e.classification}`), ...unread];
+        return (await judged()).breaches;
       },
       async report() {
         const { all, unread } = await sides();

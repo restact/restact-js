@@ -245,6 +245,27 @@ importers:
         specifier: 6.3.1
         version: 6.3.1
 
+  examples/process-pool-node:
+    dependencies:
+      '@hono/node-server':
+        specifier: 2.2.0
+        version: 2.2.0(hono@4.13.28)
+      '@restact/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@restact/hono':
+        specifier: workspace:*
+        version: link:../../packages/hono
+      '@restact/runner':
+        specifier: workspace:*
+        version: link:../../packages/runner
+      hono:
+        specifier: 4.13.28
+        version: 4.13.28
+      jose:
+        specifier: 6.3.1
+        version: 6.3.1
+
   examples/session-provider-node:
     dependencies:
       '@restact/core':

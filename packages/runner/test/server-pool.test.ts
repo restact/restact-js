@@ -799,7 +799,13 @@ test("X6e.04 (time) fronts that hold their reading of 60 MiB do not delay anothe
 }, async (t) => {
   // The default limit, not the smallest: on Node 24 V8's code range counts against it, so a child at the smallest has
   // no room for the answer. https://github.com/restact/restact-js/issues/994
-  const canned = await startCanned({ size: 2, maxProcesses: 3, memoryLimitBytes: 1024 * MIB });
+  // No close limit, which would cut a held answer short on a busy machine; X4b4.19 tests the limit.
+  const canned = await startCanned({
+    size: 2,
+    maxProcesses: 3,
+    memoryLimitBytes: 1024 * MIB,
+    noCloseLimit: true,
+  });
   const bindings: ReturnType<typeof frontBinding>[] = [];
   const fronts: ExternalDriver[] = [];
   // Per holding front: the messages it has read, and the socket it stopped reading once it was armed.
@@ -888,11 +894,9 @@ test("X6e.04 (time) fronts that hold their reading of 60 MiB do not delay anothe
     );
     assert.deepEqual(value(plainCall), bytes("x"));
 
-    // The server ends a connection 5 s after it sent its close (CLOSE_TIMEOUT_MS), which would cut a held outcome short.
-    // So the loop is short, and no further try starts once the first front has been held for 2.5 s.
     const late: number[] = [];
     const gone: number[] = [];
-    for (let i = 0; i < 3 && (i === 0 || since() < 2_500); i++) {
+    for (let i = 0; i < 3; i++) {
       const n = canned.jobs().length;
       const from = performance.now();
       const o = await within(

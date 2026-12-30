@@ -100,6 +100,9 @@ new, empty store. Call `await runner.close()` when the app shuts down.
   - `identity` lets verbs ask [who called](../packages/core/README.md#caller-identity).
     Its `pairwiseKey` must be at least 32 bytes or `createCore` throws. Set `PAIRWISE_KEY`
     to the base64 encoding of at least 32 random bytes. Give every instance the same value.
+- **Who may do what.** `createCore` takes one more function that the starter leaves out.
+  - `mayCreate` decides who can [create an object](../packages/core/README.md#who-may-create-an-object), and at which
+    paths. Without it any authenticated caller can.
 - **Storage.** Swap `memoryStore()` for [SQLite, Postgres or D1](../packages/store-sql/README.md)
   to keep objects, code and compiled artifacts. Existing app data stays separate unless you
   [connect it](existing-data.md) through host-written verbs or a store of your own.

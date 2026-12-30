@@ -37,7 +37,7 @@ pnpm test
 
 | Command              | What it checks                                                                                                                                                          |
 | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pnpm test:coverage` | Runs the suite with a coverage table per package, two for `@restact/hono`, as CI does on Node 22. No threshold.                                                         |
+| `pnpm test:coverage` | Runs the suite with a coverage table per test lane, three for `@restact/hono` and two for `@restact/express`, as CI does on Node 22. No threshold.                      |
 | `pnpm check:pack`    | Checks the five tarballs for the licence, README, manifest and files named by `main`, `types` and `exports`.                                                            |
 | `pnpm smoke:pack`    | Installs the tarballs in fresh Hono and Express apps outside the workspace, imports every export and serves a verb from each app. CI adds a server on the process pool. |
 | `pnpm smoke:bundle`  | Bundles a consumer with esbuild: external, `createPool` and `createRunner` serve a verb; inlined, they throw the named error.                                           |
@@ -45,6 +45,9 @@ pnpm test
 
 Run `pnpm build` before either packaging check. The runner rebuilds its own `dist`
 during packing, so a passing pack check alone can miss an incomplete build.
+`pnpm conformance:process` runs the same suite on a real process pool, which runs its memory proof. It needs Linux
+with bubblewrap and about 12 GiB of free memory.
+
 The smoke test needs registry access and ports 8787, 8788 and 8789 free. It catches
 unresolved `workspace:` references, undeclared dependencies and missing JavaScript
 or WebAssembly at runtime. Use `check:pack` for declarations, licence and README.

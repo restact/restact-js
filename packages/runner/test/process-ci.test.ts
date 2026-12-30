@@ -1128,6 +1128,41 @@ test("X6l.01 slow.yml holds the approved arm64 job word for word, after wrangler
   assert.doesNotMatch(E2, /RESTACT_/);
 });
 
+// ---- the live rows of the pool over HTTP (ADR 0024 slice 9, task 5) --------------------------------------------------
+
+test("9d.C01 the two test steps turn the live rows on, and smoke:pack does not", () => {
+  const yml = workflow();
+  const runs = (job: string, command: string): Step => {
+    const found = stepsOf(jobOf(yml, job)).filter((s) => s.run === command);
+    assert.equal(found.length, 1, `${job} has one step that runs ${command}`);
+    return found[0] as Step;
+  };
+  for (const [job, command] of [
+    ["ci", "pnpm test:coverage"],
+    ["test-node24", "pnpm test"],
+  ] as const) {
+    const step = runs(job, command).text;
+    for (const name of ["RESTACT_PROOF_LIVE", "RESTACT_BWRAP"]) {
+      assert.match(step, new RegExp(`^ {10}${name}: "1"$`, "m"), `${job}, ${command}: ${name}`);
+    }
+  }
+  assert.doesNotMatch(runs("ci", "pnpm smoke:pack").text, /RESTACT_(PROOF_LIVE|BWRAP)/);
+  // Nor does it inherit them: the workflow and the job set neither above the steps.
+  const job = jobOf(yml, "ci");
+  for (const above of [
+    yml.slice(0, yml.indexOf("\njobs:\n")),
+    job.slice(0, job.indexOf("steps:")),
+  ]) {
+    assert.doesNotMatch(above, /RESTACT_(PROOF_LIVE|BWRAP)/);
+  }
+  // Nor does a step hand them on: a step that writes GITHUB_ENV names neither, on the same line or in its block.
+  for (const step of stepsOf(job)) {
+    if (step.text.includes("GITHUB_ENV")) {
+      assert.doesNotMatch(step.text, /RESTACT_(PROOF_LIVE|BWRAP)/);
+    }
+  }
+});
+
 // ---- the process pool example, installed from the tarball (ADR 0024 slice 9, task 7) --------------------------------
 
 // The line approved in https://github.com/restact/restact-js/issues/247#issuecomment-8165599146: a changed word needs a
@@ -1161,4 +1196,46 @@ test("9f.C01 ci.yml runs line C2 word for word in the job ci, right after pnpm s
       ["timeout-minutes", "6"],
     ],
   );
+});
+
+// The line of docs/superpowers/plans/2026-12-27-247-slice-9-export.md, "Commands for Nathan's approval".
+const C1 = String.raw`(
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-26.04 || exit 1
+set -eu
+/usr/bin/bwrap --version
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-26.04 user 1024 12288 1080 \
+  env "RESTACT_CONFORMANCE_BIN=$RESTACT_CONFORMANCE_BIN" \
+  "RESTACT_CONFORMANCE_FIXTURES=$RESTACT_CONFORMANCE_FIXTURES" \
+  "$(command -v node)" test/conformance/main.ts --driver process
+)`;
+
+test("9e.C01 the conformance job ends with line C1 word for word, under its own limit", () => {
+  const job = jobOf(workflow(), "conformance");
+  assert.match(job, /^ {4}runs-on: ubuntu-26\.04$/m);
+  const steps = stepsOf(job);
+  const at = steps.findIndex((s) => s.run.includes("--driver process"));
+  const step = steps[at];
+  assert.ok(step, "the job conformance has no step with --driver process");
+  assert.equal(step.run, C1);
+  assert.equal(at, steps.length - 1, "C1 is the job's last step");
+  const pool = steps.findIndex((s) => s.run === "pnpm conformance");
+  assert.ok(pool >= 0 && pool < at, "C1 comes after pnpm conformance");
+  // No if, continue-on-error or shell: the step's keys are these and its name.
+  const keys = keysAt(`        ${step.text}`, 8).filter(([key]) => key !== "name");
+  assert.deepEqual(keys.map(([key]) => key).sort(), [
+    "env",
+    "run",
+    "timeout-minutes",
+    "working-directory",
+  ]);
+  const value = Object.fromEntries(keys);
+  assert.equal(value["timeout-minutes"], "20");
+  assert.equal(value["working-directory"], "packages/hono");
+  const env = (text: string) =>
+    [...text.matchAll(/^ +(RESTACT_CONFORMANCE_(?:BIN|FIXTURES)): (.*)$/gm)].map(
+      (m) => `${m[1]}: ${m[2]}`,
+    );
+  assert.deepEqual(env(step.text), env(steps[pool]?.text ?? ""));
+  assert.equal(env(step.text).length, 2);
+  assert.match(job, /^ {4}timeout-minutes: 60$/m);
 });

@@ -20,6 +20,8 @@ import type { Principal, VerbStore } from "./types.ts";
 export type BindingConfig = {
   readonly mode: "implicit" | "strict";
   readonly operator: ((principal: Principal) => boolean) | undefined;
+  // Who may create an object (ADR 0050); undefined: any caller the other rules admit.
+  readonly mayCreate: ((principal: Principal, path: string) => boolean) | undefined;
   // The ancestor-creation guard applies: strict, with authentication.
   readonly guard: boolean;
   readonly verbs: VerbStore;

@@ -35,11 +35,12 @@ A report produced by a scanner or a language model is welcome only if a person h
 ## Running code from other people
 
 For the current choices, see the [runtime table](README.md#runtimes).
-The [shared-host isolation work](packages/runner/README.md#isolation-for-shared-hosts)
-describes protections still in development. On self-hosted workerd the
+[Isolation for shared hosts](packages/runner/README.md#isolation-for-shared-hosts)
+says what to run for tenants who do not trust each other: on Node on Linux, the process pool, `createProcessPool` from
+`@restact/runner/process`. On self-hosted workerd the
 [external executor](docs/external-executor.md) runs
 [untrusted verbs](packages/runner/README.md#untrusted-verbs-on-workerd) in a process pool on the same
-machine. The [process executor guide](docs/process-executor.md) says what that pool will and will not contain, host by host. It is exported from `@restact/runner/process`, and its release tests are not finished. Base deployment decisions on the runner
+machine. The [process executor guide](docs/process-executor.md) says what that pool will and will not contain, host by host. Base deployment decisions on the runner
 you have installed. `trustedVerbs: true` means you trust every verb the store can
 return, including code written through another host.
 

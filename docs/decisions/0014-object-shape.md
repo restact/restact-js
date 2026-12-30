@@ -149,6 +149,9 @@ call takes longer for a larger object, as `get` does (ADR 0013).
 - Node runs the full suite. The core smokes on Deno, Bun and workerd invoke no verb, so the object imports run under
   test on Node only.
 
+Amended 2026-12-30 (slice 9, [#247](https://github.com/restact/restact-js/issues/247)): the process pool,
+`@restact/runner/process` on Node on Linux, has `shape` and the tokens as Node with the pool does.
+
 ## Alternatives considered
 
 - The empty shape for every caller who may not read the object: a free path must then be empty too, which hides the

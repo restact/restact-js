@@ -101,3 +101,15 @@ a package, its manifest or the build.
   core smokes, and other operating systems with #113.
 - It publishes nothing and adds no dependency.
 - A change to an example's dependencies or to `src/server.ts` is exercised by the smoke.
+
+## Amendment, 2026-12-30: the process pool example
+
+For ADR 0024 slice 9 ([#247](https://github.com/restact/restact-js/issues/247),
+[#1031](https://github.com/restact/restact-js/pull/1031)).
+
+- The smoke has a third application, `examples/process-pool-node`, a Hono server on the default process pool, on port
+  8789. So the smoke needs 8787, 8788 and 8789 free.
+- After `start`, the smoke judges the printed `containment`: `bubblewrap`, reach `test`, not `uncontained`.
+- The test that starts it, 9f.L01, is skipped unless `RESTACT_PROOF_LIVE=1` and `RESTACT_BWRAP=1`, so `pnpm smoke:pack`
+  starts no sandbox. The `ci` job runs it in a step of its own, guarded to the hosted image and held by a scope ([line
+  C2](https://github.com/restact/restact-js/issues/247#issuecomment-8165599146)).

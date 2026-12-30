@@ -28,7 +28,8 @@ import { makeProps, parseDecls } from "./props.ts";
 import { checkOwnerQuota } from "./quota.ts";
 import { type AskRefused, askRefused } from "./refuseSubject.ts";
 import { sealEntries } from "./seal.ts";
-import { checkSecrets, SEAL } from "./secrets.ts";
+import { hostLookup, storedLookup } from "./secretLookup.ts";
+import { checkSecrets, hostResolver, SEAL } from "./secrets.ts";
 import { checkSiteChecks } from "./siteChecks.ts";
 import { NOT_STARTED, NOTHING_RAN, RUNS_AS_TOKEN, retryAfterSeconds, withClause } from "./texts.ts";
 import type { Core, CoreOptions, Principal, PrincipalProvider, VerbRunner } from "./types.ts";
@@ -441,9 +442,10 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     throw new TypeError(
       "createCore: the runner cannot preempt a running verb. For verbs you do not control, use createPool " +
         "from @restact/runner/node (Node, Deno and Bun), createProcessPool from @restact/runner/process " +
-        "(Node on Linux, for tenants who do not trust each other) or createWorkerdDriver from " +
-        "@restact/runner/workerd (hosted Cloudflare Workers). Set trustedVerbs: true only when every verb " +
-        "the store can return is your own." +
+        "(Node on Linux, for tenants who do not trust each other), createWorkerdDriver from " +
+        "@restact/runner/workerd (hosted Cloudflare Workers) or createExternalDriver from " +
+        "@restact/runner/workerd/external (self-hosted workerd, with a server on Linux). Set " +
+        "trustedVerbs: true only when every verb the store can return is your own." +
         says,
     );
   }
@@ -479,7 +481,13 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     throw new TypeError("createCore: maxPathBytes must be a positive integer");
   }
   const native = checkNativeVerbs(opts.nativeVerbs, maxPathBytes);
-  const secrets = opts.secrets === undefined ? undefined : checkSecrets(opts.secrets, maxPathBytes);
+  // With the host's own lookup `secrets` stays undefined, so no path is a mount and no management is served.
+  const resolver = opts.secrets === undefined ? undefined : hostResolver(opts.secrets);
+  const secrets =
+    opts.secrets === undefined || resolver ? undefined : checkSecrets(opts.secrets, maxPathBytes);
+  const lookup = resolver
+    ? hostLookup(resolver, maxPathBytes)
+    : secrets && storedLookup(opts.objects, secrets);
   // A silent shadow would drop a verb the embedder wrote.
   if (secrets && native && native.named(SEAL).length > 0) {
     throw new TypeError('createCore: nativeVerbs cannot name a verb "seal" while secrets is set');
@@ -582,18 +590,18 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       ? undefined
       : checkWebhooks(
           opts.webhooks,
-          { httpVerbs: http !== undefined, secrets: secrets !== undefined },
+          { httpVerbs: http !== undefined, secrets: lookup !== undefined },
           MAX_INPUT,
         );
   // No frame of a delivery runs past the lease, as for a keyed request (ADR 0029 section 5).
   const webhooks: WebhooksCtx | undefined =
-    webhookConfig && secrets
+    webhookConfig && lookup
       ? {
           ...webhookConfig,
+          lookup,
           leaseMs: requestTimeoutMs + MAX_WALL_MS + 60_000,
           verifier: createDeliveryVerifier({
-            store: opts.objects,
-            secrets,
+            lookup,
             webhooks: webhookConfig,
             now: Date.now,
           }),

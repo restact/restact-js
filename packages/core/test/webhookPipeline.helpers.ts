@@ -33,6 +33,8 @@ export type Opts = {
   requestTimeoutMs?: number;
   // false is an open host: no provider is configured, so the anonymous principal may write (the object's policy decides).
   configured?: boolean;
+  // Replaces the secrets mount, e.g. with a host's own lookup.
+  secrets?: unknown;
 };
 
 export function pipeRig(o: Opts = {}) {
@@ -41,7 +43,7 @@ export function pipeRig(o: Opts = {}) {
   const audits: WebhookAudit[] = [];
   const r = objectRig({
     http: true,
-    secrets: { mounts: MOUNTS, backend: b },
+    secrets: o.secrets ?? { mounts: MOUNTS, backend: b },
     webhooks: {
       ledger: rec.ledger,
       audit: (a: WebhookAudit) => void audits.push(a),

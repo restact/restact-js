@@ -89,6 +89,7 @@ import {
   MAX_WALL_MS,
   MIN_HEAP,
   MIN_MEMORY,
+  servedType,
   WASM,
 } from "./verbRecord.ts";
 import type { VerbsCtx } from "./verbs.ts";
@@ -1537,10 +1538,7 @@ const HARD = new Set([
   "internal",
 ]);
 
-export const contentTypeOf = (rec: VerbRecord) =>
-  typeof rec.declarations.produces === "string"
-    ? rec.declarations.produces
-    : "application/octet-stream";
+export const contentTypeOf = (rec: VerbRecord) => servedType(rec.declarations);
 
 // The input leaves its holder with the one call to the returned function, so a component's call is the only owner of
 // it while the run is on (#195). The caller's own argument is the one reference this cannot clear.

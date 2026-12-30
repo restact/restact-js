@@ -17,7 +17,7 @@ import {
 } from "./workerd-front-helpers.ts";
 
 const NEITHER =
-  "createWorkerdDriver: set externallyContained: true on Cloudflare's hosted platform. On self-hosted workerd it asserts only that your sandbox keeps an escape off the machine, and never keeps callers in this process apart; untrusted verbs belong on the Node process executor, and trusted code sets uncontained: true.";
+  "createWorkerdDriver: set externallyContained: true on Cloudflare's hosted platform. On self-hosted workerd it asserts only that your sandbox keeps an escape off the machine, and never keeps callers in this process apart; untrusted verbs there belong on createExternalDriver from @restact/runner/workerd/external, and trusted code sets uncontained: true.";
 const BOTH =
   "createWorkerdDriver: set externallyContained or uncontained, not both: on Cloudflare's hosted platform drop uncontained; for trusted code drop externallyContained.";
 const NO_BUDGET =

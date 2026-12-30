@@ -84,6 +84,8 @@ The pool's containment report lists what the preset does not contain:
 - An escaped verb can read the system directories, Node and the package, read-only.
 - A workspace checkout's .env in the package is readable inside the sandbox.
 
+Limit the memory of the whole app, so that an escaped verb cannot use up the machine's. In a container, set the container's memory limit. As a systemd service, set `MemoryMax=` and `OOMPolicy=continue`: with the second, by reading `systemd.service(5)`, a child that the kernel kills for memory does not stop the service. The children count against this limit, so take the figure from [Sizing](#sizing) and add what the app itself needs. The kernel may still end the app when the limit is reached.
+
 ## The uid preset
 
 The host starts each slot through util-linux's `setpriv` as a uid of its own, on the host's own Node, package, network and files. It needs:
@@ -318,6 +320,8 @@ Under `uncontained: true` the report adds that the reach test did not run.
 ## Sizing
 
 `memoryLimitBytes` is the data limit of one child, from 896 to 2688 MiB, 1024 MiB by default. `maxProcesses` is the most children at once, 9 by default. `size` is the number kept ready, 2 by default. `taskLimit` is from 16 to 1024, 32 by default, and counts processes and threads, not jobs.
+
+A wasm verb gets at most (`memoryLimitBytes` − 768 MiB) / 4 of memory: 32 MiB at 896 MiB, 64 MiB at the default 1024 MiB, 96 MiB at 1152 MiB and 480 MiB at 2688 MiB. Raise `memoryLimitBytes` to give a verb more. What a verb reads from an object or another verb has to fit in that memory too. `wasmMaxMemoryBytes` lowers the figure, and a value above it is refused with a `RangeError`.
 
 The worst case in memory is `maxProcesses` times (`memoryLimitBytes` plus 64 MiB), plus `maxQueuedBytes` (256 MiB by default). It assumes verbs that stay in the engine. A composed call holds one child per level, and a tree holds at most 8, so `maxProcesses` bounds the depth of one tree.
 
@@ -943,7 +947,7 @@ Opt-out: `uncontained: true` with no `launcher`.
 
 ### proof-end
 
-Cause: A process was not ended in time.
+Cause: A process was not ended in time. Where the host judged an end, the text gives when it saw each part, in ms from the start of that end: the exit 0 of an operator's `end`, the child's exit, the child's process gone and, by preset, the sandbox's init gone or the slot's id clear. `not seen` is a part the host did not see in time or could not read. The host waits 250 ms longer for the child's exit than for the other parts. So an exit a little over 1000 ms on a busy host, with the other parts `not seen` or a little over 1000 ms too, is most likely the kernel freeing the canary's memory late: start the server again when the host is less loaded.
 
 Fix: Where the host could not list `/proc`: run it where it can list `/proc` and read every `/proc/<pid>/status`. Where the helper did not confirm its kill: check the helper's refusal above this one, and start the host again. Check `end`, of an operator's launcher: make `end` exit 0 within 1 s, and only once nothing of that child is left, also when it finds none; `end` must start nothing that outlives it. Otherwise: use a launcher whose group `SIGKILL` ends every process of the child within 1 s; one that starts a new session needs an `end`.
 

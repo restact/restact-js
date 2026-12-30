@@ -8,6 +8,7 @@ import { build } from "esbuild";
 import { socketParent } from "../../runner/test/external-e2e-helpers.ts";
 import { ensureGen } from "../../runner/test/helpers.ts";
 import { withWorkerd } from "../../runner/test/smoke/workerd-serve.ts";
+import { HONO } from "./harness.ts";
 
 let bundled: Promise<string> | undefined;
 // Neutral platform and no node: shim, so a static import of node: anywhere in the app's closure fails the build.
@@ -22,7 +23,10 @@ export function bundleApp(): Promise<string> {
       platform: "neutral",
       mainFields: ["module", "main"],
       external: ["cloudflare:*"],
-      alias: { "@restact/core": join(import.meta.dirname, "../../core/src/index.ts") },
+      alias: {
+        "@restact/core": join(import.meta.dirname, "../../core/src/index.ts"),
+        hono: join(import.meta.dirname, "../node_modules", HONO),
+      },
       logLevel: "silent",
     });
     return out.outputFiles[0]?.text as string;

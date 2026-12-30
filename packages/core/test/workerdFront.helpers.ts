@@ -9,9 +9,6 @@ import {
   TENANT_KEY,
 } from "../../runner/test/workerd-front-helpers.ts";
 
-// The front's own refusal text, not the stub rigs' one of the same name.
-export { NOTHING_RAN as FRONT_NOTHING_RAN } from "../../runner/test/workerd-front-helpers.ts";
-
 export const CLOCK_ADVANCED =
   "the clock advanced during 5 ms of synchronous work, so nothing here ends a loop (self-hosted workerd or wrangler dev); for untrusted verbs use createExternalDriver from @restact/runner/workerd/external, or run this driver on hosted Cloudflare";
 

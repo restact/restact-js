@@ -1761,24 +1761,47 @@ const env = process.env;
     const r = leg(PROCESS, { composes: false });
     assert.ok(count(r.events, "create") > 0, "the fake pool was not used");
     assert.notEqual(r.status, 0, said(r));
-    assert.match(r.err, /composition|compose/);
+    assert.match(r.err, /service\.features\[\d+\]: [^;\n]*composition/);
     assert.deepEqual(r.runs, [], "the binary ran against a server that differs");
   });
 
   test("9e.05: two documents that differ in one interface are reported, and equal ones are not", async () => {
     const harness = (await import("./conformance/harness.ts")) as unknown as {
-      sameDiscovery?: (pool: unknown, contained: unknown) => string[];
+      documentDiff?: (reference: unknown, contained: unknown) => string[];
     };
-    const sameDiscovery = harness.sameDiscovery;
-    assert.ok(sameDiscovery, "harness.ts exports no sameDiscovery");
+    const documentDiff = harness.documentDiff;
+    assert.ok(documentDiff, "harness.ts exports no documentDiff");
     const doc = (interfaces: string[]) => ({
       service: { features: ["composition"] },
       verbs: [{ route: "/conf", verb: { name: "c0", capabilities: { interfaces } } }],
     });
-    assert.deepEqual(sameDiscovery(doc(["a", "b"]), doc(["a", "b"])), []);
-    const found = sameDiscovery(doc(["a", "b"]), doc(["a"])).join("\n");
-    assert.match(found, /c0/);
-    assert.match(found, /\bb\b/);
+    assert.deepEqual(documentDiff(doc(["a", "b"]), doc(["a", "b"])), []);
+    const found = documentDiff(doc(["a", "b"]), doc(["a"]));
+    assert.equal(found.length, 1, found.join("\n"));
+    assert.match(found[0] as string, /^verbs\[0\]\.verb\.capabilities\.interfaces\[1\]: .*\bb\b/);
+  });
+
+  test("X6b.03: a wall that differs on the contained server alone ends the leg before the binary", () => {
+    const r = leg(PROCESS, { driftWallAfterDeploy: true });
+    const drift = r.events.find((e) => e.event === "drifted") as
+      | (Event & { index: number; from: number; to: number })
+      | undefined;
+    assert.ok(drift, "no discovery document was changed");
+    assert.deepEqual(r.runs, [], "the binary ran against a server that differs");
+    assert.notEqual(r.status, 0, said(r));
+    const path = `verbs[${drift.index}].verb.capabilities.maxDurationSeconds: `;
+    assert.ok(r.err.includes(`${path}${drift.from}, ${drift.to}`), said(r));
+  });
+
+  // The reference must get the same walls as the contained server, or the whole comparison fails a slow machine.
+  test("X6b.04: walls above the default, from a slow start, do not fail the comparison", () => {
+    const r = leg(PROCESS, { startMs: 400 });
+    assert.equal(r.status, 0, said(r));
+    assert.equal(r.runs.length, 3);
+    for (const { walls, fan } of r.runs) {
+      assert.ok(typeof walls[0] === "number" && walls[0] > 2, `the chain's wall is ${walls[0]} s`);
+      assert.ok(typeof fan === "number" && fan > 2, `conf:fan's wall is ${fan} s`);
+    }
   });
 
   test("9e.06: fewer than 8 spares after 30 s ends that pass with a message and closes its server", () => {

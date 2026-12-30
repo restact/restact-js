@@ -12,6 +12,7 @@ type Scenario = {
   firstStartMs?: number; // the first use of each pool alone takes this long to come back
   respawnAfterDeployMs?: number; // a deploy on the contained server uses a spare for this long
   driftAfterDeploy?: boolean; // the contained server's discovery loses an interface once it has verbs
+  driftWallAfterDeploy?: boolean; // the contained server's discovery shows one verb another wall once it has verbs
 };
 
 const CONTAINED = { preset: "bubblewrap", presetVersion: "0.11.1", reach: "test" };

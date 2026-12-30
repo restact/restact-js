@@ -19,6 +19,7 @@ const s = JSON.parse(readFileSync(process.env.FAKE_PROCESS_SCENARIO ?? "", "utf8
   log: string;
   respawnAfterDeployMs?: number;
   driftAfterDeploy?: boolean;
+  driftWallAfterDeploy?: boolean;
 };
 const note = (event: string, more = {}) =>
   appendFileSync(s.log, `${JSON.stringify({ event, ...more })}\n`);
@@ -26,9 +27,10 @@ const real = globalThis.fetch;
 const seen = new Set<string>();
 let contained: string | undefined;
 
-type Doc = { verbs: { verb: { capabilities: { interfaces?: string[] } } }[] };
+type Capabilities = { interfaces?: string[]; maxDurationSeconds?: number };
+type Doc = { verbs: { verb: { name: string; capabilities: Capabilities } }[] };
 
-if (s.respawnAfterDeployMs !== undefined || s.driftAfterDeploy) {
+if (s.respawnAfterDeployMs !== undefined || s.driftAfterDeploy || s.driftWallAfterDeploy) {
   globalThis.fetch = async (input, init) => {
     const url = new URL(String(input));
     const deploy = init?.method === "POST" && url.pathname.endsWith("/act/modules");
@@ -44,12 +46,24 @@ if (s.respawnAfterDeployMs !== undefined || s.driftAfterDeploy) {
       (globalThis as { fakeDeployedAt?: number }).fakeDeployedAt = at;
       note("deployed", { at });
     }
-    if (!s.driftAfterDeploy || !url.pathname.endsWith("/.well-known/restact")) return res;
+    const drifts = s.driftAfterDeploy || s.driftWallAfterDeploy;
+    if (!drifts || !url.pathname.endsWith("/.well-known/restact")) return res;
     const doc = (await res.json()) as Doc;
-    const found = doc.verbs.find((e) => e.verb.capabilities.interfaces?.length);
-    if (found) {
-      found.verb.capabilities.interfaces?.pop();
-      note("drifted");
+    if (s.driftAfterDeploy) {
+      const found = doc.verbs.find((e) => e.verb.capabilities.interfaces?.length);
+      if (found) {
+        found.verb.capabilities.interfaces?.pop();
+        note("drifted");
+      }
+    } else {
+      // conf:slow: the leg sizes no wall for it, so only this can make the two differ.
+      const index = doc.verbs.findIndex((e) => e.verb.name === "slow");
+      const caps = doc.verbs[index]?.verb.capabilities;
+      if (caps?.maxDurationSeconds !== undefined) {
+        const from = caps.maxDurationSeconds;
+        caps.maxDurationSeconds = from + 1;
+        note("drifted", { index, from, to: from + 1 });
+      }
     }
     return Response.json(doc, { status: res.status });
   };

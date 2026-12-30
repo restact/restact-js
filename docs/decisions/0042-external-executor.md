@@ -1141,6 +1141,15 @@ Nothing is exported before X6 passes; X3 and X4 build their entries unexported. 
     and the wrangler version XW's job pins, and the URL form once XW has passed (R2); the miniflare launcher as the
     second development path; wrangler's missing binding and #612, loopback's cost, and approach C as another deployment.
 
+Amended 2026-12-30 (slice 9, [#247](https://github.com/restact/restact-js/issues/247)): of what X7 takes from slice 9,
+the core's refusal names `@restact/runner/workerd/external`. `./process/server` makes the package check of `./process`
+and not its runtime check (`not-node`), which [#1029](https://github.com/restact/restact-js/issues/1029) tracks.
+
+Amended 2026-12-30 (slice 9, [#247](https://github.com/restact/restact-js/issues/247)): what slice 9 built that X6b
+takes: `startServer`'s `makeRunner`, and `sameCells`, which compares a leg with the pinned table by id ([ADR
+0008](0008-conformance-ci.md)). Its `sameDiscovery` compares features and interfaces only, so the comparison of two
+whole `/.well-known/restact` documents is still X6b's to build.
+
 ## Test matrix
 
 Beyond ADR 0023's and ADR 0024's:

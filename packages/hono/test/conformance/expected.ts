@@ -152,13 +152,14 @@ export const HTTPV_EXPECTED: Expected[] = [
 ];
 
 // PASS lines of the second pass.
-export const HTTPV_PASSES = 90;
+export const HTTPV_PASSES = 89;
 
 // SKIP lines of the second pass: OPT/HTTPV-ABSENT, which only runs against a server without `verb-http-handler`;
 // OPT/PRES-VIEW-01, which deploys `confpres:get` and so runs in the third pass; OPT/SECRETS-SEAL-REGISTRATION, which needs
-// schedules or verb subscriptions; and OBJ/READ-TIER-GET and AUTHZ/ANCESTOR-CLAIM-VERB-FRAME, which declare a property
-// through a verb's `/props`, which the core does not serve (restact-js#186).
-export const HTTPV_SKIPS = 5;
+// schedules or verb subscriptions; OBJ/READ-TIER-GET and AUTHZ/ANCESTOR-CLAIM-VERB-FRAME, which declare a property
+// through a verb's `/props`, which the core does not serve (restact-js#186); and AUTHZ/WRITE-AUTHORITY-OWNER-403, which in
+// the pinned release writes a `$policy` without `read`, a form the core refuses (#947).
+export const HTTPV_SKIPS = 6;
 
 // The first pass's features and those `httpVerbs`, `webhooks` and the mount add: a core that loses one fails the pass and
 // does not skip.

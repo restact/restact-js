@@ -28,6 +28,9 @@ The pool runs a composed child in another worker through the async import bridge
 driver has no async imports until JSPI (#15), so a child there has to run synchronously inside the parent's
 import call. The runner gives one log sink per driver today, which cannot tell concurrent calls apart (#21).
 
+Amended 2026-12-30 (slice 9, [#247](https://github.com/restact/restact-js/issues/247)): the process pool,
+`@restact/runner/process`, runs a composed child in another child process through the same bridge, and it composes.
+
 ## Decision
 
 Programmatic invocation:

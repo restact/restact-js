@@ -141,6 +141,8 @@ export function rig(
     noEtagKey?: boolean;
     // ADR 0027: who may deploy at root scope. Passed through a cast so the rig typechecks before CoreOptions names it.
     operator?: (p: Principal) => boolean;
+    // ADR 0050: who may create an object; unknown so a test can pass a malformed one.
+    mayCreate?: unknown;
     // ADR 0027: "implicit" for a test whose point is a deploy with no anchor object.
     objectBinding?: "implicit" | "strict";
     // The routing base and the base that references carry (#37); both default to the rig's BASE.
@@ -233,6 +235,9 @@ export function rig(
       ? {}
       : { dataProperties: over.dataProperties }) as Partial<CoreOptions>),
     ...((over.operator === undefined ? {} : { operator: over.operator }) as Partial<CoreOptions>),
+    ...((over.mayCreate === undefined
+      ? {}
+      : { mayCreate: over.mayCreate }) as Partial<CoreOptions>),
     ...((over.secrets === undefined ? {} : { secrets: over.secrets }) as Partial<CoreOptions>),
     ...((over.webhooks === undefined ? {} : { webhooks: over.webhooks }) as Partial<CoreOptions>),
     ...((over.idempotency === undefined

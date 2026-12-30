@@ -1019,6 +1019,37 @@ no. It is never asked for the anonymous principal, and never for a principal tha
 the core marks a principal whose provider output carried no `act` claim as holding full authority, and only a marked
 principal reaches `operator`. A host provider that accepts a reduced credential must signal it with an `act` claim.
 
+### Who may create an object
+
+By default any signed-in caller may create an object at a free path. `mayCreate` limits that:
+
+```ts
+const core = createCore({
+  basePath: "/restact",
+  runner,
+  ...memoryStore(),
+  principal, // mayCreate needs a configured provider
+  mayCreate: (principal, path) => principal.roles.includes("editor") || path.startsWith("/drafts/"),
+});
+```
+
+- The core asks it before it creates any object, below a stored one too: for a `PUT`, for a verb's write, for a native
+  verb's write and for a call through `/mcp`. A write that is held until its verb ends is asked at the call and again
+  at the commit. A write to a stored object is not asked, unless the caller may neither read nor write that object: then
+  it is asked and answered as a free path is.
+- It is a synchronous function. Only `true` admits. Any other value, a promise or a throw refuses. A non-function, or the
+  option without a configured provider, throws a `TypeError` at construction.
+- `principal` is a copy of the principal the write runs as, with its roles, groups, scopes and claims. A verb that
+  [runs as its owner](#runs-as-owner) has the owner's subject alone. A delegated request is judged as the person it acts
+  for. An anonymous caller creates nothing and is never asked about.
+- `path` is the object's path with a leading `/`, such as `/drafts/1`.
+- The refusal is `403` `forbidden`, and a verb gets `forbidden`, which it can catch.
+- Under `strict` binding a verb needs an object that its deployer owns, so this limits deploys at new paths too. Under
+  `implicit` a deploy creates no object and is not asked about.
+- The core's own shared records are not asked about, and neither is a record that the host writes to its store.
+
+See [ADR 0050](../../docs/decisions/0050-may-create.md).
+
 ### The anchor
 
 The anchor of a pattern is its deepest concrete ancestor: the literal segments before the first `{id}`.
@@ -1050,6 +1081,7 @@ of the anchor, and a code delete at a `{id}`-first pattern skips the binding ste
 | Anchor absent                                          | `409` `object-binding`, naming the anchor                  |
 | Anchor the caller may read but may not bind or remove  | `403` `forbidden`, naming the anchor and the right needed  |
 | Anchor the caller may not read                         | the absent answer: `409` `object-binding`, identical       |
+| Create that `mayCreate` does not admit                 | `403` `forbidden`                                          |
 | Create above another principal's objects               | `409` `ancestor-claim`                                     |
 | Object `DELETE` while a verb there runs as its owner   | `409` `object-binding`, with `restact_blocking_verbs`      |
 | Object `DELETE` with `_cascade=refuse`, any verb there | `409` `object-binding`, with `restact_blocking_verbs`      |
@@ -2672,7 +2704,9 @@ A deployment that sets `verify` is checked in this order, and nothing is written
 
 A replacement that omits `verify` keeps the scheme, the reference and the HTTP declaration (its `produces` list is
 [rebuilt](#http-verbs)), is checked as an HTTP verb (its imports and its `calls`) and checks items 1 and 4 again, so an owner who removes the route from `verifiers` stops the
-next redeploy. `PUT …:verb/policy` re-checks the `exec` rule.
+next redeploy. `PUT …:verb/policy` checks item 1 too, on the stored verb and its new policy. A stored verb that
+fails it was written by another server. When its kind, its redirect grant or its query parameters fail, redeploy it, then
+change its policy.
 When the reference lists more than one route the deploy answer carries a `warnings` array with the shared-secret warning.
 The answer of a replacement or a `PUT …:verb/code` that keeps the gate carries `kept`, an array naming the kept
 declarations (`http`, `verify`, `verify_secret`; `http` is left out when the redeploy sets it), and never the reference or the key.

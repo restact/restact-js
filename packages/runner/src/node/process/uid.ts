@@ -2,7 +2,8 @@
 // pure judges take, the setpriv binary's kind and the option probe. Node-only, so it lives under src/node/ (ADR 0001).
 import { type ChildProcess, spawn } from "node:child_process";
 import { accessSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { getCompileCacheDir } from "node:module";
+// The default import: Deno cannot load a module that names getCompileCacheDir.
+import nodeModule from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Reading, UidStatics } from "../../process/preconditions.ts";
@@ -56,7 +57,7 @@ const realUidIo = (): UidIo => ({
   realpath: realpathSync,
   lstat: lstatSync,
   tmpdir,
-  compileCacheDir: getCompileCacheDir,
+  compileCacheDir: nodeModule.getCompileCacheDir,
 });
 
 // Each link is the parent of the one before it: the realpath of the directory, then every ancestor up to "/". The path of

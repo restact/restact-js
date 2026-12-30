@@ -268,6 +268,17 @@ const prepareContained = async (
       reference.tokens;
     await deployPorts(reference.baseUrl, refToken, refOperator, unwalled);
     await deployVerbs(reference.baseUrl, refToken, refOperator, sized);
+    // Two documents that lack the same verbs compare as equal. At least, since a pass can list a built-in verb too.
+    for (const [name, side] of [
+      ["the pool server's", reference],
+      ["the contained server's", server],
+    ] as const) {
+      const { verbs } = (await discovery(side)) as { verbs: unknown[] };
+      if (verbs.length < PORTS.length)
+        throw new Error(
+          `conformance: ${name} discovery lists ${verbs.length} verbs after the deploys, fewer than the ${PORTS.length} deployed`,
+        );
+    }
     await compare();
   } finally {
     await reference.close();

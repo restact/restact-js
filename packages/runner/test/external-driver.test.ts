@@ -963,7 +963,7 @@ test("X3b.12 a failure that settles after a newer one does not move or extend th
   );
   await clock.advance(1);
   const upgrades = server.upgrades.length;
-  binding.fetch = (url: string, init: never) => (n++, server.upgrade(init));
+  binding.fetch = (_url: string, init: never) => (n++, server.upgrade(init));
   assert.equal((await call(driver)).ok, true, "the call at 1200 ms connects");
   assert.equal(server.upgrades.length, upgrades + 1);
 });

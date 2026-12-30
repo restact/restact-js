@@ -11,6 +11,7 @@ import type { IdRange, Status } from "./procfs.ts";
 import type { Refusal } from "./refusals.ts";
 import {
   type ChainLink,
+  freeBase,
   type IdSpan,
   isSetprivLink,
   judgeProcMount,
@@ -498,23 +499,59 @@ function uidFileRefusals(s: UidStatics): Refusal[] {
 
 const spansOf = (rd: Reading<readonly IdSpan[]>): readonly IdSpan[] => (rd.k === "ok" ? rd.v : []);
 
+const idFilesOf = (s: UidStatics) => ({
+  passwd: spansOf(s.files.passwd),
+  group: spansOf(s.files.group),
+  subuid: spansOf(s.files.subuid),
+  subgid: spansOf(s.files.subgid),
+});
+
+// A free base is offered only where nothing it rests on was left unread: an absent account file names no id, while an
+// unreadable or malformed one could name any.
+export function fitBase(
+  status: StaticReadings["status"],
+  s: UidStatics,
+  held: ReadonlySet<number>,
+): number | undefined {
+  const unread = Object.values(s.files).some((f) => f.k !== "ok" && f.k !== "absent");
+  if (unread || status.k !== "ok" || s.uidMap.k !== "ok" || s.gidMap.k !== "ok") return undefined;
+  const maps = { uid: s.uidMap.v, gid: s.gidMap.v };
+  return freeBase(s.range.slots, maps, idFilesOf(s), status.v, held);
+}
+
+// Consecutive ids with one place are one refusal, so a colliding range does not push other refusals out of the message.
+function joinRuns(refused: readonly Refusal[], fitUidBase: number | undefined): Refusal[] {
+  const runs: { id: number; last: number; place: string }[] = [];
+  for (const r of refused) {
+    if (r.code !== "uid-range") continue;
+    const id = Number(r.values.id);
+    const place = String(r.values.place);
+    const run = runs.at(-1);
+    if (run !== undefined && run.place === place && run.last + 1 === id) run.last = id;
+    else runs.push({ id, last: id, place });
+  }
+  return runs.map(({ id, last, place }) => ({
+    code: "uid-range",
+    values: {
+      id,
+      ...(last === id ? {} : { last }),
+      place,
+      ...(fitUidBase === undefined ? {} : { fitUidBase }),
+    },
+  }));
+}
+
 // A judge whose input could not be read is not run: the unreadable file is already a refusal, so the list is never empty.
 function uidJudgements(r: StaticReadings, s: UidStatics): Refusal[] {
   const out: Refusal[] = [];
   if (s.uidMap.k === "ok" && s.gidMap.k === "ok" && r.status.k === "ok") {
-    out.push(
-      ...judgeRange(
-        s.range,
-        { uid: s.uidMap.v, gid: s.gidMap.v },
-        {
-          passwd: spansOf(s.files.passwd),
-          group: spansOf(s.files.group),
-          subuid: spansOf(s.files.subuid),
-          subgid: spansOf(s.files.subgid),
-        },
-        { uid: r.status.v.uid, gid: r.status.v.gid, groups: r.status.v.groups },
-      ),
-    );
+    const refused = judgeRange(s.range, { uid: s.uidMap.v, gid: s.gidMap.v }, idFilesOf(s), {
+      uid: r.status.v.uid,
+      gid: r.status.v.gid,
+      groups: r.status.v.groups,
+    });
+    const fit = refused.length === 0 ? undefined : fitBase(r.status, s, new Set());
+    out.push(...joinRuns(refused, fit));
   }
   if (s.procMounts.k === "ok") push(out, judgeProcMount(s.procMounts.v));
   if (r.status.k === "ok") {

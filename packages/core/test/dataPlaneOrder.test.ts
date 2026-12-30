@@ -175,7 +175,11 @@ describe("compare-and-swap races", () => {
         const x = racing(i, async (_op, n) => {
           fired++;
           if (n === 1)
-            await i.putObject?.(PATH, { owner: "alice", members: { who: "alice" } }, null);
+            await i.putObject?.(
+              PATH,
+              { owner: "alice", policy: { read: ["public"] }, members: { who: "alice" } },
+              null,
+            );
         });
         log = x.log;
         return x.store;
@@ -184,7 +188,7 @@ describe("compare-and-swap races", () => {
     let fired = 0;
     const res = await r.call("PUT", PATH, { as: "bob", body: { who: "bob" } });
     assert.ok(fired >= 1, "the race was staged");
-    await assertProblem(res, 403, "forbidden"); // bob may read alice's default-public object
+    await assertProblem(res, 403, "forbidden"); // bob may read alice's object
     const got = await inner.getObject(PATH);
     assert.equal(got?.owner, "alice");
     assert.deepEqual(got?.members, { who: "alice" });
@@ -356,7 +360,9 @@ describe("compare-and-swap races", () => {
   it("two creators at once: exactly one wins and owns, the other is refused", async () => {
     const r = rig();
     const rs = await Promise.all(
-      ["alice", "bob"].map((u) => r.call("PUT", PATH, { as: u, body: { who: u } })),
+      ["alice", "bob"].map((u) =>
+        r.call("PUT", PATH, { as: u, body: { who: u, $policy: { read: ["public"] } } }),
+      ),
     );
     const winners = rs
       .map((x, i) => ({ x, u: ["alice", "bob"][i] as string }))

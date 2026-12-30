@@ -465,7 +465,7 @@ describe("a reader gets an ordinary compare-and-set (section 8)", () => {
 
   it("the owner who may read compares too (alice, no policy)", async () => {
     const r = objectRig();
-    await seed(r.inner, "/x/y", { members: { n: "x" } });
+    await seed(r.inner, "/x/y", { members: { n: "x" }, policy: undefined });
     r.use(async (o) => [
       (await cas(o, "x/y", "n", text("1"), text("y"))).code,
       (await cas(o, "x/y", "n", text("2"), text("x"))).code,

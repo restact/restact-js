@@ -310,8 +310,8 @@ under `trustedVerbs` (ADR 0019). No dependency is added.
   it; the backend keeps it until a host-side sweep.
 - A legacy `value` stored at a mount path before the mount was configured stays in the object store until the next
   write there, though no read path returns it. The core README tells an operator to rewrite or delete such objects.
-- A value-less create at a mount path, and a verb's create there, get the owner-only policy, which narrows today's
-  default (`read: [public]`) at those paths.
+- A value-less create at a mount path, and a verb's create there, get the owner-only policy, the same access an
+  object with a recorded owner has without one.
 - `"$policy": null` at a mount path answers `422` instead of removing the policy.
 - The conformance run gains nothing until the conformance suite covers `secrets-management`.
 

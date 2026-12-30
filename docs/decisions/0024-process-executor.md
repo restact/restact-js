@@ -618,6 +618,10 @@ identical or disjoint and own no files, which is not detected, and give a `uidBa
 container on a kernel without user namespaces (section 5). A slot's id is used again once its child's end is known
 (section 8).
 
+Amended 2026-12-29 (issue #673): a `uid-range` refusal names a `uidBase` that passes the check, and a
+`uid-range-busy` refusal a free one, where the host can compute one from a short list of candidates. Consecutive
+ids with one reason are one `uid-range` refusal, which names the first and the last.
+
 Startup also refuses (`setpriv-writable`) where the chosen `setpriv` or a directory above it (`/usr/bin`, `/usr` and
 `/`, or `/bin` and `/`) is a symbolic link (a dangling one at `setpriv`'s path included; one that cannot be resolved is
 `host-file-unreadable`), is owned by a uid other than root (an overflow uid included), or has a group or other write

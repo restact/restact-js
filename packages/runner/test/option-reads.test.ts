@@ -70,6 +70,7 @@ const drivers: [string, () => Promise<Built>][] = [
       const d = (await loadFront())({
         executor: ns,
         RpcTarget: FakeRpcTarget,
+        waitUntil: () => {},
         uncontained: true,
         budget: false,
       });
@@ -287,6 +288,7 @@ test("a wasm source's members come from the source or its class, never from Obje
 });
 
 const FRONT = ["executor", "RpcTarget", "externallyContained", "uncontained", "budget"].concat(
+  "waitUntil",
   "freshIsolatePerCall",
   "maxTicks",
   "wasmMaxMemoryBytes",
@@ -298,6 +300,7 @@ const FRONT = ["executor", "RpcTarget", "externallyContained", "uncontained", "b
 const front = () => ({
   executor: fakeNamespace().ns,
   RpcTarget: FakeRpcTarget,
+  waitUntil: () => {},
   uncontained: true,
   budget: false as unknown,
 });

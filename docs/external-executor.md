@@ -54,8 +54,8 @@ answer, but each then counts the same caller apart, so the per-caller share of t
 Nothing reports it.
 
 The server is a Node program of its own. `startExecutorServer` runs on Node only: on Bun or Deno it rejects with
-`ProcessPoolRefusedError`, code [`not-node`](process-executor.md#not-node), which no option clears. The program takes the
-socket's path as its argument.
+`ProcessPoolRefusedError`, code [`not-node`](process-executor.md#not-node), which no option clears. `createPool`, which that refusal names, is no
+replacement here: a front in workerd cannot use it. The program takes the socket's path as its argument.
 
 ```ts
 // executor.ts
@@ -757,8 +757,10 @@ Wrangler 4.173.1 has no binding to an external address in its config, so `wrangl
 above ([#612](https://github.com/restact/restact-js/issues/612)). Three ways reach the server from a development
 machine: miniflare, a plugin binding and a URL. This repository tests the last two once a week. Before you choose
 between them, open the newest run of [the weekly workflow](https://github.com/restact/restact-js/actions/workflows/slow.yml)
-and look at the result of its part named `wrangler-xw`, which is that test. The run as a whole shows as passed even
-when this part failed. If it passed, use the plugin binding. If it failed, use the URL form.
+and look at its part named `wrangler-xw`, which is that test. The run as a whole shows as passed even when this part
+failed. If the part passed, use the plugin binding. If it failed, find `"M10"` in its output: that check is the plugin
+binding, and `"M1"` to `"M8"` are the URL form. Use the URL form only when `M10` is not `"ok": true`, since the URL
+form lets any local user submit jobs.
 
 ### miniflare
 
@@ -798,8 +800,8 @@ console.log((await mf.ready).href);
 
 A Miniflare plugin loaded through `unsafe.bindings` and `dev.plugin` declares the external service, and the Worker's
 binding upgrades to 101 over the Unix socket. It needs no loopback and no `trustedLocalUsers`. Wrangler prints that
-"unsafe" fields are experimental and may change or break at any time. It was tested with wrangler 4.173.1 on Linux x64
-([ADR 0042](decisions/0042-external-executor.md), evidence M1 to M10).
+"unsafe" fields are experimental and may change or break at any time. The plugin binding was tested with wrangler
+4.173.1 on Linux x64 ([ADR 0042](decisions/0042-external-executor.md), evidence M10).
 
 Save the plugin's two files in a directory `restact-ext-plugin` in the app: the script below as
 `restact-ext-plugin/index.mjs` and the JSON after it as `restact-ext-plugin/package.json`. Then run
@@ -869,8 +871,8 @@ socket = "/run/restact/executor.sock"
 
 ### URL form
 
-This form was tested with wrangler 4.173.1 on Linux x64 too. Start the server on a loopback port with
-`trustedLocalUsers: true`:
+This form was tested with wrangler 4.173.1 on Linux x64 too (evidence M1 to M8). Start the server on a loopback port
+with `trustedLocalUsers: true`:
 
 ```ts
 // executor.ts, development only

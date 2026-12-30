@@ -380,6 +380,25 @@ test("9a.15 the options are read before createProcessPool returns", async () => 
   assert.deepEqual(spawned, []);
 });
 
+// 9a.15 for the ./process/server entry.
+test("X6m.07 the options are read before startExecutorServer returns", async () => {
+  const { startExecutorServer } = (await import("../src/node/external/index.ts")) as unknown as {
+    startExecutorServer: (options: unknown) => Promise<unknown>;
+  };
+  hostReads.length = 0;
+  const options: Record<string, unknown> = { socketPath: "/run/x6m.sock", maxConnections: "x" };
+  const changed = rejection(startExecutorServer(options));
+  delete options.maxConnections;
+  options.maxBufferedBytes = "written after the call";
+  const e = await changed;
+  assert.equal(e.name, "TypeError", e.message);
+  assert.match(e.message, /maxConnections/);
+  assert.doesNotMatch(e.message, /maxBufferedBytes/);
+
+  assert.deepEqual(hostReads, []);
+  assert.deepEqual(spawned, []);
+});
+
 // A bundle or a copied tree can put every file the check looks for under an application's directory. The pool would
 // then treat that directory, with its secrets, as the package a child may read.
 test("9a.12 a root that is not this package is refused by name, before any host read or spawn", async (t) => {

@@ -1127,3 +1127,37 @@ test("X6l.01 slow.yml holds the approved arm64 job word for word, after wrangler
   for (const l of rest.slice(0, next < 0 ? rest.length : next)) assert.match(l, /^(?: {2}#.*)?$/);
   assert.doesNotMatch(E2, /RESTACT_/);
 });
+
+// ---- the live rows of the pool over HTTP (ADR 0024 slice 9, task 5) --------------------------------------------------
+
+test("9d.C01 the two test steps turn the live rows on, and smoke:pack does not", () => {
+  const yml = workflow();
+  const runs = (job: string, command: string): Step => {
+    const found = stepsOf(jobOf(yml, job)).filter((s) => s.run === command);
+    assert.equal(found.length, 1, `${job} has one step that runs ${command}`);
+    return found[0] as Step;
+  };
+  for (const [job, command] of [
+    ["ci", "pnpm test:coverage"],
+    ["test-node24", "pnpm test"],
+  ] as const) {
+    const step = runs(job, command).text;
+    for (const name of ["RESTACT_PROOF_LIVE", "RESTACT_BWRAP"]) {
+      assert.match(step, new RegExp(`^ {10}${name}: "1"$`, "m"), `${job}, ${command}: ${name}`);
+    }
+  }
+  assert.doesNotMatch(runs("ci", "pnpm smoke:pack").text, /RESTACT_(PROOF_LIVE|BWRAP)/);
+  // Nor does it inherit them: the workflow and the job set neither above the steps.
+  const job = jobOf(yml, "ci");
+  for (const above of [
+    yml.slice(0, yml.indexOf("\njobs:\n")),
+    job.slice(0, job.indexOf("steps:")),
+  ]) {
+    assert.doesNotMatch(above, /RESTACT_(PROOF_LIVE|BWRAP)/);
+  }
+  // Nor does an earlier step hand them on.
+  assert.doesNotMatch(
+    job,
+    /GITHUB_ENV.*RESTACT_(PROOF_LIVE|BWRAP)|RESTACT_(PROOF_LIVE|BWRAP).*GITHUB_ENV/,
+  );
+});

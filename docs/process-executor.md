@@ -434,10 +434,10 @@ Fix: start the host under an init that reaps its children, such as tini, Docker'
 
 Opt-out: `uncontained: true` with no `launcher`.
 
-| Platform       | Step                                                                                                                                                | Measured by                |
-| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
-| Docker, podman | `--init`. In Compose, `init: true`                                                                                                                  | `uid`. Compose: by reading |
-| Kubernetes     | tini in the image: `apt-get update && apt-get install -y tini` and `ENTRYPOINT ["/usr/bin/tini", "--"]`. On Alpine, `apk add tini` and `/sbin/tini` | by reading                 |
+| Platform       | Step                                                                                                                                                | Tested on                         |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
+| Docker, podman | `--init`. In Compose, `init: true`                                                                                                                  | Ubuntu 26.04. Compose: by reading |
+| Kubernetes     | tini in the image: `apt-get update && apt-get install -y tini` and `ENTRYPOINT ["/usr/bin/tini", "--"]`. On Alpine, `apk add tini` and `/sbin/tini` | by reading                        |
 
 ### path-chars
 
@@ -503,12 +503,12 @@ Fix: give the host CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP in its effec
 
 Opt-out: `uncontained: true` with no `launcher`.
 
-| Platform                   | Step                                                                                                                                                   | Measured by |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------- |
-| Docker, podman             | Run the host as the container's root with `--cap-drop=ALL` and the four `--cap-add` flags of [In a container](#in-a-container)                         | `uid`       |
-| Kubernetes                 | `securityContext: { runAsUser: 0, capabilities: { drop: [ALL], add: [SETUID, SETGID, KILL, SETPCAP] } }`                                               | by reading  |
-| systemd                    | `User=`, with `AmbientCapabilities=` and `CapabilityBoundingSet=` of the four, as in [The two ways to start the host](#the-two-ways-to-start-the-host) | by reading  |
-| Another user, on a machine | The `setpriv` command of [The two ways to start the host](#the-two-ways-to-start-the-host)                                                             | `uid`       |
+| Platform                   | Step                                                                                                                                                   | Tested on    |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------ |
+| Docker, podman             | Run the host as the container's root with `--cap-drop=ALL` and the four `--cap-add` flags of [In a container](#in-a-container)                         | Ubuntu 26.04 |
+| Kubernetes                 | `securityContext: { runAsUser: 0, capabilities: { drop: [ALL], add: [SETUID, SETGID, KILL, SETPCAP] } }`                                               | by reading   |
+| systemd                    | `User=`, with `AmbientCapabilities=` and `CapabilityBoundingSet=` of the four, as in [The two ways to start the host](#the-two-ways-to-start-the-host) | by reading   |
+| Another user, on a machine | The `setpriv` command of [The two ways to start the host](#the-two-ways-to-start-the-host)                                                             | Ubuntu 26.04 |
 
 ### setpriv-absent
 
@@ -518,10 +518,10 @@ Fix: install util-linux's setpriv so that /usr/bin/setpriv or /bin/setpriv exist
 
 Opt-out: `uncontained: true` with no `launcher`.
 
-| Platform       | Step                                                          | Measured by |
-| -------------- | ------------------------------------------------------------- | ----------- |
-| Alpine         | `apk add setpriv`                                             | `uid`       |
-| Debian, Ubuntu | `apt-get update && apt-get install -y --reinstall util-linux` | by reading  |
+| Platform       | Step                                                          | Tested on                        |
+| -------------- | ------------------------------------------------------------- | -------------------------------- |
+| Alpine         | `apk add setpriv`                                             | Alpine in Docker on Ubuntu 26.04 |
+| Debian, Ubuntu | `apt-get update && apt-get install -y --reinstall util-linux` | by reading                       |
 
 ### setpriv-writable
 
@@ -557,10 +557,10 @@ Opt-out: `uncontained: true` with no `launcher`.
 
 Without `hidepid`, every local user can list every process and its command line.
 
-| Platform  | Step                                                                                    | Measured by |
-| --------- | --------------------------------------------------------------------------------------- | ----------- |
-| systemd   | Remove `ProtectProc=` from the unit                                                     | by reading  |
-| A machine | Take `hidepid` out of `/etc/fstab`, then run `mount -o remount,hidepid=0 /proc` as root | by reading  |
+| Platform  | Step                                                                                    | Tested on  |
+| --------- | --------------------------------------------------------------------------------------- | ---------- |
+| systemd   | Remove `ProtectProc=` from the unit                                                     | by reading |
+| A machine | Take `hidepid` out of `/etc/fstab`, then run `mount -o remount,hidepid=0 /proc` as root | by reading |
 
 ### uid-tmp-writable
 
@@ -572,12 +572,12 @@ Opt-out: `uncontained: true` with no `launcher`.
 
 Set `TMPDIR` when the host starts. A `TMPDIR` that the app sets later passes the check, and code already loaded from `/tmp` is not seen.
 
-| Platform       | Step                                                                                                                                                 | Measured by                                                |
-| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| Docker, podman | `--tmpfs /run/restact-tmp:rw,mode=0700,size=16m -e TMPDIR=/run/restact-tmp`. For a host that is not root, add `uid=UID,gid=GID` to the mount options | `uid` for a root host. A host that is not root: by reading |
-| Kubernetes     | `RUN install -d -m 0700 /restact-tmp` and `ENV TMPDIR=/restact-tmp` in the image. An `emptyDir` is made 0777 and is refused                          | by reading                                                 |
-| systemd        | `RuntimeDirectory=restact-tmp`, `RuntimeDirectoryMode=0700` and `Environment=TMPDIR=%t/restact-tmp`                                                  | by reading                                                 |
-| A machine      | `install -d -m 0700 /run/restact-tmp` as root, with `-o UID -g GID` for a host that is not root, then `TMPDIR=/run/restact-tmp` at the start         | `uid`                                                      |
+| Platform       | Step                                                                                                                                                 | Tested on                                                          |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| Docker, podman | `--tmpfs /run/restact-tmp:rw,mode=0700,size=16m -e TMPDIR=/run/restact-tmp`. For a host that is not root, add `uid=UID,gid=GID` to the mount options | Ubuntu 26.04 with a root host. A host that is not root: by reading |
+| Kubernetes     | `RUN install -d -m 0700 /restact-tmp` and `ENV TMPDIR=/restact-tmp` in the image. An `emptyDir` is made 0777 and is refused                          | by reading                                                         |
+| systemd        | `RuntimeDirectory=restact-tmp`, `RuntimeDirectoryMode=0700` and `Environment=TMPDIR=%t/restact-tmp`                                                  | by reading                                                         |
+| A machine      | `install -d -m 0700 /run/restact-tmp` as root, with `-o UID -g GID` for a host that is not root, then `TMPDIR=/run/restact-tmp` at the start         | Ubuntu 26.04                                                       |
 
 ### launcher-absent
 

@@ -150,6 +150,16 @@ function entry(lines: string[], title: string): string[] {
 
 const plain = (s: string) => s.replaceAll("`", "").toLowerCase();
 
+// The system of a job's machine as a reader knows it: ubuntu-26.04 is Ubuntu 26.04.
+function systemOf(job: string): string {
+  const ci = readFileSync(new URL(".github/workflows/ci.yml", repo), "utf8");
+  const text = ci.slice(ci.indexOf("\njobs:\n")).split(/^(?= {2}[\w-]+:$)/m);
+  const own = text.find((t) => t.startsWith(`  ${job}:\n`)) ?? "";
+  const version = /^ {4}runs-on: ubuntu-([\d.]+)$/m.exec(own)?.[1];
+  assert.ok(version, `ci.yml has no job ${job} on an Ubuntu machine`);
+  return `Ubuntu ${version}`;
+}
+
 describe("the process executor's guide", () => {
   test('8.D01 the headings under "Refusals" are the refusal codes, each once and in order', () => {
     const headings = section("Refusals")
@@ -426,15 +436,6 @@ describe("the process executor's guide", () => {
     assert.ok(column >= 0, 'the table has no "Tested on" column');
     const body = rows.slice(2);
 
-    const ci = readFileSync(new URL(".github/workflows/ci.yml", repo), "utf8");
-    // The system of a job's machine as a reader knows it: ubuntu-26.04 is Ubuntu 26.04.
-    const systemOf = (job: string): string => {
-      const text = ci.slice(ci.indexOf("\njobs:\n")).split(/^(?= {2}[\w-]+:$)/m);
-      const own = text.find((t) => t.startsWith(`  ${job}:\n`)) ?? "";
-      const version = /^ {4}runs-on: ubuntu-([\d.]+)$/m.exec(own)?.[1];
-      assert.ok(version, `ci.yml has no job ${job} on an Ubuntu machine`);
-      return `Ubuntu ${version}`;
-    };
     // Which job tested which host, held here. Checked: each cell names that job's Ubuntu and no other version number. A
     // system written without a number, such as Alpine, is not checked.
     const expected: [RegExp, string | undefined][] = [
@@ -464,10 +465,14 @@ describe("the process executor's guide", () => {
   });
 });
 
-// #673 PR 1. Each code's table of steps: the platform rows, the job that measured each, and whether any part of the
-// row is by reading only, and what its step must say. Held here so that the page cannot move or widen a credit, or
-// loosen a step.
-type StepRow = [platform: RegExp, jobs: string[], byReading: boolean, step: (s: string) => void];
+// Each code's table of steps: the platform rows, the job that ran each, whether any part of the row is by reading only,
+// and what its step must say. Held here so that the page cannot move or widen a credit, or loosen a step.
+type StepRow = [
+  platform: RegExp,
+  job: string | undefined,
+  byReading: boolean,
+  step: (s: string) => void,
+];
 
 const says =
   (...phrases: string[]) =>
@@ -516,37 +521,42 @@ const systemdCaps = (step: string): void => {
 };
 const STEPS: Partial<Record<RefusalCode, StepRow[]>> = {
   "uid-capabilities": [
-    [/Docker/, ["uid"], false, dockerCaps],
-    [/Kubernetes/, [], true, kubernetesCaps],
-    [/systemd/, [], true, systemdCaps],
-    [/another user/i, ["uid"], false, says("setpriv")],
+    [/Docker/, "uid", false, dockerCaps],
+    [/Kubernetes/, undefined, true, kubernetesCaps],
+    [/systemd/, undefined, true, systemdCaps],
+    [/another user/i, "uid", false, says("setpriv")],
   ],
   "setpriv-absent": [
-    [/Alpine/, ["uid"], false, says("apk add setpriv")],
-    [/Debian/, [], true, says("apt-get update && apt-get install -y --reinstall util-linux")],
+    [/Alpine/, "uid", false, says("apk add setpriv")],
+    [
+      /Debian/,
+      undefined,
+      true,
+      says("apt-get update && apt-get install -y --reinstall util-linux"),
+    ],
   ],
   "uid-proc-hidden": [
-    [/systemd/, [], true, says("Remove `ProtectProc=`")],
-    [/a machine/i, [], true, says("hidepid=0", "/etc/fstab")],
+    [/systemd/, undefined, true, says("Remove `ProtectProc=`")],
+    [/a machine/i, undefined, true, says("hidepid=0", "/etc/fstab")],
   ],
   "uid-tmp-writable": [
-    [/Docker/, ["uid"], true, only0700(/\bmode=(\w+)/g, "--tmpfs", "TMPDIR=")],
-    [/Kubernetes/, [], true, only0700(/(?:-m |--mode=|chmod )(\w+)/g, "ENV TMPDIR=")],
-    [/systemd/, [], true, only0700(/Mode=(\w+)/g, "RuntimeDirectory=", "TMPDIR=")],
+    [/Docker/, "uid", true, only0700(/\bmode=(\w+)/g, "--tmpfs", "TMPDIR=")],
+    [/Kubernetes/, undefined, true, only0700(/(?:-m |--mode=|chmod )(\w+)/g, "ENV TMPDIR=")],
+    [/systemd/, undefined, true, only0700(/Mode=(\w+)/g, "RuntimeDirectory=", "TMPDIR=")],
     [
       /a machine/i,
-      ["uid"],
+      "uid",
       false,
       only0700(/(?:-m |--mode=|chmod )(\w+)/g, "-o UID -g GID", "TMPDIR="),
     ],
   ],
   "host-pid-one": [
-    [/Docker/, ["uid"], true, says("--init")],
-    [/Kubernetes/, [], true, says("apt-get update && apt-get install -y tini")],
+    [/Docker/, "uid", true, says("--init")],
+    [/Kubernetes/, undefined, true, says("apt-get update && apt-get install -y tini")],
   ],
 };
 
-describe("673.D01 each step in a platform table is marked with a job or by reading", () => {
+describe('673.D01 each step in a platform table names the system it was tested on, or says "by reading"', () => {
   for (const [code, expected] of Object.entries(STEPS) as [RefusalCode, StepRow[]][]) {
     test(code, () => {
       const rows = entry(section("Refusals"), code)
@@ -558,25 +568,22 @@ describe("673.D01 each step in a platform table is marked with a job or by readi
             .map((c) => c.trim()),
         );
       assert.ok(rows.length > 0, code + " has no platform table");
-      assert.deepEqual(rows[0], ["Platform", "Step", "Measured by"]);
+      assert.deepEqual(rows[0], ["Platform", "Step", "Tested on"]);
       const body = rows.slice(2);
       assert.equal(body.length, expected.length, "a platform row is missing or was added");
 
-      const ci = readFileSync(new URL(".github/workflows/ci.yml", repo), "utf8");
-      const jobs = [...ci.slice(ci.indexOf("\njobs:\n")).matchAll(/^ {2}([\w-]+):$/gm)].map(
-        (m) => m[1],
-      );
-      assert.ok(jobs.includes("uid"), "the job list of ci.yml was not read");
-
-      for (const [platform, want, byReading, check] of expected) {
+      for (const [platform, job, byReading, check] of expected) {
         const found = body.filter((r) => platform.test(r[0] ?? ""));
         assert.equal(found.length, 1, "one row for " + String(platform));
         const [, step = "", mark = ""] = found[0] as string[];
         check(step);
-        const named = [...mark.matchAll(/`([^`]+)`/g)].map((m) => m[1] as string);
-        for (const name of named) assert.ok(jobs.includes(name), "no job " + name);
-        assert.deepEqual(named, want, String(platform));
-        if (byReading) assert.match(mark, /by reading/i, String(platform));
+        const system = job === undefined ? undefined : systemOf(job);
+        if (system !== undefined)
+          assert.ok(mark.includes(system), String(platform) + ": " + system);
+        // Every number that is left belongs to a system that no job here ran.
+        const rest = system === undefined ? mark : mark.replaceAll(system, "");
+        assert.doesNotMatch(rest, /\d|`/, String(platform));
+        assert.equal(/by reading/i.test(mark), byReading, String(platform) + ": " + mark);
       }
       // The reader of this table mounts /proc anew, so the page says what that opens.
       if (code === "uid-proc-hidden") {

@@ -45,7 +45,7 @@
 //    growers, three end canaries, one reap canary; peak R16's, 3 GiB scope). No test grows past its planned stop plus
 //    one 64 MiB request, every wait has a timeout and no loop starts a canary.
 //  - Every 6b canary is ended in a finally by guardedInitFirst: the init's SIGKILL (its pid checked against the
-//    host's /proc), then the group's, then a wait of at most 1 s by start time, then a SIGKILL by pid to what is left
+//    host's /proc), then the group's, then the wait of process-leaving.ts by start time, then a SIGKILL by pid to what is left
 //    and an assertion that nothing holding the canary's id remains. A leftover sandbox is bounded by the scope line's
 //    RuntimeMaxSec.
 //  - proof.ts's shapes are the ones process-proof.test.ts lists at its marker line.

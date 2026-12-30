@@ -4,7 +4,7 @@
 // /proc file is read. src/process/start.ts is loaded inside each test, so a missing module fails that test and not the file.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createProofChannel } from "../src/process/channel.ts";

@@ -68,6 +68,14 @@ test("the front closure holds no load.ts, runner.ts, wasm.ts, glue, bundle, exec
   assert.deepEqual(bad, []);
 });
 
+test("the driver does not pull in the budget Durable Object implementation", async () => {
+  const scan = await loadScan();
+  const { files, unresolved } = closure(scan, ["src/workerd/front.ts"]);
+  assert.deepEqual(unresolved, []);
+  assert.ok(files.has("src/workerd/budget.ts"));
+  assert.ok(!files.has("src/workerd/budget-object.ts"));
+});
+
 test("the front closure holds the front's own files and nothing unexpected", async () => {
   const scan = await loadScan();
   const { files, unresolved } = closure(scan, [ENTRY]);
@@ -83,6 +91,7 @@ test("the front closure holds the front's own files and nothing unexpected", asy
     "src/workerd/pollk.ts",
     "src/workerd/digest.ts",
     "src/workerd/wire.ts",
+    "src/workerd/budget-name.ts",
     "src/workerd/budget-object.ts", // exported from the entry as defineBudget
     "src/workerd/budget.ts", // the front's lease ledger (ADR 0026 section 10)
     "src/workerd/diagnostics.ts", // the scrubbed end reasons a test run reads (ADR 0026 section 9)

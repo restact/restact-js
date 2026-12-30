@@ -414,7 +414,7 @@ describe("the process executor's guide", () => {
     assert.deepEqual(missing, []);
   });
 
-  test('8.D04 each row under "Choose by host" credits the job that measured it, or says "by reading"', () => {
+  test('8.D04 each row under "Choose by host" names the system it was tested on, or says "by reading"', () => {
     const table = section("Choose by host").filter((l) => l.startsWith("|"));
     const rows = table.map((l) =>
       l
@@ -422,45 +422,40 @@ describe("the process executor's guide", () => {
         .slice(1, -1)
         .map((c) => c.trim()),
     );
-    const column = rows[0]?.indexOf("Measured by") ?? -1;
-    assert.ok(column >= 0, 'the table has no "Measured by" column');
+    const column = rows[0]?.indexOf("Tested on") ?? -1;
+    assert.ok(column >= 0, 'the table has no "Tested on" column');
     const body = rows.slice(2);
-    assert.ok(
-      body.some((r) => r[0]?.includes("Alpine")),
-      "no row for Alpine",
-    );
 
     const ci = readFileSync(new URL(".github/workflows/ci.yml", repo), "utf8");
-    const jobs = [...ci.slice(ci.indexOf("\njobs:\n")).matchAll(/^ {2}([\w-]+):$/gm)].map(
-      (m) => m[1],
-    );
-    assert.ok(jobs.includes("uid"), "the job list of ci.yml was not read");
-    // Which job measured which host, held here so that the page cannot move the credit to another job.
-    const expected: [RegExp, string[]][] = [
-      [/not as root/, ["ci"]],
-      [/Ubuntu 24\.04/, ["presets-2404"]],
-      [/User namespaces off/, ["uid"]],
-      [/bubblewrap before/, []],
-      [/Rootless podman/, ["uid"]],
-      [/Alpine/, ["uid"]],
-      [/no root, capabilities/, []],
-      [/macOS/, []],
+    // The system of a job's machine as a reader knows it: ubuntu-26.04 is Ubuntu 26.04.
+    const systemOf = (job: string): string => {
+      const text = ci.slice(ci.indexOf("\njobs:\n")).split(/^(?= {2}[\w-]+:$)/m);
+      const own = text.find((t) => t.startsWith(`  ${job}:\n`)) ?? "";
+      const version = /^ {4}runs-on: ubuntu-([\d.]+)$/m.exec(own)?.[1];
+      assert.ok(version, `ci.yml has no job ${job} on an Ubuntu machine`);
+      return `Ubuntu ${version}`;
+    };
+    // Which job tested which host, held here so that the page cannot claim a system that no job runs on.
+    const expected: [RegExp, string | undefined][] = [
+      [/not as root/, "ci"],
+      [/Ubuntu 24\.04/, "presets-2404"],
+      [/User namespaces off/, "uid"],
+      [/bubblewrap before/, undefined],
+      [/Rootless podman/, "uid"],
+      [/Alpine/, "uid"],
+      [/no root, capabilities/, undefined],
+      [/macOS/, undefined],
     ];
     assert.equal(body.length, expected.length, "a host row was added or removed");
-    for (const [host, want] of expected) {
-      const rows = body.filter((r) => host.test(r[0] ?? ""));
-      assert.equal(rows.length, 1, "one row for " + String(host));
-      const credited = [...(rows[0]?.[column] ?? "").matchAll(/`([^`]+)`/g)].map((m) => m[1]);
-      assert.deepEqual(credited, want, String(host));
-    }
-    for (const row of body) {
-      const cell = row[column] ?? "";
-      const named = [...cell.matchAll(/`([^`]+)`/g)].map((m) => m[1] as string);
-      for (const name of named) assert.ok(jobs.includes(name), row[0] + ": no job " + name);
-      assert.ok(
-        named.length > 0 || /by reading/i.test(cell),
-        row[0] + ': no job and no "by reading"',
-      );
+    for (const [host, job] of expected) {
+      const found = body.filter((r) => host.test(r[0] ?? ""));
+      assert.equal(found.length, 1, `one row for ${host}`);
+      const cell = found[0]?.[column] ?? "";
+      const named = [...new Set([...cell.matchAll(/Ubuntu \d+\.\d+/g)].map((m) => m[0]))];
+      assert.deepEqual(named, job === undefined ? [] : [systemOf(job)], String(host));
+      if (job === undefined) assert.match(cell, /by reading/i, String(host));
+      // A job's name says nothing to an operator.
+      assert.doesNotMatch(cell, /`(ci|uid|presets-2404|test-node24)`/, String(host));
     }
   });
 });

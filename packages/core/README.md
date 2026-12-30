@@ -2366,7 +2366,7 @@ A `PUT` body is one JSON object. Members it does not name keep their values:
 | `version`    | `400`; the core sets it                                    | a string, once a value was set |
 | `connectors` | an array of object paths                                   | an array, `[]` when unset      |
 | `verifiers`  | an array of `{ "route", "owner" }` objects                 | an array, `[]` when unset      |
-| `$policy`    | `read`, `write` and `delete` rules, and `"inherit": false` | never shown                    |
+| `$policy`    | [a policy](#the-policy-profile), which must name `read`    | never shown                    |
 | `$owner`     | the owner's own subject, which changes nothing             | never shown                    |
 
 One leading `/` of a connector's path or a verifier's route is dropped. Clear a list with `[]`. `null`, another member, a member

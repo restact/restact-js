@@ -203,10 +203,14 @@ async function readBody(ctx: ObjectsCtx, req: Request): Promise<Body | Response>
       if (!list) return invalid('"verifiers" must be an array of {"route", "owner"} objects');
       members.verifiers = list;
     } else if (k === "$policy") {
-      policy = parseWritten(v);
-      if (!policy || (Object.hasOwn(policy, "inherit") && policy.inherit !== false)) {
-        return invalid('"$policy" takes read, write and delete, and inherit with the value false');
+      const written = parseWritten(v);
+      // Its own text names the member at fault, which may hold the secret.
+      if (typeof written === "string") {
+        return invalid(
+          '"$policy" needs read and takes write, delete and inherit: false; no list is empty',
+        );
       }
+      policy = written;
     } else if (k === "$owner") {
       if (typeof v !== "string") return invalid('"$owner" must be a string');
       owners.push(v);

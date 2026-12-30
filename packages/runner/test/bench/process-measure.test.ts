@@ -33,6 +33,7 @@ import type { BwrapStatus } from "../../src/process/bubblewrap.ts";
 import type * as Channel from "../../src/process/channel.ts";
 import type { ChildMessage, WireJob } from "../../src/process/frames.ts";
 import type * as Options from "../../src/process/options.ts";
+import { CHILD_BASE_BYTES } from "../../src/process/options.ts";
 import type * as Proof from "../../src/process/proof.ts";
 import type { Precompile } from "../../src/process/shell.ts";
 import { buildBigComponent } from "./big-component.ts";
@@ -54,11 +55,11 @@ const DEFAULT_LIMIT_BYTES = 1024 * MiB; // memoryLimitBytes' default, the limit 
 const MAX_LIMIT_BYTES = 1280 * MiB; // the highest limit any search or control tries
 const FLOOR_LIMIT_BYTES = 128 * MiB; // the lowest limit a downward scout tries
 const STEP_BYTES = 16 * MiB; // M3's search step
-const SAMPLE_LIMIT_BYTES = 2688 * MiB; // M3's one sampling run: 640 MiB + 4 x 512 MiB, the wasm clamp's top
+const SAMPLE_LIMIT_BYTES = 2688 * MiB; // M3's one sampling run: the top of memoryLimitBytes, where the clamp is 480 MiB
 const SAMPLE_WASM_BYTES = 512 * MiB; // memoryBytes of the sampling run
 const SAMPLE_EVERY_MS = 10; // how often VmData is read in a sampling run
 const WASM_SIZES_BYTES = [64 * MiB, 96 * MiB, 128 * MiB]; // M3 (a): M, the guest memory the grow function reaches
-const BASE_BYTES = 640 * MiB; // CHILD_BASE_BYTES: the code range and the share this measures
+const BASE_BYTES = CHILD_BASE_BYTES; // what the clamp leaves a child, which this measures
 const BELOW_START_BYTES = 128 * MiB; // M3 (a) starts this far below BASE_BYTES + 4M
 const SEARCH_START_BYTES = 576 * MiB; // M3 (b) and (c) start here: the x64 code range and 64 MiB
 const JS_HEAP_BYTES = 24 * MiB; // M3 (b)'s heapBytes

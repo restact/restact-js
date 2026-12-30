@@ -54,11 +54,13 @@ BASE=http://127.0.0.1:8787/restact
 
 ### Create the shelf
 
-Put three games on the shelf. The server echoes the object you just created.
+Put three games on the shelf. A new object is yours alone, so `$policy` lets everyone read this one. The server echoes
+the games you put there.
 
 ```sh
 curl -sS -X PUT "$BASE/act/shelf" -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' --data '{
+    "$policy": {"read":["public"]},
     "games": [
       {"title":"Kites", "min":2, "max":6},
       {"title":"Red Moon", "min":2, "max":4},
@@ -129,15 +131,16 @@ app.all("/restact/*", restact(core));
 app.use("/restact", restact(core));
 ```
 
-| Where you’re working | Start here                                                                                                                                                         |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Hono 4 or 5          | [Run the Node example](examples/hono-node/README.md) · [Mount with `app.all`](packages/hono/README.md)                                                             |
-| Express 4 or 5       | [Run the Node example](examples/express-node/README.md) · [Mount before body parsers](packages/express/README.md)                                                  |
-| Direct HTTP handlers | [Shared setup](docs/mounting.md#serve-the-core-directly) · [Deno](docs/mounting.md#deno) · [Bun](docs/mounting.md#bun) · [Node `http`](docs/mounting.md#node-http) |
-| Cloudflare Workers   | [Hono with D1](packages/hono/README.md#cloudflare-workers) · [Dynamic Workers](packages/runner/README.md#hosted-cloudflare)                                        |
-| Persistent storage   | [SQLite](packages/store-sql/README.md#sqlite) · [Postgres](packages/store-sql/README.md#postgres) · [Cloudflare D1](packages/store-sql/README.md#cloudflare-d1)    |
-| Your app’s own data  | [Native verbs or your own store](docs/existing-data.md)                                                                                                            |
-| Agents               | [Find and call a verb over MCP](docs/agents.md) · [Describe inputs and outputs](packages/core/README.md#verb-schemas)                                              |
+| Where you’re working  | Start here                                                                                                                                                         |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Hono 4 or 5           | [Run the Node example](examples/hono-node/README.md) · [Mount with `app.all`](packages/hono/README.md)                                                             |
+| Express 4 or 5        | [Run the Node example](examples/express-node/README.md) · [Mount before body parsers](packages/express/README.md)                                                  |
+| Process pool on Linux | [Run the process pool example](examples/process-pool-node/README.md) · [The process executor](docs/process-executor.md)                                            |
+| Direct HTTP handlers  | [Shared setup](docs/mounting.md#serve-the-core-directly) · [Deno](docs/mounting.md#deno) · [Bun](docs/mounting.md#bun) · [Node `http`](docs/mounting.md#node-http) |
+| Cloudflare Workers    | [Hono with D1](packages/hono/README.md#cloudflare-workers) · [Dynamic Workers](packages/runner/README.md#hosted-cloudflare)                                        |
+| Persistent storage    | [SQLite](packages/store-sql/README.md#sqlite) · [Postgres](packages/store-sql/README.md#postgres) · [Cloudflare D1](packages/store-sql/README.md#cloudflare-d1)    |
+| Your app’s own data   | [Native verbs or your own store](docs/existing-data.md)                                                                                                            |
+| Agents                | [Find and call a verb over MCP](docs/agents.md) · [Describe inputs and outputs](packages/core/README.md#verb-schemas)                                              |
 
 ## What happens when someone else calls your code?
 
@@ -155,22 +158,24 @@ The [goal for the first release](docs/decisions/0023-executor-family.md#context)
 let people upload their own verbs on every supported server runtime. Here’s what you
 can run today and what’s still in the works.
 
-| Runtime                   | What you can run today                                                                                                                                                                  | What’s next                                                                                                                                                                                                                                                                                                           |
-| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Node                      | [Worker threads](packages/runner/README.md#node-worker-pool) can stop a verb at its deadline.                                                                                           | [`createProcessPool`](docs/process-executor.md) from `@restact/runner/process` runs verbs in child processes on Linux. Its HTTP, conformance and installed-package tests are open in [#247](https://github.com/restact/restact-js/issues/247). [Which hosts it will run on](docs/process-executor.md#choose-by-host). |
-| Deno and Bun              | The [pool](packages/runner/README.md#the-pool-on-deno-and-bun) stops a child process when a verb reaches its deadline, and verbs can call other verbs.                                  | No open work. Each slot uses a process. If verbs call other verbs, allow enough memory for the full chain. See the [pool's sizing](packages/runner/README.md#the-pool-on-deno-and-bun).                                                                                                                               |
-| Hosted Cloudflare Workers | [Dynamic Workers](packages/runner/README.md#hosted-cloudflare) takes user uploads and lets verbs call other verbs. A hostile verb can run late, up to about twice its limit plus 2.3 s. | [Lowering the executor's memory use](https://github.com/restact/restact-js/issues/854) is a follow-up.                                                                                                                                                                                                                |
-| Self-hosted workerd       | The [external executor](docs/external-executor.md) runs user uploads in a process pool on the same machine, on Linux.                                                                   | Its conformance run is open in [#319](https://github.com/restact/restact-js/issues/319). An executor on [another machine](https://github.com/restact/restact-js/issues/607) comes after the first release.                                                                                                            |
+| Runtime                   | What you can run today                                                                                                                                                                                                                                                                                                               | What’s next                                                                                                                                                                                                |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Node                      | [Worker threads](packages/runner/README.md#node-worker-pool) can stop a verb at its deadline. On Linux, the [process pool](packages/runner/README.md#node-on-linux-process-pool) runs verbs in sandboxed child processes, for tenants who don’t trust each other. [Which hosts it runs on](docs/process-executor.md#choose-by-host). | A release task is to [publish the isolation evidence](https://github.com/restact/restact-js/issues/249): two-caller results, conformance and hosts.                                                        |
+| Deno and Bun              | The [pool](packages/runner/README.md#the-pool-on-deno-and-bun) stops a child process when a verb reaches its deadline, and verbs can call other verbs.                                                                                                                                                                               | No open work. Each slot uses a process. If verbs call other verbs, allow enough memory for the full chain. See the [pool's sizing](packages/runner/README.md#the-pool-on-deno-and-bun).                    |
+| Hosted Cloudflare Workers | [Dynamic Workers](packages/runner/README.md#hosted-cloudflare) takes user uploads and lets verbs call other verbs. A hostile verb can run late, up to about twice its limit plus 2.3 s.                                                                                                                                              | [Lowering the executor's memory use](https://github.com/restact/restact-js/issues/854) is a follow-up.                                                                                                     |
+| Self-hosted workerd       | The [external executor](docs/external-executor.md) runs user uploads in a process pool on the same machine, on Linux.                                                                                                                                                                                                                | Its conformance run is open in [#319](https://github.com/restact/restact-js/issues/319). An executor on [another machine](https://github.com/restact/restact-js/issues/607) comes after the first release. |
 
-For user uploads today, use `createPool` from `@restact/runner/node` on Node, Deno or Bun,
-[Dynamic Workers](packages/runner/README.md#hosted-cloudflare) on hosted Cloudflare, or the
-[external executor](docs/external-executor.md) on self-hosted workerd.
+For user uploads from people who don’t trust each other, use `createProcessPool` from `@restact/runner/process` on Node
+on Linux, or the [external executor](docs/external-executor.md) on self-hosted workerd. `createPool` does not contain a
+verb that escapes the engine. For other uploads, use `createPool` from `@restact/runner/node` on Node, Deno or Bun.
+Uploads on hosted Cloudflare go to [Dynamic Workers](packages/runner/README.md#hosted-cloudflare);
+[what each driver contains](packages/runner/README.md#which-driver-does-what).
 The pool supports [composition](packages/core/README.md#composition) on Node, Deno and Bun.
 In-process runners are for code you control. Set [`trustedVerbs: true`](packages/core/README.md#trusted-verbs)
 only if that’s true of **every** verb the store can return.
 
 If you’re hosting customers who don’t trust each other, review the
-[tenant isolation work](packages/runner/README.md#isolation-for-shared-hosts), the
+[isolation for shared hosts](packages/runner/README.md#isolation-for-shared-hosts), the
 [process executor guide](docs/process-executor.md) and the [security policy](SECURITY.md). Stopping a runaway verb is only one part of keeping
 other customers’ requests running. The project hasn’t had an independent security audit.
 

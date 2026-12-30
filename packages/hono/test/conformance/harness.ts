@@ -319,16 +319,34 @@ export const resolveInputs = (env: NodeJS.ProcessEnv): Inputs => {
   return { bin, fixtures };
 };
 
-// Pool, memoryStore, bearerProvider on 127.0.0.1:0 under /restact.
+export type ClosableRunner = CoreOptions["runner"] & { close(): Promise<unknown> };
+
+// The runner, memoryStore, bearerProvider on 127.0.0.1:0 under /restact.
 export const startServer = async (
   opts: {
     httpVerbs?: NonNullable<CoreOptions["httpVerbs"]>;
     accessors?: NonNullable<CoreOptions["accessors"]>;
     webhooks?: boolean;
+    // The runner under test; the thread pool by default.
+    makeRunner?: () => ClosableRunner | Promise<ClosableRunner>;
   } = {},
 ): Promise<Server> => {
   const secret = newSecret();
-  const pool = createPool();
+  const pool = await (opts.makeRunner ?? createPool)();
+  try {
+    return await serve(pool, secret, opts);
+  } catch (e) {
+    // The first error is the one to report.
+    await pool.close().catch(() => {});
+    throw e;
+  }
+};
+
+const serve = async (
+  pool: ClosableRunner,
+  secret: Uint8Array,
+  opts: NonNullable<Parameters<typeof startServer>[0]>,
+): Promise<Server> => {
   const { objects, verbs, artifacts } = memoryStore();
   const core = createCore({
     basePath: BASE,
@@ -370,11 +388,13 @@ export const startServer = async (
   });
   const app = new Hono();
   app.all(`${BASE}/*`, restact(core));
+  // Before the listener, so nothing that can fail comes after it.
+  const tokens = await mintTokens(secret);
   const srv = await listen(app);
   return {
     baseUrl: `${srv.origin}${BASE}`,
     secret,
-    tokens: await mintTokens(secret),
+    tokens,
     objects,
     close: async () => {
       await srv.close();
@@ -421,10 +441,11 @@ export const deployPorts = async (
   baseUrl: string,
   token: string,
   operatorToken: string,
+  ports: readonly Port[] = PORTS,
 ): Promise<void> => {
   // Strict binding (ADR 0027): a verb binds to an object that exists, so each port's anchor and its ancestors are
   // created first, by the deploying principal, and nothing else is.
-  const anchors = new Set(PORTS.map(({ q }) => anchorOfPort(q)).filter(Boolean));
+  const anchors = new Set(ports.map(({ q }) => anchorOfPort(q)).filter(Boolean));
   for (const path of [...anchors].sort((x, y) => x.length - y.length || x.localeCompare(y))) {
     const res = await fetch(`${baseUrl}/act${path}`, {
       method: "PUT",
@@ -437,7 +458,17 @@ export const deployPorts = async (
     });
     if (!res.ok) throw new Error(`anchor ${path} answered ${res.status}: ${await res.text()}`);
   }
-  for (const { q, source } of PORTS) {
+  await deployVerbs(baseUrl, token, operatorToken, ports);
+};
+
+// The deploys alone, for ports whose anchors exist already.
+export const deployVerbs = async (
+  baseUrl: string,
+  token: string,
+  operatorToken: string,
+  ports: readonly Port[],
+): Promise<void> => {
+  for (const { q, source } of ports) {
     const by = anchorOfPort(q) === "" ? operatorToken : token;
     const res = await fetch(`${baseUrl}/act/modules?verb=${q}`, {
       method: "POST",
@@ -447,4 +478,61 @@ export const deployPorts = async (
     if (res.status !== 201)
       throw new Error(`deploy ${q} answered ${res.status}, not 201: ${await res.text()}`);
   }
+};
+
+// Every id whose outcome differs between a run and the pinned table, that only one of them has, or that one of them
+// prints twice.
+export const sameCells = (results: readonly Line[], pinned: readonly Line[]): string[] => {
+  const twice = (lines: readonly Line[], where: string) =>
+    [...new Set(lines.map((l) => l.id).filter((id, i, all) => all.indexOf(id) !== i))].map(
+      (id) => `${id} is printed twice in the ${where}`,
+    );
+  const got = new Map(results.map((r) => [r.id, r.outcome]));
+  const want = new Map(pinned.map((r) => [r.id, r.outcome]));
+  const differs = [...new Set([...want.keys(), ...got.keys()])]
+    .filter((id) => got.get(id) !== want.get(id))
+    .map((id) => `${id} is ${got.get(id) ?? "absent"}, pinned as ${want.get(id) ?? "absent"}`);
+  return [...twice(results, "run"), ...twice(pinned, "pinned table"), ...differs];
+};
+
+// The time the binary printed for one check, which parseOutput drops.
+export const checkMillis = (text: string, id: string): number | undefined => {
+  for (const line of text.replace(ANSI, "").split("\n")) {
+    const m = /^ +(?:PASS|FAIL|SKIP|WARN) (\S+) .*\[(\d+) ms\]$/.exec(line);
+    if (m?.[1] === id) return Number(m[2]);
+  }
+  return undefined;
+};
+
+type Discovery = {
+  service: { features: string[] };
+  verbs: { route: string; verb: { name: string; capabilities: { interfaces?: string[] } } }[];
+};
+
+// Where two /.well-known/restact documents differ in what a verb can use: the service's features and each verb's
+// interfaces.
+export const sameDiscovery = (poolDoc: unknown, containedDoc: unknown): string[] => {
+  const read = (doc: unknown) => {
+    const { service, verbs } = doc as Discovery;
+    const all = new Map([["service.features", service.features]]);
+    for (const { route, verb } of verbs)
+      all.set(`${route} ${verb.name}`, verb.capabilities.interfaces ?? []);
+    return all;
+  };
+  const pool = read(poolDoc);
+  const contained = read(containedDoc);
+  const out: string[] = [];
+  for (const key of new Set([...pool.keys(), ...contained.keys()])) {
+    const a = pool.get(key);
+    const b = contained.get(key);
+    if (!a || !b) {
+      out.push(`${key}: only on the ${a ? "pool" : "contained"} server`);
+      continue;
+    }
+    const onlyA = a.filter((x) => !b.includes(x));
+    const onlyB = b.filter((x) => !a.includes(x));
+    if (onlyA.length) out.push(`${key}: ${onlyA.join(", ")} only on the pool server`);
+    if (onlyB.length) out.push(`${key}: ${onlyB.join(", ")} only on the contained server`);
+  }
+  return out;
 };

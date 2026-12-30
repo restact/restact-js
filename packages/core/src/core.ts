@@ -300,12 +300,20 @@ const hasWrites = (s: object, ...methods: string[]) =>
 
 // ADR 0027 section 1: the mode, the operator predicate and whether the ancestor guard applies.
 function resolveBinding<H>(opts: CoreOptions<H>, provider: PrincipalProvider<H>): BindingConfig {
-  const { objectBinding, operator } = opts;
+  const { objectBinding, operator, mayCreate } = opts;
   if (objectBinding !== undefined && objectBinding !== "implicit" && objectBinding !== "strict") {
     throw new TypeError('createCore: objectBinding must be "implicit" or "strict"');
   }
   if (operator !== undefined && typeof operator !== "function") {
     throw new TypeError("createCore: operator must be a function when present");
+  }
+  if (mayCreate !== undefined && typeof mayCreate !== "function") {
+    throw new TypeError("createCore: mayCreate must be a function when present");
+  }
+  if (mayCreate !== undefined && !provider.configured) {
+    throw new TypeError(
+      "createCore: mayCreate needs a configured principal provider; without one every caller is anonymous",
+    );
   }
   const mode = objectBinding ?? (provider.configured ? "strict" : "implicit");
   if (mode === "implicit" && provider.configured && objectBinding === "implicit") {
@@ -317,6 +325,7 @@ function resolveBinding<H>(opts: CoreOptions<H>, provider: PrincipalProvider<H>)
   return {
     mode,
     operator,
+    mayCreate,
     guard: mode === "strict" && provider.configured,
     verbs: opts.verbs,
   };

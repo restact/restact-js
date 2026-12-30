@@ -718,6 +718,75 @@ describe("access (section 5)", () => {
     assert.equal(r.b.kept.size, 2);
   });
 
+  it("a create asks mayCreate with the name as a path, and a refusal stores and sends nothing", async () => {
+    const asked: [string | null, string][] = [];
+    const mayCreate = (p: { sub: string | null }, path: string) => {
+      asked.push([p.sub, path]);
+      return p.sub === "alice" && path === REF;
+    };
+    const r = secretRig({ mayCreate });
+    for (const body of [{ value: VALUE }, { connectors: ["c"] }]) {
+      await assertProblem(await secret(r, "PUT", "bob", body), 403, "forbidden");
+    }
+    await assertProblem(
+      await secret(r, "PUT", "alice", { value: VALUE }, "vault/no"),
+      403,
+      "forbidden",
+    );
+    assert.equal(await record(r), undefined);
+    assert.equal(await record(r, "vault/no"), undefined);
+    assert.deepEqual(r.b.ops, []);
+    assert.deepEqual(asked, [
+      ["bob", REF],
+      ["bob", REF],
+      ["alice", "/vault/no"],
+    ]);
+    // An object at the same path is asked about in the same way.
+    asked.length = 0;
+    await assertProblem(await send(r, "PUT", REF, "bob", { n: 1 }), 403, "forbidden");
+    assert.deepEqual(asked, [["bob", REF]]);
+
+    await kept(r);
+    asked.length = 0;
+    await kept(r);
+    assert.equal((await secret(r, "PUT", "alice", { connectors: ["c"] })).status, 200);
+    assert.deepEqual(asked, [], "a stored secret its caller may write is not asked about");
+  });
+
+  it("mayCreate answers for a secret the caller may not read as for a free name", async () => {
+    for (const admits of [false, true]) {
+      const r = secretRig({
+        mayCreate: (p: { sub: string | null }) => admits || p.sub === "alice",
+      });
+      await kept(r);
+      const before = await record(r);
+      const ops = r.b.ops.length;
+      const hidden = await secret(r, "PUT", "bob", { value: "x" });
+      if (admits) await assertProblem(hidden, 404, "not-found");
+      else {
+        const free = await snapshot(await secret(r, "PUT", "bob", { value: "x" }, "vault/no"));
+        const got = await snapshot(hidden);
+        const strip = (s: string) => s.replace(/"instance":"[^"]*"/, "");
+        assert.equal(got.status, 403);
+        assert.deepEqual({ ...got, body: strip(got.body) }, { ...free, body: strip(free.body) });
+      }
+      assert.deepEqual(await record(r), before);
+      assert.equal(r.b.ops.length, ops);
+    }
+  });
+
+  it("mayCreate refuses after the quota and before the objects below the name are read", async () => {
+    const r = secretRig({
+      objectBinding: "strict",
+      ownerQuota: { objects: 1 },
+      mayCreate: (_p: unknown, path: string) => path !== REF,
+    });
+    await seed(r.inner, "/vault/db/below", { owner: "bob" });
+    await assertProblem(await secret(r, "PUT", "alice", { value: VALUE }), 403, "forbidden");
+    await kept(r, "alice", {}, "vault/k");
+    await assertProblem(await secret(r, "PUT", "alice", { value: VALUE }), 429, "quota");
+  });
+
   it("a secret counts as one object of its owner, without its value", async () => {
     const r = secretRig({ ownerQuota: { objects: 1 } });
     await kept(r);

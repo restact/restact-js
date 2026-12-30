@@ -535,6 +535,10 @@ re-pinned runner is loaded there; composition stays pool-only (ADR 0010). A Dyna
 carry the frame mode and the two interfaces. The `, ` rule of section 5 gives one answer on every runtime. Node
 runs the full suite; Deno, Bun and workerd run a smoke.
 
+Amended 2026-12-30 (slice 9, [#247](https://github.com/restact/restact-js/issues/247)): `verb-http-handler` also runs on
+the process pool, `@restact/runner/process`, where the conformance leg runs the HTTP verbs pass ([ADR
+0008](0008-conformance-ci.md)).
+
 `webhook-verification` uses WebCrypto, present on every runtime, and needs a durable `WebhookStore`: a SQL table on
 Node, a Durable Object on workerd, nothing on the in-memory store.
 

@@ -35,17 +35,20 @@ pnpm test
 
 ### Additional checks
 
-| Command              | What it checks                                                                                                                          |
-| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `pnpm test:coverage` | Runs the suite with a coverage table per package, two for `@restact/hono`, as CI does on Node 22. No threshold.                         |
-| `pnpm check:pack`    | Checks the five tarballs for the licence, README, manifest and files named by `main`, `types` and `exports`.                            |
-| `pnpm smoke:pack`    | Installs the tarballs in fresh Hono and Express apps outside the workspace, imports every export and serves a verb from each app.       |
-| `pnpm smoke:bundle`  | Bundles a consumer with esbuild: external, `createPool` and `createRunner` serve a verb; inlined, they throw the named error.           |
-| `pnpm conformance`   | Runs the REST:ACT conformance suite through Hono. [Choose the pinned binary or a local build](packages/hono/README.md#conformance-run). |
+| Command              | What it checks                                                                                                                                                          |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm test:coverage` | Runs the suite with a coverage table per test lane, three for `@restact/hono` and two for `@restact/express`, as CI does on Node 22. No threshold.                      |
+| `pnpm check:pack`    | Checks the five tarballs for the licence, README, manifest and files named by `main`, `types` and `exports`.                                                            |
+| `pnpm smoke:pack`    | Installs the tarballs in fresh Hono and Express apps outside the workspace, imports every export and serves a verb from each app. CI adds a server on the process pool. |
+| `pnpm smoke:bundle`  | Bundles a consumer with esbuild: external, `createPool` and `createRunner` serve a verb; inlined, they throw the named error.                                           |
+| `pnpm conformance`   | Runs the REST:ACT conformance suite through Hono. [Choose the pinned binary or a local build](packages/hono/README.md#conformance-run).                                 |
 
 Run `pnpm build` before either packaging check. The runner rebuilds its own `dist`
 during packing, so a passing pack check alone can miss an incomplete build.
-The smoke test needs registry access and ports 8787 and 8788 free. It catches
+`pnpm conformance:process` runs the same suite on a real process pool, which runs its memory proof. It needs Linux
+with bubblewrap and about 12 GiB of free memory.
+
+The smoke test needs registry access and ports 8787, 8788 and 8789 free. It catches
 unresolved `workspace:` references, undeclared dependencies and missing JavaScript
 or WebAssembly at runtime. Use `check:pack` for declarations, licence and README.
 See [the smoke test design](docs/decisions/0020-tarball-smoke.md) for details.
@@ -110,6 +113,10 @@ the last release. Check for these changes in particular.
 - Changing HTTP behavior specified by the conformance suite, the REST:ACT draft or a package README.
 
 An export can accept more inputs without breaking existing callers.
+
+In `@restact/runner/process`, a new refusal code or event kind, and a changed refusal text, refusal value,
+classification word or `notContained` line, is not a breaking change
+([what stays the same](packages/runner/README.md#what-stays-the-same-between-releases)).
 
 ## Licence and sign-off
 

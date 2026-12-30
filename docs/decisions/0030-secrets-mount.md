@@ -75,7 +75,8 @@ size, quota and the answers to a caller who may not read are therefore the objec
 what a `GET` shows, the owner and the policy, and is bound to the internal key.
 
 A `PUT` refuses in this order: the request alone; authority, ending with the `400` for a broad creating policy; the precondition;
-record size and quota; `409` `ancestor-claim`; the backend. A refused write has sent the backend nothing.
+record size and quota; `403` where `mayCreate` does not admit a create (ADR 0050); `409` `ancestor-claim`; the backend. A refused
+write has sent the backend nothing.
 
 ### 5. Access
 

@@ -107,6 +107,7 @@ async function rig() {
   };
   const driverOptions = {
     binding: {},
+    waitUntil: () => {},
     tenantKey: "k".repeat(32),
     onEvent: (e: ExecutorEvent) => void state.events.push(e),
   };

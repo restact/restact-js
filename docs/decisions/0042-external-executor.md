@@ -109,14 +109,19 @@ entry exports the construction path as a wrapper:
 
 ```ts
 // worker.ts, illustrative
+import { waitUntil } from "cloudflare:workers";
 import { createExternalHandler } from "@restact/runner/workerd/external";
 import { makeApp } from "./app.ts"; // createCore and the Hono adapter, as in packages/hono/README.md
 
 export default createExternalHandler((env) => ({
-  driver: { binding: env.EXECUTOR, tenantKey: env.TENANT_KEY },
+  driver: { binding: env.EXECUTOR, waitUntil, tenantKey: env.TENANT_KEY },
   app: (runner) => makeApp(runner, env),
 }));
 ```
+
+Before the handshake the driver calls `waitUntil` with a resolved promise. A throw, as with an unbound
+`ctx.waitUntil`, refuses construction. If the hook throws on a later build, the core warns and continues the build.
+Its writes may then stop when the request ends.
 
 The wrapper holds one cached construction promise and passes it to `ctx.waitUntil`, so the request that starts it stays
 alive until it settles. Every request that awaits the promise drops it from the cache itself when its await rejects and
@@ -271,10 +276,12 @@ The socket is the call's identity. The server routes a child's frames only to th
 ending one call closes one socket (promise 4). One socket per call also keeps each I/O object inside the request that
 made it, which workerd requires (by reading Cloudflare's documentation; not run here).
 
-A shared build's socket belongs to its leader's request. The build runs under the driver's 10 s, not the leader's
-deadline (`artifact.ts:113`), and an accepted WebSocket with a listener keeps its request's context alive after the
-response (measured, research A1), so a waiter gets the build's outcome after the leader's request has ended. A follow-up
-issue checks the same case on the Dynamic Workers front.
+A shared build's socket belongs to its leader's request. The build runs under the driver's 10 s limit. An accepted
+WebSocket with a listener keeps the context alive after the response (research A1), but only until the socket closes.
+In the live workerd test for #1020 the waiter received the artifact, yet a delayed store write started and never
+finished. The core calls the driver's `hold` once per shared build with a promise covering compilation, the artifact
+write and any record update. The front passes it to `waitUntil`. The promise settles when the writes finish or 30 s
+from compile start, whichever comes first. A waiter still needs only the compile and its own record update.
 
 Measured on the hop between front and server: 4.6 to 6.3 ms to open a socket, make one round trip and close it, and 0.17
 to 0.55 ms a round trip on an open socket. So N imports add about N times 0.5 ms to the process executor's own costs:
@@ -676,6 +683,7 @@ or `cloudflare:` import. The entry also exports the construction wrapper of sect
 | `trustedLocalUsers` | `false`          | accept a server whose hello reports `transport: "loopback"`; required with `url`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `uncontained`       | `false`          | accept a server whose hello reports `uncontained: true` (R5); a boolean, any other value a `TypeError`, as ADR 0019 has it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `tenantKey`         | none             | required: a string or `Uint8Array` of at least 32 bytes, one per deployment and the same in every front that reaches one server. The front sends in the job's `tree.tenant` the first 32 lowercase hex characters (128 bits) of HMAC-SHA-256 under this key over the core's tenant, reusing `checkTenantKey` and the HMAC of `tenantNamer` (`workerd/slots.ts`), as the Dynamic Workers driver's `tenantKey` (ADR 0026); `anon` and an absent tenant pass unchanged. Its absence is a `TypeError` whose text says what the key is, how to make one (32 random bytes), that it is passed as a secret binding, and that every front that reaches one server uses the same key |
+| `waitUntil`         | none             | Required. Pass `waitUntil` from `cloudflare:workers` to hold a shared compile and its writes for up to 30 seconds from compile start.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `onEvent`           | the default sink | `start-failed` (classified `unreachable`, `upgrade`, `server-full`, `hello`, `wire-mismatch`, `pin-mismatch`, `loopback`, `uncontained`, `server-changed` or `refused-<reason>`), `backoff-entered`, `backoff-left`, `executor-lost` (classified `no-import-served` or `import-served`), `answer-too-large` (classified by the import), `protocol-breach` (`security: true`), each with the call's correlation id; the default prints through `console.warn` as ADR 0023 section 5 has it                                                                                                                                                                                   |
 
 The front's event coalescing never depends on a timer armed in a request that may end: a timer armed in a request that
@@ -1132,6 +1140,15 @@ Nothing is exported before X6 passes; X3 and X4 build their entries unexported. 
   - the `wrangler dev` paths in R13's order: the plugin binding when XW reproduces it, with wrangler's `unsafe` warning
     and the wrangler version XW's job pins, and the URL form once XW has passed (R2); the miniflare launcher as the
     second development path; wrangler's missing binding and #612, loopback's cost, and approach C as another deployment.
+
+Amended 2026-12-30 (slice 9, [#247](https://github.com/restact/restact-js/issues/247)): of what X7 takes from slice 9,
+the core's refusal names `@restact/runner/workerd/external`. `./process/server` makes the package check of `./process`
+and not its runtime check (`not-node`), which [#1029](https://github.com/restact/restact-js/issues/1029) tracks.
+
+Amended 2026-12-30 (slice 9, [#247](https://github.com/restact/restact-js/issues/247)): what slice 9 built that X6b
+takes: `startServer`'s `makeRunner`, and `sameCells`, which compares a leg with the pinned table by id ([ADR
+0008](0008-conformance-ci.md)). Its `sameDiscovery` compares features and interfaces only, so the comparison of two
+whole `/.well-known/restact` documents is still X6b's to build.
 
 ## Test matrix
 

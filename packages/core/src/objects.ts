@@ -69,7 +69,7 @@ export type ObjectsCtx = {
 
 export const FAIL = Symbol("store failure");
 export const ATTEMPTS = 3;
-export const DEFAULT_RULES = parseStored(undefined) as Rules;
+export const DEFAULT_RULES = parseStored(undefined, null) as Rules;
 export const PRIVATE = (ctx: Pick<ObjectsCtx, "vary">) => ({
   "cache-control": "private",
   vary: ctx.vary,
@@ -78,14 +78,14 @@ export const PRIVATE = (ctx: Pick<ObjectsCtx, "vary">) => ({
 export const unavailable = (dl?: Deadline) =>
   dl?.expired() ? requestTimeout() : problem(503, "unavailable");
 
-// Stored size of a policy: it is kept re-serialized, so a number like 9e15 grows past its request bytes.
+// Stored size of a policy. It is kept re-serialized, and a verb's is merged from several requests.
 export const policyBytes = (policy: ObjectPolicy): number =>
   new TextEncoder().encode(JSON.stringify(policy)).length;
 
 // The one read/write authority decision, shared by the data plane and the object imports. No access read is a
 // free path: the caller would own it, so both are admitted. undefined is an unparseable stored policy: fail closed.
 export function decide(acc: Pick<Access, "owner" | "policy"> | undefined, p: Principal) {
-  const rules = acc ? parseStored(acc.policy) : DEFAULT_RULES;
+  const rules = acc ? parseStored(acc.policy, acc.owner) : DEFAULT_RULES;
   if (!rules) return undefined;
   const owner = acc ? acc.owner : p.sub;
   return {
@@ -271,13 +271,31 @@ export const readAccess = (ctx: ObjectsCtx, path: string) =>
 export const CLAIM_DETAIL = "this path cannot be created here; resubmitting will not succeed";
 const FOREIGN_LIMIT = 1000;
 
-// Right before a create, after every other refusal. "claimed" for a foreign object below and for a tree past the
-// bound; "lost" for a failed or malformed read, which is never a pass.
+// The host's answer on a create (ADR 0050). It depends on the caller and the path alone, never on what is stored.
+export const CREATE_DETAIL = "this server does not let this caller create an object here";
+function hostAdmits(ctx: ObjectsCtx, p: Principal, path: string): boolean {
+  const { mayCreate } = ctx.binding;
+  if (!mayCreate) return true;
+  if (p.sub === null) return false;
+  try {
+    // The claims are a Map, which a freeze does not protect, so the host gets its own.
+    const v: unknown = mayCreate(Object.freeze({ ...p, claims: new Map(p.claims) }), path);
+    // A promise refuses; its rejection must not end the process.
+    if (isThenable(v)) Promise.resolve(v).catch(() => {});
+    return v === true;
+  } catch {
+    return false;
+  }
+}
+
+// Right before a create, after every other refusal. "refused" is the host's answer. "claimed" for a foreign object below
+// and for a tree past the bound; "lost" for a failed or malformed read, which is never a pass.
 export function foreignCheck(
   ctx: ObjectsCtx,
   p: Principal,
   path: string,
-): MaybePromise<"clear" | "claimed" | "lost"> {
+): MaybePromise<"clear" | "refused" | "claimed" | "lost"> {
+  if (!hostAdmits(ctx, p, path)) return "refused";
   if (!ctx.binding.guard) return "clear";
   // An anonymous caller owns nothing; creates by one are refused before this point.
   if (p.sub === null) return "claimed";
@@ -369,7 +387,7 @@ export const nativeAnchored = (ctx: ObjectsCtx, path: string): boolean =>
 // The DELETE decision on the object as read, shared by DELETE and the `object` import. undefined is an unparseable
 // stored policy: fail closed. No access read is a free path, where nothing is admitted and nothing is readable.
 export function deleteRight(acc: Pick<Access, "owner" | "policy"> | undefined, p: Principal) {
-  const rules = acc ? parseStored(acc.policy) : DEFAULT_RULES;
+  const rules = acc ? parseStored(acc.policy, acc.owner) : DEFAULT_RULES;
   if (!rules) return undefined;
   return {
     rules,
@@ -660,8 +678,11 @@ async function readPut(ctx: ObjectsCtx, req: Request, cap: number): Promise<Resp
     if (k === "$policy") {
       removePolicy = v === null;
       if (!removePolicy) {
-        policy = parseWritten(v);
-        if (!policy) return bad;
+        const written = parseWritten(v);
+        if (typeof written === "string") {
+          return problem(400, "invalid-input", {}, { detail: written });
+        }
+        policy = written;
       }
     } else if (k === "$owner") {
       if (v === null) return bad;
@@ -859,7 +880,7 @@ export async function put(
   // What a caller who may not read the result is told: of an object what it sent, of a secret the new version alone.
   let shown: Record<string, Json> = body.members;
   if (secret) shown = minted === undefined ? {} : { version: minted };
-  const written = parseStored(next.policy);
+  const written = parseStored(next.policy, next.owner);
   // A refused non-reader runs it too, for the 503 a free path can give here; its result is discarded.
   if ((!policyOnly || secret) && written && admits(written.read, p, next.owner)) {
     const rep = await represent(ctx, path, { ...next, version: "" }, p, next.owner);
@@ -875,6 +896,7 @@ export async function put(
     if (!absent) return undefined;
     const c = await foreignCheck(ctx, p, secret ? `/${ctx.secret}` : path);
     if (c === "lost") return unavailable(ctx.dl);
+    if (c === "refused") return problem(403, "forbidden", {}, { detail: CREATE_DETAIL });
     return c === "claimed" ? claimed() : undefined;
   };
   const room = async () => {

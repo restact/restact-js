@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -43,6 +44,7 @@ import {
   PORTS,
   parseOutput,
   resolveInputs,
+  sameCells,
   startServer,
   type Tokens,
 } from "./conformance/harness.ts";
@@ -167,7 +169,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
       assert.match(by.get(id)?.reason ?? "", /identity-invoker/);
     }
     assert.match(by.get("ACL/PROP-MATCHER")?.reason ?? "", /prop-matchers/);
-    assert.deepEqual(p.summary, { passed: 193, failed: 0, warned: 1, skipped: 91 });
+    assert.deepEqual(p.summary, { passed: 191, failed: 2, warned: 1, skipped: 91 });
     // The core advertises verb-schemas, so both checks run (ADR 0041).
     for (const id of ["OPT/VERB-SCHEMAS-01", "OPT/VERB-SCHEMAS-02"]) {
       assert.equal(by.get(id)?.outcome, "PASS", id);
@@ -184,7 +186,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
   });
 
   test("1: the listed reds are exactly the pinned run's FAIL and WARN lines", () => {
-    assert.deepEqual(judge(parseOutput(pinned), pass, EXPECTED), []);
+    assert.deepEqual(judge(parseOutput(pinned), ok, EXPECTED), []);
   });
 
   test("2: the binary's ANSI colour codes are stripped before a line is parsed", () => {
@@ -240,8 +242,8 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     // A pass that turned into a SKIP in the pinned run.
     const skipped = pinned.replace(/PASS(\S*) (CORE\/BASE-01) /, "SKIP$1 $2 ");
     assert.match(
-      judge(parseOutput(skipped), pass, EXPECTED).join("\n"),
-      /192 checks passed, expected 193/,
+      judge(parseOutput(skipped), ok, EXPECTED).join("\n"),
+      /190 checks passed, expected 191/,
     );
   });
 
@@ -260,7 +262,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     // A SKIP that turned into a PASS in the pinned run.
     const passed = pinned.replace(/SKIP(\S*) (IDENT\/INVOKER) /, "PASS$1 $2 ");
     assert.match(
-      judge(parseOutput(passed), pass, EXPECTED).join("\n"),
+      judge(parseOutput(passed), ok, EXPECTED).join("\n"),
       /90 checks skipped, expected 91/,
     );
   });
@@ -367,11 +369,17 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
   });
 
   // The ROOT-SCOPE checks must never be listed: the gate holds under both binding modes.
-  test("8: expected.ts holds 1 WARN entry and no FAIL, each naming an issue", () => {
-    assert.equal(EXPECTED.length, 1);
-    assert.equal(EXPECTED.filter((e) => e.outcome === "FAIL").length, 0);
+  test("8: expected.ts holds 1 WARN entry and 2 FAIL entries, each naming an issue", () => {
+    assert.equal(EXPECTED.length, 3);
+    assert.deepEqual(
+      EXPECTED.filter((e) => e.outcome === "FAIL").map((e) => [e.id, e.issue]),
+      [
+        ["OPT/CODE-OVERRIDE-04", "restact/restactd#2707"],
+        ["AUTHZ/REDEPLOY-NONGRANTEE-403", "restact/restactd#2799"],
+      ],
+    );
     assert.equal(EXPECTED.filter((e) => e.outcome === "WARN").length, 1);
-    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 1);
+    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 3);
     for (const e of EXPECTED) {
       assert.match(e.issue, /^(#\d+|[\w.-]+\/[\w.-]+#\d+)$/, e.id);
       assert.ok(!e.id.startsWith("AUTHZ/ROOT-SCOPE-"), `${e.id} must pass`);
@@ -438,22 +446,26 @@ describe("the second pass: HTTP Verbs, MCP, webhook and secrets checks (ADR 0008
     // The core serves no /props for a verb, so the read-tier check skips; its first PASS or FAIL is judged.
     assert.match(why("OBJ/READ-TIER-GET"), /does not expose props/);
     assert.match(why("AUTHZ/ANCESTOR-CLAIM-VERB-FRAME"), /does not expose props/);
+    // The pinned check closes `write` with a `$policy` that lacks `read`, which the core refuses.
+    assert.match(why("AUTHZ/WRITE-AUTHORITY-OWNER-403"), /could not narrow .* \(got 400\)/);
     for (const c of ["READ", "REFUSE", "STAR", "DEPLOY", "FRAMES", "DISCOVERY"]) {
       assert.equal(by.get(`OPT/HTTPV-QUERY-${c}`), "PASS", c);
     }
   });
 
-  test("the second pass lists three checks, with its own counts", () => {
+  test("the second pass lists five checks, with its own counts", () => {
     assert.deepEqual(
       HTTPV_EXPECTED.map((e) => [e.id, e.outcome, e.issue]),
       [
         ["OPT/OBJDELETE-FUNCTION", "FAIL", "restact/restactd#2749"],
         ["OPT/OBJREMOVE-01", "FAIL", "restact/restactd#2749"],
         ["OPT/PUTNULL-05", "FAIL", "restact/restactd#2785"],
+        ["AUTHZ/FRESHKEY-OTHER-403", "FAIL", "restact/restactd#2707"],
+        ["AUTHZ/FRESHKEY-WILDCARD-403", "FAIL", "restact/restactd#2707"],
       ],
     );
-    assert.equal(HTTPV_PASSES, 90);
-    assert.equal(HTTPV_SKIPS, 5);
+    assert.equal(HTTPV_PASSES, 87);
+    assert.equal(HTTPV_SKIPS, 6);
     assert.deepEqual(judgeHttp(pinnedHttp), []);
     assert.deepEqual(HTTPV_ONLY, [
       "OPT/HTTPV-",
@@ -493,10 +505,8 @@ describe("the second pass: HTTP Verbs, MCP, webhook and secrets checks (ADR 0008
   });
 
   test("the second list stays out of the first's judgement, and the first's out of the second's", () => {
-    assert.ok(judge(parseOutput(pinnedHttp), pass, EXPECTED).length > 0);
-    assert.ok(
-      judge(parseOutput(pinned), pass, HTTPV_EXPECTED, HTTPV_PASSES, HTTPV_SKIPS).length > 0,
-    );
+    assert.ok(judge(parseOutput(pinnedHttp), ok, EXPECTED).length > 0);
+    assert.ok(judge(parseOutput(pinned), ok, HTTPV_EXPECTED, HTTPV_PASSES, HTTPV_SKIPS).length > 0);
   });
 
   test("the listed check is a problem when it fails for another cause, passes or skips", () => {
@@ -1442,7 +1452,8 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
       for (const path of ["/conf", "/conf/1", "/conf/7", "/dp-default"]) {
         assert.equal((await get(path, s.tokens.RESTACT_CONFORMANCE_TOKEN)).status, 200, path);
       }
-      // The anchors are the deploying principal's: bob may not overwrite one.
+      // The anchors are the deploying principal's and private: bob reads none, and his write is refused as at a free
+      // path above those verbs.
       const bobWrite = await fetch(`${s.baseUrl}/act/conf`, {
         method: "PUT",
         headers: {
@@ -1451,8 +1462,9 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
         },
         body: "{}",
       });
-      assert.equal(bobWrite.status, 403, "bob's write to /conf");
-      assert.equal(problemCode(await bobWrite.text()), "forbidden");
+      assert.equal(bobWrite.status, 409, "bob's write to /conf");
+      assert.equal(problemCode(await bobWrite.text()), "ancestor-claim");
+      assert.equal((await get("/conf", s.tokens.RESTACT_TOKEN_BOB)).status, 404);
       // Controls: the owner overwrites the anchor, and bob may create a path of his own.
       const put = (path: string, token: string) =>
         fetch(`${s.baseUrl}/act${path}`, {
@@ -1554,6 +1566,373 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
       assert.equal(fan.status, 508);
     } finally {
       await s.close();
+    }
+  });
+});
+
+describe("the leg on the process pool (ADR 0024 slice 9, task 6)", () => {
+  const conf = `${here}conformance/`;
+  const PINNED = {
+    core: readFileSync(`${conf}pinned-run.txt`, "utf8"),
+    http: pinnedHttp,
+    accessors: pinnedAccessors,
+  };
+  const FIXTURES = [
+    "demo.wasm",
+    "word_count.wasm",
+    "netizen.wasm",
+    "counter.js",
+    "http_probe.wasm",
+    "http_probe_query.wasm",
+    "obj_probe_wscope_sdk.wasm",
+    "bytes_sdk.wasm",
+  ];
+  const dirs: string[] = [];
+  after(() => {
+    for (const d of dirs) rmSync(d, { recursive: true, force: true });
+  });
+
+  type Wall = number | null | "absent";
+  type Run = {
+    args: string[];
+    only: string;
+    require: string;
+    walls: (number | null)[];
+    fan: Wall;
+    at: number;
+  };
+  type Event = { event: string; pool: number; options?: unknown; at?: number };
+
+  // Runs main.ts with the fake pool and a stand-in binary that records how it was called, and the wall of each of the
+  // chain's verbs, then prints the pass's table.
+  const leg = (
+    args: string[],
+    scenario: Record<string, unknown> = {},
+    tables: Partial<typeof PINNED> = {},
+  ) => {
+    const d = mkdtempSync(join(tmpdir(), "restact-leg-"));
+    dirs.push(d);
+    mkdirSync(join(d, "target/debug"), { recursive: true });
+    mkdirSync(join(d, "fixtures"));
+    for (const f of FIXTURES) writeFileSync(join(d, "fixtures", f), "x");
+    const all = { ...PINNED, ...tables };
+    for (const [name, text] of Object.entries(all)) writeFileSync(join(d, name), text);
+    const runs = join(d, "runs.jsonl");
+    const events = join(d, "pool.jsonl");
+    writeFileSync(join(d, "scenario.json"), JSON.stringify({ log: events, ...scenario }));
+    const bin = join(d, "target/debug/restact-conformance");
+    writeFileSync(
+      bin,
+      `#!${process.execPath}
+const fs = require("node:fs");
+const env = process.env;
+(async () => {
+  const res = await fetch(env.RESTACT_BASE_URL + "/.well-known/restact", {
+    headers: { authorization: "Bearer " + env.RESTACT_CONFORMANCE_TOKEN },
+  });
+  const doc = await res.json();
+  const at = Date.now();
+  const wallOf = (name) => {
+    const found = doc.verbs.find((e) => e.verb.name === name);
+    if (!found) return "absent";
+    return found.verb.capabilities.maxDurationSeconds ?? null;
+  };
+  const walls = Array.from({ length: 9 }, (_, i) => wallOf("c" + i));
+  const fan = wallOf("fan");
+  const args = process.argv.slice(2);
+  const only = env.RESTACT_CONFORMANCE_ONLY || "";
+  const require_ = env.RESTACT_CONFORMANCE_REQUIRE_FEATURES;
+  fs.appendFileSync(${JSON.stringify(runs)}, JSON.stringify({ args, only, require: require_, walls, fan, at }) + "\\n");
+  const name = args[0] === "--profile" ? "core" : only.startsWith("OPT/HTTPV-") ? "http" : "accessors";
+  const table = fs.readFileSync(${JSON.stringify(d)} + "/" + name, "utf8");
+  process.stdout.write(table, () => process.exit(/^  FAIL /m.test(table) ? 1 : 0));
+})();
+`,
+    );
+    chmodSync(bin, 0o755);
+    const r = spawnSync(
+      process.execPath,
+      ["--import", `${here}fixtures/conformance/use-fake-process.ts`, `${conf}main.ts`, ...args],
+      {
+        env: {
+          PATH: process.env.PATH,
+          RESTACTD_DIR: d,
+          RESTACT_CONFORMANCE_FIXTURES: join(d, "fixtures"),
+          FAKE_PROCESS_SCENARIO: join(d, "scenario.json"),
+        },
+        encoding: "utf8",
+        timeout: 120_000,
+      },
+    );
+    const lines = <T>(f: string): T[] =>
+      existsSync(f)
+        ? readFileSync(f, "utf8")
+            .split("\n")
+            .filter(Boolean)
+            .map((l) => JSON.parse(l) as T)
+        : [];
+    return {
+      status: r.status,
+      out: r.stdout,
+      err: r.stderr,
+      runs: lines<Run>(runs),
+      events: lines<Event>(events),
+    };
+  };
+  const PROCESS = ["--driver", "process"];
+  const count = (events: Event[], name: string) => events.filter((e) => e.event === name).length;
+  const said = (r: { out: string; err: string }) => r.out.slice(-1500) + r.err.slice(-1500);
+  // One PASS and one SKIP change places: every count stays, and no FAIL or WARN appears.
+  const swapped = PINNED.core
+    .replace(/PASS (REC\/IDEM-01) /, "SWAP $1 ")
+    .replace(/SKIP (IDENT\/INVOKER) /, "PASS $1 ")
+    .replace(/SWAP (REC\/IDEM-01) /, "SKIP $1 ");
+
+  test("9e.01: an unknown or missing driver, or one with --composition, exits 2 and starts nothing", () => {
+    for (const args of [
+      ["--driver", "proces"],
+      ["--driver"],
+      [...PROCESS, "--composition", "--runtime", "node"],
+    ]) {
+      const r = leg(args);
+      assert.equal(r.status, 2, `${args.join(" ")}: ${said(r)}`);
+      assert.match(r.err, /--driver/);
+      assert.deepEqual(r.runs, [], "the binary ran");
+      assert.deepEqual(r.events, [], "a process pool was started");
+    }
+  });
+
+  test("9e.02: a runner that is not bubblewrap with a reach test ends the leg with 2, before the binary", () => {
+    for (const containment of [
+      { preset: "none", reach: "skip" },
+      { preset: "uid", reach: "test" },
+      { preset: "operator", reach: "test" },
+      { preset: "bubblewrap", reach: "skip" },
+      { preset: "bubblewrap", reach: "floor" },
+    ]) {
+      const what = JSON.stringify(containment);
+      const r = leg(PROCESS, { containment });
+      assert.ok(count(r.events, "create") > 0, "the fake pool was not used");
+      assert.equal(r.status, 2, `${what}: ${said(r)}`);
+      assert.deepEqual(r.runs, [], `${what}: the binary ran`);
+      assert.equal(
+        count(r.events, "close"),
+        count(r.events, "create"),
+        `${what}: a pool stayed open`,
+      );
+    }
+  });
+
+  test("9e.03: a PASS and a SKIP that change places fail the process leg, naming both ids", () => {
+    const r = leg(PROCESS, {}, { core: swapped });
+    assert.equal(r.status, 1, said(r));
+    assert.equal(r.runs.length, 3, "a red pass stops no other");
+    assert.match(r.err, /REC\/IDEM-01/);
+    assert.match(r.err, /IDENT\/INVOKER\b/);
+  });
+
+  test("9e.03: the same change fails the pool leg", () => {
+    const r = leg([], {}, { core: swapped });
+    assert.deepEqual(r.events, [], "the pool leg started a process pool");
+    assert.equal(r.status, 1, said(r));
+    assert.match(r.err, /REC\/IDEM-01/);
+    assert.match(r.err, /IDENT\/INVOKER\b/);
+  });
+
+  test("9e.04: the process leg runs the pool leg's passes against the same lists and tables, on a pool of 8", () => {
+    const core = PINNED.core.replace(/(PASS OPT\/COMP-05 .*)\[\d+ ms\]/, "$1[4321 ms]");
+    assert.notEqual(core, PINNED.core, "the core table has no OPT/COMP-05");
+    const pool = leg([]);
+    const contained = leg(PROCESS, {}, { core });
+    assert.equal(pool.status, 0, said(pool));
+    assert.equal(contained.status, 0, said(contained));
+    const asked = (runs: Run[]) => runs.map(({ walls: _, fan: __, at: ___, ...a }) => a);
+    assert.equal(contained.runs.length, 3);
+    assert.deepEqual(asked(contained.runs), asked(pool.runs));
+    assert.deepEqual(
+      contained.events.filter((e) => e.event === "create").map((e) => e.options),
+      [{ size: 8 }, { size: 8 }, { size: 8 }],
+    );
+    assert.equal(count(contained.events, "close"), 3);
+    // What a reader of the job log needs: the containment, and the depth-8 check's time outside the table.
+    assert.match(contained.out, /bubblewrap/);
+    assert.match(contained.out, /^(?! +PASS ).*COMP-05.*4321/m);
+  });
+
+  test("9e.05: the leg compares discovery with the pool's: features and each verb's interfaces", () => {
+    const r = leg(PROCESS, { composes: false });
+    assert.ok(count(r.events, "create") > 0, "the fake pool was not used");
+    assert.notEqual(r.status, 0, said(r));
+    assert.match(r.err, /composition|compose/);
+    assert.deepEqual(r.runs, [], "the binary ran against a server that differs");
+  });
+
+  test("9e.05: two documents that differ in one interface are reported, and equal ones are not", async () => {
+    const harness = (await import("./conformance/harness.ts")) as unknown as {
+      sameDiscovery?: (pool: unknown, contained: unknown) => string[];
+    };
+    const sameDiscovery = harness.sameDiscovery;
+    assert.ok(sameDiscovery, "harness.ts exports no sameDiscovery");
+    const doc = (interfaces: string[]) => ({
+      service: { features: ["composition"] },
+      verbs: [{ route: "/conf", verb: { name: "c0", capabilities: { interfaces } } }],
+    });
+    assert.deepEqual(sameDiscovery(doc(["a", "b"]), doc(["a", "b"])), []);
+    const found = sameDiscovery(doc(["a", "b"]), doc(["a"])).join("\n");
+    assert.match(found, /c0/);
+    assert.match(found, /\bb\b/);
+  });
+
+  test("9e.06: fewer than 8 spares after 30 s ends that pass with a message and closes its server", () => {
+    const r = leg(PROCESS, { shortPool: 1 });
+    assert.equal(r.status === null, false, "the leg hung");
+    assert.notEqual(r.status, 0, said(r));
+    assert.match(r.err, /spare/);
+    assert.equal(r.runs.length, 2, "the short pass ran the binary, or it stopped the others");
+    assert.equal(count(r.events, "create"), 3);
+    assert.equal(count(r.events, "close"), 3);
+  });
+
+  test("9e.07: the chain's wall is 2000 ms plus nine measured starts", () => {
+    const r = leg(PROCESS, { startMs: 400 });
+    assert.equal(r.status, 0, said(r));
+    assert.equal(r.runs.length, 3);
+    for (const { walls } of r.runs) {
+      const wall = walls[0];
+      assert.ok(typeof wall === "number" && wall >= 5.5 && wall <= 6.5, `wall ${wall} s`);
+      assert.deepEqual(walls, Array(9).fill(wall));
+      assert.ok(r.out.includes(String(Math.round(wall * 1000))), "the wall is not printed");
+    }
+  });
+
+  test("9e.07: a slow start stops the wall at 30 s", () => {
+    const r = leg(PROCESS, { startMs: 5000 });
+    assert.equal(r.status, 0, said(r));
+    assert.equal(r.runs.length, 3);
+    for (const { walls } of r.runs) assert.deepEqual(walls, Array(9).fill(30));
+  });
+
+  // Passes today: it holds the pool leg where it is.
+  test("9e.07: the pool leg deploys the chain without a wall", () => {
+    const r = leg([]);
+    assert.equal(r.status, 0, said(r));
+    assert.equal(r.runs.length, 3);
+    for (const { walls } of r.runs) assert.deepEqual(walls, Array(9).fill(null));
+  });
+
+  // Decided for OPT/COMP-06: 18 starts, the fan, its 16 children in turn and the refused one. The measured start
+  // carries the same clock error as 9e.07's, times 18.
+  test("9e.08: conf:fan's wall is 2000 ms plus eighteen measured starts, and is printed", () => {
+    const r = leg(PROCESS, { startMs: 400 });
+    assert.equal(r.status, 0, said(r));
+    assert.equal(r.runs.length, 3);
+    for (const { fan } of r.runs) {
+      assert.ok(typeof fan === "number" && fan >= 9.1 && fan <= 11, `conf:fan's wall is ${fan} s`);
+      assert.ok(r.out.includes(String(Math.round(fan * 1000))), "the fan's wall is not printed");
+    }
+  });
+
+  test("9e.08: a slow start stops conf:fan's wall at 30 s", () => {
+    const r = leg(PROCESS, { startMs: 5000 });
+    assert.equal(r.status, 0, said(r));
+    assert.equal(r.runs.length, 3);
+    for (const { fan } of r.runs) assert.equal(fan, 30);
+  });
+
+  // Passes today: it holds the pool leg where it is.
+  test("9e.08: the pool leg deploys conf:fan without a wall", () => {
+    const r = leg([]);
+    assert.equal(r.status, 0, said(r));
+    assert.equal(r.runs.length, 3);
+    for (const { fan } of r.runs) assert.equal(fan, null);
+  });
+
+  test("9e.09: a runner the core refuses is closed once, and the refusal comes through", async () => {
+    let closed = 0;
+    await assert.rejects(
+      startServer({
+        makeRunner: () => ({
+          preempts: false,
+          invoke: async () => assert.fail("a refused runner was invoked"),
+          close: async () => {
+            closed++;
+          },
+        }),
+      }),
+      { name: "TypeError", message: /^createCore: the runner cannot preempt/ },
+    );
+    assert.equal(closed, 1);
+  });
+
+  test("9e.10: sameCells reports an id printed twice on either side, in either order", () => {
+    const line = (outcome: "PASS" | "FAIL") => ({ id: "X/TWICE-01", outcome, reason: "" });
+    const orders = [
+      [line("PASS"), line("FAIL")],
+      [line("FAIL"), line("PASS")],
+    ];
+    for (const twice of orders) {
+      // The single line agrees with whichever of the two a map keeps.
+      const once = [twice[1] as ReturnType<typeof line>];
+      for (const [side, results, pinned] of [
+        ["run", twice, once],
+        ["pinned table", once, twice],
+      ] as const) {
+        assert.match(
+          sameCells(results, pinned).join("\n"),
+          /X\/TWICE-01.*twice/,
+          `${side}: ${twice.map((l) => l.outcome).join(", ")}`,
+        );
+      }
+    }
+  });
+
+  // The forms in use are "--driver process" (ci.yml) and "--composition --runtime deno|bun" (package.json).
+  test("9e.11: an argument the leg does not understand exits 2 and starts nothing", () => {
+    for (const args of [
+      ["--driver=process"],
+      ["--composition=deno"],
+      ["--composition=true", "--runtime", "node"],
+      ["--runtime=node"],
+      ["--drivers", "process"],
+      ["process"],
+      [...PROCESS, "--verbose"],
+    ]) {
+      const r = leg(args);
+      assert.equal(r.status, 2, `${args.join(" ")}: ${said(r)}`);
+      assert.deepEqual(r.runs, [], `${args.join(" ")}: the binary ran`);
+      assert.deepEqual(r.events, [], `${args.join(" ")}: a process pool was started`);
+    }
+  });
+
+  test("9e.12: an interface that differs only once the verbs are deployed ends the leg before the binary", () => {
+    const r = leg(PROCESS, { driftAfterDeploy: true });
+    assert.deepEqual(r.runs, [], "the binary ran against a server that differs");
+    assert.notEqual(r.status, 0, said(r));
+    assert.match(r.err, /discovery differs/);
+    assert.ok(count(r.events, "drifted") > 0, "no discovery document was changed");
+  });
+
+  test("9e.13: the binary starts only when the spares the deploys used are back", () => {
+    const respawnAfterDeployMs = 3000;
+    const r = leg(PROCESS, { respawnAfterDeployMs });
+    assert.equal(r.status, 0, said(r));
+    assert.equal(r.runs.length, 3);
+    const deploys = r.events.filter((e) => e.event === "deployed").map((e) => e.at as number);
+    assert.ok(deploys.length > 0, "no deploy was seen");
+    for (const { at } of r.runs) {
+      const last = Math.max(...deploys.filter((d) => d <= at));
+      assert.ok(at - last >= respawnAfterDeployMs, `the binary started ${at - last} ms after`);
+    }
+  });
+
+  test("9e.14: what only a pool's first call pays is not in the measured start", () => {
+    const r = leg(PROCESS, { startMs: 400, firstStartMs: 5000 });
+    assert.equal(count(r.events, "slow-first"), 3, "the slow first call did not happen");
+    assert.equal(r.status, 0, said(r));
+    assert.equal(r.runs.length, 3);
+    for (const { walls } of r.runs) {
+      const wall = walls[0];
+      assert.ok(typeof wall === "number" && wall >= 5.5 && wall <= 6.5, `wall ${wall} s`);
     }
   });
 });

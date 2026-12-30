@@ -226,6 +226,10 @@ The Deno and Bun pools support calls between verbs, so CI repeats the compositio
 With the same binary configuration, `pnpm conformance:deno` and `pnpm conformance:bun` run them from the repository
 root, each on the named runtime, and exit 2 on any other. Each result must match the corresponding Node result.
 
+With the same binary configuration, `pnpm conformance:process` runs the three passes on the process pool under
+bubblewrap. It starts a real process pool, which runs its memory proof, and needs Linux with bubblewrap and about
+12 GiB of free memory.
+
 Configure exactly one binary, or it exits 2 with a message. Both modes need `RESTACT_CONFORMANCE_FIXTURES`. CI mode
 uses the pinned restactd release asset (`RESTACT_CONFORMANCE_TAG`, `RESTACT_CONFORMANCE_ASSET` and
 `RESTACT_CONFORMANCE_SHA256` in [the CI workflow](../../.github/workflows/ci.yml)), a Linux x86_64 binary with the real fixtures. Extract it as

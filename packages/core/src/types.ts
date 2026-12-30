@@ -399,6 +399,8 @@ export type WasmOutcome<T> = { ok: true; value: T } | { ok: false; error: Driver
 // The wasm verb driver the core deploys through (ADR 0015); the package runner satisfies it structurally, so the
 // core takes no runtime dependency on it.
 export type WasmVerbDriver = {
+  /** Keep a shared compile and its writes alive across the leader's response, for at most 30 s. */
+  hold?(build: Promise<unknown>): void;
   readonly pin: string;
   readonly maxComponentBytes: number;
   readonly maxMemoryBytes: number;
@@ -642,6 +644,10 @@ export type CoreOptions<H = unknown> = {
   // ADR 0027 section 2: who may define or replace a verb at root scope under authentication. It receives a copy of the
   // principal with its subject alone, and only `true` counts. Absent: nobody may.
   operator?: (principal: Principal) => boolean;
+  // ADR 0050: asked before an object is created, by any write, with a copy of the principal the write runs as and the
+  // object's path ("/a/b"). Only `true` admits; a promise or a throw refuses. Needs a configured provider. Absent: any
+  // signed-in caller may create at a free path.
+  mayCreate?: (principal: Principal, path: string) => boolean;
   // ADR 0030: with `backend`, `secrets-management` is advertised and served. With `resolve`, or absent, it is not, and
   // every request on `<base>/secrets` is 404.
   secrets?: SecretsOptions;

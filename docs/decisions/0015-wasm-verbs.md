@@ -684,6 +684,10 @@ exported.
   needs more memory than this host allows (memoryLimitBytes = 1024 MiB)", with the pool's own limit. The thread pool's
   text, which names `RESTACT_COMPILE_MAX_MEMORY_MB`, is unchanged. A recompile that does so is `internal`.
 
+Amended 2026-12-30 (slice 9, [#247](https://github.com/restact/restact-js/issues/247)): the pool is exported from
+`@restact/runner/process`. Untrusted wasm verbs may run on it, on Node on Linux, as section 5 and the Runtimes table
+allow for the pool. It refuses Deno and Bun.
+
 ## Amendment, 2026-12-24: hosted Cloudflare
 
 For [#843](https://github.com/restact/restact-js/issues/843). The Dynamic Workers driver's gate is open, so hosted Cloudflare serves untrusted wasm

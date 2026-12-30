@@ -57,6 +57,8 @@ export const bodyOf = (n: number) => `{"s":"${"x".repeat(n - 8)}"}`;
 
 const RIG_KEY = "rig-key-padded-to-32-bytes-or-more";
 export const PATH = "/pets/fido";
+// Everyone reads; write and delete stay with the owner.
+const SHARED = { read: ["public"] };
 
 export type CallInit = {
   as?: Who | Spec;
@@ -103,7 +105,7 @@ export function anchoring(read: ObjectStore, fallback: ObjectStore) {
     }
     await (target.putObject ? target : fallback).putObject?.(
       anchor,
-      { owner: sub, members: {} } as Omit<Stored, "version">,
+      { owner: sub, members: {}, policy: SHARED } as Omit<Stored, "version">,
       null,
     );
   };
@@ -141,6 +143,8 @@ export function rig(
     noEtagKey?: boolean;
     // ADR 0027: who may deploy at root scope. Passed through a cast so the rig typechecks before CoreOptions names it.
     operator?: (p: Principal) => boolean;
+    // ADR 0050: who may create an object; unknown so a test can pass a malformed one.
+    mayCreate?: unknown;
     // ADR 0027: "implicit" for a test whose point is a deploy with no anchor object.
     objectBinding?: "implicit" | "strict";
     // The routing base and the base that references carry (#37); both default to the rig's BASE.
@@ -233,6 +237,9 @@ export function rig(
       ? {}
       : { dataProperties: over.dataProperties }) as Partial<CoreOptions>),
     ...((over.operator === undefined ? {} : { operator: over.operator }) as Partial<CoreOptions>),
+    ...((over.mayCreate === undefined
+      ? {}
+      : { mayCreate: over.mayCreate }) as Partial<CoreOptions>),
     ...((over.secrets === undefined ? {} : { secrets: over.secrets }) as Partial<CoreOptions>),
     ...((over.webhooks === undefined ? {} : { webhooks: over.webhooks }) as Partial<CoreOptions>),
     ...((over.idempotency === undefined
@@ -310,6 +317,7 @@ export function rig(
   };
 }
 
+// Readable by everyone unless `o` names a policy; `policy: undefined` stores none, which leaves the object to its owner.
 export async function seed(
   s: ObjectStore,
   path: string,
@@ -317,7 +325,7 @@ export async function seed(
 ): Promise<string> {
   const v = await s.putObject?.(
     path,
-    { owner: "alice", members: { n: 1 }, ...o } as Omit<Stored, "version">,
+    { owner: "alice", members: { n: 1 }, policy: SHARED, ...o } as Omit<Stored, "version">,
     null,
   );
   assert.equal(typeof v, "string", "seed must create the object");

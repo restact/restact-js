@@ -6,16 +6,12 @@ export const KEY_ROOT = "/@secrets/";
 // The policy every secret is born with (ADR 0030 section 5).
 export const OWNER_ONLY: ObjectPolicy = { read: ["owner"], write: ["owner"], delete: ["owner"] };
 
-// A policy is no broader than owner-only when no action admits a matcher other than `owner`. The policy was parsed
-// as a written one, so a list is a string or an array of strings.
+// A policy is no broader than owner-only when no action admits a matcher other than `owner`; an absent action is the
+// owner's. The policy was parsed as a written one, so a list is a string or an array of strings.
 export function ownerOnlyOrNarrower(policy: ObjectPolicy): boolean {
   for (const action of ["read", "write", "delete"]) {
     const v = policy[action];
-    // An absent action takes its default: public for read, the owner for write and delete.
-    if (v === undefined) {
-      if (action === "read") return false;
-      continue;
-    }
+    if (v === undefined) continue;
     const toks = typeof v === "string" ? [v] : Array.isArray(v) ? v : [];
     if (toks.some((t) => t !== "owner")) return false;
   }

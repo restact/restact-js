@@ -2,6 +2,7 @@
 // and the sandbox alone canned, so no ungated test starts a real proof.
 import assert from "node:assert/strict";
 import { appendFileSync, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { connect } from "node:net";
 import { dirname } from "node:path";
 import type { ExecutorEvent } from "../../../../runner/src/events.ts";
 import type { ForwardingPool } from "../../../../runner/src/external/pool.ts";
@@ -12,7 +13,7 @@ import {
   startServerWith,
 } from "../../../../runner/src/node/external/server.ts";
 import { startPool } from "../../../../runner/src/node/process/pool.ts";
-import { within } from "../../../../runner/test/external-server-helpers.ts";
+import { upgradeText, within } from "../../../../runner/test/external-server-helpers.ts";
 import {
   cannedDeps,
   type Fault,
@@ -37,12 +38,17 @@ export type Started = {
   socketPath: string;
   // The socket's directory as the leg handed it over.
   dir: { path: string; mode: number; entries: string[] };
+  // The server's events as they were emitted.
+  events: { kind: string; dropped: number }[];
 };
 
 // What a test sets before a start, and what it reads after one.
 export const canned = {
   // true: the server reports what its pool really is, which is uncontained.
   uncontained: false,
+  // Set, the two tell the front's report from the server's own: the pool's version goes over the wire.
+  poolVersion: undefined as string | undefined,
+  serverVersion: undefined as string | undefined,
   started: [] as Started[],
   async end(): Promise<void> {
     for (const s of canned.started.splice(0)) {
@@ -56,6 +62,20 @@ export const canned = {
   },
 };
 
+// A protocol breach of the server, made and emitted by the time this resolves: an upgrade it has to refuse.
+export const refusedUpgrade = (socketPath: string): Promise<void> =>
+  within(
+    "the server to refuse an upgrade",
+    new Promise<void>((resolve, reject) => {
+      const socket = connect(socketPath);
+      socket.on("error", reject);
+      socket.on("close", () => resolve());
+      socket.resume();
+      socket.end(upgradeText({ Host: "elsewhere" }));
+    }),
+    5_000,
+  );
+
 // Only a main.ts process of the leg's rows has one (CANNED_SCENARIO): what each pass, in start order, gets wrong.
 type Pass = {
   server?: Partial<Containment>; // what the server itself reports
@@ -63,6 +83,8 @@ type Pass = {
   frontSecurity?: boolean; // an event marked security among the front's
   frontUnreadable?: boolean; // /__leg answers once, so that the events cannot be read
   breach?: string; // a child breaks the protocol once this file exists
+  // Once this file exists, the leg's next look at the pool's spares finds one short and the server breaks the protocol.
+  lateBreach?: string;
 };
 type Scenario = { log: string; passes?: Pass[] };
 
@@ -126,10 +148,12 @@ export async function startExecutor(o: {
         },
       } as Fault)
     : undefined;
+  const events: Started["events"] = [];
   const server = await startServerWith(
     {
       socketPath: o.socketPath,
       onEvent: (e: ExecutorEvent) => {
+        events.push({ kind: e.kind, dropped: e.dropped });
         note("server-event", nr, { kind: e.kind });
         o.onEvent(e);
       },
@@ -147,17 +171,50 @@ export async function startExecutor(o: {
         );
         pool = canned.uncontained
           ? real
-          : (Object.create(real, { containment: { value: CONTAINED } }) as ForwardingPool);
+          : (Object.create(real, {
+              containment: {
+                value: {
+                  ...CONTAINED,
+                  presetVersion: canned.poolVersion ?? CONTAINED.presetVersion,
+                },
+              },
+            }) as ForwardingPool);
         return pool;
       },
     },
   );
   assert.ok(pool, "the server started no pool");
-  canned.started.push({ server, pool, rec, socketPath: o.socketPath, dir });
+  canned.started.push({ server, pool, rec, socketPath: o.socketPath, dir, events });
   note("start", nr, { socketPath: o.socketPath, dir, children: rec.spawned.map((c) => c.pid) });
-  if (!p.server) return { server, pool };
+  const says = {
+    ...p.server,
+    ...(canned.serverVersion ? { presetVersion: canned.serverVersion } : {}),
+  };
+  const seen = p.lateBreach ? lateBreachPool(pool, o.socketPath, p.lateBreach, nr) : pool;
+  if (Object.keys(says).length === 0) return { server, pool: seen };
   note("server-altered", nr);
-  const containment = { ...server.containment, ...p.server };
+  const containment = { ...server.containment, ...says };
   const altered = Object.create(server, { containment: { value: containment } }) as ExecutorServer;
-  return { server: altered, pool };
+  return { server: altered, pool: seen };
+}
+
+// The pool as the leg counts it: a spare is short from the arm file until the server's breach is out.
+function lateBreachPool(pool: ForwardingPool, socketPath: string, arm: string, nr: number) {
+  let breach: "no" | "making" | "made" = "no";
+  return Object.create(pool, {
+    executors: {
+      get: () => {
+        const real = (pool as ForwardingPool & { executors: { spare: number } }).executors;
+        if (breach === "made" || !existsSync(arm)) return real;
+        if (breach === "no") {
+          breach = "making";
+          void refusedUpgrade(socketPath).then(() => {
+            breach = "made";
+            note("late-breach", nr);
+          });
+        }
+        return { ...real, spare: real.spare - 1 };
+      },
+    },
+  }) as ForwardingPool;
 }

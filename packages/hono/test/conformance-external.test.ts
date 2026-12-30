@@ -23,7 +23,12 @@ import { MAX_OUTPUT_BYTES } from "../../runner/src/process/frames.ts";
 import { socketParent } from "../../runner/test/external-e2e-helpers.ts";
 import { within } from "../../runner/test/external-server-helpers.ts";
 import { ensureGen } from "../../runner/test/helpers.ts";
-import { cannedDeps, MIN_MEMORY, newRec } from "../../runner/test/process-contract-helpers.ts";
+import {
+  cannedDeps,
+  MIN_MEMORY,
+  newRec,
+  until,
+} from "../../runner/test/process-contract-helpers.ts";
 import { reapAll } from "../../runner/test/process-proof-helpers.ts";
 import { bin as WORKERD } from "../../runner/test/smoke/workerd-serve.ts";
 import { fixture } from "../../runner/test/wasm-contract.ts";
@@ -36,7 +41,7 @@ import {
   startServer,
 } from "./conformance/harness.ts";
 import { jsonLines, PINNED, type Run, SWAPPED, standIn } from "./conformance-standin.ts";
-import { CONTAINED, canned } from "./fixtures/conformance/canned-executor.ts";
+import { CONTAINED, canned, refusedUpgrade } from "./fixtures/conformance/canned-executor.ts";
 import "./fixtures/conformance/use-canned-external.ts";
 
 const here = new URL(".", import.meta.url).pathname;
@@ -167,7 +172,7 @@ describe("one app and one comparison for every leg", () => {
 
 // --- The Worker and the server beside it (X6b.05 to X6b.08) ---
 
-type Containment = { preset: string; reach: string; uncontained: boolean };
+type Containment = { preset: string; presetVersion: string; reach: string; uncontained: boolean };
 type ExternalServer = Omit<Server, "objects"> & {
   pool: { readonly executors: { spare: number } };
   containment: { server: Containment; front: Containment };
@@ -283,6 +288,8 @@ const withLeg = async (
     dirs.push(...canned.started.map((s) => s.dir.path));
     await canned.end();
     canned.uncontained = false;
+    canned.poolVersion = undefined;
+    canned.serverVersion = undefined;
     watch.stop();
     for (const d of dirs) rmSync(d, { recursive: true, force: true });
   }
@@ -514,6 +521,96 @@ describe("the conformance app in workerd on an executor server", () => {
   });
 });
 
+// --- What the server and the front report (X6b.20 to X6b.22, from the review of the server beside the Worker) ---
+
+describe("what the external server reports", () => {
+  after(() => canned.end());
+
+  test("X6b.20: a server breach that happens while breaches() reads the front is in its result", {
+    timeout: 120_000,
+  }, async () => {
+    await withLeg(async (_watch, keep) => {
+      const front = await startExternal({});
+      keep(front);
+      const [started] = canned.started;
+      assert.ok(started);
+      const real = globalThis.fetch;
+      let fired = 0;
+      // The breach is made while the front's answer is on its way, so the order is certain.
+      globalThis.fetch = async (input, init) => {
+        const res = await real(input, init);
+        if (new URL(String(input)).pathname === "/__leg") {
+          await refusedUpgrade(started.socketPath);
+          fired++;
+        }
+        return res;
+      };
+      let lines: string[];
+      try {
+        lines = await within("breaches()", front.breaches(), 40_000);
+      } finally {
+        globalThis.fetch = real;
+      }
+      assert.equal(fired, 1, "breaches() did not read the front's /__leg");
+      assert.ok(
+        started.events.some((e) => e.kind === "protocol-breach"),
+        "the server made no breach",
+      );
+      assert.match(lines.join("\n"), /server protocol-breach/);
+    });
+  });
+
+  test("X6b.21: report() and breaches() count the events that an event's dropped member stands for", {
+    timeout: 120_000,
+  }, async () => {
+    await withLeg(async (_watch, keep) => {
+      const front = await startExternal({});
+      keep(front);
+      const [started] = canned.started;
+      assert.ok(started);
+      for (let i = 0; i < 20; i++) await refusedUpgrade(started.socketPath);
+      const breaches = () => started.events.filter((e) => e.kind === "protocol-breach");
+      const total = () => breaches().reduce((n, e) => n + 1 + e.dropped, 0);
+      // The held event goes out when its window of a second ends.
+      assert.ok(await until(() => total() === 20, 10_000), `${total()} of 20 breaches came out`);
+      const dropped = breaches().filter((e) => e.dropped > 0);
+      assert.ok(dropped.length > 0, "the server dropped no event");
+
+      const report = await front.report();
+      assert.match(
+        report.join("\n"),
+        /^server event protocol-breach \S+: 20$/m,
+        "report() does not count 20",
+      );
+      const lines = (await front.breaches()).filter((l) => l.includes("server protocol-breach"));
+      const text = lines.join("\n");
+      // One line for each of the 20, or lines that give the number: the total, or what each event held back.
+      const counted =
+        lines.length === 20 ||
+        /\b20\b/.test(text) ||
+        dropped.every((e) => new RegExp(`\\b(${e.dropped}|${e.dropped + 1})\\b`).test(text));
+      assert.ok(counted, `breaches() reads as ${lines.length}:\n${text}`);
+    });
+  });
+
+  test("X6b.22: the front's containment is what the driver got over the wire, not the server's own object", {
+    timeout: 120_000,
+  }, async () => {
+    await withLeg(async (_watch, keep) => {
+      // New for each run, so that no constant can give it.
+      canned.poolVersion = `wire-${Date.now()}`;
+      canned.serverVersion = "of-the-server-object";
+      const front = await startExternal({});
+      keep(front);
+      assert.equal(front.containment.server.presetVersion, canned.serverVersion);
+      assert.deepEqual(front.containment.front, {
+        ...CONTAINED,
+        presetVersion: canned.poolVersion,
+      });
+    });
+  });
+});
+
 // --- The leg: main.ts --driver external (X6b.09 to X6b.15, X6b.18, X6b.19) ---
 
 // Each run is main.ts as a process of its own, with the canned server preloaded. The second preload ends the process
@@ -700,11 +797,15 @@ const red = once(() =>
   }),
 );
 
-// workerd is killed during the first pass; the second's front cannot be read a second time; the third is left alone.
+// workerd is killed during the first pass; the second's front cannot be read a second time; in the third the server
+// breaks the protocol after the binary's last call, while a spare is still short.
 const lost = once(() =>
   runLeg({
-    passes: () => [{}, { frontUnreadable: true }],
-    during: (root) => `if (name === "core") {
+    passes: (root) => [{}, { frontUnreadable: true }, { lateBreach: join(root, "late") }],
+    during: (
+      root,
+    ) => `if (name === "accessors") fs.writeFileSync(${JSON.stringify(join(root, "late"))}, "");
+if (name === "core") {
   const last = fs.readFileSync(${JSON.stringify(join(root, "fronts.jsonl"))}, "utf8").trim().split("\\n").pop();
   process.kill(JSON.parse(last).pid, "SIGKILL");
   await new Promise((r) => setTimeout(r, 300));
@@ -869,6 +970,18 @@ describe("main.ts --driver external", () => {
     assert.deepEqual(r.left, []);
   });
 
+  test("X6b.14: a breach that comes before all spare children are back counts", {
+    timeout: 300_000,
+  }, async () => {
+    const r = await lost();
+    // A leg that reads the breaches without waiting for the spares never gets this far.
+    assert.deepEqual(passesOf(r, "late-breach"), [2], `the leg did not wait: ${said(r)}`);
+    const part = section(r, "accessors");
+    assert.ok(!asExpected(r, "accessors"), part);
+    assert.match(part, /server protocol-breach/);
+    assert.doesNotMatch(part, /, pinned as /);
+  });
+
   test("X6b.15: when workerd dies during a pass, the leg does not pass and shows its exit and the end of its log", {
     timeout: 300_000,
   }, async () => {
@@ -882,7 +995,6 @@ describe("main.ts --driver external", () => {
       part.includes(`restact-x6b-marker-${r.fronts[0]?.pid}`),
       `no end of its log: ${part}`,
     );
-    assert.ok(asExpected(r, "accessors"), `the next pass: ${said(r)}`);
     assert.deepEqual(r.left, []);
   });
 

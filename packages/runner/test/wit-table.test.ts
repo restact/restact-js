@@ -156,6 +156,7 @@ test("5.04 each named record, variant and enum in WIT_TYPES matches its gen/ dec
   const decls = declarations();
   // The named types the function tables reach, so a table that leaves one out fails here and not silently.
   const required = [
+    "CallLimits",
     "PropertyValue",
     "QueryCursor",
     "QueryObject",

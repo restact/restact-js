@@ -276,6 +276,8 @@ const OBJECT_FNS: Probe[] = [
   { fn: "set", call: "obj.set('w1', 'x')", working: () => true },
   { fn: "setAt", call: "obj.setAt('/p', 'w2', 'x')", working: () => true },
   { fn: "setAtIf", call: "obj.setAtIf('/p', 'w3', 'x', null)", working: () => true },
+  { fn: "updateAt", call: "obj.updateAt('/p', 'k', 'x')", working: () => true },
+  { fn: "updateAtIf", call: "obj.updateAtIf('/p', 'k', 'x', null)", working: () => true },
   { fn: "remove", call: "obj.remove('k2')", working: () => true },
   { fn: "removeAt", call: "obj.removeAt('/p', 'k3')", working: () => true },
   { fn: "setSubject", call: "obj.setSubject('k')", working: () => true },
@@ -306,6 +308,11 @@ const OBJECT_FNS: Probe[] = [
   {
     fn: "query",
     call: "obj.query({})",
+    working: (v) => ((v as { objects?: unknown[] })?.objects?.length ?? 0) > 0,
+  },
+  {
+    fn: "querySelect",
+    call: "obj.querySelect({properties: []})",
     working: (v) => ((v as { objects?: unknown[] })?.objects?.length ?? 0) > 0,
   },
 ];

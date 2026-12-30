@@ -127,7 +127,7 @@ test("an instantiate that fails ends the call as a failure outcome and leaks non
   assert.doesNotMatch(JSON.stringify(e), /SECRET-GLUE-DETAIL|\/srv\//);
 });
 
-test("the imports hold every plugin function and fuel.compose and settle, and each plugin import answers with a promise", async () => {
+test("the imports hold every plugin function and fuel.compose, composeLimited and settle, and each plugin import answers with a promise", async () => {
   const g = fakeGlue();
   const child = await loadWasmChild({ instantiate: g.instantiate, modules: {} });
   okValue(await child.run(frame(), wrFwd().fwd, { kind: "wr" }));
@@ -150,10 +150,23 @@ test("the imports hold every plugin function and fuel.compose and settle, and ea
     }
   }
   const fuel = imports[key("restactd:wasm-runner/fuel") ?? ""] as
-    | { compose?: (...a: unknown[]) => Promise<unknown>; settle?: unknown }
+    | {
+        compose?: (...a: unknown[]) => Promise<unknown>;
+        composeLimited?: (...a: unknown[]) => Promise<unknown>;
+        settle?: unknown;
+      }
     | undefined;
   assert.equal(typeof fuel?.compose, "function", "no fuel.compose");
   assert.equal(typeof fuel?.settle, "function", "no fuel.settle");
+  assert.equal(typeof fuel?.composeLimited, "function", "no fuel.composeLimited");
+  await assert.rejects(
+    (fuel as { composeLimited: (...a: unknown[]) => Promise<unknown> }).composeLimited(
+      "v",
+      b(),
+      { fuel: 5n },
+      1n,
+    ),
+  );
   await assert.rejects(
     (fuel as { compose: (...a: unknown[]) => Promise<unknown> }).compose("v", b(), 1n),
   );

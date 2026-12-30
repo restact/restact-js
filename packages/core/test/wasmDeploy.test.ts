@@ -869,12 +869,14 @@ describe("component deploy: the host's grants at upload (ADR 0025 section 6)", (
       await refusedAfterOneCompile(r);
     });
 
-    // The eighteen functions of the interface outside the tier, in the order of the Objects draft's WIT block, written out
+    // The twenty-one functions of the interface outside the tier, in the order of the Objects draft's WIT block, written out
     // here and not read from the code under test.
     const OUTSIDE_TIER = [
       "set",
       "set-at",
       "set-at-if",
+      "update-at",
+      "update-at-if",
       "set-subject",
       "set-subject-at",
       "remove",
@@ -890,9 +892,10 @@ describe("component deploy: the host's grants at upload (ADR 0025 section 6)", (
       "remove-bytes",
       "remove-bytes-at",
       "query",
+      "query-select",
     ];
 
-    it("names all eighteen functions outside the tier, once each and in WIT order, when the list gave them in reverse", async () => {
+    it("names all twenty-one functions outside the tier, once each and in WIT order, when the list gave them in reverse", async () => {
       const r = mk(objFns("path", "get", "get-at", ...[...OUTSIDE_TIER].reverse()));
       const b = await assertProblem(await deployWasm(r, ROUTE), 403, "disallowed-import");
       assert.equal(b.detail, `${TIER} ${OUTSIDE_TIER.map((n) => `'${n}'`).join(", ")}`);

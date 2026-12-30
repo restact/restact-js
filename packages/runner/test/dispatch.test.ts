@@ -337,6 +337,10 @@ const sampleOf = (t: string): unknown => {
       return ["a", "b"];
     case "QueryCursor | undefined":
       return { orderValue: "o", path: "p" };
+    case "CallLimits":
+      return { fuel: 5n, wallMs: 100 };
+    case "Array<string>":
+      return ["a"];
     case "CompletionRequest":
       return { connector: "c", messages: [{ role: "user", content: "hi" }] };
   }
@@ -353,7 +357,13 @@ const wrongOf = (t: string): unknown => {
 };
 const show = (v: unknown) =>
   JSON.stringify(v, (_k, x) =>
-    x instanceof Uint8Array ? { u8: [...x] } : x === undefined ? null : x,
+    x instanceof Uint8Array
+      ? { u8: [...x] }
+      : typeof x === "bigint"
+        ? `${x}n`
+        : x === undefined
+          ? null
+          : x,
   );
 
 async function tryCall(sig: Sig, args: unknown[]) {
@@ -374,8 +384,8 @@ test("dispatch: every WIT function is served with well-typed arguments", async (
     const args = sig.params.map(sampleOf);
     const { r, s, exec } = await tryCall(sig, args);
     const got = s.calls[0];
-    // compose's third argument is the host's remainingMs, compared in its own test.
-    const gotShown = got && sig.iface === "compose" ? show(got.slice(0, 2)) : show(got);
+    // compose's last argument is the host's remainingMs, compared in its own test.
+    const gotShown = got && sig.iface === "compose" ? show(got.slice(0, args.length)) : show(got);
     if (!got || gotShown !== show(args) || r.breaches().length !== 0 || exec.replies[0]?.id !== 1)
       bad.push(sig.iface + "." + sig.fn);
     await r.finish();

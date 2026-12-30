@@ -4,6 +4,7 @@
 // made by calling an encoder. Frames from a child are hostile, so most decode tests are about what must be refused.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { inspect } from "node:util";
 import { WIT_ARG_TYPES } from "../src/dispatch.ts";
 import { createHostChannel } from "../src/process/channel.ts";
 import {
@@ -46,6 +47,7 @@ import {
   strh,
   toHex,
   u32h,
+  u64h,
   unframe,
   verdictOf,
 } from "./process-helpers.ts";
@@ -55,7 +57,7 @@ const okBytes = (e: { ok: boolean; bytes?: Uint8Array; why?: string }): Uint8Arr
   return e.bytes as Uint8Array;
 };
 const messageOf = (f: FromChildFrame): Record<string, unknown> => {
-  assert.equal(f.k, "message", "expected a message, got " + JSON.stringify(f));
+  assert.equal(f.k, "message", "expected a message, got " + inspect(f));
   return (f as { m: Record<string, unknown> }).m;
 };
 const breach = (why: string) => ({ k: "breach", why });
@@ -273,6 +275,41 @@ test("5.28 a call with every argument, and one with each trailing optional absen
     ],
     [
       "object",
+      "querySelect",
+      "querySelect, two names",
+      ["pre", undefined, false, undefined, 5, undefined, ["a", "b"]],
+      strh("pre") + "00" + "00" + "00" + f64h(5) + "00" + listh([strh("a"), strh("b")]),
+    ],
+    [
+      "object",
+      "updateAtIf",
+      "updateAtIf, both present",
+      ["/a", "n", pv, pv, "/etag"],
+      strh("/a") + strh("n") + "00" + strh("v") + opth("00" + strh("v")) + opth(strh("/etag")),
+    ],
+    [
+      "object",
+      "updateAtIf",
+      "updateAtIf, both absent",
+      ["/a", "n", pv, undefined, undefined],
+      strh("/a") + strh("n") + "00" + strh("v") + "00" + "00",
+    ],
+    [
+      "compose",
+      "invokeLimited",
+      "invokeLimited, both limits",
+      ["v", Uint8Array.of(9), { fuel: 5n, wallMs: 100 }],
+      strh("v") + u32h(1) + "09" + opth(u64h(5n)) + opth(f64h(100)),
+    ],
+    [
+      "compose",
+      "invokeLimited",
+      "invokeLimited, no limit",
+      ["v", Uint8Array.of(), {}],
+      strh("v") + u32h(0) + "00" + "00",
+    ],
+    [
+      "object",
       "setAtIf",
       "setAtIf, expected present",
       ["/a", "n", pv, { tag: "json", val: "{}" }],
@@ -307,7 +344,7 @@ test("5.28 a call with every argument, and one with each trailing optional absen
     );
     // And dispatch takes the message unchanged.
     const v = verdictOf(m);
-    assert.equal(v.k, "bridge", name + ": " + JSON.stringify(v));
+    assert.equal(v.k, "bridge", name + ": " + inspect(v));
     if (v.k === "bridge") assert.deepEqual(plain(v.args), args, name);
   }
 });

@@ -26,6 +26,7 @@ export const WIT_ARG_TYPES: {
 } = {
   compose: {
     invoke: ["string", "Uint8Array"],
+    invokeLimited: ["string", "Uint8Array", "CallLimits"],
   },
   event: {
     publish: ["string", "string", "string"],
@@ -54,6 +55,14 @@ export const WIT_ARG_TYPES: {
     getAt: ["string", "string"],
     setAt: ["string", "string", "PropertyValue"],
     setAtIf: ["string", "string", "PropertyValue", "PropertyValue | undefined"],
+    updateAt: ["string", "string", "PropertyValue"],
+    updateAtIf: [
+      "string",
+      "string",
+      "PropertyValue",
+      "PropertyValue | undefined",
+      "string | undefined",
+    ],
     remove: ["string"],
     removeAt: ["string", "string"],
     delete: [],
@@ -71,6 +80,15 @@ export const WIT_ARG_TYPES: {
       "[string, string] | undefined",
       "number",
       "QueryCursor | undefined",
+    ],
+    querySelect: [
+      "string",
+      "string | undefined",
+      "boolean",
+      "[string, string] | undefined",
+      "number",
+      "QueryCursor | undefined",
+      "Array<string>",
     ],
     setBytes: ["string", "Uint8Array"],
     setBytesAt: ["string", "string", "Uint8Array"],
@@ -92,7 +110,7 @@ export const WIT_ARG_TYPES: {
 
 // jco's return type text for each function in WIT_ARG_TYPES.
 export const WIT_RESULT_TYPES: { readonly [iface: string]: { readonly [fn: string]: string } } = {
-  compose: { invoke: "Uint8Array" },
+  compose: { invoke: "Uint8Array", invokeLimited: "Uint8Array" },
   event: { publish: "void" },
   host: { apiRoot: "string" },
   identity: {
@@ -114,6 +132,8 @@ export const WIT_RESULT_TYPES: { readonly [iface: string]: { readonly [fn: strin
     getAt: "PropertyValue | undefined",
     setAt: "void",
     setAtIf: "void",
+    updateAt: "void",
+    updateAtIf: "void",
     remove: "void",
     removeAt: "void",
     delete: "void",
@@ -125,6 +145,7 @@ export const WIT_RESULT_TYPES: { readonly [iface: string]: { readonly [fn: strin
     getBytes: "[string, Uint8Array] | undefined",
     getBytesAt: "[string, Uint8Array] | undefined",
     query: "QueryPage",
+    querySelect: "QueryPage",
     setBytes: "void",
     setBytesAt: "void",
     removeBytes: "void",
@@ -193,6 +214,7 @@ export const WIT_TYPES: { readonly [typeText: string]: WitType } = {
   "Array<string>": list(STRING),
   "[string, string] | undefined": option({ k: "tuple", of: [STRING, STRING] }),
   "[string, Uint8Array] | undefined": option({ k: "tuple", of: [STRING, BYTES] }),
+  CallLimits: { k: "record", fields: [opt("fuel", U64), opt("wallMs", F64)] },
   PropertyValue: PROPERTY_VALUE,
   "PropertyValue | undefined": option(PROPERTY_VALUE),
   QueryCursor: QUERY_CURSOR,

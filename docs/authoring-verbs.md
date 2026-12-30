@@ -412,18 +412,21 @@ therefore uses [`apiRoot()`](#apiroot-the-path-of-the-api-root) plus a path in a
 ### Not supplied
 
 These names exist in the shared JavaScript runner. restact-js does not supply them and does not advertise their feature
-tokens (`event-subscriptions`, `llm-connector`, `identity-invoker`, `identity-actor`,
-`object-binary-write`), so what a script sees here is
+tokens (`event-subscriptions`, `llm-connector`, `identity-invoker`, `identity-actor`, `object-binary-write`,
+`object-update`, `verb-object-query-select`, `composition-limits`), so what a script sees here is
 this package's behavior and not portable. The
 [model connector](https://github.com/restact/restact-js/issues/341) is planned for after the first release. An agent can
 already [call a verb over MCP](agents.md) without the verb itself needing to call a model.
 
-| Global                                         | What happens                                                                               |
-| ---------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `publish(topic, name, data?)`                  | Throws `unsupported-feature`, which the script can catch. Uncaught, the call ends `501`.   |
-| `llm.complete(request)`                        | Throws `unsupported-feature` in the same way.                                              |
-| `obj.removeBytes()`, `obj.removeBytesAt(path)` | The same. On a server with only the read tier they throw `forbidden`, as every write does. |
-| `caller.invoker()`, `caller.actor()`           | End the call with `501` `unsupported-feature`, even inside `try`/`catch`.                  |
+| Global                                                                                    | What happens                                                                                                                                        |
+| ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `publish(topic, name, data?)`                                                             | Throws `unsupported-feature`, which the script can catch. Uncaught, the call ends `501`.                                                            |
+| `llm.complete(request)`                                                                   | Throws `unsupported-feature` in the same way.                                                                                                       |
+| `obj.removeBytes()`, `obj.removeBytesAt(path)`                                            | The same. On a server with only the read tier they throw `forbidden`, as every write does.                                                          |
+| `composeLimited(verb, input, limits)`                                                     | Throws `unsupported-feature`, and the other verb does not run. Use `compose`.                                                                       |
+| `obj.updateAt(path, name, value)`, `obj.updateAtIf(path, name, value, expected, compare)` | The same as `obj.removeBytes()`.                                                                                                                    |
+| `obj.querySelect(options)`                                                                | Ends the call with `501` `unsupported-feature`, even inside `try`/`catch`. On a server with only the read tier it answers no rows. Use `obj.query`. |
+| `caller.invoker()`, `caller.actor()`                                                      | End the call with `501` `unsupported-feature`, even inside `try`/`catch`.                                                                           |
 
 ### The language
 

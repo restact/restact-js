@@ -3,10 +3,10 @@
 // object) then function (jco camelCase); see contract.ts. Calls are synchronous in process and get
 // the WIT arguments (property-values as {tag:'text'|'json', val}); the result reaches the guest.
 // Unsupplied functions:
-//  - with a result type in the WIT (compose.invoke, event.publish, llm.complete, object.set, setAt,
-//    setAtIf, remove, removeAt, delete, deleteAt, removeBytes, removeBytesAt, request.query, queryAll): the guest gets
+//  - with a result type in the WIT (compose.invoke, invokeLimited, event.publish, llm.complete, object.set, setAt,
+//    setAtIf, updateAt, updateAtIf, remove, removeAt, delete, deleteAt, removeBytes, removeBytesAt, request.query, queryAll): the guest gets
 //    err(unsupported-feature), which it can catch;
-//  - without one (host.log aside, identity.*, host.apiRoot, object.path/get/getAt/getBytes/getBytesAt/query/shape/
+//  - without one (host.log aside, identity.*, host.apiRoot, object.path/get/getAt/getBytes/getBytesAt/query/querySelect/shape/
 //    shapeAt): nothing can carry an err, so the invocation aborts with unsupported-feature
 //    (minted) even if the verb tries to catch it, and the next invocation is unaffected.
 // host.log is the runner's own: entries reach onLog as {stream:'log', level, line, truncated}, `line`
@@ -59,11 +59,14 @@ test("a supplied import is called with the WIT arguments and its result reaches 
 
 for (const [name, call] of [
   ["compose.invoke", "compose('v', '')"],
+  ["compose.invokeLimited", "composeLimited('v', '', {fuel: 5, wallMs: 100})"],
   ["event.publish", "publish('t', 'n', 'd')"],
   ["llm.complete", "llm.complete({connector: 'c', messages: [{role: 'user', content: 'hi'}]})"],
   ["object.set", "obj.set('k', 'v')"],
   ["object.setAt", "obj.setAt('/p', 'k', 'v')"],
   ["object.setAtIf", "obj.setAtIf('/p', 'k', 'v', null)"],
+  ["object.updateAt", "obj.updateAt('/p', 'k', 'v')"],
+  ["object.updateAtIf", "obj.updateAtIf('/p', 'k', 'v', null)"],
   ["object.remove", "obj.remove('k')"],
   ["object.removeAt", "obj.removeAt('/p', 'k')"],
   ["object.delete", "obj.delete()"],
@@ -99,6 +102,7 @@ for (const [name, call] of [
   ["object.getBytes", "obj.getBytes()"],
   ["object.getBytesAt", "obj.getBytesAt('/p')"],
   ["object.query", "obj.query({})"],
+  ["object.querySelect", "obj.querySelect({properties: []})"],
   ["object.shape", "obj.shape()"],
   ["object.shapeAt", "obj.shapeAt('/p')"],
 ] as const) {

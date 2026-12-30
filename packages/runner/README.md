@@ -463,7 +463,7 @@ the interface's function names (`identity.subject`, `object.get`, `event.publish
 `apiRoot`, the global `apiRoot()` of a script; `host.log` is the runner's own, and a `log` you supply is never called.
 
 To refuse,
-throw a plain `{ code, message }` object. Where the WIT function returns a result (`compose.invoke`, `event.publish`,
+throw a plain `{ code, message }` object. Where the WIT function returns a result (`compose.invoke` and `invokeLimited`, `event.publish`,
 `llm.complete`, every `object` write, `request.header`, `query` and `queryAll`, `response.set*`) the verb receives it
 as an `err` it can catch; for the others (`request.method`, `host.apiRoot`, `identity.*`, `object.get` and the other
 `object` reads) it ends the invocation. Any other throw is `host-error` and ends the invocation, as do a deadline and a stack overflow: the verb's
@@ -478,7 +478,9 @@ its methods in a plain object, such as `object: { get: (path) => store.get(path)
 
 On the synchronous build the functions must be synchronous, and one that returns a promise gives `host-error`; where `asyncImports` is `true` a function may return a promise. `compose.invoke(verb,
 input, { remainingMs })` also receives the time left on the tree's deadline, and the child should run under the smaller
-of its own limit and `remainingMs`.
+of its own limit and `remainingMs`. `compose.invokeLimited(verb, input, { fuel?, wallMs? }, { remainingMs })` is a
+script's `composeLimited`: a child under limits for that one call. Not supplied, the verb gets `unsupported-feature` and
+no child runs.
 
 ### The pool and its queue
 

@@ -1146,7 +1146,7 @@ export function objectImport(
     );
   };
 
-  // Under `full` the functions of ADR 0013, 0014 and 0031 and the two deletes act. Under `read` all twenty-one of the
+  // Under `full` the functions of ADR 0013, 0014 and 0031 and the two deletes act. Under `read` all twenty-four of the
   // interface are supplied, so no call reaches the runner's stand-in: reads answer as under `full`, every other function
   // answers the same for every argument and reaches no store (ADR 0025 section 3). Under `none` nothing is supplied.
   const reads = {
@@ -1254,6 +1254,8 @@ export function objectImport(
             set: forbidden,
             setAt: forbidden,
             setAtIf: forbidden,
+            updateAt: forbidden,
+            updateAtIf: forbidden,
             setSubject: forbidden,
             setSubjectAt: forbidden,
             remove: forbidden,
@@ -1269,6 +1271,8 @@ export function objectImport(
             getBytes: noBytes,
             getBytesAt: noBytes,
             query: ctx.grants.query ? query : noPage,
+            // Not offered under either tier; it has no result to carry a refusal, so it answers no rows.
+            querySelect: noPage,
           }
         : {};
   // The frame's answer once a read failed or a refusal ended the frame, whatever the verb did after (checked before

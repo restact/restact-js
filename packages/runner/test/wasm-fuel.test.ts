@@ -3,9 +3,10 @@
 // hands the lent fuel straight back. No wasm here.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fuelImport } from "../src/wasm.ts";
+import { fuelImport, fuelImportAsync } from "../src/wasm.ts";
 
-const fuel = (invoke: (...a: unknown[]) => unknown) => fuelImport(invoke);
+const fuel = (invoke: (...a: unknown[]) => unknown) =>
+  fuelImport(invoke, () => assert.fail("composeLimited was called"));
 
 test("fuel.compose returns the wiring's ok reply and back equal to lent", () => {
   for (const lent of [0n, 7n, 2n ** 64n - 1n]) {
@@ -23,6 +24,54 @@ test("fuel.compose returns the wiring's ok reply and back equal to lent", () => 
     assert.deepEqual(calls, [["v", input]]);
   }
 });
+
+for (const [name, make] of [
+  ["fuelImport", fuelImport],
+  ["fuelImportAsync", fuelImportAsync],
+] as const) {
+  test(`${name}: composeLimited forwards the limits and never the lent fuel, and compose is not called`, async () => {
+    const calls: unknown[][] = [];
+    const input = Uint8Array.of(9);
+    const f = make(
+      (() => assert.fail("compose was called")) as never,
+      ((...a: unknown[]) => {
+        calls.push(a);
+        return { tag: "ok", val: Uint8Array.of(1) };
+      }) as never,
+    );
+    const limits = [{ fuel: 5n }, { wallMs: 100 }, { fuel: 5n, wallMs: 100 }];
+    for (const l of limits) {
+      assert.deepEqual(await f.composeLimited("v", input, l, 7n), {
+        reply: { tag: "ok", val: Uint8Array.of(1) },
+        back: 7n,
+      });
+    }
+    assert.deepEqual(
+      calls,
+      limits.map((l) => ["v", input, l]),
+    );
+  });
+
+  test(`${name}: composeLimited returns a refusal as err, and rethrows a host failure`, async () => {
+    const val = { code: "unsupported-feature", message: "m" };
+    let thrown: unknown = Object.assign(new Error("m"), { payload: val });
+    const f = make(
+      (() => assert.fail("compose was called")) as never,
+      (() => {
+        throw thrown;
+      }) as never,
+    );
+    assert.deepEqual(await f.composeLimited("v", Uint8Array.of(), {}, 7n), {
+      reply: { tag: "err", val },
+      back: 7n,
+    });
+    thrown = new Error("x");
+    await assert.rejects(
+      async () => f.composeLimited("v", Uint8Array.of(), {}, 7n),
+      (e) => e === thrown,
+    );
+  });
+}
 
 test("fuel.compose returns a refusal as err, with back equal to lent", () => {
   const refusal = Object.assign(new Error("m"), { payload: { code: "forbidden", message: "m" } });

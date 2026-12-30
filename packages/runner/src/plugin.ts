@@ -2,7 +2,7 @@
 
 // The rest-act:plugin functions a verb can reach; host.log is the runner's own (src/stubs.ts), never supplied.
 export const pluginFunctions = {
-  compose: ["invoke"],
+  compose: ["invoke", "invokeLimited"],
   event: ["publish"],
   host: ["apiRoot"],
   identity: [
@@ -26,6 +26,7 @@ export const pluginFunctions = {
     "getBytesAt",
     "path",
     "query",
+    "querySelect",
     "remove",
     "removeAt",
     "removeBytes",
@@ -39,6 +40,8 @@ export const pluginFunctions = {
     "setSubjectAt",
     "shape",
     "shapeAt",
+    "updateAt",
+    "updateAtIf",
   ],
   request: ["header", "method", "query", "queryAll"],
   response: ["setContentType", "setHeader", "setStatus"],

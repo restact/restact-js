@@ -33,7 +33,13 @@ import { isAborted, notSignal } from "./signal.ts";
 import { createWasiStubs, withHost } from "./stubs.ts";
 import type { Gate, Place } from "./suspend.ts";
 import { checkTree, readOptions, type Tree } from "./tree.ts";
-import { composeRefusal, mapValidateTrap, WASM_CODES } from "./wasmCodes.ts";
+import {
+  type CallLimits,
+  composeRefusal,
+  fuelImportAsync,
+  mapValidateTrap,
+  WASM_CODES,
+} from "./wasmCodes.ts";
 import {
   decodeEnvelope,
   encodeRun,
@@ -43,7 +49,7 @@ import {
   WasmFrameError,
 } from "./wasmFrame.ts";
 
-export { mapValidateTrap, WASM_CODES };
+export { fuelImportAsync, mapValidateTrap, WASM_CODES };
 
 export type Envelope = {
   artifactSha256: string;
@@ -53,33 +59,32 @@ export type Envelope = {
 };
 
 type FuelImport = ImportObject["restactd:wasm-runner/fuel"];
+// The wired compose functions; the call behind them is the sync or the awaiting one.
+type FuelCompose = {
+  invoke(verb: string, input: Uint8Array): Promise<unknown>;
+  invokeLimited(verb: string, input: Uint8Array, limits: CallLimits): Promise<unknown>;
+};
 
-// The runtime build's per-frame fuel import: a verb's compose goes to the embedder's compose. `lent` never reaches
+// The runtime build's per-frame fuel import: a verb's compose, limited or not, goes to the embedder's. `lent` never reaches
 // the embedder (the core meters by the wall clock) and comes straight back as `back`, so no fuel is credited or lost.
-export function fuelImport(invoke: (verb: string, input: Uint8Array) => unknown) {
+export function fuelImport(
+  invoke: (verb: string, input: Uint8Array) => unknown,
+  invokeLimited: (verb: string, input: Uint8Array, limits: CallLimits) => unknown,
+) {
+  const metered = (run: () => unknown, lent: bigint) => {
+    try {
+      return { reply: run() as { tag: "ok"; val: Uint8Array }, back: lent };
+    } catch (e) {
+      return { reply: composeRefusal(e), back: lent };
+    }
+  };
   return {
-    compose(verb: string, input: Uint8Array, lent: bigint) {
-      try {
-        return { reply: invoke(verb, input) as { tag: "ok"; val: Uint8Array }, back: lent };
-      } catch (e) {
-        return { reply: composeRefusal(e), back: lent };
-      }
-    },
+    compose: (verb: string, input: Uint8Array, lent: bigint) =>
+      metered(() => invoke(verb, input), lent),
+    composeLimited: (verb: string, input: Uint8Array, limits: CallLimits, lent: bigint) =>
+      metered(() => invokeLimited(verb, input, limits), lent),
     settle(_left: bigint): void {},
   } satisfies FuelImport;
-}
-// The JSPI build's compose: the same refusal mapping, awaited. `lent` comes straight back, as above.
-export function fuelImportAsync(invoke: (verb: string, input: Uint8Array) => Promise<unknown>) {
-  return {
-    async compose(verb: string, input: Uint8Array, lent: bigint) {
-      try {
-        return { reply: (await invoke(verb, input)) as { tag: "ok"; val: Uint8Array }, back: lent };
-      } catch (e) {
-        return { reply: composeRefusal(e), back: lent };
-      }
-    },
-    settle(_left: bigint): void {},
-  };
 }
 // RUN carries only what the header holds (H11): the hash the compile recorded, the fuel and the memory cap.
 export type WasmCall = AsyncCallOptions & {
@@ -290,7 +295,7 @@ export function createWasmVerbs(
           const w = withoutEnv(wired);
           const stubs = createWasiStubs(w);
           // wire() always supplies compose; the cast narrows the wiring's generic signature.
-          const compose = w.plugin["rest-act:plugin/compose"]?.invoke;
+          const compose = w.plugin["rest-act:plugin/compose"] as unknown as FuelCompose;
           const get = (name: string) => {
             const m = mods[jspi ? jspiCoreFile("wasm_runner_jspi", name) : `wasm_runner/${name}`];
             if (!m) throw new Error(`missing core module ${name}`);
@@ -300,13 +305,11 @@ export function createWasmVerbs(
           const root = glue
             ? await glue.instantiate(get, {
                 ...withHost(stubs, w.plugin),
-                [FUEL_IMPORT]: fuelImportAsync(
-                  compose as (v: string, i: Uint8Array) => Promise<unknown>,
-                ),
+                [FUEL_IMPORT]: fuelImportAsync(compose.invoke, compose.invokeLimited),
               } as never)
             : await instantiateRunner(get, {
                 ...withHost(stubs, w.plugin),
-                [FUEL_IMPORT]: fuelImport(compose as (v: string, i: Uint8Array) => unknown),
+                [FUEL_IMPORT]: fuelImport(compose.invoke, compose.invokeLimited),
               } as never);
           if (isClosed()) return closed();
           if (jspi) {

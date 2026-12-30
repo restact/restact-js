@@ -556,7 +556,7 @@ function canonicalJson(v: unknown): string {
 // A change to the wire changes WIRE_SHAPE or the WIT tables and fails this test. Until a release ships the wire, re-pin
 // row 1 in place; after that a change needs a new WIRE number with a new row (ADR 0042).
 const GOLDEN: Record<number, string> = {
-  1: "4b784b21eb51af33a2e29a3349e20f4a520ddc66a030b3cc62892758a81de9d4",
+  1: "70ba97c5230a1351ac6df6faad8399bb9ab5e0280438c7a0308fc6122a80edf9",
 };
 
 test("X1a.14 the wire's shape digest is the golden for its version", () => {

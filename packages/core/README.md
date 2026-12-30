@@ -380,13 +380,14 @@ which a read-tier host refuses.
 
 Under `read` a verb has the whole `object` interface and no write works:
 
-| Functions                                                                                                                                                     | Answer                                                    |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
-| `path`, `get`, `getAt`                                                                                                                                        | as under `full`, for the caller                           |
-| `set`, `setAt`, `setAtIf`, `setSubject`, `setSubjectAt`, `remove`, `removeAt`, `setBytes`, `setBytesAt`, `removeBytes`, `removeBytesAt`, `delete`, `deleteAt` | `forbidden`, catchable; uncaught, the frame answers `403` |
-| `shape`, `shapeAt`                                                                                                                                            | an `object-shape` with three empty lists                  |
-| `getBytes`, `getBytesAt`                                                                                                                                      | none                                                      |
-| `query`                                                                                                                                                       | as under `full` with the token, else no rows              |
+| Functions                                                                                                                                                                               | Answer                                                    |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| `path`, `get`, `getAt`                                                                                                                                                                  | as under `full`, for the caller                           |
+| `set`, `setAt`, `setAtIf`, `updateAt`, `updateAtIf`, `setSubject`, `setSubjectAt`, `remove`, `removeAt`, `setBytes`, `setBytesAt`, `removeBytes`, `removeBytesAt`, `delete`, `deleteAt` | `forbidden`, catchable; uncaught, the frame answers `403` |
+| `shape`, `shapeAt`                                                                                                                                                                      | an `object-shape` with three empty lists                  |
+| `getBytes`, `getBytesAt`                                                                                                                                                                | none                                                      |
+| `query`                                                                                                                                                                                 | as under `full` with the token, else no rows              |
+| `querySelect`                                                                                                                                                                           | no rows                                                   |
 
 A write is refused before any other check of the call, and the store sees none of them. A failed read in the same frame
 still ends the invocation `503`, or `504` once the request deadline has passed (ADR 0022 section 4). Under `none` the
@@ -2363,14 +2364,14 @@ A name is an object path such as `ws/w1/openai`: printable ASCII without a space
 
 A `PUT` body is one JSON object. Members it does not name keep their values:
 
-| Member       | On `PUT`                                                   | On `GET`                       |
-| ------------ | ---------------------------------------------------------- | ------------------------------ |
-| `value`      | the secret, a string                                       | never shown                    |
-| `version`    | `400`; the core sets it                                    | a string, once a value was set |
-| `connectors` | an array of object paths                                   | an array, `[]` when unset      |
-| `verifiers`  | an array of `{ "route", "owner" }` objects                 | an array, `[]` when unset      |
-| `$policy`    | [a policy](#the-policy-profile), which must name `read`    | never shown                    |
-| `$owner`     | the owner's own subject, which changes nothing             | never shown                    |
+| Member       | On `PUT`                                                | On `GET`                       |
+| ------------ | ------------------------------------------------------- | ------------------------------ |
+| `value`      | the secret, a string                                    | never shown                    |
+| `version`    | `400`; the core sets it                                 | a string, once a value was set |
+| `connectors` | an array of object paths                                | an array, `[]` when unset      |
+| `verifiers`  | an array of `{ "route", "owner" }` objects              | an array, `[]` when unset      |
+| `$policy`    | [a policy](#the-policy-profile), which must name `read` | never shown                    |
+| `$owner`     | the owner's own subject, which changes nothing          | never shown                    |
 
 One leading `/` of a connector's path or a verifier's route is dropped. Clear a list with `[]`. `null`, another member, a member
 named twice and a wrong type are `400` and store nothing. A body that is not JSON by its `Content-Type` is `415`, one over

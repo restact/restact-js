@@ -280,6 +280,10 @@ either.
 Each answers a compose call `403` or `501` as in section 6. No Dynamic Workers driver exists; one would need `preempts`. Node runs
 the full suite; Deno, Bun and workerd run a smoke.
 
+Amended 2026-12-30 (slice 9, [#247](https://github.com/restact/restact-js/issues/247)): the process pool,
+`@restact/runner/process` on Node on Linux, sets `preempts: true` and `composes: true`, so it advertises composition.
+The pool on Deno and Bun does too (Amendment, 2026-12-15).
+
 ## Alternatives considered
 
 - An edge's kind resolved at every read, as restactd does: the kind drifts after the declaration, so rule 5's

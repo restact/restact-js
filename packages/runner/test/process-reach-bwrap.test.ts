@@ -32,13 +32,13 @@
 //   RESTACT_BWRAP=1 RESTACT_UNSHARE=1 systemd-run --user --scope -q --expand-environment=no -p TasksMax=512 -p MemorySwapMax=0 -p MemoryMax=1G -p RuntimeMaxSec=180 timeout -k 10 120 node --test test/process-reach-bwrap.test.ts
 //
 // Bounds, by construction:
-//  - No loop starts a process: every count is written at its test, and every wait has a timeout (runArgv's 8 s, then at most 1 s
-//    in its end).
+//  - No loop starts a process: every count is written at its test, and every wait has a timeout (runArgv's 8 s, then the
+//    wait of process-leaving.ts in its end).
 //  - Each run has a process group of its own and a marker, a random string in its argv, so the outer, the init and the shell
 //    all carry it. runArgv ends a run in a finally: SIGKILL to the init by start time (its pid is the status stream's
-//    child-pid), SIGKILL to the group, then a wait of at most 1 s for each process that carried the marker, by start time. A
-//    process still there is signalled by pid after its start time is read again, and the test fails. Each test then asserts
-//    that no process carries its marker.
+//    child-pid), SIGKILL to the group, then the wait of process-leaving.ts for each process that carried the marker, by
+//    start time. A process that fails it is signalled by pid after its start time is read again, and the test fails. Each
+//    test then asserts that no process carries its marker.
 //  - What a leftover sandbox is bounded by: the scope line's RuntimeMaxSec ends the scope and every process in its cgroup,
 //    and MemoryMax with no swap bounds the memory (a run holds under 16 MiB a process).
 //  - The reach attempts open package files to append and close them unwritten. Under a read-only bind that cannot write; where a
@@ -178,7 +178,7 @@ function execute(
       "; status " +
       JSON.stringify(ran.status);
     assert.equal(ran.timedOut, false, "timed out: " + why);
-    assert.deepEqual(ran.left, [], "processes outlived the end by more than 1 s: " + why);
+    assert.deepEqual(ran.left, [], "processes outlived the end: " + why);
     assert.deepEqual(holders(marker), [], "a process still carries the marker " + marker);
     assert.deepEqual(afterRun, before, "a package file changed its size or mtime");
     return { ran, pairs: observed(ran.stderr), lines: shellLines(ran.stderr), why };

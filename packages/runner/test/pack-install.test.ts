@@ -144,8 +144,8 @@ console.log(JSON.stringify({ contract: { checks: contractChecks.length, compile:
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The front's and the executor's closures as the packed dist/ holds them. The src and dist front closures are the same
-// files; workerd-front-graph.test.ts:76-99 holds the allow-list, a superset that this exact set is checked against.
+// These are the exact front and executor closures in the packed dist/ directory. For the source allow-list, see
+// "the front closure holds the front's own files and nothing unexpected" in workerd-front-graph.test.ts.
 const FRONT_SET = [
   ...[
     "index",
@@ -156,6 +156,7 @@ const FRONT_SET = [
     "bridge",
     "pollk",
     "digest",
+    "budget-name",
     "budget-object",
     "budget",
     "diagnostics",

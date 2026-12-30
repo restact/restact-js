@@ -5,6 +5,7 @@
 
 import { pin } from "../../gen/integrity.js";
 import { aborted, checkCallOptions, checkMaxTicks, failed, frameFailure, isU8 } from "../call.ts";
+import type { CallOpts, Compiled, DriverCalls, ValidateOpts, WasmCalls } from "../driverCalls.ts";
 import { createEmitter, type ExecutorEvent } from "../events.ts";
 import { encodeFrame, FRAME_HTTP, FRAME_RUN, FRAME_VALIDATE, heapCapToSend } from "../frame.ts";
 import type { Outcome } from "../runner.ts";
@@ -25,6 +26,7 @@ import {
   type FrameKind,
 } from "./bridge.ts";
 import { type BudgetStub, createLedger, type Hold, type Ledger } from "./budget.ts";
+import { BUDGET_OBJECT_NAME } from "./budget-name.ts";
 import {
   type AdmitReason,
   budgetCause,
@@ -109,49 +111,17 @@ export type WorkerdDriverOptions = {
   diagnostics?: (d: CallDiagnostic) => unknown;
 };
 
-type CallOpts = {
-  deadlineMs: number;
-  signal?: AbortSignal;
-  imports?: unknown;
-  onLog?: (e: LogEntry) => unknown;
-  heapBytes?: number;
-  correlationId?: string;
-  tree?: unknown;
-  http?: boolean;
-};
-type WasmCallOpts = CallOpts & { expectedSha256: string; fuel: number; memoryBytes: number };
-type Compiled = {
-  artifactSha256: string;
-  imports: string[];
-  functions: string[];
-  artifact: Uint8Array;
-};
-
-export type WorkerdDriver = {
+export type WorkerdDriver = DriverCalls & {
   readonly asyncImports: true;
   readonly httpFrames: true;
   readonly heapCap: true;
   readonly fuelClamp: true;
   readonly preempts: boolean;
   readonly preemptsReason: string | undefined;
-  validate(
-    source: string,
-    opts?: { signal?: AbortSignal; correlationId?: string; tree?: unknown },
-  ): Promise<Outcome<void>>;
-  invoke(source: string, input: Uint8Array, opts: CallOpts): Promise<Outcome<Uint8Array>>;
-  readonly wasmVerbs: {
+  readonly wasmVerbs: WasmCalls & {
     readonly pin: string;
     readonly maxComponentBytes: number;
     readonly maxMemoryBytes: number;
-    compile(
-      component: Uint8Array,
-      opts: { recompile: boolean; signal?: AbortSignal; correlationId?: string; tree?: unknown },
-    ): Promise<Outcome<Compiled>>;
-    invoke(
-      artifact: Uint8Array,
-      input: Uint8Array,
-      opts: WasmCallOpts,
-    ): Promise<Outcome<Uint8Array>>;
   };
   close(): Promise<void>;
 };
@@ -167,7 +137,6 @@ const BOTH =
 const NO_BUDGET =
   "createWorkerdDriver: set budget: { childSecondsPerDay, namespace } to cap a day's child time, or budget: false to run without the breaker.";
 
-const BUDGET_NAME = "restact-budget";
 const BUDGET_WIRE_FIX = "deploy the front script whole, from one @restact/runner version";
 const BUDGET_SPENT = "the day's child-time budget is spent and nothing ran";
 const BUDGET_UNCHECKED = "the child-time budget could not be checked and nothing ran";
@@ -433,7 +402,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       ? undefined
       : createLedger({
           figureMs,
-          stub: () => bns.get(bns.idFromName(BUDGET_NAME)) as BudgetStub,
+          stub: () => bns.get(bns.idFromName(BUDGET_OBJECT_NAME)) as BudgetStub,
           now: () => performance.now(),
           wallNow: () => Date.now(),
           setTimeout: (fn, ms) => setTimeout(fn, ms),
@@ -1041,10 +1010,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
   const deployOf = (tree: Tree | undefined): { tenant: string } | undefined =>
     tree === undefined ? undefined : { tenant: tree.tenant ?? ANON };
 
-  function validate(
-    source: string,
-    opts?: { signal?: AbortSignal; correlationId?: string; tree?: unknown },
-  ) {
+  function validate(source: string, opts?: ValidateOpts) {
     return run(async () => {
       if (closed) return gone_();
       const {

@@ -108,7 +108,7 @@ the MCP request now. If you have [the club page](#put-the-filter-on-a-page) open
 
 ## Set a policy
 
-So far anyone who can reach this example can read the shelf. Make it private.
+So far anyone who can reach this example can read the shelf, because its `$policy` says so. Make it private.
 
 ```sh
 curl -sS -i -X PUT "$BASE/act/shelf" -H "Authorization: Bearer $TOKEN" \
@@ -143,12 +143,15 @@ See [who may do what](access.md) to share with one person or a group, and
 [two-caller example](../examples/two-principal-node/README.md) shows how object policies apply to a query across many
 objects.
 
-To restore the default policy on this demo shelf, send `null` for `$policy`.
+To let everyone read this demo shelf again, send the policy you created it with.
 
 ```sh
 curl -sS -i -X PUT "$BASE/act/shelf" -H "Authorization: Bearer $TOKEN" \
-  -H 'Content-Type: application/json' --data '{"$policy":null}'
+  -H 'Content-Type: application/json' --data '{"$policy":{"read":["public"]}}'
 ```
+
+Sending `null` for `$policy` removes it instead. An
+[object without a policy](../packages/core/README.md#an-object-without-a-policy) is its owner’s alone.
 
 ## Put the filter on a page
 
@@ -226,14 +229,14 @@ locally, [write a verb in a file](authoring-verbs.md#a-first-verb) or
 
 Add `-i` to curl to see the status. Look for `restact_code` and `detail` in the JSON response.
 
-| Symptom                                     | What to check                                                                                                                                                                                   |
-| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `401 unauthorized`                          | Paste the current server’s entire `TOKEN=...` line into the shell running curl. The token expires after an hour and changes on restart.                                                         |
-| `403 forbidden` on a write                  | Check the owner and [binding rules](../packages/core/README.md#object-binding). Only an operator may install a site-wide verb like `:ping`.                                                     |
-| `401` or `403` on someone else’s call       | A new verb is its owner’s alone. Upload it with `exec=public`, or set its [`policy`](#set-a-policy).                                                                                            |
-| `403` mentioning the host                   | Use `127.0.0.1` locally. For a deployed app, configure the [host allowlist](../packages/core/README.md#host-allowlist).                                                                         |
-| `405`                                       | Call a function with GET and an action with POST. To install a verb, `POST` it to `/act/modules`; to change one, `PUT` to its `/code`.                                                          |
-| `409 object-binding`                        | On a deploy, create the object first; a caller who can’t read the object sees the same error. On an object `DELETE`, delete the verbs in `restact_blocking_verbs` first.                        |
-| `415` on upload                             | Send `Content-Type: text/javascript` for source and `application/json` for object data.                                                                                                         |
-| `422`                                       | Check `detail`. A syntax error is reported at deployment. A runtime exception shows its message in `restact_failure` to callers who may replace the verb.                                       |
-| `createCore` says the runner cannot preempt | Use [a pool](../packages/runner/README.md#node-worker-pool) for user uploads. Only opt into [trusted verbs](../packages/core/README.md#trusted-verbs) if you control all the code in the store. |
+| Symptom                                     | What to check                                                                                                                                                                                                                                                                                                                   |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `401 unauthorized`                          | Paste the current server’s entire `TOKEN=...` line into the shell running curl. The token expires after an hour and changes on restart.                                                                                                                                                                                         |
+| `403 forbidden` on a write                  | Check the owner and [binding rules](../packages/core/README.md#object-binding). Only an operator may install a site-wide verb like `:ping`.                                                                                                                                                                                     |
+| `401` or `403` on someone else’s call       | A new verb is its owner’s alone. Upload it with `exec=public`, or set its [`policy`](#set-a-policy).                                                                                                                                                                                                                            |
+| `403` mentioning the host                   | Use `127.0.0.1` locally. For a deployed app, configure the [host allowlist](../packages/core/README.md#host-allowlist).                                                                                                                                                                                                         |
+| `405`                                       | Call a function with GET and an action with POST. To install a verb, `POST` it to `/act/modules`; to change one, `PUT` to its `/code`.                                                                                                                                                                                          |
+| `409 object-binding`                        | On a deploy, create the object first; a caller who can’t read the object sees the same error. On an object `DELETE`, delete the verbs in `restact_blocking_verbs` first.                                                                                                                                                        |
+| `415` on upload                             | Send `Content-Type: text/javascript` for source and `application/json` for object data.                                                                                                                                                                                                                                         |
+| `422`                                       | Check `detail`. A syntax error is reported at deployment. A runtime exception shows its message in `restact_failure` to callers who may replace the verb.                                                                                                                                                                       |
+| `createCore` says the runner cannot preempt | Use [a pool](../packages/runner/README.md#node-worker-pool) for user uploads, or the [process pool](../packages/runner/README.md#node-on-linux-process-pool) on Linux for tenants who don’t trust each other. Only opt into [trusted verbs](../packages/core/README.md#trusted-verbs) if you control all the code in the store. |

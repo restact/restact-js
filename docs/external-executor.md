@@ -872,7 +872,7 @@ This form was measured with wrangler 4.173.1 on 2026-12-15 too. Start the server
 // executor.ts, development only
 import { startExecutorServer } from "@restact/runner/process/server";
 
-const server = await startExecutorServer({
+await startExecutorServer({
   loopback: { host: "127.0.0.1", port: 8787 },
   trustedLocalUsers: true,
   pool: { memoryLimitBytes: 1024 * 1024 * 1024 },

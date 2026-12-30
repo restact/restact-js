@@ -368,11 +368,8 @@ test("defineBudget is exported from ./workerd, and neither new module imports no
   }
 });
 
-test("the object's name is a constant the front can import: restact-budget", async () => {
+test("budget-object.ts exports the deployment name as BUDGET_OBJECT_NAME", async () => {
   assert.ok(existsSync(BUDGET_OBJECT), "budget-object.ts is missing");
   const ns = (await import(BUDGET_OBJECT)) as Record<string, unknown>;
-  assert.ok(
-    Object.values(ns).includes("restact-budget"),
-    "budget-object.ts must export the object name restact-budget",
-  );
+  assert.equal(ns.BUDGET_OBJECT_NAME, "restact-budget");
 });

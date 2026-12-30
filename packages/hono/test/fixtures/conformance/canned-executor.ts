@@ -85,7 +85,12 @@ type Pass = {
   breach?: string; // a child breaks the protocol once this file exists
   // Once this file exists, the leg's next look at the pool's spares finds one short and the server breaks the protocol.
   lateBreach?: string;
+  // Events that are neither a breach nor marked security, of the server's pool and among the front's.
+  serverEvents?: Injected[];
+  frontEvents?: Injected[];
+  shortSpares?: string; // once this file exists, a spare stays short
 };
+type Injected = { kind: string; classification: string; dropped: number };
 type Scenario = { log: string; passes?: Pass[] };
 
 const scenario: Scenario | undefined = process.env.CANNED_SCENARIO
@@ -112,7 +117,8 @@ if (scenario) {
       return new Response("canned", { status: 500 });
     }
     const addEvent = later && p.frontSecurity;
-    if (p.front === undefined && !addEvent) return res;
+    const more = later ? p.frontEvents : undefined;
+    if (p.front === undefined && !addEvent && !more) return res;
     const leg = (await res.json()) as { containment?: object; events: object[] };
     if (p.front === "absent") {
       delete leg.containment;
@@ -124,6 +130,10 @@ if (scenario) {
     if (addEvent) {
       leg.events.push({ kind: "canned-security", classification: "canned", security: true });
       note("front-security", nr);
+    }
+    if (more) {
+      leg.events.push(...more.map((e) => ({ ...e, security: false })));
+      note("front-injected", nr);
     }
     return Response.json(leg, { status: res.status });
   };
@@ -186,11 +196,17 @@ export async function startExecutor(o: {
   assert.ok(pool, "the server started no pool");
   canned.started.push({ server, pool, rec, socketPath: o.socketPath, dir, events });
   note("start", nr, { socketPath: o.socketPath, dir, children: rec.spawned.map((c) => c.pid) });
+  for (const e of p.serverEvents ?? []) {
+    o.onEvent({ ...e, security: false } as ExecutorEvent);
+    note("server-injected", nr);
+  }
   const says = {
     ...p.server,
     ...(canned.serverVersion ? { presetVersion: canned.serverVersion } : {}),
   };
-  const seen = p.lateBreach ? lateBreachPool(pool, o.socketPath, p.lateBreach, nr) : pool;
+  let seen = pool;
+  if (p.lateBreach) seen = lateBreachPool(pool, o.socketPath, p.lateBreach, nr);
+  if (p.shortSpares) seen = shortSparesPool(pool, p.shortSpares, nr);
   if (Object.keys(says).length === 0) return { server, pool: seen };
   note("server-altered", nr);
   const containment = { ...server.containment, ...says };
@@ -213,6 +229,33 @@ function lateBreachPool(pool: ForwardingPool, socketPath: string, arm: string, n
             note("late-breach", nr);
           });
         }
+        return { ...real, spare: real.spare - 1 };
+      },
+    },
+  }) as ForwardingPool;
+}
+
+// A spare that never comes back. The clock jumps past the leg's bound for the code that looked, so the row does not sit
+// out the bound and the leg needs no option that shortens it. The clock is right again before anything else runs.
+function shortSparesPool(pool: ForwardingPool, arm: string, nr: number) {
+  const now = Date.now;
+  let looked = false;
+  let jumped = false;
+  return Object.create(pool, {
+    executors: {
+      get: () => {
+        const real = (pool as ForwardingPool & { executors: { spare: number } }).executors;
+        if (!existsSync(arm)) return real;
+        if (!looked) note("short", nr);
+        looked = true;
+        Date.now = () => {
+          if (!jumped) note("clock-jumped", nr);
+          jumped = true;
+          return now() + 3_600_000;
+        };
+        setImmediate(() => {
+          Date.now = now;
+        });
         return { ...real, spare: real.spare - 1 };
       },
     },

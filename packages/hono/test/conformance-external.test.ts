@@ -521,7 +521,7 @@ describe("the conformance app in workerd on an executor server", () => {
   });
 });
 
-// --- What the server and the front report (X6b.20 to X6b.22, from the review of the server beside the Worker) ---
+// --- What the server and the front report (X6b.20 to X6b.22) ---
 
 describe("what the external server reports", () => {
   after(() => canned.end());
@@ -618,6 +618,10 @@ describe("what the external server reports", () => {
 const HOOKS = ["use-canned-external.ts", "check-canned.ts"].map(
   (f) => `${here}fixtures/conformance/${f}`,
 );
+// The same for the process leg's runs.
+const FAKE_HOOKS = ["use-fake-process.ts", "check-fake.ts"].map(
+  (f) => `${here}fixtures/conformance/${f}`,
+);
 const EXTERNAL = ["--driver", "external"];
 const RUN_MS = 120_000;
 const PASS_NAMES = ["core", "http-verbs", "accessors"] as const;
@@ -639,6 +643,8 @@ type LegRun = {
   fronts: FrontStart[]; // one for each workerd
   secrets: string[]; // the token keys, the tenant keys and every bearer token the binary was given
   left: string[]; // what the run did not end or remove
+  // What was up when the run's signal was sent, and whether the leg outlived it by 30 s.
+  signalled?: { workerds: number; dirs: number; hung: boolean };
 };
 
 type LegSpec = {
@@ -649,6 +655,8 @@ type LegSpec = {
   // The preload and the program; the process leg's comparison run has other ones.
   preload?: string[];
   env?: (root: string) => Record<string, string>;
+  // Sent to main.ts alone, by its pid, once the file exists.
+  signal?: { name: NodeJS.Signals; when: (root: string) => string };
 };
 
 const quote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
@@ -657,6 +665,9 @@ const runLeg = async (spec: LegSpec = {}): Promise<LegRun> => {
   const root = mkdtempSync(join(tmpdir(), "restact-x6b-leg-"));
   const watch = watchProcesses();
   let notes: Note[] = [];
+  // The leg's socket parent is its own, so a directory that no note names shows too. Not under tmpdir(): the server
+  // refuses a socket below a directory that others may write to.
+  const sockets = mkdtempSync(join(parentOfSockets(), "restact-x6b-run-"));
   try {
     ensureGen();
     mkdirSync(join(root, "tmp"));
@@ -688,7 +699,7 @@ exec ${quote(WORKERD)} "$@"
     const env = {
       PATH: process.env.PATH ?? "",
       TMPDIR: join(root, "tmp"),
-      ...(process.env.XDG_RUNTIME_DIR ? { XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR } : {}),
+      XDG_RUNTIME_DIR: sockets,
       ...stand.env,
       ...(spec.env?.(root) ?? {
         CANNED_SCENARIO: join(root, "scenario.json"),
@@ -708,6 +719,24 @@ exec ${quote(WORKERD)} "$@"
       { env, stdio: ["ignore", fd, fd], detached: true },
     );
     closeSync(fd);
+    let signalled: LegRun["signalled"];
+    let bound: ReturnType<typeof setTimeout> | undefined;
+    const at = spec.signal?.when(root);
+    const poll = setInterval(() => {
+      if (!at || signalled || !existsSync(at)) return;
+      const sent = {
+        workerds: jsonLines<FrontStart>(fronts).filter((f) => statOf(f.pid)).length,
+        dirs: jsonLines<Note>(log).filter((n) => n.dir && existsSync(n.dir.path)).length,
+        hung: false,
+      };
+      signalled = sent;
+      watch.sample();
+      child.kill(spec.signal?.name);
+      bound = setTimeout(() => {
+        sent.hung = true;
+        child.kill("SIGKILL");
+      }, 30_000);
+    }, 20);
     const status = await new Promise<number | null>((resolve, reject) => {
       const timer = setTimeout(() => process.kill(-(child.pid as number), "SIGKILL"), RUN_MS);
       child.on("error", reject);
@@ -715,6 +744,9 @@ exec ${quote(WORKERD)} "$@"
         clearTimeout(timer);
         resolve(code);
       });
+    }).finally(() => {
+      clearInterval(poll);
+      clearTimeout(bound);
     });
     notes = jsonLines<Note>(log);
     const starts = notes.filter((n) => n.event === "start");
@@ -729,7 +761,9 @@ exec ${quote(WORKERD)} "$@"
       if (statOf(f.pid)) left.push(`workerd ${f.pid}`);
       if (existsSync(f.cwd)) left.push(f.cwd);
     }
-    left.push(...readdirSync(join(root, "tmp")).filter((f) => f.startsWith("restact-x6b")));
+    for (const d of [join(root, "tmp"), sockets]) {
+      left.push(...readdirSync(d).filter((f) => f.startsWith("restact-x6b")));
+    }
     return {
       status,
       out: readFileSync(out, "utf8"),
@@ -741,11 +775,13 @@ exec ${quote(WORKERD)} "$@"
         ...jsonLines<string[]>(tokens).flat(),
       ],
       left,
+      ...(signalled ? { signalled } : {}),
     };
   } finally {
     watch.stop();
     for (const n of notes) if (n.dir) rmSync(n.dir.path, { recursive: true, force: true });
     rmSync(root, { recursive: true, force: true });
+    rmSync(sockets, { recursive: true, force: true });
   }
 };
 
@@ -769,8 +805,18 @@ const asExpected = (r: LegRun, pass: string) => r.out.includes(`conformance: ${p
 const passesOf = (r: LegRun, event: string) =>
   r.notes.filter((n) => n.event === event).map((n) => n.pass);
 
+// The green run's passes also have events that fail nothing, with a count of its own for each pass and side.
+const SERVER_HELD = 40;
+const FRONT_HELD = 60;
+const injected = (kind: string, dropped: number) => [{ kind, classification: "canned", dropped }];
+
 const green = once(() =>
   runLeg({
+    passes: () =>
+      PASS_NAMES.map((_, nr) => ({
+        serverEvents: injected("executor-lost", SERVER_HELD + nr),
+        frontEvents: injected("start-failed", FRONT_HELD + nr),
+      })),
     tables: {
       core: PINNED.core
         .replace(/(PASS OPT\/COMP-05 .*)\[\d+ ms\]/, "$1[4321 ms]")
@@ -812,6 +858,33 @@ if (name === "core") {
 }`,
   }),
 );
+
+// One spare of the first pass does not come back after the binary; nothing else is wrong in the run.
+const short = once(() =>
+  runLeg({
+    passes: (root) => [{ shortSpares: join(root, "short") }],
+    during: (root) =>
+      `if (name === "core") fs.writeFileSync(${JSON.stringify(join(root, "short"))}, "");`,
+  }),
+);
+
+// The first pass's binary removes itself, so the two later passes cannot start it.
+const errored = once(() =>
+  runLeg({
+    passes: () => PASS_NAMES.map(() => ({ serverEvents: injected("executor-lost", 0) })),
+    during: () => "fs.unlinkSync(__filename);",
+  }),
+);
+
+// The signal comes while the binary of the first pass runs, when everything of the pass is up.
+const signalled = (name: NodeJS.Signals) =>
+  runLeg({
+    signal: { name, when: (root) => join(root, "waiting") },
+    during: (root) => `if (name === "core") {
+  fs.writeFileSync(${JSON.stringify(join(root, "waiting"))}, "");
+  await new Promise((r) => setTimeout(r, 60000));
+}`,
+  });
 
 const assertNoSecret = (r: LegRun) => {
   // Three of each key and each pass's tokens, so that a run that recorded none cannot pass.
@@ -862,7 +935,7 @@ describe("main.ts --driver external", () => {
     // What the process leg asks of the binary, from that leg itself.
     const pool = await runLeg({
       args: ["--driver", "process"],
-      preload: [`${here}fixtures/conformance/use-fake-process.ts`],
+      preload: FAKE_HOOKS,
       env: (root) => {
         const s = join(root, "pool-scenario.json");
         writeFileSync(s, JSON.stringify({ log: join(root, "pool.jsonl") }));
@@ -987,7 +1060,7 @@ describe("main.ts --driver external", () => {
   }, async () => {
     const r = await lost();
     assert.equal(r.runs.length, 3, said(r));
-    assert.ok(r.status === 1 || r.status === 2, said(r));
+    assert.equal(r.status, 1, said(r));
     const part = section(r, "core");
     assert.ok(!asExpected(r, "core"), part);
     assert.match(part, /workerd\b.*SIGKILL/);
@@ -1003,7 +1076,7 @@ describe("main.ts --driver external", () => {
   }, async () => {
     const r = await lost();
     assert.ok(passesOf(r, "unreadable").includes(1), `/__leg was not read again: ${said(r)}`);
-    assert.ok(r.status === 1 || r.status === 2, said(r));
+    assert.equal(r.status, 1, said(r));
     const part = section(r, "http-verbs");
     assert.ok(!asExpected(r, "http-verbs"), part);
     assert.match(part, /events could not be read/);
@@ -1017,4 +1090,79 @@ describe("main.ts --driver external", () => {
       assertNoSecret(r);
     }
   });
+
+  test("X6b.23: a pass that is as expected still names each other event's side, kind and count, once", {
+    timeout: 300_000,
+  }, async () => {
+    const r = await green();
+    for (const event of ["server-injected", "front-injected"]) {
+      assert.deepEqual([...new Set(passesOf(r, event))], [0, 1, 2], `${event}: ${said(r)}`);
+    }
+    assert.equal(r.status, 0, said(r));
+    for (const [nr, pass] of PASS_NAMES.entries()) {
+      assert.ok(asExpected(r, pass), `${pass}: ${said(r)}`);
+      const part = section(r, pass);
+      for (const [side, kind, count] of [
+        ["server", "executor-lost", SERVER_HELD + nr + 1],
+        ["front", "start-failed", FRONT_HELD + nr + 1],
+      ] as const) {
+        const lines = part.split("\n").filter((l) => l.includes(side) && l.includes(kind));
+        assert.equal(lines.length, 1, `${pass}: not one line for the ${side}'s ${kind}:\n${part}`);
+        assert.match(
+          lines[0] as string,
+          new RegExp(`\\b${count}\\b`),
+          `${pass}: the ${side}'s count`,
+        );
+      }
+    }
+  });
+
+  test("X6b.24: a spare that does not come back after the binary gives 1 and the count", {
+    timeout: 300_000,
+  }, async () => {
+    const r = await short();
+    for (const event of ["short", "clock-jumped"]) {
+      assert.deepEqual(passesOf(r, event), [0], `${event}: ${said(r)}`);
+    }
+    assert.equal(r.status, 1, said(r));
+    const part = section(r, "core");
+    assert.match(part, /\b7 of 8 spare children\b/);
+    assert.match(part, /conformance: core: 1 problem/);
+    assert.equal(r.runs.length, 3);
+    for (const pass of ["http-verbs", "accessors"]) assert.ok(asExpected(r, pass), said(r));
+    assert.deepEqual(r.left, []);
+  });
+
+  test("X6b.25: a pass that an error ends with 2 still prints what the server and the front report", {
+    timeout: 300_000,
+  }, async () => {
+    const r = await errored();
+    assert.equal(r.status, 2, said(r));
+    assert.equal(r.runs.length, 1, "a later pass started the binary");
+    for (const pass of ["http-verbs", "accessors"] as const) {
+      const part = section(r, pass);
+      assert.match(part, /ENOENT/, `${pass}: not ended by the error`);
+      assert.match(part, /what the server and the front report/, pass);
+      assert.match(part, /server event executor-lost \S+: 1$/m, pass);
+      assert.match(part, /server connections: open \d+, refused \d+/, pass);
+      assert.match(part, /workerd: running/, pass);
+    }
+    assert.deepEqual(r.left, []);
+  });
+
+  for (const name of ["SIGTERM", "SIGINT"] as const) {
+    test(`X6b.26 (${name}): a signal to the leg alone ends all that its pass started, and the leg does not exit 0`, {
+      timeout: 300_000,
+    }, async () => {
+      const r = await signalled(name);
+      assert.deepEqual(
+        r.signalled,
+        { workerds: 1, dirs: 1, hung: false },
+        `no signal while the pass was up, or the leg outlived it: ${said(r)}`,
+      );
+      assert.deepEqual(r.left, [], `left after ${name}`);
+      assert.notEqual(r.status, 0, said(r));
+      assert.equal(passesOf(r, "start").length, 1, "another pass was started after the signal");
+    });
+  }
 });

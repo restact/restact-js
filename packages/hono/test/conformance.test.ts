@@ -1598,7 +1598,14 @@ describe("the leg on the process pool (ADR 0024 slice 9, task 6)", () => {
     writeFileSync(join(d, "scenario.json"), JSON.stringify({ log: events, ...scenario }));
     const r = spawnSync(
       process.execPath,
-      ["--import", `${here}fixtures/conformance/use-fake-process.ts`, `${conf}main.ts`, ...args],
+      [
+        ...["use-fake-process.ts", "check-fake.ts"].flatMap((f) => [
+          "--import",
+          `${here}fixtures/conformance/${f}`,
+        ]),
+        `${conf}main.ts`,
+        ...args,
+      ],
       {
         env: {
           PATH: process.env.PATH,

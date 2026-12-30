@@ -92,6 +92,14 @@ export default {
   async fetch(req, e, ctx) {
     const path = new URL(req.url).pathname;
     if (path === "/early") return Response.json(await early);
+    if (path === "/unbound") {
+      try {
+        await ext.createExternalDriver({ ...opts(e), waitUntil: ctx.waitUntil });
+        return Response.json({ ok: true });
+      } catch (err) {
+        return Response.json(refusal(err));
+      }
+    }
     if (path === "/driver") {
       try {
         const d = await ext.createExternalDriver(opts(e));
@@ -425,6 +433,14 @@ test("X3c.10L a server that answers 404 to everything is external-upgrade with i
   body503(got["/handler"] as Reply);
 });
 
+test("workerd refuses an unbound ctx.waitUntil at driver construction", {
+  skip: SKIP,
+}, async (t) => {
+  const got = await runFront(t, { executor: scripted(0) }, ["/unbound"]);
+  assert.equal(got["/unbound"]?.name, "TypeError");
+  assert.match(got["/unbound"]?.message, /waitUntil threw/);
+});
+
 test("X3c.11L a scripted Worker server: construction resolves and invoke returns the input", {
   skip: SKIP,
   timeout: 90_000,
@@ -590,7 +606,11 @@ export default createExternalHandler(e => ({
     return { async fetch(req) {
       const path = new URL(req.url).pathname;
       // Construct the cached driver on a different request from the compile.
-      if (path === "/warm") return Response.json({ holds });
+      if (path === "/warm") {
+        const probes = holds;
+        holds = 0;
+        return Response.json({ probes });
+      }
       if (path === "/stored") {
         for (let i = 0; i < 100 && builds.size; i++) await sleep(20);
         return Response.json({ stored, puts, holds, pending: builds.size });
@@ -613,7 +633,7 @@ test("shared compile outlives the leader and stores the artifact", { skip: SKIP 
     "/waiter",
     "/stored",
   ]);
-  assert.deepEqual(got["/warm"], { holds: 0 });
+  assert.deepEqual(got["/warm"], { probes: 1 });
   assert.deepEqual(got["/leader"], { status: 504, pending: 1 });
   assert.equal(got["/waiter"]?.art, "abc", JSON.stringify(got));
   assert.deepEqual(got["/stored"], { stored: "abc", puts: 1, holds: 1, pending: 0 });

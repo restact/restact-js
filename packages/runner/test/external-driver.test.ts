@@ -551,6 +551,25 @@ test("X3b.08 options with no tenantKey reject with a TypeError and make no upgra
   assert.equal(r.server.upgrades.length, 0);
 });
 
+test("a throwing waitUntil is refused before the handshake", async () => {
+  const r = rig(
+    {},
+    {
+      options: {
+        waitUntil() {
+          throw new Error("private details");
+        },
+      },
+    },
+  );
+  await assert.rejects(r.make(), {
+    name: "TypeError",
+    message:
+      "createExternalDriver: waitUntil threw. Pass the waitUntil export from cloudflare:workers.",
+  });
+  assert.equal(r.server.upgrades.length, 0);
+});
+
 // ---- X3b.09 keyed tenant ----
 
 test("X3b.09 a tenant other than anon is replaced by the keyed name", async () => {

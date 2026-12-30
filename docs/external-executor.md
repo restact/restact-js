@@ -890,7 +890,12 @@ import { type AppEnv, makeApp } from "./app.ts";
 type Env = AppEnv & { TENANT_KEY: string };
 
 export default createExternalHandler((env: Env) => ({
-  driver: { url: "http://127.0.0.1:8787", trustedLocalUsers: true, waitUntil, tenantKey: env.TENANT_KEY },
+  driver: {
+    url: "http://127.0.0.1:8787",
+    trustedLocalUsers: true,
+    waitUntil,
+    tenantKey: env.TENANT_KEY,
+  },
   app: (runner) => makeApp(runner, env),
 }));
 ```

@@ -220,6 +220,15 @@ export async function createDriverWith(options: unknown, deps: FrontDeps): Promi
   const { clock, own } = deps;
   const scope = deps.inRequest();
   if (!scope.ok) throw refusal("external-global-scope", { message: scope.message });
+  // An unbound ctx.waitUntil passes the shape check but throws when called.
+  const { waitUntil } = opts;
+  try {
+    waitUntil(Promise.resolve());
+  } catch {
+    throw new TypeError(
+      "createExternalDriver: waitUntil threw. Pass the waitUntil export from cloudflare:workers.",
+    );
+  }
   if ((await own.recomputed()) !== own.integrityDigest)
     throw refusal("external-pin", { field: OWN_DIGEST });
 
@@ -368,7 +377,7 @@ export async function createDriverWith(options: unknown, deps: FrontDeps): Promi
   }
 
   const wasmVerbs: ExternalDriver["wasmVerbs"] = {
-    hold: opts.waitUntil,
+    hold: (build) => waitUntil(build),
     pin: hello.pin,
     maxComponentBytes: hello.maxComponentBytes,
     maxMemoryBytes: hello.maxMemoryBytes,

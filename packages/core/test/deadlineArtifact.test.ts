@@ -156,6 +156,26 @@ describe("a component verb's artifact steps end at the request deadline", () => 
 });
 
 describe("the writes around a shared build", () => {
+  it("a throwing hold reports the failure without failing the compile or its writes", async (t) => {
+    const k = await deployed(t);
+    const warn = t.mock.method(console, "warn", () => {});
+    Object.assign(k.w, {
+      hold() {
+        throw new Error("private details");
+      },
+    });
+    k.goCold();
+    const p = call(k);
+    await built(k);
+    k.build.open();
+    assert.equal((await answeredAfter(p)).status, 200);
+    assert.equal(k.steer.puts.length, 1);
+    assert.deepEqual(
+      warn.mock.calls.map((c) => c.arguments),
+      [["restact: wasmVerbs.hold threw. Shared build writes may stop when the request ends."]],
+    );
+  });
+
   it("a stalled put releases the hold 30 s from compile start, even after the leader timed out", async (t) => {
     const k = await deployed(t);
     const holds: Promise<unknown>[] = [];

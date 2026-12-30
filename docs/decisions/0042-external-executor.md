@@ -109,14 +109,19 @@ entry exports the construction path as a wrapper:
 
 ```ts
 // worker.ts, illustrative
+import { waitUntil } from "cloudflare:workers";
 import { createExternalHandler } from "@restact/runner/workerd/external";
 import { makeApp } from "./app.ts"; // createCore and the Hono adapter, as in packages/hono/README.md
 
 export default createExternalHandler((env) => ({
-  driver: { binding: env.EXECUTOR, tenantKey: env.TENANT_KEY },
+  driver: { binding: env.EXECUTOR, waitUntil, tenantKey: env.TENANT_KEY },
   app: (runner) => makeApp(runner, env),
 }));
 ```
+
+Before the handshake the driver calls `waitUntil` with a resolved promise. A throw, as with an unbound
+`ctx.waitUntil`, refuses construction. If the hook throws on a later build, the core warns and continues the build.
+Its writes may then stop when the request ends.
 
 The wrapper holds one cached construction promise and passes it to `ctx.waitUntil`, so the request that starts it stays
 alive until it settles. Every request that awaits the promise drops it from the cache itself when its await rejects and

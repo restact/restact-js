@@ -138,16 +138,22 @@ export async function artifactOf(
     const done = led.then(() => forget(builds, key, own));
     // A workerd request can end before its writes. Bound the hold from the start of the
     // compile, even if the store never answers. A waiter still waits only for own.out.
-    if (driver.hold) {
-      const remaining = Math.max(0, MAX_WALL_MS - (performance.now() - at));
-      driver.hold(
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      driver.hold?.(
         new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, remaining);
+          const remaining = Math.max(0, MAX_WALL_MS - (performance.now() - at));
+          timer = setTimeout(resolve, remaining);
           done.then(() => {
             clearTimeout(timer);
             resolve();
           });
         }),
+      );
+    } catch {
+      clearTimeout(timer);
+      console.warn(
+        "restact: wasmVerbs.hold threw. Shared build writes may stop when the request ends.",
       );
     }
   }

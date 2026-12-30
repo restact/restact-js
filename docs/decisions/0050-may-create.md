@@ -18,6 +18,7 @@ that no policy above it governs, and gives the limit no feature token.
 - The core asks it before it creates an object, wherever the write comes from: a `PUT`, a verb's write, a native verb's
   write and a call through `/mcp`. A write that is held until its verb ends is asked at the call and again at the
   commit. A write to a stored object is not asked, unless the caller may neither read nor write that object.
+- Creating a secret at `/secrets/P` asks it as creating an object at `P` does.
 - It covers every new object, below a stored one too. restact-js has no inherited policy, so no object above decides for
   a new one. The path is an argument, so a host can admit a caller below one prefix only.
 - The principal is the one the write runs as. A verb that runs as its owner has the owner's subject and no roles, groups,

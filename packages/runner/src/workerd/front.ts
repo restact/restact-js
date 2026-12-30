@@ -157,11 +157,11 @@ export type WorkerdDriver = {
 };
 
 const CLOCK_ADVANCED =
-  "the clock advanced during 5 ms of synchronous work, so nothing here ends a loop (self-hosted workerd or wrangler dev, #319); run untrusted verbs on hosted Cloudflare or the Node process executor";
+  "the clock advanced during 5 ms of synchronous work, so nothing here ends a loop (self-hosted workerd or wrangler dev); for untrusted verbs use createExternalDriver from @restact/runner/workerd/external, or run this driver on hosted Cloudflare";
 const WIRE_FIX = "deploy the front and the executor script from one @restact/runner version";
 
 const NEITHER =
-  "createWorkerdDriver: set externallyContained: true on Cloudflare's hosted platform. On self-hosted workerd it asserts only that your sandbox keeps an escape off the machine, and never keeps callers in this process apart; untrusted verbs belong on the Node process executor, and trusted code sets uncontained: true.";
+  "createWorkerdDriver: set externallyContained: true on Cloudflare's hosted platform. On self-hosted workerd it asserts only that your sandbox keeps an escape off the machine, and never keeps callers in this process apart; untrusted verbs there belong on createExternalDriver from @restact/runner/workerd/external, and trusted code sets uncontained: true.";
 const BOTH =
   "createWorkerdDriver: set externallyContained or uncontained, not both: on Cloudflare's hosted platform drop uncontained; for trusted code drop externallyContained.";
 const NO_BUDGET =

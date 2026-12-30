@@ -1,6 +1,7 @@
 // ADR 0023 section 5: the core mints a correlation id for each driver call and Core.executorContext
 // maps it back to the frame, so an operator's event can name the route, the owner and the caller.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { actPublic, composeRig, post, prog } from "./compose.helpers.ts";
 import { rig } from "./dataPlane.helpers.ts";
@@ -332,7 +333,7 @@ describe("Core.executorContext", () => {
 });
 
 describe("createCore's refusal of a runner that cannot preempt", () => {
-  it("9c.01 names the three preempting drivers, each beside its import path, and no other path", () => {
+  it("9c.01 names the four preempting drivers, each beside its import path, and no other path", () => {
     let message = "";
     try {
       makeCore({ runner: { invoke: () => Promise.reject(new Error("never")) } as never });
@@ -344,6 +345,7 @@ describe("createCore's refusal of a runner that cannot preempt", () => {
       ["createPool", "node"],
       ["createProcessPool", "process"],
       ["createWorkerdDriver", "workerd"],
+      ["createExternalDriver", "workerd/external"],
     ]) {
       assert.match(message, new RegExp(`\\b${make} from @restact/runner/${path}\\b`));
     }
@@ -351,7 +353,14 @@ describe("createCore's refusal of a runner that cannot preempt", () => {
       "@restact/runner/node",
       "@restact/runner/process",
       "@restact/runner/workerd",
+      "@restact/runner/workerd/external",
     ]);
+    // A renamed entry of the package fails here, not in the host that follows the message.
+    const { exports } = JSON.parse(
+      readFileSync(new URL("../../runner/package.json", import.meta.url), "utf8"),
+    ) as { exports: Record<string, unknown> };
+    for (const path of message.match(/@restact\/runner\/[\w/-]+/g) ?? [])
+      assert.ok(Object.hasOwn(exports, path.replace("@restact/runner", ".")), `no export ${path}`);
     assert.match(message, /trustedVerbs: true/);
   });
 });

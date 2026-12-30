@@ -1,5 +1,5 @@
 import { parseRoute } from "./path.ts";
-import type { ObjectPolicy, SecretsBackend } from "./types.ts";
+import type { ObjectPolicy, SecretResolver, SecretsBackend } from "./types.ts";
 
 // The policy every object at a mount path is born with (ADR 0030 section 5).
 export const OWNER_ONLY: ObjectPolicy = { read: ["owner"], write: ["owner"], delete: ["owner"] };
@@ -58,12 +58,31 @@ export const sealServed = (secrets: Secrets, path: string) =>
   path !== "/modules" && secrets.isMount(path);
 
 const isFn = (v: unknown) => typeof v === "function";
+const bad = (why: string): never => {
+  throw new TypeError(`createCore: secrets ${why}`);
+};
+
+// The host's own lookup, or undefined for the built-in form, which checkSecrets validates. A second member beside
+// `resolve` is refused by name: two sources would leave it unclear which one decides, and a backend passed as the
+// option itself has a `resolve` of its own that takes another argument.
+export function hostResolver(raw: unknown): SecretResolver | undefined {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw))
+    return bad("must be an object");
+  const o = raw as Record<string, unknown>;
+  const { resolve } = o;
+  if (resolve === undefined) return undefined;
+  const beside = ["backend", "mounts", "put", "delete"].filter((k) => o[k] !== undefined);
+  if (beside.length > 0) {
+    return bad(
+      `takes either backend or resolve: ${beside.join(" and ")} cannot stand beside resolve`,
+    );
+  }
+  if (!isFn(resolve)) return bad("needs resolve to be a function");
+  return (lookup, opts) => (resolve as SecretResolver).call(raw, lookup, opts);
+}
 
 // Validated whole, so the feature is never half on.
 export function checkSecrets(raw: unknown, maxPathBytes: number): Secrets {
-  const bad = (why: string): never => {
-    throw new TypeError(`createCore: secrets ${why}`);
-  };
   if (typeof raw !== "object" || raw === null || Array.isArray(raw))
     return bad("must be an object");
   const { mounts, backend } = raw as { mounts?: unknown; backend?: unknown };

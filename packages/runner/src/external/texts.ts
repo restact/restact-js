@@ -16,6 +16,8 @@ export const OPERATOR_FIX =
   "the executor server's pool needs its operator (every slot lost, or a helper that cannot start): read the server's log, then restart the executor server";
 export const BAD_JOB_FIX =
   "the server rejected the job this front built: check that both halves run one @restact/runner version, then report it";
+export const ANSWER_TOO_LARGE_FIX =
+  "an import's answer may hold at most 65,536 list items and 64 MiB: have the verb ask for less at once, such as a smaller page";
 export const REFUSED_TEXT: Readonly<Record<RefusedReason, string>> = {
   closed: "the executor server is closing, and nothing ran",
   "queue-full": "the executor server's pool queue is full, and nothing ran",

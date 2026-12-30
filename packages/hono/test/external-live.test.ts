@@ -3,7 +3,20 @@
 // which grows memory. One server at a time, each closed in a finally.
 // Run under the safety wrapper: systemd-run --user --scope -q -p TasksMax=512 -p MemoryMax=8G -p MemorySwapMax=0 timeout 300
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { FAILED, MAY_HAVE_WRITTEN, OPERATOR, withClause } from "../../core/src/texts.ts";
@@ -15,7 +28,18 @@ import {
 } from "../../runner/test/external-e2e-helpers.ts";
 import { type Server, startServer } from "../../runner/test/external-process-helpers.ts";
 import { until, within } from "../../runner/test/external-server-helpers.ts";
+import { guideBlock } from "../../runner/test/guide-blocks.ts";
 import { fixture } from "../../runner/test/wasm-contract.ts";
+import {
+  bundle,
+  client,
+  deployAndCall,
+  guideKeys,
+  guideProject,
+  startWorkerd,
+  writeConfig,
+  writeSources,
+} from "./external-guide-helpers.ts";
 import {
   depthEight,
   externalApp,
@@ -255,6 +279,125 @@ test("X6i.04 a server killed under a looping verb: 500, and the sandbox's proces
       await server?.end();
     } finally {
       at.remove();
+    }
+  }
+});
+
+// ADR 0042 X7: the guide end to end. The packed server is its executor.ts, run as it tells an operator to run it: from
+// an install, with ws beside it and an empty environment. In front of it is the guide's bundle in workerd. Packing skips
+// the prepack script, which would write dist/ while other suites read it, so dist/ must be built already. The limit
+// module ends the server after 175 s, a lost test run included.
+const SERVER_LIMIT = "setTimeout(() => process.exit(124), 175_000).unref();\n";
+
+test("X7d.08 the guide runs end to end: its packed executor.ts, sandboxed, behind its Worker", {
+  skip: SKIP,
+  timeout: 180_000,
+}, async () => {
+  const runner = join(import.meta.dirname, "../../runner");
+  // Every wait below is bounded, and together they stay under the row's limit, so that the cleanup still runs: pack 20 s,
+  // install 20, bundle 15, address 45, workerd 10, requests 30, exit 15 and the cleanups 15.
+  let root: string | undefined;
+  let at: ReturnType<typeof socketDir> | undefined;
+  try {
+    root = mkdtempSync(join(tmpdir(), "restact-x7b-"));
+    at = socketDir();
+    const out = join(root, "out");
+    const proj = join(root, "proj");
+    mkdirSync(out);
+    mkdirSync(proj);
+    execFileSync("pnpm", ["pack", "--config.ignore-scripts=true", "--pack-destination", out], {
+      cwd: runner,
+      stdio: "pipe",
+      timeout: 20_000,
+    });
+    const tgz = join(out, readdirSync(out).find((f) => f.endsWith(".tgz")) ?? "missing.tgz");
+    writeFileSync(join(proj, "package.json"), '{"name":"smoke","private":true,"type":"module"}');
+    execFileSync(
+      "npm",
+      ["install", "--offline", "--no-audit", "--no-fund", "--cache", join(root, "npm-cache"), tgz],
+      { cwd: proj, stdio: "pipe", timeout: 20_000 },
+    );
+    cpSync(realpathSync(join(runner, "node_modules/ws")), join(proj, "node_modules/ws"), {
+      recursive: true,
+    });
+    writeFileSync(join(proj, "executor.ts"), guideBlock("ts", "// executor.ts"));
+    writeFileSync(join(proj, "limit.mjs"), SERVER_LIMIT);
+    const front = join(root, "front");
+    mkdirSync(front);
+    guideProject(front);
+    writeSources(front);
+    const bundled = bundle(front);
+    assert.equal(bundled.status, 0, bundled.out);
+    writeConfig(front, at.path);
+
+    const proc = spawn(
+      "/usr/bin/env",
+      ["-i", process.execPath, "--import", "./limit.mjs", "executor.ts", at.path],
+      { cwd: proj, stdio: ["ignore", "pipe", "pipe"] },
+    );
+    let stdout = "";
+    proc.stdout.on("data", (d) => {
+      stdout += d;
+    });
+    let stderr = "";
+    proc.stderr.on("data", (d) => {
+      stderr += d;
+    });
+    const exited = new Promise<number | string | null>((resolve) => {
+      proc.on("close", (code, signal) => resolve(signal ?? code));
+    });
+    // The sandbox's processes are noted while the server lives: after its end they are no longer below it.
+    const sandbox = new Map<number, string>();
+    const note = () => {
+      if (proc.pid === undefined || proc.exitCode !== null || proc.signalCode !== null) return;
+      for (const [pid, start] of below(proc.pid)) sandbox.set(pid, start);
+    };
+    const left = () => [...sandbox].filter(([pid, start]) => procStat(pid)?.start === start);
+    let workerd: Awaited<ReturnType<typeof startWorkerd>> | undefined;
+    try {
+      // executor.ts prints the address and then the containment report, over several lines.
+      await within(
+        "the server's address",
+        Promise.race([
+          until("the containment report", () => /uncontained: \w+/.test(stdout), 45_000),
+          exited.then((end) => assert.fail(`the server ended with ${end}: ${stderr}`)),
+        ]),
+        45_000,
+      );
+      assert.ok(stdout.startsWith(`${at.path} {`), stdout);
+      assert.match(stdout, /preset: 'bubblewrap'/);
+      assert.match(stdout, /uncontained: false/);
+      assert.ok(existsSync(at.path), "the socket file");
+
+      const keys = guideKeys();
+      workerd = await startWorkerd(front, keys, 10_000);
+      await deployAndCall(client(workerd.url, keys.RESTACT_TOKEN_KEY, AbortSignal.timeout(30_000)));
+      note();
+      proc.kill("SIGTERM");
+      assert.equal(await within("the server's exit", exited, 15_000), 0, stderr);
+      assert.ok(!existsSync(at.path), "the socket file is left");
+    } finally {
+      note();
+      proc.kill("SIGKILL");
+      try {
+        await workerd?.end();
+        await within("the killed server's end", exited, 5_000);
+        await until("the sandbox's processes to be gone", () => left().length === 0, 5_000);
+      } finally {
+        for (const [pid] of left()) {
+          try {
+            process.kill(pid, "SIGKILL");
+          } catch {
+            // gone between the reading and the signal
+          }
+        }
+      }
+    }
+  } finally {
+    try {
+      at?.remove();
+    } finally {
+      if (root !== undefined) rmSync(root, { recursive: true, force: true });
     }
   }
 });

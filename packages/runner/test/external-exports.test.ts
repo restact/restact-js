@@ -19,7 +19,6 @@ import type {
   ContainmentReport,
   ExecutorEvent as PoolExecutorEvent,
 } from "../src/node/process/index.ts";
-import { typeCheckGuide } from "./guide-types.ts";
 import { PKG } from "./helpers.ts";
 
 const SERVER = "src/node/external/index.ts";
@@ -184,7 +183,7 @@ test("X6k.03 the server's entry loads without ws, starts nothing, and the start 
   assert.deepEqual(out.after, []);
 });
 
-// ---- X6k.04: the types below are judged by `pnpm typecheck`, the guide's examples by the test ----------------------
+// ---- X6k.04: the types below are judged by `pnpm typecheck` -------------------------------------------------------
 
 type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 export const sameEvent: Same<ExecutorEvent, PoolExecutorEvent> = true;
@@ -211,14 +210,3 @@ export const poolOnEvent: ServerOptions = {
   // @ts-expect-error the server refuses it: its own onEvent receives the pool's events
   pool: { onEvent: () => {} },
 };
-
-// The guide's examples, with an app that is exactly what the front's types ask for. The Hono app of the adapter is in
-// packages/hono/test/external-types.test.ts.
-test("X6k.04 the guide's examples type-check as written", () => {
-  assert.equal(
-    typeCheckGuide(`import type { AppHandler, ExternalDriver } from "@restact/runner/workerd/external";
-export declare function makeApp<Env>(runner: ExternalDriver, env: Env): AppHandler<Env>;
-`),
-    "",
-  );
-});

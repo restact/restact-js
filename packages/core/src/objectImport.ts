@@ -393,17 +393,18 @@ export function objectImport(
   // A usage reading that may admit later early checks while nothing in the count has run since it began.
   let kept: { u: Usage; begun: number } | undefined;
 
-  // The checks at the call of a held write that would create an object: the ancestor-creation guard, then the owner
-  // quota. A hidden object goes through here as a free path does, so both make the same reads. `own` repeats the
-  // frame's checks on its state as it then is and gives this path's growth; `then` runs in the same turn as the last
-  // decision, so no other call changes the frame in between.
+  // The checks at the call of a held write that would create an object: the host's `mayCreate`, the ancestor-creation
+  // guard, then the owner quota. A hidden object goes through here as a free path does, so both make the same reads.
+  // `own` repeats the frame's checks on its state as it then is and gives this path's growth; `then` runs in the same
+  // turn as the last decision, so no other call changes the frame in between.
   const heldCreate = <T>(
     at: string,
     own: () => Growth,
-    then: (refused: "ancestor-claim" | readonly Dim[] | undefined) => T,
+    then: (refused: "forbidden" | "ancestor-claim" | readonly Dim[] | undefined) => T,
   ): MaybePromise<T> =>
     after(foreignCheck(ctx, p, `/${at}`), (c): MaybePromise<T> => {
       if (c === "lost") throw down();
+      if (c === "refused") return then("forbidden");
       if (c === "claimed") return then("ancestor-claim");
       const over = (u?: Usage) => {
         stop();
@@ -433,21 +434,21 @@ export function objectImport(
 
   // What the same call answers at a path holding no object (core non-reader): the answer a caller who may neither read
   // nor write must get, so it reveals nothing. Computed from the call's arguments, the frame's buffer and the
-  // guard and quota reads a free path makes, in the free path's order. "anon" is the anonymous principal's catchable
-  // forbidden, which asFree tells apart from a property acl's.
+  // guard and quota reads a free path makes, in the free path's order. "catchable" is a forbidden that does not end the
+  // frame: the anonymous principal's and the host's `mayCreate`. A property acl's forbidden ends it.
   const freePathCode = (
     at: string,
     add: ReadonlyMap<string, Held>,
     { big, cas, remove, hold, anon }: Opts,
     aclRefuses: boolean,
-  ): MaybePromise<Code | "anon" | readonly Dim[]> => {
+  ): MaybePromise<Code | "catchable" | readonly Dim[]> => {
     // A removal carries no value and a free path holds nothing to remove.
     if (remove) return "not-found";
     // The property's write acl with the caller as owner, as at a free path (ADR 0018 section 7 step 9).
     if (aclRefuses) return "forbidden";
     if (cas && cas.expected !== undefined) return "precondition-failed";
     if (big) return "object-too-large";
-    if (anon && hold) return "anon";
+    if (anon && hold) return "catchable";
     // This path's growth, after the size cap and, for a held write, the frame's budgets.
     const own = (): Growth => {
       const all = !cas ? [...bufOf(at), ...add] : [...add];
@@ -464,12 +465,17 @@ export function objectImport(
     };
     const self = own();
     // A held write meets the guard and the quota as a held create at a free path does.
-    if (hold) return heldCreate(at, own, (refused) => refused ?? "not-found");
+    if (hold) {
+      return heldCreate(at, own, (refused) =>
+        refused === "forbidden" ? "catchable" : (refused ?? "not-found"),
+      );
+    }
     // A direct create at a free path runs the guard, then the anonymous refusal, then the quota: so does this.
     return after(foreignCheck(ctx, p, `/${at}`), (c) => {
       if (c === "lost") throw down();
+      if (c === "refused") return "catchable";
       if (c === "claimed") return "ancestor-claim";
-      if (anon) return "anon";
+      if (anon) return "catchable";
       return after(objectsOver(ctx, p.sub, [self]), (dims) => {
         if (dims === FAIL) throw down();
         return dims.length > 0 ? dims : "not-found";
@@ -523,7 +529,7 @@ export function objectImport(
       const asFree = (): MaybePromise<never> =>
         after(freePathCode(at, add, o, aclRefuses(p.sub)), (c): never => {
           if (typeof c !== "string") throw refuseQuota(c);
-          if (c === "anon") throw refuse("forbidden");
+          if (c === "catchable") throw refuse("forbidden");
           throw c === "forbidden" ? end(c) : refuse(c);
         });
       // Authority comes before any read of stored state; a non-reader gets the answer a free path would give.
@@ -628,7 +634,7 @@ export function objectImport(
             return now.grown;
           };
           return heldCreate(at, own, (refused) => {
-            if (refused === "ancestor-claim") throw refuse(refused);
+            if (typeof refused === "string") throw refuse(refused);
             if (refused) throw refuseQuota(refused);
             buffered();
           });
@@ -642,6 +648,7 @@ export function objectImport(
         // A create is checked against the objects below it right before it is written (ADR 0027 section 8).
         return after(acc ? "clear" : foreignCheck(ctx, p, key), (c) => {
           if (c === "lost") throw down();
+          if (c === "refused") throw refuse("forbidden");
           if (c === "claimed") throw refuse("ancestor-claim");
           if (o.anon) throw refuse("forbidden");
           return after(objectsOver(ctx, d.owner, [grown]), (dims) => {

@@ -501,14 +501,28 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       val(v, "taskLimit") +
       " + 1) needs " +
       val(v, "needed"),
-    fix: (v) =>
-      "raise the pod's or unit's pids limit (`--pids-limit`, `TasksMax=`); failing that, lower " +
-      // The helper is the uid preset's, so maxProcesses is at its least here.
-      (Object.hasOwn(v, "helper") && yes(v, "helper") && Number(v.maxProcesses) <= UID_MIN_PROCESSES
-        ? ""
-        : "maxProcesses" + fit(v, "fitMaxProcesses", "at most") + " or ") +
-      "taskLimit" +
-      fit(v, "fitTaskLimit", "at most"),
+    fix: (v) => {
+      // The figure goes into commands, so it comes from two whole numbers or is left out.
+      const [held, needed] = [scalar(v, "pidsCurrent"), scalar(v, "needed")].map((x) =>
+        /^(0|[1-9][0-9]*)$/.test(String(x)) ? Number(x) : NaN,
+      ) as [number, number];
+      const limit = held + needed;
+      return (
+        "raise that cgroup's pids limit " +
+        (Number.isSafeInteger(limit)
+          ? `to at least ${limit} (\`--pids-limit=${limit}\` for a container, \`TasksMax=${limit}\` for a unit or slice, the kubelet's \`podPidsLimit\` for every pod of a node)`
+          : "(`--pids-limit` for a container, `TasksMax=` for a unit or slice, the kubelet's `podPidsLimit` for every pod of a node)") +
+        "; failing that, lower " +
+        // The helper is the uid preset's, so maxProcesses is at its least here.
+        (Object.hasOwn(v, "helper") &&
+        yes(v, "helper") &&
+        Number(v.maxProcesses) <= UID_MIN_PROCESSES
+          ? ""
+          : "maxProcesses" + fit(v, "fitMaxProcesses", "at most") + " or ") +
+        "taskLimit" +
+        fit(v, "fitTaskLimit", "at most")
+      );
+    },
     optOut: "launcher",
   },
   "cgroup-oom-group": {
@@ -589,7 +603,7 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       " and its CapAmb reads " +
       val(v, "capAmb"),
     fix: () =>
-      "give the host CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP in its effective set, as the container's root, or as another user that also holds them as ambient capabilities (file capabilities on Node do not reach setpriv), or use the bubblewrap preset",
+      "give the host CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP in its effective set and, where it is not uid 0, in its ambient set: in Docker and podman run it as the container's root with `--cap-drop=ALL --cap-add=SETUID --cap-add=SETGID --cap-add=KILL --cap-add=SETPCAP`, in a systemd unit set `AmbientCapabilities=CAP_SETUID CAP_SETGID CAP_KILL CAP_SETPCAP` and `CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_KILL CAP_SETPCAP` (file capabilities on Node do not reach setpriv); or use the bubblewrap preset",
     optOut: "launcher",
   },
   "setpriv-absent": {
@@ -599,7 +613,7 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       " is " +
       val(v, "found"),
     fix: () =>
-      "install util-linux's setpriv so that /usr/bin/setpriv or /bin/setpriv exists (on Alpine, `apk add setpriv`), or use the bubblewrap preset",
+      "install util-linux's setpriv so that /usr/bin/setpriv or /bin/setpriv exists (on Alpine, `apk add setpriv`; on Debian and Ubuntu it is in the package `util-linux`), or use the bubblewrap preset",
     optOut: "launcher",
   },
   "setpriv-writable": {
@@ -687,8 +701,18 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
         ", and the uid preset reads the status of every process of its range"
       );
     },
-    fix: () =>
-      "mount proc at /proc without the hidepid option, so that the host reads every process of the range",
+    fix: (v) => {
+      const option = String(scalar(v, "option"));
+      // The hidepid steps help only where proc is mounted there.
+      const steps =
+        option === "no /proc mount" || option.endsWith(" at /proc")
+          ? ""
+          : ": in a systemd unit remove `ProtectProc=`, on a machine take hidepid out of /etc/fstab and run `mount -o remount,hidepid=0 /proc` as root";
+      return (
+        "mount proc at /proc without the hidepid option, so that the host reads every process of the range" +
+        steps
+      );
+    },
     optOut: "launcher",
   },
   "uid-tmp-writable": {
@@ -703,7 +727,7 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       val(v, "mode") +
       ", and the check wants every directory from it up to / owned by the host's uid or root with no group or other write bit",
     fix: () =>
-      "point TMPDIR and NODE_COMPILE_CACHE at a directory that the host's uid or root owns and that neither group nor others can write, with every directory above it owned and closed the same way",
+      "start the host with TMPDIR, and NODE_COMPILE_CACHE where it is set, at a directory that the host's uid or root owns and that neither group nor others can write, with every directory above it owned and closed the same way: in Docker and podman `--tmpfs /run/restact-tmp:rw,mode=0700,size=16m -e TMPDIR=/run/restact-tmp`, in a systemd unit `RuntimeDirectory=restact-tmp`, `RuntimeDirectoryMode=0700` and `Environment=TMPDIR=%t/restact-tmp`",
     optOut: "launcher",
   },
   "launcher-absent": {

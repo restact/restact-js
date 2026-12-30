@@ -419,6 +419,11 @@ Fix: start the host under an init that reaps its children, such as tini, Docker'
 
 Opt-out: `uncontained: true` with no `launcher`.
 
+| Platform       | Step                                                                                                                                                | Measured by                |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
+| Docker, podman | `--init`. In Compose, `init: true`                                                                                                                  | `uid`. Compose: by reading |
+| Kubernetes     | tini in the image: `apt-get update && apt-get install -y tini` and `ENTRYPOINT ["/usr/bin/tini", "--"]`. On Alpine, `apk add tini` and `/sbin/tini` | by reading                 |
+
 ### path-chars
 
 Cause: The path of Node or of the package holds white space or a backslash.
@@ -431,7 +436,7 @@ Opt-out: `uncontained: true`.
 
 Cause: The cgroup's pids limit cannot hold `maxProcesses` times (`taskLimit` + 1) processes, plus the uid preset's helper.
 
-Fix: Raise the pod's or unit's pids limit (`--pids-limit`, `TasksMax=`). Failing that, lower `maxProcesses` or `taskLimit`. The message adds "(at most N fits)" where it can compute a figure. Under the uid preset with `maxProcesses` already 2, it names `taskLimit` alone.
+Fix: Raise that cgroup's pids limit (`--pids-limit` for a container, `TasksMax=` for a unit or slice, the kubelet's `podPidsLimit` for every pod of a node). The limit is that of the cgroup the Cause names, which can be a slice above the unit. The message gives the figure: at least the pids that cgroup holds plus what the pool needs. Failing that, lower `maxProcesses` or `taskLimit`. The message adds "(at most N fits)" where it can compute a figure. Under the uid preset with `maxProcesses` already 2, it names `taskLimit` alone.
 
 Opt-out: `uncontained: true` with no `launcher`.
 
@@ -479,17 +484,29 @@ Opt-out: `uncontained: true` with no `launcher`.
 
 Cause: The host does not hold one of the four capabilities where it needs it.
 
-Fix: give the host CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP in its effective set, as the container's root, or as another user that also holds them as ambient capabilities (file capabilities on Node do not reach setpriv), or use the bubblewrap preset.
+Fix: give the host CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP in its effective set and, where it is not uid 0, in its ambient set: in Docker and podman run it as the container's root with `--cap-drop=ALL --cap-add=SETUID --cap-add=SETGID --cap-add=KILL --cap-add=SETPCAP`, in a systemd unit set `AmbientCapabilities=CAP_SETUID CAP_SETGID CAP_KILL CAP_SETPCAP` and `CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_KILL CAP_SETPCAP` (file capabilities on Node do not reach setpriv); or use the bubblewrap preset.
 
 Opt-out: `uncontained: true` with no `launcher`.
+
+| Platform                   | Step                                                                                                                                                   | Measured by |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------- |
+| Docker, podman             | Run the host as the container's root with `--cap-drop=ALL` and the four `--cap-add` flags of [In a container](#in-a-container)                         | `uid`       |
+| Kubernetes                 | `securityContext: { runAsUser: 0, capabilities: { drop: [ALL], add: [SETUID, SETGID, KILL, SETPCAP] } }`                                               | by reading  |
+| systemd                    | `User=`, with `AmbientCapabilities=` and `CapabilityBoundingSet=` of the four, as in [The two ways to start the host](#the-two-ways-to-start-the-host) | by reading  |
+| Another user, on a machine | The `setpriv` command of [The two ways to start the host](#the-two-ways-to-start-the-host)                                                             | `uid`       |
 
 ### setpriv-absent
 
 Cause: `setpriv` is not at its path.
 
-Fix: install util-linux's setpriv so that /usr/bin/setpriv or /bin/setpriv exists (on Alpine, `apk add setpriv`), or use the bubblewrap preset.
+Fix: install util-linux's setpriv so that /usr/bin/setpriv or /bin/setpriv exists (on Alpine, `apk add setpriv`; on Debian and Ubuntu it is in the package `util-linux`), or use the bubblewrap preset.
 
 Opt-out: `uncontained: true` with no `launcher`.
+
+| Platform       | Step                                                          | Measured by |
+| -------------- | ------------------------------------------------------------- | ----------- |
+| Alpine         | `apk add setpriv`                                             | `uid`       |
+| Debian, Ubuntu | `apt-get update && apt-get install -y --reinstall util-linux` | by reading  |
 
 ### setpriv-writable
 
@@ -519,17 +536,33 @@ Opt-out: `uncontained: true` with no `launcher`.
 
 Cause: `/proc` is not mounted, is another file system, or hides other users' processes (`hidepid`).
 
-Fix: mount proc at /proc without the hidepid option, so that the host reads every process of the range.
+Fix: mount proc at /proc without the hidepid option, so that the host reads every process of the range: in a systemd unit remove `ProtectProc=`, on a machine take hidepid out of /etc/fstab and run `mount -o remount,hidepid=0 /proc` as root.
 
 Opt-out: `uncontained: true` with no `launcher`.
+
+Without `hidepid`, every local user can list every process and its command line.
+
+| Platform  | Step                                                                                    | Measured by |
+| --------- | --------------------------------------------------------------------------------------- | ----------- |
+| systemd   | Remove `ProtectProc=` from the unit                                                     | by reading  |
+| A machine | Take `hidepid` out of `/etc/fstab`, then run `mount -o remount,hidepid=0 /proc` as root | by reading  |
 
 ### uid-tmp-writable
 
 Cause: `os.tmpdir()` or the compile cache directory, or a directory above it, can be written by others than the host's uid and root.
 
-Fix: point TMPDIR and NODE_COMPILE_CACHE at a directory that the host's uid or root owns and that neither group nor others can write, with every directory above it owned and closed the same way.
+Fix: start the host with TMPDIR, and NODE_COMPILE_CACHE where it is set, at a directory that the host's uid or root owns and that neither group nor others can write, with every directory above it owned and closed the same way: in Docker and podman `--tmpfs /run/restact-tmp:rw,mode=0700,size=16m -e TMPDIR=/run/restact-tmp`, in a systemd unit `RuntimeDirectory=restact-tmp`, `RuntimeDirectoryMode=0700` and `Environment=TMPDIR=%t/restact-tmp`.
 
 Opt-out: `uncontained: true` with no `launcher`.
+
+Set `TMPDIR` when the host starts. A `TMPDIR` that the app sets later passes the check, and code already loaded from `/tmp` is not seen.
+
+| Platform       | Step                                                                                                                                                 | Measured by                                                |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| Docker, podman | `--tmpfs /run/restact-tmp:rw,mode=0700,size=16m -e TMPDIR=/run/restact-tmp`. For a host that is not root, add `uid=UID,gid=GID` to the mount options | `uid` for a root host. A host that is not root: by reading |
+| Kubernetes     | `RUN install -d -m 0700 /restact-tmp` and `ENV TMPDIR=/restact-tmp` in the image. An `emptyDir` is made 0777 and is refused                          | by reading                                                 |
+| systemd        | `RuntimeDirectory=restact-tmp`, `RuntimeDirectoryMode=0700` and `Environment=TMPDIR=%t/restact-tmp`                                                  | by reading                                                 |
+| A machine      | `install -d -m 0700 /run/restact-tmp` as root, with `-o UID -g GID` for a host that is not root, then `TMPDIR=/run/restact-tmp` at the start         | `uid`                                                      |
 
 ### launcher-absent
 

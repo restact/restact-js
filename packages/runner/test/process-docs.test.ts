@@ -58,7 +58,7 @@ const PHRASES: Partial<Record<RefusalCode, [object, string][]>> = {
       "for children under another uid use the uid preset",
     ],
   ],
-  "cgroup-pids": [[{}, "raise the pod's or unit's pids limit"]],
+  "cgroup-pids": [[{}, "raise that cgroup's pids limit"]],
   "cgroup-oom-group": [[{}, "singleProcessOOMKill: true"]],
   "setpriv-writable": [[{ program: "/bin/setpriv" }, "apk add setpriv"]],
   "bwrap-apparmor": [
@@ -449,4 +449,133 @@ describe("the process executor's guide", () => {
       );
     }
   });
+});
+
+// #673 PR 1. Each code's table of steps: the platform rows, the job that measured each, and whether any part of the
+// row is by reading only, and what its step must say. Held here so that the page cannot move or widen a credit, or
+// loosen a step.
+type StepRow = [platform: RegExp, jobs: string[], byReading: boolean, step: (s: string) => void];
+
+const says =
+  (...phrases: string[]) =>
+  (step: string): void => {
+    for (const p of phrases) assert.ok(step.includes(p), `the step does not say ${p}: ${step}`);
+  };
+// Every mode the step sets, so that a second, looser one cannot stand beside 0700.
+const only0700 =
+  (flag: RegExp, ...phrases: string[]) =>
+  (step: string): void => {
+    says(...phrases)(step);
+    const modes = [...step.matchAll(flag)].map((m) => m[1]);
+    assert.ok(modes.length > 0, "the step sets no mode: " + step);
+    assert.deepEqual([...new Set(modes)], ["0700"], step);
+  };
+const FOUR = ["KILL", "SETGID", "SETPCAP", "SETUID"];
+// A step must not hand the container more than the four.
+const noMore = (step: string): void => {
+  assert.doesNotMatch(
+    step,
+    /--privileged|unconfined|SYS_[A-Z]+|--cap-add=(?!SETUID|SETGID|KILL|SETPCAP)/,
+    step,
+  );
+};
+const dockerCaps = (step: string): void => {
+  says("--cap-drop=ALL", "four `--cap-add`")(step);
+  noMore(step);
+};
+const kubernetesCaps = (step: string): void => {
+  says("runAsUser: 0")(step);
+  const lists = (key: string) =>
+    [...step.matchAll(new RegExp(key + ": \\[([^\\]]*)\\]", "g"))].map((m) =>
+      (m[1] as string).split(",").map((c) => c.trim()),
+    );
+  assert.deepEqual(lists("drop"), [["ALL"]], step);
+  assert.deepEqual(
+    lists("add").map((l) => l.sort()),
+    [FOUR],
+    step,
+  );
+  noMore(step);
+};
+const systemdCaps = (step: string): void => {
+  says("AmbientCapabilities=", "CapabilityBoundingSet=", "of the four")(step);
+  noMore(step);
+};
+const STEPS: Partial<Record<RefusalCode, StepRow[]>> = {
+  "uid-capabilities": [
+    [/Docker/, ["uid"], false, dockerCaps],
+    [/Kubernetes/, [], true, kubernetesCaps],
+    [/systemd/, [], true, systemdCaps],
+    [/another user/i, ["uid"], false, says("setpriv")],
+  ],
+  "setpriv-absent": [
+    [/Alpine/, ["uid"], false, says("apk add setpriv")],
+    [/Debian/, [], true, says("apt-get update && apt-get install -y --reinstall util-linux")],
+  ],
+  "uid-proc-hidden": [
+    [/systemd/, [], true, says("Remove `ProtectProc=`")],
+    [/a machine/i, [], true, says("hidepid=0", "/etc/fstab")],
+  ],
+  "uid-tmp-writable": [
+    [/Docker/, ["uid"], true, only0700(/\bmode=(\w+)/g, "--tmpfs", "TMPDIR=")],
+    [/Kubernetes/, [], true, only0700(/(?:-m |--mode=|chmod )(\w+)/g, "ENV TMPDIR=")],
+    [/systemd/, [], true, only0700(/Mode=(\w+)/g, "RuntimeDirectory=", "TMPDIR=")],
+    [
+      /a machine/i,
+      ["uid"],
+      false,
+      only0700(/(?:-m |--mode=|chmod )(\w+)/g, "-o UID -g GID", "TMPDIR="),
+    ],
+  ],
+  "host-pid-one": [
+    [/Docker/, ["uid"], true, says("--init")],
+    [/Kubernetes/, [], true, says("apt-get update && apt-get install -y tini")],
+  ],
+};
+
+describe("673.D01 each step in a platform table is marked with a job or by reading", () => {
+  for (const [code, expected] of Object.entries(STEPS) as [RefusalCode, StepRow[]][]) {
+    test(code, () => {
+      const rows = entry(section("Refusals"), code)
+        .filter((l) => l.startsWith("|"))
+        .map((l) =>
+          l
+            .split("|")
+            .slice(1, -1)
+            .map((c) => c.trim()),
+        );
+      assert.ok(rows.length > 0, code + " has no platform table");
+      assert.deepEqual(rows[0], ["Platform", "Step", "Measured by"]);
+      const body = rows.slice(2);
+      assert.equal(body.length, expected.length, "a platform row is missing or was added");
+
+      const ci = readFileSync(new URL(".github/workflows/ci.yml", repo), "utf8");
+      const jobs = [...ci.slice(ci.indexOf("\njobs:\n")).matchAll(/^ {2}([\w-]+):$/gm)].map(
+        (m) => m[1],
+      );
+      assert.ok(jobs.includes("uid"), "the job list of ci.yml was not read");
+
+      for (const [platform, want, byReading, check] of expected) {
+        const found = body.filter((r) => platform.test(r[0] ?? ""));
+        assert.equal(found.length, 1, "one row for " + String(platform));
+        const [, step = "", mark = ""] = found[0] as string[];
+        check(step);
+        const named = [...mark.matchAll(/`([^`]+)`/g)].map((m) => m[1] as string);
+        for (const name of named) assert.ok(jobs.includes(name), "no job " + name);
+        assert.deepEqual(named, want, String(platform));
+        if (byReading) assert.match(mark, /by reading/i, String(platform));
+      }
+      // The reader of this table mounts /proc anew, so the page says what that opens.
+      if (code === "uid-proc-hidden") {
+        assert.ok(
+          entry(section("Refusals"), code)
+            .join(" ")
+            .includes(
+              "Without `hidepid`, every local user can list every process and its command line.",
+            ),
+          "the entry does not say what a mount without hidepid shows",
+        );
+      }
+    });
+  }
 });

@@ -736,13 +736,14 @@ For ADR 0024 slice 9 ([#247](https://github.com/restact/restact-js/issues/247),
 [Nathan approved](https://github.com/restact/restact-js/issues/247#issuecomment-8165599146) the line and the limit on
 2026-12-28.
 
-- The `conformance` job runs the three passes a fourth time, with `main.ts --driver process`: `createProcessPool({ size:
+- The `conformance` job runs the three passes again, with `main.ts --driver process`: `createProcessPool({ size:
   8 })` under bubblewrap, the image's own, on `ubuntu-26.04`. The leg fails with exit 2 unless `containment` is
   `bubblewrap` with reach `test`. The step has 20 minutes and the job's limit is 60, up from 30.
 - `sameCells` compares every pass, on both drivers, with its pinned table by id, so a PASS and a SKIP that change places
   fail the run.
 - `sameDiscovery` requires the contained server's `service.features` and each verb's `interfaces` to equal those of a
   server on the thread pool, before and after the deploys. It does not compare the whole documents.
+- The leg times one start before it deploys the chain and `conf:fan`. The first call is not timed, the second is.
 - The chain of depth 8 and `conf:fan` are deployed with a `wall_ms` of 2,000 plus one measured start for each of their 9
   and 18 starts, at most 30,000.
 - The harness's `startServer` takes the runner to test as `makeRunner`.

@@ -413,8 +413,9 @@ Each takes effect with the slice named, the one that makes it true.
   2026-12-04, Residual risk).
 
 Amended 2026-12-30 (slice 9, [#247](https://github.com/restact/restact-js/issues/247)), the list above: each record has
-its own dated text for the export, or had it already. 0009, 0019 and 0042 had it. 0003, 0004, 0005, 0007, 0008, 0010,
-0011, 0013, 0014, 0015, 0018 and 0020 are amended on this date. Slice 12's parts of the list are not covered here.
+its own dated text for the export, or had it already. 0009, 0019 and 0036 had it already, as had 0042, which the list
+does not name. 0003, 0004, 0005, 0007, 0008, 0010, 0011, 0013, 0014, 0015, 0018 and 0020 are amended on this date. Slice
+12's parts of the list are not covered here.
 
 ## Amendment, 2026-11-29
 
@@ -1189,6 +1190,8 @@ slice 9 built.
 
 - "Nothing ran" and "may have written" over HTTP and `/mcp`, through Hono and Express, with real children and a canned
   containment proof (9d.01 to 9d.03).
+- On a contained pool too: eight calls of one tenant do not make a second tenant wait behind them, and `close()` answers
+  a running and a queued call and leaves no child (9d.L03, 9d.L07).
 - On a contained pool with the real proof: a second tenant is served during one tenant's loop, during the filling of its
   heap and after its component's growth, and during a compile of nearly 2 MiB (9d.L02, L05, L06). The growth itself has
   no overlapping call. A tree of depth 8 returns at the default `size` (9d.L04).
@@ -1534,8 +1537,8 @@ Proposed in this record and not ruled.
 Amended 2026-12-30:
 [Nathan's ruling of 2026-12-28](https://github.com/restact/restact-js/issues/247#issuecomment-8165543066) on the names
 of the `./process` entry ([ADR 0024](0024-process-executor.md), Proposals) settles these rows of the table, or the part
-named, for that entry: `onEvent` and `untrustedHead`; `correlationId`; `maxQueuedBytes` and its default;
-`contractChecks` and `runContract`; the eight event kinds; `executors`; `maxRunningPerKey` and its default;
+named, for that entry: `uncontained`; `onEvent` and `untrustedHead`; `correlationId`; `maxQueuedBytes` and its
+default; `contractChecks` and `runContract`; the eight event kinds; `executors`; `maxRunningPerKey` and its default;
 `compose-stalled`; `end-rerun`, `helper-died`, `helper-restarted`, `reach-failed`, `ExecutorEvent.pid` and
 `host-setting`. Classification words, `every-slot-waiting` among them, may change in any release. The other rows stay as
 they are.

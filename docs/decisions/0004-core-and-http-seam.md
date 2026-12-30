@@ -280,6 +280,6 @@ A relative `Location` of an HTTP verb is a URI reference the core writes: it is 
 
 ## Amendment, 2026-12-30: the process pool
 
-For ADR 0024 slice 9 ([#247](https://github.com/restact/restact-js/issues/247)). In the package table, the pool of
-`@restact/runner` runs on Node only, on Deno and Bun too since ADR 0023 section 7, and the package also exports the
-process pool at `./process`, for Node on Linux ([ADR 0024](0024-process-executor.md), "As built, slice 9").
+For ADR 0024 slice 9 ([#247](https://github.com/restact/restact-js/issues/247)). The package table has the pool on Node
+only. It also runs on Deno and Bun (ADR 0023 section 7), and the package exports the process pool at `./process`, for
+Node on Linux ([ADR 0024](0024-process-executor.md), "As built, slice 9").

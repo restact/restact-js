@@ -63,6 +63,9 @@ amendment says whether it is Nathan's ruling or this record's design.
 Amended 2026-12-29 (issue [#790](https://github.com/restact/restact-js/issues/790), ruled by Nathan): the base of the wasm
 clamp is 768 MiB (section 5 and the Evidence).
 
+Amended 2026-12-30 for slice 9, issue [#247](https://github.com/restact/restact-js/issues/247): what was built (Slices),
+the tenant ruling there, two notes in section 2, the Consequences and the Proposals.
+
 ## Context
 
 Ruled (ruling B, Nathan, 2026-11-24): an in-repo child process with memory and time limits, an empty environment, a
@@ -152,6 +155,9 @@ it imports, refusing with the `integrity` start error before its hello when the 
 
 As built (2026-12-30): the code of this refusal is `reach-dev-null-write` (`src/process/refusals.ts`, and the guide's
 heading). Where this record says `dev-null-write`, it is that code.
+
+As built (2026-12-30): the pool is exported now, and the limit shell's contract number stays 1 because the host passes
+the shell its own copy of the text.
 
 A child holds any host descriptor that is not close-on-exec, inside bubblewrap too (measured). The limit shell lists
 those above 2, leaving out the close-on-exec ones, its own among them, and the child closes them before it reads its
@@ -1310,7 +1316,7 @@ their planned 224.0 MiB from a start of 632.6 to 633.9 MiB.
 
 The pool is exported from `@restact/runner/process`. The plan is
 [slice 9's](../superpowers/plans/2026-12-27-247-slice-9-export.md)
-([#981](https://github.com/restact/restact-js/pull/981)). Merged on 2026-12-30 unless said:
+([#981](https://github.com/restact/restact-js/pull/981)). Tasks 0 to 7 merged on 2026-12-30 unless said:
 
 | Task | What                                                                 | Pull request                                             |
 | ---- | -------------------------------------------------------------------- | -------------------------------------------------------- |
@@ -1323,7 +1329,7 @@ The pool is exported from `@restact/runner/process`. The plan is
 | 5    | over HTTP through Hono and Express, with a second tenant             | [#1033](https://github.com/restact/restact-js/pull/1033) |
 | 6    | the conformance leg                                                  | [#1030](https://github.com/restact/restact-js/pull/1030) |
 | 7    | the example `examples/process-pool-node`, installed from the tarball | [#1031](https://github.com/restact/restact-js/pull/1031) |
-| 8    | the READMEs, the guide and the CHANGELOG (open on 2026-12-30)        | [#1036](https://github.com/restact/restact-js/pull/1036) |
+| 8    | the READMEs, the guide and the CHANGELOG                             | [#1036](https://github.com/restact/restact-js/pull/1036) |
 
 Beside them, [#1025](https://github.com/restact/restact-js/pull/1025) raised the clamp's base to 768 MiB (section 5) and
 [#1026](https://github.com/restact/restact-js/pull/1026) recorded the known limit on Node 24 (section 5). Section 3 has
@@ -1356,14 +1362,18 @@ Where the build differs from the plan:
 - Task 6: `conf:fan` has a wall of its own, 2,000 ms plus 18 measured starts and at most 30,000, which the review asked
   for. The first timing call is not timed, discovery is compared before the deploys too, and the chain and the fan are
   deployed last.
-- Task 8: in [#1036](https://github.com/restact/restact-js/pull/1036), test 8.D04 ties each system named as tested to
-  the `runs-on` of the job that tests it.
+- Task 8: in [#1036](https://github.com/restact/restact-js/pull/1036), test 8.D04 ties the Ubuntu version in each
+  CI-tested row of "Choose by host" to that job's `runs-on`.
 
 Slices item 9 asks for a leg at default options, and also for `size` 8 or more or a deadline sized from a measured
 start. The leg takes `size` 8 and passes no other option. 9d.L04 measures the default `size` (Consequences).
 
-Not built: the executor server's entry, `./process/server`, makes the package check of `./process` and not its runtime
-check, which the plan expected ADR 0042's X7 to call.
+Not built: a runtime check in `./process/server`. That entry makes the package check of `./process` and does not refuse
+Bun and Deno by name (https://github.com/restact/restact-js/issues/1029).
+
+[Nathan ruled on 2026-12-30](https://github.com/restact/restact-js/issues/249#issuecomment-8208030570) that the
+documentation says now that the process pool is for tenants who do not trust each other. The page that collects the
+evidence stays open in https://github.com/restact/restact-js/issues/249.
 
 ## Test matrix
 
@@ -1457,7 +1467,8 @@ the four capabilities. The refusal in default Docker, Ubuntu 22.04, Debian 11, R
 Amended 2026-12-30 (slice 9):
 
 - The 2 s wall is `DEFAULT_WALL_MS` in `packages/core/src/invoke.ts`, not line 66 of that file.
-- The tables the pool was measured again for are under Evidence, "The clamp's base and the pool (2026-12-29)".
+- The pool was measured again on 2026-12-29 (Evidence, "The clamp's base and the pool (2026-12-29)"): the wait for the
+  spares fell from 1054.03 to 199.8 ms at p50. The tree that finds two spares, unmeasured above, is the next bullet.
 - A tree of depth 8 over HTTP at the default `size` of 2 returned inside the 2 s wall on hosted machines, runs
   [52655987311](https://github.com/restact/restact-js/actions/runs/52655987311) and
   [52661452403](https://github.com/restact/restact-js/actions/runs/52661452403): 1,377 to 1,867 ms on Node 22.23.4 and

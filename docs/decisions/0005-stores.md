@@ -277,7 +277,8 @@ What runs where:
 
 Amended 2026-12-30 (slice 9, [#247](https://github.com/restact/restact-js/issues/247)): the process pool,
 `@restact/runner/process` on Node on Linux, runs as the first row does, with a child process where that row has a
-worker: `asyncImports` is `true`, so any store serves verb-side reads.
+worker: `asyncImports` is `true`, so any store serves verb-side reads. It composes, so composition is advertised on it
+too ([ADR 0010](0010-composition.md)).
 
 Composition is advertised only on the Node pool for now (ADR 0007: the in-process driver cannot end a running invocation
 at the tree deadline). Once it can, it is advertised in process only when the VerbStore and the ObjectStore are both

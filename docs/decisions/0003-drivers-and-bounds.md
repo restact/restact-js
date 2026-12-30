@@ -541,12 +541,12 @@ as every `invokeSync` does, answers `unavailable` and no verb code runs.
 
 ## Amendment, 2026-12-30: the process pool
 
-For ADR 0024 slice 9 ([#247](https://github.com/restact/restact-js/issues/247)), as ADR 0023's Amendments list has it.
-The text above is kept as decided.
+For ADR 0024 slice 9 ([#247](https://github.com/restact/restact-js/issues/247)). The text above is kept as decided.
 
 - Drivers: a third driver on Node on Linux, the process pool, `createProcessPool` from `@restact/runner/process`. It
   runs each job in a child process of its own, ends the child at the deadline and bounds its memory ([ADR
-  0024](0024-process-executor.md)). It is the one for verbs of tenants who do not trust each other.
+  0024](0024-process-executor.md)). It is the one for verbs of tenants who do not trust each other (the ruling is
+  in ADR 0024, "As built, slice 9").
 - Composition and deadlines, failure and shutdown: it shares the pool's scheduler, so the queue, the failed-start
   backoff and `close()` are the pool's, with `maxProcesses` where the pool has `maxWorkers`. ADR 0024 sections 8 and 9
   have its own end and loss rules.

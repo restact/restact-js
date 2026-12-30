@@ -25,6 +25,7 @@ import { findChild } from "../src/process/proof.ts";
 import { judgeUidHost, SETPRIV, slotArgv } from "../src/process/uid.ts";
 import { type Live, loadSpawn, type scan } from "./process-bwrap-helpers.ts";
 import { CANARY_DATA } from "./process-canary-limit.ts";
+import { readLeftover, waitGone } from "./process-leaving.ts";
 import { hostFacts, LINUX, show, sleep } from "./process-proof-helpers.ts";
 
 export const loadUid = () => import("../src/node/process/uid.ts");
@@ -128,6 +129,21 @@ export async function until<T>(f: () => T | undefined, ms: number, what: string)
 
 export const noneOf = (base: number, count: number) => (): true | undefined =>
   holdersOfRange(base, count).length === 0 ? true : undefined;
+
+// The end of a test over the range and its spare, by the rule of process-leaving.ts. ok is false on a failed test, so a
+// leftover is only logged and does not hide the failure.
+export async function endOfRange(base: number, ok: boolean): Promise<void> {
+  const left = await waitGone(() =>
+    holdersOfRange(base, SLOTS + 1).flatMap((h) => {
+      const l = readLeftover(h.pid);
+      if (l === undefined) return [];
+      // An entry the scan could not read stays one, so it is never excused.
+      return [h.ids[0] === -1 ? { ...l, state: h.state } : l];
+    }),
+  );
+  if (ok) assert.deepEqual(left, [], "processes of the range outlived the end");
+  else if (left.length > 0) console.error("left in the range after the end:", left);
+}
 
 // ---- slot shells ----
 
@@ -340,10 +356,7 @@ export async function inRange(body: (c: Ctx) => Promise<void>): Promise<void> {
     }
     for (const c of live) c.spawned.killGroup();
     for (const c of raws) if (c.exitCode === null && c.signalCode === null) killGroup(c.pid);
-    await until(noneOf(base, SLOTS + 1), 1_000, "the range to clear").catch(() => undefined);
-    const left = holdersOfRange(base, SLOTS + 1);
-    if (ok) assert.deepEqual(left, [], "processes of the range outlived the end by more than 1 s");
-    else if (left.length > 0) console.error("left in the range after the end:", left);
+    await endOfRange(base, ok);
   }
 }
 

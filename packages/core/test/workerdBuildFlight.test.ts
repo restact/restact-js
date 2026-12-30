@@ -1,8 +1,9 @@
 // A cold build shared by two requests on the Dynamic Workers front (#707): the build runs under the driver's own limit, so
 // it can settle after the request that started it has ended. The other request still gets its outcome, a later one is
 // served, and the artifact is stored. Live: the core on createWorkerdDriver, with the executor and its compile child in a
-// second service of one local workerd. The executor holds each compile until the test lets it go. Safety: the verb is a
-// finite component, and workerd is stopped by withWorkerd, after 90 s at the latest.
+// second service of one local workerd. The executor holds each compile until the test lets it go. In the last round the
+// artifact store never answers: the hold ends 30 s after the compile started, and a later request builds again.
+// Safety: the verb is a finite component, and workerd is stopped by withWorkerd, after 90 s at the latest.
 import assert from "node:assert/strict";
 import {
   mkdtempSync,
@@ -21,6 +22,7 @@ import { withWorkerd } from "../../runner/test/smoke/workerd-serve.ts";
 
 const packages = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const REQUEST_MS = 6_000;
+const HOLD_MS = 30_000; // the core's limit, from the start of the compile
 
 const FRONT = `
 import { RpcTarget, waitUntil } from "cloudflare:workers";
@@ -29,12 +31,19 @@ import { createWorkerdDriver } from "./runner/src/workerd/index.ts";
 
 let core;
 let miss = false;
+let hang = false;
 let stored = 0;
+let released = 0;
+// Counts each promise the driver hands over when it settles; the one it tries at construction counts too.
+const hold = (p) => {
+  p.then(() => { released++; });
+  waitUntil(p);
+};
 const make = (env) => {
   const m = memoryStore();
   return createCore({
     basePath: "",
-    runner: createWorkerdDriver({ executor: env.EXEC, RpcTarget, waitUntil, uncontained: true, budget: false }),
+    runner: createWorkerdDriver({ executor: env.EXEC, RpcTarget, waitUntil: hold, uncontained: true, budget: false }),
     trustedVerbs: true,
     objects: m.objects,
     verbs: m.verbs,
@@ -42,7 +51,7 @@ const make = (env) => {
       get: async (key, opts) => (miss ? undefined : m.artifacts.get(key, opts)),
       // Real I/O first, as a store over the network does: a write in memory alone could land before the request ends.
       put: async (key, bytes, opts) => {
-        await (await env.EXEC_TEST.fetch("http://executor/__test/hold")).arrayBuffer();
+        await (await env.EXEC_TEST.fetch(hang ? "http://executor/__test/never" : "http://executor/__test/hold")).arrayBuffer();
         await m.artifacts.put(key, bytes, opts);
         stored++;
       },
@@ -66,7 +75,11 @@ export default {
       miss = url.searchParams.get("on") === "1";
       return new Response(null, { status: 204 });
     }
-    if (url.pathname === "/__test/stored") return Response.json({ stored });
+    if (url.pathname === "/__test/hang") {
+      hang = url.searchParams.get("on") === "1";
+      return new Response(null, { status: 204 });
+    }
+    if (url.pathname === "/__test/stored") return Response.json({ stored, released });
     if (url.pathname.startsWith("/__test/")) return env.EXEC_TEST.fetch(req);
     core ??= make(env);
     return core.fetch(req, {}, null);
@@ -105,8 +118,10 @@ export class Executor extends defineExecutor({ DurableObject, RpcTarget, bundles
   async admit(a) { return holding(await super.admit(a)); }
 }
 export default {
-  fetch(req) {
+  async fetch(req) {
     const url = new URL(req.url);
+    // Timers keep it pending: workerd ends a request that waits for nothing.
+    while (url.pathname === "/__test/never") await new Promise((resolve) => setTimeout(resolve, 500));
     const on = url.searchParams.get("on");
     if (on !== null) held = on === "1";
     return Response.json({ compiles });
@@ -145,6 +160,7 @@ test("a waiter on a shared cold build gets its outcome after the leader's reques
     later: Answer;
     compiles: number;
     stored: number;
+    rebuilt?: Answer & { compiles: number; stored: number; released: [number, number] };
   };
   const seen: Record<string, Round> = {};
   const code = await withWorkerd(
@@ -161,12 +177,15 @@ test("a waiter on a shared cold build gets its outcome after the leader's reques
       };
       const compiles = async (hold = "") =>
         (JSON.parse((await send(`/__test/hold${hold}`)).body) as { compiles: number }).compiles;
-      const stored = async () =>
-        (JSON.parse((await send("/__test/stored")).body) as { stored: number }).stored;
+      const counts = async () =>
+        JSON.parse((await send("/__test/stored")).body) as { stored: number; released: number };
+      const stored = async () => (await counts()).stored;
       await send("/__test/miss?on=1"); // every call compiles unless it joins a build
-      for (const leaderIs of ["waiting", "out of time"]) {
+      for (const leaderIs of ["waiting", "out of time", "out of time, store stuck"]) {
+        const stuck = leaderIs.endsWith("stuck");
+        if (stuck) await send("/__test/hang?on=1");
         // A component of its own for each round, so no round can join another's build.
-        const verb = leaderIs.replaceAll(" ", "");
+        const verb = leaderIs.replaceAll(/\W/g, "");
         const mark = new TextEncoder().encode(verb);
         const deployed = await send(
           `/act/modules?verb=alice%3A${verb}&kind=action&produces=text%2Fplain`,
@@ -174,16 +193,17 @@ test("a waiter on a shared cold build gets its outcome after the leader's reques
           "application/wasm",
         );
         assert.equal(deployed.status, 201, deployed.body);
-        const [compiled, puts] = [await compiles("?on=1"), await stored()];
+        const compiled = await compiles("?on=1");
+        const { stored: puts, released: releases } = await counts();
         const from = performance.now();
         const leader = send(`/act/alice:${verb}`, "\0one");
         while ((await compiles()) === compiled) {
           assert.ok(performance.now() - from < 3_000, "the leader's compile did not start");
           await sleep(20);
         }
+        const compiling = performance.now();
         // Late enough that the second request outlives the first by most of its own time.
-        if (leaderIs === "out of time")
-          await sleep(REQUEST_MS - 1_500 - (performance.now() - from));
+        if (leaderIs !== "waiting") await sleep(REQUEST_MS - 1_500 - (performance.now() - from));
         const waiter = send(`/act/alice:${verb}`, "\0two");
         await sleep(300); // the waiter joins
         if (leaderIs !== "waiting") await leader;
@@ -195,6 +215,18 @@ test("a waiter on a shared cold build gets its outcome after the leader's reques
         const wrote = (await stored()) - puts;
         const later = await send(`/act/alice:${verb}`, "\0three");
         seen[leaderIs] = { led, waited, later, compiles: built, stored: wrote };
+        if (!stuck) continue;
+        const early = (await counts()).released;
+        await send("/__test/hang?on=0");
+        await sleep(HOLD_MS + 1_000 - (performance.now() - compiling));
+        const late = (await counts()).released;
+        const again = await send(`/act/alice:${verb}`, "\0four");
+        seen[leaderIs].rebuilt = {
+          ...again,
+          compiles: (await compiles()) - compiled,
+          stored: (await stored()) - puts,
+          released: [early - releases, late - releases],
+        };
       }
       return true;
     },
@@ -222,6 +254,11 @@ test("a waiter on a shared cold build gets its outcome after the leader's reques
     assert.deepEqual([s.waited.status, s.waited.body], [200, "two"], say);
     assert.deepEqual([s.later.status, s.later.body], [200, "three"], `a later request, ${say}`);
     assert.equal(s.compiles, 1, `one compile for both requests, ${say}`);
-    assert.equal(s.stored, 1, `the artifact is stored, ${say}`);
+    assert.equal(s.stored, s.rebuilt ? 0 : 1, `the artifact is stored, ${say}`);
   }
+  const stuck = seen["out of time, store stuck"];
+  assert.equal(stuck?.led.status, 504);
+  const { status, body, compiles, stored, released } = stuck?.rebuilt ?? {};
+  assert.deepEqual(released, [0, 1], "held past the leader's end, and let go after 30 s");
+  assert.deepEqual([status, body, compiles, stored], [200, "four", 2, 1], "built and stored again");
 });

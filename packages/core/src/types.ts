@@ -399,12 +399,11 @@ export type WasmOutcome<T> = { ok: true; value: T } | { ok: false; error: Driver
 // The wasm verb driver the core deploys through (ADR 0015); the package runner satisfies it structurally, so the
 // core takes no runtime dependency on it.
 export type WasmVerbDriver = {
+  /** Keep a shared compile and its writes alive across the leader's response, for at most 30 s. */
+  hold?(build: Promise<unknown>): void;
   readonly pin: string;
   readonly maxComponentBytes: number;
   readonly maxMemoryBytes: number;
-  // For a platform that drops an ended request's work (workerd): keeps the current request alive until the promise
-  // settles. The core calls it once for each shared build, with the build and the writes that store it.
-  hold?(build: Promise<unknown>): void;
   compile(
     component: Uint8Array,
     opts: {
@@ -524,8 +523,36 @@ export interface SecretsBackend {
   // Idempotent: an absent ref counts as deleted.
   delete(ref: SecretRef, opts?: { signal?: AbortSignal }): Promise<void>;
 }
-// Mounts are route patterns without a leading slash, in the object grammar: concrete segments and `{id}`.
-export type SecretsOptions = { mounts: readonly string[]; backend: SecretsBackend };
+// What a secret is wanted for. For a webhook: the verb's route, as discovery writes it, and the verb's owner. A later
+// version can add a kind, so a resolver refuses one it does not know.
+export type SecretUse = {
+  readonly kind: "webhook";
+  readonly route: string;
+  readonly owner: string;
+};
+// One question to the host's resolver. `name` is as the deployer wrote it, less one leading slash. At a deploy the
+// principal is the deployer; at a delivery it is the verb's owner with the subject alone.
+export type SecretLookup = {
+  readonly name: string;
+  readonly principal: Principal;
+  readonly use: SecretUse;
+};
+// "denied" also covers a secret that does not exist, and a host that does not say which reason applied. A value the
+// host cannot fetch is a throw.
+export type SecretAnswer =
+  | { readonly value: string; readonly refuse?: undefined }
+  | { readonly refuse: "denied" | "not-bound"; readonly value?: undefined };
+// ADR 0030, amendment of 2026-12-27: the host's own lookup. It decides both who may use a secret and what for, and is
+// asked at every deploy and every delivery. What it throws is dropped unread.
+export type SecretResolver = (
+  lookup: SecretLookup,
+  opts: { signal: AbortSignal },
+) => MaybePromise<SecretAnswer>;
+// One of two forms. With `backend` the core manages secrets at `mounts`: route patterns without a leading slash, in the
+// object grammar (concrete segments and `{id}`). With `resolve` the host does, and the core serves nothing for them.
+export type SecretsOptions =
+  | { mounts: readonly string[]; backend: SecretsBackend; resolve?: undefined }
+  | { resolve: SecretResolver; mounts?: undefined; backend?: undefined };
 
 export type CoreOptions<H = unknown> = {
   // The prefix the server is mounted at, as the core receives it: empty, or `/segment`s. Routes requests, discovery and /mcp.
@@ -617,7 +644,8 @@ export type CoreOptions<H = unknown> = {
   // ADR 0027 section 2: who may define or replace a verb at root scope under authentication. It receives a copy of the
   // principal with its subject alone, and only `true` counts. Absent: nobody may.
   operator?: (principal: Principal) => boolean;
-  // ADR 0030: absent, `secrets-management` is neither advertised nor served and `value` is ordinary data.
+  // ADR 0030: with `backend`, `secrets-management` is advertised and served. With `resolve`, or absent, it is not, and
+  // `value` is ordinary data.
   secrets?: SecretsOptions;
   // ADR 0033: a soft cap on what one owner holds, the owner being the one recorded when the object or verb was
   // created. Each member is a whole number from 0 (a cap of zero); an absent member is no cap. A write that would

@@ -236,8 +236,9 @@ export function build(
   try {
     if (fieldSize(U32, id) === undefined) return { ok: false, why: "type" };
     let total = HEADER_BYTES;
+    const count = l.maxItems === undefined ? undefined : { items: 0, max: l.maxItems };
     for (const [t, v] of parts) {
-      const n = fieldSize(t, v);
+      const n = fieldSize(t, v, count);
       if (n === undefined) return { ok: false, why: "type" };
       total += n;
     }
@@ -250,11 +251,11 @@ export function build(
     for (const [t, v] of parts) writeField(w, t, v);
     // A value that changed between sizing and writing (a getter) must not ship a frame of another length.
     if (w.pos !== total) return { ok: false, why: "type" };
-    // Counted from what was written, not from what was sized. Only for a caller whose reader has the limit.
+    // Counted again from what was written: a getter may answer more items than were sized.
     if (l.maxItems !== undefined && w.items > l.maxItems) return { ok: false, why: "over-cap" };
     return { ok: true, bytes: w.bytes };
-  } catch {
-    return { ok: false, why: "type" };
+  } catch (e) {
+    return { ok: false, why: e instanceof WireFault && e.why === "over-cap" ? "over-cap" : "type" };
   }
 }
 

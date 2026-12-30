@@ -1,8 +1,10 @@
-// The operator's guide against the texts and jobs it repeats (ADR 0024 slice 8, task 7). Pure: it needs no build.
+// The operator's guides against the texts and jobs they repeat (ADR 0024 slice 8, task 7; ADR 0042 X7, whose rows are in
+// external-guide-checks.ts). Pure: it needs no build. lint runs this file on a docs-only change.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import { runInNewContext } from "node:vm";
+import "./external-guide-checks.ts";
 import {
   REFUSAL_CODES,
   type Refusal,

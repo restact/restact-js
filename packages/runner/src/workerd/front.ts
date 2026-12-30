@@ -84,8 +84,8 @@ export type WorkerdDriverOptions = {
   executor: ExecutorNamespace;
   /** The RpcTarget base class from cloudflare:workers; the bridge is a private subclass. */
   RpcTarget: new () => object;
-  /** waitUntil from cloudflare:workers. It holds a build that several requests share, with the writes that store it, so
-   * the end of the request that started it does not lose the outcome for the others. No other call is held. */
+  /** waitUntil from cloudflare:workers. It holds a build that several requests share, with the writes that store it, for
+   * at most 30 s, so the end of the request that started it does not lose the outcome for the others. Nothing else is held. */
   waitUntil: (promise: Promise<unknown>) => void;
   /** Hosted Cloudflare: the platform keeps an escape off the machine and callers' isolates apart. */
   externallyContained?: boolean;
@@ -427,6 +427,14 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
 
   // Once per isolate. preempts needs a containment statement (checked above) and a frozen clock (ADR 0026 section 11).
   const frozen = clockFrozen();
+  // An unbound ctx.waitUntil is a function but throws when called. After the clock probe, which refuses module scope.
+  try {
+    waitUntil(Promise.resolve());
+  } catch {
+    throw new TypeError(
+      "createWorkerdDriver: waitUntil threw. Pass the waitUntil export from cloudflare:workers.",
+    );
+  }
   const preempts = frozen;
   const preemptsReason = frozen ? undefined : CLOCK_ADVANCED;
 

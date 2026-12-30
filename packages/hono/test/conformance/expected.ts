@@ -82,11 +82,31 @@ export const HTTPV_ONLY: string[] = [
   "OPT/JSG-HTTP-",
   "OPT/JSG-JOBS-HANDLE",
   "OPT/JSG-PLAIN-HANDLE",
-  // Checks of the Objects draft, which `--profile core` leaves out.
-  "OPT/DELETE-REFUSE-CASCADE",
-  "AUTHZ/CASCADE-REFUSE-PARITY",
+  // Checks of the Objects draft, which `--profile core` leaves out: those whose feature the core advertises.
+  // ADR 0008 names the ones left out and why.
+  "AUTHZ/ANCESTOR-CLAIM",
+  "AUTHZ/CAS-NONREADER",
+  "AUTHZ/CASCADE-",
+  "AUTHZ/FRESHKEY-OTHER-403",
+  "AUTHZ/FRESHKEY-WILDCARD-403",
+  "AUTHZ/WRITE-AUTHORITY-OWNER-403",
   "OBJ/READ-TIER-GET",
+  "OBJ/READ-TIER-IMPLIED",
+  "OPT/DATAPLANE-RESERVED-02",
+  "OPT/DELETE-REFUSE-CASCADE",
+  "OPT/OBJBIND-01",
+  "OPT/OBJBIND-CASCADE",
+  "OPT/OBJBIND-ELEVATED-DELETE",
+  "OPT/OBJBIND-GATE",
+  "OPT/OBJBIND-LEADING-WILDCARD",
+  "OPT/OBJBIND-TOKEN",
   "OPT/OBJDELETE-",
+  "OPT/OBJQUERY-COMMITTED-01",
+  "OPT/OBJQUERY-PREFIX-",
+  "OPT/OBJREMOVE-",
+  "OPT/OBJSHAPE-COMMITTED-01",
+  "OPT/OBJWRITE-RESERVED-NAME",
+  "OPT/PUTNULL-0",
 ];
 
 export const HTTPV_EXPECTED: Expected[] = [
@@ -98,16 +118,30 @@ export const HTTPV_EXPECTED: Expected[] = [
     issue: "restact/restactd#2749",
     detail: "a GET or HEAD carries no content; send the input as ?input=",
   },
+  // The same cause: the function never runs, so the check stops before its last step, a function's refused removal.
+  {
+    id: "OPT/OBJREMOVE-01",
+    outcome: "FAIL",
+    issue: "restact/restactd#2749",
+    detail: "a GET or HEAD carries no content; send the input as ?input=",
+  },
+  // The check takes 204, 400 or 422 for a PUT that replaces an object. This core answers 200 with the stored object.
+  {
+    id: "OPT/PUTNULL-05",
+    outcome: "FAIL",
+    issue: "restact/restactd#2785",
+    detail: 'must be 204, 400 or 422, got 200: {"a":1}',
+  },
 ];
 
 // PASS lines of the second pass.
-export const HTTPV_PASSES = 67;
+export const HTTPV_PASSES = 90;
 
 // SKIP lines of the second pass: OPT/HTTPV-ABSENT, which only runs against a server without `verb-http-handler`;
 // OPT/PRES-VIEW-01, which deploys `confpres:get` and so runs in the third pass; OPT/SECRETS-SEAL-REGISTRATION, which needs
-// schedules or verb subscriptions; and OBJ/READ-TIER-GET, which declares its property through a verb's `/props`, which the
-// core does not serve (restact-js#186).
-export const HTTPV_SKIPS = 4;
+// schedules or verb subscriptions; and OBJ/READ-TIER-GET and AUTHZ/ANCESTOR-CLAIM-VERB-FRAME, which declare a property
+// through a verb's `/props`, which the core does not serve (restact-js#186).
+export const HTTPV_SKIPS = 5;
 
 // The first pass's features and those `httpVerbs`, `webhooks` and the mount add: a core that loses one fails the pass and
 // does not skip.
@@ -122,7 +156,7 @@ export const HTTPV_REQUIRED_FEATURES: string[] = [
 ];
 
 // The third pass (ADR 0039): the full profile narrowed to the accessor checks, against a core with
-// `accessors: { implicitBinding: "allow" }`. The harness runs implicit binding, which accessors refuse unless allowed.
+// `accessors: { implicitBinding: "allow" }`.
 // A bump of RESTACT_CONFORMANCE_TAG re-checks the list.
 export const ACCESSOR_ONLY: string[] = [
   "OPT/ACCESSOR-",

@@ -7,6 +7,7 @@ import { IN, mk, opts, SRC, wasmCall } from "./workerd-front-helpers.ts";
 test("wasmVerbs.hold passes its promise to waitUntil", async () => {
   const held: unknown[] = [];
   const { raw } = await mk({}, { waitUntil: (p: unknown) => void held.push(p) });
+  held.length = 0; // the driver tries it once when it is built
   const build = Promise.resolve("built");
   (raw.wasmVerbs as unknown as { hold(p: Promise<unknown>): void }).hold(build);
   assert.equal(held.length, 1);
@@ -16,10 +17,22 @@ test("wasmVerbs.hold passes its promise to waitUntil", async () => {
 test("no call is held by the driver itself", async () => {
   const held: unknown[] = [];
   const { driver, fake } = await mk({}, { waitUntil: (p: unknown) => void held.push(p) });
+  held.length = 0;
   await driver.wasmVerbs.compile(new Uint8Array(8), { recompile: true });
   await driver.wasmVerbs.invoke(new Uint8Array(8), IN, wasmCall());
   await driver.invoke(SRC, IN, opts());
   await driver.validate(SRC);
   assert.ok(fake.ops("tryAdmit").length >= 4, "each call reached the namespace");
   assert.deepEqual(held, []);
+});
+
+test("a waitUntil that throws is refused when the driver is built", async () => {
+  const waitUntil = () => {
+    throw new TypeError("Illegal invocation");
+  };
+  await assert.rejects(
+    mk({}, { waitUntil }),
+    (e: unknown) =>
+      e instanceof TypeError && /waitUntil threw/.test(e.message) && !/Illegal/.test(e.message),
+  );
 });

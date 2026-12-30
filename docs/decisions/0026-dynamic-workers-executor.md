@@ -615,7 +615,7 @@ Per call:
   not match the measured end between 256 and 512 MiB.
 - A full queue is `unavailable`, "nothing ran". A kill-rate backoff is too (amendment 2026-12-13). An open budget
   breaker would be; it is not built (W7, [#317](https://github.com/restact/restact-js/issues/317)).
-- The driver never falls back to running in process, and no executor call is started or held under `waitUntil` (M5), except a shared compile, until it settles.
+- The driver never falls back to running in process, and no executor call is started or held under `waitUntil` (M5), except a shared compile, which is held with the writes that store it until they settle, and for at most 30 s from its start.
 
 Amendment, 2026-12-13 (Nathan Byrd approved the design on 2026-12-13, #317 W7c): the front uses the ledger, so the daily
 budget breaker of section 10 is built. `budget` is `{ childSecondsPerDay, namespace }` or `false`; `namespace` needs
@@ -688,7 +688,8 @@ on every cold executor, and lost.
 **Self-hosted (ruling 29).** Self-hosted `workerd` and `wrangler dev` keep no untrusted path at this record. Developers
 set `trustedVerbs: true` for their own code under `wrangler dev`, and untrusted CI needs hosted runs (W8). The path to
 design is an external executor: the self-hosted `workerd` front calls ADR 0024's process executor through a service
-binding or an HTTP seam. That is #319, a release item.
+binding or an HTTP seam. That is #319, a release item. Amended 2026-12-28 ([#319](https://github.com/restact/restact-js/issues/319), ADR 0042 X7): [ADR 0042](0042-external-executor.md) is that
+design: `createExternalDriver` from `@restact/runner/workerd/external`.
 
 ### 12. Threat model
 
@@ -977,6 +978,7 @@ guards; no `node:` imports outside `src/node/`; no new dependency. Tracked in #3
   in-process driver loads their glue, without the second copy of the core modules ([ADR 0003](0003-drivers-and-bounds.md),
   Amendment, 2026-12-24). The js and wr bundles key the shared ones by their one name, such as `gen/js_runner.core.wasm`, and
   each bundle still embeds its cores as base64 in one file.
-- Self-hosted `workerd` has no untrusted path until #319 lands.
+- Self-hosted `workerd` has no untrusted path until #319 lands. Amended 2026-12-28 ([#319](https://github.com/restact/restact-js/issues/319), ADR 0042 X7): self-hosted `workerd` runs untrusted verbs
+  through the external executor ([ADR 0042](0042-external-executor.md)), not through this driver.
 - The unit prices are list price by reading. The creation, request and idle-tail assumptions are checked by the read-back
   in Cost; the overrun CPU billing was measured on 2026-12-15 (billed, #360).

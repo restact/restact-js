@@ -299,15 +299,23 @@ const prepareContained = async (
 // Node's default for these ends the process without close(), which would leave workerd and both directories.
 const STOP_CODES = { SIGINT: 130, SIGTERM: 143 } as const;
 const CLOSE_LIMIT_MS = 20_000;
+// A supervisor can send one stop twice (GNU timeout sends SIGTERM to the child and to its group).
+const REPEAT_MS = 1_000;
 const stop = new AbortController();
 
-// Until the returned function is called, a signal ends the external pass and then the process; a second one, or a close
+// Until the returned function is called, a signal ends the external pass and then the process; a later one, or a close
 // that hangs, ends the process as it is.
 const stopOnSignal = (opening: () => Promise<ExternalServer> | undefined): (() => void) => {
   const signals = Object.keys(STOP_CODES) as (keyof typeof STOP_CODES)[];
+  let first = 0;
   const onSignal = (signal: NodeJS.Signals) => {
     const code = STOP_CODES[signal as keyof typeof STOP_CODES];
-    if (stop.signal.aborted) process.exit(code);
+    if (stop.signal.aborted) {
+      if (performance.now() - first < REPEAT_MS) return;
+      process.exit(code);
+    }
+    first = performance.now();
+    console.error(`conformance: ${signal}: ending the pass`);
     setTimeout(() => process.exit(code), CLOSE_LIMIT_MS);
     // Also kills the binary and workerd, and rejects a start that is on its way.
     stop.abort(new Error(`conformance: ${signal}: the pass is ended`));
@@ -322,7 +330,7 @@ const stopOnSignal = (opening: () => Promise<ExternalServer> | undefined): (() =
   };
   for (const s of signals) process.on(s, onSignal);
   return () => {
-    // Kept once a signal has come, so that a second one still gives its code.
+    // Kept once a signal has come, so that a later one still gives its code.
     if (stop.signal.aborted) return;
     for (const s of signals) process.off(s, onSignal);
   };

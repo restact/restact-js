@@ -18,8 +18,7 @@ export type ExternalServer = Omit<Server, "objects"> & {
   pool: { readonly executors: ExecutorCounts };
   containment: { server: Containment; front: Containment };
   report(): Promise<string[]>; // the lines of the leg's failure output
-  breaches(): Promise<string[]>; // protocol-breach and security events of either side
-  // The same read's breaches, and a line for each side and kind of all the other events, which fail nothing.
+  // The protocol-breach and security events of either side, and a line for each side and kind of all the other events, which fail nothing.
   events(): Promise<{ breaches: string[]; others: string[] }>;
 };
 
@@ -194,9 +193,6 @@ export async function startExternalServer(
       pool,
       containment: { server: server.containment, front: leg.containment },
       events: judged,
-      async breaches() {
-        return (await judged()).breaches;
-      },
       async report() {
         const { all, unread } = await sides();
         const { open, refused } = server.connections;

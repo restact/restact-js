@@ -1,4 +1,4 @@
-import { type AdmissionCtx, chargedRead, enterBody, refusalResponse, type Slot } from "./admit.ts";
+import { type AdmissionCtx, chargedRead, enterBody, type Slot } from "./admit.ts";
 import type { Flight } from "./artifact.ts";
 import {
   bindingDecision,
@@ -1492,8 +1492,6 @@ async function readDeployBody(
     chargedRead(slot),
   );
   if (code === null || code instanceof Response) return code;
-  const over = slot?.need(code.length);
-  if (over) return refusalResponse(over, true, slot?.cell);
   if (!wasm && utf8(code) === undefined) return badSource();
   return code;
 }

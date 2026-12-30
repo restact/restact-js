@@ -111,6 +111,10 @@ the last release. Check for these changes in particular.
 
 An export can accept more inputs without breaking existing callers.
 
+In `@restact/runner/process`, a new refusal code or event kind, and a changed refusal text, refusal value,
+classification word or `notContained` line, is not a breaking change
+([what stays the same](packages/runner/README.md#what-stays-the-same-between-releases)).
+
 ## Licence and sign-off
 
 restact-js is licensed under the [Apache License, Version 2.0](LICENSE), and a contribution is licensed under the same terms (section 5 of the licence).

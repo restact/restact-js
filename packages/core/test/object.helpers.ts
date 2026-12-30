@@ -49,6 +49,7 @@ export function objectRig(
     configured?: boolean;
     dataProperties?: unknown; // ADR 0018 declarations, passed through to rig
     operator?: (p: Principal) => boolean; // ADR 0027: who may deploy at root scope
+    mayCreate?: unknown; // ADR 0050, passed through to rig
     objectBinding?: "implicit" | "strict"; // ADR 0027; these suites assert paths with no object, so they default to implicit
     ownerQuota?: unknown; // ADR 0033, passed through to rig
     http?: true; // the runner reports HTTP frames and the core opts in, so `http=true` deploys
@@ -62,6 +63,7 @@ export function objectRig(
     siteCheckTimeMs?: number; // ADR 0049
     // ADR 0040: native verbs, passed through to rig.
     nativeVerbs?: unknown;
+    runsAsOwner?: unknown; // ADR 0038, passed through to rig
   } = {},
 ): ORig {
   const flags = o.flags ?? { asyncImports: true, preempts: true };

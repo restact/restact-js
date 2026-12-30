@@ -126,7 +126,8 @@ export async function artifactOf(
     // Always nested: the build is counted and ordered under the leader's key but never capped, so a same-caller child
     // does not wait on its leader's cap and a leader's cold build does not hold others' places behind it.
     const nested = tree.tree ? { tree: { ...tree.tree, nested: true } } : {};
-    const own: Flight = { out: build(held, rec, nested), at: performance.now() };
+    const at = performance.now();
+    const own: Flight = { out: build(held, rec, nested), at };
     flight = own;
     builds.set(key, own);
     // The leader's writes hold only the leader: a waiter needs the build alone, so a hung or cancelled put strands
@@ -134,7 +135,21 @@ export async function artifactOf(
     // The run frame then charges the artifact itself, so the build's charge ends with the compile.
     own.out.then(() => slot?.give(size));
     led = own.out.then((b) => store(held, rec, key, listed, b));
-    led.then(() => forget(builds, key, own));
+    const done = led.then(() => forget(builds, key, own));
+    // A workerd request can end before its writes. Bound the hold from the start of the
+    // compile, even if the store never answers. A waiter still waits only for own.out.
+    if (driver.hold) {
+      const remaining = Math.max(0, MAX_WALL_MS - (performance.now() - at));
+      driver.hold(
+        new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, remaining);
+          done.then(() => {
+            clearTimeout(timer);
+            resolve();
+          });
+        }),
+      );
+    }
   }
   // A caller's own record write counts against its wait, as the leader's does.
   const mine =

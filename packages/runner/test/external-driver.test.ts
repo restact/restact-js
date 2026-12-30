@@ -104,6 +104,7 @@ function rig(script: ServerScript = {}, over: Over = {}) {
   const events: ExecutorEvent[] = [];
   const options = {
     binding,
+    waitUntil: () => {},
     tenantKey: KEY,
     onEvent: (e: ExecutorEvent) => void events.push(e),
     ...over.options,
@@ -469,7 +470,7 @@ for (const [name, answer, values] of statusless) {
     const binding = fakeBinding(answer as never);
     const make = async () =>
       (await loadDriver()).createDriverWith(
-        { binding, tenantKey: KEY },
+        { binding, waitUntil: () => {}, tenantKey: KEY },
         { clock, inRequest: () => ({ ok: true }), own: OWN },
       );
     const res = await settle(make());
@@ -504,7 +505,7 @@ test("X3b.06 a binding whose fetch throws, and one that rejects with a non-Error
     const binding = fakeBinding(answer as never);
     const res = await settle(
       (await loadDriver()).createDriverWith(
-        { binding, tenantKey: KEY },
+        { binding, waitUntil: () => {}, tenantKey: KEY },
         { clock: new FakeClock(), inRequest: () => ({ ok: true }), own: OWN },
       ),
     );

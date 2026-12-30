@@ -1,6 +1,6 @@
 // ADR 0042 slice X3c, live: the external front and its construction wrapper inside the pinned workerd 1.20261029.1
 // (bare, no wrangler), reaching an executor over an external service on a unix socket and over a service binding to a
-// scripted Worker server. Safety: every verb is a pass-through, each test is bound by withWorkerd's 60 s, the sockets
+// scripted Worker server. Safety: verbs are pass-throughs or scripted builds, each test is bound by withWorkerd's 60 s, the sockets
 // live in a fresh 0700 directory under $XDG_RUNTIME_DIR that is removed after, and workerd is stopped by withWorkerd with child.kill(), and the stale-socket listener is killed with its process group in an after hook.
 // Run it under the repo's safety wrapper: systemd-run --user --scope -q -p TasksMax=512 -p MemoryMax=8G -p MemorySwapMax=0 timeout 300.
 // biome-ignore-all lint/suspicious/noExplicitAny: the replies are JSON from the worker, read by field
@@ -44,13 +44,13 @@ const GLOBAL_SCOPE = "Disallowed operation called within global scope";
 // one pass-through verb. The namespace import keeps a missing createExternalHandler from failing the module's link, so
 // the precondition below, not workerd, names what is missing.
 const FRONT = `
-import { env } from "cloudflare:workers";
+import { env, waitUntil } from "cloudflare:workers";
 import * as ext from "./src/workerd/external.ts";
 
 const enc = (s) => new TextEncoder().encode(s);
 const dec = (b) => new TextDecoder().decode(b);
 const KEY = "k".repeat(32);
-const opts = (e) => ({ binding: e.EXECUTOR, tenantKey: KEY });
+const opts = (e) => ({ binding: e.EXECUTOR, waitUntil, tenantKey: KEY });
 const refusal = (e) => ({ ok: false, name: e?.name, code: e?.code, message: String(e?.message), values: e?.refusal?.values });
 
 // Global scope on purpose: workerd refuses random-number work here, so the driver must refuse, not hang.
@@ -103,7 +103,7 @@ export default {
     if (path === "/url") {
       // The URL form: the driver reads globalThis.fetch at construction, so this call is the one that must reach the Node server.
       try {
-        const d = await ext.createExternalDriver({ url: e.EXECUTOR_URL, trustedLocalUsers: true, tenantKey: KEY });
+        const d = await ext.createExternalDriver({ url: e.EXECUTOR_URL, trustedLocalUsers: true, waitUntil, tenantKey: KEY });
         return Response.json({ ok: true, containment: d.containment });
       } catch (err) {
         return Response.json(refusal(err));
@@ -129,6 +129,7 @@ import { createStreamReader } from "./src/external/stream.ts";
 import { encodeServerHello, selectFromFront } from "./src/external/wire.ts";
 import { encodeDone } from "./src/process/frames.ts";
 
+let released = false;
 let connections = 0;
 const hello = {
   wire: 1, runnerVersion, auth: "none", transport: "unix", pin: gen.pin, integrityDigest: gen.integrityDigest,
@@ -138,6 +139,10 @@ const hello = {
 
 export default {
   async fetch(req, env) {
+    if (new URL(req.url).pathname === "/release") {
+      released = true;
+      return new Response(null);
+    }
     if (req.headers.get("Upgrade") !== "websocket") return new Response("not an upgrade", { status: 404 });
     const first = connections++ === 0;
     const [client, server] = Object.values(new WebSocketPair());
@@ -145,12 +150,19 @@ export default {
     server.binaryType = "arraybuffer";
     const reader = createStreamReader("server-job");
     const send = (e) => { if (!e.ok) throw new Error("encode " + e.why); server.send(e.bytes); };
-    server.addEventListener("message", (ev) => {
+    server.addEventListener("message", async (ev) => {
       reader.push(new Uint8Array(ev.data));
       const r = reader.next();
       if (r.k !== "frame") return;
       const j = selectFromFront(r.frame, { k: "job" });
       if (j.k !== "job") return server.close(1008, "bad job");
+      if (j.job.op.k === "compile") {
+        while (!released) await new Promise(resolve => setTimeout(resolve, 10));
+        const value = { artifact: new TextEncoder().encode("abc"), imports: [], functions: [],
+          artifactSha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" };
+        send(encodeDone({ ok: true, value }, "envelope"));
+        return server.close(1000, "done");
+      }
       // A frame of no known type: length 5, type 0x7f, id 0.
       if (env.BREACH) return server.send(new Uint8Array([5, 0, 0, 0, 0x7f, 0, 0, 0, 0]));
       send(encodeDone({ ok: true, value: j.job.op.input }, "bytes"));
@@ -176,6 +188,7 @@ type Rig = {
   // The capnp text of the "restact-executor" service the front's EXECUTOR binding names.
   executor: string;
   extraFiles?: string[];
+  compile?: boolean;
   timeoutMs?: number;
   // The URL form's target: a text binding EXECUTOR_URL, and an outbound service that may reach loopback.
   url?: string;
@@ -200,7 +213,16 @@ async function runFront(
     mkdirSync(dirname(join(root, rel)), { recursive: true });
     cpSync(join(PKG, rel), join(root, rel));
   }
-  writeFileSync(join(root, "worker.js"), FRONT);
+  if (rig.compile) {
+    for (const file of files("../core/src")) {
+      if (!file.endsWith(".ts") || file.includes("/contract/")) continue;
+      const rel = file.slice(3);
+      mkdirSync(dirname(join(root, rel)), { recursive: true });
+      cpSync(join(PKG, file), join(root, rel));
+      srcFiles.push(rel);
+    }
+  }
+  writeFileSync(join(root, "worker.js"), rig.compile ? COMPILE : FRONT);
   writeFileSync(join(root, "scripted-main.js"), SCRIPTED);
   const shared: [string, Kind][] = [...srcFiles, ...genFiles].map((f) => [f, "esModule"]);
   const got: Record<string, Reply> = {};
@@ -525,4 +547,74 @@ test("X3d.04L the URL form reaches a Node server that answers 302, and a redirec
   assert.equal(seen.length, 1, JSON.stringify(seen));
   assert.equal(seen[0]?.url, "/restact-executor");
   assert.equal(seen[0]?.upgrade?.toLowerCase(), "websocket");
+});
+
+// Drive the core's actual flight and store path. Node consumes the leader's response before starting
+// the waiter. Only a lookup that joins an existing flight releases the scripted compile.
+const COMPILE = `
+import { waitUntil } from "cloudflare:workers";
+import { artifactOf } from "./core/src/artifact.ts";
+import { createExternalHandler } from "./src/workerd/external.ts";
+
+let stored, puts = 0, holds = 0;
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const artifacts = {
+  async get() {},
+  async put(key, bytes) {
+    puts++;
+    // Cross an I/O turn after the socket closes, as a remote store would.
+    await sleep(100);
+    stored = new TextDecoder().decode(bytes);
+  }
+};
+export default createExternalHandler(e => ({
+  driver: {
+    binding: e.EXECUTOR, tenantKey: "k".repeat(32),
+    waitUntil(build) { holds++; waitUntil(build); },
+  },
+  app(runner) {
+    const driver = runner.wasmVerbs;
+    class Builds extends Map {
+      get(key) {
+        const flight = super.get(key);
+        if (flight && !this.released) {
+          this.released = true;
+          void e.EXECUTOR.fetch("https://executor/release");
+        }
+        return flight;
+      }
+    }
+    const builds = new Builds();
+    const rec = { pattern: "/x", name: "run", code: new Uint8Array([0,97,115,109]),
+      artifactHashes: [{ pin: driver.pin, sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" }] };
+    return { async fetch(req) {
+      const path = new URL(req.url).pathname;
+      // Construct the cached driver on a different request from the compile.
+      if (path === "/warm") return Response.json({ holds });
+      if (path === "/stored") {
+        for (let i = 0; i < 100 && builds.size; i++) await sleep(20);
+        return Response.json({ stored, puts, holds, pending: builds.size });
+      }
+      const leader = path === "/leader";
+      const at = performance.now() + (leader ? 500 : 3000);
+      const dl = { at, expired: () => performance.now() >= at, gate: f => f() };
+      const result = await artifactOf({ wasm: { driver, artifacts, builds }, dl,
+        executors: { begin: () => ({ id: "compile", end() {} }) } }, rec, at, true);
+      return Response.json({ status: result.status, art: result.art && new TextDecoder().decode(result.art), pending: builds.size });
+    }};
+  }
+}));
+`;
+
+test("shared compile outlives the leader and stores the artifact", { skip: SKIP }, async (t) => {
+  const got = await runFront(t, { executor: scripted(0), compile: true }, [
+    "/warm",
+    "/leader",
+    "/waiter",
+    "/stored",
+  ]);
+  assert.deepEqual(got["/warm"], { holds: 0 });
+  assert.deepEqual(got["/leader"], { status: 504, pending: 1 });
+  assert.equal(got["/waiter"]?.art, "abc", JSON.stringify(got));
+  assert.deepEqual(got["/stored"], { stored: "abc", puts: 1, holds: 1, pending: 0 });
 });

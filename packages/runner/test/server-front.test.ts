@@ -127,6 +127,7 @@ async function start(t: TestContext, over: StartOptions = {}) {
       const front: Seen[] = [];
       const d = await createExternalDriver({
         binding: binding(),
+        waitUntil: () => {},
         tenantKey: KEY,
         onEvent: (e) => void front.push(e),
         ...o,
@@ -703,7 +704,12 @@ describe("X4b5 the executor server with the shipped front (live)", { skip: SKIP 
       const breaches = () => s.events.filter((e) => e.kind === "protocol-breach").length;
       const before = breaches();
       await assert.rejects(
-        createExternalDriver({ binding: s.binding(), tenantKey: KEY, trustedLocalUsers: true }),
+        createExternalDriver({
+          binding: s.binding(),
+          waitUntil: () => {},
+          tenantKey: KEY,
+          trustedLocalUsers: true,
+        }),
         { code: "external-upgrade", message: /status 403/ },
       );
       await until("the server to report the Host", () => breaches() > before);
@@ -714,14 +720,18 @@ describe("X4b5 the executor server with the shipped front (live)", { skip: SKIP 
         fetch: (_url: string, init: Parameters<typeof seam.fetch>[1]) =>
           seam.fetch("http://127.0.0.1:" + port + "/restact-executor", init),
       };
-      await assert.rejects(createExternalDriver({ binding: rewriting, tenantKey: KEY }), {
-        name: "ExternalExecutorRefusedError",
-        code: "external-loopback",
-      });
+      await assert.rejects(
+        createExternalDriver({ binding: rewriting, waitUntil: () => {}, tenantKey: KEY }),
+        {
+          name: "ExternalExecutorRefusedError",
+          code: "external-loopback",
+        },
+      );
 
       const d = await withFetch(s.binding().fetch, () =>
         createExternalDriver({
           url: "http://127.0.0.1:" + port,
+          waitUntil: () => {},
           tenantKey: KEY,
           trustedLocalUsers: true,
         }),

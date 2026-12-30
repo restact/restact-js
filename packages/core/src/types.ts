@@ -401,6 +401,8 @@ export type WasmOutcome<T> = { ok: true; value: T } | { ok: false; error: Driver
 // The wasm verb driver the core deploys through (ADR 0015); the package runner satisfies it structurally, so the
 // core takes no runtime dependency on it.
 export type WasmVerbDriver = {
+  /** Keep a shared compile and its writes alive across the leader's response, for at most 30 s. */
+  hold?(build: Promise<unknown>): void;
   readonly pin: string;
   readonly maxComponentBytes: number;
   readonly maxMemoryBytes: number;

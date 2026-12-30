@@ -1,10 +1,24 @@
 // The operator's guides against the texts and jobs they repeat (ADR 0024 slice 8, task 7; ADR 0042 X7, whose rows are in
 // external-guide-checks.ts). Pure: it needs no build. lint runs this file on a docs-only change.
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, globSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import "./external-guide-checks.ts";
+import { MIN_QUEUED_BYTES } from "../src/limits.ts";
+import {
+  checkProcessOptions,
+  MAX_PROCESSES,
+  MEMORY_LIMIT,
+  MIB,
+  TASK_LIMIT,
+  UID_MIN_PROCESSES,
+  wasmClamp,
+} from "../src/process/options.ts";
 import {
   REFUSAL_CODES,
   type Refusal,
@@ -448,5 +462,260 @@ describe("the process executor's guide", () => {
         row[0] + ': no job and no "by reading"',
       );
     }
+  });
+});
+
+// The pages a user of the package reads. Records, plans and the CHANGELOG tell history, so they are not among them.
+const USER_PAGES = [
+  "README.md",
+  "SECURITY.md",
+  ...["docs/*.md", "packages/*/README.md", "examples/*/README.md"].flatMap((p) =>
+    globSync(p, { cwd: fileURLToPath(repo) }),
+  ),
+].sort();
+const RUNNER_README = "packages/runner/README.md";
+const POOL_SECTION = "Node on Linux, process pool";
+
+const readRepo = (path: string): string => readFileSync(new URL(path, repo), "utf8");
+
+// The text under one `## ` heading of the runner README.
+function poolSection(): string {
+  const lines = readRepo(RUNNER_README).split("\n");
+  const start = lines.indexOf("## " + POOL_SECTION);
+  assert.ok(start >= 0, RUNNER_README + ' has no "## ' + POOL_SECTION + '" heading');
+  let fenced = false;
+  let end = lines.length;
+  for (let i = start + 1; i < lines.length; i++) {
+    if (lines[i]?.startsWith("```")) fenced = !fenced;
+    else if (!fenced && lines[i]?.startsWith("## ")) {
+      end = i;
+      break;
+    }
+  }
+  return lines.slice(start + 1, end).join("\n");
+}
+
+// Every table of a text, as rows of trimmed cells, the header first and the rule line left out.
+function tables(text: string): string[][][] {
+  const out: string[][][] = [];
+  let rows: string[][] = [];
+  for (const line of [...text.split("\n"), ""]) {
+    if (line.startsWith("|")) {
+      rows.push(
+        line
+          .split(/(?<!\\)\|/)
+          .slice(1, -1)
+          .map((c) => c.trim()),
+      );
+    } else if (rows.length > 0) {
+      out.push(rows.filter((_, i) => i !== 1));
+      rows = [];
+    }
+  }
+  return out;
+}
+
+const tsBlocks = (text: string): string[] =>
+  [...text.matchAll(/^```ts\n([\s\S]*?)^```$/gm)].map((m) => m[1] as string);
+
+// Type-checks one block against the entry's source and returns the compiler's lines about the block. lint runs this
+// with no generated file, so errors inside the package's own sources are left to `pnpm typecheck`.
+function blockErrors(block: string): string[] {
+  const root = fileURLToPath(repo);
+  const dir = mkdtempSync(join(tmpdir(), "restact-9g-"));
+  try {
+    writeFileSync(join(dir, "block.ts"), block);
+    writeFileSync(join(dir, "package.json"), '{ "type": "module" }');
+    writeFileSync(
+      join(dir, "tsconfig.json"),
+      JSON.stringify({
+        extends: join(root, "tsconfig.base.json"),
+        compilerOptions: {
+          noEmit: true,
+          typeRoots: [join(root, "node_modules/@types")],
+          paths: {
+            "@restact/runner/process": [join(root, "packages/runner/src/node/process/index.ts")],
+          },
+        },
+        include: ["block.ts"],
+      }),
+    );
+    const r = spawnSync(
+      process.execPath,
+      [join(root, "node_modules/typescript/bin/tsc"), "-p", dir, "--pretty", "false"],
+      { cwd: dir, encoding: "utf8", timeout: 60_000 },
+    );
+    const output = r.stdout + r.stderr;
+    assert.ok(
+      r.status === 0 || output.includes("error TS"),
+      `tsc: ${r.status} ${r.signal} ${output}`,
+    );
+    return output.split("\n").filter((l) => l.startsWith("block.ts(") || l.startsWith("error TS"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// The block a reader copies first: it must compile and pass the pool nothing.
+function assertSafeStart(block: string): void {
+  assert.match(block, /from "@restact\/runner\/process"/);
+  const calls = [...block.matchAll(/\bcreateProcessPool\b\s*(?:<[^>]*>)?\(([^)]*)/g)];
+  assert.ok(calls.length > 0, "the block does not call createProcessPool");
+  for (const c of calls) assert.equal(c[1]?.trim(), "", "the first call passes options");
+  assert.doesNotMatch(block, /uncontained|trustedLauncher|launcher:/);
+  assert.deepEqual(blockErrors(block), []);
+}
+
+describe("the documents of the process pool (ADR 0024 slice 9, task 8)", () => {
+  test("9g.01 the options table has each option with its default and range from options.ts", () => {
+    const source = readRepo("packages/runner/src/process/options.ts");
+    const order = [
+      ...(/^const ORDER = \[\n([\s\S]*?)\n\];/m.exec(source)?.[1] ?? "").matchAll(/"(\w+)"/g),
+    ].map((m) => m[1] as string);
+    assert.ok(order.length >= 16, "ORDER was not read");
+
+    const d = checkProcessOptions({});
+    const mib = (n: number) => `${n / MIB} MiB`;
+    // [what the Default cell holds, what the Range cell holds]
+    const want: Record<string, [string[], string[]]> = {
+      launcher: [["bubblewrap"], ["bubblewrap", "uid", "argv"]],
+      trustedLauncher: [[String(d.trustedLauncher)], ["boolean"]],
+      uncontained: [[String(d.uncontained)], ["boolean"]],
+      taskLimit: [[String(d.taskLimit)], [String(TASK_LIMIT.min), String(TASK_LIMIT.max)]],
+      uidBase: [["none"], ["1"]],
+      memoryLimitBytes: [
+        [mib(d.memoryLimitBytes)],
+        [String(MEMORY_LIMIT.min / MIB), mib(MEMORY_LIMIT.max)],
+      ],
+      size: [[String(d.size)], ["1", "maxProcesses"]],
+      maxProcesses: [
+        [String(d.maxProcesses)],
+        ["1", String(MAX_PROCESSES), String(UID_MIN_PROCESSES)],
+      ],
+      maxQueue: [[String(d.maxQueue)], ["0", "4096"]],
+      maxQueuedBytes: [[mib(d.maxQueuedBytes)], [mib(MIN_QUEUED_BYTES)]],
+      maxRunningPerKey: [
+        ["size", "1"],
+        ["1", "size"],
+      ],
+      maxTicks: [["none"], ["1"]],
+      wasmMaxMemoryBytes: [
+        [mib(d.wasmMaxMemoryBytes)],
+        [mib(wasmClamp(MEMORY_LIMIT.min)), mib(wasmClamp(MEMORY_LIMIT.max))],
+      ],
+      precompile: [[d.precompile], ["none", "js", "wasm-run", "compile"]],
+      onLog: [["none"], ["function"]],
+      onEvent: [["none"], ["function"]],
+    };
+    assert.deepEqual(Object.keys(want).sort(), [...order].sort(), "an option has no expectation");
+
+    const found = tables(poolSection()).filter((t) => t[0]?.[0] === "Option");
+    assert.equal(found.length, 1, 'one table whose first column is "Option"');
+    const [head, ...rows] = found[0] as string[][];
+    const column = (name: string) => {
+      const i = head?.indexOf(name) ?? -1;
+      assert.ok(i >= 0, 'the options table has no "' + name + '" column');
+      return i;
+    };
+    const at = [column("Default"), column("Range")];
+    assert.deepEqual(rows.map((r) => r[0]?.replaceAll("`", "")).sort(), [...order].sort());
+    const wrong: string[] = [];
+    for (const row of rows) {
+      const name = row[0]?.replaceAll("`", "") as string;
+      for (const [k, tokens] of (want[name] as [string[], string[]]).entries()) {
+        const cell = (row[at[k] as number] ?? "").replace(/(\d),(\d{3})/g, "$1$2");
+        for (const token of tokens) {
+          if (!new RegExp(`(?<![\\w.-])${token}(?![\\w-]|\\.\\d)`).test(cell)) {
+            wrong.push(`${name} ${k === 0 ? "default" : "range"}: no "${token}" in "${cell}"`);
+          }
+        }
+      }
+    }
+    assert.deepEqual(wrong, []);
+  });
+
+  test("9g.02 the table of drivers has the rows of ADR 0023's Runtimes", () => {
+    const adr = readRepo("docs/decisions/0023-executor-family.md");
+    const runtimes = adr.slice(adr.indexOf("\n## Runtimes\n"));
+    const want = tables(runtimes)[0]
+      ?.slice(1)
+      .map((r) => r[0]);
+    assert.ok((want?.length ?? 0) >= 9, "the ADR's table was not read");
+    const found = tables(readRepo(RUNNER_README)).filter(
+      (t) => t[0]?.[0] === "Driver" && t[0][1] === "Runtimes",
+    );
+    assert.equal(found.length, 1, 'one table whose first columns are "Driver" and "Runtimes"');
+    assert.deepEqual(
+      found[0]?.slice(1).map((r) => r[0]),
+      want,
+    );
+  });
+
+  test("9g.03 no user page says that the process pool is still to come", () => {
+    assert.ok(USER_PAGES.includes("docs/process-executor.md"), "the pages were not listed");
+    const about = /process pool|process executor|createProcessPool|that pool/i;
+    const waiting =
+      /\bnot (yet )?(exported|available|published|finished)\b|\bplanned\b|still in development|once the pool is exported|tests? (are|is) (still )?(open|not finished)|\btoday\b.*thread pool/i;
+    const said: string[] = [];
+    for (const page of USER_PAGES) {
+      // A table row is a unit of its own, as a paragraph is.
+      for (const unit of readRepo(page).split(/\n\s*\n|\n(?=\|)/)) {
+        if (!about.test(unit)) continue;
+        for (const sentence of unit.replace(/\s+/g, " ").split(/(?<=\.) /)) {
+          // The executor server is another entry, with issues of its own.
+          if (waiting.test(sentence) && !sentence.includes("process/server")) {
+            said.push(page + ": " + sentence);
+          }
+        }
+      }
+    }
+    assert.deepEqual(said, []);
+  });
+
+  test("9g.04 the section's first code block compiles against the entry and passes no option", () => {
+    const first = /^```(\w*)\n([\s\S]*?)^```$/m.exec(poolSection());
+    assert.ok(first, "the section has no code block");
+    assert.equal(first[1], "ts", "the first code block is not TypeScript");
+    assertSafeStart(first[2] as string);
+  });
+
+  test("9g.05 the section names the two easy mistakes", () => {
+    const paragraphs = poolSection()
+      .split(/\n\s*\n/)
+      .map((p) => plain(p.replace(/\s+/g, " ")));
+    const says = (...words: RegExp[]) => paragraphs.some((p) => words.every((w) => w.test(p)));
+    assert.ok(
+      says(/refusal/, /ends? the process/, /catch/, /createpool\b/, /contains? nothing/),
+      "a refusal ends the process; do not catch it to start createPool",
+    );
+    assert.ok(
+      says(/containment/, /at boot/, /never send/, /client/, /refusal/),
+      "print containment at boot; never send it or a refusal's text to a client",
+    );
+  });
+
+  // A reader cannot use one run of CI: a number stands with its machine and Node version instead.
+  test("9g.06 no user page links to a single CI run", () => {
+    const linked = USER_PAGES.flatMap((page) =>
+      [...readRepo(page).matchAll(/restact\/restact-js\/actions\/runs\/\d+/g)].map(
+        (m) => page + ": " + m[0],
+      ),
+    );
+    assert.deepEqual(linked, []);
+  });
+
+  test('9g.07 the guide starts the pool before its first table and section, and says what "by reading" means', () => {
+    const text = page();
+    const cut = [text.search(/^\|/m), text.search(/^## /m)].filter((i) => i >= 0);
+    const top = text.slice(0, Math.min(...cut));
+    const blocks = tsBlocks(top);
+    assert.ok(blocks.length > 0, PAGE + " has no ts block at its top");
+    assertSafeStart(blocks[0] as string);
+    assert.match(blocks[0] as string, /(const )?runner = await createProcessPool\(\)/);
+    const sentences = top.replace(/\s+/g, " ").split(/(?<=\.) /);
+    assert.ok(
+      sentences.some((s) => /by reading/i.test(s) && /\b(means|is)\b/i.test(s)),
+      'no sentence at the top says what "by reading" means',
+    );
   });
 });

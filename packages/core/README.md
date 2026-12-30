@@ -2713,7 +2713,9 @@ A deployment that sets `verify` is checked in this order, and nothing is written
 
 A replacement that omits `verify` keeps the scheme, the reference and the HTTP declaration (its `produces` list is
 [rebuilt](#http-verbs)), is checked as an HTTP verb (its imports and its `calls`) and checks items 1 and 4 again, so an owner who removes the route from `verifiers` stops the
-next redeploy. `PUT …:verb/policy` re-checks the `exec` rule.
+next redeploy. `PUT …:verb/policy` checks item 1 too, on the stored verb and its new policy. A stored verb that
+fails it was written by another server. When its kind, its redirect grant or its query parameters fail, redeploy it, then
+change its policy.
 When the reference lists more than one route the deploy answer carries a `warnings` array with the shared-secret warning.
 The answer of a replacement or a `PUT …:verb/code` that keeps the gate carries `kept`, an array naming the kept
 declarations (`http`, `verify`, `verify_secret`; `http` is left out when the redeploy sets it), and never the reference or the key.

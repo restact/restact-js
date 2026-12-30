@@ -1,6 +1,7 @@
 // The pure core of the bubblewrap preset (ADR 0024 sections 7 and 8): the argv, the judgement of the system layout,
 // the parse of bubblewrap's status stream, the classification of a first start and the check of the sandbox's init.
 // Nothing here starts a process or reads a file, and no node: module is imported, so the module loads on every runtime.
+import { isObj } from "../own.ts";
 import type { ProcEntry } from "./proof.ts";
 import type { Refusal } from "./refusals.ts";
 
@@ -277,17 +278,16 @@ export function parseStatusStream(text: string): BwrapStatus {
     } catch {
       return MALFORMED;
     }
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return MALFORMED;
-    const m = parsed as Record<string, unknown>;
-    if (Object.hasOwn(m, "child-pid")) {
-      const v = m["child-pid"];
+    if (!isObj(parsed)) return MALFORMED;
+    if (Object.hasOwn(parsed, "child-pid")) {
+      const v = parsed["child-pid"];
       // A pid the host could signal: not 0 or 1 (a group, init) and within pid_t's range.
       if (typeof v !== "number" || !Number.isInteger(v) || v < 2 || v > 2147483647)
         return MALFORMED;
       childPid = v;
     }
-    if (Object.hasOwn(m, "exit-code")) {
-      const v = m["exit-code"];
+    if (Object.hasOwn(parsed, "exit-code")) {
+      const v = parsed["exit-code"];
       if (typeof v !== "number" || !Number.isInteger(v) || v < 0 || v > 255) return MALFORMED;
       exitCode = v;
     }

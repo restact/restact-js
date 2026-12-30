@@ -1,7 +1,13 @@
 // Reads of objects a caller, an embedder or an executor supplies. A leaf with no imports.
 
-export const isObj = (v: unknown): v is object =>
+export const isObj = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
+
+// All three ownership checks can trigger a Proxy's getOwnPropertyDescriptor trap.
+// Direct access also runs an own getter or a Proxy's get trap.
+export const readOwnDirect = (o: object, k: string): unknown =>
+  Object.hasOwn(o, k) ? (o as Record<string, unknown>)[k] : undefined;
+
 // An own data property's value only: an inherited or missing property, or an accessor, reads as undefined, and no
 // getter ever runs.
 export const own = (o: object, k: string): unknown => {

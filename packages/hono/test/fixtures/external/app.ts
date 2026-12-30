@@ -1,6 +1,7 @@
 // The app of X6f (ADR 0042), bundled for workerd: createCore and the Hono adapter on the external executor, with a memory
 // store and three wrappers for the tests. It reads no node: module. For tests only: the keys, the principal header, the
 // switch for uncontained and the /__test routes have no place in an app.
+import { waitUntil } from "cloudflare:workers";
 import { createCore, memoryStore, type PrincipalProvider } from "@restact/core";
 import { Hono } from "hono";
 import type { ExternalDriverOptions } from "../../../../runner/src/external/options.ts";
@@ -34,6 +35,7 @@ const principal: PrincipalProvider<unknown> = {
 const handler = createExternalHandler<Env>((env) => ({
   driver: {
     binding: env.EXECUTOR,
+    waitUntil,
     tenantKey: "k".repeat(32),
     uncontained: env.UNCONTAINED === "true",
     onEvent: (e) => events.push(e),

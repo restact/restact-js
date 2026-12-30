@@ -54,7 +54,7 @@ export function typeCheckGuide(): string {
       JSON.stringify({
         extends: at("tsconfig.base.json"),
         compilerOptions: { noEmit: true, typeRoots: [at("node_modules/@types")], paths },
-        include: ["*.ts"],
+        include: ["*.ts", at("packages/hono/test/fixtures/external/workers.d.ts")],
       }),
     );
     const r = spawnSync(

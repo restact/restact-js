@@ -110,10 +110,13 @@ export const logEvent = (e: ExecutorEvent): void => {
 ```
 
 The front builds its driver inside a handler, because the handshake is I/O and workerd refuses I/O at global scope.
-`createExternalHandler` calls `makeApp` once, after the first handshake.
+`createExternalHandler` calls `makeApp` once, after the first handshake. Pass the `waitUntil` export from
+`cloudflare:workers` so each shared compile and its writes can finish after the initiating request responds.
+The driver is cached across requests, so a method bound to the first request's context would hold the wrong request.
 
 ```ts
 // worker.ts
+import { waitUntil } from "cloudflare:workers";
 import {
   createExternalHandler,
   type ExternalDriverOptions,
@@ -126,7 +129,7 @@ type Env = AppEnv & {
 };
 
 export default createExternalHandler((env: Env) => ({
-  driver: { binding: env.EXECUTOR, tenantKey: env.TENANT_KEY, onEvent: logEvent },
+  driver: { binding: env.EXECUTOR, waitUntil, tenantKey: env.TENANT_KEY, onEvent: logEvent },
   app: (runner) => makeApp(runner, env),
 }));
 ```
@@ -136,7 +139,7 @@ export default createExternalHandler((env: Env) => ({
 
 ```sh
 # bundle the Worker
-npx esbuild worker.ts --bundle --format=esm --platform=neutral --outfile=dist/worker.js
+npx esbuild worker.ts --bundle --format=esm --platform=neutral --external:cloudflare:workers --outfile=dist/worker.js
 ```
 
 `--platform=neutral` makes a `node:` import in the Worker's code fail the build.
@@ -880,13 +883,19 @@ Build the front with the same address and the same flag:
 
 ```ts
 // worker.ts, development only
+import { waitUntil } from "cloudflare:workers";
 import { createExternalHandler } from "@restact/runner/workerd/external";
 import { type AppEnv, makeApp } from "./app.ts";
 
 type Env = AppEnv & { TENANT_KEY: string };
 
 export default createExternalHandler((env: Env) => ({
-  driver: { url: "http://127.0.0.1:8787", trustedLocalUsers: true, tenantKey: env.TENANT_KEY },
+  driver: {
+    url: "http://127.0.0.1:8787",
+    trustedLocalUsers: true,
+    waitUntil,
+    tenantKey: env.TENANT_KEY,
+  },
   app: (runner) => makeApp(runner, env),
 }));
 ```

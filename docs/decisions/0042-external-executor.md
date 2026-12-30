@@ -255,8 +255,8 @@ fields, and `Origin`, `Sec-Fetch-*` and `Host` only to refuse (section 7); `auth
 8. The front passes each frame from the server through its own dispatch: ids, one request at a time, WIT names and
    argument types, 64 log lines, and `escapeAndCut` once on each raw line. It serves a call with the frame's own
    closure, appending `remainingMs` from its own clock to `compose`, answers `unsupported` for a function the frame's
-   imports do not hold as an own property, and replies with a result frame. A reply that does not fit 64 MiB ends the
-   call `host-error`.
+   imports do not hold as an own property, and replies with a result frame. A reply that does not fit 64 MiB, or holds
+   more than 65,536 list items, ends the call `host-error` with an `answer-too-large` event.
 9. The server sends `done` with the pool's outcome and closes the socket with code 1000, or sends `refused` if the pool
    refused the job before a child got it.
 10. The front re-derives `minted` (section 8) and settles. If its timer or the signal fires first, it settles `timeout`
@@ -489,6 +489,7 @@ only a literal loopback address (section 10).
 | `refused` after a call or log frame                                                                                                                                                                                                                                                                    | `host-error`                                                                                                                                                                  | 500; `protocol-breach`, `security: true`                                                                                                                                                                                 |
 | The socket closes or fails after the job was sent and before `done`, whatever its close code: a server restart, a killed server, a frame over the server's `maxBufferedBytes`                                                                                                                          | `host-error`                                                                                                                                                                  | 500, may have written; an `executor-lost` event classified `no-import-served` or `import-served`                                                                                                                         |
 | A frame that breaks the protocol: undecodable, over its cap by its declared length, a tag the phase does not allow, a wrong id, a request while one is outstanding, a 65th log line, a text message, a message over 1 MiB                                                                              | `host-error`                                                                                                                                                                  | 500; `protocol-breach`, `security: true`                                                                                                                                                                                 |
+| An import's answer of more than 65,536 list items or 64 MiB                                                                                                                                                                                                                                            | `host-error`                                                                                                                                                                  | 500; an `answer-too-large` event classified by the import, such as `object.query`, `security: false`                                                                                                                     |
 | `done` with `unavailable`                                                                                                                                                                                                                                                                              | `host-error` (ruling 30)                                                                                                                                                      | 500                                                                                                                                                                                                                      |
 | `done` with `timeout`, the front's clock within 1 ms of the limit or past it, or its own deadline timer fired                                                                                                                                                                                          | the front's own `timeout`                                                                                                                                                     | 504                                                                                                                                                                                                                      |
 | `done` with `timeout` more than 1 ms before the limit                                                                                                                                                                                                                                                  | the claim, with `minted: false`                                                                                                                                               | as ADR 0023 section 3 for a claimed code                                                                                                                                                                                 |
@@ -675,7 +676,7 @@ or `cloudflare:` import. The entry also exports the construction wrapper of sect
 | `trustedLocalUsers` | `false`          | accept a server whose hello reports `transport: "loopback"`; required with `url`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `uncontained`       | `false`          | accept a server whose hello reports `uncontained: true` (R5); a boolean, any other value a `TypeError`, as ADR 0019 has it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `tenantKey`         | none             | required: a string or `Uint8Array` of at least 32 bytes, one per deployment and the same in every front that reaches one server. The front sends in the job's `tree.tenant` the first 32 lowercase hex characters (128 bits) of HMAC-SHA-256 under this key over the core's tenant, reusing `checkTenantKey` and the HMAC of `tenantNamer` (`workerd/slots.ts`), as the Dynamic Workers driver's `tenantKey` (ADR 0026); `anon` and an absent tenant pass unchanged. Its absence is a `TypeError` whose text says what the key is, how to make one (32 random bytes), that it is passed as a secret binding, and that every front that reaches one server uses the same key |
-| `onEvent`           | the default sink | `start-failed` (classified `unreachable`, `upgrade`, `server-full`, `hello`, `wire-mismatch`, `pin-mismatch`, `loopback`, `uncontained`, `server-changed` or `refused-<reason>`), `backoff-entered`, `backoff-left`, `executor-lost` (classified `no-import-served` or `import-served`), `protocol-breach` (`security: true`), each with the call's correlation id; the default prints through `console.warn` as ADR 0023 section 5 has it                                                                                                                                                                                                                                  |
+| `onEvent`           | the default sink | `start-failed` (classified `unreachable`, `upgrade`, `server-full`, `hello`, `wire-mismatch`, `pin-mismatch`, `loopback`, `uncontained`, `server-changed` or `refused-<reason>`), `backoff-entered`, `backoff-left`, `executor-lost` (classified `no-import-served` or `import-served`), `answer-too-large` (classified by the import), `protocol-breach` (`security: true`), each with the call's correlation id; the default prints through `console.warn` as ADR 0023 section 5 has it                                                                                                                                                                                   |
 
 The front's event coalescing never depends on a timer armed in a request that may end: a timer armed in a request that
 ends with no live socket never fires (measured, research A1). A held event is released by the next event of its kind
@@ -1378,6 +1379,46 @@ Amended 2026-12-28, X6 ([issue #319](https://github.com/restact/restact-js/issue
   ([#607](https://github.com/restact/restact-js/issues/607)).
 
 X6 is built, so both entries are exported.
+
+Amended 2026-12-28, X7 ([issue #319](https://github.com/restact/restact-js/issues/319)):
+
+- Containers are not covered at release ([#1009](https://github.com/restact/restact-js/issues/1009)).
+- The systemd units are checked by `systemd-analyze verify` and have not been run as services
+  ([#1010](https://github.com/restact/restact-js/issues/1010)).
+- The server's unit sets `KillMode=mixed`, so that a stop signals the server alone and open calls can finish.
+- It sets `OOMPolicy=continue` beside `MemoryMax=`, so that a child the kernel kills for memory does not stop the server.
+- It starts the server through `env -i`, since systemd always sets some variables and the server's environment is to be
+  empty.
+- It clears the socket directory's ACLs as root at each start: the directory is made again at each boot, and an owner
+  outside the directory's group who sets an ACL loses the setgid bit, which the server then refuses.
+- The template unit gives each instance users of its own, since two servers of one user can reach each other's sockets.
+- The end-to-end rows X7d use a canned containment proof, except X7d.08, which runs the real one.
+- The upgrade installs into a second tree beside the running one.
+- The recovery needs the request log of the proxy that ends TLS, since the front logs events and not calls. That log
+  names no caller, so the guide asks the app to log the subject of each authenticated request.
+- The recovery always installs the host again. That is more than the Threat model asks, which is to delete the
+  artifacts under the pin: an escape that owns the server can have gone through the kernel, so the guide keeps nothing
+  of the old host's programs, units or trees. It therefore covers every deployment on that host.
+- It deletes every artifact of the namespace, whatever its pin. The artifacts live in the database and the store is a
+  cache, which the core fills again. The pin of the release that ran need not be listed, and an earlier release of the
+  period has another one.
+- The period that it reviews runs from the earliest time the escape can have happened until the artifacts are deleted,
+  for every front that uses the same artifact store. A planted artifact runs in later calls after the escape is gone.
+- The review covers the callers, the owners of the verbs they called and the owners of every verb that those callers or
+  owners may compose, repeated until the list stops growing. A frame that runs as its owner composes with the owner's
+  rights.
+- The front unit keeps `Requires=`, so by reading a restart of the server restarts workerd too
+  ([#1010](https://github.com/restact/restact-js/issues/1010)).
+- An instance's upgrade uses a plain unit `restact-executor-<name>-next.service`. No instance is named `next` or ends in
+  `-next`.
+- The example front listens on 127.0.0.1, behind a proxy that ends TLS.
+
+Amended 2026-12-29 ([#987](https://github.com/restact/restact-js/issues/987), ruled by Nathan Byrd):
+
+- An import's answer over either limit emits `answer-too-large` at the front, at most one a second (sections 3, 8 and 10).
+  It names the import, both limits and the advice to ask for less at once, and holds nothing from the answer. It is no
+  security event: a large but honest query can cause it.
+- The front's encoder stops at the first list item past the limit, before it allocates the frame.
 
 ## Consequences
 

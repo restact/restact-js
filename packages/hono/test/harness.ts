@@ -12,6 +12,8 @@ import { ensureAnchor } from "../../core/test/helpers.ts";
 import { restact } from "../src/index.ts";
 
 export const BASE = "/restact";
+// The installed directory of the Hono under test (scripts/hono5.ts), for the tests that bundle or link it by path.
+export const HONO = process.env.RESTACT_TEST_HONO ?? "hono";
 const ALICE: Principal = {
   sub: "alice",
   roles: [],

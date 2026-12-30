@@ -679,7 +679,7 @@ test("7h.05 the report per preset, from canned proofs", async () => {
         c.task,
         c.name + ": taskLimit only with a preset",
       );
-      assert.equal(rep.wasmMaxMemoryBytes, 67_108_864, "896 MiB clamps wasm memory to 64 MiB");
+      assert.equal(rep.wasmMaxMemoryBytes, 33_554_432, "896 MiB clamps wasm memory to 32 MiB");
       assert.equal(Object.isFrozen(rep), true, c.name + ": the report is frozen");
       assert.equal(Object.isFrozen(rep.limits), true, c.name + ": its limits are frozen");
       assert.equal(p.memoryLimitBytes, MIN_MEMORY);
@@ -703,7 +703,7 @@ test("7h.05 a long preset version is cut to 64 printable bytes, and the pool's d
     assert.equal(p.memoryLimitBytes, 1_073_741_824);
     assert.equal(p.maxOutputBytes, 67_108_850);
     assert.equal(p.wasmVerbs.maxComponentBytes, 2_097_152);
-    assert.equal(p.wasmVerbs.maxMemoryBytes, 100_663_296, "the clamp at 1024 MiB");
+    assert.equal(p.wasmVerbs.maxMemoryBytes, 67_108_864, "the clamp at 1024 MiB");
     assert.equal(p.wasmVerbs.pin, pin);
     assert.equal(p.httpFrames, true);
     assert.equal(p.heapCap, true);
@@ -717,7 +717,7 @@ test("7h.05 a long preset version is cut to 64 printable bytes, and the pool's d
   assert.ok(input, "the factory was built");
   assert.equal(input.pin, pin, "the factory is given the pinned runner's pin");
   assert.equal(input.integrity, integrityDigest);
-  assert.equal(input.memoryCeiling, 100_663_296, "the wasm clamp is the executor's ceiling");
+  assert.equal(input.memoryCeiling, 67_108_864, "the wasm clamp is the executor's ceiling");
   const proto = Object.getPrototypeOf(input.preset);
   assert.ok(proto === Object.prototype || proto === null, "the preset is a plain object");
   assert.equal(typeof input.preset.afterHello, "function", "bubblewrap's preset checks its init");

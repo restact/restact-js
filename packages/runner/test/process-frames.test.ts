@@ -714,6 +714,20 @@ test("X6c.03 a list whose length answers differently from one read to the next n
     }
 });
 
+test("encodeResult reads no list item after the first one past maxItems", () => {
+  let read = 0;
+  const v = new Proxy(new Array<string>(1_000).fill("r"), {
+    get: (t, k) => {
+      if (typeof k === "string" && /^\d+$/.test(k)) read++;
+      return Reflect.get(t, k, t);
+    },
+  });
+  const e = encodeResult(RESULT_ID, { k: "ok", v }, "identity", "roles", { maxItems: 10 });
+  assert.equal(e.fellBack, "over-cap");
+  assert.equal(toHex(e.bytes), HOST_RESULT);
+  assert.ok(read <= 11, read + " items were read");
+});
+
 test("X6c.04 encodeResult falls back exactly when the reader with the same limit refuses the frame (seed 0x5EED0604)", () => {
   const r = prng(0x5eed0604);
   const types = WIT_TYPES as { [t: string]: Parameters<typeof genValue>[0] };

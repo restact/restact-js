@@ -10,6 +10,7 @@ const KINDS = [
   ["protocol-breach", true],
   ["start-failed", false],
   ["executor-lost", false],
+  ["answer-too-large", false],
 ] as const;
 
 const pending = (kind: PendingEvent["kind"], security: boolean, id: string): PendingEvent => ({

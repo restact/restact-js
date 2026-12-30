@@ -688,7 +688,8 @@ on every cold executor, and lost.
 **Self-hosted (ruling 29).** Self-hosted `workerd` and `wrangler dev` keep no untrusted path at this record. Developers
 set `trustedVerbs: true` for their own code under `wrangler dev`, and untrusted CI needs hosted runs (W8). The path to
 design is an external executor: the self-hosted `workerd` front calls ADR 0024's process executor through a service
-binding or an HTTP seam. That is #319, a release item.
+binding or an HTTP seam. That is #319, a release item. Amended 2026-12-28 ([#319](https://github.com/restact/restact-js/issues/319), ADR 0042 X7): [ADR 0042](0042-external-executor.md) is that
+design: `createExternalDriver` from `@restact/runner/workerd/external`.
 
 ### 12. Threat model
 
@@ -977,6 +978,7 @@ guards; no `node:` imports outside `src/node/`; no new dependency. Tracked in #3
   in-process driver loads their glue, without the second copy of the core modules ([ADR 0003](0003-drivers-and-bounds.md),
   Amendment, 2026-12-24). The js and wr bundles key the shared ones by their one name, such as `gen/js_runner.core.wasm`, and
   each bundle still embeds its cores as base64 in one file.
-- Self-hosted `workerd` has no untrusted path until #319 lands.
+- Self-hosted `workerd` has no untrusted path until #319 lands. Amended 2026-12-28 ([#319](https://github.com/restact/restact-js/issues/319), ADR 0042 X7): self-hosted `workerd` runs untrusted verbs
+  through the external executor ([ADR 0042](0042-external-executor.md)), not through this driver.
 - The unit prices are list price by reading. The creation, request and idle-tail assumptions are checked by the read-back
   in Cost; the overrun CPU billing was measured on 2026-12-15 (billed, #360).

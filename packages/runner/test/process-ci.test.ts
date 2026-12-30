@@ -1162,3 +1162,45 @@ test("9f.C01 ci.yml runs line C2 word for word in the job ci, right after pnpm s
     ],
   );
 });
+
+// The line of docs/superpowers/plans/2026-12-27-247-slice-9-export.md, "Commands for Nathan's approval".
+const C1 = String.raw`(
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-26.04 || exit 1
+set -eu
+/usr/bin/bwrap --version
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-26.04 user 1024 12288 1080 \
+  env "RESTACT_CONFORMANCE_BIN=$RESTACT_CONFORMANCE_BIN" \
+  "RESTACT_CONFORMANCE_FIXTURES=$RESTACT_CONFORMANCE_FIXTURES" \
+  "$(command -v node)" test/conformance/main.ts --driver process
+)`;
+
+test("9e.C01 the conformance job ends with line C1 word for word, under its own limit", () => {
+  const job = jobOf(workflow(), "conformance");
+  assert.match(job, /^ {4}runs-on: ubuntu-26\.04$/m);
+  const steps = stepsOf(job);
+  const at = steps.findIndex((s) => s.run.includes("--driver process"));
+  const step = steps[at];
+  assert.ok(step, "the job conformance has no step with --driver process");
+  assert.equal(step.run, C1);
+  assert.equal(at, steps.length - 1, "C1 is the job's last step");
+  const pool = steps.findIndex((s) => s.run === "pnpm conformance");
+  assert.ok(pool >= 0 && pool < at, "C1 comes after pnpm conformance");
+  // No if, continue-on-error or shell: the step's keys are these and its name.
+  const keys = keysAt(`        ${step.text}`, 8).filter(([key]) => key !== "name");
+  assert.deepEqual(keys.map(([key]) => key).sort(), [
+    "env",
+    "run",
+    "timeout-minutes",
+    "working-directory",
+  ]);
+  const value = Object.fromEntries(keys);
+  assert.equal(value["timeout-minutes"], "20");
+  assert.equal(value["working-directory"], "packages/hono");
+  const env = (text: string) =>
+    [...text.matchAll(/^ +(RESTACT_CONFORMANCE_(?:BIN|FIXTURES)): (.*)$/gm)].map(
+      (m) => `${m[1]}: ${m[2]}`,
+    );
+  assert.deepEqual(env(step.text), env(steps[pool]?.text ?? ""));
+  assert.equal(env(step.text).length, 2);
+  assert.match(job, /^ {4}timeout-minutes: 60$/m);
+});

@@ -6,7 +6,7 @@ import { admits, type Matcher, parseStored, subjectOnly } from "../src/policy.ts
 const admitsSubjectOnly = (rules: Matcher[], subject: string | null, owner: string | null) =>
   admits(rules, subjectOnly(subject), owner);
 const read = (policy: Record<string, unknown>) => {
-  const rules = parseStored(policy);
+  const rules = parseStored(policy, null);
   assert.ok(rules, "the policy parses");
   return rules.read;
 };

@@ -54,11 +54,13 @@ BASE=http://127.0.0.1:8787/restact
 
 ### Create the shelf
 
-Put three games on the shelf. The server echoes the object you just created.
+Put three games on the shelf. A new object is yours alone, so `$policy` lets everyone read this one. The server echoes
+the games you put there.
 
 ```sh
 curl -sS -X PUT "$BASE/act/shelf" -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' --data '{
+    "$policy": {"read":["public"]},
     "games": [
       {"title":"Kites", "min":2, "max":6},
       {"title":"Red Moon", "min":2, "max":4},

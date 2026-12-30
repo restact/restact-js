@@ -40,10 +40,11 @@ const BASES = { loans: "/restact", games: "/restact-games" } as const;
 
 // A native verb runs without its anchor object. The host creates it anyway so no member can: the first to PUT a path
 // owns it and can deploy verbs there. On a restart the write answers false because the object exists, so the check
-// reads the owner back and stops startup if it is not the host's.
+// reads the owner back and stops startup if it is not the host's. An anchor holds nothing, so anyone may read it and
+// a member's write there is 403.
 export async function claimAnchors(objects: ObjectStore): Promise<void> {
   for (const path of ["/loans", "/members"]) {
-    await objects.putObject?.(path, { owner: CLUB, members: {} }, null);
+    await objects.putObject?.(path, { owner: CLUB, members: {}, policy: { read: "public" } }, null);
     if ((await objects.getObject(path))?.owner !== CLUB)
       throw new Error(`${path} is not owned by the host`);
   }

@@ -345,9 +345,10 @@ test(
       `import { createWorkerdDriver } from "@restact/runner/workerd";
 const executor = { idFromName: () => ({}), get: () => ({}) };
 class RpcTarget {}
-const d = createWorkerdDriver({ executor, RpcTarget, uncontained: true, budget: false });
+const waitUntil = () => {};
+const d = createWorkerdDriver({ executor, RpcTarget, waitUntil, uncontained: true, budget: false });
 let neither = null;
-try { createWorkerdDriver({ executor, RpcTarget, budget: false }); } catch (e) { neither = { type: e.constructor.name, message: e.message }; }
+try { createWorkerdDriver({ executor, RpcTarget, waitUntil, budget: false }); } catch (e) { neither = { type: e.constructor.name, message: e.message }; }
 console.log(JSON.stringify({ preempts: d.preempts, reason: d.preemptsReason, neither }));
 `,
     );
@@ -369,7 +370,8 @@ performance.now = () => (reads++, 1000);
 Date.now = () => (reads++, 1_700_000_000_000);
 const executor = { idFromName: () => ({}), get: () => ({}) };
 class RpcTarget {}
-const d = createWorkerdDriver({ executor, RpcTarget, uncontained: true, budget: false });
+const waitUntil = () => {};
+const d = createWorkerdDriver({ executor, RpcTarget, waitUntil, uncontained: true, budget: false });
 console.log(JSON.stringify({ read: reads > 0, preempts: d.preempts, reason: d.preemptsReason ?? null }));
 `,
   );
@@ -390,7 +392,7 @@ export default { fetch: () => new Response("executor") };
 // One tenant tree, so the slot is the tenant's L2 slot and nothing is retired: the real abortIsolate would end the
 // local workerd process. driver.validate takes no tree (it runs anonymous, at L2 on this local clock), so it is not called here.
 const FRONT = `
-import { RpcTarget } from "cloudflare:workers";
+import { RpcTarget, waitUntil } from "cloudflare:workers";
 import { createWorkerdDriver } from "./dist/workerd/index.js";
 const enc = (s) => new TextEncoder().encode(s);
 const dec = (b) => new TextDecoder().decode(b);
@@ -398,7 +400,7 @@ let driver;
 let n = 0;
 export default {
   async fetch(_req, env) {
-    driver ??= createWorkerdDriver({ executor: env.EXEC, RpcTarget, uncontained: true, budget: false, maxTicks: 10000 });
+    driver ??= createWorkerdDriver({ executor: env.EXEC, RpcTarget, waitUntil, uncontained: true, budget: false, maxTicks: 10000 });
     const src = "function invoke(i) { return 'hello ' + i }";
     const tree = () => ({ token: "tree-" + ++n, tenant: "ab12ab12ab12ab12" });
     const a = await driver.invoke(src, enc("x"), { deadlineMs: 20000, tree: tree() });
@@ -414,13 +416,13 @@ export default {
 const SCOPE_REFUSAL =
   "createWorkerdDriver: build the driver inside a request handler, not at module scope: the clock stands still there, so the driver cannot tell whether a loop can be ended.";
 const SCOPE = `
-import { RpcTarget } from "cloudflare:workers";
+import { RpcTarget, waitUntil } from "cloudflare:workers";
 import { createCore, memoryStore } from "./core/index.ts";
 import { createWorkerdDriver } from "./dist/workerd/index.js";
 const build = (statement) => {
   const executor = { idFromName: () => ({}), get: () => ({}) };
   try {
-    return { driver: createWorkerdDriver({ executor, RpcTarget, budget: false, ...statement }) };
+    return { driver: createWorkerdDriver({ executor, RpcTarget, waitUntil, budget: false, ...statement }) };
   } catch (e) {
     return { error: { type: e.constructor.name, message: e.message } };
   }

@@ -879,7 +879,7 @@ with `trustedLocalUsers: true`:
 // executor.ts, development only
 import { startExecutorServer } from "@restact/runner/process/server";
 
-const server = await startExecutorServer({
+await startExecutorServer({
   loopback: { host: "127.0.0.1", port: 8787 },
   trustedLocalUsers: true,
   pool: { memoryLimitBytes: 1024 * 1024 * 1024 },

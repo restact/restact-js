@@ -151,11 +151,11 @@ describe("a stored policy that no write may store now is still read", () => {
     ["three empty lists are owner only", { read: [], write: [], delete: [] }, false, true],
     ["an empty write list leaves read as it is", { read: ["public"], write: [] }, true, true],
     ["an inherit list is ignored", { read: ["public"], inherit: ["read"] }, true, true],
-    ["no policy at all is the public default", undefined, true, true],
+    ["no policy at all is owner only", undefined, false, true],
   ];
   const setup = async (policy: P | undefined) => {
     const r = objectRig();
-    await seed(r.inner, PATH, policy ? { policy: policy as never } : {});
+    await seed(r.inner, PATH, { policy: policy as never });
     return r;
   };
   for (const [name, policy, bob, alice] of cases) {

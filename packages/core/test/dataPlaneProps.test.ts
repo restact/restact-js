@@ -152,7 +152,13 @@ describe("the inheritance walk (section 4 step 3)", () => {
     // a/b is owned by bob, a/b/c by alice (seed gives alice by default, so a/b is rewritten).
     const r = await tree([color({ acl: { read: ["owner"] } })], { ab: { color: "blue" } });
     const ab = (await r.inner.getObject("/a/b")) as Stored;
-    assert.ok(await r.inner.putObject?.("/a/b", { owner: "bob", members: ab.members }, ab.version));
+    assert.ok(
+      await r.inner.putObject?.(
+        "/a/b",
+        { owner: "bob", policy: ab.policy, members: ab.members },
+        ab.version,
+      ),
+    );
     // bob matches the holder's owner, so he reads blue; alice does not, so the holder is skipped and the
     // default is judged against her own object: she owns a/b/c and reads it.
     assert.equal(await colorOf(r, "bob"), "blue");

@@ -356,6 +356,9 @@ component (H10).
   build. A wait the request deadline ended answers `504`; one the 30 s bound ended with time left stays `503`. A
   flight belongs to no request: the compile and the flight's bookkeeping writes get no signal, so the request that
   started a build cannot cut them off.
+  Amended 2026-12-30, for #707: For each shared build, the core calls the optional `WasmVerbDriver.hold` once with a
+  promise that settles when compilation and the leader's artifact and record writes finish or 30 seconds after
+  compilation starts, whichever comes first.
 - On a read-only VerbStore an unlisted pin answers `500` (`internal`), with a detail that the verb was compiled for
   another runner, and nothing is compiled. A listed pin runs and, on a miss, builds with no record write.
 - A recompile that the pin's compiler refuses is `500` (`internal`) on every call from that pin until the verb is

@@ -422,7 +422,7 @@ describe("owner-only birth (section 5)", () => {
 
   it("a seal by the owner onto an object with no policy of its own stamps owner-only in the same write", async () => {
     const r = mounted();
-    await seed(r.inner, REF, { members: { label: "planted" } }); // predates the mount: no $policy
+    await seed(r.inner, REF, { members: { label: "planted" }, policy: undefined }); // predates the mount
     r.writes.length = 0;
     await sealed(r);
     assert.deepEqual((await stored(r))?.policy, OWNER_ONLY);
@@ -448,9 +448,10 @@ describe("owner-only birth (section 5)", () => {
   it("the same write by another caller is refused and nothing reaches the backend", async () => {
     const r = mounted();
     await seed(r.inner, REF, { members: { label: "planted" } });
+    const before = await stored(r);
     await assertProblem(await SEAL(r, "bob", { value: VALUE }), 403, "forbidden");
     assert.deepEqual(r.b.ops, []);
-    assert.equal((await stored(r))?.policy, undefined);
+    assert.deepEqual(await stored(r), before);
   });
 
   it("a caller who may not write another's reference cannot substitute its value", async () => {

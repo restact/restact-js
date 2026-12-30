@@ -108,7 +108,7 @@ the MCP request now. If you have [the club page](#put-the-filter-on-a-page) open
 
 ## Set a policy
 
-So far anyone who can reach this example can read the shelf. Make it private.
+So far anyone who can reach this example can read the shelf, because its `$policy` says so. Make it private.
 
 ```sh
 curl -sS -i -X PUT "$BASE/act/shelf" -H "Authorization: Bearer $TOKEN" \
@@ -142,12 +142,15 @@ See [policy matchers](../packages/core/README.md#the-policy-profile) for groups,
 individual callers. The [two-caller example](../examples/two-principal-node/README.md) shows
 how object policies apply to a query across many objects.
 
-To restore the default policy on this demo shelf, send `null` for `$policy`.
+To let everyone read this demo shelf again, send the policy you created it with.
 
 ```sh
 curl -sS -i -X PUT "$BASE/act/shelf" -H "Authorization: Bearer $TOKEN" \
-  -H 'Content-Type: application/json' --data '{"$policy":null}'
+  -H 'Content-Type: application/json' --data '{"$policy":{"read":["public"]}}'
 ```
+
+Sending `null` for `$policy` removes it instead. An
+[object without a policy](../packages/core/README.md#an-object-without-a-policy) is its owner’s alone.
 
 ## Put the filter on a page
 

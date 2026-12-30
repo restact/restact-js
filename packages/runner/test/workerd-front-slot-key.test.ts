@@ -48,6 +48,7 @@ test("the probe saw a frozen clock", async () => {
     create({
       executor: fakeNamespace().ns,
       RpcTarget: FakeRpcTarget,
+      waitUntil: () => {},
       uncontained: true,
       budget: false,
     });
@@ -156,6 +157,7 @@ test("two tenants under one key never share a slot name", async () => {
 const base = () => ({
   executor: fakeNamespace().ns,
   RpcTarget: FakeRpcTarget,
+  waitUntil: () => {},
   budget: false,
 });
 const refuses = (create: Create, o: Record<string, unknown>, what: string) =>

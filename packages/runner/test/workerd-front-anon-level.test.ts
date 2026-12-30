@@ -57,6 +57,7 @@ test("the probe is read once per isolate: a second driver does not move the leve
       create({
         executor: fake.ns,
         RpcTarget: FakeRpcTarget,
+        waitUntil: () => {},
         uncontained: true,
         budget: false,
       }),

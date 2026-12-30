@@ -10,6 +10,7 @@ import {
   closeQuietly,
   concurrencyOf,
   EMPTY,
+  failureFor,
   GRACE_MS,
   isDriver,
   isHostError,
@@ -18,7 +19,6 @@ import {
   MAKE_BACKSTOP_MS,
   message,
   observe,
-  show,
   sleep,
   view,
 } from "./checks.ts";
@@ -438,12 +438,7 @@ export type FaultCheck = Omit<ContractCheck, "run"> & {
 };
 
 function toCheck(spec: Spec): FaultCheck {
-  const failure = (observed: unknown, ms: number): CheckResult => ({
-    id: spec.id,
-    status: "fail",
-    message: `FAIL ${spec.id}: promise ${spec.promises.join(" and ")} (${spec.rule}): ${spec.title}; observed ${show(observed)} after ${Math.round(ms)} ms`,
-    ms,
-  });
+  const failure = failureFor(spec);
   return {
     id: spec.id,
     promises: spec.promises,

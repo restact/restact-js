@@ -8,7 +8,7 @@
 import { randomBytes } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { pin } from "../../../gen/integrity.js";
-import type { ExecutorCounts, PendingEvent } from "../../events.ts";
+import type { PendingEvent } from "../../events.ts";
 import type { ForwardingPool } from "../../external/pool.ts";
 import type { Forwarding } from "../../forwarding.ts";
 import {
@@ -47,7 +47,6 @@ import { escapeAndCut } from "../../stubs.ts";
 import type { Tree } from "../../tree.ts";
 import type { Envelope } from "../../wasm.ts";
 import { ownMembers } from "../childEnv.ts";
-import type { Pool, PoolWasmVerbs } from "../pool.ts";
 import { readSystemLayout } from "./bubblewrap.ts";
 import { bwrapRuntime } from "./bwrapRun.ts";
 import { createProcessFactory, type PresetRuntime } from "./executor.ts";

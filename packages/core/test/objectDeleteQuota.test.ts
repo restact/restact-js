@@ -9,7 +9,6 @@ import { assertProblem } from "./helpers.ts";
 import { put, putRaw } from "./invoke.helpers.ts";
 import { run as invoke, type Obj, objectRig, refusal, seed, text } from "./object.helpers.ts";
 import { code, DELETED, del, delAt, exists, OPEN, replace, SHOWN } from "./objectDelete.helpers.ts";
-import { backendOf } from "./secrets.helpers.ts";
 
 const HIDDEN = { read: ["owner"], write: ["owner"] };
 type Opts = NonNullable<Parameters<typeof objectRig>[0]>;

@@ -20,9 +20,7 @@ import {
   OPEN,
   replace,
   SHOWN,
-  seen,
 } from "./objectDelete.helpers.ts";
-import { backendOf, OWNER_ONLY, REF } from "./secrets.helpers.ts";
 import { type PRig, PUBLIC, pipeRig, ready, send, stored } from "./webhookPipeline.helpers.ts";
 
 const mine = { owner: "alice", members: { n: 1 } };

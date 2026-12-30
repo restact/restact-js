@@ -34,7 +34,6 @@ import {
   STORES,
   seen,
 } from "./objectDelete.helpers.ts";
-import { backendOf, OWNER_ONLY, REF } from "./secrets.helpers.ts";
 
 type F = "delete" | "deleteAt";
 const BOTH: F[] = ["delete", "deleteAt"];

@@ -8,7 +8,6 @@ import { snapshot } from "./dataPlane.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { putRaw } from "./invoke.helpers.ts";
 import { type Obj, objectRig, refusal, seed, text } from "./object.helpers.ts";
-import { backendOf } from "./secrets.helpers.ts";
 
 const OPEN = { read: ["public"], write: ["public"] };
 const HIDDEN = { read: ["owner"], write: ["owner"] };

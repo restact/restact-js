@@ -3,7 +3,6 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 import type { ObjectStore, Stored } from "../src/index.ts";
-import { memorySecrets } from "../src/secrets.ts";
 import { act, composeRig, fn } from "./compose.helpers.ts";
 import { seed, snapshot } from "./dataPlane.helpers.ts";
 import { answeredAfter, clock, noUnhandled, until } from "./deadline.helpers.ts";

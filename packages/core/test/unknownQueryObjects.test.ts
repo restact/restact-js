@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { afterEach, describe, it, mock } from "node:test";
 import { type ARig, acc, ask, members, none, routes, STORED, world } from "./accessor.helpers.ts";
 import { type CallInit, type Rig, rig, seed, snapshot } from "./dataPlane.helpers.ts";
-import { backendOf, OWNER_ONLY, REF } from "./secrets.helpers.ts";
+import { OWNER_ONLY } from "./secrets.helpers.ts";
 import { PLAIN, RESERVED, refused, same } from "./unknownQuery.helpers.ts";
 import { scopeOf } from "./writeScope.helpers.ts";
 

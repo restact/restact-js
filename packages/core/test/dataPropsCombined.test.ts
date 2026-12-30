@@ -7,7 +7,6 @@ import { assertProblem, makeCore } from "./helpers.ts";
 import { putPublic } from "./invoke.helpers.ts";
 import { NONE, objectRig, refusal, run, text } from "./object.helpers.ts";
 import { ask, type Page } from "./objectQuery.helpers.ts";
-import { backendOf, REF } from "./secrets.helpers.ts";
 
 const PUB = { read: ["public"], write: ["public"] };
 const build = (dataProperties: unknown) => makeCore({ dataProperties } as never);

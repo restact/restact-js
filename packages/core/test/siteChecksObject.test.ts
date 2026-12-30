@@ -9,7 +9,6 @@ import { answeredAfter, clock, DETAIL, flush, isPending, until } from "./deadlin
 import { assertProblem, BASE } from "./helpers.ts";
 import { putFn } from "./invoke.helpers.ts";
 import { objectRig } from "./object.helpers.ts";
-import { backendOf, VALUE } from "./secrets.helpers.ts";
 import {
   at,
   CHECK_FAILED,

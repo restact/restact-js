@@ -21,8 +21,8 @@
 //    processes at most (setpriv, sh, readlink, od), under 16 MiB; one helper. 20 s a test.
 //  - The range is 4 slots and the spare; every wait has a timeout.
 //  - Each K test ends in a finally: the helper's kill of each slot used, its close, the group SIGKILL of each spawned
-//    process still unreaped, a wait of at most 1 s, and the test's own scan (holdersOfRange, zombies included) finding no
-//    process of the range. Until task 6c.5 a canary ends by that group SIGKILL (a canary does not fork) and the uid is
+//    process still unreaped, the wait of process-leaving.ts, and the test's own scan (holdersOfRange, zombies included)
+//    finding no process of the range. Until task 6c.5 a canary ends by that group SIGKILL (a canary does not fork) and the uid is
 //    checked clear after.
 //
 // 6c.C08 K0 (#693): one Node at a time, started as uid 0 by setpriv, that reads its own status and exits; no helper, no

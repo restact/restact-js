@@ -44,8 +44,8 @@
 //  - No loop starts a process: every count is written at its test. Every wait has a timeout.
 //  - Each W test ends what it started in a finally, with none of the code under test: the init's SIGKILL by pid after
 //    its start time is read again (when one is known), a SIGKILL by pid to anything still holding the stray's marker,
-//    the group's SIGKILL, then a wait of at most 1 s by start time for every process whose command line held the
-//    spawn's id. Each test then asserts nothing holding its id or marker is left.
+//    the group's SIGKILL, then the wait of process-leaving.ts by start time for every process whose command line
+//    held the spawn's id. Each test then asserts nothing holding its id or marker is left.
 //  - The marker is built inside the sandbox (stray.sh) and never appears whole on a command line but the stray's own,
 //    so the search by marker cannot match the test's shell, the outer, the init or this process.
 //  - What a leftover sandbox is bounded by: the scope line's RuntimeMaxSec ends the scope and every process in its
@@ -291,8 +291,8 @@ async function endAndCheck(
 }
 
 // The test's own end, with none of the code under test: the init's SIGKILL by pid when its start time still matches,
-// the
-// stray's marker, then endAll's snapshot, group SIGKILL and 1 s wait. Asserts nothing with the id or marker is left.
+// the stray's
+// marker, then endAll's snapshot, group SIGKILL and wait. Asserts nothing with the id or marker is left.
 async function endedBy(
   live: Live[],
   known: Found[],
@@ -317,11 +317,7 @@ async function endedBy(
     const left = await endAll(live);
     const marked = markers.flatMap((m) => holders(m));
     if (ok) {
-      assert.deepEqual(
-        left,
-        [],
-        "processes holding a spawn id outlived the group SIGKILL by more than 1 s",
-      );
+      assert.deepEqual(left, [], "processes holding a spawn id outlived the group SIGKILL");
       assert.deepEqual(marked, [], "a process still holds a marker");
     } else if (left.length > 0 || marked.length > 0) {
       console.error("left after the kill, signalled by pid:", left, marked);

@@ -453,16 +453,18 @@ describe("the second pass: HTTP Verbs, MCP, webhook and secrets checks (ADR 0008
     }
   });
 
-  test("the second pass lists three checks, with its own counts", () => {
+  test("the second pass lists five checks, with its own counts", () => {
     assert.deepEqual(
       HTTPV_EXPECTED.map((e) => [e.id, e.outcome, e.issue]),
       [
         ["OPT/OBJDELETE-FUNCTION", "FAIL", "restact/restactd#2749"],
         ["OPT/OBJREMOVE-01", "FAIL", "restact/restactd#2749"],
         ["OPT/PUTNULL-05", "FAIL", "restact/restactd#2785"],
+        ["AUTHZ/FRESHKEY-OTHER-403", "FAIL", "restact/restactd#2707"],
+        ["AUTHZ/FRESHKEY-WILDCARD-403", "FAIL", "restact/restactd#2707"],
       ],
     );
-    assert.equal(HTTPV_PASSES, 89);
+    assert.equal(HTTPV_PASSES, 87);
     assert.equal(HTTPV_SKIPS, 6);
     assert.deepEqual(judgeHttp(pinnedHttp), []);
     assert.deepEqual(HTTPV_ONLY, [

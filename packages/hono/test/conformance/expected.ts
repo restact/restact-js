@@ -149,10 +149,26 @@ export const HTTPV_EXPECTED: Expected[] = [
     issue: "restact/restactd#2785",
     detail: 'must be 204, 400 or 422, got 200: {"a":1}',
   },
+  // Both checks create an object with no policy, which is private here, and want 403 for another caller's verb on it. The
+  // Objects draft requires the answer of an absent object, 409. A release with restact/restactd#2707 drops the entries.
+  {
+    id: "AUTHZ/FRESHKEY-OTHER-403",
+    outcome: "FAIL",
+    issue: "restact/restactd#2707",
+    detail:
+      'status 409 (wanted 403); body={"type":"about:blank","title":"object-binding","status":409,"restact_code":"object-binding","detail":"no object exists at /fkobj; create it first',
+  },
+  {
+    id: "AUTHZ/FRESHKEY-WILDCARD-403",
+    outcome: "FAIL",
+    issue: "restact/restactd#2707",
+    detail:
+      'status 409 (wanted 403); body={"type":"about:blank","title":"object-binding","status":409,"restact_code":"object-binding","detail":"no object exists at /fkroot; create it first',
+  },
 ];
 
 // PASS lines of the second pass.
-export const HTTPV_PASSES = 89;
+export const HTTPV_PASSES = 87;
 
 // SKIP lines of the second pass: OPT/HTTPV-ABSENT, which only runs against a server without `verb-http-handler`;
 // OPT/PRES-VIEW-01, which deploys `confpres:get` and so runs in the third pass; OPT/SECRETS-SEAL-REGISTRATION, which needs

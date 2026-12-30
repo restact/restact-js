@@ -167,7 +167,8 @@ type ValuesByCode = {
   // program is there only where the preset runs SETPRIV_BIN.
   "setpriv-writable": { path: Scalar; kind: Scalar; owner: Scalar; mode: Scalar; program?: Scalar };
   "setpriv-options": { status: Scalar; version: Scalar };
-  "uid-range": { id: Scalar; place: Scalar };
+  // last is there for a run of consecutive ids from id.
+  "uid-range": { id: Scalar; place: Scalar; last?: Scalar; fitUidBase?: Scalar };
   "uid-proc-hidden": { option: Scalar };
   "uid-tmp-writable": { kind: Scalar; path: Scalar; owner: Scalar; mode: Scalar };
   // member is argv or end; found is one of absent, not a regular file and not executable.
@@ -176,7 +177,7 @@ type ValuesByCode = {
   "bwrap-apparmor": { sysctl: Scalar; release: Scalar };
   "bwrap-setup": { status: Scalar };
   "helper-start": { status: Scalar; step: Scalar };
-  "uid-range-busy": { ids: Scalar; pids: Scalar };
+  "uid-range-busy": { ids: Scalar; pids: Scalar; fitUidBase?: Scalar };
   "uid-slot-ids": { want: Scalar; uid: Scalar; gid: Scalar };
   "reach-self-signal": { control: Scalar };
   "reach-self-environ": { control: Scalar };
@@ -293,6 +294,13 @@ const byteText = (x: Scalar): string =>
 // A byte count with its MiB, one decimal at most.
 function bytes<V extends object>(v: V, key: keyof V & string): string {
   return byteText(scalar(v, key));
+}
+// The one test of a suggested uidBase: a uid that a slot may hold. No other value reaches a Fix.
+function suggestedBase(v: object): number | undefined {
+  const x = Object.hasOwn(v, "fitUidBase")
+    ? (v as Record<string, unknown>)["fitUidBase"]
+    : undefined;
+  return typeof x === "number" && Number.isInteger(x) && x >= 1 && x <= 4294967294 ? x : undefined;
 }
 // The largest figure that fits, which a precondition adds under a fit* key when it has computed it.
 function fit<V extends object>(v: V, key: keyof V & string, what: string, asBytes = false): string {
@@ -666,18 +674,37 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
     optOut: "launcher",
   },
   "uid-range": {
-    cause: (v) =>
-      "the id " +
-      val(v, "id") +
-      " of the uid preset's range is " +
-      (scalar(v, "place") === "past 4294967294" ||
-      scalar(v, "place") === "the host's own uid" ||
-      scalar(v, "place") === "the host's own gid" ||
-      scalar(v, "place") === "one of the host's supplementary groups"
-        ? String(scalar(v, "place"))
-        : (/_map$/.test(String(scalar(v, "place"))) ? "not in " : "in ") + val(v, "place")),
-    fix: () =>
-      "set a uidBase whose maxProcesses + 1 ids are all at most 4294967294, mapped in uid_map and gid_map, none of them the host's own uid or gid or one of its supplementary groups, and named by no account file (as an id, a primary gid or a decimal account name) and no subordinate range",
+    cause: (v) => {
+      const run = Object.hasOwn(v, "last") && v.last !== undefined;
+      const place = String(scalar(v, "place"));
+      const subject =
+        (run ? "the ids " + val(v, "id") + " to " + val(v, "last") : "the id " + val(v, "id")) +
+        " of the uid preset's range " +
+        (run ? "are " : "is ");
+      if (run && place === "one of the host's supplementary groups") {
+        return subject + "supplementary groups of the host";
+      }
+      if (
+        place === "past 4294967294" ||
+        place === "the host's own uid" ||
+        place === "the host's own gid" ||
+        place === "one of the host's supplementary groups"
+      ) {
+        return subject + place;
+      }
+      return subject + (/_map$/.test(place) ? "not in " : "in ") + val(v, "place");
+    },
+    fix: (v) => {
+      const base = suggestedBase(v);
+      return (
+        "set a uidBase whose maxProcesses + 1 ids are all at most 4294967294, mapped in uid_map and gid_map, none of them the host's own uid or gid or one of its supplementary groups, and named by no account file (as an id, a primary gid or a decimal account name) and no subordinate range" +
+        (base === undefined
+          ? ""
+          : "; uidBase " +
+            String(base) +
+            " passes this check on this host, and files that its ids own are not looked for")
+      );
+    },
     optOut: "launcher",
   },
   "uid-proc-hidden": {
@@ -828,8 +855,14 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       val(v, "ids") +
       ", pids " +
       val(v, "pids"),
-    fix: () =>
-      "restart the container, not the host process, so that no process of those ids is left, and give each pool a range of its own, since one range serves one pool",
+    fix: (v) => {
+      const base = suggestedBase(v);
+      return (
+        "restart the container or the systemd unit (`systemctl restart UNIT`), not the host process alone, so that no process of those ids is left; another uidBase leaves them running, so use one " +
+        (base === undefined ? "" : "(uidBase " + String(base) + " is free on this host now) ") +
+        "only if the pids are another running pool's"
+      );
+    },
     optOut: "launcher",
   },
   "uid-slot-ids": {

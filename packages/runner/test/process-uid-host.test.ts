@@ -372,7 +372,9 @@ const small = (range: { uidBase: number; slots: number }, statics = {}) =>
 test("6c.H01 a uid 1000 host with the four capabilities and uidBase 998 is refused for the id 1000 alone", () => {
   const rs = evaluateStatic(host({ status: ok(nonRoot()) }), small({ uidBase: 998, slots: 3 }));
   // The id 1000 is both the host's uid and its gid: one refusal, naming the uid.
-  assert.deepEqual(rs, [{ code: "uid-range", values: { id: 1000, place: "the host's own uid" } }]);
+  assert.deepEqual(rs, [
+    { code: "uid-range", values: { id: 1000, place: "the host's own uid", fitUidBase: 98304 } },
+  ]);
   assert.equal(
     rs.some((r) => r.code === "uid-capabilities"),
     false,
@@ -384,7 +386,9 @@ test("6c.H01 the host's own gid refuses too, and a gid that differs from the uid
     host({ status: ok(nonRoot({ gid: [1500, 1500, 1500, 1500] })) }),
     small({ uidBase: 1499, slots: 2 }),
   );
-  assert.deepEqual(rs, [{ code: "uid-range", values: { id: 1500, place: "the host's own gid" } }]);
+  assert.deepEqual(rs, [
+    { code: "uid-range", values: { id: 1500, place: "the host's own gid", fitUidBase: 98304 } },
+  ]);
 });
 
 test("6c.H01 a supplementary group of the host's status refuses, for a root host and a uid 1000 host", () => {
@@ -404,7 +408,7 @@ test("6c.H01 a supplementary group of the host's status refuses, for a root host
       [
         {
           code: "uid-range",
-          values: { id: 2001, place: "one of the host's supplementary groups" },
+          values: { id: 2001, place: "one of the host's supplementary groups", fitUidBase: 98304 },
         },
       ],
       "uid " + String(s.uid[0]),
@@ -666,7 +670,7 @@ test("6c.H01 an unmapped or named id in the range, and a world-writable compile 
     ),
   );
   assert.deepEqual(rs, [
-    { code: "uid-range", values: { id: 2003, place: "/etc/passwd" } },
+    { code: "uid-range", values: { id: 2003, place: "/etc/passwd", fitUidBase: 98304 } },
     {
       code: "uid-tmp-writable",
       values: { kind: "compile-cache", path: "/var/cache/node", owner: 0, mode: "777" },
@@ -981,22 +985,26 @@ test("6c.H03 a malformed id file refuses as an unreadable file, and a named rang
     ["/etc/subgid", "svc:1900:101\n", "/etc/subgid"],
   ] as const) {
     const first = Number(text.split(":")[path.includes("sub") ? 1 : 2]);
-    // judgeRange gives one refusal per id, in id order: the subuid span holds two of the range's ids.
-    const ids = path === "/etc/subgid" ? [2000] : path === "/etc/subuid" ? [2008, 2009] : [first];
+    // Consecutive ids with one place are one refusal: the subuid span holds two of the range's ids.
+    const ids =
+      path === "/etc/subgid"
+        ? { id: 2000 }
+        : path === "/etc/subuid"
+          ? { id: 2008, last: 2009 }
+          : { id: first };
     const f = fakeUidIo({ files: { [path]: text } });
     assert.deepEqual(
       evalOver(f.io),
-      ids.map((id) => ({ code: "uid-range", values: { id, place } })),
+      [{ code: "uid-range", values: { ...ids, place, fitUidBase: 98304 } }],
       path,
     );
   }
 });
 
-test("6c.H03 a uid_map that stops short of the range is uid-range per id, and a gid_map names its own place", () => {
+test("6c.H03 a uid_map that stops short of the range is one uid-range for the run, and a gid_map names its own place", () => {
   const short = fakeUidIo({ files: { "/proc/self/uid_map": "0 0 2008\n" } });
   assert.deepEqual(evalOver(short.io), [
-    { code: "uid-range", values: { id: 2008, place: "uid_map" } },
-    { code: "uid-range", values: { id: 2009, place: "uid_map" } },
+    { code: "uid-range", values: { id: 2008, last: 2009, place: "uid_map" } },
   ]);
   const gid = fakeUidIo({ files: { "/proc/self/gid_map": "0 0 2009\n" } });
   assert.deepEqual(evalOver(gid.io), [
@@ -1746,4 +1754,87 @@ test("6c.H07 after H05 to H07 no process of uid 65000 is in /proc, zombies inclu
     if (m?.slice(1, 5).includes("65000")) held.push(name);
   }
   assert.deepEqual(held, []);
+});
+
+// #673 PR 2: a refused range carries a free base, and a run of ids is one refusal.
+const rangeValues = (input: StaticInput, r = host()) =>
+  evaluateStatic(r, input)
+    .filter((x) => x.code === "uid-range")
+    .map((x) => ({ ...x.values }) as Record<string, unknown>);
+const spansAt = (...ids: number[]) => ids.map((first) => ({ first, count: 1 }));
+const filesWith = (o: Record<string, unknown>) =>
+  withUid({}, goodStatics({ files: { ...goodStatics().files, ...o } }));
+
+test("673.H01 a colliding base carries fitUidBase", () => {
+  const at = { id: 2003, place: "/etc/passwd" };
+  assert.deepEqual(rangeValues(filesWith({ passwd: ok(spansAt(2003)) })), [
+    { ...at, fitUidBase: 98304 },
+  ]);
+  assert.deepEqual(rangeValues(filesWith({ passwd: ok(spansAt(2003, 98304)) })), [
+    { ...at, fitUidBase: 98560 },
+  ]);
+  const all = [98304, 98560, 98816, 99072, 99328, 99584, 60928];
+  assert.deepEqual(rangeValues(filesWith({ passwd: ok(spansAt(2003, ...all)) })), [at]);
+});
+
+test("673.H01 no figure rests on an account file or an id map that was not read", () => {
+  // A supplementary group of the host is in the range, so the range is refused whatever the files say.
+  const r = host({ status: ok({ ...rootStatus(HOST_PID), groups: [2001] }) });
+  const refused = { id: 2001, place: "one of the host's supplementary groups" };
+  // The control: with every file read, the same host gets a figure.
+  assert.deepEqual(rangeValues(filesWith({}), r), [{ ...refused, fitUidBase: 98304 }]);
+  for (const name of ["passwd", "group", "subuid", "subgid"]) {
+    for (const bad of [
+      { k: "unreadable", path: "/etc/" + name, errno: "EACCES" },
+      { k: "malformed", path: "/etc/" + name },
+    ]) {
+      assert.deepEqual(rangeValues(filesWith({ [name]: bad }), r), [refused], name + " " + bad.k);
+    }
+  }
+  for (const map of ["uidMap", "gidMap"]) {
+    for (const bad of [
+      { k: "unreadable", path: "/proc/self/uid_map", errno: "EACCES" },
+      { k: "malformed", path: "/proc/self/uid_map" },
+    ]) {
+      const rs = evaluateStatic(r, withUid({}, goodStatics({ [map]: bad })));
+      assert.ok(codes(rs).includes("host-file-unreadable"), map);
+      assert.ok(!JSON.stringify(rs).includes("fitUidBase"), map + " " + bad.k);
+    }
+  }
+});
+
+test("673.H02 consecutive ids with one place are one refusal", () => {
+  const rs = rangeValues(
+    filesWith({
+      passwd: ok([{ first: 2002, count: 3 }, ...spansAt(2008)]),
+      group: ok(spansAt(2005)),
+    }),
+  );
+  const fitUidBase = 98304;
+  assert.deepEqual(rs, [
+    { id: 2002, last: 2004, place: "/etc/passwd", fitUidBase },
+    { id: 2005, place: "/etc/group", fitUidBase },
+    { id: 2008, place: "/etc/passwd", fitUidBase },
+  ]);
+});
+
+test("673.H02 two ids with one place and a gap between them are two refusals", () => {
+  const fitUidBase = 98304;
+  assert.deepEqual(rangeValues(filesWith({ passwd: ok(spansAt(2002, 2004)) })), [
+    { id: 2002, place: "/etc/passwd", fitUidBase },
+    { id: 2004, place: "/etc/passwd", fitUidBase },
+  ]);
+});
+
+test("673.H02 a whole colliding range is one block that names both ends", () => {
+  const rs = evaluateStatic(host(), filesWith({ passwd: ok([{ first: 2000, count: 10 }]) }));
+  assert.deepEqual(
+    rs.map((r) => ({ code: r.code, values: { ...r.values } })),
+    [
+      {
+        code: "uid-range",
+        values: { id: 2000, last: 2009, place: "/etc/passwd", fitUidBase: 98304 },
+      },
+    ],
+  );
 });

@@ -58,6 +58,9 @@ Amended 2026-12-25, for #689: section 5, a signed delivery whose URL carries a q
 
 Amended 2026-12-26, for #689: section 4, item 1, a verify-gated verb declares no query parameter.
 
+Amended 2026-12-27 (Nathan Byrd), for #982: sections 1, 3, 4 and 5, the key can come from the host's own lookup. See the
+amendment of 2026-12-27.
+
 ## Context
 
 The draft (H l.805-1132): a verb deployed with `verify=<scheme>` and `verify_secret=<reference>` runs only as the
@@ -609,3 +612,20 @@ Each slice is one specialist pair; test-engineer writes the failing tests first.
 ## Amendment, 2026-12-23 (#826)
 
 Section 6: a delivery whose answer a site check refuses, or where the check fails or is late, releases its claim ([ADR 0049](0049-site-checks.md) section 12).
+
+## Amendment, 2026-12-27: a key from the host's own lookup (#982)
+
+ADR 0030's option now has a second form, `secrets: { resolve }`, described in its [amendment of
+2026-12-27](0030-secrets-mount.md#amendment-2026-12-27-a-hosts-own-secret-lookup-982). With the mount, nothing in this
+record changes. With `resolve`:
+
+- Section 1. `webhooks` needs `secrets` in either form. `webhook-verification` no longer implies `secrets-management`.
+- Section 3. No key is cached, no load is shared and no failure is remembered, so there is no refresh and no
+  `rate-limited`: every mismatch is audited `mismatch`. Each delivery that passes step 4 asks the host once.
+- Section 4, item 1. A `verify_secret` that is not a secret name is `400` `invalid-input` naming it.
+- Section 4, item 4. The host's refusal is `secret-denied` or `secret-not-bound`; a failed lookup is `503` `unavailable` and
+  nothing is deployed; `secret-too-short` stands. `secret-not-mount` does not occur. The principal is the deployer. The
+  shared-secret warning is absent, since the host says nothing of other routes.
+- Section 5, step 5. The principal is the owner with the subject alone, as for the mount. The reasons are the same:
+  `secret-denied`, `not-bound`, `secret-unavailable` and `key-too-short`, all behind the one `503`. A refusal stops the next
+  delivery.

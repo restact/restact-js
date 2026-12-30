@@ -331,23 +331,32 @@ export function judgeEnd(input: {
   const e = Object.assign(Object.create(null) as typeof input, input);
   const within = (at: number | undefined): boolean =>
     at !== undefined && at - e.killedAtMs <= END_WAIT_MS;
+  const ms = (at: number | undefined): number | "not seen" =>
+    at === undefined ? "not seen" : at - e.killedAtMs;
+  const refuseEnd = (check: string, pid: number | "none" = e.pid): Refusal => ({
+    code: "proof-end",
+    values: {
+      pid,
+      waitMs: END_WAIT_MS,
+      check,
+      ...(e.end === true ? { endMs: ms(e.endAtMs) } : {}),
+      exitMs: ms(e.exitedAtMs),
+      goneMs: ms(e.goneAtMs),
+      ...(e.initPid === undefined ? {} : { initMs: ms(e.initGoneAtMs) }),
+      // Neither a clear time nor a pid left: the helper confirmed no kill, so nothing looked for the id.
+      ...(e.uid === true && (e.uidClearAtMs !== undefined || e.uidPid !== undefined)
+        ? { uidMs: ms(e.uidClearAtMs) }
+        : {}),
+    },
+  });
   if (e.end === true && !within(e.endAtMs)) {
-    return { code: "proof-end", values: { pid: e.pid, waitMs: END_WAIT_MS, check: "end" } };
+    return refuseEnd("end");
   }
   const initEnd = (): Refusal | undefined =>
-    e.initPid !== undefined && !within(e.initGoneAtMs)
-      ? { code: "proof-end", values: { pid: e.initPid, waitMs: END_WAIT_MS, check: "init" } }
-      : undefined;
+    e.initPid !== undefined && !within(e.initGoneAtMs) ? refuseEnd("init", e.initPid) : undefined;
   const uidEnd = (): Refusal | undefined =>
     e.uid === true && !within(e.uidClearAtMs)
-      ? {
-          code: "proof-end",
-          values: {
-            pid: e.uidPid ?? (e.uidClearAtMs === undefined ? "none" : e.pid),
-            waitMs: END_WAIT_MS,
-            check: "uid",
-          },
-        }
+      ? refuseEnd("uid", e.uidPid ?? (e.uidClearAtMs === undefined ? "none" : e.pid))
       : undefined;
   const lost: Refusal = {
     code: "proof-canary-lost",
@@ -364,7 +373,7 @@ export function judgeEnd(input: {
   }
   if (e.exitedAtMs !== undefined && e.exitedAtMs < e.killedAtMs) {
     if (!within(e.goneAtMs)) {
-      return { code: "proof-end", values: { pid: e.pid, waitMs: END_WAIT_MS, check: "gone" } };
+      return refuseEnd("gone");
     }
     // Something that outlives the end is the worse fact; a lost canary is one where everything is gone.
     const init = initEnd() ?? uidEnd();
@@ -372,10 +381,10 @@ export function judgeEnd(input: {
     return lost;
   }
   if (!within(e.exitedAtMs)) {
-    return { code: "proof-end", values: { pid: e.pid, waitMs: END_WAIT_MS, check: "exit" } };
+    return refuseEnd("exit");
   }
   if (!within(e.goneAtMs)) {
-    return { code: "proof-end", values: { pid: e.pid, waitMs: END_WAIT_MS, check: "gone" } };
+    return refuseEnd("gone");
   }
   return initEnd() ?? uidEnd();
 }
@@ -425,7 +434,7 @@ function judgeLimits(
     limitRow("data", p.data, c.dataLimit === "unlimited" ? c.dataLimit : BigInt(c.dataLimit)) ??
     limitRow("stack", p.stack, BigInt(STACK_LIMIT_BYTES)) ??
     limitRow("file size", p.fileSize, 0n) ??
-    (c.taskLimit === undefined
+    (!Object.hasOwn(c, "taskLimit") || c.taskLimit === undefined
       ? undefined
       : limitRow("processes", p.processes, BigInt(c.taskLimit)))
   );

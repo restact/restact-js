@@ -9,6 +9,7 @@ const SUBJECT = "the executor server";
 
 export const SERVER_CODES = [
   "gen-hash",
+  "server-uid",
   "socket-dir",
   "socket-ancestor",
   "socket-path",
@@ -49,6 +50,10 @@ const ENTRIES: Record<ServerCode, Entry> = {
       val(v, "computed") +
       ", so the generated files changed after the generator wrote them",
     fix: "reinstall @restact/runner, or in a checkout run node scripts/ensure-gen.ts",
+  },
+  "server-uid": {
+    cause: () => "the executor server runs as uid 0 and its pool does not use the uid preset",
+    fix: "run it as a user of its own: User= in the systemd unit, or the container's user; only the uid preset has a use for root",
   },
   "socket-dir": {
     cause: (v) => "the socket's directory " + val(v, "dir") + " " + val(v, "why"),

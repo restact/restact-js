@@ -344,7 +344,11 @@ await build({
 });
 ```
 
-The same setting in the other tools:
+For an Express app, use `packages: "external"` in place of the `external` line and ship all of `node_modules`. Your own
+source files are still bundled. Express is CommonJS, and an ESM bundle that inlines it stops at start with
+`Dynamic require of "tty" is not supported` (Express 5) or the same error for `"path"` (Express 4).
+
+To keep `@restact/runner` external in the other tools:
 
 | Tool     | Setting                                                                              | Needed                                                                                      |
 | -------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------- |
@@ -356,8 +360,9 @@ The same setting in the other tools:
 When the package's files are not found, `createPool` and `createRunner` from
 `@restact/runner/node` throw at construction. `createRunner` checks only the wasm, since
 it needs no worker. On Deno and Bun, `createPool` checks the child entry instead of a
-worker. `createProcessPool` from `@restact/runner/process` rejects with the same error,
-also when the directory it runs from is not the package's own. The error reads:
+worker. `createProcessPool` from `@restact/runner/process` and `startExecutorServer` from
+`@restact/runner/process/server` reject with the same error, also when the directory
+they run from is not the package's own. The error reads:
 
 ```text
 the runner package's files were not found: <path>. A bundler probably inlined @restact/runner,

@@ -148,7 +148,8 @@ At or past the request deadline (ADR 0022) a `validate` or a deploy's compile is
 the deadline overtakes is `504` too, its result dropped, and one not made yet is not made.
 
 ADR 0024 section 9 says when a child's death is `memory-limit` instead. After a failed start the driver starts nothing
-for 1 s, doubling to 30 s, and a call that needs an executor then is `unavailable`. That code is only for a job that
+for 1 s, doubling to 30 s, and a call that needs an executor then is `unavailable`. Amended 2026-12-28 ([#319](https://github.com/restact/restact-js/issues/319), ADR 0042 X7): the external driver's
+connect backoff stops at 5 s ([ADR 0042](0042-external-executor.md) section 8, R11). That code is only for a job that
 has not run. A parent that passes up a child's refusal answers `503` after its own writes, as ADR 0010 section 4 has
 it: §errors lets a refused composed call raise its code in the tree.
 
@@ -246,7 +247,9 @@ default; any other value, or both, is a `TypeError` (ADR 0019), and the error fo
 and the README say: on Cloudflare's hosted platform, set `externallyContained: true`; on self-hosted workerd it asserts
 only that your sandbox keeps an escape off the machine, and never keeps callers in this process apart; untrusted verbs
 belong on the Node process executor, and trusted code sets `uncontained: true`. The Cloudflare quickstart's line carries
-that comment.
+that comment. Amended 2026-12-28 ([#319](https://github.com/restact/restact-js/issues/319), ADR 0042 X7): the refusal
+says that on self-hosted workerd untrusted verbs belong on `createExternalDriver` from
+`@restact/runner/workerd/external`.
 
 ### 7. Deno and Bun
 
@@ -343,16 +346,19 @@ seam is not exported.
 
 ## Runtimes
 
-| Driver                                                   | Runtimes              | Stops runaway code                                                                                                       | Limits process memory                                                                             | Contains an engine escape                                                                                                                                           |
-| -------------------------------------------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| In process                                               | all                   | no                                                                                                                       | no                                                                                                | no; trusted verbs only                                                                                                                                              |
-| Pool                                                     | Node, Deno, Bun       | yes: a thread on Node, a killed child process on Deno and Bun (Deno needs `--allow-run=<the Deno binary>`)               | no                                                                                                | no                                                                                                                                                                  |
-| Process executor, bubblewrap preset                      | Node on Linux         | yes                                                                                                                      | yes, each process                                                                                 | yes                                                                                                                                                                 |
-| Process executor, uid preset                             | Node on Linux         | yes                                                                                                                      | yes, each process                                                                                 | partly: not the network, IPC, the disk, `/tmp`, `/dev/shm`, or files and sockets open to others                                                                     |
-| Process executor, an operator's argv (`trustedLauncher`) | Node on Linux         | yes                                                                                                                      | yes, each process                                                                                 | as far as the reach test shows                                                                                                                                      |
-| Process executor, `uncontained`                          | Node on Linux         | yes                                                                                                                      | yes, each process                                                                                 | no                                                                                                                                                                  |
-| Dynamic Workers, hosted Cloudflare                       | workerd, Workers Paid | yes, in two parts: polled code at its next poll, other code at `cpuMs` plus the platform's overrun (section 6, ADR 0026) | the guest's caps; the platform's per-child limit is not stated (measured between 256 and 512 MiB) | the machine and other customers, by the platform's claim; not other callers' frames in the executor (section 6); starts with `externallyContained` or `uncontained` |
-| Dynamic Workers, self-hosted or `wrangler dev`           | workerd               | no: nothing ends a loop (#16); reports `preempts: false`                                                                 | no                                                                                                | no, nor in an operator's sandbox (section 6); starts with `externallyContained` or `uncontained`                                                                    |
+| Driver                                                   | Runtimes                                  | Stops runaway code                                                                                                       | Limits process memory                                                                             | Contains an engine escape                                                                                                                                           |
+| -------------------------------------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| In process                                               | all                                       | no                                                                                                                       | no                                                                                                | no; trusted verbs only                                                                                                                                              |
+| Pool                                                     | Node, Deno, Bun                           | yes: a thread on Node, a killed child process on Deno and Bun (Deno needs `--allow-run=<the Deno binary>`)               | no                                                                                                | no                                                                                                                                                                  |
+| Process executor, bubblewrap preset                      | Node on Linux                             | yes                                                                                                                      | yes, each process                                                                                 | yes                                                                                                                                                                 |
+| Process executor, uid preset                             | Node on Linux                             | yes                                                                                                                      | yes, each process                                                                                 | partly: not the network, IPC, the disk, `/tmp`, `/dev/shm`, or files and sockets open to others                                                                     |
+| Process executor, an operator's argv (`trustedLauncher`) | Node on Linux                             | yes                                                                                                                      | yes, each process                                                                                 | as far as the reach test shows                                                                                                                                      |
+| Process executor, `uncontained`                          | Node on Linux                             | yes                                                                                                                      | yes, each process                                                                                 | no                                                                                                                                                                  |
+| Dynamic Workers, hosted Cloudflare                       | workerd, Workers Paid                     | yes, in two parts: polled code at its next poll, other code at `cpuMs` plus the platform's overrun (section 6, ADR 0026) | the guest's caps; the platform's per-child limit is not stated (measured between 256 and 512 MiB) | the machine and other customers, by the platform's claim; not other callers' frames in the executor (section 6); starts with `externallyContained` or `uncontained` |
+| Dynamic Workers, self-hosted or `wrangler dev`           | workerd                                   | no: nothing ends a loop (#16); reports `preempts: false`; untrusted verbs go to the external executor below              | no                                                                                                | no, nor in an operator's sandbox (section 6); starts with `externallyContained` or `uncontained`                                                                    |
+| External executor, self-hosted workerd (ADR 0042)        | workerd, with the server on Node on Linux | yes: the server's pool kills the child                                                                                   | yes, each process                                                                                 | as the server's preset does, in the rows above; an escape that owns the server reaches the calls whose sockets are open (ADR 0042, Threat model)                    |
+
+Amended 2026-12-28 ([#319](https://github.com/restact/restact-js/issues/319), ADR 0042 X7): the last row is new, and the self-hosted Dynamic Workers row points to it.
 
 The runner README has this one table of drivers, with the same rows, and the docs point mutually hostile tenants to the
 contained process executor (ruling 6), meaning its bubblewrap preset first and neither opt-out (ruling 12). Discovery's
@@ -484,7 +490,8 @@ one key. No one key holds every running place, and at `size` 2 a second caller a
 - The call option is ADR 0026's `tree`, `{ token, tenant }`, with one optional boolean, `nested`. The four driver
   calls that take `correlationId` take it (ruling 32): the runner's `invoke` and `validate`, and the component driver's
   `compile` and `invoke`. The pool hands it to the scheduler with the job. No executor receives it, so no worker or
-  child sees a tenant.
+  child sees a tenant. Amended 2026-12-28 ([#319](https://github.com/restact/restact-js/issues/319), ADR 0042 X7): the external server receives the tenant keyed under the front's
+  `tenantKey` ([ADR 0042](0042-external-executor.md)).
 - The core mints `token` once per root call (ruling 32's id rule) and derives `tenant` from the key admission charges:
   `anon` for the anonymous bucket, else the first 32 lowercase hex characters of SHA-256 over the key framed with the
   domain string `restact-js/tree-tenant/v1` (the core's `framed`, 4-byte length prefixes, empty body), so the tenant is
@@ -1405,6 +1412,7 @@ draft when it was numbered 0022, and rulings 16 to 22 the expert board's questio
     construction (Nathan Byrd, 2026-11-29).
 29. Self-hosted workerd has no untrusted path at this ruling; an external executor is designed under
     [#319](https://github.com/restact/restact-js/issues/319) as a release item (Nathan Byrd, 2026-11-29).
+    Answered by [ADR 0042](0042-external-executor.md) (2026-12-28).
 30. An executor's own `unavailable` claim after it reported ready is a minted `host-error` (500, "may have
     written"). A setup failure before ready is a failed start, `unavailable` with nothing run. Amends section 3's
     "Any other claim becomes `false`" for this code (Nathan Byrd, 2026-11-29).
@@ -1462,6 +1470,7 @@ Amendment, 2026-12-15 has its design.
 
 1. Ruled (rulings 25 to 29, 2026-11-29). The workerd driver on hosted Cloudflare reports `preempts: true` under
    promise 2's two-part form; its design is ADR 0026. Self-hosted workerd has no untrusted path yet (#319).
+   Answered by [ADR 0042](0042-external-executor.md) (2026-12-28).
 
 Open questions 2 and 4 are in ADR 0024; 3 and 5 are ruled (rulings 9 and 10). #17's
 numbers are in ADR 0003.

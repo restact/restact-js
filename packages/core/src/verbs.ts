@@ -9,6 +9,7 @@ import {
   refuseUnanchorable,
 } from "./binding.ts";
 import { rootTree } from "./callTree.ts";
+import type { Deadline } from "./deadline.ts";
 import { RequestTimeout, requestTimeout } from "./deadline.ts";
 import type { ExecutorContext, Executors } from "./executors.ts";
 import { listedTo } from "./frame.ts";
@@ -74,6 +75,7 @@ import {
 } from "./queryParams.ts";
 import { type Dim, quotaProblem, usageOf } from "./quota.ts";
 import { serveSeal, withoutStoredSeals } from "./seal.ts";
+import { type Lookup, nameOf } from "./secretLookup.ts";
 import { RESERVED_DETAIL, SEAL } from "./secrets.ts";
 import { TOKEN } from "./settle.ts";
 import {
@@ -115,9 +117,11 @@ import {
   MAX_MEMORY,
   MAX_WALL_MS,
   MIN_HEAP,
+  producesOf,
   type Rec,
   replaced,
   sameJson,
+  typeList,
   UI_TYPE,
   WASM,
   withoutImports,
@@ -172,6 +176,8 @@ export type VerbsCtx = ObjectsCtx & {
   keyed?: boolean;
   // Read once at construction: a frame's fuel is held to the verb's wall (see `wasmLimits`).
   fuelClamped: boolean;
+  // The driver's output cap, read once at construction; shown for components.
+  maxOutputBytes?: number;
 };
 
 type Route = Extract<ObjectRoute, { kind: "verb" }>;
@@ -234,8 +240,6 @@ const ABSENT_FLAGS = ["event", "llm", "webhook"] as const;
 // compose call can run a child, and object where not even a read binds. A read-tier host implements object.
 const unimplemented = (host: HostGrants, k: (typeof GRANT_FLAGS | typeof ABSENT_FLAGS)[number]) =>
   k === "compose" ? host.compose !== "full" : k === "object" ? host.object === "none" : true;
-// What a script verb deployed without `produces` declares. A component declares nothing.
-const SCRIPT_PRODUCES = "application/json";
 // Recognized only while `verb-http-handler` is advertised (ADR 0011 section 3).
 const HTTP_PARAMS = new Set([
   "http",
@@ -255,14 +259,9 @@ const serverOnly = (produces: string | null) =>
   produces && SERVER_TYPES.includes(essence(produces))
     ? bad("produces", "parameter produces is a type only the server sends")
     : undefined;
-// The list an HTTP verb declares: `lead`, then each of `more` whose essence is not listed yet.
-function typeList(lead: string | null, more: readonly string[]): string[] {
-  const types = [lead || "application/octet-stream"];
-  for (const t of more) {
-    if (!types.some((x) => essence(x) === essence(t))) types.push(t);
-  }
-  return types;
-}
+// The list an HTTP verb stores: the declared `produces`, then the `http_produces` types. A default is not stored.
+const storedTypes = (produces: string | null, more: readonly string[]) =>
+  typeList(produces ? [produces] : [], more);
 // restactd's MAX_DECLARED_CALLS (ADR 0010 section 1).
 const MAX_CALLS = 256;
 const MAX_WASM_MEM_MB = MAX_MEMORY / (1024 * 1024);
@@ -318,6 +317,7 @@ const entryOf = (h: Head, ctx: VerbsCtx) => {
     "requiresFeatures",
     "runsAsBy",
     "role",
+    "produces",
   ];
   // A held record's opt-in is hidden where the token is off, as httpVerb and verify are.
   if (!ctx.features.includes(RUNS_AS_TOKEN)) taken.push("runsAs");
@@ -339,6 +339,8 @@ const entryOf = (h: Head, ctx: VerbsCtx) => {
     const { maxComputeUnits, ...held } = wasmLimits({ ...ctx, wasm: ctx.wasm }, stored);
     // A core that composes gives each frame its own fuel, so rule 3 forbids advertising a budget (restactd#1503).
     Object.assign(limits, held, ctx.features.includes("composition") ? {} : { maxComputeUnits });
+    // A script's heap keeps its output below the cap, so only a component shows it.
+    if (ctx.maxOutputBytes !== undefined) limits.maxOutputBytes = ctx.maxOutputBytes;
   }
   // A record written around the deploy may repeat a token; it is shown as the deploy stores it (#47).
   const req = Array.isArray(requiresFeatures)
@@ -355,10 +357,14 @@ const entryOf = (h: Head, ctx: VerbsCtx) => {
     typeof h.declarations.produces === "string" &&
     essence(h.declarations.produces) === UI_TYPE &&
     !RESERVED.test(h.name);
+  const produces = producesOf(h.declarations, Array.isArray(_imports));
   return {
     route: routeKey(h),
     verb: {
       name: h.name,
+      // Named ahead of `rest`, which repeats it, so `produces` follows it whether declared or a default.
+      ...("kind" in rest ? { kind: rest.kind } : {}),
+      ...(produces === undefined ? {} : { produces }),
       ...rest,
       ...(view ? { role: "view" } : {}),
       ...req,
@@ -782,13 +788,20 @@ async function codeWriteDecision(
   if (held) return held;
   const raHeld = cur ? runsAsHeld(cur, ctx) : undefined;
   if (raHeld) return raHeld;
-  if (cur && typeof cv === "object") {
+  if (cur && ctx.webhooks && typeof cv === "object") {
     // A replacement keeps verify (ADR 0032 section 4): the owner alone, the record is still a webhook verb, and
     // the reference is checked again.
     if (p.sub !== cur.owner) return forbidden(ctx);
     const broken = keptRecordInvariants(ctx, cur);
     if (broken) return broken;
-    const checked = await keepChecks(ctx, p, routeKey(r), cur.owner, cur.policy, cv);
+    const checked = await keepChecks(
+      { lookup: ctx.webhooks.lookup, dl: ctx.dl },
+      p,
+      routeKey(r),
+      cur.owner,
+      cur.policy,
+      cv,
+    );
     if (checked instanceof Response) return checked;
     keptOnPut = ["http", "verify", "verify_secret"];
   }
@@ -1039,7 +1052,7 @@ function httpDeclaration(ctx: VerbsCtx, q: URLSearchParams, produces: string | n
   return {
     requestHeaders: [...names].sort(),
     requestQuery: [...new Set(query), ...(entries.includes(ANY_QUERY) ? [ANY_QUERY] : [])],
-    produces: typeList(produces, extra),
+    produces: storedTypes(produces, extra),
     redirects,
     // As sent, so a later redeploy that keeps the declaration can rebuild `produces`.
     ...(q.has("http_produces") ? { httpProduces: extra } : {}),
@@ -1076,6 +1089,7 @@ function webhookParams(
     p: Principal;
     http: HttpDecl | Response;
     exec: string | null;
+    webhooks: WebhooksCtx | undefined;
   },
 ): HookParams | Response {
   const v = q.get("verify");
@@ -1110,6 +1124,10 @@ function webhookParams(
       "verb",
       "a webhook verb needs an owner: deploy as an authenticated caller, not anonymously",
     );
+  }
+  // Not repeated in the answer, and never handed to the host's resolver.
+  if (a.webhooks && !a.webhooks.lookup.names(nameOf(s))) {
+    return bad("verify_secret", "parameter verify_secret is not a valid secret name");
   }
   // The draft asks only for a path under the secrets mount; restactd writes object paths without the leading "/".
   return { mode: "set", scheme: v as Scheme, secret: s.startsWith("/") ? s : `/${s}` };
@@ -1156,7 +1174,7 @@ const withoutVerify = (h: unknown): Record<string, Json> | undefined => {
 
 // Items 1 (the part that reads the stored policy) and 4 over the verify a record is about to hold or keep.
 async function keepChecks(
-  ctx: VerbsCtx,
+  ctx: { lookup: Lookup; dl: Deadline },
   p: Principal,
   route: string,
   owner: string | null,
@@ -1171,7 +1189,7 @@ async function keepChecks(
 
 // What a deployment of a verify-gated verb stores: the declaration to write and how many routes the reference lists.
 async function gateOf(
-  ctx: VerbsCtx,
+  ctx: { lookup: Lookup; dl: Deadline },
   p: Principal,
   route: { pattern: string; name: string },
   hook: HookParams,
@@ -1222,7 +1240,7 @@ async function gateOf(
       );
       base = {
         ...rest,
-        produces: typeList(a.produces, more),
+        produces: storedTypes(a.produces, more),
         ...(more.length ? { httpProduces: more } : {}),
       };
     }
@@ -1574,11 +1592,10 @@ async function modules(
   if (exec !== null && exec !== "public" && exec !== "owner") {
     return bad("exec", "parameter exec must be public or owner");
   }
-  const written = q.get("produces");
-  if (written !== null && !(MEDIA_TYPE.test(written) && legalHeader(written))) {
+  const produces = q.get("produces");
+  if (produces !== null && !(MEDIA_TYPE.test(produces) && legalHeader(produces))) {
     return bad("produces", "parameter produces must be a media type");
   }
-  const produces = written ?? (wasm ? null : SCRIPT_PRODUCES);
   if (produces) decl.produces = produces;
   // Before any store read: the value, then who may lend (ADR 0038 section 2). An act-carrying credential holds less than
   // its subject's authority, and the opt-in would lend all of it.
@@ -1603,7 +1620,14 @@ async function modules(
     const named = carrier ?? extra;
     if (named) return bad(named, `parameter ${named} ${UI_TYPE} needs kind=function`);
   }
-  const hook = webhookParams(q, { kind, pattern: route.pattern, p, http, exec });
+  const hook = webhookParams(q, {
+    kind,
+    pattern: route.pattern,
+    p,
+    http,
+    exec,
+    webhooks: ctx.webhooks,
+  });
   if (hook instanceof Response) return hook;
   const description = q.get("description");
   if (description && description.length > MAX_DESCRIPTION) {
@@ -1799,7 +1823,7 @@ async function modules(
     let keptNames: string[] | undefined;
     if (ctx.webhooks) {
       const gate = await gateOf(
-        ctx,
+        { lookup: ctx.webhooks.lookup, dl: ctx.dl },
         p,
         route,
         hook,

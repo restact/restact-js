@@ -14,6 +14,7 @@ import { type CallClock, upgrade as openUpgrade, type Upgrade, wireSocket } from
 import { shown } from "./shown.ts";
 import { createStreamReader } from "./stream.ts";
 import {
+  ANSWER_TOO_LARGE_FIX,
   BACKING_OFF,
   BAD_HELLO,
   BAD_JOB_FIX,
@@ -567,7 +568,7 @@ async function pump(
       }
       const m = fr.m;
       if (m.t === "bridge") {
-        serve(host, conn, m.id, m.iface, m.fn, m.args);
+        serve(host, conn, event, m.id, m.iface, m.fn, m.args);
       } else if (m.t === "log") {
         host.log(m.e);
       } else {
@@ -595,6 +596,7 @@ async function pump(
 function serve(
   host: FrameHost,
   conn: Connection,
+  event: Emit,
   id: number,
   iface: string,
   fn: string,
@@ -606,9 +608,15 @@ function serve(
       if (host.settled) return;
       // The server reads at most this many list items and takes more as a protocol breach.
       const enc = encodeResult(id, reply, iface, fn, { maxItems: MAX_LIST_ITEMS });
+      if (enc.fellBack === null) {
+        conn.send(enc.bytes);
+        return;
+      }
+      // Dispatch let only the WIT's own names through, so the classification is never the server's text.
+      if (enc.fellBack === "over-cap")
+        event("answer-too-large", `${iface}.${fn}`, { fix: ANSWER_TOO_LARGE_FIX });
       // A reply that does not fit is the front's failure, not the server's.
-      if (enc.fellBack !== null) host.settle(hostFailed());
-      else conn.send(enc.bytes);
+      host.settle(hostFailed());
     },
     () => host.settle(hostFailed()),
   );

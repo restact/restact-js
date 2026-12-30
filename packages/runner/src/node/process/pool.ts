@@ -46,6 +46,7 @@ import { isAborted } from "../../signal.ts";
 import { escapeAndCut } from "../../stubs.ts";
 import type { Tree } from "../../tree.ts";
 import type { Envelope } from "../../wasm.ts";
+import { ownMembers } from "../childEnv.ts";
 import type { Pool, PoolWasmVerbs } from "../pool.ts";
 import { readSystemLayout } from "./bubblewrap.ts";
 import { bwrapRuntime } from "./bwrapRun.ts";
@@ -327,6 +328,7 @@ function buildPool(
       runMs?: number; // the job's own limit, see SchedulerJob
     } = {},
   ): Promise<Outcome<T>> => {
+    x = ownMembers(x);
     if (closed) return Promise.resolve(settle(gone()) as Outcome<T>);
     // #240: an aborted request never takes a queue slot or a child.
     if (isAborted(x.signal)) return Promise.resolve(aborted());

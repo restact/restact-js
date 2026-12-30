@@ -36,9 +36,10 @@ A report produced by a scanner or a language model is welcome only if a person h
 
 For the current choices, see the [runtime table](README.md#runtimes).
 The [shared-host isolation work](packages/runner/README.md#isolation-for-shared-hosts)
-and [workerd release plans](packages/runner/README.md#untrusted-verbs-on-workerd)
-describe protections still in development. The [process executor guide](docs/process-executor.md)
-says what that pool will and will not contain, host by host. It is exported from `@restact/runner/process`, and its release tests are not finished. Base deployment decisions on the runner
+describes protections still in development. On self-hosted workerd the
+[external executor](docs/external-executor.md) runs
+[untrusted verbs](packages/runner/README.md#untrusted-verbs-on-workerd) in a process pool on the same
+machine. The [process executor guide](docs/process-executor.md) says what that pool will and will not contain, host by host. It is exported from `@restact/runner/process`, and its release tests are not finished. Base deployment decisions on the runner
 you have installed. `trustedVerbs: true` means you trust every verb the store can
 return, including code written through another host.
 
@@ -50,7 +51,8 @@ In scope:
 - The wasm verb path: restact-js runs an uploaded component in restactd's `wasm_runner.wasm`, which uses Pulley, a
   Wasmtime Tier 2 feature that gets no security advisories. The security boundary is that outer runner instance, which
   the host bounds by size, fuel, memory and the pool's deadline, and not Pulley. Untrusted verbs, wasm included, belong
-  on a runner that preempts (`createPool` on Node, Deno or Bun, or the Dynamic Workers driver on hosted Cloudflare),
+  on a runner that preempts (`createPool` on Node, Deno or Bun, `createProcessPool` on Linux, the Dynamic Workers driver on hosted Cloudflare,
+  or the external executor on self-hosted workerd),
   and `createCore` refuses an in-process runner unless the host sets `trustedVerbs: true`
   ([ADR 0019](docs/decisions/0019-trusted-verbs.md)). See [ADR 0015](docs/decisions/0015-wasm-verbs.md) and the runner's
   [README](packages/runner/README.md#wasm-verbs).

@@ -28,6 +28,7 @@ import {
   SETPRIV_BIN,
   type SetprivPath,
 } from "../../process/uid.ts";
+import { childEnv, ownMembers } from "../childEnv.ts";
 import {
   type BinaryIo,
   type ProbeIo,
@@ -405,7 +406,7 @@ export function realHelperIo(): HelperIo {
       // An argv array, no shell, a group of its own; NODE_V8_COVERAGE undefined keeps Node from adding it.
       const proc = spawn(file, args, {
         cwd: "/",
-        env: { ...env, NODE_V8_COVERAGE: undefined },
+        env: childEnv(env, { NODE_V8_COVERAGE: undefined }),
         detached: true,
         stdio: ["pipe", "pipe", "pipe"],
         shell: false,
@@ -471,9 +472,11 @@ function helperCommand(o: StartHelperOptions, spare: number): readonly string[] 
  * MAX_PROCESSES slots is a TypeError before anything spawns.
  */
 export async function startHelper(
-  o: StartHelperOptions,
+  options: StartHelperOptions,
   io: HelperIo = realHelperIo(),
 ): Promise<Helper | Refusal> {
+  // Own members only: a value on Object.prototype never sets one of the two waits.
+  const o = ownMembers(options);
   const { slots } = o.range;
   if (!Number.isSafeInteger(slots) || slots < 1 || slots > MAX_PROCESSES) {
     throw new TypeError("restact: slots is a whole number from 1 to " + MAX_PROCESSES);

@@ -1,5 +1,6 @@
 // Shared by the slice X6 tests (ADR 0042): the socket directory, an executor server whose containment proof alone is
-// canned (real children run the verbs), and the front's modules for a runtime that imports no node: module.
+// canned unless a gated row asks for a live one (real children run the verbs), and the front's modules for a runtime that
+// imports no node: module.
 import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -52,6 +53,7 @@ export type CannedServer = Readonly<{
   rec: Rec;
   pids(): readonly number[];
   jobs(): readonly CannedJob[];
+  waiting(): number; // the invokes with a tenant in the server's pool that have reached no child
   end(): Promise<void>;
 }>;
 
@@ -63,6 +65,19 @@ const CONTAINED: Containment = {
   notContained: [],
 };
 
+// The live mode runs the growing proof, so both gate variables must be set. They are read by name from a list: 8.C01
+// takes a helper that reads env.<gate> for a gated one, and these helpers serve ungated files too.
+const LIVE_GATES = ["RESTACT_PROOF_LIVE", "RESTACT_BWRAP"] as const;
+export function liveGates(): Record<string, string> {
+  const missing = LIVE_GATES.filter((name) => process.env[name] !== "1");
+  if (missing.length > 0) {
+    throw new Error(
+      `a live server runs the growing proof: set ${missing.join(" and ")} to 1 (CI only)`,
+    );
+  }
+  return Object.fromEntries(LIVE_GATES.map((name) => [name, "1"]));
+}
+
 type Asked = { source: string | undefined; input: Uint8Array | undefined; tenant: string };
 const same = (a: Uint8Array | undefined, b: Uint8Array | undefined): boolean =>
   a === b || (a !== undefined && b !== undefined && Buffer.compare(a, b) === 0);
@@ -71,10 +86,21 @@ export async function startCanned(o: {
   size: number;
   maxProcesses: number;
   report?: "uncontained" | "contained";
+  // For a gated row only, since it starts a real proof: the shipped server's dependencies but for a factory that records
+  // the children and their jobs. "uncontained" adds the pool option of that name; report does not apply.
+  live?: "contained" | "uncontained";
   memoryLimitBytes?: number; // absent: the smallest the pool takes
   gate?: Promise<void>;
   onEvent?: (e: ExecutorEvent) => void;
+  // A server in a process of its own: it names its socket, so a later one can take the same path, and it reports its
+  // children and jobs, since the test cannot call jobs() across processes.
+  socketPath?: string;
+  // Instead of a socket: a free port of 127.0.0.1, with trustedLocalUsers: true. socketPath is then "".
+  loopback?: boolean;
+  onChild?: (pid: number) => void;
+  onJob?: (pid: number) => void;
 }): Promise<CannedServer> {
+  if (o.live !== undefined) liveGates();
   const parent = socketParent();
   assert.ok("dir" in parent, "skip" in parent ? parent.skip : "");
   const rec = newRec();
@@ -85,7 +111,7 @@ export async function startCanned(o: {
   const canned = cannedDeps(rec, o.gate === undefined ? {} : { gate: o.gate });
   const inner = canned.createProcessFactory as NonNullable<typeof canned.createProcessFactory>;
   const deps: typeof canned = {
-    ...canned,
+    ...(o.live === undefined ? canned : {}),
     createProcessFactory: (input) => {
       const f: ExecutorFactory = inner(input);
       return {
@@ -94,6 +120,7 @@ export async function startCanned(o: {
           const n = rec.spawned.length;
           const e = f.start(slot);
           const pid = rec.spawned[n]?.pid as number;
+          o.onChild?.(pid);
           return {
             ...e,
             send(job: WorkerJob) {
@@ -107,6 +134,7 @@ export async function startCanned(o: {
                 ...(job.wasm && { op: job.wasm.op }),
                 ...(found && { tenant: found.tenant }),
               });
+              o.onJob?.(pid);
               e.send(job);
             },
           };
@@ -147,20 +175,31 @@ export async function startCanned(o: {
           ) => noting(undefined, input, call, () => p.wasmVerbs.invoke(a, input, call)),
         },
       },
-      ...(o.report === "contained" ? { containment: { value: CONTAINED } } : {}),
+      ...(o.live === undefined && o.report === "contained"
+        ? { containment: { value: CONTAINED } }
+        : {}),
     }) as ForwardingPool;
 
-  const dir = mkdtempSync(join(parent.dir, "restact-x6-"));
-  const socketPath = join(dir, "x.sock");
+  const dir =
+    o.socketPath === undefined && !o.loopback
+      ? mkdtempSync(join(parent.dir, "restact-x6-"))
+      : undefined;
+  const socketPath = o.socketPath ?? (dir === undefined ? "" : join(dir, "x.sock"));
+  const listen = o.loopback
+    ? { loopback: { host: "127.0.0.1", port: 0 }, trustedLocalUsers: true }
+    : { socketPath };
+  const removeDir = () => {
+    if (dir !== undefined) rmSync(dir, { recursive: true, force: true });
+  };
   let server: ExecutorServer;
   try {
-    chmodSync(dir, 0o700);
+    if (dir !== undefined) chmodSync(dir, 0o700);
     server = await startServerWith(
       {
-        socketPath,
+        ...listen,
         onEvent: o.onEvent ?? (() => {}),
         pool: {
-          uncontained: true,
+          ...(o.live === "contained" ? {} : { uncontained: true }),
           memoryLimitBytes: o.memoryLimitBytes ?? MIN_MEMORY,
           size: o.size,
           maxProcesses: o.maxProcesses,
@@ -174,7 +213,7 @@ export async function startCanned(o: {
     );
   } catch (e) {
     await reapAll(rec.spawned);
-    rmSync(dir, { recursive: true, force: true });
+    removeDir();
     throw e;
   }
   let ending: Promise<void> | undefined;
@@ -184,13 +223,14 @@ export async function startCanned(o: {
     rec,
     pids: () => rec.spawned.map((s) => s.pid),
     jobs: () => [...jobs],
+    waiting: () => asked.length,
     end: () =>
       (ending ??= (async () => {
         try {
           await within("the server to close", server.close(), 12_000);
         } finally {
           await reapAll(rec.spawned);
-          rmSync(dir, { recursive: true, force: true });
+          removeDir();
         }
       })()),
   });

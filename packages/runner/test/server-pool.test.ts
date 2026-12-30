@@ -1,6 +1,6 @@
 // ADR 0042 slice X4b: the executor server on a real process pool, over loopback, with the shipped external front.
 // X4b6.01 to X4b6.06 are B2: real children through the real limit shell, only the containment proof canned, at most
-// maxProcesses (3) at once. X4b6.L01 and X4b6.L02 are B3 and run only where their two variables are set, one pool at a time,
+// maxProcesses (3) at once. X4b6.L01 to X4b6.L03 are B3 and run only where their two variables are set, one pool at a time,
 // each closed in a finally.
 // Run under the safety wrapper: systemd-run --user --scope -q -p TasksMax=512 -p MemoryMax=8G -p MemorySwapMax=0 timeout 300
 import assert from "node:assert/strict";
@@ -8,14 +8,16 @@ import { createHash, randomFillSync } from "node:crypto";
 import {
   chmodSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { createExternalDriver, type ExternalDriver } from "../src/external/driver.ts";
 import {
@@ -27,7 +29,7 @@ import {
 import { type ProcessPool, startPool } from "../src/node/process/pool.ts";
 import type { Spawned } from "../src/node/process/spawn.ts";
 import type { ExecutorFactory, WorkerJob } from "../src/scheduler.ts";
-import { socketParent, startCanned } from "./external-e2e-helpers.ts";
+import { frontModules, socketParent, startCanned } from "./external-e2e-helpers.ts";
 import {
   frontBinding,
   jobFrame,
@@ -43,6 +45,7 @@ import { bytes, text, verb } from "./invoke-helpers.ts";
 import { cannedDeps, MIN_MEMORY, newRec } from "./process-contract-helpers.ts";
 import { plain } from "./process-helpers.ts";
 import { reapAll } from "./process-proof-helpers.ts";
+import { withWorkerd } from "./smoke/workerd-serve.ts";
 import { fixture } from "./wasm-contract.ts";
 
 const LINUX = process.platform === "linux" ? false : "the process executor runs on Linux only";
@@ -630,6 +633,136 @@ test("X4b6.L02 (X5d.06) the server with its default dependencies on a bubblewrap
       if (server) await within("the server to close", server.close(), 12_000);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  await until(
+    "no child of this process to be left",
+    () => childrenOfThisProcess().every((p) => before.includes(p)),
+    1_000,
+  );
+});
+
+// The front of L03: the driver built in the Worker with no uncontained option, and the calls of liveServerCalls with a
+// loop of 1 s. The body of the request is the component.
+const LIVE_WORKER = `
+import * as ext from "./src/workerd/external.ts";
+
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+const verb = (body) => "function invoke(input) { " + body + " }";
+const code = (o) => (o.ok ? "ok" : o.error.code);
+
+export default {
+  async fetch(req, env) {
+    const component = new Uint8Array(await req.arrayBuffer());
+    const d = await ext.createExternalDriver({ binding: env.EXECUTOR, tenantKey: "k".repeat(32), onEvent: () => {} });
+    const text = (o) => (o.ok ? dec.decode(o.value) : JSON.stringify(o.error));
+    const js = await d.invoke(verb("return input"), enc.encode("x"), { deadlineMs: 20000 });
+    const imported = await d.invoke(verb('return String(obj.get("k"))'), new Uint8Array(), {
+      deadlineMs: 20000,
+      imports: { object: { get: () => ({ tag: "text", val: "front-value" }) } },
+    });
+    const compiled = await d.wasmVerbs.compile(component, { recompile: false });
+    const run = await d.wasmVerbs.invoke(compiled.value.artifact, enc.encode("y"), {
+      expectedSha256: compiled.value.artifactSha256,
+      fuel: 1000000,
+      memoryBytes: 16 * 1048576,
+      deadlineMs: 20000,
+      imports: { identity: { subject: () => "bob" } },
+    });
+    // The loop's deadline must be spent running: the calls above used up spare children, and theirs take time to start.
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    let ran = 0;
+    const from = Date.now();
+    const looped = await d.invoke(verb('obj.get("ran"); for (;;) {}'), new Uint8Array(), {
+      deadlineMs: 1000,
+      imports: { object: { get: () => (ran++, { tag: "text", val: "" }) } },
+    });
+    const took = Date.now() - from;
+    const after = await d.invoke(verb("return input"), enc.encode("z"), { deadlineMs: 20000 });
+    await d.close();
+    return Response.json({
+      containment: d.containment,
+      js: text(js),
+      imported: text(imported),
+      component: text(run),
+      looped: code(looped),
+      ran,
+      took,
+      after: text(after),
+    });
+  },
+};
+`;
+
+test("X4b6.L03 (X6i.01) a front in workerd before the server on a bubblewrap pool", {
+  skip: BWRAP_LIVE,
+  timeout: 120_000,
+}, async (t) => {
+  const found = socketParent();
+  if ("skip" in found) return t.skip(found.skip);
+  const before = childrenOfThisProcess();
+  const dir = mkdtempSync(join(found.dir, "restact-x6i-"));
+  // The Worker's modules apart from the socket's directory, which the reach test guards.
+  const root = mkdtempSync(join(found.dir, "restact-x6i-root-"));
+  const path = join(dir, "x.sock");
+  let server: ExecutorServer | undefined;
+  try {
+    chmodSync(dir, 0o700);
+    server = await startServer({ socketPath: path, pool: { size: 2, maxProcesses: 3 } });
+    const modules = { "worker.js": LIVE_WORKER, ...frontModules() };
+    for (const [name, source] of Object.entries(modules)) {
+      mkdirSync(dirname(join(root, name)), { recursive: true });
+      writeFileSync(join(root, name), source);
+    }
+    let got: Record<string, unknown> | undefined;
+    let failure: unknown;
+    const exit = await withWorkerd(
+      root,
+      Object.keys(modules).map((n) => [n, "esModule"]),
+      async (port, signal) => {
+        try {
+          const res = await fetch(`http://127.0.0.1:${port}/`, {
+            method: "POST",
+            body: fixture("identity") as BodyInit,
+            signal,
+          });
+          const body = await res.text();
+          assert.ok(res.ok, `${res.status}: ${body.slice(0, 2000)}`);
+          got = JSON.parse(body);
+          return true;
+        } catch (e) {
+          failure = e;
+          return false;
+        }
+      },
+      {
+        bindings: '(name = "EXECUTOR", service = "restact-executor")',
+        services: `(name = "restact-executor", external = (address = "unix:${path}", http = ()))`,
+        timeoutMs: 60_000,
+      },
+    );
+    if (failure !== undefined) throw failure;
+    assert.equal(exit, 0);
+
+    const c = got?.containment as { preset: string; reach: string; uncontained: boolean };
+    assert.deepEqual([c.preset, c.reach, c.uncontained], ["bubblewrap", "test", false]);
+    assert.equal(got?.js, "x");
+    assert.ok(String(got?.imported).includes("front-value"), String(got?.imported));
+    assert.equal(got?.component, "bob");
+    assert.deepEqual(
+      [got?.looped, got?.ran],
+      ["timeout", 1],
+      "the loop ran and ended at its limit",
+    );
+    assert.ok((got?.took as number) < 10_000, `the loop took ${got?.took} ms`);
+    assert.equal(got?.after, "z", "the server serves after the loop");
+  } finally {
+    try {
+      if (server) await within("the server to close", server.close(), 12_000);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
     }
   }
   await until(

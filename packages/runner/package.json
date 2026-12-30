@@ -36,6 +36,7 @@
   },
   "devDependencies": {
     "@bytecodealliance/jco": "1.44.0",
+    "miniflare": "4.20260730.0",
     "workerd": "1.20261029.1",
     "ws": "8.23.4"
   },
@@ -66,6 +67,10 @@
       "types": "./dist/node/process/index.d.ts",
       "default": "./dist/node/process/index.js"
     },
+    "./process/server": {
+      "types": "./dist/node/external/index.d.ts",
+      "default": "./dist/node/external/index.js"
+    },
     "./contract": {
       "types": "./dist/contract/index.d.ts",
       "default": "./dist/contract/index.js"
@@ -89,6 +94,10 @@
     "./workerd/cc-child": {
       "types": "./gen/workerd/cc-child.d.ts",
       "default": "./gen/workerd/cc-child.js"
+    },
+    "./workerd/external": {
+      "types": "./dist/workerd/external.d.ts",
+      "default": "./dist/workerd/external.js"
     }
   }
 }

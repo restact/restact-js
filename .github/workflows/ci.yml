@@ -129,8 +129,11 @@ jobs:
           POSTGRES_PASSWORD: restact
         ports:
           - 5432:5432
+        # The data is in memory, so a commit never waits for the runner's disk: a stalled flush keeps a row locked past
+        # a test's statement timeout.
         # -h makes the check use TCP; the image's init-time server listens on its socket only.
         options: >-
+          --tmpfs /var/lib/postgresql/data
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
           --health-interval 5s
           --health-timeout 5s
@@ -597,6 +600,7 @@ jobs:
         ports:
           - 5432:5432
         options: >-
+          --tmpfs /var/lib/postgresql/data
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
           --health-interval 5s
           --health-timeout 5s
@@ -627,6 +631,10 @@ jobs:
         env:
           RESTACT_PROOF_LIVE: "1"
           RESTACT_BWRAP: "1"
+      # The Hono adapter's suite again on Hono 5; every other step has Hono 4. Without RESTACT_PROOF_LIVE and RESTACT_BWRAP
+      # the live rows skip here: they test the process pool, which ran above.
+      - run: pnpm --filter @restact/hono test:hono5
+        timeout-minutes: 8
 
   # Runs only `gh release download`, `sha256sum` and tar, plus GitHub's upload action; it runs no npm, cargo or repository
   # code. restactd is public, so the job's own read-only token reads the release.

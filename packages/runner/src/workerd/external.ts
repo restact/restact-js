@@ -1,4 +1,4 @@
-// The external front's entry (ADR 0042). Not in package.json's exports yet.
+// The external front's entry (ADR 0042).
 export { createExternalDriver, type ExternalDriver } from "../external/driver.ts";
 export {
   type AppHandler,

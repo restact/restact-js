@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -332,7 +333,7 @@ console.log(JSON.stringify({
 const NEITHER_START =
   "createWorkerdDriver: set externallyContained: true on Cloudflare's hosted platform.";
 const CLOCK_ADVANCED =
-  "the clock advanced during 5 ms of synchronous work, so nothing here ends a loop (self-hosted workerd or wrangler dev, #319); run untrusted verbs on hosted Cloudflare or the Node process executor";
+  "the clock advanced during 5 ms of synchronous work, so nothing here ends a loop (self-hosted workerd or wrangler dev); for untrusted verbs use createExternalDriver from @restact/runner/workerd/external, or run this driver on hosted Cloudflare";
 
 test(
   "the packed front constructs on Node with a fake namespace, reports preempts false, and refuses an uncontained setup",
@@ -622,3 +623,166 @@ export const pool = () => ${name}(5);
     assert.equal(check("process-consumer.ts", use("createProcessPool", "process")), "");
   },
 );
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The external executor's two entries (ADR 0042 X6)
+const EXTERNAL = [
+  ["./process/server", "dist/node/external/index"],
+  ["./workerd/external", "dist/workerd/external"],
+] as const;
+
+test("X6k the tarball holds both external entries and their closures", slow, async () => {
+  const have = new Set(listing);
+  for (const [key, stem] of EXTERNAL) {
+    assert.deepEqual(
+      manifest().exports[key],
+      { types: `./${stem}.d.ts`, default: `./${stem}.js` },
+      key,
+    );
+    assert.ok(have.has(`package/${stem}.d.ts`), `tarball lacks ${stem}.d.ts`);
+    const { files, unresolved } = await packedWalk(`${stem}.js`);
+    assert.deepEqual(unresolved, [], `${key}: a relative import does not resolve`);
+    assert.deepEqual(
+      [...files.keys()].filter((f) => !have.has(`package/${f}`)),
+      [],
+      key,
+    );
+  }
+});
+
+test(
+  "X6k the external front's packed closure has no node:, cloudflare: or bare import",
+  slow,
+  async () => {
+    const { files, unresolved } = await packedWalk("dist/workerd/external.js");
+    assert.deepEqual(unresolved, []);
+    const bad: string[] = [];
+    for (const [file, { specs }] of files)
+      for (const s of specs)
+        if (/^(node|cloudflare):/.test(s) || !s.startsWith(".")) bad.push(`${file} imports ${s}`);
+    assert.deepEqual(bad, []);
+  },
+);
+
+test("X6k.01 both external entries import by package name with only PATH set", slow, () => {
+  writeFileSync(
+    join(proj, "external.mjs"),
+    `const out = {};
+for (const s of ["process/server", "workerd/external"])
+  out[s] = Object.keys(await import("@restact/runner/" + s)).sort();
+console.log(JSON.stringify(out));
+`,
+  );
+  assert.deepEqual(JSON.parse(node("external.mjs").trim().split("\n").pop() ?? ""), {
+    "process/server": [
+      "ExecutorServerRefusedError",
+      "ProcessPoolRefusedError",
+      "startExecutorServer",
+    ],
+    "workerd/external": [
+      "ExternalExecutorRefusedError",
+      "createExternalDriver",
+      "createExternalHandler",
+    ],
+  });
+});
+
+test("X6k.02 the packed declarations of both entries name no seam", slow, () => {
+  for (const [, stem] of EXTERNAL) {
+    const text = readFileSync(join(pkgDir, `${stem}.d.ts`), "utf8");
+    assert.doesNotMatch(text, /ServerDeps|PoolDeps|startServerWith|extraReachTargets/, stem);
+  }
+});
+
+test("X6k in a project without ws the server refuses ws-missing with its fix", slow, () => {
+  // The socket path lies under the temporary directory, which the server refuses too: nothing can start.
+  writeFileSync(
+    join(proj, "nows.mjs"),
+    `import { createRequire } from "node:module";
+import { join } from "node:path";
+import { startExecutorServer } from "@restact/runner/process/server";
+let ws = true;
+try { createRequire(import.meta.url).resolve("ws"); } catch { ws = false; }
+const out = { ws };
+if (!ws) {
+  try {
+    await startExecutorServer({ socketPath: join(import.meta.dirname, "x.sock") });
+    out.started = true;
+  } catch (e) {
+    out.name = e.name;
+    out.codes = e.refusals?.map((r) => r.code);
+    out.message = e.message;
+  }
+}
+console.log(JSON.stringify(out));
+`,
+  );
+  const got = JSON.parse(node("nows.mjs").trim().split("\n").pop() ?? "");
+  assert.equal(got.ws, false, "the project has no ws");
+  assert.equal(got.name, "ExecutorServerRefusedError", got.message);
+  assert.ok(got.codes.includes("ws-missing"), got.message);
+  assert.ok(
+    got.message.includes(
+      "Fix: install it beside @restact/runner: pnpm add ws@^8.23.4 (npm install ws@^8.23.4)",
+    ),
+    got.message,
+  );
+});
+
+// ADR 0042 X7: the packed server checks which ws it finds, not only that one is there. Neither row can start a server:
+// the socket's directory does not exist, and that is refused before the pool is built, wherever TMPDIR points.
+function refusalWithWs(install: (to: string) => void) {
+  const ws = join(proj, "node_modules", "ws");
+  assert.ok(!existsSync(ws), "the project already has ws");
+  try {
+    install(ws);
+    writeFileSync(
+      join(proj, "ws-check.mjs"),
+      `import { join } from "node:path";
+import { startExecutorServer } from "@restact/runner/process/server";
+const out = {};
+try {
+  await startExecutorServer({ socketPath: join(import.meta.dirname, "absent", "x.sock") });
+  out.started = true;
+} catch (e) {
+  out.name = e.name;
+  out.codes = e.refusals?.map((r) => r.code);
+  out.message = e.message;
+}
+console.log(JSON.stringify(out));
+`,
+    );
+    const got = JSON.parse(node("ws-check.mjs").trim().split("\n").pop() ?? "");
+    assert.equal(got.name, "ExecutorServerRefusedError", got.message);
+    return got as { codes: string[]; message: string };
+  } finally {
+    // The rows above need a project without ws.
+    rmSync(ws, { recursive: true, force: true });
+  }
+}
+
+test("X7b.01 beside an older ws the packed server refuses ws-version with its fix", slow, () => {
+  const got = refusalWithWs((to) => {
+    mkdirSync(to);
+    writeFileSync(join(to, "package.json"), '{"name":"ws","version":"8.23.3","main":"index.js"}');
+    writeFileSync(join(to, "index.js"), "");
+  });
+  assert.ok(got.codes.includes("ws-version"), got.message);
+  assert.ok(!got.codes.includes("ws-missing"), got.message);
+  assert.ok(got.message.includes("pnpm add ws@^8.23.4"), got.message);
+});
+
+test("X7b.02 beside the workspace's ws the packed server refuses nothing about ws", slow, () => {
+  const got = refusalWithWs((to) =>
+    cpSync(realpathSync(join(PKG, "node_modules", "ws")), to, { recursive: true }),
+  );
+  assert.deepEqual(
+    got.codes.filter((c) => c.startsWith("ws-")),
+    [],
+    got.message,
+  );
+  assert.ok(
+    got.codes.some((c) => c === "socket-ancestor" || c === "socket-dir"),
+    got.message,
+  );
+});

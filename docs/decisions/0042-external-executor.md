@@ -1143,7 +1143,7 @@ Nothing is exported before X6 passes; X3 and X4 build their entries unexported. 
 
 Amended 2026-12-30 (slice 9, [#247](https://github.com/restact/restact-js/issues/247)): of what X7 takes from slice 9,
 the core's refusal names `@restact/runner/workerd/external`. `./process/server` makes the package check of `./process`
-and not its runtime check (`not-node`).
+and not its runtime check (`not-node`), which [#1029](https://github.com/restact/restact-js/issues/1029) tracks.
 
 Amended 2026-12-30 (slice 9, [#247](https://github.com/restact/restact-js/issues/247)): what slice 9 built that X6b
 takes: `startServer`'s `makeRunner`, and `sameCells`, which compares a leg with the pinned table by id ([ADR

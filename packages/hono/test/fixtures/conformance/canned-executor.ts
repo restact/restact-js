@@ -89,6 +89,9 @@ type Pass = {
   serverEvents?: Injected[];
   frontEvents?: Injected[];
   shortSpares?: string; // once this file exists, a spare stays short
+  // The server's close() sends this signal to the leg again and goes on once the leg has had it.
+  repeatOnClose?: NodeJS.Signals;
+  hangClose?: boolean; // close() closes the server and then never returns
 };
 type Injected = { kind: string; classification: string; dropped: number };
 type Scenario = { log: string; passes?: Pass[] };
@@ -207,10 +210,13 @@ export async function startExecutor(o: {
   let seen = pool;
   if (p.lateBreach) seen = lateBreachPool(pool, o.socketPath, p.lateBreach, nr);
   if (p.shortSpares) seen = shortSparesPool(pool, p.shortSpares, nr);
-  if (Object.keys(says).length === 0) return { server, pool: seen };
+  const closing = p.repeatOnClose ? repeatingClose(server, p.repeatOnClose, p, nr) : server;
+  if (Object.keys(says).length === 0) return { server: closing, pool: seen };
   note("server-altered", nr);
   const containment = { ...server.containment, ...says };
-  const altered = Object.create(server, { containment: { value: containment } }) as ExecutorServer;
+  const altered = Object.create(closing, {
+    containment: { value: containment },
+  }) as ExecutorServer;
   return { server: altered, pool: seen };
 }
 
@@ -260,4 +266,24 @@ function shortSparesPool(pool: ForwardingPool, arm: string, nr: number) {
       },
     },
   }) as ForwardingPool;
+}
+
+// The second signal of one stop, sent when the first one's close has begun, so that it always finds the close under way.
+function repeatingClose(server: ExecutorServer, signal: NodeJS.Signals, p: Pass, nr: number) {
+  return Object.create(server, {
+    close: {
+      value: async () => {
+        // Without a handler of the leg's own the signal ends the process, as it would; a listener here would hide that.
+        const handled = process.listenerCount(signal) > 0;
+        const had = handled ? new Promise((r) => process.once(signal, r)) : undefined;
+        note("repeat", nr);
+        process.kill(process.pid, signal);
+        await had;
+        await server.close();
+        if (!p.hangClose) return;
+        note("hung-close", nr);
+        await new Promise(() => {});
+      },
+    },
+  }) as ExecutorServer;
 }

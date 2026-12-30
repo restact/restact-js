@@ -177,7 +177,8 @@ type ExternalServer = Omit<Server, "objects"> & {
   pool: { readonly executors: { spare: number } };
   containment: { server: Containment; front: Containment };
   report(): Promise<string[]>;
-  breaches(): Promise<string[]>;
+  // What main.ts reads for its verdict.
+  events(): Promise<{ breaches: string[] }>;
 };
 
 // The paths are variables so that typecheck passes while a module is missing, and the failure is the row's own.
@@ -381,7 +382,7 @@ describe("the conformance app in workerd on an executor server", () => {
           const full = await discovery(front);
           assert.ok(full.verbs.length > empty.verbs.length, "the ports are not listed");
           assert.deepEqual(documentDiff(await discovery(reference), full), []);
-          assert.deepEqual(await front.breaches(), []);
+          assert.deepEqual((await front.events()).breaches, []);
         } finally {
           await reference.close();
         }
@@ -526,7 +527,7 @@ describe("the conformance app in workerd on an executor server", () => {
 describe("what the external server reports", () => {
   after(() => canned.end());
 
-  test("X6b.20: a server breach that happens while breaches() reads the front is in its result", {
+  test("X6b.20: a server breach that happens while events() reads the front is in its breaches", {
     timeout: 120_000,
   }, async () => {
     await withLeg(async (_watch, keep) => {
@@ -547,11 +548,11 @@ describe("what the external server reports", () => {
       };
       let lines: string[];
       try {
-        lines = await within("breaches()", front.breaches(), 40_000);
+        lines = (await within("events()", front.events(), 40_000)).breaches;
       } finally {
         globalThis.fetch = real;
       }
-      assert.equal(fired, 1, "breaches() did not read the front's /__leg");
+      assert.equal(fired, 1, "events() did not read the front's /__leg");
       assert.ok(
         started.events.some((e) => e.kind === "protocol-breach"),
         "the server made no breach",
@@ -560,7 +561,7 @@ describe("what the external server reports", () => {
     });
   });
 
-  test("X6b.21: report() and breaches() count the events that an event's dropped member stands for", {
+  test("X6b.21: report() and events() count the events that an event's dropped member stands for", {
     timeout: 120_000,
   }, async () => {
     await withLeg(async (_watch, keep) => {
@@ -582,14 +583,16 @@ describe("what the external server reports", () => {
         /^server event protocol-breach \S+: 20$/m,
         "report() does not count 20",
       );
-      const lines = (await front.breaches()).filter((l) => l.includes("server protocol-breach"));
+      const lines = (await front.events()).breaches.filter((l) =>
+        l.includes("server protocol-breach"),
+      );
       const text = lines.join("\n");
       // One line for each of the 20, or lines that give the number: the total, or what each event held back.
       const counted =
         lines.length === 20 ||
         /\b20\b/.test(text) ||
         dropped.every((e) => new RegExp(`\\b(${e.dropped}|${e.dropped + 1})\\b`).test(text));
-      assert.ok(counted, `breaches() reads as ${lines.length}:\n${text}`);
+      assert.ok(counted, `the breaches read as ${lines.length}:\n${text}`);
     });
   });
 
@@ -624,6 +627,8 @@ const FAKE_HOOKS = ["use-fake-process.ts", "check-fake.ts"].map(
 );
 const EXTERNAL = ["--driver", "external"];
 const RUN_MS = 120_000;
+// Past the second in which the leg takes a signal for a repeat of the first.
+const REPEAT_MS = 1_200;
 const PASS_NAMES = ["core", "http-verbs", "accessors"] as const;
 
 type Note = {
@@ -645,6 +650,8 @@ type LegRun = {
   left: string[]; // what the run did not end or remove
   // What was up when the run's signal was sent, and whether the leg outlived it by 30 s.
   signalled?: { workerds: number; dirs: number; hung: boolean };
+  // From the later signal to the leg's end, when one was sent.
+  laterMs?: number;
 };
 
 type LegSpec = {
@@ -656,7 +663,8 @@ type LegSpec = {
   preload?: string[];
   env?: (root: string) => Record<string, string>;
   // Sent to main.ts alone, by its pid, once the file exists.
-  signal?: { name: NodeJS.Signals; when: (root: string) => string };
+  // later: sent once more when the server's close hangs, past the second in which a repeat is ignored.
+  signal?: { name: NodeJS.Signals; when: (root: string) => string; later?: boolean };
 };
 
 const quote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
@@ -722,7 +730,15 @@ exec ${quote(WORKERD)} "$@"
     let signalled: LegRun["signalled"];
     let bound: ReturnType<typeof setTimeout> | undefined;
     const at = spec.signal?.when(root);
+    let sentAt = 0;
+    let laterAt = 0;
+    let laterMs: number | undefined;
     const poll = setInterval(() => {
+      if (signalled && spec.signal?.later && !laterAt && Date.now() - sentAt > REPEAT_MS) {
+        if (!jsonLines<Note>(log).some((n) => n.event === "hung-close")) return;
+        laterAt = Date.now();
+        child.kill(spec.signal.name);
+      }
       if (!at || signalled || !existsSync(at)) return;
       const sent = {
         workerds: jsonLines<FrontStart>(fronts).filter((f) => statOf(f.pid)).length,
@@ -731,6 +747,7 @@ exec ${quote(WORKERD)} "$@"
       };
       signalled = sent;
       watch.sample();
+      sentAt = Date.now();
       child.kill(spec.signal?.name);
       bound = setTimeout(() => {
         sent.hung = true;
@@ -741,6 +758,7 @@ exec ${quote(WORKERD)} "$@"
       const timer = setTimeout(() => process.kill(-(child.pid as number), "SIGKILL"), RUN_MS);
       child.on("error", reject);
       child.on("close", (code) => {
+        if (laterAt) laterMs = Date.now() - laterAt;
         clearTimeout(timer);
         resolve(code);
       });
@@ -776,6 +794,7 @@ exec ${quote(WORKERD)} "$@"
       ],
       left,
       ...(signalled ? { signalled } : {}),
+      ...(laterMs === undefined ? {} : { laterMs }),
     };
   } finally {
     watch.stop();
@@ -876,10 +895,12 @@ const errored = once(() =>
   }),
 );
 
-// The signal comes while the binary of the first pass runs, when everything of the pass is up.
-const signalled = (name: NodeJS.Signals) =>
+// The signal comes while the binary of the first pass runs, when everything of the pass is up, and again as its close
+// begins.
+const signalled = (name: NodeJS.Signals, later: boolean) =>
   runLeg({
-    signal: { name, when: (root) => join(root, "waiting") },
+    signal: { name, when: (root) => join(root, "waiting"), later },
+    passes: () => [{ repeatOnClose: name, hangClose: later }],
     during: (root) => `if (name === "core") {
   fs.writeFileSync(${JSON.stringify(join(root, "waiting"))}, "");
   await new Promise((r) => setTimeout(r, 60000));
@@ -1154,18 +1175,31 @@ describe("main.ts --driver external", {
     assert.deepEqual(r.left, []);
   });
 
-  for (const name of ["SIGTERM", "SIGINT"] as const) {
-    test(`X6b.26 (${name}): a signal to the leg alone ends all that its pass started, and the leg does not exit 0`, {
+  // A supervisor can send one stop twice, so a repeat changes nothing. SIGINT's run has a close that never returns, and a
+  // later signal ends that; the socket directory, removed after the server's close, is then all that can stay.
+  for (const [name, later] of [
+    ["SIGTERM", false],
+    ["SIGINT", true],
+  ] as const) {
+    test(`X6b.26 (${name}): a signal to the leg alone, sent twice, ends all that its pass started${later ? "; a later one ends a hanging close" : ""}`, {
       timeout: 300_000,
     }, async () => {
-      const r = await signalled(name);
+      const r = await signalled(name, later);
       assert.deepEqual(
         r.signalled,
         { workerds: 1, dirs: 1, hung: false },
         `no signal while the pass was up, or the leg outlived it: ${said(r)}`,
       );
-      assert.deepEqual(r.left, [], `left after ${name}`);
+      assert.deepEqual(passesOf(r, "repeat"), [0], `no close began: ${said(r)}`);
+      const [dir] = r.notes.flatMap((n) => (n.event === "start" && n.dir ? [n.dir.path] : []));
+      assert.ok(dir, said(r));
+      assert.deepEqual(r.left, later ? [dir, basename(dir)] : [], `left after ${name}`);
+      if (later) {
+        assert.ok(r.laterMs !== undefined, `the leg ended at the repeat: ${said(r)}`);
+        assert.ok(r.laterMs < 5_000, `the later signal did not end the leg: ${r.laterMs} ms`);
+      }
       assert.notEqual(r.status, 0, said(r));
+      assert.match(r.out, new RegExp(`\\b${name}\\b`), "the output does not name the signal");
       assert.equal(passesOf(r, "start").length, 1, "another pass was started after the signal");
     });
   }

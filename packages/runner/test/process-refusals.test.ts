@@ -388,7 +388,7 @@ describe("6a.O11 each text has its parts in order", () => {
       let i = 3;
       while (lines[i]?.startsWith("Opt-out: ")) i++;
       assert.ok(i > 3, "at least one Opt-out line");
-      assert.equal(lines[i], `Docs: docs/process-executor.md#${code}`);
+      assert.equal(lines[i], `Docs: ${GUIDE}#${code}`);
       if (g.raw === undefined) assert.equal(lines.length, i + 1, "no Raw line without raw");
       else {
         assert.equal(lines.length, i + 2, "Raw is the last line");

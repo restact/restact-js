@@ -429,9 +429,16 @@ describe("owner-only birth (section 5)", () => {
     assert.equal(r.writes.length, 1);
   });
 
-  it("a stored empty write list refuses the owner's seal before the backend", async () => {
+  it("a stored empty write list is the owner's alone, so the owner's seal is stored", async () => {
     const r = mounted();
     await seed(r.inner, REF, { policy: { read: ["owner"], write: [] } });
+    await sealed(r);
+    await assertProblem(await SEAL(r, "bob", { value: VALUE }), 404, "not-found");
+  });
+
+  it("a stored write list without the owner refuses the owner's seal before the backend", async () => {
+    const r = mounted();
+    await seed(r.inner, REF, { policy: { read: ["owner"], write: ["sub:bob"] } });
     const before = await stored(r);
     await assertProblem(await SEAL(r, "alice", { value: VALUE }), 403, "forbidden");
     assert.deepEqual(r.b.ops, []);

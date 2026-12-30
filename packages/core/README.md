@@ -884,9 +884,11 @@ reasoning.
 
 ### The policy profile
 
-Policy is the simple profile: `read`, `write` and `delete`, each a matcher or a list of them (any one admits), set
-through `$policy` on a `PUT`. A `$policy` must name `read`; an omitted `write` or `delete` is the owner's. An object
-that stores no policy at all is public to read, and only its owner writes or deletes it. Matchers are `public`, `owner`,
+Policy is the simple profile ("The simple (MOO-style) profile" in the
+[protocol draft](https://github.com/restact/restact/blob/main/draft-byrd-restact-protocol-00.md)): `read`, `write` and
+`delete`, each a matcher or a list of them (any one admits), set through `$policy` on a `PUT`. A `$policy` must name
+`read`; an omitted `write` or `delete` is the owner's. An object that stores no policy at all is public to read, and only
+its owner writes or deletes it. Matchers are `public`, `owner`,
 `sub:<id>`, `role:<r>`, `group:<g>`, `scope:<s>` and `claim:<k>=<v>` (the claim's RFC 8785 text for a number or
 boolean). A list is never empty: `["owner"]` admits nobody else. There are no deny rules and the core does not
 advertise `policy-deny-rules`, and it applies no inheritance, so `inherit` takes only `false`.
@@ -902,8 +904,8 @@ The matcher `claim:act=<v>` is accepted in a written policy and in a stored one,
 `act` claim is never on a principal. The other matchers in the same list keep working. The same holds for a verb
 policy and for data-property access lists.
 A stored policy the core cannot parse, with a member outside the profile, a stored `deny`, or a present `null`
-or non-profile value, is `503`. In a stored policy an empty list admits nobody, an omitted `read` is the owner's alone and
-`inherit` is ignored.
+or non-profile value, is `503`. In an object's stored policy an empty list is the owner's alone, as an omitted one is, and
+`inherit` is ignored. In a verb's stored policy an empty list admits nobody, the owner included.
 
 ### Setting a policy
 

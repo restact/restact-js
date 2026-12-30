@@ -147,7 +147,8 @@ describe("a stored policy that no write may store now is still read", () => {
     ["{} is owner only", {}, false, true],
     ["one without read is owner only", { write: ["public"], delete: ["public"] }, false, true],
     ["an inherit alone is owner only", { inherit: true }, false, true],
-    ["an empty read list admits nobody", { read: [] }, false, false],
+    ["an empty read list is owner only", { read: [] }, false, true],
+    ["three empty lists are owner only", { read: [], write: [], delete: [] }, false, true],
     ["an empty write list leaves read as it is", { read: ["public"], write: [] }, true, true],
     ["an inherit list is ignored", { read: ["public"], inherit: ["read"] }, true, true],
     ["no policy at all is the public default", undefined, true, true],
@@ -202,21 +203,26 @@ describe("a stored policy that no write may store now is still read", () => {
     }
   });
 
-  it("an empty write or delete list refuses the owner too", async () => {
+  it("an empty write or delete list admits the owner alone", async () => {
     const r = rig();
-    await seed(r.inner, PATH, { policy: { read: ["owner"], write: [], delete: [] } });
+    const policy = { read: ["public"], write: [], delete: [] };
+    await seed(r.inner, PATH, { policy });
     const before = await r.inner.getObject(PATH);
-    const put = await r.call("PUT", PATH, { as: "alice", body: { n: 2 } });
-    await assertProblem(put, 403, "forbidden");
-    await assertProblem(await r.call("DELETE", PATH, { as: "alice" }), 403, "forbidden");
+    const put = (as: string) => r.call("PUT", PATH, { as, body: { n: 2 } });
+    await assertProblem(await put("bob"), 403, "forbidden");
+    await assertProblem(await r.call("DELETE", PATH, { as: "bob" }), 403, "forbidden");
     assert.deepEqual(await r.inner.getObject(PATH), before);
+    assert.equal((await put("alice")).status, 200);
+    assert.deepEqual((await r.inner.getObject(PATH))?.policy, policy);
+    assert.equal((await r.call("DELETE", PATH, { as: "alice" })).status, 204);
+    assert.equal(await r.inner.getObject(PATH), undefined);
   });
 
-  it("a verb's empty execute list admits nobody, and a patch of another list is accepted", async () => {
+  it("a verb's empty execute list admits nobody, its owner included, and a patch of another list is accepted", async () => {
     const r = objectRig();
     await putRaw(r, "a/b:v", { policy: { execute: [] } });
     r.use(() => "ran");
-    assert.equal((await run(r, "a/b:v")).status, 403);
+    for (const who of ["alice", "bob"]) assert.equal((await run(r, "a/b:v", who)).status, 403, who);
     assert.equal((await putPolicy(r, "/a/b:v", { read: ["public"] })).status, 200);
     assert.deepEqual((await stored(r))[0]?.policy, { execute: [], read: ["public"] });
   });

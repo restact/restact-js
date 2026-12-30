@@ -40,7 +40,8 @@ describe("a read admitted for a principal with the subject alone", () => {
       true,
     ],
     ["a stored readers: matcher admits no one", { read: ["readers:x"] }, "alice", false],
-    ["an empty list admits no one", { read: [] }, "alice", false],
+    ["an empty list admits the owner", { read: [] }, "alice", true],
+    ["an empty list refuses another subject", { read: [] }, "bob", false],
   ];
   for (const [name, policy, subject, want] of cases) {
     it(name, () => assert.equal(reads(policy, subject), want));

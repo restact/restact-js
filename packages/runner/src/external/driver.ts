@@ -4,13 +4,13 @@
 import * as gen from "../../gen/integrity.js";
 import { runnerVersion as ownRunnerVersion } from "../../gen/version.js";
 import { aborted, checkCallOptions, failed, frameFailure, isU8 } from "../call.ts";
+import type { CallOpts, Compiled, DriverCalls, ValidateOpts, WasmCalls } from "../driverCalls.ts";
 import { createEmitter } from "../events.ts";
 import { heapCapToSend } from "../frame.ts";
 import { MAX_OUTPUT_BYTES } from "../process/frames.ts";
 import { MEMORY_LIMIT } from "../process/options.ts";
 import type { Outcome } from "../runner.ts";
 import { isAborted, notSignal } from "../signal.ts";
-import type { LogEntry } from "../stubs.ts";
 import { checkRun, checkValidate, MAX_MEMORY, MIN_MEMORY } from "../wasmFrame.ts";
 import { integrityDigestOf } from "../workerd/digest.ts";
 import { ANON, isId, parseTree, readOptions, type Tree, tenantNamer } from "../workerd/slots.ts";
@@ -34,25 +34,7 @@ import {
 import { CLOSED } from "./texts.ts";
 import { type Containment, type ExecutorHello, pinnedOf, printableAscii, WIRE } from "./wire.ts";
 
-type Compiled = {
-  artifactSha256: string;
-  imports: string[];
-  functions: string[];
-  artifact: Uint8Array;
-};
-type CallOpts = {
-  deadlineMs: number;
-  signal?: AbortSignal;
-  imports?: unknown;
-  onLog?: (e: LogEntry) => unknown;
-  heapBytes?: number;
-  correlationId?: string;
-  tree?: unknown;
-  http?: boolean;
-};
-type WasmCallOpts = CallOpts & { expectedSha256: string; fuel: number; memoryBytes: number };
-
-export type ExternalDriver = {
+export type ExternalDriver = DriverCalls & {
   readonly asyncImports: true;
   readonly httpFrames: true;
   readonly heapCap: true;
@@ -61,25 +43,11 @@ export type ExternalDriver = {
   readonly memoryLimitBytes: number;
   readonly maxOutputBytes: number;
   readonly containment: Containment;
-  validate(
-    source: string,
-    opts?: { signal?: AbortSignal; correlationId?: string; tree?: unknown },
-  ): Promise<Outcome<void>>;
-  invoke(source: string, input: Uint8Array, opts: CallOpts): Promise<Outcome<Uint8Array>>;
-  readonly wasmVerbs: {
+  readonly wasmVerbs: WasmCalls & {
     hold(build: Promise<unknown>): void;
     readonly pin: string;
     readonly maxComponentBytes: number;
     readonly maxMemoryBytes: number;
-    compile(
-      component: Uint8Array,
-      opts: { recompile: boolean; signal?: AbortSignal; correlationId?: string; tree?: unknown },
-    ): Promise<Outcome<Compiled>>;
-    invoke(
-      artifact: Uint8Array,
-      input: Uint8Array,
-      opts: WasmCallOpts,
-    ): Promise<Outcome<Uint8Array>>;
   };
   close(): Promise<void>;
 };
@@ -342,10 +310,7 @@ export async function createDriverWith(options: unknown, deps: FrontDeps): Promi
     });
   }
 
-  function validate(
-    source: string,
-    o?: { signal?: AbortSignal; correlationId?: string; tree?: unknown },
-  ) {
+  function validate(source: string, o?: ValidateOpts) {
     return run(async () => {
       if (closed) return closedOutcome();
       const {

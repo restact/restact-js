@@ -2379,7 +2379,8 @@ chooses a verb. So with `notes/{id}` and `notes/1` both declaring `color`, the f
 object's policy alone.
 
 - An omitted `acl.read` is public and an omitted `acl.write` is `owner`, for every scope. A property `acl` narrows the
-  object's policy and never widens it: a caller needs both. The object's rule is asked first, so on an object with no
+  object's policy and never widens it: a caller needs both. A verb's write of a `shared` property is the exception: the
+  declaration's `acl` alone decides it. The object's rule is asked first, so on an object with no
   `$policy` a public `acl.read` shows the property to nobody but [its owner](#an-object-without-a-policy). `owner` matches the object's `$owner`, or the caller at a
   path that holds no object. In a `shared` acl `owner` matches no one, so a `shared` property that anyone should write
   names its writers.

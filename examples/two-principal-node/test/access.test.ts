@@ -1,9 +1,11 @@
 // Runs the commands of docs/access.md, block by block and in page order, against a core on a loopback port.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { promisify } from "node:util";
 import { createCore, memoryStore } from "@restact/core";
@@ -35,6 +37,8 @@ const token = (sub: string, groups: string[]) =>
     .setExpirationTime("1h")
     .sign(key);
 
+// Where the page's commands run, since one of them saves a file.
+const cwd = mkdtempSync(join(tmpdir(), "access-page-"));
 let server: Server;
 const env: Record<string, string> = {};
 // The If-Match of every PUT the core received.
@@ -75,7 +79,10 @@ before(async () => {
   env.BOB = await token("bob", ["team"]);
   env.CARL = await token("carl", []);
 });
-after(() => new Promise((ok) => server.close(ok)));
+after(async () => {
+  rmSync(cwd, { recursive: true });
+  await new Promise((ok) => server.close(ok));
+});
 
 const sh = promisify(execFile);
 // The status of each answer the block printed.
@@ -86,6 +93,7 @@ async function runs(
 ): Promise<{ statuses: number[]; out: string }> {
   assert.ok(block, "the page has the block");
   const { stdout } = await sh("bash", ["-c", block], {
+    cwd,
     env: { PATH: process.env.PATH, ...env, ...over },
   }).catch((e: { stdout?: string }) => ({ stdout: e.stdout ?? "" }));
   return {
@@ -145,6 +153,13 @@ describe("docs/access.md", { concurrency: false }, () => {
     assert.equal((await as("CARL", "team/agenda")).status, 404);
     assert.deepEqual((await runs(GROUP[1])).statuses, [200]);
     assert.match((await as("ANN", "team/agenda")).text, /Hiring/);
+    const saved = JSON.parse(readFileSync(join(cwd, "agenda.json"), "utf8"));
+    assert.deepEqual(saved.items, ["Budget"], "the list and the tag come from one read");
+    const { etag } = await as("BOB", "team/agenda");
+    assert.equal((await as("ANN", "team/agenda", { items: ["Rooms"] })).status, 200);
+    const late = await as("BOB", "team/agenda", { items: ["x"] }, { "if-match": etag as string });
+    assert.equal(late.status, 412);
+    assert.match((await as("ANN", "team/agenda")).text, /Rooms/);
     const del = await fetch(`${env.BASE}/act/team/agenda`, {
       method: "DELETE",
       headers: { authorization: `Bearer ${env.BOB}` },
@@ -186,6 +201,87 @@ describe("docs/access.md", { concurrency: false }, () => {
     assert.equal((await as("ANN", "notes/plan", { $policy: { read: ["owner"] } })).status, 204);
     assert.equal((await as("ANN", "notes/plan")).status, 200);
     assert.deepEqual((await runs(GROUP[1], { BOB: "expired" })).statuses, []);
+  });
+
+  it("Change a rule safely: a tag read just before does not show that the copy of the rule is old", async () => {
+    const set = (read: string[], more = {}) => as("ANN", "notes/plan", { $policy: { read } }, more);
+    assert.equal((await set(["owner", "sub:bob"])).status, 204);
+    assert.equal((await set(["owner"])).status, 204);
+    assert.equal((await as("BOB", "notes/plan")).status, 404);
+    const tag = (await as("ANN", "notes/plan")).etag as string;
+    assert.equal((await set(["owner", "sub:bob"], { "if-match": tag })).status, 204);
+    assert.equal((await as("BOB", "notes/plan")).status, 200);
+    assert.equal((await set(["owner"])).status, 204);
+  });
+
+  // A core of its own for a rule that depends on the host's options.
+  const host = (store: ReturnType<typeof memoryStore>, options: object) => {
+    const core = createCore({
+      basePath: "/restact",
+      runner: { invoke: () => Promise.reject(new Error("no verb runs here")) } as never,
+      trustedVerbs: true,
+      ...store,
+      etagKey: new Uint8Array(32).fill(7),
+      ...options,
+    } as never);
+    return async (
+      who: string | null,
+      method: string,
+      path: string,
+      body?: string,
+      type = "json",
+    ) => {
+      const url = `/restact/${path}`;
+      const headers = {
+        ...(who ? { authorization: `Bearer ${env[who]}` } : {}),
+        ...(body === undefined
+          ? {}
+          : { "content-type": type === "json" ? "application/json" : type }),
+      };
+      const init = { method, headers, ...(body === undefined ? {} : { body }) };
+      return (await core.fetch(new Request(`http://localhost${url}`, init), {}, url)).status;
+    };
+  };
+  const signIn = () =>
+    bearerProvider({ issuer: "local", audience: "restact", algorithms: ["HS256"], key });
+
+  it("an object without a recorded owner: owner matches whoever is not signed in", async () => {
+    const store = memoryStore();
+    const nobody = { sub: null, roles: [], groups: [], scopes: [], claims: new Map() };
+    const before = host(store, {
+      principal: {
+        configured: false,
+        identityFields: [],
+        challenge: "Bearer",
+        authenticate: async () => ({ principal: nobody }),
+      },
+    });
+    const body = JSON.stringify({ n: 1, $policy: { read: ["owner"] } });
+    assert.equal(await before(null, "PUT", "act/old", body), 201);
+    const now = host(store, { principal: signIn() });
+    assert.equal(await now(null, "GET", "act/old"), 200);
+    assert.equal(await now("ANN", "GET", "act/old"), 404);
+  });
+
+  it("a refused person still reads what is public, without the sign-in", async () => {
+    const at = host(memoryStore(), {
+      principal: signIn(),
+      refuseSubject: (s: string) => s === "bob",
+    });
+    const body = JSON.stringify({ n: 1, $policy: { read: ["public"] } });
+    assert.equal(await at("ANN", "PUT", "act/open", body), 201);
+    assert.equal(await at("BOB", "GET", "act/open"), 401);
+    assert.equal(await at(null, "GET", "act/open"), 200);
+  });
+
+  it("with accessors, a get verb's execute list decides a plain read", async () => {
+    const at = host(memoryStore(), { principal: signIn(), accessors: true });
+    const body = JSON.stringify({ n: 1, $policy: { read: ["public"] } });
+    assert.equal(await at("ANN", "PUT", "act/box", body), 201);
+    assert.equal(await at("BOB", "GET", "act/box"), 200);
+    const verb = "act/modules?verb=box:get&kind=function&exec=owner";
+    assert.equal(await at("ANN", "POST", verb, "function invoke() {}", "text/javascript"), 201);
+    assert.equal(await at("BOB", "GET", "act/box"), 403);
   });
 
   const call = (who: "ANN" | "BOB" | "CARL", method: string, path: string, body?: string) =>

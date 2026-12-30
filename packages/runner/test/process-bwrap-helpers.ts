@@ -14,6 +14,7 @@ import type { Probe, Report } from "../src/process/frames.ts";
 import { checkProcessOptions } from "../src/process/options.ts";
 import { parseStat } from "../src/process/procfs.ts";
 import { CANARY_DATA } from "./process-canary-limit.ts";
+import { describe, readLeftover, waitGone } from "./process-leaving.ts";
 import { holders, hostFacts, LINUX, show, sleep } from "./process-proof-helpers.ts";
 
 export const loadLaunchers = () => import("../src/node/process/launchers.ts");
@@ -167,14 +168,14 @@ export type Ran = {
   stderr: string;
   status: string; // descriptor 4
   timedOut: boolean;
-  // With a marker: the pids that still carried it more than 1 s after the end, each checked by start time.
+  // With a marker: the processes that carried it and failed the end (process-leaving.ts).
   left: string[];
 };
 
 // With a marker (a string that is in the run's argv, so in the command line of the outer, the init and the shell), the run
 // ends as follows: SIGKILL to the init by start time (its pid is the status stream's child-pid, its start time read when
-// the pid first appears), SIGKILL to the group, then a wait of at most 1 s for each process that carried the marker, by
-// start time. What is still there is signalled by pid after its start time is read again, and is reported in left.
+// the pid first appears), SIGKILL to the group, then the wait of process-leaving.ts for each process that carried the
+// marker, by start time. What fails it is signalled by pid after its start time is read again, and is reported in left.
 export async function runArgv(
   argv: readonly string[],
   o: { marker?: string; env?: NodeJS.ProcessEnv } = {},
@@ -262,7 +263,7 @@ function killInit(init: { pid: number; start: bigint } | undefined): void {
   }
 }
 
-// Ends a run: the init by start time, the group, then a wait of at most 1 s for each process that carried the marker.
+// Ends a run: the init by start time, the group, then the wait for each process that carried the marker.
 async function endRun(
   marker: string | undefined,
   init: { pid: number; start: bigint } | undefined,
@@ -293,18 +294,15 @@ export async function endAll(list: readonly { spawned: Spawned }[]): Promise<str
   return reapSeen(seen);
 }
 
-// The wait of at most 1 s for every snapshotted process, each matched by start time. What is still there is signalled by pid
-// after its start time is read again (never pid 1 or below), and is returned.
+// The wait for every snapshotted process, each matched by start time, by the rule of process-leaving.ts. What fails it
+// is signalled by pid after its start time is read again (never pid 1 or below), and is returned as it read before that
+// signal, which would otherwise be the pending SIGKILL the rule looks for.
 async function reapSeen(seen: readonly { pid: number; start: bigint }[]): Promise<string[]> {
   const alive = (p: { pid: number; start: bigint }) => startOf(p.pid) === p.start;
-  const deadline = Date.now() + 1_000;
-  let left = seen.filter(alive);
-  while (left.length > 0 && Date.now() < deadline) {
-    await sleep(20);
-    left = left.filter(alive);
-  }
-  for (const p of left) {
-    if (p.pid > 1 && alive(p)) {
+  const left = await waitGone(() => seen.filter(alive).flatMap((p) => readLeftover(p.pid) ?? []));
+  const failed = new Set(left.map((l) => l.pid));
+  for (const p of seen) {
+    if (failed.has(p.pid) && p.pid > 1 && alive(p)) {
       try {
         process.kill(p.pid, "SIGKILL");
       } catch {
@@ -312,7 +310,7 @@ async function reapSeen(seen: readonly { pid: number; start: bigint }[]): Promis
       }
     }
   }
-  return left.map((p) => String(p.pid));
+  return left.map(describe);
 }
 
 export async function guarded(live: Live[], body: () => Promise<void>): Promise<void> {
@@ -322,7 +320,7 @@ export async function guarded(live: Live[], body: () => Promise<void>): Promise<
     ok = true;
   } finally {
     const left = await endAll(live);
-    if (ok) assert.deepEqual(left, [], "processes outlived the group SIGKILL by more than 1 s");
+    if (ok) assert.deepEqual(left, [], "processes outlived the group SIGKILL");
     else if (left.length > 0) console.error("left after the kill, signalled by pid:", left);
   }
 }
@@ -343,7 +341,7 @@ function verifiedInit(c: { spawned: Spawned }): number | undefined {
 }
 
 // The test's own end of preset canaries, with none of the code under test: the init's SIGKILL (the pid verified
-// against /proc just before the signal), then endAll's group SIGKILL and its wait of at most 1 s by start time.
+// against /proc just before the signal), then endAll's group SIGKILL and its wait by start time.
 export async function endInitFirst(list: readonly { spawned: Spawned }[]): Promise<string[]> {
   for (const c of list) {
     const pid = verifiedInit(c);
@@ -364,7 +362,7 @@ export async function guardedInitFirst(live: Live[], body: () => Promise<void>):
     ok = true;
   } finally {
     const left = await endInitFirst(live);
-    if (ok) assert.deepEqual(left, [], "processes outlived the end by more than 1 s");
+    if (ok) assert.deepEqual(left, [], "processes outlived the end");
     else if (left.length > 0) console.error("left after the end, signalled by pid:", left);
   }
 }

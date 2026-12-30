@@ -18,7 +18,7 @@ export type ServerOptions = {
   trustedLocalUsers?: boolean;
   /**
    * The process pool's options, without onLog and onEvent: log lines go to the front, and the server's onEvent receives
-   * the pool's events. See docs/process-executor.md.
+   * the pool's events. See https://github.com/restact/restact-js/blob/main/docs/process-executor.md.
    */
   pool?: Omit<ProcessPoolOptions, "onLog" | "onEvent">;
   maxConnections?: number;

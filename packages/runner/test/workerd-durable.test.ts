@@ -1279,6 +1279,7 @@ test("a front over an executor that refuses a frame's bundle at run reports unav
       }),
     },
     RpcTarget: FakeRpcTarget,
+    waitUntil: () => {},
     uncontained: true,
     budget: false,
     onEvent: (e: Seen) => events.push(e),

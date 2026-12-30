@@ -45,7 +45,7 @@ export default { fetch: () => new Response("executor") };
 // The front. One request runs one case and answers JSON; the driver lives in the isolate between requests, as in
 // production. slots.identified is 1, so every tree competes for the one L2 slot of the tenant.
 const FRONT = `
-import { RpcTarget } from "cloudflare:workers";
+import { RpcTarget, waitUntil } from "cloudflare:workers";
 import { createWorkerdDriver } from "./src/workerd/index.ts";
 
 const enc = (s) => new TextEncoder().encode(s);
@@ -54,7 +54,7 @@ const TENANT = "ab12ab12ab12ab12";
 let driver;
 const events = [];
 const drv = (env) => (driver ??= createWorkerdDriver({
-  executor: env.EXEC, RpcTarget, uncontained: true, budget: false, slots: { identified: 1 }, maxTicks: 10000,
+  executor: env.EXEC, RpcTarget, waitUntil, uncontained: true, budget: false, slots: { identified: 1 }, maxTicks: 10000,
   onEvent: (e) => events.push({ kind: e.kind, classification: e.classification, security: e.security }),
 }));
 let n = 0;

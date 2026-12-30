@@ -64,7 +64,7 @@ export type ObjectsCtx = {
 
 export const FAIL = Symbol("store failure");
 export const ATTEMPTS = 3;
-export const DEFAULT_RULES = parseStored(undefined) as Rules;
+export const DEFAULT_RULES = parseStored(undefined, null) as Rules;
 export const PRIVATE = (ctx: Pick<ObjectsCtx, "vary">) => ({
   "cache-control": "private",
   vary: ctx.vary,
@@ -73,14 +73,14 @@ export const PRIVATE = (ctx: Pick<ObjectsCtx, "vary">) => ({
 export const unavailable = (dl?: Deadline) =>
   dl?.expired() ? requestTimeout() : problem(503, "unavailable");
 
-// Stored size of a policy: it is kept re-serialized, so a number like 9e15 grows past its request bytes.
+// Stored size of a policy. It is kept re-serialized, and a verb's is merged from several requests.
 export const policyBytes = (policy: ObjectPolicy): number =>
   new TextEncoder().encode(JSON.stringify(policy)).length;
 
 // The one read/write authority decision, shared by the data plane and the object imports. No access read is a
 // free path: the caller would own it, so both are admitted. undefined is an unparseable stored policy: fail closed.
 export function decide(acc: Pick<Access, "owner" | "policy"> | undefined, p: Principal) {
-  const rules = acc ? parseStored(acc.policy) : DEFAULT_RULES;
+  const rules = acc ? parseStored(acc.policy, acc.owner) : DEFAULT_RULES;
   if (!rules) return undefined;
   const owner = acc ? acc.owner : p.sub;
   return {
@@ -379,7 +379,7 @@ export const nativeAnchored = (ctx: ObjectsCtx, path: string): boolean =>
 // The DELETE decision on the object as read, shared by DELETE and the `object` import. undefined is an unparseable
 // stored policy: fail closed. No access read is a free path, where nothing is admitted and nothing is readable.
 export function deleteRight(acc: Pick<Access, "owner" | "policy"> | undefined, p: Principal) {
-  const rules = acc ? parseStored(acc.policy) : DEFAULT_RULES;
+  const rules = acc ? parseStored(acc.policy, acc.owner) : DEFAULT_RULES;
   if (!rules) return undefined;
   return {
     rules,
@@ -727,8 +727,11 @@ async function readPut(
     if (k === "$policy") {
       removePolicy = v === null;
       if (!removePolicy) {
-        policy = parseWritten(v);
-        if (!policy) return bad;
+        const written = parseWritten(v);
+        if (typeof written === "string") {
+          return problem(400, "invalid-input", {}, { detail: written });
+        }
+        policy = written;
       }
     } else if (k === "$owner") {
       if (v === null) return bad;
@@ -939,7 +942,7 @@ async function put(
   // against the policy about to be written: an owner who removes their own read access gets no tag (§non-reader).
   const headers: Record<string, string> = { "content-type": "application/json" };
   let shown = body.members;
-  const written = parseStored(next.policy);
+  const written = parseStored(next.policy, next.owner);
   // A refused non-reader runs it too, for the 503 a free path can give here; its result is discarded.
   // `seal` answers with the version alone, so it needs neither.
   if (!policyOnly && minted === undefined && written && admits(written.read, p, next.owner)) {

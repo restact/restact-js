@@ -34,9 +34,9 @@
 //  - No loop starts a process: every count is written at its test. Every wait has a timeout.
 //  - Each canary (W2) has a process group of its own and is ended in a finally: a snapshot of every process whose command
 //    line holds the spawn's random id (the outer, the init and Node), the group's SIGKILL (it reaches the outer alone, since
-//    --new-session runs before the init forks; the init dies with its parent, and the namespace with the init), then a
-//    wait of at most 1 s for each snapshot entry by start time. An entry still there is signalled by pid after its start
-//    time is read again, and the test fails.
+//    --new-session runs before the init forks; the init dies with its parent, and the namespace with the init), then the
+//    wait of process-leaving.ts for each snapshot entry by start time. An entry that fails it is signalled by pid after its
+//    start time is read again, and the test fails.
 //  - What a leftover sandbox is bounded by: the scope line's RuntimeMaxSec ends the scope and every process in its cgroup,
 //    and MemoryMax with no swap bounds the memory (the canaries stay near 100 MiB each; RLIMIT_DATA is 896 MiB).
 //  - The W1 runs use a process group of their own; each ends with runArgv's group kill at 8 s and a wait for the close.

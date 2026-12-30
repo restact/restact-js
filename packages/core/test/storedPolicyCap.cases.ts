@@ -1,6 +1,6 @@
-// A policy is measured as it is stored (#308): the request body is capped, but the policy is stored re-serialized, so a
-// number like 9e15 (4 bytes in) is 16 digits out, and a verb's policy is merged from three requests. Shared by the
-// memory-store run (core) and the SQL-store run (store-sql), so the stored row is shown bounded on both.
+// A verb's policy is measured as it is stored (#308): it is merged from up to three requests, each under the body cap. An
+// object's policy is replaced whole, so only one stored by other means can be over it. Shared by the memory-store run
+// (core) and the SQL-store run (store-sql), so the stored row is shown bounded on both.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ObjectStore, VerbStore } from "../src/index.ts";
@@ -13,38 +13,7 @@ export type Env = { rig: Rig; objects: ObjectStore; verbs: VerbStore };
 
 const bytes = (v: unknown) => Buffer.byteLength(JSON.stringify(v));
 
-// The raw JSON of a `$policy` whose stored form is exactly `target` bytes and whose request form is far smaller:
-// `inherit` keeps any JSON value, and each 9e15 is 4 bytes in the request and 16 stored. `multibyte` ends the list
-// with a string of 2-byte characters, so the stored byte count exceeds its character count.
-function policyRaw(target: number, multibyte = false): string {
-  let raw: string;
-  if (multibyte) {
-    const nums = "9e15,".repeat(200);
-    const base = bytes(JSON.parse(`{"inherit":[${nums}""]}`));
-    const d = target - base;
-    raw = `{"inherit":[${nums}"${"é".repeat(Math.floor(d / 2))}${"x".repeat(d % 2)}"]}`;
-  } else {
-    // stored = 13 + 17a + 2b for a numbers of 9e15 and b of 1
-    let a = Math.floor((target - 13) / 17);
-    while ((target - 13 - 17 * a) % 2 !== 0) a--;
-    const b = (target - 13 - 17 * a) / 2;
-    raw = `{"inherit":[${[...Array(a).fill("9e15"), ...Array(b).fill("1")].join(",")}]}`;
-  }
-  assert.equal(bytes(JSON.parse(raw)), target, "fixture: the stored policy has the target size");
-  if (multibyte)
-    assert.ok(JSON.stringify(JSON.parse(raw)).length < CAP + 1, "fixture: chars under the cap");
-  return raw;
-}
-// The member goes with the policy so a create also has members; the whole request stays under the cap.
-function putBody(raw: string, member = 1): string {
-  const body = `{"x":${member},"$policy":${raw}}`;
-  assert.ok(Buffer.byteLength(body) < CAP, "fixture: the request is under the cap");
-  return body;
-}
-
 const put = (e: Env, body: string, as = "alice") => e.rig.call("PUT", PATH, { as, body });
-const policyBytes = async (e: Env) => bytes((await e.objects.getObject(PATH))?.policy);
-
 async function verbRec(e: Env) {
   const h = (await e.verbs.list()).items[0];
   assert.ok(h, "the verb is deployed");
@@ -57,71 +26,7 @@ const tok = (n: number, ch = "a") => `sub:${ch.repeat(n)}`;
 const put2 = async (e: Env, body: unknown) => (await putPolicy(e.rig, VERB, body)).status;
 
 export function storedPolicyCap(label: string, make: () => Env) {
-  describe(`${label}: an object's policy is measured as stored`, () => {
-    it("a policy that is under the cap as sent and over it as stored is 413 object-too-large; a create stores nothing", async () => {
-      const e = make();
-      const res = await put(e, putBody(policyRaw(CAP + 1)));
-      await assertProblem(res, 413, "object-too-large");
-      assert.equal(await e.objects.getObject(PATH), undefined);
-    });
-
-    it("the same on an update leaves the members, the policy and the version as they were", async () => {
-      const e = make();
-      await seed(e.objects, PATH, {
-        members: { n: 1 },
-        policy: { read: ["public"], write: ["owner"] },
-      });
-      const before = await e.objects.getObject(PATH);
-      await assertProblem(await put(e, putBody(policyRaw(CAP + 1), 2)), 413, "object-too-large");
-      assert.deepEqual(await e.objects.getObject(PATH), before);
-    });
-
-    it("a policy stored at exactly maxObjectBytes is accepted, and the stored policy is that size", async () => {
-      const e = make();
-      assert.equal((await put(e, putBody(policyRaw(CAP)))).status, 201);
-      assert.equal(await policyBytes(e), CAP);
-    });
-
-    it("bytes are counted, not characters: 2-byte characters that reach cap+1 bytes are refused", async () => {
-      const e = make();
-      await assertProblem(await put(e, putBody(policyRaw(CAP + 1, true))), 413, "object-too-large");
-      assert.equal(await e.objects.getObject(PATH), undefined);
-      assert.equal((await put(e, putBody(policyRaw(CAP, true)))).status, 201);
-      assert.equal(await policyBytes(e), CAP);
-    });
-
-    it("a stranger's over-size policy is 403, not 413: size is weighed after authority", async () => {
-      const e = make();
-      await seed(e.objects, PATH, { members: { n: 1 } });
-      const before = await e.objects.getObject(PATH);
-      await assertProblem(await put(e, putBody(policyRaw(CAP + 1)), "bob"), 403, "forbidden");
-      assert.deepEqual(await e.objects.getObject(PATH), before);
-    });
-
-    it("a policy-only write over the cap is 413 object-too-large and the object is unchanged", async () => {
-      const e = make();
-      await seed(e.objects, PATH, { members: { n: 1 }, policy: { read: ["public"] } });
-      const before = await e.objects.getObject(PATH);
-      const body = `{"$policy":${policyRaw(CAP + 1)}}`;
-      assert.ok(Buffer.byteLength(body) < CAP, "fixture: the request is under the cap");
-      await assertProblem(await put(e, body), 413, "object-too-large");
-      assert.deepEqual(await e.objects.getObject(PATH), before);
-    });
-
-    // The free path refuses this body with 413, so a non-reader gets 413 too: a 404 here would tell an existing object
-    // from an absent one (#404, draft non-reader rule).
-    it("a non-reader without write who sends an over-size policy gets the free path's 413: no size oracle", async () => {
-      const e = make();
-      await seed(e.objects, PATH, {
-        members: { n: 1 },
-        policy: { read: ["owner"], write: ["owner"] },
-      });
-      const before = await e.objects.getObject(PATH);
-      const hidden = await put(e, putBody(policyRaw(CAP + 1)), "bob");
-      await assertProblem(hidden, 413, "object-too-large");
-      assert.deepEqual(await e.objects.getObject(PATH), before);
-    });
-
+  describe(`${label}: an object's stored policy over the cap`, () => {
     // A policy kept from an earlier write is not measured again, and a removal is never refused for size.
     it("a members-only write keeps a stored policy over the cap and is not refused for it", async () => {
       const e = make();

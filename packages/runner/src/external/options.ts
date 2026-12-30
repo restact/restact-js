@@ -10,6 +10,8 @@ export type ExternalDriverOptions = {
   trustedLocalUsers?: boolean;
   uncontained?: boolean;
   tenantKey: string | Uint8Array;
+  /** The request-aware waitUntil export from cloudflare:workers. */
+  waitUntil: (build: Promise<unknown>) => void;
   onEvent?: (e: ExecutorEvent) => unknown;
 };
 
@@ -20,6 +22,7 @@ export type CheckedExternalOptions = Readonly<{
   trustedLocalUsers: boolean;
   uncontained: boolean;
   tenantKey: Uint8Array<ArrayBuffer>;
+  waitUntil: ExternalDriverOptions["waitUntil"];
   // Always set, so an absent one is never read from Object.prototype.
   onEvent: ((e: ExecutorEvent) => unknown) | undefined;
 }>;
@@ -51,6 +54,7 @@ const ORDER = [
   "trustedLocalUsers",
   "uncontained",
   "tenantKey",
+  "waitUntil",
   "onEvent",
   ...REFUSED.map(([n]) => n),
 ];
@@ -136,6 +140,10 @@ export function checkExternalOptions(o: unknown): CheckedExternalOptions {
     }
   }
 
+  const waitUntil = read("waitUntil");
+  if (typeof waitUntil !== "function" && !problems.some((p) => p.option === "waitUntil"))
+    bad("waitUntil", "pass the waitUntil function from cloudflare:workers");
+
   let onEvent: ((e: ExecutorEvent) => unknown) | undefined;
   const ev = read("onEvent");
   if (ev !== ABSENT) {
@@ -166,6 +174,7 @@ export function checkExternalOptions(o: unknown): CheckedExternalOptions {
     trustedLocalUsers,
     uncontained,
     tenantKey,
+    waitUntil: waitUntil as ExternalDriverOptions["waitUntil"],
     onEvent,
   });
 }

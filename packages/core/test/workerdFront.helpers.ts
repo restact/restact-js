@@ -13,7 +13,7 @@ import {
 export { NOTHING_RAN as FRONT_NOTHING_RAN } from "../../runner/test/workerd-front-helpers.ts";
 
 export const CLOCK_ADVANCED =
-  "the clock advanced during 5 ms of synchronous work, so nothing here ends a loop (self-hosted workerd or wrangler dev, #319); run untrusted verbs on hosted Cloudflare or the Node process executor";
+  "the clock advanced during 5 ms of synchronous work, so nothing here ends a loop (self-hosted workerd or wrangler dev); for untrusted verbs use createExternalDriver from @restact/runner/workerd/external, or run this driver on hosted Cloudflare";
 
 export const HOSTED = { externallyContained: true, tenantKey: TENANT_KEY };
 

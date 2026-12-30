@@ -1,7 +1,7 @@
 // Rig for the delivery verification steps (ADR 0032 section 5, steps 1 to 6), driven through
 // createDeliveryVerifier in src/webhookDelivery.ts:
 //
-//   createDeliveryVerifier({ store, secrets, webhooks, now, setTimeout, clearTimeout }) -> { preflight, authenticate, close, heldWindows }
+//   createDeliveryVerifier({ lookup, webhooks, now, setTimeout, clearTimeout }) -> { preflight, authenticate, close, heldWindows }
 //   preflight({ request, record, path, dl }) -> Promise<Response | { body: Uint8Array }>   (steps 1 and 2)
 //   authenticate({ request, record, path, dl, body }) -> the same                          (steps 4 to 6)
 //
@@ -11,8 +11,9 @@
 import { createHmac } from "node:crypto";
 import { startDeadline } from "../src/deadline.ts";
 import { memoryStore } from "../src/memory.ts";
+import { hostLookup, storedLookup } from "../src/secretLookup.ts";
 import { checkSecrets } from "../src/secrets.ts";
-import type { ObjectStore, WebhookAudit } from "../src/types.ts";
+import type { ObjectStore, SecretResolver, WebhookAudit } from "../src/types.ts";
 import type { Scheme } from "../src/webhook.ts";
 import { createDeliveryVerifier } from "../src/webhookDelivery.ts";
 import { checkWebhooks } from "../src/webhookDeploy.ts";
@@ -34,7 +35,7 @@ export const OWNER_ONLY = { read: ["owner"], write: ["owner"], delete: ["owner"]
 export const SCHEMES: Scheme[] = ["github", "stripe", "slack", "standard-webhooks"];
 export const KEYS: Record<Scheme, string> = {
   github: "gh-key-0123456789abcdef",
-  stripe: "whsec_test_secret_0123",
+  stripe: "whsec_Qz7vK2mXw9Lr4TbN8dHs",
   slack: "8f742231b10e8888abcd99yyyzzz85a5",
   "standard-webhooks": `whsec_${Buffer.alloc(32, 7).toString("base64")}`,
 };
@@ -99,6 +100,8 @@ export type RigOpts = {
   sink?: boolean;
   // Replaces the recording sink, e.g. one that throws or rejects.
   audit?: (r: WebhookAudit) => unknown;
+  // The host's own lookup in place of the built-in one.
+  resolve?: SecretResolver;
 };
 
 export async function dRig(o: RigOpts = {}) {
@@ -139,8 +142,7 @@ export async function dRig(o: RigOpts = {}) {
     12 * 1024 * 1024,
   );
   const verifier = createDeliveryVerifier({
-    store,
-    secrets,
+    lookup: o.resolve ? hostLookup(o.resolve, 1024) : storedLookup(store, secrets),
     webhooks,
     now: () => clock.t,
     setTimeout: (fn, ms) => {

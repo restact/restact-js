@@ -67,6 +67,7 @@ export type ExternalDriver = {
   ): Promise<Outcome<void>>;
   invoke(source: string, input: Uint8Array, opts: CallOpts): Promise<Outcome<Uint8Array>>;
   readonly wasmVerbs: {
+    hold(build: Promise<unknown>): void;
     readonly pin: string;
     readonly maxComponentBytes: number;
     readonly maxMemoryBytes: number;
@@ -219,6 +220,15 @@ export async function createDriverWith(options: unknown, deps: FrontDeps): Promi
   const { clock, own } = deps;
   const scope = deps.inRequest();
   if (!scope.ok) throw refusal("external-global-scope", { message: scope.message });
+  // An unbound ctx.waitUntil passes the shape check but throws when called.
+  const { waitUntil } = opts;
+  try {
+    waitUntil(Promise.resolve());
+  } catch {
+    throw new TypeError(
+      "createExternalDriver: waitUntil threw. Pass the waitUntil export from cloudflare:workers.",
+    );
+  }
   if ((await own.recomputed()) !== own.integrityDigest)
     throw refusal("external-pin", { field: OWN_DIGEST });
 
@@ -367,6 +377,7 @@ export async function createDriverWith(options: unknown, deps: FrontDeps): Promi
   }
 
   const wasmVerbs: ExternalDriver["wasmVerbs"] = {
+    hold: (build) => waitUntil(build),
     pin: hello.pin,
     maxComponentBytes: hello.maxComponentBytes,
     maxMemoryBytes: hello.maxMemoryBytes,

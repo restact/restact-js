@@ -95,6 +95,13 @@ export function splitObjectPath(path: string, max: number): ObjectRoute {
   };
 }
 
+// A secret's name, without a leading slash: a concrete object path of printable ASCII, so it means the same on every
+// server and never needs decoding.
+export function isSecretName(name: string, max: number): boolean {
+  if (!/^[\x21-\x7e]+$/.test(name) || /[:?#%\\{}]/.test(name) || overBytes(name, max)) return false;
+  return name.split("/").every((s) => s !== "" && s !== "." && s !== ".." && !s.startsWith("@"));
+}
+
 const NAME = /^[a-z][A-Za-z0-9]*$/;
 // Accessor and lifecycle-hook names (§grammar). Hook names are never a verb name; the accessor names are one only
 // with the `accessors` option on (see parseRoute).

@@ -292,7 +292,8 @@ change.
 
 `httpVerb` is present for an HTTP verb and is `httpDecl`'s parse: the declared names lowercased and the media types,
 strings only, in stored order, and a redirect grant that is `none` unless the stored value is one of the three. For a
-record this core wrote, it equals the stored member byte for byte, less `httpProduces` (ADR 0011 section 3).
+record this core wrote, it equals the stored member byte for byte, less `httpProduces` (ADR 0011 section 3), except that `produces` starts with the
+default type of the current code when the deployer declared none ([ADR 0046](0046-script-produces-default.md)).
 
 ### 4. Callers
 

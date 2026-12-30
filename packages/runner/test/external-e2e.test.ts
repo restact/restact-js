@@ -36,10 +36,11 @@ const FIX =
 // not opt in to an uncontained server.
 const WORKER = `
 import { contractChecks } from "./src/contract/index.ts";
+import { waitUntil } from "cloudflare:workers";
 import * as ext from "./src/workerd/external.ts";
 
 const KEY = "k".repeat(32);
-const make = (binding) => ext.createExternalDriver({ binding, tenantKey: KEY, uncontained: true, onEvent: () => {} });
+const make = (binding) => ext.createExternalDriver({ binding, waitUntil, tenantKey: KEY, uncontained: true, onEvent: () => {} });
 
 export default {
   async fetch(req, env) {
@@ -47,7 +48,7 @@ export default {
     if (path === "/ids") return Response.json(contractChecks.map((c) => c.id));
     if (path === "/refused") {
       try {
-        await ext.createExternalDriver({ binding: env.EXECUTOR, tenantKey: KEY, onEvent: () => {} });
+        await ext.createExternalDriver({ binding: env.EXECUTOR, waitUntil, tenantKey: KEY, onEvent: () => {} });
         return Response.json({ ok: true });
       } catch (e) {
         return Response.json({ ok: false, code: e?.code, message: String(e?.message) });
@@ -229,6 +230,7 @@ test("X6e.06 the canned server records each job's kind and tenant, and drops a c
   try {
     d = await createExternalDriver({
       binding,
+      waitUntil: () => {},
       tenantKey: "k".repeat(32),
       uncontained: true,
       onEvent: () => {},

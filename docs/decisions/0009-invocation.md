@@ -297,8 +297,8 @@ Since 2026-12-23 a site check judges a frame's settled result, and `result-refus
 
 ### 8. The success response
 
-- `200`, with the output bytes as the body and `Content-Type` the verb's `produces`, else `application/octet-stream`,
-  as restactd. A script verb deployed without `produces` declares a type ([ADR 0046](0046-script-produces-default.md)).
+- `200`, with the output bytes as the body and `Content-Type` the verb's `produces`, else the default
+  of its current code ([ADR 0046](0046-script-produces-default.md)), as restactd.
 - A deploy refuses `400` naming `produces` a value that is not exactly one media type (already in T3) or not a legal
   header value: a quoted parameter with a control character passes the media-type pattern today.
 - Every response whose body is a verb's output carries `X-Content-Type-Options: nosniff` (l.1998) and the
@@ -509,7 +509,8 @@ Grammar:
 
 Response:
 
-- stub: a success is `200` with the output and `Content-Type` from `produces`, else `application/octet-stream`.
+- stub: a success is `200` with the output and `Content-Type` from `produces`, else the default of its
+  current code (ADR 0046).
 - stub: a success carries `X-Content-Type-Options: nosniff` and the policy of l.2001-2002;
   `produces=image/svg+xml` adds `Content-Disposition: attachment`, `text/html` does not (l.1996-2012).
 - stub: a function's `200`, and its `403` and verb-own `404`, carry `Cache-Control: private` and `Vary` on

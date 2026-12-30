@@ -27,8 +27,9 @@ const POOL_RANGES = {
 export const UID_MIN_PROCESSES = 2;
 const DEFAULT_SIZE = 2;
 const DEFAULT_QUEUED_BYTES = 256 * MIB;
-// The code range (512 MiB) and the share of one child's own memory (128 MiB) that the wasm limit does not cover.
-export const CHILD_BASE_BYTES = 640 * MIB;
+// What a child needs beside the wasm verb's share, code range included: up to 714 MiB on Node 24, a measured limit less
+// the modelled buffers (ADR 0024 section 5). With a lower base a verb could meet RLIMIT_DATA before the clamp.
+export const CHILD_BASE_BYTES = 768 * MIB;
 // A runner holds just under four times a verb's wasm memory while it grows (ADR 0015 and ADR 0024 section 5), so the
 // clamp leaves a quarter of what is above the base, in whole wasm pages.
 export function wasmClamp(memoryLimitBytes: number): number {
@@ -502,10 +503,15 @@ export function checkProcessOptions(o: unknown): CheckedProcessOptions {
   if (wasmMaxMemoryBytes !== undefined && wasmMaxMemoryBytes > clamp) {
     const shown = limit % MIB === 0 ? `${limit / MIB} MiB` : `${limit} bytes`;
     const need = Math.ceil((CHILD_BASE_BYTES + 4 * wasmMaxMemoryBytes) / MIB);
+    const top = wasmClamp(MEMORY_LIMIT.max);
     problems.push({
       option: "wasmMaxMemoryBytes",
       kind: "range",
-      message: `${wasmMaxMemoryBytes} needs a memoryLimitBytes of at least ${need} MiB (640 MiB plus four times it); at ${shown} it can be at most ${clamp}`,
+      // Past `top` no limit in the range would do, so none is advised.
+      message:
+        wasmMaxMemoryBytes > top
+          ? `${wasmMaxMemoryBytes} is too large: the process pool gives at most ${top} bytes, at the largest memoryLimitBytes`
+          : `${wasmMaxMemoryBytes} needs a memoryLimitBytes of at least ${need} MiB (${CHILD_BASE_BYTES / MIB} MiB plus four times it); at ${shown} it can be at most ${clamp}`,
     });
     wasmMaxMemoryBytes = undefined;
   }

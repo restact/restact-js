@@ -11,7 +11,7 @@ import { createInterface } from "node:readline";
 // Resolved from this file, so a caller in another package needs no workerd dependency of its own.
 // shortcut: the package name below covers linux and darwin; Windows (workerd-windows-64, .exe) is not handled.
 const req = createRequire(createRequire(import.meta.url).resolve("workerd/package.json"));
-const bin = req.resolve(
+export const bin = req.resolve(
   `@cloudflare/workerd-${process.platform}-${process.arch === "x64" ? "64" : process.arch}/bin/workerd`,
 );
 

@@ -135,10 +135,11 @@ test("X5d.10 A2 without X4b6.L02 and A4 without 7h.K02 each fail with the missin
   }
 });
 
-// The operator's launcher lines select by name and list no skip.
+// The operator's launcher lines and the example's line select by name and list no skip.
 for (const [line, names] of [
   ["O1", ["6d.P01", "6d.P02", "6d.P03"]],
   ["O2", ["6d.P04", "6d.P05", "6d.P06", "6d.P07"]],
+  ["C2", ["9f.L01"]],
 ] as const) {
   test(`${line} is one run that fails without a pass of each of its tests, and on any skip`, () => {
     const results = names.map((name) => ok(`${name} a test`));

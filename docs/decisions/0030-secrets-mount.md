@@ -18,6 +18,8 @@ matches any segment but an empty one, so the root path is never a mount path.
 Amended 2026-12-26, for [#703](https://github.com/restact/restact-js/issues/703): section 6, a verb's delete at a mount path.
 Amended 2026-12-26 (Christopher Byrd and Nathan Byrd), for [#969](https://github.com/restact/restact-js/issues/969) and
 [restact/restact#418](https://github.com/restact/restact/issues/418): section 6, a verb cannot delete on a mount path.
+Amended 2026-12-27 (Nathan Byrd), for [#982](https://github.com/restact/restact-js/issues/982): the option takes a host's own
+lookup in place of a mount. See the amendment of 2026-12-27.
 Every choice below waits for a maintainer's review.
 
 References: #339, #76 (the features that use a secret reference, ADR 0032), #132 (verb object query, ADR 0031),
@@ -174,8 +176,8 @@ Every creating write at a mount path is born with an explicit owner-only policy 
 - A creating write that carries no `$policy` gets `{ "read": ["owner"], "write": ["owner"], "delete": ["owner"] }`
   written with it.
 - A creating write whose `$policy` lets any matcher other than `owner` read, write or delete is refused with `400`
-  `invalid-input` (SQ5), on every create at a mount path. restactd answers `400` for `$`-members alongside `value`. A
-  narrower one (an empty list) stands.
+  `invalid-input` (SQ5), on every create at a mount path. restactd answers `400` for `$`-members alongside `value`. One
+  that admits the owner alone stands.
 - The rule covers a creating write with or without `value`, and a create by a verb's `set-at` or `set-at-if` at a
   mount path (section 7). The draft binds a reference "created this way"; covering every create leaves no object at a
   mount path that was ever more widely readable, whichever write made it.
@@ -446,3 +448,49 @@ store read and any backend call. The answer therefore tells nothing about the re
 and at a free path, whoever may read it. It wins over every refusal of the body, size, policy, `ifVersion`, ancestor
 claim and quota. The core draft lets an extension that fixes a server-provided verb's parameters have the others refused
 before authorization ("Query parameters").
+
+## Amendment, 2026-12-27: a host's own secret lookup (#982)
+
+Nathan Byrd approved the direction in [restact/restact#434](https://github.com/restact/restact/issues/434), which separates
+using a secret from managing one. Webhook verification needs only the first. Until now `webhooks` needed this mount, so a
+host with a vault had to copy each key into a backend under a path and version the core chose.
+
+`secrets` takes one of two forms:
+
+- `{ mounts, backend }`: everything above, unchanged.
+- `{ resolve }`: a function of the host. It receives the secret's name, the principal and the use (for a webhook, the
+  verb's route and owner) and answers `{ value }` or `{ refuse: "denied" | "not-bound" }`. The core README has the
+  [contract](../../packages/core/README.md#your-own-secret-lookup).
+
+**One internal call.** `secretLookup.ts` defines it, and both forms implement it: the built-in one reads the record, checks
+`read` in its policy, then its `verifiers` list, then asks the backend; the host's one asks the function.
+`webhookDeploy.ts` and `webhookDelivery.ts` use only this call, so a later feature that uses a secret gets both forms.
+
+**Rules of the host's form.**
+
+- The host decides both questions, who and what for. The core has no record of the secret to check either against.
+- The two forms exclude each other, and `createCore` throws a `TypeError` for both. A backend passed as the option itself is
+  refused as well: it has a `resolve` of its own that takes another argument.
+- Nothing is cached: no value, no refusal and no failure. The built-in form can cache a key because the record's `version`
+  names it and the checks still run each time. A secret deleted and created again has another version, which the core
+  mints at random, so a key kept for the old one is never used for it, whoever owns it. A host's answer has no such name, and its decision is in the answer.
+  Deliveries that arrive together do not share a call either, since one answer would then serve several uses.
+- What the function throws is dropped, as a backend's text is: it may quote the key. A malformed answer is a failure
+  (`503`), and a refusal in a form the core does not know reads as `denied`.
+- The name is checked before the function is called, with the grammar restact/restact#434 gives a secret's name. The same
+  deployment is then valid on a server of either form, and a host never receives `..` or an escape to interpret.
+- With this form no mount exists: no token, no reserved member, no `seal`.
+
+**Threat model.** The function is host code and trusted, as the backend is. A deployer controls the name. A sender without
+the key can cause one call per request that carries well-formed, timely signature fields, where the built-in form
+answers most from its cache; admission (ADR 0036) bounds how many run at once, and a host whose lookup is slow or billed
+puts a cache inside it. A value lives in the core's heap for one delivery and cannot be zeroized, as above; the
+decoded key bytes are overwritten.
+
+Alternatives considered:
+
+- A `resolve` that returns only the value, with the core checking permission. Lost: the core has no policy to check, so
+  every host key would be open to every deployer.
+- Asking the host for a version, to cache under. Lost: it leaves the core holding a key after the host withdrew it, for a
+  gain a host can have by caching inside the function.
+- A thrown error as the refusal. Lost: an outage would then read as a denial.

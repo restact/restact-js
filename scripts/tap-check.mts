@@ -22,6 +22,7 @@ interface Line {
 
 export const LINES: Record<string, Line> = {
   A1: { runs: 1, pass: ["8.H01 "] },
+  C2: { runs: 1, pass: ["9f.L01 "] },
   A2: {
     runs: 1,
     pass: [

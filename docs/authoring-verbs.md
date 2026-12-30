@@ -159,18 +159,18 @@ not an HTTP verb, stays once it has succeeded, as [described below](#obj-the-bou
 | a `Uint8Array` or `ArrayBuffer` | the raw bytes (a `Uint8Array` view sends only its own range)                                                                    |
 | anything else                   | `JSON.stringify(value)`; a value with no JSON form, such as a function, gives an empty body; a promise gives its resolved value |
 
-The response type is the verb's `produces` type. A script verb deployed without `produces` declares
-`application/json`, and discovery, `meta` and the MCP verb listing show it. A redeploy without `produces` declares
-`application/json` again, whatever type the verb had. `PUT …:verb/code` keeps the declared type, and one that
-[overrides an inherited verb](../packages/core/README.md#verb-properties) keeps the inherited type.
+The response type is the verb's `produces` type. A script verb deployed without `produces` answers
+`application/json`, and discovery, `meta` and the MCP verb listing show it. A redeploy without `produces` goes back to
+`application/json`, whatever type the verb had. `PUT …:verb/code` keeps a declared type, and one that
+[overrides an inherited verb](../packages/core/README.md#verb-properties) keeps a type the inherited verb declares.
+Without a declared type the default follows the new code.
 
 A returned string is sent as it is, not JSON-encoded, so a verb that returns text sets `produces=text/plain`. A verb
 that returns bytes sets its own type. A verb that returns nothing (`undefined` or `null`) sends an empty body under its
-declared type, which a JSON parser rejects, so return a value such as `{}` when a client parses the answer.
+response type, which a JSON parser rejects, so return a value such as `{}` when a client parses the answer.
 
-A [component](../packages/core/README.md#webassembly-components), a
-[native verb](../packages/core/README.md#native-verbs) and a stored record without `produces` answer
-`application/octet-stream`.
+A [component](../packages/core/README.md#webassembly-components) and a
+[native verb](../packages/core/README.md#native-verbs) without `produces` answer `application/octet-stream`.
 
 A value that `JSON.stringify` throws on, such as a `BigInt` or an object that contains itself, fails the call with
 `422` `script-error`.

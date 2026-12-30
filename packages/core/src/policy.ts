@@ -50,7 +50,7 @@ function matcher(tok: unknown, stored: boolean): Matcher | undefined {
 
 function list(v: unknown, stored: boolean): Matcher[] | undefined {
   const toks = typeof v === "string" ? [v] : Array.isArray(v) ? v : undefined;
-  // An empty list is never written; a stored one admits nobody.
+  // An empty list is never written. A verb's stored one admits nobody; `build` gives an object's its default.
   if (!toks || (!stored && toks.length === 0)) return undefined;
   const out: Matcher[] = [];
   for (const t of toks) {
@@ -64,8 +64,10 @@ function list(v: unknown, stored: boolean): Matcher[] | undefined {
 function build(src: Record<string, unknown>, stored: boolean): Rules | undefined {
   const out: Partial<Record<(typeof ACTIONS)[number], Matcher[]>> = {};
   for (const a of ACTIONS) {
-    // Only an absent member takes its default: a present null or non-profile value is a fault.
-    const l = list(src[a] === undefined ? DEFAULTS[a] : src[a], stored);
+    // An absent member or an empty list takes its default: a present null or non-profile value is a fault.
+    const v = src[a];
+    const empty = v === undefined || (Array.isArray(v) && v.length === 0);
+    const l = list(empty ? DEFAULTS[a] : v, stored);
     if (!l) return undefined;
     out[a] = l;
   }
@@ -140,8 +142,13 @@ export const admits = (rules: Matcher[], p: Principal, owner: string | null) =>
 
 // The owner's own read (ADR 0032 section 5): a principal holding the subject alone, so a grant that reaches the owner
 // only through a role, group, scope or claim does not count.
-export const admitsSubjectOnly = (rules: Matcher[], subject: string | null, owner: string | null) =>
-  admits(rules, { sub: subject, roles: [], groups: [], scopes: [], claims: new Map() }, owner);
+export const subjectOnly = (sub: string | null): Principal => ({
+  sub,
+  roles: [],
+  groups: [],
+  scopes: [],
+  claims: new Map(),
+});
 
 // A verb's policy has its own actions (§simple-profile); it carries no `inherit`, and `owner` is not a member
 // of it here either: ownership is the record's.

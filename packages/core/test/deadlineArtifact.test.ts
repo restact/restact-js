@@ -156,8 +156,60 @@ describe("a component verb's artifact steps end at the request deadline", () => 
 });
 
 describe("the writes around a shared build", () => {
+  it("a throwing hold reports the failure without failing the compile or its writes", async (t) => {
+    const k = await deployed(t);
+    const warn = t.mock.method(console, "warn", () => {});
+    Object.assign(k.w, {
+      hold() {
+        throw new Error("private details");
+      },
+    });
+    k.goCold();
+    const p = call(k);
+    await built(k);
+    k.build.open();
+    assert.equal((await answeredAfter(p)).status, 200);
+    assert.equal(k.steer.puts.length, 1);
+    assert.deepEqual(
+      warn.mock.calls.map((c) => c.arguments),
+      [["restact: wasmVerbs.hold threw. Shared build writes may stop when the request ends."]],
+    );
+  });
+
+  it("a stalled put releases the hold 30 s from compile start, even after the leader timed out", async (t) => {
+    const k = await deployed(t);
+    const holds: Promise<unknown>[] = [];
+    Object.assign(k.w, { hold: (p: Promise<unknown>) => holds.push(p) });
+    k.goCold();
+    k.slow.hold("artifacts.put");
+    const p = call(k);
+    await built(k);
+    assert.equal(holds.length, 1);
+    let released = false;
+    void holds[0]?.then(() => {
+      released = true;
+    });
+    await k.c.advance(2000);
+    k.build.open();
+    await k.slow.reached("artifacts.put");
+    await k.c.advance(MS - 2000);
+    await timeout(p);
+    await k.c.advance(29_999 - MS);
+    assert.equal(released, false);
+    await k.c.advance(1);
+    assert.equal(released, true);
+  });
+
   it("a build released after the 504 still stores its artifact and lists the pin on the record", async (t) => {
     const k = wasmCore(t);
+    const enlist = k.slow.hold("verbs.put");
+    let released = false;
+    Object.assign(k.w, {
+      hold: (p: Promise<unknown>) =>
+        p.then(() => {
+          released = true;
+        }),
+    });
     // The record does not list this pin, so the leader's writes are an artifact put and an enlist.
     await putWasmRaw(k.r, "k:v", {}, { artifactHashes: [] });
     k.reset();
@@ -172,6 +224,9 @@ describe("the writes around a shared build", () => {
     assert.equal(k.steer.puts.length, 1, "the artifact is stored although its caller is gone");
     await until(() => k.slow.methods("verbs").includes("verbs.put"), "the enlist");
     await flush();
+    assert.equal(released, false, "still held through the record write");
+    await enlist.release();
+    await until(() => released, "the hold ends when the writes settle");
     const rec = await k.r.innerVerbs.get("k", "v");
     assert.deepEqual(
       (rec?.artifactHashes ?? []).map((h) => [h.pin, h.sha256]),

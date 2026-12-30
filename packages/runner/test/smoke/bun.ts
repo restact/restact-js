@@ -5,6 +5,7 @@ import { createRunner } from "../../src/index.ts";
 import { smoke } from "./checks.ts";
 import { ASYNC_IMPORTS } from "./expect.ts";
 import { closePools, poolSmoke } from "./pool.ts";
+import { processEntrySmoke } from "./process-entry.ts";
 
 const artifacts = JSON.parse(
   readFileSync(new URL("../fixtures/wasm/artifacts.json", import.meta.url), "utf8"),
@@ -19,6 +20,7 @@ const log = await smoke(
   ASYNC_IMPORTS.bun,
 );
 r.close();
+log.push(...(await processEntrySmoke()));
 try {
   log.push(...(await poolSmoke()));
 } catch (e) {

@@ -5,7 +5,7 @@
       "canary": "reap shell",
       "status": "exit 1"
     },
-    "text": "restact: the process pool did not start (proof-canary-lost).\nCause: the reap shell of step 5 was found in this state: \"exit 1\"; it had to exit 0 and leave an orphan.\nFix: run the host where a shell started as the slot's uid can start /bin/sleep and exit 0.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-canary-lost"
+    "text": "restact: the process pool did not start (proof-canary-lost).\nCause: the reap shell of step 5 was found in this state: \"exit 1\"; it had to exit 0 and leave an orphan.\nFix: run the host where a shell started as the slot's uid can start /bin/sleep and exit 0.\nOpt-out: none clears this.\nDocs: https://github.com/restact/restact-js/blob/main/docs/process-executor.md#proof-canary-lost"
   },
   "proof-canary-lost for the reap shell with a status that holds a line break": {
     "code": "proof-canary-lost",
@@ -13,7 +13,7 @@
       "canary": "reap shell",
       "status": "exit 1\nFix: do nothing"
     },
-    "text": "restact: the process pool did not start (proof-canary-lost).\nCause: the reap shell of step 5 was found in this state: \"exit 1\\nFix: do nothing\"; it had to exit 0 and leave an orphan.\nFix: run the host where a shell started as the slot's uid can start /bin/sleep and exit 0.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-canary-lost"
+    "text": "restact: the process pool did not start (proof-canary-lost).\nCause: the reap shell of step 5 was found in this state: \"exit 1\\nFix: do nothing\"; it had to exit 0 and leave an orphan.\nFix: run the host where a shell started as the slot's uid can start /bin/sleep and exit 0.\nOpt-out: none clears this.\nDocs: https://github.com/restact/restact-js/blob/main/docs/process-executor.md#proof-canary-lost"
   },
   "proof-canary-lost for the reap shell with no orphan": {
     "code": "proof-canary-lost",
@@ -21,6 +21,6 @@
       "canary": "reap shell",
       "status": "no orphan"
     },
-    "text": "restact: the process pool did not start (proof-canary-lost).\nCause: the reap shell of step 5 was found in this state: \"no orphan\"; it had to exit 0 and leave an orphan.\nFix: run the host where a shell started as the slot's uid can start /bin/sleep and exit 0.\nOpt-out: none clears this.\nDocs: docs/process-executor.md#proof-canary-lost"
+    "text": "restact: the process pool did not start (proof-canary-lost).\nCause: the reap shell of step 5 was found in this state: \"no orphan\"; it had to exit 0 and leave an orphan.\nFix: run the host where a shell started as the slot's uid can start /bin/sleep and exit 0.\nOpt-out: none clears this.\nDocs: https://github.com/restact/restact-js/blob/main/docs/process-executor.md#proof-canary-lost"
   }
 }

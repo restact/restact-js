@@ -270,6 +270,7 @@ export async function startPool(
       factory,
       size: o.size,
       maxWorkers: o.maxProcesses,
+      workersOption: "maxProcesses",
       maxQueue: o.maxQueue,
       maxQueuedBytes: o.maxQueuedBytes,
       maxRunningPerKey: o.maxRunningPerKey,

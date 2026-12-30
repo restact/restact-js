@@ -1151,7 +1151,7 @@ no option clears. The refusals of the front and the server link the guide by its
 
 Amended 2026-12-30 (slice 9, [#247](https://github.com/restact/restact-js/issues/247)): what slice 9 built that X6b
 takes: `startServer`'s `makeRunner`, and `sameCells`, which compares a leg with the pinned table by id ([ADR
-0008](0008-conformance-ci.md)). It compared features and interfaces only.
+0008](0008-conformance-ci.md)). Slice 9's comparison of two discovery documents covered features and interfaces only.
 
 Amended 2026-12-30 (slice X6b, [#319](https://github.com/restact/restact-js/issues/319)): the harness compares two whole
 `/.well-known/restact` documents, for every contained leg. The document holds no base URL, so the rule is no difference

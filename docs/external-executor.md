@@ -2,6 +2,8 @@
 
 **This part is new.** It has no conformance run yet ([#319](https://github.com/restact/restact-js/issues/319)), so its options can still change.
 
+In this page, "by reading" means that a statement comes from documentation or source code and that no test has run it.
+
 On a self-hosted workerd installation, two processes on the same machine split the work.
 
 - A Cloudflare Worker runs the front end, `createExternalDriver`. It holds the stores,
@@ -51,7 +53,9 @@ never `unix-abstract:`, since an abstract socket has no owner, group or mode.
 answer, but each then counts the same caller apart, so the per-caller share of the pool no longer holds across them.
 Nothing reports it.
 
-The server is a Node program of its own. It takes the socket's path as its argument.
+The server is a Node program of its own. `startExecutorServer` runs on Node only: on Bun or Deno it rejects with
+`ProcessPoolRefusedError`, code [`not-node`](process-executor.md#not-node), which no option clears. The program takes the
+socket's path as its argument.
 
 ```ts
 // executor.ts
@@ -159,7 +163,7 @@ The uid preset needs another unit: see
 [the two ways to start the host](process-executor.md#the-two-ways-to-start-the-host). It is not measured behind this
 front.
 
-CI checks the three units below with `systemd-analyze verify`. They have not been run as services.
+The three units below pass `systemd-analyze verify` on Ubuntu 26.04. They have not been run as services.
 
 ### Users and the socket's directory
 
@@ -740,21 +744,21 @@ Node raises its soft limit to the hard limit when it starts, so a limit below th
 
 ## wrangler-dev
 
-| Your machine                         | Path                                                                                          | State                                  |
-| ------------------------------------ | --------------------------------------------------------------------------------------------- | -------------------------------------- |
-| Linux, `workerd serve`               | the binding over the Unix socket ([Set up the host](#set-up-the-host))                        | the binding is tested in CI on x64     |
-| Linux, `wrangler dev`                | the [plugin binding](#plugin-binding); the [URL form](#url-form) if it fails                  | a weekly job at wrangler 4.173.1       |
-| Linux, miniflare                     | [`dev.ts`](#miniflare)                                                                        | tested in CI at miniflare 4.20260730.0 |
-| macOS                                | the server in a [Lima virtual machine](#a-virtual-machine), reached by the URL form           | not measured                           |
-| Any, with Docker Desktop             | none: it does not forward a container's loopback listener                                     | not a path                             |
-| Any, for verbs that are all your own | `trustedVerbs: true` with the in-process runner ([ADR 0019](decisions/0019-trusted-verbs.md)) | no server needed                       |
+| Your machine                         | Path                                                                                          | State                                                               |
+| ------------------------------------ | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| Linux, `workerd serve`               | the binding over the Unix socket ([Set up the host](#set-up-the-host))                        | the binding is tested on Ubuntu 26.04 x64 with workerd 1.20261029.1 |
+| Linux, `wrangler dev`                | the [plugin binding](#plugin-binding); the [URL form](#url-form) if it fails                  | tested weekly on Ubuntu 26.04 x64 at wrangler 4.173.1               |
+| Linux, miniflare                     | [`dev.ts`](#miniflare)                                                                        | tested on Ubuntu 26.04 x64 at miniflare 4.20260730.0                |
+| macOS                                | the server in a [Lima virtual machine](#a-virtual-machine), reached by the URL form           | not measured                                                        |
+| Any, with Docker Desktop             | none: it does not forward a container's loopback listener                                     | not a path                                                          |
+| Any, for verbs that are all your own | `trustedVerbs: true` with the in-process runner ([ADR 0019](decisions/0019-trusted-verbs.md)) | no server needed                                                    |
 
 Wrangler 4.173.1 has no binding to an external address in its config, so `wrangler dev` cannot use the binding form
 above ([#612](https://github.com/restact/restact-js/issues/612)). Three ways reach the server from a development
-machine: miniflare, a plugin binding and a URL. Before you choose between the last two, open the last run of
-[the weekly workflow](https://github.com/restact/restact-js/actions/workflows/slow.yml) and look at its job
-`wrangler-xw`, since the run passes even when that job fails. While the job is green, use the plugin binding. If it is
-red, use the URL form.
+machine: miniflare, a plugin binding and a URL. This repository tests the last two once a week. Before you choose
+between them, open the newest run of [the weekly workflow](https://github.com/restact/restact-js/actions/workflows/slow.yml)
+and look at the result of its part named `wrangler-xw`, which is that test. The run as a whole shows as passed even
+when this part failed. If it passed, use the plugin binding. If it failed, use the URL form.
 
 ### miniflare
 
@@ -794,8 +798,8 @@ console.log((await mf.ready).href);
 
 A Miniflare plugin loaded through `unsafe.bindings` and `dev.plugin` declares the external service, and the Worker's
 binding upgrades to 101 over the Unix socket. It needs no loopback and no `trustedLocalUsers`. Wrangler prints that
-"unsafe" fields are experimental and may change or break at any time. Wrangler 4.173.1 was measured with it on
-2026-12-15 ([ADR 0042](decisions/0042-external-executor.md), evidence M1 to M10).
+"unsafe" fields are experimental and may change or break at any time. It was tested with wrangler 4.173.1 on Linux x64
+([ADR 0042](decisions/0042-external-executor.md), evidence M1 to M10).
 
 Save the plugin's two files in a directory `restact-ext-plugin` in the app: the script below as
 `restact-ext-plugin/index.mjs` and the JSON after it as `restact-ext-plugin/package.json`. Then run
@@ -865,7 +869,7 @@ socket = "/run/restact/executor.sock"
 
 ### URL form
 
-This form was measured with wrangler 4.173.1 on 2026-12-15 too. Start the server on a loopback port with
+This form was tested with wrangler 4.173.1 on Linux x64 too. Start the server on a loopback port with
 `trustedLocalUsers: true`:
 
 ```ts
@@ -936,12 +940,12 @@ Node host, so the verbs cannot reach the Worker's own bindings (D1, KV, Durable 
 - That the front restarts when `Restart=` restarts the server, an instance's upgrade, and going back during an upgrade.
 - The workerd install line on arm64.
 - [The thin proxy](#another-deployment) in front of a Hono or Express host.
-- arm64 with a sandbox. On the hosted Ubuntu 24.04 image bubblewrap 0.9.0 did not start, and the tests without a
-  sandbox passed on 2026-12-28.
+- arm64 with a sandbox. On GitHub's Ubuntu 24.04 arm64 image bubblewrap 0.9.0 did not start. The tests without a
+  sandbox passed there in one run.
 - The uid preset behind the external front.
 - macOS and virtual machines.
 - The recovery's statement and its count on Postgres and D1.
-- The example app under `wrangler dev`, its `.dev.vars` and the commands that start it: the weekly job runs a Worker of
+- The example app under `wrangler dev`, its `.dev.vars` and the commands that start it: the weekly test runs a Worker of
   its own.
 
 Containers are not covered at release: the socket's directory needs an owner, a mode and parents that a volume does not

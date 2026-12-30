@@ -440,6 +440,8 @@ describe("the second pass: HTTP Verbs, MCP, webhook and secrets checks (ADR 0008
     // The core serves no /props for a verb, so the read-tier check skips; its first PASS or FAIL is judged.
     assert.match(why("OBJ/READ-TIER-GET"), /does not expose props/);
     assert.match(why("AUTHZ/ANCESTOR-CLAIM-VERB-FRAME"), /does not expose props/);
+    // The pinned check closes `write` with a `$policy` that lacks `read`, which the core refuses.
+    assert.match(why("AUTHZ/WRITE-AUTHORITY-OWNER-403"), /could not narrow .* \(got 400\)/);
     for (const c of ["READ", "REFUSE", "STAR", "DEPLOY", "FRAMES", "DISCOVERY"]) {
       assert.equal(by.get(`OPT/HTTPV-QUERY-${c}`), "PASS", c);
     }
@@ -454,8 +456,8 @@ describe("the second pass: HTTP Verbs, MCP, webhook and secrets checks (ADR 0008
         ["OPT/PUTNULL-05", "FAIL", "restact/restactd#2785"],
       ],
     );
-    assert.equal(HTTPV_PASSES, 90);
-    assert.equal(HTTPV_SKIPS, 5);
+    assert.equal(HTTPV_PASSES, 89);
+    assert.equal(HTTPV_SKIPS, 6);
     assert.deepEqual(judgeHttp(pinnedHttp), []);
     assert.deepEqual(HTTPV_ONLY, [
       "OPT/HTTPV-",

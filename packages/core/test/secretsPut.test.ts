@@ -395,9 +395,9 @@ describe("owner-only birth (section 5)", () => {
     assert.deepEqual((await stored(r))?.policy, OWNER_ONLY);
   });
 
-  it("a narrower creating policy stands", async () => {
+  it("a creating policy that names read alone stands: the lists it omits are the owner's", async () => {
     const r = mounted();
-    const narrow = { read: ["owner"], write: ["owner"], delete: [] };
+    const narrow = { read: ["owner"] };
     assert.equal((await PUT(r, "alice", { label: "x", $policy: narrow })).status, 201);
     assert.deepEqual((await stored(r))?.policy, narrow);
   });
@@ -427,6 +427,22 @@ describe("owner-only birth (section 5)", () => {
     await sealed(r);
     assert.deepEqual((await stored(r))?.policy, OWNER_ONLY);
     assert.equal(r.writes.length, 1);
+  });
+
+  it("a stored empty write list is the owner's alone, so the owner's seal is stored", async () => {
+    const r = mounted();
+    await seed(r.inner, REF, { policy: { read: ["owner"], write: [] } });
+    await sealed(r);
+    await assertProblem(await SEAL(r, "bob", { value: VALUE }), 404, "not-found");
+  });
+
+  it("a stored write list without the owner refuses the owner's seal before the backend", async () => {
+    const r = mounted();
+    await seed(r.inner, REF, { policy: { read: ["owner"], write: ["sub:bob"] } });
+    const before = await stored(r);
+    await assertProblem(await SEAL(r, "alice", { value: VALUE }), 403, "forbidden");
+    assert.deepEqual(r.b.ops, []);
+    assert.deepEqual(await stored(r), before);
   });
 
   it("the same write by another caller is refused and nothing reaches the backend", async () => {
@@ -462,7 +478,6 @@ describe("owner-only birth (section 5)", () => {
 describe("a seal goes through the object's write gate (section 4 step 2)", () => {
   // The owner may read and delete but not write: each policy refuses every rotation.
   const noWrite: [string, unknown][] = [
-    ["an empty write list", { read: ["owner"], write: [], delete: ["owner"] }],
     ["another principal's write", { read: ["owner"], write: ["sub:rotator"], delete: ["owner"] }],
   ];
   for (const [name, freeze] of noWrite) {
@@ -483,8 +498,7 @@ describe("a seal goes through the object's write gate (section 4 step 2)", () =>
   }
 });
 
-describe("a creating $policy that grants nothing explicit is refused (section 5)", () => {
-  // An omitted read defaults to public, so it is broader than owner-only; omitted write and delete default to owner.
+describe("a creating $policy without read is refused", () => {
   const bodies: [string, Record<string, unknown>][] = [
     ["read omitted", { write: ["owner"], delete: ["owner"] }],
     ["an empty object", {}],

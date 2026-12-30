@@ -435,7 +435,8 @@ describe("the process executor's guide", () => {
       assert.ok(version, `ci.yml has no job ${job} on an Ubuntu machine`);
       return `Ubuntu ${version}`;
     };
-    // Which job tested which host, held here so that the page cannot claim a system that no job runs on.
+    // Which job tested which host, held here. Checked: each cell names that job's Ubuntu and no other version number. A
+    // system written without a number, such as Alpine, is not checked.
     const expected: [RegExp, string | undefined][] = [
       [/not as root/, "ci"],
       [/Ubuntu 24\.04/, "presets-2404"],
@@ -451,8 +452,11 @@ describe("the process executor's guide", () => {
       const found = body.filter((r) => host.test(r[0] ?? ""));
       assert.equal(found.length, 1, `one row for ${host}`);
       const cell = found[0]?.[column] ?? "";
-      const named = [...new Set([...cell.matchAll(/Ubuntu \d+\.\d+/g)].map((m) => m[0]))];
-      assert.deepEqual(named, job === undefined ? [] : [systemOf(job)], String(host));
+      const system = job === undefined ? undefined : systemOf(job);
+      if (system !== undefined) assert.ok(cell.includes(system), String(host) + ": " + system);
+      // Every number that is left belongs to another system, or to another release of this one.
+      const rest = system === undefined ? cell : cell.replaceAll(system, "");
+      assert.doesNotMatch(rest, /\d/, String(host));
       if (job === undefined) assert.match(cell, /by reading/i, String(host));
       // A job's name says nothing to an operator.
       assert.doesNotMatch(cell, /`(ci|uid|presets-2404|test-node24)`/, String(host));
@@ -514,7 +518,8 @@ const tsBlocks = (text: string): string[] =>
   [...text.matchAll(/^```ts\n([\s\S]*?)^```$/gm)].map((m) => m[1] as string);
 
 // Type-checks one block against the entry's source and returns the compiler's lines about the block. lint runs this
-// with no generated file, so errors inside the package's own sources are left to `pnpm typecheck`.
+// with no generated file, so errors inside the package's own sources are left to `pnpm typecheck`; the block is still
+// checked there, which the probe in assertSafeStart shows.
 function blockErrors(block: string): string[] {
   const root = fileURLToPath(repo);
   const dir = mkdtempSync(join(tmpdir(), "restact-9g-"));
@@ -558,7 +563,11 @@ function assertSafeStart(block: string): void {
   assert.ok(calls.length > 0, "the block does not call createProcessPool");
   for (const c of calls) assert.equal(c[1]?.trim(), "", "the first call passes options");
   assert.doesNotMatch(block, /uncontained|trustedLauncher|launcher:/);
-  assert.deepEqual(blockErrors(block), []);
+  // Without gen/ a type taken from it is any, and any member would pass. The last line is wrong on purpose, so its error
+  // has to be there, and be the only one.
+  const errors = blockErrors(block + ";(await createProcessPool()).noSuchMember;\n");
+  assert.equal(errors.length, 1, errors.join("\n"));
+  assert.match(errors[0] as string, /'noSuchMember' does not exist/);
 }
 
 describe("the documents of the process pool (ADR 0024 slice 9, task 8)", () => {
@@ -650,15 +659,24 @@ describe("the documents of the process pool (ADR 0024 slice 9, task 8)", () => {
     assert.ok(USER_PAGES.includes("docs/process-executor.md"), "the pages were not listed");
     const about = /process pool|process executor|createProcessPool|that pool/i;
     const waiting =
-      /\bnot (yet )?(exported|available|published|finished)\b|\bplanned\b|still in development|once the pool is exported|tests? (are|is) (still )?(open|not finished)|\btoday\b.*thread pool/i;
+      /\bnot (yet )?(exported|available|published|finished|ready for production)\b|\bplanned\b|still in development|once the pool is exported|tests? (are|is) (still )?(open|not finished)|\b(is|are) coming\b(?! from)|\bnext release\b|\btoday\b.*thread pool/i;
+    // A link is read as its words, so that one inside a phrase does not hide it. A link to the executor server keeps its
+    // address, which the exemption below reads.
+    const words = (text: string) =>
+      text.replace(/\[([^\]]*)\]\(([^)]*)\)/g, (link, label: string, url: string) =>
+        url.includes("process/server") ? link : label,
+      );
     const said: string[] = [];
     for (const page of USER_PAGES) {
       // A table row is a unit of its own, as a paragraph is.
       for (const unit of readRepo(page).split(/\n\s*\n|\n(?=\|)/)) {
         if (!about.test(unit)) continue;
-        for (const sentence of unit.replace(/\s+/g, " ").split(/(?<=\.) /)) {
-          // The executor server is another entry, with issues of its own.
-          if (waiting.test(sentence) && !sentence.includes("process/server")) {
+        for (const sentence of words(unit.replace(/\s+/g, " ")).split(/(?<=\.) /)) {
+          // The executor server is another entry, and another package is not the pool: both have issues of their own.
+          const other =
+            sentence.includes("process/server") ||
+            (/@restact\/(?!runner\b)/.test(sentence) && !about.test(sentence));
+          if (waiting.test(sentence) && !other) {
             said.push(page + ": " + sentence);
           }
         }
@@ -680,7 +698,12 @@ describe("the documents of the process pool (ADR 0024 slice 9, task 8)", () => {
       .map((p) => plain(p.replace(/\s+/g, " ")));
     const says = (...words: RegExp[]) => paragraphs.some((p) => words.every((w) => w.test(p)));
     assert.ok(
-      says(/refusal/, /ends? the process/, /catch/, /createpool\b/, /contains? nothing/),
+      says(
+        /refusal/,
+        /ends? the process/,
+        /\b(do not|don't|never) catch\b[^.]*createpool\b/,
+        /contains? nothing/,
+      ),
       "a refusal ends the process; do not catch it to start createPool",
     );
     assert.ok(

@@ -23,6 +23,8 @@ import type { Principal, VerbHeader } from "./types.ts";
 export type TrustedAuthor = (sub: string | null) => boolean;
 
 type Ctx = { trustedAuthor?: TrustedAuthor; grants: HostGrants };
+// A record on its way to the store has no version yet.
+type Unsaved = Omit<VerbHeader, "version">;
 
 // Only `true` trusts: a throw, a promise and any other value do not.
 function trusts(ask: TrustedAuthor, sub: string | null): boolean {
@@ -52,7 +54,7 @@ export function mayBorrow(
 // `sub` is who the verb would run as; `undefined` is a signed-in person who is not its owner.
 function lends(
   ctx: Ctx,
-  h: VerbHeader,
+  h: Unsaved,
   sub: string | undefined,
   read?: { borrowsNothing: boolean; grants: EffectiveGrants },
 ): boolean {
@@ -76,7 +78,7 @@ function lends(
 // The `warnings` entry for a verb being stored that a call would refuse to signed-in people other than its owner.
 export function untrustedAuthorWarning(
   ctx: Ctx & { features: readonly string[] },
-  h: VerbHeader,
+  h: Unsaved,
 ): string | undefined {
   if (lends(ctx, h, undefined)) return undefined;
   if (h.owner === null) return NO_OWNER_TO_TRUST;

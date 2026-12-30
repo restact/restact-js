@@ -1087,6 +1087,8 @@ verb can catch.
 - The core asks about each verb in a call, after its `execute` check: a direct call, a composed call, an accessor, a call
   through `/mcp` and `core.invoke`. A refused accessor does not fall back to the stored data.
 - Discovery, the MCP list and `shape` leave out a verb that the caller would be refused. Its owner still sees it.
+- A deploy, or a write of a verb's code, is not refused. When the stored verb would be refused to signed-in callers other
+  than its owner, the answer says so in `warnings`, with what to change.
 - When somebody else saves the code of a verb with `object` or `compose`, it is refused to every signed-in caller, its
   owner included. The owner ends that by saving it again: it then runs for the owner, and for others if the owner is
   trusted.

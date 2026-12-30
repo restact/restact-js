@@ -64,6 +64,11 @@ export const RUNS_AS_CANNOT = "this verb cannot run as its owner now";
 // ADR 0052: fixed, so it names no verb and no author.
 export const UNTRUSTED_AUTHOR =
   "a verb in this request would run with the authority of someone who did not save its code, and this server allows that only for authors its operator trusts";
+// ADR 0052: what a deploy tells the author of a verb that others, or everyone, will be refused.
+export const OTHERS_REFUSED =
+  "this verb runs with its caller's authority, and this server refuses that for signed-in callers other than you; deploy it without object and compose";
+export const OWNER_DID_NOT_SAVE =
+  "this verb runs with its caller's authority, and this server refuses that for every signed-in caller, the verb's owner included, because its owner did not save this code; its owner must save it again";
 // ADR 0051: fixed, so it names no verb and no person.
 export const OWNER_REFUSED =
   "a verb in this request runs as its owner, and this server runs nothing as that owner now";

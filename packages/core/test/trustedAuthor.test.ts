@@ -281,6 +281,60 @@ describe("trustedAuthor: which verbs run", () => {
   });
 });
 
+describe("trustedAuthor: what a deploy tells the author", () => {
+  const src = JSON.stringify(SET);
+  const REFUSED = "this verb runs with its caller's authority, and this server refuses that for";
+  const OTHERS = `${REFUSED} signed-in callers other than you; deploy it without object and compose`;
+  const OR_OWNER = `${OTHERS}, or with runs_as=owner`;
+  const EVERYONE = `${REFUSED} every signed-in caller, the verb's owner included, because its owner did not save this code; its owner must save it again`;
+  const told = async (res: Response) => {
+    const text = await res.text();
+    assert.ok(res.ok, text);
+    return (JSON.parse(text) as { warnings?: string[] }).warnings;
+  };
+
+  it("an author who is not trusted is told that others are refused, on a deploy and on a code write", async () => {
+    const r = await world({ trustedAuthor: trust().trustedAuthor });
+    assert.deepEqual(await told(await deploy(r, "a/b:w", { as: "alice", src })), [OR_OWNER]);
+    assert.deepEqual(await told(await putCode(r, "/a/b:w", { as: "alice", src })), [OR_OWNER]);
+    // The warning is about others: she can still run it.
+    assert.equal((await run(r, "a/b:w", "alice")).status, 200);
+  });
+
+  it("runs_as=owner is named only where the server offers it", async () => {
+    const r = rig({ ...trust() });
+    await seed(r.inner, "/a/b", { owner: "alice", policy: OPEN, members: {} });
+    assert.deepEqual(await told(await deploy(r, "a/b:w", { as: "alice" })), [OTHERS]);
+  });
+
+  it("a grantee who saves the owner's verb is told that everyone is refused", async () => {
+    const r = await world({ trustedAuthor: trust("alice", "carol").trustedAuthor });
+    assert.equal(await told(await deploy(r, "a/b:w", { as: "alice", src })), undefined);
+    const share = { write: ["owner", "sub:carol"], execute: ["public"] };
+    assert.ok((await putPolicy(r, "/a/b:w", share)).ok);
+    assert.deepEqual(await told(await putCode(r, "/a/b:w", { as: "carol", src })), [EVERYONE]);
+    assert.deepEqual(await told(await deploy(r, "a/b:w", { as: "carol", src })), [EVERYONE]);
+    assert.equal(await told(await putCode(r, "/a/b:w", { as: "alice", src })), undefined);
+  });
+
+  for (const [name, names, query] of [
+    ["a trusted author", ["alice"], ""],
+    ["a verb with neither object nor compose", [], "object=deny&compose=deny"],
+    ["a verb that runs as its owner", [], "runs_as=owner&exec=owner"],
+  ] as const) {
+    it(`${name} is told nothing`, async () => {
+      const r = await world({ trustedAuthor: trust(...names).trustedAuthor });
+      assert.equal(await told(await deploy(r, "a/b:w", { as: "alice", src, query })), undefined);
+      assert.equal(await told(await putCode(r, "/a/b:w", { as: "alice", src })), undefined);
+    });
+  }
+
+  it("control: unset, nobody is told anything", async () => {
+    const r = await world({});
+    assert.equal(await told(await deploy(r, "a/b:w", { as: "alice", src })), undefined);
+  });
+});
+
 describe("trustedAuthor: every way a verb is reached", () => {
   it("a composed call is refused, and the calling verb goes on", async () => {
     const r = await world({ trustedAuthor: trust("carol").trustedAuthor });

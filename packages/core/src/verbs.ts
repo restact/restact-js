@@ -96,7 +96,7 @@ import {
   UNAVAILABLE,
   UPLOAD_PRECONDITION,
 } from "./texts.ts";
-import { offeredTo, type TrustedAuthor } from "./trustedAuthor.ts";
+import { offeredTo, type TrustedAuthor, untrustedAuthorWarning } from "./trustedAuthor.ts";
 import type {
   ArtifactHash,
   ArtifactStore,
@@ -1865,6 +1865,8 @@ async function modules(
       code,
       ...(built ? { artifactHashes: [built.artifactHash] } : {}),
     };
+    const untrusted = untrustedAuthorWarning(ctx, rec);
+    if (untrusted) warnings = [...(warnings ?? []), untrusted];
     return {
       write: rec,
       status: cur ? 200 : 201,
@@ -2045,11 +2047,14 @@ async function verbPath(
         if (again instanceof Response) return again;
         rec = again;
       }
+      const saved = kept(rec, cv, p);
+      const untrusted = untrustedAuthorWarning(ctx, saved);
       return {
-        write: kept(rec, cv, p),
+        write: saved,
         status: cur ? 200 : 201,
         body: {
-          ...deployedOf(kept(rec, cv, p), ctx),
+          ...deployedOf(saved, ctx),
+          ...(untrusted ? { warnings: [untrusted] } : {}),
           ...(keptOnPut ? { kept: keptOnPut } : {}),
         },
         ...(built ? { afterWrite: built.put } : {}),

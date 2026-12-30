@@ -9,6 +9,7 @@ import {
 } from "./grants.ts";
 import type { NativeRegistry } from "./native.ts";
 import { isThenable } from "./objects.ts";
+import { OTHERS_REFUSED, OWNER_DID_NOT_SAVE, RUNS_AS_TOKEN } from "./texts.ts";
 import type { Principal, VerbHeader } from "./types.ts";
 
 // The authors whose verbs may run with somebody else's authority (ADR 0052). `null` asks about a verb nobody is
@@ -39,8 +40,18 @@ export function mayBorrow(
   native: boolean,
   read?: { borrowsNothing: boolean; grants: EffectiveGrants },
 ): boolean {
+  return native || p.sub === null || lends(ctx, h, p.sub, read);
+}
+
+// `sub` is who the verb would run as; `undefined` is a signed-in person who is not its owner.
+function lends(
+  ctx: Ctx,
+  h: VerbHeader,
+  sub: string | undefined,
+  read?: { borrowsNothing: boolean; grants: EffectiveGrants },
+): boolean {
   const ask = ctx.trustedAuthor;
-  if (!ask || native || p.sub === null) return true;
+  if (!ask) return true;
   // A verb that runs as its owner borrows nothing, and a delivery to a verify-gated one runs as nobody.
   if (read ? read.borrowsNothing : carriesRunsAs(h) || verifyGated(h)) return true;
   // Read once: a record from another host may answer differently a second time.
@@ -48,12 +59,24 @@ export function mayBorrow(
   if (owner === null) {
     if (codeBy === undefined && trusts(ask, null)) return true;
   } else if (typeof owner === "string" && codeBy === owner) {
-    if (owner === p.sub) return true;
+    if (owner === sub) return true;
     if (h.codeFullAuthority === true && trusts(ask, owner)) return true;
   }
   // Last, since it reads the whole declaration: without either import it can neither read, write nor call as `p`.
   const { interfaces } = read?.grants ?? effectiveGrants(h, ctx.grants);
   return !interfaces.includes(OBJECT) && !interfaces.includes(COMPOSE);
+}
+
+// The `warnings` entry for a verb being stored that a call would refuse to signed-in people other than its owner.
+export function untrustedAuthorWarning(
+  ctx: Ctx & { features: readonly string[] },
+  h: VerbHeader,
+): string | undefined {
+  if (lends(ctx, h, undefined)) return undefined;
+  if (h.codeBy !== (h.owner ?? undefined)) return OWNER_DID_NOT_SAVE;
+  return ctx.features.includes(RUNS_AS_TOKEN)
+    ? `${OTHERS_REFUSED}, or with runs_as=owner`
+    : OTHERS_REFUSED;
 }
 
 // What discovery, the MCP list and `shape` show `p`: a listed verb, less one a call would refuse here. The owner still

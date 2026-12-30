@@ -110,7 +110,7 @@ const PHRASES: Partial<Record<RefusalCode, [object, string][]>> = {
     ],
     [
       { program: "libnss_sss.so.2" },
-      "install that library and run ldconfig, or remove its service from the account lines of /etc/nsswitch.conf, or use the bubblewrap preset",
+      "install that library and run ldconfig, or change the account lines of /etc/nsswitch.conf so that neither they nor glibc's defaults bring in its service, or use the bubblewrap preset",
     ],
     [
       { status: "a search directory is not an absolute path" },
@@ -164,11 +164,7 @@ function textFor(code: RefusalCode, over: object = {}): string {
   };
   const has = (k: string) =>
     Object.hasOwn(given, k) ||
-    !(
-      k.startsWith("fit") ||
-      k === "last" ||
-      (k === "program" && !code.startsWith("uid-program-"))
-    );
+    !(k.startsWith("fit") || k === "last" || (k === "program" && !code.startsWith("uid-program-")));
   const value = (k: string) => (Object.hasOwn(given, k) ? given[k] : 1);
   const values = new Proxy(
     {},

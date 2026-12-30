@@ -464,36 +464,57 @@ export const RELATIVE_SEARCH_DIR = "a search directory is not an absolute path";
 export const LOADER_REPLACED = "the loader file was replaced";
 
 const NSS_LINE = /^[ \t\r\v\f]*(passwd|group|passwd_compat|group_compat)[ \t\r\v\f:]/;
+const NSS_SPACE = /[ \t\r\v\f]+/;
+const NSS_WORD = /^[A-Za-z0-9_-]+$/;
+// A closed action list names no service.
+const withoutActions = (words: string): string => words.replace(/\[[^\]]*\]/g, " ");
 
 /**
  * The services nsswitch.conf names for accounts and groups, each once, or why there is no list. A service name becomes
  * a library's file name, so only a plain word is taken, and no status holds the text.
  */
 export function parseNsswitch(text: string): readonly string[] | string {
+  const all = readNssLines(text);
+  if (typeof all === "string" || text.endsWith("\n")) return all;
+  // glibc 2.36 and 2.41 ignore a last line with no newline at its end, so both readings count.
+  const cut = readNssLines(text.slice(0, text.lastIndexOf("\n") + 1));
+  return typeof cut === "string" ? cut : [...new Set([...all, ...cut])];
+}
+
+function readNssLines(text: string): readonly string[] | string {
   const services = new Set<string>();
-  // The services of each database that has a line.
-  const lines = new Map<string, Set<string>>();
+  // Each database's services, and the databases with a line that names one before any "#".
+  const named = new Map<string, Set<string>>();
+  const lines = new Set<string>();
   for (const whole of text.split("\n")) {
     const line = whole.split("#", 1)[0] ?? "";
     const [head, database] = NSS_LINE.exec(line) ?? [];
     if (head === undefined || database === undefined) continue;
-    const own = lines.get(database) ?? new Set<string>();
-    lines.set(database, own);
-    const words = line.slice(head.length).replace(/\[[^\]]*\]/g, " ");
+    const own = named.get(database) ?? new Set<string>();
+    named.set(database, own);
+    const words = withoutActions(line.slice(head.length));
     if (words.includes("[")) return "an action list does not end";
-    for (const word of words.split(/[ \t\r\v\f]+/)) {
+    for (const word of words.split(NSS_SPACE)) {
       if (word === "") continue;
-      if (!/^[A-Za-z0-9_-]+$/.test(word)) return "a service name is not a plain word";
+      if (!NSS_WORD.test(word)) return "a service name is not a plain word";
+      lines.add(database);
+      services.add(word);
+      own.add(word);
+    }
+    // glibc 2.33 and later reads past a "#", up to 2.32 does not: both count, and nothing past it refuses.
+    const past = withoutActions(whole.slice(head.length)).split("[", 1)[0] ?? "";
+    for (const word of past.split(NSS_SPACE)) {
+      if (!NSS_WORD.test(word)) continue;
       services.add(word);
       own.add(word);
     }
   }
   for (const database of ["passwd", "group"]) {
-    const own = lines.get(database);
-    // With no line, glibc reads the files; an older build reads compat and then the files.
-    if (own === undefined) services.add("files").add("compat");
+    const missing = !lines.has(database);
+    // With no line, glibc reads the files; some builds read compat and then the files.
+    if (missing) services.add("files").add("compat");
     // compat takes its source from the _compat line, and nis where there is none.
-    if ((own === undefined || own.has("compat")) && !lines.has(database + "_compat")) {
+    if ((missing || named.get(database)?.has("compat")) && !lines.has(database + "_compat")) {
       services.add("nis");
     }
   }

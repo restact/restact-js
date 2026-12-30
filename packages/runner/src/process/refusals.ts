@@ -299,7 +299,7 @@ function unlistedFix(v: object): string {
     );
   }
   if (program.startsWith(NSS_PREFIX)) {
-    return "install that library and run `ldconfig`, or remove its service from the account lines of `/etc/nsswitch.conf`";
+    return "install that library and run `ldconfig`, or change the account lines of `/etc/nsswitch.conf` so that neither they nor glibc's defaults bring in its service";
   }
   const status = scalar(v, "status");
   if (status === RELATIVE_SEARCH_DIR) return "make every directory in that file an absolute path";

@@ -970,7 +970,21 @@ describe("parseNsswitch", () => {
       "passwd: compat sss\ngroup: sss ldap\npasswd_compat: nis\ngroup_compat: nisplus nis\n",
       ["compat", "sss", "ldap", "nis", "nisplus"],
     ],
-    ["comments", "# passwd: a\npasswd: files # sss\ngroup: files#ldap\n", ["files"]],
+    [
+      "comments: the words after # count too",
+      "# passwd: a\npasswd: files # sss\ngroup: files#ldap\n",
+      ["files", "sss"],
+    ],
+    [
+      "a bracket of another kind after #",
+      "passwd: files # (old) sss\ngroup: files\n",
+      ["files", "sss"],
+    ],
+    [
+      "an unclosed [ after # ends the reading of that line",
+      "passwd: files # sss [ ldap\ngroup: files\n",
+      ["files", "sss"],
+    ],
     [
       "action lists, with spaces in them",
       "passwd: files [NOTFOUND=return] sss\ngroup: files [ !UNAVAIL = return SUCCESS=merge ] ldap\n",
@@ -981,11 +995,7 @@ describe("parseNsswitch", () => {
       "passwd: a[SUCCESS=merge]b\ngroup: a\n",
       ["a", "b"],
     ],
-    [
-      "tabs, a leading space and no last newline",
-      " \tpasswd:\tfiles\tsss\n  group: files",
-      ["files", "sss"],
-    ],
+    ["tabs and a leading space", " \tpasswd:\tfiles\tsss\n  group: files\n", ["files", "sss"]],
     ["every plain character", "passwd: A-z_0-9\ngroup: A-z_0-9\n", ["A-z_0-9"]],
     [
       "other databases, however they read",
@@ -1057,6 +1067,37 @@ describe("parseNsswitch", () => {
       "passwd_compat: sss\ngroup_compat: sss\n",
       ["compat", "files", "sss"],
     ],
+    [
+      "compat named only after # adds nis",
+      "passwd: files # compat\ngroup: files\n",
+      ["compat", "files", "nis"],
+    ],
+    [
+      "a passwd_compat line with no service is no line",
+      "passwd: compat\ngroup: files\npasswd_compat:\n",
+      ["compat", "files", "nis"],
+    ],
+    [
+      "a passwd_compat line with a service only after # is no line, and the service counts",
+      "passwd: compat\ngroup: files\npasswd_compat: # sss\n",
+      ["compat", "files", "nis", "sss"],
+    ],
+    ["an empty passwd line is no line", "passwd:\ngroup: files\n", ["compat", "files", "nis"]],
+    [
+      "a passwd_compat line with no newline at its end is read and is not",
+      "passwd: compat\ngroup: files\npasswd_compat: sss",
+      ["compat", "files", "nis", "sss"],
+    ],
+    [
+      "a passwd line with no newline at its end is read and is not",
+      "group: files\npasswd: sss",
+      ["compat", "files", "nis", "sss"],
+    ],
+    [
+      "tabs, a leading space and a group line with no newline at its end",
+      " \tpasswd:\tfiles\tsss\n  group: files",
+      ["compat", "files", "nis", "sss"],
+    ],
   ];
   for (const [what, text, want] of added) {
     test(what, () => {
@@ -1080,6 +1121,7 @@ describe("an nsswitch.conf that cannot be read as plain words is unlisted", () =
     ["a stray ]", "passwd: files]\ngroup: files\n", NOT_PLAIN],
     ["an open action list", "passwd: files [NOTFOUND=return\ngroup: files\n", OPEN_LIST],
     ["a list closed only on the next line", "passwd: files\ngroup: files [a\n=b]\n", OPEN_LIST],
+    ["a last line with no newline", "passwd: files\ngroup: a/b", NOT_PLAIN],
   ];
   for (const [what, text, status] of bad) {
     test(`${what}: the parser gives no list, and the reading none of the text`, async () => {
@@ -1203,6 +1245,13 @@ describe("glibc: what a module loads is judged", () => {
       assert.equal(runs.length, service === "files" ? 6 : 7);
     });
   }
+  test("a module named only after #, open to its group, is refused", async () => {
+    const path = `${GNU}/libnss_sss.so.2`;
+    const fs = spoil({ ...glibcFs(), [path]: f() }, path, GROUP_WRITE(false));
+    const texts = { [NSSWITCH]: "passwd: files # sss\ngroup: files\n" };
+    const { r } = await readOver({ fs, libc: "glibc", texts });
+    assertOpen(r, path, false, moduleOf("sss"));
+  });
   test("a directory on the way to a module", async () => {
     const fs = {
       ...glibcFs(),

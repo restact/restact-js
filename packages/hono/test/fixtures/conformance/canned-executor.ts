@@ -1,7 +1,14 @@
 // Stands in for test/conformance/executor-server.ts: the shipped server and pool with real children, the memory proof
 // and the sandbox alone canned, so no ungated test starts a real proof.
 import assert from "node:assert/strict";
-import { appendFileSync, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  unlinkSync,
+} from "node:fs";
 import { connect } from "node:net";
 import { dirname } from "node:path";
 import type { ExecutorEvent } from "../../../../runner/src/events.ts";
@@ -92,6 +99,7 @@ type Pass = {
   // The server's close() sends this signal to the leg again and goes on once the leg has had it.
   repeatOnClose?: NodeJS.Signals;
   hangClose?: boolean; // close() closes the server and then never returns
+  removeBinary?: boolean; // the binary is gone before the pass comes to start it, so an error ends the pass
 };
 type Injected = { kind: string; classification: string; dropped: number };
 type Scenario = { log: string; passes?: Pass[] };
@@ -199,6 +207,11 @@ export async function startExecutor(o: {
   assert.ok(pool, "the server started no pool");
   canned.started.push({ server, pool, rec, socketPath: o.socketPath, dir, events });
   note("start", nr, { socketPath: o.socketPath, dir, children: rec.spawned.map((c) => c.pid) });
+  if (p.removeBinary) {
+    // Where main.ts finds the stand-in (conformance-standin.ts).
+    unlinkSync(`${process.env.RESTACTD_DIR}/target/debug/restact-conformance`);
+    note("binary-removed", nr);
+  }
   for (const e of p.serverEvents ?? []) {
     o.onEvent({ ...e, security: false } as ExecutorEvent);
     note("server-injected", nr);

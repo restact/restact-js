@@ -5,26 +5,8 @@
 // (ADR 0042).
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
-import type { CoreOptions } from "../../../core/src/index.ts";
 import type { ProcessPool } from "../../../runner/src/node/process/index.ts";
-import {
-  ACCESSOR_EXPECTED,
-  ACCESSOR_ONLY,
-  ACCESSOR_PASSES,
-  ACCESSOR_REQUIRED_FEATURES,
-  ACCESSOR_SKIPS,
-  COMPOSITION_ONLY,
-  EXPECTED,
-  EXPECTED_PASSES,
-  EXPECTED_SKIPS,
-  type Expected,
-  HTTPV_EXPECTED,
-  HTTPV_ONLY,
-  HTTPV_PASSES,
-  HTTPV_REQUIRED_FEATURES,
-  HTTPV_SKIPS,
-  REQUIRED_FEATURES,
-} from "./expected.ts";
+import { COMPOSITION_ONLY } from "./expected.ts";
 import type { ExternalServer } from "./external.ts";
 import {
   binaryEnv,
@@ -47,58 +29,10 @@ import {
   WEBHOOK_SECRET_PATH,
   warmChain,
 } from "./harness.ts";
+import { PASSES, type Pass } from "./passes.ts";
 
 // The binary gets five minutes per pass: a hung check must fail the run, not the CI job's own timeout.
 const LIMIT_MS = 5 * 60_000;
-
-type Pass = {
-  name: string;
-  args: string[];
-  only?: readonly string[];
-  requireFeatures: readonly string[];
-  httpVerbs?: NonNullable<CoreOptions["httpVerbs"]>;
-  accessors?: NonNullable<CoreOptions["accessors"]>;
-  webhooks?: boolean;
-  names: { passes: string; skips: string };
-  expected: readonly Expected[];
-  passes: number;
-  skips: number;
-};
-
-const PASSES: Pass[] = [
-  {
-    name: "core",
-    args: ["--profile", "core"],
-    requireFeatures: REQUIRED_FEATURES,
-    expected: EXPECTED,
-    passes: EXPECTED_PASSES,
-    skips: EXPECTED_SKIPS,
-    names: { passes: "EXPECTED_PASSES", skips: "EXPECTED_SKIPS" },
-  },
-  {
-    name: "http-verbs",
-    args: [], // no --profile: the full profile is the default
-    only: HTTPV_ONLY,
-    requireFeatures: HTTPV_REQUIRED_FEATURES,
-    httpVerbs: {},
-    webhooks: true,
-    expected: HTTPV_EXPECTED,
-    passes: HTTPV_PASSES,
-    skips: HTTPV_SKIPS,
-    names: { passes: "HTTPV_PASSES", skips: "HTTPV_SKIPS" },
-  },
-  {
-    name: "accessors",
-    args: [], // the OPT/ cells need the full profile
-    only: ACCESSOR_ONLY,
-    requireFeatures: ACCESSOR_REQUIRED_FEATURES,
-    accessors: { implicitBinding: "allow" },
-    expected: ACCESSOR_EXPECTED,
-    passes: ACCESSOR_PASSES,
-    skips: ACCESSOR_SKIPS,
-    names: { passes: "ACCESSOR_PASSES", skips: "ACCESSOR_SKIPS" },
-  },
-];
 
 // `--composition --runtime deno|bun` (#614): only the composition cells, each expected as the Node run's pinned table has
 // it, on a Deno or Bun host whose pool slots are child processes. The runtime flag is checked against the globals so a

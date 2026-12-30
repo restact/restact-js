@@ -638,6 +638,7 @@ type Note = {
   socketPath?: string;
   dir?: { path: string; mode: number };
   children?: number[];
+  names?: string[];
 };
 type FrontStart = { pid: number; cwd: string; token: string; tenant: string };
 type LegRun = {
@@ -657,6 +658,8 @@ type LegRun = {
 type LegSpec = {
   args?: string[];
   passes?: (root: string) => Record<string, unknown>[];
+  // The passes that the run is narrowed to, for rows that need no others (canned-passes.ts).
+  only?: (typeof PASS_NAMES)[number][];
   tables?: Partial<typeof PINNED>;
   during?: (root: string) => string;
   // The preload and the program; the process leg's comparison run has other ones.
@@ -688,7 +691,7 @@ ${spec.during?.(root) ?? ""}`,
     const log = join(root, "canned.jsonl");
     writeFileSync(
       join(root, "scenario.json"),
-      JSON.stringify({ log, passes: spec.passes?.(root) ?? [] }),
+      JSON.stringify({ log, only: spec.only, passes: spec.passes?.(root) ?? [] }),
     );
     // workerd behind a script that notes what it was started with. It keeps the pid, and its marker is in workerd's log.
     const fronts = join(root, "fronts.jsonl");
@@ -820,6 +823,12 @@ const section = (r: LegRun, pass: (typeof PASS_NAMES)[number]) => {
   assert.ok(part, `no pass ${pass}: ${said(r)}`);
   return part;
 };
+// The intercept fired, and the run had no other pass.
+const assertOnly = (r: LegRun, name: (typeof PASS_NAMES)[number]) => {
+  const narrowed = r.notes.filter((n) => n.event === "narrowed").map((n) => n.names);
+  assert.deepEqual(narrowed, [[name]], `not narrowed: ${said(r)}`);
+  assert.deepEqual(passesOf(r, "start"), [0], said(r));
+};
 const asExpected = (r: LegRun, pass: string) => r.out.includes(`conformance: ${pass}: as expected`);
 const passesOf = (r: LegRun, event: string) =>
   r.notes.filter((n) => n.event === event).map((n) => n.pass);
@@ -881,17 +890,18 @@ if (name === "core") {
 // One spare of the first pass does not come back after the binary; nothing else is wrong in the run.
 const short = once(() =>
   runLeg({
+    only: ["core"],
     passes: (root) => [{ shortSpares: join(root, "short") }],
     during: (root) =>
       `if (name === "core") fs.writeFileSync(${JSON.stringify(join(root, "short"))}, "");`,
   }),
 );
 
-// The first pass's binary removes itself, so the two later passes cannot start it.
+// The binary is gone when the pass comes to start it.
 const errored = once(() =>
   runLeg({
-    passes: () => PASS_NAMES.map(() => ({ serverEvents: injected("executor-lost", 0) })),
-    during: () => "fs.unlinkSync(__filename);",
+    only: ["core"],
+    passes: () => [{ serverEvents: injected("executor-lost", 0), removeBinary: true }],
   }),
 );
 
@@ -947,6 +957,16 @@ describe("main.ts --driver external", {
       );
       assert.deepEqual(r.left, [], what);
     }
+  });
+
+  test("X6b.27: without the preload's narrowing main.ts runs all three passes, in order", {
+    timeout: 300_000,
+  }, async () => {
+    const r = await green();
+    assert.ok(!r.notes.some((n) => n.event === "narrowed"), `narrowed: ${said(r)}`);
+    const headed = [...r.out.matchAll(/^conformance: pass (.*)$/gm)].map((m) => m[1]);
+    assert.deepEqual(headed, [...PASS_NAMES], said(r));
+    assert.equal(r.runs.length, 3, said(r));
   });
 
   test("X6b.10: the process leg's three passes, each with a workerd, a socket and a token key of its own", {
@@ -1146,6 +1166,7 @@ describe("main.ts --driver external", {
     timeout: 300_000,
   }, async () => {
     const r = await short();
+    assertOnly(r, "core");
     for (const event of ["short", "clock-jumped"]) {
       assert.deepEqual(passesOf(r, event), [0], `${event}: ${said(r)}`);
     }
@@ -1153,8 +1174,7 @@ describe("main.ts --driver external", {
     const part = section(r, "core");
     assert.match(part, /\b7 of 8 spare children\b/);
     assert.match(part, /conformance: core: 1 problem/);
-    assert.equal(r.runs.length, 3);
-    for (const pass of ["http-verbs", "accessors"]) assert.ok(asExpected(r, pass), said(r));
+    assert.equal(r.runs.length, 1);
     assert.deepEqual(r.left, []);
   });
 
@@ -1162,16 +1182,16 @@ describe("main.ts --driver external", {
     timeout: 300_000,
   }, async () => {
     const r = await errored();
+    assertOnly(r, "core");
+    assert.deepEqual(passesOf(r, "binary-removed"), [0], said(r));
     assert.equal(r.status, 2, said(r));
-    assert.equal(r.runs.length, 1, "a later pass started the binary");
-    for (const pass of ["http-verbs", "accessors"] as const) {
-      const part = section(r, pass);
-      assert.match(part, /ENOENT/, `${pass}: not ended by the error`);
-      assert.match(part, /what the server and the front report/, pass);
-      assert.match(part, /server event executor-lost \S+: 1$/m, pass);
-      assert.match(part, /server connections: open \d+, refused \d+/, pass);
-      assert.match(part, /workerd: running/, pass);
-    }
+    assert.equal(r.runs.length, 0, "the binary ran");
+    const part = section(r, "core");
+    assert.match(part, /ENOENT/, "not ended by the error");
+    assert.match(part, /what the server and the front report/);
+    assert.match(part, /server event executor-lost \S+: 1$/m);
+    assert.match(part, /server connections: open \d+, refused \d+/);
+    assert.match(part, /workerd: running/);
     assert.deepEqual(r.left, []);
   });
 

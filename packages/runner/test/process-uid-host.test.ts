@@ -774,7 +774,7 @@ test("6c.H08 uid pids: with room for only 1, no maxProcesses is offered and the 
   const t = refuse([r]).message;
   assert.doesNotMatch(t, /maxProcesses \(at most/);
   assert.match(t, /taskLimit \(at most 31 fits\)/);
-  assert.match(t, /raise the pod's or unit's pids limit/);
+  assert.match(t, /raise that cgroup's pids limit to at least \d+ /);
 });
 
 // Only the uid preset has a least of 2 to protect, so only it stops advising a lower figure there.

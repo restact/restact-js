@@ -228,6 +228,15 @@ describe("docs/access.md", { concurrency: false }, () => {
     assert.equal((await as("ANN", "desk:v/policy")).status, 404, "its verb went with it");
   });
 
+  it("a policy names read and holds no empty list, and what it leaves out is the owner's", async () => {
+    for (const $policy of [{}, { write: ["owner"] }, { read: [] }])
+      assert.equal((await as("ANN", "strict", { $policy })).status, 400);
+    assert.equal((await as("ANN", "strict", { $policy: { read: ["public"] } })).status, 201);
+    assert.equal((await as("BOB", "strict")).status, 200);
+    assert.equal((await as("BOB", "strict", { n: 1 })).status, 403);
+    assert.equal((await call("BOB", "DELETE", "act/strict")).status, 403);
+  });
+
   it("owning an object does not reserve the paths below it", async () => {
     assert.equal((await as("ANN", "shelf", { $policy: { read: ["owner"] } })).status, 201);
     assert.equal((await as("CARL", "shelf/x", { n: 1 })).status, 201);

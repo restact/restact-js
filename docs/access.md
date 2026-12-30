@@ -28,8 +28,10 @@ everyone can read and change it. An object with a recorded owner keeps its rule.
 | `claim:<k>=<v>`                      | whoever has that claim with that value                         |
 
 A list is exact. `"read": ["sub:bob"]` on an object lets Bob in and leaves the owner out. Name `owner` in both `read` and
-`write`: an owner outside an object's `write` can't change the verbs on it either. An empty list in an object's `$policy`
-means the owner alone; in a verb's policy it lets nobody in. The
+`write`: an owner outside an object's `write` can't change the verbs on it either.
+
+A `$policy` must name `read`. A `write` or `delete` that you leave out is the owner's. A list can't be empty: to keep
+something to yourself, write `["owner"]`. The
 [policy profile](../packages/core/README.md#the-policy-profile) has the details.
 
 ## Which list decides

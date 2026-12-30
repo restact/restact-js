@@ -323,6 +323,8 @@ Under `uncontained: true` the report adds that the reach test did not run.
 
 A wasm verb gets at most (`memoryLimitBytes` − 768 MiB) / 4 of memory: 32 MiB at 896 MiB, 64 MiB at the default 1024 MiB, 96 MiB at 1152 MiB and 480 MiB at 2688 MiB. Raise `memoryLimitBytes` to give a verb more. What a verb reads from an object or another verb has to fit in that memory too. `wasmMaxMemoryBytes` lowers the figure, and a value above it is refused with a `RangeError`.
 
+Keep the default limit or more if verbs read large values. At 896 MiB a wasm verb cannot take an answer over 32 MiB, and on Node 24, where an idle child already uses about 600 MiB of its limit, a refused answer near 60 MiB may end `trap` or `host-error` and not `memory-limit`. Only that call fails.
+
 The worst case in memory is `maxProcesses` times (`memoryLimitBytes` plus 64 MiB), plus `maxQueuedBytes` (256 MiB by default). It assumes verbs that stay in the engine. A composed call holds one child per level, and a tree holds at most 8, so `maxProcesses` bounds the depth of one tree.
 
 | `maxProcesses` | Deepest single tree     | Worst case at 896 MiB | Worst case at 1024 MiB |

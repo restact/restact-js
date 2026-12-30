@@ -111,6 +111,7 @@ async function front(server: ExecutorServer, binding = taps(server).binding) {
   return withFetch(binding.fetch, () =>
     createExternalDriver({
       url: urlOf(server),
+      waitUntil: () => {},
       tenantKey: KEY,
       uncontained: true,
       trustedLocalUsers: true,
@@ -486,11 +487,17 @@ test("X5c.08 the Unix form serves a front on real children and reports the untes
     const front = frontBinding(path);
     binding = front;
     await assert.rejects(
-      createExternalDriver({ binding: front, tenantKey: KEY, onEvent: () => {} }),
+      createExternalDriver({
+        binding: front,
+        waitUntil: () => {},
+        tenantKey: KEY,
+        onEvent: () => {},
+      }),
       (e) => (e as { code?: string }).code === "external-uncontained",
     );
     d = await createExternalDriver({
       binding: front,
+      waitUntil: () => {},
       tenantKey: KEY,
       uncontained: true,
       onEvent: () => {},
@@ -580,7 +587,12 @@ test("X4b6.L01 the server with its default dependencies on a bubblewrap pool", {
   const binding = frontBinding(server.address);
   try {
     d = await withFetch(binding.fetch, () =>
-      createExternalDriver({ url: urlOf(server), tenantKey: KEY, trustedLocalUsers: true }),
+      createExternalDriver({
+        url: urlOf(server),
+        waitUntil: () => {},
+        tenantKey: KEY,
+        trustedLocalUsers: true,
+      }),
     );
     assert.equal(d.containment.preset, "bubblewrap");
     assert.equal(d.containment.reach, "test");
@@ -615,7 +627,12 @@ test("X4b6.L02 (X5d.06) the server with its default dependencies on a bubblewrap
     server = await startServer({ socketPath: path, pool: { size: 2, maxProcesses: 3 } });
     assert.equal(statSync(path).mode & 0o777, 0o660, "the socket's mode");
     binding = frontBinding(path);
-    d = await createExternalDriver({ binding, tenantKey: KEY, onEvent: () => {} });
+    d = await createExternalDriver({
+      binding,
+      waitUntil: () => {},
+      tenantKey: KEY,
+      onEvent: () => {},
+    });
     assert.equal(d.containment.preset, "bubblewrap");
     assert.equal(d.containment.reach, "test");
     assert.ok(
@@ -645,6 +662,7 @@ test("X4b6.L02 (X5d.06) the server with its default dependencies on a bubblewrap
 // The front of L03: the driver built in the Worker with no uncontained option, and the calls of liveServerCalls with a
 // loop of 1 s. The body of the request is the component.
 const LIVE_WORKER = `
+import { waitUntil } from "cloudflare:workers";
 import * as ext from "./src/workerd/external.ts";
 
 const enc = new TextEncoder();
@@ -655,7 +673,7 @@ const code = (o) => (o.ok ? "ok" : o.error.code);
 export default {
   async fetch(req, env) {
     const component = new Uint8Array(await req.arrayBuffer());
-    const d = await ext.createExternalDriver({ binding: env.EXECUTOR, tenantKey: "k".repeat(32), onEvent: () => {} });
+    const d = await ext.createExternalDriver({ binding: env.EXECUTOR, waitUntil, tenantKey: "k".repeat(32), onEvent: () => {} });
     const text = (o) => (o.ok ? dec.decode(o.value) : JSON.stringify(o.error));
     const js = await d.invoke(verb("return input"), enc.encode("x"), { deadlineMs: 20000 });
     const imported = await d.invoke(verb('return String(obj.get("k"))'), new Uint8Array(), {
@@ -803,6 +821,7 @@ test("X6e.04 (time) fronts that hold their reading of 60 MiB do not delay anothe
       bindings.push(binding);
       const d = await createExternalDriver({
         binding,
+        waitUntil: () => {},
         tenantKey: KEY,
         uncontained: true,
         onEvent: () => {},

@@ -181,6 +181,20 @@ jobs:
       # The packed packages, installed in fresh Hono and Express projects, must serve a verb over HTTP.
       - run: pnpm smoke:pack
         timeout-minutes: 5
+      # The process pool example, installed from the tarball, starts its sandbox and serves a verb (ADR 0024 slice 9).
+      - name: Serve a verb from the process pool example
+        timeout-minutes: 6
+        shell: bash {0}
+        run: |
+          (
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-26.04 || exit 1
+          set -eu
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-26.04 user 1024 8192 240 \
+            env "PATH=$PATH" RESTACT_PROOF_LIVE=1 RESTACT_BWRAP=1 \
+            "$(command -v node)" --test --test-concurrency=1 --test-reporter=tap \
+            --test-name-pattern='^9f\.L01 ' scripts/smoke-pack.test.mts
+          ) > "$RUNNER_TEMP/c2.tap"
+          node "$GITHUB_WORKSPACE/scripts/tap-check.mts" $? "$RUNNER_TEMP/c2.tap" C2 '# fail 0'
       # A host that bundles its server code must keep the runner external, and must be told so when it does not.
       - run: pnpm smoke:bundle
         timeout-minutes: 5

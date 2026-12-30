@@ -1128,6 +1128,41 @@ test("X6l.01 slow.yml holds the approved arm64 job word for word, after wrangler
   assert.doesNotMatch(E2, /RESTACT_/);
 });
 
+// ---- the process pool example, installed from the tarball (ADR 0024 slice 9, task 7) --------------------------------
+
+// The line approved in https://github.com/restact/restact-js/issues/247#issuecomment-8165599146: a changed word needs a
+// new approval.
+const C2 = String.raw`(
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-26.04 || exit 1
+set -eu
+/bin/sh "$GITHUB_WORKSPACE/scripts/ci-bounded.sh" ubuntu-26.04 user 1024 8192 240 \
+  env "PATH=$PATH" RESTACT_PROOF_LIVE=1 RESTACT_BWRAP=1 \
+  "$(command -v node)" --test --test-concurrency=1 --test-reporter=tap \
+  --test-name-pattern='^9f\.L01 ' scripts/smoke-pack.test.mts
+) > "$RUNNER_TEMP/c2.tap"
+node "$GITHUB_WORKSPACE/scripts/tap-check.mts" $? "$RUNNER_TEMP/c2.tap" C2 '# fail 0'`;
+
+test("9f.C01 ci.yml runs line C2 word for word in the job ci, right after pnpm smoke:pack", () => {
+  const job = jobOf(workflow(), "ci");
+  assert.match(job, /^ {4}runs-on: ubuntu-26\.04$/m);
+  const steps = stepsOf(job);
+  const smoke = steps.findIndex((s) => s.run === "pnpm smoke:pack");
+  assert.ok(smoke >= 0, "the job ci runs pnpm smoke:pack");
+  const step = steps[smoke + 1];
+  assert.ok(step);
+  assert.equal(step.run, C2);
+  // A key such as env, if or continue-on-error would change how the line runs.
+  assert.deepEqual(
+    keysAt(`        ${step.text}`, 8)
+      .filter(([key]) => key !== "name" && key !== "run")
+      .sort(),
+    [
+      ["shell", "bash {0}"],
+      ["timeout-minutes", "6"],
+    ],
+  );
+});
+
 // The line of docs/superpowers/plans/2026-12-27-247-slice-9-export.md, "Commands for Nathan's approval".
 const C1 = String.raw`(
 /bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-26.04 || exit 1

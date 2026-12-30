@@ -39,6 +39,7 @@ to run other people’s code. For an existing Node app, start with
 | ---------------------- | --------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
 | Hono on Node           | [Hono server](../examples/hono-node/README.md)                  | [Routing and response headers](../packages/hono/README.md#mount-rule)                  |
 | Express on Node        | [Express server](../examples/express-node/README.md)            | [Router paths and body parsers](../packages/express/README.md#mount-rule)              |
+| Hono on Linux, sandbox | [Process pool server](../examples/process-pool-node/README.md)  | [The process executor](process-executor.md)                                            |
 | Deno, Bun or Node HTTP | [Set up the shared module](mounting.md#serve-the-core-directly) | [Deno](mounting.md#deno) · [Bun](mounting.md#bun) · [Node HTTP](mounting.md#node-http) |
 | Cloudflare Workers     | [Hono with D1](../packages/hono/README.md#cloudflare-workers)   | [Dynamic Workers and current limits](../packages/runner/README.md#hosted-cloudflare)   |
 

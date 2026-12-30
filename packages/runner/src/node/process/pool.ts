@@ -99,6 +99,7 @@ export type PoolDeps = Readonly<{
   readFloorHost?: typeof readFloorHost;
   prove?: (i: ProofInput) => Promise<ContainmentProof>;
   startRuntimeHelper?: (o: Parameters<typeof startRuntimeHelper>[0]) => Promise<RuntimeHelper>;
+  createScheduler?: typeof createScheduler;
   createProcessFactory?: (i: Parameters<typeof createProcessFactory>[0]) => ExecutorFactory;
 }>;
 
@@ -172,6 +173,7 @@ export async function startPool(
   const readLayout = dep(deps, "readSystemLayout", readSystemLayout);
   const proveFn = dep(deps, "prove", prove);
   const startHelper = dep(deps, "startRuntimeHelper", startRuntimeHelper);
+  const makeScheduler = dep(deps, "createScheduler", createScheduler);
   const makeFactory = dep(deps, "createProcessFactory", createProcessFactory);
   const readScope = dep(deps, "readPtraceScope", readPtraceScope);
   const readFloor = dep(deps, "readFloorHost", readFloorHost);
@@ -265,7 +267,7 @@ export async function startPool(
       memoryCeiling: o.wasmMaxMemoryBytes,
       emit,
     });
-    sched = createScheduler({
+    sched = makeScheduler({
       factory,
       size: o.size,
       maxWorkers: o.maxProcesses,
@@ -336,7 +338,7 @@ function buildPool(
     try {
       // A copy of the view's own bytes; a detached view throws into the caller's try and resolves host-error.
       copy = input === undefined ? undefined : new Uint8Array(input);
-      wasmCopy = bytes && new Uint8Array(bytes);
+      wasmCopy = bytes === undefined ? undefined : new Uint8Array(bytes);
     } catch (e) {
       reservation.release();
       throw e;

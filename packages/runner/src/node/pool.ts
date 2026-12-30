@@ -160,6 +160,11 @@ function checkDenoRun(): void {
 }
 
 export function createPool(opts: PoolOptions = {}): Pool {
+  return createPoolWith(opts, createScheduler);
+}
+
+// Internal entry for exercising the pool up to the scheduler boundary.
+export function createPoolWith(opts: PoolOptions, makeScheduler: typeof createScheduler): Pool {
   // Read once: a getter must not change between the check and the use.
   const read = readOptions(
     opts,
@@ -269,7 +274,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
     );
   };
 
-  const sched = createScheduler({
+  const sched = makeScheduler({
     factory: children
       ? createChildFactory({ memoryCeiling, maxTicks })
       : createThreadFactory({
@@ -337,7 +342,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
       // A copy of the view's own bytes (Buffer.slice() would share the parent buffer). A detached view throws into
       // the caller's try and resolves host-error.
       held.input = input === undefined ? undefined : new Uint8Array(input);
-      held.bytes = bytes && new Uint8Array(bytes);
+      held.bytes = bytes === undefined ? undefined : new Uint8Array(bytes);
     } catch (e) {
       reservation.release();
       throw e;

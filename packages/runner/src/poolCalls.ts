@@ -142,17 +142,10 @@ export function checkCompileCall(
   return { v: { signal, correlationId, recompile, tree } };
 }
 
-type WasmInvokeCall = {
-  ms: number;
-  onLog: InvokeCall["onLog"];
-  imports: SchedulerImports | undefined;
+type WasmInvokeCall = Omit<InvokeCall, "heapBytes"> & {
   expectedSha256: string;
   fuel: number;
   memoryBytes: number;
-  http: boolean;
-  signal: AbortSignal | undefined;
-  correlationId: string | undefined;
-  tree: Tree | undefined;
 };
 
 // Throws when o is not an object; the caller's catch turns that into host-error.
@@ -248,26 +241,16 @@ export function validateJob(source: string, call: ValidateCall): PoolJob {
   };
 }
 
-function runJob(source: string, call: InvokeCall | WasmInvokeCall): PoolJob {
-  const { ms, imports, onLog, http, signal, correlationId, tree } = call;
+export function invokeJob(source: string, call: InvokeCall): PoolJob {
+  const { ms, ...options } = call;
   return {
     kind: "run",
     source,
     deadlineMs: ms,
-    imports,
-    onLog,
-    http,
-    signal,
-    correlationId,
-    tree,
+    ...options,
     runMs: undefined,
-    heapBytes: undefined,
     wasm: undefined,
   };
-}
-
-export function invokeJob(source: string, call: InvokeCall): PoolJob {
-  return { ...runJob(source, call), heapBytes: call.heapBytes };
 }
 
 export function compileJob(call: CompileCall, cap: number, runMs: number): PoolJob {
@@ -281,9 +264,9 @@ export function compileJob(call: CompileCall, cap: number, runMs: number): PoolJ
 }
 
 export function wasmInvokeJob(call: WasmInvokeCall, cap: number): PoolJob {
-  const { expectedSha256, fuel, memoryBytes } = call;
+  const { expectedSha256, fuel, memoryBytes, ...options } = call;
   return {
-    ...runJob("", call),
+    ...invokeJob("", { ...options, heapBytes: undefined }),
     wasm: { op: "run", cap, call: { expectedSha256, fuel, memoryBytes } },
   };
 }

@@ -183,7 +183,6 @@ test("a waiter on a shared cold build gets its outcome after the leader's reques
       await send("/__test/miss?on=1"); // every call compiles unless it joins a build
       for (const leaderIs of ["waiting", "out of time", "out of time, store stuck"]) {
         const stuck = leaderIs.endsWith("stuck");
-        if (stuck) await send("/__test/hang?on=1");
         // A component of its own for each round, so no round can join another's build.
         const verb = leaderIs.replaceAll(/\W/g, "");
         const mark = new TextEncoder().encode(verb);
@@ -193,6 +192,7 @@ test("a waiter on a shared cold build gets its outcome after the leader's reques
           "application/wasm",
         );
         assert.equal(deployed.status, 201, deployed.body);
+        if (stuck) await send("/__test/hang?on=1");
         const compiled = await compiles("?on=1");
         const { stored: puts, released: releases } = await counts();
         const from = performance.now();

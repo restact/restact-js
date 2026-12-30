@@ -13,7 +13,8 @@ async function rig(t: TestContext) {
     { frozen: false },
   );
   held.length = 0; // the driver tries waitUntil once when it is built
-  const { hold } = (driver as { wasmVerbs: { hold(p: Promise<unknown>): void } }).wasmVerbs;
+  const { hold } = (driver as unknown as { wasmVerbs: { hold(p: Promise<unknown>): void } })
+    .wasmVerbs;
   const c = clock(t);
   const slow = slowStore(t, { keepSync: true });
   const w = Object.assign(fakeWasm(), { hold });

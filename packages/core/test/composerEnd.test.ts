@@ -1,7 +1,7 @@
 // #646: when the driver call of an uploaded frame settles, a composed call it started and did not wait for ends with
 // it. A stub driver that answers a composer while its compose import still runs stands for a lost second driver. The
-// composer is mostly a nested one, held below a waiting root, so the request itself is still live. Not covered: a
-// nested composer whose driver holds the outcome until its import returns, which the core learns of too late.
+// composer is mostly a nested one, held below a waiting root, so the request itself is still live. A driver that holds a
+// nested composer's outcome until its import returns tells the core of the end by the import's signal.
 import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
 import { describe, it, type TestContext } from "node:test";
@@ -18,7 +18,7 @@ import { clock, flush, MS, slowStore } from "./deadline.helpers.ts";
 import { deploy } from "./deploy.helpers.ts";
 import { outErr, outOk, type StubCall, type StubOutcome, stubRunner } from "./helpers.ts";
 import { put } from "./invoke.helpers.ts";
-import { gate, act as nativeAct, until } from "./native.helpers.ts";
+import { fixed, gate, act as nativeAct, until } from "./native.helpers.ts";
 import { composeFrom } from "./nativeCompose.helpers.ts";
 import {
   COMPONENT,
@@ -1414,6 +1414,56 @@ describe("a child ends when the signal its compose import was given aborts (#646
       release.open();
       await res;
     }
+  });
+
+  it("a native child's context is revoked before its signal aborts", async () => {
+    const started = gate();
+    const lines: string[] = [];
+    let refused: Promise<unknown> | undefined;
+    const w = world({
+      log: (e) => lines.push(e.line),
+      nativeVerbs: [
+        nativeAct(
+          "n/c:v",
+          async (ctx: {
+            signal: AbortSignal;
+            log(line: string): void;
+            objects: { get(n: string): Promise<unknown> };
+          }) => {
+            ctx.log("before");
+            const over = new Promise<void>((res) =>
+              ctx.signal.addEventListener("abort", () => {
+                ctx.log("in the listener");
+                refused = ctx.objects.get("n").then(
+                  () => "resolved",
+                  (e: { code?: string; message?: string }) => [e.code, e.message],
+                );
+                res();
+              }),
+            );
+            started.open();
+            await over;
+            return new Uint8Array();
+          },
+        ),
+      ],
+    });
+    await seed(w.inner, "/n/c", { members: { n: 1 } });
+    const ac = new AbortController();
+    await w.verb(
+      "m/b:v",
+      async (c) => {
+        await composeWith(c, "n/c:v", ac.signal);
+        return outOk("mid");
+      },
+      ["n/c:v"],
+    );
+    const res = w.post("m/b:v");
+    await started.p;
+    ac.abort();
+    await res;
+    assert.deepEqual(await refused, ["timeout", fixed("REVOKED")]);
+    assert.deepEqual(lines, ["before"]);
   });
 
   for (const [name, value] of [

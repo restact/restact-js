@@ -147,8 +147,8 @@ export const SERVE_CASES: ServeCase[] = [
     args: ["child", new Uint8Array([1, 2])],
     make: () => {
       const calls: unknown[][] = [];
-      const invoke = (verb: unknown, input: unknown, call: unknown) => {
-        calls.push([verb, input, timeLeft(call)]);
+      const invoke = (verb: unknown, input: unknown, call: unknown, ...more: unknown[]) => {
+        calls.push([verb, input, timeLeft(call), ...more]);
         return new Uint8Array([7]);
       };
       return { imports: { compose: { invoke } } as Imp, calls };

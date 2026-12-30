@@ -9,7 +9,13 @@ import {
 } from "./grants.ts";
 import type { NativeRegistry } from "./native.ts";
 import { isThenable } from "./objects.ts";
-import { OTHERS_REFUSED, OWNER_DID_NOT_SAVE, RUNS_AS_TOKEN } from "./texts.ts";
+import {
+  DELEGATED_SAVE,
+  NO_OWNER_TO_TRUST,
+  OTHERS_REFUSED,
+  OWNER_DID_NOT_SAVE,
+  RUNS_AS_TOKEN,
+} from "./texts.ts";
 import type { Principal, VerbHeader } from "./types.ts";
 
 // The authors whose verbs may run with somebody else's authority (ADR 0052). `null` asks about a verb nobody is
@@ -73,7 +79,9 @@ export function untrustedAuthorWarning(
   h: VerbHeader,
 ): string | undefined {
   if (lends(ctx, h, undefined)) return undefined;
-  if (h.codeBy !== (h.owner ?? undefined)) return OWNER_DID_NOT_SAVE;
+  if (h.owner === null) return NO_OWNER_TO_TRUST;
+  if (h.codeBy !== h.owner) return OWNER_DID_NOT_SAVE;
+  if (h.codeFullAuthority !== true) return DELEGATED_SAVE;
   return ctx.features.includes(RUNS_AS_TOKEN)
     ? `${OTHERS_REFUSED}, or with runs_as=owner`
     : OTHERS_REFUSED;

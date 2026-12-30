@@ -67,6 +67,10 @@ export const UNTRUSTED_AUTHOR =
 // ADR 0052: what a deploy tells the author of a verb that others, or everyone, will be refused.
 export const OTHERS_REFUSED =
   "this verb runs with its caller's authority, and this server refuses that for signed-in callers other than you; deploy it without object and compose";
+export const DELEGATED_SAVE =
+  "this verb runs with its caller's authority, and this server refuses that for signed-in callers other than you, because a delegated credential saved this code; save it again with a full one, or deploy it without object and compose";
+export const NO_OWNER_TO_TRUST =
+  "this verb runs with its caller's authority, and this server refuses that for every signed-in caller, because it has no owner; deploy it without object and compose";
 export const OWNER_DID_NOT_SAVE =
   "this verb runs with its caller's authority, and this server refuses that for every signed-in caller, the verb's owner included, because its owner did not save this code; its owner must save it again";
 // ADR 0051: fixed, so it names no verb and no person.

@@ -2,12 +2,110 @@
 // deployer's share until it settles, and a cold build holds its leader's, never a waiter's.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { adm, MiB, until } from "./admission.helpers.ts";
+import { Slot } from "../src/admit.ts";
+import { adm, MiB, spyBody, until } from "./admission.helpers.ts";
+import { NOTHING_RAN } from "./clientTexts.helpers.ts";
 import { rig } from "./dataPlane.helpers.ts";
-import { deploy, putCode, putPolicy, ROUTE } from "./deploy.helpers.ts";
-import { assertProblem, stubRunner } from "./helpers.ts";
+import { clock, MS, streamRequest, trickleBody } from "./deadline.helpers.ts";
+import { deploy, JS, putCode, putPolicy, ROUTE, SRC } from "./deploy.helpers.ts";
+import { assertProblem, BASE, stubRunner } from "./helpers.ts";
 import { putRaw, verbProblem } from "./invoke.helpers.ts";
-import { COMPONENT, deployWasm, envelope, fakeWasm, steerStore, wasmRig } from "./wasm.helpers.ts";
+import {
+  COMPONENT,
+  deployWasm,
+  envelope,
+  fakeWasm,
+  steerStore,
+  WASM,
+  wasmRig,
+} from "./wasm.helpers.ts";
+
+for (const [method, path] of [
+  ["POST", "/modules?verb=k%3Av&kind=action"],
+  ["PUT", "/k:v/code"],
+] as const) {
+  describe(`${method} ${path} deployment body`, () => {
+    it("releases each acquired slot once on refusal, read failure, timeout and success", async (t) => {
+      const c = clock(t);
+      const bytes = 16 * MiB;
+      const r = wasmRig({ admission: adm({ calls: 1, bytes }), requestTimeoutMs: MS });
+      assert.equal((await deploy(r, "k:v", { as: "alice" })).status, 201);
+      const release = t.mock.method(Slot.prototype, "release");
+      const target = `${BASE}/act${path}`;
+      const send = (body: ReadableStream<Uint8Array>, type = JS, headers = {}) =>
+        r.core.fetch(
+          streamRequest(method, target, body, { "content-type": type, ...headers }),
+          {},
+          target,
+        );
+      const chunks = (...parts: Uint8Array[]) => spyBody(parts).body;
+      const releasedOnce = () => {
+        assert.equal(release.mock.callCount(), 1);
+        release.mock.resetCalls();
+      };
+
+      await assertProblem(
+        await send(chunks(), JS, { "content-length": String(bytes + 1) }),
+        413,
+        "payload-too-large",
+      );
+      assert.equal(release.mock.callCount(), 0, "no slot acquired");
+      await assertProblem(await send(chunks(Uint8Array.of(0xff))), 400, "invalid-input");
+      releasedOnce();
+      await assertProblem(
+        await send(chunks(new Uint8Array(256 * 1024 + 1))),
+        413,
+        "payload-too-large",
+      );
+      releasedOnce();
+      await assertProblem(
+        await send(chunks(new Uint8Array(r.wasm.maxComponentBytes + 1)), WASM),
+        413,
+        "payload-too-large",
+      );
+      assert.equal(r.wasm.compiles.length, 0);
+      releasedOnce();
+
+      // Neither chunk alone exceeds the share. Admission must charge their cumulative size
+      // before the source cap would produce a plain 413.
+      const streamed = spyBody([Uint8Array.of(1), new Uint8Array(bytes), Uint8Array.of(2)]);
+      const refusal = await assertProblem(await send(streamed.body), 413, "payload-too-large");
+      assert.ok(String(refusal.detail).includes(NOTHING_RAN));
+      assert.equal(streamed.pulls, 2);
+      releasedOnce();
+
+      const broken = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(Uint8Array.of(1));
+        },
+        pull(controller) {
+          controller.error(new Error("connection reset"));
+        },
+      });
+      await assert.rejects(send(broken), /connection reset/);
+      releasedOnce();
+
+      const slow = trickleBody();
+      const pending = send(slow.body);
+      await until(() => slow.waiting, "first chunk charged");
+      await assertProblem(await send(chunks()), 429, "quota");
+      assert.equal(release.mock.callCount(), 0, "the pending read still owns the slot");
+      await c.advance(MS);
+      await assertProblem(await pending, 408, "timeout");
+      releasedOnce();
+
+      const source = new TextEncoder().encode(SRC);
+      assert.equal((await send(chunks(source.slice(0, 3), source.slice(3)))).status, 200);
+      releasedOnce();
+      // A binary component can contain bytes that would fail the source UTF-8 check.
+      const binary = Uint8Array.of(...COMPONENT, 0xff);
+      assert.equal((await send(chunks(binary), WASM)).status, 200);
+      assert.deepEqual(r.wasm.compiles[0]?.component, binary);
+      assert.equal(r.wasm.compiles.length, 1);
+      releasedOnce();
+    });
+  });
+}
 
 describe("a JavaScript deploy holds the deployer's slot while it validates", () => {
   it("a second deploy by the same caller over calls: 1 is 429 quota, nothing stored, its body unread", async (t) => {

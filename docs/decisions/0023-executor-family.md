@@ -93,6 +93,9 @@ rule 3's one call at a time; the `minted` re-derivation: §errors' attestation),
 observed value. The suite is part of the public driver interface: a new check is a minor change, named in CHANGELOG,
 since it can fail a custom driver that passed before.
 
+Amended 2026-12-30 (slice 9, [#247](https://github.com/restact/restact-js/issues/247)): the fault checks are public too, as `faultChecks`, `runFaultChecks` and `notApplicable` in
+`@restact/runner/contract` ([#995](https://github.com/restact/restact-js/pull/995)).
+
 ### 3. The import bridge
 
 A thread blocks in `Atomics.wait` (`worker.ts:61`), a process in `readSync` on stdin, and a Dynamic Worker would
@@ -366,6 +369,11 @@ contained process executor (ruling 6), meaning its bubblewrap preset first and n
 first compose, except the pool on Deno and Bun; workerd on hosted Cloudflare composes under ruling 25. The in-process
 driver stays as it is, for trusted verbs and for runtimes without worker threads. Browsers are not a shipped host (#155).
 
+Amended 2026-12-30 (slice 9, [#247](https://github.com/restact/restact-js/issues/247)): two points of the paragraph
+above and the table. The pool on Deno and Bun composes, since [ADR 0010](0010-composition.md)'s amendment of 2026-12-15,
+and `createPool` sets `composes: true` there. The process executor is exported from `@restact/runner/process`, and it
+refuses Deno and Bun with `not-node`.
+
 ## Evidence
 
 Throwaway probes on one Linux x64 machine, 2026-11-24: Node 22.23.4, Deno 2.9.7, Bun 1.4.4. Not shown: wasm verbs and
@@ -403,6 +411,10 @@ Each takes effect with the slice named, the one that makes it true.
   throughput. 0024 (slice 7, which forwards `tree`): its last Consequences bullet: with admission off the share still
   keeps one key's plain calls from holding the process pool, and only a composing tree's executors remain (Amendment,
   2026-12-04, Residual risk).
+
+Amended 2026-12-30 (slice 9, [#247](https://github.com/restact/restact-js/issues/247)), the list above: each record has
+its own dated text for the export, or had it already. 0009, 0019 and 0042 had it. 0003, 0004, 0005, 0007, 0008, 0010,
+0011, 0013, 0014, 0015, 0018 and 0020 are amended on this date. Slice 12's parts of the list are not covered here.
 
 ## Amendment, 2026-11-29
 
@@ -821,6 +833,9 @@ the core finds the child's route, owner and caller through `executorContext` (ru
 refusal settles before the event goes out, so a subscriber that submits from inside it meets a queue without the refused
 child.
 
+As built (2026-12-30): the fix names the pool's own option, so on the process pool it says `maxProcesses`
+(`workersOption` in `packages/runner/src/scheduler.ts`).
+
 ### The pick in a full pool
 
 Ruling 35: when every slot index is held, a freed or idle executor goes to a queued child of a held tree ahead of roots,
@@ -1169,6 +1184,17 @@ decided.
   mid-run and mid-import, failed starts, a late end, a breach) under no preset, and `tree` for fair queueing. The
   presets' own tests are ADR 0024 slice 8's, and the HTTP and `/mcp` rows its slice 9's.
 
+Amended 2026-12-30 (slice 9, [#247](https://github.com/restact/restact-js/issues/247)): the Process column rows that
+slice 9 built.
+
+- "Nothing ran" and "may have written" over HTTP and `/mcp`, through Hono and Express, with real children and a canned
+  containment proof (9d.01 to 9d.03).
+- On a contained pool with the real proof: a second tenant is served during one tenant's loop, during the filling of its
+  heap and after its component's growth, and during a compile of nearly 2 MiB (9d.L02, L05, L06). The growth itself has
+  no overlapping call. A tree of depth 8 returns at the default `size` (9d.L04).
+- `service.features` and each verb's `capabilities.interfaces` equal the thread pool's, compared by the conformance leg
+  ([ADR 0008](0008-conformance-ci.md)).
+
 ## Amendment, 2026-12-22 (#619)
 
 Nathan Byrd ruled [#619](https://github.com/restact/restact-js/issues/619) on 2026-12-15 (option 1) and, on the 45 s
@@ -1504,3 +1530,12 @@ Proposed in this record and not ruled.
 | `end-rerun`, `helper-died`, `helper-restarted`: names    | Amendment, 2026-12-22         | proposed                     |
 | `reach-failed`, `ExecutorEvent.pid`: names               | Amendment, 2026-12-22         | proposed                     |
 | `host-setting` and its three classifications: names      | Amendment, 2026-12-24         | proposed                     |
+
+Amended 2026-12-30:
+[Nathan's ruling of 2026-12-28](https://github.com/restact/restact-js/issues/247#issuecomment-8165543066) on the names
+of the `./process` entry ([ADR 0024](0024-process-executor.md), Proposals) settles these rows of the table, or the part
+named, for that entry: `onEvent` and `untrustedHead`; `correlationId`; `maxQueuedBytes` and its default;
+`contractChecks` and `runContract`; the eight event kinds; `executors`; `maxRunningPerKey` and its default;
+`compose-stalled`; `end-rerun`, `helper-died`, `helper-restarted`, `reach-failed`, `ExecutorEvent.pid` and
+`host-setting`. Classification words, `every-slot-waiting` among them, may change in any release. The other rows stay as
+they are.

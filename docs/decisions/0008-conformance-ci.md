@@ -728,3 +728,21 @@ on Node only and that Deno, Bun and workerd are not under the run; that holds no
   each; the job timeout goes from 15 to 30 minutes. Measured on a development machine: core 12 passed and 1 skipped, HTTP
   verbs 1, accessors 1, each as the Node pass has it. The hosted runner's timings are not measured yet.
 - No cell has a Deno or Bun exemption. Bun answers a guest stack overflow `memory-limit` like every other engine (#80, closed by the 2026-12-16 re-pin), so the pool smoke has no exemption either.
+
+## Amendment, 2026-12-30: a leg on the process pool
+
+For ADR 0024 slice 9 ([#247](https://github.com/restact/restact-js/issues/247),
+[#1030](https://github.com/restact/restact-js/pull/1030)).
+[Nathan approved](https://github.com/restact/restact-js/issues/247#issuecomment-8165599146) the line and the limit on
+2026-12-28.
+
+- The `conformance` job runs the three passes a fourth time, with `main.ts --driver process`: `createProcessPool({ size:
+  8 })` under bubblewrap, the image's own, on `ubuntu-26.04`. The leg fails with exit 2 unless `containment` is
+  `bubblewrap` with reach `test`. The step has 20 minutes and the job's limit is 60, up from 30.
+- `sameCells` compares every pass, on both drivers, with its pinned table by id, so a PASS and a SKIP that change places
+  fail the run.
+- `sameDiscovery` requires the contained server's `service.features` and each verb's `interfaces` to equal those of a
+  server on the thread pool, before and after the deploys. It does not compare the whole documents.
+- The chain of depth 8 and `conf:fan` are deployed with a `wall_ms` of 2,000 plus one measured start for each of their 9
+  and 18 starts, at most 30,000.
+- The harness's `startServer` takes the runner to test as `makeRunner`.

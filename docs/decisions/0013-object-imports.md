@@ -326,6 +326,9 @@ quotas govern (l.1871-1875).
 - Node runs the full suite. The Deno, Bun and workerd smokes each deploy a verb that calls `path`, `get` and `set` on
   `memoryStore()` and read the stored result back.
 
+Amended 2026-12-30 (slice 9, [#247](https://github.com/restact/restact-js/issues/247)): the process pool,
+`@restact/runner/process` on Node on Linux, supplies every function on any store, as the pool does.
+
 ## Alternatives considered
 
 - Commit every write at the call: no buffer, but a bound-object write then outlives a trap or an error return, against

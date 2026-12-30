@@ -230,3 +230,13 @@ and approved by Nathan in [his rulings](https://github.com/restact/restact-js/is
 
 Amended 2026-12-28 (issue #319): `slow.yml` gains the job `external-arm64` on `ubuntu-24.04-arm`, weekly and by hand,
 and it gates nothing (ADR 0042, X6).
+
+## Amendment, 2026-12-30: the lines C1 and C2
+
+[Approved by Nathan](https://github.com/restact/restact-js/issues/247#issuecomment-8165599146) on 2026-12-28, as
+[slice 9's plan](../superpowers/plans/2026-12-27-247-slice-9-export.md) writes them, for every pull request and every
+push to `main`, on GitHub-hosted machines. A changed flag, limit or image needs a new approval.
+
+- C1, job `conformance`: the conformance leg on the process pool ([ADR 0008](0008-conformance-ci.md)). The job's limit
+  goes from 30 to 60 minutes.
+- C2, job `ci`: the live test of the tarball smoke on the process pool ([ADR 0020](0020-tarball-smoke.md)).

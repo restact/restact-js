@@ -277,3 +277,9 @@ additive path.
 A relative `Location` of an HTTP verb is a URI reference the core writes: it is resolved under `publicBasePath`, else
 `basePath`, and the resolved path is sent ([ADR 0011](0011-http-verbs.md), Amendment, 2026-12-23, #706). A
 `Location` that the verb writes as a path or an absolute URL still gets no prefix.
+
+## Amendment, 2026-12-30: the process pool
+
+For ADR 0024 slice 9 ([#247](https://github.com/restact/restact-js/issues/247)). In the package table, the pool of
+`@restact/runner` runs on Node only, on Deno and Bun too since ADR 0023 section 7, and the package also exports the
+process pool at `./process`, for Node on Linux ([ADR 0024](0024-process-executor.md), "As built, slice 9").

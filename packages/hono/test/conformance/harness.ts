@@ -344,6 +344,20 @@ export const startServer = async (
 ): Promise<Server> => {
   const secret = newSecret();
   const pool = await (opts.makeRunner ?? createPool)();
+  try {
+    return await serve(pool, secret, opts);
+  } catch (e) {
+    // The first error is the one to report.
+    await pool.close().catch(() => {});
+    throw e;
+  }
+};
+
+const serve = async (
+  pool: ClosableRunner,
+  secret: Uint8Array,
+  opts: NonNullable<Parameters<typeof startServer>[0]>,
+): Promise<Server> => {
   const { objects, verbs, artifacts } = memoryStore();
   const core = createCore({
     basePath: BASE,
@@ -386,11 +400,13 @@ export const startServer = async (
   });
   const app = new Hono();
   app.all(`${BASE}/*`, restact(core));
+  // Before the listener, so nothing that can fail comes after it.
+  const tokens = await mintTokens(secret);
   const srv = await listen(app);
   return {
     baseUrl: `${srv.origin}${BASE}`,
     secret,
-    tokens: await mintTokens(secret),
+    tokens,
     objects,
     close: async () => {
       await srv.close();
@@ -476,13 +492,19 @@ export const deployVerbs = async (
   }
 };
 
-// Every id whose outcome differs between a run and the pinned table, or that only one of them has.
+// Every id whose outcome differs between a run and the pinned table, that only one of them has, or that one of them
+// prints twice.
 export const sameCells = (results: readonly Line[], pinned: readonly Line[]): string[] => {
+  const twice = (lines: readonly Line[], where: string) =>
+    [...new Set(lines.map((l) => l.id).filter((id, i, all) => all.indexOf(id) !== i))].map(
+      (id) => `${id} is printed twice in the ${where}`,
+    );
   const got = new Map(results.map((r) => [r.id, r.outcome]));
   const want = new Map(pinned.map((r) => [r.id, r.outcome]));
-  return [...new Set([...want.keys(), ...got.keys()])]
+  const differs = [...new Set([...want.keys(), ...got.keys()])]
     .filter((id) => got.get(id) !== want.get(id))
     .map((id) => `${id} is ${got.get(id) ?? "absent"}, pinned as ${want.get(id) ?? "absent"}`);
+  return [...twice(results, "run"), ...twice(pinned, "pinned table"), ...differs];
 };
 
 // The time the binary printed for one check, which parseOutput drops.

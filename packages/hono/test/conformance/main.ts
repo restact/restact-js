@@ -101,12 +101,22 @@ const PASSES: Pass[] = [
 // `--composition --runtime deno|bun` (#614): only the composition cells, each expected as the Node run's pinned table has
 // it, on a Deno or Bun host whose pool slots are child processes. The runtime flag is checked against the globals so a
 // leg that quietly ran under Node fails.
-const arg = (name: string): string | undefined => {
-  const i = process.argv.indexOf(name);
-  return i < 0 ? undefined : (process.argv[i + 1] ?? "");
+type Args = { composition: boolean; driver?: string; runtime?: string };
+// Undefined for anything else: a mistyped argument must not run the default legs and pass.
+const parseArgs = (argv: readonly string[]): Args | undefined => {
+  const out: Args = { composition: false };
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === "--composition") out.composition = true;
+    else if (argv[i] === "--driver") out.driver = argv[++i] ?? "";
+    else if (argv[i] === "--runtime") out.runtime = argv[++i] ?? "";
+    else return undefined;
+  }
+  if (out.driver !== undefined && (out.driver !== "process" || out.composition)) return undefined;
+  return out.runtime !== undefined && !out.composition ? undefined : out;
 };
-const COMPOSITION = process.argv.includes("--composition");
-const DRIVER = arg("--driver");
+const ARGS = parseArgs(process.argv.slice(2));
+const COMPOSITION = ARGS?.composition === true;
+const DRIVER = ARGS?.driver;
 const PINNED: Record<string, string> = {
   core: "pinned-run.txt",
   "http-verbs": "pinned-run-http-verbs.txt",
@@ -133,7 +143,7 @@ const narrowed = (pass: Pass): Pass => {
   };
 };
 const runtimeProblem = (): string | undefined => {
-  const want = arg("--runtime");
+  const want = ARGS?.runtime;
   const g = globalThis as { Deno?: unknown; Bun?: unknown };
   const have = g.Deno !== undefined ? "deno" : g.Bun !== undefined ? "bun" : "node";
   return want === have ? undefined : `--runtime ${want} but this process is ${have}`;
@@ -178,9 +188,14 @@ const warmPool = async (baseUrl: string, token: string): Promise<string | undefi
 const POOL_OPTIONS = { size: 8 };
 const SPARE_LIMIT_MS = 30_000;
 const CHAIN = PORTS.filter(({ q }) => /^conf:c\d&/.test(q));
-// The core's default wall, which the chain has on the thread pool, and its ceiling.
+// conf:fan's starts: itself, its 16 children in turn and the one that is refused (OPT/COMP-06).
+const FAN = PORTS.filter(({ q }) => q.startsWith("conf:fan&"));
+const FAN_STARTS = 18;
+// The core's default wall, which the chain and the fan have on the thread pool, and its ceiling.
 const WALL_MS = 2_000;
 const MAX_WALL_MS = 30_000;
+const wallFor = (starts: number, startMs: number): number =>
+  Math.min(WALL_MS + starts * startMs, MAX_WALL_MS);
 
 // A child serves one job, so a used spare is gone until its successor has started.
 const allSpares = async (pool: ProcessPool): Promise<void> => {
@@ -202,8 +217,8 @@ const discovery = async (server: Server): Promise<unknown> => {
   return res.json();
 };
 
-// Deploys the pass's verbs on the contained server, with a wall on the chain that holds nine starts on this machine, and
-// throws unless the server and its verbs offer what the thread pool's do.
+// Deploys the pass's verbs on the contained server, with walls on the chain and the fan that hold their starts on this
+// machine, and throws unless the server and its verbs offer what the thread pool's do.
 const prepareContained = async (
   server: Server,
   pool: ProcessPool,
@@ -223,7 +238,7 @@ const prepareContained = async (
       server.baseUrl,
       token,
       operator,
-      PORTS.filter((p) => !CHAIN.includes(p)),
+      PORTS.filter((p) => !CHAIN.includes(p) && !FAN.includes(p)),
     );
     const call = async () => {
       await allSpares(pool);
@@ -238,17 +253,21 @@ const prepareContained = async (
       await allSpares(pool);
       return Date.now() - t;
     };
-    // The first call also pays what only a first call pays, so the second one is timed.
+    // The first call also pays for this server's invoke path running for the first time, before V8 has compiled it, so
+    // the second one is timed.
     await call();
     const start = await call();
-    const wall = Math.min(WALL_MS + CHAIN.length * start, MAX_WALL_MS);
-    console.log(`conformance: one start took ${start} ms; the chain's wall_ms is ${wall}`);
-    await deployVerbs(
-      server.baseUrl,
-      token,
-      operator,
-      CHAIN.map((p) => ({ ...p, q: `${p.q}&wall_ms=${wall}` })),
+    const chainWall = wallFor(CHAIN.length, start);
+    const fanWall = wallFor(FAN_STARTS, start);
+    console.log(
+      `conformance: one start took ${start} ms; the chain's wall_ms is ${chainWall}, conf:fan's is ${fanWall}`,
     );
+    const walled = (ports: typeof PORTS, wall: number) =>
+      ports.map((p) => ({ ...p, q: `${p.q}&wall_ms=${wall}` }));
+    await deployVerbs(server.baseUrl, token, operator, [
+      ...walled(CHAIN, chainWall),
+      ...walled(FAN, fanWall),
+    ]);
 
     await deployPorts(
       reference.baseUrl,
@@ -287,7 +306,7 @@ const runPass = async (pass: Pass, inputs: Inputs): Promise<number> => {
       const pool = started as ProcessPool;
       const { containment } = pool;
       console.log(
-        `conformance: process pool ${JSON.stringify(POOL_OPTIONS)}, containment ${JSON.stringify(containment)}`,
+        `conformance: process pool ${JSON.stringify(POOL_OPTIONS)}, maxRunningPerKey not passed (default: size less 1), containment ${JSON.stringify(containment)}`,
       );
       // A green run on a pool that contains nothing would say the wrong thing.
       if (containment.preset !== "bubblewrap" || containment.reach !== "test") {
@@ -350,9 +369,10 @@ const runPass = async (pass: Pass, inputs: Inputs): Promise<number> => {
       child.on("close", (c, signal) => resolve({ code: c, signal }));
     }).finally(() => clearTimeout(timer));
     const parsed = parseOutput(text);
-    const millis = checkMillis(text, "OPT/COMP-05");
-    if (DRIVER === "process" && millis !== undefined)
-      console.log(`conformance: ${pass.name}: OPT/COMP-05 took ${millis} ms`);
+    for (const id of DRIVER === "process" ? ["OPT/COMP-05", "OPT/COMP-06"] : []) {
+      const millis = checkMillis(text, id);
+      if (millis !== undefined) console.log(`conformance: ${pass.name}: ${id} took ${millis} ms`);
+    }
     const problems = judge(parsed, exit, pass.expected, pass.passes, pass.skips, pass.names);
     const pinned = COMPOSITION ? pinnedCells(pass.name) : pinnedTable(pass.name);
     problems.push(...sameCells(parsed.results, pinned));
@@ -374,8 +394,10 @@ const runPass = async (pass: Pass, inputs: Inputs): Promise<number> => {
 
 // Every pass always runs, so one red does not hide the other; the worst exit wins.
 const main = async (): Promise<number> => {
-  if (DRIVER !== undefined && (DRIVER !== "process" || COMPOSITION)) {
-    console.error('conformance: --driver takes only "process", and not with --composition');
+  if (!ARGS) {
+    console.error(
+      "conformance: the arguments are none, --driver process, or --composition --runtime deno|bun",
+    );
     return 2;
   }
   let inputs: Inputs;

@@ -1128,6 +1128,41 @@ test("X6l.01 slow.yml holds the approved arm64 job word for word, after wrangler
   assert.doesNotMatch(E2, /RESTACT_/);
 });
 
+// ---- the live rows of the pool over HTTP (ADR 0024 slice 9, task 5) --------------------------------------------------
+
+test("9d.C01 the two test steps turn the live rows on, and smoke:pack does not", () => {
+  const yml = workflow();
+  const runs = (job: string, command: string): Step => {
+    const found = stepsOf(jobOf(yml, job)).filter((s) => s.run === command);
+    assert.equal(found.length, 1, `${job} has one step that runs ${command}`);
+    return found[0] as Step;
+  };
+  for (const [job, command] of [
+    ["ci", "pnpm test:coverage"],
+    ["test-node24", "pnpm test"],
+  ] as const) {
+    const step = runs(job, command).text;
+    for (const name of ["RESTACT_PROOF_LIVE", "RESTACT_BWRAP"]) {
+      assert.match(step, new RegExp(`^ {10}${name}: "1"$`, "m"), `${job}, ${command}: ${name}`);
+    }
+  }
+  assert.doesNotMatch(runs("ci", "pnpm smoke:pack").text, /RESTACT_(PROOF_LIVE|BWRAP)/);
+  // Nor does it inherit them: the workflow and the job set neither above the steps.
+  const job = jobOf(yml, "ci");
+  for (const above of [
+    yml.slice(0, yml.indexOf("\njobs:\n")),
+    job.slice(0, job.indexOf("steps:")),
+  ]) {
+    assert.doesNotMatch(above, /RESTACT_(PROOF_LIVE|BWRAP)/);
+  }
+  // Nor does a step hand them on: a step that writes GITHUB_ENV names neither, on the same line or in its block.
+  for (const step of stepsOf(job)) {
+    if (step.text.includes("GITHUB_ENV")) {
+      assert.doesNotMatch(step.text, /RESTACT_(PROOF_LIVE|BWRAP)/);
+    }
+  }
+});
+
 // ---- the process pool example, installed from the tarball (ADR 0024 slice 9, task 7) --------------------------------
 
 // The line approved in https://github.com/restact/restact-js/issues/247#issuecomment-8165599146: a changed word needs a

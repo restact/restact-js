@@ -140,6 +140,7 @@ describe("9.A05 the path that is checked is the path that runs", () => {
     assert.deepEqual(setprivReads, [
       ["binary", BIN],
       ["chain", BIN],
+      ["programs", BIN],
       ["probe", BIN],
     ]);
     assert.equal((d.startOptions[0] as { setpriv?: string } | undefined)?.setpriv, BIN);

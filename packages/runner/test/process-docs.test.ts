@@ -108,7 +108,8 @@ const PHRASES: Partial<Record<RefusalCode, [object, string][]>> = {
   ],
 };
 
-// Any value a text reads is present; the optional keys are present only when a variant names them.
+// Any value a text reads is present; the optional keys are present only when a variant names them. program is optional
+// except in the uid-program codes.
 function textFor(code: RefusalCode, over: object = {}): string {
   const given: Record<string, unknown> = {
     reason: "absent",
@@ -117,7 +118,9 @@ function textFor(code: RefusalCode, over: object = {}): string {
     died: "yes",
     ...over,
   };
-  const has = (k: string) => Object.hasOwn(given, k) || !(k.startsWith("fit") || k === "program");
+  const has = (k: string) =>
+    Object.hasOwn(given, k) ||
+    !(k.startsWith("fit") || (k === "program" && !code.startsWith("uid-program-")));
   const value = (k: string) => (Object.hasOwn(given, k) ? given[k] : 1);
   const values = new Proxy(
     {},

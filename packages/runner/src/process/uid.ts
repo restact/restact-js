@@ -289,9 +289,9 @@ function judgeChain(
   return undefined;
 }
 
-const S_IFMT = 0o170000;
+export const S_IFMT = 0o170000;
 const S_IFDIR = 0o040000;
-const S_IFLNK = 0o120000;
+export const S_IFLNK = 0o120000;
 
 // A link at setpriv's own path is judged even where the path is not one to run, so a dangling one is named as a link.
 export const isSetprivLink = (chain: readonly ChainLink[]): boolean =>
@@ -391,6 +391,69 @@ export function judgeIdState(
   if (status.noNewPrivs !== 1) return bad("no-new-privs", "1", String(status.noNewPrivs));
   if (status.ppid !== want.ppid) return bad("ppid", String(want.ppid), String(status.ppid));
   return undefined;
+}
+
+// ---- what the programs load (ADR 0024) ----------------------------------------------------------------------------
+
+export type ProgramPath = { program: string; path: string; uid: number; mode: number };
+
+export type ProgramReading =
+  | { k: "ok"; v: readonly ProgramPath[] }
+  | { k: "unlisted"; program: string; status: string }
+  | { k: "unreadable"; path: string; errno: string };
+
+/** Only root can write it: owned by uid 0, with no group or other write bit. */
+export const isClosed = (s: { uid: number; mode: number }): boolean =>
+  s.uid === 0 && (s.mode & 0o022) === 0;
+
+// A library's line, or the loader's own: an optional name, an absolute path and the address. The classes leave out
+// control characters, and the name a space too, so a line is matched in one pass.
+// biome-ignore lint/suspicious/noControlCharactersInRegex: the classes exclude every C0 control character and DEL
+const LOADED = /^\t(?:[^\x00-\x20\x7f]+ => )?(\/[^\x00-\x1f\x7f]*) \(0x[0-9a-f]+\)$/;
+// The object the kernel maps, which has no file.
+const KERNEL_OBJECT = /^\tlinux-(?:vdso(?:32|64)?|gate)\.so\.1(?: => )? \(0x[0-9a-f]+\)$/;
+
+/**
+ * The paths of a loader's list, in order. Any other line, or a list with no path, gives undefined: a list that is read in
+ * part would leave a loaded file unchecked.
+ */
+export function parseLoadList(text: string): readonly string[] | undefined {
+  const out: string[] = [];
+  for (const line of (text.endsWith("\n") ? text.slice(0, -1) : text).split("\n")) {
+    if (KERNEL_OBJECT.test(line)) continue;
+    const path = LOADED.exec(line)?.[1];
+    if (path === undefined) return undefined;
+    out.push(path);
+  }
+  return out.length === 0 ? undefined : out;
+}
+
+/** The first path that a slot could write is the refusal. Links are followed by the reader and never judged. */
+export function judgeProgramPaths(paths: readonly ProgramPath[]): Refusal | undefined {
+  if (paths.length === 0) throw restactError("no path of the programs was checked");
+  for (const p of paths) {
+    const type = p.mode & S_IFMT;
+    if (type === S_IFLNK) throw restactError("a program's path is judged after its links");
+    if (isClosed(p)) continue;
+    return {
+      code: "uid-program-writable",
+      values: {
+        program: p.program,
+        path: p.path,
+        kind: type === S_IFDIR ? "directory" : "file",
+        owner: p.uid,
+        mode: (p.mode & 0o7777).toString(8),
+      },
+    };
+  }
+  return undefined;
+}
+
+/** An unreadable path is the host-file refusal of the evaluator, not one of these. */
+export function judgeProgramReading(r: ProgramReading): Refusal | undefined {
+  if (r.k === "ok") return judgeProgramPaths(r.v);
+  if (r.k === "unreadable") return undefined;
+  return { code: "uid-program-unlisted", values: { program: r.program, status: r.status } };
 }
 
 // ---- the helper's wire (ADR 0024 section 8) ---------------------------------------------------------------------------

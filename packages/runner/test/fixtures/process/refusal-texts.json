@@ -127,6 +127,23 @@
     },
     "text": "restact: the process pool did not start (setpriv-writable).\nCause: the path \"/usr/bin\" is owned by uid 0 and has mode \"775\", and the uid preset wants /usr/bin/setpriv and each directory above it owned by root with no group or other write bit: the host runs /usr/bin/setpriv with CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP for every slot start and for the helper.\nFix: make /usr/bin/setpriv, /usr/bin, /usr and / owned by root and closed to group and others, with no symbolic link among them, as a distribution installs them, or use the bubblewrap preset.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: https://github.com/restact/restact-js/blob/main/docs/process-executor.md#setpriv-writable"
   },
+  "uid-program-writable": {
+    "values": {
+      "program": "/usr/bin/cat",
+      "path": "/usr/lib/x86_64-linux-gnu",
+      "kind": "directory",
+      "owner": 0,
+      "mode": "775"
+    },
+    "text": "restact: the process pool did not start (uid-program-writable).\nCause: the directory \"/usr/lib/x86_64-linux-gnu\" is owned by uid 0 and has mode \"775\", and \"/usr/bin/cat\" is or loads it: a slot that can write it runs its own code as the host or in later calls.\nFix: make the path owned by root and closed to group and others, as a distribution installs it, or use the bubblewrap preset.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: https://github.com/restact/restact-js/blob/main/docs/process-executor.md#uid-program-writable"
+  },
+  "uid-program-unlisted": {
+    "values": {
+      "program": "/usr/bin/env",
+      "status": "exit 1"
+    },
+    "text": "restact: the process pool did not start (uid-program-unlisted).\nCause: the host could not read the list of what \"/usr/bin/env\" loads: \"exit 1\".\nFix: install the distribution's dynamically linked program at that path, whose loader the check asks for its list (`LD_TRACE_LOADED_OBJECTS=1` on glibc, `--list` on musl), or use the bubblewrap preset.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: https://github.com/restact/restact-js/blob/main/docs/process-executor.md#uid-program-unlisted"
+  },
   "setpriv-options": {
     "values": {
       "status": "exit 1",

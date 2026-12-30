@@ -26,6 +26,8 @@ const CODES = [
   "uid-capabilities",
   "setpriv-absent",
   "setpriv-writable",
+  "uid-program-writable",
+  "uid-program-unlisted",
   "setpriv-options",
   "uid-range",
   "uid-proc-hidden",
@@ -166,6 +168,15 @@ type ValuesByCode = {
   "setpriv-absent": { path: Scalar; found: Scalar };
   // program is there only where the preset runs SETPRIV_BIN.
   "setpriv-writable": { path: Scalar; kind: Scalar; owner: Scalar; mode: Scalar; program?: Scalar };
+  // kind is file or directory.
+  "uid-program-writable": {
+    program: Scalar;
+    path: Scalar;
+    kind: Scalar;
+    owner: Scalar;
+    mode: Scalar;
+  };
+  "uid-program-unlisted": { program: Scalar; status: Scalar };
   "setpriv-options": { status: Scalar; version: Scalar };
   "uid-range": { id: Scalar; place: Scalar };
   "uid-proc-hidden": { option: Scalar };
@@ -639,6 +650,33 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
         ", or use the bubblewrap preset"
       );
     },
+    optOut: "launcher",
+  },
+  "uid-program-writable": {
+    cause: (v) =>
+      "the " +
+      // Fixed words only, so the value puts no other text outside the quotes.
+      (scalar(v, "kind") === "directory" ? "directory " : "file ") +
+      val(v, "path") +
+      " is owned by uid " +
+      val(v, "owner") +
+      " and has mode " +
+      val(v, "mode") +
+      ", and " +
+      val(v, "program") +
+      " is or loads it: a slot that can write it runs its own code as the host or in later calls",
+    fix: () =>
+      "make the path owned by root and closed to group and others, as a distribution installs it, or use the bubblewrap preset",
+    optOut: "launcher",
+  },
+  "uid-program-unlisted": {
+    cause: (v) =>
+      "the host could not read the list of what " +
+      val(v, "program") +
+      " loads: " +
+      val(v, "status"),
+    fix: () =>
+      "install the distribution's dynamically linked program at that path, whose loader the check asks for its list (`LD_TRACE_LOADED_OBJECTS=1` on glibc, `--list` on musl), or use the bubblewrap preset",
     optOut: "launcher",
   },
   "setpriv-options": {
@@ -1322,6 +1360,8 @@ const NO_WRAPPER: readonly RefusalCode[] = [
   "uid-capabilities",
   "setpriv-absent",
   "setpriv-writable",
+  "uid-program-writable",
+  "uid-program-unlisted",
   "setpriv-options",
   "uid-range",
   "uid-proc-hidden",

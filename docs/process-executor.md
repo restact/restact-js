@@ -234,9 +234,7 @@ The best target for this preset is a user-namespaced container, such as a baseli
 - If the host loads code from /tmp, an escaped verb can run its code as the host, with the host's uid and capabilities.
 - While no helper runs, a slot's processes keep the network, CPU and slot past the deadline; maxProcesses such slots leave every call unavailable.
 - After such a loss a restarted host refuses the uid range until the container restarts.
-- setpriv's loader and libraries, /bin/sh, env, cat and readlink are trusted to be root-owned and closed; startup does not check them.
-- A slot that can write setpriv's loader or a library it loads runs its own code as the host, with its four capabilities, at the next start.
-- A slot that can write /bin/sh, env, cat or readlink carries an escape into later calls: https://github.com/restact/restact-js/issues/635
+- Startup checks the owner and mode of setpriv, /bin/sh, env, cat, readlink and what they load: a change after startup, and an access control list, are not seen.
 - A slot can read every file others may read, such as 0644 configuration and secret and token mounts, and every process's command line.
 
 ## Your own launcher
@@ -511,6 +509,22 @@ Opt-out: `uncontained: true` with no `launcher`.
 Cause: `setpriv`, or a directory above it, is a symbolic link, is not owned by root, or can be written by group or others. The host runs `setpriv` with its four capabilities.
 
 Fix: Make `/usr/bin/setpriv`, `/usr/bin`, `/usr` and `/` owned by root and closed to group and others, with no symbolic link among them, as a distribution installs them, or use the bubblewrap preset. Where the preset runs `/bin/setpriv`, the sentence names `/bin/setpriv`, `/bin` and `/`, and says that on Alpine `apk add setpriv` installs util-linux's file there.
+
+Opt-out: `uncontained: true` with no `launcher`.
+
+### uid-program-writable
+
+Cause: `setpriv`, `/bin/sh`, `/usr/bin/env`, `cat`, `readlink`, a library or loader that one of them loads, a file the loader reads, or a directory on the way to one of these is not owned by root, or can be written by group or others. Symbolic links are followed, and what they lead to is checked.
+
+Fix: make the path owned by root and closed to group and others, as a distribution installs it, or use the bubblewrap preset.
+
+Opt-out: `uncontained: true` with no `launcher`.
+
+### uid-program-unlisted
+
+Cause: the host could not read the list of what one of those programs loads. It asks the program's own loader, with `LD_TRACE_LOADED_OBJECTS=1` on glibc and `--list` on musl. A statically linked program has no list.
+
+Fix: install the distribution's dynamically linked program at that path, whose loader the check asks for its list (`LD_TRACE_LOADED_OBJECTS=1` on glibc, `--list` on musl), or use the bubblewrap preset.
 
 Opt-out: `uncontained: true` with no `launcher`.
 

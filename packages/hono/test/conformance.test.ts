@@ -577,7 +577,7 @@ describe("the second pass: HTTP Verbs, MCP, webhook and secrets checks (ADR 0008
     assert.ok(second().includes("S/2 is expected SKIP but is absent"));
   });
 
-  test("the second pass requires the first's features and those httpVerbs, webhooks and the mount add", () => {
+  test("the second pass requires the first's features and those httpVerbs, webhooks and secrets add", () => {
     assert.deepEqual(
       [...HTTPV_REQUIRED_FEATURES].sort(),
       [

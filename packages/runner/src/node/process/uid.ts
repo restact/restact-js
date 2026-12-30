@@ -40,6 +40,8 @@ import {
   parseHelperLine,
   parseIdFile,
   parseLoadList,
+  parseNsswitch,
+  S_IFDIR,
   S_IFLNK,
   S_IFMT,
   type ScanEntry,
@@ -57,7 +59,7 @@ import {
   realProbeIo,
 } from "./bubblewrap.ts";
 import { goneBy, readStatFile, sleepMs, TIMED_OUT, within, withinOrUndefined } from "./end.ts";
-import { errnoOf, read, readBounded, realIo, type StaticIo } from "./readings.ts";
+import { errnoOf, read, readBounded, readBytes, realIo, type StaticIo } from "./readings.ts";
 import type { Spawned } from "./spawn.ts";
 
 /** The files, the directories' owners and modes, and the two directories the readings start from. */
@@ -205,8 +207,15 @@ export type { ProgramReading };
 export type ProgramIo = Readonly<{
   lstat: UidIo["lstat"];
   readlink(path: string): string;
-  /** The file's whole text, or a throw whose `code` is an errno string. */
-  readFile(path: string): string;
+  /**
+   * The file's whole text, or a throw whose `code` is an errno string. With `maxBytes`, that bound and each byte as one
+   * latin1 character, for a binary file.
+   */
+  readFile(path: string, maxBytes?: number): string;
+  /** The names in the directory, or a throw as above. */
+  readdir(path: string): readonly string[];
+  /** Node's name for the architecture. */
+  arch: string;
   /** The file's first four bytes, fewer for a shorter file, or a throw as above. */
   readHead(path: string): Uint8Array;
   run: ProbeIo["run"];
@@ -232,7 +241,10 @@ function readHead(path: string): Uint8Array {
 const realProgramIo = (): ProgramIo => ({
   lstat: lstatSync,
   readlink: (path) => readlinkSync(path),
-  readFile: readBounded,
+  readFile: (path, maxBytes) =>
+    maxBytes === undefined ? readBounded(path) : readBytes(path, maxBytes).toString("latin1"),
+  readdir: (path) => readdirSync(path),
+  arch: process.arch,
   readHead,
   run: realProbeIo.run,
 });
@@ -240,36 +252,53 @@ const realProgramIo = (): ProgramIo => ({
 const LIST_TIMEOUT_MS = 5000;
 // A list that reaches this may be cut, so it is no list.
 const LIST_MAX_BYTES = 65_536;
+// The loader's cache holds every library's name and path, far past the bound of the other files.
+const CACHE_MAX_BYTES = 16 * 1024 * 1024;
 // The kernel's own bound on the links of one path.
 const MAX_LINKS = 40;
 // The mapped loader as /proc/self/maps names it; the kernel marks a file that is gone " (deleted)".
 const MUSL_LOADER = /^[^/\n]*(\/(?:[^\n]*\/)?ld-musl-([^/\n]+)\.so\.1)( \(deleted\))?$/m;
+// A musl installed under its library's name is its own loader; glibc maps libc.so.6, never this.
+const MUSL_LIBC_SO = /^[^/\n]*(\/(?:[^\n]*\/)?libc\.so)( \(deleted\))?$/m;
 const GLIBC_LOADER =
-  /^[^/\n]*(\/(?:[^\n]*\/)?(?:ld-linux[-\w]*|ld64|ld)\.so\.\d+)( \(deleted\))?$/m;
+  /^[^/\n]*(\/(?:[^\n]*\/)?(?:(?:ld-linux[-\w]*|ld64|ld)\.so\.\d+|ld-\d+\.\d+\.so))( \(deleted\))?$/m;
+const GLIBC_LIBC = /^[^/\n]*(\/(?:[^\n]*\/)?)libc\.so\.6(?: \(deleted\))?$/m;
 const ELF_MAGIC = [0x7f, 0x45, 0x4c, 0x46];
 const MUSL_DIRS = ["/lib", "/usr/local/lib", "/usr/lib"];
+const GLIBC_DIRS = ["/lib", "/usr/lib", "/lib64", "/usr/lib64"];
+// Older glibc, 2.36 among them, also searches directories of these names, one in another, at most this deep.
+const LEGACY_LEVELS = ["tls", "x86_64", "haswell", "xeon_phi", "avx512_1", "aarch64", "atomics"];
+const LEGACY_DEPTH = 4;
+// The names musl gives its path file, by Node's name for the architecture.
+const MUSL_ARCH: Partial<Record<string, string>> = { x64: "x86_64", arm64: "aarch64" };
+const CACHE = "/etc/ld.so.cache";
+const NSSWITCH = "/etc/nsswitch.conf";
 
 // Why a reading ends early: a path to judge is open ("ok", with what was entered), or there is no reading.
 type Stop = ProgramReading;
 type Unreadable = Extract<ProgramReading, { k: "unreadable" }>;
+type Walked = "closed" | "absent" | Stop;
 
-/**
- * The owner and mode of everything setpriv, /bin/sh, env, cat and readlink load, and of every directory passed on the
- * way. It ends at the first path that is not closed, so no loader runs for a program whose files are open.
- */
-export async function readProgramPaths(
-  setpriv: SetprivPath,
-  io: ProgramIo = realProgramIo(),
-): Promise<ProgramReading> {
+const isStop = (w: unknown): w is Stop => typeof w === "object" && w !== null && "k" in w;
+const unlisted = (program: string, status: string): Stop => ({ k: "unlisted", program, status });
+const unreadable = (path: string, e: unknown): Unreadable => ({
+  k: "unreadable",
+  path,
+  errno: errnoOf(e),
+});
+
+// The entries read so far, and the walk that adds to them.
+function walker(io: ProgramIo) {
   const out: ProgramPath[] = [];
   const open: Stop = { k: "ok", v: out };
   // Enters each directory passed and the file the links lead to, once per `seen`. "absent" keeps the directories
-  // passed: whoever can write one of them can make the file.
+  // passed: whoever can write one of them can make the file. With `dirsOnly` a file at the end is not judged.
   const walk = (
     program: string,
     path: string,
-    seen: Set<string>,
-  ): "closed" | "open" | "absent" | Unreadable => {
+    seen: Set<string> = new Set(),
+    dirsOnly = false,
+  ): Walked => {
     const enter = (p: string, s: { uid: number; mode: number }): boolean => {
       if (!seen.has(p)) {
         seen.add(p);
@@ -282,7 +311,7 @@ export async function readProgramPaths(
     let at = "/";
     let links = 0;
     try {
-      if (!enter(dir, io.lstat(dir))) return "open";
+      if (!enter(dir, io.lstat(dir))) return open;
       while (todo.length > 0) {
         const name = todo.pop();
         if (name === undefined || name === "" || name === ".") continue;
@@ -299,133 +328,341 @@ export async function readProgramPaths(
           todo.push(...target.split("/").reverse());
           continue;
         }
-        if (!enter(at, s)) return "open";
+        if (dirsOnly && todo.length === 0 && (s.mode & S_IFMT) !== S_IFDIR) break;
+        if (!enter(at, s)) return open;
         dir = at;
       }
       return "closed";
     } catch (e) {
-      const errno = errnoOf(e);
-      return errno === "ENOENT" ? "absent" : { k: "unreadable", path: at, errno };
+      return errnoOf(e) === "ENOENT" ? "absent" : unreadable(at, e);
     }
   };
-  // A file or directory the loader reads by itself: absent is no fault.
-  const loaderFile = (path: string): Stop | "closed" | "absent" => {
-    const w = walk(path, path, new Set());
-    return w === "open" ? open : w;
-  };
-  const stopped = (w: Stop | "closed" | "absent"): w is Stop => typeof w !== "string";
+  return { walk, open };
+}
+type Walk = ReturnType<typeof walker>["walk"];
 
+type Loader = Readonly<{
+  musl: boolean;
+  /** The mapped loader, where maps names one. */
+  path: string | undefined;
+  /** musl's name for the architecture, where it is known. */
+  arch: string | undefined;
+  replaced: boolean;
+}>;
+
+function mappedLoader(maps: string, nodeArch: string): Loader {
+  const musl = MUSL_LOADER.exec(maps);
+  if (musl !== null) {
+    return { musl: true, path: musl[1], arch: musl[2], replaced: musl[3] !== undefined };
+  }
+  const libcSo = MUSL_LIBC_SO.exec(maps);
+  if (libcSo !== null) {
+    const arch = MUSL_ARCH[nodeArch];
+    return { musl: true, path: libcSo[1], arch, replaced: libcSo[2] !== undefined };
+  }
+  const glibc = GLIBC_LOADER.exec(maps);
+  return { musl: false, path: glibc?.[1], arch: undefined, replaced: glibc?.[2] !== undefined };
+}
+
+// musl searches these in order, and a library put in an earlier one is loaded in place of the listed one.
+function muslSearch(io: ProgramIo, walk: Walk, loader: string, arch: string | undefined) {
+  if (arch === undefined) return unlisted(loader, "the architecture is not known");
+  const pathFile = "/etc/ld-musl-" + arch + ".path";
+  const found = walk(pathFile, pathFile);
+  if (isStop(found)) return found;
+  let dirs: readonly string[] = MUSL_DIRS;
+  if (found === "closed") {
+    try {
+      dirs = io
+        .readFile(pathFile)
+        .split(/[\n:]/)
+        .filter((d) => d !== "");
+    } catch (e) {
+      return unreadable(pathFile, e);
+    }
+    // A relative entry is searched from the working directory, which is not checked.
+    if (!dirs.every((d) => d.startsWith("/"))) {
+      return unlisted(pathFile, "a search directory is not an absolute path");
+    }
+  }
+  for (const dir of dirs) {
+    const d = walk(dir, dir);
+    if (isStop(d)) return d;
+  }
+  return undefined;
+}
+
+// glibc's default directories: the fixed ones and the one libc was loaded from, with and without /usr.
+function glibcDirs(maps: string): readonly string[] {
+  const libc = GLIBC_LIBC.exec(maps)?.[1]?.slice(0, -1);
+  if (libc === undefined) return GLIBC_DIRS;
+  const other = libc.startsWith("/usr/") ? libc.slice("/usr".length) : "/usr" + libc;
+  return [...new Set([...GLIBC_DIRS, libc || "/", other])];
+}
+
+// Judges the legacy directories below one that is searched, adding each to `searched`.
+function legacySearch(walk: Walk, dir: string, searched: string[], depth = 1): Stop | undefined {
+  for (const name of LEGACY_LEVELS) {
+    const level = dir + "/" + name;
+    const w = walk(level, level);
+    if (isStop(w)) return w;
+    if (w === "absent") continue;
+    searched.push(level);
+    if (depth === LEGACY_DEPTH) continue;
+    const stop = legacySearch(walk, level, searched, depth + 1);
+    if (stop !== undefined) return stop;
+  }
+  return undefined;
+}
+
+// Judges each of those, its legacy and its glibc-hwcaps directories, and gives every directory a library is searched in.
+function glibcSearch(io: ProgramIo, walk: Walk, maps: string): readonly string[] | Stop {
+  const searched: string[] = [];
+  for (const dir of glibcDirs(maps)) {
+    searched.push(dir);
+    const d = walk(dir, dir);
+    if (isStop(d)) return d;
+    if (d === "absent") continue;
+    const legacy = legacySearch(walk, dir, searched);
+    if (legacy !== undefined) return legacy;
+    const hwcaps = dir + "/glibc-hwcaps";
+    const h = walk(hwcaps, hwcaps);
+    if (isStop(h)) return h;
+    if (h === "absent") continue;
+    let names: readonly string[];
+    try {
+      names = io.readdir(hwcaps);
+    } catch (e) {
+      if (errnoOf(e) === "ENOENT") continue;
+      return unreadable(hwcaps, e);
+    }
+    for (const name of names) {
+      const level = hwcaps + "/" + name;
+      const w = walk(level, level, new Set(), true);
+      if (isStop(w)) return w;
+      searched.push(level);
+    }
+  }
+  return searched;
+}
+
+// The account modules setpriv loads to look the ids up as names, or why there is no list of them.
+function nsswitchServices(io: ProgramIo, walk: Walk): readonly string[] | Stop {
+  const w = walk(NSSWITCH, NSSWITCH);
+  if (isStop(w)) return w;
+  // An empty file and no file read alike.
+  let text = "";
+  if (w === "closed") {
+    try {
+      text = io.readFile(NSSWITCH);
+    } catch (e) {
+      if (errnoOf(e) !== "ENOENT") return unreadable(NSSWITCH, e);
+    }
+  }
+  const services = parseNsswitch(text);
+  return typeof services === "string" ? unlisted(NSSWITCH, services) : services;
+}
+
+type Listing = Readonly<{ stdout: string; stderr: string }>;
+
+// One run of a listing: its output where it ended with exit 0, else why there is none.
+async function runListing(
+  io: ProgramIo,
+  program: string,
+  argv: readonly string[],
+  env: Record<string, string>,
+): Promise<Listing | Stop> {
+  let r: ProbeRun;
+  try {
+    r = await io.run(argv, { env, timeoutMs: LIST_TIMEOUT_MS, maxBytes: LIST_MAX_BYTES });
+  } catch (e) {
+    return unlisted(program, "spawn failed " + errnoOf(e));
+  }
+  if (r.timedOut) return unlisted(program, "timed out");
+  if (r.signal !== null) return unlisted(program, "signal " + r.signal);
+  if (r.status !== 0) return unlisted(program, "exit " + String(r.status));
+  return r;
+}
+
+// The paths of a listing that is whole and that the loader made no complaint about.
+function listedPaths(program: string, r: Listing): readonly string[] | Stop {
+  // glibc reports a preload that failed to load there alone, and exits 0.
+  if (r.stderr !== "") return unlisted(program, "the loader reported a problem");
+  if (Buffer.byteLength(r.stdout) >= LIST_MAX_BYTES) {
+    return unlisted(program, "the output is too long");
+  }
+  return parseLoadList(r.stdout) ?? unlisted(program, "the output is not a list");
+}
+
+function walkListed(
+  walk: Walk,
+  program: string,
+  listed: readonly string[],
+  seen: Set<string>,
+): Stop | undefined {
+  for (const path of listed) {
+    const w = walk(program, path, seen);
+    // A listed file that is not there cannot be judged.
+    if (w === "absent") return { k: "unreadable", path, errno: "ENOENT" };
+    if (isStop(w)) return w;
+  }
+  return undefined;
+}
+
+// limit.sh finds cat and readlink on PATH=/usr/bin:/bin.
+function onPath(io: ProgramIo, name: string): string {
+  const exists = (path: string): boolean => {
+    try {
+      io.lstat(path);
+      return true;
+    } catch (e) {
+      // Any other failure is the walk's to report.
+      return errnoOf(e) !== "ENOENT";
+    }
+  };
+  const usr = "/usr/bin/" + name;
+  // Where neither is there, the walk of the first says so.
+  return !exists(usr) && exists("/bin/" + name) ? "/bin/" + name : usr;
+}
+
+// Judges one program's path, then what its loader lists for it.
+async function readProgram(
+  io: ProgramIo,
+  walk: Walk,
+  musl: string | undefined,
+  program: string,
+  harmless: readonly string[],
+): Promise<Stop | undefined> {
+  const seen = new Set<string>();
+  const w = walk(program, program, seen);
+  if (w === "absent") return unlisted(program, "absent");
+  if (isStop(w)) return w;
+  // A script would run an interpreter that nothing here judged.
+  try {
+    const head = io.readHead(program);
+    if (!ELF_MAGIC.every((byte, i) => head[i] === byte)) {
+      return unlisted(program, "not an ELF program");
+    }
+  } catch (e) {
+    return unreadable(program, e);
+  }
+  const r = await runListing(
+    io,
+    program,
+    musl === undefined ? [program, ...harmless] : [musl, "--list", program],
+    musl === undefined ? { LD_TRACE_LOADED_OBJECTS: "1" } : {},
+  );
+  if (isStop(r)) return r;
+  const listed = listedPaths(program, r);
+  return isStop(listed) ? listed : walkListed(walk, program, listed, seen);
+}
+
+// Whether the loader could find the module after all: its name in the cache, or an entry in a searched directory.
+function isNamed(io: ProgramIo, module: string, searched: readonly string[]): boolean | Stop {
+  try {
+    if (io.readFile(CACHE, CACHE_MAX_BYTES).includes(module)) return true;
+  } catch (e) {
+    if (errnoOf(e) !== "ENOENT") return unreadable(CACHE, e);
+  }
+  return searched.some((dir) => {
+    try {
+      io.lstat(dir + "/" + module);
+      return true;
+    } catch (e) {
+      const errno = errnoOf(e);
+      return errno !== "ENOENT" && errno !== "ENOTDIR";
+    }
+  });
+}
+
+// Lists and judges what one account module loads, by preloading it into setpriv.
+async function readModule(
+  io: ProgramIo,
+  walk: Walk,
+  setpriv: SetprivPath,
+  service: string,
+  searched: readonly string[],
+): Promise<Stop | undefined> {
+  const module = "libnss_" + service + ".so.2";
+  const env = { LD_TRACE_LOADED_OBJECTS: "1", LD_PRELOAD: module };
+  const r = await runListing(io, module, [setpriv, "--version"], env);
+  if (isStop(r)) return r;
+  const notOpened =
+    "ERROR: ld.so: object '" +
+    module +
+    "' from LD_PRELOAD cannot be preloaded (cannot open shared object file): ignored.\n";
+  if (r.stderr === notOpened) {
+    const named = isNamed(io, module, searched);
+    if (isStop(named)) return named;
+    // A module that is not installed loads nothing.
+    return named ? unlisted(module, "the module is named but cannot be opened") : undefined;
+  }
+  const listed = listedPaths(module, r);
+  if (isStop(listed)) return listed;
+  const named =
+    r.stdout.split("\n").some((line) => line.startsWith("\t" + module + " ")) ||
+    listed.some((path) => path.endsWith("/" + module));
+  if (!named) return unlisted(module, "the module is not in the list");
+  return walkListed(walk, module, listed, new Set());
+}
+
+/**
+ * The owner and mode of everything setpriv, /bin/sh, env, cat and readlink load, on glibc the account modules too, and
+ * of every directory passed or searched. It ends at the first path that is not closed, so no loader runs for a program
+ * whose files are open.
+ */
+export async function readProgramPaths(
+  setpriv: SetprivPath,
+  io: ProgramIo = realProgramIo(),
+): Promise<ProgramReading> {
+  const { walk, open } = walker(io);
   let maps: string;
   try {
     maps = io.readFile("/proc/self/maps");
   } catch (e) {
-    return { k: "unreadable", path: "/proc/self/maps", errno: errnoOf(e) };
+    return unreadable("/proc/self/maps", e);
   }
-  const muslMapped = MUSL_LOADER.exec(maps);
-  const [, musl, arch] = muslMapped ?? [];
-  const glibcMapped = muslMapped === null ? GLIBC_LOADER.exec(maps) : null;
-  const loader = musl ?? glibcMapped?.[1];
+  const loader = mappedLoader(maps, io.arch);
   // The file at that path now is not the one that lists.
-  if (loader !== undefined && (muslMapped?.[3] ?? glibcMapped?.[2]) !== undefined) {
-    return { k: "unlisted", program: loader, status: "the loader file was replaced" };
+  if (loader.path !== undefined && loader.replaced) {
+    return unlisted(loader.path, "the loader file was replaced");
   }
+  const musl = loader.musl ? loader.path : undefined;
 
-  for (const path of ["/etc/ld.so.cache", "/etc/ld.so.preload", ...(loader ? [loader] : [])]) {
-    const w = loaderFile(path);
-    if (stopped(w)) return w;
+  for (const path of [CACHE, "/etc/ld.so.preload", ...(loader.path ? [loader.path] : [])]) {
+    const w = walk(path, path);
+    if (isStop(w)) return w;
   }
+  // musl has no account modules, so none is searched for or listed there.
+  let searched: readonly string[] = [];
+  let services: readonly string[] = [];
   if (musl !== undefined) {
-    // musl searches these in order, and a library put in an earlier one is loaded in place of the listed one.
-    const pathFile = "/etc/ld-musl-" + arch + ".path";
-    const found = loaderFile(pathFile);
-    if (stopped(found)) return found;
-    let dirs: readonly string[] = MUSL_DIRS;
-    if (found === "closed") {
-      try {
-        dirs = io
-          .readFile(pathFile)
-          .split(/[\n:]/)
-          .filter((d) => d !== "");
-      } catch (e) {
-        return { k: "unreadable", path: pathFile, errno: errnoOf(e) };
-      }
-      // A relative entry is searched from the working directory, which is not checked.
-      if (!dirs.every((d) => d.startsWith("/"))) {
-        return {
-          k: "unlisted",
-          program: pathFile,
-          status: "a search directory is not an absolute path",
-        };
-      }
-    }
-    for (const dir of dirs) {
-      const d = loaderFile(dir);
-      if (stopped(d)) return d;
-    }
+    const stop = muslSearch(io, walk, musl, loader.arch);
+    if (stop !== undefined) return stop;
+  } else {
+    const dirs = glibcSearch(io, walk, maps);
+    if (isStop(dirs)) return dirs;
+    searched = dirs;
+    const named = nsswitchServices(io, walk);
+    if (isStop(named)) return named;
+    services = named;
   }
 
-  // limit.sh finds cat and readlink on PATH=/usr/bin:/bin.
-  const onPath = (name: string): string => {
-    const exists = (path: string): boolean => {
-      try {
-        io.lstat(path);
-        return true;
-      } catch (e) {
-        // Any other failure is the walk's to report.
-        return errnoOf(e) !== "ENOENT";
-      }
-    };
-    const usr = "/usr/bin/" + name;
-    // Where neither is there, the walk of the first says so.
-    return !exists(usr) && exists("/bin/" + name) ? "/bin/" + name : usr;
-  };
   // The arguments are for a loader that ignores the variable, so the program runs: it then does nothing.
   const programs: readonly (readonly [string, readonly string[]])[] = [
     [setpriv, ["--version"]],
     ["/bin/sh", ["-c", ":"]],
     ["/usr/bin/env", ["--version"]],
-    [onPath("cat"), ["--version"]],
-    [onPath("readlink"), ["--version"]],
+    [onPath(io, "cat"), ["--version"]],
+    [onPath(io, "readlink"), ["--version"]],
   ];
   for (const [program, harmless] of programs) {
-    const seen = new Set<string>();
-    const unlisted = (status: string): Stop => ({ k: "unlisted", program, status });
-    const w = walk(program, program, seen);
-    if (w === "open") return open;
-    if (w === "absent") return unlisted("absent");
-    if (w !== "closed") return w;
-    // A script would run an interpreter that nothing here judged.
-    try {
-      const head = io.readHead(program);
-      if (!ELF_MAGIC.every((byte, i) => head[i] === byte)) return unlisted("not an ELF program");
-    } catch (e) {
-      return { k: "unreadable", path: program, errno: errnoOf(e) };
-    }
-    let r: ProbeRun;
-    try {
-      r = await io.run(musl === undefined ? [program, ...harmless] : [musl, "--list", program], {
-        env: musl === undefined ? { LD_TRACE_LOADED_OBJECTS: "1" } : {},
-        timeoutMs: LIST_TIMEOUT_MS,
-        maxBytes: LIST_MAX_BYTES,
-      });
-    } catch (e) {
-      return unlisted("spawn failed " + errnoOf(e));
-    }
-    if (r.timedOut) return unlisted("timed out");
-    if (r.signal !== null) return unlisted("signal " + r.signal);
-    if (r.status !== 0) return unlisted("exit " + String(r.status));
-    // glibc reports a preload that failed to load there alone, and exits 0.
-    if (r.stderr !== "") return unlisted("the loader reported a problem");
-    if (Buffer.byteLength(r.stdout) >= LIST_MAX_BYTES) return unlisted("the output is too long");
-    const listed = parseLoadList(r.stdout);
-    if (listed === undefined) return unlisted("the output is not a list");
-    for (const path of listed) {
-      const l = walk(program, path, seen);
-      if (l === "open") return open;
-      // A listed file that is not there cannot be judged.
-      if (l === "absent") return { k: "unreadable", path, errno: "ENOENT" };
-      if (l !== "closed") return l;
-    }
+    const stop = await readProgram(io, walk, musl, program, harmless);
+    if (stop !== undefined) return stop;
+  }
+  for (const service of services) {
+    const stop = await readModule(io, walk, setpriv, service, searched);
+    if (stop !== undefined) return stop;
   }
   return open;
 }

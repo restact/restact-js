@@ -290,7 +290,7 @@ function judgeChain(
 }
 
 export const S_IFMT = 0o170000;
-const S_IFDIR = 0o040000;
+export const S_IFDIR = 0o040000;
 export const S_IFLNK = 0o120000;
 
 // A link at setpriv's own path is judged even where the path is not one to run, so a dangling one is named as a link.
@@ -428,6 +428,37 @@ export function parseLoadList(text: string): readonly string[] | undefined {
     out.push(path);
   }
   return out.length === 0 ? undefined : out;
+}
+
+const NSS_LINE = /^[ \t\r\v\f]*(?:passwd|group|passwd_compat|group_compat)[ \t\r\v\f:]/;
+const PASSWD_LINE = /^[ \t\r\v\f]*passwd[ \t\r\v\f:]/;
+const GROUP_LINE = /^[ \t\r\v\f]*group[ \t\r\v\f:]/;
+
+/**
+ * The services nsswitch.conf names for accounts and groups, each once, or why there is no list. A service name becomes
+ * a library's file name, so only a plain word is taken, and no status holds the text.
+ */
+export function parseNsswitch(text: string): readonly string[] | string {
+  const services = new Set<string>();
+  let passwd = false;
+  let group = false;
+  for (const whole of text.split("\n")) {
+    const line = whole.split("#", 1)[0] ?? "";
+    const head = NSS_LINE.exec(line)?.[0];
+    if (head === undefined) continue;
+    passwd ||= PASSWD_LINE.test(line);
+    group ||= GROUP_LINE.test(line);
+    const words = line.slice(head.length).replace(/\[[^\]]*\]/g, " ");
+    if (words.includes("[")) return "an action list does not end";
+    for (const word of words.split(/[ \t]+/)) {
+      if (word === "") continue;
+      if (!/^[A-Za-z0-9_-]+$/.test(word)) return "a service name is not a plain word";
+      services.add(word);
+    }
+  }
+  // glibc reads the files for a database that has no line.
+  if (!passwd || !group) services.add("files");
+  return [...services];
 }
 
 /** The first path that a slot could write is the refusal. Links are followed by the reader and never judged. */

@@ -514,7 +514,7 @@ Opt-out: `uncontained: true` with no `launcher`.
 
 ### uid-program-writable
 
-Cause: `setpriv`, `/bin/sh`, `/usr/bin/env`, `cat`, `readlink`, a library or loader that one of them loads, a file the loader reads, or a directory on the way to one of these is not owned by root, or can be written by group or others. Symbolic links are followed, and what they lead to is checked.
+Cause: `setpriv`, `/bin/sh`, `/usr/bin/env`, `cat`, `readlink`, a library or loader that one of them loads, a file the loader reads, or a directory on the way to one of these is not owned by root, or can be written by group or others. Symbolic links are followed, and what they lead to is checked. On glibc, `setpriv` also loads the modules that `/etc/nsswitch.conf` names for `passwd` and `group`, so that file, those modules and the loader's default directories are checked too.
 
 Fix: make the path owned by root and closed to group and others, as a distribution installs it, or use the bubblewrap preset.
 
@@ -522,7 +522,7 @@ Opt-out: `uncontained: true` with no `launcher`.
 
 ### uid-program-unlisted
 
-Cause: the host could not read the list of what one of those programs loads. It asks the program's own loader, with `LD_TRACE_LOADED_OBJECTS=1` on glibc and `--list` on musl. A statically linked program has no list.
+Cause: the host could not read the list of what one of those programs loads. It asks the program's own loader, with `LD_TRACE_LOADED_OBJECTS=1` on glibc and `--list` on musl. A statically linked program has no list. Where the sentence names `/etc/nsswitch.conf`, a `passwd` or `group` line of that file holds something other than service names and closed `[...]` actions: correct that line.
 
 Fix: install the distribution's dynamically linked program at that path, whose loader the check asks for its list (`LD_TRACE_LOADED_OBJECTS=1` on glibc, `--list` on musl), or use the bubblewrap preset.
 

@@ -102,7 +102,7 @@ const PHRASES: Partial<Record<RefusalCode, [object, string][]>> = {
   "uid-program-unlisted": [
     [
       {},
-      "install the distribution's dynamically linked program at that path, whose loader the check asks for its list (LD_TRACE_LOADED_OBJECTS=1 on glibc, --list on musl), or use the bubblewrap preset",
+      "install the distribution's dynamically linked program at that path, so that the loader lists what it loads (LD_TRACE_LOADED_OBJECTS=1 on glibc, --list on musl), or use the bubblewrap preset",
     ],
     [
       { program: "/etc/nsswitch.conf" },

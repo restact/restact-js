@@ -307,7 +307,7 @@ function unlistedFix(v: object): string {
   if (status === LOADER_REPLACED) {
     return "restart the host, so that it runs with the loader that is installed now";
   }
-  return "install the distribution's dynamically linked program at that path, whose loader the check asks for its list (`LD_TRACE_LOADED_OBJECTS=1` on glibc, `--list` on musl)";
+  return "install the distribution's dynamically linked program at that path, so that the loader lists what it loads (`LD_TRACE_LOADED_OBJECTS=1` on glibc, `--list` on musl)";
 }
 // Fixed words only, so neither value of a refusal puts other text outside the quotes.
 function launcherMember(v: object): string {

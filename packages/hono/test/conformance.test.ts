@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -1561,5 +1562,245 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
     } finally {
       await s.close();
     }
+  });
+});
+
+describe("the leg on the process pool (ADR 0024 slice 9, task 6)", () => {
+  const conf = `${here}conformance/`;
+  const PINNED = {
+    core: readFileSync(`${conf}pinned-run.txt`, "utf8"),
+    http: pinnedHttp,
+    accessors: pinnedAccessors,
+  };
+  const FIXTURES = [
+    "demo.wasm",
+    "word_count.wasm",
+    "netizen.wasm",
+    "counter.js",
+    "http_probe.wasm",
+    "http_probe_query.wasm",
+    "obj_probe_wscope_sdk.wasm",
+    "bytes_sdk.wasm",
+  ];
+  const dirs: string[] = [];
+  after(() => {
+    for (const d of dirs) rmSync(d, { recursive: true, force: true });
+  });
+
+  type Run = { args: string[]; only: string; require: string; walls: (number | null)[] };
+  type Event = { event: string; pool: number; options?: unknown };
+
+  // Runs main.ts with the fake pool and a stand-in binary that records how it was called, and the wall of each of the
+  // chain's verbs, then prints the pass's table.
+  const leg = (
+    args: string[],
+    scenario: Record<string, unknown> = {},
+    tables: Partial<typeof PINNED> = {},
+  ) => {
+    const d = mkdtempSync(join(tmpdir(), "restact-leg-"));
+    dirs.push(d);
+    mkdirSync(join(d, "target/debug"), { recursive: true });
+    mkdirSync(join(d, "fixtures"));
+    for (const f of FIXTURES) writeFileSync(join(d, "fixtures", f), "x");
+    const all = { ...PINNED, ...tables };
+    for (const [name, text] of Object.entries(all)) writeFileSync(join(d, name), text);
+    const runs = join(d, "runs.jsonl");
+    const events = join(d, "pool.jsonl");
+    writeFileSync(join(d, "scenario.json"), JSON.stringify({ log: events, ...scenario }));
+    const bin = join(d, "target/debug/restact-conformance");
+    writeFileSync(
+      bin,
+      `#!${process.execPath}
+const fs = require("node:fs");
+const env = process.env;
+(async () => {
+  const res = await fetch(env.RESTACT_BASE_URL + "/.well-known/restact", {
+    headers: { authorization: "Bearer " + env.RESTACT_CONFORMANCE_TOKEN },
+  });
+  const doc = await res.json();
+  const walls = Array.from({ length: 9 }, (_, i) => {
+    const found = doc.verbs.find((e) => e.verb.name === "c" + i);
+    if (!found) return "absent";
+    return found.verb.capabilities.maxDurationSeconds ?? null;
+  });
+  const args = process.argv.slice(2);
+  const only = env.RESTACT_CONFORMANCE_ONLY || "";
+  const require_ = env.RESTACT_CONFORMANCE_REQUIRE_FEATURES;
+  fs.appendFileSync(${JSON.stringify(runs)}, JSON.stringify({ args, only, require: require_, walls }) + "\\n");
+  const name = args[0] === "--profile" ? "core" : only.startsWith("OPT/HTTPV-") ? "http" : "accessors";
+  const table = fs.readFileSync(${JSON.stringify(d)} + "/" + name, "utf8");
+  process.stdout.write(table, () => process.exit(/^  FAIL /m.test(table) ? 1 : 0));
+})();
+`,
+    );
+    chmodSync(bin, 0o755);
+    const r = spawnSync(
+      process.execPath,
+      ["--import", `${here}fixtures/conformance/use-fake-process.ts`, `${conf}main.ts`, ...args],
+      {
+        env: {
+          PATH: process.env.PATH,
+          RESTACTD_DIR: d,
+          RESTACT_CONFORMANCE_FIXTURES: join(d, "fixtures"),
+          FAKE_PROCESS_SCENARIO: join(d, "scenario.json"),
+        },
+        encoding: "utf8",
+        timeout: 120_000,
+      },
+    );
+    const lines = <T>(f: string): T[] =>
+      existsSync(f)
+        ? readFileSync(f, "utf8")
+            .split("\n")
+            .filter(Boolean)
+            .map((l) => JSON.parse(l) as T)
+        : [];
+    return {
+      status: r.status,
+      out: r.stdout,
+      err: r.stderr,
+      runs: lines<Run>(runs),
+      events: lines<Event>(events),
+    };
+  };
+  const PROCESS = ["--driver", "process"];
+  const count = (events: Event[], name: string) => events.filter((e) => e.event === name).length;
+  const said = (r: { out: string; err: string }) => r.out.slice(-1500) + r.err.slice(-1500);
+  // One PASS and one SKIP change places: every count stays, and no FAIL or WARN appears.
+  const swapped = PINNED.core
+    .replace(/PASS (REC\/IDEM-01) /, "SWAP $1 ")
+    .replace(/SKIP (IDENT\/INVOKER) /, "PASS $1 ")
+    .replace(/SWAP (REC\/IDEM-01) /, "SKIP $1 ");
+
+  test("9e.01: an unknown or missing driver, or one with --composition, exits 2 and starts nothing", () => {
+    for (const args of [
+      ["--driver", "proces"],
+      ["--driver"],
+      [...PROCESS, "--composition", "--runtime", "node"],
+    ]) {
+      const r = leg(args);
+      assert.equal(r.status, 2, `${args.join(" ")}: ${said(r)}`);
+      assert.match(r.err, /--driver/);
+      assert.deepEqual(r.runs, [], "the binary ran");
+      assert.deepEqual(r.events, [], "a process pool was started");
+    }
+  });
+
+  test("9e.02: a runner that is not bubblewrap with a reach test ends the leg with 2, before the binary", () => {
+    for (const containment of [
+      { preset: "none", reach: "skip" },
+      { preset: "uid", reach: "test" },
+      { preset: "operator", reach: "test" },
+      { preset: "bubblewrap", reach: "skip" },
+      { preset: "bubblewrap", reach: "floor" },
+    ]) {
+      const what = JSON.stringify(containment);
+      const r = leg(PROCESS, { containment });
+      assert.ok(count(r.events, "create") > 0, "the fake pool was not used");
+      assert.equal(r.status, 2, `${what}: ${said(r)}`);
+      assert.deepEqual(r.runs, [], `${what}: the binary ran`);
+      assert.equal(
+        count(r.events, "close"),
+        count(r.events, "create"),
+        `${what}: a pool stayed open`,
+      );
+    }
+  });
+
+  test("9e.03: a PASS and a SKIP that change places fail the process leg, naming both ids", () => {
+    const r = leg(PROCESS, {}, { core: swapped });
+    assert.equal(r.status, 1, said(r));
+    assert.equal(r.runs.length, 3, "a red pass stops no other");
+    assert.match(r.err, /REC\/IDEM-01/);
+    assert.match(r.err, /IDENT\/INVOKER\b/);
+  });
+
+  test("9e.03: the same change fails the pool leg", () => {
+    const r = leg([], {}, { core: swapped });
+    assert.deepEqual(r.events, [], "the pool leg started a process pool");
+    assert.equal(r.status, 1, said(r));
+    assert.match(r.err, /REC\/IDEM-01/);
+    assert.match(r.err, /IDENT\/INVOKER\b/);
+  });
+
+  test("9e.04: the process leg runs the pool leg's passes against the same lists and tables, on a pool of 8", () => {
+    const core = PINNED.core.replace(/(PASS OPT\/COMP-05 .*)\[\d+ ms\]/, "$1[4321 ms]");
+    assert.notEqual(core, PINNED.core, "the core table has no OPT/COMP-05");
+    const pool = leg([]);
+    const contained = leg(PROCESS, {}, { core });
+    assert.equal(pool.status, 0, said(pool));
+    assert.equal(contained.status, 0, said(contained));
+    const asked = (runs: Run[]) => runs.map(({ walls: _, ...a }) => a);
+    assert.equal(contained.runs.length, 3);
+    assert.deepEqual(asked(contained.runs), asked(pool.runs));
+    assert.deepEqual(
+      contained.events.filter((e) => e.event === "create").map((e) => e.options),
+      [{ size: 8 }, { size: 8 }, { size: 8 }],
+    );
+    assert.equal(count(contained.events, "close"), 3);
+    // What a reader of the job log needs: the containment, and the depth-8 check's time outside the table.
+    assert.match(contained.out, /bubblewrap/);
+    assert.match(contained.out, /^(?! +PASS ).*COMP-05.*4321/m);
+  });
+
+  test("9e.05: the leg compares discovery with the pool's: features and each verb's interfaces", () => {
+    const r = leg(PROCESS, { composes: false });
+    assert.ok(count(r.events, "create") > 0, "the fake pool was not used");
+    assert.notEqual(r.status, 0, said(r));
+    assert.match(r.err, /composition|compose/);
+    assert.deepEqual(r.runs, [], "the binary ran against a server that differs");
+  });
+
+  test("9e.05: two documents that differ in one interface are reported, and equal ones are not", async () => {
+    const harness = (await import("./conformance/harness.ts")) as unknown as {
+      sameDiscovery?: (pool: unknown, contained: unknown) => string[];
+    };
+    const sameDiscovery = harness.sameDiscovery;
+    assert.ok(sameDiscovery, "harness.ts exports no sameDiscovery");
+    const doc = (interfaces: string[]) => ({
+      service: { features: ["composition"] },
+      verbs: [{ route: "/conf", verb: { name: "c0", capabilities: { interfaces } } }],
+    });
+    assert.deepEqual(sameDiscovery(doc(["a", "b"]), doc(["a", "b"])), []);
+    const found = sameDiscovery(doc(["a", "b"]), doc(["a"])).join("\n");
+    assert.match(found, /c0/);
+    assert.match(found, /\bb\b/);
+  });
+
+  test("9e.06: fewer than 8 spares after 30 s ends that pass with a message and closes its server", () => {
+    const r = leg(PROCESS, { shortPool: 1 });
+    assert.equal(r.status === null, false, "the leg hung");
+    assert.notEqual(r.status, 0, said(r));
+    assert.match(r.err, /spare/);
+    assert.equal(r.runs.length, 2, "the short pass ran the binary, or it stopped the others");
+    assert.equal(count(r.events, "create"), 3);
+    assert.equal(count(r.events, "close"), 3);
+  });
+
+  test("9e.07: the chain's wall is 2000 ms plus nine measured starts", () => {
+    const r = leg(PROCESS, { startMs: 400 });
+    assert.equal(r.status, 0, said(r));
+    assert.equal(r.runs.length, 3);
+    for (const { walls } of r.runs) {
+      const wall = walls[0];
+      assert.ok(typeof wall === "number" && wall >= 5.5 && wall <= 6.5, `wall ${wall} s`);
+      assert.deepEqual(walls, Array(9).fill(wall));
+      assert.ok(r.out.includes(String(Math.round(wall * 1000))), "the wall is not printed");
+    }
+  });
+
+  test("9e.07: a slow start stops the wall at 30 s", () => {
+    const r = leg(PROCESS, { startMs: 5000 });
+    assert.equal(r.status, 0, said(r));
+    assert.equal(r.runs.length, 3);
+    for (const { walls } of r.runs) assert.deepEqual(walls, Array(9).fill(30));
+  });
+
+  // Passes today: it holds the pool leg where it is.
+  test("9e.07: the pool leg deploys the chain without a wall", () => {
+    const r = leg([]);
+    assert.equal(r.status, 0, said(r));
+    assert.equal(r.runs.length, 3);
+    for (const { walls } of r.runs) assert.deepEqual(walls, Array(9).fill(null));
   });
 });

@@ -176,8 +176,8 @@ Every creating write at a mount path is born with an explicit owner-only policy 
 - A creating write that carries no `$policy` gets `{ "read": ["owner"], "write": ["owner"], "delete": ["owner"] }`
   written with it.
 - A creating write whose `$policy` lets any matcher other than `owner` read, write or delete is refused with `400`
-  `invalid-input` (SQ5), on every create at a mount path. restactd answers `400` for `$`-members alongside `value`. A
-  narrower one (an empty list) stands.
+  `invalid-input` (SQ5), on every create at a mount path. restactd answers `400` for `$`-members alongside `value`. One
+  that admits the owner alone stands.
 - The rule covers a creating write with or without `value`, and a create by a verb's `set-at` or `set-at-if` at a
   mount path (section 7). The draft binds a reference "created this way"; covering every create leaves no object at a
   mount path that was ever more widely readable, whichever write made it.

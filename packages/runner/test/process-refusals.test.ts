@@ -1998,8 +1998,8 @@ describe("uid-program-unlisted golden: what the operator has to change has its o
       "utf8",
     ),
   ) as Record<string, Golden & { code: string }>;
-  test("the file holds the five samples", () => {
-    assert.equal(Object.keys(variants).length, 5);
+  test("the file holds the six samples", () => {
+    assert.equal(Object.keys(variants).length, 6);
   });
   for (const [name, v] of Object.entries(variants)) {
     test(name, () => {

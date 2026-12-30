@@ -52,6 +52,7 @@ import {
   SETPRIV,
   SETPRIV_BIN,
   type SetprivPath,
+  UNKNOWN_ARCH,
   USR_NSSWITCH,
 } from "../../process/uid.ts";
 import { childEnv, ownMembers } from "../childEnv.ts";
@@ -371,7 +372,7 @@ function mappedLoader(maps: string, nodeArch: string): Loader {
 
 // musl takes a library from the first of these directories that has it, so each one is judged.
 function muslSearch(io: ProgramIo, walk: Walk, loader: string, arch: string | undefined) {
-  if (arch === undefined) return unlisted(loader, "the architecture is not known");
+  if (arch === undefined) return unlisted(loader, UNKNOWN_ARCH);
   const pathFile = "/etc/ld-musl-" + arch + ".path";
   const found = walk(pathFile, pathFile);
   if (isStop(found)) return found;

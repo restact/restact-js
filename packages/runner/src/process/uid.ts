@@ -459,9 +459,10 @@ export const NSSWITCH = "/etc/nsswitch.conf";
 export const USR_NSSWITCH = "/usr/etc/nsswitch.conf";
 /** An account module's file is this, its service and ".so.2". */
 export const NSS_PREFIX = "libnss_";
-// Two statuses of a list that cannot be had, shared with the refusal that names a Fix for each.
+// Statuses of a list that cannot be had, shared with the refusal that names a Fix for each.
 export const RELATIVE_SEARCH_DIR = "a search directory is not an absolute path";
 export const LOADER_REPLACED = "the loader file was replaced";
+export const UNKNOWN_ARCH = "the architecture is not known";
 
 const NSS_LINE = /^[ \t\r\v\f]*(passwd|group|passwd_compat|group_compat)[ \t\r\v\f:]/;
 const NSS_SPACE = /[ \t\r\v\f]+/;

@@ -120,6 +120,10 @@ const PHRASES: Partial<Record<RefusalCode, [object, string][]>> = {
       { status: "the loader file was replaced" },
       "restart the host, so that it runs with the loader that is installed now, or use the bubblewrap preset",
     ],
+    [
+      { status: "the architecture is not known" },
+      "use the bubblewrap preset: under a loader named libc.so this check knows x64 and arm64 alone",
+    ],
   ],
   // Both sentences whole: each is short, and the page holds both.
   "launcher-floor": [

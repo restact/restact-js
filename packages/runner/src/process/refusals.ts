@@ -11,6 +11,7 @@ import {
   RELATIVE_SEARCH_DIR,
   SETPRIV,
   SETPRIV_BIN,
+  UNKNOWN_ARCH,
   USR_NSSWITCH,
 } from "./uid.ts";
 
@@ -727,7 +728,10 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       val(v, "program") +
       " loads: " +
       val(v, "status"),
-    fix: (v) => unlistedFix(v) + ", or use the bubblewrap preset",
+    fix: (v) =>
+      scalar(v, "status") === UNKNOWN_ARCH
+        ? "use the bubblewrap preset: under a loader named `libc.so` this check knows x64 and arm64 alone"
+        : unlistedFix(v) + ", or use the bubblewrap preset",
     optOut: "launcher",
   },
   "setpriv-options": {

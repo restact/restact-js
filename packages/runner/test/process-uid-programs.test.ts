@@ -1017,6 +1017,11 @@ describe("parseNsswitch", () => {
   // Where an added service comes in the order is not fixed, so these compare sorted.
   const added: [string, string, string[]][] = [
     [
+      "a closed action list before a comment hides no service after it",
+      "passwd: files [NOTFOUND=return] # sss\ngroup: files\n",
+      ["files", "sss"],
+    ],
+    [
       "passwd: compat with no passwd_compat line adds nis",
       "passwd: compat\ngroup: files\n",
       ["compat", "files", "nis"],

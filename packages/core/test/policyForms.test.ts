@@ -226,4 +226,12 @@ describe("a stored policy that no write may store now is still read", () => {
     assert.equal((await putPolicy(r, "/a/b:v", { read: ["public"] })).status, 200);
     assert.deepEqual((await stored(r))[0]?.policy, { execute: [], read: ["public"] });
   });
+
+  it("a verb's empty read list leaves its owner the only reader", async () => {
+    const r = objectRig();
+    await putRaw(r, "a/b:v", { policy: { read: [] } });
+    const read = (as: string) => r.call("GET", "/a/b:v/policy", { as });
+    assert.equal((await read("alice")).status, 200);
+    await assertProblem(await read("bob"), 403, "forbidden");
+  });
 });

@@ -40,9 +40,8 @@ export const CANARY_FINAL_BYTES = 64 * 1_048_576;
 
 export const FROM_CHILD = { hello: 0x01, error: 0x02, call: 0x03, log: 0x04, done: 0x05 } as const;
 export const FROM_HOST = { job: 0x81, result: 0x82 } as const;
-// The ranges of the proof probes and reports. Only the proof channel and the child's probe reads take the defined tags;
-// every other decoder keeps refusing them, and the rest of both ranges stays reserved.
-export const PROOF_TAGS = { fromChild: [0x20, 0x2f], fromHost: [0xa0, 0xaf] } as const;
+// Proof tags occupy 0x20–0x2f from the child and 0xa0–0xaf from the host. Only the proof channel and the child's
+// probe reads accept the tags below. Unassigned tags in both ranges stay reserved.
 export const PROOF_FROM_HOST = { grow: 0xa0, ping: 0xa1, loop: 0xa2, report: 0xa3 } as const;
 export const PROOF_FROM_CHILD = { grown: 0x20, pong: 0x21, state: 0x22 } as const;
 // A canary's state report is capped beyond the frame cap: its env names, its fd records and its limits text.

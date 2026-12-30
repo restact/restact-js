@@ -8,7 +8,6 @@ import { deploy, discovery, rig } from "./deploy.helpers.ts";
 import { BASE, fakeProvider, stubRunner } from "./helpers.ts";
 
 const preempting = () => ({ ...stubRunner(), preempts: true });
-const opts = (o: Record<string, unknown> = {}) => o as never;
 
 // A store with one member hidden, as a host's own store without it would be.
 function without<T extends object>(store: T, key: string): T {

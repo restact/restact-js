@@ -381,7 +381,7 @@ test("9a.15 the options are read before createProcessPool returns", async () => 
 });
 
 // 9a.15 for the ./process/server entry.
-test("X6m.07 the options are read before startExecutorServer returns", async () => {
+test("X6m.07 the top-level options are read before startExecutorServer returns", async () => {
   const { startExecutorServer } = (await import("../src/node/external/index.ts")) as unknown as {
     startExecutorServer: (options: unknown) => Promise<unknown>;
   };

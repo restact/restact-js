@@ -759,8 +759,9 @@ machine: miniflare, a plugin binding and a URL. This repository tests the last t
 between them, open the newest run of [the weekly workflow](https://github.com/restact/restact-js/actions/workflows/slow.yml)
 and look at its part named `wrangler-xw`, which is that test. The run as a whole shows as passed even when this part
 failed. If the part passed, use the plugin binding. If it failed, find `"M10"` in its output: that check is the plugin
-binding, and `"M1"` to `"M8"` are the URL form. Use the URL form only when `M10` is not `"ok": true`, since the URL
-form lets any local user submit jobs.
+binding, and `"M1"` to `"M8"` are the URL form. Use the URL form only when `M10` has `"ok": false`, since the URL form
+lets any local user submit jobs. If the output has no `M10`, the test ended early and says nothing about either form:
+look at the run before it.
 
 ### miniflare
 

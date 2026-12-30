@@ -6,10 +6,12 @@ import { COST_BASE } from "./cost.ts";
 import { MIB, UID_MIN_PROCESSES } from "./options.ts";
 import { SETPRIV, SETPRIV_BIN } from "./uid.ts";
 
-export const DOCS_PAGE = "docs/process-executor.md";
+// A full URL: an installed package has no docs directory to open.
+export const DOCS_PAGE = "https://github.com/restact/restact-js/blob/main/docs/process-executor.md";
 
 const CODES = [
   "not-linux",
+  "not-node",
   "mem-available",
   "host-pid-namespace",
   "host-file-unreadable",
@@ -123,6 +125,7 @@ function endTimes(v: EndTimes): string {
 // optional: a fit* key, whose figure the Fix shows when a precondition computed it, and the times of an end.
 type ValuesByCode = {
   "not-linux": { platform: Scalar };
+  "not-node": { runtime: Scalar };
   "mem-available": { memAvailable: Scalar; limit: Scalar; needed: Scalar };
   "host-pid-namespace": { nspid: Scalar; hostPid: Scalar };
   "host-file-unreadable":
@@ -411,6 +414,12 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
     cause: (v) =>
       "process.platform is " + val(v, "platform") + ", and the process pool runs on Linux only",
     fix: () => "run the pool on Linux; on macOS, createPool serves local testing",
+    optOut: "none",
+  },
+  "not-node": {
+    cause: (v) =>
+      "the runtime is " + val(v, "runtime") + ", and the process pool runs on Node only",
+    fix: () => "run the host on Node; on Deno and Bun, createPool is the driver",
     optOut: "none",
   },
   "mem-available": {

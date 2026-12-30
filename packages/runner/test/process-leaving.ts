@@ -3,13 +3,16 @@
 // process-reach-uid.test.ts. It is the test's own check, with none of the code under test.
 //
 // The rule: a scan every 20 ms, and empty within 1 s is done. At 1 s the leftovers are excused only if every one has
-// SIGKILL pending (SigPnd or ShdPnd), every state is D, S or Z, and at least one is D. An excused set has at most 5 s more
-// to go, and nothing else may join it. So a pass always means that nothing is left.
+// SIGKILL pending in ShdPnd, every state is D, S or Z, and at least one is D. An excused set has at most 5 s more to go,
+// and nothing else may join it. An empty scan counts only if a second one, made at once, is empty too: a chain of forks
+// can move on while /proc is listed, so that one listing shows none of it. What the second finds fails the end.
 //
-// Why a pending SIGKILL proves it: the bit stays set until the process is reaped, and a task that has it runs no further
-// user instruction and cannot fork. In D it has only to leave the kernel sleep (a stalled disk can hold it there). A
-// child that the kill missed, or a process nothing killed, has no pending SIGKILL. A traced or stopped process (t, T)
-// can hold one while others live (issue 909), so it is never excused.
+// Why SIGKILL in ShdPnd proves it: kill(2) and the kernel's end of a pid namespace set it there, it stays until the
+// process is reaped, and a process that has it runs no further user instruction and cannot fork. In D it has only to
+// leave the kernel sleep (a stalled disk can hold it there). A child that the kill missed, or a process nothing killed,
+// has none. SigPnd is not proof, and is only printed: an exec by a thread that is not the leader sets the bit in the
+// leader's SigPnd with nothing killed. A traced or stopped process (t, T) can have it pending while others live
+// (issue 909), so it is never excused.
 import { readFileSync } from "node:fs";
 import { parseStat } from "../src/process/procfs.ts";
 import { sleep } from "./process-proof-helpers.ts";
@@ -70,12 +73,9 @@ export type Clock = {
 const REAL: Clock = { now: () => performance.now(), sleep, print: (l) => console.log(l) };
 
 const SIGKILL_BIT = 0x100n;
-// Both masks must read: an unread one excuses nothing.
-function killPending(l: Leftover): boolean {
-  const hex = /^[0-9a-f]+$/;
-  if (!hex.test(l.sigPnd) || !hex.test(l.shdPnd)) return false;
-  return ((BigInt("0x" + l.sigPnd) | BigInt("0x" + l.shdPnd)) & SIGKILL_BIT) !== 0n;
-}
+// An unread mask excuses nothing.
+const killPending = (l: Leftover): boolean =>
+  /^[0-9a-f]+$/.test(l.shdPnd) && (BigInt("0x" + l.shdPnd) & SIGKILL_BIT) !== 0n;
 
 export const judgeLeaving = (left: readonly Leftover[]): boolean =>
   left.some((l) => l.state === "D") &&
@@ -94,6 +94,8 @@ export async function waitGone(scan: () => Leftover[], clock: Clock = REAL): Pro
     await clock.sleep(20);
     left = scan();
   }
+  // The second scan of an empty one, in both waits.
+  if (left.length === 0) return scan();
   if (!judgeLeaving(left)) return left;
   const excused = new Map(left.map((l) => [identity(l), l]));
   const until = clock.now() + 5_000;
@@ -101,6 +103,8 @@ export async function waitGone(scan: () => Leftover[], clock: Clock = REAL): Pro
     await clock.sleep(20);
     left = scan();
     if (left.length === 0) {
+      left = scan();
+      if (left.length > 0) return left;
       clock.print(
         "killed, still leaving: " +
           [...excused.values()].map(describe).join("; ") +

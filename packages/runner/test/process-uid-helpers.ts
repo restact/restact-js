@@ -130,18 +130,26 @@ export async function until<T>(f: () => T | undefined, ms: number, what: string)
 export const noneOf = (base: number, count: number) => (): true | undefined =>
   holdersOfRange(base, count).length === 0 ? true : undefined;
 
-// The end of a test over the range and its spare, by the rule of process-leaving.ts. ok is false on a failed test, so a
-// leftover is only logged and does not hide the failure.
-export async function endOfRange(base: number, ok: boolean): Promise<void> {
-  const left = await waitGone(() =>
-    holdersOfRange(base, SLOTS + 1).flatMap((h) => {
+// The wait of process-leaving.ts over count ids from base; resolves to what fails the end.
+export const waitRangeGone = (base: number, count: number) =>
+  waitGone(() =>
+    holdersOfRange(base, count).flatMap((h) => {
       const l = readLeftover(h.pid);
       if (l === undefined) return [];
       // An entry the scan could not read stays one, so it is never excused.
       return [h.ids[0] === -1 ? { ...l, state: h.state } : l];
     }),
   );
-  if (ok) assert.deepEqual(left, [], "processes of the range outlived the end");
+
+// The end of a test over the range and its spare. ok is false on a failed test, so a leftover is only logged and does
+// not hide the failure.
+export async function endOfRange(
+  base: number,
+  ok: boolean,
+  what = "processes of the range outlived the end",
+): Promise<void> {
+  const left = await waitRangeGone(base, SLOTS + 1);
+  if (ok) assert.deepEqual(left, [], what);
   else if (left.length > 0) console.error("left in the range after the end:", left);
 }
 

@@ -14,8 +14,8 @@
 // Bounds, by construction:
 //  - No loop starts a process: each test writes its count above. Each run is a runArgv run: bwrap carries --die-with-parent,
 //    the run has a process group of its own, a timeout of 8 s (spawnSync would block the event loop, so the test's own
-//    timeout could not fire) and a group SIGKILL in its end, then the wait of process-leaving.ts for each process whose command
-//    line carried the marker, which every test asserts is none. In 6a.W01 that is the outer bwrap and its Node. In 6a.W02
+//    timeout could not fire) and a group SIGKILL in its end, then the wait of process-leaving.ts for each process whose
+//    command line carried the marker, which every test asserts is none. In 6a.W01 that is the outer bwrap and its Node. In 6a.W02
 //    it is the outer bwrap alone: the sandbox's Node processes end with its group, and 6a.L16 starts the limit shell in a
 //    group of its own, where it ends by itself (reach mode starts no child). The scope line's RuntimeMaxSec is the last
 //    bound.

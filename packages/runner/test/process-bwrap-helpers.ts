@@ -294,8 +294,8 @@ export async function endAll(list: readonly { spawned: Spawned }[]): Promise<str
   return reapSeen(seen);
 }
 
-// The wait for every snapshotted process, each matched by start time, by the rule of process-leaving.ts. What fails it is
-// signalled by pid after its start time is read again (never pid 1 or below), and is returned as it read before that
+// The wait for every snapshotted process, each matched by start time, by the rule of process-leaving.ts. What fails it
+// is signalled by pid after its start time is read again (never pid 1 or below), and is returned as it read before that
 // signal, which would otherwise be the pending SIGKILL the rule looks for.
 async function reapSeen(seen: readonly { pid: number; start: bigint }[]): Promise<string[]> {
   const alive = (p: { pid: number; start: bigint }) => startOf(p.pid) === p.start;

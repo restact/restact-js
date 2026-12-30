@@ -688,18 +688,9 @@ test(
       );
       ok = true;
     } finally {
-      await endRange(base, {
-        groups: slots.map((s) => (s.child.exitCode === null ? s.child.pid : undefined)),
-        ok: false,
-      });
+      // Each group, its shell exited or not: the sleep is in its shell's group.
       for (const s of slots) killGroup(s.child.pid);
-      await until(noneOf(base, SLOTS + 1), 1_000, "the range to clear").catch(() => undefined);
-      if (ok)
-        assert.deepEqual(
-          holdersOfRange(base, SLOTS + 1),
-          [],
-          "the sleep outlived its group's kill",
-        );
+      await endOfRange(base, ok, "the sleep outlived its group's kill");
     }
   },
 );

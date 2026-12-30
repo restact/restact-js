@@ -209,7 +209,7 @@ The two machines' trees are not comparable one to one. The development machine's
 other, one more than the core allows; the hosted trees have eight. The development machine's figure also has eight
 children already started and calls the pool with no HTTP server. The `size` 2 figures start most of the tree's children during the call.
 
-A verb's `wall_ms` is 2,000 by default. At the default `size`, a tree of depth 8 took 1.6 to 1.9 s on hosted machines,
+A verb's `wall_ms` is 2,000 by default. At the default `size`, a tree of depth 8 took 1.4 to 1.9 s on hosted machines,
 and 17 composed calls in turn took longer than the default even at `size` 8. Give a deep tree, or a verb that composes
 many others in turn, a `wall_ms` of its own well above what you measure. At `size` 8 one caller runs 7 calls at once;
 the [conformance suite](../hono/README.md#conformance-run) runs the pool at that size.

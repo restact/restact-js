@@ -1,6 +1,6 @@
 # The process executor
 
-The process pool, `createProcessPool` from `@restact/runner/process`, runs each uploaded verb in a child process of its own, under limits that the operating system enforces. It is ready to use on Node on Linux, for sites whose users do not trust each other. On a host that has what [Bubblewrap](#bubblewrap) lists, start it like this:
+The process pool, `createProcessPool` from `@restact/runner/process`, runs each call in a child process of its own, under limits that the operating system enforces. It is ready to use on Node on Linux, for sites whose users do not trust each other. It needs bubblewrap (`sudo apt install bubblewrap` on Ubuntu), a normal user and not root, about 2.5 GiB of available memory, and the rest of what [Bubblewrap](#bubblewrap) lists. Start it like this:
 
 ```ts
 import { createProcessPool } from "@restact/runner/process";
@@ -30,7 +30,7 @@ The pool runs each job in a child process of its own, with memory, CPU and file 
 | A container with no root, capabilities or user namespace | the thread pool, `createPool`. Mutually hostile tenants need a row above | nothing past the wasm runner and the deadline | by reading                                                                        |
 | macOS                                                    | the thread pool, for local testing                                       | nothing past the wasm runner and the deadline | by reading                                                                        |
 
-The last column names the systems that the project's tests run on, all on x64 with Node 22. On ARM the uid preset was checked once: a pool started and ran a JS and a wasm verb as the root of a Linux container on an Apple M4 Mac, on kernel 7.2.12 with 4096-byte pages. Bubblewrap on ARM and larger pages are not tested ([#859](https://github.com/restact/restact-js/issues/859)). Hostile programs also run on Ubuntu 26.04, weekly and by hand, in the [slow tests](../.github/workflows/slow.yml):
+The last column names the systems that the project's tests run on, all on x64 with Node 22; bubblewrap on Ubuntu 26.04 is also tested with Node 24. On ARM the uid preset was checked once: a pool started and ran a JS and a wasm verb as the root of a Linux container on an Apple M4 Mac, on kernel 7.2.12 with 4096-byte pages. Bubblewrap on ARM and larger pages are not tested ([#859](https://github.com/restact/restact-js/issues/859)). Hostile programs also run on Ubuntu 26.04, weekly and by hand, in the [slow tests](../.github/workflows/slow.yml):
 
 - under bubblewrap, a tracer of the sandbox's init at Yama scope 0, zombies against `taskLimit`, a killed host, and three minutes of load;
 - under uid, zombies against `taskLimit`, the helper's kill of fork chains, children that signal their own uid, a dead helper at the task limit of its scope, a killed host, three minutes of load, and a pids limit that stops forks before `taskLimit` does.
@@ -353,7 +353,7 @@ The cgroup's pids limit must hold `maxProcesses` times (`taskLimit` + 1) above w
 
 The startup proof also needs `MemAvailable` of at least 2.5 times `memoryLimitBytes`, which is 2.5 GiB at the default.
 
-`size` is also the number of calls with a tenant that run at once, and one caller gets `size` less 1. So at the default one caller, or all anonymous callers together, runs one call at a time. Set `maxProcesses` to 8 for each caller that may run at once, plus 1. A deep composition tree at the default `size` can need more than the default `wall_ms`; the [runner README](../packages/runner/README.md#sizing-the-pool) has measured times.
+`size` is also the number of calls with a tenant that run at once, and one caller gets `size` less 1. So at the default one caller, or all anonymous callers together, runs one call at a time. Set `maxProcesses` to 8 for each caller that may run at once, plus 1. This relies on the core's default [admission](../packages/core/README.md#admission) limit of 8 calls for each caller. With `admission: false`, or with no principal provider, count 8 for each tree that may run at once. A deep composition tree at the default `size` can need more than the default `wall_ms`; the [runner README](../packages/runner/README.md#sizing-the-pool) has measured times.
 
 ## Events
 
@@ -376,7 +376,7 @@ restact: <kind> slot=<n> correlation=<id> classification=<word> pid=<n> dropped=
 
 ## Testing your setup
 
-Every start of a pool runs a proof before any call, and no option skips it. It runs children with the same argv as real ones. It checks that the data limit holds by growing memory, that children can be ended, and that descriptors, environment and limits are as set. In a preset, and under [your own launcher](#your-own-launcher), it also tests what a child can reach, unless `uncontained: true` is set, and the containment report then says so. The proof grows one child to 1.25 times the limit and two at once toward the limit, so give the host the 2.5 times named under [Sizing](#sizing). A start takes seconds.
+Every start of a pool runs a proof before any call, and no option skips it. It runs children with the same argv as real ones. It checks that the data limit holds by growing memory, that children can be ended, and that descriptors, environment and limits are as set. In a preset, and under [your own launcher](#your-own-launcher), it also tests what a child can reach, unless `uncontained: true` is set, and the containment report then says so. With no `launcher`, `uncontained: true` also starts the children with no sandbox and no task limit. The proof grows one child to 1.25 times the limit and two at once toward the limit, so give the host the 2.5 times named under [Sizing](#sizing). A start takes seconds.
 
 You can test a host by starting a pool there with the options you will use. A refused start names a code, a cause, a fix and an opt-out. Apply the fix and start again. Several failed preconditions are listed together. The proof's later steps stop at the first failure.
 

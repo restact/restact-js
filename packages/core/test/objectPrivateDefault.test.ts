@@ -120,6 +120,19 @@ describe("the data plane: an object without a policy", () => {
     }
   });
 
+  it("a host that decides creates refuses at it as at a free path", async () => {
+    for (const admits of [false, true]) {
+      const put = async (seeded: boolean) => {
+        const r = rig({ mayCreate: () => admits });
+        if (seeded) await seed(r.inner, PATH, { policy: undefined });
+        return answer(await r.call("PUT", PATH, { as: "bob", body: { n: 2 } }));
+      };
+      const [free, hidden] = [await put(false), await put(true)];
+      assert.deepEqual([free.status, hidden.status], admits ? [201, 404] : [403, 403]);
+      if (!admits) assert.deepEqual(hidden, free);
+    }
+  });
+
   it("a merge PUT by the owner leaves it without a policy", async () => {
     const r = rig();
     await seed(r.inner, PATH, { policy: undefined });

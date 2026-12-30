@@ -181,7 +181,10 @@ describe("PUT: create, replace, ownership", () => {
         },
       }),
     });
-    const v = await seed(r.inner, PATH, { owner: "alice", policy: { write: ["public"] } });
+    const v = await seed(r.inner, PATH, {
+      owner: "alice",
+      policy: { read: ["public"], write: ["public"] },
+    });
     const res = await r.call("PUT", PATH, { as: "bob", body: { n: 9 } });
     assert.equal(res.status, 200, "a replace is 200, not 201");
     assert.equal(res.headers.get("etag"), await tagNow(r, PATH, "bob"));
@@ -307,7 +310,10 @@ describe("$policy and $owner on PUT", () => {
 
   it("only the owner sets $policy: a non-owner who may read and write gets 403 and nothing is written", async () => {
     const r = rig();
-    await seed(r.inner, PATH, { owner: "alice", policy: { write: ["public"] } });
+    await seed(r.inner, PATH, {
+      owner: "alice",
+      policy: { read: ["public"], write: ["public"] },
+    });
     const res = await r.call("PUT", PATH, {
       as: "bob",
       body: { n: 2, $policy: { read: ["public"], write: ["public"], delete: ["public"] } },
@@ -315,7 +321,7 @@ describe("$policy and $owner on PUT", () => {
     await assertProblem(res, 403, "forbidden");
     const got = await r.inner.getObject(PATH);
     assert.deepEqual(got?.members, { n: 1 });
-    assert.deepEqual(got?.policy, { write: ["public"] });
+    assert.deepEqual(got?.policy, { read: ["public"], write: ["public"] });
     assert.ok(!r.spy.calls.includes("putObject"));
     // control: the same non-owner's PUT without $policy is allowed, so the 403 above is about $policy
     assert.equal((await r.call("PUT", PATH, { as: "bob", body: { n: 3 } })).status, 200);
@@ -335,19 +341,16 @@ describe("$policy and $owner on PUT", () => {
     assert.deepEqual(got?.policy, { read: ["owner"], write: ["public"] });
   });
 
-  it("$policy is stored with 'inherit' and round-trips it, but evaluation ignores it", async () => {
+  it("$policy is stored with 'inherit: false' as sent, which grants and removes nothing", async () => {
     const r = rig();
-    const policy = { read: ["owner"], inherit: { from: "pets" } };
+    const policy = { read: ["owner"], inherit: false };
     assert.equal(
       (await r.call("PUT", PATH, { as: "alice", body: { n: 1, $policy: policy } })).status,
       201,
     );
     assert.deepEqual((await r.inner.getObject(PATH))?.policy, policy);
-    // ignored: it grants and removes nothing
     assert.equal((await r.call("GET", PATH, { as: "bob" })).status, 404);
     assert.equal((await r.call("GET", PATH, { as: "alice" })).status, 200);
-    await seed(r.inner, "/open", { policy: { read: ["public"], inherit: ["x"] } });
-    assert.equal((await r.call("GET", "/open", { as: "bob" })).status, 200);
   });
 
   it("restating $owner as the owner is accepted and changes nothing", async () => {
@@ -361,7 +364,10 @@ describe("$policy and $owner on PUT", () => {
 
   it("any other $owner from a reader is 403 and writes nothing, even one naming the caller", async () => {
     const r = rig();
-    await seed(r.inner, PATH, { owner: "alice", policy: { write: ["public"] } });
+    await seed(r.inner, PATH, {
+      owner: "alice",
+      policy: { read: ["public"], write: ["public"] },
+    });
     for (const who of ["bob", "alice"]) {
       const res = await r.call("PUT", PATH, { as: who, body: { n: 2, $owner: "bob" } });
       await assertProblem(res, 403, "forbidden");
@@ -913,7 +919,11 @@ describe("a $policy-only PUT", () => {
 
   it("a non-owner's is still 403 (may read) and nothing changes", async () => {
     const r = rig();
-    const stored = { owner: "alice", members: members3, policy: { write: ["public"] } };
+    const stored = {
+      owner: "alice",
+      members: members3,
+      policy: { read: ["public"], write: ["public"] },
+    };
     await seed(r.inner, PATH, stored);
     await assertProblem(
       await r.call("PUT", PATH, { as: "bob", body: { $policy: { read: ["public"] } } }),
@@ -929,7 +939,10 @@ describe("a $policy-only PUT", () => {
     const r = rig();
     await seed(r.inner, PATH, { owner: "alice", members: members3 });
     await assertProblem(
-      await r.call("PUT", PATH, { as: "bob", body: { $policy: { write: ["public"] } } }),
+      await r.call("PUT", PATH, {
+        as: "bob",
+        body: { $policy: { read: ["public"], write: ["public"] } },
+      }),
       403,
       "forbidden",
     );

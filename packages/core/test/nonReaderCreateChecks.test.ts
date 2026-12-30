@@ -1,6 +1,6 @@
 // #404: a caller who may not read an existing object gets, for a PUT, the answer the same PUT gets at a path holding no
 // object (draft-byrd-restact-protocol-00, non-reader). A create at a free path is refused for the members measured as
-// stored, the `$policy` measured as stored and, under strict binding, an ancestor claim; the non-reader's answer must
+// stored, a `$policy` that does not name `read` and, under strict binding, an ancestor claim; the non-reader's answer must
 // carry the same refusals, or the status tells an existing object from an absent one without creating anything.
 // Each case runs on two cores that differ only in the stored object, as nonReader.test.ts does.
 import assert from "node:assert/strict";
@@ -27,10 +27,9 @@ const FREE = "/pets/other";
 
 const cases: Case[] = [
   {
-    name: "A: a `$policy` over the cap only as stored (131-byte request, cap 256)",
-    rigOpts: { maxObjectBytes: CAP },
-    body: `{"x":1,"$policy":{"inherit":[${nums(20)}]}}`,
-    want: [413, "object-too-large"],
+    name: "A: a `$policy` without read",
+    body: { x: 1, $policy: { write: ["owner"] } },
+    want: [400, "invalid-input"],
     plant: async (r, hidden) => {
       if (hidden) await seed(r.inner, HIDDEN, { policy: OWNER_ONLY });
     },
@@ -109,7 +108,7 @@ describe("a non-reader's PUT gets the free path's refusal (#404)", () => {
     });
   }
 
-  // The free path weighs the stored size and the claim before the quota (ADR 0033 section 8 keeps the 429 last).
+  // The free path weighs the policy, the stored size and the claim before the quota (ADR 0033 section 8 keeps the 429 last).
   for (const c of cases) {
     it(`${c.name}: refused before the owner quota, as at a free path, when the caller's figure is full`, async () => {
       const opts = { ...c.rigOpts, ownerQuota: { objects: 0 } };

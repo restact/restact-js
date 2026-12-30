@@ -45,6 +45,9 @@ pnpm test
 
 Run `pnpm build` before either packaging check. The runner rebuilds its own `dist`
 during packing, so a passing pack check alone can miss an incomplete build.
+`pnpm conformance:process` runs the same suite on a real process pool, which runs its memory proof. It needs Linux
+with bubblewrap and about 12 GiB of free memory.
+
 The smoke test needs registry access and ports 8787, 8788 and 8789 free. It catches
 unresolved `workspace:` references, undeclared dependencies and missing JavaScript
 or WebAssembly at runtime. Use `check:pack` for declarations, licence and README.

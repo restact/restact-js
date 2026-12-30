@@ -158,6 +158,7 @@ function client(origin: string, seen: Seen, timeoutMs = 30_000) {
     path: string,
     body?: string | Uint8Array,
     type = "application/json",
+    extra: Record<string, string> = {},
   ): Promise<Answer> {
     const res = await fetch(origin + BASE + path, {
       method,
@@ -165,6 +166,7 @@ function client(origin: string, seen: Seen, timeoutMs = 30_000) {
         authorization: `Bearer ${user}`,
         accept: "application/json, text/event-stream",
         ...(body === undefined ? {} : { "content-type": type }),
+        ...extra,
       },
       ...(body === undefined ? {} : { body: body as BodyInit }),
       signal: AbortSignal.timeout(timeoutMs),
@@ -177,8 +179,42 @@ function client(origin: string, seen: Seen, timeoutMs = 30_000) {
   const call = (user: User, route: string, input: string) =>
     send(user, "POST", `/act/${route}`, input, "application/octet-stream");
 
-  const mcp = (user: User, method: string, params: unknown) =>
-    send(user, "POST", "/mcp", JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }));
+  const mcp = (user: User, method: string, params: unknown, headers?: Record<string, string>) =>
+    send(
+      user,
+      "POST",
+      "/mcp",
+      JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      "application/json",
+      headers,
+    );
+  // Both ways a client opens /mcp: the older handshake and the discovery of revision 2026-07-28. Each must answer with
+  // a result, so what is searched for leaks is the server's own answer and not a refusal.
+  const greet = async (user: User) => {
+    const clientInfo = { name: "t", version: "0" };
+    const older = await mcp(user, "initialize", {
+      protocolVersion: "2025-11-25",
+      capabilities: {},
+      clientInfo,
+    });
+    const revision = "2026-07-28";
+    const newer = await mcp(
+      user,
+      "server/discover",
+      {
+        _meta: {
+          "io.modelcontextprotocol/protocolVersion": revision,
+          "io.modelcontextprotocol/clientInfo": clientInfo,
+          "io.modelcontextprotocol/clientCapabilities": {},
+        },
+      },
+      { "mcp-protocol-version": revision, "mcp-method": "server/discover" },
+    );
+    for (const r of [older, newer]) {
+      assert.equal(r.status, 200, r.body);
+      assert.ok((JSON.parse(r.body) as { result?: unknown }).result, r.body);
+    }
+  };
   const toolCall = (user: User, route: string, input: string) =>
     mcp(user, "tools/call", { name: "call_action", arguments: { route, input: { v: input } } });
 
@@ -188,7 +224,7 @@ function client(origin: string, seen: Seen, timeoutMs = 30_000) {
     return (JSON.parse(r.body) as Record<string, unknown>)[name];
   };
 
-  return { send, call, mcp, toolCall, field };
+  return { send, call, mcp, greet, toolCall, field };
 }
 type Client = ReturnType<typeof client>;
 
@@ -430,6 +466,7 @@ export function processPoolSuite(mount: PoolMount): void {
       }
       // The core serves no /openapi.json; whatever it answers there is searched with the rest.
       await s.send("alice", "GET", "/openapi.json");
+      await s.greet("alice");
       assert.equal((await s.mcp("alice", "tools/list", {})).status, 200);
       await s.send("alice", "GET", "/mcp");
       // The rows above ran first in this mount, so their error answers are in the search.
@@ -454,7 +491,12 @@ const LIVE_SKIP =
 type Run = { source: string; tenant: string | undefined; done: boolean };
 
 // A core over a runner, with what reached the runner: the server's side of "this call is under way".
-async function host(mount: PoolMount, pool: ProcessPool | Pool, seen: Seen) {
+async function host(
+  mount: PoolMount,
+  pool: ProcessPool | Pool,
+  seen: Seen,
+  open: { close(): Promise<void> }[],
+) {
   const runs: Run[] = [];
   const compiles: string[] = [];
   const wasm = pool.wasmVerbs;
@@ -492,6 +534,8 @@ async function host(mount: PoolMount, pool: ProcessPool | Pool, seen: Seen) {
     identity: { pairwiseKey: new Uint8Array(32).fill(1) },
   });
   const served = await mount.serve(core);
+  // Before the first deploy, so a setup that fails leaves no server listening.
+  open.push(served);
   const c = client(served.origin, seen, 60_000);
   // A marked verb composes this one first, so its end shows that the caller's own code is running.
   await deployScript(c, "alice", "mark", "return 'marked'", "&wall_ms=30000");
@@ -517,13 +561,14 @@ async function host(mount: PoolMount, pool: ProcessPool | Pool, seen: Seen) {
     assert.ok(await until(up, 20_000), "the verb did not start to run");
   };
 
-  return { ...c, pool, runs, compiles, deploy, deployComponent, running, close: served.close };
+  return { ...c, pool, runs, compiles, deploy, deployComponent, running };
 }
 
 const MARK = "compose('alice:mark', '');";
 const MARK_DONE = "return 'marked'";
 const BUSY = (ms: number) => `for (const end = Date.now() + ${ms}; Date.now() < end; ) {}`;
-const HEAP_BOMB = "const a = []; for (let i = 0; i < 2000; i++) a.push(new Array(100000).fill(i));";
+// Paced, so the filling itself lasts for seconds: the runner's heap cap ends it long before the last round.
+const SLOW_HEAP_BOMB = `const a = []; for (let i = 0; i < 2000; i++) { a.push(new Array(100000).fill(i)); ${BUSY(250)} }`;
 
 // An answer as the two pools must both give it.
 const shape = (r: Answer) => {
@@ -582,9 +627,7 @@ export function processPoolLiveSuite(mount: PoolMount, rows: "all" | "transport"
         // enough to time out a starting child or to leave a closed keep-alive socket unseen.
         if (rows === "all") big = await buildBigComponent();
         pool = await createProcessPool({ memoryLimitBytes: MIN_MEMORY });
-        const h = await host(mount, pool, seen);
-        open.push(h);
-        return h;
+        return host(mount, pool, seen, open);
       })();
       const s = await contained;
       // Every row fails on a runner that contains nothing.
@@ -594,18 +637,17 @@ export function processPoolLiveSuite(mount: PoolMount, rows: "all" | "transport"
     async function inThreads() {
       compared ??= (async () => {
         threads = createPool();
-        const h = await host(mount, threads, { received: [], statuses: new Set() });
-        open.push(h);
-        return h;
+        return host(mount, threads, { received: [], statuses: new Set() }, open);
       })();
       return compared;
     }
 
     after(
       async () => {
-        await pool?.close();
-        await threads?.close();
-        for (const h of open) await h.close();
+        // One close that rejects must not leave a server or a pool open, or the run does not end.
+        const failed: unknown[] = [];
+        for (const c of [pool, threads, ...open]) await c?.close().catch((e) => failed.push(e));
+        if (failed.length > 0) throw new AggregateError(failed, "a close failed");
       },
       { timeout: 90_000 },
     );
@@ -750,6 +792,8 @@ export function processPoolLiveSuite(mount: PoolMount, rows: "all" | "transport"
       true,
     );
 
+    // Bob's "during" call overlaps the filling of alice's heap. It does not overlap her component's growth, which ends
+    // within one call and gives no sign from inside; only bob's "after" call covers the growth.
     row(
       "9d.L05",
       "alice's heap and memory limits answer as on createPool, and bob is served",
@@ -761,7 +805,7 @@ export function processPoolLiveSuite(mount: PoolMount, rows: "all" | "transport"
           await h.deploy(
             "alice",
             "heap",
-            `${MARK} ${BUSY(8000)} ${HEAP_BOMB} return 'kept'`,
+            `${MARK} ${SLOW_HEAP_BOMB} return 'kept'`,
             `&wall_ms=30000&${calls("alice:mark")}`,
           );
           const made = await h.deployComponent("alice", "grow", grow, "&wall_ms=30000&mem_mb=64");
@@ -776,7 +820,7 @@ export function processPoolLiveSuite(mount: PoolMount, rows: "all" | "transport"
           status: 200,
           code: "during",
         });
-        assert.equal(alice.done, false, "bob was answered while alice's verb ran");
+        assert.equal(alice.done, false, "bob was answered while alice's heap was filling");
 
         const heap = await alice.answer;
         assert.ok(heap.status >= 400, heap.body);
@@ -806,7 +850,11 @@ export function processPoolLiveSuite(mount: PoolMount, rows: "all" | "transport"
       // The compile has a 10 s limit (https://github.com/restact/restact-js/issues/868), so a slow machine refuses.
       if (made.status !== 201) {
         assert.deepEqual(shape(made), { status: 503, code: "unavailable" });
-        assert.ok((JSON.parse(made.body) as { detail?: string }).detail, "the refusal says why");
+        assert.equal(
+          (JSON.parse(made.body) as { detail?: string }).detail,
+          "the verb runner is unavailable",
+          "the refusal says that the runner is unavailable and names no cause",
+        );
       }
       t.diagnostic(
         `9d.L06 ${big.size} bytes: ${made.status === 201 ? "deployed" : `refused: ${made.body}`}`,
@@ -825,6 +873,7 @@ export function processPoolLiveSuite(mount: PoolMount, rows: "all" | "transport"
           assert.equal(r.status, 200, `${path}: ${r.body}`);
         }
         await s.send("alice", "GET", "/openapi.json");
+        await s.greet("alice");
         assert.equal((await s.mcp("alice", "tools/list", {})).status, 200);
         await s.send("alice", "GET", "/mcp");
         // 9d.L02 ran first, so the search holds the errors of real children.

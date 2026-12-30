@@ -1155,9 +1155,10 @@ test("9d.C01 the two test steps turn the live rows on, and smoke:pack does not",
   ]) {
     assert.doesNotMatch(above, /RESTACT_(PROOF_LIVE|BWRAP)/);
   }
-  // Nor does an earlier step hand them on.
-  assert.doesNotMatch(
-    job,
-    /GITHUB_ENV.*RESTACT_(PROOF_LIVE|BWRAP)|RESTACT_(PROOF_LIVE|BWRAP).*GITHUB_ENV/,
-  );
+  // Nor does a step hand them on: a step that writes GITHUB_ENV names neither, on the same line or in its block.
+  for (const step of stepsOf(job)) {
+    if (step.text.includes("GITHUB_ENV")) {
+      assert.doesNotMatch(step.text, /RESTACT_(PROOF_LIVE|BWRAP)/);
+    }
+  }
 });

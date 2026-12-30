@@ -21,9 +21,19 @@ export type ExternalServer = Omit<Server, "objects"> & {
   breaches(): Promise<string[]>; // protocol-breach and security events of either side
 };
 
-type Seen = Pick<ExecutorEvent, "kind" | "classification" | "security">;
+type Seen = Pick<ExecutorEvent, "kind" | "classification" | "security"> & { dropped?: number };
 type Leg = { containment: Containment; events: Seen[] };
 type Workerd = Awaited<ReturnType<typeof startWorkerd>>;
+
+// An event stands for itself and for those of its kind held back inside the same second.
+const tally = (all: readonly [string, Seen][], name: (side: string, e: Seen) => string) => {
+  const counts = new Map<string, number>();
+  for (const [side, e] of all) {
+    const key = name(side, e);
+    counts.set(key, (counts.get(key) ?? 0) + 1 + (e.dropped ?? 0));
+  }
+  return [...counts].map(([key, n]) => `${key}: ${n}`);
+};
 
 const hex = (bytes: Uint8Array) =>
   Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
@@ -101,8 +111,8 @@ export async function startExternalServer(opts: PassOptions): Promise<ExternalSe
     const socketPath = join(newDir(join(parent.dir, "restact-x6b-")), "e.sock");
     const { server, pool } = await startExecutor({
       socketPath,
-      onEvent: ({ kind, classification, security }) => {
-        events.push({ kind, classification, security });
+      onEvent: ({ kind, classification, security, dropped }) => {
+        events.push({ kind, classification, security, dropped });
       },
     });
     started.push(() => server.close());
@@ -129,15 +139,16 @@ export async function startExternalServer(opts: PassOptions): Promise<ExternalSe
 
     // Both sides' events, the front's read anew. Failing to read them is itself a line, never an empty list.
     const sides = async (): Promise<{ all: [string, Seen][]; unread: string[] }> => {
-      const all = events.map((e): [string, Seen] => ["server", e]);
+      let front: [string, Seen][] = [];
+      const unread: string[] = [];
       try {
-        const now = await readLeg(workerd.url);
-        all.push(...now.events.map((e): [string, Seen] => ["front", e]));
-        return { all, unread: [] };
+        front = (await readLeg(workerd.url)).events.map((e) => ["front", e]);
       } catch (e) {
         const why = e instanceof Error ? e.message : String(e);
-        return { all, unread: [`front: its events could not be read: ${why}`] };
+        unread.push(`front: its events could not be read: ${why}`);
       }
+      // The server's are copied after the read, so that one that comes during it is not lost.
+      return { all: [...events.map((e): [string, Seen] => ["server", e]), ...front], unread };
     };
 
     return {
@@ -148,24 +159,15 @@ export async function startExternalServer(opts: PassOptions): Promise<ExternalSe
       containment: { server: server.containment, front: leg.containment },
       async breaches() {
         const { all, unread } = await sides();
-        return [
-          ...all
-            .filter(([, e]) => e.kind === "protocol-breach" || e.security)
-            .map(([side, e]) => `${side} ${e.kind} ${e.classification}`),
-          ...unread,
-        ];
+        const bad = all.filter(([, e]) => e.kind === "protocol-breach" || e.security);
+        return [...tally(bad, (side, e) => `${side} ${e.kind} ${e.classification}`), ...unread];
       },
       async report() {
         const { all, unread } = await sides();
-        const counts = new Map<string, number>();
-        for (const [side, e] of all) {
-          const key = `${side} event ${e.kind} ${e.classification}`;
-          counts.set(key, (counts.get(key) ?? 0) + 1);
-        }
         const { open, refused } = server.connections;
         const { code, signal } = workerd.exit();
         return [
-          ...[...counts].map(([key, n]) => `${key}: ${n}`),
+          ...tally(all, (side, e) => `${side} event ${e.kind} ${e.classification}`),
           ...unread,
           `server connections: open ${open}, refused ${refused}`,
           code === null && signal === null

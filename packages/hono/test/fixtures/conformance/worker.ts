@@ -17,7 +17,7 @@ type Env = {
 };
 
 // What the leg reads of an event; the executor's own text is not kept.
-const events: { kind: string; classification: string; security: boolean }[] = [];
+const events: { kind: string; classification: string; security: boolean; dropped: number }[] = [];
 
 const bytes = (hex: string) =>
   Uint8Array.from(hex.match(/../g) ?? [], (pair) => Number.parseInt(pair, 16));
@@ -28,8 +28,8 @@ const handler = createExternalHandler<Env>((env) => ({
     binding: env.EXECUTOR,
     waitUntil,
     tenantKey: env.TENANT_KEY,
-    onEvent: ({ kind, classification, security, fix }) => {
-      events.push({ kind, classification, security });
+    onEvent: ({ kind, classification, security, dropped, fix }) => {
+      events.push({ kind, classification, security, dropped });
       // With a subscriber the handler prints nothing, and the leg reads a refused start from this log.
       if (kind === "start-failed" && fix !== undefined) console.log(fix);
     },

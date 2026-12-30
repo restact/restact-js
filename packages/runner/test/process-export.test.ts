@@ -2,6 +2,7 @@
 // way the package starts a process, so that no test here can start a sandbox, also not against a wrong entry. 9a.12 is
 // here too. 9a.13 is in scripts/smoke-bundle.test.mts and 9a.14 in pack-install.test.ts: both need the build. 9a.03 and
 // 9a.04 have a compile-time half that `pnpm typecheck` judges.
+// X6m.01 is 9a.07 for the ./process/server entry.
 import assert from "node:assert/strict";
 import cp, { ChildProcess, spawn } from "node:child_process";
 import fs, { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -281,6 +282,69 @@ test("9a.07 with a Bun or Deno global or version the entry rejects with not-node
         assert.equal(e.refusals.length, 1, name);
         assert.match(JSON.stringify(e.refusals[0]?.values), new RegExp(runtime, "i"), name);
         assert.ok(e.message.includes("Opt-out: none clears this."), e.message);
+        assert.deepEqual(hostReads, [], name);
+        assert.deepEqual(started, [], name);
+      }
+    }
+  }
+});
+
+// The server starts the same pool, so it refuses the same runtimes with the pool's own refusal, and it may not look at
+// its options first: they throw on every use here, so no option can clear the refusal either.
+test("X6m.01 with a Bun or Deno global or version startExecutorServer rejects as ./process does, and touches nothing", async () => {
+  const create = await creator(ENTRY);
+  const { startExecutorServer } = (await import("../src/node/external/index.ts")) as unknown as {
+    startExecutorServer: (options?: unknown) => Promise<unknown>;
+  };
+  const touched: string[] = [];
+  const traps = new Proxy(
+    {},
+    {
+      get: (_, trap) => () => {
+        touched.push(String(trap));
+        throw new Error("X6m: the options were looked at");
+      },
+    },
+  ) as ProxyHandler<object>;
+  const hostile = new Proxy({}, traps);
+  // Control: on plain Node the entry does look at these options, so an empty record below means something.
+  await rejection(startExecutorServer(hostile));
+  assert.ok(touched.length > 0, "the options proxy did not fire");
+
+  const parent = Object.getPrototypeOf(globalThis) as object;
+  const places: [string, (name: string) => [object, string, unknown]][] = [
+    ["an own global", (name) => [globalThis, name, {}]],
+    ["a global set to undefined", (name) => [globalThis, name, undefined]],
+    ["on a prototype of globalThis", (name) => [parent, name, {}]],
+    ["on Object.prototype", (name) => [Object.prototype, name, {}]],
+    ["process.versions alone", (name) => [process.versions, name.toLowerCase(), "1.0.0"]],
+  ];
+  for (const runtime of ["Bun", "Deno"]) {
+    for (const [place, at] of places) {
+      for (const options of [undefined, { uncontained: true }, hostile]) {
+        const which = options === hostile ? "options that throw" : JSON.stringify(options);
+        const name = `${runtime}, ${place}, ${which}`;
+        const [target, key, value] = at(runtime);
+        assert.equal(key in target, false, `${name}: the test runs on Node`);
+        hostReads.length = 0;
+        touched.length = 0;
+        let e: Error;
+        let pool: Error;
+        let started: string[] = [];
+        Object.defineProperty(target, key, { value, configurable: true });
+        try {
+          assert.ok(key in target, name);
+          e = await rejection(startExecutorServer(options));
+          pool = await rejection(create());
+        } finally {
+          Reflect.deleteProperty(target, key);
+          started = spawned.splice(0);
+        }
+        assert.ok(e instanceof ProcessPoolRefusedError, `${name}: ${e.message}`);
+        assert.equal(e.code, "not-node", `${name}: ${e.message}`);
+        assert.deepEqual([e.name, e.message], [pool.name, pool.message], name);
+        assert.deepEqual(e.refusals, (pool as ProcessPoolRefusedError).refusals, name);
+        assert.deepEqual(touched, [], name);
         assert.deepEqual(hostReads, [], name);
         assert.deepEqual(started, [], name);
       }

@@ -889,8 +889,9 @@ Policy is the simple profile ("The simple (MOO-style) profile" in the
 `delete`, each a matcher or a list of them (any one admits), set through `$policy` on a `PUT`. A `$policy` must name
 `read`; an omitted `write` or `delete` is the owner's. An object that stores no policy at all is public to read, and
 only its owner writes or deletes it. Matchers are `public`, `owner`, `sub:<id>`, `role:<r>`, `group:<g>`, `scope:<s>`
-and `claim:<k>=<v>` (the claim's RFC 8785 text for a number or boolean). A list is never empty: `["owner"]` admits nobody else. There are no deny rules and the core does not
-advertise `policy-deny-rules`, and it applies no inheritance, so `inherit` takes only `false`.
+and `claim:<k>=<v>` (the claim's RFC 8785 text for a number or boolean). A list is never empty: `["owner"]` admits
+nobody else. There are no deny rules and the core does not advertise `policy-deny-rules`, and it applies no
+inheritance, so `inherit` takes only `false`.
 
 A `$policy` that omits `read`, or holds an empty list, an unknown matcher (`prop:` and `readers:` included), an
 `inherit` other than `false`, a `deny` member or any other member is `400` `invalid-input`, and nothing of the request

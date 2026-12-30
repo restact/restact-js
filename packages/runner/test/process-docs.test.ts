@@ -527,7 +527,7 @@ const STEPS: Partial<Record<RefusalCode, StepRow[]>> = {
     [/another user/i, "uid", false, says("setpriv")],
   ],
   "setpriv-absent": [
-    [/Alpine/, "uid", false, says("apk add setpriv")],
+    [/Alpine/, "uid", false, says("apk add setpriv dash-binsh")],
     [
       /Debian/,
       undefined,
@@ -581,7 +581,7 @@ describe('673.D01 each step in a platform table names the system it was tested o
         if (system !== undefined)
           assert.ok(mark.includes(system), String(platform) + ": " + system);
         // Every number that is left belongs to a system that no job here ran.
-        const rest = system === undefined ? mark : mark.replaceAll(system, "");
+        const rest = system === undefined ? mark : mark.replace(system, "");
         assert.doesNotMatch(rest, /\d|`/, String(platform));
         assert.equal(/by reading/i.test(mark), byReading, String(platform) + ": " + mark);
       }

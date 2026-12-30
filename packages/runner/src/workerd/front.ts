@@ -26,6 +26,7 @@ import {
   type FrameKind,
 } from "./bridge.ts";
 import { type BudgetStub, createLedger, type Hold, type Ledger } from "./budget.ts";
+import { BUDGET_OBJECT_NAME } from "./budget-name.ts";
 import {
   type AdmitReason,
   budgetCause,
@@ -136,7 +137,6 @@ const BOTH =
 const NO_BUDGET =
   "createWorkerdDriver: set budget: { childSecondsPerDay, namespace } to cap a day's child time, or budget: false to run without the breaker.";
 
-const BUDGET_NAME = "restact-budget";
 const BUDGET_WIRE_FIX = "deploy the front script whole, from one @restact/runner version";
 const BUDGET_SPENT = "the day's child-time budget is spent and nothing ran";
 const BUDGET_UNCHECKED = "the child-time budget could not be checked and nothing ran";
@@ -402,7 +402,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       ? undefined
       : createLedger({
           figureMs,
-          stub: () => bns.get(bns.idFromName(BUDGET_NAME)) as BudgetStub,
+          stub: () => bns.get(bns.idFromName(BUDGET_OBJECT_NAME)) as BudgetStub,
           now: () => performance.now(),
           wallNow: () => Date.now(),
           setTimeout: (fn, ms) => setTimeout(fn, ms),

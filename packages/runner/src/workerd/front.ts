@@ -5,6 +5,7 @@
 
 import { pin } from "../../gen/integrity.js";
 import { aborted, checkCallOptions, checkMaxTicks, failed, frameFailure, isU8 } from "../call.ts";
+import type { CallOpts, Compiled, DriverCalls, ValidateOpts, WasmCalls } from "../driverCalls.ts";
 import { createEmitter, type ExecutorEvent } from "../events.ts";
 import { encodeFrame, FRAME_HTTP, FRAME_RUN, FRAME_VALIDATE, heapCapToSend } from "../frame.ts";
 import type { Outcome } from "../runner.ts";
@@ -109,49 +110,17 @@ export type WorkerdDriverOptions = {
   diagnostics?: (d: CallDiagnostic) => unknown;
 };
 
-type CallOpts = {
-  deadlineMs: number;
-  signal?: AbortSignal;
-  imports?: unknown;
-  onLog?: (e: LogEntry) => unknown;
-  heapBytes?: number;
-  correlationId?: string;
-  tree?: unknown;
-  http?: boolean;
-};
-type WasmCallOpts = CallOpts & { expectedSha256: string; fuel: number; memoryBytes: number };
-type Compiled = {
-  artifactSha256: string;
-  imports: string[];
-  functions: string[];
-  artifact: Uint8Array;
-};
-
-export type WorkerdDriver = {
+export type WorkerdDriver = DriverCalls & {
   readonly asyncImports: true;
   readonly httpFrames: true;
   readonly heapCap: true;
   readonly fuelClamp: true;
   readonly preempts: boolean;
   readonly preemptsReason: string | undefined;
-  validate(
-    source: string,
-    opts?: { signal?: AbortSignal; correlationId?: string; tree?: unknown },
-  ): Promise<Outcome<void>>;
-  invoke(source: string, input: Uint8Array, opts: CallOpts): Promise<Outcome<Uint8Array>>;
-  readonly wasmVerbs: {
+  readonly wasmVerbs: WasmCalls & {
     readonly pin: string;
     readonly maxComponentBytes: number;
     readonly maxMemoryBytes: number;
-    compile(
-      component: Uint8Array,
-      opts: { recompile: boolean; signal?: AbortSignal; correlationId?: string; tree?: unknown },
-    ): Promise<Outcome<Compiled>>;
-    invoke(
-      artifact: Uint8Array,
-      input: Uint8Array,
-      opts: WasmCallOpts,
-    ): Promise<Outcome<Uint8Array>>;
   };
   close(): Promise<void>;
 };
@@ -1041,10 +1010,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
   const deployOf = (tree: Tree | undefined): { tenant: string } | undefined =>
     tree === undefined ? undefined : { tenant: tree.tenant ?? ANON };
 
-  function validate(
-    source: string,
-    opts?: { signal?: AbortSignal; correlationId?: string; tree?: unknown },
-  ) {
+  function validate(source: string, opts?: ValidateOpts) {
     return run(async () => {
       if (closed) return gone_();
       const {

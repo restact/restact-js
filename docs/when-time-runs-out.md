@@ -9,11 +9,11 @@ Two pools run uploaded verbs and share one scheduler, so the times and answers b
 says otherwise:
 
 - the worker pool, `createPool` from `@restact/runner/node`;
-- the process pool, `createProcessPool` from `@restact/runner/process`, whose release tests are open in
-  [#247](https://github.com/restact/restact-js/issues/247). Use the worker pool for uploads today.
+- the process pool, `createProcessPool` from `@restact/runner/process`, on Node on Linux.
 
-Neither is recommended here for tenants who do not trust each other. On Node, a verb that escapes the engine on the worker
-pool is inside the app's own process, and the process pool's release tests are not finished.
+For tenants who do not trust each other, use the process pool: on Node, a verb that escapes the engine on the worker pool
+is inside the app's own process. [What an escape keeps](process-executor.md#what-an-escape-keeps-under-bubblewrap) says
+what the process pool's default sandbox leaves open.
 
 ## The setup
 

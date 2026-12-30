@@ -145,7 +145,7 @@ export function checkNativeVerbs(opt: unknown, maxPathBytes: number): NativeRegi
       if (v === undefined) throw fail(`policy.${member}`, "is required");
       // Copied before it is checked, so a getter-laden array cannot pass on one read and store another.
       const c: unknown = Array.isArray(v) ? [...(v as unknown[])] : v;
-      if (parseVerbWritten({ [member]: c }) === undefined) {
+      if (typeof parseVerbWritten({ [member]: c }) === "string") {
         throw fail(`policy.${member}`, "is not a policy a verb accepts");
       }
       return typeof c === "string" ? [c] : (c as string[]);

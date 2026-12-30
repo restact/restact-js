@@ -126,6 +126,11 @@ describe("dataProperties: construction (ADR 0018 section 1)", () => {
     for (const acl of ["public", ["public"], 5]) refuses({ pattern: "a", name: "m", acl });
   });
 
+  it("refuses an empty acl list", () => {
+    refuses({ pattern: "a", name: "m", acl: { read: [] } });
+    refuses({ pattern: "a", name: "m", acl: { read: ["public"], write: [] } });
+  });
+
   it("refuses an acl list the object-policy parser refuses, and one holding readers: or prop:", () => {
     for (const read of [
       "bogus:x",

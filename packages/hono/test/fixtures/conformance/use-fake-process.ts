@@ -20,6 +20,8 @@ const s = JSON.parse(readFileSync(process.env.FAKE_PROCESS_SCENARIO ?? "", "utf8
   respawnAfterDeployMs?: number;
   driftAfterDeploy?: boolean;
   driftWallAfterDeploy?: boolean;
+  driftWallVerb?: string;
+  keepVerbs?: number;
 };
 const note = (event: string, more = {}) =>
   appendFileSync(s.log, `${JSON.stringify({ event, ...more })}\n`);
@@ -30,7 +32,8 @@ let contained: string | undefined;
 type Capabilities = { interfaces?: string[]; maxDurationSeconds?: number };
 type Doc = { verbs: { verb: { name: string; capabilities: Capabilities } }[] };
 
-if (s.respawnAfterDeployMs !== undefined || s.driftAfterDeploy || s.driftWallAfterDeploy) {
+const altered = s.driftAfterDeploy || s.driftWallAfterDeploy || s.keepVerbs !== undefined;
+if (s.respawnAfterDeployMs !== undefined || altered) {
   globalThis.fetch = async (input, init) => {
     const url = new URL(String(input));
     const deploy = init?.method === "POST" && url.pathname.endsWith("/act/modules");
@@ -40,6 +43,14 @@ if (s.respawnAfterDeployMs !== undefined || s.driftAfterDeploy || s.driftWallAft
       seen.add(url.origin);
     }
     const res = await real(input, init);
+    const discovery = url.pathname.endsWith("/.well-known/restact");
+    // Both servers, so that the two documents stay equal. Only once deployed to: an empty list before that is normal.
+    if (s.keepVerbs !== undefined && discovery && seen.has(url.origin)) {
+      const doc = (await res.json()) as Doc;
+      doc.verbs = doc.verbs.slice(0, s.keepVerbs);
+      note("truncated", { origin: url.origin, verbs: doc.verbs.length });
+      return Response.json(doc, { status: res.status });
+    }
     if (url.origin !== contained) return res;
     if (deploy) {
       const at = Date.now();
@@ -47,7 +58,7 @@ if (s.respawnAfterDeployMs !== undefined || s.driftAfterDeploy || s.driftWallAft
       note("deployed", { at });
     }
     const drifts = s.driftAfterDeploy || s.driftWallAfterDeploy;
-    if (!drifts || !url.pathname.endsWith("/.well-known/restact")) return res;
+    if (!drifts || !discovery) return res;
     const doc = (await res.json()) as Doc;
     if (s.driftAfterDeploy) {
       const found = doc.verbs.find((e) => e.verb.capabilities.interfaces?.length);
@@ -56,8 +67,8 @@ if (s.respawnAfterDeployMs !== undefined || s.driftAfterDeploy || s.driftWallAft
         note("drifted");
       }
     } else {
-      // conf:slow: the leg sizes no wall for it, so only this can make the two differ.
-      const index = doc.verbs.findIndex((e) => e.verb.name === "slow");
+      // By default conf:slow, for which the leg sizes no wall.
+      const index = doc.verbs.findIndex((e) => e.verb.name === (s.driftWallVerb ?? "slow"));
       const caps = doc.verbs[index]?.verb.capabilities;
       if (caps?.maxDurationSeconds !== undefined) {
         const from = caps.maxDurationSeconds;

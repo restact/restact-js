@@ -1793,6 +1793,46 @@ const env = process.env;
     assert.ok(r.err.includes(`${path}${drift.from}, ${drift.to}`), said(r));
   });
 
+  // Two documents that lack the same verbs compare as equal, so the count is checked beside the comparison.
+  test("X6b.16: documents that list fewer verbs than were deployed end the leg before the binary", () => {
+    for (const keepVerbs of [0, PORTS.length - 1]) {
+      const r = leg(PROCESS, { keepVerbs });
+      const cut = r.events.filter((e) => e.event === "truncated") as (Event & { origin: string })[];
+      assert.ok(
+        new Set(cut.map((e) => e.origin)).size >= 2,
+        "both servers' documents were not cut",
+      );
+      assert.deepEqual(r.runs, [], `${keepVerbs} verbs: the binary ran`);
+      assert.ok(r.status === 1 || r.status === 2, `${keepVerbs} verbs: ${r.status} ${said(r)}`);
+      const told = r.err
+        .split("\n")
+        .some(
+          (l) =>
+            /verb/i.test(l) &&
+            new RegExp(`\\b${PORTS.length}\\b`).test(l) &&
+            new RegExp(`\\b${keepVerbs}\\b`).test(l),
+        );
+      assert.ok(
+        told,
+        `no line says ${PORTS.length} verbs expected and ${keepVerbs} seen: ${said(r)}`,
+      );
+    }
+  });
+
+  // The reference's walls are the leg's own measure, never read from the document that is being judged.
+  test("X6b.17: a chain verb's wall that differs from the measured one fails the leg", () => {
+    const r = leg(PROCESS, { startMs: 400, driftWallAfterDeploy: true, driftWallVerb: "c0" });
+    const drift = r.events.find((e) => e.event === "drifted") as
+      | (Event & { index: number; from: number; to: number })
+      | undefined;
+    assert.ok(drift, "no discovery document was changed");
+    assert.ok(drift.from > 2, `the chain's measured wall is ${drift.from} s`);
+    assert.deepEqual(r.runs, [], "the binary ran against a server that differs");
+    assert.notEqual(r.status, 0, said(r));
+    const path = `verbs[${drift.index}].verb.capabilities.maxDurationSeconds: `;
+    assert.ok(r.err.includes(`${path}${drift.from}, ${drift.to}`), said(r));
+  });
+
   // The reference must get the same walls as the contained server, or the whole comparison fails a slow machine.
   test("X6b.04: walls above the default, from a slow start, do not fail the comparison", () => {
     const r = leg(PROCESS, { startMs: 400 });

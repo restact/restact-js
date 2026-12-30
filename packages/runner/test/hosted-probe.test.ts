@@ -703,6 +703,7 @@ async function frontRig(
       return o.create ? o.create(opts) : stub.driver;
     },
     RpcTarget: FakeRpcTarget,
+    waitUntil: () => {},
     contractChecks: [],
     core: { createCore, memoryStore },
     now: () => o.now ?? NOW,

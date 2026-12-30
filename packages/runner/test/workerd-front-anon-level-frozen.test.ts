@@ -25,6 +25,7 @@ test("the probe saw a frozen clock: anonymous stays L1 whatever the options say;
     create({
       executor: fakeNamespace().ns,
       RpcTarget: FakeRpcTarget,
+      waitUntil: () => {},
       uncontained: true,
       budget: false,
     });

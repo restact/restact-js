@@ -13,6 +13,7 @@
 //     export function createFrontApp(deps: {
 //       createDriver(o: Record<string, unknown>): Driver;          // createWorkerdDriver
 //       RpcTarget: new () => object;
+//       waitUntil(promise: Promise<unknown>): void;
 //       contractChecks: readonly { id: string; run(make, opts: { concurrency?: number; makeGated?: (gate: Promise<void>) => ... }): Promise<{ id; status; message; ms }> }[];
 //       core: { createCore(o: Record<string, unknown>): unknown; memoryStore(): unknown };   // @restact/core, for /w8/core/*
 //       now(): number;                                             // epoch ms, compared with W8_UNTIL
@@ -71,6 +72,7 @@ const ROOT = "w8-root-" + "fedcba9876543210".repeat(3);
 const ACCOUNT = "9f8e7d6c5b4a39281706f5e4d3c2b1a0";
 const RUN = "run1";
 const UNTIL = "2026-12-16T00:00:00.000Z";
+const noWait = () => {};
 const NOW = Date.parse(UNTIL) - 3_600_000;
 
 const sha256 = (s: string) => new Uint8Array(createHash("sha256").update(s).digest());
@@ -213,6 +215,7 @@ async function rig(
       return o.create ? o.create(opts) : stub.driver;
     },
     RpcTarget: FakeRpcTarget,
+    waitUntil: noWait,
     contractChecks: o.checks ?? [],
     core: { createCore, memoryStore },
     now: () => o.now ?? NOW,
@@ -477,6 +480,7 @@ test("the route builds an externally contained driver with the hosted options", 
   assert.equal(o.externallyContained, true);
   assert.notEqual(o.uncontained, true);
   assert.equal(o.RpcTarget, FakeRpcTarget);
+  assert.equal(o.waitUntil, noWait);
   assert.equal(typeof (o.executor as Json).get, "function");
   assert.equal((o.slots as Json).anonymous, 2);
   const bud = o.budget as Json;

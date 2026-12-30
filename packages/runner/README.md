@@ -1190,7 +1190,7 @@ Front Worker:
 
 ```ts
 // src/worker.ts, illustrative: the Hono README's D1 example with the driver as its runner
-import { DurableObject, RpcTarget } from "cloudflare:workers";
+import { DurableObject, RpcTarget, waitUntil } from "cloudflare:workers";
 import { createWorkerdDriver, defineBudget } from "@restact/runner/workerd";
 // ... Hono, createCore, restact, d1Store as in packages/hono/README.md
 
@@ -1204,6 +1204,7 @@ app.all("/restact/*", (c) => {
       runner: createWorkerdDriver({
         executor: c.env.EXECUTOR,
         RpcTarget,
+        waitUntil,
         externallyContained: true,
         tenantKey: c.env.RESTACT_TENANT_KEY, // a Workers secret of at least 32 bytes
         budget: { childSecondsPerDay: 86_400, namespace: c.env.BUDGET }, // see the sizing rule below
@@ -1294,6 +1295,12 @@ slots computing all day spends one day per slot, 2 x 86,400 child-seconds for an
 the anonymous bucket by default. A figure below that lets one tenant, or anyone through the anonymous bucket, trip the
 breaker for every tenant until 00:00 UTC. The example figure of 86,400 s is one child-second per second for a day, which a busy deployment can exceed. See [ADR 0026](../../docs/decisions/0026-dynamic-workers-executor.md).
 
+`waitUntil` is required: pass the function that `cloudflare:workers` exports, not a method of one request's context. Several
+requests for a verb with no stored artifact share one compile, and workerd drops the work of a request that has ended. The
+driver keeps the request that started the compile alive with `waitUntil` until the compile and the writes that store its
+artifact have settled, for at most 30 s from the start of the compile, so the other requests get their answer when the
+first one times out. The driver never passes a verb call to `waitUntil`.
+
 A deploy smoke that admits once against the bound executor, and
 `driver.verify()`, are planned ([#449](https://github.com/restact/restact-js/issues/449)). One admit checks one kind's
 bundle.
@@ -1307,6 +1314,7 @@ What refuses a wrong setup:
 | A bundle that is not this version's                                                                              | calls that need that kind answer `unavailable`; a `start-failed` event                   |
 | Front and executor from different wire versions                                                                  | `unavailable` with `wire-mismatch` and the fix text                                      |
 | Neither or both containment statements, or no `budget`                                                           | `TypeError` from `createWorkerdDriver`                                                   |
+| No `waitUntil`, one that is not a function, or one that throws, as an unbound `ctx.waitUntil` does               | `TypeError` from `createWorkerdDriver` naming `waitUntil`                                |
 | `budget` without `namespace`, or a figure that is not a positive integer                                         | `TypeError` from `createWorkerdDriver` naming `budget.namespace` or `childSecondsPerDay` |
 | The `BUDGET` object unreachable or out of version                                                                | `unavailable` (503, nothing ran) with `Retry-After`; a `start-failed` event              |
 | `externallyContained` without a `tenantKey` of 32 bytes                                                          | `TypeError` from `createWorkerdDriver` naming `tenantKey`                                |

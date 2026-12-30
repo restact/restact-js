@@ -1975,6 +1975,29 @@ describe("6d.E golden: a failed end of an operator's launcher and a child's unre
   }
 });
 
+describe("uid-program-unlisted golden: what the operator has to change has its own Fix", () => {
+  const variants = JSON.parse(
+    readFileSync(
+      new URL("./fixtures/process/refusal-texts-unlisted.json", import.meta.url),
+      "utf8",
+    ),
+  ) as Record<string, Golden & { code: string }>;
+  test("the file holds the five samples", () => {
+    assert.equal(Object.keys(variants).length, 5);
+  });
+  for (const [name, v] of Object.entries(variants)) {
+    test(name, () => {
+      const text = refusalText({ code: v.code, values: v.values } as unknown as Refusal);
+      assert.equal(text, v.text);
+      const have = text.split("\n");
+      const base = (golden[v.code] as Golden).text.split("\n");
+      assert.equal(have.length, base.length);
+      for (const at of [0, 3, 4]) assert.equal(have[at], base[at], `line ${at}`);
+      assert.notEqual(have[2], base[2]);
+    });
+  }
+});
+
 // The second cause is the one for any word but searchable: a word the shell does not write never reads as the first.
 describe("X5a.11 reach-socket with a test that gave no answer", () => {
   const cause = (found: string): string | undefined =>

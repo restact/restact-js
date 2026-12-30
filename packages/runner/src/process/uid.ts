@@ -430,9 +430,16 @@ export function parseLoadList(text: string): readonly string[] | undefined {
   return out.length === 0 ? undefined : out;
 }
 
-const NSS_LINE = /^[ \t\r\v\f]*(?:passwd|group|passwd_compat|group_compat)[ \t\r\v\f:]/;
-const PASSWD_LINE = /^[ \t\r\v\f]*passwd[ \t\r\v\f:]/;
-const GROUP_LINE = /^[ \t\r\v\f]*group[ \t\r\v\f:]/;
+export const NSSWITCH = "/etc/nsswitch.conf";
+/** openSUSE's glibc reads this one where the file in /etc cannot be opened. */
+export const USR_NSSWITCH = "/usr/etc/nsswitch.conf";
+/** An account module's file is this, its service and ".so.2". */
+export const NSS_PREFIX = "libnss_";
+// Two statuses of a list that cannot be had, shared with the refusal that names a Fix for each.
+export const RELATIVE_SEARCH_DIR = "a search directory is not an absolute path";
+export const LOADER_REPLACED = "the loader file was replaced";
+
+const NSS_LINE = /^[ \t\r\v\f]*(passwd|group|passwd_compat|group_compat)[ \t\r\v\f:]/;
 
 /**
  * The services nsswitch.conf names for accounts and groups, each once, or why there is no list. A service name becomes
@@ -440,24 +447,32 @@ const GROUP_LINE = /^[ \t\r\v\f]*group[ \t\r\v\f:]/;
  */
 export function parseNsswitch(text: string): readonly string[] | string {
   const services = new Set<string>();
-  let passwd = false;
-  let group = false;
+  // The services of each database that has a line.
+  const lines = new Map<string, Set<string>>();
   for (const whole of text.split("\n")) {
     const line = whole.split("#", 1)[0] ?? "";
-    const head = NSS_LINE.exec(line)?.[0];
-    if (head === undefined) continue;
-    passwd ||= PASSWD_LINE.test(line);
-    group ||= GROUP_LINE.test(line);
+    const [head, database] = NSS_LINE.exec(line) ?? [];
+    if (head === undefined || database === undefined) continue;
+    const own = lines.get(database) ?? new Set<string>();
+    lines.set(database, own);
     const words = line.slice(head.length).replace(/\[[^\]]*\]/g, " ");
     if (words.includes("[")) return "an action list does not end";
-    for (const word of words.split(/[ \t]+/)) {
+    for (const word of words.split(/[ \t\r\v\f]+/)) {
       if (word === "") continue;
       if (!/^[A-Za-z0-9_-]+$/.test(word)) return "a service name is not a plain word";
       services.add(word);
+      own.add(word);
     }
   }
-  // glibc reads the files for a database that has no line.
-  if (!passwd || !group) services.add("files");
+  for (const database of ["passwd", "group"]) {
+    const own = lines.get(database);
+    // With no line, glibc reads the files; an older build reads compat and then the files.
+    if (own === undefined) services.add("files").add("compat");
+    // compat takes its source from the _compat line, and nis where there is none.
+    if ((own === undefined || own.has("compat")) && !lines.has(database + "_compat")) {
+      services.add("nis");
+    }
+  }
   return [...services];
 }
 

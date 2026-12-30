@@ -34,13 +34,17 @@ import {
   helperArgv,
   isClosed,
   judgeIdState,
+  LOADER_REPLACED,
   MAX_PROCESSES,
+  NSS_PREFIX,
+  NSSWITCH,
   type ProgramPath,
   type ProgramReading,
   parseHelperLine,
   parseIdFile,
   parseLoadList,
   parseNsswitch,
+  RELATIVE_SEARCH_DIR,
   S_IFDIR,
   S_IFLNK,
   S_IFMT,
@@ -48,6 +52,7 @@ import {
   SETPRIV,
   SETPRIV_BIN,
   type SetprivPath,
+  USR_NSSWITCH,
 } from "../../process/uid.ts";
 import { childEnv, ownMembers } from "../childEnv.ts";
 import {
@@ -272,7 +277,6 @@ const LEGACY_DEPTH = 4;
 // The names musl gives its path file, by Node's name for the architecture.
 const MUSL_ARCH: Partial<Record<string, string>> = { x64: "x86_64", arm64: "aarch64" };
 const CACHE = "/etc/ld.so.cache";
-const NSSWITCH = "/etc/nsswitch.conf";
 
 // Why a reading ends early: a path to judge is open ("ok", with what was entered), or there is no reading.
 type Stop = ProgramReading;
@@ -292,7 +296,8 @@ function walker(io: ProgramIo) {
   const out: ProgramPath[] = [];
   const open: Stop = { k: "ok", v: out };
   // Enters each directory passed and the file the links lead to, once per `seen`. "absent" keeps the directories
-  // passed: whoever can write one of them can make the file. With `dirsOnly` a file at the end is not judged.
+  // passed: a file that is not there is closed only where they are. With `dirsOnly`, anything but a directory at the
+  // end is not judged and is "absent".
   const walk = (
     program: string,
     path: string,
@@ -328,7 +333,7 @@ function walker(io: ProgramIo) {
           todo.push(...target.split("/").reverse());
           continue;
         }
-        if (dirsOnly && todo.length === 0 && (s.mode & S_IFMT) !== S_IFDIR) break;
+        if (dirsOnly && todo.length === 0 && (s.mode & S_IFMT) !== S_IFDIR) return "absent";
         if (!enter(at, s)) return open;
         dir = at;
       }
@@ -364,7 +369,7 @@ function mappedLoader(maps: string, nodeArch: string): Loader {
   return { musl: false, path: glibc?.[1], arch: undefined, replaced: glibc?.[2] !== undefined };
 }
 
-// musl searches these in order, and a library put in an earlier one is loaded in place of the listed one.
+// musl takes a library from the first of these directories that has it, so each one is judged.
 function muslSearch(io: ProgramIo, walk: Walk, loader: string, arch: string | undefined) {
   if (arch === undefined) return unlisted(loader, "the architecture is not known");
   const pathFile = "/etc/ld-musl-" + arch + ".path";
@@ -382,7 +387,7 @@ function muslSearch(io: ProgramIo, walk: Walk, loader: string, arch: string | un
     }
     // A relative entry is searched from the working directory, which is not checked.
     if (!dirs.every((d) => d.startsWith("/"))) {
-      return unlisted(pathFile, "a search directory is not an absolute path");
+      return unlisted(pathFile, RELATIVE_SEARCH_DIR);
     }
   }
   for (const dir of dirs) {
@@ -404,7 +409,8 @@ function glibcDirs(maps: string): readonly string[] {
 function legacySearch(walk: Walk, dir: string, searched: string[], depth = 1): Stop | undefined {
   for (const name of LEGACY_LEVELS) {
     const level = dir + "/" + name;
-    const w = walk(level, level);
+    // glibc passes over a file of this name, and below one a lookup is ENOTDIR.
+    const w = walk(level, level, new Set(), true);
     if (isStop(w)) return w;
     if (w === "absent") continue;
     searched.push(level);
@@ -415,7 +421,8 @@ function legacySearch(walk: Walk, dir: string, searched: string[], depth = 1): S
   return undefined;
 }
 
-// Judges each of those, its legacy and its glibc-hwcaps directories, and gives every directory a library is searched in.
+// Judges each default directory with its legacy and glibc-hwcaps directories, and gives every directory a library is
+// searched in.
 function glibcSearch(io: ProgramIo, walk: Walk, maps: string): readonly string[] | Stop {
   const searched: string[] = [];
   for (const dir of glibcDirs(maps)) {
@@ -446,21 +453,34 @@ function glibcSearch(io: ProgramIo, walk: Walk, maps: string): readonly string[]
   return searched;
 }
 
-// The account modules setpriv loads to look the ids up as names, or why there is no list of them.
-function nsswitchServices(io: ProgramIo, walk: Walk): readonly string[] | Stop {
-  const w = walk(NSSWITCH, NSSWITCH);
+// The services one nsswitch.conf names, why there is no list of them, or undefined where there is no file.
+function readNsswitch(
+  io: ProgramIo,
+  walk: Walk,
+  path: string,
+): readonly string[] | Stop | undefined {
+  const w = walk(path, path);
+  if (w === "absent") return undefined;
   if (isStop(w)) return w;
-  // An empty file and no file read alike.
-  let text = "";
-  if (w === "closed") {
-    try {
-      text = io.readFile(NSSWITCH);
-    } catch (e) {
-      if (errnoOf(e) !== "ENOENT") return unreadable(NSSWITCH, e);
-    }
+  let text: string;
+  try {
+    text = io.readFile(path);
+  } catch (e) {
+    return errnoOf(e) === "ENOENT" ? undefined : unreadable(path, e);
   }
   const services = parseNsswitch(text);
-  return typeof services === "string" ? unlisted(NSSWITCH, services) : services;
+  return typeof services === "string" ? unlisted(path, services) : services;
+}
+
+// The account modules setpriv loads to look the ids up as names, or why there is no list of them.
+function nsswitchServices(io: ProgramIo, walk: Walk): readonly string[] | Stop {
+  const etc = readNsswitch(io, walk, NSSWITCH);
+  if (etc !== undefined) return etc;
+  // Not for an empty file. A build that does not read the second one takes the defaults, so both are listed.
+  const usr = readNsswitch(io, walk, USR_NSSWITCH);
+  const defaults = parseNsswitch("") as readonly string[];
+  if (usr === undefined) return defaults;
+  return isStop(usr) ? usr : [...new Set([...usr, ...defaults])];
 }
 
 type Listing = Readonly<{ stdout: string; stderr: string }>;
@@ -583,7 +603,7 @@ async function readModule(
   service: string,
   searched: readonly string[],
 ): Promise<Stop | undefined> {
-  const module = "libnss_" + service + ".so.2";
+  const module = NSS_PREFIX + service + ".so.2";
   const env = { LD_TRACE_LOADED_OBJECTS: "1", LD_PRELOAD: module };
   const r = await runListing(io, module, [setpriv, "--version"], env);
   if (isStop(r)) return r;
@@ -625,7 +645,7 @@ export async function readProgramPaths(
   const loader = mappedLoader(maps, io.arch);
   // The file at that path now is not the one that lists.
   if (loader.path !== undefined && loader.replaced) {
-    return unlisted(loader.path, "the loader file was replaced");
+    return unlisted(loader.path, LOADER_REPLACED);
   }
   const musl = loader.musl ? loader.path : undefined;
 

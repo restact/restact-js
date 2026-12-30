@@ -59,6 +59,7 @@ const VARYING: Partial<Record<RefusalCode, [object, object]>> = {
   "proof-canary-lost": [{}, { canary: "reap shell" }],
   "proof-end": [{}, { check: "uid", pid: 0 }],
   "launcher-floor": [{}, { check: "host-read" }],
+  "uid-program-unlisted": [{}, { program: "/etc/nsswitch.conf" }],
 };
 
 // One or two phrases a reader needs from each of those, with the values that make refusals.ts print it, so that a
@@ -94,6 +95,29 @@ const PHRASES: Partial<Record<RefusalCode, [object, string][]>> = {
   "proof-end": [
     [{}, "ends every process of the child within 1 s"],
     [{ check: "end" }, "only once nothing of that child is left"],
+  ],
+  // Every sentence whole.
+  "uid-program-unlisted": [
+    [
+      {},
+      "install the distribution's dynamically linked program at that path, whose loader the check asks for its list (LD_TRACE_LOADED_OBJECTS=1 on glibc, --list on musl), or use the bubblewrap preset",
+    ],
+    [
+      { program: "/etc/nsswitch.conf" },
+      "correct the passwd, group, passwd_compat and group_compat lines of /etc/nsswitch.conf, so that each holds only service names and closed [...] actions, or use the bubblewrap preset",
+    ],
+    [
+      { program: "libnss_sss.so.2" },
+      "install that library and run ldconfig, or remove its service from the account lines of /etc/nsswitch.conf, or use the bubblewrap preset",
+    ],
+    [
+      { status: "a search directory is not an absolute path" },
+      "make every directory in that file an absolute path, or use the bubblewrap preset",
+    ],
+    [
+      { status: "the loader file was replaced" },
+      "restart the host, so that it runs with the loader that is installed now, or use the bubblewrap preset",
+    ],
   ],
   // Both sentences whole: each is short, and the page holds both.
   "launcher-floor": [

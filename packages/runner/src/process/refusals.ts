@@ -4,7 +4,15 @@
 import { escapeAndCut } from "../stubs.ts";
 import { COST_BASE } from "./cost.ts";
 import { MIB, UID_MIN_PROCESSES } from "./options.ts";
-import { SETPRIV, SETPRIV_BIN } from "./uid.ts";
+import {
+  LOADER_REPLACED,
+  NSS_PREFIX,
+  NSSWITCH,
+  RELATIVE_SEARCH_DIR,
+  SETPRIV,
+  SETPRIV_BIN,
+  USR_NSSWITCH,
+} from "./uid.ts";
 
 // A full URL: an installed package has no docs directory to open.
 export const DOCS_PAGE = "https://github.com/restact/restact-js/blob/main/docs/process-executor.md";
@@ -276,6 +284,28 @@ function setprivProgram(v: object): string {
   return Object.hasOwn(v, "program") && scalar(v, "program") === SETPRIV_BIN
     ? SETPRIV_BIN
     : SETPRIV;
+}
+
+// What has to change for there to be a list, by the file or module that has none and why.
+function unlistedFix(v: object): string {
+  const program = String(scalar(v, "program"));
+  if (program === NSSWITCH || program === USR_NSSWITCH) {
+    // One of the two constants, so it is no host text.
+    return (
+      "correct the `passwd`, `group`, `passwd_compat` and `group_compat` lines of `" +
+      program +
+      "`, so that each holds only service names and closed `[...]` actions"
+    );
+  }
+  if (program.startsWith(NSS_PREFIX)) {
+    return "install that library and run `ldconfig`, or remove its service from the account lines of `/etc/nsswitch.conf`";
+  }
+  const status = scalar(v, "status");
+  if (status === RELATIVE_SEARCH_DIR) return "make every directory in that file an absolute path";
+  if (status === LOADER_REPLACED) {
+    return "restart the host, so that it runs with the loader that is installed now";
+  }
+  return "install the distribution's dynamically linked program at that path, whose loader the check asks for its list (`LD_TRACE_LOADED_OBJECTS=1` on glibc, `--list` on musl)";
 }
 // Fixed words only, so neither value of a refusal puts other text outside the quotes.
 function launcherMember(v: object): string {
@@ -675,8 +705,7 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       val(v, "program") +
       " loads: " +
       val(v, "status"),
-    fix: () =>
-      "install the distribution's dynamically linked program at that path, whose loader the check asks for its list (`LD_TRACE_LOADED_OBJECTS=1` on glibc, `--list` on musl), or use the bubblewrap preset",
+    fix: (v) => unlistedFix(v) + ", or use the bubblewrap preset",
     optOut: "launcher",
   },
   "setpriv-options": {

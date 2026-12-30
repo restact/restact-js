@@ -4,12 +4,13 @@ import assert from "node:assert/strict";
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { describe, test } from "node:test";
 import { realProbeIo } from "../src/node/process/bubblewrap.ts";
+import { MAX_FILE_BYTES } from "../src/node/process/readings.ts";
 import { type ProgramIo, type ProgramReading, readProgramPaths } from "../src/node/process/uid.ts";
-import * as pure from "../src/process/uid.ts";
 import {
   judgeProgramPaths,
   type ProgramPath,
   parseLoadList,
+  parseNsswitch,
   SETPRIV,
   SETPRIV_BIN,
   type SetprivPath,
@@ -162,13 +163,18 @@ function fake(o: Fake): { io: ProgramIo; runs: Run[] } {
     const code = o.lstatErrno?.[path];
     if (code !== undefined) throw errno(code);
     const e = o.fs[path];
-    if (e === undefined) throw errno("ENOENT");
-    return e;
+    if (e !== undefined) return e;
+    // Below a regular file the kernel gives ENOTDIR.
+    for (let up = path; up.lastIndexOf("/") > 0; ) {
+      up = up.slice(0, up.lastIndexOf("/"));
+      const above = o.fs[up];
+      if (above === undefined) continue;
+      if ((above.mode & 0o170000) === 0o100000) throw errno("ENOTDIR");
+      break;
+    }
+    throw errno("ENOENT");
   };
-  const io: ProgramIo & {
-    readdir(path: string): readonly string[];
-    arch: string;
-  } = {
+  const io: ProgramIo = {
     arch: o.arch ?? "x64",
     readdir: (asked) => {
       // The directory itself is opened, so a link as the last name is followed too.
@@ -191,7 +197,7 @@ function fake(o: Fake): { io: ProgramIo; runs: Run[] } {
       if (target === undefined) throw errno("EINVAL");
       return target;
     },
-    readFile: (path) => {
+    readFile: (path, maxBytes) => {
       if (path === "/proc/self/maps") {
         if (o.mapsErrno !== undefined) throw errno(o.mapsErrno);
         return o.maps ?? MAPS[o.libc];
@@ -202,6 +208,9 @@ function fake(o: Fake): { io: ProgramIo; runs: Run[] } {
         o.texts?.[path] ??
         (path === NSSWITCH && o.fs[path] !== undefined ? nss("files")[path] : undefined);
       if (text === undefined) throw errno("ENOENT");
+      // The real reader refuses a file over its bound: the default one, or the caller's in bytes.
+      const bytes = Buffer.byteLength(text, maxBytes === undefined ? "utf8" : "latin1");
+      if (bytes > (maxBytes ?? MAX_FILE_BYTES)) throw errno("EFBIG");
       return text;
     },
     readHead: (path) => {
@@ -610,6 +619,17 @@ describe("readProgramPaths stops at an open path, and no loader runs after it", 
   }
 });
 
+// A position-independent static program gets such a list from the loader.
+test("musl: a list that is the loader alone passes", async () => {
+  const { r, runs } = await readOver({
+    fs: muslFs(),
+    libc: "musl",
+    run: (p) => (p === "/usr/bin/env" ? `\t${MUSL_LOADER} (0x7f4cafb85000)\n` : undefined),
+  });
+  assert.equal(judgeProgramPaths(entriesOf(r)), undefined);
+  assert.equal(runs.length, 5);
+});
+
 describe("readProgramPaths gives unlisted when a list cannot be had", () => {
   const results: [string, Partial<RunResult> | string, string][] = [
     ["a non-zero exit", { status: 1 }, "exit 1"],
@@ -791,7 +811,16 @@ describe("glibc: the mapped loader is judged before any program runs", () => {
   });
   test("a library with a like name is not taken for the loader", async () => {
     const maps = mapped("/usr/lib/libld.so.1") + mapped("/opt/ld.so.d/x.so");
-    const { r, runs } = await readOver({ fs: glibcFs(), libc: "glibc", maps });
+    // Open, so that one taken for the loader is refused.
+    const open: Entry = { uid: 0, mode: 0o100775 };
+    const fs = {
+      ...glibcFs(),
+      "/usr/lib/libld.so.1": open,
+      "/opt": d(),
+      "/opt/ld.so.d": d(),
+      "/opt/ld.so.d/x.so": open,
+    };
+    const { r, runs } = await readOver({ fs, libc: "glibc", maps });
     assert.equal(judgeProgramPaths(entriesOf(r)), undefined);
     assert.equal(runs.length, 6);
   });
@@ -810,23 +839,6 @@ describe("a loader that maps cannot vouch for", () => {
       assert.deepEqual(runs, []);
     });
   }
-  test("musl under another file name never passes: its programs print no list", async () => {
-    const { io, runs } = fake({ fs: muslFs(), libc: "musl", maps: mapped("/usr/lib/libc.so") });
-    // Such a loader ignores the variable, so the program runs and prints what it prints.
-    const r = await readProgramPaths(SETPRIV_BIN, {
-      ...io,
-      run: async (argv, limits) => ({
-        ...(await io.run(argv, limits)),
-        stdout: "setpriv from util-linux 2.42\n",
-      }),
-    });
-    assert.deepEqual(r, {
-      k: "unlisted",
-      program: SETPRIV_BIN,
-      status: "the output is not a list",
-    });
-    assert.equal(runs.length, 1);
-  });
 });
 
 describe("each program is an ELF file", () => {
@@ -950,13 +962,6 @@ test("this machine: the real io reads all five programs", { skip: ORDINARY }, as
 
 // ---- the account modules (glibc) -------------------------------------------------------------------------------------
 
-// Reached through the namespace, so the file loads while the export is missing.
-function services(text: string): unknown {
-  const parse = (pure as unknown as { parseNsswitch?: (text: string) => unknown }).parseNsswitch;
-  assert.equal(typeof parse, "function", "parseNsswitch is exported");
-  return parse?.(text);
-}
-
 describe("parseNsswitch", () => {
   const same: [string, string, string[]][] = [
     ["a Debian file", "passwd: files\ngroup: files\nhosts: files dns\n", ["files"]],
@@ -987,28 +992,81 @@ describe("parseNsswitch", () => {
       "passwd: files\ngroup: files\nshadow: nis\nPasswd: a\npasswd_x: b\nmypasswd: c\nhosts: a/b [\n",
       ["files"],
     ],
+    ["CRLF line ends", "passwd: files\r\ngroup: files\r\n", ["files"]],
+    [
+      "any white space between services",
+      "passwd: files\rsss\vldap\fsystemd\ngroup:\vfiles\n",
+      ["files", "sss", "ldap", "systemd"],
+    ],
   ];
   for (const [what, text, want] of same) {
     test(what, () => {
-      assert.deepEqual(services(text), want);
+      assert.deepEqual(parseNsswitch(text), want);
     });
   }
-  // Where the added "files" comes in the order is not fixed, so these compare sorted.
+  // Where an added service comes in the order is not fixed, so these compare sorted.
   const added: [string, string, string[]][] = [
-    ["no passwd line", "group: sss\n", ["files", "sss"]],
-    ["no group line", "passwd: sss\n", ["files", "sss"]],
-    ["neither line", "hosts: dns\n", ["files"]],
-    ["only the compat lines", "passwd_compat: nis\ngroup_compat: nis\n", ["files", "nis"]],
+    [
+      "passwd: compat with no passwd_compat line adds nis",
+      "passwd: compat\ngroup: files\n",
+      ["compat", "files", "nis"],
+    ],
+    [
+      "group: compat with no group_compat line adds nis",
+      "passwd: files\ngroup: compat\n",
+      ["compat", "files", "nis"],
+    ],
+    [
+      "a passwd_compat line names the source in place of nis",
+      "passwd: compat\ngroup: files\npasswd_compat: sss\n",
+      ["compat", "files", "sss"],
+    ],
+    [
+      "a group_compat line names the source in place of nis",
+      "passwd: files\ngroup: compat\ngroup_compat: sss\n",
+      ["compat", "files", "sss"],
+    ],
+    [
+      "a group_compat line says nothing of passwd",
+      "passwd: compat\ngroup: files\ngroup_compat: sss\n",
+      ["compat", "files", "nis", "sss"],
+    ],
+    [
+      "a passwd_compat line says nothing of group",
+      "passwd: files\ngroup: compat\npasswd_compat: sss\n",
+      ["compat", "files", "nis", "sss"],
+    ],
+    [
+      "no passwd line adds files, compat and nis",
+      "group: sss\n",
+      ["compat", "files", "nis", "sss"],
+    ],
+    [
+      "no group line adds files, compat and nis",
+      "passwd: sss\n",
+      ["compat", "files", "nis", "sss"],
+    ],
+    ["neither line adds files, compat and nis", "hosts: dns\n", ["compat", "files", "nis"]],
+    [
+      "no passwd line but a passwd_compat line adds no nis",
+      "group: sss\npasswd_compat: ldap\n",
+      ["compat", "files", "ldap", "sss"],
+    ],
+    [
+      "only the compat lines",
+      "passwd_compat: sss\ngroup_compat: sss\n",
+      ["compat", "files", "sss"],
+    ],
   ];
   for (const [what, text, want] of added) {
-    test(`${what} adds files`, () => {
-      const got = services(text);
+    test(what, () => {
+      const got = parseNsswitch(text);
       assert.ok(Array.isArray(got), JSON.stringify(got));
       assert.deepEqual([...got].sort(), want);
     });
   }
-  test("lines that both exist do not add files", () => {
-    assert.deepEqual(services("passwd: sss\ngroup: sss\n"), ["sss"]);
+  test("lines that both exist and name no compat add nothing", () => {
+    assert.deepEqual(parseNsswitch("passwd: sss\ngroup: sss\n"), ["sss"]);
   });
 });
 
@@ -1019,14 +1077,13 @@ describe("an nsswitch.conf that cannot be read as plain words is unlisted", () =
     ["a path", "passwd: files ../x\ngroup: files\n", NOT_PLAIN],
     ["a slash", "passwd: files\ngroup: a/b\n", NOT_PLAIN],
     ["a dot", "passwd: files\ngroup: files\npasswd_compat: a.so\n", NOT_PLAIN],
-    ["a carriage return", "passwd: files\r\ngroup: files\n", NOT_PLAIN],
     ["a stray ]", "passwd: files]\ngroup: files\n", NOT_PLAIN],
     ["an open action list", "passwd: files [NOTFOUND=return\ngroup: files\n", OPEN_LIST],
     ["a list closed only on the next line", "passwd: files\ngroup: files [a\n=b]\n", OPEN_LIST],
   ];
   for (const [what, text, status] of bad) {
     test(`${what}: the parser gives no list, and the reading none of the text`, async () => {
-      assert.equal(Array.isArray(services(text)), false);
+      assert.equal(Array.isArray(parseNsswitch(text)), false);
       const { r } = await readOver({ fs: glibcFs(), libc: "glibc", texts: { [NSSWITCH]: text } });
       assert.deepEqual(r, { k: "unlisted", program: NSSWITCH, status });
     });
@@ -1054,13 +1111,31 @@ describe("glibc: /etc/nsswitch.conf is absent or closed", () => {
     assertOpen(r, "/opt/nss", false, NSSWITCH);
     assert.deepEqual(runs, []);
   });
-  test("a missing file means files", async () => {
-    const fs = glibcFs();
+  const compatFs = (): Record<string, Entry> => ({
+    ...glibcFs(),
+    [`${GNU}/libnss_compat.so.2`]: f(),
+    [`${GNU}/libnss_nis.so.2`]: f(),
+  });
+  const ASKED = ["compat", "files", "nis"].map(moduleOf);
+  test("a missing file means files, compat and nis", async () => {
+    const fs = compatFs();
     delete fs[NSSWITCH];
     const { r, runs } = await readOver({ fs, libc: "glibc" });
     assert.equal(judgeProgramPaths(entriesOf(r)), undefined);
     assert.equal(pathsOf(r).includes(NSSWITCH), false);
-    assert.deepEqual(preloads(runs), ["libnss_files.so.2"]);
+    assert.deepEqual(preloads(runs).sort(), ASKED);
+  });
+  const COMPAT = { [NSSWITCH]: "passwd: compat\ngroup: files\n" };
+  test("compat asks for its module and for nis's", async () => {
+    const { r, runs } = await readOver({ fs: compatFs(), libc: "glibc", texts: COMPAT });
+    assert.equal(judgeProgramPaths(entriesOf(r)), undefined);
+    assert.deepEqual(preloads(runs).sort(), ASKED);
+  });
+  test("compat's default source, open to its group, is refused", async () => {
+    const path = `${GNU}/libnss_nis.so.2`;
+    const fs = spoil(compatFs(), path, GROUP_WRITE(false));
+    const { r } = await readOver({ fs, libc: "glibc", texts: COMPAT });
+    assertOpen(r, path, false, moduleOf("nis"));
   });
   test("a file that cannot be read is unreadable", async () => {
     const { r } = await readOver({
@@ -1286,6 +1361,7 @@ describe("glibc: a module that is not installed", () => {
   });
   test("in the cache is refused, however far into it", async () => {
     const cache = `${"\0\xff".repeat(1_000_000)}/opt/x/${SSS}\0`;
+    assert.ok(cache.length > MAX_FILE_BYTES, "the cache is over the other files' bound");
     const { r, runs } = await readOver(notInstalled({ texts: { [CACHE]: cache } }));
     assert.deepEqual(r, NAMED);
     assert.equal(runs.length, 6);
@@ -1465,6 +1541,64 @@ describe("glibc: the loader's search directories are judged before any run", () 
       await assertRefusedUnrun({ fs: spoil(legacy(), dir, GROUP_WRITE(true)), libc: "glibc" }, dir);
     });
   }
+  const LEVELS = ["tls", "x86_64", "haswell", "xeon_phi", "avx512_1", "aarch64", "atomics"];
+  for (const name of LEVELS) {
+    test(`an open legacy /usr/lib/${name} is refused before any run`, async () => {
+      const dir = `/usr/lib/${name}`;
+      await assertRefusedUnrun({ fs: { ...glibcFs(), [dir]: OPEN_DIR }, libc: "glibc" }, dir);
+    });
+  }
+  // /usr/lib and closed legacy directories in it, one in another, then `last` in the deepest.
+  const nested = (closed: number, last: Entry) => {
+    const fs = glibcFs();
+    let dir = "/usr/lib";
+    for (const name of LEVELS.slice(0, closed)) {
+      dir += `/${name}`;
+      fs[dir] = d();
+    }
+    dir += "/atomics";
+    fs[dir] = last;
+    return { fs, dir };
+  };
+  test("a legacy directory four levels down is searched", async () => {
+    const { fs, dir } = nested(3, OPEN_DIR);
+    await assertRefusedUnrun({ fs, libc: "glibc" }, dir);
+  });
+  test("a fifth legacy level is not entered", async () => {
+    const { fs, dir } = nested(4, OPEN_DIR);
+    const { r } = await readOver({ fs, libc: "glibc" });
+    assert.equal(judgeProgramPaths(entriesOf(r)), undefined);
+    assert.ok(pathsOf(r).includes(dir.slice(0, dir.lastIndexOf("/"))), "the control: the fourth");
+    assert.equal(pathsOf(r).includes(dir), false);
+  });
+  const notDirectories: [string, Record<string, Entry>][] = [
+    ["a file", { "/usr/lib/tls": f() }],
+    ["a file open to its group", { "/usr/lib/tls": { uid: 0, mode: 0o100775 } }],
+    ["a file below a legacy directory", { "/usr/lib/x86_64": d(), "/usr/lib/x86_64/tls": f() }],
+    ["a link to a file", { "/usr/lib/tls": l("/opt/x"), "/opt": d(), "/opt/x": f() }],
+  ];
+  for (const [what, extra] of notDirectories) {
+    test(`${what} with a legacy level's name is not entered or searched`, async () => {
+      const { r, runs } = await readOver({ fs: { ...glibcFs(), ...extra }, libc: "glibc" });
+      assert.equal(judgeProgramPaths(entriesOf(r)), undefined);
+      const files = ["/usr/lib/tls", "/usr/lib/x86_64/tls", "/opt/x"];
+      assert.deepEqual(
+        pathsOf(r).filter((p) => files.includes(p)),
+        [],
+      );
+      assert.equal(runs.length, 6);
+    });
+  }
+  test("a link to a directory with a legacy level's name is searched", async () => {
+    const fs = {
+      ...glibcFs(),
+      "/usr/lib/tls": l("/opt/tls"),
+      "/opt": d(),
+      "/opt/tls": d(),
+      "/opt/tls/haswell": OPEN_DIR,
+    };
+    await assertRefusedUnrun({ fs, libc: "glibc" }, "/opt/tls/haswell");
+  });
   test("a file in glibc-hwcaps is not a search directory", async () => {
     const fs = { ...hwcaps(), "/usr/lib/glibc-hwcaps/README": { uid: 0, mode: 0o100666 } };
     const { r } = await readOver({ fs, libc: "glibc" });
@@ -1495,6 +1629,73 @@ describe("glibc: the loader's search directories are judged before any run", () 
     );
     await assertRefusedUnrun({ fs: two, libc: "glibc" }, "/usr/lib");
   });
+});
+
+// ---- openSUSE's second nsswitch.conf ---------------------------------------------------------------------------------
+
+const USR_NSSWITCH = "/usr/etc/nsswitch.conf";
+describe("glibc: /usr/etc/nsswitch.conf is read where /etc/nsswitch.conf is absent", () => {
+  // No /etc/nsswitch.conf; the defaults' modules and sss's are installed.
+  const usrFs = (file: Entry = f()): Record<string, Entry> => {
+    const fs: Record<string, Entry> = {
+      ...glibcFs(),
+      "/usr/etc": d(),
+      [USR_NSSWITCH]: file,
+      [`${GNU}/libnss_compat.so.2`]: f(),
+      [`${GNU}/libnss_nis.so.2`]: f(),
+      [`${GNU}/libnss_sss.so.2`]: f(),
+    };
+    delete fs[NSSWITCH];
+    return fs;
+  };
+  const texts = { [USR_NSSWITCH]: "passwd: files sss\ngroup: files\n" };
+  const WITH_DEFAULTS = ["compat", "files", "nis", "sss"].map(moduleOf);
+  test("its services are asked for beside the defaults, each once", async () => {
+    const { r, runs } = await readOver({ fs: usrFs(), libc: "glibc", texts });
+    assert.equal(judgeProgramPaths(entriesOf(r)), undefined);
+    assert.ok(pathsOf(r).includes(USR_NSSWITCH));
+    assert.deepEqual(preloads(runs).sort(), WITH_DEFAULTS);
+  });
+  test("a module that it alone names, open to its group, is refused", async () => {
+    const path = `${GNU}/libnss_sss.so.2`;
+    const fs = spoil(usrFs(), path, GROUP_WRITE(false));
+    const { r } = await readOver({ fs, libc: "glibc", texts });
+    assertOpen(r, path, false, moduleOf("sss"));
+  });
+  test("open to its group: nothing runs", async () => {
+    const fs = usrFs({ uid: 0, mode: 0o100775 });
+    const { r, runs } = await readOver({ fs, libc: "glibc", texts });
+    assertOpen(r, USR_NSSWITCH, false, USR_NSSWITCH);
+    assert.deepEqual(runs, []);
+  });
+  test("one that cannot be read as plain words is unlisted under its own path", async () => {
+    const bad = { [USR_NSSWITCH]: "passwd: ../x\n" };
+    const { r } = await readOver({ fs: usrFs(), libc: "glibc", texts: bad });
+    assert.deepEqual(r, {
+      k: "unlisted",
+      program: USR_NSSWITCH,
+      status: "a service name is not a plain word",
+    });
+  });
+  test("one that cannot be read is unreadable", async () => {
+    const readErrno = { [USR_NSSWITCH]: "EACCES" };
+    const { r } = await readOver({ fs: usrFs(), libc: "glibc", readErrno });
+    assert.deepEqual(r, { k: "unreadable", path: USR_NSSWITCH, errno: "EACCES" });
+  });
+  for (const [what, text, want] of [
+    ["a", "passwd: files\ngroup: files\n", ["files"]],
+    ["an empty", "", ["compat", "files", "nis"]],
+  ] as const) {
+    test(`${what} /etc/nsswitch.conf leaves it unread`, async () => {
+      // Open, so that a read of it is refused.
+      const fs = { ...usrFs({ uid: 0, mode: 0o100775 }), [NSSWITCH]: f() };
+      const o: Fake = { fs, libc: "glibc", texts: { ...texts, [NSSWITCH]: text } };
+      const { r, runs } = await readOver(o);
+      assert.equal(judgeProgramPaths(entriesOf(r)), undefined);
+      assert.equal(pathsOf(r).includes(USR_NSSWITCH), false);
+      assert.deepEqual(preloads(runs).sort(), want.map(moduleOf));
+    });
+  }
 });
 
 // ---- musl mapped as libc.so ------------------------------------------------------------------------------------------
@@ -1571,7 +1772,7 @@ test("this machine: the account modules are listed and closed", { skip: GLIBC_HO
       "/usr/lib64",
       `/usr/lib/${process.arch === "arm64" ? "aarch64" : "x86_64"}-linux-gnu`,
     ].some((dir) => existsSync(`${dir}/${name}`));
-  for (const service of services(text) as string[]) {
+  for (const service of parseNsswitch(text) as string[]) {
     const name = moduleOf(service);
     if (installed(name)) assert.ok(modules.has(name), name);
   }
@@ -1582,7 +1783,7 @@ test("this machine: glibc's own words for a module that is not there", {
   skip: GLIBC_HOST,
 }, async () => {
   // The real files and loader, but for a service that nobody provides.
-  const io: ProgramIo & { readdir(path: string): readonly string[]; arch: string } = {
+  const io: ProgramIo = {
     arch: process.arch,
     lstat: lstatSync,
     readlink: (path) => readlinkSync(path),

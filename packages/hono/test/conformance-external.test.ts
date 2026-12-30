@@ -899,7 +899,11 @@ const assertNoSecret = (r: LegRun) => {
   }
 };
 
-describe("main.ts --driver external", () => {
+// Not again under Hono 5: the leg's process inherits neither the --import nor RESTACT_TEST_HONO, so a second run of these
+// rows runs the same code, and it is most of this file's time.
+describe("main.ts --driver external", {
+  skip: process.env.RESTACT_TEST_HONO === "hono-5" && "a child process runs on Hono 4",
+}, () => {
   test("X6b.09: --driver external is taken; with --composition, or any other name, it exits 2 and starts nothing", {
     timeout: 300_000,
   }, async () => {

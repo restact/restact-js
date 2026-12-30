@@ -25,7 +25,13 @@ export async function front(
   const create = await loadFront();
   const fake = fakeNamespace(o.behave);
   const build = () =>
-    create({ executor: fake.ns, RpcTarget: FakeRpcTarget, budget: false, ...statement });
+    create({
+      executor: fake.ns,
+      RpcTarget: FakeRpcTarget,
+      waitUntil: () => {},
+      budget: false,
+      ...statement,
+    });
   if (!o.frozen) return { driver: build(), fake };
   const perf = mock.method(globalThis.performance, "now", () => 1000);
   const date = mock.method(Date, "now", () => 1_700_000_000_000);

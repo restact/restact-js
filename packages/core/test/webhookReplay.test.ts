@@ -10,7 +10,6 @@ import { text } from "./object.helpers.ts";
 import { macOf, SCHEMES, signed } from "./webhookDelivery.helpers.ts";
 import {
   BODY,
-  code,
   KEY,
   PUBLIC,
   pipeRig,

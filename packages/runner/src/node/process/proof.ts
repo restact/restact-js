@@ -22,6 +22,7 @@ import type { Probe, Report } from "../../process/frames.ts";
 import type { Reach } from "../../process/options.ts";
 import {
   evaluateStatic,
+  fitBase,
   type Reading,
   type StaticInput,
   type StaticReadings,
@@ -74,6 +75,7 @@ import {
 import { parseFdList } from "../../process/shell.ts";
 import { classifyStart } from "../../process/start.ts";
 import {
+  BASE_CANDIDATES,
   isSetprivLink,
   judgeIdState,
   judgeProgramReading,
@@ -980,6 +982,7 @@ export async function prove(given: ProofInput): Promise<ContainmentProof> {
       ...(probe === undefined ? {} : { probe }),
     } as StaticInput["preset"];
   }
+  let uidStatics: UidStatics | undefined;
   if (uidPreset !== undefined) {
     const { range, setpriv } = uidPreset;
     const binary = io.readSetprivBinary(setpriv);
@@ -1001,11 +1004,12 @@ export async function prove(given: ProofInput): Promise<ContainmentProof> {
         if ("ok" in probe) version = probe.version;
       }
     }
+    uidStatics = io.readUidStatics(range);
     presetInput = {
       __proto__: null,
       k: "uid",
       setpriv,
-      statics: io.readUidStatics(range),
+      statics: uidStatics,
       binary,
       ...(chain === undefined ? {} : { chain }),
       ...(programs === undefined ? {} : { programs }),
@@ -1052,6 +1056,7 @@ export async function prove(given: ProofInput): Promise<ContainmentProof> {
       plan,
       readings,
       preset: uidPreset,
+      statics: uidStatics,
       version: version ?? "unknown",
     });
   }
@@ -1129,10 +1134,12 @@ function scanRange(
   io: ProveIo,
   helper: Helper,
   range: { uidBase: number; slots: number },
+  status: StaticReadings["status"],
+  statics: UidStatics | undefined,
 ): Refusal | undefined {
   const lo = range.uidBase;
   const hi = range.uidBase + range.slots;
-  return judgeRangeBusy(
+  const busy = judgeRangeBusy(
     io.holders(lo, hi).flatMap((h) => {
       if (typeof h === "number") return holderEntry(io, h) ?? [];
       // An entry the scan could not read stays one; a read one is read again, and dropped if gone.
@@ -1141,6 +1148,34 @@ function scanRange(
     Array.from({ length: range.slots + 1 }, (_, n) => lo + n),
     helper.pid,
   );
+  // A holder of the range that could not be read gets no figure either, whatever a later read of it would say.
+  if (busy?.code !== "uid-range-busy" || statics === undefined) return busy;
+  if (String(busy.values.ids).split(",").includes("unreadable")) return busy;
+  const fitUidBase = freeBaseNow(io, status, statics);
+  return fitUidBase === undefined ? busy : { ...busy, values: { ...busy.values, fitUidBase } };
+}
+
+// One pass of /proc over every candidate's range. A /proc that cannot be listed or a status that cannot be read could
+// hide a holder, so it gives no figure; neither does any failure here, which must not take the refusal's place.
+function freeBaseNow(
+  io: ProveIo,
+  status: StaticReadings["status"],
+  statics: UidStatics,
+): number | undefined {
+  try {
+    const lo = Math.min(...BASE_CANDIDATES);
+    const hi = Math.max(...BASE_CANDIDATES) + statics.range.slots;
+    const held = new Set<number>();
+    for (const h of io.holders(lo, hi)) {
+      const e = typeof h === "number" ? holderEntry(io, h) : h;
+      if (e === undefined) continue;
+      if ("unreadable" in e) return undefined;
+      for (const id of [...e.uid, ...e.gid]) held.add(id);
+    }
+    return fitBase(status, statics, held);
+  } catch {
+    return undefined;
+  }
 }
 
 // Steps 1 and 2, then the canaries, and on every path the end of the range: each slot used is killed by the helper, the
@@ -1156,6 +1191,7 @@ async function proveUid(
     plan: ProofPlan;
     readings: ReturnType<typeof readStatic>;
     preset: UidPreset;
+    statics: UidStatics | undefined;
     version: string;
   },
 ): Promise<ContainmentProof> {
@@ -1194,7 +1230,7 @@ async function proveUid(
   let proof: ContainmentProof | undefined;
   let failure: unknown;
   try {
-    const busy = scanRange(io, helper, range);
+    const busy = scanRange(io, helper, range, c.readings.status, c.statics);
     if (busy !== undefined) throw refuse([busy]);
     proof = await steps(i, io, c.host, c.plan, lives, c.readings, undefined, run);
   } catch (e) {

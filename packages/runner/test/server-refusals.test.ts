@@ -13,7 +13,7 @@ import {
 } from "../src/node/external/refusals.ts";
 import { escapeAndCut } from "../src/stubs.ts";
 
-const DOCS = "docs/external-executor.md";
+const DOCS = "https://github.com/restact/restact-js/blob/main/docs/external-executor.md";
 const NONE = "Opt-out: none clears this.";
 const block = (code: string, cause: string, fix: string) =>
   "Cause: " + cause + ".\nFix: " + fix + ".\n" + NONE + "\nDocs: " + DOCS + "#" + code;
@@ -351,4 +351,34 @@ describe("X4a1.08 an unknown code", () => {
   test("a missing value throws rather than printing unknown", () => {
     assert.throws(() => serverRefusalText({ code: "socket-group", values: { gid: 1 } }), TypeError);
   });
+});
+// The guide's headings as GitHub anchors them, so that a link in a refusal opens on its section.
+test("X6m.05 every server refusal links the guide by full URL, at a heading that exists", () => {
+  const page = readFileSync(new URL("../../../docs/external-executor.md", import.meta.url), "utf8");
+  const anchors = new Set(
+    page
+      .split("\n")
+      .filter((l) => /^#{1,6} /.test(l))
+      .map((l) =>
+        l
+          .replace(/^#+ /, "")
+          .toLowerCase()
+          .replace(/[^a-z0-9 _-]/g, "")
+          .replaceAll(" ", "-"),
+      ),
+  );
+  assert.ok(anchors.has("wrangler-dev"), "the control: the headings were read");
+  const bad: string[] = [];
+  for (const g of GOLDEN) {
+    const text = serverRefusalText(g.r);
+    if (!text.endsWith(`\nDocs: ${DOCS}#${g.r.code}`) || !anchors.has(g.r.code)) {
+      bad.push(`${g.r.code}: ${String(text.split("\n").at(-1))}`);
+    }
+    // A Fix line may name the guide too, and must do so by the same URL.
+    for (const m of text.matchAll(/[^\s(`]*external-executor\.md#([a-z0-9_-]+)/g)) {
+      if (m[0] !== `${DOCS}#${m[1]}` || !anchors.has(m[1] as string))
+        bad.push(`${g.r.code}: ${m[0]}`);
+    }
+  }
+  assert.deepEqual(bad, []);
 });

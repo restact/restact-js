@@ -2448,7 +2448,7 @@ describe("6c.R27 a host that is not root but holds the four capabilities is judg
       });
       assert.ok(d.err instanceof ProcessPoolRefusedError, "prove rejects: " + String(d.err));
       assert.deepEqual(d.err.refusals, [
-        { code: "uid-range", values: { id, place: "the host's own uid" } },
+        { code: "uid-range", values: { id, place: "the host's own uid", fitUidBase: 98304 } },
       ]);
       assert.ok(
         d.log.includes("probe-setpriv"),

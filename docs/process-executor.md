@@ -215,6 +215,16 @@ Linux counts `taskLimit` per uid in the user namespace, so equal uids in two suc
 
 Check each figure against your own account files and file owners.
 
+A [`uid-range`](#uid-range) or [`uid-range-busy`](#uid-range-busy) message can suggest a base. The host tries 98304, then steps of 256 up to 99584, then 60928, which fits a namespace of 65,536 ids, and names the first whose range passes the check of the id maps, the host's own ids and the four account files. A candidate's range, the helper's id included, ends at 99999 at most, or at 61183 for 60928. So at a `maxProcesses` of 1024 only 98304, 98560 and 98816 are tried, and in a namespace of 65,536 ids a base is suggested only up to a `maxProcesses` of 255. It names none where one of those files could not be read. For `uid-range-busy` the range must also hold no process in `/proc`, and it names none where `/proc` or a process's status could not be read. It does not see processes in other pid namespaces: two containers that share a user namespace can both be told that 98304 is free, and then share one task count. The suggestion does not look for files that the ids own, for the range of another pool whose slots are idle, or for accounts that only a directory or another account source names.
+
+sssd's default id mapping spans 200000 to 2000200000 (by reading, sssd-ldap(5)), which covers 300000. No check reads it, so on a host joined to a directory use the suggested base, such as 98304, after checking it against your own account sources.
+
+To look for files that ten ids from 98304 own, run this as root (by reading):
+
+```sh
+find / -path /proc -prune -o \( -uid +98303 -uid -98314 -o -gid +98303 -gid -98314 \) -print
+```
+
 The best target for this preset is a user-namespaced container, such as a baseline pod with `hostUsers: false`, by reading ([ADR 0024](decisions/0024-process-executor.md), section 7).
 
 ### Operating conditions
@@ -432,6 +442,11 @@ Fix: start the host under an init that reaps its children, such as tini, Docker'
 
 Opt-out: `uncontained: true` with no `launcher`.
 
+| Platform       | Step                                                                                                                                                | Tested on                                                             |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| Docker, podman | `--init`. In Compose, `init: true`                                                                                                                  | Ubuntu 26.04, rootful Docker and rootless podman. Compose: by reading |
+| Kubernetes     | tini in the image: `apt-get update && apt-get install -y tini` and `ENTRYPOINT ["/usr/bin/tini", "--"]`. On Alpine, `apk add tini` and `/sbin/tini` | by reading                                                            |
+
 ### path-chars
 
 Cause: The path of Node or of the package holds white space or a backslash.
@@ -444,7 +459,7 @@ Opt-out: `uncontained: true`.
 
 Cause: The cgroup's pids limit cannot hold `maxProcesses` times (`taskLimit` + 1) processes, plus the uid preset's helper.
 
-Fix: Raise the pod's or unit's pids limit (`--pids-limit`, `TasksMax=`). Failing that, lower `maxProcesses` or `taskLimit`. The message adds "(at most N fits)" where it can compute a figure. Under the uid preset with `maxProcesses` already 2, it names `taskLimit` alone.
+Fix: Raise that cgroup's pids limit (`--pids-limit` for a container, `TasksMax=` for a unit or slice, the kubelet's `podPidsLimit` for every pod of a node). The limit is that of the cgroup the Cause names, which can be a slice above the unit. The message gives the figure: at least the pids that cgroup holds plus what the pool needs. Failing that, lower `maxProcesses` or `taskLimit`. The message adds "(at most N fits)" where it can compute a figure. Under the uid preset with `maxProcesses` already 2, it names `taskLimit` alone.
 
 Opt-out: `uncontained: true` with no `launcher`.
 
@@ -492,17 +507,29 @@ Opt-out: `uncontained: true` with no `launcher`.
 
 Cause: The host does not hold one of the four capabilities where it needs it.
 
-Fix: give the host CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP in its effective set, as the container's root, or as another user that also holds them as ambient capabilities (file capabilities on Node do not reach setpriv), or use the bubblewrap preset.
+Fix: give the host CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP in its effective set and, where it is not uid 0, in its ambient set: in Docker and podman run it as the container's root with `--cap-drop=ALL --cap-add=SETUID --cap-add=SETGID --cap-add=KILL --cap-add=SETPCAP`, in a systemd unit set `AmbientCapabilities=CAP_SETUID CAP_SETGID CAP_KILL CAP_SETPCAP` and `CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_KILL CAP_SETPCAP` (file capabilities on Node do not reach setpriv); or use the bubblewrap preset.
 
 Opt-out: `uncontained: true` with no `launcher`.
+
+| Platform                   | Step                                                                                                                                                   | Tested on                                        |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------ |
+| Docker, podman             | Run the host as the container's root with `--cap-drop=ALL` and the four `--cap-add` flags of [In a container](#in-a-container)                         | Ubuntu 26.04, rootful Docker and rootless podman |
+| Kubernetes                 | `securityContext: { runAsUser: 0, capabilities: { drop: [ALL], add: [SETUID, SETGID, KILL, SETPCAP] } }`                                               | by reading                                       |
+| systemd                    | `User=`, with `AmbientCapabilities=` and `CapabilityBoundingSet=` of the four, as in [The two ways to start the host](#the-two-ways-to-start-the-host) | by reading                                       |
+| Another user, on a machine | The `setpriv` command of [The two ways to start the host](#the-two-ways-to-start-the-host)                                                             | Ubuntu 26.04                                     |
 
 ### setpriv-absent
 
 Cause: `setpriv` is not at its path.
 
-Fix: install util-linux's setpriv so that /usr/bin/setpriv or /bin/setpriv exists (on Alpine, `apk add setpriv`), or use the bubblewrap preset.
+Fix: install util-linux's setpriv so that /usr/bin/setpriv or /bin/setpriv exists (on Alpine, `apk add setpriv`; on Debian and Ubuntu it is in the package `util-linux`), or use the bubblewrap preset.
 
 Opt-out: `uncontained: true` with no `launcher`.
+
+| Platform       | Step                                                                          | Tested on                        |
+| -------------- | ----------------------------------------------------------------------------- | -------------------------------- |
+| Alpine         | `apk add setpriv dash-binsh`. The preset also needs dash or bash as `/bin/sh` | Alpine in Docker on Ubuntu 26.04 |
+| Debian, Ubuntu | `apt-get update && apt-get install -y --reinstall util-linux`                 | by reading                       |
 
 ### setpriv-writable
 
@@ -538,9 +565,9 @@ Opt-out: `uncontained: true` with no `launcher`.
 
 ### uid-range
 
-Cause: An id of the range is one the preset may not use.
+Cause: An id of the range is one the preset may not use. Consecutive ids with the same reason are one refusal, which names the first and the last.
 
-Fix: set a uidBase whose maxProcesses + 1 ids are all at most 4294967294, mapped in uid_map and gid_map, none of them the host's own uid or gid or one of its supplementary groups, and named by no account file (as an id, a primary gid or a decimal account name) and no subordinate range.
+Fix: set a uidBase whose maxProcesses + 1 ids are all at most 4294967294, mapped in uid_map and gid_map, none of them the host's own uid or gid or one of its supplementary groups, and named by no account file (as an id, a primary gid or a decimal account name) and no subordinate range. Where the host found a base, the message goes on: "uidBase 98304 passes this check on this host, and files that its ids own are not looked for", with the base it found. See [Choosing uidBase](#choosing-uidbase).
 
 Opt-out: `uncontained: true` with no `launcher`.
 
@@ -548,17 +575,33 @@ Opt-out: `uncontained: true` with no `launcher`.
 
 Cause: `/proc` is not mounted, is another file system, or hides other users' processes (`hidepid`).
 
-Fix: mount proc at /proc without the hidepid option, so that the host reads every process of the range.
+Fix: mount proc at /proc without the hidepid option, so that the host reads every process of the range: in a systemd unit remove `ProtectProc=`, on a machine take hidepid out of /etc/fstab and run `mount -o remount,hidepid=0 /proc` as root.
 
 Opt-out: `uncontained: true` with no `launcher`.
+
+Without `hidepid`, every local user can list every process and its command line.
+
+| Platform  | Step                                                                                    | Tested on  |
+| --------- | --------------------------------------------------------------------------------------- | ---------- |
+| systemd   | Remove `ProtectProc=` from the unit                                                     | by reading |
+| A machine | Take `hidepid` out of `/etc/fstab`, then run `mount -o remount,hidepid=0 /proc` as root | by reading |
 
 ### uid-tmp-writable
 
 Cause: `os.tmpdir()` or the compile cache directory, or a directory above it, can be written by others than the host's uid and root.
 
-Fix: point TMPDIR and NODE_COMPILE_CACHE at a directory that the host's uid or root owns and that neither group nor others can write, with every directory above it owned and closed the same way.
+Fix: start the host with TMPDIR, and NODE_COMPILE_CACHE where it is set, at a directory that the host's uid or root owns and that neither group nor others can write, with every directory above it owned and closed the same way: in Docker and podman `--tmpfs /run/restact-tmp:rw,mode=0700,size=16m -e TMPDIR=/run/restact-tmp`, in a systemd unit `RuntimeDirectory=restact-tmp`, `RuntimeDirectoryMode=0700` and `Environment=TMPDIR=%t/restact-tmp`.
 
 Opt-out: `uncontained: true` with no `launcher`.
+
+Set `TMPDIR` when the host starts. A `TMPDIR` that the app sets later passes the check, and code already loaded from `/tmp` is not seen.
+
+| Platform       | Step                                                                                                                                                 | Tested on                                                                                              |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Docker, podman | `--tmpfs /run/restact-tmp:rw,mode=0700,size=16m -e TMPDIR=/run/restact-tmp`. For a host that is not root, add `uid=UID,gid=GID` to the mount options | Ubuntu 26.04, rootful Docker and rootless podman with a root host. A host that is not root: by reading |
+| Kubernetes     | `RUN install -d -m 0700 /restact-tmp` and `ENV TMPDIR=/restact-tmp` in the image. An `emptyDir` is made 0777 and is refused                          | by reading                                                                                             |
+| systemd        | `RuntimeDirectory=restact-tmp`, `RuntimeDirectoryMode=0700` and `Environment=TMPDIR=%t/restact-tmp`                                                  | by reading                                                                                             |
+| A machine      | `install -d -m 0700 /run/restact-tmp` as root, with `-o UID -g GID` for a host that is not root, then `TMPDIR=/run/restact-tmp` at the start         | Ubuntu 26.04                                                                                           |
 
 ### launcher-absent
 
@@ -602,9 +645,9 @@ Opt-out: `uncontained: true` with no `launcher`.
 
 ### uid-range-busy
 
-Cause: Processes already hold ids of the range.
+Cause: Processes hold ids of the range. The message names the ids and the pids, and `unreadable` among the ids for a process whose status could not be read.
 
-Fix: restart the container, not the host process, so that no process of those ids is left, and give each pool a range of its own, since one range serves one pool.
+Fix: restart the container or the systemd unit (`systemctl restart UNIT`), not the host process alone, so that no process of those ids is left; another uidBase leaves them running, so use one only if the pids are another running pool's. Where the host found a base, the message adds "(uidBase 98304 is free on this host now)" after "so use one", with the base it found. See [Choosing uidBase](#choosing-uidbase). On a machine where the host runs in neither, reboot, or end those processes yourself once you know that no running pool owns them. That a unit's restart ends every process of the unit rests on the default `KillMode=control-group`, by reading (systemd.kill(5)).
 
 Opt-out: `uncontained: true` with no `launcher`.
 

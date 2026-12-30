@@ -44,7 +44,7 @@ describe("merge", () => {
 
   it("a null for an unset member still needs write authority: a reader without it is 403", async () => {
     const r = rig();
-    await seed(r.inner, PATH, { members: { a: 1 } }); // default policy: bob reads, only alice writes
+    await seed(r.inner, PATH, { members: { a: 1 } }); // bob reads, only alice writes
     await assertProblem(await put(r, "bob", { zz: null }), 403, "forbidden");
     assert.deepEqual(await members(r), { a: 1 });
   });

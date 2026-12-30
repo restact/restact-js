@@ -144,8 +144,8 @@ console.log(JSON.stringify({ contract: { checks: contractChecks.length, compile:
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The front's and the executor's closures as the packed dist/ holds them. The src and dist front closures are the same
-// files; workerd-front-graph.test.ts:76-99 holds the allow-list, a superset that this exact set is checked against.
+// These are the exact front and executor closures in the packed dist/ directory. For the source allow-list, see
+// "the front closure holds the front's own files and nothing unexpected" in workerd-front-graph.test.ts.
 const FRONT_SET = [
   ...[
     "index",
@@ -156,6 +156,7 @@ const FRONT_SET = [
     "bridge",
     "pollk",
     "digest",
+    "budget-name",
     "budget-object",
     "budget",
     "diagnostics",
@@ -344,9 +345,10 @@ test(
       `import { createWorkerdDriver } from "@restact/runner/workerd";
 const executor = { idFromName: () => ({}), get: () => ({}) };
 class RpcTarget {}
-const d = createWorkerdDriver({ executor, RpcTarget, uncontained: true, budget: false });
+const waitUntil = () => {};
+const d = createWorkerdDriver({ executor, RpcTarget, waitUntil, uncontained: true, budget: false });
 let neither = null;
-try { createWorkerdDriver({ executor, RpcTarget, budget: false }); } catch (e) { neither = { type: e.constructor.name, message: e.message }; }
+try { createWorkerdDriver({ executor, RpcTarget, waitUntil, budget: false }); } catch (e) { neither = { type: e.constructor.name, message: e.message }; }
 console.log(JSON.stringify({ preempts: d.preempts, reason: d.preemptsReason, neither }));
 `,
     );
@@ -368,7 +370,8 @@ performance.now = () => (reads++, 1000);
 Date.now = () => (reads++, 1_700_000_000_000);
 const executor = { idFromName: () => ({}), get: () => ({}) };
 class RpcTarget {}
-const d = createWorkerdDriver({ executor, RpcTarget, uncontained: true, budget: false });
+const waitUntil = () => {};
+const d = createWorkerdDriver({ executor, RpcTarget, waitUntil, uncontained: true, budget: false });
 console.log(JSON.stringify({ read: reads > 0, preempts: d.preempts, reason: d.preemptsReason ?? null }));
 `,
   );
@@ -389,7 +392,7 @@ export default { fetch: () => new Response("executor") };
 // One tenant tree, so the slot is the tenant's L2 slot and nothing is retired: the real abortIsolate would end the
 // local workerd process. driver.validate takes no tree (it runs anonymous, at L2 on this local clock), so it is not called here.
 const FRONT = `
-import { RpcTarget } from "cloudflare:workers";
+import { RpcTarget, waitUntil } from "cloudflare:workers";
 import { createWorkerdDriver } from "./dist/workerd/index.js";
 const enc = (s) => new TextEncoder().encode(s);
 const dec = (b) => new TextDecoder().decode(b);
@@ -397,7 +400,7 @@ let driver;
 let n = 0;
 export default {
   async fetch(_req, env) {
-    driver ??= createWorkerdDriver({ executor: env.EXEC, RpcTarget, uncontained: true, budget: false, maxTicks: 10000 });
+    driver ??= createWorkerdDriver({ executor: env.EXEC, RpcTarget, waitUntil, uncontained: true, budget: false, maxTicks: 10000 });
     const src = "function invoke(i) { return 'hello ' + i }";
     const tree = () => ({ token: "tree-" + ++n, tenant: "ab12ab12ab12ab12" });
     const a = await driver.invoke(src, enc("x"), { deadlineMs: 20000, tree: tree() });
@@ -413,13 +416,13 @@ export default {
 const SCOPE_REFUSAL =
   "createWorkerdDriver: build the driver inside a request handler, not at module scope: the clock stands still there, so the driver cannot tell whether a loop can be ended.";
 const SCOPE = `
-import { RpcTarget } from "cloudflare:workers";
+import { RpcTarget, waitUntil } from "cloudflare:workers";
 import { createCore, memoryStore } from "./core/index.ts";
 import { createWorkerdDriver } from "./dist/workerd/index.js";
 const build = (statement) => {
   const executor = { idFromName: () => ({}), get: () => ({}) };
   try {
-    return { driver: createWorkerdDriver({ executor, RpcTarget, budget: false, ...statement }) };
+    return { driver: createWorkerdDriver({ executor, RpcTarget, waitUntil, budget: false, ...statement }) };
   } catch (e) {
     return { error: { type: e.constructor.name, message: e.message } };
   }
@@ -693,6 +696,48 @@ test("X6k.02 the packed declarations of both entries name no seam", slow, () => 
     assert.doesNotMatch(text, /ServerDeps|PoolDeps|startServerWith|extraReachTargets/, stem);
   }
 });
+
+// An installed package has no docs directory, so no refusal it can print may name a relative path.
+test(
+  "X6m.06 every refusal of the packed front and server names the guide only by its URL",
+  slow,
+  () => {
+    writeFileSync(
+      join(proj, "docs-links.mjs"),
+      `import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+const dist = join(import.meta.dirname, "node_modules/@restact/runner/dist");
+const load = (f) => import(pathToFileURL(join(dist, f)).href);
+const front = await load("external/refusals.js");
+const server = await load("node/external/refusals.js");
+// Any value a text reads is present.
+const values = new Proxy({}, {
+  getOwnPropertyDescriptor: (_, k) =>
+    k === "status" ? undefined : { configurable: true, value: "x" },
+  get: (_, k) => (k === "status" ? undefined : "x"),
+});
+const texts = [
+  ...front.EXTERNAL_CODES.map((code) => front.externalRefusalText({ code, values })),
+  ...server.SERVER_CODES.map((code) => server.serverRefusalText({ code, values })),
+];
+console.log(JSON.stringify({
+  codes: front.EXTERNAL_CODES.length + server.SERVER_CODES.length,
+  links: texts.flatMap((t) => t.match(/[^\\s(]*external-executor\\.md[^\\s)]*/g) ?? []),
+}));
+`,
+    );
+    const got = JSON.parse(node("docs-links.mjs").trim().split("\n").pop() ?? "") as {
+      codes: number;
+      links: string[];
+    };
+    assert.ok(got.links.length >= got.codes, "each refusal has a link");
+    const url = "https://github.com/restact/restact-js/blob/main/docs/external-executor.md#";
+    assert.deepEqual(
+      got.links.filter((l) => !l.startsWith(url)),
+      [],
+    );
+  },
+);
 
 test("X6k in a project without ws the server refuses ws-missing with its fix", slow, () => {
   // The socket path lies under the temporary directory, which the server refuses too: nothing can start.

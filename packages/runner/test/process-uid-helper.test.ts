@@ -15,8 +15,8 @@
 // Ungated: P01 and P02 (pure), P03 (B2, fakes only). Gated: P04 to P09 (K2): at most 1 helper (one Node, about 50 MiB)
 // and at most 2 slot shells at once (P07 and P08 use 2, P05, P06 and P09 use 1), each under 16 MiB; 10 s a test (20 s
 // outer). Every wait has a timeout. Each K test ends in a finally: the helper's close, a 1 s wait, the group SIGKILL
-// of each spawned process while the range is not empty, a 1 s wait, and the test's own scan for a process of the range
-// in /proc, zombies included.
+// of each spawned process while the range is not empty, and the wait of process-leaving.ts over the test's own scan for a
+// process of the range in /proc, zombies included.
 //
 // The signatures the tests rely on (an implementer follows them, or changes the test with a reason). The note's names
 // are illustrative; these are the choices:
@@ -86,6 +86,7 @@ import {
   settled,
   spawnSlot,
   until,
+  waitRangeGone,
 } from "./process-uid-helpers.ts";
 
 // ---- the contracts, as this file reads them ----
@@ -1557,7 +1558,7 @@ async function withHelper(
     failure = e;
   }
   // The end: the helper's end of file (it kills each slot), 1 s, the group SIGKILL of the helper and of each spawned slot
-  // while the range is not empty, 1 s, then the test's own scan, zombies included.
+  // while the range is not empty, then the wait of process-leaving.ts over the test's own scan, zombies included.
   let left = "";
   try {
     if (helper) {
@@ -1567,7 +1568,8 @@ async function withHelper(
     if (holdersOfRange(base, slots + 1).length > 0) {
       for (const s of mine) killGroup(s.child.pid);
     }
-    await until(noneOf(base, slots + 1), 1000, "an empty range");
+    const rest = await waitRangeGone(base, slots + 1);
+    if (rest.length > 0) left = JSON.stringify(rest);
   } catch {
     left = JSON.stringify(holdersOfRange(base, slots + 1));
   }

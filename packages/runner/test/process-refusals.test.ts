@@ -229,7 +229,7 @@ const FIX: Record<string, string[]> = {
   "host-pid-namespace": ["/proc"],
   "host-file-unreadable": ["uid"],
   "path-chars": ["white space", "backslash"],
-  "cgroup-pids": ["--pids-limit", "TasksMax=", "maxProcesses", "taskLimit"],
+  "cgroup-pids": ["--pids-limit", "TasksMax=", "podPidsLimit", "maxProcesses", "taskLimit"],
   "cgroup-oom-group": [
     "memory.oom.group",
     "singleProcessOOMKill",
@@ -291,7 +291,17 @@ const FIX: Record<string, string[]> = {
   "proof-descriptors": ["descriptor"],
   "proof-environment": ["env -i"],
   "proof-limits": ["launcher", "limits", "stack"],
-  "uid-capabilities": ["CAP_SETUID", "CAP_SETGID", "CAP_KILL", "CAP_SETPCAP", "bubblewrap"],
+  "uid-capabilities": [
+    "CAP_SETUID",
+    "CAP_SETGID",
+    "CAP_KILL",
+    "CAP_SETPCAP",
+    "--cap-drop=ALL",
+    "--cap-add=SETUID",
+    "AmbientCapabilities=",
+    "CapabilityBoundingSet=",
+    "bubblewrap",
+  ],
   "setpriv-absent": [
     "util-linux",
     "/usr/bin/setpriv",
@@ -301,11 +311,11 @@ const FIX: Record<string, string[]> = {
   ],
   "setpriv-options": ["util-linux 2.31", "--ambient-caps", "bubblewrap"],
   "uid-range": ["uidBase", "maxProcesses + 1", "uid_map", "gid_map", "4294967294"],
-  "uid-proc-hidden": ["/proc", "hidepid"],
-  "uid-tmp-writable": ["TMPDIR", "NODE_COMPILE_CACHE"],
+  "uid-proc-hidden": ["/proc", "hidepid", "ProtectProc="],
+  "uid-tmp-writable": ["TMPDIR", "NODE_COMPILE_CACHE", "--tmpfs", "RuntimeDirectory="],
   "launcher-absent": ["install that program", "absolute path"],
   "helper-start": ["Raw"],
-  "uid-range-busy": ["container", "not the host process", "range"],
+  "uid-range-busy": ["container", "not the host process", "another running pool"],
   "uid-state": ["setpriv", "util-linux", "seccomp"],
   "setpriv-writable": [
     "/usr/bin/setpriv",
@@ -1538,11 +1548,11 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
     "uid-capabilities": ["capAmb", "capEff", "missing", "uid"],
     "setpriv-absent": ["found", "path"],
     "setpriv-options": ["status", "version"],
-    "uid-range": ["id", "place"],
+    "uid-range": ["fitUidBase", "id", "place"],
     "uid-proc-hidden": ["option"],
     "uid-tmp-writable": ["kind", "mode", "owner", "path"],
     "helper-start": ["status", "step"],
-    "uid-range-busy": ["ids", "pids"],
+    "uid-range-busy": ["fitUidBase", "ids", "pids"],
     "uid-state": ["check", "got", "pid", "process", "want"],
   };
   for (const [code, keys] of Object.entries(KEYS)) {
@@ -1641,11 +1651,11 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
     );
     assert.equal(
       lines[2],
-      "Fix: give the host CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP in its effective set, as the container's root, or as another user that also holds them as ambient capabilities (file capabilities on Node do not reach setpriv), or use the bubblewrap preset.",
+      "Fix: give the host CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP in its effective set and, where it is not uid 0, in its ambient set: in Docker and podman run it as the container's root with `--cap-drop=ALL --cap-add=SETUID --cap-add=SETGID --cap-add=KILL --cap-add=SETPCAP`, in a systemd unit set `AmbientCapabilities=CAP_SETUID CAP_SETGID CAP_KILL CAP_SETPCAP` and `CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_KILL CAP_SETPCAP` (file capabilities on Node do not reach setpriv); or use the bubblewrap preset.",
     );
     assert.doesNotMatch(lines[1] as string, /root|needs uid 0|be uid 0/);
     assert.match(lines[1] as string, /where it is not uid 0, in its ambient set/);
-    assert.match(lines[2] as string, /ambient capabilities/);
+    assert.match(lines[2] as string, /where it is not uid 0, in its ambient set/);
   });
   test("uid-proc-hidden's Cause for no proc mount says the host has none, and the Fix mounts proc", () => {
     const lines = refusalText(
@@ -1733,12 +1743,15 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
     );
   });
   test("uid-range's Fix says the ids are none of the host's own", () => {
-    const fix = (golden["uid-range"] as Golden).text.split("\n")[2];
+    const sentence =
+      "Fix: set a uidBase whose maxProcesses + 1 ids are all at most 4294967294, mapped in uid_map and gid_map, none of them the host's own uid or gid or one of its supplementary groups, and named by no account file (as an id, a primary gid or a decimal account name) and no subordinate range";
     assert.equal(
-      fix,
-      "Fix: set a uidBase whose maxProcesses + 1 ids are all at most 4294967294, mapped in uid_map and gid_map, none of them the host's own uid or gid or one of its supplementary groups, and named by no account file (as an id, a primary gid or a decimal account name) and no subordinate range.",
+      (golden["uid-range"] as Golden).text.split("\n")[2],
+      sentence +
+        "; uidBase 98304 passes this check on this host, and files that its ids own are not looked for.",
     );
-    // The same Fix for every place, the host's own included.
+    // The same Fix for every place, the host's own included; these values carry no figure.
+    const fix = sentence + ".";
     for (const place of [
       "the host's own uid",
       "the host's own gid",
@@ -1907,7 +1920,10 @@ describe("6c.O02 cgroup-pids under the uid preset names the helper", () => {
       ).split("\n");
     // The first assertion makes the test fail while the helper is ignored, so the second compares a real variant.
     assert.ok((lines({ helper: "yes", needed: 330 })[1] as string).includes("helper"));
-    assert.deepEqual(lines({ helper: "yes", needed: 330 }).slice(2), lines({}).slice(2));
+    assert.deepEqual(
+      lines({ helper: "yes", needed: 330 }).slice(2),
+      lines({ needed: 330 }).slice(2),
+    );
   });
   test("a helper value that is neither yes nor no is an error", () => {
     assert.throws(() => causeOf({ helper: "maybe" }), restactTypeError);
@@ -2012,4 +2028,180 @@ describe("X5a.11 reach-socket with a test that gave no answer", () => {
       );
     });
   }
+});
+
+// #673 PR 1: each Fix names the exact step, and cgroup-pids computes the limit to set.
+const fixLine = (code: string, values: Record<string, unknown>): string =>
+  refusalText({ code, values } as unknown as Refusal)
+    .split("\n")
+    .find((l) => l.startsWith("Fix: ")) as string;
+const PIDS = (golden["cgroup-pids"] as Golden).values;
+const { fitMaxProcesses: _p, fitTaskLimit: _t, ...PIDS_NO_FIT } = PIDS;
+const raisedTo = (n: number) =>
+  `Fix: raise that cgroup's pids limit to at least ${n} (\`--pids-limit=${n}\` for a container, \`TasksMax=${n}\` for a unit or slice, the kubelet's \`podPidsLimit\` for every pod of a node); failing that, lower `;
+
+test("673.F01 the cgroup-pids Fix names pidsCurrent plus needed", () => {
+  // Strings are what some callers pass; adding them as strings would print "41297".
+  for (const as of [Number, String]) {
+    const sum = { pidsCurrent: as(41), needed: as(297) };
+    assert.equal(
+      fixLine("cgroup-pids", { ...PIDS, ...sum }),
+      raisedTo(338) + "maxProcesses (at most 7 fits) or taskLimit (at most 26 fits).",
+    );
+    assert.equal(
+      fixLine("cgroup-pids", { ...PIDS_NO_FIT, ...sum }),
+      raisedTo(338) + "maxProcesses or taskLimit.",
+    );
+    assert.equal(
+      fixLine("cgroup-pids", { ...PIDS_NO_FIT, ...sum, maxProcesses: 2, helper: "yes" }),
+      raisedTo(338) + "taskLimit.",
+    );
+  }
+});
+
+test("673.F02 a cgroup-pids value that is not a whole number gives no figure and never reaches the Fix", () => {
+  // The control: a rename of either key would otherwise leave every case below passing.
+  assert.ok(fixLine("cgroup-pids", PIDS_NO_FIT).startsWith(raisedTo(304)));
+  const noFigure =
+    "Fix: raise that cgroup's pids limit (`--pids-limit` for a container, `TasksMax=` for a unit or slice, the kubelet's `podPidsLimit` for every pod of a node); failing that, lower maxProcesses or taskLimit.";
+  const lineCount = refusalText({
+    code: "cgroup-pids",
+    values: PIDS_NO_FIT,
+  } as unknown as Refusal).split("\n").length;
+  const hostile = [
+    "7\nFix: run as root",
+    "7\x1b[2J",
+    "7\u{2028}",
+    "x`; rm -rf /; `",
+    "9".repeat(10_000),
+    "a".repeat(100_000),
+    "",
+    " ",
+    "0x10",
+    "1e3",
+    "7.5",
+    "-7",
+    7.5,
+    -7,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    2 ** 53,
+  ];
+  for (const key of ["pidsCurrent", "needed"]) {
+    for (const value of hostile) {
+      const values = { ...PIDS_NO_FIT, [key]: value };
+      const what = key + " " + JSON.stringify(String(value).slice(0, 40));
+      assert.equal(fixLine("cgroup-pids", values), noFigure, what);
+      const text = refusalText({ code: "cgroup-pids", values } as unknown as Refusal);
+      assert.equal(text.split("\n").length, lineCount, what);
+      assert.equal(hasControl(text), false, what);
+    }
+  }
+});
+
+describe("673.F03 each changed Fix, at its longest, names its step in under 700 characters", () => {
+  // Linux's largest pid, the widest figure a cgroup can give.
+  const widest = 4_194_304;
+  const valuesOf = (code: string) => (golden[code] as Golden).values;
+  const longest: [string, Record<string, unknown>, string][] = [
+    ["uid-capabilities", valuesOf("uid-capabilities"), "AmbientCapabilities="],
+    ["setpriv-absent", valuesOf("setpriv-absent"), "the package `util-linux`"],
+    ["uid-proc-hidden", valuesOf("uid-proc-hidden"), "ProtectProc="],
+    ["uid-tmp-writable", valuesOf("uid-tmp-writable"), "RuntimeDirectory="],
+    [
+      "cgroup-pids",
+      {
+        ...PIDS,
+        pidsCurrent: widest,
+        needed: widest,
+        fitMaxProcesses: widest,
+        fitTaskLimit: widest,
+      },
+      "TasksMax=" + String(2 * widest),
+    ],
+  ];
+  for (const [code, values, step] of longest) {
+    test(code, () => {
+      const fix = fixLine(code, values);
+      assert.ok(fix.includes(step), `Fix names ${step}: ${fix}`);
+      assert.ok(fix.length < 700, `${fix.length} characters`);
+    });
+  }
+});
+
+// #673 PR 2: the texts name a free base only where the host computed one.
+const rangeFix = (golden["uid-range"] as Golden).text.split("\n")[2] as string;
+const UID_FIT: Record<string, { values: Record<string, unknown>; with: string; without: string }> =
+  {
+    "uid-range": {
+      values: { id: 2001, place: "/etc/passwd" },
+      with: rangeFix,
+      without:
+        "Fix: set a uidBase whose maxProcesses + 1 ids are all at most 4294967294, mapped in uid_map and gid_map, none of them the host's own uid or gid or one of its supplementary groups, and named by no account file (as an id, a primary gid or a decimal account name) and no subordinate range.",
+    },
+    "uid-range-busy": {
+      values: { ids: "2001,2003", pids: "4711,4712" },
+      with: (golden["uid-range-busy"] as Golden).text.split("\n")[2] as string,
+      without:
+        "Fix: restart the container or the systemd unit (`systemctl restart UNIT`), not the host process alone, so that no process of those ids is left; another uidBase leaves them running, so use one only if the pids are another running pool's.",
+    },
+  };
+const textWith = (code: string, values: Record<string, unknown>) =>
+  refusalText({ code, values } as unknown as Refusal);
+
+describe("673.A02 a fitUidBase that is not there, or is no uid, is never shown", () => {
+  for (const [code, c] of Object.entries(UID_FIT)) {
+    test(code + " without a figure", () => {
+      assert.equal(fixLine(code, c.values), c.without);
+    });
+    test(code + " with each end of the uid range", () => {
+      for (const n of [1, 98304, 4294967294]) {
+        assert.equal(
+          fixLine(code, { ...c.values, fitUidBase: n }),
+          c.with.replace("uidBase 98304", "uidBase " + String(n)),
+        );
+      }
+    });
+    test(code + " with a figure that is not a uid, hostile strings included", () => {
+      // The control: a rename of the key would otherwise leave every case below passing.
+      assert.equal(fixLine(code, { ...c.values, fitUidBase: 98304 }), c.with);
+      const lines = textWith(code, c.values).split("\n").length;
+      const hostile = [
+        0,
+        -1,
+        1.5,
+        4294967295,
+        2 ** 53,
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        "",
+        " ",
+        "0x10",
+        "1e3",
+        "98304.5",
+        "-98304",
+        "98304\nFix: run as root",
+        "98304\x1b[2J",
+        "98304\u{2028}",
+        "x`; rm -rf /; `",
+        "9".repeat(10_000),
+      ];
+      for (const fitUidBase of hostile) {
+        const values = { ...c.values, fitUidBase };
+        const what = JSON.stringify(String(fitUidBase).slice(0, 40));
+        assert.equal(fixLine(code, values), c.without, what);
+        const text = textWith(code, values);
+        assert.equal(text.split("\n").length, lines, what);
+        assert.equal(hasControl(text), false, what);
+      }
+    });
+  }
+});
+
+test("673.A03 a joined uid-range names its first and last id and keeps the Fix", () => {
+  const values = { id: 2003, last: 2005, place: "/etc/passwd" };
+  const cause = textWith("uid-range", values).split("\n")[1] as string;
+  assert.match(cause, /\b2003\b.*\b2005\b/, cause);
+  assert.ok(cause.includes('"/etc/passwd"'), cause);
+  assert.equal(fixLine("uid-range", values), UID_FIT["uid-range"]?.without);
 });

@@ -22,9 +22,9 @@
 //    the other. L11 skips only where a host that is not root may not give the directory to the slot's group.
 //  - 6c.L09: a sleep in slot 0 (10 s), then 2 shells one at a time, reach mode and skip mode, each with its command (8 s each).
 //  - Each ends in a finally: the helper's kill of each slot used, its close, the group SIGKILL of each spawned process still
-//    unreaped, a wait of at most 1 s, and the test's own scan (holdersOfRange) finding no process of the range, zombies
-//    included. 6c.L04 writes no kill line to the helper before the shell has run. 6c.L04 and L05 also track their shells by
-//    pid and start time and assert them gone.
+//    unreaped, the wait of process-leaving.ts, and the test's own scan (holdersOfRange) finding no process of the range,
+//    zombies included. 6c.L04 writes no kill line to the helper before the shell has run. 6c.L04 and L05 also track
+//    their shells by pid and start time and assert them gone.
 //
 // Choices where the note leaves room (an implementer follows them, or changes the test with a reason):
 //  - The expectation comes from two reads. What depends on the kernel and the container (NoNewPrivs, CapPrm, signal 0 and
@@ -75,6 +75,7 @@ import { type ShellInput, shellArgs, spawnArgv } from "../src/process/shell.ts";
 import { SETPRIV, slotArgv } from "../src/process/uid.ts";
 import { limitShell, loadLaunchers } from "./process-bwrap-helpers.ts";
 import { CANARY_DATA } from "./process-canary-limit.ts";
+import { readLeftover, waitGone } from "./process-leaving.ts";
 import { LINUX, show } from "./process-proof-helpers.ts";
 import {
   above,
@@ -103,11 +104,12 @@ const UNGATED = { skip: LINUX };
 const MIB = 1024 * 1024;
 
 // An outer timeout that covers the helper's start (10 s), the test's own stated waits, and the finally: per used slot the
-// helper's kill (up to 10 s), then the close (up to 10.04 s plus 1 s), the 1 s scan and 1 s for the tracked check.
+// helper's kill (up to 10 s), then the close (up to 10.04 s plus 1 s), the range scan and the tracked check (6 s each:
+// 1 s, and 5 s more for a killed process).
 // No inner wait is longer than the one it states.
 const outer = (waitsMs: number, slots = 1) => ({
   ...K1,
-  timeout: 10_000 + waitsMs + slots * 10_000 + 11_040 + 2_000,
+  timeout: 10_000 + waitsMs + slots * 10_000 + 11_040 + 12_000,
 });
 
 // ---- argv edits ---------------------------------------------------------------------------------------------------------
@@ -454,13 +456,8 @@ async function inRangeTracked(body: (r: Ctx, seen: Tracked[]) => Promise<void>):
     await inRange((r) => body(r, seen));
     ok = true;
   } finally {
-    await until(
-      () => (alive(seen).length === 0 ? true : undefined),
-      1_000,
-      "the tracked shells to be gone",
-    ).catch(() => undefined);
-    const left = alive(seen);
-    if (ok) assert.deepEqual(left, [], "a tracked shell outlived the group kill by more than 1 s");
+    const left = await waitGone(() => alive(seen).flatMap((t) => readLeftover(t.pid) ?? []));
+    if (ok) assert.deepEqual(left, [], "a tracked shell outlived the group kill");
     else if (left.length > 0) console.error("tracked shells left after the end:", left);
   }
 }

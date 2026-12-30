@@ -44,6 +44,7 @@ import {
   PORTS,
   parseOutput,
   resolveInputs,
+  sameCells,
   startServer,
   type Tokens,
 } from "./conformance/harness.ts";
@@ -1587,8 +1588,16 @@ describe("the leg on the process pool (ADR 0024 slice 9, task 6)", () => {
     for (const d of dirs) rmSync(d, { recursive: true, force: true });
   });
 
-  type Run = { args: string[]; only: string; require: string; walls: (number | null)[] };
-  type Event = { event: string; pool: number; options?: unknown };
+  type Wall = number | null | "absent";
+  type Run = {
+    args: string[];
+    only: string;
+    require: string;
+    walls: (number | null)[];
+    fan: Wall;
+    at: number;
+  };
+  type Event = { event: string; pool: number; options?: unknown; at?: number };
 
   // Runs main.ts with the fake pool and a stand-in binary that records how it was called, and the wall of each of the
   // chain's verbs, then prints the pass's table.
@@ -1618,15 +1627,18 @@ const env = process.env;
     headers: { authorization: "Bearer " + env.RESTACT_CONFORMANCE_TOKEN },
   });
   const doc = await res.json();
-  const walls = Array.from({ length: 9 }, (_, i) => {
-    const found = doc.verbs.find((e) => e.verb.name === "c" + i);
+  const at = Date.now();
+  const wallOf = (name) => {
+    const found = doc.verbs.find((e) => e.verb.name === name);
     if (!found) return "absent";
     return found.verb.capabilities.maxDurationSeconds ?? null;
-  });
+  };
+  const walls = Array.from({ length: 9 }, (_, i) => wallOf("c" + i));
+  const fan = wallOf("fan");
   const args = process.argv.slice(2);
   const only = env.RESTACT_CONFORMANCE_ONLY || "";
   const require_ = env.RESTACT_CONFORMANCE_REQUIRE_FEATURES;
-  fs.appendFileSync(${JSON.stringify(runs)}, JSON.stringify({ args, only, require: require_, walls }) + "\\n");
+  fs.appendFileSync(${JSON.stringify(runs)}, JSON.stringify({ args, only, require: require_, walls, fan, at }) + "\\n");
   const name = args[0] === "--profile" ? "core" : only.startsWith("OPT/HTTPV-") ? "http" : "accessors";
   const table = fs.readFileSync(${JSON.stringify(d)} + "/" + name, "utf8");
   process.stdout.write(table, () => process.exit(/^  FAIL /m.test(table) ? 1 : 0));
@@ -1730,7 +1742,7 @@ const env = process.env;
     const contained = leg(PROCESS, {}, { core });
     assert.equal(pool.status, 0, said(pool));
     assert.equal(contained.status, 0, said(contained));
-    const asked = (runs: Run[]) => runs.map(({ walls: _, ...a }) => a);
+    const asked = (runs: Run[]) => runs.map(({ walls: _, fan: __, at: ___, ...a }) => a);
     assert.equal(contained.runs.length, 3);
     assert.deepEqual(asked(contained.runs), asked(pool.runs));
     assert.deepEqual(
@@ -1802,5 +1814,121 @@ const env = process.env;
     assert.equal(r.status, 0, said(r));
     assert.equal(r.runs.length, 3);
     for (const { walls } of r.runs) assert.deepEqual(walls, Array(9).fill(null));
+  });
+
+  // Decided for OPT/COMP-06: 18 starts, the fan, its 16 children in turn and the refused one. The measured start
+  // carries the same clock error as 9e.07's, times 18.
+  test("9e.08: conf:fan's wall is 2000 ms plus eighteen measured starts, and is printed", () => {
+    const r = leg(PROCESS, { startMs: 400 });
+    assert.equal(r.status, 0, said(r));
+    assert.equal(r.runs.length, 3);
+    for (const { fan } of r.runs) {
+      assert.ok(typeof fan === "number" && fan >= 9.1 && fan <= 11, `conf:fan's wall is ${fan} s`);
+      assert.ok(r.out.includes(String(Math.round(fan * 1000))), "the fan's wall is not printed");
+    }
+  });
+
+  test("9e.08: a slow start stops conf:fan's wall at 30 s", () => {
+    const r = leg(PROCESS, { startMs: 5000 });
+    assert.equal(r.status, 0, said(r));
+    assert.equal(r.runs.length, 3);
+    for (const { fan } of r.runs) assert.equal(fan, 30);
+  });
+
+  // Passes today: it holds the pool leg where it is.
+  test("9e.08: the pool leg deploys conf:fan without a wall", () => {
+    const r = leg([]);
+    assert.equal(r.status, 0, said(r));
+    assert.equal(r.runs.length, 3);
+    for (const { fan } of r.runs) assert.equal(fan, null);
+  });
+
+  test("9e.09: a runner the core refuses is closed once, and the refusal comes through", async () => {
+    let closed = 0;
+    await assert.rejects(
+      startServer({
+        makeRunner: () => ({
+          preempts: false,
+          invoke: async () => assert.fail("a refused runner was invoked"),
+          close: async () => {
+            closed++;
+          },
+        }),
+      }),
+      { name: "TypeError", message: /^createCore: the runner cannot preempt/ },
+    );
+    assert.equal(closed, 1);
+  });
+
+  test("9e.10: sameCells reports an id printed twice on either side, in either order", () => {
+    const line = (outcome: "PASS" | "FAIL") => ({ id: "X/TWICE-01", outcome, reason: "" });
+    const orders = [
+      [line("PASS"), line("FAIL")],
+      [line("FAIL"), line("PASS")],
+    ];
+    for (const twice of orders) {
+      // The single line agrees with whichever of the two a map keeps.
+      const once = [twice[1] as ReturnType<typeof line>];
+      for (const [side, results, pinned] of [
+        ["run", twice, once],
+        ["pinned table", once, twice],
+      ] as const) {
+        assert.match(
+          sameCells(results, pinned).join("\n"),
+          /X\/TWICE-01.*twice/,
+          `${side}: ${twice.map((l) => l.outcome).join(", ")}`,
+        );
+      }
+    }
+  });
+
+  // The forms in use are "--driver process" (ci.yml) and "--composition --runtime deno|bun" (package.json).
+  test("9e.11: an argument the leg does not understand exits 2 and starts nothing", () => {
+    for (const args of [
+      ["--driver=process"],
+      ["--composition=deno"],
+      ["--composition=true", "--runtime", "node"],
+      ["--runtime=node"],
+      ["--drivers", "process"],
+      ["process"],
+      [...PROCESS, "--verbose"],
+    ]) {
+      const r = leg(args);
+      assert.equal(r.status, 2, `${args.join(" ")}: ${said(r)}`);
+      assert.deepEqual(r.runs, [], `${args.join(" ")}: the binary ran`);
+      assert.deepEqual(r.events, [], `${args.join(" ")}: a process pool was started`);
+    }
+  });
+
+  test("9e.12: an interface that differs only once the verbs are deployed ends the leg before the binary", () => {
+    const r = leg(PROCESS, { driftAfterDeploy: true });
+    assert.deepEqual(r.runs, [], "the binary ran against a server that differs");
+    assert.notEqual(r.status, 0, said(r));
+    assert.match(r.err, /discovery differs/);
+    assert.ok(count(r.events, "drifted") > 0, "no discovery document was changed");
+  });
+
+  test("9e.13: the binary starts only when the spares the deploys used are back", () => {
+    const respawnAfterDeployMs = 3000;
+    const r = leg(PROCESS, { respawnAfterDeployMs });
+    assert.equal(r.status, 0, said(r));
+    assert.equal(r.runs.length, 3);
+    const deploys = r.events.filter((e) => e.event === "deployed").map((e) => e.at as number);
+    assert.ok(deploys.length > 0, "no deploy was seen");
+    for (const { at } of r.runs) {
+      const last = Math.max(...deploys.filter((d) => d <= at));
+      assert.ok(at - last >= respawnAfterDeployMs, `the binary started ${at - last} ms after`);
+    }
+  });
+
+  test("9e.14: what only a pool's first call pays is not in the measured start", () => {
+    const r = leg(PROCESS, { startMs: 400, firstStartMs: 5000 });
+    assert.equal(count(r.events, "slow-first"), 3, "the slow first call did not happen");
+    assert.equal(r.status, 0, said(r));
+    assert.equal(r.runs.length, 3);
+    for (const { walls } of r.runs) {
+      const wall = walls[0];
+      assert.ok(typeof wall === "number" && wall >= 5.5 && wall <= 6.5, `wall ${wall} s`);
+    }
   });
 });

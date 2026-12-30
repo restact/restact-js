@@ -409,7 +409,7 @@ export const isClosed = (s: { uid: number; mode: number }): boolean =>
 // A library's line, or the loader's own: an optional name, an absolute path and the address. The classes leave out
 // control characters, and the name a space too, so a line is matched in one pass.
 // biome-ignore lint/suspicious/noControlCharactersInRegex: the classes exclude every C0 control character and DEL
-const LOADED = /^\t(?:[^\x00-\x20\x7f]+ => )?(\/[^\x00-\x1f\x7f]*) \(0x[0-9a-f]+\)$/;
+const LOADED = /^\t(?:([^\x00-\x20\x7f]+) => )?(\/[^\x00-\x1f\x7f]*) \(0x[0-9a-f]+\)$/;
 // The object the kernel maps, which has no file.
 const KERNEL_OBJECT = /^\tlinux-(?:vdso(?:32|64)?|gate)\.so\.1(?: => )? \(0x[0-9a-f]+\)$/;
 
@@ -421,8 +421,10 @@ export function parseLoadList(text: string): readonly string[] | undefined {
   const out: string[] = [];
   for (const line of (text.endsWith("\n") ? text.slice(0, -1) : text).split("\n")) {
     if (KERNEL_OBJECT.test(line)) continue;
-    const path = LOADED.exec(line)?.[1];
+    const [, name, path] = LOADED.exec(line) ?? [];
     if (path === undefined) return undefined;
+    // A name that is a path is what the program asks for, and may be a link to the other.
+    if (name?.startsWith("/")) out.push(name);
     out.push(path);
   }
   return out.length === 0 ? undefined : out;

@@ -3,10 +3,14 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import {
   accessSync,
+  closeSync,
+  constants,
   lstatSync,
+  openSync,
   readdirSync,
   readFileSync,
   readlinkSync,
+  readSync,
   realpathSync,
   statSync,
 } from "node:fs";
@@ -203,13 +207,33 @@ export type ProgramIo = Readonly<{
   readlink(path: string): string;
   /** The file's whole text, or a throw whose `code` is an errno string. */
   readFile(path: string): string;
+  /** The file's first four bytes, fewer for a shorter file, or a throw as above. */
+  readHead(path: string): Uint8Array;
   run: ProbeIo["run"];
 }>;
+
+// The open does not block on a FIFO or take a controlling terminal.
+function readHead(path: string): Uint8Array {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOCTTY);
+  try {
+    const head = Buffer.alloc(4);
+    let n = 0;
+    while (n < head.length) {
+      const got = readSync(fd, head, n, head.length - n, null);
+      if (got === 0) break;
+      n += got;
+    }
+    return head.subarray(0, n);
+  } finally {
+    closeSync(fd);
+  }
+}
 
 const realProgramIo = (): ProgramIo => ({
   lstat: lstatSync,
   readlink: (path) => readlinkSync(path),
   readFile: readBounded,
+  readHead,
   run: realProbeIo.run,
 });
 
@@ -218,7 +242,11 @@ const LIST_TIMEOUT_MS = 5000;
 const LIST_MAX_BYTES = 65_536;
 // The kernel's own bound on the links of one path.
 const MAX_LINKS = 40;
-const MUSL_LOADER = /^[^/\n]*(\/(?:[^\n]*\/)?ld-musl-([^/\n]+)\.so\.1)$/m;
+// The mapped loader as /proc/self/maps names it; the kernel marks a file that is gone " (deleted)".
+const MUSL_LOADER = /^[^/\n]*(\/(?:[^\n]*\/)?ld-musl-([^/\n]+)\.so\.1)( \(deleted\))?$/m;
+const GLIBC_LOADER =
+  /^[^/\n]*(\/(?:[^\n]*\/)?(?:ld-linux[-\w]*|ld64|ld)\.so\.\d+)( \(deleted\))?$/m;
+const ELF_MAGIC = [0x7f, 0x45, 0x4c, 0x46];
 const MUSL_DIRS = ["/lib", "/usr/local/lib", "/usr/lib"];
 
 // Why a reading ends early: a path to judge is open ("ok", with what was entered), or there is no reading.
@@ -293,15 +321,20 @@ export async function readProgramPaths(
   } catch (e) {
     return { k: "unreadable", path: "/proc/self/maps", errno: errnoOf(e) };
   }
-  const [, musl, arch] = MUSL_LOADER.exec(maps) ?? [];
+  const muslMapped = MUSL_LOADER.exec(maps);
+  const [, musl, arch] = muslMapped ?? [];
+  const glibcMapped = muslMapped === null ? GLIBC_LOADER.exec(maps) : null;
+  const loader = musl ?? glibcMapped?.[1];
+  // The file at that path now is not the one that lists.
+  if (loader !== undefined && (muslMapped?.[3] ?? glibcMapped?.[2]) !== undefined) {
+    return { k: "unlisted", program: loader, status: "the loader file was replaced" };
+  }
 
-  for (const path of ["/etc/ld.so.cache", "/etc/ld.so.preload"]) {
+  for (const path of ["/etc/ld.so.cache", "/etc/ld.so.preload", ...(loader ? [loader] : [])]) {
     const w = loaderFile(path);
     if (stopped(w)) return w;
   }
   if (musl !== undefined) {
-    const w = loaderFile(musl);
-    if (stopped(w)) return w;
     // musl searches these in order, and a library put in an earlier one is loaded in place of the listed one.
     const pathFile = "/etc/ld-musl-" + arch + ".path";
     const found = loaderFile(pathFile);
@@ -318,7 +351,11 @@ export async function readProgramPaths(
       }
       // A relative entry is searched from the working directory, which is not checked.
       if (!dirs.every((d) => d.startsWith("/"))) {
-        return { k: "unreadable", path: pathFile, errno: "EINVAL" };
+        return {
+          k: "unlisted",
+          program: pathFile,
+          status: "a search directory is not an absolute path",
+        };
       }
     }
     for (const dir of dirs) {
@@ -357,6 +394,13 @@ export async function readProgramPaths(
     if (w === "open") return open;
     if (w === "absent") return unlisted("absent");
     if (w !== "closed") return w;
+    // A script would run an interpreter that nothing here judged.
+    try {
+      const head = io.readHead(program);
+      if (!ELF_MAGIC.every((byte, i) => head[i] === byte)) return unlisted("not an ELF program");
+    } catch (e) {
+      return { k: "unreadable", path: program, errno: errnoOf(e) };
+    }
     let r: ProbeRun;
     try {
       r = await io.run(musl === undefined ? [program, ...harmless] : [musl, "--list", program], {
@@ -370,6 +414,8 @@ export async function readProgramPaths(
     if (r.timedOut) return unlisted("timed out");
     if (r.signal !== null) return unlisted("signal " + r.signal);
     if (r.status !== 0) return unlisted("exit " + String(r.status));
+    // glibc reports a preload that failed to load there alone, and exits 0.
+    if (r.stderr !== "") return unlisted("the loader reported a problem");
     if (Buffer.byteLength(r.stdout) >= LIST_MAX_BYTES) return unlisted("the output is too long");
     const listed = parseLoadList(r.stdout);
     if (listed === undefined) return unlisted("the output is not a list");

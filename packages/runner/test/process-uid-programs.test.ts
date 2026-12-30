@@ -97,7 +97,13 @@ type Fake = {
   texts?: Record<string, string>;
   // The errno that a read of /proc/self/maps throws.
   mapsErrno?: string;
+  // Replaces the text of /proc/self/maps.
+  maps?: string;
   lstatErrno?: Record<string, string>;
+  readErrno?: Record<string, string>;
+  // The first bytes of a file; any other file starts as an ELF file does.
+  heads?: Record<string, string>;
+  headErrno?: Record<string, string>;
   // Replaces the listing of one program.
   run?: (program: string, maxBytes: number) => Partial<RunResult> | string | undefined;
 };
@@ -129,11 +135,18 @@ function fake(o: Fake): { io: ProgramIo; runs: Run[] } {
     readFile: (path) => {
       if (path === "/proc/self/maps") {
         if (o.mapsErrno !== undefined) throw errno(o.mapsErrno);
-        return MAPS[o.libc];
+        return o.maps ?? MAPS[o.libc];
       }
+      const code = o.readErrno?.[path];
+      if (code !== undefined) throw errno(code);
       const text = o.texts?.[path];
       if (text === undefined) throw errno("ENOENT");
       return text;
+    },
+    readHead: (path) => {
+      const code = o.headErrno?.[path];
+      if (code !== undefined) throw errno(code);
+      return Buffer.from(o.heads?.[path] ?? "\x7fELF", "latin1");
     },
     run: async (argv, limits) => {
       runs.push({ argv: [...argv], env: { ...limits.env } });
@@ -640,6 +653,199 @@ describe("readProgramPaths follows links and reports what it cannot read", () =>
     const { r, runs } = await readOver({ fs: glibcFs(), libc: "glibc", mapsErrno: "EACCES" });
     assert.deepEqual(r, { k: "unreadable", path: "/proc/self/maps", errno: "EACCES" });
     assert.equal(runs.length, 0);
+  });
+});
+
+// ---- what is no list, no loader or no program ------------------------------------------------------------------------
+
+const mapped = (path: string, tail = ""): string =>
+  `7f4cafb85000-7f4cafbd0000 r-xp 00000000 fd:00 1                          ${path}${tail}\n`;
+const GLIBC_LOADER = `${GNU}/ld-linux-x86-64.so.2`;
+
+test("a listing with anything on stderr is no list, and the refusal has none of it", async () => {
+  const { r, runs } = await readOver({
+    fs: glibcFs(),
+    libc: "glibc",
+    run: (p) =>
+      p === "/usr/bin/env"
+        ? { stderr: "ERROR: ld.so: object '/x.so' cannot be preloaded: ignored.\n" }
+        : undefined,
+  });
+  assert.deepEqual(r, {
+    k: "unlisted",
+    program: "/usr/bin/env",
+    status: "the loader reported a problem",
+  });
+  assert.equal(runs.length, 3);
+});
+
+describe("glibc: the mapped loader is judged before any program runs", () => {
+  for (const name of [
+    "ld-linux-x86-64.so.2",
+    "ld-linux.so.2",
+    "ld-linux-aarch64.so.1",
+    "ld-linux-riscv64-lp64d.so.1",
+    "ld64.so.2",
+    "ld.so.1",
+  ]) {
+    test(`an open ${name}: no run at all`, async () => {
+      const path = `/usr/lib/${name}`;
+      const fs = { ...glibcFs(), [path]: { uid: 0, mode: 0o100775 } };
+      const { r, runs } = await readOver({ fs, libc: "glibc", maps: mapped(path) });
+      assertOpen(r, path, false, path);
+      assert.deepEqual(runs, []);
+    });
+  }
+  test("a closed one is entered and passes", async () => {
+    const { r, runs } = await readOver({
+      fs: glibcFs(),
+      libc: "glibc",
+      maps: mapped(GLIBC_LOADER),
+    });
+    assert.ok(entriesOf(r).some((e) => e.program === GLIBC_LOADER && e.path === GLIBC_LOADER));
+    assert.equal(judgeProgramPaths(entriesOf(r)), undefined);
+    assert.equal(runs.length, 5);
+  });
+  test("a library with a like name is not taken for the loader", async () => {
+    const maps = mapped("/usr/lib/libld.so.1") + mapped("/opt/ld.so.d/x.so");
+    const { r, runs } = await readOver({ fs: glibcFs(), libc: "glibc", maps });
+    assert.equal(judgeProgramPaths(entriesOf(r)), undefined);
+    assert.equal(runs.length, 5);
+  });
+});
+
+describe("a loader that maps cannot vouch for", () => {
+  const replaced: [Fake["libc"], () => Record<string, Entry>, string][] = [
+    ["glibc", glibcFs, GLIBC_LOADER],
+    ["musl", muslFs, MUSL_LOADER],
+  ];
+  for (const [libc, fs, path] of replaced) {
+    test(`${libc}: a replaced loader file is unlisted, and nothing runs`, async () => {
+      const maps = mapped(path, " (deleted)");
+      const { r, runs } = await readOver({ fs: fs(), libc, maps });
+      assert.deepEqual(r, { k: "unlisted", program: path, status: "the loader file was replaced" });
+      assert.deepEqual(runs, []);
+    });
+  }
+  test("musl under another file name never passes: its programs print no list", async () => {
+    const { io, runs } = fake({ fs: muslFs(), libc: "musl", maps: mapped("/usr/lib/libc.so") });
+    // Such a loader ignores the variable, so the program runs and prints what it prints.
+    const r = await readProgramPaths(SETPRIV_BIN, {
+      ...io,
+      run: async (argv, limits) => ({
+        ...(await io.run(argv, limits)),
+        stdout: "setpriv from util-linux 2.42\n",
+      }),
+    });
+    assert.deepEqual(r, {
+      k: "unlisted",
+      program: SETPRIV_BIN,
+      status: "the output is not a list",
+    });
+    assert.equal(runs.length, 1);
+  });
+});
+
+describe("each program is an ELF file", () => {
+  const programs: [string, string, number][] = [
+    [SETPRIV, SETPRIV, 0],
+    ["/bin/sh", "/bin/sh", 1],
+    ["/usr/bin/env", "/usr/bin/env", 2],
+    ["/usr/bin/cat", "/usr/bin/cat", 3],
+    ["/usr/bin/readlink", "/usr/bin/readlink", 4],
+  ];
+  for (const [path, program, ran] of programs) {
+    test(`${program} that is a script is unlisted and not run`, async () => {
+      const { r, runs } = await readOver({
+        fs: glibcFs(),
+        libc: "glibc",
+        heads: { [path]: "#!/b" },
+      });
+      assert.deepEqual(r, { k: "unlisted", program, status: "not an ELF program" });
+      assert.equal(runs.length, ran);
+    });
+  }
+  test("a file shorter than the magic number is not an ELF program", async () => {
+    const { r } = await readOver({ fs: glibcFs(), libc: "glibc", heads: { [SETPRIV]: "\x7fEL" } });
+    assert.deepEqual(r, { k: "unlisted", program: SETPRIV, status: "not an ELF program" });
+  });
+  test("a read that fails is unreadable, and nothing runs", async () => {
+    const { r, runs } = await readOver({
+      fs: glibcFs(),
+      libc: "glibc",
+      headErrno: { [SETPRIV]: "EACCES" },
+    });
+    assert.deepEqual(r, { k: "unreadable", path: SETPRIV, errno: "EACCES" });
+    assert.equal(runs.length, 0);
+  });
+  test("an open program is named before it is read", async () => {
+    const { r } = await readOver({
+      fs: spoil(glibcFs(), SETPRIV, GROUP_WRITE(false)),
+      libc: "glibc",
+      headErrno: { [SETPRIV]: "EACCES" },
+    });
+    assertOpen(r, SETPRIV, false, SETPRIV);
+  });
+});
+
+test("a list line that names an absolute path twice over gives both", () => {
+  assert.deepEqual(parseLoadList("\t/a => /b (0x1)\n"), ["/a", "/b"]);
+});
+test("only the kernel's own objects are skipped, not any linux- line", () => {
+  for (const line of ["\tlinux-other.so.1 (0x1)\n", "\tlinux-vdso.so.2 => (0x1)\n"]) {
+    assert.equal(parseLoadList(line + LOADER), undefined, line);
+  }
+});
+
+describe("what cannot be judged is refused", () => {
+  test("a listed file that is not there", async () => {
+    const { r } = await readOver({
+      fs: glibcFs(),
+      libc: "glibc",
+      run: (p) => (p === SETPRIV ? "\t/usr/lib/gone.so (0x1)\n" : undefined),
+    });
+    assert.deepEqual(r, { k: "unreadable", path: "/usr/lib/gone.so", errno: "ENOENT" });
+  });
+  test("a musl path file that is there and cannot be read", async () => {
+    const path = "/etc/ld-musl-x86_64.path";
+    const { r, runs } = await readOver({
+      fs: { ...muslFs(), [path]: f() },
+      libc: "musl",
+      readErrno: { [path]: "EACCES" },
+    });
+    assert.deepEqual(r, { k: "unreadable", path, errno: "EACCES" });
+    assert.equal(runs.length, 0);
+  });
+  test("a musl search directory that is not absolute", async () => {
+    const path = "/etc/ld-musl-x86_64.path";
+    const { r, runs } = await readOver({
+      fs: { ...muslFs(), [path]: f() },
+      libc: "musl",
+      texts: { [path]: "/lib\nlib\n" },
+    });
+    assert.deepEqual(r, {
+      k: "unlisted",
+      program: path,
+      status: "a search directory is not an absolute path",
+    });
+    assert.equal(runs.length, 0);
+  });
+  test("ENOTDIR is not absent", async () => {
+    const { r, runs } = await readOver({
+      fs: glibcFs(),
+      libc: "glibc",
+      lstatErrno: { "/etc/ld.so.preload": "ENOTDIR" },
+    });
+    assert.deepEqual(r, { k: "unreadable", path: "/etc/ld.so.preload", errno: "ENOTDIR" });
+    assert.equal(runs.length, 0);
+  });
+  test("a /usr/bin/cat that cannot be read is not passed over for /bin/cat", async () => {
+    const { r } = await readOver({
+      fs: muslFs(),
+      libc: "musl",
+      lstatErrno: { "/usr/bin/cat": "EACCES" },
+    });
+    assert.deepEqual(r, { k: "unreadable", path: "/usr/bin/cat", errno: "EACCES" });
   });
 });
 

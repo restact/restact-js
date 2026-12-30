@@ -30,6 +30,7 @@ import {
   DEPLOYER_SUBJECT,
   deployPorts,
   deployVerbs,
+  documentDiff,
   type Exit,
   type Inputs,
   judge,
@@ -40,7 +41,6 @@ import {
   SECRETS_PATH,
   type Server,
   sameCells,
-  sameDiscovery,
   startServer,
   WEBHOOK_SECRET_PATH,
   warmChain,
@@ -218,7 +218,7 @@ const discovery = async (server: Server): Promise<unknown> => {
 };
 
 // Deploys the pass's verbs on the contained server, with walls on the chain and the fan that hold their starts on this
-// machine, and throws unless the server and its verbs offer what the thread pool's do.
+// machine, and throws unless its discovery document is that of a thread pool server with the same verbs and walls.
 const prepareContained = async (
   server: Server,
   pool: ProcessPool,
@@ -227,19 +227,15 @@ const prepareContained = async (
   const { RESTACT_CONFORMANCE_TOKEN: token, RESTACT_TOKEN_OPERATOR: operator } = server.tokens;
   const reference = await startServer(options);
   const compare = async () => {
-    const differs = sameDiscovery(await discovery(reference), await discovery(server));
+    const differs = documentDiff(await discovery(reference), await discovery(server));
     if (differs.length)
-      throw new Error(`conformance: discovery differs from the pool's: ${differs.join("; ")}`);
+      throw new Error(`conformance: discovery differs from the pool's:\n${differs.join("\n")}`);
   };
   try {
     // Before any deploy too: a runner that lacks a feature can refuse a port without naming the feature.
     await compare();
-    await deployPorts(
-      server.baseUrl,
-      token,
-      operator,
-      PORTS.filter((p) => !CHAIN.includes(p) && !FAN.includes(p)),
-    );
+    const unwalled = PORTS.filter((p) => !CHAIN.includes(p) && !FAN.includes(p));
+    await deployPorts(server.baseUrl, token, operator, unwalled);
     const call = async () => {
       await allSpares(pool);
       const t = Date.now();
@@ -264,16 +260,14 @@ const prepareContained = async (
     );
     const walled = (ports: typeof PORTS, wall: number) =>
       ports.map((p) => ({ ...p, q: `${p.q}&wall_ms=${wall}` }));
-    await deployVerbs(server.baseUrl, token, operator, [
-      ...walled(CHAIN, chainWall),
-      ...walled(FAN, fanWall),
-    ]);
+    const sized = [...walled(CHAIN, chainWall), ...walled(FAN, fanWall)];
+    await deployVerbs(server.baseUrl, token, operator, sized);
 
-    await deployPorts(
-      reference.baseUrl,
-      reference.tokens.RESTACT_CONFORMANCE_TOKEN,
-      reference.tokens.RESTACT_TOKEN_OPERATOR,
-    );
+    // In the same two steps: discovery lists verbs in deploy order.
+    const { RESTACT_CONFORMANCE_TOKEN: refToken, RESTACT_TOKEN_OPERATOR: refOperator } =
+      reference.tokens;
+    await deployPorts(reference.baseUrl, refToken, refOperator, unwalled);
+    await deployVerbs(reference.baseUrl, refToken, refOperator, sized);
     await compare();
   } finally {
     await reference.close();

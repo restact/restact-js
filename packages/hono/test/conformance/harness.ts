@@ -2,19 +2,17 @@
 // builds its environment, and judges its table. Under test/, so `node:` imports are allowed here.
 import { existsSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { Hono } from "hono";
-import { bearerProvider } from "../../../core/src/bearer.ts";
-import {
-  type CoreOptions,
-  createCore,
-  memoryLedger,
-  memorySecrets,
-  memoryStore,
-  type ObjectStore,
-} from "../../../core/src/index.ts";
+import type { CoreOptions, ObjectStore } from "../../../core/src/index.ts";
 import { createPool } from "../../../runner/src/node/index.ts";
-import { restact } from "../../src/index.ts";
 import { listen } from "../harness.ts";
+import {
+  AUDIENCE,
+  BASE,
+  conformanceApp,
+  ISSUER,
+  OPERATOR_SUBJECT,
+  type PassOptions,
+} from "./app.ts";
 import {
   EXPECTED,
   EXPECTED_PASSES,
@@ -23,16 +21,11 @@ import {
   REQUIRED_FEATURES,
 } from "./expected.ts";
 
-export const ISSUER = "restact-conformance";
-export const AUDIENCE = "restact-js";
+export { AUDIENCE, ISSUER, OPERATOR_SUBJECT, WEBHOOK_MOUNT } from "./app.ts";
+
 const DELEGATED = "restact-delegated";
-// The one subject the core's `operator` predicate admits: root-scope verbs (ADR 0027 section 2) need it, and nothing
-// else in the run holds it.
-export const OPERATOR_SUBJECT = "restact-operator";
 // The deploying principal, and the owner a webhook check's secret is stored under.
 export const DEPLOYER_SUBJECT = "alice";
-const BASE = "/restact";
-export const WEBHOOK_MOUNT = "ws/{id}/secrets/{id}";
 export const WEBHOOK_SECRET_PATH = "ws/1/secrets";
 // The path the secrets checks put their objects at; the binary appends a suffix, so it names an entry of the mount.
 export const SECRETS_PATH = "ws/1/secrets/conf";
@@ -334,10 +327,7 @@ export type ClosableRunner = CoreOptions["runner"] & { close(): Promise<unknown>
 
 // The runner, memoryStore, bearerProvider on 127.0.0.1:0 under /restact.
 export const startServer = async (
-  opts: {
-    httpVerbs?: NonNullable<CoreOptions["httpVerbs"]>;
-    accessors?: NonNullable<CoreOptions["accessors"]>;
-    webhooks?: boolean;
+  opts: PassOptions & {
     // The runner under test; the thread pool by default.
     makeRunner?: () => ClosableRunner | Promise<ClosableRunner>;
   } = {},
@@ -356,50 +346,9 @@ export const startServer = async (
 const serve = async (
   pool: ClosableRunner,
   secret: Uint8Array,
-  opts: NonNullable<Parameters<typeof startServer>[0]>,
+  opts: PassOptions,
 ): Promise<Server> => {
-  const { objects, verbs, artifacts } = memoryStore();
-  const core = createCore({
-    basePath: BASE,
-    runner: pool,
-    etagKey: "k".repeat(32),
-    // The MCP checks run only with verb-http-handler (ADR 0017), so the second pass turns `httpVerbs` on.
-    mcp: true,
-    ...(opts.httpVerbs ? { httpVerbs: opts.httpVerbs } : {}),
-    // The third pass (ADR 0039).
-    ...(opts.accessors ? { accessors: opts.accessors } : {}),
-    // ADR 0032: the webhook checks need a secrets mount and a durable ledger. The mount's shape is what
-    // WEBHOOK_SECRET_PATH names. The ledger is in memory and one run is one process, so the durability the core asks
-    // for (a restart keeps it) is claimed, not kept.
-    ...(opts.webhooks
-      ? {
-          secrets: { mounts: [WEBHOOK_MOUNT], backend: memorySecrets() },
-          webhooks: { ledger: { ...memoryLedger(), durable: true } },
-        }
-      : {}),
-    objects,
-    verbs,
-    artifacts,
-    // Strict, the default under authentication (ADR 0027): the checks that deploy create their own anchors. The
-    // root-scope gate applies in both modes, so only the operator subject may deploy at root scope.
-    objectBinding: "strict",
-    // ADR 0038: advertise runs-as-owner in every pass so discovery and the owner-run checks see it.
-    runsAsOwner: true,
-    // ADR 0029 section 8: the core honors Idempotency-Key and advertises `idempotency-key`, so REC/IDEM-01 runs.
-    idempotency: { ledger: memoryLedger() },
-    // ADR 0028: pairwise subjects, so the IDENT/* checks run instead of skipping on a missing feature. The key is fresh
-    // per run; nothing in the run compares identifiers across runs.
-    identity: { pairwiseKey: newSecret() },
-    operator: (p) => p.sub === OPERATOR_SUBJECT,
-    principal: bearerProvider({
-      issuer: ISSUER,
-      audience: AUDIENCE,
-      algorithms: ["HS256"],
-      key: secret,
-    }),
-  });
-  const app = new Hono();
-  app.all(`${BASE}/*`, restact(core));
+  const { app, objects } = conformanceApp(pool, secret, opts);
   // Before the listener, so nothing that can fail comes after it.
   const tokens = await mintTokens(secret);
   const srv = await listen(app);
@@ -516,35 +465,28 @@ export const checkMillis = (text: string, id: string): number | undefined => {
   return undefined;
 };
 
-type Discovery = {
-  service: { features: string[] };
-  verbs: { route: string; verb: { name: string; capabilities: { interfaces?: string[] } } }[];
-};
-
-// Where two /.well-known/restact documents differ in what a verb can use: the service's features and each verb's
-// interfaces.
-export const sameDiscovery = (poolDoc: unknown, containedDoc: unknown): string[] => {
-  const read = (doc: unknown) => {
-    const { service, verbs } = doc as Discovery;
-    const all = new Map([["service.features", service.features]]);
-    for (const { route, verb } of verbs)
-      all.set(`${route} ${verb.name}`, verb.capabilities.interfaces ?? []);
-    return all;
-  };
-  const pool = read(poolDoc);
-  const contained = read(containedDoc);
+// Every difference between two JSON documents, one line each: the path, the reference's value and the contained
+// server's. Members are matched by name, list entries by position.
+export const documentDiff = (reference: unknown, contained: unknown): string[] => {
   const out: string[] = [];
-  for (const key of new Set([...pool.keys(), ...contained.keys()])) {
-    const a = pool.get(key);
-    const b = contained.get(key);
-    if (!a || !b) {
-      out.push(`${key}: only on the ${a ? "pool" : "contained"} server`);
-      continue;
+  const kind = (v: unknown) => (Array.isArray(v) ? "array" : v === null ? "null" : typeof v);
+  const walk = (a: unknown, b: unknown, path: string): void => {
+    const is = kind(a);
+    if (is !== kind(b) || (is !== "array" && is !== "object")) {
+      if (a !== b) out.push(`${path}: ${JSON.stringify(a)}, ${JSON.stringify(b)}`);
+      return;
     }
-    const onlyA = a.filter((x) => !b.includes(x));
-    const onlyB = b.filter((x) => !a.includes(x));
-    if (onlyA.length) out.push(`${key}: ${onlyA.join(", ")} only on the pool server`);
-    if (onlyB.length) out.push(`${key}: ${onlyB.join(", ")} only on the contained server`);
-  }
+    const x = a as Record<string, unknown>;
+    const y = b as Record<string, unknown>;
+    for (const key of new Set([...Object.keys(x), ...Object.keys(y)])) {
+      const member = path ? `${path}.${key}` : key;
+      walk(
+        Object.hasOwn(x, key) ? x[key] : undefined,
+        Object.hasOwn(y, key) ? y[key] : undefined,
+        is === "array" ? `${path}[${key}]` : member,
+      );
+    }
+  };
+  walk(reference, contained, "");
   return out;
 };

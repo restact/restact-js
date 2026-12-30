@@ -1117,7 +1117,8 @@ test("6a.S20 evaluateStatic never throws on hostile figures and does not change 
 });
 
 test("6a.S21 every code a precondition builds prints its text through refusalText with its own figures", () => {
-  const lastLine = (code: string) => "Docs: docs/process-executor.md#" + code;
+  const lastLine = (code: string) =>
+    "Docs: https://github.com/restact/restact-js/blob/main/docs/process-executor.md#" + code;
   const mk = (rs: readonly Refusal[], code: string): string => {
     const r = rs.find((x) => x.code === code);
     assert.ok(r, "no " + code + " in " + codes(rs).join(","));

@@ -130,6 +130,25 @@ test("pool stall 23: a parent that catches the refusal ends ok, so all four do",
   }
 });
 
+// The control for 9a.11: createPool's option is maxWorkers, so its fix keeps that name.
+test("9a.11 createPool's compose-stalled event keeps the fix that names maxWorkers", {
+  timeout: 60_000,
+}, async () => {
+  const events: { kind: string; fix?: string }[] = [];
+  const p = await makePool({
+    ...THREADS,
+    onEvent: (e: { kind: string; fix?: string }) => void events.push(e),
+  });
+  try {
+    await fourTrees(p, true);
+  } finally {
+    await p.close();
+  }
+  const stalls = events.filter((e) => e.kind === "compose-stalled");
+  assert.equal(stalls.length, 1, JSON.stringify(events));
+  assert.equal(stalls[0]?.fix, "raise maxWorkers: every executor waits on a composed call");
+});
+
 // Case 24: the same on child-process slots, skipped where child-pool.test.ts skips (no JSPI, or not Linux). The Deno and
 // Bun smokes (test/smoke/pool.ts) run it on their own runtimes.
 const linux = existsSync("/proc/self/task");

@@ -18,6 +18,7 @@ import { escapeAndCut } from "../src/stubs.ts";
 
 const CATALOGUE: readonly string[] = [
   "not-linux",
+  "not-node",
   "mem-available",
   "host-pid-namespace",
   "host-file-unreadable",
@@ -203,7 +204,9 @@ const optOutKind = (code: string): string =>
       : "`uncontained: true`";
 const expectedOptOut = (code: string): string =>
   `Opt-out: ${optOutKind(code)}. Its cost: ${COST_BASE}${ROOT_HOST.includes(code) ? ` ${COST_ROOT}` : ""}${NO_WRAPPER.includes(code) ? ` ${COST_NO_WRAPPER}` : ""}`;
-const CHOOSE_BY_HOST = "; `docs/process-executor.md#choose-by-host` lists what runs on each host";
+// A full URL: an installed package has no docs directory to open.
+const GUIDE = "https://github.com/restact/restact-js/blob/main/docs/process-executor.md";
+const CHOOSE_BY_HOST = "; `" + GUIDE + "#choose-by-host` lists what runs on each host";
 const UID_INIT_FIX = "use the uid preset with an init (`--init`, `initProcessEnabled`)";
 // The package, paths and commands are the ones CI's presets-2404 job runs before the bubblewrap tests pass.
 const PROFILE_FIX =
@@ -215,6 +218,7 @@ const PROFILE_FIX =
 // Tokens each Fix must carry, one list per code. Case-insensitive.
 const FIX: Record<string, string[]> = {
   "not-linux": ["Linux", "createPool"],
+  "not-node": ["on Node", "Deno", "Bun", "createPool"],
   "mem-available": ["MemAvailable", "memoryLimitBytes", "896 MiB"],
   "host-pid-namespace": ["/proc"],
   "host-file-unreadable": ["uid"],
@@ -338,9 +342,9 @@ test("6a.O09 REFUSAL_CODES is frozen, unique, kebab-case and the catalogue in it
   assert.equal(new Set(REFUSAL_CODES).size, REFUSAL_CODES.length);
   for (const c of REFUSAL_CODES) assert.match(c, /^[a-z]+(-[a-z]+)*$/);
   assert.deepEqual([...REFUSAL_CODES], CATALOGUE);
-  assert.equal(CATALOGUE.length, 77);
+  assert.equal(CATALOGUE.length, 78);
   assert.equal(REFUSAL_CODES.filter((c) => c.startsWith("reach-")).length, 25);
-  assert.equal(DOCS_PAGE, "docs/process-executor.md");
+  assert.equal(DOCS_PAGE, GUIDE);
 });
 
 describe("6a.O10 the golden file has one entry per code, and each text is the one refusalText gives", () => {
@@ -497,7 +501,7 @@ describe("6a.O13 the opt-outs", () => {
   });
   test("every other code has the none line and no uncontained", () => {
     const rest = CATALOGUE.filter((c) => !OFFERS_UNCONTAINED.includes(c));
-    assert.equal(rest.length, 25); // 77 codes less the 52 that offer uncontained
+    assert.equal(rest.length, 26); // 78 codes less the 52 that offer uncontained
     for (const code of rest) {
       assert.deepEqual(optOuts(code), ["Opt-out: none clears this."], code);
       assert.ok(!textOf(code).includes("uncontained"), code);
@@ -951,6 +955,19 @@ describe("6a.O20 refuse and the error", () => {
       });
     }
   }
+  // The full URL makes each block longer; the cut counts blocks, so it has to hold.
+  test("9a.10 17 refusals show 16 blocks with the full link and count the rest", () => {
+    const e = refuse(REFUSAL_CODES.slice(0, 17).map((c) => refusalOf(c)));
+    const pieces = e.message.split("\n\n");
+    assert.equal(pieces.length, 17);
+    assert.equal(pieces[16], overflow(1));
+    assert.equal(e.refusals.length, 17);
+    const docs = e.message.split("\n").filter((l) => l.startsWith("Docs: "));
+    assert.deepEqual(
+      docs,
+      REFUSAL_CODES.slice(0, 16).map((c) => "Docs: " + GUIDE + "#" + c),
+    );
+  });
   test("an error built with no refusal is a TypeError with the restact prefix", () => {
     const make = ProcessPoolRefusedError as unknown as new (rs: readonly Refusal[]) => Error;
     assert.throws(() => new make([]), restactTypeError);
@@ -1463,10 +1480,10 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
       assert.equal(REFUSAL_CODES[at - 1], after);
     });
   }
-  test("the code count moves from 60 to 77 (69 with 6c's nine, 71 with task 8's two, 72 with preset-check-failed, 73 with bwrap-setuid, 75 with 6d's two, 76 with launcher-absent, 77 with reach-socket) and the codes are those and no other new one", () => {
+  test("the code count moves from 60 to 78 (69 with 6c's nine, 71 with task 8's two, 72 with preset-check-failed, 73 with bwrap-setuid, 75 with 6d's two, 76 with launcher-absent, 77 with reach-socket, 78 with not-node) and the codes are those and no other new one", () => {
     assert.deepEqual(PLACE.map(([c]) => c).sort(), [...UID_LAUNCHER].sort());
     assert.equal(UID_LAUNCHER.length, 9);
-    assert.equal(REFUSAL_CODES.length, 77);
+    assert.equal(REFUSAL_CODES.length, 78);
     assert.equal(
       REFUSAL_CODES.length -
         UID_LAUNCHER.length -
@@ -1475,7 +1492,7 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
         SETUID_CODES.length -
         FLOOR_CODES.length -
         OPERATOR_CODES.length,
-      61,
+      62,
     );
     // None of the nine is a reach code; the 25th is reach-socket.
     assert.equal(REFUSAL_CODES.filter((c) => c.startsWith("reach-")).length, 25);
@@ -1546,8 +1563,8 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
       );
       assert.ok((optOut(c)[0] as string).endsWith(COST_NO_WRAPPER), c);
     }
-    // Counts: 35 codes offered the opt-out before 6c; the nine uid launcher codes and IDS_CODES' two do now; the 25 that
-    // offer none are unchanged.
+    // Counts: 35 codes offered the opt-out before 6c; the nine uid launcher codes and IDS_CODES' two do now; not-node is the
+    // 26th that offers none.
     assert.equal(
       OFFERS_UNCONTAINED.length -
         UID_LAUNCHER.length -
@@ -1558,7 +1575,7 @@ describe("6c.O01 the nine codes of slice 6c sit at their places, with one golden
         OPERATOR_CODES.length,
       36,
     );
-    assert.equal(CATALOGUE.length - OFFERS_UNCONTAINED.length, 25);
+    assert.equal(CATALOGUE.length - OFFERS_UNCONTAINED.length, 26);
   });
   test("helper-start carries the helper's line last and the other eight carry none", () => {
     assert.ok(textOf("helper-start").split("\n").at(-1)?.startsWith("Raw: "));

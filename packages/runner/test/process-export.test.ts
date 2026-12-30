@@ -239,6 +239,42 @@ test("9a.06 a package with a file missing is refused by name, and nothing starts
   }
 });
 
+// The proof was never run on Deno or Bun, so the entry refuses them by name. A forged global only makes it refuse.
+test("9a.07 with a Bun or Deno global the entry rejects with not-node, and reads no host file", async () => {
+  const create = await creator(ENTRY);
+  // Control: the read recorder sees the pool's own reading of the host.
+  const host = (await import("../src/node/process/host.ts")) as { readHostFacts: () => unknown };
+  hostReads.length = 0;
+  host.readHostFacts();
+  assert.ok(hostReads.includes("readFileSync /proc/self/uid_map"), hostReads.join(", "));
+
+  const globals = globalThis as unknown as Record<string, unknown>;
+  for (const runtime of ["Bun", "Deno"]) {
+    for (const options of [undefined, { uncontained: true }]) {
+      const name = `${runtime}, ${JSON.stringify(options)}`;
+      assert.equal(runtime in globals, false, "the test runs on Node");
+      hostReads.length = 0;
+      let e: Error;
+      let started: string[] = [];
+      globals[runtime] = {};
+      try {
+        e = await rejection(create(options));
+      } finally {
+        delete globals[runtime];
+        // Taken here, so a failure below leaves nothing for the next test.
+        started = spawned.splice(0);
+      }
+      assert.ok(e instanceof ProcessPoolRefusedError, `${name}: ${e.message}`);
+      assert.equal(e.code, "not-node", `${name}: ${e.message}`);
+      assert.equal(e.refusals.length, 1, name);
+      assert.match(JSON.stringify(e.refusals[0]?.values), new RegExp(runtime, "i"), name);
+      assert.ok(e.message.includes("Opt-out: none clears this."), e.message);
+      assert.deepEqual(hostReads, [], name);
+      assert.deepEqual(started, [], name);
+    }
+  }
+});
+
 // A bundle or a copied tree can put every file the check looks for under an application's directory. The pool would
 // then treat that directory, with its secrets, as the package a child may read.
 test("9a.12 a root that is not this package is refused by name, before any host read or spawn", async (t) => {

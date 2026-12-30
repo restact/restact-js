@@ -97,7 +97,11 @@ test("8.H01 a host that must refuse gives that code first and leaves no process"
   assert.equal(error.refusals[0]?.code, EXPECTED, error.message);
   // A Raw line, the host's own words, may follow the Docs line.
   const lines = error.message.split("\n").filter((l) => !l.startsWith("Raw: "));
-  assert.match(lines.at(-1) ?? "", /^Docs: docs\/process-executor\.md#[a-z-]+$/, error.message);
+  assert.match(
+    lines.at(-1) ?? "",
+    /^Docs: https:\/\/github\.com\/restact\/restact-js\/blob\/main\/docs\/process-executor\.md#[a-z-]+$/,
+    error.message,
+  );
 });
 
 // The control is the ci job, where the same options start for a host that is not root.

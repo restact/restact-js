@@ -266,13 +266,31 @@ export const readAccess = (ctx: ObjectsCtx, path: string) =>
 export const CLAIM_DETAIL = "this path cannot be created here; resubmitting will not succeed";
 const FOREIGN_LIMIT = 1000;
 
-// Right before a create, after every other refusal. "claimed" for a foreign object below and for a tree past the
-// bound; "lost" for a failed or malformed read, which is never a pass.
+// The host's answer on a create (ADR 0050). It depends on the caller and the path alone, never on what is stored.
+export const CREATE_DETAIL = "this server does not let this caller create an object here";
+function hostAdmits(ctx: ObjectsCtx, p: Principal, path: string): boolean {
+  const { mayCreate } = ctx.binding;
+  if (!mayCreate) return true;
+  if (p.sub === null) return false;
+  try {
+    // The claims are a Map, which a freeze does not protect, so the host gets its own.
+    const v: unknown = mayCreate(Object.freeze({ ...p, claims: new Map(p.claims) }), path);
+    // A promise refuses; its rejection must not end the process.
+    if (isThenable(v)) Promise.resolve(v).catch(() => {});
+    return v === true;
+  } catch {
+    return false;
+  }
+}
+
+// Right before a create, after every other refusal. "refused" is the host's answer. "claimed" for a foreign object below
+// and for a tree past the bound; "lost" for a failed or malformed read, which is never a pass.
 export function foreignCheck(
   ctx: ObjectsCtx,
   p: Principal,
   path: string,
-): MaybePromise<"clear" | "claimed" | "lost"> {
+): MaybePromise<"clear" | "refused" | "claimed" | "lost"> {
+  if (!hostAdmits(ctx, p, path)) return "refused";
   if (!ctx.binding.guard) return "clear";
   // An anonymous caller owns nothing; creates by one are refused before this point.
   if (p.sub === null) return "claimed";
@@ -937,6 +955,7 @@ async function put(
   if (absent) {
     const c = await foreignCheck(ctx, p, path);
     if (c === "lost") return unavailable(ctx.dl);
+    if (c === "refused") return problem(403, "forbidden", {}, { detail: CREATE_DETAIL });
     if (c === "claimed") return claimed();
   }
   const over = await objectsOver(ctx, next.owner, [

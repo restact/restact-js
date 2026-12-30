@@ -1219,6 +1219,43 @@ test("7h.10c the plain pool has neither as an own member", async () => {
   });
 });
 
+// This pool's option is maxProcesses; it ignores maxWorkers without a word.
+test("9a.11 a stalled composition on this pool tells the operator to raise maxProcesses", async () => {
+  const r = rig();
+  const events: { kind: string; fix?: string }[] = [];
+  const options = {
+    ...NONE,
+    size: 1,
+    maxProcesses: 1,
+    onEvent: (e: never) => void events.push(e),
+  };
+  await withPool(options, r, async (p) => {
+    const tree = { token: "tok-a", tenant: TREE_A };
+    const children: Outcome[] = [];
+    const invoke = async () => {
+      children.push(
+        await p.invoke("child", bytes(""), {
+          deadlineMs: 5_000,
+          tree: { ...tree, nested: true },
+        }),
+      );
+      return bytes("");
+    };
+    const imports = { compose: { invoke } };
+    const root = watch(p.invoke("root", bytes(""), { deadlineMs: 20_000, tree, imports }));
+    await flush();
+    execOf(r, "root").bridge(1, "compose");
+    await flush();
+    assert.equal(children.length, 1, "the child was not refused: the test proved nothing");
+    const stalls = events.filter((e) => e.kind === "compose-stalled");
+    assert.equal(stalls.length, 1, JSON.stringify(events));
+    assert.equal(stalls[0]?.fix, "raise maxProcesses: every executor waits on a composed call");
+    execOf(r, "root").done();
+    await flush();
+    assert.equal(code(root.value as Outcome), "ok");
+  });
+});
+
 // ---- 7h.11: close, with real children ------------------------------------------------------------------------------
 
 test("7h.11 close(): a queued call is unavailable, a running call reaches its deadline, no child is left", {

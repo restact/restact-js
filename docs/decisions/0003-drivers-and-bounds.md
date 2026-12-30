@@ -540,3 +540,17 @@ native builtins still end at the tick cap and at the deadline.
 The component's glue now sets up jco's task classes at each instantiation, with accessor descriptors that inherit from
 `Object.prototype`. While a host has a `value` on `Object.prototype`, no instance can be built: a call that needs a new one,
 as every `invokeSync` does, answers `unavailable` and no verb code runs.
+
+## Amendment, 2026-12-30: the process pool
+
+For ADR 0024 slice 9 ([#247](https://github.com/restact/restact-js/issues/247)). The text above is kept as decided.
+
+- Drivers: a third driver on Node on Linux, the process pool, `createProcessPool` from `@restact/runner/process`. It
+  runs each job in a child process of its own, ends the child at the deadline and bounds its memory ([ADR
+  0024](0024-process-executor.md)). It is the one for verbs of tenants who do not trust each other (the ruling is
+  in ADR 0024, "As built, slice 9").
+- Composition and deadlines, failure and shutdown: it shares the pool's scheduler, so the queue, the failed-start
+  backoff and `close()` are the pool's, with `maxProcesses` where the pool has `maxWorkers`. ADR 0024 sections 8 and 9
+  have its own end and loss rules.
+- Node entry: `@restact/runner/node` is unchanged. The process pool has an entry of its own ([ADR
+  0024](0024-process-executor.md), "As built, slice 9").

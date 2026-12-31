@@ -1344,8 +1344,8 @@ breaker for every tenant until 00:00 UTC. The example figure of 86,400 s is one 
 requests for a verb with no stored artifact share one compile, and workerd drops the work of a request that has ended. The
 driver keeps the request that started the compile alive with `waitUntil` until the compile and the writes that store its
 artifact have settled, for at most 30 s from the start of the compile, so the other requests get their answer when the
-first one times out. The driver also holds each shared budget lease for up to 5 seconds so other requests can
-still use its result or see its timeout. The driver never passes a verb call to `waitUntil`.
+first one times out. The driver also holds each budget lease and refund for up to 5 seconds so that other requests
+can use the result after the first request ends. The driver never passes a verb call to `waitUntil`.
 
 A deploy smoke that admits once against the bound executor, and
 `driver.verify()`, are planned ([#449](https://github.com/restact/restact-js/issues/449)). One admit checks one kind's

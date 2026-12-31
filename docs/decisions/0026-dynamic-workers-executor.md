@@ -667,8 +667,9 @@ is the slot HMAC where a key is configured. A key rotation starts new identified
 level, slot, tree token or deploy marker. Each object holds one day and one count. Each front caches at most
 1,024 identified ledgers plus the anonymous and deployment ledgers. On eviction a ledger returns unused time
 once its outstanding holds and lease finish. A replacement must lease against the durable count. A lost return
-errs closed. The 60 s bound below applies separately to each ledger. The front uses `waitUntil` for each lease
-until it answers or times out after 5 s. If a request loses both, the next caller expires the stale lease on demand.
+errs closed. The 60 s bound below applies separately to each ledger. The front uses `waitUntil` for each lease or refund
+until it answers or times out after 5 s. If a request loses both the lease reply and its timer, the next caller
+expires the stale lease on demand. A refund is never retried because the counter may already have credited it.
 An unreachable counter backs off independently so that one tenant's failed object cannot block the others.
 
 A cached deployment refusal takes precedence. Otherwise the front reserves quota before deployment time,

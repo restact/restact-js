@@ -43,7 +43,7 @@ export type Hold = {
 export type LedgerOptions = {
   figureMs: number;
   quota?: boolean;
-  /** Keep a shared lease and its timer alive when the initiating request ends. */
+  /** Keep leases and returns alive for at most five seconds when their request ends. */
   waitUntil?: (promise: Promise<void>) => void;
   /** Called on the first lease, never at construction. */
   stub: () => BudgetStub;
@@ -189,7 +189,18 @@ export function createLedger(o: LedgerOptions): Ledger {
     try {
       stub ??= o.stub();
       const s = stub;
-      Promise.resolve(s.give({ v: 1, day, ms })).catch(() => drop(s));
+      const returned = Promise.resolve(s.give({ v: 1, day, ms })).catch(() => drop(s));
+      // The last frame usually ends its request here. Give the refund time to reach storage,
+      // but never retry a lost reply: the object may already have credited it.
+      o.waitUntil?.(
+        new Promise<void>((resolve) => {
+          const timer = o.setTimeout(resolve, LEASE_TIMEOUT_MS);
+          void returned.then(() => {
+            o.clearTimeout(timer);
+            resolve();
+          });
+        }),
+      );
     } catch {
       drop(stub);
     }

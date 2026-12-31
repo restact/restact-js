@@ -89,7 +89,7 @@ export type WorkerdDriverOptions = {
   /** The RpcTarget base class from cloudflare:workers; the bridge is a private subclass. */
   RpcTarget: new () => object;
   /** waitUntil from cloudflare:workers. It holds a build that several requests share, with the writes that store it, for
-   * at most 30 s, and each shared budget lease for up to 5 s. It never holds a verb invocation. */
+   * at most 30 s, and each budget lease or refund for up to 5 s. It never holds a verb invocation. */
   waitUntil: (promise: Promise<unknown>) => void;
   /** Hosted Cloudflare: the platform keeps an escape off the machine and callers' isolates apart. */
   externallyContained?: boolean;

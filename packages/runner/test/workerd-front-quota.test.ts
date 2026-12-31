@@ -461,3 +461,35 @@ test("waitUntil releases a hung lease at the five-second backstop", async (t) =>
   assert.equal(done, true);
   assert.ok(isErr(await pending, "unavailable"));
 });
+
+test("a hung refund is held for at most five seconds and is never retried", async (t) => {
+  clock(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { budget, namespace } = budgets();
+  const hung = deferred();
+  let gives = 0;
+  budget.anonymousChildSecondsPerDay = 100;
+  for (const name of [GLOBAL, ANON])
+    namespace.get(name).give = () => {
+      gives++;
+      return hung.promise;
+    };
+  const held: Promise<void>[] = [];
+  const { driver } = await mk({}, { budget, waitUntil: (p: Promise<void>) => held.push(p) });
+  assert.equal((await call(driver, undefined, 20_000)).ok, true);
+  held.length = 0;
+  assert.equal((await call(driver)).ok, true);
+  assert.equal(held.length, 2);
+  let completed = 0;
+  for (const p of held)
+    void p.then(() => {
+      completed++;
+    });
+  t.mock.timers.tick(4999);
+  await flush();
+  assert.equal(completed, 0);
+  t.mock.timers.tick(1);
+  await flush();
+  assert.equal(completed, 2);
+  assert.equal(gives, 2);
+});

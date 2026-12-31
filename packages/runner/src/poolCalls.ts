@@ -2,7 +2,7 @@
 // spawned. A bad call resolves as an outcome and never throws. Pure, so it loads on every runtime.
 import { heapCapToSend, MAX_INPUT_BYTES, MAX_SOURCE_BYTES } from "./frame.ts";
 import { aborted, checkCallOptions, failed, frameFailure, isU8, type Outcome } from "./runner.ts";
-import type { SchedulerImports } from "./scheduler.ts";
+import type { SchedulerImports, SchedulerJob, WasmJob } from "./scheduler.ts";
 import { isAborted, notSignal } from "./signal.ts";
 import type { LogEntry } from "./stubs.ts";
 import { badTree, parseTree, readOptions, type Tree } from "./tree.ts";
@@ -49,11 +49,13 @@ export function checkCaps(
 type CallOpts = Record<string, unknown> | undefined;
 type ValidateOpts = { signal?: AbortSignal; correlationId?: string; tree?: unknown };
 
-export function checkValidateCall(o: ValidateOpts | undefined): Verdict<{
+type ValidateCall = {
   signal: AbortSignal | undefined;
   correlationId: string | undefined;
   tree: Tree | undefined;
-}> {
+};
+
+export function checkValidateCall(o: ValidateOpts | undefined): Verdict<ValidateCall> {
   const read = readOptions<ValidateOpts, keyof ValidateOpts>(
     o ?? {},
     "signal",
@@ -108,16 +110,13 @@ export function checkInvokeCall(input: unknown, o: CallOpts | undefined): Verdic
   return { v: { ms, imports, onLog, http, signal, correlationId, tree, heapBytes } };
 }
 
+type CompileCall = ValidateCall & { recompile: boolean | undefined };
+
 export function checkCompileCall(
   component: Uint8Array,
   o: unknown,
   maxComponentBytes: number,
-): Verdict<{
-  signal: AbortSignal | undefined;
-  correlationId: string | undefined;
-  recompile: boolean | undefined;
-  tree: Tree | undefined;
-}> {
+): Verdict<CompileCall> {
   if (typeof o !== "object" || o === null)
     return stop(failed("host-error", "compile needs an options object"));
   const r = readOptions(
@@ -143,17 +142,10 @@ export function checkCompileCall(
   return { v: { signal, correlationId, recompile, tree } };
 }
 
-type WasmInvokeCall = {
-  ms: number;
-  onLog: InvokeCall["onLog"];
-  imports: SchedulerImports | undefined;
+type WasmInvokeCall = Omit<InvokeCall, "heapBytes"> & {
   expectedSha256: string;
   fuel: number;
   memoryBytes: number;
-  http: boolean;
-  signal: AbortSignal | undefined;
-  correlationId: string | undefined;
-  tree: Tree | undefined;
 };
 
 // Throws when o is not an object; the caller's catch turns that into host-error.
@@ -224,5 +216,57 @@ export function checkWasmInvokeCall(
       correlationId,
       tree,
     },
+  };
+}
+
+// Keep caller views out of the metadata captured during a cold load. Each pool reserves
+// capacity before copying input and Wasm bytes, then attaches the copies at hand-over.
+export type PoolJob = Omit<SchedulerJob, symbol | "input" | "reservation" | "bytes" | "wasm"> & {
+  wasm?: Omit<WasmJob, "mods" | "bytes">;
+};
+
+export function validateJob(source: string, call: ValidateCall): PoolJob {
+  // Give absent fields own values too, so inherited options cannot reach either pool.
+  return {
+    kind: "validate",
+    source,
+    ...call,
+    deadlineMs: VALIDATE_CEILING_MS,
+    runMs: VALIDATE_MS,
+    imports: undefined,
+    onLog: undefined,
+    http: undefined,
+    heapBytes: undefined,
+    wasm: undefined,
+  };
+}
+
+export function invokeJob(source: string, call: InvokeCall): PoolJob {
+  const { ms, ...options } = call;
+  return {
+    kind: "run",
+    source,
+    deadlineMs: ms,
+    ...options,
+    runMs: undefined,
+    wasm: undefined,
+  };
+}
+
+export function compileJob(call: CompileCall, cap: number, runMs: number): PoolJob {
+  const { recompile, ...common } = call;
+  return {
+    ...validateJob("", common),
+    runMs,
+    http: false,
+    wasm: { op: "compile", cap, recompile },
+  };
+}
+
+export function wasmInvokeJob(call: WasmInvokeCall, cap: number): PoolJob {
+  const { expectedSha256, fuel, memoryBytes, ...options } = call;
+  return {
+    ...invokeJob("", { ...options, heapBytes: undefined }),
+    wasm: { op: "run", cap, call: { expectedSha256, fuel, memoryBytes } },
   };
 }

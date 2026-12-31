@@ -66,9 +66,10 @@ export function parseJson(
 ): Json | undefined {
   const written = scan(text, limit);
   if (written < 0) return undefined;
-  const anyInteger = opts.anyInteger === true;
   try {
     const parsed: unknown = JSON.parse(text);
+    // Read inside the try: an option read that throws is a refusal too.
+    const anyInteger = opts.anyInteger === true;
     // With no escape and no lone surrogate in the text, no string or name can hold one.
     const strings = text.includes("\\") || LONE.test(text);
     let kept = 0;
@@ -117,7 +118,9 @@ export function jcs(v: Json): string {
   if (typeof v === "number") return Number.isFinite(v) ? `${v}` : "null";
   if (Array.isArray(v)) {
     let out = "[";
-    for (let i = 0; i < v.length; i++) {
+    // Read once, as Array#map does: items added during the walk are not part of it.
+    const n = v.length;
+    for (let i = 0; i < n; i++) {
       // A hole or an undefined item is empty, as Array#join writes it.
       const item = jcs(v[i] as Json) as string | undefined;
       out += `${i > 0 ? "," : ""}${item ?? ""}`;

@@ -1221,7 +1221,13 @@ export function objectImport(
       scan: (from, n, descending) =>
         guard(() =>
           ctx.dl.gate((o) =>
-            scan.call(ctx.store, q.prefix, from, n, descending ? { ...o, descending } : o),
+            scan.call(
+              ctx.store,
+              q.prefix,
+              from,
+              n,
+              descending ? Object.assign(o, { descending }) : o,
+            ),
           ),
         ),
       row: (key, o) => rowProps(key.slice(1), o, rctx),

@@ -3,14 +3,16 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 import { bodyTimeout, type GateOpts, RequestTimeout, startDeadline } from "../src/deadline.ts";
+import type { ObjectStore } from "../src/index.ts";
 import { readBytes } from "../src/objects.ts";
 import { PATH, rig, seed } from "./dataPlane.helpers.ts";
 import { answeredAfter, clock, MS, noUnhandled, optsOf, until } from "./deadline.helpers.ts";
 import { deploy } from "./deploy.helpers.ts";
 import { stubRunner } from "./helpers.ts";
 import { asyncStore } from "./object.helpers.ts";
+import { as, ask, bulk, mk, num, type Page } from "./objectQuery.helpers.ts";
 import { source } from "./readBytes.helpers.ts";
-import { deployWasm, wasmRig } from "./wasm.helpers.ts";
+import { deployWasm, envelope, fakeWasm, wasmRig } from "./wasm.helpers.ts";
 
 // Counts what an abort costs from here on. Code under test resolves both names at call time.
 function costs(t: TestContext) {
@@ -166,6 +168,171 @@ describe("a whole request that hands its signal to nobody who reads it", () => {
     assert.equal(res.status, 200, await res.clone().text());
     assert.equal(r.wasm.invokes.length, 1, "the driver ran");
     assert.deepEqual(count(), FREE);
+  });
+});
+
+type Kept = Record<string, unknown> & { signal: AbortSignal };
+
+// The request is over by now, so a signal read this late is made already aborted.
+function assertLateSignal(o: Kept) {
+  assert.ok(o.signal instanceof AbortSignal);
+  assert.equal(o.signal.aborted, true);
+}
+
+describe("options the core adds to, for a callee that ignores them, cost no abort", () => {
+  it("a deploy whose runner validates the source", async (t) => {
+    const seen: Kept[] = [];
+    const runner = Object.assign(stubRunner(), {
+      preempts: true,
+      heapCap: true,
+      validate: (_source: string, o: Kept) => {
+        seen.push(o);
+        return Promise.resolve({ ok: true as const });
+      },
+    });
+    const r = rig({ runner });
+    const count = costs(t);
+    assert.equal((await deploy(r, "k:v", { as: "alice", kind: "function" })).status, 201);
+    assert.equal(seen.length, 1, "validate ran");
+    assert.deepEqual(count(), FREE);
+    const o = seen[0] as Kept;
+    assert.equal(typeof o.correlationId, "string");
+    assert.ok(o.tree, "the caller tree is handed over");
+    assertLateSignal(o);
+  });
+
+  it("a component deploy whose driver compiles", async (t) => {
+    const seen: Kept[] = [];
+    const wasm = fakeWasm();
+    // The fake's own compile takes the options apart, which reads the signal.
+    wasm.compile = (_component, o) => {
+      seen.push(o as unknown as Kept);
+      return Promise.resolve(envelope());
+    };
+    const r = wasmRig({ wasm });
+    const count = costs(t);
+    assert.equal((await deployWasm(r, "k:w", { kind: "function" })).status, 201);
+    assert.equal(seen.length, 1, "compile ran");
+    assert.deepEqual(count(), FREE);
+    const o = seen[0] as Kept;
+    assert.equal(o.recompile, false);
+    assert.equal(typeof o.correlationId, "string");
+    assert.ok(o.tree, "the caller tree is handed over");
+    assertLateSignal(o);
+  });
+
+  it("a wasm action call", async (t) => {
+    const r = wasmRig();
+    assert.equal((await deployWasm(r, "k:w")).status, 201);
+    const count = costs(t);
+    const res = await r.call("POST", "/k:w", { as: "alice", body: "x" });
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal(r.wasm.invokes.length, 1, "the driver ran");
+    assert.deepEqual(count(), FREE);
+    const o = r.wasm.invokes[0]?.opts as unknown as Kept;
+    for (const k of ["expectedSha256", "fuel", "memoryBytes", "deadlineMs", "correlationId"])
+      assert.ok(o[k], k);
+    assert.ok(o.tree && o.imports);
+    assertLateSignal(o);
+  });
+
+  for (const descending of [false, true]) {
+    const order = descending ? "descending" : "ascending";
+    it(`a verb's ${order} object query on a store that ignores its options`, async (t) => {
+      const seen: (Kept | undefined)[] = [];
+      const spy = (i: ObjectStore): ObjectStore => ({
+        ...i,
+        scan: (prefix, after, limit, o) => {
+          seen.push(o as Kept | undefined);
+          // Only the direction is taken: handing `o` on would let the store under test read more of it.
+          return i.scan?.(prefix, after, limit, { descending: o?.descending === true }) as never;
+        },
+      });
+      const r = await mk({ name: "the pool, full", tier: "full", pool: true }, { objects: spy });
+      await bulk(r.inner, 3, (i) => `/s/${num(i)}`);
+      const count = costs(t);
+      const got = await as<Page>(r, "bob", (o) => ask(o, { prefix: "s/", descending }));
+      assert.equal(got.objects.length, 3);
+      assert.ok(seen.length > 0, "the store was scanned");
+      assert.deepEqual(count(), FREE);
+      for (const o of seen) {
+        assert.ok(o);
+        assert.equal(o.descending === true, descending);
+        assertLateSignal(o);
+      }
+    });
+  }
+});
+
+// A store or driver may treat its options as its own, the signal as any other property of them.
+describe("a callee may assign its options' signal", () => {
+  const derive = (o: { signal?: AbortSignal }) => {
+    const next = AbortSignal.any([o.signal as AbortSignal, AbortSignal.timeout(60_000)]);
+    o.signal = next;
+    return next;
+  };
+
+  it("and reads the value back, with another call's options unaffected", (t) => {
+    clock(t);
+    const { dl, done } = startDeadline(MS);
+    const mine = new AbortController().signal;
+    dl.gate((o) => {
+      o.signal = mine;
+      assert.equal(o.signal, mine);
+      assert.equal({ ...o }.signal, mine);
+      return 0;
+    });
+    dl.gate((o) => {
+      assert.equal(o.signal, dl.signal);
+      return 0;
+    });
+    assert.notEqual(dl.signal, mine);
+    done();
+  });
+
+  it("an object GET on a store that does so", async () => {
+    const assigned: [unknown, unknown][] = [];
+    const later: unknown[] = [];
+    const store = (i: ObjectStore): ObjectStore => ({
+      ...i,
+      getObject: (path, o) => {
+        if (o) {
+          later.push(o.signal);
+          assigned.push([derive(o), o.signal]);
+        }
+        return i.getObject(path);
+      },
+    });
+    const r = rig({ objects: store });
+    await seed(r.inner, PATH);
+    for (const n of [1, 2]) {
+      const res = await r.call("GET", PATH, { as: "alice" });
+      assert.equal(res.status, 200, `GET ${n}: ${await res.clone().text()}`);
+    }
+    assert.ok(assigned.length >= 2, "getObject was given options");
+    for (const [set, read] of assigned) assert.equal(read, set);
+    for (const s of later)
+      assert.ok(!assigned.some(([set]) => set === s), "no assigned value leaks");
+  });
+
+  it("a verb GET with a runner that does so", async () => {
+    const assigned: [unknown, unknown][] = [];
+    const before: unknown[] = [];
+    const runner = stubRunner((c) => {
+      const o = c.opts as { signal?: AbortSignal };
+      before.push(o.signal);
+      assigned.push([derive(o), o.signal]);
+      return { ok: true, value: new Uint8Array() };
+    });
+    const r = rig({ runner: Object.assign(runner, { preempts: true }) });
+    assert.equal((await deploy(r, "k:v", { as: "alice", kind: "function" })).status, 201);
+    for (const n of [1, 2]) {
+      const res = await r.call("GET", "/k:v", { as: "alice" });
+      assert.equal(res.status, 200, `GET ${n}: ${await res.clone().text()}`);
+    }
+    assert.equal(assigned.length, 2, "the runner ran");
+    for (const [set, read] of assigned) assert.equal(read, set);
+    assert.notEqual(before[1], assigned[0]?.[0]);
   });
 });
 

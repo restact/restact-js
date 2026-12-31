@@ -856,7 +856,7 @@ async function checkSource(
     // The deployer, as a root: the key the deploy's admission charges.
     const tree = await rootTree(ctx.keyed, base.caller, c.id);
     const r = await ctx.dl.gate((o) =>
-      validate.call(ctx.runner, source, { ...o, correlationId: c.id, tree }),
+      validate.call(ctx.runner, source, Object.assign(o, { correlationId: c.id, tree })),
     );
     if (r.ok) return undefined;
     if (r.error.code === "syntax-error") {
@@ -1357,12 +1357,7 @@ async function validated(
     calls.push(c.id);
     const tree = await rootTree(ctx.keyed, base.caller, c.id);
     out = await ctx.dl.gate((o) =>
-      wasm.driver.compile(code, {
-        recompile: false,
-        signal: o.signal,
-        correlationId: c.id,
-        tree,
-      }),
+      wasm.driver.compile(code, Object.assign(o, { recompile: false, correlationId: c.id, tree })),
     );
   } catch {
     return ctx.dl.expired() ? requestTimeout() : problem(500, "internal");

@@ -44,6 +44,25 @@ export const bodyTimeout = () => problem(408, "timeout");
 
 export type GateOpts = { signal: AbortSignal };
 
+// The options a gated call is handed: reading `signal` is what makes one, and a store or driver may assign it as it
+// would a plain property. Module-level so the accessor's closure holds only the deadline, never a frame's request or
+// code, however long a callee keeps the object. Add options with Object.assign: a spread would read the signal.
+export function signalOpts(dl: Pick<Deadline, "signal">): GateOpts {
+  return {
+    get signal() {
+      return dl.signal;
+    },
+    set signal(v) {
+      Object.defineProperty(this, "signal", {
+        value: v,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+    },
+  };
+}
+
 export type Deadline = {
   readonly at: number;
   readonly signal: AbortSignal;
@@ -107,11 +126,7 @@ export function startDeadline(ms: number): { dl: Deadline; done: () => void } {
     },
     gate<T>(call: (o: GateOpts) => MaybePromise<T>): MaybePromise<T> {
       if (expired()) throw new RequestTimeout();
-      const v = call({
-        get signal() {
-          return dl.signal;
-        },
-      });
+      const v = call(signalOpts(dl));
       if (!isThenable(v)) return v;
       return new Promise<T>((resolve, reject) => {
         const remove = dl.onAbort(() => reject(new RequestTimeout()));

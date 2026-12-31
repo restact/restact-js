@@ -314,6 +314,26 @@ describe("parseJson agrees with the plain form", () => {
     }
   });
 
+  // The reference reads no options object, so a hostile prototype cannot make it throw.
+  it("returns undefined, not a throw, when reading an option throws", () => {
+    let reads = 0;
+    let got: unknown = "not called";
+    Object.defineProperty(Object.prototype, "anyInteger", {
+      configurable: true,
+      get() {
+        reads++;
+        throw new Error("hostile");
+      },
+    });
+    try {
+      got = parseJson("1");
+    } finally {
+      delete (Object.prototype as { anyInteger?: unknown }).anyInteger;
+    }
+    assert.ok(reads > 0, "the option was read off the prototype");
+    assert.equal(got, undefined);
+  });
+
   it("keeps __proto__ an own member and the prototype untouched", () => {
     const v = parseJson('{"__proto__":{"polluted":true}}') as Record<string, unknown>;
     assert.equal(Object.getPrototypeOf(v), Object.prototype);
@@ -352,6 +372,21 @@ describe("jcs, hashes and entity tags are byte-identical", () => {
     ] as unknown as Json[];
     for (const v of odd) assert.equal(jcs(v), refJcs(v));
     assert.equal(jcs({ "9": 1, "10": 2 }), '{"10":2,"9":1}');
+  });
+
+  it("jcs on an array that grows while it is walked", () => {
+    const growing = () => {
+      const a: Json[] = [];
+      Object.defineProperty(a, 0, {
+        enumerable: true,
+        get() {
+          a.push(2);
+          return 1;
+        },
+      });
+      return a;
+    };
+    assert.equal(jcs(growing()), refJcs(growing()));
   });
 
   it("sha256Hex", async () => {

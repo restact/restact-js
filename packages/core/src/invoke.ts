@@ -11,7 +11,7 @@ import {
 } from "./admit.ts";
 import { artifactOf, ranOrNot, type WasmCtx } from "./artifact.ts";
 import { type DriverTree, optionOf, tenantOf, treeOf } from "./callTree.ts";
-import { requestTimeout, TIMEOUT_DETAIL } from "./deadline.ts";
+import { requestTimeout, signalOpts, TIMEOUT_DETAIL } from "./deadline.ts";
 import { type Failure, failureMember } from "./failure.ts";
 import { answered, entryView, type HttpOutcome, httpFrame, type View } from "./frame.ts";
 import { type EffectiveGrants, effectiveGrants, isHttpVerb, verifyGated } from "./grants.ts";
@@ -1308,20 +1308,17 @@ async function frameBody(
       const args: Parameters<typeof wasm.driver.invoke>[number][] = [
         built.art,
         input,
-        {
+        Object.assign(signalOpts(ctx.dl), {
           expectedSha256: sha,
           fuel: lim.maxComputeUnits,
           memoryBytes: lim.maxMemoryBytes,
           deadlineMs: left,
-          get signal() {
-            return ctx.dl.signal;
-          },
           correlationId: exec.id,
           ...tree,
           imports,
           ...(fr.isHttp ? { http: true } : {}),
           ...onLog,
-        },
+        }),
       ];
       built = undefined;
       input = null;
@@ -1334,18 +1331,19 @@ async function frameBody(
       out = await pending;
     } else {
       st.called = true;
-      out = await ctx.runner.invoke(source, input, {
-        deadlineMs,
-        get signal() {
-          return ctx.dl.signal;
-        },
-        correlationId: exec.id,
-        ...tree,
-        ...(fr.isHttp ? { http: true } : {}),
-        ...(heapBytes === undefined ? {} : { heapBytes }),
-        imports,
-        ...onLog,
-      });
+      out = await ctx.runner.invoke(
+        source,
+        input,
+        Object.assign(signalOpts(ctx.dl), {
+          deadlineMs,
+          correlationId: exec.id,
+          ...tree,
+          ...(fr.isHttp ? { http: true } : {}),
+          ...(heapBytes === undefined ? {} : { heapBytes }),
+          imports,
+          ...onLog,
+        }),
+      );
     }
   } catch {
     threw = true;

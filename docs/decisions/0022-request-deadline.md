@@ -305,8 +305,9 @@ Options considered:
 ## Amendment, 2026-12-30 (#1097)
 
 The signal is made when something first reads it. A store gets it as `opts.signal` and a driver in its options, both
-as accessors, so a request whose stores and runner never read it creates no `AbortController` and no `DOMException`.
-The core's own waits (the gate and the body read) register with the deadline and do not read it.
+as accessors that can be assigned like a plain property. A request whose stores and runner never read it creates no
+`AbortController` and no `DOMException`. The core's own waits (the gate, the body read and a native verb's frame)
+register with the deadline and do not read it. Judging a result with site checks reads it.
 
 The promise of the 2026-12-15 amendment holds for every signal that was read: it aborts at `at` or at the request's
 end, whether or not anything listens to it then. A first read after either is of a signal already aborted with the

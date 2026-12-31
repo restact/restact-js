@@ -256,22 +256,22 @@ describe("byte counts of one write decision under a byte quota", () => {
     assert.equal(await measured(verb(r)), 2);
   });
 
-  it("a held create measures once for each of its three decisions", async () => {
-    // Before the reads, after them, and at the commit.
+  it("a held create measures the object once, at the commit", async () => {
+    // The decisions before and after the reads are sized by the member they add.
     const r = await verbRig((o) => o.set?.("probe", text("a")));
-    assert.equal(await measured(verb(r)), 3);
+    assert.equal(await measured(verb(r)), 1);
   });
 
-  it("a held update measures the new and the stored object once at the call and once at the commit", async () => {
+  it("a held update measures the stored object at the call, and the new and the stored one at the commit", async () => {
     const r = await verbRig((o) => o.set?.("probe", text("b")));
     await seed(r.inner, "/x/y", { members: { probe: "a" } });
-    assert.equal(await measured(verb(r)), 4);
+    assert.equal(await measured(verb(r)), 3);
   });
 
   it("a held removal is measured for the quota alone", async () => {
     const r = await verbRig((o) => o.remove?.("n"));
     await seed(r.inner, "/x/y", { members: { probe: "a", n: 1 } });
-    assert.equal(await measured(verb(r)), 4);
+    assert.equal(await measured(verb(r)), 3);
   });
 
   it("without a byte quota a removal by a verb is not measured", async () => {

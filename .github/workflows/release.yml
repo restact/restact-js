@@ -76,6 +76,9 @@ jobs:
       - run: pnpm check:pack
       - run: pnpm smoke:pack
         timeout-minutes: 5
+      # A host that bundles its server code must keep the runner external, and must be told so when it does not.
+      - run: pnpm smoke:bundle
+        timeout-minutes: 5
       # `pnpm pack` rewrites `workspace:` ranges into versions and `npm publish` does not, so pnpm packs and the
       # publish job uploads these exact bytes with npm.
       - name: Pack

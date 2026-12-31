@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { Json, ObjectStore, Stored } from "../src/index.ts";
+import { clock, MS } from "./deadline.helpers.ts";
 import { HIDDEN } from "./heldGuard.helpers.ts";
 import {
   bytes,
@@ -16,7 +17,16 @@ import {
   setAt,
 } from "./heldSizing.helpers.ts";
 import { putRaw } from "./invoke.helpers.ts";
-import { asyncStore, type Obj, objectRig, rewrite, run, seed, text } from "./object.helpers.ts";
+import {
+  asyncStore,
+  type Obj,
+  objectRig,
+  refusal,
+  rewrite,
+  run,
+  seed,
+  text,
+} from "./object.helpers.ts";
 import { backendOf, MOUNTS } from "./secrets.helpers.ts";
 
 describe("the store changes between two held writes of a frame", () => {
@@ -316,8 +326,7 @@ describe("held paths whose stored objects together pass the object cap", () => {
           opts: { maxObjectBytes: CAP, ...(objects ? { objects } : {}) },
           stored: Object.fromEntries(paths.map((p, i) => [`/${p}`, stored(i)])),
         },
-        async (o, r) => {
-          r.spy.calls.length = 0;
+        async (o) => {
           for (let round = 0; round < 3; round++) {
             for (const [i, p] of paths.entries()) {
               const full = "abc"[round]?.repeat(CAP - bytes({ ...stored(i), w: "" })) as string;
@@ -326,8 +335,6 @@ describe("held paths whose stored objects together pass the object cap", () => {
               final.set(p, { ...stored(i), w: full });
             }
           }
-          const reads = r.spy.calls.filter((c) => c === "getObject").length;
-          assert.ok(reads > paths.length, `a dropped copy is read again: ${reads} reads`);
         },
       );
       ok(res);
@@ -397,4 +404,113 @@ describe("overlapping held writes of two paths on an asynchronous store", () => 
     assert.deepEqual(got, ["object-too-large", "ok"]);
     assert.deepEqual(await members("/other/b"), { w: "1" });
   });
+});
+
+describe("the copies a frame keeps of the objects it writes to", () => {
+  // Reads of the members while two paths, already written once, are written again in turn.
+  const reads = async (size: number) => {
+    let n = 0;
+    const big = { s: "x".repeat(size) };
+    const { res } = await frame(
+      { http: true, opts: { maxObjectBytes: 400 }, stored: { "/p/0": big, "/p/1": big } },
+      async (o, r) => {
+        await setAt(o, "p/0", "v", "1");
+        await setAt(o, "p/1", "v", "1");
+        r.spy.calls.length = 0;
+        for (const k of ["a", "b"]) {
+          await setAt(o, "p/0", k, "1");
+          await setAt(o, "p/1", k, "1");
+        }
+        n = r.spy.calls.filter((c) => c === "getObject").length;
+      },
+    );
+    ok(res);
+    return n;
+  };
+
+  it("are used while they fit the object cap together, and dropped past it", async () => {
+    assert.equal(await reads(100), 0);
+    assert.equal(await reads(300), 4);
+  });
+});
+
+describe("a removal that overlaps the first set of its path", () => {
+  it("finds nothing to remove, as when it was called", async () => {
+    let got: string[] = [];
+    const { res, members } = await frame(
+      { http: true, opts: { objects: asyncStore } },
+      async (o) => {
+        const gone = async () => (await refusal(() => o.removeAt?.("other/new", "k"))).code;
+        got = await Promise.all([setAt(o, "other/new", "k", "v"), gone()]);
+      },
+    );
+    ok(res);
+    assert.deepEqual(got, ["ok", "not-found"]);
+    assert.deepEqual(await members("/other/new"), { k: "v" });
+  });
+});
+
+describe("a final member on a store that answers property descriptors", () => {
+  const dataProperties = [{ pattern: "a/b", name: "f", final: true }];
+  // Sets another member first when `warm`, then the final one, then writes elsewhere.
+  const refused = async (described: PropertyDescriptorMap, warm: boolean) => {
+    const objects = (i: ObjectStore): ObjectStore => ({
+      ...i,
+      getObject: (p) => {
+        const o = i.getObject(p) as Stored | undefined;
+        if (p !== "/a/b" || !o) return o;
+        return { ...o, members: Object.defineProperties({}, described) as Members };
+      },
+    });
+    const got: string[] = [];
+    const { members } = await frame(
+      { opts: { dataProperties, objects }, stored: { "/a/b": { s: "1" } } },
+      async (o) => {
+        if (warm) await set(o, "x", "1");
+        got.push(await set(o, "f", "2"), await setAt(o, "o/p", "v", "1"));
+      },
+    );
+    assert.deepEqual(got, ["property-final", "property-final"]);
+    assert.equal(await members("/o/p"), undefined, "no write follows the refusal");
+  };
+
+  it("is refused where it is not enumerable, on a later write too", () =>
+    refused({ f: { value: "1", enumerable: false } }, true));
+
+  it("is refused before any other member's value is taken", () =>
+    refused(
+      {
+        f: { value: "1", enumerable: true },
+        bad: {
+          enumerable: true,
+          get: () => {
+            throw new Error("the store failed");
+          },
+        },
+      },
+      false,
+    ));
+});
+
+it("a later held write is a timeout once the deadline passes in its access read", async (t) => {
+  const c = clock(t);
+  let late = false;
+  const objects = (i: ObjectStore): ObjectStore => ({
+    ...i,
+    getAccess: (p) => {
+      if (late) void c.skew(MS);
+      return i.getAccess?.(p);
+    },
+  });
+  const got: string[] = [];
+  const { res } = await frame(
+    { opts: { objects, requestTimeoutMs: MS }, stored: { "/a/b": { s: "1" } } },
+    async (o) => {
+      got.push(await set(o, "x", "1"));
+      late = true;
+      got.push(await set(o, "y", "1"));
+    },
+  );
+  assert.deepEqual(got, ["ok", "timeout"]);
+  assert.equal(res.status, 504);
 });

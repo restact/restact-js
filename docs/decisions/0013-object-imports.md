@@ -576,9 +576,9 @@ Three choices go beyond the draft:
 
 ## Amendment, 2026-12-30 (#1096)
 
-A held write is measured by the member it changes, so the serialization a frame does grows with its writes and not with
-their square. Steps 11 and 13 of section 6 are met this way for a held write; the order of checks and every answer are
-the same.
+A held write is measured by the member it changes. While the stored version stays the same and the frame's copies fit
+the bound below, the serialization a frame does grows with its writes and not with their square. Steps 11 and 13 of
+section 6 are met this way for a held write; the order of checks and every answer are the same.
 
 - The access read of step 7 is made at every call, so authority and the version are always current.
 - The first write a frame holds for a path at a stored version reads the members and measures the object. The frame
@@ -589,12 +589,15 @@ the same.
 - On a `sync` store that later write also uses the kept copy in place of a members read. An asynchronous store is read
   at each call: without that read, a write would reach the frame's budgets ahead of one that overlaps it and change
   which of the two is refused. A store without `getAccess` gives its members with every access read.
-- A copy whose JSON lost a name (a member stored as `undefined`) is not used, since `final` is decided on the name.
+- A copy whose JSON lost a name (a member stored as `undefined`) is not used, since `final` is decided on the name. The
+  first write decides `final` on the store's own answer.
 - The kept copies of a frame hold at most `maxObjectBytes` of JSON together, or one object if it alone is larger. Where
-  another would pass that, the others are dropped and measured again when next written.
+  another would pass that, the others are dropped and measured again when next written, so a frame that writes in turn
+  to objects larger than that together measures them at each turn.
 - The commit, `setAtIf` and a write applied at the call read and measure the whole object each time.
 
-A members read that a held write does not make cannot fail at the call. The commit's own read decides it.
+Where the kept copy stands for a members read, the request deadline is still checked. A store failure that only that
+read would have met no longer shows at the call; the commit's own read decides it.
 
 ## Tests
 

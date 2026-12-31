@@ -65,8 +65,10 @@ for (const [name, make, skip] of DRIVERS) {
       );
       assert.equal(text(ok(o as never)), "abb");
       const seen = calls.map((c) => {
-        const { remainingMs } = c.at(-1) as { remainingMs?: unknown };
+        const { remainingMs, signal } = c.at(-1) as { remainingMs?: unknown; signal?: unknown };
         assert.equal(typeof remainingMs, "number", String(c[0]));
+        // Both compose functions get the frame's signal, where the driver gives one.
+        assert.equal(signal instanceof AbortSignal, name !== "in process", String(c[0]));
         assert.equal(text(c[2] as Uint8Array), "in");
         // An absent limit may arrive as an absent key or as undefined.
         const limits = c.slice(3, -1).map((l) => {

@@ -86,8 +86,13 @@ type Plugin<K extends "event" | "host" | "identity" | "llm" | "object" | "reques
   Partial<ImportObject[`rest-act:plugin/${K}` & keyof ImportObject]>;
 export type Imports = {
   compose?: {
-    // `remainingMs` is the tree's time left; the embedder runs the child under min(its own limit, this).
-    invoke?(verb: string, input: Uint8Array, call: { remainingMs: number }): Uint8Array;
+    // `remainingMs` is the tree's time left; the embedder runs the child under min(its own limit, this). `signal`,
+    // where a driver gives one, aborts if the composing frame ends while this import is open: end the child then.
+    invoke?(
+      verb: string,
+      input: Uint8Array,
+      call: { remainingMs: number; signal?: AbortSignal },
+    ): Uint8Array;
     // A child under limits of its own (feature composition-limits), beside the time left. Unsupplied, the verb's
     // composeLimited is unsupported-feature and no child runs. The limits come as the verb wrote them: refuse a call with
     // neither, or with a zero one, as invalid-input.
@@ -95,7 +100,7 @@ export type Imports = {
       verb: string,
       input: Uint8Array,
       limits: { fuel?: bigint; wallMs?: number },
-      call: { remainingMs: number },
+      call: { remainingMs: number; signal?: AbortSignal },
     ): Uint8Array;
   };
   event?: Plugin<"event">;

@@ -333,15 +333,19 @@ function composeImport(
         throw refuse(413, "payload-too-large", "the composed call's input is too large");
       }
       // The import carries the time left on the parent's own deadline; anything else is no time at all.
-      const left = (call as { remainingMs?: unknown } | null)?.remainingMs;
+      const { remainingMs: left, signal } = (call ?? {}) as {
+        remainingMs?: unknown;
+        signal?: unknown;
+      };
       // Never past the request deadline, whatever time the runner says the parent has left.
       const end = Math.min(
         entry + (typeof left === "number" && Number.isFinite(left) ? left : 0),
         ctx.dl.at,
       );
       const pinned = pins.get(key);
-      // The child's own deadline, so it ends with this frame's driver call as well as with the request.
-      const link = ctx.dl.child();
+      // The child's own deadline, so it ends with this frame's driver call, or the signal the driver gave, as well as
+      // with the request.
+      const link = ctx.dl.child(signal);
       const d = await runVerb({ ...ctx, dl: link.dl }, t, p, {
         ...(pinned === undefined ? {} : { pinned }),
         check: (c) =>

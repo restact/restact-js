@@ -477,11 +477,13 @@ trap is refused. Where it does, the function its `get` trap returns is the one c
 its methods in a plain object, such as `object: { get: (path) => store.get(path) }`.
 
 On the synchronous build the functions must be synchronous, and one that returns a promise gives `host-error`; where `asyncImports` is `true` a function may return a promise. `compose.invoke(verb,
-input, { remainingMs })` also receives the time left on the tree's deadline, and the child should run under the smaller
-of its own limit and `remainingMs`. `compose.invokeLimited(verb, input, { fuel?, wallMs? }, { remainingMs })` is a
-script's `composeLimited`: a child under limits for that one call. The runner passes on what the script wrote, so your
-function refuses limits that are both absent, or a zero one, with `invalid-input` and runs nothing. Not supplied, the verb
-gets `unsupported-feature` and no child runs.
+input, { remainingMs, signal })` also receives the time left on the tree's deadline, and the child should run under the
+smaller of its own limit and `remainingMs`. `signal` is an `AbortSignal` that aborts if the composing frame ends while
+the call is open. End the child then, and save none of its held writes. The in-process runner gives no `signal`.
+`compose.invokeLimited(verb, input, { fuel?, wallMs? }, { remainingMs, signal })` is a script's `composeLimited`: a child
+under limits for that one call. The runner passes on what the script wrote, so your function refuses limits that are both
+absent, or a zero one, with `invalid-input` and runs nothing. Not supplied, the verb gets `unsupported-feature` and no
+child runs.
 
 ### The pool and its queue
 
@@ -563,9 +565,9 @@ a queued one ends `unavailable` with "the frame that composed this call has ende
 after its composer's frame has ended, while that frame's compose import is still running, is refused the same way, and a
 composed frame answers only once its own compose import has returned, so two frames of one tree never run at once
 ([ADR 0023](../../docs/decisions/0023-executor-family.md#amendment-2026-12-15)). The pool on Deno and Bun runs the same
-scheduler. The core ends a child on another driver of the same tree when it sees its composer's end. For a composed
-frame that is only once its own compose import has returned, so such a child can run until that frame's deadline
-([#646](https://github.com/restact/restact-js/issues/646)).
+scheduler. A child on another driver of the same tree is outside its reach, so the pool aborts the `signal` it gave to
+that frame's compose import, before it holds or delivers the frame's outcome, and `@restact/core` ends the child then.
+An embedder that supplies its own `compose` should do the same.
 
 ### Wasm code GC on Node
 

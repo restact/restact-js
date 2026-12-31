@@ -8,6 +8,7 @@ import { createDispatch } from "../src/dispatch.ts";
 import { RUNNER_CODES } from "../src/runner.ts";
 import { escapeAndCut } from "../src/stubs.ts";
 import { WASM_CODES } from "../src/wasm.ts";
+import { timeLeft } from "./bridge-serve-cases.ts";
 import {
   assertBreach,
   bridgeMsg,
@@ -513,7 +514,7 @@ test("dispatch: compose gets remainingMs from the host's clock", async () => {
   exec.post(bridgeMsg(1, "compose", "invoke", ["child", new Uint8Array(1)]));
   await flush();
   assert.equal(s.calls.length, 1, "compose.invoke was not called");
-  assert.deepEqual(s.calls[0]?.[2], { remainingMs: 3800 });
+  assert.deepEqual(timeLeft(s.calls[0]?.[2]), { remainingMs: 3800 });
   await r.finish();
 });
 

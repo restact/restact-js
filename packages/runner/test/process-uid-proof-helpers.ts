@@ -19,7 +19,12 @@ import { PassThrough } from "node:stream";
 import { mock } from "node:test";
 import type { Launcher } from "../src/node/process/launchers.ts";
 import type { Spawned } from "../src/node/process/spawn.ts";
-import type { Helper, HelperIo, StartHelperOptions } from "../src/node/process/uid.ts";
+import type {
+  Helper,
+  HelperIo,
+  ProgramReading,
+  StartHelperOptions,
+} from "../src/node/process/uid.ts";
 import { encodeHello, encodeReport, PROTOCOL_VERSION, type Report } from "../src/process/frames.ts";
 import type { Reading, StaticReadings, UidStatics } from "../src/process/preconditions.ts";
 import type { Status } from "../src/process/procfs.ts";
@@ -106,6 +111,10 @@ export const SETPRIV_CHAIN_OK = [
   link("/usr", 0, 0o040755),
   link("/", 0, 0o040755),
 ];
+export const PROGRAMS_OK = ok([
+  { program: "/usr/bin/setpriv", path: "/usr/bin/setpriv", uid: 0, mode: 0o100755 },
+  { program: "/usr/bin/setpriv", path: "/", uid: 0, mode: 0o040755 },
+]);
 export const helperStart = (status: string, step: string): Refusal => ({
   code: "helper-start",
   values: { status, step },
@@ -292,6 +301,8 @@ export type Drive = {
   // What the proof's readSetprivBinary() gives: executable by default. Anything else must keep the proof from reading the
   // chain and from running the probe, since both are runs or reads of a file that is not there to be run.
   binary?: Reading<"executable" | "not-regular" | "not-executable">;
+  // What the proof's readProgramPaths() gives: every path closed by default. Each read is put in setprivReads.
+  programs?: ProgramReading;
   // What startHelper gives: the fake helper (the default), a refusal, or the real startHelper over this HelperIo.
   helper?: { refusal: Refusal } | { io: HelperIo };
   helperKill?: Refusal;
@@ -396,6 +407,10 @@ export async function driveProve(d: Drive = {}): Promise<Driven> {
       d.setprivReads?.push(["chain", path]);
       if (d.chainReads !== undefined) d.chainReads.n += 1;
       return d.chain ?? ok(SETPRIV_CHAIN_OK);
+    },
+    readProgramPaths: async (path: string) => {
+      d.setprivReads?.push(["programs", path]);
+      return d.programs ?? PROGRAMS_OK;
     },
     probeSetpriv: async (argv: readonly string[]) => {
       d.setprivReads?.push(["probe", argv[0]]);

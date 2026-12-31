@@ -449,24 +449,29 @@ export function sqlStore(
     },
   };
 
-  // The writers sit in `extra`; a string is kept for codeBy and declBy, and exactly true for codeFullAuthority; an
-  // extra that is missing or unparseable reads as no writers (not owned) rather than failing the listing.
-  const writers = (r: Row): { codeBy?: string; declBy?: string; codeFullAuthority?: true } => {
-    if (r.extra == null) return {};
-    let x: { codeBy?: unknown; declBy?: unknown; codeFullAuthority?: unknown } | null;
-    try {
-      x = json(r.extra) as typeof x;
-    } catch {
-      return {};
-    }
+  type Writers = { codeBy?: string; declBy?: string; codeFullAuthority?: true };
+  // The writers sit in `extra`; a string is kept for codeBy and declBy, and exactly true for codeFullAuthority.
+  const writersIn = (extra: unknown): Writers => {
+    const x = extra as { codeBy?: unknown; declBy?: unknown; codeFullAuthority?: unknown } | null;
     return {
       ...(typeof x?.codeBy === "string" ? { codeBy: x.codeBy } : {}),
       ...(typeof x?.declBy === "string" ? { declBy: x.declBy } : {}),
       ...(x?.codeFullAuthority === true ? { codeFullAuthority: true as const } : {}),
     };
   };
+  // An extra that is missing or unparseable reads as no writers (not owned) rather than failing the listing.
+  const writers = (r: Row): Writers => {
+    if (r.extra == null) return {};
+    let x: unknown;
+    try {
+      x = json(r.extra);
+    } catch {
+      return {};
+    }
+    return writersIn(x);
+  };
 
-  // A stored member of the wrong type must not reach a record; header() adds the valid ones back.
+  // A stored member of the wrong type must not reach a record; writersIn() adds the valid ones back.
   const withoutWriters = (x: unknown): object => {
     const {
       codeBy: _c,
@@ -477,13 +482,14 @@ export function sqlStore(
     return rest;
   };
 
-  const header = (r: Row): VerbHeader => ({
+  // What a header holds beside its writers.
+  const columns = (r: Row) => ({
     pattern: r.pattern as string,
     name: r.name as string,
     declarations: json(r.declarations) as VerbHeader["declarations"],
     ...access(r),
-    ...writers(r),
   });
+  const header = (r: Row): VerbHeader => ({ ...columns(r), ...writers(r) });
 
   const verbBody = (rec: Omit<VerbRecord, "version">) => {
     const { pattern, name, declarations, owner: who, policy, lang, code, ...extra } = rec;
@@ -772,14 +778,19 @@ export function sqlStore(
                 "WHERE ns = ? AND name = ? AND pattern = ?",
               [ns, name, pattern],
             ),
-            ([r]): VerbRecord | undefined =>
-              r && {
+            ([r]): VerbRecord | undefined => {
+              if (!r) return undefined;
+              // Parsed once and before the columns. Unlike a listing, a full read fails on an unparseable one.
+              const extra = json(r.extra);
+              return {
                 // `extra` first, so a stored field can never replace a column's.
-                ...withoutWriters(json(r.extra)),
-                ...header(r),
+                ...withoutWriters(extra),
+                ...columns(r),
+                ...writersIn(extra),
                 lang: r.lang as string,
                 code: bytes(r.code),
-              },
+              };
+            },
           ),
         o?.signal,
       );

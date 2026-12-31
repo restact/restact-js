@@ -86,6 +86,25 @@ export default {
       const imports = { compose: { invokeLimited: async (...a) => seen(...a) } };
       const src = "function invoke(i) { return composeLimited('child', i, { fuel: 5, wallMs: 100 }) }";
       out.outcome = show(await call(env, src, "x", { imports }));
+    } else if (name === "limited-end") {
+      // The nested frame ends inside its composeLimited, while the root waits for it in its own compose.
+      const t = tree();
+      const ac = new AbortController();
+      const invokeLimited = async (v, i, l, c) => {
+        const before = c.signal.aborted;
+        ac.abort();
+        out.aborted = [before, c.signal.aborted];
+        out.held = await Promise.race([child.then(() => false), new Promise((r) => setTimeout(() => r(true), 100))]);
+        return enc("late");
+      };
+      const inner = "function invoke(i) { return composeLimited('grandchild', i, { fuel: 5 }) }";
+      let child;
+      const invoke = async () => {
+        child = call(env, inner, "x", { tree: { ...t, nested: true }, signal: ac.signal, imports: { compose: { invokeLimited } } });
+        out.child = show(await child);
+        return enc("root");
+      };
+      out.outcome = show(await call(env, "function invoke() { return compose('child', '') }", "", { tree: t, imports: { compose: { invoke } } }));
     } else if (name === "refuse") {
       const imports = { compose: { invoke: async () => { throw { code: "forbidden", message: "not you" }; } } };
       const src = "function invoke(i) { try { compose('x', ''); return 'ran' } catch (e) { return 'caught:' + e.message } }";
@@ -150,6 +169,9 @@ test("a front and an executor Durable Object run verbs end to end on local worke
     concurrent?: { ok: boolean; text?: string; code?: string }[];
     after?: { ok: boolean; text?: string; code?: string };
     composed?: number;
+    aborted?: boolean[];
+    held?: boolean;
+    child?: { ok: boolean; text?: string; code?: string; minted?: boolean };
     want?: string;
     logs: string[];
     events: { kind: string; classification: string; security: boolean }[];
@@ -166,6 +188,7 @@ test("a front and an executor Durable Object run verbs end to end on local worke
         "log-compose",
         "api-root",
         "limited",
+        "limited-end",
         "refuse",
         "loop",
         "plain",
@@ -226,6 +249,16 @@ test("a front and an executor Durable Object run verbs end to end on local worke
     say("limited"),
   );
   noFailures("limited");
+
+  // A nested frame that ends inside composeLimited: its signal aborts, and it answers only once that call returned.
+  assert.deepEqual(got["limited-end"]?.aborted, [false, true], say("limited-end"));
+  assert.equal(got["limited-end"]?.held, true, say("limited-end"));
+  assert.deepEqual(
+    got["limited-end"]?.child,
+    { ok: false, code: "timeout", minted: true },
+    say("limited-end"),
+  );
+  assert.deepEqual(got["limited-end"]?.outcome, { ok: true, text: "root" }, say("limited-end"));
 
   // A refusal the import throws is catchable in the verb, with the exact refusal text.
   assert.deepEqual(

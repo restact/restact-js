@@ -1,9 +1,10 @@
 // compose.invokeLimited on each Node driver: the limits the verb gave reach the embedder's function in their own place,
-// before the tree's time left, and a driver with no such function answers a refusal the verb can catch.
+// before the tree's time left, a driver with no such function answers a refusal the verb can catch, and a frame that ends
+// while the call is open aborts its signal and, when nested, answers only once the call returned.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { jspiAvailable } from "../src/suspend.ts";
-import { bytes, makeRunner, ok, text, verb } from "./invoke-helpers.ts";
+import { bytes, fail, makeRunner, ok, text, verb } from "./invoke-helpers.ts";
 import { makePool, type PoolImports, type PoolOpts } from "./pool-helpers.ts";
 import { cannedDeps, NONE, newRec, startWith } from "./process-contract-helpers.ts";
 
@@ -11,7 +12,12 @@ type Driver = {
   invoke(
     source: string,
     input: Uint8Array,
-    opts: { deadlineMs: number; imports?: PoolImports },
+    opts: {
+      deadlineMs: number;
+      imports?: PoolImports;
+      signal?: AbortSignal;
+      tree?: { token: string; tenant: string; nested: boolean };
+    },
   ): Promise<unknown>;
   close(): Promise<void>;
 };
@@ -34,6 +40,56 @@ const DRIVERS: [string, () => Promise<Driver>, string | false][] = [
     LINUX,
   ],
 ];
+
+// The in-process runner blocks its caller while a frame runs, so it gives no signal.
+for (const [name, make, skip] of DRIVERS.slice(1))
+  test(`${name}: a nested frame ended inside composeLimited aborts its signal and answers once the call returned`, {
+    skip,
+    timeout: 60_000,
+  }, async () => {
+    const d = await make();
+    const ac = new AbortController();
+    let entered!: (s: unknown) => void;
+    const inImport = new Promise<unknown>((r) => (entered = r));
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    try {
+      let done = false;
+      const call = d
+        .invoke(verb("return composeLimited('v', '', {fuel: 5})"), bytes(""), {
+          deadlineMs: 30_000,
+          signal: ac.signal,
+          tree: { token: "limited-signal", tenant: "a".repeat(16), nested: true },
+          imports: {
+            compose: {
+              invokeLimited: async (...a: unknown[]) => {
+                entered((a[3] as { signal?: unknown } | undefined)?.signal);
+                await held;
+                return bytes("late");
+              },
+            },
+          },
+        })
+        .finally(() => {
+          done = true;
+        });
+      const early = call.then((o) => assert.fail("no compose call: " + JSON.stringify(o)));
+      const signal = await Promise.race([inImport, early]);
+      early.catch(() => {});
+      assert.ok(signal instanceof AbortSignal, "composeLimited was given no signal");
+      assert.equal(signal.aborted, false);
+      ac.abort();
+      assert.equal(signal.aborted, true);
+      await new Promise((r) => setTimeout(r, 100));
+      assert.equal(done, false, "the outcome was delivered while the call was open");
+      release();
+      assert.equal(fail((await call) as never).code, "timeout");
+    } finally {
+      release();
+      ac.abort();
+      await d.close();
+    }
+  });
 
 for (const [name, make, skip] of DRIVERS) {
   test(`${name}: composeLimited hands the embedder the limits, then the time left`, {

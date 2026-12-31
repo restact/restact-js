@@ -1,5 +1,5 @@
 (module
-  (import "rest-act:plugin/request@0.1.0" "api-root" (func $api_root (param i32)))
+  (import "rest-act:plugin/host@0.1.0" "api-root" (func $api_root (param i32)))
   (memory (export "memory") 2)
   (global $heap (mut i32) (i32.const 64))
 

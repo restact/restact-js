@@ -14,7 +14,7 @@ import { assertProblem, BASE } from "./helpers.ts";
 import { put, putFn, putRaw } from "./invoke.helpers.ts";
 import { recordingLedger } from "./ledgerFakes.ts";
 import { type Obj, objectRig, refusal, text } from "./object.helpers.ts";
-import { backendOf, MOUNTS } from "./secrets.helpers.ts";
+import { backendOf } from "./secrets.helpers.ts";
 import { dep, listing, putRef } from "./webhook.helpers.ts";
 import { assertScopeRefused, HDR, STATE_CALLS, scopeOf, watching } from "./writeScope.helpers.ts";
 
@@ -72,14 +72,9 @@ describe("execute governs a dispatched request (O l.1037-1040)", () => {
   });
 });
 
-describe("a secrets-mount path is never dispatched (O l.1051; ADR 0030)", () => {
-  const mounted = () => {
-    const r = baseRig({ accessors: true, secrets: { mounts: MOUNTS, backend: backendOf() } });
-    return r;
-  };
-
-  it("no method reaches an accessor bound at a mount; the same accessor at an ordinary path does run", async () => {
-    const r = mounted();
+describe("a secret is never dispatched to an accessor (ADR 0030)", () => {
+  it("no method on /secrets reaches an accessor bound at the same path", async () => {
+    const r = baseRig({ accessors: true, secrets: { backend: backendOf() } });
     for (const [n, kind] of [
       ["get", "function"],
       ["update", "action"],
@@ -91,32 +86,15 @@ describe("a secrets-mount path is never dispatched (O l.1051; ADR 0030)", () => 
         declarations: { kind },
         policy: { execute: ["public"] },
       });
-      await putRaw(r, `pets/{id}:${n}`, {
-        declarations: { kind },
-        policy: { execute: ["public"] },
-      });
     }
     for (const m of ["GET", "HEAD", "PUT", "PATCH", "POST", "DELETE", "OPTIONS"]) {
-      await r.call(m, "/vault/db", {
-        as: "alice",
-        ...(m === "GET" || m === "HEAD" || m === "OPTIONS" || m === "DELETE"
-          ? {}
-          : { body: '{"value":"x"}' }),
-      });
+      const body = ["PUT", "PATCH", "POST"].includes(m) ? { body: '{"value":"x"}' } : {};
+      await r.call(m, "/secrets/vault/db", { as: "alice", root: true, ...body });
     }
-    assert.equal(r.stub.calls.length, 0, "no accessor ran for any method at the mount");
-    const res = await r.call("GET", "/pets/rex", { as: "alice" });
+    assert.equal(r.stub.calls.length, 0, "no accessor ran for any method");
+    const res = await r.call("GET", "/vault/db", { as: "alice" });
     assert.equal(res.status, 200, await res.clone().text());
-    assert.equal(r.stub.calls.length, 1, "control: the accessor resolves at an ordinary path");
-  });
-
-  it("OPTIONS at a mount keeps today's Allow", async () => {
-    const on = mounted();
-    const off = baseRig({ secrets: { mounts: MOUNTS, backend: backendOf() } });
-    await putRaw(on, "vault/{id}:update", { declarations: { kind: "action" } });
-    const a = await on.call("OPTIONS", "/vault/db", { as: "alice" });
-    const b = await off.call("OPTIONS", "/vault/db", { as: "alice" });
-    assert.equal(a.headers.get("allow"), b.headers.get("allow"));
+    assert.equal(r.stub.calls.length, 1, "control: the accessor answers for the object path");
   });
 });
 
@@ -126,7 +104,7 @@ describe("a verify-gated accessor answers the entry gate (H l.1049-1053; ADR 003
     const r = objectRig({
       http: true,
       accessors: { implicitBinding: "allow" },
-      secrets: { mounts: MOUNTS, backend: backendOf() },
+      secrets: { backend: backendOf() },
       webhooks: { ledger: rec.ledger },
     } as never);
     const runs: string[] = [];

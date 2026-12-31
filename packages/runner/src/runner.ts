@@ -80,11 +80,10 @@ export type PropertyValue = { tag: "text"; val: string } | { tag: "json"; val: s
 
 // Imports are synchronous on the synchronous build; where the engine has JSPI (`asyncImports` is true) they may return
 // promises, see AsyncImports. To refuse, throw a plain `{code, message}`; any other throw is host-error.
-// Every embedder-suppliable function of the WIT interfaces, typed from the generated declarations (`host` is
-// the runner's own). compose.invoke is the exception: it takes the tree's remaining time as a third argument.
-type Plugin<K extends "event" | "identity" | "llm" | "object" | "request" | "response"> = Partial<
-  ImportObject[`rest-act:plugin/${K}` & keyof ImportObject]
->;
+// Every embedder-suppliable function of the WIT interfaces, typed from the generated declarations. The compose functions
+// are the exception: each takes the tree's remaining time as one more argument. host.log is the runner's own, never supplied.
+type Plugin<K extends "event" | "host" | "identity" | "llm" | "object" | "request" | "response"> =
+  Partial<ImportObject[`rest-act:plugin/${K}` & keyof ImportObject]>;
 export type Imports = {
   compose?: {
     // `remainingMs` is the tree's time left; the embedder runs the child under min(its own limit, this). `signal`,
@@ -94,8 +93,18 @@ export type Imports = {
       input: Uint8Array,
       call: { remainingMs: number; signal?: AbortSignal },
     ): Uint8Array;
+    // A child under limits of its own (feature composition-limits), beside the time left. Unsupplied, the verb's
+    // composeLimited is unsupported-feature and no child runs. The limits come as the verb wrote them: refuse a call with
+    // neither, or with a zero one, as invalid-input.
+    invokeLimited?(
+      verb: string,
+      input: Uint8Array,
+      limits: { fuel?: bigint; wallMs?: number },
+      call: { remainingMs: number; signal?: AbortSignal },
+    ): Uint8Array;
   };
   event?: Plugin<"event">;
+  host?: Omit<Plugin<"host">, "log">;
   llm?: Plugin<"llm">;
   identity?: Plugin<"identity">;
   object?: Plugin<"object">;

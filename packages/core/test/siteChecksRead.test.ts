@@ -3,7 +3,6 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 import type { ObjectStore, Stored } from "../src/index.ts";
-import { memorySecrets } from "../src/secrets.ts";
 import { act, composeRig, fn } from "./compose.helpers.ts";
 import { seed, snapshot } from "./dataPlane.helpers.ts";
 import { answeredAfter, clock, noUnhandled, until } from "./deadline.helpers.ts";
@@ -139,18 +138,6 @@ describe("the scoped read", () => {
       record: games,
       over: { dataProperties: [{ pattern: "club/list", name: "games", scope: "shared" }] },
     },
-    {
-      label: "the path is under a secrets mount",
-      ref: { path: "vault/list" },
-      record: games,
-      over: { secrets: { mounts: ["vault/{id}"], backend: memorySecrets() } },
-    },
-    {
-      label: "the path is below a secrets mount",
-      ref: { path: "vault/list/deeper" },
-      record: games,
-      over: { secrets: { mounts: ["vault/{id}"], backend: memorySecrets() } },
-    },
   ];
 
   async function refusal(c: Case) {
@@ -165,8 +152,7 @@ describe("the scoped read", () => {
     assert.equal(w.calls.length, 1, "the hook ran");
     assert.deepEqual(got, [], "the read rejected");
     assert.equal(w.r.stub.calls.length, 0, "the guest did not run");
-    const ancestor = ref.path === "club/list" ? "/club" : "/vault";
-    assert.equal(reads(w, ancestor), 0, "no ancestor is read");
+    assert.equal(reads(w, "/club"), 0, "no ancestor is read");
     const { instance: _, ...body } = (await res.json()) as Record<string, unknown>;
     ref = CATALOG;
     assert.equal((await get(w)).status, 200, "control: the same rig reads a good list");

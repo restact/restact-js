@@ -10,9 +10,10 @@ import { assertProblem, BASE } from "./helpers.ts";
 import { putPublic } from "./invoke.helpers.ts";
 import { NONE, type Obj, objectRig, refusal, rewrite, run, text } from "./object.helpers.ts";
 import { ask, type PV, paths } from "./objectQuery.helpers.ts";
+import { KEY } from "./secrets.helpers.ts";
 import { at, PLAN, refusedResult, type SitePrepareCall } from "./siteChecks.helpers.ts";
-import { dep, listing, putRef, ROUTE, refused, REF as VAULT, whRig } from "./webhook.helpers.ts";
-import { bindRef, deliver, dRig, isRefusal, REF } from "./webhookDelivery.helpers.ts";
+import { dep, listing, putRef, ROUTE, refused, whRig } from "./webhook.helpers.ts";
+import { bindRef, deliver, dRig, isRefusal } from "./webhookDelivery.helpers.ts";
 
 const OWNER = { read: ["owner"], write: ["owner"], delete: ["owner"] };
 const SHARED = { ...OWNER, read: ["public"] };
@@ -493,8 +494,8 @@ describe("a site check's read of an object without a policy", () => {
   }
 });
 
-describe("a webhook deploy whose secret reference stores no policy", () => {
-  // [the reference's owner, whether alice may deploy with it]
+describe("a webhook deploy whose secret record stores no policy", () => {
+  // [the secret's owner, whether alice may deploy with it]
   for (const [owner, deploys] of [
     ["alice", true],
     ["bob", false],
@@ -502,15 +503,15 @@ describe("a webhook deploy whose secret reference stores no policy", () => {
     it(`owned by ${owner}: ${deploys ? "deployed" : "secret-denied"}`, async () => {
       const r = whRig();
       await putRef(r, { as: owner, verifiers: listing({ route: ROUTE, owner: "alice" }) });
-      await rewrite(r.inner, VAULT, { policy: undefined });
-      assert.equal((await r.inner.getObject(VAULT))?.policy, undefined, "the premise");
+      await rewrite(r.inner, KEY, { policy: undefined });
+      assert.equal((await r.inner.getObject(KEY))?.policy, undefined, "the premise");
       const res = await dep(r);
       if (deploys) assert.equal(res.status, 201, await res.clone().text());
       else await refused(r, res, 403, "secret-denied");
     });
   }
 
-  // [what, the stored owner, the route the reference lists, the answer]
+  // [what, the stored owner, the route the secret lists, the answer]
   for (const [what, owner, route, status, code] of [
     ["unowned, listing the verb", null, ROUTE, 201, ""],
     ["unowned, listing another", null, "other:v", 403, "secret-not-bound"],
@@ -519,7 +520,7 @@ describe("a webhook deploy whose secret reference stores no policy", () => {
     it(`${what}: ${status}`, async () => {
       const r = whRig();
       await putRef(r, { verifiers: listing({ route, owner: "alice" }) });
-      await rewrite(r.inner, VAULT, { owner: owner as unknown as string, policy: undefined });
+      await rewrite(r.inner, KEY, { owner: owner as unknown as string, policy: undefined });
       const res = await dep(r);
       if (status === 201) assert.equal(res.status, 201, await res.clone().text());
       else await refused(r, res, status, code);
@@ -527,8 +528,8 @@ describe("a webhook deploy whose secret reference stores no policy", () => {
   }
 });
 
-describe("a webhook delivery whose secret reference stores no policy", () => {
-  // [the reference's owner, whether alice's verb verifies with it]
+describe("a webhook delivery whose secret record stores no policy", () => {
+  // [the secret's owner, whether alice's verb verifies with it]
   for (const [owner, verifies] of [
     ["alice", true],
     ["carol", false],
@@ -537,8 +538,8 @@ describe("a webhook delivery whose secret reference stores no policy", () => {
     it(`owned by ${owner ?? "nobody"}: ${verifies ? "verified" : "refused"}`, async () => {
       const r = await dRig();
       await bindRef(r, { owner });
-      await rewrite(r.store, REF, { policy: undefined });
-      assert.equal((await r.store.getObject(REF))?.policy, undefined, "the premise");
+      await rewrite(r.store, KEY, { policy: undefined });
+      assert.equal((await r.store.getObject(KEY))?.policy, undefined, "the premise");
       const { out } = await deliver(r);
       assert.equal(isRefusal(out), !verifies);
       assert.deepEqual(
@@ -552,7 +553,7 @@ describe("a webhook delivery whose secret reference stores no policy", () => {
   it("with an owner that is not a string: 503", async () => {
     const r = await dRig();
     await bindRef(r);
-    await rewrite(r.store, REF, { owner: 7 as unknown as string, policy: undefined });
+    await rewrite(r.store, KEY, { owner: 7 as unknown as string, policy: undefined });
     const { out } = await deliver(r);
     assert.ok(isRefusal(out));
     await assertProblem(out, 503, "unavailable");

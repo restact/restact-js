@@ -21,7 +21,7 @@ import {
   trace,
   verbAt,
 } from "./runsAsFrame.helpers.ts";
-import { backendOf, MOUNTS } from "./secrets.helpers.ts";
+import { backendOf, kept, secret, secretRig } from "./secrets.helpers.ts";
 import { dep, KEY, putRef } from "./webhook.helpers.ts";
 import { signed } from "./webhookDelivery.helpers.ts";
 
@@ -97,6 +97,26 @@ describe("refuseSubject: a request", () => {
     await assertProblem(res, 401, "unauthorized");
     assert.equal((await r.call("GET", "/pub", { as: "bob" })).status, 200);
     assert.deepEqual(l.asked, ["alice", "bob"]);
+  });
+
+  it("answers a refused person 401 at /secrets for every method, and the backend is not called", async () => {
+    const l = list();
+    const r = secretRig({ refuseSubject: l.refuseSubject });
+    const version = await kept(r);
+    l.names.add("alice");
+    const ops = r.b.ops.length;
+    for (const [method, body] of [["GET"], ["PUT", { value: "new" }], ["DELETE"]] as const) {
+      await assertProblem(await secret(r, method, "alice", body), 401, "unauthorized");
+    }
+    await assertProblem(
+      await r.call("GET", "/secrets", { as: "alice", root: true }),
+      401,
+      "unauthorized",
+    );
+    assert.equal(r.b.ops.length, ops);
+    l.names.delete("alice");
+    const res = await secret(r, "GET", "alice");
+    assert.equal(((await res.json()) as { version: string }).version, version);
   });
 
   it("does not ask about an anonymous caller", async () => {
@@ -494,7 +514,7 @@ describe("refuseSubject: a webhook delivery", () => {
     const r = await world({
       refuseSubject: l.refuseSubject,
       http: true,
-      secrets: { mounts: MOUNTS, backend: backendOf() },
+      secrets: { backend: backendOf() },
       webhooks: { ledger: rec.ledger },
     });
     await putRef(r);

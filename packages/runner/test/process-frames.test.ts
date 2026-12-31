@@ -4,6 +4,7 @@
 // made by calling an encoder. Frames from a child are hostile, so most decode tests are about what must be refused.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { inspect } from "node:util";
 import { WIT_ARG_TYPES } from "../src/dispatch.ts";
 import { createHostChannel } from "../src/process/channel.ts";
 import {
@@ -46,6 +47,7 @@ import {
   strh,
   toHex,
   u32h,
+  u64h,
   unframe,
   verdictOf,
 } from "./process-helpers.ts";
@@ -55,7 +57,7 @@ const okBytes = (e: { ok: boolean; bytes?: Uint8Array; why?: string }): Uint8Arr
   return e.bytes as Uint8Array;
 };
 const messageOf = (f: FromChildFrame): Record<string, unknown> => {
-  assert.equal(f.k, "message", "expected a message, got " + JSON.stringify(f));
+  assert.equal(f.k, "message", "expected a message, got " + inspect(f));
   return (f as { m: Record<string, unknown> }).m;
 };
 const breach = (why: string) => ({ k: "breach", why });
@@ -228,6 +230,7 @@ test("5.27 a call that names anything but the table's own interface and function
     ...names.map((n): [string, string] => [n, "get"]),
     ...names.map((n): [string, string] => ["object", n]),
     ["host", "log"],
+    ["request", "apiRoot"],
     ["Object", "get"],
     ["object ", "get"],
     ["object" + nul, "get"],
@@ -243,6 +246,7 @@ test("5.27 a call that names anything but the table's own interface and function
   // A name that is in the table decodes, so the refusals above are about the names.
   const control = decodeFromChild(raw(0x03, 1, strh("object") + strh("get") + strh("a")));
   assert.equal(control.k, "message");
+  assert.equal(decodeFromChild(raw(0x03, 1, strh("host") + strh("apiRoot"))).k, "message");
   assert.equal(Object.getOwnPropertyNames(Object.prototype).join(","), before);
   assert.equal(Object.keys(Object.prototype).length, 0);
 });
@@ -268,6 +272,41 @@ test("5.28 a call with every argument, and one with each trailing optional absen
       "query, every optional absent",
       ["pre", undefined, false, undefined, 5, undefined],
       strh("pre") + "00" + "00" + "00" + f64h(5) + "00",
+    ],
+    [
+      "object",
+      "querySelect",
+      "querySelect, two names",
+      ["pre", undefined, false, undefined, 5, undefined, ["a", "b"]],
+      strh("pre") + "00" + "00" + "00" + f64h(5) + "00" + listh([strh("a"), strh("b")]),
+    ],
+    [
+      "object",
+      "updateAtIf",
+      "updateAtIf, both present",
+      ["/a", "n", pv, pv, "/etag"],
+      strh("/a") + strh("n") + "00" + strh("v") + opth("00" + strh("v")) + opth(strh("/etag")),
+    ],
+    [
+      "object",
+      "updateAtIf",
+      "updateAtIf, both absent",
+      ["/a", "n", pv, undefined, undefined],
+      strh("/a") + strh("n") + "00" + strh("v") + "00" + "00",
+    ],
+    [
+      "compose",
+      "invokeLimited",
+      "invokeLimited, both limits",
+      ["v", Uint8Array.of(9), { fuel: 5n, wallMs: 100 }],
+      strh("v") + u32h(1) + "09" + opth(u64h(5n)) + opth(f64h(100)),
+    ],
+    [
+      "compose",
+      "invokeLimited",
+      "invokeLimited, no limit",
+      ["v", Uint8Array.of(), {}],
+      strh("v") + u32h(0) + "00" + "00",
     ],
     [
       "object",
@@ -305,7 +344,7 @@ test("5.28 a call with every argument, and one with each trailing optional absen
     );
     // And dispatch takes the message unchanged.
     const v = verdictOf(m);
-    assert.equal(v.k, "bridge", name + ": " + JSON.stringify(v));
+    assert.equal(v.k, "bridge", name + ": " + inspect(v));
     if (v.k === "bridge") assert.deepEqual(plain(v.args), args, name);
   }
 });
@@ -772,6 +811,7 @@ test("5.37 encodeResult writes the host frame for a value that does not fit its 
     ["a string for a list", "identity", "roles", "admin"],
     ["a string for bytes", "compose", "invoke", "abc"],
     ["a string where a bool", "identity", "isAnonymous", "yes"],
+    ["a number where a string", "host", "apiRoot", 42],
   ];
   for (const [name, iface, fn, v] of mistyped) {
     const e = encodeResult(id, { k: "ok", v }, iface, fn);

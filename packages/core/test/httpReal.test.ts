@@ -68,7 +68,6 @@ for (const d of drivers) {
     // H§http-guest: a verb without http holds neither object, so any call of either is a trap. The catch returns
     // 'caught': a catch that ran would answer 200, so the 500 decides that it did not run.
     for (const call of [
-      "request.apiRoot()",
       "request.method()",
       "request.header('x')",
       "response.setStatus(201)",
@@ -90,29 +89,32 @@ for (const d of drivers) {
       });
     }
 
-    it("an HTTP verb's request.apiRoot() is the public base path followed by /act", async () => {
-      const r = rig({ runner, httpVerbs: {}, publicBasePath: "/pub" });
-      await put(r, "a:v", { src: verb("return request.apiRoot()"), query: "http=true" });
+    // #939: host.api-root is ambient, so neither http=true nor httpVerbs decides whether apiRoot() answers.
+    for (const [name, o, query] of [
+      ["an HTTP verb's", { httpVerbs: {} }, "http=true"],
+      ["a plain verb's", { httpVerbs: {} }, ""],
+      ["on a core without httpVerbs, a verb's", {}, ""],
+    ] as const) {
+      it(`${name} apiRoot() is the public base path followed by /act, and its log still arrives`, async () => {
+        const r = rig({ runner, publicBasePath: "/pub", ...o });
+        await put(r, "a:v", { src: verb("log('here'); return apiRoot()"), query });
+        lines.length = 0;
+        const res = await post(r, "a:v");
+        assert.equal(res.status, 200, await res.clone().text());
+        assert.equal(await res.text(), "/pub/act");
+        assert.ok(
+          lines.some((l) => l.includes("here")),
+          `the log line is missing: ${JSON.stringify(lines)}`,
+        );
+      });
+    }
+
+    it("request has no apiRoot, in an HTTP verb either", async () => {
+      const r = rig({ runner, httpVerbs: {} });
+      await put(r, "a:v", { src: verb("return typeof request.apiRoot"), query: "http=true" });
       const res = await post(r, "a:v");
       assert.equal(res.status, 200, await res.clone().text());
-      assert.equal(await res.text(), "/pub/act");
-    });
-
-    // The detail must not send the author to http=true, which this core refuses.
-    it("request.apiRoot() on a core without httpVerbs is 500 trap, and the verb's catch does not run", async () => {
-      const r = rig({ runner });
-      await put(r, "a:v", {
-        src: verb(
-          "try { request.apiRoot() } catch (e) { log('caught'); return 'caught' } return 'ran'",
-        ),
-      });
-      lines.length = 0;
-      const b = await verbProblem(await post(r, "a:v"), 500, "trap");
-      assert.equal(b.detail, "this server does not offer request.apiRoot()");
-      assert.ok(
-        !lines.some((l) => l.includes("caught")),
-        `the catch ran: ${JSON.stringify(lines)}`,
-      );
+      assert.equal(await res.text(), "undefined");
     });
 
     // #130: the real runner's bound object commits only for a status below 400.

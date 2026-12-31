@@ -74,9 +74,7 @@ import {
 } from "./queryParams.ts";
 import { type Dim, quotaProblem, usageOf } from "./quota.ts";
 import type { AskRefused } from "./refuseSubject.ts";
-import { serveSeal, withoutStoredSeals } from "./seal.ts";
 import { type Lookup, nameOf } from "./secretLookup.ts";
-import { RESERVED_DETAIL, SEAL } from "./secrets.ts";
 import { TOKEN } from "./settle.ts";
 import {
   CREATE_OR_EDIT,
@@ -662,7 +660,7 @@ export async function verbEntries(ctx: VerbsCtx, p: Principal): Promise<unknown[
     return unavailable(ctx.dl);
   }
   // A record whose declarations cannot be read is left out, not a reason to refuse the listing for everyone.
-  return withoutStoredSeals(ctx, all).flatMap((h) => {
+  return all.flatMap((h) => {
     try {
       if (!offeredTo(ctx, h, p)) return [];
     } catch {
@@ -687,8 +685,6 @@ function refuseNativeKey(ctx: ObjectsCtx, pattern: string, name: string): Respon
   return ctx.native?.has(pattern, name) ? nativeRefusal(ctx, NATIVE_KEY) : null;
 }
 function refuseNativeWrite(ctx: ObjectsCtx, pattern: string, name: string): Response | null {
-  // The server's own name under a secrets mount, refused here with the other routes no deploy may take.
-  if (ctx.secrets && name === SEAL) return nativeRefusal(ctx, RESERVED_DETAIL);
   if (!ctx.native) return null;
   if (ctx.native.has(pattern, name)) return nativeRefusal(ctx, NATIVE_KEY);
   return ctx.native.shadows(pattern, name) ? nativeRefusal(ctx, NATIVE_SHADOW) : null;
@@ -938,10 +934,6 @@ function register(
     }
     const d = await decide(cur);
     if (d instanceof Response) return d;
-    // The backstop for a write path that skipped refuseNativeWrite; an owner may still remove a stored one.
-    if (d.write !== "delete" && ctx.secrets && name === SEAL) {
-      return nativeRefusal(ctx, RESERVED_DETAIL);
-    }
     if (d.write !== "delete") {
       // Only a create or a code growth is charged, to the record's stored owner; a policy write keeps the code.
       const w = d.write as Rec;
@@ -1136,11 +1128,11 @@ function webhookParams(
       "a webhook verb needs an owner: deploy as an authenticated caller, not anonymously",
     );
   }
-  // Not repeated in the answer, and never handed to the host's resolver.
+  // Not repeated in the answer, and never handed to a lookup.
   if (a.webhooks && !a.webhooks.lookup.names(nameOf(s))) {
     return bad("verify_secret", "parameter verify_secret is not a valid secret name");
   }
-  // The draft asks only for a path under the secrets mount; restactd writes object paths without the leading "/".
+  // restactd writes the name without the leading "/".
   return { mode: "set", scheme: v as Scheme, secret: s.startsWith("/") ? s : `/${s}` };
 }
 
@@ -1279,9 +1271,9 @@ const PLUGIN = "rest-act:plugin/";
 const HTTP_IFACES = new Set([`${PLUGIN}request`, `${PLUGIN}response`]);
 // H15 allow-list: the methods this core implements; any other non-wasi function entry is refused at deploy.
 const IMPLEMENTED = new Map<string, ReadonlySet<string>>([
-  [`${PLUGIN}request`, new Set(["method", "header", "api-root", "query", "query-all"])],
+  [`${PLUGIN}request`, new Set(["method", "header", "query", "query-all"])],
   [`${PLUGIN}response`, new Set(["set-status", "set-header", "set-content-type"])],
-  [`${PLUGIN}host`, new Set(["log"])],
+  [`${PLUGIN}host`, new Set(["log", "api-root"])],
   [`${PLUGIN}compose`, new Set(["invoke"])],
   // invoker and actor are separately tokened and not implemented (ADR 0028 section 7).
   [
@@ -1309,11 +1301,13 @@ const IMPLEMENTED = new Map<string, ReadonlySet<string>>([
   ],
 ]);
 const SUBJECT_SETTERS = new Set(["set-subject", "set-subject-at"]);
-// The eighteen functions of `object` outside the read tier (path, get, get-at), in WIT order (ADR 0025 section 6).
+// The twenty-one functions of `object` outside the read tier (path, get, get-at), in WIT order (ADR 0025 section 6).
 const OUTSIDE_TIER = [
   "set",
   "set-at",
   "set-at-if",
+  "update-at",
+  "update-at-if",
   "set-subject",
   "set-subject-at",
   "remove",
@@ -1329,6 +1323,7 @@ const OUTSIDE_TIER = [
   "remove-bytes",
   "remove-bytes-at",
   "query",
+  "query-select",
 ];
 // Where the host answers `query`, it is implemented and inside the tier (ADR 0031 section 7).
 const withQuery = (ctx: Pick<VerbsCtx, "grants">) => {
@@ -1531,11 +1526,6 @@ async function modules(
   if (anon) return anon;
 
   const q = new URL(req.url).searchParams;
-  // A reserved name is refused whatever the other parameters say, so before they are judged.
-  const reserved = ctx.secrets && parseRoute(q.get("verb") ?? "", ctx.maxPathBytes, ctx.accessors);
-  if (reserved && !("tooLong" in reserved) && reserved.name === SEAL) {
-    return nativeRefusal(ctx, RESERVED_DETAIL);
-  }
   const seen = new Set<string>();
   for (const k of q.keys()) {
     const known =
@@ -1942,9 +1932,7 @@ async function verbPath(
     const anon = m === "PUT" || m === "POST" || m === "DELETE" ? refuseAnon(ctx, p) : null;
     return anon ?? notFound(ctx);
   }
-  if (!prop) {
-    return ctx.secrets && r.name === SEAL ? serveSeal(ctx, req, p, r) : serveInvoke(ctx, req, p, r);
-  }
+  if (!prop) return serveInvoke(ctx, req, p, r);
   const allowed = allowedMethods(ctx, PROPS[prop] as readonly string[]);
   const allow = allowed.join(", ");
   if (m === "OPTIONS") return new Response(null, { status: 204, headers: { allow } });

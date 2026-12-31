@@ -66,7 +66,13 @@ describe("a component HTTP verb: the frame mode and the supplied imports (H17, H
     assert.equal((await post(r)).status, 200);
     const o = r.wasm.invokes[0]?.opts;
     assert.equal(o?.http, true);
-    assert.deepEqual(Object.keys(o?.imports ?? {}).sort(), ["object", "request", "response"]);
+    // host is ambient, so whether a record that does not list it is handed it is no grant and not asserted.
+    assert.deepEqual(
+      Object.keys(o?.imports ?? {})
+        .filter((k) => k !== "host")
+        .sort(),
+      ["object", "request", "response"],
+    );
   });
 
   it("a component verb without the declaration gets neither http: true nor request or response", async () => {
@@ -90,7 +96,6 @@ describe("a component HTTP verb: the frame mode and the supplied imports (H17, H
     assert.equal(o?.imports?.response, undefined);
   });
 
-  // The apiRoot trap of a script's frame is not for components: deploy already refuses the import on such a core.
   for (const [name, record] of [
     ["lists request", { imports: STORED_HTTP_IMPORTS }],
     ["lists no import", {}],

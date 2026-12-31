@@ -80,7 +80,7 @@ describe("a cached key does not outlive the checks made on every delivery", () =
     const r = await dRig();
     await bindRef(r);
     await ok(r);
-    await bindRef(r, { verifiers: "[]" });
+    await bindRef(r, { verifiers: [] });
     const { out } = await deliver(r);
     assert.ok(isRefusal(out));
     assert.equal(out.status, 503);

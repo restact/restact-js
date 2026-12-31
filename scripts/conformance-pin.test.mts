@@ -13,10 +13,10 @@ const release = (tagName: string, publishedAt: string, isDraft = false) => ({
   publishedAt,
   isDraft,
 });
-const PIN = "v0.1.0-rc.2";
+const PIN = "v0.1.0-rc.4";
 const pinned = release(PIN, "2026-11-10T00:00:00Z");
 
-// Whole tags only: v0.1.0 is also the start of v0.1.0-rc.2.
+// Whole tags only: v0.1.0 is also the start of v0.1.0-rc.4.
 const names = (message: string, tag: string) =>
   new RegExp(`(?<![\\w.-])${tag.replaceAll(".", "\\.")}(?![\\w-]|\\.\\w)`).test(message);
 

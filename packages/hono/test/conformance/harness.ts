@@ -32,10 +32,6 @@ export const OPERATOR_SUBJECT = "restact-operator";
 // The deploying principal, and the owner a webhook check's secret is stored under.
 export const DEPLOYER_SUBJECT = "alice";
 const BASE = "/restact";
-export const WEBHOOK_MOUNT = "ws/{id}/secrets/{id}";
-export const WEBHOOK_SECRET_PATH = "ws/1/secrets";
-// The path the secrets checks put their objects at; the binary appends a suffix, so it names an entry of the mount.
-export const SECRETS_PATH = "ws/1/secrets/conf";
 
 export type Outcome = "PASS" | "FAIL" | "SKIP" | "WARN";
 export type Line = { id: string; outcome: Outcome; reason: string };
@@ -250,9 +246,8 @@ export const binaryEnv = (a: {
   // The second pass's selection (ADR 0008, "The second pass"); the core pass sets neither.
   only?: readonly string[];
   requireFeatures?: readonly string[];
-  // The secrets mount path the webhook checks write their keys under, the subject that owns them, and the path of the
-  // secrets checks.
-  webhook?: { secretPath: string; owner: string; secretsPath: string };
+  // The subject that owns the keys the webhook checks store at `/secrets`.
+  webhookOwner?: string;
 }): Record<string, string> => ({
   PATH: a.parent.PATH ?? "",
   RESTACT_BASE_URL: a.baseUrl,
@@ -271,13 +266,7 @@ export const binaryEnv = (a: {
   ...(a.only
     ? { RESTACT_FIX_HTTP: a.fixtures.http, RESTACT_FIX_HTTP_QUERY: a.fixtures.httpQuery }
     : {}),
-  ...(a.webhook
-    ? {
-        RESTACT_CONFORMANCE_WEBHOOK_SECRET_PATH: a.webhook.secretPath,
-        RESTACT_CONFORMANCE_WEBHOOK_OWNER: a.webhook.owner,
-        RESTACT_CONFORMANCE_SECRETS_PATH: a.webhook.secretsPath,
-      }
-    : {}),
+  ...(a.webhookOwner ? { RESTACT_CONFORMANCE_WEBHOOK_OWNER: a.webhookOwner } : {}),
 });
 
 // Throws with a message on a relative dir or a missing binary.
@@ -368,12 +357,11 @@ const serve = async (
     ...(opts.httpVerbs ? { httpVerbs: opts.httpVerbs } : {}),
     // The third pass (ADR 0039).
     ...(opts.accessors ? { accessors: opts.accessors } : {}),
-    // ADR 0032: the webhook checks need a secrets mount and a durable ledger. The mount's shape is what
-    // WEBHOOK_SECRET_PATH names. The ledger is in memory and one run is one process, so the durability the core asks
-    // for (a restart keeps it) is claimed, not kept.
+    // ADR 0032: the webhook checks need secrets and a durable ledger. The ledger is in memory and one run is one process,
+    // so the durability the core asks for (a restart keeps it) is claimed, not kept.
     ...(opts.webhooks
       ? {
-          secrets: { mounts: [WEBHOOK_MOUNT], backend: memorySecrets() },
+          secrets: { backend: memorySecrets() },
           webhooks: { ledger: { ...memoryLedger(), durable: true } },
         }
       : {}),

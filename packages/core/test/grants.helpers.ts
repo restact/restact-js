@@ -168,7 +168,7 @@ export const expectQuery = (tier: Tier, scan: boolean) => tier !== "none" && sca
 // What a features list holds of the one token (the other object tokens are in TOKENS).
 export const queryTokens = (f: string[]) => f.filter((t) => t === "verb-object-query");
 
-// The functions of the full tier, and the twenty-one of the interface (O l.693-754).
+// The functions of the full tier, and the twenty-four of the interface (O l.693-754).
 export const FULL_FNS = [
   "delete",
   "deleteAt",
@@ -185,25 +185,28 @@ export const FULL_FNS = [
   "getBytes",
   "getBytesAt",
 ].sort();
-export const TWENTY_ONE = [
+export const TWENTY_FOUR = [
   ...FULL_FNS,
   "query",
+  "querySelect",
   "removeBytes",
   "removeBytesAt",
   "setBytes",
   "setBytesAt",
   "setSubject",
   "setSubjectAt",
+  "updateAt",
+  "updateAtIf",
 ].sort();
 // The functions a binding supplies (ADR 0031 section 7): under full, `query` joins FULL_FNS where the store has
-// `scan`; under read all twenty-one are supplied either way (query answers an empty page without `scan`).
+// `scan`; under read all twenty-four are supplied either way (query answers an empty page without `scan`).
 export const bindingFunctions = (tier: Tier, scan: boolean): string[] =>
   tier === "full"
     ? scan
       ? [...FULL_FNS, "query"].sort()
       : FULL_FNS
     : tier === "read"
-      ? TWENTY_ONE
+      ? TWENTY_FOUR
       : [];
 
 // What the core hands the runner: interface name ("object", "compose", ...) to its supplied function names, sorted.

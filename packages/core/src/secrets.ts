@@ -1,7 +1,9 @@
-import { parseRoute } from "./path.ts";
-import type { ObjectPolicy, SecretResolver, SecretsBackend } from "./types.ts";
+import type { Json, ObjectPolicy, SecretResolver, SecretsBackend } from "./types.ts";
 
-// The policy every object at a mount path is born with (ADR 0030 section 5).
+// Where the records are kept. No object path has a segment that begins with `@`, so no request, verb or tool names one.
+export const KEY_ROOT = "/@secrets/";
+
+// The policy every secret is born with (ADR 0030 section 5).
 export const OWNER_ONLY: ObjectPolicy = { read: ["owner"], write: ["owner"], delete: ["owner"] };
 
 // A policy is no broader than owner-only when no action admits a matcher other than `owner`; an absent action is the
@@ -25,33 +27,39 @@ export function mintVersion(): string {
     .replace(/=+$/, "");
 }
 
-// At a mount path no inherited, default or shared value stands in for these names. `value` is never shown at all.
-export const STORED_ONLY: ReadonlySet<string> = new Set([
-  "value",
-  "version",
-  "connectors",
-  "verifiers",
-]);
+// The members a reader sees. The two lists are always present, and `version` only once a value was set.
+export const shownSecret = (m: Record<string, Json>): Record<string, Json> => ({
+  ...(m.version === undefined ? {} : { version: m.version }),
+  connectors: m.connectors ?? [],
+  verifiers: m.verifiers ?? [],
+});
 
-// The verb a mount provides. While a mount is configured the name is the server's at every path.
-export const SEAL = "seal";
-export const RESERVED_DETAIL = 'the verb name "seal" is reserved on a server with a secrets mount';
-export const SEAL_CALL_DETAIL =
-  "seal is called only by its own HTTP request, never by a verb or a tool call";
-export const PUT_VALUE_DETAIL =
-  'a PUT does not write "value" here; POST it to the seal verb at this path';
+// Two more members are the server's own, in no answer and no tag. `retired` lists earlier versions whose value is not yet
+// confirmed removed, and `deleting` marks a record whose DELETE has begun: only a write that sets a value takes it back.
+export const retiredOf = (m: Record<string, Json>): string[] =>
+  Array.isArray(m.retired) ? m.retired.filter((v) => typeof v === "string") : [];
 
-export type Secrets = {
-  backend: SecretsBackend;
-  // The configured patterns, as discovery advertises them.
-  mounts: readonly string[];
-  // `path` has a leading slash, as an object path does.
-  isMount(path: string): boolean;
-};
+// The members a PUT stores, and the versions whose values go once it has committed. The write that replaces a version
+// also lists it, so a stop before the removal leaves a record that still knows it.
+export function nextSecret(
+  kept: Record<string, Json>,
+  sent: Record<string, Json>,
+  minted: string | undefined,
+): { members: Record<string, Json>; sweep: string[] } {
+  const { version, deleting: _deleting, retired: _retired, ...lists } = kept;
+  const retired = retiredOf(kept);
+  if (minted !== undefined && typeof version === "string") retired.push(version);
+  const current = minted ?? version;
+  const members = {
+    ...lists,
+    ...sent,
+    ...(current === undefined ? {} : { version: current }),
+    ...(retired.length > 0 ? { retired } : {}),
+  };
+  return { members, sweep: minted === undefined ? [] : retired };
+}
 
-// Where `seal` is served. The data plane never serves /modules, so nothing sealed there could be read or deleted.
-export const sealServed = (secrets: Secrets, path: string) =>
-  path !== "/modules" && secrets.isMount(path);
+export type Secrets = { backend: SecretsBackend };
 
 const isFn = (v: unknown) => typeof v === "function";
 const bad = (why: string): never => {
@@ -78,44 +86,17 @@ export function hostResolver(raw: unknown): SecretResolver | undefined {
 }
 
 // Validated whole, so the feature is never half on.
-export function checkSecrets(raw: unknown, maxPathBytes: number): Secrets {
+export function checkSecrets(raw: unknown): Secrets {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw))
     return bad("must be an object");
   const { mounts, backend } = raw as { mounts?: unknown; backend?: unknown };
-  if (!Array.isArray(mounts) || mounts.length === 0) return bad("needs a non-empty mounts array");
-  const patterns: string[][] = [];
-  const seen = new Set<string>();
-  for (const m of mounts as unknown[]) {
-    if (
-      typeof m !== "string" ||
-      m === "" ||
-      m.startsWith("/") ||
-      m.endsWith("/") ||
-      !("pattern" in (parseRoute(`${m}:x`, maxPathBytes) ?? {}))
-    ) {
-      return bad("has a mount pattern the object grammar refuses");
-    }
-    if (seen.has(m)) return bad("has two equal mount patterns");
-    seen.add(m);
-    patterns.push(m.split("/"));
-  }
+  // Ignored, it would hide that the paths it names are ordinary objects.
+  if (mounts !== undefined) return bad("takes no mounts: secrets are served at /secrets");
   const b = backend as Partial<SecretsBackend> | null | undefined;
   if (!b || !isFn(b.put) || !isFn(b.resolve) || !isFn(b.delete)) {
     return bad("needs a backend with put, resolve and delete");
   }
-  return {
-    backend: b as SecretsBackend,
-    mounts: patterns.map((p) => p.join("/")),
-    isMount(path) {
-      const segs = path.replace(/^\//, "").split("/");
-      // The root path splits into one empty segment, which names no object, so {id} never matches an empty one.
-      return patterns.some(
-        (p) =>
-          p.length === segs.length &&
-          p.every((s, i) => (s === "{id}" ? segs[i] !== "" : s === segs[i])),
-      );
-    },
-  };
+  return { backend: b as SecretsBackend };
 }
 
 // For development: values live in this process's heap and are lost on restart. Values are strings, so nothing is cloned.

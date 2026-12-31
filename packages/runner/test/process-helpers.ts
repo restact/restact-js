@@ -218,10 +218,11 @@ export function witReturns(): { [iface: string]: { [fn: string]: string } } {
   const out: { [iface: string]: { [fn: string]: string } } = {};
   let n = 0;
   for (const { iface, text } of genFiles()) {
-    if (iface === "types" || iface === "host") continue;
+    if (iface === "types") continue;
     for (const line of plainExports(text).split("\n")) {
       const f = /^export function (\w+)\((.*)\): (.+);$/.exec(line);
-      if (!f) continue;
+      // host.log is the runner's own stub, never on the wire.
+      if (!f || (iface === "host" && f[1] === "log")) continue;
       const fns = out[iface] ?? {};
       out[iface] = fns;
       fns[f[1] as string] = normText(f[3] as string);

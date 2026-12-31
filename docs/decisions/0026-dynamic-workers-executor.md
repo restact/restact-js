@@ -578,8 +578,9 @@ abort signal (#336).
 ### 9. Fail-closed behaviour
 
 At construction the front refuses without exactly one of `externallyContained` or `uncontained` (ADR 0023 ruling 22),
-without `budget` (or the named `budget: false`), and for any option out of range, and it reports `preempts: true` only
-if the probe of section 11 found a clock that stood still. It refuses to be built outside a request (amendment 2026-12-24). The front cannot check the executor's
+without `budget` (or the named `budget: false`), without a `waitUntil` that is a function and does not throw when it is
+tried, and for any option out of range, and it reports `preempts: true` only if the probe of section 11 found a clock
+that stood still. It refuses to be built outside a request (amendment 2026-12-24). The front cannot check the executor's
 `env` or its bundles at construction, because both live in another script and reading them is I/O. So the executor
 refuses, and the front reports:
 

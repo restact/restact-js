@@ -683,7 +683,7 @@ export function sqlStore(
     const nm = named ? "x.name = ? AND " : "";
     const points = dialect.fetch(verbs, `x.ns = ? AND ${nm}${dialect.point("x.pattern", "u.p")}`);
     if (shape === "short")
-      return `SELECT ${HEADER_COLS} FROM (SELECT s AS p FROM (${dialect.segments}) seg) u ${points}`;
+      return `WITH seg(i, s) AS (${dialect.segments}) SELECT ${HEADER_COLS} FROM (SELECT s AS p FROM seg) u ${points}`;
     const np = "CASE WHEN w.d = 0 THEN c.s ELSE w.p || '/' || c.s END";
     const order = named ? "x.name, x.pattern" : "x.pattern";
     // A correlated scalar probe with LIMIT 1 stays an index probe per prefix; an EXISTS can become a hashed

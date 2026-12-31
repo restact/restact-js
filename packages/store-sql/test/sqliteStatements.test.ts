@@ -253,6 +253,54 @@ describe("statementCache", () => {
     });
     assert.notEqual(cache("a", [], self), cache("a", [], self));
   });
+
+  // A wrapper that copied the text could not say it either: the copy outlives the statement.
+  it("keeps no statement whose sourceSQL is a copied string", async () => {
+    const cache = await cacheOver({
+      prepare: (sql) => ({ all: () => [], run: () => ({ changes: 0 }), sourceSQL: sql }),
+    });
+    assert.notEqual(cache("a", [], self), cache("a", [], self));
+  });
+
+  // Node puts the getter on each statement, Deno on the prototype.
+  it("keeps a statement whose sourceSQL getter is on its prototype", async () => {
+    class Statement {
+      all = () => [];
+      run = () => ({ changes: 0 });
+      get sourceSQL() {
+        return "a";
+      }
+    }
+    const cache = await cacheOver({ prepare: () => new Statement() });
+    assert.equal(cache("a", [], self), cache("a", [], self));
+  });
+
+  // The write stands once it ran, so nothing asked of the statement afterwards may turn it into a failure.
+  it("answers for a statement that is unusable after it ran", async () => {
+    let revoke = () => {};
+    const cache = await cacheOver({
+      prepare: (sql) => {
+        const target = {
+          all: () => [],
+          run: () => ({ changes: 1 }),
+          get sourceSQL() {
+            return sql;
+          },
+        };
+        const p = Proxy.revocable(target, {});
+        revoke = p.revoke;
+        return p.proxy;
+      },
+    });
+    const run = () =>
+      cache("a", [], (st) => {
+        const { changes } = st.run();
+        revoke();
+        return changes;
+      });
+    assert.equal(run(), 1);
+    assert.equal(run(), 1, "the revoked statement is replaced");
+  });
 });
 
 const tempFile = (t: TestContext) => {

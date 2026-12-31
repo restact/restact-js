@@ -141,7 +141,8 @@ the walk's one JSON parameter. A path of 4 or more segments is walked as above.
 
 - The bound holds and is tighter. Every access is a point lookup on `ns`, `name` when given, and `pattern`, at most
   2^4 - 1 = 15 of them whatever is stored, against up to 15 walk nodes with two probes each and then the final read.
-  There is no successor probe, so the dead-row and stale-statistics limits below do not apply to these paths.
+  There is no successor probe, so the stale-statistics crowd below is not read, and a dead row costs only at a pattern
+  the lookup asks for.
   Postgres may still answer each lookup on a small analyzed table with a Seq Scan, as it does for the walk's probes.
 - "Alternatives considered" rejects enumeration because it grows as 2^k. That still rules it out for long paths, and is
   why the cutoff is fixed and small.

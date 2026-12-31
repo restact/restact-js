@@ -310,6 +310,20 @@ for (const kind of ["sync", "async"] as const) {
   });
 }
 
+it("a dialect whose segments name their columns otherwise answers short and walked paths", async () => {
+  const db = freshDb();
+  const cat: Catalog = [
+    ["a/{id}", "n"],
+    ["a/b/c/d", "n"],
+  ];
+  bulk(db, cat);
+  const dialect = { ...sqliteDialect, segments: "SELECT key, value FROM json_each(?)" };
+  const cand = candidatesOf(sqlStore(driverFor(db), dialect).verbs);
+  for (const path of ["a/b", "a/b/c/d"]) {
+    assert.deepEqual(idsOf(await cand(path, "n")), expectedFor(cat, path, "n"));
+  }
+});
+
 describe("verbs.candidates and the sync flag", () => {
   it("a sync driver answers with an array, not a promise", () => {
     const { verbs } = sqliteStore(freshDb());

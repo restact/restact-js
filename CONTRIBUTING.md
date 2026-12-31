@@ -94,7 +94,7 @@ For each release, follow these steps.
 2. Move the `## Unreleased` entries of [CHANGELOG.md](CHANGELOG.md) under the new version.
 3. Set `CORE_VERSION` in `packages/core/src/mcp.ts` to the shared version. A core test fails when the two differ.
 4. Run `pnpm build`, `pnpm check:pack`, `pnpm smoke:pack` and `pnpm smoke:bundle`. `check:pack` packs each package and checks the tarball holds the licence, the README, `package.json` and every built file `main`, `types` and `exports` name. `smoke:pack` installs the tarballs in fresh projects and serves a verb from them. `smoke:bundle` bundles a consumer with esbuild.
-5. Merge, then push the `vX.Y.Z` tag. [`.github/workflows/release.yml`](.github/workflows/release.yml) reruns the checks, refuses a tag that differs from the packages' version or a package still marked private, then publishes each package with npm trusted publishing.
+5. Merge, wait for the CI run on `main` to pass, then push the `vX.Y.Z` tag. [`.github/workflows/release.yml`](.github/workflows/release.yml) refuses a commit that is not on `main` or that CI has not tested there (a docs-only change skips the tests), a tag that differs from the packages' version or a package still marked private, then publishes each package with npm trusted publishing.
 
 ### The first release
 

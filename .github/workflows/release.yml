@@ -17,27 +17,15 @@ permissions:
 cache-mode: none
 
 jobs:
-  # Runs every dependency and test script, so it holds no id-token: nothing here can mint an npm credential
+  # Runs every dependency and smoke script, so it holds no id-token: nothing here can mint an npm credential
   # (ADR 0020: the smoke must not run in the job that publishes).
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
       contents: read
-    services:
-      postgres:
-        image: postgres:17@sha256:0d938e975177bef9f1f61f3f9dbcf2e0aa0a139568f66d3415ed8892eb97f6ac # postgres:17 index
-        env:
-          POSTGRES_PASSWORD: restact
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-    env:
-      RESTACT_PG_URL: postgres://postgres:restact@127.0.0.1:5432/postgres
+      # Reads the commit's CI run.
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -68,11 +56,13 @@ jobs:
             }
             if (bad.length) { console.error(bad.join("\n")); process.exit(1); }
           JS
+      # The tests are not run again here: CI ran them on this commit when it was pushed to main.
+      - name: Check that CI passed for this commit on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release-ci.mts "$(git rev-parse HEAD)"
       - run: pnpm install --frozen-lockfile
-      - run: pnpm lint
-      - run: pnpm typecheck
       - run: pnpm build
-      - run: pnpm test
       - run: pnpm check:pack
       - run: pnpm smoke:pack
         timeout-minutes: 5
@@ -99,7 +89,7 @@ jobs:
   # Runs no repository code and installs only npm, so the id-token reaches nothing but `npm publish`.
   publish:
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     # The `npm` environment can require a reviewer before the job starts, and is the name the npm trusted-publisher
     # entries of each package bind to.
     environment: npm

@@ -396,7 +396,7 @@ describe("invoking a stored component: the host's grants decide what it is hande
     const res = await send(r);
     assert.equal(res.status, 200, await res.clone().text());
     assert.equal(r.wasm.invokes.length, 1, "the driver ran (the intercept fired)");
-    assert.deepEqual(Object.keys(handed(r)), [], "no compose import is supplied");
+    assert.deepEqual(Object.keys(handed(r)), ["host"], "no compose import is supplied");
     assert.deepEqual(await ifacesOf(r), ["rest-act:plugin/host"]);
   });
 
@@ -489,7 +489,7 @@ describe("a component's compose import in process (ADR 0025 D6)", () => {
     };
     const res = await send(r);
     assert.equal(r.wasm.invokes.length, 1, "the driver ran (the intercept fired)");
-    assert.deepEqual(Object.keys(r.wasm.invokes[0]?.opts.imports ?? {}), ["compose"]);
+    assert.deepEqual(Object.keys(r.wasm.invokes[0]?.opts.imports ?? {}), ["compose", "host"]);
     assert.equal(r.stub.calls.length, 0, "no child ran");
     return { res, seen };
   }

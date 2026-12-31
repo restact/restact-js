@@ -182,10 +182,11 @@ describe("every combination: discovery, meta, the deploy answer and the imports 
                       label + ": the runner was called once",
                     );
                     const given = r.cap.seen[before] ?? {};
-                    // host is ambient: no ceiling, record flag or HTTP setup changes it.
-                    const expected: Record<string, string[]> = { host: ["apiRoot"] };
+                    const expected: Record<string, string[]> = {};
                     if (composeFull) expected.compose = ["invoke"];
                     if (tier !== "none") expected.object = bindingFunctions(tier, scan);
+                    // host is ambient: no ceiling, record flag or HTTP setup changes it.
+                    expected.host = ["apiRoot"];
                     // A verb that is not an HTTP verb is given the trapping pair where the host has httpVerbs.
                     if (mode !== "absent") {
                       expected.request = ["header", "method", "query", "queryAll"];

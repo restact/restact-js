@@ -23,7 +23,8 @@ type Entry = {
 type Held = { count: number; bytes: number };
 
 const enc = new TextEncoder();
-// An entry is live while its end is after `now`: a claim ends with its lease or its retention, a result with the latter.
+// An entry is live while its end is after `now`: a claim ends with its lease or its retention, whichever is first, and a
+// result with its retention.
 const endOf = (e: Entry) => (e.done ? e.retainUntil : Math.min(e.leaseUntil, e.retainUntil));
 const live = (e: Entry, now: number) => endOf(e) > now;
 // Counted as store-sql stores it: the body plus the headers as JSON text (ADR 0029 section 5).

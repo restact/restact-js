@@ -22,6 +22,22 @@ function clock() {
   };
   return c;
 }
+// The steps of every Map iterator while `f` runs, so a walk that never reads the clock is counted too.
+function mapSteps(f: () => void) {
+  const proto = Object.getPrototypeOf(new Map().values()) as { next: () => unknown };
+  const { next } = proto;
+  let n = 0;
+  proto.next = function (this: unknown) {
+    n++;
+    return next.call(this);
+  };
+  try {
+    f();
+  } finally {
+    proto.next = next;
+  }
+  return n;
+}
 const claimOf = (i: number, now: number, over: Partial<LedgerClaim> = {}): LedgerClaim => ({
   kind: "idempotency",
   scope: `s${i}`,
@@ -53,15 +69,18 @@ describe("the work of one memoryLedger call does not grow with the entries held"
       return c.n - was;
     };
     let most = 0;
-    for (let i = 0; i < N; i++) {
-      most = Math.max(
-        most,
-        cost(() => l.claim(claimOf(i, c.at(1)))),
-        cost(() => l.accept("idempotency", `s${i}`, "h", c.at(1), 1e9, OPEN, body(3))),
-        cost(() => l.claim(claimOf(N + i, c.at(1)))),
-        cost(() => l.release("idempotency", `s${N + i}`, "h", c.at(1))),
-      );
-    }
+    const steps = mapSteps(() => {
+      for (let i = 0; i < N; i++) {
+        most = Math.max(
+          most,
+          cost(() => l.claim(claimOf(i, c.at(1)))),
+          cost(() => l.accept("idempotency", `s${i}`, "h", c.at(1), 1e9, OPEN, body(3))),
+          cost(() => l.claim(claimOf(N + i, c.at(1)))),
+          cost(() => l.release("idempotency", `s${N + i}`, "h", c.at(1))),
+        );
+      }
+    });
+    assert.ok(steps <= N, `${4 * N} calls took ${steps} steps over a map`);
     assert.ok(most <= MOST, `one call compared the clock ${most} times`);
   });
 

@@ -389,6 +389,12 @@ describe("jcs, hashes and entity tags are byte-identical", () => {
     assert.equal(jcs(growing()), refJcs(growing()));
   });
 
+  it("jcs on an array that denies having an item", () => {
+    const v = new Proxy([1, 2], { has: (t, k) => k !== "1" && Reflect.has(t, k) });
+    assert.equal(jcs(v), "[1,]");
+    assert.equal(jcs(v), refJcs(v));
+  });
+
   it("sha256Hex", async () => {
     for (let n = 0; n < 300; n += 7) {
       const bytes = Uint8Array.from({ length: n }, (_, i) => (i * 31 + n) % 256);

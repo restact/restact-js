@@ -97,7 +97,7 @@ export function startDeadline(ms: number): { dl: Deadline; done: () => void } {
     ctl?.abort(reason());
   };
   // A plain timer, not AbortSignal.timeout, so mocked timers can drive it.
-  const timer = setTimeout(() => stop("timeout"), ms);
+  let timer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => stop("timeout"), ms);
   // A timer can fire a hair before the clock reads `at`, so an abort counts as passed. So does the request's end: a
   // step an orphaned import starts after the answer is refused as late.
   const expired = () => stopped !== undefined || performance.now() >= at;
@@ -149,6 +149,8 @@ export function startDeadline(ms: number): { dl: Deadline; done: () => void } {
   // store call or driver outlives the answer; not a TimeoutError, since the deadline did not pass.
   const done = () => {
     clearTimeout(timer);
+    // On Node a cleared timer still holds the async context it was set in, and a kept options object reaches this scope.
+    timer = undefined;
     stop("ended");
   };
   return { dl, done };

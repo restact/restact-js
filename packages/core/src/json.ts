@@ -122,7 +122,7 @@ export function jcs(v: Json): string {
     const n = v.length;
     for (let i = 0; i < n; i++) {
       // A hole or an undefined item is empty, as Array#join writes it.
-      const item = jcs(v[i] as Json) as string | undefined;
+      const item = i in v ? (jcs(v[i] as Json) as string | undefined) : undefined;
       out += `${i > 0 ? "," : ""}${item ?? ""}`;
     }
     return `${out}]`;

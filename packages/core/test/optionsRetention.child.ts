@@ -1,6 +1,7 @@
 // Run by optionsRetention.test.ts under --expose-gc: whether the Request of an answered verb call can still be reached
 // when the runner or driver kept that call's options. argv[2] names the case.
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { setImmediate as turn } from "node:timers/promises";
 import { type Rig, rig } from "./dataPlane.helpers.ts";
 import { deploy } from "./deploy.helpers.ts";
@@ -44,6 +45,8 @@ async function component(): Promise<Rig> {
   return r;
 }
 
+const context = new AsyncLocalStorage<Request>();
+
 // The request lives only in this frame, so after it returns only what the core handed out can reach it.
 async function call(r: Rig, pinned: boolean) {
   const req = new Request(`http://localhost${BASE}/act/k:v`, {
@@ -51,7 +54,8 @@ async function call(r: Rig, pinned: boolean) {
     headers: { "content-type": "application/json", "x-as": "alice" },
     body: "{}",
   });
-  const res = await r.core.fetch(req, {}, `${BASE}/act/k:v`);
+  // A host that keeps the request in its async context: whatever the core starts, a timer included, captures it.
+  const res = await context.run(req, () => r.core.fetch(req, {}, `${BASE}/act/k:v`));
   assert.equal(res.status, 200, await res.text());
   assert.equal(kept.length, 1, "the call kept its options");
   // The control: the same holder, made to reach the request, so a collected request above means something.

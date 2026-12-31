@@ -189,6 +189,7 @@ const EXECUTOR_SET = [
     "wireVersion",
   ].map((f) => `dist/workerd/${f}.js`),
   "dist/integrityError.js",
+  "dist/own.js",
   "gen/integrity.js",
 ];
 const CHILD_FILES = ["js", "wr", "cc"].map((k) => `gen/workerd/${k}-child.js`);
@@ -696,6 +697,48 @@ test("X6k.02 the packed declarations of both entries name no seam", slow, () => 
     assert.doesNotMatch(text, /ServerDeps|PoolDeps|startServerWith|extraReachTargets/, stem);
   }
 });
+
+// An installed package has no docs directory, so no refusal it can print may name a relative path.
+test(
+  "X6m.06 every refusal of the packed front and server names the guide only by its URL",
+  slow,
+  () => {
+    writeFileSync(
+      join(proj, "docs-links.mjs"),
+      `import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+const dist = join(import.meta.dirname, "node_modules/@restact/runner/dist");
+const load = (f) => import(pathToFileURL(join(dist, f)).href);
+const front = await load("external/refusals.js");
+const server = await load("node/external/refusals.js");
+// Any value a text reads is present.
+const values = new Proxy({}, {
+  getOwnPropertyDescriptor: (_, k) =>
+    k === "status" ? undefined : { configurable: true, value: "x" },
+  get: (_, k) => (k === "status" ? undefined : "x"),
+});
+const texts = [
+  ...front.EXTERNAL_CODES.map((code) => front.externalRefusalText({ code, values })),
+  ...server.SERVER_CODES.map((code) => server.serverRefusalText({ code, values })),
+];
+console.log(JSON.stringify({
+  codes: front.EXTERNAL_CODES.length + server.SERVER_CODES.length,
+  links: texts.flatMap((t) => t.match(/[^\\s(]*external-executor\\.md[^\\s)]*/g) ?? []),
+}));
+`,
+    );
+    const got = JSON.parse(node("docs-links.mjs").trim().split("\n").pop() ?? "") as {
+      codes: number;
+      links: string[];
+    };
+    assert.ok(got.links.length >= got.codes, "each refusal has a link");
+    const url = "https://github.com/restact/restact-js/blob/main/docs/external-executor.md#";
+    assert.deepEqual(
+      got.links.filter((l) => !l.startsWith(url)),
+      [],
+    );
+  },
+);
 
 test("X6k in a project without ws the server refuses ws-missing with its fix", slow, () => {
   // The socket path lies under the temporary directory, which the server refuses too: nothing can start.

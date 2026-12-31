@@ -1330,7 +1330,8 @@ The [external executor](../../docs/external-executor.md) runs a Worker's verbs i
 machine. Its guide has a whole app, the host setup and what each refusal means
 ([ADR 0042](../../docs/decisions/0042-external-executor.md)).
 
-The server is `startExecutorServer(options)` from `@restact/runner/process/server`. It runs on Node on Linux, needs
+The server is `startExecutorServer(options)` from `@restact/runner/process/server`. It runs on Node on Linux only:
+on Bun or Deno it rejects with `ProcessPoolRefusedError`, code `not-node`, which no option clears. It needs
 `ws` `^8.23.4`, an optional peer dependency, and returns a promise.
 
 | Option              | Default                          | Rule                                                                                                                                                                                   |

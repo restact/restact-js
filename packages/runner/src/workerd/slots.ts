@@ -1,5 +1,7 @@
 // Slot names, levels and the request checks the front makes before it spends a slot (ADR 0026 sections 8 and 9).
-// No I/O and no imports; the namer's only effect is Web Crypto, which it reaches on first use.
+// No I/O; the namer's only effect is Web Crypto, which it reaches on first use.
+
+import { isObj, readOwnDirect } from "../own.ts";
 
 export const ANON = "anon";
 export type Level = "L1" | "L2";
@@ -14,13 +16,9 @@ const isCount = (v: unknown): v is number =>
 /** Defaults filled in; a TypeError that names the option for anything out of range. */
 export function checkSlots(v: unknown): SlotCounts {
   if (v === undefined) return { ...DEFAULT_SLOTS };
-  if (typeof v !== "object" || v === null || Array.isArray(v))
+  if (!isObj(v))
     throw new TypeError("createWorkerdDriver: slots must be { identified?, anonymous? }");
-  const { identified, anonymous } = readOptions(
-    v as Record<string, unknown>,
-    "identified",
-    "anonymous",
-  );
+  const { identified, anonymous } = readOptions(v, "identified", "anonymous");
   for (const [name, n] of [
     ["identified", identified],
     ["anonymous", anonymous],
@@ -65,14 +63,12 @@ export const isId = (v: unknown): v is string => typeof v === "string" && PRINTA
  * result has no prototype, so a later plain read of an absent tenant or nested never finds an inherited one. */
 export function parseTree(v: unknown): Tree | undefined | null {
   if (v === undefined) return undefined;
-  if (typeof v !== "object" || v === null || Array.isArray(v)) return null;
+  if (!isObj(v)) return null;
   // Own properties only: an inherited token is no token, an inherited tenant or nested is absent. An own getter is
   // the caller's own value and is read, once.
-  const read = (k: keyof Tree): unknown =>
-    Object.hasOwn(v, k) ? (v as Record<string, unknown>)[k] : undefined;
-  const token = read("token");
-  const tenant = read("tenant");
-  const nested = read("nested");
+  const token = readOwnDirect(v, "token");
+  const tenant = readOwnDirect(v, "tenant");
+  const nested = readOwnDirect(v, "nested");
   if (!isId(token)) return null;
   if (nested !== undefined && typeof nested !== "boolean") return null;
   if (

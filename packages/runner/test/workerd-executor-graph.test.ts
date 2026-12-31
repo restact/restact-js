@@ -29,6 +29,7 @@ const WITHIN = [
   "src/workerd/retire.ts",
   "src/workerd/wireVersion.ts",
   "src/integrityError.ts",
+  "src/own.ts", // import-free object checks shared by diagnostics and digest
   "gen/integrity.js",
 ];
 

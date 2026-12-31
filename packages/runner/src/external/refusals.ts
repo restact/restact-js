@@ -5,7 +5,9 @@ import { type CatalogueBlock, catalogueMessage } from "../catalogue.ts";
 import { COST_BASE } from "../process/cost.ts";
 import { shown } from "./shown.ts";
 
-export const EXTERNAL_DOCS_PAGE = "docs/external-executor.md";
+// A full URL: an installed package has no docs directory to open.
+export const EXTERNAL_DOCS_PAGE =
+  "https://github.com/restact/restact-js/blob/main/docs/external-executor.md";
 const SUBJECT = "the external executor driver";
 
 export const EXTERNAL_CODES = [
@@ -148,7 +150,9 @@ const ENTRIES: Record<ExternalCode, Entry> = {
     cause: () =>
       "the executor server listens on loopback, where any local user can submit jobs or stand in for the server",
     fix: () =>
-      "bind the front to the server over a Unix socket (docs/external-executor.md#wrangler-dev covers wrangler dev)",
+      "bind the front to the server over a Unix socket (" +
+      EXTERNAL_DOCS_PAGE +
+      "#wrangler-dev covers wrangler dev)",
     optOut: {
       option: "trustedLocalUsers: true on both halves, development only",
       cost: "any local user can submit jobs or stand in for the server",

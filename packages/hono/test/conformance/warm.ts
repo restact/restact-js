@@ -18,7 +18,7 @@ export const warmChain = async (
   return false;
 };
 
-const FILL_MS = 30_000;
+const FILL_MS = 20_000;
 
 // Starts workers until `count` are ready, and rejects if they are not within FILL_MS. A pool starts one above its
 // `size` only while the others wait on a composed call, so this nests `count` calls. They go to the pool itself: a verb's

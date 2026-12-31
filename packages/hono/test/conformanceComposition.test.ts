@@ -177,7 +177,8 @@ describe("main.ts --composition", () => {
           RESTACT_CONFORMANCE_FIXTURES: join(d, "fixtures"),
         },
         encoding: "utf8",
-        timeout: 120_000,
+        // Above three warm-ups that give up, 46 s each, so that a failure prints its own message.
+        timeout: 180_000,
       },
     );
     const runs = existsSync(join(d, "runs")) ? readFileSync(join(d, "runs"), "utf8") : "";

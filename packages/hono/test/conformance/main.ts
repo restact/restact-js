@@ -189,7 +189,7 @@ const warmPool = async (
     await fillPool(pool, DEPTH);
     console.log(`conformance: warm-up: ${DEPTH} workers ready in ${Date.now() - t} ms`);
   };
-  return (await warmChain(call, fill, 4))
+  return (await warmChain(call, fill, 3))
     ? undefined
     : `the depth-8 chain never answered 200; ${last}`;
 };
@@ -339,11 +339,8 @@ const runPass = async (pass: Pass, inputs: Inputs): Promise<number> => {
       );
     }
     if (COMPOSITION) {
-      const bad = await warmPool(
-        server.baseUrl,
-        server.tokens.RESTACT_CONFORMANCE_TOKEN,
-        threads as Pool,
-      );
+      if (!threads) throw new Error("conformance: the composition leg has no thread pool");
+      const bad = await warmPool(server.baseUrl, server.tokens.RESTACT_CONFORMANCE_TOKEN, threads);
       if (bad) {
         console.error(`conformance: ${bad}`);
         return 1;

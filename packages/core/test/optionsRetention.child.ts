@@ -1,8 +1,9 @@
 // Run by optionsRetention.test.ts under --expose-gc: whether the Request of an answered verb call can still be reached
-// when the runner or driver kept that call's options. argv[2] names the case.
+// when the runner or driver kept that call's options, or a finished deadline's async context when its `done` was kept. argv[2] names the case.
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { setImmediate as turn } from "node:timers/promises";
+import { startDeadline } from "../src/deadline.ts";
 import { type Rig, rig } from "./dataPlane.helpers.ts";
 import { deploy } from "./deploy.helpers.ts";
 import { BASE, type StubCall, stubRunner } from "./helpers.ts";
@@ -45,7 +46,7 @@ async function component(): Promise<Rig> {
   return r;
 }
 
-const context = new AsyncLocalStorage<Request>();
+const context = new AsyncLocalStorage<object>();
 
 // The request lives only in this frame, so after it returns only what the core handed out can reach it.
 async function call(r: Rig, pinned: boolean) {
@@ -63,9 +64,24 @@ async function call(r: Rig, pinned: boolean) {
   return new WeakRef(req);
 }
 
+// What a site check's kept result reaches of a deadline once judging is over.
+const dones: (() => void)[] = [];
+function finished() {
+  const held = {};
+  const { done } = context.run(held, () => startDeadline(60_000));
+  done();
+  dones.push(done);
+  return new WeakRef<object>(held);
+}
+
 const which = process.argv[2];
-const r = await (which?.startsWith("wasm") ? component() : script());
-const ref = await call(r, which?.endsWith("pinned") === true);
+const ref =
+  which === "done"
+    ? finished()
+    : await call(
+        await (which?.startsWith("wasm") ? component() : script()),
+        which?.endsWith("pinned") === true,
+      );
 let alive = true;
 for (let i = 0; i < ROUNDS && alive; i++) {
   await turn();
@@ -74,4 +90,4 @@ for (let i = 0; i < ROUNDS && alive; i++) {
   await turn();
   alive = ref.deref() !== undefined;
 }
-process.stdout.write(JSON.stringify({ alive, kept: kept.length }));
+process.stdout.write(JSON.stringify({ alive, kept: kept.length + dones.length }));

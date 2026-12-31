@@ -28,4 +28,8 @@ describe("kept call options do not keep the request alive", () => {
       assert.deepEqual(run(`${which}-pinned`), { alive: true, kept: 1 });
     });
   }
+
+  it("a finished deadline's kept done() frees the async context it was made in", () => {
+    assert.deepEqual(run("done"), { alive: false, kept: 1 });
+  });
 });

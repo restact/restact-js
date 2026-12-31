@@ -312,9 +312,9 @@ composed call's wait for a build) register with the deadline and do not read it,
 the signal, whether a frame has ended. Judging a result with site checks reads it. A composed call's own signal is made
 the same way, and every signal that one end aborts has the same reason.
 
-The promise of the 2026-12-15 amendment holds for every signal that was read: it aborts at `at` or at the request's
-end, whether or not anything listens to it then. A first read after either is of a signal already aborted with the
-matching reason.
+The promise of the 2026-12-15 amendment holds for every signal that was read: it aborts at `at`, at the request's end
+or, for a composed call, at its composer's end, whether or not anything listens to it then. A first read after any of
+these is of a signal already aborted with the matching reason.
 
 Options considered:
 

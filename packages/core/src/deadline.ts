@@ -211,7 +211,8 @@ export function startDeadline(ms: number): { dl: Deadline; done: () => void } {
   // store call or driver outlives the answer; not a TimeoutError, since the deadline did not pass.
   const done = () => {
     clearTimeout(timer);
-    // On Node a cleared timer still holds the async context it was set in, and a kept options object reaches this scope.
+    // On Node a cleared timer still holds the async context it was set in, and a site check that keeps its result
+    // reaches this scope through `done`.
     timer = undefined;
     end(reasonOf("the request ended", "AbortError"));
   };

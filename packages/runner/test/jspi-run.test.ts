@@ -41,7 +41,14 @@ async function instantiateJspi(plugin: Imports, clock: () => unknown) {
       if (!m) throw new Error(`missing core module ${name}`);
       return m;
     },
-    { ...stubs, ...plugin },
+    {
+      ...stubs,
+      ...plugin,
+      "rest-act:plugin/host": {
+        ...plugin["rest-act:plugin/host"],
+        ...(stubs["rest-act:plugin/host"] as object),
+      },
+    },
   );
 }
 
@@ -64,6 +71,7 @@ function plugin(wrap: <T>(v: T) => T | Promise<T>, seen: string[]): Imports {
     ]),
   ) as Imports;
   all["rest-act:plugin/compose"] = {
+    ...all["rest-act:plugin/compose"],
     invoke: (async (v: string) => {
       seen.push(`compose:${v}`);
       return wrap(enc("OUT"));
@@ -110,7 +118,10 @@ test("control: the same verb on the JSPI build with synchronous imports gives th
   const sync = (v: unknown) => v;
   const seen: string[] = [];
   const all = plugin((v) => v, seen);
-  all["rest-act:plugin/compose"] = { invoke: (() => enc("OUT")) as never };
+  all["rest-act:plugin/compose"] = {
+    ...all["rest-act:plugin/compose"],
+    invoke: (() => enc("OUT")) as never,
+  };
   all["rest-act:plugin/identity"] = {
     ...all["rest-act:plugin/identity"],
     subject: (() => sync("alice")) as never,
@@ -129,6 +140,7 @@ test("an async import that rejects with a plain {code, message} reaches the gues
 }, async () => {
   const all = plugin((v) => v, []);
   all["rest-act:plugin/compose"] = {
+    ...all["rest-act:plugin/compose"],
     invoke: (async () => {
       throw { code: "unsupported-feature", message: "no such verb" };
     }) as never,

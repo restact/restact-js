@@ -23,23 +23,27 @@ describe("the store reads of a run of held writes to one object", () => {
       what: "50 bound sets",
       http: false,
       path: "/a/b",
+      reads: 1,
       one: (o: Obj, k: string) => o.set?.(`new-${k}`, text("1")),
     },
     {
       what: "50 bound removes",
       http: false,
       path: "/a/b",
+      // The first is not measured, so the second reads again.
+      reads: 2,
       one: (o: Obj, k: string) => o.remove?.(k),
     },
     {
       what: "50 of an HTTP verb's setAt of another path",
       http: true,
       path: "/x/y",
+      reads: 1,
       one: (o: Obj, k: string) => o.setAt?.("x/y", `new-${k}`, text("1")),
     },
   ];
   for (const c of CASES) {
-    it(`${c.what} read the members once for the calls and once for the commit`, async () => {
+    it(`${c.what} read the members ${c.reads === 1 ? "once" : "twice"} for the calls and once for the commit`, async () => {
       const during: string[] = [];
       const { r, res } = await frame(
         { http: c.http, stored: { [c.path]: stored() } },
@@ -53,7 +57,7 @@ describe("the store reads of a run of held writes to one object", () => {
       ok(res);
       const count = (all: string[], m: string) => all.filter((x) => x === m).length;
       assert.equal(count(during, "getAccess"), 50, "authority is read at every call");
-      assert.equal(count(during, "getObject"), 1, "members reads during the calls");
+      assert.equal(count(during, "getObject"), c.reads, "members reads during the calls");
       assert.equal(count(r.spy.calls, "getAccess"), 1, "the commit's access read");
       assert.equal(count(r.spy.calls, "getObject"), 1, "the commit's members read");
       assert.equal(count(r.spy.calls, "putObject"), 1);

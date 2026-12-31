@@ -19,6 +19,7 @@ import {
   seed,
   text,
 } from "./object.helpers.ts";
+import { ask } from "./objectQuery.helpers.ts";
 
 const PUB = { read: ["public"], write: ["public"] };
 const OWN = { read: ["owner"], write: ["owner"] };
@@ -901,6 +902,53 @@ describe("shape lists a shared name exactly when getAt returns a value (section 
       assert.equal(out.listed, listed);
       assert.equal(out.got !== NONE, listed, "listed exactly when getAt returns a value");
       assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
+    });
+  }
+});
+
+describe("shape and a query row read the same shared names, in declaration order", () => {
+  const SHARED = { scope: "shared", acl: ADMIT };
+  const decls = [
+    { pattern: "a/{id}/b", name: "zed", ...SHARED },
+    { pattern: "a/{id}/b", name: "own", acl: ADMIT },
+    { pattern: "{id}/1/b", name: "hid", scope: "shared", acl: { read: ["owner"] } },
+    { pattern: "a/1/b", name: "mid", ...SHARED },
+    { pattern: "a/1/{id}", name: "abc", ...SHARED },
+  ];
+  const cases: [string, Fn, string[]][] = [
+    [
+      "shape",
+      async (o) => (((await o.shapeAt?.("a/1/b")) ?? {}) as { properties: string[] }).properties,
+      ["n", "zed", "mid", "abc"],
+    ],
+    [
+      "a query row",
+      async (o) => {
+        const { objects } = await ask(o, { prefix: "a/", limit: 5 });
+        return objects.flatMap((x) => x.properties.map(([n]) => n));
+      },
+      ["abc", "mid", "n", "zed"],
+    ],
+  ];
+  for (const [what, f, names] of cases) {
+    it(what, async () => {
+      const r = objectRig({ dataProperties: decls });
+      await seed(r.inner, "/a/1/b", { owner: "alice", policy: PUB, members: { n: 0 } });
+      // The record holds a member of the name that is not shared, so reading it as a shared one would show it.
+      await seed(r.inner, "/@shared/a/{id}/b", { owner: null, members: { zed: 1, own: 2 } });
+      await seed(r.inner, "/@shared/{id}/1/b", { owner: null, members: { hid: 3 } });
+      await seed(r.inner, "/@shared/a/1/b", { owner: null, members: { mid: 4 } });
+      await seed(r.inner, "/@shared/a/1/{id}", { owner: null, members: { abc: 5 } });
+      const reads: string[] = [];
+      const get = r.inner.getObject.bind(r.inner);
+      r.inner.getObject = (p, o) => {
+        if (p.startsWith("/@shared")) reads.push(p);
+        return get(p, o);
+      };
+      r.use(f);
+      await putPublic(r, "z:v");
+      assert.deepEqual((await run(r, "z:v", "bob")).out, names);
+      assert.deepEqual(reads, ["/@shared/a/{id}/b", "/@shared/a/1/b", "/@shared/a/1/{id}"]);
     });
   }
 });

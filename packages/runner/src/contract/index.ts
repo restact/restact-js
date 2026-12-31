@@ -36,7 +36,7 @@ export type ContractCall = {
       invoke?(
         verb: string,
         input: Uint8Array,
-        call: { remainingMs: number },
+        call: { remainingMs: number; signal?: AbortSignal },
       ): Uint8Array | Promise<Uint8Array>;
     };
   };

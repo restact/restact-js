@@ -5,8 +5,8 @@
 import { wasmRunnerJspi } from "../../gen/integrity.js";
 import { failed, isU8, runOnAsync, type Slot } from "../call.ts";
 import { FRAME_HTTP, FRAME_RUN } from "../frame.ts";
-import { createWasiStubs } from "../stubs.ts";
-import { composeRefusal, WASM_CODES } from "../wasmCodes.ts";
+import { createWasiStubs, withHost } from "../stubs.ts";
+import { type CallLimits, fuelImportAsync, WASM_CODES } from "../wasmCodes.ts";
 import { FUEL_IMPORT } from "../wasmFrame.ts";
 import { coreGetter } from "./cores.ts";
 import { forwardLogs } from "./logs.ts";
@@ -57,26 +57,16 @@ export function createWasmChild({ instantiate, modules }: WasmChildDeps) {
       const { plugin, forward } = wirePlugin(slot, fwd);
       // compose goes through the call like any import, so its checks and the caller's authority apply; `lent` never
       // reaches the front (the core meters by the wall clock) and comes straight back as `back`.
-      const fuel = {
-        async compose(verb: string, input: Uint8Array, lent: bigint) {
-          const invoke = (plugin["rest-act:plugin/compose"] as Record<string, unknown>).invoke as (
-            v: string,
-            i: Uint8Array,
-          ) => Promise<{ tag: "ok"; val: Uint8Array }>;
-          try {
-            return { reply: await invoke(verb, input), back: lent };
-          } catch (e) {
-            return { reply: composeRefusal(e), back: lent };
-          }
-        },
-        settle(_left: bigint): void {},
+      const compose = plugin["rest-act:plugin/compose"] as {
+        invoke(v: string, i: Uint8Array): Promise<unknown>;
+        invokeLimited(v: string, i: Uint8Array, l: CallLimits): Promise<unknown>;
       };
+      const fuel = fuelImportAsync(compose.invoke, compose.invokeLimited);
       const { end, captured: _captured, ...wasi } = stubs;
       let root: Awaited<ReturnType<WasmChildDeps["instantiate"]>>;
       try {
         root = await instantiate(getCoreModule, {
-          ...wasi,
-          ...plugin,
+          ...withHost(wasi, plugin),
           [FUEL_IMPORT]: fuel,
         } as Imports);
       } catch {

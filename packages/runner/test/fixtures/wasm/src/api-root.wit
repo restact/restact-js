@@ -2,6 +2,6 @@ package rest-act:plugin@0.1.0;
 
 world api-root {
     use types.{payload, invocation-error};
-    import request;
+    import host;
     export invoke: func(input: payload) -> result<payload, invocation-error>;
 }

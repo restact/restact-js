@@ -67,6 +67,8 @@ export type CallInit = {
   noType?: boolean; // sends the body with no Content-Type
   // A deploy by an authenticated caller gets its anchor object created first; this skips that.
   noAnchor?: boolean;
+  // `path` is relative to the base URL, not to the API root: /secrets.
+  root?: boolean;
 };
 
 // The route a deploy request names: the `verb` parameter of POST /modules, or the path of PUT <verb>/code.
@@ -141,6 +143,10 @@ export function rig(
     noEtagKey?: boolean;
     // ADR 0027: who may deploy at root scope. Passed through a cast so the rig typechecks before CoreOptions names it.
     operator?: (p: Principal) => boolean;
+    // ADR 0052: whose code runs with a caller's authority; unknown so a test can pass a malformed one.
+    trustedAuthor?: unknown;
+    // ADR 0051: whom the host refuses; unknown so a test can pass a malformed one.
+    refuseSubject?: unknown;
     // ADR 0050: who may create an object; unknown so a test can pass a malformed one.
     mayCreate?: unknown;
     // ADR 0027: "implicit" for a test whose point is a deploy with no anchor object.
@@ -162,7 +168,7 @@ export function rig(
     queryExaminedLimit?: number;
     // Skips creating anchors for deploys, for a suite whose point is a path with no object (it should also set objectBinding "implicit").
     noAnchors?: boolean;
-    // ADR 0030: the mediated secrets mount; unknown so the rig typechecks before CoreOptions names it.
+    // ADR 0030: the secrets option; unknown so the rig typechecks before CoreOptions names it.
     secrets?: unknown;
     // ADR 0032: the webhook verification option; unknown so a test can pass a malformed one.
     webhooks?: unknown;
@@ -235,6 +241,12 @@ export function rig(
       ? {}
       : { dataProperties: over.dataProperties }) as Partial<CoreOptions>),
     ...((over.operator === undefined ? {} : { operator: over.operator }) as Partial<CoreOptions>),
+    ...((over.trustedAuthor === undefined
+      ? {}
+      : { trustedAuthor: over.trustedAuthor }) as Partial<CoreOptions>),
+    ...((over.refuseSubject === undefined
+      ? {}
+      : { refuseSubject: over.refuseSubject }) as Partial<CoreOptions>),
     ...((over.mayCreate === undefined
       ? {}
       : { mayCreate: over.mayCreate }) as Partial<CoreOptions>),
@@ -276,7 +288,7 @@ export function rig(
   });
   const anchorFirst = anchoring(objects, m.objects);
   async function call(method: string, path: string, init: CallInit = {}): Promise<Response> {
-    const target = `${over.basePath ?? BASE}/act${path}`;
+    const target = `${over.basePath ?? BASE}${init.root ? "" : "/act"}${path}`;
     const headers: Record<string, string> = { ...init.headers };
     if (init.as !== undefined && init.as !== null) {
       headers["x-as"] = typeof init.as === "string" ? init.as : JSON.stringify(init.as);

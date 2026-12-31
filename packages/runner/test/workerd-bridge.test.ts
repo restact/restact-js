@@ -8,7 +8,7 @@ import { aborted } from "../src/call.ts";
 import { WORKER_FAILED } from "../src/dispatch.ts";
 import { escapeAndCut } from "../src/stubs.ts";
 import { decodeEnvelope } from "../src/wasmFrame.ts";
-import { ELAPSED_MS, LIMIT_MS, SERVE_CASES } from "./bridge-serve-cases.ts";
+import { ELAPSED_MS, LIMIT_MS, SERVE_CASES, timeLeft } from "./bridge-serve-cases.ts";
 import { bridgeMsg, makeRig } from "./dispatch-helpers.ts";
 import {
   assertBreach,
@@ -117,7 +117,10 @@ test("bridge: compose's remainingMs follows the fake clock at each call", async 
   await rpc.call("compose", "invoke", ["a", new Uint8Array(0)]);
   clock.t = 25_000;
   await rpc.call("compose", "invoke", ["b", new Uint8Array(0)]);
-  assert.deepEqual(seen, [{ remainingMs: LIMIT - 100 }, { remainingMs: LIMIT - 25_000 }]);
+  assert.deepEqual(seen.map(timeLeft), [
+    { remainingMs: LIMIT - 100 },
+    { remainingMs: LIMIT - 25_000 },
+  ]);
 });
 
 test("bridge: compose with no time left settles timeout, answers host and never reaches the import", async () => {

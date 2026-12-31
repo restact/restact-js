@@ -1,5 +1,6 @@
 // One coalescer per core for the lines that say why a provider's principal was refused (ADR 0006, #679). The only
-// keys are the fixed lines in core.ts, so the slot set is bounded by construction and no request text can reach it.
+// keys are the fixed lines in core.ts and refuseSubject.ts, so the slot set is bounded by construction and no request
+// text can reach it.
 const WINDOW_MS = 60_000;
 
 export function createPrincipalNotes(now: () => number): (line: string) => void {

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { Json, ObjectStore, Stored } from "../src/index.ts";
 import { clock, MS } from "./deadline.helpers.ts";
-import { HIDDEN } from "./heldGuard.helpers.ts";
+import { HIDDEN, HTTP, status } from "./heldGuard.helpers.ts";
 import {
   bytes,
   frame,
@@ -27,7 +27,6 @@ import {
   seed,
   text,
 } from "./object.helpers.ts";
-import { backendOf, MOUNTS } from "./secrets.helpers.ts";
 
 describe("the store changes between two held writes of a frame", () => {
   const CAP = 100;
@@ -209,13 +208,6 @@ describe("the growth a held path adds to the quota after it is overwritten and e
       after: { keep: "k", ...written },
     },
     { what: "a new object", path: "new/x", stored: undefined, after: written },
-    {
-      what: "a secret reference whose stored value is dropped",
-      path: "vault/x",
-      stored: { s: "old", keep: "k", value: "123456789" },
-      after: { keep: "k", ...written },
-      opts: { secrets: { mounts: MOUNTS, backend: backendOf() } },
-    },
   ];
   for (const c of CASES) {
     for (const short of [0, 1]) {
@@ -226,7 +218,7 @@ describe("the growth a held path adds to the quota after it is overwritten and e
         const { res, members } = await frame(
           {
             http: true,
-            opts: { ...c.opts, ownerQuota: { objectBytes } },
+            opts: { ownerQuota: { objectBytes } },
             stored: c.stored ? { [`/${c.path}`]: c.stored } : {},
           },
           async (o) => {
@@ -537,6 +529,54 @@ describe("a final member on a store that answers property descriptors", () => {
       },
       false,
     ));
+});
+
+// A held write is not visible to another request until its commit, so its success is no claim on a `final` name.
+describe("two overlapping requests that claim a final property, then write another path", () => {
+  const claims = async (http: boolean, claim: (o: Obj, v: string) => Promise<string>) => {
+    const dataProperties = [{ pattern: "a/b", name: "claimed", final: true as const }];
+    const r = objectRig({ ...(http ? { http: true as const } : {}), dataProperties });
+    await seed(r.inner, "/a/b", { members: { s: "1" } });
+    await putRaw(r, "a:v", http ? { declarations: HTTP } : {});
+    let begun = 0;
+    let open = () => {};
+    const both = new Promise<void>((f) => {
+      open = f;
+    });
+    r.use(async (o, c) => {
+      const me = `run${++begun}`;
+      const got = await claim(o, me);
+      if (begun === 2) open();
+      await both;
+      if (got === "ok") await setAt(o, `paid/${me}`, "v", "1");
+      if (http) status(c, 200);
+      return "done";
+    });
+    const all = await Promise.all([run(r, "a/b:v"), run(r, "a/b:v")]);
+    let paid = 0;
+    for (const n of [1, 2]) if (await r.inner.getObject(`/paid/run${n}`)) paid++;
+    return { statuses: all.map((x) => x.status).sort(), paid };
+  };
+
+  it("set succeeds in both, and the second commit is refused after its other write landed", async () => {
+    assert.deepEqual(await claims(false, (o, v) => set(o, "claimed", v)), {
+      statuses: [200, 409],
+      paid: 2,
+    });
+  });
+
+  it("setAtIf succeeds in one", async () => {
+    const claim = async (o: Obj, v: string) =>
+      (await refusal(() => o.setAtIf?.("a/b", "claimed", text(v), undefined))).code;
+    assert.deepEqual(await claims(false, claim), { statuses: [200, 200], paid: 1 });
+  });
+
+  it("set in an HTTP verb succeeds in both, and the refused commit writes nothing", async () => {
+    assert.deepEqual(await claims(true, (o, v) => set(o, "claimed", v)), {
+      statuses: [200, 409],
+      paid: 1,
+    });
+  });
 });
 
 it("a later held write is a timeout once the deadline passes in its access read", async (t) => {

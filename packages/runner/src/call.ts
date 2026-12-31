@@ -35,6 +35,7 @@ export const RUNNER_CODES = new Set([
 // itself, so the driver wraps every return: an embedder value shaped like that is data, never a forged err.
 export const RESULT_TYPED = new Set([
   "compose.invoke",
+  "compose.invokeLimited",
   "event.publish",
   "llm.complete",
   "object.delete",
@@ -42,6 +43,8 @@ export const RESULT_TYPED = new Set([
   "object.set",
   "object.setAt",
   "object.setAtIf",
+  "object.updateAt",
+  "object.updateAtIf",
   "object.remove",
   "object.removeAt",
   "object.removeBytes",
@@ -187,7 +190,7 @@ export class Call {
   // The same mapping and wrapping for a result however it arrived.
   private settle(iface: string, fn: string, result: unknown): unknown {
     if (iface === "compose") {
-      if (!isU8(result)) this.fail("host-error", "compose.invoke did not return a Uint8Array");
+      if (!isU8(result)) this.fail("host-error", `compose.${fn} did not return a Uint8Array`);
       result = new Uint8Array(result); // a local copy: the embedder's buffer may be foreign or reused
     }
     this.check();

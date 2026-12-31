@@ -639,6 +639,6 @@ Two choices the ruling of 2026-11-28 left open:
   change that lands second takes the next number) the owner indexes take schema 3, and their errors, README and this
   record name 3. Where rulings 1, 9 and 10 say schema 2, and ruling 10 a schema 1 writer, read schema 3 and a schema 2
   writer.
-- Secrets-mount values (ADR 0030): not counted, as ruling 11 does for policies. This is the default the change is built
+- Secret values (ADR 0030): not counted, as ruling 11 does for policies. This is the default the change is built
   on, pending Nathan's ruling on #166
   ([comment](https://github.com/restact/restact-js/issues/166#issuecomment-7297453368)).

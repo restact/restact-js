@@ -164,7 +164,7 @@ export const routeKey = (r: { pattern: string; name: string }) => `${r.pattern}:
 
 // A candidates answer from a store, copied and checked before any of it is used. Every entry must be an object with a
 // string name and a string pattern, whatever its name: a dropped entry could hide the definition that wins and let a
-// less specific one run. The six header fields are read once each by property access, so a getter or a class instance
+// less specific one run. The header fields are read once each by property access, so a getter or a class instance
 // (an ORM row) works and a getter cannot answer differently later. Throws on anything else; the callers turn that
 // into their fail-closed answer.
 export function checkedHeaders(heads: unknown): VerbHeader[] {
@@ -174,7 +174,7 @@ export function checkedHeaders(heads: unknown): VerbHeader[] {
     if (typeof h !== "object" || h === null)
       throw new TypeError("candidates entry is not an object");
     const o = h as Partial<VerbHeader>;
-    const { pattern, name, declarations, owner, policy, version } = o;
+    const { pattern, name, declarations, owner, policy, codeBy, codeFullAuthority, version } = o;
     if (typeof name !== "string" || typeof pattern !== "string") {
       throw new TypeError("candidates entry has no string name and pattern");
     }
@@ -184,36 +184,43 @@ export function checkedHeaders(heads: unknown): VerbHeader[] {
       declarations,
       owner,
       ...(policy === undefined ? {} : { policy }),
+      // Who wrote the code: `shape` asks it as the call does (ADR 0052).
+      ...(codeBy === undefined ? {} : { codeBy }),
+      ...(codeFullAuthority === undefined ? {} : { codeFullAuthority }),
       version,
     } as VerbHeader);
   }
   return out;
 }
 
+// Definitions with their patterns split, in list order. No pattern is deeper than `deepest`, so a path that is looked up
+// among them is split no further than that.
+export type Split<T> = {
+  readonly heads: readonly (readonly [T, readonly string[]])[];
+  readonly deepest: number;
+};
+export function splitHeads<T extends { pattern: string }>(list: readonly T[]): Split<T> {
+  let deepest = 0;
+  const heads = list.map((h) => {
+    const c = segsOf(h.pattern);
+    if (c.length > deepest) deepest = c.length;
+    return [h, c] as const;
+  });
+  return { heads, deepest };
+}
+export const segsOf = (pattern: string, max?: number): string[] =>
+  pattern === "" ? [] : pattern.split("/", max);
+// Whether a split pattern matches a path or a prefix of it.
+export const matches = (c: readonly string[], segs: readonly string[]): boolean =>
+  c.length <= segs.length && c.every((s, i) => s === "{id}" || s === segs[i]);
+
 // The definition for a verb on a concrete path: the deepest pattern that matches, the more literal one on a tie
 // (draft l.758-787). It reads no object and ignores policy, so the caller never steers which code runs.
-// One pass: each same-name pattern is split once and the path once, so the cost is linear in their total size.
-export function bestHead<T extends { pattern: string; name: string }>(
-  heads: readonly T[],
-  pattern: string,
-  name: string,
-): T | undefined {
-  const cands: [T, string[]][] = [];
-  // No pattern is deeper than the deepest one of the name, so the path is split no further than that.
-  let deepest = 0;
-  for (const h of heads) {
-    if (h.name !== name) continue;
-    const c = h.pattern === "" ? [] : h.pattern.split("/");
-    cands.push([h, c]);
-    if (c.length > deepest) deepest = c.length;
-  }
-  if (cands.length === 0) return undefined;
-  const segs = pattern === "" ? [] : pattern.split("/", deepest);
+export function bestOf<T>({ heads }: Split<T>, segs: readonly string[]): T | undefined {
   let best: T | undefined;
-  let bs: string[] = [];
-  for (const [h, c] of cands) {
-    if (c.length > segs.length || (best && c.length < bs.length)) continue;
-    if (!c.every((s, i) => s === "{id}" || s === segs[i])) continue;
+  let bs: readonly string[] = [];
+  for (const [h, c] of heads) {
+    if ((best && c.length < bs.length) || !matches(c, segs)) continue;
     // Both match the same path, so where they differ one is the literal and the other `{id}`.
     const i = best && c.length === bs.length ? c.findIndex((s, j) => s !== bs[j]) : -1;
     if (!best || c.length > bs.length || (i >= 0 && c[i] !== "{id}")) {
@@ -222,6 +229,48 @@ export function bestHead<T extends { pattern: string; name: string }>(
     }
   }
   return best;
+}
+const bestAt = <T>(s: Split<T>, pattern: string): T | undefined =>
+  s.heads.length === 0 ? undefined : bestOf(s, segsOf(pattern, s.deepest));
+
+// One pass: each same-name pattern is split once and the path once, so the cost is linear in their total size.
+export function bestHead<T extends { pattern: string; name: string }>(
+  heads: readonly T[],
+  pattern: string,
+  name: string,
+): T | undefined {
+  const named: T[] = [];
+  for (const h of heads) if (h.name === name) named.push(h);
+  return bestAt(splitHeads(named), pattern);
+}
+
+function grouped<T extends { name: string }>(heads: readonly T[]): Map<string, T[]> {
+  const out = new Map<string, T[]>();
+  for (const h of heads) {
+    const { name } = h;
+    const l = out.get(name);
+    if (l) l.push(h);
+    else out.set(name, [h]);
+  }
+  return out;
+}
+
+// `bestHead` for several lookups in one list. The names are read once, at the first lookup, and the patterns of a name are
+// split at the first lookup of that name.
+export function headFinder<T extends { pattern: string; name: string }>(
+  heads: readonly T[],
+): (pattern: string, name: string) => T | undefined {
+  let byName: Map<string, T[]> | undefined;
+  const split = new Map<string, Split<T>>();
+  return (pattern, name) => {
+    let s = split.get(name);
+    if (!s) {
+      byName ??= grouped(heads);
+      s = splitHeads(byName.get(name) ?? []);
+      split.set(name, s);
+    }
+    return bestAt(s, pattern);
+  };
 }
 
 // A route comes from a caller or a store, so a log line must not carry its control or non-ASCII bytes: each byte

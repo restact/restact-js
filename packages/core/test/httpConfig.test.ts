@@ -87,26 +87,40 @@ describe("the switch: nothing is advertised or accepted without httpVerbs (N5, H
     assert.equal((await dep(on, "a:v", "requires=verb-http-handler")).status, 201);
   });
 
-  it("advertises request-api-root exactly when it advertises verb-http-handler", async () => {
-    for (const [r, want] of [
+  // #939: the function is host.api-root, which every verb holds, so its token depends on no other feature.
+  it("advertises host-api-root with and without verb-http-handler, and request-api-root never", async () => {
+    for (const [r, http] of [
       [httpRig(), true],
       [httpRig({ httpVerbs: null }), false],
       [httpRig({ httpVerbs: null, httpFrames: false }), false],
     ] as const) {
       const features = (await serviceOf(r)).features as string[];
-      assert.equal(features.includes("verb-http-handler"), want, "control");
-      assert.equal(features.includes("request-api-root"), want);
+      assert.equal(features.includes("verb-http-handler"), http, "control");
+      assert.ok(features.includes("host-api-root"), features.join());
+      assert.ok(!features.includes("request-api-root"), features.join());
     }
   });
 
-  it("requires=request-api-root is 501 without httpVerbs and 201 with it", async () => {
-    const q = "requires=request-api-root";
-    const off = httpRig({ httpVerbs: null });
-    await assertProblem(await dep(off, "a:v", q), 501, "unsupported-feature");
-    const on = httpRig();
-    const res = await dep(on, "a:v", q);
-    assert.equal(res.status, 201, await res.clone().text());
-  });
+  for (const [name, o] of [
+    ["without httpVerbs", { httpVerbs: null }],
+    ["with httpVerbs", {}],
+  ] as const) {
+    it(`${name}, requires=host-api-root is 201 and requires=request-api-root is 501 as any unknown token`, async () => {
+      const r = httpRig(o);
+      const res = await dep(r, "a:v", "requires=host-api-root");
+      assert.equal(res.status, 201, await res.clone().text());
+      const detail = async (token: string) => {
+        const p = await assertProblem(
+          await dep(r, "a:w", `requires=${token}`),
+          501,
+          "unsupported-feature",
+        );
+        return String(p.detail).replaceAll(token, "<token>");
+      };
+      assert.equal(await detail("request-api-root"), await detail("no-such-token"));
+      assert.equal((await stored(r)).length, 1, "only the accepted verb was stored");
+    });
+  }
 
   it("requires=verb-relative-location is 501 without httpVerbs and 201 with it", async () => {
     const q = "requires=verb-relative-location";

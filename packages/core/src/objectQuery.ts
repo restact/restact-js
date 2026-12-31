@@ -15,8 +15,9 @@ const SCAN_PAGE = 256;
 // The guest heap is 24 MiB; a page of rows stays well under it.
 const PAGE_BYTES = 4 * 1024 * 1024;
 
-// Code-point order, which is UTF-8 byte order; `<` and the default sort compare UTF-16 units.
-function byCodePoint(a: string, b: string): number {
+// Code-point order on well-formed text, which is UTF-8 byte order; `<` and the default sort compare UTF-16 units. A lone
+// surrogate, which a stored value may hold, sorts above U+E000 here and below it in memory.ts's, so the two stay apart.
+export function byCodePoint(a: string, b: string): number {
   const n = Math.min(a.length, b.length);
   for (let i = 0; i < n; i++) {
     let x = a.charCodeAt(i);
@@ -208,6 +209,10 @@ function checked(
   return true;
 }
 
+// The range of the internal keys at the root, which no object path can fall in.
+const OWN = "/@";
+const OWN_END = `${OWN}\u{10FFFF}`;
+
 // The scan's candidates in key order (descending when `down`). A page holds at most 256 records, and one past the
 // bound is asked for alone, so the call never reads further than it must. `start` is exclusive in either direction.
 function source(env: Env, prefix: string, start: string | undefined, down: boolean) {
@@ -224,13 +229,19 @@ function source(env: Env, prefix: string, start: string | undefined, down: boole
     idx = 0;
     more = page.more;
     prev = items.at(-1)?.path ?? prev;
+    // The server's own records are no candidates: they are passed over in one step and not counted, or a query of the
+    // root would tell how many there are, and enough of them would refuse it.
+    if (prefix === "/" && items.some((it) => it.path.startsWith(OWN))) {
+      if (prev?.startsWith(OWN)) prev = down ? OWN : OWN_END;
+      items = items.filter((it) => !it.path.startsWith(OWN));
+    }
     return true;
   }
   return {
     // Nothing remains: every item is taken and the scan reported its end.
     ended: () => idx >= items.length && !more,
     *next(): G<Cand | undefined | typeof FAIL> {
-      if (idx >= items.length && more && !(yield* fill())) return FAIL;
+      while (idx >= items.length && more) if (!(yield* fill())) return FAIL;
       const item = items[idx];
       if (item === undefined) return undefined;
       idx++;

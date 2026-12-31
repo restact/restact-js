@@ -435,7 +435,8 @@ export type WasmVerbDriver = {
       imports?: unknown;
       onLog?: (e: RunnerLogEntry) => void;
       http?: boolean; // run as an HTTP verb (RUN mode 0x03), decided by the record
-      // The request deadline's signal (#240); the call resolves `timeout` when it aborts.
+      // The request deadline's signal (#240), or for a composed call one that also aborts when its composer ends; the
+      // call resolves `timeout` when it aborts.
       signal?: AbortSignal;
       // Names this call in a driver's operator events; `Core.executorContext` maps it back.
       correlationId?: string;
@@ -482,8 +483,8 @@ export type VerbRunner = {
       onLog?: (e: RunnerLogEntry) => void;
       // The verb's memory limit in bytes, from its stored `mem_mb`; passed only to a runner with `heapCap`.
       heapBytes?: number;
-      // The request deadline's signal (#240): resolve `timeout` when it aborts. A rejection after the deadline is
-      // still answered 504.
+      // The request deadline's signal (#240), or for a composed call one that also aborts when its composer ends:
+      // resolve `timeout` when it aborts. A rejection after the deadline is still answered 504.
       signal?: AbortSignal;
       // Names this call in a driver's operator events; `Core.executorContext` maps it back.
       correlationId?: string;

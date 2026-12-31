@@ -177,9 +177,10 @@ before the gate opens, and that a composed child whose parent frame ends, lost o
 ruling 36). Section 3 gains three rules for each tree token, and section 9 the refusal they add. The front needs no
 parent identity: composition is serial, so the unsettled frames that started after a frame are its descendants.
 `GATE_OPEN` stays `false`, and this change is a precondition for opening the gate, since a late grandchild is the one
-way two uploaded invocations of a tree could run at once. A child on a second driver of the same tree and an uploaded
-child below a native frame are not ended early ([#646](https://github.com/restact/restact-js/issues/646)); rule 3 holds
-there through the native frame's held answer (ADR 0040 section 7) and the third rule below.
+way two uploaded invocations of a tree could run at once. The front cannot see a child on a second driver of the same
+tree. The core ends that child when it sees the frame's end, which for a nested frame is once its compose import has
+returned ([#646](https://github.com/restact/restact-js/issues/646)); rule 3 holds there through the third rule below. A
+native frame answers only after its running child (ADR 0040 section 7).
 
 Amendment, 2026-12-24 (#843, part of #314 W8): the gate is open. `GATE_OPEN` is removed. The driver reports
 `preempts: true`, with no `preemptsReason`, when the host states containment and the frozen-clock probe passes. Where

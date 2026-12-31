@@ -277,9 +277,9 @@ into a trap, crash a worker, and call the imports wired for its caller with data
 `minted: false`, its hash seeds are random, and nothing survives into the next call. The caller's input is
 capped before framing, and a child never outlives its parent's frame on the same driver: it ends at that frame's end or
 its deadline, whichever comes first. A child on a second driver of its tree ends when the core sees its parent's frame
-end, and at that frame's deadline at the latest: a nested frame's outcome reaches the core only once its compose import
-has returned (ADR 0023 rule H, [#646](https://github.com/restact/restact-js/issues/646)). The worst either gets is lost
-availability, never authority.
+end, by the end of that frame's driver call or by the `signal` its driver gave to the compose import, and at that
+frame's deadline at the latest (ADR 0023 rule H, [#646](https://github.com/restact/restact-js/issues/646)). The worst
+either gets is lost availability, never authority.
 
 ## Alternatives considered
 
@@ -399,10 +399,10 @@ Nathan Byrd ruled [#593](https://github.com/restact/restact-js/issues/593) on 20
 than the frame that composed it, at that frame's end and not only at its deadline. The sentence under Threat model, "a
 child never outlives its parent's deadline", is brought in line with it. The pool and the workerd front end a frame's
 later frames of the same tree when the frame settles (ADR 0023 ruling 36; ADR 0026, Amendment, 2026-12-15). The core
-ends a child on a second driver of the tree when it sees the frame's end, which for a nested frame is once its compose
-import has returned ([#646](https://github.com/restact/restact-js/issues/646)). The in-process runner with JSPI does not
-end a child with its parent's frame ([#647](https://github.com/restact/restact-js/issues/647)). The core ends such a
-child when it sees the frame's end.
+ends a child on a second driver of the tree when it sees the frame's end, which for a nested frame is when its compose
+import's `signal` aborts ([#646](https://github.com/restact/restact-js/issues/646)). The in-process runner with JSPI
+does not end a child with its parent's frame ([#647](https://github.com/restact/restact-js/issues/647)). The core ends
+such a child when it sees the frame's end.
 
 ## Amendment, 2026-12-16 (#677)
 

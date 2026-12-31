@@ -624,7 +624,7 @@ against the key's share as a tree of its own.
 Below an uploaded frame the driver tree is that frame's, and it lives while that frame waits. A frame composed after one
 of its ancestors has settled meets the same rules, as when an uploaded parent composes its children in turn (ADR 0010
 section 4, ADR 0026 section 3). The core ends a child on a second driver of the same tree when it sees the end of the
-frame that composed it, which for a nested frame is once its compose import has returned
+frame that composed it, which for a nested frame is when its compose import's `signal` aborts
 ([#646](https://github.com/restact/restact-js/issues/646)); rule 3 holds there through the held outcome above. A native
 frame that is a child answers only after its running child, by its own held `504` below.
 

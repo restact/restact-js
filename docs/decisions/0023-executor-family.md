@@ -185,14 +185,13 @@ the host runs to its end, and its write can land after the `timeout`; none start
 one already issued is not rolled back (ADR 0022 section 5). A composed child whose parent frame ends, lost or otherwise,
 ends with it on its own driver, and the writes it holds for the commit are dropped (ruling 36). The core does the same
 for a child on a second driver of its tree once it sees the parent frame's end, up to the start of the child's commit. A
-nested frame's outcome reaches the core only once its compose import has returned (rule H), so below a nested frame such
-a child can run to that frame's deadline and commit ([#646](https://github.com/restact/restact-js/issues/646)). These
-rules hold at the levels the core can advertise, `eventual` and `conditional` (`types.ts:13`); `atomic-invocation`,
-whose discard on a limit failure a write that commits at its call would break (§consistency), is never claimed (ADR 0013
-section 7). A
-host import that calls out, a model call or a fetch, should take the request's signal (ADR 0022), so that the host stops
-waiting and makes no further call past the deadline; whether a provider stops billing on an abort is the provider's
-behaviour, which this record does not claim.
+nested frame's outcome reaches the core only once its compose import has returned (rule H), so the driver tells the core
+of that frame's end by the `signal` it gave to the import ([#646](https://github.com/restact/restact-js/issues/646)).
+These rules hold at the levels the core can advertise, `eventual` and `conditional` (`types.ts:13`);
+`atomic-invocation`, whose discard on a limit failure a write that commits at its call would break (§consistency), is
+never claimed (ADR 0013 section 7). A host import that calls out, a model call or a fetch, should take the request's
+signal (ADR 0022), so that the host stops waiting and makes no further call past the deadline; whether a provider stops
+billing on an abort is the provider's behaviour, which this record does not claim.
 
 ### 6. Dynamic Workers (hosted Cloudflare)
 
@@ -1127,17 +1126,20 @@ the scheduler:
   its token still has a compose import running; a reservation the pool took for its load is released at the refusal. The
   record stays until that import returns, so the refusal holds after the tree's other jobs are gone.
 - H. A nested job's outcome is delivered only once its own compose imports have returned; a job that opens a tree
-  answers at once. No timer bounds the hold, because a release before the import returns could resume the composer
-  beside a descendant on another pool or below a native frame, which this scheduler cannot see. `close()` waits for each
-  job to end, not for a held outcome: a nested outcome whose compose import is still running when the pool closes stays
-  held, and is delivered if the import returns. A store call in flight for such an orphaned import ends with the
-  request, whose end aborts its signal (ADR 0022, amendment 2026-12-15).
+  answers at once, and so does a job whose imports are forwarded to the external executor's front, which holds the
+  outcome itself (ADR 0042 section 4). When a job settles, and after rule E has ended its descendants here, the `signal`
+  given to a compose import that still runs aborts, so that a child on a second driver ends too. No timer bounds the
+  hold, because a release before the import returns could resume the composer beside a descendant on another pool or
+  below a native frame, which this scheduler cannot see. `close()` waits for each job to end, not for a held outcome: a
+  nested outcome whose compose import is still running when the pool closes stays held, and is delivered if the import
+  returns. A store call in flight for such an orphaned import ends with the request, whose end aborts its signal (ADR
+  0022, amendment 2026-12-15).
 
 `validate` and `compile` jobs are exempt: they carry no tree record. The end of a descendant is issued, not awaited:
 the scheduler does not wait for a killed executor's end before it delivers the ancestor's outcome (the slot's end is
 still observed within `END_MS`), so the order is a promise about when ends are issued. This scheduler cannot see a child
 on a second driver of the same tree. The core ends that child when it sees the frame's end, which for a nested frame is
-once the import has returned ([#646](https://github.com/restact/restact-js/issues/646)); rule 3 holds there through
+when the import's `signal` aborts ([#646](https://github.com/restact/restact-js/issues/646)); rule 3 holds there through
 rule H. A native frame answers only after its running child (ADR 0040 section 7). The in-process runner with JSPI is not
 covered ([#647](https://github.com/restact/restact-js/issues/647)). The core ends such a child when it sees the frame's
 end.

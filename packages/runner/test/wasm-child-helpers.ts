@@ -190,7 +190,7 @@ export function compiledFixtures() {
     });
     const verbs = wasmVerbsOf(runner as never);
     const env: Record<string, { hash: string; artifact: Uint8Array }> = {};
-    for (const name of Object.keys(recorded())) {
+    for (const name of [...Object.keys(recorded()), "api-root"]) {
       const o = await verbs.compile(fixture(name), { recompile: false });
       assert.ok(o.ok, `${name} must compile in process`);
       env[name] = { hash: o.value.artifactSha256, artifact: o.value.artifact };

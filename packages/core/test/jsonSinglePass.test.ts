@@ -398,9 +398,17 @@ describe("jcs, hashes and entity tags are byte-identical", () => {
   it("jcs on an array that reports a length no array has", () => {
     const odd = (length: unknown) =>
       new Proxy([1, 2], { get: (t, k) => (k === "length" ? length : Reflect.get(t, k)) });
-    for (const n of [1.5, -1, Number.NaN, "2", null])
+    for (const n of [1.5, -1, -0.5, Number.NaN, "2", null, undefined])
       assert.equal(jcs(odd(n)), refJcs(odd(n)), String(n));
     for (const f of [jcs, refJcs]) assert.throws(() => f(odd(2 ** 32)), RangeError);
+    // One that changes its answer is judged by the first.
+    const shifting = (...lengths: number[]) =>
+      new Proxy([1, 2], {
+        get: (t, k) =>
+          k === "length" ? (lengths.length > 1 ? lengths.shift() : lengths[0]) : Reflect.get(t, k),
+      });
+    assert.equal(jcs(shifting(1.5, 2)), refJcs(shifting(1.5, 2)));
+    for (const f of [jcs, refJcs]) assert.throws(() => f(shifting(2 ** 32, 1)), RangeError);
   });
 
   it("sha256Hex", async () => {

@@ -117,11 +117,11 @@ export function jcs(v: Json): string {
   if (typeof v === "string") return quote(v);
   if (typeof v === "number") return Number.isFinite(v) ? `${v}` : "null";
   if (Array.isArray(v)) {
-    // Read once, as Array#map does: items added during the walk are not part of it.
-    const n = v.length;
-    // Only a proxy reports a length no array has; Array#map rounds or refuses it.
-    if (n >>> 0 !== n) return `[${v.map((x) => jcs(x)).join(",")}]`;
     let out = "[";
+    // Read once, as Array#map does: items added during the walk are not part of it. Only a proxy reports a length no
+    // array has, which is rounded or refused as Array#map would.
+    const n = Math.trunc(v.length);
+    if (n > 0xffffffff) throw new RangeError("Invalid array length");
     for (let i = 0; i < n; i++) {
       // A hole or an undefined item is empty, as Array#join writes it.
       const item = i in v ? (jcs(v[i] as Json) as string | undefined) : undefined;

@@ -7,6 +7,7 @@ declare module "*.bin" {
 
 declare module "cloudflare:workers" {
   export class RpcTarget {}
+  export function waitUntil(promise: Promise<unknown>): void;
   export class DurableObject {
     constructor(ctx: unknown, env: unknown);
   }

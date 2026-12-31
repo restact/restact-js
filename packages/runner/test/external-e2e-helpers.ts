@@ -12,6 +12,12 @@ import {
   type ExecutorServer,
   startServerWith,
 } from "../src/node/external/server.ts";
+import {
+  CLOSE_TIMEOUT_MS,
+  type WsOptions,
+  type WsServer,
+  type WsServerClass,
+} from "../src/node/external/ws.ts";
 import { startPool } from "../src/node/process/pool.ts";
 import type { ExecutorFactory, WorkerJob } from "../src/scheduler.ts";
 import { within } from "./external-server-helpers.ts";
@@ -82,6 +88,39 @@ type Asked = { source: string | undefined; input: Uint8Array | undefined; tenant
 const same = (a: Uint8Array | undefined, b: Uint8Array | undefined): boolean =>
   a === b || (a !== undefined && b !== undefined && Buffer.compare(a, b) === 0);
 
+// ws without its own close timer and without the one end that the server's timer causes CLOSE_TIMEOUT_MS after a close,
+// for a front that reads a large answer late. Every other end stays, if the server closes first: ws also calls close when
+// the client does, and the server's next end is then the one skipped.
+async function wsWithoutCloseLimit(): ReturnType<typeof defaultServerDeps.loadWs> {
+  const loaded = await defaultServerDeps.loadWs();
+  if (!loaded.ok) return loaded;
+  const Server = loaded.ws.WebSocketServer as WsServerClass;
+  class NoCloseLimit extends Server {
+    constructor(options: WsOptions) {
+      super({ ...options, closeTimeout: 2 ** 31 - 1 });
+    }
+    override handleUpgrade(...[req, socket, head, taken]: Parameters<WsServer["handleUpgrade"]>) {
+      super.handleUpgrade(req, socket, head, (ws) => {
+        const close = ws.close.bind(ws);
+        const terminate = ws.terminate.bind(ws);
+        let closedAt = Number.POSITIVE_INFINITY;
+        let skipped = false;
+        ws.close = (code) => {
+          closedAt = performance.now();
+          close(code);
+        };
+        ws.terminate = () => {
+          // A timer may fire up to 1 ms early.
+          if (skipped || performance.now() - closedAt < CLOSE_TIMEOUT_MS - 1) return terminate();
+          skipped = true;
+        };
+        taken(ws);
+      });
+    }
+  }
+  return { ...loaded, ws: { WebSocketServer: NoCloseLimit } };
+}
+
 export async function startCanned(o: {
   size: number;
   maxProcesses: number;
@@ -97,6 +136,7 @@ export async function startCanned(o: {
   socketPath?: string;
   // Instead of a socket: a free port of 127.0.0.1, with trustedLocalUsers: true. socketPath is then "".
   loopback?: boolean;
+  noCloseLimit?: boolean; // see wsWithoutCloseLimit
   onChild?: (pid: number) => void;
   onJob?: (pid: number) => void;
 }): Promise<CannedServer> {
@@ -207,6 +247,7 @@ export async function startCanned(o: {
       },
       {
         ...defaultServerDeps,
+        ...(o.noCloseLimit && { loadWs: wsWithoutCloseLimit }),
         startPool: async (options, internal) =>
           watched(await startPool(options, internal, deps, "forwarding")),
       },

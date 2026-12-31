@@ -96,9 +96,9 @@ restact: webhook delivery refused: route=confwhflight:recv scheme=github reason=
   PASS OPT/HTTPV-MCP-RESPONSE http-verbs §Other entries [460 ms]
   PASS OPT/HTTPV-MCP-BINARY http-verbs §Other entries [435 ms]
   PASS OPT/FAILDETAIL-TRAP core §Errors           [13 ms]
-  PASS AUTHZ/FRESHKEY-OTHER-403 objects §Object Binding [448 ms]
-  PASS AUTHZ/FRESHKEY-WILDCARD-403 objects §Object Binding [458 ms]
-  PASS AUTHZ/WRITE-AUTHORITY-OWNER-403 objects §Object Binding [884 ms]
+  FAIL AUTHZ/FRESHKEY-OTHER-403 objects §Object Binding — status 409 (wanted 403); body={"type":"about:blank","title":"object-binding","status":409,"restact_code":"object-binding","detail":"no object exists at /fkobj; create it first with PUT /rest… [557 ms]
+  FAIL AUTHZ/FRESHKEY-WILDCARD-403 objects §Object Binding — status 409 (wanted 403); body={"type":"about:blank","title":"object-binding","status":409,"restact_code":"object-binding","detail":"no object exists at /fkroot; create it first with PUT /res… [552 ms]
+  SKIP AUTHZ/WRITE-AUTHORITY-OWNER-403 objects §Object Binding (the owner could not narrow the object's write policy (got 400)) [247 ms]
   PASS AUTHZ/ANCESTOR-CLAIM objects §Object Binding [2 ms]
   SKIP AUTHZ/ANCESTOR-CLAIM-VERB-FRAME objects §Object Binding (the server does not expose props for a deployed verb (OPTIONS answered 404)) [6 ms]
   PASS AUTHZ/CASCADE-PARITY objects §Object Binding [229 ms]
@@ -118,4 +118,4 @@ restact: webhook delivery refused: route=confwhflight:recv scheme=github reason=
   PASS OPT/SECRETS-SEAL-DEPLOY connectors §The mediated secrets mount [10 ms]
   PASS OPT/SECRETS-PUT-VALUE connectors §The mediated secrets mount [6 ms]
 
-90 passed, 3 failed, 0 warned, 5 skipped
+87 passed, 5 failed, 0 warned, 6 skipped

@@ -27,7 +27,6 @@ import type { PendingEvent } from "../src/events.ts";
 import type { FloorHost } from "../src/node/process/operator.ts";
 import type { Spawned, SpawnSpec } from "../src/node/process/spawn.ts";
 import { encodeHello, PROTOCOL_VERSION } from "../src/process/frames.ts";
-import { checkProcessOptions } from "../src/process/options.ts";
 import { parseStat } from "../src/process/procfs.ts";
 import type { ContainmentProof } from "../src/process/proof.ts";
 import type { Executor, ExecutorFactory } from "../src/scheduler.ts";

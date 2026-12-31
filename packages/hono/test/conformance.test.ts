@@ -169,7 +169,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
       assert.match(by.get(id)?.reason ?? "", /identity-invoker/);
     }
     assert.match(by.get("ACL/PROP-MATCHER")?.reason ?? "", /prop-matchers/);
-    assert.deepEqual(p.summary, { passed: 193, failed: 0, warned: 1, skipped: 91 });
+    assert.deepEqual(p.summary, { passed: 191, failed: 2, warned: 1, skipped: 91 });
     // The core advertises verb-schemas, so both checks run (ADR 0041).
     for (const id of ["OPT/VERB-SCHEMAS-01", "OPT/VERB-SCHEMAS-02"]) {
       assert.equal(by.get(id)?.outcome, "PASS", id);
@@ -186,7 +186,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
   });
 
   test("1: the listed reds are exactly the pinned run's FAIL and WARN lines", () => {
-    assert.deepEqual(judge(parseOutput(pinned), pass, EXPECTED), []);
+    assert.deepEqual(judge(parseOutput(pinned), ok, EXPECTED), []);
   });
 
   test("2: the binary's ANSI colour codes are stripped before a line is parsed", () => {
@@ -242,8 +242,8 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     // A pass that turned into a SKIP in the pinned run.
     const skipped = pinned.replace(/PASS(\S*) (CORE\/BASE-01) /, "SKIP$1 $2 ");
     assert.match(
-      judge(parseOutput(skipped), pass, EXPECTED).join("\n"),
-      /192 checks passed, expected 193/,
+      judge(parseOutput(skipped), ok, EXPECTED).join("\n"),
+      /190 checks passed, expected 191/,
     );
   });
 
@@ -262,7 +262,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     // A SKIP that turned into a PASS in the pinned run.
     const passed = pinned.replace(/SKIP(\S*) (IDENT\/INVOKER) /, "PASS$1 $2 ");
     assert.match(
-      judge(parseOutput(passed), pass, EXPECTED).join("\n"),
+      judge(parseOutput(passed), ok, EXPECTED).join("\n"),
       /90 checks skipped, expected 91/,
     );
   });
@@ -369,11 +369,17 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
   });
 
   // The ROOT-SCOPE checks must never be listed: the gate holds under both binding modes.
-  test("8: expected.ts holds 1 WARN entry and no FAIL, each naming an issue", () => {
-    assert.equal(EXPECTED.length, 1);
-    assert.equal(EXPECTED.filter((e) => e.outcome === "FAIL").length, 0);
+  test("8: expected.ts holds 1 WARN entry and 2 FAIL entries, each naming an issue", () => {
+    assert.equal(EXPECTED.length, 3);
+    assert.deepEqual(
+      EXPECTED.filter((e) => e.outcome === "FAIL").map((e) => [e.id, e.issue]),
+      [
+        ["OPT/CODE-OVERRIDE-04", "restact/restactd#2707"],
+        ["AUTHZ/REDEPLOY-NONGRANTEE-403", "restact/restactd#2799"],
+      ],
+    );
     assert.equal(EXPECTED.filter((e) => e.outcome === "WARN").length, 1);
-    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 1);
+    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 3);
     for (const e of EXPECTED) {
       assert.match(e.issue, /^(#\d+|[\w.-]+\/[\w.-]+#\d+)$/, e.id);
       assert.ok(!e.id.startsWith("AUTHZ/ROOT-SCOPE-"), `${e.id} must pass`);
@@ -440,22 +446,26 @@ describe("the second pass: HTTP Verbs, MCP, webhook and secrets checks (ADR 0008
     // The core serves no /props for a verb, so the read-tier check skips; its first PASS or FAIL is judged.
     assert.match(why("OBJ/READ-TIER-GET"), /does not expose props/);
     assert.match(why("AUTHZ/ANCESTOR-CLAIM-VERB-FRAME"), /does not expose props/);
+    // The pinned check closes `write` with a `$policy` that lacks `read`, which the core refuses.
+    assert.match(why("AUTHZ/WRITE-AUTHORITY-OWNER-403"), /could not narrow .* \(got 400\)/);
     for (const c of ["READ", "REFUSE", "STAR", "DEPLOY", "FRAMES", "DISCOVERY"]) {
       assert.equal(by.get(`OPT/HTTPV-QUERY-${c}`), "PASS", c);
     }
   });
 
-  test("the second pass lists three checks, with its own counts", () => {
+  test("the second pass lists five checks, with its own counts", () => {
     assert.deepEqual(
       HTTPV_EXPECTED.map((e) => [e.id, e.outcome, e.issue]),
       [
         ["OPT/OBJDELETE-FUNCTION", "FAIL", "restact/restactd#2749"],
         ["OPT/OBJREMOVE-01", "FAIL", "restact/restactd#2749"],
         ["OPT/PUTNULL-05", "FAIL", "restact/restactd#2785"],
+        ["AUTHZ/FRESHKEY-OTHER-403", "FAIL", "restact/restactd#2707"],
+        ["AUTHZ/FRESHKEY-WILDCARD-403", "FAIL", "restact/restactd#2707"],
       ],
     );
-    assert.equal(HTTPV_PASSES, 90);
-    assert.equal(HTTPV_SKIPS, 5);
+    assert.equal(HTTPV_PASSES, 87);
+    assert.equal(HTTPV_SKIPS, 6);
     assert.deepEqual(judgeHttp(pinnedHttp), []);
     assert.deepEqual(HTTPV_ONLY, [
       "OPT/HTTPV-",
@@ -495,10 +505,8 @@ describe("the second pass: HTTP Verbs, MCP, webhook and secrets checks (ADR 0008
   });
 
   test("the second list stays out of the first's judgement, and the first's out of the second's", () => {
-    assert.ok(judge(parseOutput(pinnedHttp), pass, EXPECTED).length > 0);
-    assert.ok(
-      judge(parseOutput(pinned), pass, HTTPV_EXPECTED, HTTPV_PASSES, HTTPV_SKIPS).length > 0,
-    );
+    assert.ok(judge(parseOutput(pinnedHttp), ok, EXPECTED).length > 0);
+    assert.ok(judge(parseOutput(pinned), ok, HTTPV_EXPECTED, HTTPV_PASSES, HTTPV_SKIPS).length > 0);
   });
 
   test("the listed check is a problem when it fails for another cause, passes or skips", () => {
@@ -1450,7 +1458,8 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
       for (const path of ["/conf", "/conf/1", "/conf/7", "/dp-default"]) {
         assert.equal((await get(path, s.tokens.RESTACT_CONFORMANCE_TOKEN)).status, 200, path);
       }
-      // The anchors are the deploying principal's: bob may not overwrite one.
+      // The anchors are the deploying principal's and private: bob reads none, and his write is refused as at a free
+      // path above those verbs.
       const bobWrite = await fetch(`${s.baseUrl}/act/conf`, {
         method: "PUT",
         headers: {
@@ -1459,8 +1468,9 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
         },
         body: "{}",
       });
-      assert.equal(bobWrite.status, 403, "bob's write to /conf");
-      assert.equal(problemCode(await bobWrite.text()), "forbidden");
+      assert.equal(bobWrite.status, 409, "bob's write to /conf");
+      assert.equal(problemCode(await bobWrite.text()), "ancestor-claim");
+      assert.equal((await get("/conf", s.tokens.RESTACT_TOKEN_BOB)).status, 404);
       // Controls: the owner overwrites the anchor, and bob may create a path of his own.
       const put = (path: string, token: string) =>
         fetch(`${s.baseUrl}/act${path}`, {

@@ -26,7 +26,7 @@
 // canary, 6c.E05 starts 2; at most 4 at once. 6c.E04's canary loops until its end, the first thing the test does after a
 // 300 ms check that it loops. 6c.E06 adds one stray (sh -c 'sleep 30; :') and its sleep: 2 processes beyond the canary.
 // 30 s a test, every wait inside has a timeout. Each test ends in inRange's finally: the helper's kill of each slot used, its
-// close, the group SIGKILL of each spawned process still unreaped, a wait of at most 1 s, and the test's own scan
+// close, the group SIGKILL of each spawned process still unreaped, the wait of process-leaving.ts, and the test's own scan
 // (holdersOfRange, zombies included) finding no process of the range.
 //
 // Where the note leaves room, settled here:

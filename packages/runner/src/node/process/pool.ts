@@ -8,7 +8,7 @@
 import { randomBytes } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { pin } from "../../../gen/integrity.js";
-import type { ExecutorCounts, PendingEvent } from "../../events.ts";
+import type { PendingEvent } from "../../events.ts";
 import type { ForwardingPool } from "../../external/pool.ts";
 import type { Forwarding } from "../../forwarding.ts";
 import {
@@ -17,8 +17,12 @@ import {
   checkInvokeCall,
   checkValidateCall,
   checkWasmInvokeCall,
-  VALIDATE_CEILING_MS,
+  compileJob,
+  invokeJob,
+  type PoolJob,
   VALIDATE_MS,
+  validateJob,
+  wasmInvokeJob,
 } from "../../poolCalls.ts";
 import { MAX_OUTPUT_BYTES } from "../../process/frames.ts";
 import { type CheckedProcessOptions, checkProcessOptions } from "../../process/options.ts";
@@ -37,17 +41,12 @@ import {
   type ExecutorFactory,
   FORWARD,
   type Scheduler,
-  type SchedulerImports,
   unavailable,
   unavailableReason,
-  type WasmJob,
 } from "../../scheduler.ts";
 import { isAborted } from "../../signal.ts";
 import { escapeAndCut } from "../../stubs.ts";
-import type { Tree } from "../../tree.ts";
 import type { Envelope } from "../../wasm.ts";
-import { ownMembers } from "../childEnv.ts";
-import type { Pool, PoolWasmVerbs } from "../pool.ts";
 import { readSystemLayout } from "./bubblewrap.ts";
 import { bwrapRuntime } from "./bwrapRun.ts";
 import { createProcessFactory, type PresetRuntime } from "./executor.ts";
@@ -100,6 +99,7 @@ export type PoolDeps = Readonly<{
   readFloorHost?: typeof readFloorHost;
   prove?: (i: ProofInput) => Promise<ContainmentProof>;
   startRuntimeHelper?: (o: Parameters<typeof startRuntimeHelper>[0]) => Promise<RuntimeHelper>;
+  createScheduler?: typeof createScheduler;
   createProcessFactory?: (i: Parameters<typeof createProcessFactory>[0]) => ExecutorFactory;
 }>;
 
@@ -173,6 +173,7 @@ export async function startPool(
   const readLayout = dep(deps, "readSystemLayout", readSystemLayout);
   const proveFn = dep(deps, "prove", prove);
   const startHelper = dep(deps, "startRuntimeHelper", startRuntimeHelper);
+  const makeScheduler = dep(deps, "createScheduler", createScheduler);
   const makeFactory = dep(deps, "createProcessFactory", createProcessFactory);
   const readScope = dep(deps, "readPtraceScope", readPtraceScope);
   const readFloor = dep(deps, "readFloorHost", readFloorHost);
@@ -266,7 +267,7 @@ export async function startPool(
       memoryCeiling: o.wasmMaxMemoryBytes,
       emit,
     });
-    sched = createScheduler({
+    sched = makeScheduler({
       factory,
       size: o.size,
       maxWorkers: o.maxProcesses,
@@ -311,38 +312,25 @@ function buildPool(
   const settle = <T>(out: Outcome<T>): Outcome<T> => (forwarding ? withReason(out) : out);
 
   const submit = <T = Uint8Array>(
-    kind: "run" | "validate",
-    source: string,
-    input: Uint8Array | undefined,
-    imports: SchedulerImports | undefined,
-    ms: number,
-    // The optional tail is named, so a branch that adds a field does not shift the others.
-    x: {
-      onLog?: ((e: never) => void) | undefined;
-      http?: boolean;
-      heapBytes?: number;
-      wasm?: { job: Omit<WasmJob, "mods" | "bytes">; bytes: Uint8Array };
-      signal?: AbortSignal;
-      correlationId?: string;
-      tree?: Tree;
-      forwarding?: Forwarding;
-      runMs?: number; // the job's own limit, see SchedulerJob
-    } = {},
+    job: PoolJob,
+    forwarding?: Forwarding,
+    input?: Uint8Array,
+    bytes?: Uint8Array,
   ): Promise<Outcome<T>> => {
-    x = ownMembers(x);
+    const { source, signal, tree, wasm } = job;
     if (closed) return Promise.resolve(settle(gone()) as Outcome<T>);
     // #240: an aborted request never takes a queue slot or a child.
-    if (isAborted(x.signal)) return Promise.resolve(aborted());
+    if (isAborted(signal)) return Promise.resolve(aborted());
     const n = input?.byteLength; // read once
-    const caps = checkCaps(n, source, x.heapBytes);
+    const caps = checkCaps(n, source, job.heapBytes);
     if (caps.fail) return Promise.resolve(settle(caps.fail) as Outcome<T>);
-    const wasmBytes = x.wasm?.bytes.byteLength ?? 0; // read once
+    const wasmBytes = bytes?.byteLength ?? 0; // read once
     // Reserved before any copy, so a call over a ceiling copies nothing. A call that finds no free executor also takes a
     // place in maxQueue.
     const reservation = sched.reserve(
       (n ?? 0) + wasmBytes + (typeof source === "string" ? 2 * source.length : 0),
-      sched.wouldWait(x.tree),
-      x.tree,
+      sched.wouldWait(tree),
+      tree,
     );
     if (!reservation) return Promise.resolve(settle(sched.reserveRefusal()) as Outcome<T>);
     let copy: Uint8Array | undefined;
@@ -350,34 +338,27 @@ function buildPool(
     try {
       // A copy of the view's own bytes; a detached view throws into the caller's try and resolves host-error.
       copy = input === undefined ? undefined : new Uint8Array(input);
-      wasmCopy = x.wasm && new Uint8Array(x.wasm.bytes);
+      wasmCopy = bytes === undefined ? undefined : new Uint8Array(bytes);
     } catch (e) {
       reservation.release();
       throw e;
     }
     const pending = sched.submit({
-      ...(x.forwarding === undefined ? {} : { [FORWARD]: x.forwarding }),
-      kind,
-      source,
+      ...job,
+      ...(forwarding === undefined
+        ? {}
+        : { [FORWARD]: forwarding, imports: undefined, onLog: undefined }),
       input: copy,
       reservation,
-      imports,
-      correlationId: x.correlationId,
-      tree: x.tree,
-      deadlineMs: ms,
-      runMs: x.runMs,
-      signal: x.signal,
-      onLog: x.onLog as never,
-      http: x.http,
       heapBytes: caps.v.heapBytes,
-      wasm: x.wasm && wasmCopy ? { ...x.wasm.job, bytes: wasmCopy } : undefined,
+      wasm: wasm && wasmCopy ? { ...wasm, bytes: wasmCopy } : undefined,
     }) as Promise<Outcome<T>>;
     return pending.then(settle);
   };
 
   // A forwarded call needs its forwarding field; the plain pool never reads one.
   const forward = (o: Opts): { fw?: Forwarding; fail?: Outcome<never> } => {
-    if (!forwarding) return {};
+    if (!forwarding) return { fw: undefined, fail: undefined };
     const fw = forwardingOf(o);
     return fw === undefined
       ? {
@@ -386,7 +367,7 @@ function buildPool(
             "a forwarded call needs forwarding with forward and rawLog functions and a boolean log",
           ),
         }
-      : { fw };
+      : { fw, fail: undefined };
   };
 
   const wasmVerbs = {
@@ -399,25 +380,14 @@ function buildPool(
         if (closed) return settle(gone());
         const checked = checkCompileCall(component, opts, maxComponentBytes);
         if (checked.fail) return settle(checked.fail);
-        const { signal, correlationId, recompile, tree } = checked.v;
         const f = forward(opts);
         if (f.fail) return f.fail;
         // A compile is a validate job with its own limit: ending the child ends a runaway compile.
         const pending = submit<Envelope>(
-          "validate",
-          "",
+          compileJob(checked.v, maxComponentBytes, VALIDATE_MS),
+          f.fw,
           undefined,
-          undefined,
-          VALIDATE_CEILING_MS,
-          {
-            runMs: VALIDATE_MS,
-            http: false,
-            wasm: { job: { op: "compile", cap: maxComponentBytes, recompile }, bytes: component },
-            signal,
-            correlationId,
-            tree,
-            forwarding: f.fw,
-          },
+          component,
         );
         // submit has copied the bytes: this frame must not keep the caller's view alive until the call ends.
         component = undefined as unknown as Uint8Array;
@@ -435,32 +405,9 @@ function buildPool(
         if (closed) return settle(gone());
         const checked = checkWasmInvokeCall(artifact, input, opts as Record<string, unknown>);
         if (checked.fail) return settle(checked.fail);
-        const {
-          ms,
-          onLog,
-          imports,
-          expectedSha256,
-          fuel,
-          memoryBytes,
-          http,
-          signal,
-          correlationId,
-          tree,
-        } = checked.v;
         const f = forward(opts);
         if (f.fail) return f.fail;
-        const pending = submit("run", "", input, forwarding ? undefined : imports, ms, {
-          onLog: forwarding ? undefined : onLog,
-          http,
-          wasm: {
-            job: { op: "run", cap: maxComponentBytes, call: { expectedSha256, fuel, memoryBytes } },
-            bytes: artifact,
-          },
-          signal,
-          correlationId,
-          tree,
-          forwarding: f.fw,
-        });
+        const pending = submit(wasmInvokeJob(checked.v, maxComponentBytes), f.fw, input, artifact);
         artifact = input = undefined as unknown as Uint8Array;
         return await pending;
       } catch {
@@ -472,17 +419,10 @@ function buildPool(
   const validate = async (source: string, opts?: Opts): Promise<Outcome<unknown>> => {
     const checked = checkValidateCall(opts);
     if (checked.fail) return settle(checked.fail);
-    const { signal, correlationId, tree } = checked.v;
     try {
       const f = forward(opts);
       if (f.fail) return f.fail;
-      const r = await submit("validate", source, undefined, undefined, VALIDATE_CEILING_MS, {
-        runMs: VALIDATE_MS,
-        signal,
-        correlationId,
-        tree,
-        forwarding: f.fw,
-      });
+      const r = await submit(validateJob(source, checked.v), f.fw);
       return r.ok ? { ok: true, value: undefined } : r;
     } catch {
       return failed("host-error", "the host failed during the call");
@@ -497,18 +437,9 @@ function buildPool(
     try {
       const checked = checkInvokeCall(input, opts);
       if (checked.fail) return settle(checked.fail);
-      const { ms, imports, onLog, http, signal, correlationId, tree, heapBytes } = checked.v;
       const f = forward(opts);
       if (f.fail) return f.fail;
-      const pending = submit("run", source, input, forwarding ? undefined : imports, ms, {
-        onLog: forwarding ? undefined : onLog,
-        http,
-        heapBytes,
-        signal,
-        correlationId,
-        tree,
-        forwarding: f.fw,
-      });
+      const pending = submit(invokeJob(source, checked.v), f.fw, input);
       // Copied by submit; the caller's reference ends with the hand-over, not with the call.
       input = undefined as unknown as Uint8Array;
       return await pending;

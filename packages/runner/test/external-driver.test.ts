@@ -65,7 +65,7 @@ const helloOf = (
 const LAUNCHER_FIX =
   "start the executor server without uncontained: true, under a preset (bubblewrap or uid) or under a launcher of your own that passes the reach test";
 const helloText = (why: string): string =>
-  `restact: the external executor driver did not start (external-hello).\nCause: the executor server's first frame was not a valid hello within 5 s (${why}).\nFix: start the executor server and this front from one @restact/runner version; if they match, report it.\nOpt-out: none clears this.\nDocs: docs/external-executor.md#external-hello`;
+  `restact: the external executor driver did not start (external-hello).\nCause: the executor server's first frame was not a valid hello within 5 s (${why}).\nFix: start the executor server and this front from one @restact/runner version; if they match, report it.\nOpt-out: none clears this.\nDocs: https://github.com/restact/restact-js/blob/main/docs/external-executor.md#external-hello`;
 
 type Mod = {
   createDriverWith(options: unknown, deps: unknown): Promise<any>;
@@ -963,7 +963,7 @@ test("X3b.12 a failure that settles after a newer one does not move or extend th
   );
   await clock.advance(1);
   const upgrades = server.upgrades.length;
-  binding.fetch = (url: string, init: never) => (n++, server.upgrade(init));
+  binding.fetch = (_url: string, init: never) => (n++, server.upgrade(init));
   assert.equal((await call(driver)).ok, true, "the call at 1200 ms connects");
   assert.equal(server.upgrades.length, upgrades + 1);
 });

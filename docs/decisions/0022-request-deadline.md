@@ -292,9 +292,10 @@ timeouts. A gate still pending rejects, and a gate started later is refused befo
 already answered.
 
 Section 8 now reads: one `AbortSignal` that aborts once, at `at` with a `TimeoutError`, or at the request's end with
-an `AbortError`, whichever comes first. A client disconnect is still not wired. A store or driver that listens for the
-abort removes its listener when its call settles, so the end of one request never reaches the next call on a shared
-connection.
+an `AbortError`, whichever comes first. A composed call has a signal of its own, which aborts with the request's and
+also, with an `AbortError`, when the core sees that the call that composed it has ended. A client disconnect is still
+not wired. A store or driver that listens for the abort removes its listener when its call settles, so the end of one
+request never reaches the next call on a shared connection.
 
 Options considered:
 

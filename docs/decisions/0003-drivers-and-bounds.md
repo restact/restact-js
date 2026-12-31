@@ -401,7 +401,8 @@ child never outlives its parent's deadline", is brought in line with it. The poo
 later frames of the same tree when the frame settles (ADR 0023 ruling 36; ADR 0026, Amendment, 2026-12-15). The core
 ends a child on a second driver of the tree when it sees the frame's end, which for a nested frame is once its compose
 import has returned ([#646](https://github.com/restact/restact-js/issues/646)). The in-process runner with JSPI does not
-end a child with its parent's frame ([#647](https://github.com/restact/restact-js/issues/647)).
+end a child with its parent's frame ([#647](https://github.com/restact/restact-js/issues/647)). The core ends such a
+child when it sees the frame's end.
 
 ## Amendment, 2026-12-16 (#677)
 

@@ -577,6 +577,25 @@ describe("a composed call's deadline", () => {
     assert.equal(dl.signal.aborted, false);
   });
 
+  it("stops with the signal its driver gave, and builds the reason only when a signal is read", (t) => {
+    const { dl, done } = startDeadline(MS);
+    t.after(done);
+    const driver = new AbortController();
+    const why = new Error("the driver's own reason");
+    const child = dl.child(driver.signal).dl;
+    const over = dl.child(driver.signal);
+    over.done();
+    const count = costs(t);
+    driver.abort(why);
+    const late = dl.child(driver.signal).dl;
+    assert.deepEqual(
+      [dl, child, late, over.dl].map((d) => d.stopped()),
+      [false, true, true, false],
+    );
+    assert.deepEqual(count(), { DOMException: 0, abort: 1 }, "the driver's own abort alone");
+    assert.deepEqual([reason(child.signal), reason(late.signal)], [COMPOSER, COMPOSER]);
+  });
+
   it("whose commit started, or whose call is over, stops only with the request", (t) => {
     const count = costs(t);
     const { dl, done } = startDeadline(MS);

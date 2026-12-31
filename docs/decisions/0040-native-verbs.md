@@ -24,12 +24,13 @@ native verb is exempt from the lent-reach check too, and a native frame's record
 below a switch reaches only the lender's own.
 Amended 2026-12-22, for [#696](https://github.com/restact/restact-js/issues/696): while `secrets` is set the name `seal`
 is the server's at every path, so `createCore` throws a `TypeError` for a native verb named `seal` rather than shadow
-it, and no verb of the name is deployed or resolved ([ADR 0030](0030-secrets-mount.md), amendment of 2026-12-22).
+it, and no verb of the name is deployed or resolved.
 Amended 2026-12-24, for [#897](https://github.com/restact/restact-js/issues/897): an uploaded verb is born owner-only, not
 `public` ([ADR 0009](0009-invocation.md), amendment of 2026-12-24). Native verbs do not change: `policy.execute` is
 still required and `read` still defaults to it (section 1 and Alternatives).
 Amended 2026-12-26, for [#703](https://github.com/restact/restact-js/issues/703): section 2, `objects` has `delete` and
 `deleteAt` (ADR 0013, amendment of 2026-12-26).
+Amended 2026-12-27, for [#983](https://github.com/restact/restact-js/issues/983): `seal` is an ordinary name, and a native verb may use it ([ADR 0030](0030-secrets-mount.md)).
 
 References: #530, #1 (the middleware tracker), restact/restact#261 and restact/restact#280 (server-provided verbs),
 restact/restactd ADR-0052 (a reference, not an authority), restact/restactd#1545 (explicit edge kinds),
@@ -624,7 +625,7 @@ against the key's share as a tree of its own.
 Below an uploaded frame the driver tree is that frame's, and it lives while that frame waits. A frame composed after one
 of its ancestors has settled meets the same rules, as when an uploaded parent composes its children in turn (ADR 0010
 section 4, ADR 0026 section 3). The core ends a child on a second driver of the same tree when it sees the end of the
-frame that composed it, which for a nested frame is once its compose import has returned
+frame that composed it, which for a nested frame is when its compose import's `signal` aborts
 ([#646](https://github.com/restact/restact-js/issues/646)); rule 3 holds there through the held outcome above. A native
 frame that is a child answers only after its running child, by its own held `504` below.
 

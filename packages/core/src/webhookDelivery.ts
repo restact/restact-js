@@ -323,7 +323,6 @@ export function createDeliveryVerifier(o: {
       switch (found.refused) {
         case "denied":
           return refuse("secret-denied", cannotVerify());
-        case "not-mount":
         case "not-bound":
           return refuse("not-bound", cannotVerify());
         case "no-version":

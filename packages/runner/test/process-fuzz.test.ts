@@ -2,6 +2,7 @@
 // Each test states its seed and iteration count, so a failure replays. Generated frames stay under 4 KiB.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { inspect } from "node:util";
 import { createDispatch, WIT_ARG_TYPES } from "../src/dispatch.ts";
 import { createChildChannel, createHostChannel } from "../src/process/channel.ts";
 import {
@@ -139,7 +140,7 @@ test("5.58 calls from random arguments survive the encoder, the reader in random
       const d = createDispatch();
       d.begin("bytes");
       const v = d.accept(m, true);
-      assert.equal(v.k, "bridge", label + ": " + JSON.stringify(v));
+      assert.equal(v.k, "bridge", label + ": " + inspect(v));
       count++;
     }
   }
@@ -485,7 +486,7 @@ test("5.62 only the table's own interface and function names decode; every other
     if (inTable) {
       const args = argTypes(iface, fn).map((t) => genValue(types[t] as Shape, r));
       const d = out(decodeFromChild(unframe(ok(encodeCall(1, iface, fn, args)))));
-      assert.equal(d.k, "message", label + ": " + JSON.stringify(d));
+      assert.equal(d.k, "message", label + ": " + inspect(d));
       assert.deepEqual([(d.m as Res).iface, (d.m as Res).fn], [iface, fn], label);
       valid++;
     } else {

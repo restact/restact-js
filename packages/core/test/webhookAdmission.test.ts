@@ -52,7 +52,7 @@ async function bobVerb(r: PRig) {
   await putRef(r as unknown as Rig, {
     as: "bob",
     path: "/vault/bob",
-    verifiers: JSON.stringify([{ route: "e/f:v", owner: "bob" }]),
+    verifiers: [{ route: "e/f:v", owner: "bob" }],
   });
   const res = await dep(r, {
     as: "bob",

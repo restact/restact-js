@@ -10,6 +10,7 @@ import { WORKER_FAILED } from "../src/dispatch.ts";
 import type { PendingEvent } from "../src/events.ts";
 import { type ExecutorHello, encodeServerHello, pinnedOf } from "../src/external/wire.ts";
 import { build, encodeDone, encodeLog } from "../src/process/frames.ts";
+import { timeLeft } from "./bridge-serve-cases.ts";
 import {
   HELLO,
   okBytes,
@@ -906,7 +907,7 @@ test("X2c.40 compose receives the time left on the front's clock at serve time",
   assert.equal(out.ok, true);
   assert.equal(seen.length, 1, "the compose closure ran");
   assert.equal(seen[0]?.length, 3);
-  assert.deepEqual(seen[0]?.at(-1), { remainingMs: LIMIT - 5_000 });
+  assert.deepEqual(timeLeft(seen[0]?.at(-1)), { remainingMs: LIMIT - 5_000 });
 });
 
 test("X2c.41 an import that is not an own data property is unsupported, and its pair counts as handed", async () => {

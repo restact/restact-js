@@ -77,7 +77,7 @@ for (const analyze of [false, true]) {
       ...unrelated(),
     ];
     for (const name of ["pick", undefined]) {
-      for (const path of ["a/b/c", "a/b/c/d/e/f", "u/7/leaf", ""]) {
+      for (const path of ["a/b/c", "a/b/c/d/e/f", "u/7/leaf", "u/7/leaf/x", ""]) {
         it(`${name === undefined ? "unnamed" : "named"}, path ${JSON.stringify(path)}`, async () => {
           const db = freshDb();
           bulk(db, cat);
@@ -92,6 +92,50 @@ for (const analyze of [false, true]) {
           const [{ sql, params }] = reads as [{ sql: string; params: readonly unknown[] }];
           assert.match(sql, /restact_verbs/, "the statement reads the verbs table");
           assertIndexed(sql, plan(db, sql, params));
+        });
+      }
+    }
+  });
+}
+
+// A path of up to three segments lists its patterns and probes each one, so the plan has no walk and no range.
+for (const analyze of [false, true]) {
+  describe(`the short path's plan, ${analyze ? "after" : "without"} ANALYZE`, () => {
+    const cat: Catalog = [
+      ...CATALOG,
+      ["a/b/c", "pick"],
+      ["a/{id}", "pick"],
+      ["", "pick"],
+      ...unrelated(),
+    ];
+    const paths = ["", "a", "a/b", "a/b/c", "{id}/b/{id}", "a/\u0000/{id}", "u/7/leaf"];
+    for (const name of ["pick", undefined]) {
+      for (const path of paths) {
+        it(`${name === undefined ? "unnamed" : "named"}, path ${JSON.stringify(path)}`, async () => {
+          const db = freshDb();
+          bulk(db, cat);
+          if (analyze) db.exec("ANALYZE");
+          const rec = recorder(db);
+          const cand = candidatesOf(sqlStore(rec.driver, sqliteDialect).verbs);
+          rec.reads.length = 0;
+          assert.deepEqual(idsOf(await cand(path, name)), expectedFor(cat, path, name));
+          assert.equal(rec.reads.length, 1, "one statement");
+          const [{ sql, params }] = rec.reads as [{ sql: string; params: readonly unknown[] }];
+          assert.doesNotMatch(sql, /WITH\s+RECURSIVE/i, "no walk");
+          const patterns = JSON.parse(params[0] as string) as string[];
+          assert.ok(Array.isArray(patterns), "the first parameter lists the patterns");
+          assert.ok(patterns.length >= 1 && patterns.length <= 15, `${patterns.length} patterns`);
+          assert.equal(new Set(patterns).size, patterns.length, "no pattern twice");
+          const names = [...subjects(sql)].join("|");
+          const details = plan(db, sql, params);
+          const mine = details.filter((d) => new RegExp(`^(SCAN|SEARCH) (${names})\\b`).test(d));
+          assert.ok(mine.length >= 1, `the plan reads the verbs table: ${details.join(" | ")}`);
+          const want = [...(name === undefined ? [] : ["name=?"]), "ns=?", "pattern=?"];
+          for (const d of mine) {
+            assert.ok(d.startsWith("SEARCH"), `no scan of the verbs table: ${d}`);
+            const terms = /\(([^)]*)\)/.exec(d)?.[1]?.split(" AND ").sort();
+            assert.deepEqual(terms, want, `a point probe: ${d}`);
+          }
         });
       }
     }
@@ -128,6 +172,11 @@ describe("the lookup's time does not grow with unrelated rows", () => {
     ["a/b/{id}", "pick"],
   ];
   const CROWDS = ["same-name rows elsewhere", "other-name rows under the walked prefix"];
+  // Four segments, so the walk is measured against each crowd too.
+  const WALKED: Record<string, string> = {
+    "same-name rows elsewhere": "other/x5/leaf/y",
+    "other-name rows under the walked prefix": "a/b/c/d",
+  };
 
   // The crowd is inserted with its pattern and name expressions side by side.
   function fill(db: ReturnType<typeof freshDb>, crowd: string, rows: number) {
@@ -151,7 +200,9 @@ describe("the lookup's time does not grow with unrelated rows", () => {
     const rec = recorder(db);
     const cand = candidatesOf(sqlStore(rec.driver, sqliteDialect).verbs);
     const cat: Catalog = [...BASE];
-    if (path === "other/x5/leaf" && crowd === "same-name rows elsewhere") cat.push([path, "pick"]);
+    if (path.startsWith("other/x5/leaf") && crowd === "same-name rows elsewhere") {
+      cat.push(["other/x5/leaf", "pick"]);
+    }
     assert.deepEqual(
       idsOf(cand(path, name) as never),
       expectedFor(cat, path, name),
@@ -174,7 +225,7 @@ describe("the lookup's time does not grow with unrelated rows", () => {
   for (const crowd of CROWDS) {
     for (const analyze of [false, true]) {
       for (const name of ["pick", undefined]) {
-        for (const path of ["a/b/c", "other/x5/leaf", "zzz/b/c"]) {
+        for (const path of ["a/b/c", "other/x5/leaf", "zzz/b/c", WALKED[crowd] as string]) {
           it(`${crowd}, ${analyze ? "after" : "without"} ANALYZE, ${name === undefined ? "unnamed" : "named"}, path ${JSON.stringify(path)}`, () => {
             const s = setup(crowd, SMALL, analyze, path, name);
             const l = setup(crowd, LARGE, analyze, path, name);

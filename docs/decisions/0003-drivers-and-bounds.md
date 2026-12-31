@@ -28,9 +28,6 @@ capped on a host with more than 1 GiB of memory; see Amendment, 2026-12-22 (#820
 Amended 2026-12-24 for [#334](https://github.com/restact/restact-js/issues/334) (Nathan Byrd): the JSPI builds run the
 synchronous builds' core modules, which the package holds once; see Amendment, 2026-12-24 (#334).
 
-Amended 2026-12-26 for [#261](https://github.com/restact/restact-js/issues/261): the runner re-pin to `v0.1.0-rc.2`; see
-Amendment, 2026-12-26 (#261).
-
 ## Context
 
 The draft requires a wall-clock, a compute and a memory limit per invocation (§limits), one shared budget per
@@ -83,7 +80,7 @@ recorded the failure. An embedder throw that is not a `{code, message}` refusal,
 the call through the runner's `HostAbort`, and the recorded failure decides the outcome. A `{code, message}` refusal
 and `unsupported-feature` reach the verb as a catchable `err` only where the WIT function returns a result
 (`compose.invoke`, `event.publish`, `llm.complete`, every `object` write, `request.header`, `query` and `queryAll`,
-`response.set*`); for the others (`request.method`, `request.apiRoot`, `identity.*`, `object.get` and the other
+`response.set*`); for the others (`host.apiRoot`, `request.method`, `identity.*`, `object.get` and the other
 `object` reads) they end the invocation.
 
 A trailing partial stderr line is emitted when `createRunner` calls `end()` on the WASI stubs after the invocation,
@@ -277,9 +274,9 @@ into a trap, crash a worker, and call the imports wired for its caller with data
 `minted: false`, its hash seeds are random, and nothing survives into the next call. The caller's input is
 capped before framing, and a child never outlives its parent's frame on the same driver: it ends at that frame's end or
 its deadline, whichever comes first. A child on a second driver of its tree ends when the core sees its parent's frame
-end, and at that frame's deadline at the latest: a nested frame's outcome reaches the core only once its compose import
-has returned (ADR 0023 rule H, [#646](https://github.com/restact/restact-js/issues/646)). The worst either gets is lost
-availability, never authority.
+end, by the end of that frame's driver call or by the `signal` its driver gave to the compose import, and at that
+frame's deadline at the latest (ADR 0023 rule H, [#646](https://github.com/restact/restact-js/issues/646)). The worst
+either gets is lost availability, never authority.
 
 ## Alternatives considered
 
@@ -399,10 +396,10 @@ Nathan Byrd ruled [#593](https://github.com/restact/restact-js/issues/593) on 20
 than the frame that composed it, at that frame's end and not only at its deadline. The sentence under Threat model, "a
 child never outlives its parent's deadline", is brought in line with it. The pool and the workerd front end a frame's
 later frames of the same tree when the frame settles (ADR 0023 ruling 36; ADR 0026, Amendment, 2026-12-15). The core
-ends a child on a second driver of the tree when it sees the frame's end, which for a nested frame is once its compose
-import has returned ([#646](https://github.com/restact/restact-js/issues/646)). The in-process runner with JSPI does not
-end a child with its parent's frame ([#647](https://github.com/restact/restact-js/issues/647)). The core ends such a
-child when it sees the frame's end.
+ends a child on a second driver of the tree when it sees the frame's end, which for a nested frame is when its compose
+import's `signal` aborts ([#646](https://github.com/restact/restact-js/issues/646)). The in-process runner with JSPI
+does not end a child with its parent's frame ([#647](https://github.com/restact/restact-js/issues/647)). The core ends
+such a child when it sees the frame's end.
 
 ## Amendment, 2026-12-16 (#677)
 
@@ -428,7 +425,7 @@ The js runner moved to restactd `nightly-20261215` ([ADR 0002](0002-runner-prove
   ms over 20 runs: cold single invoke 120.2 and 132.6, cold depth-8 chain 1059 and 1078, warm depth-8 chain 801 and 814,
   warm single invoke 6.2 and 7.0, in-process first invoke 27.3 and 31.5; none differs from the previous pin beyond noise.
 
-Amendment, 2026-12-26 (#261), below, has the same measurements at the release pin.
+The section "The bounds and the pinned js runner", below, has the same measurements for the vendored runner.
 
 ## Amendment, 2026-12-22 (#796)
 
@@ -510,7 +507,7 @@ the synchronous build does not have.
   loader and the Dynamic Workers children. A name with no module throws, because the glue would otherwise use its inline bytes.
 - A `{ modules }` source holds the wasm runner's JSPI build when it has one of that build's own modules. The shared ones do
   not count, so a map with only the synchronous builds still answers `unavailable` for a component call.
-- Ten of the eleven `conditional-host-import` modules are the same bytes in the js and the wasm runner's JSPI builds. They
+- Eleven of the thirteen `conditional-host-import` modules are the same bytes in the js and the wasm runner's JSPI builds. They
   are under 200 bytes each and stay twice, so each build keeps its own names.
 - Measured 2026-12-24 with `pnpm pack`: the `@restact/runner` tarball went from 7,484,295 to about 6.73 million bytes, and
   its unpacked size from 28,113,251 to about 25.70 million. The three child bundles in `gen/workerd/` still embed their
@@ -519,24 +516,23 @@ the synchronous build does not have.
 Lost: keeping both names in the integrity maps, with the loader reading one file for two entries. A host's map would then
 need two keys for one module, and a `bytes` source would be asked for a file the package does not hold.
 
-## Amendment, 2026-12-26 (#261)
+## The bounds and the pinned js runner
 
-The js runner moved to restactd `v0.1.0-rc.2` ([ADR 0002](0002-runner-provenance.md)). No bound changed. A 25 MiB retainer
+The js runner is that of restactd `v0.1.0-rc.4` ([ADR 0002](0002-runner-provenance.md)). A 25 MiB retainer
 still ends `memory-limit` with 20 MiB allowed, a runaway recursion ends `memory-limit` on Node, Deno, Bun and workerd, and the
 native builtins still end at the tick cap and at the deadline.
 
-- Measured 2026-12-26 on an AMD Ryzen 7 5800X (x86-64 Linux, Node 22.23.4), the earlier pin and this one one after the
-  other. `gen/js_runner.core.wasm` is 1,442,353 bytes (1,080,101 before); the linear memory is unchanged (minimum 19 pages,
-  maximum 2560).
-- Median and p95 in ms over 20 runs, the earlier pin first: pool cold single invoke 86.9 and 103.7, then 91.8 and 103.6;
-  pool warm single invoke 1.3 and 2.5, then 1.4 and 2.0; pool warm depth-8 chain 17.4 and 25.1, then 18.3 and 23.1;
-  in-process first invoke 5.2 and 9.3, then 6.9 and 9.6.
-- One instantiation, two runs each: a median of 0.31 and 0.35 ms before, 0.43 and 0.47 ms now, with no steady growth of
-  resident memory over 1,000 calls.
-- The default 4,000,000-tick cap on `while (true) {}` took 178 s at a load average of 4 to 7.
-- At a 300 ms deadline a 100,000-deep prototype chain ran 3.2 to 3.5 s on both pins. At a `maxTicks` of 2000 a loop of
-  `JSON.stringify` of a long string ended `cpu-budget` in 0.75 s on both, a loop of `Math.abs` in under 0.6 s, and a
-  looped `TypedArray.prototype.sort` ended only at its 30 s deadline.
+- Measured on an AMD Ryzen 7 5800X (x86-64 Linux, Node 22.23.4). `gen/js_runner.core.wasm` is 1,459,598 bytes; its linear
+  memory has a minimum of 19 pages and a maximum of 2560.
+- Median and p95 over 20 calls, the range of three runs, in ms: pool cold single invoke 63.1 to 64.4 and 65.6 to 69.0; pool warm
+  single invoke 1.8 to 1.9 and 2.5 to 2.7; pool warm depth-8 chain 15.5 to 18.9 and 23.4 to 29.6; in-process first invoke 5.5 to
+  7.2 and 6.7 to 10.6.
+- One instantiation, two runs: a median of 0.42 and 0.43 ms, and resident memory levels off: 138 MiB after 40,000 calls
+  on Node 22, 235 MiB after 80,000 on Node 24.22.2.
+- The default 4,000,000-tick cap on `while (true) {}` took 71 s.
+- At a 300 ms deadline a 100,000-deep prototype chain ran 3.1 to 3.4 s. At a `maxTicks` of 2000 a loop of `JSON.stringify` of a
+  long string ended `cpu-budget` in 0.75 s, a loop of `Math.abs` in under 0.6 s, and a looped `TypedArray.prototype.sort` ended
+  only at its 30 s deadline.
 
 The component's glue now sets up jco's task classes at each instantiation, with accessor descriptors that inherit from
 `Object.prototype`. While a host has a `value` on `Object.prototype`, no instance can be built: a call that needs a new one,

@@ -5,6 +5,7 @@
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import type { CoreOptions } from "../../../core/src/index.ts";
+import { createPool, type Pool } from "../../../runner/src/node/index.ts";
 import type { ProcessPool } from "../../../runner/src/node/process/index.ts";
 import {
   ACCESSOR_EXPECTED,
@@ -37,14 +38,12 @@ import {
   PORTS,
   parseOutput,
   resolveInputs,
-  SECRETS_PATH,
   type Server,
   sameCells,
   sameDiscovery,
   startServer,
-  WEBHOOK_SECRET_PATH,
-  warmChain,
 } from "./harness.ts";
+import { fillPool, warmChain } from "./warm.ts";
 
 // The binary gets five minutes per pass: a hung check must fail the run, not the CI job's own timeout.
 const LIMIT_MS = 5 * 60_000;
@@ -152,37 +151,45 @@ const runtimeProblem = (): string | undefined => {
 // The pool starts a slot on first use, and OPT/COMP-05 (depth 8) needs eight slots within the verb's 2 s wall. Measured
 // on one 2026-12-15 run (Deno 2.9.7, Bun 1.4.4): the cold chain answers in about 0.8 s on child processes, so the cell
 // passes unwarmed with 1.2 s to spare, but a hosted runner starts processes slower and cold starts under load are #619.
-// The leg therefore warms the chain until depth 8 answers, so every slot exists when the binary starts; the wall and the
-// pool's size stay as in the Node run. Each call's time is printed, and a cold first call that is not 200 raises a
+// The leg therefore warms the pool until the depth-8 chain answers, so every slot exists when the binary starts; the wall
+// and the pool's size stay as in the Node run. Each call's time is printed, and a cold first call that is not 200 raises a
 // ::warning:: so a slow or broken cold path shows on the run without failing it.
-const warmPool = async (baseUrl: string, token: string): Promise<string | undefined> => {
+const DEPTH = 8;
+const warmPool = async (
+  baseUrl: string,
+  token: string,
+  pool: Pool,
+): Promise<string | undefined> => {
   let calls = 0;
   let last = "";
-  const warm = await warmChain(
-    async (depth) => {
-      const t = Date.now();
-      const res = await fetch(`${baseUrl}/act/conf:c0`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${token}`, "content-type": "text/plain" },
-        body: `${Array.from({ length: depth - 1 }, (_, i) => `call conf:c${i + 1}`).join(" ")} echo x`,
-      });
-      const text = await res.text();
-      calls++;
-      const ok = res.status === 200;
-      last = `the last call, at depth ${depth}, was ${res.status} ${text.slice(0, 200)}`;
+  const call = async () => {
+    const t = Date.now();
+    const res = await fetch(`${baseUrl}/act/conf:c0`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "text/plain" },
+      body: `${Array.from({ length: DEPTH - 1 }, (_, i) => `call conf:c${i + 1}`).join(" ")} echo x`,
+    });
+    const text = await res.text();
+    calls++;
+    const ok = res.status === 200;
+    last = `the last call was ${res.status} ${text.slice(0, 200)}`;
+    console.log(
+      `conformance: warm-up ${calls}: ${res.status} in ${Date.now() - t} ms at depth ${DEPTH} ${ok ? "" : text.slice(0, 300)}`,
+    );
+    if (!ok && calls === 1)
       console.log(
-        `conformance: warm-up ${calls}: ${res.status} in ${Date.now() - t} ms at depth ${depth} ${ok ? "" : text.slice(0, 300)}`,
+        `::warning::conformance: the first depth-8 call was ${res.status}, not 200; the pool's cold path is slow or broken`,
       );
-      if (!ok && calls === 1)
-        console.log(
-          `::warning::conformance: the first depth-8 call was ${res.status}, not 200; the pool's cold path is slow or broken`,
-        );
-      return res.status;
-    },
-    8,
-    10,
-  );
-  return warm ? undefined : `the depth-8 chain never answered 200; ${last}`;
+    return res.status;
+  };
+  const fill = async () => {
+    const t = Date.now();
+    await fillPool(pool, DEPTH);
+    console.log(`conformance: warm-up: ${DEPTH} workers ready in ${Date.now() - t} ms`);
+  };
+  return (await warmChain(call, fill, 3))
+    ? undefined
+    : `the depth-8 chain never answered 200; ${last}`;
 };
 
 const POOL_OPTIONS = { size: 8 };
@@ -284,6 +291,7 @@ const prepareContained = async (
 // Returns the pass's problems, each already printed.
 const runPass = async (pass: Pass, inputs: Inputs): Promise<number> => {
   let server: Server | undefined;
+  let threads: Pool | undefined;
   try {
     const { bin, fixtures } = inputs;
     console.log(`\nconformance: pass ${pass.name}`);
@@ -315,7 +323,13 @@ const runPass = async (pass: Pass, inputs: Inputs): Promise<number> => {
       }
       await prepareContained(server, pool, options);
     } else {
-      server = await startServer(options);
+      server = await startServer({
+        ...options,
+        makeRunner: () => {
+          threads = createPool();
+          return threads;
+        },
+      });
       await deployPorts(
         server.baseUrl,
         server.tokens.RESTACT_CONFORMANCE_TOKEN,
@@ -323,7 +337,8 @@ const runPass = async (pass: Pass, inputs: Inputs): Promise<number> => {
       );
     }
     if (COMPOSITION) {
-      const bad = await warmPool(server.baseUrl, server.tokens.RESTACT_CONFORMANCE_TOKEN);
+      if (!threads) throw new Error("conformance: the composition leg has no thread pool");
+      const bad = await warmPool(server.baseUrl, server.tokens.RESTACT_CONFORMANCE_TOKEN, threads);
       if (bad) {
         console.error(`conformance: ${bad}`);
         return 1;
@@ -338,15 +353,7 @@ const runPass = async (pass: Pass, inputs: Inputs): Promise<number> => {
         fixtures,
         only: pass.only,
         requireFeatures: pass.requireFeatures,
-        ...(pass.webhooks
-          ? {
-              webhook: {
-                secretPath: WEBHOOK_SECRET_PATH,
-                owner: DEPLOYER_SUBJECT,
-                secretsPath: SECRETS_PATH,
-              },
-            }
-          : {}),
+        ...(pass.webhooks ? { webhookOwner: DEPLOYER_SUBJECT } : {}),
       }),
       stdio: ["ignore", "pipe", "pipe"],
     });

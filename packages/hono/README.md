@@ -235,7 +235,7 @@ output for the pinned version.
 
 1. [Core](test/conformance/pinned-run.txt) runs `--profile core`.
 2. [HTTP verbs, MCP, webhooks and secrets](test/conformance/pinned-run-http-verbs.txt) enables
-   `httpVerbs`, `webhooks` and a secrets mount and runs the full profile filtered to the checks of those
+   `httpVerbs`, `webhooks` and `secrets` and runs the full profile filtered to the checks of those
    features, the HTTP guest contract, the Presentation draft and the Objects draft (`HTTPV_ONLY` in
    [the expected results](test/conformance/expected.ts)).
 3. [Accessors](test/conformance/pinned-run-accessors.txt) enables
@@ -269,21 +269,21 @@ RESTACT_CONFORMANCE_FIXTURES=/abs/dir/share/restact-conformance/fixtures \
 pnpm conformance
 ```
 
-Local mode, on any OS, runs a restactd checkout's debug binary built at `9060bd7904ddda0e6a4ae8ef7e69197a5e731b60`, the
+Local mode, on any OS, runs a restactd checkout's debug binary built at `a05aa521ba71d8e00f79fd38694896edbdbb0ea6`, the
 commit the pinned release was built from (a pin bump moves it with the tag), against the real fixtures of the same
 asset. Download the asset, check its sha256 against `RESTACT_CONFORMANCE_SHA256` and extract it; the binary inside is
 Linux x86_64 and only its fixtures are used:
 
 ```sh
-RESTACT_CONFORMANCE_TAG=v0.1.0-rc.2
-RESTACT_CONFORMANCE_ASSET=restact-conformance-v0.1.0-rc.2-x86_64-unknown-linux-gnu.tar.gz
-RESTACT_CONFORMANCE_SHA256=c82aac06f0109b89254b1001b8dae8da514de8cbb92c06f4e63682ae9a887a9d
+RESTACT_CONFORMANCE_TAG=v0.1.0-rc.4
+RESTACT_CONFORMANCE_ASSET=restact-conformance-v0.1.0-rc.4-x86_64-unknown-linux-gnu.tar.gz
+RESTACT_CONFORMANCE_SHA256=3f2084528c993d341847c83218d7ab2528ff55cb2f323d6defa8d4cee17cee2d
 fx="$(mktemp -d)" && (cd "$fx" \
   && gh release download "$RESTACT_CONFORMANCE_TAG" -R restact/restactd -p "$RESTACT_CONFORMANCE_ASSET" \
   && echo "$RESTACT_CONFORMANCE_SHA256  $RESTACT_CONFORMANCE_ASSET" | shasum -a 256 -c - \
   && mkdir asset \
   && tar -xzf "$RESTACT_CONFORMANCE_ASSET" -C asset --strip-components=1)
-(cd /abs/path/to/restactd && git checkout 9060bd7904ddda0e6a4ae8ef7e69197a5e731b60 \
+(cd /abs/path/to/restactd && git checkout a05aa521ba71d8e00f79fd38694896edbdbb0ea6 \
   && cargo build --locked -p restact-conformance)
 # From the repository root:
 RESTACTD_DIR=/abs/path/to/restactd \

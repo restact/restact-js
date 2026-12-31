@@ -42,7 +42,6 @@ import {
 import { admits, parseVerbStored } from "./policy.ts";
 import { problem } from "./problem.ts";
 import { declaredPairs, refuseReserved, refuseUnknown } from "./queryParams.ts";
-import { SEAL, SEAL_CALL_DETAIL, sealServed } from "./secrets.ts";
 import { type Settled, settle } from "./settle.ts";
 import {
   hooksFor,
@@ -165,9 +164,6 @@ export async function resolveHead(
   pattern: string,
   name: string,
 ): Promise<VerbHeader | undefined | Response> {
-  // Reserved by a secrets mount, so no stored or native verb of the name is run or read by any route to it. A call of
-  // the name is answered in frameBody and never gets here.
-  if (ctx.secrets && name === SEAL) return undefined;
   try {
     // One indexed read of the definitions that can match, before any authority check. A store may answer with extras.
     // A malformed entry of any name throws in checkedHeaders and ends as 503.
@@ -337,15 +333,19 @@ function composeImport(
         throw refuse(413, "payload-too-large", "the composed call's input is too large");
       }
       // The import carries the time left on the parent's own deadline; anything else is no time at all.
-      const left = (call as { remainingMs?: unknown } | null)?.remainingMs;
+      const { remainingMs: left, signal } = (call ?? {}) as {
+        remainingMs?: unknown;
+        signal?: unknown;
+      };
       // Never past the request deadline, whatever time the runner says the parent has left.
       const end = Math.min(
         entry + (typeof left === "number" && Number.isFinite(left) ? left : 0),
         ctx.dl.at,
       );
       const pinned = pins.get(key);
-      // The child's own deadline, so it ends with this frame's driver call as well as with the request.
-      const link = ctx.dl.child();
+      // The child's own deadline, so it ends with this frame's driver call, or the signal the driver gave, as well as
+      // with the request.
+      const link = ctx.dl.child(signal);
       const d = await runVerb({ ...ctx, dl: link.dl }, t, p, {
         ...(pinned === undefined ? {} : { pinned }),
         check: (c) =>
@@ -622,9 +622,6 @@ const ownerPrincipal = (sub: string): Principal =>
     claims: new Map<string, string>(),
   });
 
-// What `check` reads of the server's `seal`, which has no stored record.
-const SEAL_DECLARES = { declarations: { kind: "action" } } as const;
-
 async function frameBody(
   ctx: VerbsCtx,
   route: Route,
@@ -633,14 +630,6 @@ async function frameBody(
   st: Progress,
   hold: { slot?: Slot },
 ): Promise<Done> {
-  // `seal`'s input is a secret, so only its own HTTP request reaches it. Every other call is answered here, before
-  // anything stored is read: the answer depends on the configuration alone, and no verb of the name runs.
-  if (ctx.secrets && route.name === SEAL) {
-    if (!sealServed(ctx.secrets, `/${route.pattern}`)) return notFound(ctx);
-    // A composed call keeps Composition's side-effect refusal. MCP's kind check must not run.
-    const early = o.at === undefined ? undefined : o.check?.(SEAL_DECLARES);
-    return early ?? problem(403, "forbidden", PRIVATE(ctx), { detail: SEAL_CALL_DETAIL });
-  }
   // The caller; the owner's attenuated principal for an opted-in verb; the anonymous principal for a verified delivery.
   let p = caller;
   // True while the frame runs as its owner, so the executor context records runsAs only for a frame that does.

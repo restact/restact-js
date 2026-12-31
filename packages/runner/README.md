@@ -308,10 +308,10 @@ if (out.ok) {
 
 `vendor/wasm-runner/` holds restactd's pair unchanged: `wasm_compiler.wasm` (Wasmtime with Cranelift and Pulley),
 `wasm_runner.wasm` (Wasmtime's runtime and Pulley, no Cranelift), `wasm-runner.json` and `SHA256SUMS`. They come from
-restactd commit `9060bd7904ddda0e6a4ae8ef7e69197a5e731b60`, the
-[`v0.1.0-rc.2` release](https://github.com/restact/restactd/releases/tag/v0.1.0-rc.2), asset
-`restactd-runners-v0.1.0-rc.2.tar.gz`. `vendor/wasm-runner.pin.json` records the commit, run, asset hash and
-evidence. The pin is the sha256 of `SHA256SUMS`, `7df9fa7a8ab3c9e6ce15f18300df84a8ebaf4aa919728af6a58bdd48c3176986`,
+restactd commit `a05aa521ba71d8e00f79fd38694896edbdbb0ea6`, the
+[`v0.1.0-rc.4` release](https://github.com/restact/restactd/releases/tag/v0.1.0-rc.4), asset
+`restactd-runners-v0.1.0-rc.4.tar.gz`. `vendor/wasm-runner.pin.json` records the commit, run, asset hash and
+evidence. The pin is the sha256 of `SHA256SUMS`, `3641d94415016ae6baea1e0d75738e2fced968379993f7471c7b2a7f853db577`,
 which fixes both builds and the config at once; the build refuses to transpile files that do not match it, and a
 verb record's `artifactHashes` entry for this runner names it. See [ADR 0015](../../docs/decisions/0015-wasm-verbs.md).
 
@@ -334,7 +334,7 @@ refuses an in-process runner unless the host sets `trustedVerbs: true`
 MiB, to it; a value outside 64 KiB to 512 MiB, or not an integer, is `host-error`. `functions` lists each
 `<import>#<function>` the component declares, which the core checks at deploy (restactd's rule H15, in its [wasm-runner
 host
-contract](https://github.com/restact/restactd/blob/9060bd7904ddda0e6a4ae8ef7e69197a5e731b60/docs/reference/wasm-runner.md)).
+contract](https://github.com/restact/restactd/blob/a05aa521ba71d8e00f79fd38694896edbdbb0ea6/docs/reference/wasm-runner.md)).
 
 A component is also capped by the core's `maxObjectBytes`, so the pool's 2 MiB applies only to a core configured above
 the 1 MiB default. Every compile and every run gets a fresh instance, and there is no `invokeSync` for wasm.
@@ -457,14 +457,15 @@ A verb that returns `forbidden` of its own accord is therefore distinguishable f
 turns a verb's forged reserved code into `invalid-input`. A core that wants to trust a code should act on it only
 when `minted` is `true`.
 
-`imports` is keyed by WIT interface: `compose`, `event`, `llm`, `identity`, `object`, `request`, `response`. Each maps
+`imports` is keyed by WIT interface: `compose`, `event`, `host`, `llm`, `identity`, `object`, `request`, `response`. Each maps
 the interface's function names (`identity.subject`, `object.get`, `event.publish`) to your functions (`request`:
-`method`, `header`, `query`, `queryAll`, `apiRoot`; `response`: `setStatus`, `setHeader`, `setContentType`).
+`method`, `header`, `query`, `queryAll`; `response`: `setStatus`, `setHeader`, `setContentType`). Of `host` you supply
+`apiRoot`, the global `apiRoot()` of a script; `host.log` is the runner's own, and a `log` you supply is never called.
 
 To refuse,
-throw a plain `{ code, message }` object. Where the WIT function returns a result (`compose.invoke`, `event.publish`,
+throw a plain `{ code, message }` object. Where the WIT function returns a result (`compose.invoke` and `invokeLimited`, `event.publish`,
 `llm.complete`, every `object` write, `request.header`, `query` and `queryAll`, `response.set*`) the verb receives it
-as an `err` it can catch; for the others (`request.method`, `request.apiRoot`, `identity.*`, `object.get` and the other
+as an `err` it can catch; for the others (`request.method`, `host.apiRoot`, `identity.*`, `object.get` and the other
 `object` reads) it ends the invocation. Any other throw is `host-error` and ends the invocation, as do a deadline and a stack overflow: the verb's
 `catch` does not run. Functions you do not supply are refused with `unsupported-feature`, catchable on the same terms.
 
@@ -476,8 +477,13 @@ trap is refused. Where it does, the function its `get` trap returns is the one c
 its methods in a plain object, such as `object: { get: (path) => store.get(path) }`.
 
 On the synchronous build the functions must be synchronous, and one that returns a promise gives `host-error`; where `asyncImports` is `true` a function may return a promise. `compose.invoke(verb,
-input, { remainingMs })` also receives the time left on the tree's deadline, and the child should run under the smaller
-of its own limit and `remainingMs`.
+input, { remainingMs, signal })` also receives the time left on the tree's deadline, and the child should run under the
+smaller of its own limit and `remainingMs`. `signal` is an `AbortSignal` that aborts if the composing frame ends while
+the call is open. End the child then, and save none of its held writes. The in-process runner gives no `signal`.
+`compose.invokeLimited(verb, input, { fuel?, wallMs? }, { remainingMs, signal })` is a script's `composeLimited`: a child
+under limits for that one call. The runner passes on what the script wrote, so your function refuses limits that are both
+absent, or a zero one, with `invalid-input` and runs nothing. Not supplied, the verb gets `unsupported-feature` and no
+child runs.
 
 ### The pool and its queue
 
@@ -559,9 +565,9 @@ a queued one ends `unavailable` with "the frame that composed this call has ende
 after its composer's frame has ended, while that frame's compose import is still running, is refused the same way, and a
 composed frame answers only once its own compose import has returned, so two frames of one tree never run at once
 ([ADR 0023](../../docs/decisions/0023-executor-family.md#amendment-2026-12-15)). The pool on Deno and Bun runs the same
-scheduler. The core ends a child on another driver of the same tree when it sees its composer's end. For a composed
-frame that is only once its own compose import has returned, so such a child can run until that frame's deadline
-([#646](https://github.com/restact/restact-js/issues/646)).
+scheduler. A child on another driver of the same tree is outside its reach, so the pool aborts the `signal` it gave to
+that frame's compose import, before it holds or delivers the frame's outcome, and `@restact/core` ends the child then.
+An embedder that supplies its own `compose` should do the same.
 
 ### Wasm code GC on Node
 
@@ -1386,11 +1392,11 @@ The guest limits are the server's `pool` options. The front refuses `maxTicks`, 
 
 ## Provenance
 
-The package ships restactd's `js_runner.wasm` from restactd commit `9060bd7904ddda0e6a4ae8ef7e69197a5e731b60`
-([release run 51872113225](https://github.com/restact/restactd/actions/runs/51872113225)), sha256
-`06e834111bd53e00b858bef51b92386cbdf18a05129bf09ac6cd10ee82b1ed73`. The bytes came from the
-[`v0.1.0-rc.2` release](https://github.com/restact/restactd/releases/tag/v0.1.0-rc.2), asset
-`restactd-runners-v0.1.0-rc.2.tar.gz`.
+The package ships restactd's `js_runner.wasm` from restactd commit `a05aa521ba71d8e00f79fd38694896edbdbb0ea6`
+([release run 52812646947](https://github.com/restact/restactd/actions/runs/52812646947)), sha256
+`f9825fc335db96870286eb54ff9433d80ef55c925cb9998dbd245405ddf0d6b0`. The bytes came from the
+[`v0.1.0-rc.4` release](https://github.com/restact/restactd/releases/tag/v0.1.0-rc.4), asset
+`restactd-runners-v0.1.0-rc.4.tar.gz`.
 `vendor/js_runner.json` records the pin. The build refuses to transpile bytes that do not match it, and the loader
 checks each core module's hash before compiling. See [ADR 0002](../../docs/decisions/0002-runner-provenance.md).
 

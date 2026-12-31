@@ -269,6 +269,7 @@ type TreeJobs = { jobs: Job[]; orphans: number };
 type Job = SchedulerJob & {
   rec?: TreeJobs; // set for a listed run job
   composing: number; // compose imports of this job still running on the host
+  composeCtl?: AbortController | undefined; // the open compose import's, aborted if the job ends first
   deliver?: () => void; // resolves the job's promise; held while a nested job's compose import runs
   expire?: (outcome?: Outcome<never>) => void;
   arm?: () => void; // starts the job's run limit, when it has one
@@ -1018,7 +1019,12 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
         } else {
           // Counted so a nested job's outcome waits for its import, and a frame composed meanwhile is refused (#593).
           const composing = m.iface === "compose";
-          if (composing) job.composing++;
+          // Its own signal, for the core to end the child with. A forwarded compose gets none here.
+          const ctl = composing && !fw ? new AbortController() : undefined;
+          if (composing) {
+            job.composing++;
+            job.composeCtl = ctl;
+          }
           try {
             if (fw) {
               // The front serves the import with its caller's authority; its Reply goes to the executor as it came.
@@ -1028,13 +1034,16 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
                 .catch((): Reply => ({ k: "host" }));
             } else {
               // compose gets the tree's time left, as in process; the dispatch module allows no extra argument.
-              const args = composing ? [...m.args, { remainingMs: left }] : m.args;
+              const args = ctl ? [...m.args, { remainingMs: left, signal: ctl.signal }] : m.args;
               const v: unknown = await (f as (...a: unknown[]) => unknown).apply(target, args);
               // Only the view's own bytes cross, never its parent buffer.
               r = { k: "ok", v: isU8(v) ? new Uint8Array(v) : v }; // a copy: Buffer.slice() is a view
             }
           } finally {
-            if (composing) importReturned(job);
+            if (composing) {
+              job.composeCtl = undefined;
+              importReturned(job);
+            }
           }
         }
       } catch (e) {
@@ -1211,7 +1220,8 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
       done: false,
       logFailed: false,
       composing: 0,
-      compile: undefined, // own, so nothing on Object.prototype answers for it
+      composeCtl: undefined, // own, so nothing on Object.prototype answers for it
+      compile: undefined, // as composeCtl
       arm: undefined, // as compile
       settle: () => {},
     };
@@ -1241,6 +1251,8 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
         }
         clearT(timer);
         unlisten();
+        // Still set only while the import is open. After the descendants' end, so they keep its answer.
+        job.composeCtl?.abort();
         // A result handled after the deadline is a timeout, not a late success. A nested frame answers once its own
         // compose import has returned, so its composer stays suspended while anything it started may still run.
         job.deliver = () => {
@@ -1249,8 +1261,10 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
         };
         // No timer: a release before the import returns could resume the composer beside a descendant this scheduler
         // cannot see (another pool, a native frame). The hold is not bounded here, so close() does not wait for it; the
-        // outcome is still delivered if the import returns later.
-        if (job.rec && job.tree && isNested(job.tree) && job.composing > 0) return;
+        // outcome is still delivered if the import returns later. A forwarded job is held by the front that serves its
+        // imports, which learns of its end only from this outcome.
+        const held = job.rec && job.tree && isNested(job.tree) && job.composing > 0;
+        if (held && job[FORWARD] === undefined) return;
         job.deliver();
       };
       // Wall-clock, on the host's main thread: preempts a loop and a hung import alike. The job's own timer and the

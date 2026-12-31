@@ -1,5 +1,5 @@
 // ADR 0025 "The read tier": a host that binds object reads and cannot give the full interface (a read-only store, a
-// writable store without children, a sync store beside an async VerbStore in process) hands the guest all twenty-one
+// writable store without children, a sync store beside an async VerbStore in process) hands the guest all twenty-four
 // functions of the object interface. Reads answer as on a full host; every write is `forbidden`; shape, bytes and query
 // look at nothing. A stub runner over a real core, as object.helpers.ts sets up; the shipped runners are in
 // grantsParity.test.ts.
@@ -8,7 +8,7 @@ import { describe, it, mock } from "node:test";
 import type { ObjectStore, VerbStore } from "../src/index.ts";
 import { calls, IN_PROCESS } from "./compose.helpers.ts";
 import { deploy, discovery, entryFor, member } from "./deploy.helpers.ts";
-import { noScan, TWENTY_ONE } from "./grants.helpers.ts";
+import { noScan, TWENTY_FOUR } from "./grants.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { put, putFn, putPublic, putRaw, verbProblem } from "./invoke.helpers.ts";
 import {
@@ -82,6 +82,8 @@ const WRITES: [string, (o: Obj) => unknown][] = [
   ["set", (o) => o.set?.("n", json("2"))],
   ["setAt", (o) => o.setAt?.("a/b", "n", json("2"))],
   ["setAtIf", (o) => o.setAtIf?.("a/b", "n", json("2"), json("1"))],
+  ["updateAt", (o) => o.updateAt?.("a/b", "n", json("2"))],
+  ["updateAtIf", (o) => o.updateAtIf?.("a/b", "n", json("2"), json("1"), undefined)],
   ["setSubject", (o) => o.setSubject?.("carol")],
   ["setSubjectAt", (o) => o.setSubjectAt?.("a/b", "carol")],
   ["remove", (o) => o.remove?.("n")],
@@ -104,7 +106,7 @@ describe("a store with write methods and atomicConditional false gets the read t
   ] as const) {
     it(
       name +
-        ": advertises the read tokens only, hands twenty-one functions and refuses every write forbidden",
+        ": advertises the read tokens only, hands twenty-four functions and refuses every write forbidden",
       async () => {
         const warn = mock.method(console, "warn", () => {});
         try {
@@ -142,7 +144,7 @@ describe("a store with write methods and atomicConditional false gets the read t
             Object.fromEntries(WRITES.map(([fn]) => [fn, "forbidden"])),
           );
           assert.deepEqual((res.out as { read: unknown }).read, json("1"), "the read binds");
-          assert.deepEqual(Object.keys(r.imports()[0] ?? {}).sort(), TWENTY_ONE);
+          assert.deepEqual(Object.keys(r.imports()[0] ?? {}).sort(), TWENTY_FOUR);
           assert.ok(!r.spy.calls.includes("putObject"), "nothing was written");
         } finally {
           warn.mock.restore();
@@ -163,12 +165,12 @@ describe("what a read-tier host advertises and hands (ADR 0025 section 2, 3)", (
       }
     });
 
-    it(`${h.name}: hands all twenty-one functions, so no call reaches the runner's stand-in`, async () => {
+    it(`${h.name}: hands all twenty-four functions, so no call reaches the runner's stand-in`, async () => {
       const r = rigFor(h);
       r.use(() => "ok");
       await put(r, "a/b:v");
       assert.equal((await run(r, "a/b:v")).out, "ok");
-      assert.deepEqual(Object.keys(r.imports()[0] ?? {}).sort(), TWENTY_ONE);
+      assert.deepEqual(Object.keys(r.imports()[0] ?? {}).sort(), TWENTY_FOUR);
     });
 
     it(`${h.name}: lists the object interface, and requires=object-data-read deploys and runs while requires=object-data-access is 501`, async () => {
@@ -405,6 +407,7 @@ describe("shape, shapeAt, the byte reads and query look at nothing (O l.845-858)
     bytes: o.getBytes?.(),
     bytesAt: [o.getBytesAt?.("other"), o.getBytesAt?.("nope"), o.getBytesAt?.("a//b")],
     page: o.query?.("a/", undefined, false, undefined, 10, undefined),
+    selected: o.querySelect?.("a/", undefined, false, undefined, 10, undefined, ["n"]),
   });
   async function seeded(r: ORig) {
     await seed(r.inner, "/a/b", {
@@ -446,6 +449,7 @@ describe("shape, shapeAt, the byte reads and query look at nothing (O l.845-858)
       assert.equal(res.status, 200, JSON.stringify(res.out));
       const out = res.out as Record<string, unknown> & {
         page: { objects: unknown[]; cursor?: unknown };
+        selected: { objects: unknown[] };
       };
       for (const k of ["shape", "other", "missing", "hidden", "invalid"]) {
         assert.deepEqual(out[k], EMPTY, k);
@@ -453,6 +457,7 @@ describe("shape, shapeAt, the byte reads and query look at nothing (O l.845-858)
       assert.equal(out.bytes, NONE);
       assert.deepEqual(out.bytesAt, [NONE, NONE, NONE]);
       assert.deepEqual(out.page.objects, []);
+      assert.deepEqual(out.selected.objects, []);
       assert.ok(out.page.cursor === undefined || out.page.cursor === NONE, "no cursor");
       assert.deepEqual(r.spy.calls, []);
       assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
@@ -468,13 +473,17 @@ describe("shape, shapeAt, the byte reads and query look at nothing (O l.845-858)
       r.spy.calls.length = 0;
       const res = await run(r, "a/b:v", "bob");
       assert.equal(res.status, 200, JSON.stringify(res.out));
-      const out = res.out as Record<string, unknown> & { page: { objects: unknown[] } };
+      const out = res.out as Record<string, unknown> & {
+        page: { objects: unknown[] };
+        selected: { objects: unknown[] };
+      };
       for (const k of ["shape", "other", "missing", "hidden", "invalid"]) {
         assert.deepEqual(out[k], EMPTY, k);
       }
       assert.equal(out.bytes, NONE);
       assert.ok(out.page.objects.length > 0, "a page with rows, not the empty stand-in");
       assert.ok(r.spy.calls.includes("scan"), "the page came from the store's scan");
+      assert.deepEqual(out.selected.objects, [], "the select form is not offered, so no rows");
       assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
     });
   }

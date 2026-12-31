@@ -6,7 +6,7 @@ import { jspiRunner } from "../../gen/integrity.js";
 import { checkMaxTicks, failed, isU8, runOnAsync, type Slot, TICK_CAP_ENV } from "../call.ts";
 import { FRAME_HEAP_CAP, FRAME_VALIDATE, heapCapToSend } from "../frame.ts";
 import type { Outcome } from "../runner.ts";
-import { createWasiStubs } from "../stubs.ts";
+import { createWasiStubs, withHost } from "../stubs.ts";
 import { coreGetter } from "./cores.ts";
 import { forwardLogs } from "./logs.ts";
 import { wirePlugin } from "./wire.ts";
@@ -130,9 +130,8 @@ export function createChild({ instantiate, modules }: ChildDeps) {
       let root: Awaited<ReturnType<ChildDeps["instantiate"]>>;
       try {
         root = await instantiate(getCoreModule, {
-          ...wasi,
+          ...withHost(wasi, plugin),
           "wasi:clocks/monotonic-clock": clock,
-          ...plugin,
         } as Imports);
       } catch {
         return failed("host-error", "the runner could not be instantiated");

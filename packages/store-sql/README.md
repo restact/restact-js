@@ -46,7 +46,10 @@ the app finishes serving requests.
 `sqliteStore` creates its tables when it is called. It accepts anything with `prepare(sql).all(...params)` and
 `prepare(sql).run(...params)`, and imports none of `node:sqlite`, `better-sqlite3` or `bun:sqlite`.
 Only `node:sqlite` is tested; `better-sqlite3` and `bun:sqlite` fit that shape. A database opened with
-`readBigInts` works. `node:sqlite` prints an experimental warning on Node 22. For more than one process on one
+`readBigInts` works. On `node:sqlite` the store keeps up to 128 prepared statements and reuses them. One that bound more
+than 16,384 characters and bytes in all is not kept, because SQLite holds a statement's last values. On the other two
+every call prepares its statement, because theirs cannot say whether the database was closed.
+`node:sqlite` prints an experimental warning on Node 22. For more than one process on one
 file, use WAL and a busy timeout. One file serves one machine.
 
 ## Artifact cleanup
@@ -173,6 +176,10 @@ const { objects, verbs, artifacts } = postgresStore(async (text, params) => {
   `consistency: "conditional"`.
 - The query function must run each statement as its own autocommit transaction. Do not run it inside a transaction the
   host holds open: a failed statement would leave that transaction aborted.
+- The query function must not send a write again by itself, after a lost connection for example. The first one may have
+  landed; the repeat then changes no row, which the store reports as a lost race, and the core removes a secret's new value
+  that the record already names. Let the error through. The same holds for a D1 binding you wrap and for a driver's `run`
+  and `batch`.
 - Run the store's pool at READ COMMITTED (the Postgres default) or REPEATABLE READ. Conditional writes keep exactly
   one winner at every level. Under SERIALIZABLE, Postgres can abort a write that no other writer touched, the abort
   counts as a lost race, and the core answers `409` after its retries; a read or an unconditional statement can also
@@ -305,7 +312,8 @@ sqliteStore(db, { prefix: "restact_", namespace: "", pageSize: 500 });
 `sqlStore(driver, dialect, options)` is the shared store. A driver is `all` and `run`, and it is synchronous when it
 sets `sync: true`. It may add `batch` (see [Object binding](#object-binding)); it may also add `lostRace(error)`, which the store asks only when a conditional write fails: `true`
 makes that write count as 0 rows changed (a lost race), and any other answer lets the error propagate. Other
-statements never consult it.
+statements never consult it. `run` and `batch` never send a write again by themselves: a repeat of a write that landed looks
+like a lost race.
 
 It may also set `chunksPerRead`, the number of artifact chunk rows `get` reads per query.
 It must be a positive integer, or `sqlStore` throws a `TypeError`. Each group is converted to bytes as it arrives, so
@@ -465,8 +473,9 @@ more than one instance gives every instance the same database.
 
 ## Route lookup and its index
 
-`verbs.candidates(path, name?)` answers in one statement on every backend: a recursive walk over the first 8 segments of
-the path keeps a prefix only while a stored pattern equals it or lies below it, then reads the rows whose pattern
+`verbs.candidates(path, name?)` answers in one statement on every backend. For a path of up to 3 segments the store lists
+the patterns that can match, at most 15, and the statement looks up each one. For a longer path a recursive walk
+over the first 8 segments of the path keeps a prefix only while a stored pattern equals it or lies below it, then reads the rows whose pattern
 equals a kept prefix. The walk probes at most 511 nodes whatever is stored. For a path longer than 8 segments the
 statement also reads the rows below each prefix kept at depth 8, and the store keeps only exact matches before it
 parses any JSON. So definitions that share a path's first 8 matched segments are read even when they do not match, and
@@ -480,19 +489,21 @@ costs 2 reads of the verbs table, and a composed call to one child costs 4. The 
 whose prefix matches the path, so a catalog with many `{id}` segments costs more than one of literals. Discovery and
 the deploy `calls` check still read every header.
 
-The unnamed walk probe is a successor probe. Every other point test is written by `Dialect.point`, which on Postgres is
+The walk's unnamed probe is a successor probe. Every other point test is written by `Dialect.point`, which on Postgres is
 the equality plus a degenerate range. Postgres multiplies the selectivities of `ns`, `name` and `pattern` as if they
 were independent and chose a Seq Scan per probe when namespaces shared a table on fresh statistics, and the range alone made it
 JIT-compile large catalogs; the two together avoid both at ordinary scale. JIT can still occur on large shared tables
 (21 to 26 ms against 0.4 to 0.5 ms for named lookups at 900,000 to 2 million rows); the benign single-namespace catalog
 at 2.5 million rows does not JIT. The named form may use either index for a point probe.
 
-Limits. The figures are review measurements on this machine; see [ADR 0021](../../docs/decisions/0021-indexed-route-lookup.md):
+Limits, of the walk where not said otherwise. The figures are review measurements on this machine; see [ADR 0021](../../docs/decisions/0021-indexed-route-lookup.md):
 
 - The probes are bounded: at most 511 walk nodes, two probes each.
 - A lookup over a small catalog costs a bounded constant more than reading the name whole, and does not always cost
   less. A never-analyzed catalog of 1 to 100 patterns took 1 to 6 ms against 0.2 to 1 ms; 1,000 hostile patterns 35 to
   40 ms against 22 ms; the 5,000 level 121 to 141 ms against 108 to 158 ms.
+- On a small analyzed table Postgres may scan the table for each of a short path's lookups, at most 15 scans of a few
+  pages.
 - On a small analyzed table, from about 80 to 200 hostile mixed patterns and a 9-segment path, Postgres may choose a Seq
   Scan per probe: 12 to 20 ms against under 1 ms. It stops at about 220 rows and is bounded.
 - Under stale statistics up to nine probes can each read the crowd of other names' rows: 20 to 66 ms per 100,000 rows
@@ -551,7 +562,7 @@ The object and verb stores declare `atomicConditional: true`, and the object sto
 
 ## Key lengths
 
-At its default `maxPathBytes` the core sends object keys of at most 1033 bytes (its own `/@shared/<pattern>` records are
+At its default `maxPathBytes` the core sends object keys of at most 1034 bytes (its own `/@secrets/<name>` records are
 the longest), patterns of at most 1024 bytes and verb names of at most 256 bytes. SQLite has no index entry limit a key
 of that size reaches. A SQLite value, such as members or a verb's code, is bounded by its maximum string or BLOB length,
 1,000,000,000 bytes by default. The store refuses a path, pattern, name, owner, artifact key, namespace or cursor

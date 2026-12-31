@@ -63,7 +63,8 @@ export type NativeRegistry = {
   // The records whose name is `name`; bestHead picks among them and the stored candidates.
   named(name: string): readonly VerbRecord[];
   has(pattern: string, name: string): boolean;
-  // Every native record, grouped by name, for the `calls` check of a deploy (ADR 0040 section 7).
+  // Every native record, grouped by name: for discovery, the `calls` check of a deploy (ADR 0040 section 7) and the
+  // anchor check of a delete.
   all(): readonly VerbRecord[];
   // The entry of a record this registry built; no stored field marks a native verb.
   entryOf(rec: object): NativeEntry | undefined;

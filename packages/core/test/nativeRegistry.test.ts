@@ -17,10 +17,16 @@ const entry = (route: string, more: object = {}) => ({
 const registry = (...entries: object[]) => checkNativeVerbs(entries, 1024) as NativeRegistry;
 const routes = (rs: readonly VerbRecord[]) => rs.map((r) => `${r.pattern}:${r.name}`);
 
-// Runs `fn` and counts the native records that array iteration, a spread included, hands out.
-function iterated(fn: () => void): number {
+// Runs `fn` and counts the native records that array iteration, a spread included, or concat copies.
+function copies(fn: () => void): number {
   const real = Array.prototype[Symbol.iterator];
+  const concat = Array.prototype.concat;
   let n = 0;
+  Array.prototype.concat = function (this: unknown[], ...more: unknown[]) {
+    const out = concat.apply(this, more);
+    for (let i = 0; i < out.length; i++) if (out[i]?.version === "native") n++;
+    return out;
+  };
   // biome-ignore lint/suspicious/noExplicitAny: it stands in for the array iterator of every element type.
   Array.prototype[Symbol.iterator] = function* (this: any[]): any {
     for (let i = 0; i < this.length; i++) {
@@ -32,6 +38,7 @@ function iterated(fn: () => void): number {
     fn();
   } finally {
     Array.prototype[Symbol.iterator] = real;
+    Array.prototype.concat = concat;
   }
   return n;
 }
@@ -98,7 +105,7 @@ describe("the native registry", () => {
     for (const n of [250, 1000]) {
       const entries = Array.from({ length: n }, (_, i) => entry(`p${i}:show`));
       let r: NativeRegistry | undefined;
-      const copied = iterated(() => {
+      const copied = copies(() => {
         r = registry(...entries);
       });
       assert.equal(r?.named("show").length, n);

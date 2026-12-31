@@ -1139,7 +1139,8 @@ still observed within `END_MS`), so the order is a promise about when ends are i
 on a second driver of the same tree. The core ends that child when it sees the frame's end, which for a nested frame is
 once the import has returned ([#646](https://github.com/restact/restact-js/issues/646)); rule 3 holds there through
 rule H. A native frame answers only after its running child (ADR 0040 section 7). The in-process runner with JSPI is not
-covered ([#647](https://github.com/restact/restact-js/issues/647)).
+covered ([#647](https://github.com/restact/restact-js/issues/647)). The core ends such a child when it sees the frame's
+end.
 
 It amends section 5's lost-parent sentence (ruling 36) and the Amendment, 2026-12-13's "The victim", which no longer
 meets two queued jobs of one tree. ADR 0040 section 7 and ADR 0036's Consequences are amended to match.

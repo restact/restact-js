@@ -354,8 +354,8 @@ jobs:
     if: ${{ !cancelled() && needs.classify.outputs.docs_only != 'true' }}
     # Pinned as in the ci job: the K tests depend on the image's setpriv, uid_map and subordinate id files.
     runs-on: ubuntu-26.04
-    # Stops a hang once the job runs. The setup step and the twelve test steps have their own timeouts below (5, then 18,
-    # 8, 18, 18, 8, 8, 8, 8, 13, 12, 8 and 10 minutes, 142 in all). If nearly all of them hang, this limit ends the job
+    # Stops a hang once the job runs. The setup step and the thirteen test steps have their own timeouts below (5, then 18,
+    # 8, 18, 18, 8, 8, 8, 8, 13, 13, 12, 8 and 10 minutes, 155 in all). If nearly all of them hang, this limit ends the job
     # first.
     timeout-minutes: 140
     env:
@@ -516,6 +516,24 @@ jobs:
             /opt/node/bin/node $T --test-name-pattern='^(6c\.R17|7h\.K01) ' test/process-uid-proof.test.ts test/process-pool.test.ts
           ) > "$RUNNER_TEMP/a6.tap"
           node "$GITHUB_WORKSPACE/scripts/tap-check.mts" $? "$RUNNER_TEMP/a6.tap" A6 '# fail 0'
+      - name: Run a uid pool on Node 22.23.4 bookworm-slim in rootful Docker
+        timeout-minutes: 13
+        if: ${{ !cancelled() && steps.copies.outcome == 'success' }}
+        shell: bash {0}
+        run: |
+          (
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-26.04 || exit 1
+          set -eu
+          trap 'sudo docker rm -f restact-8b >/dev/null 2>&1 || true' EXIT
+          sudo timeout -k 10 360 docker run --rm --name restact-8b --init --network=none --read-only \
+            --cap-drop=ALL --cap-add=SETUID --cap-add=SETGID --cap-add=KILL --cap-add=SETPCAP \
+            --pids-limit=512 --memory=4g --memory-swap=4g --tmpfs /run/restact-tmp:rw,mode=0700,size=16m \
+            -v /restact-ci/work:/work:ro -w /work/packages/runner \
+            -e GITHUB_ACTIONS=true -e RESTACT_UID=1 -e RESTACT_UID_BASE=2000 -e RESTACT_PROOF_LIVE=1 -e TMPDIR=/run/restact-tmp \
+            --entrypoint /bin/sh docker.io/library/node@sha256:5ec23b7c622b00547753bc6ffd78085dd868a68aeb41c8e0a1418f033e13d96d /work/scripts/ci-own-limits.sh 512 4294967296 timeout -k 10 330 \
+            /usr/local/bin/node $T --test-name-pattern='^(7h\.K01|8\.K02) ' test/process-pool.test.ts test/process-preset-view.test.ts
+          ) > "$RUNNER_TEMP/a8b.tap"
+          node "$GITHUB_WORKSPACE/scripts/tap-check.mts" $? "$RUNNER_TEMP/a8b.tap" A8b '# fail 0'
       - name: Run a uid pool on Alpine in rootful Docker
         timeout-minutes: 13
         if: ${{ !cancelled() && steps.copies.outcome == 'success' }}

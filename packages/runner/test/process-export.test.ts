@@ -63,10 +63,15 @@ test("9a the recorder stops a named import of spawn and a bare ChildProcess", ()
   assert.equal(spawned.splice(0).length, 2);
 });
 
-test("9a.01 the entry exports createProcessPool and ProcessPoolRefusedError, and nothing else", async () => {
+test("9a.01 the entry exports pool creation, preflight and the refusal error", async () => {
   const entry: Record<string, unknown> = await import(ENTRY);
-  assert.deepEqual(Object.keys(entry).sort(), ["ProcessPoolRefusedError", "createProcessPool"]);
+  assert.deepEqual(Object.keys(entry).sort(), [
+    "ProcessPoolRefusedError",
+    "createProcessPool",
+    "preflightProcessPool",
+  ]);
   assert.equal(typeof entry.createProcessPool, "function");
+  assert.equal(typeof entry.preflightProcessPool, "function");
   // The same class as the pool throws, or a host's instanceof check never matches.
   assert.equal(entry.ProcessPoolRefusedError, ProcessPoolRefusedError);
 });
@@ -152,6 +157,26 @@ const rejection = async (p: Promise<unknown>): Promise<Error> =>
     (e: Error) => e,
   );
 
+test("673 preflight checks the runtime and options before reading the host", async () => {
+  const { preflightProcessPool } = await import("../src/node/process/index.ts");
+  hostReads.length = 0;
+  Object.defineProperty(globalThis, "Bun", { value: {}, configurable: true });
+  try {
+    await assert.rejects(
+      preflightProcessPool({ size: 0 }),
+      (e) => e instanceof ProcessPoolRefusedError && e.code === "not-node",
+    );
+  } finally {
+    Reflect.deleteProperty(globalThis, "Bun");
+  }
+  const options = { size: 0 };
+  const checked = preflightProcessPool(options);
+  options.size = 1;
+  await assert.rejects(checked, RangeError);
+  assert.deepEqual(hostReads, []);
+  assert.deepEqual(spawned, []);
+});
+
 test("9a.05 the options reach the pool as the caller gave them", async () => {
   const entry = await creator(ENTRY);
   const pool = await creator(POOL);
@@ -235,6 +260,10 @@ test("9a.06 a package with a file missing is refused by name, and nothing starts
     assert.equal(e.name, "Error", `${file}: ${e.message}`);
     assert.match(e.message, /the runner package's files were not found/, file);
     assert.ok(e.message.includes(join(root, file)), `${file}: ${e.message}`);
+    const { preflightProcessPool } = await import(
+      pathToFileURL(join(root, "src/node/process/index.ts")).href
+    );
+    assert.equal((await rejection(preflightProcessPool({ size: 0 }))).message, e.message);
     assert.deepEqual(spawned, [], file);
     assert.deepEqual(hostReads, [], file);
   }

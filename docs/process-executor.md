@@ -118,6 +118,19 @@ On Alpine, install the two packages: `apk add setpriv dash-binsh`.
 
 ### In a container
 
+For Docker, podman and Kubernetes, set up the host's temporary directory in the image (by reading). Run these lines as root before switching users.
+
+```dockerfile
+RUN install -d -m 0700 /restact-tmp
+ENV TMPDIR=/restact-tmp
+```
+
+For a non-root host, add `-o UID -g GID` before the path in the first line, using the host's numeric ids. The preset accepts root as owner, but a non-root host needs to own a 0700 directory to use it. The check looks at owners and modes up to `/`. On a read-only root the image directory passes that check, but the host cannot write there. See [Docker’s read-only mount rules](https://docs.docker.com/reference/cli/docker/container/run/#mount-volume--v) and [Linux directory permissions](https://man7.org/linux/man-pages/man7/path_resolution.7.html).
+
+If the host needs to write temporary files on a read-only root, mount a private writable directory. The Docker command below uses `--tmpfs` and sets `TMPDIR` to the mount instead. The same two flags work with podman.
+
+The [CI workflow](../.github/workflows/ci.yml) checks the official Node images in Docker on Ubuntu 26.04. It uses Node 22.23.4 on Debian (`bookworm-slim`) and a Node Alpine image with `setpriv` and `dash-binsh` installed. Both run a pool (7h.K01) and run JavaScript, compilation and WebAssembly at `taskLimit` 16 (8.K02). Both use the tmpfs form. The [non-root host](#the-two-ways-to-start-the-host) runs separately on Ubuntu with the four ambient capabilities.
+
 CI runs the whole startup proof and one pool test in rootless podman and in rootful Docker, each with `--init`, `--cap-drop=all`, the four capabilities, a read-only root, no network, a private `TMPDIR` mount, and in Docker a memory limit and a pids limit. The command below adapts those flags to a server. It is by reading: no test has run it. `IMAGE` stands for your image. Its 4 GiB fits `maxProcesses` 3 at the default `memoryLimitBytes`: take the figure for your options from [Sizing](#sizing).
 
 ```sh
@@ -162,7 +175,7 @@ Give Node by its absolute path, since `sudo` searches its own `PATH`.
 
 This form is not tested on Ubuntu 24.04, where the uid preset is tested as root only.
 
-In a container, by reading, keep root as the container's user, make the command above, from `setpriv` on, the container's command (`-e TMPDIR` already sets the variable), and replace the root-owned mount with one the host's user owns: `--tmpfs /run/restact-tmp:rw,mode=0700,uid=UID,gid=GID,size=16m`.
+In a container, by reading, keep root as the container's user and make the command above, from `setpriv` on, the container's command. Use the host's uid and gid when [building the image](#in-a-container). If you use a tmpfs instead, keep `-e TMPDIR=/run/restact-tmp` and give the host ownership of the mount with `--tmpfs /run/restact-tmp:rw,mode=0700,uid=UID,gid=GID,size=16m`.
 
 A systemd unit is the same start, by reading. It sets:
 
@@ -386,7 +399,25 @@ restact: <kind> slot=<n> correlation=<id> classification=<word> pid=<n> dropped=
 
 Every start of a pool runs a proof before any call, and no option skips it. It runs children with the same argv as real ones. It checks that the data limit holds by growing memory, that children can be ended, and that descriptors, environment and limits are as set. In a preset, and under [your own launcher](#your-own-launcher), it also tests what a child can reach, unless `uncontained: true` is set, and the containment report then says so. With no `launcher`, `uncontained: true` also starts the children with no sandbox and no task limit. The proof grows one child to 1.25 times the limit and two at once toward the limit, so give the host the 2.5 times named under [Sizing](#sizing). A start takes seconds.
 
-You can test a host by starting a pool there with the options you will use. A refused start names a code, a cause, a fix and an opt-out. Apply the fix and start again. Several failed preconditions are listed together. The proof's later steps stop at the first failure.
+Run `preflightProcessPool` before deployment to check the host without opening a pool. Run it as the service user with the same environment, capabilities, mounts, limits and pool options as the service. For the uid preset, [check your range](#choosing-uidbase) first and replace the example base below. Stop any pool using that range before testing it. For the default bubblewrap preset call `preflightProcessPool()` instead.
+
+```sh
+node --input-type=module <<'JS'
+import { preflightProcessPool } from "@restact/runner/process";
+
+try {
+  const report = await preflightProcessPool({ launcher: "uid", uidBase: 98304 });
+  console.log(report);
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exitCode = 1;
+}
+JS
+```
+
+The command prints the containment report on success. On failure it exits with status 1. Fix any option errors first. On Linux the proof reports all failed static checks together. Only when they pass does it run the behavioural checks, which stop at the first failure. The command prints each refusal with its fix, even when the usual startup message would stop at 16. Keep this output private.
+
+Preflight runs real children and, for uid, the proof's helper. It uses the same memory as the startup proof. It starts no runtime helper, scheduler or spare workers and reserves no ids. There is nothing to close. A later `createProcessPool` repeats the checks and can still refuse if the host changed or the runtime helper fails.
 
 ## Refusals
 
@@ -592,20 +623,20 @@ Adding `gid=` to a `hidepid` mount does not clear this refusal. The preset check
 
 Cause: `os.tmpdir()` or the compile cache directory, or a directory above it, can be written by others than the host's uid and root.
 
-Fix: start the host with TMPDIR, and NODE_COMPILE_CACHE where it is set, at a directory that the host's uid or root owns and that neither group nor others can write, with every directory above it owned and closed the same way: in Docker and podman `--tmpfs /run/restact-tmp:rw,mode=0700,size=16m -e TMPDIR=/run/restact-tmp`, in a systemd unit `RuntimeDirectory=restact-tmp`, `RuntimeDirectoryMode=0700` and `Environment=TMPDIR=%t/restact-tmp`.
+Fix: start the host with TMPDIR, and NODE_COMPILE_CACHE where it is set, at a directory that the host's uid or root owns and that neither group nor others can write, with every directory above it owned and closed the same way: in a Docker, podman or Kubernetes image use `RUN install -d -m 0700 /restact-tmp` then `ENV TMPDIR=/restact-tmp` (give a non-root host ownership). For writes on a read-only root use a writable mount, such as `--tmpfs /run/restact-tmp:rw,mode=0700,size=16m -e TMPDIR=/run/restact-tmp` in Docker or podman. In a systemd unit use `RuntimeDirectory=restact-tmp`, `RuntimeDirectoryMode=0700` and `Environment=TMPDIR=%t/restact-tmp`.
 
 Opt-out: `uncontained: true` with no `launcher`.
 
-This check protects the host. Slots start with an empty environment. A private directory under a shared `/tmp` still fails the check because another user can write to its parent.
+See [In a container](#in-a-container) for the image recipe, ownership and read-only roots. This check protects the host. Slots start with an empty environment. A private directory under a shared `/tmp` still fails the check because another user can write to its parent.
 
 Set `TMPDIR` when the host starts. A `TMPDIR` that the app sets later passes the check, and code already loaded from `/tmp` is not seen.
 
-| Platform       | Step                                                                                                                                                 | Tested on                                                                                              |
-| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| Docker, podman | `--tmpfs /run/restact-tmp:rw,mode=0700,size=16m -e TMPDIR=/run/restact-tmp`. For a host that is not root, add `uid=UID,gid=GID` to the mount options | Ubuntu 26.04, rootful Docker and rootless podman with a root host. A host that is not root: by reading |
-| Kubernetes     | `RUN install -d -m 0700 /restact-tmp` and `ENV TMPDIR=/restact-tmp` in the image. An `emptyDir` is made 0777 and is refused                          | by reading                                                                                             |
-| systemd        | `RuntimeDirectory=restact-tmp`, `RuntimeDirectoryMode=0700` and `Environment=TMPDIR=%t/restact-tmp`                                                  | by reading                                                                                             |
-| A machine      | `install -d -m 0700 /run/restact-tmp` as root, with `-o UID -g GID` for a host that is not root, then `TMPDIR=/run/restact-tmp` at the start         | Ubuntu 26.04                                                                                           |
+| Platform       | Step                                                                                                                                                                                                                                          | Tested on                                                                                                             |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Docker, podman | `RUN install -d -m 0700 /restact-tmp` then `ENV TMPDIR=/restact-tmp` in the image. Alternatively, `--tmpfs /run/restact-tmp:rw,mode=0700,size=16m -e TMPDIR=/run/restact-tmp`. For a non-root host add `uid=UID,gid=GID` to the mount options | The mount with a root host on Ubuntu 26.04 in rootful Docker and rootless podman. Image and non-root setup by reading |
+| Kubernetes     | `RUN install -d -m 0700 /restact-tmp` and `ENV TMPDIR=/restact-tmp` in the image. An `emptyDir` is made 0777 and is refused                                                                                                                   | by reading                                                                                                            |
+| systemd        | `RuntimeDirectory=restact-tmp`, `RuntimeDirectoryMode=0700` and `Environment=TMPDIR=%t/restact-tmp`                                                                                                                                           | by reading                                                                                                            |
+| A machine      | `install -d -m 0700 /run/restact-tmp` as root, with `-o UID -g GID` for a host that is not root, then `TMPDIR=/run/restact-tmp` at the start                                                                                                  | Ubuntu 26.04                                                                                                          |
 
 ### launcher-absent
 

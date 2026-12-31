@@ -70,6 +70,7 @@ export const LINES: Record<string, Line> = {
   A5: { runs: 1, pass: [PROOF, "7h.K01 "] },
   A6: { runs: 1, pass: [PROOF, "7h.K01 "] },
   A8: { runs: 1, pass: ["7h.K01 ", "8.K02 "] },
+  A8b: { runs: 1, pass: ["7h.K01 ", "8.K02 "] },
   O1: { runs: 1, pass: ["6d.P01 ", "6d.P02 ", "6d.P03 "] },
   O2: { runs: 1, pass: ["6d.P04 ", "6d.P05 ", "6d.P06 ", "6d.P07 "] },
   A7: { runs: 2, pass: ["8.H01 ", PROOF, "7h.K01 "] },

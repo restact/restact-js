@@ -591,7 +591,18 @@ const STEPS: Partial<Record<RefusalCode, StepRow[]>> = {
     [/a machine/i, undefined, true, says("hidepid=0", "/etc/fstab")],
   ],
   "uid-tmp-writable": [
-    [/Docker/, "uid", true, only0700(/\bmode=(\w+)/g, "--tmpfs", "TMPDIR=")],
+    [
+      /Docker/,
+      "uid",
+      true,
+      only0700(
+        /(?:-m |\bmode=)(\w+)/g,
+        "RUN install -d",
+        "ENV TMPDIR=/restact-tmp",
+        "--tmpfs",
+        "TMPDIR=",
+      ),
+    ],
     [/Kubernetes/, undefined, true, only0700(/(?:-m |--mode=|chmod )(\w+)/g, "ENV TMPDIR=")],
     [/systemd/, undefined, true, only0700(/Mode=(\w+)/g, "RuntimeDirectory=", "TMPDIR=")],
     [
@@ -649,6 +660,65 @@ describe('673.D01 each step in a platform table names the system it was tested o
       }
     });
   }
+});
+
+test("673 the container guide starts with the image recipe and explains when to mount tmpfs", () => {
+  const text = entry(section("The uid preset"), "In a container").join("\n");
+  const image = text.indexOf("RUN install -d -m 0700 /restact-tmp\nENV TMPDIR=/restact-tmp");
+  assert.ok(image >= 0 && image < text.indexOf("--tmpfs"));
+  says(
+    "Docker",
+    "podman",
+    "Kubernetes",
+    "by reading",
+    "-o UID -g GID",
+    "read-only",
+    "cannot write",
+  )(text);
+});
+
+test("673 the guide points to the uid tests on the official Node images", () => {
+  const text = entry(section("The uid preset"), "In a container").join("\n");
+  says(
+    "../.github/workflows/ci.yml",
+    "official Node",
+    "bookworm-slim",
+    "Alpine",
+    "7h.K01",
+    "8.K02",
+  )(text);
+});
+
+test("673 the preflight example prints the report on success and every fix on failure", async () => {
+  const text = section("Testing your setup").join("\n");
+  const code =
+    /node --input-type=module <<'JS'\nimport \{ preflightProcessPool \} from "@restact\/runner\/process";\n(.+?)\nJS\n/s.exec(
+      text,
+    )?.[1];
+  assert.ok(code);
+  const output: unknown[] = [];
+  const report = { preset: "uid" };
+  const run = async (preflightProcessPool: () => Promise<unknown>) => {
+    const process = { exitCode: 0 };
+    const print = (v: unknown) => output.push(v);
+    await runInNewContext(`(async () => { ${code} })()`, {
+      preflightProcessPool,
+      process,
+      console: { log: print, error: print },
+      Error,
+    });
+    return process.exitCode;
+  };
+  assert.equal(await run(async () => report), 0);
+  assert.deepEqual(output.splice(0), [report]);
+  const message = "Cause: first\nFix: one\nCause: second\nFix: two";
+  assert.equal(
+    await run(async () => {
+      throw new Error(message);
+    }),
+    1,
+  );
+  assert.deepEqual(output, [message]);
 });
 
 // The pages a user of the package reads. Records, plans and the CHANGELOG tell history, so they are not among them.

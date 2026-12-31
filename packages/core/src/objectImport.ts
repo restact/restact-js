@@ -310,7 +310,8 @@ export function objectImport(
     version: string | undefined,
     stored: Record<string, Json>,
     mount: boolean,
-    names: number,
+    // The store's own answer, whose names count even where a copy leaves one out.
+    answer: Record<string, Json> = stored,
   ): Sized => {
     const r = sizes.get(at);
     if (r && r.version === version) return r;
@@ -319,6 +320,7 @@ export function objectImport(
     // A `value` already stored at a mount path is dropped by every write there.
     const dropped = mount && Object.hasOwn(stored, "value");
     const base = dropped ? sizeAfter(bytes, stored, NONE, new Map([["value", REMOVED]])) : bytes;
+    const names = Object.getOwnPropertyNames(answer).length;
     const size = sizeAfter(base, stored, NONE, bufOf(at));
     return { version, members: text, names, stored: bytes, size };
   };
@@ -539,7 +541,7 @@ export function objectImport(
     const own = (): Growth => {
       // A held write is sized as a free path's own held writes are, so a hidden object does the same work.
       const size = hold
-        ? sizeAfter(measure(at, undefined, {}, false, 0).size, {}, bufOf(at), add)
+        ? sizeAfter(measure(at, undefined, {}, false).size, {}, bufOf(at), add)
         : jsonBytes(Object.fromEntries(!cas ? [...bufOf(at), ...add] : [...add]));
       if (!anon && size > ctx.maxBytes) throw refuse("object-too-large");
       if (hold) {
@@ -640,13 +642,11 @@ export function objectImport(
       // At the version a held write of this path already measured, the frame's own copy stands for a second read, at the
       // same deadline check. An asynchronous store is read all the same: skipping it would let this call pass one that
       // overlaps it.
-      const reads = acc && !(acc as Partial<Stored>).members;
-      const known = hold && reads && ctx.store.sync ? owned(at, acc.version) : undefined;
+      const carried = (acc as Partial<Stored> | undefined)?.members;
+      const known = hold && acc && !carried && ctx.store.sync ? owned(at, acc.version) : undefined;
       const members = known
         ? guard(() => ctx.dl.gate(() => known))
-        : acc
-          ? membersAt(ctx, key, acc)
-          : {};
+        : (carried ?? (acc ? membersAt(ctx, key, acc) : {}));
       return after(members, (stored) => {
         if (stored === FAIL) throw down();
         closed();
@@ -698,8 +698,7 @@ export function objectImport(
           const next = hold ? {} : merged();
           let sized: Sized | undefined;
           if (hold) {
-            const names = Object.getOwnPropertyNames(stored).length;
-            const r = measure(at, acc?.version, own, mount, names);
+            const r = measure(at, acc?.version, own, mount, stored);
             sized = { ...r, size: sizeAfter(r.size, own, buf, add) };
           }
           const nextBytes = () => sized?.size ?? jsonBytes(next);

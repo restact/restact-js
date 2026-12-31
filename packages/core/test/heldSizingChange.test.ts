@@ -434,6 +434,53 @@ describe("the copies a frame keeps of the objects it writes to", () => {
   });
 });
 
+it("takes the members once from each access read that carries them", async () => {
+  let taken = 0;
+  const objects = (i: ObjectStore): ObjectStore => ({
+    ...i,
+    getAccess: undefined,
+    getObject: (p) => {
+      const o = i.getObject(p) as Stored | undefined;
+      if (p !== "/a/b" || !o) return o;
+      const { members, ...rest } = o;
+      return Object.defineProperty(rest, "members", {
+        enumerable: true,
+        get: () => {
+          taken++;
+          return members;
+        },
+      }) as Stored;
+    },
+  });
+  const { res } = await frame({ opts: { objects }, stored: { "/a/b": { s: "1" } } }, async (o) => {
+    taken = 0;
+    await set(o, "x", "1");
+    await set(o, "y", "1");
+    assert.equal(taken, 2);
+  });
+  ok(res);
+});
+
+it("the stored names are walked for the first write of a version, not for each", async () => {
+  const wide = Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`s${i}`, "1"]));
+  let walks = 0;
+  const { res } = await frame({ stored: { "/a/b": wide } }, async (o) => {
+    const real = Object.getOwnPropertyNames;
+    Object.getOwnPropertyNames = (v) => {
+      const names = real(v);
+      if (names.length >= 100) walks++;
+      return names;
+    };
+    try {
+      for (let i = 0; i < 20; i++) await set(o, `x${i}`, "1");
+    } finally {
+      Object.getOwnPropertyNames = real;
+    }
+  });
+  ok(res);
+  assert.equal(walks, 1);
+});
+
 describe("a removal that overlaps the first set of its path", () => {
   it("finds nothing to remove, as when it was called", async () => {
     let got: string[] = [];

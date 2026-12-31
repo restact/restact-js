@@ -2,7 +2,7 @@
 
 [Decision records](README.md) · [Runner provenance](../../packages/runner/README.md#provenance)
 
-Status: Accepted, 2026-11-08, approved by Chris.
+Status: Accepted.
 
 ## Context
 
@@ -13,8 +13,8 @@ interrupt (restactd#818) live inside them. restactd had no release or tag when t
 release is restactd#485. The `runners` artifact from its `release.yml` is kept for one day in a private repository.
 
 jco (ADR 0001) transpiles the component into core modules and JavaScript glue in `packages/runner/gen/`, which is
-gitignored and ships in the package. The tarball holds `dist`, `gen` and `vendor/js_runner.json`, not the vendored
-wasm, which is build input only. That glue binds the runner's imports to the host, so it sits on the same
+gitignored and ships in the package. The tarball holds `dist`, `gen`, the two pin files and
+`vendor/THIRD-PARTY-LICENSES.txt`, not the vendored wasm, which is build input only. That glue binds the runner's imports to the host, so it sits on the same
 boundary as the runner bytes.
 
 ## Decision
@@ -81,7 +81,7 @@ rewritten memory maximum. A runner fix goes to restactd and arrives here as a re
 restactd never built or tested, and the pin would no longer say where they came from. That is why the missing
 linear-memory maximum is restactd#1238 and not a transpile step here.
 
-A re-pin is one PR that replaces both vendor files, names a commit at or after the floor, and records new evidence;
+A re-pin is one PR that replaces the vendored files, the licence texts of the same asset included, names a commit at or after the floor, and records new evidence;
 the full test suite, the heap guard included, runs on the new bytes. The next is planned at restactd's `v0.1.0`.
 
 ## jco bumps

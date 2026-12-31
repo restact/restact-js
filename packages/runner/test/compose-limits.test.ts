@@ -41,7 +41,7 @@ const DRIVERS: [string, () => Promise<Driver>, string | false][] = [
   ],
 ];
 
-// The in-process runner blocks its caller while a frame runs, so it gives no signal.
+// The in-process runner gives no signal.
 for (const [name, make, skip] of DRIVERS.slice(1))
   test(`${name}: a nested frame ended inside composeLimited aborts its signal and answers once the call returned`, {
     skip,
@@ -75,7 +75,6 @@ for (const [name, make, skip] of DRIVERS.slice(1))
         });
       const early = call.then((o) => assert.fail("no compose call: " + JSON.stringify(o)));
       const signal = await Promise.race([inImport, early]);
-      early.catch(() => {});
       assert.ok(signal instanceof AbortSignal, "composeLimited was given no signal");
       assert.equal(signal.aborted, false);
       ac.abort();

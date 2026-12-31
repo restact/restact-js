@@ -259,6 +259,7 @@ test("a front and an executor Durable Object run verbs end to end on local worke
     say("limited-end"),
   );
   assert.deepEqual(got["limited-end"]?.outcome, { ok: true, text: "root" }, say("limited-end"));
+  noFailures("limited-end");
 
   // A refusal the import throws is catchable in the verb, with the exact refusal text.
   assert.deepEqual(

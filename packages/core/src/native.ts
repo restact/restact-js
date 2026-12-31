@@ -63,7 +63,7 @@ export type NativeRegistry = {
   // The records whose name is `name`; bestHead picks among them and the stored candidates.
   named(name: string): readonly VerbRecord[];
   has(pattern: string, name: string): boolean;
-  // Every native record, for the `calls` check of a deploy (ADR 0040 section 7).
+  // Every native record, grouped by name, for the `calls` check of a deploy (ADR 0040 section 7).
   all(): readonly VerbRecord[];
   // The entry of a record this registry built; no stored field marks a native verb.
   entryOf(rec: object): NativeEntry | undefined;
@@ -255,13 +255,18 @@ export function checkNativeVerbs(opt: unknown, maxPathBytes: number): NativeRegi
         active: 0,
       }),
     );
-    byName.set(parsed.name, [...(byName.get(parsed.name) ?? []), record]);
+    const group = byName.get(parsed.name);
+    if (group) group.push(record);
+    else byName.set(parsed.name, [record]);
   });
   if (list.length === 0) return undefined;
+  // Fixed from here on, so every reader shares these arrays.
+  const all = Object.freeze([...byName.values()].flat());
+  for (const group of byName.values()) Object.freeze(group);
   return Object.freeze({
     named: (name: string) => byName.get(name) ?? [],
     has: (pattern: string, name: string) => keys.has(routeKey({ pattern, name })),
-    all: () => [...byName.values()].flat(),
+    all: () => all,
     entryOf: (rec: object) => entries.get(rec),
     shadows: (pattern: string, name: string) =>
       (byName.get(name) ?? []).some((r) => {

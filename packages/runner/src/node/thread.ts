@@ -7,14 +7,14 @@ import {
   type ResourceLimits,
   Worker,
 } from "node:worker_threads";
-import type { Executor, ExecutorExit, ExecutorFactory, WorkerJob } from "../scheduler.ts";
+import type { Executor, ExecutorExit, ExecutorFactory, WasmJob, WorkerJob } from "../scheduler.ts";
 import { REPLY, STOP } from "./flag.ts";
 import { codeExt, here } from "./located.ts";
 
 // Resolved at start, not at load: a bundled host must reach createPool's named refusal, not fail on import.
 const workerUrl = () => new URL(`./worker${codeExt()}`, here());
 
-// Every call builds a fresh instance and leaves about 550 KB of short-lived objects, and V8 lets a worker's young
+// Every call builds a fresh instance and leaves a few hundred KB of short-lived objects, and V8 lets a worker's young
 // generation grow on them up to its limit, by default 48 to 192 MB on a host with 4 GB or more. V8 rounds the 16 up to
 // 24 MB. At 1 GiB or less V8's default can be lower than that, so it stays: the option would raise it (ADR 0003).
 function youngGenerationLimit(): ResourceLimits {
@@ -114,6 +114,7 @@ function thread(
   let first = true;
   let ending = false; // the scheduler asked for the end: the exit that follows is not a loss
   let reported = false;
+  const holds = new Set<string>(); // the wasm builds (by op) whose modules this worker has
   const report = (e: ExecutorExit) => {
     if (ending || reported) return;
     reported = true;
@@ -158,10 +159,17 @@ function thread(
     ready,
     ended,
     // The flag rides beside the job, in a field the guest cannot reach.
-    send: (job: WorkerJob) =>
-      w.postMessage(
-        seams.crashSecondJob && seams.jobsSent++ === 1 ? { ...job, crashJob: true } : job,
-      ),
+    send: (job: WorkerJob) => {
+      let msg = seams.crashSecondJob && seams.jobsSent++ === 1 ? { ...job, crashJob: true } : job;
+      // A build's modules go to a worker once. The job is the scheduler's, so a copy drops them.
+      const build = job.wasm?.mods && job.wasm.op;
+      if (build && holds.has(build)) {
+        const { mods: _, ...wasm } = job.wasm as WasmJob;
+        msg = { ...msg, wasm };
+      }
+      w.postMessage(msg);
+      if (build) holds.add(build); // only once the post has succeeded
+    },
     onMessage: (cb) => {
       onMsg = cb;
     },

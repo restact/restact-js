@@ -11,6 +11,7 @@ import { parseArgs } from "node:util";
 import { type JspiBuild, jspiCoreFile } from "../src/coreNames.ts";
 import { writeChildren } from "./child-bundle.ts";
 import { generatorDigest, jcoPartFresh } from "./fresh.ts";
+import { leanGlue } from "./glue.ts";
 import { checkPair } from "./pair.ts";
 
 const pkg = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -207,6 +208,24 @@ transpile(join(pairDir, "wasm_runner.wasm"), "wasm_runner_jspi", join(out, "wasm
 ]);
 requireSuspending(join(out, "wasm_runner_jspi", "wasm_runner_jspi.js"), wrAsync);
 shareCores("wasm_runner_jspi", "wasm_runner");
+
+// Before the hashes and the child bundles, which are of the rewritten glue. A JSPI build reads the sync build's cores.
+for (const [dir, name, cores, jspi] of [
+  [".", "js_runner", "js_runner", false],
+  ["js_runner_jspi", "js_runner_jspi", "js_runner", true],
+  ["wasm_runner", "wasm_runner", "wasm_runner/wasm_runner", false],
+  ["wasm_runner_jspi", "wasm_runner_jspi", "wasm_runner/wasm_runner", true],
+] as const) {
+  const file = join(out, dir, `${name}.js`);
+  const shim = readFileSync(join(out, `${cores}.core2.wasm`));
+  const fixup = readFileSync(join(out, `${cores}.core3.wasm`));
+  try {
+    writeFileSync(file, leanGlue(readFileSync(file, "utf8"), { name, jspi, shim, fixup }));
+  } catch (e) {
+    console.error(e instanceof Error ? e.message : "the glue was not rewritten");
+    process.exit(1);
+  }
+}
 
 // Keys are URL paths under gen/ (always "/", never the OS separator), so the loader can fetch them as is.
 const cores = (dir: string, prefix: string) =>

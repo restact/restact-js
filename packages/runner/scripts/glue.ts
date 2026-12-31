@@ -1,0 +1,148 @@
+// The one rewrite of jco's generated glue, made at generation time so the integrity hashes cover its result. It only
+// removes per-instance work, and refuses any glue or module pair that does not have exactly the expected pieces.
+
+export function leanGlue(
+  glue: string,
+  build: { name: string; jspi: boolean; shim: Uint8Array; fixup: Uint8Array },
+): string {
+  const refuse = (what: string): never => {
+    throw new Error(`${build.name}: ${what}`);
+  };
+  let text = glue;
+  const replace = (re: RegExp, times: number, what: string, to: (...m: string[]) => string) => {
+    let n = 0;
+    text = text.replace(re, (...m: string[]) => {
+      n++;
+      return to(...m);
+    });
+    if (n !== times) refuse(`expected ${times} of ${what}, found ${n}`);
+  };
+
+  // Unlink. jco's shim (a table of trampolines) and fixup (which fills it) only break an import cycle, and the
+  // functions behind it already exist, so the runner's core can import them directly.
+  let trampolines = 0;
+  try {
+    trampolines = checkPair(build.shim, build.fixup);
+  } catch (e) {
+    refuse(`the shim and fixup modules are not the expected pair: ${(e as Error).message}`);
+  }
+  const actual = new Map<string, string>();
+  replace(
+    /^\t+\(\{exports: exports0\} = yield instantiateCore\(yield module1\)\);\n/gm,
+    1,
+    "the shim",
+    () => "",
+  );
+  replace(
+    /^\t+\(\{exports: exports2\} = yield instantiateCore\(yield module2, \((_setGlobalCurrentThreadMeta\(CURRENT_TASK_META, \{[^}]*\}\)), \{([\s\S]*?)\n\t+\}\)\)\);\n/gm,
+    1,
+    "the fixup",
+    (_, meta = "", imports = "") => {
+      const block = /\["actual"\]: \{\n\t+__proto__: null,\n([\s\S]*?)\n\t+\},\n\t+\["main"\]/.exec(
+        imports,
+      );
+      if (!/\["_initialize"\]: (?:Object\.assign\()?exports1\._initialize\b/.test(imports)) {
+        refuse("the fixup is not given _initialize");
+      }
+      const lines = block?.[1]?.split("\n") ?? [];
+      for (const line of lines) {
+        const [, n, value = ""] = /^\t+\["(\d+)"\]: (.*?),?$/.exec(line) ?? [];
+        const bare = value.replace(/^Object\.assign\((.*), \{ _jcoMaySuspend: false \}\)$/, "$1");
+        // An expression over an instance's exports could not move above the core's instantiation.
+        if (n === undefined || actual.has(n) || /\bexports\d/.test(bare))
+          refuse(`trampoline line ${line.trim()}`);
+        actual.set(n as string, bare);
+      }
+      if (actual.size !== trampolines)
+        refuse(`expected ${trampolines} trampolines, found ${actual.size}`);
+      return `\t\t\t${meta};\n\t\t\texports1._initialize();\n`;
+    },
+  );
+  const used = new Set<string>();
+  replace(/exports0\["(\d+)"\]/g, trampolines, "trampoline imports", (_, n = "") => {
+    const value = actual.get(n);
+    if (value === undefined || used.has(n)) refuse(`trampoline import ${n}`);
+    used.add(n);
+    return value as string;
+  });
+  replace(/^\t+let exports[02];\n/gm, 2, "the pair's variables", () => "");
+  if (/\bexports[02]\b/.test(text)) refuse("the shim or fixup is still referenced");
+  // Read only from a callback function, never from an import.
+  text = text.replace(
+    /(\["[^"]+"\]: )Object\.assign\((.*), \{ _jcoMaySuspend: false \}\)/g,
+    "$1$2",
+  );
+  if (text.includes("_jcoMaySuspend: false")) refuse("an import is still wrapped");
+
+  // Shared shapes. A subclass made per instance gives V8 new hidden classes each time; a function returning the shared
+  // class does not. A static of the shared class must then be one the initializer sets again.
+  replace(
+    /class (Context\w+) extends (\w+) \{\n\t\tconstructor\(options\) \{\n\t\t\tsuper\((.*)\);\n\t\t\}\n\t\}/g,
+    5,
+    "per-instance classes",
+    (_, sub = "", base = "", args = "") => {
+      const bodies = [
+        ...glue.matchAll(new RegExp(`^\\treturn class ${base} \\{\\n([\\s\\S]*?)^\\t\\}`, "gm")),
+      ];
+      const set = [
+        ...glue.matchAll(new RegExp(`withConstructorStatics\\(${sub}, \\{([\\s\\S]*?)^\\}`, "gm")),
+      ];
+      if (bodies.length !== 1 || set.length !== 1) refuse(`the statics of ${base}`);
+      for (const [, member = ""] of (bodies[0]?.[1] ?? "").matchAll(
+        /^\t\tstatic (?:(?:async|get|set) )?\*?([#\w$]+|\{)/gm,
+      )) {
+        const key = new RegExp(`(?:^|\\n)\\s*${member.replace(/[^\w]/g, "\\$&")}: \\{`);
+        if (!key.test(set[0]?.[1] ?? ""))
+          refuse(`${base} has a static ${member} that is not set again`);
+      }
+      return `function ${sub}(options) {\n\t\treturn new ${base}(${args});\n\t}\n\t${sub}.prototype = ${base}.prototype;`;
+    },
+  );
+
+  // jco instantiates a module per suspending import to skip suspension when the task may not block. The plain import
+  // already returns or throws there, and the runner calls none during _initialize.
+  replace(
+    /^(const \$cm\$conditionalSuspendingHostImport = \(context, module, componentIdx, fn\) => )new context\.WebAssembly\.Instance[\s\S]*?\}\)\.exports\.run;/gm,
+    build.jspi ? 1 : 0,
+    "the conditional helper",
+    (_, head = "") => `${head}new context.WebAssembly.Suspending(fn);`,
+  );
+  return text;
+}
+
+// Runs the two modules on sentinels: shim export N must reach actual N, and _initialize must start once.
+function checkPair(shim: Uint8Array, fixup: Uint8Array): number {
+  const exports = new WebAssembly.Instance(new WebAssembly.Module(shim as BufferSource)).exports;
+  const names = Object.keys(exports).filter((n) => n !== "$imports");
+  const calls: string[] = [];
+  let initialized = 0;
+  // "0" converts for every core value type, as a result and as an argument.
+  const actual = Object.fromEntries(
+    names.map((_, i) => [
+      `${i}`,
+      () => {
+        calls.push(`${i}`);
+        return "0";
+      },
+    ]),
+  );
+  new WebAssembly.Instance(new WebAssembly.Module(fixup as BufferSource), {
+    actual,
+    main: {
+      _initialize: () => {
+        initialized++;
+      },
+    },
+    shim: { $imports: exports.$imports as WebAssembly.Table },
+  });
+  if (initialized !== 1) throw new Error(`_initialize ran ${initialized} times`);
+  for (let i = 0; i < names.length; i++) {
+    const f = exports[`${i}`] as ((...a: string[]) => unknown) | undefined;
+    if (!f) throw new Error(`no shim export ${i}`);
+    calls.length = 0;
+    f(...Array<string>(f.length).fill("0"));
+    if (calls.join() !== `${i}`)
+      throw new Error(`shim export ${i} calls ${calls.join() || "nothing"}`);
+  }
+  return names.length;
+}

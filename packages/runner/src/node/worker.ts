@@ -99,6 +99,26 @@ const runner = createRunner({
 } as never) as Runner & { [warmUp]: () => Promise<void> };
 const sink = (e: LogEntry) => port0.postMessage({ t: "log", e });
 
+// The main thread sends each build's compiled modules once, so the source's map grows as they arrive. Only those: the
+// shim stays empty, and the pool's limits apply (ADR 0015 section 5).
+const wasmModules: Record<string, WebAssembly.Module> = {};
+// One per component cap, for the worker's life; every call still gets a fresh instance.
+const wasmRunners = new Map<number, Runner>();
+const wasmVerbs = ({ mods, cap }: WasmJob) => {
+  Object.assign(wasmModules, mods);
+  let r = wasmRunners.get(cap);
+  if (!r) {
+    // poolCap is a symbol key, so it is outside createRunner's public option type.
+    r = createRunner({
+      wasm: { modules: wasmModules },
+      asyncImports: false,
+      [poolCap]: { component: cap, memory: memoryCeiling, rawLog: true },
+    } as never);
+    wasmRunners.set(cap, r);
+  }
+  return r.wasmVerbs;
+};
+
 // Ready means the module graph is loaded and the runner's one spare instance is built, so a worker whose own setup fails
 // is a failed start, not a failed call. A job waits for it: a job taken before ready would not be a clean "nothing ran".
 // Not a top-level await: terminating a worker inside an async module's evaluation aborts the process. A failure here
@@ -128,14 +148,7 @@ port0.on(
     try {
       outcome = await dispatchJob(m, {
         runner: () => runner,
-        // The main thread's compiled build only: the shim stays empty, and the pool's limits apply (ADR 0015 section 5).
-        // poolCap is a symbol key, so it is outside createRunner's public option type.
-        verbs: () =>
-          createRunner({
-            wasm: { modules: (m.wasm as WasmJob).mods },
-            asyncImports: false,
-            [poolCap]: { component: (m.wasm as WasmJob).cap, memory: memoryCeiling, rawLog: true },
-          } as never).wasmVerbs,
+        verbs: () => wasmVerbs(m.wasm as WasmJob),
         imports,
         onLog: m.log ? sink : undefined,
       });

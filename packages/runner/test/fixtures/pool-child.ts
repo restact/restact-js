@@ -332,9 +332,9 @@ if (scenario === "tooLarge") {
     bytes: async (n: string) => new Uint8Array(readFileSync(join(gen, n))),
   });
   const empty = new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
-  // core2 is the one whose empty replacement throws at instantiation; the others trap later or fail the hash.
-  const victim = "js_runner.core2.wasm";
-  if (!(victim in real)) throw new Error("the runner has no core2 module");
+  // The runner's core is the one module every instance is made from.
+  const victim = "js_runner.core.wasm";
+  if (!(victim in real)) throw new Error("the runner has no core module");
   const modules = { ...real, [victim]: empty };
   const p = await makePool({ size: 1, maxWorkers: 1, onEvent, wasm: { modules } });
   try {

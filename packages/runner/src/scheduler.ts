@@ -33,7 +33,8 @@ export type SchedulerImports = { [K in keyof Imports]?: Record<string, unknown> 
 // them itself), and the call's bytes.
 export type WasmJob = {
   op: "compile" | "run";
-  // Absent for a process executor, whose child compiles its own modules from the bytes.
+  // Absent for a process executor, whose child compiles its own modules from the bytes, and from a thread worker's
+  // message once it holds them.
   mods?: Record<string, WebAssembly.Module>;
   cap: number; // the component cap the worker's verbs apply
   bytes: Uint8Array; // the component, or the artifact

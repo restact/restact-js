@@ -4,6 +4,7 @@
 import { MEDIA_TYPE } from "./objects.ts";
 import { ACCESSOR } from "./path.ts";
 import type { CoreOptions } from "./types.ts";
+import { exactUtf8 } from "./utf8.ts";
 
 export type Kind = "function" | "action";
 export const GRANTS = ["none", "same-origin", "listed-origins"] as const;
@@ -149,12 +150,8 @@ function pctDecode(v: string): string | undefined {
     if (p.startsWith("%")) b.push(Number.parseInt(p.slice(1), 16));
     else for (const c of p) b.push(c.charCodeAt(0));
   }
-  try {
-    // ignoreBOM keeps a leading U+FEFF, so the file-name check sees it.
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(new Uint8Array(b));
-  } catch {
-    return undefined;
-  }
+  // A leading U+FEFF is kept, so the file-name check sees it.
+  return exactUtf8(new Uint8Array(b));
 }
 
 const attr = (s: string) =>

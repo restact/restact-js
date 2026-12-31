@@ -28,6 +28,7 @@ import type {
   SitePrepareCall,
   SiteResult,
 } from "./types.ts";
+import { exactUtf8 } from "./utf8.ts";
 import type { VerbsCtx } from "./verbs.ts";
 
 const MEMBERS = ["route", "under", "check", "prepare", "filter", "skip"];
@@ -209,15 +210,6 @@ function quoted(e: unknown): string {
   }
   return out;
 }
-
-const decode = (b: Uint8Array): string | undefined => {
-  try {
-    // A byte order mark is kept: in JSON it is malformed, and in text it is part of what is sent.
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(b);
-  } catch {
-    return undefined;
-  }
-};
 
 // Freezes a parsed value and lists its strings and member names. parseJson bounds the depth.
 function freeze(v: unknown, strings: string[]): void {
@@ -450,7 +442,8 @@ const RETRY_TEXTS = new Set([CALLER_FULL, WEBHOOK_FULL, TOO_LARGE, FAILED]);
 type Content = Pick<SiteResult, "strings" | "value">;
 // What the hooks share about the bytes, or undefined for a JSON type whose bytes are not one strict value.
 function contentOf(bytes: Uint8Array, mediaType: string): Content | undefined {
-  const text = decode(bytes);
+  // A byte order mark is kept: in JSON it is malformed, and in text it is part of what is sent.
+  const text = exactUtf8(bytes);
   const t = essence(mediaType);
   const readable = text !== undefined && onlyUtf8(mediaType);
   if (t !== "application/json" && t !== "text/json" && !t.endsWith("+json")) {

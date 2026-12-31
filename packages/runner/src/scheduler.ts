@@ -1261,8 +1261,10 @@ export function createScheduler(o: SchedulerOptions): Scheduler {
         };
         // No timer: a release before the import returns could resume the composer beside a descendant this scheduler
         // cannot see (another pool, a native frame). The hold is not bounded here, so close() does not wait for it; the
-        // outcome is still delivered if the import returns later.
-        if (job.rec && job.tree && isNested(job.tree) && job.composing > 0) return;
+        // outcome is still delivered if the import returns later. A forwarded job is held by the front that serves its
+        // imports, which learns of its end only from this outcome.
+        const held = job.rec && job.tree && isNested(job.tree) && job.composing > 0;
+        if (held && job[FORWARD] === undefined) return;
         job.deliver();
       };
       // Wall-clock, on the host's main thread: preempts a loop and a hung import alike. The job's own timer and the

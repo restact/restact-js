@@ -349,6 +349,9 @@ async function run(
   };
 
   let host: FrameHost | undefined;
+  // Resolves when the latest compose import returns.
+  let composed: Promise<void> | undefined;
+  let returned = (): void => {};
   let conn: Connection | undefined;
   let timer: unknown;
   const expire = (): void => {
@@ -402,6 +405,13 @@ async function run(
       emit: (e) => ctx.emit(e),
       ...(spec.correlationId === undefined ? {} : { correlationId: spec.correlationId }),
       onSettle: cleanup,
+      onCompose: (open) => {
+        if (!open) returned();
+        else
+          composed = new Promise<void>((resolve) => {
+            returned = resolve;
+          });
+      },
     });
     host = h;
     const sent = sendJob(spec, deadlineAt, now, c);
@@ -475,7 +485,13 @@ async function run(
     return unavailable(CONNECT_FAILED, backoff.failed(token));
   }
   void pump(h, c, deadlineAt, clock, event);
-  return h.outcome;
+  if (spec.tree?.nested !== true) return h.outcome;
+  // A composed frame answers its caller only once its own compose import has returned, so the caller stays suspended
+  // while anything the frame started could still run.
+  return h.outcome.then(async (out) => {
+    await composed;
+    return out;
+  });
 }
 
 function sendJob(

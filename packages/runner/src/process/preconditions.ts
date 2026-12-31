@@ -15,11 +15,13 @@ import {
   type IdSpan,
   isSetprivLink,
   judgeProcMount,
+  judgeProgramReading,
   judgeRange,
   judgeSetprivChain,
   judgeSlotWritable,
   judgeUidHost,
   type ProcMount,
+  type ProgramReading,
   SETPRIV,
   type SetprivPath,
 } from "./uid.ts";
@@ -111,6 +113,8 @@ export type StaticInput = Readonly<{
         // Required when binary reads executable. Beside any other reading only a chain whose path is a link is accepted,
         // and it takes setpriv-absent's place; any other chain there throws.
         chain?: Exclude<Reading<readonly ChainLink[]>, { k: "absent" }>;
+        // What the programs load (readProgramPaths): required where the chain passes, and only there.
+        programs?: ProgramReading;
         probe?: { ok: true; version: string } | Refusal;
       }>
     | Readonly<{ k: "operator"; argv: Program; end?: Program }>
@@ -360,6 +364,7 @@ export function evaluateStatic(r: StaticReadings, i: StaticInput): readonly Refu
     if (i.preset.k === "uid") {
       out.push(...uidFileRefusals(i.preset.statics));
       if (i.preset.chain !== undefined) push(out, unusable(i.preset.chain));
+      if (i.preset.programs?.k === "unreadable") push(out, unusable(i.preset.programs));
     }
     // pid 1 as the host's own status reports it: the sandbox's init and the outer would not be told apart from the host.
     if (
@@ -390,6 +395,8 @@ export function evaluateStatic(r: StaticReadings, i: StaticInput): readonly Refu
     // four capabilities.
     const chainRefusal =
       p.k === "uid" && p.chain?.k === "ok" ? judgeSetprivChain(p.chain.v) : undefined;
+    const programRefusal =
+      p.k === "uid" && p.programs !== undefined ? judgeProgramReading(p.programs) : undefined;
     if (p.k === "uid") {
       // The proof reads the chain and runs the probe only for an executable binary, and runs the probe only on a chain
       // that passes: a missing chain or probe would leave setpriv unchecked, and a probe beside anything else means
@@ -405,7 +412,19 @@ export function evaluateStatic(r: StaticReadings, i: StaticInput): readonly Refu
           "restact: the uid preset's setpriv reads executable, so the chain of setpriv is required",
         );
       }
-      const probeDue = runnable && p.chain?.k === "ok" && chainRefusal === undefined;
+      const programsDue = runnable && p.chain?.k === "ok" && chainRefusal === undefined;
+      if (programsDue && p.programs === undefined) {
+        throw new TypeError(
+          "restact: the uid preset's chain of setpriv passes, so the reading of what its programs load is required",
+        );
+      }
+      if (!programsDue && p.programs !== undefined) {
+        throw new TypeError(
+          "restact: the uid preset has a reading of what its programs load, but its setpriv is not executable or its chain was refused or unreadable",
+        );
+      }
+      const probeDue =
+        programsDue && p.programs?.k !== "unreadable" && programRefusal === undefined;
       if (probeDue && p.probe === undefined) {
         throw new TypeError(
           "restact: the uid preset's setpriv reads executable and its chain passes, so the option probe's result is required",
@@ -413,7 +432,7 @@ export function evaluateStatic(r: StaticReadings, i: StaticInput): readonly Refu
       }
       if (!probeDue && p.probe !== undefined) {
         throw new TypeError(
-          "restact: the uid preset has an option probe's result, but its setpriv is not executable or its chain was refused or unreadable",
+          "restact: the uid preset has an option probe's result, but its setpriv is not executable, or its chain or programs did not pass",
         );
       }
       // The range check covers statics.range; a range that is not maxProcesses leaves slot ids unchecked.
@@ -444,6 +463,7 @@ export function evaluateStatic(r: StaticReadings, i: StaticInput): readonly Refu
       });
     }
     push(out, chainRefusal);
+    push(out, programRefusal);
     if (p.probe !== undefined && !Object.hasOwn(p.probe, "ok")) out.push(p.probe as Refusal);
     if (p.k === "uid") out.push(...uidJudgements(r, p.statics));
     else out.push(...judgeLayout(p.layout));

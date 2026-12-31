@@ -2218,6 +2218,62 @@ describe("6c.N07 the proof reads setpriv's chain after its binary and runs the o
   );
 });
 
+describe("the proof checks what the programs load before it probes setpriv", () => {
+  const reads = (rs: [string, string | undefined][]): string[] => rs.map(([what]) => what);
+  test("the list is read after the chain and before the probe", UNGATED_6C, async () => {
+    const { driveProve } = await loadUidProofHelpers();
+    const setprivReads: [string, string | undefined][] = [];
+    await driveProve({ setprivReads });
+    assert.deepEqual(reads(setprivReads), ["binary", "chain", "programs", "probe"]);
+    assert.equal(setprivReads[2]?.[1], "/usr/bin/setpriv");
+  });
+
+  const faults = [
+    [
+      "a library open to its group",
+      {
+        k: "ok",
+        v: [{ program: "/usr/bin/cat", path: "/usr/lib/libc.so.6", uid: 0, mode: 0o100775 }],
+      },
+      "uid-program-writable",
+    ],
+    [
+      "a list that cannot be had",
+      { k: "unlisted", program: "/usr/bin/env", status: "exit 1" },
+      "uid-program-unlisted",
+    ],
+    [
+      "a path that cannot be read",
+      { k: "unreadable", path: "/etc/ld.so.cache", errno: "EACCES" },
+      "host-file-unreadable",
+    ],
+  ] as const;
+  for (const [what, programs, code] of faults) {
+    test(what + ": " + code + " alone, no probe, no helper and no spawn", UNGATED_6C, async () => {
+      const { driveProve } = await loadUidProofHelpers();
+      const setprivReads: [string, string | undefined][] = [];
+      const d = await driveProve({ programs, setprivReads });
+      assert.ok(d.err instanceof ProcessPoolRefusedError, "prove rejects: " + String(d.err));
+      assert.deepEqual(
+        d.err.refusals.map((r) => r.code),
+        [code],
+      );
+      assert.deepEqual(reads(setprivReads), ["binary", "chain", "programs"]);
+      assert.deepEqual(d.log, [], "no probe, no helper, no scan: " + d.log.join(","));
+      assert.deepEqual(d.calls, []);
+    });
+  }
+
+  test("a refused chain of setpriv runs no loader", UNGATED_6C, async () => {
+    const { driveProve, ok, SETPRIV_CHAIN_OK } = await loadUidProofHelpers();
+    const setprivReads: [string, string | undefined][] = [];
+    const chain = ok(SETPRIV_CHAIN_OK.map((l) => (l.path === "/usr" ? { ...l, uid: 2001 } : l)));
+    const d = await driveProve({ chain, setprivReads });
+    assert.ok(d.err instanceof ProcessPoolRefusedError, String(d.err));
+    assert.deepEqual(reads(setprivReads), ["binary", "chain"]);
+  });
+});
+
 describe("6c.R09 the helper is started with the launcher preset's range, once, before anything else", () => {
   test(
     "the helper's argv ends with the program's words, the preset's uidBase and slots and the options' id",
@@ -2520,7 +2576,8 @@ describe("6c.R12 the pids.max check counts the helper under the uid preset", () 
     root: "/opt/restact",
   };
   const uid = async (): Promise<StaticInput> => {
-    const { goodStatics, SETPRIV_VERSION, SETPRIV_CHAIN_OK } = await loadUidProofHelpers();
+    const { goodStatics, SETPRIV_VERSION, SETPRIV_CHAIN_OK, PROGRAMS_OK } =
+      await loadUidProofHelpers();
     return {
       ...base,
       preset: {
@@ -2528,6 +2585,7 @@ describe("6c.R12 the pids.max check counts the helper under the uid preset", () 
         statics: goodStatics({ uidBase: 100000, slots: 3 }),
         binary: ok("executable"),
         chain: ok(SETPRIV_CHAIN_OK),
+        programs: PROGRAMS_OK,
         probe: { ok: true, version: SETPRIV_VERSION },
       },
     } as unknown as StaticInput;

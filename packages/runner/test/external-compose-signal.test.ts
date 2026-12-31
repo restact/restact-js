@@ -30,8 +30,14 @@ afterEach(async () => {
   }
 });
 
-// One call whose frame asks for `iface` and stays in that import until release(); with `again`, in its second compose.
-async function front(o: { nested: boolean; iface?: "compose" | "object"; again?: boolean }) {
+// One call whose frame asks for `iface` and stays in that import until release(); with `again`, in its second compose;
+// with `limited`, in compose.invokeLimited.
+async function front(o: {
+  nested: boolean;
+  iface?: "compose" | "object";
+  again?: boolean;
+  limited?: boolean;
+}) {
   const iface = o.iface ?? "compose";
   const clock = new FakeClock();
   const events: PendingEvent[] = [];
@@ -50,8 +56,10 @@ async function front(o: { nested: boolean; iface?: "compose" | "object"; again?:
       if (o.again) await c.call("compose", "invoke", ["a", new Uint8Array(0)]);
       void c.call(
         iface === "compose" ? "compose" : "object",
-        iface === "compose" ? "invoke" : "get",
-        iface === "compose" ? ["a", new Uint8Array(0)] : ["k"],
+        iface === "compose" ? (o.limited ? "invokeLimited" : "invoke") : "get",
+        iface === "compose"
+          ? ["a", new Uint8Array(0), ...(o.limited ? [{ fuel: 5n, wallMs: 100 }] : [])]
+          : ["k"],
       );
     },
   };
@@ -71,6 +79,17 @@ async function front(o: { nested: boolean; iface?: "compose" | "object"; again?:
               first = false;
               return new Uint8Array(0);
             }
+            given = call.signal;
+            entered();
+            await held;
+            return new Uint8Array(0);
+          },
+          invokeLimited: async (
+            _v: string,
+            _i: Uint8Array,
+            _l: unknown,
+            call: { signal?: unknown },
+          ) => {
             given = call.signal;
             entered();
             await held;
@@ -140,6 +159,18 @@ for (const [name, want, lose] of ENDS) {
     assert.equal(signal.aborted, true);
     f.release();
     await f.p;
+  });
+
+  test(`external composeLimited: ${name}: the signal aborts and the nested outcome is held`, async () => {
+    const f = await front({ nested: true, limited: true });
+    const signal = f.signal();
+    assert.equal(signal.aborted, false);
+    await lose(f);
+    await flush();
+    assert.equal(signal.aborted, true);
+    assert.equal(f.w.done, false, "the outcome was delivered while composeLimited ran");
+    f.release();
+    assert.deepEqual(await f.p, want);
   });
 }
 

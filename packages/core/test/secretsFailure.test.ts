@@ -263,6 +263,35 @@ describe("a DELETE", () => {
     assert.deepEqual([await record(r), values(r)], [undefined, []]);
   });
 
+  // A store with getAccess: the authority read holds no members, so the versions come from a second read.
+  it("a failed read of the members is 503, writes nothing, and a retry completes", async () => {
+    let fails = 0;
+    const r = secretRig({
+      objects: (i) => ({
+        ...i,
+        getObject: (p, ...a) => {
+          if (p !== KEY || fails === 0) return i.getObject(p, ...a);
+          fails--;
+          throw new Error(`${LEAK} store down`);
+        },
+      }),
+    });
+    await kept(r);
+    const before = await record(r);
+    const ops = r.b.ops.length;
+    const writes = r.writes.length;
+    r.order.length = 0;
+    fails = 1;
+    await down(await secret(r, "DELETE", "alice"));
+    assert.equal(fails, 0, "the read of the members failed");
+    assert.equal(r.b.ops.length, ops, "the backend was not called");
+    assert.deepEqual([r.writes.length, r.order], [writes, []], "the store was not written");
+    assert.deepEqual(await record(r), before);
+    assert.deepEqual(values(r), [VALUE]);
+    assert.equal((await secret(r, "DELETE", "alice")).status, 204);
+    assert.deepEqual([await record(r), values(r)], [undefined, []]);
+  });
+
   it("a failed delete of the record is 503, and a retry completes with the value already gone", async () => {
     const f = failing();
     const r = secretRig({ objects: f.objects });

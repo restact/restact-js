@@ -557,6 +557,43 @@ describe("memoryStore() usage", () => {
     assert.equal(typeof (objects as { usage?: unknown }).usage, "function");
     assert.equal(typeof (verbs as { usage?: unknown }).usage, "function");
   });
+
+  it("one owner's objects and verbs are counted apart, and so are two stores", async () => {
+    const { objects, verbs } = memoryStore();
+    const other = memoryStore();
+    const of = async (s = { objects, verbs }) => [
+      await s.objects.usage?.("alice"),
+      await s.verbs.usage?.("alice"),
+    ];
+    const none = [
+      { objects: 0, bytes: 0 },
+      { verbs: 0, bytes: 0 },
+    ];
+    const v = (await objects.putObject?.(
+      "/a",
+      { owner: "alice", members: { n: 1 } },
+      null,
+    )) as string;
+    assert.deepEqual(await of(), [{ objects: 1, bytes: 7 }, none[1]]);
+    const verb = {
+      pattern: "a",
+      name: "v",
+      lang: "js",
+      code: new Uint8Array(3),
+      declarations: {},
+      owner: "alice",
+    } as unknown as Parameters<NonNullable<VerbStore["put"]>>[0];
+    const w = (await verbs.put?.(verb, null)) as string;
+    assert.deepEqual(await of(), [
+      { objects: 1, bytes: 7 },
+      { verbs: 1, bytes: 3 },
+    ]);
+    assert.deepEqual(await of(other), none);
+    assert.equal(await objects.deleteObject?.("/a", v), true);
+    assert.deepEqual(await of(), [none[0], { verbs: 1, bytes: 3 }]);
+    assert.equal(await verbs.delete?.("a", "v", w), true);
+    assert.deepEqual(await of(), none);
+  });
 });
 
 // The usage contract cases are held to the measure by a reference store that counts as ADR 0033 says, and a store

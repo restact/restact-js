@@ -1121,6 +1121,35 @@ if (!URL) {
     });
   });
 
+  // A short path's statement only probes: every index access to the verbs table has an equality on ns, pattern and,
+  // when named, name, and at most 15 probes keep the pages few.
+  async function assertPointProbes(prefix: string, sql: string, params: unknown[], named: boolean) {
+    const { rows } = await pool.query(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${sql}`, params);
+    const top = (rows[0]?.["QUERY PLAN"] as { Plan: Plan }[] | undefined)?.[0]?.Plan;
+    assert.ok(top, "the server returned a plan");
+    assert.equal(
+      walk(top).filter((n) => n["Node Type"] === "Recursive Union").length,
+      0,
+      "a short path does not walk",
+    );
+    const mine = walk(top).filter(
+      (n) =>
+        n["Relation Name"] === `${prefix}verbs` ||
+        String(n["Index Name"] ?? "").startsWith(`${prefix}verbs`),
+    );
+    assert.ok(mine.length >= 1, "the plan reads the verbs table");
+    for (const n of mine) {
+      assert.notEqual(n["Node Type"], "Seq Scan", "no sequential scan of the verbs table");
+      const cond =
+        n["Index Cond"] ?? (n as Plan & { "Recheck Cond"?: string })["Recheck Cond"] ?? "";
+      for (const col of named ? ["ns", "name", "pattern"] : ["ns", "pattern"]) {
+        assert.match(cond, new RegExp(`\\b${col} = `), `${n["Node Type"]} probes ${col}: ${cond}`);
+      }
+    }
+    const blocks = (top["Shared Hit Blocks"] ?? 0) + (top["Shared Read Blocks"] ?? 0);
+    assert.ok(blocks <= 60, `${blocks} buffers`);
+  }
+
   // The plan is the one the server picks for the statement the store sends, over rows no path asks for.
   describe("the candidates statement's plan over 10,000 rows", () => {
     type PlanNode = {
@@ -1182,15 +1211,19 @@ if (!URL) {
           );
           if (analyze) await pool.query(`ANALYZE ${prefix}verbs`);
           const cand = candidatesOf(verbs);
-          seen.length = 0;
-          const got = await cand("a/b/c", name);
-          assert.deepEqual(idsOf(got), expectedFor(cat, "a/b/c", name), "the answer is right");
-          assert.equal(seen.length, 1, "one statement");
-          const [{ sql, params }] = seen as [{ sql: string; params: unknown[] }];
-          const { rows } = await pool.query(`EXPLAIN (FORMAT JSON) ${sql}`, params);
-          const top = (rows[0]?.["QUERY PLAN"] as { Plan: PlanNode }[] | undefined)?.[0]?.Plan;
-          assert.ok(top, "the server returned a plan");
-          assertIndexed(prefix, top, name !== undefined);
+          await cand("a", name); // the first call also runs the memoised schema check
+          for (const path of ["a/b/c/d", "a/b/c"]) {
+            seen.length = 0;
+            const got = await cand(path, name);
+            assert.deepEqual(idsOf(got), expectedFor(cat, path, name), "the answer is right");
+            assert.equal(seen.length, 1, "one statement");
+            const [{ sql, params }] = seen as [{ sql: string; params: unknown[] }];
+            const { rows } = await pool.query(`EXPLAIN (FORMAT JSON) ${sql}`, params);
+            const top = (rows[0]?.["QUERY PLAN"] as { Plan: PlanNode }[] | undefined)?.[0]?.Plan;
+            assert.ok(top, "the server returned a plan");
+            assertIndexed(prefix, top, name !== undefined);
+            if (path === "a/b/c") await assertPointProbes(prefix, sql, params, name !== undefined);
+          }
         });
       }
     }
@@ -1431,8 +1464,8 @@ if (!URL) {
         if (analyze) await pool.query(`ANALYZE ${prefix}verbs`);
         const cand = candidatesOf(verbs);
         seen.length = 0;
-        const got = await cand("a/b/c", "pick");
-        assert.deepEqual(idsOf(got), expectedFor(cat, "a/b/c", "pick"));
+        const got = await cand("a/b/c/d", "pick");
+        assert.deepEqual(idsOf(got), expectedFor(cat, "a/b/c/d", "pick"));
         assert.equal(seen.length, 1, "one statement");
         const [{ sql, params }] = seen as [{ sql: string; params: unknown[] }];
         const { rows } = await pool.query(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${sql}`, params);
@@ -1475,6 +1508,15 @@ if (!URL) {
         // Reading the 20,000 rows of other names costs hundreds of pages; the primary key reads a few per probe.
         const blocks = (top["Shared Hit Blocks"] ?? 0) + (top["Shared Read Blocks"] ?? 0);
         assert.ok(blocks <= 150, `${blocks} buffers`);
+
+        for (const name of ["pick", undefined]) {
+          seen.length = 0;
+          const short = await cand("a/b/c", name);
+          assert.deepEqual(idsOf(short), expectedFor(cat, "a/b/c", name));
+          assert.equal(seen.length, 1, "one statement");
+          const [sent] = seen as [{ sql: string; params: unknown[] }];
+          await assertPointProbes(prefix, sent.sql, sent.params, name !== undefined);
+        }
       });
     }
   });
@@ -1502,6 +1544,11 @@ if (!URL) {
       "other-name rows under the walked prefix": "'a/b/x' || g, 'other' || (g % 9)",
     };
     const PATHS3 = ["a/b/c", "other/x5/leaf", "zzz/b/c"];
+    // Four segments, so the walk is measured against each crowd too.
+    const WALKED = {
+      "same-name rows elsewhere": "other/x5/leaf/y",
+      "other-name rows under the walked prefix": "a/b/c/d",
+    };
     const BUFFER_SLACK = 100; // an index grows a page per probe between the sizes
     const ROWS_BOUND = 100; // two probes per walked node, a few walked nodes, and the matching rows
 
@@ -1572,7 +1619,7 @@ if (!URL) {
           return ready;
         };
         for (const name of ["pick", undefined]) {
-          for (const path of PATHS3) {
+          for (const path of [...PATHS3, WALKED[crowd]]) {
             it(`${crowd}, ${analyze ? "after" : "without"} ANALYZE, ${name === undefined ? "unnamed" : "named"}, path ${JSON.stringify(path)}`, {
               timeout: 120_000,
             }, async () => {
@@ -1968,19 +2015,23 @@ if (!URL) {
           });
           const cand = candidatesOf(verbs);
           await cand("a", "v"); // the first call also runs the memoised schema check
-          seen.length = 0;
-          const got = await cand("u/5/leaf", name);
-          assert.deepEqual(
-            idsOf(got),
-            expectedFor([...cat, ["u/5/leaf", "n5"]], "u/5/leaf", name),
-            "the answer is exact",
-          );
-          assert.equal(seen.length, 1, "one statement, so the plan is the one sent");
-          const [{ sql, params }] = seen as [{ sql: string; params: unknown[] }];
-          const { rows } = await client.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`, params);
-          const top = (rows[0]?.["QUERY PLAN"] as { Plan: Plan; JIT?: unknown }[] | undefined)?.[0];
-          assert.ok(top, "the server returned a plan");
-          assert.equal(top.JIT, undefined, "the plan has no JIT section");
+          for (const path of ["u/5/leaf", "u/5/leaf/x"]) {
+            seen.length = 0;
+            const got = await cand(path, name);
+            assert.deepEqual(
+              idsOf(got),
+              expectedFor([...cat, ["u/5/leaf", "n5"]], path, name),
+              "the answer is exact",
+            );
+            assert.equal(seen.length, 1, "one statement, so the plan is the one sent");
+            const [{ sql, params }] = seen as [{ sql: string; params: unknown[] }];
+            const { rows } = await client.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`, params);
+            const top = (
+              rows[0]?.["QUERY PLAN"] as { Plan: Plan; JIT?: unknown }[] | undefined
+            )?.[0];
+            assert.ok(top, "the server returned a plan");
+            assert.equal(top.JIT, undefined, "the plan has no JIT section");
+          }
         } finally {
           await client.query("RESET jit_above_cost");
           client.release();

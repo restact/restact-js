@@ -8,6 +8,47 @@ The five packages share one version. The rule for what a bump means while the ve
 
 ## Unreleased
 
+This is the first release of restact-js. It adds [REST:ACT](https://github.com/restact/restact) to a JavaScript or
+TypeScript app: people upload small programs, called verbs, and call them over HTTP. The app decides who may upload and
+what a verb may reach, and every run has a time limit. [Try it](README.md#try-it), or
+[add it to your app](docs/mounting.md).
+
+**What is in it**
+
+- [`@restact/core`](packages/core/README.md) answers the HTTP requests: stored objects with access rules, deploying and
+  calling verbs, and discovery. A verb runs with its caller's authority. If the app allows it, an uploader can make a verb
+  run as its owner.
+- [`@restact/runner`](packages/runner/README.md) runs verbs written in JavaScript or compiled to WebAssembly components, with
+  limits on time and memory. An uploaded verb has no network access.
+- [`@restact/hono`](packages/hono/README.md) and [`@restact/express`](packages/express/README.md) mount the core in an app.
+- [`@restact/store-sql`](packages/store-sql/README.md) keeps objects and verbs in SQLite, Postgres or Cloudflare D1.
+- Options of the core add [MCP for agents](docs/agents.md), [verbs that shape their HTTP response](packages/core/README.md#http-verbs),
+  [signed incoming webhooks](packages/core/README.md#webhook-verification), [secrets](packages/core/README.md#secrets),
+  [quotas](packages/core/README.md#owner-quota) and [verbs in the app's own code, over data it already has](docs/existing-data.md).
+
+The core runs on Node, Deno, Bun and Cloudflare Workers; the Express adapter needs Node.
+[Runtimes](README.md#runtimes) says which runner to use on each. The in-process runner cannot stop every verb on time, so
+use it only for code you trust.
+
+**What it does not promise yet**
+
+- **A stable API.** While the version is `0.x`, a minor release may break your code
+  ([version rule](CONTRIBUTING.md#version-rule)).
+- **An outside audit.** Nobody independent has reviewed the sandbox. Read the [security policy](SECURITY.md) before you run
+  code from strangers.
+- **Collected proof of isolation.** For tenants who do not trust each other, use the
+  [process pool](docs/process-executor.md) on Linux with Node, which CI tests on x64. The page that collects the results,
+  versions and skipped checks is still to come ([#249](https://github.com/restact/restact-js/issues/249)). The default
+  pool, `createPool`, does not contain a verb that breaks out of the JavaScript or WebAssembly engine.
+- **A settled setup for self-hosted workerd,** the open-source Workers runtime. The [external executor](docs/external-executor.md)
+  has not been run against the protocol's test suite, so its options can still change ([#319](https://github.com/restact/restact-js/issues/319)).
+- **Exact time limits on hosted Cloudflare.** A hostile verb can run up to about twice its limit plus 2.3 s.
+- **Everything the protocol describes.** Missing are event subscriptions, schedules, background calls, listing objects over
+  HTTP, binary values such as images, language-model calls from a verb, and verbs in Python. A server's discovery document
+  lists what it supports.
+
+The entries below have the details.
+
 ### Added
 
 - [Who may do what](docs/access.md), one page on who can be named in a rule, which list decides what, whose authority a verb runs with and what the host decides, with recipes for sharing with one person and with a group. A test runs its commands ([#952](https://github.com/restact/restact-js/issues/952)).

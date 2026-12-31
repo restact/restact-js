@@ -23,6 +23,52 @@ import {
 
 const NAMES = [undefined, "get", "put", "root", "none"];
 
+// Every literal or {id} combination to depth 5, so a short path and a walked one have a row on each branch.
+const LITERALS = ["a", "b", "c", "d", "e"];
+const COMBOS: string[][] = [[]];
+let level: string[][] = [[]];
+for (const lit of LITERALS) {
+  level = level.flatMap((p) => [
+    [...p, lit],
+    [...p, "{id}"],
+  ]);
+  COMBOS.push(...level);
+}
+const EVERY: Catalog = [
+  ...COMBOS.map((p): [string, string] => [p.join("/"), "n"]),
+  ...COMBOS.filter((p) => p.length % 2 === 1).map((p): [string, string] => [p.join("/"), "m"]),
+  ...[
+    "x",
+    "A",
+    "a/x",
+    "x/b",
+    "a/b/x",
+    "a/b-x",
+    "a/b0",
+    "a/b/c0",
+    "a/b/c/x",
+    "a/b/c/d/x",
+    "a/{id}x",
+    "a/b/c/d/e/f",
+  ].map((p): [string, string] => [p, "n"]),
+];
+const EVERY_PATHS = [
+  ...LITERALS.map((_, len) => LITERALS.slice(0, len + 1)).flatMap((base) => [
+    base.join("/"),
+    ...base.flatMap((_, i) =>
+      ["{id}", "b\u0000", "\ud800", "", "x"].map((s) => base.with(i, s).join("/")),
+    ),
+    `/${base.join("/")}`,
+    `${base.join("/")}/`,
+  ]),
+  "",
+  "/",
+  "//",
+  "///",
+  "a//c",
+  "a///d",
+];
+
 for (const kind of ["sync", "async"] as const) {
   const make = (db = freshDb(), opts: { namespace?: string; prefix?: string } = {}) =>
     sqlStore(driverFor(db, kind), sqliteDialect, opts).verbs;
@@ -39,6 +85,20 @@ for (const kind of ["sync", "async"] as const) {
             expectedFor(CATALOG, path, name),
             `${JSON.stringify(path)} ${String(name)}`,
           );
+        }
+      }
+    });
+
+    it("is exact either side of the short-path boundary, and returns no header twice", async () => {
+      const db = freshDb();
+      bulk(db, EVERY);
+      const cand = candidatesOf(make(db));
+      for (const path of EVERY_PATHS) {
+        for (const name of ["n", "m", undefined]) {
+          const got = idsOf(await cand(path, name));
+          const at = `${JSON.stringify(path)} ${String(name)}`;
+          assert.equal(new Set(got).size, got.length, `no header twice: ${at}`);
+          assert.deepEqual(got, expectedFor(EVERY, path, name), at);
         }
       }
     });
@@ -107,6 +167,8 @@ for (const kind of ["sync", "async"] as const) {
       assert.deepEqual(idsOf(await cand("a/b/c", "n")), ["n@a/b/c"]);
       assert.deepEqual(idsOf(await cand("a/b", "n")), []);
       assert.deepEqual(idsOf(await cand("a/b/c/d", "n")), ["n@a/b/c", "n@a/b/c/d"]);
+      assert.deepEqual(idsOf(await cand("a/b/c/q", "n")), ["n@a/b/c"]);
+      assert.deepEqual(idsOf(await cand("a/b/q/q", "n")), []);
     });
 
     it("a literal branch that dead-ends does not hide the {id} branch", async () => {
@@ -119,6 +181,7 @@ for (const kind of ["sync", "async"] as const) {
       const cand = candidatesOf(verbs);
       assert.deepEqual(idsOf(await cand("a/lit", "n")), ["n@a/{id}"]);
       assert.deepEqual(idsOf(await cand("a/lit/q", "n")), ["n@a/{id}", "n@{id}/lit/q"]);
+      assert.deepEqual(idsOf(await cand("a/lit/q/r", "n")), ["n@a/{id}", "n@{id}/lit/q"]);
       assert.deepEqual(idsOf(await cand("a/lit/deep/x/y", "n")), ["n@a/lit/deep/x", "n@a/{id}"]);
     });
 
@@ -135,6 +198,8 @@ for (const kind of ["sync", "async"] as const) {
       assert.deepEqual(idsOf(got), ["n@a/{id}", "n@{id}"]);
       assert.equal((await cand("a/{id}")).length, 3);
       assert.equal((await cand("{id}/{id}", "n")).length, 1);
+      assert.deepEqual(idsOf(await cand("a/{id}/{id}/{id}", "n")), ["n@a/{id}", "n@{id}"]);
+      assert.equal((await cand("a/{id}/{id}/{id}")).length, 3);
     });
 
     for (const bad of ["b\u0000c", "b\ud800c", "\udc00", "b\ud800", "\u0000"]) {
@@ -153,7 +218,9 @@ for (const kind of ["sync", "async"] as const) {
         const got = await cand(`a/${bad}`, "n");
         assert.deepEqual(idsOf(got), ["n@a/{id}"]);
         assert.deepEqual(idsOf(await cand(bad)), ["m@{id}"]);
-        assert.ok(rec.reads.length >= 2, "statements were recorded");
+        assert.deepEqual(idsOf(await cand(`a/${bad}/q/q`, "n")), ["n@a/{id}"]);
+        assert.deepEqual(idsOf(await cand(`${bad}/q/q/q`)), ["m@{id}"]);
+        assert.ok(rec.reads.length >= 4, "statements were recorded");
         for (const r of rec.reads) {
           for (const p of r.params) {
             if (typeof p === "string") {
@@ -177,6 +244,7 @@ for (const kind of ["sync", "async"] as const) {
         rec.reads.length = 0;
         assert.throws(() => verbs.list(bad), TypeError);
         assert.throws(() => cand("a/b", bad), TypeError);
+        assert.throws(() => cand("a/b/c/d", bad), TypeError);
         assert.equal(rec.reads.length, 0);
       });
     }
@@ -201,11 +269,13 @@ for (const kind of ["sync", "async"] as const) {
       await seed(verbs, cat);
       const cand = candidatesOf(verbs);
       for (const s of [...segs, "100", "a", "%", "_", "zz"]) {
-        assert.deepEqual(
-          idsOf(await cand(`a/${s}`, "n")),
-          expectedFor(cat, `a/${s}`, "n"),
-          JSON.stringify(s),
-        );
+        for (const path of [`a/${s}`, `a/${s}/q/q`]) {
+          assert.deepEqual(
+            idsOf(await cand(path, "n")),
+            expectedFor(cat, path, "n"),
+            JSON.stringify(path),
+          );
+        }
       }
       assert.deepEqual(idsOf(await cand("a/100%", "n")), ["n@a/100%"]);
     });
@@ -243,16 +313,20 @@ for (const kind of ["sync", "async"] as const) {
 describe("verbs.candidates and the sync flag", () => {
   it("a sync driver answers with an array, not a promise", () => {
     const { verbs } = sqliteStore(freshDb());
-    const r = candidatesOf(verbs)("a/b", "n");
-    assert.ok(Array.isArray(r), "a value");
-    assert.equal(typeof (r as { then?: unknown }).then, "undefined", "not thenable");
+    for (const path of ["a/b", "a/b/c/d"]) {
+      const r = candidatesOf(verbs)(path, "n");
+      assert.ok(Array.isArray(r), "a value");
+      assert.equal(typeof (r as { then?: unknown }).then, "undefined", "not thenable");
+    }
   });
 
   it("an async driver answers with a promise", async () => {
     const verbs = sqlStore(driverFor(freshDb(), "async"), sqliteDialect).verbs;
-    const r = candidatesOf(verbs)("a/b", "n");
-    assert.equal(typeof (r as { then?: unknown }).then, "function");
-    assert.deepEqual(await r, []);
+    for (const path of ["a/b", "a/b/c/d"]) {
+      const r = candidatesOf(verbs)(path, "n");
+      assert.equal(typeof (r as { then?: unknown }).then, "function");
+      assert.deepEqual(await r, []);
+    }
   });
 });
 
@@ -294,12 +368,17 @@ describe("verbs.candidates sends one statement per call", () => {
           const opts = pageSize === undefined ? {} : { pageSize };
           const cand = candidatesOf(sqlStore(driver, sqliteDialect, opts).verbs);
           await cand("a/b/c", "pick"); // the first call on an async driver also runs the memoised schema check
-          for (const name of ["pick", undefined]) {
+          for (const [path, name] of [
+            ["a/b/c", "pick"],
+            ["a/b/c", undefined],
+            ["a/b/c/d", "pick"],
+            ["a/b/c/d", undefined],
+          ] as const) {
             reads.length = 0;
             rows.length = 0;
-            const got = await cand("a/b/c", name);
+            const got = await cand(path, name);
             assert.equal(reads.length, 1, `one driver.all call: ${reads.join(" | ")}`);
-            const want = expectedFor(cat, "a/b/c", name);
+            const want = expectedFor(cat, path, name);
             assert.deepEqual(idsOf(got), want);
             assert.deepEqual(
               rows,

@@ -83,6 +83,20 @@ const bytes = (v: unknown): Uint8Array => {
 // The walk reads at most the first WALK segments of a path: at most 2^(WALK+1) - 1 nodes, two index probes each,
 // whatever is stored. A small catalog can cost a bounded constant more than reading the name.
 const WALK = 8;
+// A path of at most SHORT segments is not walked: its patterns, at most 15 point probes, are fewer than the walk's.
+// Past it a prepared Postgres lookup on a small table gets slower.
+const SHORT = 3;
+// Every pattern that can match a path: each prefix, each segment as itself or {id}.
+function patternsOf(segs: readonly string[]): string[] {
+  const out = [""];
+  let level = [""];
+  segs.forEach((s, d) => {
+    level = level.flatMap((p) => [s, "{id}"].map((t) => (d === 0 ? t : `${p}/${t}`)));
+    out.push(...level);
+  });
+  // A segment that is {id} lists a pattern twice, and an empty first one repeats the root.
+  return [...new Set(out)];
+}
 // Whether a pattern matches the segments of a path: no more segments than the path, each equal or {id}. It reads
 // the pattern once and stops at the first mismatch. The root pattern "" matches every path.
 function matches(pattern: string, segs: readonly string[]): boolean {
@@ -653,6 +667,57 @@ export function sqlStore(
     return pos;
   };
 
+  // The candidates statement depends only on whether a name is given and on the path's length, so each text is
+  // built and numbered once.
+  const candidatesTexts = new Map<string, string>();
+  const candidatesText = (named: boolean, shape: "short" | "walk" | "deep"): string => {
+    const at = `${shape} ${named}`;
+    let text = candidatesTexts.get(at);
+    if (text === undefined) {
+      text = fix(candidatesSql(named, shape));
+      candidatesTexts.set(at, text);
+    }
+    return text;
+  };
+  const candidatesSql = (named: boolean, shape: "short" | "walk" | "deep"): string => {
+    const nm = named ? "x.name = ? AND " : "";
+    const points = dialect.fetch(verbs, `x.ns = ? AND ${nm}${dialect.point("x.pattern", "u.p")}`);
+    if (shape === "short")
+      return `SELECT ${HEADER_COLS} FROM (SELECT s AS p FROM (${dialect.segments}) seg) u ${points}`;
+    const np = "CASE WHEN w.d = 0 THEN c.s ELSE w.p || '/' || c.s END";
+    const order = named ? "x.name, x.pattern" : "x.pattern";
+    // A correlated scalar probe with LIMIT 1 stays an index probe per prefix; an EXISTS can become a hashed
+    // subplan that reads the whole namespace. Unnamed, the probe is the successor of the prefix compared for
+    // equality: an equality filter lets Postgres choose a sequential scan per probe when statistics say the table
+    // holds few distinct patterns. Named, the probe covers the whole primary key; Dialect.point writes it so Postgres
+    // prices it by the index range, not by equality selectivity.
+    const seen = (p: string) =>
+      named
+        ? `(SELECT 1 FROM ${verbs} x WHERE x.ns = ? AND x.name = ? AND ${dialect.point("x.pattern", p)} LIMIT 1) IS NOT NULL`
+        : `(SELECT x.pattern FROM ${verbs} x WHERE x.ns = ? AND x.pattern >= ${p} ORDER BY x.pattern LIMIT 1) = ${p}`;
+    // Whether a pattern lies below a prefix: the first pattern at or after `prefix/` is below `prefix0`. Unnamed,
+    // it reads one index row. Named, the probe can still read other names' rows through verbs_pattern while
+    // statistics are stale; ANALYZE usually clears it. No successor (NULL) counts as absent.
+    const below = (p: string) =>
+      `(SELECT x.pattern FROM ${verbs} x WHERE x.ns = ? AND ${nm}x.pattern >= ${p} || '/' ` +
+      `ORDER BY ${order} LIMIT 1) < ${p} || '0'`;
+    return (
+      `WITH RECURSIVE seg(i, s) AS (${dialect.segments}), ` +
+      `w(d, p) AS (SELECT 0, ${dialect.empty} UNION SELECT w.d + 1, ${np} FROM w ` +
+      `JOIN (SELECT i, s FROM seg UNION SELECT i, '{id}' FROM seg) c ON c.i = w.d ` +
+      `WHERE ${seen(np)} OR ${below(np)}) ` +
+      `SELECT ${HEADER_COLS} FROM (SELECT DISTINCT p FROM w) u ` +
+      points +
+      (shape === "deep"
+        ? ` UNION ALL SELECT ${HEADER_COLS} FROM (SELECT DISTINCT p FROM w WHERE d = ${WALK}) u ` +
+          dialect.fetch(
+            verbs,
+            `x.ns = ? AND ${nm}x.pattern >= u.p || '/' AND x.pattern < u.p || '0'`,
+          )
+        : "")
+    );
+  };
+
   const verbStore: VerbStore = {
     ...syncFlag,
     atomicConditional: true,
@@ -701,12 +766,13 @@ export function sqlStore(
         o?.signal,
       );
     },
-    // One statement: walk the first WALK segments, keeping a prefix only while a stored pattern equals it or lies in
-    // [prefix/, prefix0) (every pattern below it), then read the patterns that equal a kept prefix. A path longer
+    // One statement. A path of at most SHORT segments probes each pattern of patternsOf. A longer one walks the
+    // first WALK segments, keeping a prefix only while a stored pattern equals it or lies in
+    // [prefix/, prefix0) (every pattern below it), then reads the patterns that equal a kept prefix. A path longer
     // than WALK also reads the patterns below each prefix kept at depth WALK. Rows are matched against the whole
-    // path here, before any JSON is parsed. The two row sources never overlap: a pattern read by equality has at most
-    // WALK segments and a pattern read below a depth-WALK prefix has more, and prefixes of one depth are never below
-    // each other, so UNION ALL returns each row once. That holds on a UTF-8 database, where byte order and code
+    // path here, before any JSON is parsed. The walk's two row sources never overlap: a pattern read by equality has
+    // at most WALK segments and a pattern read below a depth-WALK prefix has more, and prefixes of one depth are never
+    // below each other, so UNION ALL returns each row once. That holds on a UTF-8 database, where byte order and code
     // point order agree.
     candidates: (path, name, o) => {
       if (typeof path !== "string")
@@ -714,53 +780,25 @@ export function sqlStore(
       if (name !== undefined) key(name, "name");
       // A segment a key cannot hold matches only a {id} pattern, so it is replaced and never bound.
       const segs = path === "" ? [] : path.split("/").map((s) => (UNSTORABLE.test(s) ? "{id}" : s));
-      const nm = name === undefined ? "" : "x.name = ? AND ";
-      const np = "CASE WHEN w.d = 0 THEN c.s ELSE w.p || '/' || c.s END";
-      const order = name === undefined ? "x.pattern" : "x.name, x.pattern";
-      // A correlated scalar probe with LIMIT 1 stays an index probe per prefix; an EXISTS can become a hashed
-      // subplan that reads the whole namespace. Unnamed, the probe is the successor of the prefix compared for
-      // equality: an equality filter lets Postgres choose a sequential scan per probe when statistics say the table
-      // holds few distinct patterns. Named, the probe covers the whole primary key; Dialect.point writes it so Postgres
-      // prices it by the index range, not by equality selectivity.
-      const seen = (p: string) =>
-        name === undefined
-          ? `(SELECT x.pattern FROM ${verbs} x WHERE x.ns = ? AND x.pattern >= ${p} ORDER BY x.pattern LIMIT 1) = ${p}`
-          : `(SELECT 1 FROM ${verbs} x WHERE x.ns = ? AND x.name = ? AND ${dialect.point("x.pattern", p)} LIMIT 1) IS NOT NULL`;
-      // Whether a pattern lies below a prefix: the first pattern at or after `prefix/` is below `prefix0`. Unnamed,
-      // it reads one index row. Named, the probe can still read other names' rows through verbs_pattern while
-      // statistics are stale; ANALYZE usually clears it. No successor (NULL) counts as absent.
-      const below = (p: string) =>
-        `(SELECT x.pattern FROM ${verbs} x WHERE x.ns = ? AND ${nm}x.pattern >= ${p} || '/' ` +
-        `ORDER BY ${order} LIMIT 1) < ${p} || '0'`;
       const one = name === undefined ? [] : [name];
-      const deep = segs.length > WALK;
+      const shape = segs.length <= SHORT ? "short" : segs.length > WALK ? "deep" : "walk";
       return ready(
         () =>
           then(
-            all(
-              `WITH RECURSIVE seg(i, s) AS (${dialect.segments}), ` +
-                `w(d, p) AS (SELECT 0, ${dialect.empty} UNION SELECT w.d + 1, ${np} FROM w ` +
-                `JOIN (SELECT i, s FROM seg UNION SELECT i, '{id}' FROM seg) c ON c.i = w.d ` +
-                `WHERE ${seen(np)} OR ${below(np)}) ` +
-                `SELECT ${HEADER_COLS} FROM (SELECT DISTINCT p FROM w) u ` +
-                dialect.fetch(verbs, `x.ns = ? AND ${nm}${dialect.point("x.pattern", "u.p")}`) +
-                (deep
-                  ? ` UNION ALL SELECT ${HEADER_COLS} FROM (SELECT DISTINCT p FROM w WHERE d = ${WALK}) u ` +
-                    dialect.fetch(
-                      verbs,
-                      `x.ns = ? AND ${nm}x.pattern >= u.p || '/' AND x.pattern < u.p || '0'`,
-                    )
-                  : ""),
-              [
-                JSON.stringify(segs.slice(0, WALK)),
-                ns,
-                ...one,
-                ns,
-                ...one,
-                ns,
-                ...one,
-                ...(deep ? [ns, ...one] : []),
-              ],
+            driver.all(
+              candidatesText(name !== undefined, shape),
+              shape === "short"
+                ? [JSON.stringify(patternsOf(segs)), ns, ...one]
+                : [
+                    JSON.stringify(segs.slice(0, WALK)),
+                    ns,
+                    ...one,
+                    ns,
+                    ...one,
+                    ns,
+                    ...one,
+                    ...(shape === "deep" ? [ns, ...one] : []),
+                  ],
             ),
             (rows) => rows.filter((r) => matches(r.pattern as string, segs)).map(header),
           ),

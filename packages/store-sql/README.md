@@ -46,7 +46,9 @@ the app finishes serving requests.
 `sqliteStore` creates its tables when it is called. It accepts anything with `prepare(sql).all(...params)` and
 `prepare(sql).run(...params)`, and imports none of `node:sqlite`, `better-sqlite3` or `bun:sqlite`.
 Only `node:sqlite` is tested; `better-sqlite3` and `bun:sqlite` fit that shape. A database opened with
-`readBigInts` works. `node:sqlite` prints an experimental warning on Node 22. For more than one process on one
+`readBigInts` works. The store keeps up to 128 prepared statements and reuses them. One that bound more than 16,384
+characters and bytes in all is not kept, because SQLite holds a statement's last values. Stop using the store before
+you close the database: on `bun:sqlite` a kept statement still answers after `close()`. `node:sqlite` prints an experimental warning on Node 22. For more than one process on one
 file, use WAL and a busy timeout. One file serves one machine.
 
 ## Artifact cleanup
@@ -465,8 +467,9 @@ more than one instance gives every instance the same database.
 
 ## Route lookup and its index
 
-`verbs.candidates(path, name?)` answers in one statement on every backend: a recursive walk over the first 8 segments of
-the path keeps a prefix only while a stored pattern equals it or lies below it, then reads the rows whose pattern
+`verbs.candidates(path, name?)` answers in one statement on every backend. For a path of up to 3 segments the store lists
+the patterns that can match, at most 15, and the statement probes the index for each. For a longer path a recursive walk
+over the first 8 segments of the path keeps a prefix only while a stored pattern equals it or lies below it, then reads the rows whose pattern
 equals a kept prefix. The walk probes at most 511 nodes whatever is stored. For a path longer than 8 segments the
 statement also reads the rows below each prefix kept at depth 8, and the store keeps only exact matches before it
 parses any JSON. So definitions that share a path's first 8 matched segments are read even when they do not match, and
@@ -480,14 +483,14 @@ costs 2 reads of the verbs table, and a composed call to one child costs 4. The 
 whose prefix matches the path, so a catalog with many `{id}` segments costs more than one of literals. Discovery and
 the deploy `calls` check still read every header.
 
-The unnamed walk probe is a successor probe. Every other point test is written by `Dialect.point`, which on Postgres is
+The walk's unnamed probe is a successor probe. Every other point test is written by `Dialect.point`, which on Postgres is
 the equality plus a degenerate range. Postgres multiplies the selectivities of `ns`, `name` and `pattern` as if they
 were independent and chose a Seq Scan per probe when namespaces shared a table on fresh statistics, and the range alone made it
 JIT-compile large catalogs; the two together avoid both at ordinary scale. JIT can still occur on large shared tables
 (21 to 26 ms against 0.4 to 0.5 ms for named lookups at 900,000 to 2 million rows); the benign single-namespace catalog
 at 2.5 million rows does not JIT. The named form may use either index for a point probe.
 
-Limits. The figures are review measurements on this machine; see [ADR 0021](../../docs/decisions/0021-indexed-route-lookup.md):
+Limits of the walk. The figures are review measurements on this machine; see [ADR 0021](../../docs/decisions/0021-indexed-route-lookup.md):
 
 - The probes are bounded: at most 511 walk nodes, two probes each.
 - A lookup over a small catalog costs a bounded constant more than reading the name whole, and does not always cost

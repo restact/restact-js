@@ -588,6 +588,8 @@ section 6 are met this way for a held write; the order of checks and every answe
   store's object, which a store may change in place.
 - A later held write whose access read gives the same version adjusts that size by the member it changes. A store never
   reuses a version (the object store contract), so equal versions mean equal members. Another version is measured again.
+- Without a byte quota nothing asks for the size of a removal, so one that is a frame's first write of a path is not
+  measured and leaves no copy. The next write of the path measures.
 - On a `sync` store that later write also uses the kept copy in place of a members read. An asynchronous store is read
   at each call: without that read, a write would reach the frame's budgets ahead of one that overlaps it and change
   which of the two is refused. A store without `getAccess` gives its members with every access read.
@@ -600,6 +602,22 @@ section 6 are met this way for a held write; the order of checks and every answe
 
 Where the kept copy stands for a members read, the request deadline is still checked. A store failure that only that
 read would have met no longer shows at the call; the commit's own read decides it.
+
+The access read is then the last look at the store before the write is buffered. A write by another process that lands
+after it, one that sets a `final` property say, is not seen at the call, where the members read just after it would
+have seen the version move. The held write is refused at the commit, but a `setAt` of another path made in between has
+landed. The members read had the same gap after it, and a second access read would only move the gap (Nathan,
+2026-12-31). A store with one process, such as `memoryStore`, has no such gap within a call.
+
+Two rules follow:
+
+- The commit decides on its own fresh read: authority, `final`, the size cap and the quota. It never takes a kept
+  copy or a decision made at a call. A held write's answer is a forecast, and the commit's is the one that protects
+  the object.
+- A held write that succeeds is not a lock. Two overlapping requests can both `set` one unset `final` property, since
+  neither sees the other's buffer, and the second is refused only at its commit. `setAtIf` commits at the call, so one
+  of the two gets `precondition-failed`. One commit over several objects is
+  [#264](https://github.com/restact/restact-js/issues/264).
 
 ## Tests
 

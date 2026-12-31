@@ -435,7 +435,8 @@ export type WasmVerbDriver = {
       imports?: unknown;
       onLog?: (e: RunnerLogEntry) => void;
       http?: boolean; // run as an HTTP verb (RUN mode 0x03), decided by the record
-      // The request deadline's signal (#240); the call resolves `timeout` when it aborts.
+      // The request deadline's signal (#240), or for a composed call one that also aborts when its composer ends; the
+      // call resolves `timeout` when it aborts.
       signal?: AbortSignal;
       // Names this call in a driver's operator events; `Core.executorContext` maps it back.
       correlationId?: string;
@@ -482,8 +483,8 @@ export type VerbRunner = {
       onLog?: (e: RunnerLogEntry) => void;
       // The verb's memory limit in bytes, from its stored `mem_mb`; passed only to a runner with `heapCap`.
       heapBytes?: number;
-      // The request deadline's signal (#240): resolve `timeout` when it aborts. A rejection after the deadline is
-      // still answered 504.
+      // The request deadline's signal (#240), or for a composed call one that also aborts when its composer ends:
+      // resolve `timeout` when it aborts. A rejection after the deadline is still answered 504.
       signal?: AbortSignal;
       // Names this call in a driver's operator events; `Core.executorContext` maps it back.
       correlationId?: string;
@@ -515,9 +516,9 @@ export type IdentityOptions = {
   // Claim names verbs may read in pairwise mode; default none. Never `sub` or `act`.
   claims?: readonly string[];
 };
-// A secret's key: the object's concrete path and the version the core minted for one write.
+// A value's key: the secret's name with a leading slash, and the version the core minted for one write.
 export type SecretRef = { path: string; version: string };
-// The host's secrets store (ADR 0030). The mount hands it a string and never reads one back.
+// The host's secrets store (ADR 0030), behind `<base>/secrets`. No route reads a value back.
 export interface SecretsBackend {
   put(ref: SecretRef, value: string, opts?: { signal?: AbortSignal }): Promise<void>;
   // Core-internal consumers only; no route and no import reaches it.
@@ -550,17 +551,17 @@ export type SecretResolver = (
   lookup: SecretLookup,
   opts: { signal: AbortSignal },
 ) => MaybePromise<SecretAnswer>;
-// One of two forms. With `backend` the core manages secrets at `mounts`: route patterns without a leading slash, in the
-// object grammar (concrete segments and `{id}`). With `resolve` the host does, and the core serves nothing for them.
+// One of two forms. With `backend` the core manages secrets at `<base>/secrets`; it needs a writable object store with
+// `scan`. With `resolve` the host manages them, and `<base>/secrets` is 404.
 export type SecretsOptions =
-  | { mounts: readonly string[]; backend: SecretsBackend; resolve?: undefined }
-  | { resolve: SecretResolver; mounts?: undefined; backend?: undefined };
+  | { backend: SecretsBackend; resolve?: undefined }
+  | { resolve: SecretResolver; backend?: undefined };
 
 export type CoreOptions<H = unknown> = {
   // The prefix the server is mounted at, as the core receives it: empty, or `/segment`s. Routes requests, discovery and /mcp.
   basePath: string;
   // The prefix clients use, for every URI reference the core writes (today the Content-Location of a verb property, the
-  // uri of an MCP binary resource, the resolved form of an HTTP verb's relative Location and request.apiRoot()).
+  // uri of an MCP binary resource, the resolved form of an HTTP verb's relative Location and apiRoot()).
   // Same grammar as basePath; defaults to basePath. Set it when a proxy strips the prefix before the request arrives.
   // Configuration only, never read from a request header field.
   publicBasePath?: string;
@@ -658,7 +659,7 @@ export type CoreOptions<H = unknown> = {
   // signed-in caller may create at a free path.
   mayCreate?: (principal: Principal, path: string) => boolean;
   // ADR 0030: with `backend`, `secrets-management` is advertised and served. With `resolve`, or absent, it is not, and
-  // `value` is ordinary data.
+  // every request on `<base>/secrets` is 404.
   secrets?: SecretsOptions;
   // ADR 0033: a soft cap on what one owner holds, the owner being the one recorded when the object or verb was
   // created. Each member is a whole number from 0 (a cap of zero); an absent member is no cap. A write that would

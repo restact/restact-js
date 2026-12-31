@@ -1,4 +1,4 @@
-// The secrets mount (ADR 0030) through the Express adapter, both majors; the scenarios are shared with Hono.
+// Secrets management (ADR 0030) through the Express adapter, both majors; the scenarios are shared with Hono.
 import { BASE, secretsHttpSuite } from "../../core/test/secrets.http.helpers.ts";
 import { restact } from "../src/index.ts";
 import { listen, MAJORS } from "./harness.ts";

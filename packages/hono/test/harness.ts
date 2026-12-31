@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import type { Server } from "node:http";
+import { createServer as createHttpServer, type Server } from "node:http";
 import type { createServer as createHttp2Server, Http2Server } from "node:http2";
 import type { AddressInfo } from "node:net";
 import { connect } from "node:net";
-import { serve } from "@hono/node-server";
+import { getRequestListener, RequestError, serve } from "@hono/node-server";
 import type { Core, Principal, PrincipalProvider } from "@restact/core";
 import { Hono } from "hono";
 // Source, not the package: the core is unbuilt when tests run, and the adapter itself imports only its types.
@@ -73,11 +73,31 @@ export function rig(
   return { app, real, fetched, hosts };
 }
 
-export async function listen(app: Hono, createServer?: typeof createHttp2Server) {
-  const server = await new Promise<Server | Http2Server>((resolve) => {
-    const s = serve({ fetch: app.fetch, port: 0, hostname: "127.0.0.1", createServer }, () =>
-      resolve(s as Server | Http2Server),
+// The error handler the README shows; node.test.ts compares the two texts.
+const errorHandler = (error: unknown) => {
+  if (error instanceof RequestError) {
+    return Response.json(
+      { type: "about:blank", title: "Invalid input", status: 400, restact_code: "invalid-input" },
+      { status: 400, headers: { "content-type": "application/problem+json" } },
     );
+  }
+  console.error(error);
+  return new Response(null, { status: 500 });
+};
+
+// `problems` builds the server the README shows in place of serve(), so the server's own refusals carry the core's code.
+export async function listen(
+  app: Pick<Hono, "fetch">,
+  { createServer, problems }: { createServer?: typeof createHttp2Server; problems?: boolean } = {},
+) {
+  const server = await new Promise<Server | Http2Server>((resolve) => {
+    const s = problems
+      ? createHttpServer(
+          getRequestListener(app.fetch, { errorHandler, hostname: "127.0.0.1" }),
+        ).listen(0, "127.0.0.1", () => resolve(s as Server))
+      : serve({ fetch: app.fetch, port: 0, hostname: "127.0.0.1", createServer }, () =>
+          resolve(s as Server | Http2Server),
+        );
   });
   const { port } = server.address() as AddressInfo;
   return {

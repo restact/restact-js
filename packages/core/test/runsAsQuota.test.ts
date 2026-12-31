@@ -12,7 +12,7 @@ import { assertProblem } from "./helpers.ts";
 import { recordingLedger } from "./ledgerFakes.ts";
 import { objectRig, text } from "./object.helpers.ts";
 import { type FRig, PAIR, player, type Step, verbAt } from "./runsAsFrame.helpers.ts";
-import { backendOf, MOUNTS } from "./secrets.helpers.ts";
+import { backendOf } from "./secrets.helpers.ts";
 import { dep, KEY, putRef } from "./webhook.helpers.ts";
 import { signed } from "./webhookDelivery.helpers.ts";
 
@@ -69,7 +69,7 @@ async function world(ownerQuota: Record<string, number>, over: Record<string, un
   const rec = recordingLedger({ durable: true });
   const r = objectRig({
     http: true,
-    secrets: { mounts: MOUNTS, backend: backendOf() },
+    secrets: { backend: backendOf() },
     webhooks: { ledger: rec.ledger },
     ownerQuota,
     objects: t.wrap,

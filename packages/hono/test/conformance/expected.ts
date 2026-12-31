@@ -1,4 +1,4 @@
-// Data only: the expected reds of restact-conformance from restactd v0.1.0-rc.2 (ADR 0008, "Expected reds"), and the
+// Data only: the expected reds of restact-conformance from restactd v0.1.0-rc.4 (ADR 0008, "Expected reds"), and the
 // features the core advertises, which the binary must find or fail. A bump of RESTACT_CONFORMANCE_TAG in ci.yml re-checks
 // both.
 // `detail`, when set, must appear in the FAIL, WARN or SKIP line's reason, so only that cause is expected; any other
@@ -14,33 +14,16 @@ export const EXPECTED: Expected[] = [
   // WARN, a SHOULD the core meets a different way: a runaway loop meets the 2 s deadline (504 timeout) before the
   // runner's tick cap (429 cpu-budget) at its default; the pool's maxTicks could make 429 come first.
   { id: "CORE/LIM-02", outcome: "WARN", issue: "#17" },
-  // Both checks create an object with no policy and want 403 for another caller's deploy. That object is private here,
-  // so the Objects draft requires the answer of an absent one, 409. A release with restact/restactd#2707 and
-  // restact/restactd#2799 drops the entries.
-  {
-    id: "OPT/CODE-OVERRIDE-04",
-    outcome: "FAIL",
-    issue: "restact/restactd#2707",
-    detail:
-      'the inherited owner must not write it: status 409 (wanted 403); body={"type":"about:blank","title":"object-binding","status":409,"restact_code":"object-binding","detail":"no object exists at /confco-',
-  },
-  {
-    id: "AUTHZ/REDEPLOY-NONGRANTEE-403",
-    outcome: "FAIL",
-    issue: "restact/restactd#2799",
-    detail:
-      'status 409 (wanted 403); body={"type":"about:blank","title":"object-binding","status":409,"restact_code":"object-binding","detail":"no object exists at /confrd1; create it first',
-  },
 ];
 
 // PASS lines of the pinned run: a pass that becomes a SKIP or disappears shows as fewer, so the count moves with the
 // list.
-export const EXPECTED_PASSES = 191;
+export const EXPECTED_PASSES = 197;
 
 // SKIP lines of the pinned run: a check that starts or stops being skipped (a feature newly advertised, a fixture gone)
 // moves the count. A pin bump (ADR 0008) updates it in the same PR. The strict-binding skips are listed in its
 // 2026-12-05 amendment.
-export const EXPECTED_SKIPS = 91;
+export const EXPECTED_SKIPS = 106;
 
 // The harness runs strict binding (harness.ts), which advertises object-binding and ancestor-creation-guard.
 export const REQUIRED_FEATURES: string[] = [
@@ -54,6 +37,7 @@ export const REQUIRED_FEATURES: string[] = [
   "data-plane",
   "data-properties",
   "delete-refuse-cascade",
+  "host-api-root",
   "idempotency-key",
   "identity-subject-kind",
   "invocation-write-scope",
@@ -83,8 +67,8 @@ export const REQUIRED_FEATURES: string[] = [
 
 // The second pass (ADR 0008, "The second pass"): the full profile, narrowed to the HTTP Verbs document's `OPT/HTTPV-`
 // checks (the MCP facet's `OPT/HTTPV-MCP-*` share the prefix), its `OPT/WEBHOOK-` and guest-contract checks, the
-// Presentation draft's `OPT/PRES-`, the secrets mount's `OPT/SECRETS-` and the lines below, against a core with
-// `httpVerbs`, `webhooks` and a secrets mount. A bump of RESTACT_CONFORMANCE_TAG re-checks the list.
+// Presentation draft's `OPT/PRES-`, the `OPT/SECRETS-` checks of `/secrets` and the lines below, against a core with
+// `httpVerbs`, `webhooks` and `secrets`. A bump of RESTACT_CONFORMANCE_TAG re-checks the list.
 export const HTTPV_ONLY: string[] = [
   "OPT/HTTPV-",
   "OPT/PRES-",
@@ -106,6 +90,7 @@ export const HTTPV_ONLY: string[] = [
   "AUTHZ/CASCADE-",
   "AUTHZ/FRESHKEY-OTHER-403",
   "AUTHZ/FRESHKEY-WILDCARD-403",
+  "AUTHZ/REDEPLOY-NONREADER-409",
   "AUTHZ/WRITE-AUTHORITY-OWNER-403",
   "OBJ/READ-TIER-GET",
   "OBJ/READ-TIER-IMPLIED",
@@ -126,63 +111,24 @@ export const HTTPV_ONLY: string[] = [
   "OPT/PUTNULL-0",
 ];
 
-export const HTTPV_EXPECTED: Expected[] = [
-  // The check sends a function's input as GET content, a MAY this core refuses; `?input=` is the rule. The function never
-  // runs, so the check does not reach the 403 it is about. A fixed checker, once pinned, drops the entry.
-  {
-    id: "OPT/OBJDELETE-FUNCTION",
-    outcome: "FAIL",
-    issue: "restact/restactd#2749",
-    detail: "a GET or HEAD carries no content; send the input as ?input=",
-  },
-  // The same cause: the function never runs, so the check stops before its last step, a function's refused removal.
-  {
-    id: "OPT/OBJREMOVE-01",
-    outcome: "FAIL",
-    issue: "restact/restactd#2749",
-    detail: "a GET or HEAD carries no content; send the input as ?input=",
-  },
-  // The check takes 204, 400 or 422 for a PUT that replaces an object. This core answers 200 with the stored object.
-  {
-    id: "OPT/PUTNULL-05",
-    outcome: "FAIL",
-    issue: "restact/restactd#2785",
-    detail: 'must be 204, 400 or 422, got 200: {"a":1}',
-  },
-  // Both checks create an object with no policy, which is private here, and want 403 for another caller's verb on it. The
-  // Objects draft requires the answer of an absent object, 409. A release with restact/restactd#2707 drops the entries.
-  {
-    id: "AUTHZ/FRESHKEY-OTHER-403",
-    outcome: "FAIL",
-    issue: "restact/restactd#2707",
-    detail:
-      'status 409 (wanted 403); body={"type":"about:blank","title":"object-binding","status":409,"restact_code":"object-binding","detail":"no object exists at /fkobj; create it first',
-  },
-  {
-    id: "AUTHZ/FRESHKEY-WILDCARD-403",
-    outcome: "FAIL",
-    issue: "restact/restactd#2707",
-    detail:
-      'status 409 (wanted 403); body={"type":"about:blank","title":"object-binding","status":409,"restact_code":"object-binding","detail":"no object exists at /fkroot; create it first',
-  },
-];
+// No expected reds: every check of the second pass passes or skips.
+export const HTTPV_EXPECTED: Expected[] = [];
 
 // PASS lines of the second pass.
-export const HTTPV_PASSES = 87;
+export const HTTPV_PASSES = 105;
 
-// SKIP lines of the second pass: OPT/HTTPV-ABSENT, which only runs against a server without `verb-http-handler`;
-// OPT/PRES-VIEW-01, which deploys `confpres:get` and so runs in the third pass; OPT/SECRETS-SEAL-REGISTRATION, which needs
-// schedules or verb subscriptions; OBJ/READ-TIER-GET and AUTHZ/ANCESTOR-CLAIM-VERB-FRAME, which declare a property
-// through a verb's `/props`, which the core does not serve (restact-js#186); and AUTHZ/WRITE-AUTHORITY-OWNER-403, which in
-// the pinned release writes a `$policy` without `read`, a form the core refuses (#947).
-export const HTTPV_SKIPS = 6;
+// SKIP lines of the second pass: OPT/HTTPV-ABSENT and OPT/SECRETS-ABSENT, which only run against a server without the
+// feature; OPT/PRES-VIEW-01, which deploys `confpres:get` and so runs in the third pass; OBJ/READ-TIER-GET,
+// AUTHZ/ANCESTOR-CLAIM-VERB-FRAME, OPT/SECRETS-LISTS-CONNECTORS and OPT/SECRETS-LISTS-VERIFIERS, which read a verb's
+// `/props`, which the core does not serve (restact-js#186); and five `OPT/SECRETS-` checks of features the core does not
+// advertise (LATER-ANCHOR, SUBTOKEN, NO-HOOK, INHERITED-USE and BIND-CONNECTOR).
+export const HTTPV_SKIPS = 12;
 
-// The first pass's features and those `httpVerbs`, `webhooks` and the mount add: a core that loses one fails the pass and
+// The first pass's features and those `httpVerbs`, `webhooks` and `secrets` add: a core that loses one fails the pass and
 // does not skip.
 export const HTTPV_REQUIRED_FEATURES: string[] = [
   ...REQUIRED_FEATURES,
   "secrets-management",
-  "request-api-root",
   "verb-http-handler",
   "verb-http-query",
   "verb-relative-location",

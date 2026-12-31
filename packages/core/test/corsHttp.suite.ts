@@ -13,7 +13,7 @@ import {
 } from "./cors.helpers.ts";
 import { DISCOVERY, spyStore } from "./helpers.ts";
 import { enc, fn } from "./native.helpers.ts";
-import { backendOf, MOUNTS } from "./secrets.helpers.ts";
+import { backendOf } from "./secrets.helpers.ts";
 
 const BASE = "/restact";
 const OK = "https://app.example";
@@ -89,7 +89,7 @@ async function coreOf(o: Opts = {}) {
     ...(http ? { httpVerbs: {} } : {}),
     ...(o.features === "webhooks"
       ? {
-          secrets: { mounts: MOUNTS, backend: backendOf() },
+          secrets: { backend: backendOf() },
           webhooks: { ledger: { ...memoryLedger(), durable: true } },
         }
       : {}),

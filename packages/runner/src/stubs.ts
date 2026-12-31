@@ -276,3 +276,11 @@ export function createWasiStubs(
   } satisfies Record<string, Record<string, unknown>>;
   return { ...imports, end, captured: () => kept };
 }
+
+const HOST = "rest-act:plugin/host";
+// The stubs with a plugin's interfaces over them; host is merged, and the runner's own log always wins.
+export function withHost(stubs: object, plugin: object): Record<string, object> {
+  const s = stubs as Record<string, object>;
+  const p = plugin as Record<string, object>;
+  return { ...s, ...p, [HOST]: { ...p[HOST], ...s[HOST] } };
+}

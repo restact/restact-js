@@ -1,5 +1,5 @@
 import { isFullAuthority } from "./binding.ts";
-import { requestTimeout, TIMEOUT_DETAIL } from "./deadline.ts";
+import { requestTimeout, signalOpts, TIMEOUT_DETAIL } from "./deadline.ts";
 import type { EffectiveGrants } from "./grants.ts";
 import { jcs, parseJson } from "./json.ts";
 import {
@@ -1229,7 +1229,7 @@ export function objectImport(
               q.prefix,
               from,
               n,
-              descending ? Object.assign(o, { descending }) : o,
+              descending ? signalOpts(ctx.dl, { descending }) : o,
             ),
           ),
         ),

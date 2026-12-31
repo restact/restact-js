@@ -310,7 +310,8 @@ as accessors that can be assigned like a plain property. A request whose stores 
 `AbortController` and no `DOMException`. The core's own waits (the gate, the body read, a native verb's frame and a
 composed call's wait for a build) register with the deadline and do not read it, and the core asks the deadline, not
 the signal, whether a frame has ended. Judging a result with site checks reads it. A composed call's own signal is made
-the same way, and every signal that one end aborts has the same reason.
+the same way, and the signals that one end aborts share its reason. A composed call ended by the signal its driver gave
+has a reason of its own, with the same name and message.
 
 The promise of the 2026-12-15 amendment holds for every signal that was read: it aborts at `at`, at the request's end
 or, for a composed call, at its composer's end, whether or not anything listens to it then. A first read after any of

@@ -10,7 +10,7 @@ import {
 } from "./binding.ts";
 import { rootTree } from "./callTree.ts";
 import type { Deadline } from "./deadline.ts";
-import { RequestTimeout, requestTimeout } from "./deadline.ts";
+import { RequestTimeout, requestTimeout, signalOpts } from "./deadline.ts";
 import type { ExecutorContext, Executors } from "./executors.ts";
 import {
   COMPOSE,
@@ -862,8 +862,8 @@ async function checkSource(
     calls.push(c.id);
     // The deployer, as a root: the key the deploy's admission charges.
     const tree = await rootTree(ctx.keyed, base.caller, c.id);
-    const r = await ctx.dl.gate((o) =>
-      validate.call(ctx.runner, source, Object.assign(o, { correlationId: c.id, tree })),
+    const r = await ctx.dl.gate(() =>
+      validate.call(ctx.runner, source, signalOpts(ctx.dl, { correlationId: c.id, tree })),
     );
     if (r.ok) return undefined;
     if (r.error.code === "syntax-error") {
@@ -1362,8 +1362,11 @@ async function validated(
     call = c;
     calls.push(c.id);
     const tree = await rootTree(ctx.keyed, base.caller, c.id);
-    out = await ctx.dl.gate((o) =>
-      wasm.driver.compile(code, Object.assign(o, { recompile: false, correlationId: c.id, tree })),
+    out = await ctx.dl.gate(() =>
+      wasm.driver.compile(
+        code,
+        signalOpts(ctx.dl, { recompile: false, correlationId: c.id, tree }),
+      ),
     );
   } catch {
     return ctx.dl.expired() ? requestTimeout() : problem(500, "internal");

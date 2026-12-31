@@ -44,11 +44,16 @@ export const bodyTimeout = () => problem(408, "timeout");
 
 export type GateOpts = { signal: AbortSignal };
 
-// The options a gated call is handed: reading `signal` is what makes one, and a store or driver may assign it as it
-// would a plain property. Module-level so the accessor's closure holds only the deadline, never a frame's request or
-// code, however long a callee keeps the object. Add options with Object.assign: a spread would read the signal.
-export function signalOpts(dl: Pick<Deadline, "signal">): GateOpts {
+// The options a store or driver is handed, `extra` included: reading `signal` is what makes one, and a callee may assign
+// it as it would a plain property. Module-level so the accessor's closure holds only the deadline, never a frame's
+// request or code, however long a callee keeps the object. Options go in through `extra`: a spread of the result reads
+// the signal, and Object.assign onto it would call a setter some package left on Object.prototype and lose a limit.
+export function signalOpts<T extends object = object>(
+  dl: Pick<Deadline, "signal">,
+  extra?: T,
+): GateOpts & T {
   return {
+    ...(extra as T),
     get signal() {
       return dl.signal;
     },
@@ -128,7 +133,7 @@ function frameDeadline(at: number, requestOnly: Set<Abort>, siblings?: Set<Abort
   const abort: Abort = (why) => {
     if (!ended) {
       ended = why;
-      // Waiters all precede the first signal read, so running them before the abort keeps registration order.
+      // Only while no signal was read: its first read makes them its listeners.
       for (const fn of waiters) fn();
       waiters.clear();
       // A read signal is always aborted, listened to or not: a holder can poll it or follow it through AbortSignal.any
@@ -146,6 +151,11 @@ function frameDeadline(at: number, requestOnly: Set<Abort>, siblings?: Set<Abort
       if (!ctl) {
         ctl = new AbortController();
         if (ended) ctl.abort(ended());
+        else {
+          // Listeners from here on, in the order they came, so each runs with the signal already aborted.
+          for (const fn of waiters) ctl.signal.addEventListener("abort", fn, { once: true });
+          waiters.clear();
+        }
       }
       return ctl.signal;
     },
@@ -154,14 +164,11 @@ function frameDeadline(at: number, requestOnly: Set<Abort>, siblings?: Set<Abort
     stopped: () => ended !== undefined,
     onAbort(fn) {
       if (ended) return () => {};
-      if (ctl) {
-        const { signal } = ctl;
-        signal.addEventListener("abort", fn, { once: true });
-        return () => signal.removeEventListener("abort", fn);
-      }
-      waiters.add(fn);
+      if (ctl) ctl.signal.addEventListener("abort", fn, { once: true });
+      else waiters.add(fn);
       return () => {
         waiters.delete(fn);
+        ctl?.signal.removeEventListener("abort", fn);
       };
     },
     child(composer) {

@@ -1334,7 +1334,7 @@ async function frameBody(
       const args: Parameters<typeof wasm.driver.invoke>[number][] = [
         built.art,
         input,
-        Object.assign(signalOpts(ctx.dl), {
+        signalOpts(ctx.dl, {
           expectedSha256: sha,
           fuel: lim.maxComputeUnits,
           memoryBytes: lim.maxMemoryBytes,
@@ -1360,7 +1360,7 @@ async function frameBody(
       out = await ctx.runner.invoke(
         source,
         input,
-        Object.assign(signalOpts(ctx.dl), {
+        signalOpts(ctx.dl, {
           deadlineMs,
           correlationId: exec.id,
           ...tree,

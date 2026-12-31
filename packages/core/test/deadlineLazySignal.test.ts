@@ -276,6 +276,62 @@ describe("options the core adds to, for a callee that ignores them, cost no abor
   }
 });
 
+// The options hold a limit the driver enforces, so nothing on Object.prototype may take one out.
+describe("options are own data properties, whatever Object.prototype holds", () => {
+  const POLLUTED = ["heapBytes", "deadlineMs", "memoryBytes", "fuel", "recompile"];
+  // A setter that drops the value: an assignment calls it and makes no own property.
+  const pollute = (t: TestContext) => {
+    const clean = () => {
+      for (const k of POLLUTED) delete (Object.prototype as Record<string, unknown>)[k];
+    };
+    t.after(clean);
+    for (const k of POLLUTED)
+      Object.defineProperty(Object.prototype, k, {
+        get: () => undefined,
+        set() {},
+        configurable: true,
+      });
+    return clean;
+  };
+  const own = (o: object | undefined, keys: string[]) =>
+    keys.map((k) => typeof Object.getOwnPropertyDescriptor(o ?? {}, k)?.value);
+
+  it("for a verb's runner", async (t) => {
+    const runner = Object.assign(stubRunner(), { preempts: true, heapCap: true });
+    const r = rig({ runner });
+    assert.equal(
+      (await deploy(r, "k:v", { as: "alice", kind: "function", query: "mem_mb=1" })).status,
+      201,
+    );
+    const clean = pollute(t);
+    const res = await r.call("GET", "/k:v", { as: "alice" });
+    clean();
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.deepEqual(own(runner.calls[0]?.opts, ["heapBytes", "deadlineMs"]), ["number", "number"]);
+  });
+
+  it("for a component's driver", async (t) => {
+    const seen: object[] = [];
+    const wasm = fakeWasm();
+    wasm.compile = (_component, o) => {
+      seen.push(o as object);
+      return Promise.resolve(envelope());
+    };
+    const r = wasmRig({ wasm });
+    const clean = pollute(t);
+    const put = await deployWasm(r, "k:w");
+    const res = await r.call("POST", "/k:w", { as: "alice", body: "x" });
+    clean();
+    assert.deepEqual([put.status, res.status], [201, 200]);
+    assert.deepEqual(own(seen[0], ["recompile"]), ["boolean"]);
+    assert.deepEqual(own(r.wasm.invokes[0]?.opts, ["memoryBytes", "fuel", "deadlineMs"]), [
+      "number",
+      "number",
+      "number",
+    ]);
+  });
+});
+
 // A store or driver may treat its options as its own, the signal as any other property of them.
 describe("a callee may assign its options' signal", () => {
   const derive = (o: { signal?: AbortSignal }) => {
@@ -529,6 +585,18 @@ describe("dl.onAbort", () => {
       assert.equal(n, 0);
     });
   }
+
+  it("runs `fn` with a read signal already aborted, though registered before the read", (t) => {
+    clock(t);
+    const { dl, done } = startDeadline(MS);
+    const seen: unknown[] = [];
+    const removed = dl.onAbort(() => seen.push("removed"));
+    dl.onAbort(() => seen.push(signal.aborted, reason(signal)));
+    const { signal } = dl;
+    removed();
+    done();
+    assert.deepEqual(seen, [true, ENDED]);
+  });
 
   it("keeps registration order across the first read of the signal", (t) => {
     clock(t);

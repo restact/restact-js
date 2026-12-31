@@ -1,6 +1,5 @@
 import { isFullAuthority } from "./binding.ts";
 import { requestTimeout, TIMEOUT_DETAIL } from "./deadline.ts";
-import { listedTo } from "./frame.ts";
 import type { EffectiveGrants } from "./grants.ts";
 import { jcs, parseJson } from "./json.ts";
 import {
@@ -42,6 +41,7 @@ import { admitsAll, type Rule } from "./props.ts";
 import { type Dim, quotaBody, quotaProblem } from "./quota.ts";
 import { OWNER_ONLY, SEAL, STORED_ONLY } from "./secrets.ts";
 import type { Settled } from "./settle.ts";
+import { offeredTo } from "./trustedAuthor.ts";
 import type {
   Access,
   Json,
@@ -1150,7 +1150,7 @@ export function objectImport(
               // Reserved by a secrets mount: no invocation reaches a definition of the name.
               if (ctx.secrets && n === SEAL) continue;
               const h = bestHead(g, at, n);
-              if (h !== undefined && listedTo(h, p, ctx.features)) out.push(n);
+              if (h !== undefined && offeredTo(ctx, h, p)) out.push(n);
             }
             return out.sort();
           } catch {

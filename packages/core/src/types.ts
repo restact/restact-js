@@ -299,6 +299,8 @@ export interface PrincipalProvider<H = unknown> {
   readonly configured: boolean;
   readonly identityFields: readonly string[];
   readonly challenge: string;
+  // The challenge of a credential that fails verification, which a refused person's gets too (ADR 0051). Default: `challenge`.
+  readonly invalidChallenge?: string;
 }
 // ADR 0007 and 0009: the runner's entry, with the frame's route and depth bound by the core.
 export type VerbLogEntry = {
@@ -628,6 +630,13 @@ export type CoreOptions<H = unknown> = {
   // deploy may lend its own authority to its code and to every caller that code's `execute` policy admits. Absent or
   // false, a stored record that carries the opt-in is held (501). Anything other than a boolean throws.
   runsAsOwner?: boolean;
+  // ADR 0052: whose verbs may run with somebody else's authority. Asked with a verb's owner, or with `null` for a verb that
+  // has no owner and no recorded writer. Synchronous; only `true` trusts. Needs a configured provider. Absent: everybody.
+  trustedAuthor?: (sub: string | null) => boolean;
+  // ADR 0051: asked with the subject of each signed-in request, and with the owner's before a verb runs as that owner.
+  // `true` refuses: a 401 for the request, a 503 for the verb. A throw, a rejection, another value or no answer in time is
+  // a 503. Needs a configured provider. Absent: nobody is refused.
+  refuseSubject?: (sub: string) => boolean | Promise<boolean>;
   // ADR 0039: absent or false, the six accessor names stay reserved and `active-properties` is not advertised. `true`
   // lets a verb be deployed, declared in `calls` and invoked under an accessor name. With a configured provider and
   // implicit binding, construction throws unless the object form names the opt-out. Any other value throws.

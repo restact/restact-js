@@ -195,3 +195,25 @@ test("the wasm memory ask is clamped to wasmMaxMemoryBytes and a smaller ask is 
   assert.equal(clamped, await sent(8 * MiB, 8 * MiB), "an ask above the ceiling was not clamped");
   assert.notEqual(clamped, await sent(8 * MiB, 4 * MiB), "a smaller ask was raised to the ceiling");
 });
+
+test("the front reads an executor's own admission status getter once", async () => {
+  // Return the answer directly. The usual fake's structuredClone would consume the getter first.
+  let reads = 0;
+  const executor = {
+    idFromName: (name: string) => ({ name }),
+    get: () => ({
+      tryAdmit: async () => ({
+        get status() {
+          reads++;
+          return "unavailable";
+        },
+        reason: "wire-mismatch",
+      }),
+    }),
+  };
+  const { driver, events } = await mk({}, { executor });
+  const outcome = await driver.invoke(SRC, IN, opts());
+  assert.equal(reads, 1);
+  assert.ok(isErr(outcome, "unavailable"));
+  assert.equal(events.find((e) => e.kind === "start-failed")?.classification, "wire-mismatch");
+});

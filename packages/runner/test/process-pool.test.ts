@@ -1030,12 +1030,14 @@ test("7h.08 a polluted Object.prototype.forwarding reaches neither the forwarder
   try {
     await forwardingProbe((forward, rawLog) => {
       proto.forwarding = { forward, rawLog, log: true };
+      proto.fw = { forward, rawLog, log: true };
       proto.__forwarding = { forward, rawLog, log: true };
       proto.rawLog = rawLog;
       return {};
     });
   } finally {
     delete proto.forwarding;
+    delete proto.fw;
     delete proto.__forwarding;
     delete proto.rawLog;
   }

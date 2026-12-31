@@ -51,6 +51,7 @@ import type {
   VerbHeader,
   VerbRecord,
 } from "./types.ts";
+import { jsonBytes } from "./utf8.ts";
 import type { VerbsCtx } from "./verbs.ts";
 import { inScope, SCOPE_DETAIL } from "./writeScope.ts";
 
@@ -282,6 +283,9 @@ export function objectImport(
       return m.has(g.name) ? (m.get(g.name) as Json) : undefined;
     });
   };
+  // The shared names in effect that the caller may read, set or not.
+  const sharedIn = (gov: ReadonlyMap<string, Rule>) =>
+    [...gov.values()].filter((g) => g.scope === "shared" && admitsAll(g.read, p, NOBODY));
   // The gate of a read of a named object: the authority decision, then the object as this frame sees it, with its
   // buffer applied (a buffered set on a free path makes it exist). none: nothing here is readable. FAIL: an
   // unparseable policy, which is never allow and never none.
@@ -346,10 +350,7 @@ export function objectImport(
       if (rep === FAIL) return FAIL;
       const out = new Map<string, Json>();
       for (const [k, x] of Object.entries(rep.members)) if (readable(k)) out.set(k, x);
-      // The shared names in effect with a set value the caller may read.
-      const sh = [...gov.values()].filter(
-        (g) => g.scope === "shared" && admitsAll(g.read, p, NOBODY),
-      );
+      const sh = sharedIn(gov);
       const add = (i: number): MaybePromise<Map<string, Json> | undefined | typeof FAIL> => {
         const g = sh[i];
         if (!g) return out.size > 0 ? out : undefined;
@@ -464,7 +465,7 @@ export function objectImport(
     // This path's growth, after the size cap and, for a held write, the frame's budgets.
     const own = (): Growth => {
       const all = !cas ? [...bufOf(at), ...add] : [...add];
-      const size = enc.encode(JSON.stringify(Object.fromEntries(all))).length;
+      const size = jsonBytes(Object.fromEntries(all));
       if (!anon && size > ctx.maxBytes) throw refuse("object-too-large");
       if (hold) {
         const { target, delta } = holdDelta(at, add);
@@ -569,7 +570,6 @@ export function objectImport(
           const cur = Object.hasOwn(stored, cas.name) ? stored[cas.name] : undefined;
           if (!same(cur, cas.expected)) throw refuse("precondition-failed");
         }
-        const size = (m: Record<string, Json>) => enc.encode(JSON.stringify(m)).length;
         // The write as the frame stands: every refusal up to the frame's budgets, then what it would store.
         const decideNow = () => {
           closed();
@@ -606,14 +606,14 @@ export function objectImport(
           // Measured once at most for this decision, which runs again after any other call may have changed the frame.
           let bytes: number | undefined;
           const nextBytes = () => {
-            bytes ??= size(next);
+            bytes ??= jsonBytes(next);
             return bytes;
           };
           if (grows && nextBytes() > ctx.maxBytes) throw refuse("object-too-large");
           // Charged to the stored owner, or to the caller at a free path (ADR 0033 section 7).
           const grown: Growth = {
             n: acc ? 0 : 1,
-            bytes: () => (acc ? nextBytes() - size(stored) : nextBytes()),
+            bytes: () => (acc ? nextBytes() - jsonBytes(stored) : nextBytes()),
           };
           if (!hold) return { next, grown, delta: 0 };
           const { delta } = holdDelta(at, add);
@@ -742,7 +742,7 @@ export function objectImport(
       if (big) throw refuse("object-too-large");
       if (v !== REMOVED) {
         m.set(name, v);
-        if (new TextEncoder().encode(JSON.stringify(Object.fromEntries(m))).length > ctx.maxBytes) {
+        if (jsonBytes(Object.fromEntries(m)) > ctx.maxBytes) {
           throw refuse("object-too-large");
         }
       }
@@ -967,7 +967,7 @@ export function objectImport(
           if (tries + 1 >= ATTEMPTS) throw refuse("conflict");
           return decideHeld(at, none, tries + 1);
         }
-        holdDelete(at, true, fixedGrowth(-1, -enc.encode(JSON.stringify(m)).length));
+        holdDelete(at, true, fixedGrowth(-1, -jsonBytes(m)));
       });
     });
   };
@@ -1069,10 +1069,7 @@ export function objectImport(
           return after(represent(ctx, key, o, p, d.owner, undefined, gov), (rep) => {
             if (rep === FAIL) throw lost();
             const names = Object.keys(rep.members).filter(readable);
-            // The shared names in effect with a set value the caller may read (section 6).
-            const sh = [...gov.values()].filter(
-              (g) => g.scope === "shared" && admitsAll(g.read, p, NOBODY),
-            );
+            const sh = sharedIn(gov);
             const add = (i: number): MaybePromise<string[]> => {
               const g = sh[i];
               if (!g) return names;

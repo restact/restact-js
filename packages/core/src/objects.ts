@@ -32,6 +32,7 @@ import type {
   Stored,
   VerbHeader,
 } from "./types.ts";
+import { jsonBytes } from "./utf8.ts";
 import { inScope, SCOPE_DETAIL, type WriteScope } from "./writeScope.ts";
 
 export type ObjectsCtx = {
@@ -79,8 +80,7 @@ export const unavailable = (dl?: Deadline) =>
   dl?.expired() ? requestTimeout() : problem(503, "unavailable");
 
 // Stored size of a policy. It is kept re-serialized, and a verb's is merged from several requests.
-export const policyBytes = (policy: ObjectPolicy): number =>
-  new TextEncoder().encode(JSON.stringify(policy)).length;
+export const policyBytes = (policy: ObjectPolicy): number => jsonBytes(policy);
 
 // The one read/write authority decision, shared by the data plane and the object imports. No access read is a
 // free path: the caller would own it, so both are admitted. undefined is an unparseable stored policy: fail closed.
@@ -95,9 +95,6 @@ export function decide(acc: Pick<Access, "owner" | "policy"> | undefined, p: Pri
     canWrite: !acc || admits(rules.write, p, owner),
   };
 }
-
-const sizeOf = (members: Record<string, Json>) =>
-  new TextEncoder().encode(JSON.stringify(members)).length;
 
 // What one write adds to its owner: `n` objects, and `bytes`, below 0 when the object shrinks.
 export type Growth = { n: number; bytes: () => number };
@@ -865,7 +862,7 @@ export async function put(
   // A body that only removes shrinks the object, so it is never refused for size (as an import's removal is not).
   // A value write adds `version`, so it is measured too.
   const sets = Object.keys(body.members).length > 0 || minted !== undefined;
-  const measured = sets ? sizeOf(members) : undefined;
+  const measured = sets ? jsonBytes(members) : undefined;
   if (measured !== undefined && measured > ctx.maxBytes) {
     return problem(413, "object-too-large");
   }
@@ -911,7 +908,8 @@ export async function put(
         n: absent ? 1 : 0,
         // A new object holds only what this request sent. An updated one also holds the store's own nested values, which
         // may have changed since they were measured above.
-        bytes: () => (absent ? (measured ?? sizeOf(members)) : sizeOf(members) - sizeOf(kept)),
+        bytes: () =>
+          absent ? (measured ?? jsonBytes(members)) : jsonBytes(members) - jsonBytes(kept),
       },
     ]);
     if (over === FAIL) return unavailable(ctx.dl);

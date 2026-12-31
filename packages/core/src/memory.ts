@@ -7,6 +7,7 @@ import type {
   VerbRecord,
   VerbStore,
 } from "./types.ts";
+import { jsonBytes } from "./utf8.ts";
 
 // How many segments of a pattern the trie indexes; see the trie below.
 const TRIE_DEPTH = 8;
@@ -95,8 +96,7 @@ export function memoryStore(opts: { maxArtifactBytes?: number } = {}): {
   const { held, move } = tally();
   const shared = (path: string, owner: string | null) =>
     owner === null && (path === "/@shared" || path.startsWith("/@shared/"));
-  const sizeOf = (o: Stored | Omit<Stored, "version">) =>
-    new TextEncoder().encode(JSON.stringify(o.members)).length;
+  const sizeOf = (o: Stored | Omit<Stored, "version">) => jsonBytes(o.members);
   // deleteObject and deleteBound share it, so neither goes through a public member a host could replace.
   const dropObject = (path: string, ifVersion: string): boolean => {
     const was = objs.get(path);

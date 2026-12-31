@@ -1,8 +1,9 @@
-// The strict decoder shared by the site checks, the MCP results and names, and an HTTP verb's file names.
+// The strict decoder shared by the site checks, the MCP results and names, and an HTTP verb's file names, and the one
+// measure of a stored value.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { utf8 } from "../src/objects.ts";
-import { exactUtf8 } from "../src/utf8.ts";
+import { exactUtf8, jsonBytes } from "../src/utf8.ts";
 
 const b = (...x: number[]) => new Uint8Array(x);
 const MARK = [0xef, 0xbb, 0xbf];
@@ -33,4 +34,18 @@ describe("exactUtf8", () => {
   it("differs from the decoder that drops the mark", () => {
     assert.equal(utf8(b(...MARK, 0x61)), "a");
   });
+});
+
+describe("jsonBytes", () => {
+  for (const [what, v, n] of [
+    ["an empty object", {}, 2],
+    ["ASCII", { n: 1 }, 7],
+    ["two bytes a character", { a: "\u{e9}" }, 10],
+    ["four bytes for a surrogate pair", { a: "\u{1f600}" }, 12],
+    ["a lone surrogate is written as an escape", { a: "\u{d800}" }, 14],
+    ["a control character is written as an escape", { a: "\x01" }, 14],
+    ["a member named __proto__", JSON.parse('{"__proto__":1}'), 15],
+  ] as const) {
+    it(what, () => assert.equal(jsonBytes(v), n));
+  }
 });

@@ -217,7 +217,7 @@ export async function serveObject(
     ) {
       return problem(403, "forbidden");
     }
-    return retrying(() => put(ctx, request, principal, path, body));
+    return retrying(() => put(ctx, request, principal, path, body, gov));
   }
   return methodNotAllowed(allowFor(ctx));
 }
@@ -424,7 +424,8 @@ const hasPrecondition = (r: Request) => r.headers.has("if-match") || r.headers.h
 // The members `p` receives (ADR 0018 section 4): stored ones its property read admits, then inherited values
 // and defaults. A fault on any ancestor is FAIL: the walk never hands the question to a farther holder. It chains
 // through `after`, so a `sync` store gives a synchronous answer for the imports. `only` narrows the inherited
-// names to one, so an import's read of a name never fails on another name's ancestor.
+// names to one, so an import's read of a name never fails on another name's ancestor. `rules` is `ctx.props.at(path)`
+// where the caller has it already.
 export function represent(
   ctx: ObjectsCtx,
   path: string,
@@ -432,9 +433,10 @@ export function represent(
   p: Principal,
   owner: string | null,
   only?: string,
+  rules?: ReturnType<Props["at"]>,
 ): MaybePromise<{ members: Record<string, Json>; declared: boolean } | typeof FAIL> {
   if (ctx.secret !== undefined) return { members: shownSecret(o.members), declared: false };
-  const gov = ctx.props.at(path);
+  const gov = rules ?? ctx.props.at(path);
   if (gov.size === 0) return { members: o.members, declared: false };
   const out = Object.entries(o.members).filter(([k]) => {
     const g = gov.get(k);
@@ -739,8 +741,9 @@ async function tagFrom(
   acc: Access | Stored,
   m: Record<string, Json>,
   p: Principal,
+  rules?: ReturnType<Props["at"]>,
 ): Promise<string | typeof FAIL> {
-  const rep = await represent(ctx, path, { ...acc, members: m }, p, acc.owner);
+  const rep = await represent(ctx, path, { ...acc, members: m }, p, acc.owner, undefined, rules);
   return rep === FAIL ? FAIL : tagOf(ctx, path, rep.members, acc.owner, acc.policy);
 }
 
@@ -750,6 +753,8 @@ export async function put(
   p: Principal,
   path: string,
   body: PutBody,
+  // The rules depend on configuration and the path alone, so a write decided again keeps them.
+  gov = ctx.props.at(path),
 ): Promise<Response | null> {
   const acc = await readAccess(ctx, path);
   if (acc === FAIL) return unavailable(ctx.dl);
@@ -764,7 +769,6 @@ export async function put(
   const removes = body.tooLarge ? [] : body.removes;
   // Every named member needs its write acl, set or removed, so a refusal never depends on presence.
   const names = body.tooLarge ? [] : [...Object.keys(body.members), ...removes];
-  const gov = ctx.props.at(path);
   const refuses = (who: string | null) =>
     names.some((n) => {
       const g = gov.get(n);
@@ -825,7 +829,7 @@ export async function put(
     const m = await load();
     if (m === FAIL) return unavailable(ctx.dl);
     if (m === null) return null;
-    const t = await tagFrom(ctx, path, acc as Access, kept, p);
+    const t = await tagFrom(ctx, path, acc as Access, kept, p, gov);
     if (t === FAIL) return unavailable(ctx.dl);
     tag = t;
   } else if (live) tag = ""; // a non-reader has no tag to match
@@ -861,7 +865,8 @@ export async function put(
   // A body that only removes shrinks the object, so it is never refused for size (as an import's removal is not).
   // A value write adds `version`, so it is measured too.
   const sets = Object.keys(body.members).length > 0 || minted !== undefined;
-  if (sets && new TextEncoder().encode(JSON.stringify(members)).length > ctx.maxBytes) {
+  const measured = sets ? sizeOf(members) : undefined;
+  if (measured !== undefined && measured > ctx.maxBytes) {
     return problem(413, "object-too-large");
   }
   // Only a policy written now is measured: a kept one passed when it was written, a removed one shrinks.
@@ -883,7 +888,8 @@ export async function put(
   const written = parseStored(next.policy, next.owner);
   // A refused non-reader runs it too, for the 503 a free path can give here; its result is discarded.
   if ((!policyOnly || secret) && written && admits(written.read, p, next.owner)) {
-    const rep = await represent(ctx, path, { ...next, version: "" }, p, next.owner);
+    const shape = { ...next, version: "" };
+    const rep = await represent(ctx, path, shape, p, next.owner, undefined, gov);
     if (rep === FAIL) return unavailable(ctx.dl);
     const t = await tagOf(ctx, path, rep.members, next.owner, next.policy);
     if (t === FAIL) return unavailable(ctx.dl);
@@ -903,7 +909,9 @@ export async function put(
     const over = await objectsOver(ctx, next.owner, [
       {
         n: absent ? 1 : 0,
-        bytes: () => (absent ? sizeOf(members) : sizeOf(members) - sizeOf(kept)),
+        // A new object holds only what this request sent. An updated one also holds the store's own nested values, which
+        // may have changed since they were measured above.
+        bytes: () => (absent ? (measured ?? sizeOf(members)) : sizeOf(members) - sizeOf(kept)),
       },
     ]);
     if (over === FAIL) return unavailable(ctx.dl);

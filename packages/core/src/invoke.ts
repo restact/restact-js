@@ -63,6 +63,7 @@ import {
   NATIVE_FULL,
   NOT_STARTED,
   NOTHING_RAN,
+  OWNER_REFUSED,
   OWNER_RUN_OUTSIDE_SCOPE,
   RUNS_AS_CANNOT,
   RUNS_AS_HELD,
@@ -473,7 +474,7 @@ async function runVerb(
     d = await runFrame(ctx, route, p, budget ? { ...o, onLog: budget.sink } : o, st);
   } finally {
     // Before the caller sees the outcome, so the sink has the marker when invoke or the response resolves.
-    budget?.finish({ route: logSafe(routeKey(route)), depth: 0 });
+    budget?.finish(route);
   }
   if (!(d instanceof Response)) return d;
   const failure = failures.get(d);
@@ -515,10 +516,11 @@ function logBudget(sink: VerbLog, maxLines: number, maxBytes: number) {
   };
   return {
     sink: budgeted,
-    finish(frame: { route: string; depth: number }) {
+    finish(route: Route) {
       // A line that arrives after the root settled is dropped and never reported.
       settled = true;
       if (lostLines === 0) return;
+      const frame = { route: logSafe(routeKey(route)), depth: 0 };
       try {
         sink(
           {
@@ -893,7 +895,19 @@ async function frameBody(
   // A delivery's waits for its signature, which authorizes it.
   const stray = delivery ? undefined : o.query?.(queryNames);
   if (stray) return stray;
+  // Before anything of an owner's authority is used, the authority an outer verb lent included; a delivery's waits for
+  // its signature.
+  const ownerStopped = async () => {
+    const lender = optedIn ? (rec.owner as string) : lentBelow ? caller.sub : null;
+    if (lender === null || !ctx.refuseSubject) return undefined;
+    const a = await ctx.refuseSubject(lender, ctx.dl, o.until);
+    return a === "no" ? undefined : problem(503, "unavailable", {}, { detail: OWNER_REFUSED });
+  };
   // The owner's principal has nothing but the subject: no roles, groups, scopes or claims (P l.1757-1758).
+  if (!delivery) {
+    const stopped = await ownerStopped();
+    if (stopped) return stopped;
+  }
   if (optedIn && !delivery) {
     p = ownerPrincipal(rec.owner as string);
     asOwner = true;
@@ -929,6 +943,9 @@ async function frameBody(
     // delivery without it still runs.
     const unsigned = o.query?.(queryNames);
     if (unsigned) return unsigned;
+    // Before the claim, so the sender's next try is judged again.
+    const stopped = await ownerStopped();
+    if (stopped) return stopped;
     const answer = await admitDelivery(wh, ctx.dl, rec, v, o.hook);
     if (answer) return answer;
     // The verb's owner when it opted in, else anonymous. The caller-tree tenant stays anonymous either way.
@@ -983,7 +1000,7 @@ async function frameBody(
     const r = slot.need(input.length);
     if (r) {
       if (root) st.done = true;
-      return refusalResponse(r, root, slot?.cell);
+      return refusalResponse(r, root, slot.cell);
     }
   }
   // After every refusal that does not run and before the driver call (ADR 0029 section 3). The anonymous principal and
@@ -1255,10 +1272,14 @@ async function frameBody(
       }
     : {};
   // Its tree is filled in once the frame's call id exists; the compose import reads it when a call is made.
-  const compose = composeImport(ctx, rec, eff, record, place, p, sink, objects.stop, pins);
+  // Even an omitted binding observes the full import's kind read here. A store getter can throw.
+  const compose =
+    eff.compose === "none"
+      ? void rec.declarations.kind
+      : composeImport(ctx, rec, eff, record, place, p, sink, objects.stop, pins);
   // Each `none` binding is left out, so the runner's stand-in refuses the call (ADR 0025 section 3).
   const imports = {
-    ...(eff.compose === "none" ? {} : { compose }),
+    ...(compose ? { compose } : {}),
     ...(eff.object === "none" ? {} : { object: objects.imports }),
     ...(identity ? { identity } : {}),
     ...fr.imports,

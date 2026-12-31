@@ -33,33 +33,38 @@ export type StaticIo = Readonly<{
 }>;
 
 /**
- * One file's text, read within MAX_FILE_BYTES. Not for use outside the package; exported for tests.
+ * One file's bytes, read within `max`.
  * The open does not block on a FIFO or take a controlling terminal, and only a regular file is read: a device or a socket
  * would never end or hang. procfs and cgroupfs files report size 0, so the read runs to end of file or to the bound.
  */
-export function readBounded(path: string): string {
+export function readBytes(path: string, max: number): Buffer {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOCTTY);
   try {
     if (!fstatSync(fd).isFile()) {
       throw Object.assign(new Error("not a regular file"), { code: NOT_REGULAR });
     }
     // One byte over the bound: a file that fills the buffer is too large.
-    const buf = Buffer.allocUnsafe(MAX_FILE_BYTES + 1);
+    const buf = Buffer.allocUnsafe(max + 1);
     let n = 0;
     while (n < buf.length) {
       const got = readSync(fd, buf, n, buf.length - n, null);
       if (got === 0) break;
       n += got;
     }
-    if (n > MAX_FILE_BYTES)
-      throw Object.assign(new Error("file over the bound"), { code: TOO_LARGE });
-    try {
-      return UTF8.decode(buf.subarray(0, n));
-    } catch {
-      throw Object.assign(new Error("file is not UTF-8"), { code: NOT_UTF8 });
-    }
+    if (n > max) throw Object.assign(new Error("file over the bound"), { code: TOO_LARGE });
+    return buf.subarray(0, n);
   } finally {
     closeSync(fd);
+  }
+}
+
+/** One file's text, read within MAX_FILE_BYTES. Not for use outside the package; exported for tests. */
+export function readBounded(path: string): string {
+  const bytes = readBytes(path, MAX_FILE_BYTES);
+  try {
+    return UTF8.decode(bytes);
+  } catch {
+    throw Object.assign(new Error("file is not UTF-8"), { code: NOT_UTF8 });
   }
 }
 

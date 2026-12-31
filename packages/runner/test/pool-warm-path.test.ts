@@ -11,6 +11,7 @@ import { lazyModules } from "../src/wasm.ts";
 import { ensureGen } from "./helpers.ts";
 import { busy, bytes, fail, ok, text, verb } from "./invoke-helpers.ts";
 import { PENDING, sleep, within } from "./pool-ceilings-helpers.ts";
+import { fixture } from "./wasm-contract.ts";
 
 const D = 20_000;
 const SRC = verb("return 'ok'");
@@ -224,6 +225,96 @@ for (const act of ["abort", "close"] as const) {
     assert.deepEqual(sent, [0, 0, 0, 1, 1]);
   });
 }
+
+test("warm: a call aborted in its turn gives its place back on the next microtask", async () => {
+  const { pool } = await warmRecording({ maxQueue: 0 });
+  try {
+    const ac = new AbortController();
+    const first = pool.invoke(SRC, NONE, { deadlineMs: D, signal: ac.signal });
+    ac.abort();
+    await undefined;
+    ok(await pool.invoke(SRC, NONE, { deadlineMs: D }));
+    assert.equal(fail(await first).code, "timeout");
+  } finally {
+    await pool.close();
+  }
+});
+
+test("a wasm build loaded while the runner's own load failed is not left counting as cold", async () => {
+  const gen = ensureGen();
+  let down = true;
+  const { make } = counted();
+  const bytesOf = async (n: string) => {
+    if (down && n.startsWith("js_runner")) throw new Error("the source is down");
+    return new Uint8Array(readFileSync(join(gen, n)));
+  };
+  const pool = createPoolWith({ size: 2, maxQueue: 1, wasm: { bytes: bytesOf } }, make);
+  const compile = () => pool.wasmVerbs.compile(fixture("probe"), { recompile: false });
+  try {
+    fail(await compile());
+    await sleep(1000); // the build's own load ends
+    down = false;
+    ok(await pool.invoke(SRC, NONE, { deadlineMs: D }));
+    await compile();
+    // Two places are free, so neither call takes one of the queue's; a call that counts as cold would.
+    const both = await Promise.all([compile(), compile()]);
+    for (const out of both)
+      assert.notEqual(!out.ok && out.error.message, "the pool is at capacity");
+  } finally {
+    await pool.close();
+  }
+});
+
+test("a worker gets the modules of the load the pool kept, not of one it dropped", async () => {
+  const gen = ensureGen();
+  const kept = Object.fromEntries(
+    await Promise.all(
+      Object.keys(integrity).map(
+        async (n) => [n, await WebAssembly.compile(readFileSync(join(gen, n)))] as const,
+      ),
+    ),
+  );
+  // The first read of the source calls the pool again. That inner load answers late, with a map no worker can be sent.
+  const dropped: Record<string, WebAssembly.Module> = { ...kept };
+  let answered!: () => void;
+  const late = new Promise<void>((r) => (answered = r));
+  // biome-ignore lint/suspicious/noThenProperty: a source may hand over a thenable, and that is what answers late here.
+  Object.defineProperty(dropped, "then", {
+    configurable: true,
+    value: (resolve: (v: unknown) => void) => {
+      setTimeout(() => {
+        Reflect.deleteProperty(dropped, "then");
+        resolve(dropped);
+        answered();
+      }, 20);
+    },
+  });
+  let reads = 0;
+  const source = {
+    get modules() {
+      if (reads++ > 0) return dropped;
+      void pool.invoke(SRC, NONE, { deadlineMs: D });
+      return kept;
+    },
+  };
+  const { make } = counted();
+  const pool = createPoolWith({ size: 1, maxQueue: 0, wasm: source }, make);
+  try {
+    fail(await pool.invoke(SRC, NONE, { deadlineMs: D }));
+    await late;
+    await sleep(5);
+    assert.ok(reads > 1, "the source was not read again");
+    Object.defineProperty(dropped, "js_runner.core.wasm", {
+      enumerable: true,
+      get() {
+        throw new Error("the dropped map was sent");
+      },
+    });
+    ok(await pool.invoke(SRC, NONE, { deadlineMs: D }));
+  } finally {
+    await pool.close();
+  }
+});
 
 test("a build is ready only with the modules get() serves", async () => {
   const gen = ensureGen();

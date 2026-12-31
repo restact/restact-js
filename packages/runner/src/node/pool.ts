@@ -229,7 +229,7 @@ export function createPoolWith(opts: PoolOptions, makeScheduler: typeof createSc
   let modulesReady: Record<string, WebAssembly.Module> | undefined;
   let closing: Promise<void> | undefined;
   let modules: Promise<Record<string, WebAssembly.Module>> | undefined;
-  let loadedModules: typeof modules; // `modules`, once it has resolved
+  let served: typeof modulesReady; // what `modules` resolved to
   const seamCount = (v: unknown, max: number) =>
     typeof v === "number" && Number.isInteger(v) && v > 0 ? Math.min(v, max) : 0;
   const seams = {
@@ -263,7 +263,7 @@ export function createPoolWith(opts: PoolOptions, makeScheduler: typeof createSc
     m.then(
       (mods) => {
         modulesReady = mods;
-        if (modules === m) loadedModules = m;
+        if (modules === m) served = mods;
       },
       () => {
         if (modules === m) modules = undefined; // a failed load is retried, not cached
@@ -369,17 +369,20 @@ export function createPoolWith(opts: PoolOptions, makeScheduler: typeof createSc
     // Nothing to load, so no load timer or listener. The hand-over is on the third microtask, as for a call whose load
     // settles now: an abort or a close() in the caller's turn reaches no worker, and a call made after a load settles
     // does not pass the calls that waited on it.
+    // Where a load that was dropped left other modules marked ready, the path below puts that right.
     const wasmMods = build?.ready();
-    if (modules !== undefined && modules === loadedModules && (!build || wasmMods))
+    const loadedNow = served !== undefined && modulesReady === served;
+    if (loadedNow && (!build || (wasmMods && builtReady.has(build))))
       return (async () => {
+        for (let hop = 0; hop < 2; hop++) {
+          await undefined;
+          if (!isAborted(signal)) continue;
+          reservation.release();
+          held.input = held.bytes = undefined;
+          return aborted();
+        }
         await undefined;
-        await undefined;
-        const cut = isAborted(signal); // from here on the scheduler answers for the signal
-        await undefined;
-        if (!cut) return handOver(wasmMods);
-        reservation.release();
-        held.input = held.bytes = undefined;
-        return aborted();
+        return handOver(wasmMods);
       })();
     // The cold load runs under the call's own timer and abort, so a slow source cannot outlast the deadline; the
     // scheduler takes over with the time that is left.

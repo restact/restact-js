@@ -1261,7 +1261,7 @@ traffic together, ran one call at a time on a default deployment. The issue meas
 
 - `createPool`'s default `size` is 4. Ruling 33 and the default share of `size` - 1 are unchanged, so one key runs up to
   three trees at once and a second caller still gets a place.
-- With `maxWorkers` set and `size` not, the default is `min(4, max(2, maxWorkers))`. Since `maxWorkers` is never below
+- With `maxWorkers` set and `size` not, the default is `min(4, max(2, floor(maxWorkers)))`. Since `maxWorkers` is never below
   `size`, a default of 4 would otherwise raise a `maxWorkers` of 2 or 3 to 4, past what the host asked for. An explicit
   `size` wins.
 - `createProcessPool` keeps a default `size` of 2. Each place there is a sandboxed child process kept started ahead of a
@@ -1272,8 +1272,8 @@ Cost: a worker costs about 12 to 14 MiB on Node. On Deno and Bun a slot is a pro
 140 to 380 MB once it has served calls. A process is started for a call that needs one, or to refill the pool to `size`
 after one is ended, so a host pays for more places under concurrency. With admission on, one key still holds at most
 `calls` frames, 8 by default, under a `maxWorkers` of 9. With `admission: false`, one key's three trees can together
-hold all 9 executors, where at `size` 2 its one tree of at most 8 frames could not; the residual risk under Amendment,
-2026-12-04, and its two remedies apply.
+hold all 9 executors, where at `size` 2 its one tree of at most 8 frames could not. Such a host keeps admission on, or
+sets `maxWorkers` above 8 for each of the key's `size` - 1 trees, 25 at the default.
 
 Alternatives refused:
 

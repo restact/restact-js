@@ -1416,7 +1416,7 @@ Bun and Deno by name (https://github.com/restact/restact-js/issues/1029).
 
 [Nathan ruled on 2026-12-30](https://github.com/restact/restact-js/issues/249#issuecomment-8208030570) that the
 documentation says now that the process pool is for tenants who do not trust each other. The page that collects the
-evidence stays open in https://github.com/restact/restact-js/issues/249.
+evidence is [Isolation evidence](../isolation-evidence.md).
 
 ## Test matrix
 

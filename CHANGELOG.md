@@ -36,10 +36,10 @@ use it only for code you trust.
   ([version rule](CONTRIBUTING.md#version-rule)).
 - **An outside audit.** Nobody independent has reviewed the sandbox. Read the [security policy](SECURITY.md) before you run
   code from strangers.
-- **Collected proof of isolation.** For tenants who do not trust each other, use the
-  [process pool](docs/process-executor.md) on Linux with Node, which CI tests on x64. The page that collects the results,
-  versions and skipped checks is still to come ([#249](https://github.com/restact/restact-js/issues/249)). The default
-  pool, `createPool`, does not contain a verb that breaks out of the JavaScript or WebAssembly engine.
+- **A proof of isolation.** Tests are not a proof. For tenants who do not trust each other, use the
+  [process pool](docs/process-executor.md) on Linux with Node, which CI tests on x64. [Isolation evidence](docs/isolation-evidence.md) lists the results, the versions
+  and what was not tested. The default pool, `createPool`, does not contain a verb that breaks out of the JavaScript or
+  WebAssembly engine.
 - **A settled setup for self-hosted workerd,** the open-source Workers runtime. The [external executor](docs/external-executor.md)
   has not been run against the protocol's test suite, so its options can still change ([#319](https://github.com/restact/restact-js/issues/319)).
 - **Exact time limits on hosted Cloudflare.** A hostile verb can run up to about twice its limit plus 2.3 s.

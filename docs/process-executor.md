@@ -13,7 +13,7 @@ Pass `runner` to [`createCore`](../packages/core/README.md#creating-a-core), as 
 
 In this page, "by reading" means that a statement comes from documentation or source code and that no test has run it.
 
-This page is for the operator who chooses a host and sets it up. The [runner README](../packages/runner/README.md#node-on-linux-process-pool) has every option. The design is [ADR 0024](decisions/0024-process-executor.md).
+This page is for the operator who chooses a host and sets it up. The [runner README](../packages/runner/README.md#node-on-linux-process-pool) has every option. [Isolation evidence](isolation-evidence.md) has the test results and what was not tested. The design is [ADR 0024](decisions/0024-process-executor.md).
 
 The pool runs each job in a child process of its own, with memory, CPU and file size limits. A preset wraps the child. There are two: `"bubblewrap"`, the default, gives a child namespaces of its own, and `"uid"` runs each slot under a uid of its own. The pool never falls back from one preset to the other. A launcher of your own, a command you give in place of a preset, is a third way: see [Your own launcher](#your-own-launcher).
 

@@ -1,0 +1,50 @@
+{
+  "uid-program-unlisted nsswitch.conf": {
+    "code": "uid-program-unlisted",
+    "values": {
+      "program": "/etc/nsswitch.conf",
+      "status": "a service name is not a plain word"
+    },
+    "text": "restact: the process pool did not start (uid-program-unlisted).\nCause: the host could not read the list of what \"/etc/nsswitch.conf\" loads: \"a service name is not a plain word\".\nFix: correct the `passwd`, `group`, `passwd_compat` and `group_compat` lines of `/etc/nsswitch.conf`, so that each holds only service names and closed `[...]` actions, or use the bubblewrap preset.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: https://github.com/restact/restact-js/blob/main/docs/process-executor.md#uid-program-unlisted"
+  },
+  "uid-program-unlisted an account module": {
+    "code": "uid-program-unlisted",
+    "values": {
+      "program": "libnss_sss.so.2",
+      "status": "the module is named but cannot be opened"
+    },
+    "text": "restact: the process pool did not start (uid-program-unlisted).\nCause: the host could not read the list of what \"libnss_sss.so.2\" loads: \"the module is named but cannot be opened\".\nFix: install that library and run `ldconfig`, or change the account lines of `/etc/nsswitch.conf` so that neither they nor glibc's defaults bring in its service, or use the bubblewrap preset.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: https://github.com/restact/restact-js/blob/main/docs/process-executor.md#uid-program-unlisted"
+  },
+  "uid-program-unlisted a relative search directory": {
+    "code": "uid-program-unlisted",
+    "values": {
+      "program": "/etc/ld-musl-x86_64.path",
+      "status": "a search directory is not an absolute path"
+    },
+    "text": "restact: the process pool did not start (uid-program-unlisted).\nCause: the host could not read the list of what \"/etc/ld-musl-x86_64.path\" loads: \"a search directory is not an absolute path\".\nFix: make every directory in that file an absolute path, or use the bubblewrap preset.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: https://github.com/restact/restact-js/blob/main/docs/process-executor.md#uid-program-unlisted"
+  },
+  "uid-program-unlisted a replaced loader": {
+    "code": "uid-program-unlisted",
+    "values": {
+      "program": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+      "status": "the loader file was replaced"
+    },
+    "text": "restact: the process pool did not start (uid-program-unlisted).\nCause: the host could not read the list of what \"/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2\" loads: \"the loader file was replaced\".\nFix: restart the host, so that it runs with the loader that is installed now, or use the bubblewrap preset.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: https://github.com/restact/restact-js/blob/main/docs/process-executor.md#uid-program-unlisted"
+  },
+  "uid-program-unlisted the nsswitch.conf under /usr/etc": {
+    "code": "uid-program-unlisted",
+    "values": {
+      "program": "/usr/etc/nsswitch.conf",
+      "status": "an action list does not end"
+    },
+    "text": "restact: the process pool did not start (uid-program-unlisted).\nCause: the host could not read the list of what \"/usr/etc/nsswitch.conf\" loads: \"an action list does not end\".\nFix: correct the `passwd`, `group`, `passwd_compat` and `group_compat` lines of `/usr/etc/nsswitch.conf`, so that each holds only service names and closed `[...]` actions, or use the bubblewrap preset.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: https://github.com/restact/restact-js/blob/main/docs/process-executor.md#uid-program-unlisted"
+  },
+  "uid-program-unlisted an unknown architecture": {
+    "code": "uid-program-unlisted",
+    "values": {
+      "program": "/usr/local/lib/libc.so",
+      "status": "the architecture is not known"
+    },
+    "text": "restact: the process pool did not start (uid-program-unlisted).\nCause: the host could not read the list of what \"/usr/local/lib/libc.so\" loads: \"the architecture is not known\".\nFix: use the bubblewrap preset: under a loader named `libc.so` this check knows x64 and arm64 alone.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: https://github.com/restact/restact-js/blob/main/docs/process-executor.md#uid-program-unlisted"
+  }
+}

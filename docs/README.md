@@ -18,6 +18,7 @@ If you already have a server, [write a verb](#write-a-verb). To host one,
 
 If you’re stuck, [look up the response code](getting-started.md#when-the-first-call-fails).
 To explore permissions without starting a server, run [one verb with two callers](../examples/two-principal-node/README.md).
+[Who may do what](access.md) explains the rules and shows how to share with one person or a group.
 
 ## Write a verb
 

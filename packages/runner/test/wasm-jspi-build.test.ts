@@ -105,12 +105,15 @@ test("the names read from the sync glue are the plugin functions, for both runne
     ].sort();
   };
   assert.deepEqual(named("js_runner.js"), without("object#setBytes", "object#setBytesAt"));
-  assert.deepEqual(named("wasm_runner", "wasm_runner.js"), without("compose#invoke"));
+  assert.deepEqual(
+    named("wasm_runner", "wasm_runner.js"),
+    without("compose#invoke", "compose#invokeLimited"),
+  );
 });
 
 // The oracle: the spec's own sentence, computed here from the sync glue and run through jco, must give the shipped bytes. This
-// pins "exactly the plugin functions and fuel#compose" without reading the generator's command line.
-test("the JSPI build's async imports are exactly the plugin functions and fuel#compose the sync glue names", async (t) => {
+// pins "exactly the plugin functions and the two fuel compose functions" without reading the generator's command line.
+test("the JSPI build's async imports are exactly the plugin functions and the two fuel compose functions the sync glue names", async (t) => {
   const out = pristineGen().gen;
   assert.ok(existsSync(join(out, DIR, `${DIR}.js`)), "no JSPI glue for the wasm runner");
   const sync = readFileSync(join(out, "wasm_runner", "wasm_runner.js"), "utf8");
@@ -119,7 +122,9 @@ test("the JSPI build's async imports are exactly the plugin functions and fuel#c
   // jco matches the WIT name (kebab-case); the glue's fnName is camelCase.
   const wit = (n: string) =>
     n.replace(/#(.+)$/, (_, f: string) => `#${f.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`);
-  const asyncImports = [...plugin, "restactd:wasm-runner/fuel@0.1.0#compose"].map(wit).sort();
+  const fuel = ["compose", "composeLimited"].map((f) => `restactd:wasm-runner/fuel@0.1.0#${f}`);
+  for (const f of fuel) assert.ok(named.includes(f), `${f} is not named in the sync glue`);
+  const asyncImports = [...plugin, ...fuel].map(wit).sort();
   // The controls: the list is the size the pinned component gives, and settle is not in it.
   assert.ok(plugin.length >= 30, `the sync glue names only ${plugin.length} plugin functions`);
   assert.ok(

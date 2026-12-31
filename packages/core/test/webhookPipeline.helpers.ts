@@ -1,4 +1,4 @@
-// Rig for the delivery pipeline end to end (ADR 0032 sections 5 and 6): a real core with HTTP verbs, a secrets mount,
+// Rig for the delivery pipeline end to end (ADR 0032 sections 5 and 6): a real core with HTTP verbs, secrets,
 // a recording durable ledger and an audit sink, over a stub runner whose verb body is a plain function (see objectRig).
 import assert from "node:assert/strict";
 import type { ObjectStore, WebhookAudit } from "../src/index.ts";
@@ -6,7 +6,7 @@ import type { Scheme } from "../src/webhook.ts";
 import { type Rig, seed } from "./dataPlane.helpers.ts";
 import { recordingLedger } from "./ledgerFakes.ts";
 import { type Fn, objectRig } from "./object.helpers.ts";
-import { backendOf, MOUNTS } from "./secrets.helpers.ts";
+import { backendOf } from "./secrets.helpers.ts";
 import { dep, KEY, putRef, REF, ROUTE } from "./webhook.helpers.ts";
 import { signed } from "./webhookDelivery.helpers.ts";
 
@@ -33,7 +33,7 @@ export type Opts = {
   requestTimeoutMs?: number;
   // false is an open host: no provider is configured, so the anonymous principal may write (the object's policy decides).
   configured?: boolean;
-  // Replaces the secrets mount, e.g. with a host's own lookup.
+  // Replaces the built-in secrets, e.g. with a host's own lookup.
   secrets?: unknown;
 };
 
@@ -43,7 +43,7 @@ export function pipeRig(o: Opts = {}) {
   const audits: WebhookAudit[] = [];
   const r = objectRig({
     http: true,
-    secrets: o.secrets ?? { mounts: MOUNTS, backend: b },
+    secrets: o.secrets ?? { backend: b },
     webhooks: {
       ledger: rec.ledger,
       audit: (a: WebhookAudit) => void audits.push(a),

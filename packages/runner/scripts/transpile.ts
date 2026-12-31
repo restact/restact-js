@@ -182,19 +182,21 @@ for (const name of ["wasm_compiler", "wasm_runner"]) {
   transpile(join(pairDir, `${name}.wasm`), name, join(out, name));
 }
 // The wasm runner's JSPI build, from the pinned pair bytes. Its async imports are every rest-act:plugin function the
-// sync glue names plus the fuel import's compose, which reaches the front; settle stays sync. The runner glue does import
+// sync glue names plus the fuel import's two compose functions, which reach the front; settle stays sync. The runner glue does import
 // monotonic-clock#now, but it stays sync because nothing polls in the wr child. invoke is the async export.
 const wrGlue = readFileSync(join(out, "wasm_runner", "wasm_runner.js"), "utf8");
-const FUEL_COMPOSE = "restactd:wasm-runner/fuel@0.1.0#compose";
+const FUEL_COMPOSE = ["compose", "composeLimited"].map(
+  (f) => `restactd:wasm-runner/fuel@0.1.0#${f}`,
+);
 const wrNamed = [
   ...new Set(
     [...wrGlue.matchAll(/fnName = ["']([^"']+)["']/g)].map((m) => localName(m[1] as string)),
   ),
 ];
-const wrAsync = [...wrNamed.filter((n) => n.startsWith("rest-act:plugin/")), FUEL_COMPOSE]
+const wrAsync = [...wrNamed.filter((n) => n.startsWith("rest-act:plugin/")), ...FUEL_COMPOSE]
   .map(witName)
   .sort();
-if (wrAsync.length < 2 || !wrNamed.includes(FUEL_COMPOSE)) {
+if (wrAsync.length <= FUEL_COMPOSE.length || !FUEL_COMPOSE.every((f) => wrNamed.includes(f))) {
   console.error("found no rest-act:plugin or fuel imports in the wasm runner glue");
   process.exit(1);
 }

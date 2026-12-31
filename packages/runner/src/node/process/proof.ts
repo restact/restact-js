@@ -78,8 +78,10 @@ import {
   BASE_CANDIDATES,
   isSetprivLink,
   judgeIdState,
+  judgeProgramReading,
   judgeRangeBusy,
   judgeSetprivChain,
+  type ProgramReading,
   type ScanEntry,
   type SetprivPath,
   setprivProbeArgv,
@@ -122,6 +124,7 @@ import {
   type Helper,
   holdersOfIds,
   probeSetpriv,
+  readProgramPaths,
   readSetprivBinary,
   readSetprivChain,
   readUidStatics,
@@ -166,6 +169,7 @@ export type ProveIo = Readonly<{
   readUidStatics(range: { uidBase: number; slots: number }): UidStatics;
   readSetprivBinary(path: SetprivPath): ReturnType<typeof readSetprivBinary>;
   readSetprivChain(path: SetprivPath): ReturnType<typeof readSetprivChain>;
+  readProgramPaths(path: SetprivPath): ReturnType<typeof readProgramPaths>;
   probeSetpriv(argv: readonly string[]): ReturnType<typeof probeSetpriv>;
   startHelper(o: StartHelperOptions): Promise<Helper | Refusal>;
   // The privilege floor's readings: the host's own, a child's uid_map (undefined: it does not parse) and whether its
@@ -201,6 +205,7 @@ const REAL_IO: ProveIo = {
   readUidStatics: (range) => readUidStatics(range),
   readSetprivBinary: (path) => readSetprivBinary(setprivBinaryIo(path)),
   readSetprivChain: (path) => readSetprivChain(undefined, path),
+  readProgramPaths: (path) => readProgramPaths(path),
   probeSetpriv: (argv) => probeSetpriv(argv),
   startHelper: (o) => startHelper(o),
   readFloorHost: REAL_FLOOR_CHILD_IO.readFloorHost,
@@ -988,12 +993,16 @@ export async function prove(given: ProofInput): Promise<ContainmentProof> {
         ? io.readSetprivChain(setpriv)
         : undefined;
     const chain = runnable || (read?.k === "ok" && isSetprivLink(read.v)) ? read : undefined;
+    let programs: ProgramReading | undefined;
     let probe: OptionProbe | undefined;
-    // The probe is the first run of setpriv with the host's four capabilities, so it waits for a chain that only root
-    // can write.
+    // The probe is the first run of setpriv with the host's four capabilities, so it waits for a chain, and for loaded
+    // files, that only root can write.
     if (runnable && chain?.k === "ok" && judgeSetprivChain(chain.v) === undefined) {
-      probe = await io.probeSetpriv(setprivProbeArgv(range.uidBase + range.slots, setpriv));
-      if ("ok" in probe) version = probe.version;
+      programs = await io.readProgramPaths(setpriv);
+      if (programs.k === "ok" && judgeProgramReading(programs) === undefined) {
+        probe = await io.probeSetpriv(setprivProbeArgv(range.uidBase + range.slots, setpriv));
+        if ("ok" in probe) version = probe.version;
+      }
     }
     uidStatics = io.readUidStatics(range);
     presetInput = {
@@ -1003,6 +1012,7 @@ export async function prove(given: ProofInput): Promise<ContainmentProof> {
       statics: uidStatics,
       binary,
       ...(chain === undefined ? {} : { chain }),
+      ...(programs === undefined ? {} : { programs }),
       ...(probe === undefined ? {} : { probe }),
     } as StaticInput["preset"];
   }

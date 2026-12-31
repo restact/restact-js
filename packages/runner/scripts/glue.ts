@@ -6,10 +6,10 @@ import { createHash } from "node:crypto";
 // The SHA-256 of what each build's rewrite reads: jco's glue, then the shim and the fixup module. jco and the components are
 // pinned, so its output is one known text, and an edit is only known to be safe for the text someone read it against.
 const READ: Record<string, string> = {
-  js_runner: "3e038fb49e7c2a2a7b3f4e5aab8e266fc227315a9cffeb190d63333b6e7efa50",
-  js_runner_jspi: "46cb1fdb6255359096f72328bd02bb6a598125d9dc76d134f01984e638fe13cb",
-  wasm_runner: "818f1af659622c18e72a45f0dbee384426abdeadecf25d6f0183bbefbfc9af74",
-  wasm_runner_jspi: "ed2a195e805f5371eb8866cfc8670ec57896ef7d8a000241402e6a027fd7fa62",
+  js_runner: "236d095b8b872f6be694ddde7c88dfebce041403ba53eb18d0b19f0cd86daf23",
+  js_runner_jspi: "ffb2a56a19eb7946e10a05f9bc91d676c2fcb434243357967866d3b6c5fb7e09",
+  wasm_runner: "59a37262cd221238ad2827f44ed0b3bcd4585ff7bb37db5dfe0da6c72a3292dc",
+  wasm_runner_jspi: "25dce053d441bb58c8cd8a904d857a233d75e00c265c9b2447e32e6d2d4cd8e9",
 };
 
 // The guard for a changed jco. The checks in leanGlue say which piece moved, and cannot see everything a rewrite drops.

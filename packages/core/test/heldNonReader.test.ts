@@ -8,7 +8,6 @@ import { snapshot } from "./dataPlane.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { putRaw } from "./invoke.helpers.ts";
 import { type Obj, objectRig, refusal, seed, text } from "./object.helpers.ts";
-import { backendOf, MOUNTS } from "./secrets.helpers.ts";
 
 const OPEN = { read: ["public"], write: ["public"] };
 const HIDDEN = { read: ["owner"], write: ["owner"] };
@@ -241,14 +240,6 @@ describe("the check counts the objects the same run has yet to create", () => {
     };
     // bob holds 17 bytes and adds 9; the 8 more are alice's.
     await succeedsOr404(await both(f, { ownerQuota: { objectBytes: 30 } }, steps, plant));
-  });
-
-  it("and the member a write to a secret reference drops", async () => {
-    const steps = after((o) => o.setAt?.("vault/x", "v", text("1")));
-    const plant = (r: Rig) =>
-      seed(r.inner, "/vault/x", { owner: "bob", members: { v: "1", value: "123456789" } });
-    const secrets = { mounts: MOUNTS, backend: backendOf() };
-    await succeedsOr404(await both(f, { ownerQuota: { objectBytes: 18 }, secrets }, steps, plant));
   });
 
   it("and every value of a path whose first writes overlap", async () => {

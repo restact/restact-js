@@ -116,6 +116,12 @@ const CASES: Case[] = [
     imports: { identity: { subject: () => undefined } },
   },
   {
+    name: "host.api-root reaches the front",
+    fx: "api-root",
+    input: b(),
+    imports: { host: { apiRoot: () => "/pub/act" } },
+  },
+  {
     name: "http: true runs a verb that imports request and response",
     fx: "http-handler",
     input: cat(b(1), u16(201), utf8("made")),

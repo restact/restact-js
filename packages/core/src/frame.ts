@@ -22,7 +22,6 @@ import { ANY_QUERY } from "./queryParams.ts";
 import type { Settled } from "./settle.ts";
 import { RUNS_AS_TOKEN } from "./texts.ts";
 import type { Principal, VerbHeader, VerbRecord } from "./types.ts";
-import { WASM } from "./verbRecord.ts";
 import type { VerbsCtx } from "./verbs.ts";
 
 // The request as a frame sees it: null fields is the synthetic request of a composed or core.invoke frame. `base` is
@@ -42,7 +41,7 @@ export type HttpOutcome = {
 };
 
 // Throws when the record cannot be read.
-export const carriesRunsAs = (h: VerbHeader) =>
+export const carriesRunsAs = (h: Pick<VerbHeader, "declarations">) =>
   (h.declarations as Record<string, unknown> | null | undefined)?.runsAs !== undefined;
 
 // Discovery's predicate: a verb is listed to its owner and to whoever may read or execute it. Not listed: an HTTP verb
@@ -163,15 +162,12 @@ export function httpFrame(
     use(r.value);
   };
   const imports = {
+    // Configuration only, never the request, so no caller can steer the links a verb writes.
+    host: { apiRoot: () => `${ctx.publicBase}/act` },
     request: {
       method() {
         if (!decl) throw trap();
         return view.method;
-      },
-      // Configuration only, never the request, so no caller can steer the links a verb writes.
-      apiRoot() {
-        if (!decl) throw trap();
-        return `${ctx.publicBase}/act`;
       },
       header(name: unknown) {
         if (!decl) throw trap();
@@ -251,22 +247,10 @@ export function httpFrame(
     if (why && !why.ok) return { refused: why.detail };
     return { status, fields: [...st.sent.values()], contentType: st.contentType };
   };
-  // Only what the bindings supply: a `none` interface is left to the runner's stand-in, except a script's apiRoot(),
-  // which is a trap where the token is not advertised (H§http-features). A component that is `none` imports nothing here.
-  const script = rec.lang !== WASM;
-  const noApiRoot = {
-    apiRoot() {
-      st.trap ??= "this server does not offer request.apiRoot()";
-      throw new Error(st.trap);
-    },
-  };
   return {
     imports: {
-      ...(eff.request !== "none"
-        ? { request: imports.request }
-        : script
-          ? { request: noApiRoot }
-          : {}),
+      host: imports.host,
+      ...(eff.request === "none" ? {} : { request: imports.request }),
       ...(eff.response === "none" ? {} : { response: imports.response }),
     },
     st,

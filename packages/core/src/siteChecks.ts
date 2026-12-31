@@ -271,10 +271,6 @@ async function readMember(
   { path, member, owner }: Ref,
 ): Promise<{ value: unknown } | Response> {
   try {
-    const segs = path.split("/");
-    for (let n = segs.length; n > 1; n--) {
-      if (ctx.secrets?.isMount(segs.slice(0, n).join("/"))) return resultRefused();
-    }
     const o = await dl.gate((s) => ctx.store.getObject(path, s));
     if (!o) return resultRefused();
     const d = decide(o, p);

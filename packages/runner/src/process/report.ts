@@ -46,9 +46,7 @@ export const NOT_CONTAINED: Readonly<
     "If the host loads code from /tmp, an escaped verb can run its code as the host, with the host's uid and capabilities.",
     "While no helper runs, a slot's processes keep the network, CPU and slot past the deadline; maxProcesses such slots leave every call unavailable.",
     "After such a loss a restarted host refuses the uid range until the container restarts.",
-    "setpriv's loader and libraries, /bin/sh, env, cat and readlink are trusted to be root-owned and closed; startup does not check them.",
-    "A slot that can write setpriv's loader or a library it loads runs its own code as the host, with its four capabilities, at the next start.",
-    "A slot that can write /bin/sh, env, cat or readlink carries an escape into later calls: https://github.com/restact/restact-js/issues/635",
+    "Startup checks the owner and mode of setpriv, /bin/sh, env, cat, readlink and what they load: a change after startup, and an access control list, are not seen.",
     "A slot can read every file others may read, such as 0644 configuration and secret and token mounts, and every process's command line.",
   ]),
 });

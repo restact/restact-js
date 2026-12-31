@@ -132,8 +132,6 @@ export async function checkReference(
   const found = await ctx.lookup.find({ name: nameOf(secret), principal: p, use }, ctx.dl);
   if ("refused" in found) {
     switch (found.refused) {
-      case "not-mount":
-        return refuse("secret-not-mount");
       case "denied":
         return refuse("secret-denied");
       case "not-bound":

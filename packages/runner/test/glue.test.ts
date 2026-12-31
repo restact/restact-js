@@ -9,7 +9,7 @@ import { after, test } from "node:test";
 import { jspiCoreFile } from "../src/coreNames.ts";
 import { encodeFrame, FRAME_RUN } from "../src/frame.ts";
 import { pluginFunctions } from "../src/plugin.ts";
-import { createWasiStubs } from "../src/stubs.ts";
+import { createWasiStubs, withHost } from "../src/stubs.ts";
 import { fuelImport, fuelImportAsync } from "../src/wasm.ts";
 import { encodeRun, FUEL_IMPORT } from "../src/wasmFrame.ts";
 import { ensureGen, PKG } from "./helpers.ts";
@@ -70,7 +70,7 @@ async function loader(b: Build) {
     const now = clock?.now;
     assert.ok(clock && now, "the stubs supply no monotonic-clock now");
     const root = await glue.instantiate(get, {
-      ...stubs,
+      ...withHost(stubs as never, plugin),
       // Only the js build's JSPI transpile makes `now` suspending.
       "wasi:clocks/monotonic-clock": {
         ...clock,
@@ -79,11 +79,13 @@ async function loader(b: Build) {
           return now();
         },
       },
-      ...plugin,
       ...(b.wasm && {
         [FUEL_IMPORT]: b.jspi
-          ? fuelImportAsync(async (v, i) => compose(v, i))
-          : fuelImport(compose),
+          ? fuelImportAsync(
+              async (v, i) => compose(v, i),
+              async (v, i) => compose(v, i),
+            )
+          : fuelImport(compose, compose),
       }),
     });
     return root;

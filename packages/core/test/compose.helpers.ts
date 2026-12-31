@@ -30,11 +30,11 @@ export type Step =
   | ["call", string, CallOpts?]
   | ["log", string]
   | ["when", string, Step[]] // the steps run only when the input is exactly this text
-  // The `request` and `response` imports (ADR 0011 section 4); a refusal is caught and recorded, as a verb would.
+  // The `request`, `response` and `host` imports (ADR 0011 section 4); a refusal is caught and recorded, as a verb would.
   | ["req", "method"]
   | ["req", "header", string]
   | ["req", "query" | "queryAll", string]
-  | ["req", "apiRoot"]
+  | ["host", "apiRoot"]
   | ["res", "status", number]
   | ["res", "field", string, string]
   | ["res", "type", string];
@@ -59,7 +59,7 @@ type ComposeImport = (route: string, input: Uint8Array, call?: { remainingMs: nu
 export function composeStub(flags: Flags = BOTH) {
   const promised: boolean[] = []; // one entry per compose call: did the import return a promise
   const caught: Refusal[] = [];
-  const seen: { step: string; value?: unknown; error?: unknown }[] = []; // one per request/response import call
+  const seen: { step: string; value?: unknown; error?: unknown }[] = []; // one per request, response or host import call
   async function exec(
     c: StubCall,
     steps: Step[],
@@ -70,7 +70,7 @@ export function composeStub(flags: Flags = BOTH) {
       if (step[0] === "err") return outErr(step[1], step[2], step[3]);
       if (step[0] === "log") {
         c.opts.onLog?.({ stream: "log", line: step[1], truncated: false });
-      } else if (step[0] === "req" || step[0] === "res") {
+      } else if (step[0] === "req" || step[0] === "res" || step[0] === "host") {
         const name = {
           method: "method",
           header: "header",
@@ -83,7 +83,7 @@ export function composeStub(flags: Flags = BOTH) {
         }[step[1]];
         const imp = (
           c.opts.imports as Record<string, Record<string, unknown> | undefined> | undefined
-        )?.[step[0] === "req" ? "request" : "response"];
+        )?.[{ req: "request", res: "response", host: "host" }[step[0]]];
         const f = imp?.[name];
         if (typeof f !== "function") return outErr("no-http-import", name);
         try {

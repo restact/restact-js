@@ -40,8 +40,8 @@ const bridge =
     new Promise<unknown>((ok, fail) => {
       const id = ++seq;
       waiting.set(id, { iface, fn, ok, fail });
-      // The in-process driver appends the tree's time left to compose.invoke; the host's own clock supplies it.
-      send({ t: "bridge", id, iface, fn, args: iface === "compose" ? args.slice(0, 2) : args });
+      // The in-process driver appends the tree's time left to each compose call; the host's own clock supplies it.
+      send({ t: "bridge", id, iface, fn, args: iface === "compose" ? args.slice(0, -1) : args });
     });
 
 function answer(id: number, r: Reply): void {

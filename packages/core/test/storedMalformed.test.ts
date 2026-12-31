@@ -9,7 +9,7 @@ import { aliceOperator } from "./dataPlane.helpers.ts";
 import { deploy, listing, putCode, putPolicy, stored } from "./deploy.helpers.ts";
 import { assertProblem, BASE } from "./helpers.ts";
 import { putRaw } from "./invoke.helpers.ts";
-import { backendOf, MOUNTS } from "./secrets.helpers.ts";
+import { backendOf } from "./secrets.helpers.ts";
 import {
   assertFired,
   BAD_OWNERS,
@@ -196,7 +196,7 @@ describe("a stored record whose owner is neither a string nor null (#747)", () =
     const over = () => ({
       runsAsOwner: true,
       httpVerbs: {},
-      secrets: { mounts: MOUNTS, backend: backendOf() },
+      secrets: { backend: backendOf() },
       webhooks: { ledger: durableLedger() },
     });
     const redeploy = (query?: string) => (r: Awaited<ReturnType<typeof owned>>["r"]) =>

@@ -1,6 +1,6 @@
 // ADR 0023 amendment 2026-12-13 (ruling 34), cases 26 to 28, through the core over the real Node pool: when every
 // executor waits on a queued child, one child is refused at once and the tree answers by its own record. A wall of 20 s
-// and every assertion made by 10 s, so a loaded machine does not fail them; without the refusal the trees wait out their
+// and every answer due within 10 s, so a loaded machine does not fail them; without the refusal the trees wait out their
 // walls and these fail at 10 s.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -14,6 +14,9 @@ import { putPublic, verbProblem, who } from "./invoke.helpers.ts";
 type Pool = Awaited<ReturnType<typeof makePool>>;
 const WALL = "wall_ms=20000";
 const ASSERT_BY_MS = 10_000;
+// The longest set-up before a stall. Starting the executors is slow on a loaded machine; the wall ends the first frame
+// at 20 s, so the stall must come before that.
+const SET_UP_BY_MS = 15_000;
 const REFUSED_DETAIL = detailOf(UNAVAILABLE, MAY_HAVE_WRITTEN);
 // The rig knows alice, bob and carol by name; any other subject is passed as the JSON its provider reads.
 const caller = (sub: string) => JSON.stringify({ sub });
@@ -40,11 +43,32 @@ async function deployParent(r: ReturnType<typeof rig>, parentBody: string) {
   await putPublic(r, "p:v", { src: verb(parentBody), query: [calls("c:v"), WALL].join("&") });
 }
 
+// The pool, holding each leaf until `n` of them have been submitted. A parent that submits its leaf has an executor, so
+// all `n` parents have one before any leaf can take a free one.
+function holdLeaves(pool: Pool, n: number): Pool {
+  let waiting: (() => void)[] = [];
+  return Object.create(pool, {
+    invoke: {
+      value: async (...a: Parameters<Pool["invoke"]>) => {
+        if (a[0].includes("return 'leaf'")) {
+          await new Promise<void>((res) => {
+            waiting.push(res);
+            if (waiting.length < n) return;
+            for (const go of waiting) go();
+            waiting = [];
+          });
+        }
+        return pool.invoke(...a);
+      },
+    },
+  });
+}
+
 describe("a stalled pool through the core", () => {
   it("26: four callers' requests at size 4 and maxWorkers 4 to a verb that composes once: three answer 200, one 503 unavailable with the may-have-written detail and no Retry-After, by 10 s; core.invoke agrees", async () => {
     const pool = await makePool({ size: 4, maxWorkers: 4 });
     try {
-      const r = rig({ runner: pool as never, requestTimeoutMs: 60_000 });
+      const r = rig({ runner: holdLeaves(pool, 4) as never, requestTimeoutMs: 60_000 });
       await deployParent(r, "return compose('c:v', '')");
       const users = ["u1", "u2", "u3", "u4"];
 
@@ -84,7 +108,7 @@ describe("a stalled pool through the core", () => {
   it("27: a parent that catches the refusal and returns output: all four answer 200", async () => {
     const pool = await makePool({ size: 4, maxWorkers: 4 });
     try {
-      const r = rig({ runner: pool as never, requestTimeoutMs: 60_000 });
+      const r = rig({ runner: holdLeaves(pool, 4) as never, requestTimeoutMs: 60_000 });
       await deployParent(r, "try { return compose('c:v', '') } catch (e) { return 'caught' }");
       const answers = await within(
         ASSERT_BY_MS,
@@ -147,10 +171,10 @@ describe("a stalled pool through the core", () => {
           query: [last ? "" : calls("k" + (i + 1) + ":v"), WALL].filter(Boolean).join("&"),
         });
       }
+      const setUpEnd = Date.now() + SET_UP_BY_MS;
       const until = async (what: string, f: () => boolean) => {
-        const end = Date.now() + ASSERT_BY_MS;
         while (!f()) {
-          if (Date.now() > end) assert.fail(what + ": not reached within 10 s");
+          if (Date.now() > setUpEnd) assert.fail(what + ": not reached within 15 s");
           await new Promise((res) => setTimeout(res, 20));
         }
       };

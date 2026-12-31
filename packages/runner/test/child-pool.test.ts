@@ -80,6 +80,22 @@ test("a call runs in a child process and the pool reports preempts: true", {
   }
 });
 
+test("a script's apiRoot() crosses to a child process and answers what the host supplies", {
+  skip: !jspi && "child slots need JSPI (#599)",
+}, async () => {
+  const pool = make();
+  try {
+    const o = await pool.invoke(verb("return apiRoot() + '/orders'"), enc.encode(""), {
+      deadlineMs: 30_000,
+      imports: { host: { apiRoot: () => "/pub/act" } },
+    });
+    assert.ok(o.ok, JSON.stringify(o));
+    assert.equal(dec.decode(o.value), "/pub/act/orders");
+  } finally {
+    await pool.close();
+  }
+});
+
 test("a loop only a kill ends is a timeout, the process is gone, and the next call is served", {
   skip: (!linux && "needs /proc") || (!jspi && "child slots need JSPI (#599)"),
 }, async () => {

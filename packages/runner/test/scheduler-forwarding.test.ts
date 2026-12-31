@@ -289,7 +289,7 @@ test("7b.05 the 65th line and a bad stream are breaches with and without the mod
   }
 });
 
-test("7b.06 a nested job's outcome waits for its forwarded compose, as it waits for an import", async () => {
+test("7b.06 a nested job's outcome does not wait for its forwarded compose: the front holds it", async () => {
   const r = await rig();
   let open!: () => void;
   const gate = new Promise<void>((res) => (open = res));
@@ -308,11 +308,10 @@ test("7b.06 a nested job's outcome waits for its forwarded compose, as it waits 
   await flush();
   assert.equal(called, 1, "the forwarder was not called");
   await r.clock.advance(10_001);
-  assert.equal(w.done, false, "the outcome was delivered while the forwarded compose ran");
+  assert.equal(w.done, true, "the outcome is held while the forwarded compose runs");
+  assert.equal(code(w.value), "timeout");
   open();
   await flush();
-  assert.equal(w.done, true, "the outcome stayed held after the forwarder returned");
-  assert.equal(code(w.value), "timeout");
   await r.finish();
 });
 

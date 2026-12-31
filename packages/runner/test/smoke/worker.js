@@ -15,6 +15,8 @@ import jspi_7 from "../../gen/js_runner_jspi/js_runner_jspi.conditional-host-imp
 import jspi_8 from "../../gen/js_runner_jspi/js_runner_jspi.conditional-host-import-8.wasm";
 import jspi_9 from "../../gen/js_runner_jspi/js_runner_jspi.conditional-host-import-9.wasm";
 import jspi_10 from "../../gen/js_runner_jspi/js_runner_jspi.conditional-host-import-10.wasm";
+import jspi_11 from "../../gen/js_runner_jspi/js_runner_jspi.conditional-host-import-11.wasm";
+import jspi_12 from "../../gen/js_runner_jspi/js_runner_jspi.conditional-host-import-12.wasm";
 import compiler_1 from "../../gen/wasm_compiler/wasm_compiler.core.wasm";
 import compiler_2 from "../../gen/wasm_compiler/wasm_compiler.core2.wasm";
 import compiler_3 from "../../gen/wasm_compiler/wasm_compiler.core3.wasm";
@@ -32,6 +34,8 @@ import wrjspi_7 from "../../gen/wasm_runner_jspi/wasm_runner_jspi.conditional-ho
 import wrjspi_8 from "../../gen/wasm_runner_jspi/wasm_runner_jspi.conditional-host-import-8.wasm";
 import wrjspi_9 from "../../gen/wasm_runner_jspi/wasm_runner_jspi.conditional-host-import-9.wasm";
 import wrjspi_10 from "../../gen/wasm_runner_jspi/wasm_runner_jspi.conditional-host-import-10.wasm";
+import wrjspi_11 from "../../gen/wasm_runner_jspi/wasm_runner_jspi.conditional-host-import-11.wasm";
+import wrjspi_12 from "../../gen/wasm_runner_jspi/wasm_runner_jspi.conditional-host-import-12.wasm";
 import { createRunner } from "../../src/index.ts";
 import artifacts from "../fixtures/wasm/artifacts.json";
 import handler from "../fixtures/wasm/http-handler.wasm";
@@ -63,6 +67,8 @@ const modules = {
   "js_runner_jspi/js_runner_jspi.conditional-host-import-8.wasm": jspi_8,
   "js_runner_jspi/js_runner_jspi.conditional-host-import-9.wasm": jspi_9,
   "js_runner_jspi/js_runner_jspi.conditional-host-import-10.wasm": jspi_10,
+  "js_runner_jspi/js_runner_jspi.conditional-host-import-11.wasm": jspi_11,
+  "js_runner_jspi/js_runner_jspi.conditional-host-import-12.wasm": jspi_12,
   "wasm_runner_jspi/wasm_runner_jspi.conditional-host-import-0.wasm": wrjspi_0,
   "wasm_runner_jspi/wasm_runner_jspi.conditional-host-import-1.wasm": wrjspi_1,
   "wasm_runner_jspi/wasm_runner_jspi.conditional-host-import-2.wasm": wrjspi_2,
@@ -74,6 +80,8 @@ const modules = {
   "wasm_runner_jspi/wasm_runner_jspi.conditional-host-import-8.wasm": wrjspi_8,
   "wasm_runner_jspi/wasm_runner_jspi.conditional-host-import-9.wasm": wrjspi_9,
   "wasm_runner_jspi/wasm_runner_jspi.conditional-host-import-10.wasm": wrjspi_10,
+  "wasm_runner_jspi/wasm_runner_jspi.conditional-host-import-11.wasm": wrjspi_11,
+  "wasm_runner_jspi/wasm_runner_jspi.conditional-host-import-12.wasm": wrjspi_12,
 };
 
 // One runner for every /queue request, so a call that waits for a place is woken by another request's call finishing.

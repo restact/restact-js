@@ -52,6 +52,15 @@ test("the wasm-runner pin names the v0.1.0-rc.4 release, commit and run", () => 
   assert.equal(wrPin.evidence, "https://github.com/restact/restactd/releases/tag/v0.1.0-rc.4");
 });
 
+test("the licence texts are the pinned archive's and hash to their record", () => {
+  assert.deepEqual(wrPin.licenses, {
+    file: "THIRD-PARTY-LICENSES.txt",
+    assetSha256: "c10a3c943d44352da2c6a90d5ba4606fcc9b9531a169d35dab8331619aff6045",
+    sha256: "abd1c79bcd317baf81c3c86aee465bb685358742a410fad29a8358306bf43b2a",
+  });
+  assert.equal(hex(readFileSync(join(PKG, "vendor", wrPin.licenses.file))), wrPin.licenses.sha256);
+});
+
 test("SHA256SUMS hashes to the pin and lists exactly three bare names in byte order", () => {
   const sums = readFileSync(join(WR, "SHA256SUMS"));
   assert.equal(hex(sums), wrPin.sha256SUMS);

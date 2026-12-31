@@ -1398,7 +1398,8 @@ The package ships restactd's `js_runner.wasm` from restactd commit `a05aa521ba71
 [`v0.1.0-rc.4` release](https://github.com/restact/restactd/releases/tag/v0.1.0-rc.4), asset
 `restactd-runners-v0.1.0-rc.4.tar.gz`.
 `vendor/js_runner.json` records the pin. The build refuses to transpile bytes that do not match it, and the loader
-checks each core module's hash before compiling. See [ADR 0002](../../docs/decisions/0002-runner-provenance.md).
+checks each core module's hash before compiling. The licence texts of the third-party code compiled into the runners are
+in `vendor/THIRD-PARTY-LICENSES.txt`, from the same archive. See [ADR 0002](../../docs/decisions/0002-runner-provenance.md).
 
 ## Status
 

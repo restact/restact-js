@@ -80,6 +80,7 @@ alice GET  /act/notes:mine
 ```
 
 Run `pnpm --filter @restact/example-two-principal-node test` to check the outcomes.
+[Who may do what](../../docs/access.md) explains the rules behind them.
 The core reference explains [object policies](../../packages/core/README.md#object-data-and-policy),
 [grant limits](../../packages/core/README.md#grant-ceiling) and
 [who can attach code](../../packages/core/README.md#object-binding).

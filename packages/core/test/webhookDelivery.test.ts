@@ -221,14 +221,9 @@ describe("step 5: the key", () => {
     ],
     [
       "not-bound",
-      "the reference is outside the mount",
-      async (r) => {
-        await bindRef(r, {
-          path: "/other/db",
-          verifiers: listing({ route: ROUTE, owner: "alice" }),
-        });
-      },
-      { record: { secret: "/other/db" } },
+      "the stored name is no secret's name",
+      async () => {},
+      { record: { secret: "/vault/@db" } },
     ],
     [
       "not-bound",
@@ -242,12 +237,7 @@ describe("step 5: the key", () => {
       async (r) => bindRef(r, { verifiers: listing({ route: ROUTE, owner: "bob" }) }),
       {},
     ],
-    [
-      "not-bound",
-      "verifiers does not parse",
-      async (r) => bindRef(r, { verifiers: "[not json" }),
-      {},
-    ],
+    ["not-bound", "verifiers is no array", async (r) => bindRef(r, { verifiers: "[not json" }), {}],
     [
       "secret-denied",
       "the owner reads the reference only through a role",
@@ -361,7 +351,7 @@ describe("step 5: the key", () => {
 
   it("no key is resolved when an earlier condition refuses", async () => {
     for (const [arrange, d] of [
-      [async (r: DRig) => bindRef(r, { verifiers: "[]" }), {}],
+      [async (r: DRig) => bindRef(r, { verifiers: [] }), {}],
       [async (r: DRig) => bindRef(r, { owner: "carol" }), {}],
       [async () => {}, { record: { acceptedBy: "bob" } }],
     ] as const) {

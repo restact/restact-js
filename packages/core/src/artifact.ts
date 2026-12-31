@@ -165,12 +165,22 @@ export async function artifactOf(
       return b;
     });
   let timer: ReturnType<typeof setTimeout> | undefined;
+  // A composed child stops waiting when its composer ends; the build runs on for the others.
+  let onEnd: (() => void) | undefined;
   const out = await Promise.race([
     mine,
-    new Promise<"expired">((resolve) => {
+    new Promise<"expired" | "ended">((resolve) => {
       timer = setTimeout(() => resolve("expired"), wait);
+      if (root) return;
+      onEnd = () => resolve("ended");
+      if (ctx.dl.signal.aborted) onEnd();
+      else ctx.dl.signal.addEventListener("abort", onEnd, { once: true });
     }),
-  ]).finally(() => clearTimeout(timer));
+  ]).finally(() => {
+    clearTimeout(timer);
+    if (onEnd) ctx.dl.signal.removeEventListener("abort", onEnd);
+  });
+  if (out === "ended") return requestTimeout();
   if (out === "expired") {
     if (wait >= MAX_WALL_MS) forget(builds, key, flight);
     // A wait the request's own deadline bounded is the deadline's 504 even if its timer fired a millisecond before the

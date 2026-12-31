@@ -15,8 +15,10 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
+import { createPool } from "../../runner/src/node/index.ts";
 import { COMPOSITION_ONLY } from "./conformance/expected.ts";
-import { parseOutput, warmChain } from "./conformance/harness.ts";
+import { parseOutput } from "./conformance/harness.ts";
+import { fillPool, warmChain } from "./conformance/warm.ts";
 
 const here = new URL(".", import.meta.url).pathname;
 const read = (f: string) => readFileSync(`${here}conformance/${f}`, "utf8");
@@ -46,61 +48,95 @@ const table = (file: string, only: readonly string[], edit = (l: string) => l) =
 };
 
 describe("warmChain", () => {
-  // A pool whose workers take `startMs` each, one after the other, under a 2 s wall that ends them all.
-  const pool = (startMs: number) => {
-    const depths: number[] = [];
+  // A pool whose workers take `startMs` each, one after the other. A chain of eight has 2 s for the starts it needs, and a
+  // timeout ends every worker; a fill has no such limit.
+  const model = (startMs: number) => {
+    const steps: string[] = [];
     let up = 0;
-    const call = async (depth: number) => {
-      depths.push(depth);
-      const ok = Math.max(0, depth - up) * startMs <= 2000;
-      up = ok ? Math.max(up, depth) : 0;
+    const call = async () => {
+      const ok = (8 - up) * startMs <= 2000;
+      up = ok ? 8 : 0;
+      steps.push(ok ? "200" : "504");
       return ok ? 200 : 504;
     };
-    return { call, depths };
+    const fill = async () => {
+      steps.push("fill");
+      up = 8;
+    };
+    return { call, fill, steps };
   };
 
-  test("a pool that starts fast answers the whole chain at once", async () => {
-    const p = pool(140);
-    assert.equal(await warmChain(p.call, 8, 10), true);
-    assert.deepEqual(p.depths, [8]);
+  test("a pool that starts fast answers the cold chain and is not filled", async () => {
+    const m = model(140);
+    assert.equal(await warmChain(m.call, m.fill, 4), true);
+    assert.deepEqual(m.steps, ["200"]);
   });
 
-  test("a pool too slow to start eight workers inside one wall is warmed level by level", async () => {
-    for (const startMs of [300, 600, 1000]) {
-      const p = pool(startMs);
-      assert.equal(await warmChain(p.call, 8, 10), true, `${startMs} ms a start`);
-      assert.deepEqual(p.depths, [8, 2, 3, 4, 5, 6, 7, 8]);
+  test("a pool too slow for eight starts inside one wall is filled once", async () => {
+    for (const startMs of [300, 1000, 3000]) {
+      const m = model(startMs);
+      assert.equal(await warmChain(m.call, m.fill, 4), true, `${startMs} ms a start`);
+      assert.deepEqual(m.steps, ["504", "fill", "200"]);
     }
   });
 
-  test("a pool that never answers is given up after the last try", async () => {
-    const p = pool(5000);
-    assert.equal(await warmChain(p.call, 8, 10), false);
-    assert.equal(p.depths.length, 10);
+  // Takes its answers in turn, and records each call and each fill.
+  const scripted = (...answers: number[]) => {
+    const steps: string[] = [];
+    const call = async () => {
+      const status = answers.shift() ?? 504;
+      steps.push(String(status));
+      return status;
+    };
+    const fill = async () => void steps.push("fill");
+    return { call, fill, steps };
+  };
+
+  test("a timeout after a fill, which ends the workers again, fills again", async () => {
+    const s = scripted(504, 504, 200);
+    assert.equal(await warmChain(s.call, s.fill, 4), true);
+    assert.deepEqual(s.steps, ["504", "fill", "504", "fill", "200"]);
+  });
+
+  test("a chain that times out with its workers ready is given up after the last try", async () => {
+    const s = scripted();
+    assert.equal(await warmChain(s.call, s.fill, 3), false);
+    assert.deepEqual(s.steps, ["504", "fill", "504", "fill", "504"]);
   });
 
   test("an answer that is neither 200 nor 504 ends it at once", async () => {
-    for (const answers of [[500], [504, 200, 503]]) {
-      const depths: number[] = [];
-      const left = [...answers];
-      const call = async (depth: number) => {
-        depths.push(depth);
-        return left.shift() ?? 200;
-      };
-      assert.equal(await warmChain(call, 8, 10), false);
-      assert.equal(depths.length, answers.length);
+    for (const [answers, steps] of [
+      [[500], ["500"]],
+      [
+        [504, 503],
+        ["504", "fill", "503"],
+      ],
+    ] as const) {
+      const s = scripted(...answers);
+      assert.equal(await warmChain(s.call, s.fill, 4), false);
+      assert.deepEqual(s.steps, steps);
+    }
+  });
+});
+
+describe("fillPool", () => {
+  test("the default pool has eight ready workers afterwards", async () => {
+    const pool = createPool();
+    try {
+      await fillPool(pool, 8);
+      assert.deepEqual({ ...pool.executors }, { live: 8, spare: 8, lost: 0, backingOff: 0 });
+    } finally {
+      await pool.close();
     }
   });
 
-  test("a timeout on the way starts the growth again", async () => {
-    const answers = [504, 200, 504, 200, 200, 200];
-    const depths: number[] = [];
-    const call = async (depth: number) => {
-      depths.push(depth);
-      return answers.shift() ?? 500;
-    };
-    assert.equal(await warmChain(call, 4, 6), true);
-    assert.deepEqual(depths, [4, 2, 3, 2, 3, 4]);
+  test("a pool that refuses the calls rejects with the reason", async () => {
+    const pool = createPool();
+    await pool.close();
+    await assert.rejects(
+      fillPool(pool, 8),
+      /did not start 8 workers: unavailable: the pool is closed/,
+    );
   });
 });
 
@@ -141,7 +177,8 @@ describe("main.ts --composition", () => {
           RESTACT_CONFORMANCE_FIXTURES: join(d, "fixtures"),
         },
         encoding: "utf8",
-        timeout: 120_000,
+        // Above three warm-ups that give up, 46 s each, so that a failure prints its own message.
+        timeout: 180_000,
       },
     );
     const runs = existsSync(join(d, "runs")) ? readFileSync(join(d, "runs"), "utf8") : "";

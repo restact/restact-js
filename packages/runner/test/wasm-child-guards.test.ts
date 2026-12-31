@@ -127,7 +127,7 @@ test("an instantiate that fails ends the call as a failure outcome and leaks non
   assert.doesNotMatch(JSON.stringify(e), /SECRET-GLUE-DETAIL|\/srv\//);
 });
 
-test("the imports hold every plugin function and fuel.compose and settle, and each plugin import answers with a promise", async () => {
+test("the imports hold every plugin function and fuel.compose, composeLimited and settle, and each plugin import answers with a promise", async () => {
   const g = fakeGlue();
   const child = await loadWasmChild({ instantiate: g.instantiate, modules: {} });
   okValue(await child.run(frame(), wrFwd().fwd, { kind: "wr" }));
@@ -150,13 +150,49 @@ test("the imports hold every plugin function and fuel.compose and settle, and ea
     }
   }
   const fuel = imports[key("restactd:wasm-runner/fuel") ?? ""] as
-    | { compose?: (...a: unknown[]) => Promise<unknown>; settle?: unknown }
+    | {
+        compose?: (...a: unknown[]) => Promise<unknown>;
+        composeLimited?: (...a: unknown[]) => Promise<unknown>;
+        settle?: unknown;
+      }
     | undefined;
   assert.equal(typeof fuel?.compose, "function", "no fuel.compose");
   assert.equal(typeof fuel?.settle, "function", "no fuel.settle");
+  assert.equal(typeof fuel?.composeLimited, "function", "no fuel.composeLimited");
+  await assert.rejects(
+    (fuel as { composeLimited: (...a: unknown[]) => Promise<unknown> }).composeLimited(
+      "v",
+      b(),
+      { fuel: 5n },
+      1n,
+    ),
+  );
   await assert.rejects(
     (fuel as { compose: (...a: unknown[]) => Promise<unknown> }).compose("v", b(), 1n),
   );
+});
+
+// #939: the core supplies host.api-root, and the runner's own log stays beside it.
+test("the host import holds the bridged apiRoot and the child's own log, which never crosses as a call", async () => {
+  const g = fakeGlue((imports) => ({
+    invoke: async () => {
+      const host = imports[
+        Object.keys(imports).find((k) => /^rest-act:plugin\/host(@|$)/.test(k)) ?? ""
+      ] as { apiRoot(): Promise<string>; log(level: string, message: string): void };
+      assert.equal(typeof host?.log, "function", "no host.log");
+      assert.equal(typeof host?.apiRoot, "function", "no host.apiRoot");
+      host.log("info", "mine");
+      return utf8(await host.apiRoot());
+    },
+  }));
+  const f = wrFwd({ host: { apiRoot: () => "/pub/act" } } as never);
+  const child = await loadWasmChild({ instantiate: g.instantiate, modules: {} });
+  assert.deepEqual(okValue(await child.run(frame(), f.fwd, { kind: "wr" })), utf8("/pub/act"));
+  assert.deepEqual(
+    f.calls.map((c) => `${c.iface}.${c.fn}`),
+    ["host.apiRoot"],
+  );
+  assert.equal(f.logs.length, 1, "the log line did not reach the front");
 });
 
 test("the guest's environment is empty and a caller cannot widen it through opts", async () => {

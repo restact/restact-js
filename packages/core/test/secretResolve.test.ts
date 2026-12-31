@@ -17,7 +17,7 @@ import { seed } from "./dataPlane.helpers.ts";
 import { deploy, discovery, putCode, stored } from "./deploy.helpers.ts";
 import { assertProblem, BASE } from "./helpers.ts";
 import { assertNoQuote } from "./leak.helpers.ts";
-import { captureLogs, LEAK, MOUNTS } from "./secrets.helpers.ts";
+import { captureLogs, LEAK } from "./secrets.helpers.ts";
 import { dep, durableLedger, KEY, PATH, ROUTE, refused, whRig } from "./webhook.helpers.ts";
 import { SCHEMES, signed, WRONG_KEY } from "./webhookDelivery.helpers.ts";
 import { BODY, type PRig, PUBLIC, pipeRig, type Send, send } from "./webhookPipeline.helpers.ts";
@@ -66,15 +66,19 @@ const quoting = () => new Error(`${LEAK} ${KEY}`);
 describe("the option takes one of two forms", () => {
   const resolve = () => ({ value: KEY });
   const mk = (secrets: unknown) => () => whRig({ secrets, webhooks: { ledger: durableLedger() } });
-  const both = { mounts: MOUNTS, backend: memorySecrets(), resolve };
+  const both = { backend: memorySecrets(), resolve };
   const cases: [string, unknown, RegExp][] = [
     ["both forms", both, /either backend or resolve/],
-    ["resolve beside mounts", { mounts: MOUNTS, resolve }, /mounts cannot stand beside resolve/],
+    [
+      "resolve beside mounts",
+      { mounts: ["vault/{id}"], resolve },
+      /mounts cannot stand beside resolve/,
+    ],
     ["resolve beside a backend", { backend: memorySecrets(), resolve }, /backend cannot stand/],
     ["a backend given as the option itself", memorySecrets(), /put and delete cannot stand/],
     ["resolve that is not a function", { resolve: "vault" }, /function/],
     ["resolve null", { resolve: null }, /function/],
-    ["neither form", {}, /mounts/],
+    ["neither form", {}, /backend/],
     ["an array", [resolve], /object/],
   ];
   for (const [name, secrets, cause] of cases) {
@@ -103,11 +107,9 @@ describe("with resolve alone no secrets management exists", () => {
   it("webhook-verification is advertised and secrets-management is not", async () => {
     const doc = (await (await discovery(pipe(host()), "alice")).json()) as {
       service: { features: string[] };
-      verbs: { route: string }[];
     };
     assert.ok(doc.service.features.includes("webhook-verification"));
     assert.ok(!doc.service.features.includes("secrets-management"));
-    assert.ok(!doc.verbs.some((v) => v.route.endsWith(":seal")));
   });
 
   for (const method of ["GET", "PUT", "POST", "DELETE", "OPTIONS"]) {

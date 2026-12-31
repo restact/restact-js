@@ -47,13 +47,13 @@ const bridge =
   (iface: string, fn: string) =>
   (...args: unknown[]) => {
     const id = ++seq;
-    // The in-process driver appends the tree's time left to compose.invoke; the host's own clock supplies it.
+    // The in-process driver appends the tree's time left to each compose call; the host's own clock supplies it.
     port0.postMessage({
       t: "bridge",
       id,
       iface,
       fn,
-      args: iface === "compose" ? args.slice(0, 2) : args,
+      args: iface === "compose" ? args.slice(0, -1) : args,
     });
     if (exitInImport) {
       // Let the request leave the thread before it ends, so the main thread has the import outstanding.

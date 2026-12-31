@@ -329,3 +329,43 @@ test("pool tree: close() resolves while a nested call's compose import never ret
     await p.close();
   }
 });
+
+// On the real pool (#646): the compose import's signal aborts when the frame ends while the import is open.
+test("pool tree: a nested call ended while composing aborts the signal its compose import was given", {
+  timeout: 60_000,
+}, async () => {
+  const p = await makePool({ size: 1, maxWorkers: 1 });
+  const ac = new AbortController();
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  let entered!: (s: unknown) => void;
+  const inImport = new Promise<unknown>((r) => (entered = r));
+  try {
+    const call = p.invoke(verb("return compose('v', '')"), bytes(""), {
+      deadlineMs: NO_DEADLINE,
+      signal: ac.signal,
+      tree: { token: "held-signal", tenant: HEX_A, nested: true },
+      imports: {
+        compose: {
+          invoke: async (_v: string, _i: Uint8Array, c: { signal?: unknown }) => {
+            entered(c.signal);
+            await held;
+            return bytes("v");
+          },
+        },
+      },
+    } as never);
+    const signal = await inImport;
+    assert.ok(signal instanceof AbortSignal, "compose was given no signal");
+    assert.equal(signal.aborted, false);
+    const aborted = new Promise<void>((r) => signal.addEventListener("abort", () => r()));
+    ac.abort();
+    await aborted;
+    release();
+    assert.equal(fail((await call) as never).code, "timeout");
+  } finally {
+    release();
+    ac.abort();
+    await p.close();
+  }
+});

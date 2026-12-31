@@ -101,4 +101,8 @@ Every answer carries `calls`, the driver's `diagnostics` records in order (the o
 
 ## Expected cost
 
-About 150 to 250 Dynamic Worker creations, plus 4 on the burst day, against 1,000 included each month on the Paid plan. CPU, requests, Durable Object duration and SQLite rows stay far below their included amounts, so the bill beyond the plan is `$0`. A runaway is capped by `childSecondsPerDay: 3600`, a limit of 12 heavy probe calls, `W8_UNTIL` and the account's spending limits. The design and the estimate are in [ADR 0026](../../../../docs/decisions/0026-dynamic-workers-executor.md).
+The [December 14–15, 2026 run](../../../../docs/decisions/0026-dynamic-workers-executor.md#cost) recorded
+122 Dynamic Worker creations (118 on the run day and 4 in the burst) and about 64.7 seconds of Workers CPU.
+[Estimate the cost](../../README.md#estimating-hosted-costs) with current rates and your account's remaining allowances.
+The driver's `childSecondsPerDay: 3600`, the limit of 12 heavy probe calls and `W8_UNTIL` limit the work the kit
+can do. They do not set a ceiling on the bill.

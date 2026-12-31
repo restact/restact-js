@@ -5,6 +5,7 @@ import { describe, it, type TestContext } from "node:test";
 import { bodyTimeout, type GateOpts, RequestTimeout, startDeadline } from "../src/deadline.ts";
 import type { ObjectStore } from "../src/index.ts";
 import { readBytes } from "../src/objects.ts";
+import { chain, composeRig, post } from "./compose.helpers.ts";
 import { PATH, rig, seed } from "./dataPlane.helpers.ts";
 import { answeredAfter, clock, MS, noUnhandled, optsOf, until } from "./deadline.helpers.ts";
 import { deploy } from "./deploy.helpers.ts";
@@ -157,6 +158,17 @@ describe("a whole request that hands its signal to nobody who reads it", () => {
     const res = await r.call("GET", "/k:v", { as: "alice" });
     assert.equal(res.status, 200);
     assert.equal(r.stub.calls.length, 1, "the runner ran");
+    assert.deepEqual(count(), FREE);
+  });
+
+  it("a chain of composed calls whose runner ignores its options", async (t) => {
+    const r = composeRig();
+    await chain(r, 4);
+    r.stub.calls.length = 0;
+    const count = costs(t);
+    const res = await post(r, "k0:v");
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal(r.stub.calls.length, 4, "every frame ran");
     assert.deepEqual(count(), FREE);
   });
 
@@ -529,5 +541,62 @@ describe("dl.onAbort", () => {
     done();
     assert.deepEqual(ran, [1, 2, 3]);
     assert.equal(dl.signal.aborted, true);
+  });
+});
+
+describe("a composed call's deadline", () => {
+  const COMPOSER = ["AbortError", "the invocation has ended"];
+
+  it("stops with its composer, and builds the reason only when a signal is read", (t) => {
+    const count = costs(t);
+    const { dl, done } = startDeadline(MS);
+    t.after(done);
+    const child = dl.child().dl;
+    const grandchild = child.child().dl;
+    const ran: string[] = [];
+    child.onAbort(() => ran.push("child"));
+    grandchild.onAbort(() => ran.push("grandchild"));
+    assert.equal(child.stopped(), false);
+    dl.endComposed();
+    assert.deepEqual([dl.stopped(), child.stopped(), grandchild.stopped()], [false, true, true]);
+    assert.equal(child.expired(), true);
+    assert.deepEqual(ran, ["child", "grandchild"]);
+    assert.deepEqual(count(), FREE);
+    assert.deepEqual(reason(child.signal), COMPOSER);
+    assert.equal(grandchild.signal.reason, child.signal.reason, "one end, one reason");
+    assert.equal(dl.child().dl.signal.reason, child.signal.reason, "born after the end");
+  });
+
+  it("aborts a child's read signal though nothing read its composer's", (t) => {
+    const { dl, done } = startDeadline(MS);
+    t.after(done);
+    const child = dl.child().dl;
+    const { signal } = child;
+    dl.endComposed();
+    assert.deepEqual(reason(signal), COMPOSER);
+    assert.equal(dl.signal.aborted, false);
+  });
+
+  it("whose commit started, or whose call is over, stops only with the request", (t) => {
+    const count = costs(t);
+    const { dl, done } = startDeadline(MS);
+    const committing = dl.child().dl;
+    const over = dl.child();
+    committing.committing();
+    over.done();
+    dl.endComposed();
+    assert.deepEqual([committing.stopped(), over.dl.stopped()], [false, false]);
+    done();
+    assert.deepEqual([committing.stopped(), over.dl.stopped()], [true, true]);
+    assert.deepEqual(count(), FREE);
+    assert.deepEqual(reason(over.dl.signal), ENDED);
+    assert.equal(committing.signal.reason, dl.signal.reason);
+  });
+
+  it("stopped() reads no clock", (t) => {
+    const { dl, done } = startDeadline(MS);
+    t.after(done);
+    t.mock.method(performance, "now", () => Number.POSITIVE_INFINITY);
+    assert.deepEqual([dl.expired(), dl.stopped()], [true, false]);
   });
 });

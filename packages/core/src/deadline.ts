@@ -69,51 +69,76 @@ export type Deadline = {
   left(): number;
   expired(): boolean;
   gate<T>(call: (o: GateOpts) => MaybePromise<T>): MaybePromise<T>;
+  // Whether the signal has aborted, or would have, without making one. Unlike `expired`, it reads no clock.
+  stopped(): boolean;
   // Runs `fn` when the signal would abort, without making one; returns the remover. A no-op once stopped.
   onAbort(fn: () => void): () => void;
+  // For a composed frame: the same end and its own signal, aborted with this one or by `endComposed`. Once the call is
+  // over, `done` leaves only the request's end to abort it.
+  child(): { dl: Deadline; done(): void };
+  // This frame's driver call settled: the composed calls it started end, and a later one starts ended.
+  endComposed(): void;
+  // Called right before the frame's commit: from then only the request's end aborts it, not a composer's.
+  committing(): void;
 };
+
+// Why a frame stopped: its signal's abort reason, built for the first signal that needs it and shared by every signal
+// the same end aborts.
+type Reason = () => DOMException;
+const reasonOf = (message: string, name: string): Reason => {
+  let made: DOMException | undefined;
+  return () => {
+    made ??= new DOMException(message, name);
+    return made;
+  };
+};
+type Abort = (why: Reason) => void;
 
 const isThenable = (v: unknown): v is PromiseLike<unknown> =>
   typeof (v as { then?: unknown } | null)?.then === "function";
 
-export function startDeadline(ms: number): { dl: Deadline; done: () => void } {
-  const at = performance.now() + ms;
+// Links are held in sets, so a commit that has started, or a call that is over, can move to the request's own set:
+// `requestOnly` holds the composed frames that only the request's end may still abort.
+function frameDeadline(at: number, requestOnly: Set<Abort>, siblings?: Set<Abort>) {
   // The controller is built only for a holder that reads the signal: an abort nobody can see is not worth its cost.
   let ctl: AbortController | undefined;
-  let stopped: "timeout" | "ended" | undefined;
+  let ended: Reason | undefined;
   const waiters = new Set<() => void>();
-  const reason = () =>
-    stopped === "timeout"
-      ? new DOMException("the request timed out", "TimeoutError")
-      : new DOMException("the request ended", "AbortError");
-  const stop = (why: "timeout" | "ended") => {
-    if (stopped) return;
-    stopped = why;
-    // Waiters all precede the first signal read, so running them before the abort keeps registration order.
-    for (const fn of waiters) fn();
-    waiters.clear();
-    // A read signal is always aborted, listened to or not: a holder can poll it or follow it through AbortSignal.any
-    // or fetch, which no listener count shows.
-    ctl?.abort(reason());
+  const links = new Set<Abort>();
+  let composerEnded: Reason | undefined;
+  const endLinks = (why: Reason) => {
+    for (const end of links) end(why);
+    links.clear();
   };
-  // A plain timer, not AbortSignal.timeout, so mocked timers can drive it.
-  let timer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => stop("timeout"), ms);
+  const abort: Abort = (why) => {
+    if (!ended) {
+      ended = why;
+      // Waiters all precede the first signal read, so running them before the abort keeps registration order.
+      for (const fn of waiters) fn();
+      waiters.clear();
+      // A read signal is always aborted, listened to or not: a holder can poll it or follow it through AbortSignal.any
+      // or fetch, which no listener count shows.
+      ctl?.abort(why());
+    }
+    endLinks(ended);
+  };
   // A timer can fire a hair before the clock reads `at`, so an abort counts as passed. So does the request's end: a
   // step an orphaned import starts after the answer is refused as late.
-  const expired = () => stopped !== undefined || performance.now() >= at;
+  const expired = () => ended !== undefined || performance.now() >= at;
   const dl: Deadline = {
     at,
     get signal() {
       if (!ctl) {
         ctl = new AbortController();
-        if (stopped) ctl.abort(reason());
+        if (ended) ctl.abort(ended());
       }
       return ctl.signal;
     },
     left: () => at - performance.now(),
     expired,
+    stopped: () => ended !== undefined,
     onAbort(fn) {
-      if (stopped) return () => {};
+      if (ended) return () => {};
       if (ctl) {
         const { signal } = ctl;
         signal.addEventListener("abort", fn, { once: true });
@@ -123,6 +148,27 @@ export function startDeadline(ms: number): { dl: Deadline; done: () => void } {
       return () => {
         waiters.delete(fn);
       };
+    },
+    child() {
+      const child = frameDeadline(at, requestOnly, links);
+      const over = ended ?? composerEnded;
+      if (over === undefined) links.add(child.abort);
+      else child.abort(over);
+      return {
+        dl: child.dl,
+        // A call that is over may have left imports in flight, which the request's end still stops.
+        done() {
+          if (links.delete(child.abort)) requestOnly.add(child.abort);
+        },
+      };
+    },
+    endComposed() {
+      composerEnded ??= reasonOf("the invocation has ended", "AbortError");
+      endLinks(composerEnded);
+    },
+    committing() {
+      // The request's own frame has no link, and an ended one has lost it.
+      if (siblings?.delete(abort)) requestOnly.add(abort);
     },
     gate<T>(call: (o: GateOpts) => MaybePromise<T>): MaybePromise<T> {
       if (expired()) throw new RequestTimeout();
@@ -145,13 +191,29 @@ export function startDeadline(ms: number): { dl: Deadline; done: () => void } {
       });
     },
   };
+  return { dl, abort };
+}
+
+export function startDeadline(ms: number): { dl: Deadline; done: () => void } {
+  const requestOnly = new Set<Abort>();
+  const { dl, abort } = frameDeadline(performance.now() + ms, requestOnly);
+  const end = (why: Reason) => {
+    abort(why);
+    for (const stop of requestOnly) stop(why);
+    requestOnly.clear();
+  };
+  // A plain timer, not AbortSignal.timeout, so mocked timers can drive it.
+  let timer: ReturnType<typeof setTimeout> | undefined = setTimeout(
+    () => end(reasonOf("the request timed out", "TimeoutError")),
+    ms,
+  );
   // The request's end aborts what is still in flight for it (an import a verb started and did not wait for), so no
   // store call or driver outlives the answer; not a TimeoutError, since the deadline did not pass.
   const done = () => {
     clearTimeout(timer);
     // On Node a cleared timer still holds the async context it was set in, and a kept options object reaches this scope.
     timer = undefined;
-    stop("ended");
+    end(reasonOf("the request ended", "AbortError"));
   };
   return { dl, done };
 }

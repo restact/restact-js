@@ -2,6 +2,7 @@
 // held promises, and flushes on setImmediate (which is not mocked), so no test sleeps or races the wall clock.
 import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
+import type { Deadline } from "../src/deadline.ts";
 import type { ArtifactStore, CoreOptions, ObjectStore, VerbStore } from "../src/index.ts";
 import { rig } from "./dataPlane.helpers.ts";
 import { deploy } from "./deploy.helpers.ts";
@@ -334,11 +335,16 @@ export async function answeredAfter<T>(p: Promise<T>): Promise<T> {
 }
 
 // No request deadline: a test that calls a core function directly supplies its own clocks.
-export const NO_DEADLINE = {
+export const NO_DEADLINE: Deadline = {
   at: Number.POSITIVE_INFINITY,
   signal: new AbortController().signal,
   left: () => Number.POSITIVE_INFINITY,
   expired: () => false,
   gate: <T>(call: (o: { signal: AbortSignal }) => T) =>
     call({ signal: new AbortController().signal }),
+  stopped: () => false,
+  onAbort: () => () => {},
+  child: () => ({ dl: NO_DEADLINE, done: () => {} }),
+  endComposed: () => {},
+  committing: () => {},
 };

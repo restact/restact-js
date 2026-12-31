@@ -146,8 +146,9 @@ and the commit, so a verb at the ceiling keeps its whole wall after a build that
 The core makes one `AbortSignal` for the request and aborts it at the deadline with a `TimeoutError`, or when the
 request answers first with an `AbortError`, which ends a store call that an import a verb did not wait for still has in
 flight. A store or driver that listens for the abort removes its listener when its call settles, so a request's end does
-not reach the next call on a shared connection. The core hands the signal to every store method it calls, except a shared build's (it belongs to no request, #240), and to the runner's
-`invoke`, `validate` and `compile` of a deploy, so a store or driver can stop early. One that ignores the signal stays
+not reach the next call on a shared connection. A composed call gets a signal of its own, which also aborts when the core
+sees that the call that composed it has ended. The core hands the signal to every store method it calls, except a shared
+build's (it belongs to no request, #240), and to the runner's `invoke`, `validate` and `compile` of a deploy, so a store or driver can stop early. One that ignores the signal stays
 correct: its call finishes, the core has stopped waiting, and the result is dropped.
 
 The core decides by its own clock,

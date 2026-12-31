@@ -292,9 +292,10 @@ timeouts. A gate still pending rejects, and a gate started later is refused befo
 already answered.
 
 Section 8 now reads: one `AbortSignal` that aborts once, at `at` with a `TimeoutError`, or at the request's end with
-an `AbortError`, whichever comes first. A client disconnect is still not wired. A store or driver that listens for the
-abort removes its listener when its call settles, so the end of one request never reaches the next call on a shared
-connection.
+an `AbortError`, whichever comes first. A composed call has a signal of its own, which aborts with the request's and
+also, with an `AbortError`, when the core sees that the call that composed it has ended. A client disconnect is still
+not wired. A store or driver that listens for the abort removes its listener when its call settles, so the end of one
+request never reaches the next call on a shared connection.
 
 Options considered:
 
@@ -306,8 +307,10 @@ Options considered:
 
 The signal is made when something first reads it. A store gets it as `opts.signal` and a driver in its options, both
 as accessors that can be assigned like a plain property. A request whose stores and runner never read it creates no
-`AbortController` and no `DOMException`. The core's own waits (the gate, the body read and a native verb's frame)
-register with the deadline and do not read it. Judging a result with site checks reads it.
+`AbortController` and no `DOMException`. The core's own waits (the gate, the body read, a native verb's frame and a
+composed call's wait for a build) register with the deadline and do not read it, and the core asks the deadline, not
+the signal, whether a frame has ended. Judging a result with site checks reads it. A composed call's own signal is made
+the same way, and every signal that one end aborts has the same reason.
 
 The promise of the 2026-12-15 amendment holds for every signal that was read: it aborts at `at` or at the request's
 end, whether or not anything listens to it then. A first read after either is of a signal already aborted with the

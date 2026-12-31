@@ -589,15 +589,15 @@ Measured with the runners of restactd `v0.1.0-rc.2`, on a shared, loaded machine
 verb that returns the caller's subject, which it asks the host for. The wall times are the median of three alternating rounds of
 `test/bench/percall.ts`; CPU is one interleaved run. Milliseconds, before and after:
 
-| Case | median | p99 | calls/s | CPU per call |
-|---|---|---|---|---|
-| Node 22.23.4, in process | 3.43 → 2.59 | 11.75 → 13.15 | 260 → 345 | 5.39 → 4.43 |
-| Node 22.23.4, pool | 4.15 → 2.99 | 9.91 → 8.78 | 361 → 455 | 6.22 → 4.27 |
-| Node 22.23.4, pool, wasm verb | 4.86 → 3.48 | 12.45 → 10.06 | 317 → 478 | 9.32 → 6.90 |
-| Node 24.24.0, in process | 3.64 → 2.81 | 12.97 → 10.70 | 251 → 322 | 4.62 → 3.63 |
-| Node 24.24.0, in process, JSPI | 5.24 → 3.45 | 21.72 → 12.32 | 165 → 269 | 7.30 → 4.75 |
-| Node 24.24.0, pool | 4.53 → 3.39 | 12.35 → 9.99 | 254 → 367 | 7.14 → 6.24 |
-| Node 24.24.0, pool, wasm verb | 6.16 → 4.76 | 17.25 → 15.14 | 213 → 299 | 11.37 → 9.32 |
+| Case                           | median      | p99           | calls/s   | CPU per call |
+| ------------------------------ | ----------- | ------------- | --------- | ------------ |
+| Node 22.23.4, in process       | 3.43 → 2.59 | 11.75 → 13.15 | 260 → 345 | 5.39 → 4.43  |
+| Node 22.23.4, pool             | 4.15 → 2.99 | 9.91 → 8.78   | 361 → 455 | 6.22 → 4.27  |
+| Node 22.23.4, pool, wasm verb  | 4.86 → 3.48 | 12.45 → 10.06 | 317 → 478 | 9.32 → 6.90  |
+| Node 24.24.0, in process       | 3.64 → 2.81 | 12.97 → 10.70 | 251 → 322 | 4.62 → 3.63  |
+| Node 24.24.0, in process, JSPI | 5.24 → 3.45 | 21.72 → 12.32 | 165 → 269 | 7.30 → 4.75  |
+| Node 24.24.0, pool             | 4.53 → 3.39 | 12.35 → 9.99  | 254 → 367 | 7.14 → 6.24  |
+| Node 24.24.0, pool, wasm verb  | 6.16 → 4.76 | 17.25 → 15.14 | 213 → 299 | 11.37 → 9.32 |
 
 p99 varied from run to run: it rose in one of these rows, and in three pool rows of the CPU run. What moved it was not isolated. On the JSPI build RSS
 climbs sooner: over two runs of 20,000 calls it held at 281 and 289 MiB from about 15,000 on, and before the change it was at 285 and

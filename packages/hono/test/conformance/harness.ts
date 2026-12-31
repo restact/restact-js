@@ -390,7 +390,7 @@ const serve = async (
   app.all(`${BASE}/*`, restact(core));
   // Before the listener, so nothing that can fail comes after it.
   const tokens = await mintTokens(secret);
-  const srv = await listen(app);
+  const srv = await listen(app, { problems: true });
   return {
     baseUrl: `${srv.origin}${BASE}`,
     secret,

@@ -197,7 +197,7 @@ for (const b of BUILDS) {
 
 type Lean = (
   glue: string,
-  build: { name: string; jco: string; jspi: boolean; shim: Uint8Array; fixup: Uint8Array },
+  build: { name: string; jspi: boolean; shim: Uint8Array; fixup: Uint8Array },
 ) => string;
 const leanGlue = async () => ((await import("../scripts/glue.ts")) as { leanGlue: Lean }).leanGlue;
 
@@ -256,15 +256,9 @@ function input(name: "js_runner" | "js_runner_jspi"): Input {
   built.set(name, got);
   return got;
 }
-const JCO = (
-  JSON.parse(
-    readFileSync(join(PKG, "node_modules/@bytecodealliance/jco/package.json"), "utf8"),
-  ) as { version: string }
-).version;
-const lean = async (i: Input, over: Partial<Input & { jco: string }> = {}) =>
+const lean = async (i: Input, over: Partial<Input> = {}) =>
   (await leanGlue())(over.glue ?? i.glue, {
     name: i.name,
-    jco: over.jco ?? JCO,
     jspi: i.jspi,
     shim: over.shim ?? i.shim,
     fixup: over.fixup ?? i.fixup,
@@ -396,11 +390,6 @@ test("leanGlue: refuses a conditional helper that does more than the one it repl
     "slow: new context.WebAssembly.Suspending((...a) => (check(context), fn(...a)))",
   );
   await assert.rejects(lean(i, { glue }), refusedBy(i.name));
-});
-
-test("leanGlue: refuses the glue of a jco it was not written for", async () => {
-  const i = input("js_runner");
-  await assert.rejects(lean(i, { jco: "1.44.1" }), refusedBy(i.name));
 });
 
 // Each of these is dropped by the rewrite, so a changed one would vanish without a trace.

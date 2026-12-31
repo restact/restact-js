@@ -100,10 +100,10 @@ watched by hand; Dependabot gives no notice of them.
 
 Amended 2026-12-30 ([#1093](https://github.com/restact/restact-js/issues/1093)): `scripts/glue.ts` rewrites jco's glue for the
 js runner and the wasm runner, both builds of each, before `transpile.ts` hashes it ([ADR 0003](0003-drivers-and-bounds.md),
-Amendment, 2026-12-30 (#1093)). The core modules keep their bytes and hashes. Each edit names the text it expects and how often, and the
-build stops when that text is not there. The edits also rest on what jco's helpers do, which matching text cannot show, so
-`glue.ts` names the one jco version it was written for and the build refuses any other. A jco bump therefore always changes
-`glue.ts`: read the new glue against the edits, then update the version. A pull request that changes `glue.ts` puts the `gen/`
+Amendment, 2026-12-30 (#1093)). The core modules keep their bytes and hashes. `glue.ts` holds
+the SHA-256 of the jco output each edit was read against, and the build stops on any other output, since a text that still matches
+an edit may behave differently around it. A jco bump that changes the glue therefore changes `glue.ts`: read the new glue against
+the edits, then record the hash the build prints. A pull request that changes `glue.ts` puts the `gen/`
 diff in its description, as a jco bump does.
 
 ## Alternatives considered

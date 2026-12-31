@@ -1,9 +1,25 @@
 // The one rewrite of jco's generated glue, made at generation time so the integrity hashes cover its result. It only
 // removes per-instance work, and refuses any glue or module pair that does not have exactly the expected pieces.
 
-// The edits rest on what jco's helpers do and not only on their text, so any other version is refused until someone has
-// read its glue against them.
-const WRITTEN_FOR = "1.44.0";
+import { createHash } from "node:crypto";
+
+// The SHA-256 of what each build's rewrite reads: jco's glue, then the shim and the fixup module. jco and the components are
+// pinned, so its output is one known text, and an edit is only known to be safe for the text someone read it against.
+const READ: Record<string, string> = {
+  js_runner: "3e038fb49e7c2a2a7b3f4e5aab8e266fc227315a9cffeb190d63333b6e7efa50",
+  js_runner_jspi: "46cb1fdb6255359096f72328bd02bb6a598125d9dc76d134f01984e638fe13cb",
+  wasm_runner: "818f1af659622c18e72a45f0dbee384426abdeadecf25d6f0183bbefbfc9af74",
+  wasm_runner_jspi: "ed2a195e805f5371eb8866cfc8670ec57896ef7d8a000241402e6a027fd7fa62",
+};
+
+// The guard for a changed jco. The checks in leanGlue say which piece moved, and cannot see everything a rewrite drops.
+export function checkRead(name: string, glue: string, shim: Uint8Array, fixup: Uint8Array): void {
+  const got = createHash("sha256").update(glue).update(shim).update(fixup).digest("hex");
+  if (got !== READ[name])
+    throw new Error(
+      `${name}: jco's output is not the one scripts/glue.ts was written for; read it against the edits, then record ${got}`,
+    );
+}
 
 const CONDITIONAL =
   "const $cm$conditionalSuspendingHostImport = (context, module, componentIdx, fn) => ";
@@ -30,13 +46,11 @@ const FIXUP_REST = `
 
 export function leanGlue(
   glue: string,
-  build: { name: string; jco: string; jspi: boolean; shim: Uint8Array; fixup: Uint8Array },
+  build: { name: string; jspi: boolean; shim: Uint8Array; fixup: Uint8Array },
 ): string {
   const refuse = (what: string): never => {
     throw new Error(`${build.name}: ${what}`);
   };
-  if (build.jco !== WRITTEN_FOR)
-    refuse(`scripts/glue.ts was written for jco ${WRITTEN_FOR}, not ${build.jco}`);
   let text = glue;
   const replace = (re: RegExp, times: number, what: string, to: (...m: string[]) => string) => {
     let n = 0;

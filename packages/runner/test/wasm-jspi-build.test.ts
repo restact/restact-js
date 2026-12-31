@@ -160,11 +160,9 @@ test("the JSPI build's async imports are exactly the plugin functions and fuel#c
   const { leanGlue } = (await import("../scripts/glue.ts")) as {
     leanGlue(glue: string, build: object): string;
   };
-  const { jco: jcoVersion } = await import("../gen/integrity.js");
   const module = (n: number) => new Uint8Array(readFileSync(join(tmp, `${DIR}.core${n}.wasm`)));
   const lean = leanGlue(readFileSync(join(tmp, `${DIR}.js`), "utf8"), {
     name: DIR,
-    jco: jcoVersion,
     jspi: true,
     shim: module(2),
     fixup: module(3),

@@ -578,14 +578,16 @@ the synchronous and the JSPI builds. The compiler build runs at a deploy, on an 
 One instantiation creates 1 wasm instance, where it created 3 on the synchronous builds and 44 (js) or 45 (wasm) on the JSPI ones. The
 two linking modules and the per-import ones stay in the integrity maps, so a `{ modules }` source needs the same names. Bytes
 are still hashed against those maps. A `{ modules }` source is checked by name only, as before, and neither the linking modules nor the
-per-import ones are instantiated any more. A wrong module under one of those names used to fail the instantiation, which a script
-call reported as `unavailable` and a wasm verb call as a minted `host-error`. It now has no effect.
+per-import ones are instantiated any more. A wrong module under one of those names has no effect now. Before, one that
+failed to instantiate made a script call `unavailable` and a wasm verb call a minted `host-error`, and one that did instantiate could
+end the call in a `trap`.
 
 A thread worker is sent a wasm build's compiled modules with its first job of that build, not with each job, and keeps one
 `wasmVerbs` for its life. That object holds compiled modules and options and nothing of a call. A worker that replaces another is
 sent them again.
 
-Measured on a shared, loaded machine with a verb that returns its input. The wall times are the median of three alternating rounds
+Measured on a shared, loaded machine with a script that returns its input and a wasm verb that returns the caller's subject, which
+it asks the host for. The wall times are the median of three alternating rounds
 of `test/bench/percall.ts`; CPU is one interleaved run. Milliseconds, before and after:
 
 | Case | median | p99 | calls/s | CPU per call |
@@ -598,9 +600,9 @@ of `test/bench/percall.ts`; CPU is one interleaved run. Milliseconds, before and
 | Node 24.24.0, pool | 4.53 → 3.39 | 12.35 → 9.99 | 254 → 367 | 7.14 → 6.24 |
 | Node 24.24.0, pool, wasm verb | 6.16 → 4.76 | 17.25 → 15.14 | 213 → 299 | 11.37 → 9.32 |
 
-The load moved p99 more than the change did: it rose in one of these rows, and in three pool rows of the CPU run. On the JSPI build RSS
-climbs sooner and to the same height: over two runs of 20,000 calls it levelled off at 281 and 289 MiB after about 12,500, and before the
-change it reached 285 and 275 MiB and was still rising. The JavaScript heap stayed at 9 MiB.
+p99 varied from run to run: it rose in one of these rows, and in three pool rows of the CPU run. What moved it was not isolated. On the JSPI build RSS
+climbs sooner: over two runs of 20,000 calls it held at 281 and 289 MiB from about 15,000 on, and before the change it was at 285 and
+275 MiB at the end and still rising. The JavaScript heap stayed at 9 MiB, and before the change ended at 10.
 
 What is left of a trivial call is mostly QuickJS starting: on Node 22.23.4 a `validate` of a one-line script takes 0.48 ms on a
 ready instance and a whole run 0.54 ms. Only the runner can remove that. A `js_runner.wasm` that restactd ships already

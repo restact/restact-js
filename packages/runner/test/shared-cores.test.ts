@@ -275,7 +275,10 @@ if (!existsSync(real)) {
   if (r.status !== 0) process.exit(1);
 }
 cpSync(real, dir, { recursive: true });
-if (name === process.env.HURT) {
+if (name === process.env.HURT && process.env.HOW === "glue") {
+  const f = join(dir, name + ".js");
+  writeFileSync(f, readFileSync(f, "utf8") + "// one more line\\n");
+} else if (name === process.env.HURT) {
   const f = join(dir, name + ".core2.wasm");
   if (process.env.HOW === "change") {
     const b = readFileSync(f);
@@ -315,6 +318,22 @@ test("the generator stops when a JSPI core differs from the sync one, or the two
     const r = run(build, how);
     assert.equal(r.status, 1, `${build} ${how}: ${r.stderr}`);
     assert.match(r.stderr, message);
+    assert.ok(!existsSync(join(out, "integrity.js")), "a stopped build must not look whole");
+  }
+});
+
+// Any change counts, one that no edit of the rewrite touches included: what jco adds may need an edit that is not there.
+test("the generator stops when jco's glue is not the text its rewrite was written for", (t) => {
+  const { out, run } = fakeJco(t);
+  const ok = run();
+  assert.equal(ok.status, 0, ok.stderr);
+  for (const build of ["js_runner", "js_runner_jspi", "wasm_runner", "wasm_runner_jspi"]) {
+    const r = run(build, "glue");
+    assert.equal(r.status, 1, `${build}: ${r.stderr}`);
+    assert.match(
+      r.stderr,
+      new RegExp(`^${build}: jco's output is not the one .* record [0-9a-f]{64}$`, "m"),
+    );
     assert.ok(!existsSync(join(out, "integrity.js")), "a stopped build must not look whole");
   }
 });

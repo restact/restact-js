@@ -30,6 +30,19 @@ const byCodePoint = (a: string, b: string) => {
   }
 };
 
+// What each owner holds, a count and a size; an owner back at nothing is dropped.
+function tally() {
+  const held = new Map<string | null, { n: number; bytes: number }>();
+  const move = (owner: string | null, n: number, bytes: number) => {
+    const f = held.get(owner) ?? { n: 0, bytes: 0 };
+    f.n += n;
+    f.bytes += bytes;
+    if (f.n === 0 && f.bytes === 0) held.delete(owner);
+    else held.set(owner, f);
+  };
+  return { held, move };
+}
+
 // Every call checks and writes in one synchronous step on one thread, so the conditional write is
 // atomic without a lock. Values are cloned on the way in and out so a caller cannot edit a stored one.
 export function memoryStore(opts: { maxArtifactBytes?: number } = {}): {
@@ -79,16 +92,9 @@ export function memoryStore(opts: { maxArtifactBytes?: number } = {}): {
   }
   // Each owner's figures, moved in the same synchronous step as the write (ADR 0033). The core's own /@shared records
   // have no owner to charge, so an ownerless one stays out of the tally.
-  const held = new Map<string | null, { n: number; bytes: number }>();
+  const { held, move } = tally();
   const shared = (path: string, owner: string | null) =>
     owner === null && (path === "/@shared" || path.startsWith("/@shared/"));
-  const move = (owner: string | null, n: number, bytes: number) => {
-    const f = held.get(owner) ?? { n: 0, bytes: 0 };
-    f.n += n;
-    f.bytes += bytes;
-    if (f.n === 0 && f.bytes === 0) held.delete(owner);
-    else held.set(owner, f);
-  };
   const sizeOf = (o: Stored | Omit<Stored, "version">) =>
     new TextEncoder().encode(JSON.stringify(o.members)).length;
   // deleteObject and deleteBound share it, so neither goes through a public member a host could replace.
@@ -172,14 +178,7 @@ export function memoryStore(opts: { maxArtifactBytes?: number } = {}): {
   };
 
   const recs = new Map<string, VerbRecord>();
-  const verbHeld = new Map<string | null, { n: number; bytes: number }>();
-  const moveVerb = (owner: string | null, n: number, bytes: number) => {
-    const f = verbHeld.get(owner) ?? { n: 0, bytes: 0 };
-    f.n += n;
-    f.bytes += bytes;
-    if (f.n === 0 && f.bytes === 0) verbHeld.delete(owner);
-    else verbHeld.set(owner, f);
-  };
+  const { held: verbHeld, move: moveVerb } = tally();
   const key = (pattern: string, name: string) => `${pattern}\0${name}`;
   const headerOf = ({
     lang: _l,

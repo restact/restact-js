@@ -228,6 +228,8 @@ function dropSession(s: Session): void {
 
 const GONE = Symbol("gone");
 
+const msSince = (t: number): number => Math.round(performance.now() - t);
+
 /** One started, unsettled frame of a tree, in start order. */
 // As in Req, no field of a Frame or a Root is optional.
 type Frame = {
@@ -273,8 +275,10 @@ type Req = {
   runOpts: Obj;
 };
 
-/** What a test run's record learns while its call runs. As in Req, no field is optional. */
+/** What a test run's record learns while its call runs, made only when a sink asked. As in Req, no field is optional. */
 type Seen = {
+  /** The clock at the call's start. */
+  readonly t0: number;
   cause: CallCause | undefined;
   cpuMs: number | undefined;
   admitMs: number | undefined;
@@ -455,10 +459,12 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
     });
   };
 
-  // At most one record per call, only when a test run asked for it; a throwing sink touches no call.
-  const emitDiag = (d: CallDiagnostic): void => {
-    if (diagnostics !== undefined) quietly(() => diagnostics(Object.freeze(d)));
-  };
+  // At most one record per call, only when a test run asked for it; a throwing sink touches no call. Undefined without a
+  // sink, so `emitDiag?.({ ... })` builds no record then.
+  const emitDiag =
+    diagnostics === undefined
+      ? undefined
+      : (d: CallDiagnostic): void => quietly(() => diagnostics(Object.freeze(d)));
 
   // A refusal by the breaker: the operator event, and the text the caller gets. The budget object's own text is never read.
   const budgetRefused = (reason: string, correlationId: string | undefined): string => {
@@ -478,7 +484,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
   ): Promise<Outcome<never>> | undefined {
     const r = ledger?.check(needMs);
     if (r === undefined) return undefined;
-    emitDiag({
+    emitDiag?.({
       kind,
       deploy,
       correlationId: typeof correlationId === "string" ? correlationId : null,
@@ -682,20 +688,22 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
     };
     if (owner && tree !== undefined) roots.set(tree.token, r);
     const token = `f${++r.n}`;
-    const t0 = performance.now();
-    const since = (): number => Math.round(performance.now() - t0);
     // What a test run's record learns on the way; read at the call's end.
-    const seen: Seen = {
-      cause: undefined,
-      cpuMs: undefined,
-      admitMs: undefined,
-      holdMs: undefined,
-      runMs: undefined,
-      child: undefined,
-      end: undefined,
-      rejection: undefined,
-      refusal: undefined,
-    };
+    const seen: Seen | undefined =
+      diagnostics === undefined
+        ? undefined
+        : {
+            t0: performance.now(),
+            cause: undefined,
+            cpuMs: undefined,
+            admitMs: undefined,
+            holdMs: undefined,
+            runMs: undefined,
+            child: undefined,
+            end: undefined,
+            rejection: undefined,
+            refusal: undefined,
+          };
 
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -782,9 +790,9 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       Math.min(Math.max(0, req.deadlineAt - performance.now()), MAX_TIMER_MS),
     );
     unlisten = onAbort(req.signal, () => bridge.expire());
-    if (diagnostics !== undefined)
+    if (seen !== undefined)
       void bridge.outcome.then((o) =>
-        emitDiag({
+        emitDiag?.({
           kind: req.kind,
           deploy: req.validate === true || req.deploy !== undefined,
           correlationId: req.correlationId ?? null,
@@ -794,7 +802,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
           admitMs: seen.admitMs ?? null,
           holdMs: seen.holdMs ?? null,
           runMs: seen.runMs ?? null,
-          totalMs: since(),
+          totalMs: msSince(seen.t0),
           child: seen.child ?? null,
           end: seen.end ?? null,
           rejection: seen.rejection ?? null,
@@ -805,7 +813,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
     void hold?.ready.then((h) => {
       if (h.ok || h.reason === "gone" || settled) return;
       const text = budgetRefused(h.reason, req.correlationId);
-      seen.cause = budgetCause(h.reason);
+      if (seen !== undefined) seen.cause = budgetCause(h.reason);
       return bridge.refuse(
         text,
         h.retryAfterMs === undefined ? undefined : Math.ceil(h.retryAfterMs),
@@ -827,15 +835,15 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
             gone,
             () => settled,
             (cause, text) => {
-              r.cause = cause;
+              if (seen !== undefined) r.cause = cause;
               if (text !== undefined) r.why = text;
             },
           );
         }
         session = await r.sessionP;
-        seen.admitMs = since();
+        if (seen !== undefined) seen.admitMs = msSince(seen.t0);
         if (session === undefined) {
-          seen.cause ??= r.cause;
+          if (seen !== undefined) seen.cause ??= r.cause;
           // The front's own text goes through refuse(): finish() takes the executor's word and drops its text.
           if (r.why !== undefined) await bridge.refuse(r.why);
           else await bridge.finish({ kind: "error", code: "unavailable", message: NOTHING_RAN });
@@ -857,7 +865,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
         }
         if (hold) {
           const h = await hold.ready;
-          seen.holdMs = since() - seen.admitMs;
+          if (seen?.admitMs !== undefined) seen.holdMs = msSince(seen.t0) - seen.admitMs;
           // A refusal or the call's end settled the frame already.
           if (!h.ok || settled) return;
           if (r.ended) {
@@ -874,8 +882,8 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
         hold?.shrink(cpuMs + OVERRUN_MS);
         bridge.markSent();
         dispatched = true;
-        seen.cpuMs = cpuMs;
-        const sentAt = performance.now();
+        if (seen !== undefined) seen.cpuMs = cpuMs;
+        const sentAt = seen === undefined ? undefined : performance.now();
         r.live.add(token);
         const ended = () => r.live.delete(token);
         let sent: Promise<unknown>;
@@ -884,7 +892,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
             s.run(req.frame, bridge.target, cpuMs, req.kind, {
               ...req.runOpts,
               token,
-              ...(diagnostics === undefined ? {} : { diagnose: true }),
+              ...(seen === undefined ? {} : { diagnose: true }),
             }),
           );
         } catch (e) {
@@ -894,8 +902,10 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
           (res) => {
             ended();
             hold?.settle("answered");
-            seen.runMs = Math.round(performance.now() - sentAt);
-            if (diagnostics !== undefined) readRun(res, seen);
+            if (seen !== undefined && sentAt !== undefined) {
+              seen.runMs = msSince(sentAt);
+              readRun(res, seen);
+            }
             // A damaged bundle needs the operator. As at admit, only the reason field classifies it.
             if (
               isObj(res) &&
@@ -914,9 +924,11 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
           (e: unknown) => {
             ended();
             hold?.settle("rejected");
-            seen.runMs = Math.round(performance.now() - sentAt);
-            seen.cause = "run-rejected";
-            if (diagnostics !== undefined) seen.rejection = classifyRejection(e);
+            if (seen !== undefined && sentAt !== undefined) {
+              seen.runMs = msSince(sentAt);
+              seen.cause = "run-rejected";
+              seen.rejection = classifyRejection(e);
+            }
             // The frame may have run, so a rejected run is a host failure, never "nothing ran".
             return bridge.finish({ kind: "error", code: "host-error", message: "" });
           },

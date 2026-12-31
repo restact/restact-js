@@ -139,9 +139,10 @@ Amended 2026-12-30, for [#1095](https://github.com/restact/restact-js/issues/109
 that list to the stored rows with the same `fetch` and `point` fragments as the walk's final read. The list travels in
 the walk's one JSON parameter. A path of 4 or more segments is walked as above.
 
-- The bound holds and is tighter. Every access is a point probe on `ns`, `name` when given, and `pattern`, at most
+- The bound holds and is tighter. Every access is a point lookup on `ns`, `name` when given, and `pattern`, at most
   2^4 - 1 = 15 of them whatever is stored, against up to 15 walk nodes with two probes each and then the final read.
   There is no successor probe, so the dead-row and stale-statistics limits below do not apply to these paths.
+  Postgres may still answer each lookup on a small analyzed table with a Seq Scan, as it does for the walk's probes.
 - "Alternatives considered" rejects enumeration because it grows as 2^k. That still rules it out for long paths, and is
   why the cutoff is fixed and small.
 - The cutoff is 3 because of Postgres. The cost there is a small analyzed table that Postgres scans per probe, with

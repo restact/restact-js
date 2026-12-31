@@ -133,13 +133,22 @@ describe("statementCache", () => {
   // Each prepare returns a new object, so identity tells a kept statement from a fresh one.
   const fake = () => {
     const prepared: string[] = [];
+    const state = { finalized: new Set<unknown>() };
     const db: SqliteLike = {
       prepare: (sql) => {
         prepared.push(sql);
-        return { all: () => [], run: () => ({ changes: 0 }) };
+        // As node:sqlite's statement does, `sourceSQL` throws once the statement is finalized.
+        return {
+          all: () => [],
+          run: () => ({ changes: 0 }),
+          get sourceSQL() {
+            if (state.finalized.has(this)) throw finalized;
+            return sql;
+          },
+        };
       },
     };
-    return { db, prepared };
+    return { db, prepared, state };
   };
   const self = <T>(st: T) => st;
 
@@ -201,52 +210,48 @@ describe("statementCache", () => {
 
   const coded = (code: string, message: string) => Object.assign(new Error(message), { code });
 
-  // `errors[i]` is thrown by attempt i; an attempt past the list succeeds.
-  const attempts = async (keep: boolean, errors: Error[]) => {
-    const { db, prepared } = fake();
-    const cache = await cacheOver(db);
-    if (keep) cache("a", [], self);
-    const before = prepared.length;
-    const seen: unknown[] = [];
-    let thrown: unknown;
-    try {
-      cache("a", [], (st) => {
-        seen.push(st);
-        const e = errors[seen.length - 1];
-        if (e) throw e;
-      });
-    } catch (e) {
-      thrown = e;
-    }
-    return { thrown, seen, prepares: prepared.length - before, cache };
-  };
   const finalized = coded("ERR_INVALID_STATE", "statement has been finalized");
 
-  it("does not retry a fresh statement's ERR_INVALID_STATE", async () => {
-    const r = await attempts(false, [finalized]);
-    assert.equal(r.thrown, finalized);
-    assert.deepEqual([r.seen.length, r.prepares], [1, 1]);
+  // A statement may have written before it threw, so whatever the error says it runs once.
+  for (const keep of [false, true]) {
+    for (const error of [finalized, coded("ERR_SQLITE_ERROR", "constraint failed")]) {
+      it(`runs a ${keep ? "kept" : "fresh"} statement that throws ${error.code} once`, async () => {
+        const { db, prepared } = fake();
+        const cache = await cacheOver(db);
+        if (keep) cache("a", [], self);
+        let runs = 0;
+        assert.throws(
+          () =>
+            cache("a", [], () => {
+              runs++;
+              throw error;
+            }),
+          (e) => e === error,
+        );
+        assert.deepEqual([runs, prepared.length], [1, 1]);
+      });
+    }
+  }
+
+  it("replaces a finalized statement before running it, and keeps the new one", async () => {
+    const { db, prepared, state } = fake();
+    const cache = await cacheOver(db);
+    const old = cache("a", [], self);
+    state.finalized.add(old);
+    const seen: unknown[] = [];
+    cache("a", [], (st) => seen.push(st));
+    assert.equal(seen.length, 1);
+    assert.notEqual(seen[0], old);
+    assert.equal(cache("a", [], self), seen[0]);
+    assert.equal(prepared.length, 2);
   });
 
-  it("does not retry another error from a kept statement", async () => {
-    const other = coded("ERR_SQLITE_ERROR", "constraint failed");
-    const r = await attempts(true, [other]);
-    assert.equal(r.thrown, other);
-    assert.deepEqual([r.seen.length, r.prepares], [1, 0]);
-  });
-
-  it("prepares once more for a finalized kept statement, and keeps the new one", async () => {
-    const r = await attempts(true, [finalized]);
-    assert.equal(r.thrown, undefined);
-    assert.deepEqual([r.seen.length, r.prepares], [2, 1]);
-    assert.equal(r.cache("a", [], self), r.seen[1]);
-  });
-
-  it("reports the fresh statement's error after one retry, not the kept one's", async () => {
-    const closed = coded("ERR_INVALID_STATE", "database is not open");
-    const r = await attempts(true, [finalized, closed]);
-    assert.equal(r.thrown, closed);
-    assert.deepEqual([r.seen.length, r.prepares], [2, 1]);
+  // bun:sqlite's statements still run after the database is closed and do not say so.
+  it("keeps no statement that cannot say it was finalized", async () => {
+    const cache = await cacheOver({
+      prepare: () => ({ all: () => [], run: () => ({ changes: 0 }) }),
+    });
+    assert.notEqual(cache("a", [], self), cache("a", [], self));
   });
 });
 
@@ -281,6 +286,29 @@ describe("sqliteStore across db.close() and db.open()", () => {
     const v = win(bind("b", b));
     assert.equal((s.verbs.get("b", "feed") as { version: string }).version, v);
     db.close();
+  });
+});
+
+describe("sqliteStore when a write fails after it began", () => {
+  it("does not run a kept insert twice for an error that reads like a finalized statement", () => {
+    const db = new DatabaseSync(":memory:");
+    const s = sqliteStore(db);
+    putObject(s, "/warm"); // the insert is now kept
+    let calls = 0;
+    db.function("once", () => {
+      if (++calls === 1) {
+        throw Object.assign(new Error("statement has been finalized"), {
+          code: "ERR_INVALID_STATE",
+        });
+      }
+      return 0;
+    });
+    db.exec(
+      "CREATE TRIGGER t AFTER INSERT ON restact_objects WHEN NEW.path = '/x' BEGIN SELECT once(); END",
+    );
+    assert.throws(() => putObject(s, "/x"), { code: "ERR_INVALID_STATE" });
+    assert.equal(calls, 1);
+    assert.equal(s.objects.getObject("/x"), undefined);
   });
 });
 

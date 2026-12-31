@@ -201,7 +201,14 @@ function makeRunner(o: {
     wasm: o.wasm ?? fromGen,
     maxTicks: o.maxTicks,
     asyncImports: false,
-    [poolCap]: { rawLog: true, component: o.component, memory: o.memory, digest },
+    // A child runs one job, so it never builds a replacement.
+    [poolCap]: {
+      rawLog: true,
+      component: o.component,
+      memory: o.memory,
+      digest,
+      ownerRefills: true,
+    },
   } as never) as RunnerWithWarm;
 }
 

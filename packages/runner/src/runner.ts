@@ -346,9 +346,14 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
     };
     return {
       take() {
-        const s = spare ?? make();
+        const s = spare;
         spare = undefined;
-        return s;
+        if (!s) return make();
+        // The spare can still be building, and its failure is not this call's: the call builds its own, once.
+        return s.catch((e) => {
+          if (closed) throw e;
+          return make();
+        });
       },
       start() {
         spare ??= make();

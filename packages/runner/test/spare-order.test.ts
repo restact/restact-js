@@ -240,6 +240,25 @@ for (const [kind, skip] of KINDS) {
     await r.close();
   });
 
+  test(`${kind}: a call that takes a replacement before it fails builds its own`, {
+    skip,
+  }, async (t) => {
+    const w = await watch(t, kind);
+    const r = await w.warm();
+    const first = sync(w.log, () => {
+      w.state.armed = true;
+    });
+    assert.equal(okV(await r.invoke(GET, enc(""), { deadlineMs: D, imports: first })), "x");
+    // At once: the replacement is started and has not failed yet.
+    assert.equal(w.state.thrown, 0, "the replacement failed before the next call took it");
+    const next = await r.invoke(GET, enc(""), { deadlineMs: D, imports: sync(w.log) });
+    assert.equal(w.state.thrown, 1, "the failure was not hit by the replacement");
+    assert.equal(okV(next), "x");
+    await w.settle();
+    assert.deepEqual(w.unhandled, []);
+    await r.close();
+  });
+
   test(`${kind}: a source that always fails to load is tried once per call`, {
     skip,
   }, async (t) => {
@@ -327,6 +346,55 @@ test("sync: two overlapping calls each get an instance", async (t) => {
   await w.settle();
   assert.equal(w.instances(), 2, "one built for the second call, one as the next spare");
   await r.close();
+});
+
+test("jspi: a queued call builds its own instance once the running call has ended", {
+  skip: skipNoJspi,
+}, async (t) => {
+  const w = await watch(t, "jspi");
+  const r = w.make({ maxSuspended: 1 });
+  okV(await r.invoke(UP, enc(""), { deadlineMs: D }));
+  await w.settle();
+  w.reset();
+  const hs = [held(w.log), held(w.log)];
+  const ps = hs.map((h) => r.invoke(GET, enc(""), { deadlineMs: D, imports: h.imports }));
+  await until(() => w.log.includes("import"), "the first call to suspend");
+  await w.settle();
+  assert.deepEqual(w.log, ["import"], "a build ran while one call was suspended and one queued");
+  hs[0]?.release();
+  await until(() => w.log.filter((e) => e === "import").length === 2, "the queued call to run");
+  await w.settle();
+  assert.equal(w.instances(), 2, "the queued call's instance and one spare");
+  hs[1]?.release();
+  assert.deepEqual((await Promise.all(ps)).map(okV), ["x", "x"]);
+  await w.settle();
+  assert.equal(w.instances(), 2, "a second spare was built beside the first");
+  await r.close();
+});
+
+test("sync: a load that fails after close() is not started again", async (t) => {
+  const w = await watch(t, "sync");
+  const first = Object.keys(integrity).sort()[0];
+  const g = gate<void>();
+  let loads = 0;
+  const r = w.make({
+    wasm: {
+      bytes: async (n: string) => {
+        if (n === first) loads++;
+        await g.wait;
+        throw new Error("network down");
+      },
+    },
+  });
+  const warming = r[warmUp]().catch(() => {});
+  const p = r.invoke(UP, enc(""), { deadlineMs: D }); // takes the load warmUp started
+  await r.close();
+  g.open();
+  assert.equal(err(await p).code, "unavailable");
+  await warming;
+  await w.settle();
+  assert.equal(loads, 1);
+  assert.deepEqual(w.unhandled, []);
 });
 
 test("jspi: two suspended calls hold an instance each and build no third", {

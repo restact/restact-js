@@ -61,8 +61,8 @@ The in-process runner also has `invokeSync`, which returns the `Outcome` directl
 run a child on the same thread. jco's `instantiate` is a generator driven to completion by `runNext`; with a
 `getCoreModule` that returns compiled `WebAssembly.Module`s and an `instantiateCore` of
 `new WebAssembly.Instance(module, imports)`, no step yields a promise and `instantiate` returns the root
-synchronously. `invokeSync` therefore builds a fresh instance per call rather than taking the spare, which is
-still building while the outer call runs, and it throws `RunnerNotReadyError` before the modules are compiled. It
+synchronously. `invokeSync` therefore builds a fresh instance per call rather than taking the spare, which the
+outer call has used, and it throws `RunnerNotReadyError` before the modules are compiled. It
 shares `Call`, the deadline checks at imports and the `minted` rules with `invoke`. A child cannot be preempted,
 so rule 3's in-process overrun (below) includes it. Every level of a tree stays alive on the one thread, so
 memory peaks at about (depth + 1) times the 24 MiB heap plus the spare: measured on Node 22, an 8-deep tree
@@ -564,10 +564,13 @@ synchronous setup ran before the verb of the call that took it.
 - A pool worker and a child slot build it in the tick that posts `done`, so no job comes between. The build then runs
   while the host reads the result. A job that arrives meanwhile waits for it, as before.
 - A child of the process pool runs one job, so it builds no replacement.
-- A call that finds no spare builds its own instance. A replacement that fails to build is dropped, and a call whose own
-  build failed starts no replacement, so a source that does not load is tried once per call.
+- A call that finds no spare builds its own instance. A replacement that fails to build is dropped, and a call that took
+  it while it was building makes one of its own, so the failure costs no call. A call whose own build failed answers
+  `unavailable` and starts no replacement.
 - On the JSPI build no spare is made while a call is suspended, unless another call ends. A call that starts beside
-  suspended calls can therefore wait for its own build. The peak stays at `maxSuspended` + 1 instances.
+  suspended calls can therefore wait for its own build, and so can a queued call: it starts that build when it gets its
+  place, which can be before the caller of the call that ended resumes. The peak stays at `maxSuspended` + 1 instances,
+  with one more for each concurrent `validate`.
 - An outer `invoke` that runs `invokeSync` children holds no spare of its own meanwhile, so the "plus the spare" above
   applies only where another call left one.
 

@@ -244,6 +244,35 @@ export function bestHead<T extends { pattern: string; name: string }>(
   return bestAt(splitHeads(named), pattern);
 }
 
+function grouped<T extends { name: string }>(heads: readonly T[]): Map<string, T[]> {
+  const out = new Map<string, T[]>();
+  for (const h of heads) {
+    const { name } = h;
+    const l = out.get(name);
+    if (l) l.push(h);
+    else out.set(name, [h]);
+  }
+  return out;
+}
+
+// `bestHead` for several lookups in one list. The names are read once, at the first lookup, and the patterns of a name are
+// split at the first lookup of that name.
+export function headFinder<T extends { pattern: string; name: string }>(
+  heads: readonly T[],
+): (pattern: string, name: string) => T | undefined {
+  let byName: Map<string, T[]> | undefined;
+  const split = new Map<string, Split<T>>();
+  return (pattern, name) => {
+    let s = split.get(name);
+    if (!s) {
+      byName ??= grouped(heads);
+      s = splitHeads(byName.get(name) ?? []);
+      split.set(name, s);
+    }
+    return bestAt(s, pattern);
+  };
+}
+
 // A route comes from a caller or a store, so a log line must not carry its control or non-ASCII bytes: each byte
 // outside 0x21-0x7E, and `%`, is percent-encoded. TextEncoder turns a lone surrogate into U+FFFD, so this never throws.
 export const logSafe = (s: string): string =>

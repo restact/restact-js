@@ -422,3 +422,42 @@ test("only names and balances cross requests, never a Durable Object I/O stub", 
   assert.equal((await call(driver, TENANT, 20_000)).ok, true);
   assert.equal(leases.length, 4);
 });
+
+test("quota transitions for many tenants produce only coalesced start-failed events", async (t) => {
+  clock(t);
+  const { budget } = budgets();
+  budget.childSecondsPerTenantPerDay = 1;
+  const { driver, events } = await mk({}, { budget });
+  for (let i = 0; i < 32; i++)
+    assert.ok(isErr(await call(driver, i.toString(16).padStart(16, "0")), "quota"));
+  assert.deepEqual(
+    events.map((e) => [e.kind, e.classification]),
+    [["start-failed", "quota-spent"]],
+  );
+});
+
+test("waitUntil releases a hung lease at the five-second backstop", async (t) => {
+  clock(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { budget, namespace } = budgets();
+  const hung = deferred();
+  namespace.get(ANON).lease = () => hung.promise;
+  budget.anonymousChildSecondsPerDay = 20;
+  const held: Promise<void>[] = [];
+  const { driver } = await mk({}, { budget, waitUntil: (p: Promise<void>) => held.push(p) });
+  held.length = 0;
+  const pending = call(driver, undefined, 10_000);
+  await flush();
+  assert.equal(held.length, 1);
+  let done = false;
+  void held[0]?.then(() => {
+    done = true;
+  });
+  t.mock.timers.tick(4999);
+  await flush();
+  assert.equal(done, false);
+  t.mock.timers.tick(1);
+  await flush();
+  assert.equal(done, true);
+  assert.ok(isErr(await pending, "unavailable"));
+});

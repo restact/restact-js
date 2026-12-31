@@ -43,6 +43,8 @@ export type Hold = {
 export type LedgerOptions = {
   figureMs: number;
   quota?: boolean;
+  /** Keep a shared lease and its timer alive when the initiating request ends. */
+  waitUntil?: (promise: Promise<void>) => void;
   /** Called on the first lease, never at construction. */
   stub: () => BudgetStub;
   /** Monotonic clock, ms. */
@@ -115,7 +117,7 @@ export function createLedger(o: LedgerOptions): Ledger {
   let outstanding = 0;
   let periodMax = 0;
   const queue: H[] = [];
-  let inFlight = false;
+  let inFlight: { until: number; expire: () => void } | undefined;
   let answering = false;
   // Unreachable (or wire-mismatch) backoff, on the monotonic clock.
   let backoffUntil = 0;
@@ -297,14 +299,15 @@ export function createLedger(o: LedgerOptions): Ledger {
     const total = queue.reduce((s, h) => s + h.need, 0);
     const needMs = Math.max(1, head.need - idle);
     const wantMs = Math.max(needMs, total - idle + unit);
-    inFlight = true;
+    let complete: (() => void) | undefined;
     let over = false;
     let timer: unknown;
     const end = (a: Answer, broken = false) => {
       if (over) return;
       over = true;
+      inFlight = undefined;
+      complete?.();
       o.clearTimeout(timer);
-      inFlight = false;
       if (broken) drop(leased);
       answering = true;
       try {
@@ -316,8 +319,16 @@ export function createLedger(o: LedgerOptions): Ledger {
       else maybeGiveBack();
     };
     let leased: BudgetStub | undefined;
-    timer = o.setTimeout(() => end({ kind: "bad" }, true), LEASE_TIMEOUT_MS);
+    const expire = () => end({ kind: "bad" }, true);
+    inFlight = { until: o.now() + LEASE_TIMEOUT_MS, expire };
+    timer = o.setTimeout(expire, LEASE_TIMEOUT_MS);
     try {
+      // Hold the lease only to its timeout. Holding the raw RPC could keep a dead request alive.
+      o.waitUntil?.(
+        new Promise<void>((resolve) => {
+          complete = resolve;
+        }),
+      );
       stub ??= o.stub();
       leased = stub;
       leased.lease({ v: 1, needMs, wantMs, figureMs: o.figureMs }).then(
@@ -329,6 +340,12 @@ export function createLedger(o: LedgerOptions): Ledger {
     }
   }
 
+  // A cancelled request may lose both the RPC and its timer. A later caller must not wait
+  // on that lease forever. A late reply is ignored by the same guard as a normal timeout.
+  function expireStaleLease() {
+    if (inFlight && o.now() >= inFlight.until) inFlight.expire();
+  }
+
   return {
     retire() {
       retired = true;
@@ -336,11 +353,13 @@ export function createLedger(o: LedgerOptions): Ledger {
     },
 
     check(needMs) {
+      expireStaleLease();
       roll();
       return refusalFor(needMs);
     },
 
     reserve(needMs, gone) {
+      expireStaleLease();
       // A need that is not a safe integer once rounded up cannot be priced: refuse it here, never ask the object.
       if (!Number.isSafeInteger(Math.ceil(needMs))) {
         const none = () => undefined;

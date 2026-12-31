@@ -1282,10 +1282,10 @@ Set `budget` to an object with `childSecondsPerDay` and `namespace`, or to `fals
 caps. The deployment figure covers all callers together. You can also set either or both of these limits inside
 `budget`. Each omitted limit leaves those callers subject only to the deployment figure.
 
-| Option                        | Who shares the daily allowance                                                                       |
-| ----------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `childSecondsPerTenantPerDay` | Each identified tenant gets this much time, shared across that tenant's slots, invokes and deploys.  |
-| `anonymousChildSecondsPerDay` | All anonymous callers together, including `anon`, calls without a tenant and deploys without a tree. |
+| Option                        | Who shares the daily allowance                                                                          |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `childSecondsPerTenantPerDay` | Each identified tenant gets this much time, shared across that tenant's slots, invokes and deploys.     |
+| `anonymousChildSecondsPerDay` | All anonymous callers together, including verified webhooks, `anon` and calls without a tenant or tree. |
 
 For example, to allow 86,400 seconds in all, up to 3,600 for each identified tenant and 900 for anonymous traffic
 in total, pass this example as `budget`. Choose the figures for your own deployment.
@@ -1329,7 +1329,7 @@ next call that needs a lease asks again. An unreachable object has a separate ba
 The front fails closed. Frames its balance covers still run, the rest are refused, and no trusted or untrusted
 call is exempt. `budget: false` is the named opt-out. Operators see `start-failed` events classified
 `quota-spent`, `budget-spent`, `budget-unreachable` or `budget-wire-mismatch`, and `backoff-entered` and `backoff-left`
-events classified `quota-spent`, `budget-spent`, `budget-unreachable`, `day-rolled` or `period-ended`. Deploy the front script whole,
+events for the deployment classified `budget-spent`, `budget-unreachable`, `day-rolled` or `period-ended`. Deploy the front script whole,
 from one `@restact/runner` version.
 
 Sizing. Apply this rule to each enabled cap. Each isolate the platform evicts strands its last balance, about one
@@ -1344,7 +1344,8 @@ breaker for every tenant until 00:00 UTC. The example figure of 86,400 s is one 
 requests for a verb with no stored artifact share one compile, and workerd drops the work of a request that has ended. The
 driver keeps the request that started the compile alive with `waitUntil` until the compile and the writes that store its
 artifact have settled, for at most 30 s from the start of the compile, so the other requests get their answer when the
-first one times out. The driver never passes a verb call to `waitUntil`.
+first one times out. The driver also holds each shared budget lease for up to 5 seconds so other requests can
+still use its result or see its timeout. The driver never passes a verb call to `waitUntil`.
 
 A deploy smoke that admits once against the bound executor, and
 `driver.verify()`, are planned ([#449](https://github.com/restact/restact-js/issues/449)). One admit checks one kind's

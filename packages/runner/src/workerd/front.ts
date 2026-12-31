@@ -89,7 +89,7 @@ export type WorkerdDriverOptions = {
   /** The RpcTarget base class from cloudflare:workers; the bridge is a private subclass. */
   RpcTarget: new () => object;
   /** waitUntil from cloudflare:workers. It holds a build that several requests share, with the writes that store it, for
-   * at most 30 s, so the end of the request that started it does not lose the outcome for the others. Nothing else is held. */
+   * at most 30 s, and each shared budget lease for up to 5 s. It never holds a verb invocation. */
   waitUntil: (promise: Promise<unknown>) => void;
   /** Hosted Cloudflare: the platform keeps an escape off the machine and callers' isolates apart. */
   externallyContained?: boolean;
@@ -457,6 +457,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
     return createLedger({
       figureMs: limit,
       quota: tenant !== undefined,
+      waitUntil,
       stub: () => {
         const name = objectName();
         return {
@@ -468,14 +469,18 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       wallNow: () => Date.now(),
       setTimeout: (fn, ms) => setTimeout(fn, ms),
       clearTimeout: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
-      emit: (e) =>
+      // Per-tenant transitions could log once per caller. The coalesced start-failed event
+      // reports quota refusals. Only deployment-wide backoff changes warrant separate events.
+      emit: (e) => {
+        if (tenant !== undefined) return;
         emitter.emit({
           kind: e.kind,
           slot: null,
           correlationId: null,
           classification: e.classification,
           security: false,
-        }),
+        });
+      },
     });
   };
   const bns = budgetNs;

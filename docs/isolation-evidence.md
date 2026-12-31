@@ -14,18 +14,18 @@ The results hold for `createProcessPool` from `@restact/runner/process`, on Node
 
 |                       | Main run                                                                                                                       | Hostile programs                                                                                                               |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
-| Run                   | [CI, 2026-12-31](https://github.com/restact/restact-js/actions/runs/52987417715)                                               | [Slow, 2026-12-28](https://github.com/restact/restact-js/actions/runs/52351579233)                                             |
-| restact-js            | [`6cf83f65f`](https://github.com/restact/restact-js/commit/6cf83f65f901f203042f7d2a230bfea7ae0548b4)                           | [`fc3159bac`](https://github.com/restact/restact-js/commit/fc3159bacde78a26dcfa0c31cadfdadb8688331f)                           |
-| Runners from restactd | [v0.1.0-rc.4](https://github.com/restact/restactd/releases/tag/v0.1.0-rc.4), commit `a05aa521ba71d8e00f79fd38694896edbdbb0ea6` | [v0.1.0-rc.2](https://github.com/restact/restactd/releases/tag/v0.1.0-rc.2), commit `9060bd7904ddda0e6a4ae8ef7e69197a5e731b60` |
-| `js_runner.wasm`      | sha256 `f9825fc335db96870286eb54ff9433d80ef55c925cb9998dbd245405ddf0d6b0`                                                      | sha256 `06e834111bd53e00b858bef51b92386cbdf18a05129bf09ac6cd10ee82b1ed73`                                                      |
-| `SHA256SUMS` (wasm)   | sha256 `3641d94415016ae6baea1e0d75738e2fced968379993f7471c7b2a7f853db577`                                                      | sha256 `7df9fa7a8ab3c9e6ce15f18300df84a8ebaf4aa919728af6a58bdd48c3176986`                                                      |
+| Run                   | [CI, 2026-12-31](https://github.com/restact/restact-js/actions/runs/52987417715)                                               | [Slow, 2026-12-31](https://github.com/restact/restact-js/actions/runs/53004002898)                                             |
+| restact-js            | [`6cf83f65f`](https://github.com/restact/restact-js/commit/6cf83f65f901f203042f7d2a230bfea7ae0548b4)                           | [`7ac17789e`](https://github.com/restact/restact-js/commit/7ac17789e80f59c2816f162dd6d0e86f979996c0)                           |
+| Runners from restactd | [v0.1.0-rc.4](https://github.com/restact/restactd/releases/tag/v0.1.0-rc.4), commit `a05aa521ba71d8e00f79fd38694896edbdbb0ea6` | [v0.1.0-rc.4](https://github.com/restact/restactd/releases/tag/v0.1.0-rc.4), commit `a05aa521ba71d8e00f79fd38694896edbdbb0ea6` |
+| `js_runner.wasm`      | sha256 `f9825fc335db96870286eb54ff9433d80ef55c925cb9998dbd245405ddf0d6b0`                                                      | sha256 `f9825fc335db96870286eb54ff9433d80ef55c925cb9998dbd245405ddf0d6b0`                                                      |
+| `SHA256SUMS` (wasm)   | sha256 `3641d94415016ae6baea1e0d75738e2fced968379993f7471c7b2a7f853db577`                                                      | sha256 `3641d94415016ae6baea1e0d75738e2fced968379993f7471c7b2a7f853db577`                                                      |
 | Conformance binary    | v0.1.0-rc.4, archive sha256 `3f2084528c993d341847c83218d7ab2528ff55cb2f323d6defa8d4cee17cee2d`                                 | not run                                                                                                                        |
 | Node                  | 22.23.4, 24.22.2 in one job, and the image's own Node on Alpine                                                                | 22.23.4                                                                                                                        |
 | bubblewrap            | 0.11.1 on Ubuntu 26.04, 0.9.0 on Ubuntu 24.04                                                                                  | 0.11.1, and 0.8.0 for four tests                                                                                               |
 | Machines              | GitHub-hosted `ubuntu-26.04` and `ubuntu-24.04`, x64                                                                           | GitHub-hosted `ubuntu-26.04`, x64                                                                                              |
 
-**The hostile programs have not run against the runners in the first column.** The pool's code and the runners changed
-between the two revisions. The hostile programs run weekly and by hand, not for each change.
+The two commits differ only in `CHANGELOG.md`, so both runs tested the same code and the same runners. The hostile programs
+run weekly and by hand, not for each change.
 
 GitHub deletes job logs after a time. The conformance results are also kept [in the repository](#conformance).
 
@@ -107,7 +107,7 @@ the uid preset, on Express, or against the [external executor](external-executor
 
 ## Hostile programs
 
-The job [destructive](https://github.com/restact/restact-js/actions/runs/52351579233/job/161920319177) runs 15 tests, and all passed, on the revision in the second column of [the table](#what-was-tested). Eleven
+The job [destructive](https://github.com/restact/restact-js/actions/runs/53004002898/job/164117027833) runs 15 tests, and all passed with none skipped, on the revision in the second column of [the table](#what-was-tested). Eleven
 put the pool under attack or stress: programs that misbehave on purpose inside a child, a killed host, and three minutes
 of load. The other four are ordinary tests on bubblewrap 0.8.0.
 
@@ -121,9 +121,6 @@ One of the eleven passes by recording a gap. With `kernel.yama.ptrace_scope` at 
 processes running after its call ends ([#909](https://github.com/restact/restact-js/issues/909)).
 [Set scope 1](process-executor.md#set-yama-scope-1). That scope 1 prevents this is the kernel's documentation, not a test
 result.
-
-The workflow run is marked failed. Its `conformance-pin` job found a restactd release newer than the pinned one, which is
-what that job is for.
 
 ## What the pool leaves open
 
@@ -140,7 +137,9 @@ Use bubblewrap for tenants who are hostile to each other.
 ## Not tested
 
 - **ARM.** The uid preset was [checked once by hand](process-executor.md#choose-by-host). Bubblewrap on ARM and memory
-  pages larger than 4 KiB were not ([#859](https://github.com/restact/restact-js/issues/859)).
+  pages larger than 4 KiB were not ([#859](https://github.com/restact/restact-js/issues/859)). The Slow run has an
+  [ARM job](https://github.com/restact/restact-js/actions/runs/53004002898/job/164117027756) for the external executor; it
+  skips its three tests that start a bubblewrap pool.
 - **Other Linux distributions** as the host. Debian and Alpine ran only as containers on Ubuntu.
 - **Kubernetes.** By reading, neither preset runs under its Restricted level.
 - **The uid preset with Node 24,** and with a host that is not root on Ubuntu 24.04.

@@ -95,7 +95,7 @@ const runner = createRunner({
   wasm: { modules },
   maxTicks,
   asyncImports: false,
-  [poolCap]: { rawLog: true },
+  [poolCap]: { rawLog: true, ownerRefills: true },
 } as never) as Runner & { [warmUp]: () => Promise<void> };
 const sink = (e: LogEntry) => port0.postMessage({ t: "log", e });
 
@@ -145,5 +145,7 @@ port0.on(
     // A reply still queued was never read; the main thread replaces this worker.
     const stray = receiveMessageOnPort(port) !== undefined;
     port0.postMessage({ t: "done", outcome, stray });
+    // Same tick as the post, so no job comes between. A failed refill is dropped and the next job builds its own.
+    runner[warmUp]().catch(() => {});
   },
 );

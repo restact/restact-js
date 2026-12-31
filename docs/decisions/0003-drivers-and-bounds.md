@@ -552,3 +552,39 @@ For ADR 0024 slice 9 ([#247](https://github.com/restact/restact-js/issues/247)).
   have its own end and loss rules.
 - Node entry: `@restact/runner/node` is unchanged. The process pool has an entry of its own ([ADR
   0024](0024-process-executor.md), "As built, slice 9").
+
+## Amendment, 2026-12-30: when the spare is built (#1092)
+
+For [#1092](https://github.com/restact/restact-js/issues/1092). The spare stays: one instance made ahead, used once. This
+amendment sets when its replacement is built. Taking the spare used to start the replacement at once, and its
+synchronous setup ran before the verb of the call that took it.
+
+- `createRunner` builds the replacement after the call has run, two microtasks after its outcome. The code that awaited
+  the call resumes first, and a call it makes at once takes the replacement already under way.
+- A pool worker and a child slot build it in the tick that posts `done`, so no job comes between. The build then runs
+  while the host reads the result. A job that arrives meanwhile waits for it, as before.
+- A child of the process pool runs one job, so it builds no replacement.
+- A call that finds no spare builds its own instance. A replacement that fails to build is dropped, and a call whose own
+  build failed starts no replacement, so a source that does not load is tried once per call.
+- On the JSPI build no spare is made while a call is suspended, unless another call ends. A call that starts beside
+  suspended calls can therefore wait for its own build. The peak stays at `maxSuspended` + 1 instances.
+- An outer `invoke` that runs `invokeSync` children holds no spare of its own meanwhile, so the "plus the spare" above
+  applies only where another call left one.
+
+Lost: a timer in place of the microtasks. It would let every layer above the runner finish first, but a workerd request
+can end before the timer fires, and on Node it holds the process open.
+
+Measured 2026-12-30 on x86-64 Linux at a load average of about 20, both versions taking turns in one process, medians in
+ms over 400 calls spaced 8 ms apart, before and then after:
+
+| Driver         | Node    | Core modules instantiated before the result | To the verb's first import | To the result |
+| -------------- | ------- | ------------------------------------------- | -------------------------- | ------------- |
+| `createRunner` | 22.23.4 | 3, 0                                        | 2.58, 1.46                 | 4.50, 1.88    |
+| `createRunner` | 24.22.2 | 3, 0                                        | 3.60, 2.27                 | 5.65, 2.80    |
+| JSPI build     | 24.22.2 | 3, 0                                        | 9.82, 4.05                 | 10.72, 5.15   |
+| `createPool`   | 22.23.4 | not counted                                 | not measured               | 6.31, 3.82    |
+| `createPool`   | 24.22.2 | not counted                                 | not measured               | 10.42, 6.44   |
+
+Calls made back to back still pay for one build each: 5.37 and 5.66 ms per call on Node 22.23.4, 6.16 and 5.19 ms on
+24.22.2, within the noise of a loaded machine. A process child with one job instantiates 3 core modules, where it
+instantiated 6.

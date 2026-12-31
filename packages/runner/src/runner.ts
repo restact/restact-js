@@ -166,7 +166,8 @@ export type Spare = { inst: Awaited<ReturnType<RunnerComponent["instantiate"]>>;
 // Not exported from the package entries: only the pool's worker can raise the in-process component cap, which a
 // caller's thread cannot preempt. A string key in the options would be reachable by any embedder.
 export const poolCap = Symbol("poolCap");
-// Internal, like poolCap: the pool worker's warm-up. It loads the modules and builds the one spare instance, with no parse.
+// Internal, like poolCap: the warm-up of a pool worker or child, and the refill of a host that passes ownerRefills.
+// It loads the modules and builds the spare instance if there is none, with no parse.
 export const warmUp = Symbol("warmUp");
 
 export type RunnerOptions = {
@@ -239,9 +240,16 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
   const gate = jspi ? createGate(maxSuspended, maxQueue) : undefined;
   const seam = (
     opts as {
-      [poolCap]?: { component?: unknown; memory?: unknown; rawLog?: unknown; digest?: Digest };
+      [poolCap]?: {
+        component?: unknown;
+        memory?: unknown;
+        rawLog?: unknown;
+        digest?: Digest;
+        ownerRefills?: unknown;
+      };
     }
   )[poolCap];
+  const ownerRefills = seam?.ownerRefills === true; // the owner calls warmUp itself
   const raw = seam?.rawLog === true; // a pool worker's log lines go to the host as raw text
   // The memory ceiling is its own field, never inferred from the component cap.
   const field = (v: unknown) =>
@@ -255,8 +263,8 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
   let permanent: unknown; // the cached integrity failure: invokeSync reports it instead of waiting
   let loaded: RunnerComponent | undefined; // set once the modules are compiled: invokeSync needs them
 
-  // The spare is built before any call, so its imports read the call it is later given through the slot. On the JSPI
-  // build every import is awaited, so it reaches the call's dispatchAsync.
+  // An instance can be built before its call, so its imports read the call it is later given through the slot. On the
+  // JSPI build every import is awaited, so it reaches the call's dispatchAsync.
   const wire = (suspends = false) => {
     const slot: Slot = {};
     const plugin: PluginImports = {};
@@ -326,7 +334,7 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
     const { slot, ...instOpts } = wire(true);
     return { inst: await loadedJspi.instantiate(instOpts), slot };
   };
-  // One spare made ahead, replaced as it is taken. A spare that failed to build is dropped, not handed out.
+  // At most one spare made ahead. A spare that failed to build is dropped, not handed out.
   const spares = <T>(make1: () => Promise<T>) => {
     let spare: Promise<T> | undefined;
     const make = () => {
@@ -339,8 +347,7 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
     return {
       take() {
         const s = spare ?? make();
-        spare = make();
-        spare.catch(() => {}); // surfaces when taken, not as an unhandled rejection
+        spare = undefined;
         return s;
       },
       start() {
@@ -354,6 +361,16 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
   };
   const syncSpares = spares(build);
   const asyncSpares = spares(buildAsync);
+  // Two microtasks: the caller resumes after the second, so a call it makes at once takes the pending replacement, and
+  // the replacement's synchronous wiring runs only after the caller has resumed.
+  const refill = (s: { start: () => Promise<unknown> }) => {
+    if (ownerRefills) return;
+    queueMicrotask(() =>
+      queueMicrotask(() => {
+        if (!closed) s.start().catch(() => {}); // a failed build is dropped, and the next call makes its own
+      }),
+    );
+  };
 
   const tryFrame = (frame: () => Uint8Array<ArrayBuffer>) => {
     try {
@@ -382,9 +399,13 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
       const f = loadFailure(e);
       return failed(f.code, f.message);
     }
-    if (closed) return failed("unavailable", "the runner is closed"); // closed while the build ran
-    if (isAborted(signal)) return aborted(); // the cold load can outlast the deadline (#240)
-    return runOn(spareInst, framed.bytes, imports, deadlineAt, sink, undefined, signal);
+    try {
+      if (closed) return failed("unavailable", "the runner is closed"); // closed while the build ran
+      if (isAborted(signal)) return aborted(); // the cold load can outlast the deadline (#240)
+      return runOn(spareInst, framed.bytes, imports, deadlineAt, sink, undefined, signal);
+    } finally {
+      refill(syncSpares);
+    }
   };
 
   // The JSPI build's run: a place under the cap first, held until the guest has unwound, and a frame built only once
@@ -420,17 +441,21 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
         const f = loadFailure(e);
         return failed(f.code, f.message);
       }
-      if (closed) return failed("unavailable", "the runner is closed");
-      if (isAborted(signal)) return aborted();
-      return await runOnAsync(
-        spareInst,
-        framed.bytes,
-        suspendable(imports, spareInst.slot, deadlineAt, signal),
-        deadlineAt,
-        sink,
-        undefined,
-        signal,
-      );
+      try {
+        if (closed) return failed("unavailable", "the runner is closed");
+        if (isAborted(signal)) return aborted();
+        return await runOnAsync(
+          spareInst,
+          framed.bytes,
+          suspendable(imports, spareInst.slot, deadlineAt, signal),
+          deadlineAt,
+          sink,
+          undefined,
+          signal,
+        );
+      } finally {
+        refill(asyncSpares);
+      }
     } finally {
       place?.release();
     }

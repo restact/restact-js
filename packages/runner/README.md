@@ -740,6 +740,9 @@ memory outside it. `validate` takes a spare outside the cap, so each `validate` 
 more instance. At the default that is nine instances on one thread, over 200 MiB when every heap is full. On workerd's
 128 MB isolate lower `maxSuspended`, or each call's `heapBytes`, to fit.
 
+The spare is replaced when a call ends, not while it is suspended. A call that starts beside suspended calls can find no
+spare, and then builds its own instance before its verb runs.
+
 ## Driver contract suite
 
 To test the Cloudflare driver, follow the [hosted test kit](test/hosted/README.md).

@@ -1487,9 +1487,9 @@ is started with a larger `maxHeaderSize`, and Cloudflare Workers documents a 16 
 ### Editor types for JavaScript verbs
 
 restactd publishes hand-written types for the globals the runner installs in a verb script: `obj`, `caller`, `log`,
-`compose`, `console`, `request`, `response`, `llm` and `publish`. Download
-[`restact.d.ts`](https://raw.githubusercontent.com/restact/restactd/9060bd7904ddda0e6a4ae8ef7e69197a5e731b60/sdk/js/restact.d.ts)
-([view](https://github.com/restact/restactd/blob/9060bd7904ddda0e6a4ae8ef7e69197a5e731b60/sdk/js/restact.d.ts)) into a verb project, with a `tsconfig.json` that keeps browser and Node names out of reach:
+`apiRoot`, `compose`, `composeLimited`, `console`, `request`, `response`, `llm` and `publish`. Download
+[`restact.d.ts`](https://raw.githubusercontent.com/restact/restactd/a05aa521ba71d8e00f79fd38694896edbdbb0ea6/sdk/js/restact.d.ts)
+([view](https://github.com/restact/restactd/blob/a05aa521ba71d8e00f79fd38694896edbdbb0ea6/sdk/js/restact.d.ts)) into a verb project, with a `tsconfig.json` that keeps browser and Node names out of reach:
 
 ```json
 {
@@ -1514,16 +1514,16 @@ function invoke(name) {
 }
 ```
 
-That link is the copy at restactd commit `9060bd7`, the commit [`@restact/runner`](../runner/README.md#provenance)
+That link is the copy at restactd commit `a05aa52`, the commit [`@restact/runner`](../runner/README.md#provenance)
 pins in `packages/runner/vendor/js_runner.json`, so it matches the runner this host runs. The file on restactd's `main`
 may describe runner behaviour newer than the pinned runner's.
 
-The file declares every host global the runner can install, including two this host does not supply. A call to `publish` or
-`llm.complete` type-checks and then throws at run time: the script sees an `Error` whose message carries the code
-`unsupported-feature` and the text `event.publish is not supplied` or `llm.complete is not supplied`, and it can
+The file declares every host global the runner can install, including three this host does not supply. A call to `publish`,
+`llm.complete` or `composeLimited` type-checks and then throws at run time: the script sees an `Error` whose message
+carries the code `unsupported-feature` and a text such as `event.publish is not supplied`, and it can
 catch it. Uncaught, the call ends `501` `unsupported-feature` with that text as the `detail`. `caller.invoker()` and
 `caller.actor()` end the call with `501` even inside `try`/`catch`; [Not supplied](../../docs/authoring-verbs.md#not-supplied)
-lists all four. Any `caller` call ends `501` `unsupported-feature` unless the [`identity`](#caller-identity) option is
+lists these and the `obj` functions it does not supply. Any `caller` call ends `501` `unsupported-feature` unless the [`identity`](#caller-identity) option is
 configured.
 
 The file also declares `request` and `response` for a verb deployed with `http=true`, which this host supports (see
@@ -1560,7 +1560,7 @@ A component's imports are checked at deploy in this order, before any store call
 `PUT`, or for a `POST` that may keep a stored declaration, which is decided after the record read and the authority check. Each refusal names the first entry it
 refuses, as the component declares it ([ADR 0015](../../docs/decisions/0015-wasm-verbs.md), section 3 step 4). H15, H16
 and H19 are rules of restactd's
-[wasm-runner host contract](https://github.com/restact/restactd/blob/9060bd7904ddda0e6a4ae8ef7e69197a5e731b60/docs/reference/wasm-runner.md).
+[wasm-runner host contract](https://github.com/restact/restactd/blob/a05aa521ba71d8e00f79fd38694896edbdbb0ea6/docs/reference/wasm-runner.md).
 
 1. An import outside `wasi:` and the `rest-act:plugin/` interfaces `types`, `host`, `compose`, `object`, `request`,
    `response` and, while the [`identity`](#caller-identity) option is configured, `identity` is `403`

@@ -660,10 +660,10 @@ Amendment line, 2026-12-24 (#840): the pin is unchanged at `v0.1.0-rc.1`. The co
 [#761](https://github.com/restact/restact-js/issues/761) moves the pin; until then
 [`cascadeRefuse.test.ts`](../../packages/core/test/cascadeRefuse.test.ts) covers the rule.
 
-Amendment line, 2026-12-26 (#261, #761): the asset job pins release `v0.1.0-rc.2` (restactd commit
-`9060bd7904ddda0e6a4ae8ef7e69197a5e731b60`), asset `restact-conformance-v0.1.0-rc.2-x86_64-unknown-linux-gnu.tar.gz`,
-sha256 `c82aac06f0109b89254b1001b8dae8da514de8cbb92c06f4e63682ae9a887a9d`, with the runners of the same release. The first
-pass is 193 PASS, 0 FAIL, 1 WARN and 91 SKIP; `EXPECTED_PASSES` is 193 and `EXPECTED_SKIPS` is 91. That binary states the
+The asset job pins release `v0.1.0-rc.4` (restactd commit
+`a05aa521ba71d8e00f79fd38694896edbdbb0ea6`), asset `restact-conformance-v0.1.0-rc.4-x86_64-unknown-linux-gnu.tar.gz`,
+sha256 `3f2084528c993d341847c83218d7ab2528ff55cb2f323d6defa8d4cee17cee2d`, with the runners of the same release. The first
+pass is 197 PASS, 0 FAIL, 1 WARN and 106 SKIP; `EXPECTED_PASSES` is 197 and `EXPECTED_SKIPS` is 106. That binary states the
 kind of an upload, so the twelve checks listed for it pass and `AUTHZ/EXEC-STRICT` tests `exec`. `CORE/META-ENTRY` asks
 whether the server exposes a verb's `/props` (restact/restactd#2313) and `OPT/LEADSLASH-VERB` no longer needs the event
 capability (restact/restactd#2282), so both pass and leave the list, which holds the WARN of `CORE/LIM-02` alone.
@@ -681,8 +681,7 @@ The third pass also runs `OPT/ACCESSOR-QUERY-01`, which its prefix selects, and
 `OPT/PRES-VIEW-01`, whose verb `get` this core deploys only with accessors on; it is 14 PASS and 0 SKIP. No entry under
 #761 is left, so `conformancePinGuard.test.ts` is removed with it.
 
-Amendment line, 2026-12-26 (#706): the core advertises `request-api-root`, so `OPT/HTTPV-API-ROOT` runs. The pin
-and the other passes are unchanged.
+The core advertises `host-api-root`, so `OPT/HOST-API-ROOT` runs in the first pass.
 
 Amendment line, 2026-12-26 (#689): the core advertises `verb-http-query` with `verb-http-handler`, so the six
 `OPT/HTTPV-QUERY-` checks run in the second pass, which now requires the token. The pin and the other

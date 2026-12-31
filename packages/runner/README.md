@@ -308,10 +308,10 @@ if (out.ok) {
 
 `vendor/wasm-runner/` holds restactd's pair unchanged: `wasm_compiler.wasm` (Wasmtime with Cranelift and Pulley),
 `wasm_runner.wasm` (Wasmtime's runtime and Pulley, no Cranelift), `wasm-runner.json` and `SHA256SUMS`. They come from
-restactd commit `9060bd7904ddda0e6a4ae8ef7e69197a5e731b60`, the
-[`v0.1.0-rc.2` release](https://github.com/restact/restactd/releases/tag/v0.1.0-rc.2), asset
-`restactd-runners-v0.1.0-rc.2.tar.gz`. `vendor/wasm-runner.pin.json` records the commit, run, asset hash and
-evidence. The pin is the sha256 of `SHA256SUMS`, `7df9fa7a8ab3c9e6ce15f18300df84a8ebaf4aa919728af6a58bdd48c3176986`,
+restactd commit `a05aa521ba71d8e00f79fd38694896edbdbb0ea6`, the
+[`v0.1.0-rc.4` release](https://github.com/restact/restactd/releases/tag/v0.1.0-rc.4), asset
+`restactd-runners-v0.1.0-rc.4.tar.gz`. `vendor/wasm-runner.pin.json` records the commit, run, asset hash and
+evidence. The pin is the sha256 of `SHA256SUMS`, `3641d94415016ae6baea1e0d75738e2fced968379993f7471c7b2a7f853db577`,
 which fixes both builds and the config at once; the build refuses to transpile files that do not match it, and a
 verb record's `artifactHashes` entry for this runner names it. See [ADR 0015](../../docs/decisions/0015-wasm-verbs.md).
 
@@ -334,7 +334,7 @@ refuses an in-process runner unless the host sets `trustedVerbs: true`
 MiB, to it; a value outside 64 KiB to 512 MiB, or not an integer, is `host-error`. `functions` lists each
 `<import>#<function>` the component declares, which the core checks at deploy (restactd's rule H15, in its [wasm-runner
 host
-contract](https://github.com/restact/restactd/blob/9060bd7904ddda0e6a4ae8ef7e69197a5e731b60/docs/reference/wasm-runner.md)).
+contract](https://github.com/restact/restactd/blob/a05aa521ba71d8e00f79fd38694896edbdbb0ea6/docs/reference/wasm-runner.md)).
 
 A component is also capped by the core's `maxObjectBytes`, so the pool's 2 MiB applies only to a core configured above
 the 1 MiB default. Every compile and every run gets a fresh instance, and there is no `invokeSync` for wasm.
@@ -1388,11 +1388,11 @@ The guest limits are the server's `pool` options. The front refuses `maxTicks`, 
 
 ## Provenance
 
-The package ships restactd's `js_runner.wasm` from restactd commit `9060bd7904ddda0e6a4ae8ef7e69197a5e731b60`
-([release run 51872113225](https://github.com/restact/restactd/actions/runs/51872113225)), sha256
-`06e834111bd53e00b858bef51b92386cbdf18a05129bf09ac6cd10ee82b1ed73`. The bytes came from the
-[`v0.1.0-rc.2` release](https://github.com/restact/restactd/releases/tag/v0.1.0-rc.2), asset
-`restactd-runners-v0.1.0-rc.2.tar.gz`.
+The package ships restactd's `js_runner.wasm` from restactd commit `a05aa521ba71d8e00f79fd38694896edbdbb0ea6`
+([release run 52812646947](https://github.com/restact/restactd/actions/runs/52812646947)), sha256
+`f9825fc335db96870286eb54ff9433d80ef55c925cb9998dbd245405ddf0d6b0`. The bytes came from the
+[`v0.1.0-rc.4` release](https://github.com/restact/restactd/releases/tag/v0.1.0-rc.4), asset
+`restactd-runners-v0.1.0-rc.4.tar.gz`.
 `vendor/js_runner.json` records the pin. The build refuses to transpile bytes that do not match it, and the loader
 checks each core module's hash before compiling. See [ADR 0002](../../docs/decisions/0002-runner-provenance.md).
 

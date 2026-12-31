@@ -78,6 +78,9 @@ export default {
       const src = "function invoke(i) { log('hello-log'); return compose('child', 'in') + '|' + i }";
       out.outcome = show(await call(env, src, "x", { imports, onLog: (e) => logs.push(JSON.stringify(e)) }));
       out.composed = composed;
+    } else if (name === "api-root") {
+      const imports = { host: { apiRoot: () => "/pub/act" } };
+      out.outcome = show(await call(env, "function invoke(i) { return apiRoot() + '/' + i }", "x", { imports }));
     } else if (name === "refuse") {
       const imports = { compose: { invoke: async () => { throw { code: "forbidden", message: "not you" }; } } };
       const src = "function invoke(i) { try { compose('x', ''); return 'ran' } catch (e) { return 'caught:' + e.message } }";
@@ -153,7 +156,15 @@ test("a front and an executor Durable Object run verbs end to end on local worke
     root,
     [["worker.js", "esModule"], ...shared],
     async (port, signal) => {
-      for (const name of ["plain", "log-compose", "refuse", "loop", "plain", "sequence"]) {
+      for (const name of [
+        "plain",
+        "log-compose",
+        "api-root",
+        "refuse",
+        "loop",
+        "plain",
+        "sequence",
+      ]) {
         const t0 = performance.now();
         const res = await fetch(`http://127.0.0.1:${port}/${name}`, { signal });
         const body = await res.text();
@@ -197,6 +208,10 @@ test("a front and an executor Durable Object run verbs end to end on local worke
     "the log line did not reach onLog: " + say("log-compose"),
   );
   noFailures("log-compose");
+
+  // The script global reaches the host's function across the executor.
+  assert.deepEqual(got["api-root"]?.outcome, { ok: true, text: "/pub/act/x" }, say("api-root"));
+  noFailures("api-root");
 
   // A refusal the import throws is catchable in the verb, with the exact refusal text.
   assert.deepEqual(

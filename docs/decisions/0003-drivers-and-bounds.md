@@ -28,9 +28,6 @@ capped on a host with more than 1 GiB of memory; see Amendment, 2026-12-22 (#820
 Amended 2026-12-24 for [#334](https://github.com/restact/restact-js/issues/334) (Nathan Byrd): the JSPI builds run the
 synchronous builds' core modules, which the package holds once; see Amendment, 2026-12-24 (#334).
 
-Amended 2026-12-26 for [#261](https://github.com/restact/restact-js/issues/261): the runner re-pin to `v0.1.0-rc.2`; see
-Amendment, 2026-12-26 (#261).
-
 ## Context
 
 The draft requires a wall-clock, a compute and a memory limit per invocation (§limits), one shared budget per
@@ -83,7 +80,7 @@ recorded the failure. An embedder throw that is not a `{code, message}` refusal,
 the call through the runner's `HostAbort`, and the recorded failure decides the outcome. A `{code, message}` refusal
 and `unsupported-feature` reach the verb as a catchable `err` only where the WIT function returns a result
 (`compose.invoke`, `event.publish`, `llm.complete`, every `object` write, `request.header`, `query` and `queryAll`,
-`response.set*`); for the others (`request.method`, `request.apiRoot`, `identity.*`, `object.get` and the other
+`response.set*`); for the others (`host.apiRoot`, `request.method`, `identity.*`, `object.get` and the other
 `object` reads) they end the invocation.
 
 A trailing partial stderr line is emitted when `createRunner` calls `end()` on the WASI stubs after the invocation,
@@ -516,9 +513,9 @@ the synchronous build does not have.
 Lost: keeping both names in the integrity maps, with the loader reading one file for two entries. A host's map would then
 need two keys for one module, and a `bytes` source would be asked for a file the package does not hold.
 
-## Amendment, 2026-12-26 (#261)
+## The bounds and the pinned js runner
 
-The js runner moved to restactd `v0.1.0-rc.2` ([ADR 0002](0002-runner-provenance.md)). No bound changed. A 25 MiB retainer
+The js runner is that of restactd `v0.1.0-rc.4` ([ADR 0002](0002-runner-provenance.md)). A 25 MiB retainer
 still ends `memory-limit` with 20 MiB allowed, a runaway recursion ends `memory-limit` on Node, Deno, Bun and workerd, and the
 native builtins still end at the tick cap and at the deadline.
 

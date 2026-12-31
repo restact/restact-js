@@ -82,9 +82,8 @@ export type PropertyValue = { tag: "text"; val: string } | { tag: "json"; val: s
 // promises, see AsyncImports. To refuse, throw a plain `{code, message}`; any other throw is host-error.
 // Every embedder-suppliable function of the WIT interfaces, typed from the generated declarations. The compose functions
 // are the exception: each takes the tree's remaining time as one more argument. host.log is the runner's own, never supplied.
-type Plugin<K extends "event" | "identity" | "llm" | "object" | "request" | "response"> = Partial<
-  ImportObject[`rest-act:plugin/${K}` & keyof ImportObject]
->;
+type Plugin<K extends "event" | "host" | "identity" | "llm" | "object" | "request" | "response"> =
+  Partial<ImportObject[`rest-act:plugin/${K}` & keyof ImportObject]>;
 export type Imports = {
   compose?: {
     // `remainingMs` is the tree's time left; the embedder runs the child under min(its own limit, this).
@@ -99,7 +98,7 @@ export type Imports = {
     ): Uint8Array;
   };
   event?: Plugin<"event">;
-  host?: { apiRoot?(): string };
+  host?: Omit<Plugin<"host">, "log">;
   llm?: Plugin<"llm">;
   identity?: Plugin<"identity">;
   object?: Plugin<"object">;

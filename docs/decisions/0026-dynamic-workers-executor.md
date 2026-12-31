@@ -278,7 +278,8 @@ present, taken in the fixed order js, wr, cc, so a changed bundle of any kind st
 
 - **`wr`** (`createWasmChild`, `src/workerd/wasm-child.ts`) runs a RUN or HTTP frame on a JSPI transpile of the pinned
   `wasm_runner`, `gen/wasm_runner_jspi/`. `scripts/transpile.ts` builds it from the pinned bytes, with async imports
-  equal to every `rest-act:plugin/` function the sync glue names plus `restactd:wasm-runner/fuel#compose`, and `invoke`
+  equal to every `rest-act:plugin/` function the sync glue names plus `restactd:wasm-runner/fuel#compose` and
+  `restactd:wasm-runner/fuel#compose-limited`, and `invoke`
   as the async export. Its core modules and glue have the entries `wasmRunnerJspi` and `wasmRunnerJspiGlue`. The
   runner reads no clock during a run, so there is no poll: fuel (section 6) and `cpuMs` end it. `compose` goes through
   the same call as every import, so its checks and the caller's authority apply, and the `lent` fuel comes back

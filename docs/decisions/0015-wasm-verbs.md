@@ -51,9 +51,10 @@ accepted 2026-11-11 and amended 2026-11-13; the host contract is restactd `docs/
   the runner forwards each of their calls to the host's import of the same name, and the verb's payload is the
   response body. Its world, `restactd:wasm-runner/runner`, imports `host`, `object`, `event`, `llm`, `identity`,
   `request` and `response`, and in place of `compose` its own `restactd:wasm-runner/fuel@0.1.0`. A verb's `compose.invoke` reaches the host as
-  `fuel.compose(verb, input, lent)`, which answers the reply and the fuel the frame resumes with, and a RUN that built
+  `fuel.compose(verb, input, lent)`, which answers the reply and the fuel the frame resumes with, and its
+  `compose.invoke-limited` as `fuel.compose-limited(verb, input, limits, lent)`, with the same answer. A RUN that built
   its store ends with `fuel.settle(left)`. A host binds every one of these imports to instantiate the build.
-- `wasm-runner.json` (Wasmtime 51.0.2, the engine config, frame versions, the worlds, limits, the VALIDATE trap
+- `wasm-runner.json` (Wasmtime 52.0.1, the engine config, frame versions, the worlds, limits, the VALIDATE trap
   mapping) and `SHA256SUMS`, which lists the other three files by bare name in C byte order.
 
 Pulley is a Wasmtime Tier 2 feature, which gets no security advisories. ADR-0162 accepts it on the condition that the
@@ -65,11 +66,11 @@ waited on from restactd have landed: `SHA256SUMS` lists bare names and covers `w
 builds' declared maximums (1024 MiB for the compiler, 2112 MiB for the runner) as the memory bound a JavaScript host
 can rely on, and the calibration is published.
 
-The pinned build is restactd release `v0.1.0-rc.2`, commit `9060bd7904ddda0e6a4ae8ef7e69197a5e731b60`, release run
-51872113225, asset `restactd-runners-v0.1.0-rc.2.tar.gz` (sha256 `2ad2f8c4…81b8dc` in the release's `checksums.txt`).
-Its `SHA256SUMS` has sha256 `7df9fa7a8ab3c9e6ce15f18300df84a8ebaf4aa919728af6a58bdd48c3176986` and lists compiler
-`f07342f3…9489bb` and runner `a0f46c1a…2610b`. The contract at that commit names these two sha256s as the pair its
-calibration measured, on Wasmtime 51.0.2. The figures in the sections below are from the calibration at `3d3c8bea5`,
+The pinned build is restactd release `v0.1.0-rc.4`, commit `a05aa521ba71d8e00f79fd38694896edbdbb0ea6`, release run
+52812646947, asset `restactd-runners-v0.1.0-rc.4.tar.gz` (sha256 `c10a3c94…ff6045` in the release's `checksums.txt`).
+Its `SHA256SUMS` has sha256 `3641d94415016ae6baea1e0d75738e2fced968379993f7471c7b2a7f853db577` and lists compiler
+`c52746bc…adc942` and runner `04954ddc…99a1f`. The contract at that commit names these two sha256s as the pair its
+calibration measured, on Wasmtime 52.0.1. The figures in the sections below are from the calibration at `3d3c8bea5`,
 which measured the pair of `nightly-20261120` on another machine; the amendment of 2026-12-26 has the new ones.
 
 Section references are to `draft-byrd-restact-protocol-00.md` at restact/restact `ea711356`; `H§` is
@@ -198,9 +199,9 @@ type Envelope = {
       refuse before this check. The `403` needs no record and stays here on both writes.
    3. H15. Each function entry is split at its last `#`. Entries on `wasi:` interfaces are not checked. Any other
       entry whose function restact-js does not implement is `403` (`disallowed-import`), "module imports forbidden
-      method '<entry>'". The implemented functions are `log` on `host`, `invoke` on `compose`, and `path`, `get`,
+      method '<entry>'". The implemented functions are `log` and `api-root` on `host`, `invoke` on `compose`, and `path`, `get`,
       `get-at`, `set`, `set-at`, `set-at-if`, `remove`, `remove-at`, `delete`, `delete-at`, `shape` and `shape-at` on `object`,
-      `method`, `header`, `api-root` (2026-12-26, #706), `query` and `query-all` (see "Amendment, 2026-12-26 (#689)") on
+      `method`, `header`, `query` and `query-all` (see "Amendment, 2026-12-26 (#689)") on
       `request`, `subject`, `subject-kind`, `is-anonymous`, `roles`, `scopes`, `groups` and `claim` on `identity` while
       the `identity` option is configured, and `set-status`, `set-header` and `set-content-type` on `response`; every other
       interface, `types` included, has none. A `request` or `response` method entry counts only when the component
@@ -609,7 +610,7 @@ For #190 (Nathan, 2026-11-19 and 2026-11-20):
 
 - **G. The pin.** Re-pin to `nightly-20261120`, the first build of the pair that restactd's calibration measured,
   without waiting for restactd#485. This answers ruling A's question.
-- **H. Fuel.** restactd's per-frame mode: `fuel.compose` returns `back` equal to `lent`, and `settle` does nothing.
+- **H. Fuel.** restactd's per-frame mode: `fuel.compose` and `fuel.compose-limited` return `back` equal to `lent`, and `settle` does nothing.
   `maxComputeUnits` stays off a core that composes (section 5).
 - **I. H15.** The core refuses at deploy the methods it does not implement (section 3 step 4.3): `get-bytes`,
   `get-bytes-at`, `set-bytes`, `set-bytes-at` and `query`, and `path`, `set-at-if`, `remove` and `remove-at` are
@@ -714,13 +715,12 @@ Ryzen 7 5800X), so the two sets do not show how the builds differ:
 - Hashing an artifact: 5 to 7 ms per MiB.
 - Memory peaks are within 10% of the earlier ones for the code-heavy components.
 
-The pair's verb world declares `delete`, `delete-at`, `remove-bytes`, `remove-bytes-at`, `query`, `query-all` and
-`api-root` beside the functions of the earlier one. The core implements none of the seven, so a component that imports one
-is refused `disallowed-import` at deploy, as section 3 step 4.3 says.
+The pair's verb world declares `delete`, `delete-at`, `remove-bytes`, `remove-bytes-at`, `update-at`, `update-at-if` and
+`query-select` on `object`, `query` and `query-all` on `request`, `invoke-limited` on `compose` and `api-root` on `host`. A
+component that imports one the core does not implement is refused `disallowed-import` at deploy, as section 3 step 4.3 says.
 
-Amendment line, 2026-12-26 (#706): the core implements `api-root`, under `request-api-root`
-([ADR 0011](0011-http-verbs.md)). The amendments below cover `query` and `query-all`, and `delete` and
-`delete-at`; the other two are refused.
+Of these the core implements `api-root` ([ADR 0011](0011-http-verbs.md)), `query`, `query-all`, `delete` and `delete-at`. It
+refuses the others.
 
 ## Amendment, 2026-12-26 (#689)
 

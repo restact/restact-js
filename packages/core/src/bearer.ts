@@ -177,6 +177,7 @@ function build(
     configured: true,
     identityFields: ["authorization"],
     challenge: "Bearer",
+    invalidChallenge: INVALID,
     async authenticate(request) {
       const header = request.headers.get("authorization");
       if (header === null) return { principal: anonymous() };

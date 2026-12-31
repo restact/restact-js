@@ -171,6 +171,13 @@ const goodChain = (over: Record<string, { uid?: number; mode?: number }> = {}) =
     link("/usr", 0, DIR_BITS | 0o755),
     link("/", 0, DIR_BITS | 0o755),
   ].map((l) => ({ ...l, ...(over[l.path] ?? {}) }));
+const programEntry = (path: string, mode: number) => ({
+  program: "/usr/bin/cat",
+  path,
+  uid: 0,
+  mode,
+});
+const goodPrograms = () => ok([programEntry("/usr/bin/cat", FILE_BITS | 0o755)]);
 // The proof reads the chain and runs the probe only when the binary reads executable, so a healthy input for any other
 // binary reading carries neither; a test that wants one passes it by name (and is then testing the guard against it).
 const withUid = (o: Record<string, unknown> = {}, statics = goodStatics()): StaticInput => {
@@ -179,13 +186,20 @@ const withUid = (o: Record<string, unknown> = {}, statics = goodStatics()): Stat
     statics,
     binary: ok("executable"),
     chain: ok(goodChain()),
+    programs: goodPrograms(),
     probe: { ok: true, version: SETPRIV_VERSION },
     ...o,
   };
+  // The list is read only where the chain passes.
+  const c = preset["chain"] as Reading<Parameters<typeof uidPure.judgeSetprivChain>[0]> | undefined;
+  if (c?.k !== "ok" || uidPure.judgeSetprivChain(c.v) !== undefined) {
+    if (!("programs" in o)) delete preset["programs"];
+  }
   const b = preset["binary"] as Reading<string>;
   if (!(b.k === "ok" && b.v === "executable")) {
     if (!("chain" in o)) delete preset["chain"];
     if (!("probe" in o)) delete preset["probe"];
+    if (!("programs" in o)) delete preset["programs"];
   }
   return { ...INPUT, preset } as unknown as StaticInput;
 };
@@ -624,6 +638,76 @@ test("6c.N06 pure: a chain beside a binary that is not executable throws, naming
       (e: unknown) => e instanceof TypeError && /has a chain of setpriv/.test(e.message),
       what,
     );
+  }
+});
+
+// ---- what the programs load, in the evaluator --------------------------------------------------------------------
+
+const openPrograms = () => ok([programEntry("/usr/lib/libc.so.6", FILE_BITS | 0o775)]);
+const badPrograms = [
+  [
+    "an open path",
+    openPrograms(),
+    {
+      code: "uid-program-writable",
+      values: {
+        program: "/usr/bin/cat",
+        path: "/usr/lib/libc.so.6",
+        kind: "file",
+        owner: 0,
+        mode: "775",
+      },
+    },
+  ],
+  [
+    "a list that cannot be had",
+    { k: "unlisted", program: "/usr/bin/env", status: "exit 1" },
+    { code: "uid-program-unlisted", values: { program: "/usr/bin/env", status: "exit 1" } },
+  ],
+  [
+    "a path that cannot be read",
+    { k: "unreadable", path: "/etc/ld.so.cache", errno: "EACCES" },
+    {
+      code: "host-file-unreadable",
+      values: { path: "/etc/ld.so.cache", reason: "permission", errno: "EACCES" },
+    },
+  ],
+] as const;
+
+test("pure: each programs reading that does not pass is its refusal, and needs no probe", () => {
+  for (const [what, programs, want] of badPrograms) {
+    assert.deepEqual(evaluateStatic(host(), withUid({ programs, probe: undefined })), [want], what);
+  }
+});
+
+test("pure: the programs reading is required where the chain passes", () => {
+  assert.throws(
+    () => evaluateStatic(host(), withUid({ programs: undefined })),
+    (e: unknown) => e instanceof TypeError && /program/i.test(e.message),
+  );
+});
+
+test("pure: a programs reading where the chain was not passed throws", () => {
+  const programs = goodPrograms();
+  for (const [what, o] of [
+    ["absent binary", { binary: { k: "absent" }, programs }],
+    ["refused chain", { chain: ok(goodChain({ "/": { uid: 1000 } })), programs, probe: undefined }],
+    [
+      "unreadable chain",
+      { chain: { k: "unreadable", path: "/usr", errno: "EACCES" }, programs, probe: undefined },
+    ],
+  ] as const) {
+    assert.throws(
+      () => evaluateStatic(host(), withUid(o)),
+      (e: unknown) => e instanceof TypeError && /program/i.test(e.message),
+      what,
+    );
+  }
+});
+
+test("pure: a probe result beside a programs reading that does not pass throws", () => {
+  for (const [what, programs] of badPrograms) {
+    assert.throws(() => evaluateStatic(host(), withUid({ programs })), /probe/i, what);
   }
 });
 

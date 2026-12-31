@@ -192,6 +192,12 @@ describe("every combination: discovery, meta, the deploy answer and the imports 
                       expected.request = ["apiRoot", "header", "method", "query", "queryAll"];
                       expected.response = ["setContentType", "setHeader", "setStatus"];
                     }
+                    // handedOf filters out undefined values. An omitted binding must have no key at all.
+                    assert.deepEqual(
+                      Object.keys(r.cap.calls[before]?.opts.imports ?? {}),
+                      Object.keys(expected),
+                      label + ": the import keys",
+                    );
                     assert.deepEqual(
                       given,
                       expected,

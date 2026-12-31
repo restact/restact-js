@@ -12,7 +12,6 @@ import { rootTree } from "./callTree.ts";
 import type { Deadline } from "./deadline.ts";
 import { RequestTimeout, requestTimeout } from "./deadline.ts";
 import type { ExecutorContext, Executors } from "./executors.ts";
-import { listedTo } from "./frame.ts";
 import {
   COMPOSE,
   effectiveGrants,
@@ -74,6 +73,7 @@ import {
   storedQuery,
 } from "./queryParams.ts";
 import { type Dim, quotaProblem, usageOf } from "./quota.ts";
+import type { AskRefused } from "./refuseSubject.ts";
 import { serveSeal, withoutStoredSeals } from "./seal.ts";
 import { type Lookup, nameOf } from "./secretLookup.ts";
 import { RESERVED_DETAIL, SEAL } from "./secrets.ts";
@@ -96,6 +96,7 @@ import {
   UNAVAILABLE,
   UPLOAD_PRECONDITION,
 } from "./texts.ts";
+import { offeredTo, type TrustedAuthor, untrustedAuthorWarning } from "./trustedAuthor.ts";
 import type {
   ArtifactHash,
   ArtifactStore,
@@ -151,6 +152,10 @@ export type VerbsCtx = ObjectsCtx & {
   grants: HostGrants;
   // Present when identity is configured (ADR 0028).
   identity?: IdentityCtx;
+  // Whose code may run with a caller's authority (ADR 0052).
+  trustedAuthor?: TrustedAuthor;
+  // Whom the host refuses (ADR 0051); asked before a verb runs as its owner.
+  refuseSubject?: AskRefused;
   // The request's applied-scope cell (core.fetch); a replayed answer overwrites it with the stored original's scope.
   applied?: { text: string | null };
   base: string;
@@ -524,6 +529,15 @@ function delegatedOnOwnerRun(
   return problem(403, "delegation-bound", {}, { detail });
 }
 
+// The replacement is built locally. Only reuse its key for strings, since coercing a malformed store
+// value can run user code. Stored headers may have getters and are read in order.
+function withReplacement(stored: VerbHeader[], self: VerbHeader): VerbHeader[] {
+  if (stored.length === 0) return [self];
+  const key =
+    typeof self.pattern === "string" && typeof self.name === "string" ? routeKey(self) : undefined;
+  return [...stored.filter((h) => routeKey(h) !== (key ?? routeKey(self))), self];
+}
+
 // ADR 0043: the owner each of a stored verb's exact edges reaches now, taken as a deploy takes it, so a code write is the
 // calling verb's owner choosing again. A walk is made only where there are edges; one that fails is a failed store read.
 async function edgeOwners(
@@ -548,10 +562,7 @@ async function edgeOwners(
   } catch {
     return unavailable(ctx.dl);
   }
-  const heads = [
-    ...stored.filter((h) => routeKey(h) !== routeKey(rec)),
-    rec as unknown as VerbHeader,
-  ];
+  const heads = withReplacement(stored, rec as unknown as VerbHeader);
   const pins: Record<string, string> = {};
   for (const verb of keys) {
     const t = concreteRoute(verb, ctx.maxPathBytes, ctx.accessors);
@@ -575,7 +586,7 @@ async function graphOf(
   }
   // The definition being written resolves with its new kind, so an edge to itself is never judged by the old one.
   // A native verb is a callee as a stored one is (allHeaders merges it, less a stored header at its key).
-  const heads = [...stored.filter((h) => routeKey(h) !== routeKey(self)), self];
+  const heads = withReplacement(stored, self);
   const graph: { verb: string; kind: string }[] = [];
   const pins: Record<string, string> = {};
   const decl = self.declarations as Record<string, unknown>;
@@ -653,7 +664,7 @@ export async function verbEntries(ctx: VerbsCtx, p: Principal): Promise<unknown[
   // A record whose declarations cannot be read is left out, not a reason to refuse the listing for everyone.
   return withoutStoredSeals(ctx, all).flatMap((h) => {
     try {
-      if (!listedTo(h, p, ctx.features)) return [];
+      if (!offeredTo(ctx, h, p)) return [];
     } catch {
       return [];
     }
@@ -1881,6 +1892,8 @@ async function modules(
       code,
       ...(built ? { artifactHashes: [built.artifactHash] } : {}),
     };
+    const untrusted = untrustedAuthorWarning(ctx, rec);
+    if (untrusted) warnings = [...(warnings ?? []), untrusted];
     return {
       write: rec,
       status: cur ? 200 : 201,
@@ -2050,11 +2063,14 @@ async function verbPath(
         if (again instanceof Response) return again;
         rec = again;
       }
+      const saved = kept(rec, cv, p);
+      const untrusted = untrustedAuthorWarning(ctx, saved);
       return {
-        write: kept(rec, cv, p),
+        write: saved,
         status: cur ? 200 : 201,
         body: {
-          ...deployedOf(kept(rec, cv, p), ctx),
+          ...deployedOf(saved, ctx),
+          ...(untrusted ? { warnings: [untrusted] } : {}),
           ...(keptOnPut ? { kept: keptOnPut } : {}),
         },
         ...(built ? { afterWrite: built.put } : {}),

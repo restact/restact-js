@@ -240,6 +240,21 @@ for (const [kind, skip] of KINDS) {
     await r.close();
   });
 
+  test(`${kind}: a call with a ready spare starts its verb before a microtask queued after it`, {
+    skip,
+  }, async (t) => {
+    const w = await watch(t, kind);
+    const r = await w.warm();
+    const p = r.invoke(GET, enc(""), { deadlineMs: D, imports: sync(w.log) });
+    // Two turns: the ready spare's await, then this. A turn added in front of the verb would let close() win.
+    queueMicrotask(() => {
+      w.log.push("microtask");
+      r.close();
+    });
+    assert.equal(okV(await p), "x");
+    assert.deepEqual(w.log, ["import", "microtask"]);
+  });
+
   test(`${kind}: a call that takes a replacement before it fails builds its own`, {
     skip,
   }, async (t) => {
@@ -369,6 +384,33 @@ test("jspi: a queued call builds its own instance once the running call has ende
   assert.deepEqual((await Promise.all(ps)).map(okV), ["x", "x"]);
   await w.settle();
   assert.equal(w.instances(), 2, "a second spare was built beside the first");
+  await r.close();
+});
+
+test("sync: a call that joins a first load that fails is unavailable and does not load again", async (t) => {
+  const w = await watch(t, "sync");
+  const real = await coreModules("sync");
+  const gen = ensureGen();
+  const reads = new Map<string, number>();
+  const r = w.make({
+    wasm: {
+      bytes: async (n: string) => {
+        reads.set(n, (reads.get(n) ?? 0) + 1);
+        if (reads.get(n) === 1) throw new Error("network blip");
+        return new Uint8Array(readFileSync(join(gen, n)));
+      },
+    },
+  });
+  // Starts the load and throws RunnerNotReadyError.
+  assert.throws(() => r.invokeSync(UP, enc(""), { deadlineMs: D }), {
+    name: "RunnerNotReadyError",
+  });
+  assert.equal(err(await r.invoke(UP, enc(""), { deadlineMs: D })).code, "unavailable");
+  await w.settle();
+  assert.ok(reads.size > 0 && reads.size <= Object.keys(real).length);
+  assert.deepEqual([...new Set(reads.values())], [1], "the call loaded again");
+  assert.equal(okV(await r.invoke(UP, enc(""), { deadlineMs: D })), "up");
+  assert.deepEqual(w.unhandled, []);
   await r.close();
 });
 

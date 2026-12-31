@@ -337,23 +337,35 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
   // At most one spare made ahead. A spare that failed to build is dropped, not handed out.
   const spares = <T>(make1: () => Promise<T>) => {
     let spare: Promise<T> | undefined;
+    let built = false; // an instance has been built, so the modules have loaded
     const make = () => {
-      const p: Promise<T> = make1().catch((e) => {
-        if (spare === p) spare = undefined;
-        throw e;
-      });
+      const p: Promise<T> = make1().then(
+        (v) => {
+          built = true;
+          return v;
+        },
+        (e) => {
+          if (spare === p) spare = undefined;
+          throw e;
+        },
+      );
       return p;
     };
     return {
-      take() {
+      // `retry` is for the caller's rejection branch, so a ready spare costs its call no extra turn. A replacement can
+      // fail after a call took it, and that failure is not the call's: `retry` builds it an instance of its own, once.
+      // It rethrows the failure of the call's own build and of a first load, which would read the source again.
+      take(signal?: AbortSignal) {
         const s = spare;
         spare = undefined;
-        if (!s) return make();
-        // The spare can still be building, and its failure is not this call's: the call builds its own, once.
-        return s.catch((e) => {
-          if (closed) throw e;
-          return make();
-        });
+        const replacement = s !== undefined && built;
+        return {
+          inst: s ?? make(),
+          retry: (e: unknown): Promise<T> => {
+            if (!replacement || closed || isAborted(signal)) throw e;
+            return make();
+          },
+        };
       },
       start() {
         spare ??= make();
@@ -398,7 +410,12 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
     if (!("bytes" in framed)) return framed;
     let spareInst: Spare;
     try {
-      spareInst = await syncSpares.take();
+      const taken = syncSpares.take(signal);
+      try {
+        spareInst = await taken.inst;
+      } catch (e) {
+        spareInst = await taken.retry(e);
+      }
     } catch (e) {
       if (closed) return failed("unavailable", "the runner is closed");
       const f = loadFailure(e);
@@ -440,7 +457,12 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
       if (!("bytes" in framed)) return framed;
       let spareInst: AsyncSpare;
       try {
-        spareInst = await asyncSpares.take();
+        const taken = asyncSpares.take(signal);
+        try {
+          spareInst = await taken.inst;
+        } catch (e) {
+          spareInst = await taken.retry(e);
+        }
       } catch (e) {
         if (closed) return failed("unavailable", "the runner is closed");
         const f = loadFailure(e);

@@ -1341,9 +1341,10 @@ What refuses a wrong setup:
 
 ### Estimating hosted costs
 
-`childSecondsPerDay` limits the deployment's child time per UTC day. It cannot cap your Cloudflare bill.
-Even when the driver refuses a call before dispatch, the front Worker has handled a request and may have contacted
-the executor and budget objects. Waiting for I/O can use child time while the child uses no CPU.
+`childSecondsPerDay` limits the child time the front counts per UTC day. It cannot cap your Cloudflare bill.
+A child can run beyond its reservation without adding to the count. The executor's calls to retire an isolate and
+check that it ended have no separate reservation. Even a refusal before dispatch can involve the front Worker
+and both Durable Objects. Waiting for I/O after dispatch uses child time without using child CPU.
 
 Suppose you serve 10,000 requests a day. Each root frame takes 80 ms from send to answer, including a nested call
 whose own frame takes 20 ms. If both answer within their reservations, allow
@@ -1355,9 +1356,10 @@ Estimate the bill separately. Sample a representative day, including cold starts
 Check these figures in your account and project each over the billing period.
 
 - For [Workers](https://developers.cloudflare.com/workers/platform/pricing/), count requests and CPU milliseconds
-  for the front and the children together. Calls on a Dynamic Worker stub add requests. Child CPU includes startup
-  and execution.
-  Use measured CPU, since a child can keep running after the front answers `timeout`
+  for the front and the children together. Each RPC on a Dynamic Worker stub adds a request. For anonymous calls
+  and for identified tenants with `freshIsolatePerCall: true`, include `retire` and any probes as well as `run`.
+  Child CPU includes startup and execution. Use measured CPU, since a child can keep running after the front
+  answers `timeout`
   ([hosted measurements](../../docs/decisions/0026-dynamic-workers-executor.md#cost)). If the front and children
   together average 12 ms of CPU per request to the front, the example uses `10,000 × 12 × 30 = 3,600,000` CPU ms
   over 30 days.
@@ -1373,9 +1375,12 @@ Check these figures in your account and project each over the billing period.
   and storage if enabled.
 
 Apply your plan's rates and rounding to usage above the allowances left after other applications, then add the
-subscription fee. Review [Workers](https://developers.cloudflare.com/workers/platform/spend-management/) and
-[Durable Objects](https://developers.cloudflare.com/durable-objects/platform/spend-management/) spending limits
-separately. Each can interrupt other applications on the account. Neither guarantees a maximum bill.
+subscription fee. The [Workers spending limit](https://developers.cloudflare.com/workers/platform/spend-management/)
+covers requests and CPU. The separate
+[Durable Objects limit](https://developers.cloudflare.com/durable-objects/platform/spend-management/) covers
+requests, duration and storage operations but excludes stored data. Neither page lists Dynamic Worker creations,
+D1 or logs among the charges covered. Both limits can interrupt other applications on the account, and neither
+guarantees a maximum bill.
 
 ## Self-hosted workerd
 

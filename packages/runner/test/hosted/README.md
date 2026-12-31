@@ -101,8 +101,9 @@ Every answer carries `calls`, the driver's `diagnostics` records in order (the o
 
 ## Expected cost
 
-The [December 14–15, 2026 run](../../../../docs/decisions/0026-dynamic-workers-executor.md#cost) recorded
-122 Dynamic Worker creations (118 on the run day and 4 in the burst) and about 64.7 seconds of Workers CPU.
+The [December 14, 2026 run](../../../../docs/decisions/0026-dynamic-workers-executor.md#cost) recorded
+118 Dynamic Worker creations and about 64.7 seconds of Workers CPU. The next day's burst added 4 creations
+and about 8.4 seconds of CPU.
 [Estimate the cost](../../README.md#estimating-hosted-costs) with current rates and your account's remaining allowances.
 The driver's `childSecondsPerDay: 3600`, the limit of 12 heavy probe calls and `W8_UNTIL` limit the work the kit
 can do. They do not set a ceiling on the bill.

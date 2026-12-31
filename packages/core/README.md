@@ -24,7 +24,8 @@ This page is the reference for the pre-release API.
 Start a client with `GET <base>/.well-known/restact`. The response has two parts.
 
 - `service` describes this server. Check `service.features` before relying on an optional feature.
-- `verbs` lists verbs the caller owns or may read or execute. A listing alone doesn’t grant
+- `verbs` lists verbs the caller owns or may read or execute, less those that
+  [`trustedAuthor`](#whose-verbs-may-run-for-others) refuses to the caller. A listing alone doesn’t grant
   permission to run one. The [agent walkthrough](../../docs/agents.md) uses this same list over MCP.
 
 The server marks discovery responses `Cache-Control: private`, even for anonymous callers.
@@ -1088,6 +1089,48 @@ const core = createCore({
 
 See [ADR 0050](../../docs/decisions/0050-may-create.md).
 
+### Whose verbs may run for others
+
+By default a verb runs with the authority of whoever calls it, so a signed-in person who calls somebody else's verb lets
+that code read and write what they may. `trustedAuthor` limits that to authors the host trusts:
+
+```ts
+const core = createCore({
+  basePath: "/restact",
+  runner,
+  ...memoryStore(),
+  principal, // trustedAuthor needs a configured provider
+  trustedAuthor: (sub) => sub !== null && staff.has(sub),
+});
+```
+
+With it, a verb runs only when one of these is true:
+
+- It is a native verb, or it [runs as its owner](#runs-as-owner).
+- It would run as nobody: the caller is anonymous, or the call is a webhook delivery to a verb that runs as its caller.
+- It is granted neither `object` nor `compose`, so it can do nothing with the caller's authority.
+- The person it would run as owns it and saved its current code.
+- Its owner saved its current code with a full, not delegated, credential, and `trustedAuthor` answers `true` for the owner.
+- It has no owner and no recorded writer, and `trustedAuthor` answers `true` for `null`.
+
+Any other call is `403` `forbidden`, and nothing of the verb runs. A composed call gets `forbidden`, which the calling
+verb can catch.
+
+- The core asks about each verb in a call, after its `execute` check: a direct call, a composed call, an accessor, a call
+  through `/mcp` and `core.invoke`. A refused accessor does not fall back to the stored data.
+- Discovery, the MCP list and `shape` leave out a verb that the caller would be refused. Its owner still sees it.
+- A deploy, or a write of a verb's code, is not refused. When the stored verb would be refused to signed-in callers other
+  than its owner, the answer says so in `warnings`, with what to change.
+- When somebody else saves the code of a verb with `object` or `compose`, it is refused to every signed-in caller, its
+  owner included. The owner ends that by saving it again: it then runs for the owner, and for others if the owner is
+  trusted.
+- It is a synchronous function. Only `true` trusts. Any other value, a promise or a throw does not. A non-function, or the
+  option without a configured provider, throws a `TypeError` at construction.
+- It holds for the whole path tree and says nothing about who may deploy.
+- It does not cover what a caller types into a verb, or what a trusted author's code does.
+
+See [ADR 0052](../../docs/decisions/0052-trusted-author.md).
+
 ### The anchor
 
 The anchor of a pattern is its deepest concrete ancestor: the literal segments before the first `{id}`.
@@ -1682,7 +1725,11 @@ list a pin by redeploying while read-only replicas run on another one.
   through `put` and `get`, and put them on the headers `list` and `candidates` return. A put replaces them and does
   not merge. A store that drops `codeBy` or `declBy` makes `ownedByCaller` read `false` for every owner
   ([ownedByCaller](#ownedbycaller)). A store that drops `codeFullAuthority` makes every composed child below a switch
-  `403` `delegation-bound`.
+  `403` `delegation-bound`. With [`trustedAuthor`](#whose-verbs-may-run-for-others) set, a store that drops `codeBy`
+  gets every owned verb with `object` or `compose` refused to all signed-in callers, and one that drops
+  `codeFullAuthority` gets them refused to everyone but the owner. Dropped only from the headers, they hide verbs that
+  would run. Where `trustedAuthor` answers `true` for `null`, a store that drops `codeBy` also lets a verb without an
+  owner run for others after somebody has replaced its code.
 - A custom `VerbStore` must also keep the member `callOwners` (edge key to owner subject) through `put` and `get`,
   as it keeps `codeBy`; `list` and `candidates` do not carry it. A store that drops it makes every composed child of
   another owner below a switch `503` `unavailable`, and saving the caller again does not end it, since the store

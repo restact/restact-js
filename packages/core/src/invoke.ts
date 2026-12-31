@@ -473,7 +473,7 @@ async function runVerb(
     d = await runFrame(ctx, route, p, budget ? { ...o, onLog: budget.sink } : o, st);
   } finally {
     // Before the caller sees the outcome, so the sink has the marker when invoke or the response resolves.
-    budget?.finish({ route: logSafe(routeKey(route)), depth: 0 });
+    budget?.finish(route);
   }
   if (!(d instanceof Response)) return d;
   const failure = failures.get(d);
@@ -515,10 +515,11 @@ function logBudget(sink: VerbLog, maxLines: number, maxBytes: number) {
   };
   return {
     sink: budgeted,
-    finish(frame: { route: string; depth: number }) {
+    finish(route: Route) {
       // A line that arrives after the root settled is dropped and never reported.
       settled = true;
       if (lostLines === 0) return;
+      const frame = { route: logSafe(routeKey(route)), depth: 0 };
       try {
         sink(
           {
@@ -983,7 +984,7 @@ async function frameBody(
     const r = slot.need(input.length);
     if (r) {
       if (root) st.done = true;
-      return refusalResponse(r, root, slot?.cell);
+      return refusalResponse(r, root, slot.cell);
     }
   }
   // After every refusal that does not run and before the driver call (ADR 0029 section 3). The anonymous principal and

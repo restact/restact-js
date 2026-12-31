@@ -163,7 +163,12 @@ test("a jsChild that does not match the bundle is rewritten to the digest", asyn
   assert.equal(i1.childBuild, i0.childBuild);
 });
 
-for (const source of ["scripts/transpile.ts", "scripts/pair.ts", "src/coreNames.ts"]) {
+for (const source of [
+  "scripts/transpile.ts",
+  "scripts/pair.ts",
+  "scripts/glue.ts",
+  "src/coreNames.ts",
+]) {
   test(`a byte added to ${source} rebuilds gen/ in full`, async (t) => {
     const { pkg, gen, ensure } = fixture(t);
     const i0 = await integrityOf(gen);
@@ -183,6 +188,8 @@ for (const source of ["scripts/transpile.ts", "scripts/pair.ts", "src/coreNames.
       existsSync(join(gen, "sentinel.txt")),
       "the rebuild did not record the new generator",
     );
+    // The fixture appends, which would create a renamed file.
+    assert.ok(existsSync(join(PKG, source)), `${source} is not a generator file`);
   });
 }
 

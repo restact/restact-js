@@ -81,7 +81,7 @@ deadline. This example supplies one host function, so the script can ask who’s
 ```ts
 import { createPool } from "@restact/runner/node";
 
-const pool = createPool({ size: 2 });
+const pool = createPool();
 try {
   const result = await pool.invoke(
     "function invoke() { return caller.subject(); }",
@@ -503,10 +503,11 @@ if (!out.ok && out.error.code === "unavailable") {
 }
 ```
 
-`createPool` options: `size` (default 2) caps how many workers run a verb at once. **For calls that carry a
-`tree`, as the core sends, the default runs one caller, or all anonymous traffic together, one call at a time**:
-`size` 2 gives `maxRunningPerKey` 1, so a public host raises `size`. A bare pool whose calls carry no `tree` runs
-`size` at once.
+`createPool` options: `size` (default 4) caps how many workers run a verb at once. With `maxWorkers` set to 3 or
+less and no `size`, the default is `maxWorkers`, and at least 2. For calls that carry a `tree`, as the core sends, the
+default runs one caller, or all anonymous traffic together, up to three calls at once and keeps the fourth place for
+another caller: `maxRunningPerKey` is `size` - 1. `size: 2` gives one call at a time. A busy public host raises `size`.
+A bare pool whose calls carry no `tree` runs `size` at once.
 
 A worker waiting on an import is not counted, so up to `maxWorkers` (default 9, never below `size`)
 calls can be in flight. A call over that limit queues under its own deadline; executors are not a ceiling.
@@ -751,6 +752,9 @@ Memory peaks at about (`maxSuspended` + 1) instances, the spare being one more: 
 memory outside it. `validate` takes a spare outside the cap, so each `validate` running beside a full set of calls adds one
 more instance. At the default that is nine instances on one thread, over 200 MiB when every heap is full. On workerd's
 128 MB isolate lower `maxSuspended`, or each call's `heapBytes`, to fit.
+
+The spare is replaced when a call ends, not while it is suspended. A call that starts beside suspended calls can find no
+spare, and then builds its own instance before its verb runs.
 
 ## Driver contract suite
 
@@ -1075,8 +1079,10 @@ What differs from the thread pool:
 
 - **`maxWorkers` defaults to 9**, as on Node. A slot is a whole process, about 54
   to 70 MB idle and 140 to 380 MB once it has served calls (measured on Deno 2.9 and Bun 1.4), and a process starts only
-  for a call that needs one, so that memory is paid under real concurrency. An idle process above `size` is ended after 30 s: at the
-  defaults at most 7 are kept that long, about 1.0 to 2.7 GB (7 x 140 to 380 MB). A composition tree holds one slot for each
+  for a call that needs one, or to refill the pool to `size` after one is ended, so that memory is paid under real concurrency. Up to
+  `size` idle processes stay up: at the default 4, about 0.6 to 1.5 GB once they have served calls (4 x 140 to 380 MB).
+  An idle process above `size` is ended after 30 s: at the defaults at most 5 are kept that long, about 0.7 to 1.9 GB
+  (5 x 140 to 380 MB). A composition tree holds one slot for each
   frame that is running or waiting on a child, so the deepest tree the core allows, 8 frames, holds 8 slots: about 1.1 to
   3.0 GB once they have served calls (8 x 140 to 380 MB). Concurrent trees each hold their own. Lower `maxWorkers` on a
   small host, but a tree of more than `maxWorkers` frames is refused (see [The pool and its
@@ -1389,8 +1395,8 @@ The guest limits are the server's `pool` options. The front refuses `maxTicks`, 
 - Every call gets a fresh instance; nothing carries over between calls.
 - Pool memory: one added worker (instance plus spare) costs about 12 to 14 MiB of RSS, measured once by hand on
   Node 22, arm64 macOS. Peak is `maxWorkers` times the 24 MiB heap plus that overhead.
-  Workers above `size` that a deep tree started stay up for 30 s of idleness: at most 7 at the defaults, about 84 to
-  98 MiB. A composition tree holds at
+  Up to `size` idle workers stay up, about 48 to 56 MiB at the default 4. Workers above `size` that a deep tree started
+  stay up for 30 s of idleness: at most 5 at the defaults, about 60 to 70 MiB. A composition tree holds at
   most 8 frames, so 8 workers (7 blocked, 1 running); `maxWorkers` defaults to 9, which is one deepest tree plus one
   spare. Size it at about 8 per concurrent tree, or trees starve one another into `504` and `503`.
 - Under steady load a worker also holds garbage that V8 has not collected yet. On Node, with more than 1 GiB of memory, the

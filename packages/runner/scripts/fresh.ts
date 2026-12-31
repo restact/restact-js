@@ -16,6 +16,7 @@ export const generatorDigest = (pkg: string) =>
     [
       ["scripts", "transpile.ts"],
       ["scripts", "pair.ts"],
+      ["scripts", "glue.ts"],
       ["src", "coreNames.ts"],
     ]
       .map((p) => sha256(readFileSync(join(pkg, ...p))))

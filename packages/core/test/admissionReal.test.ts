@@ -14,7 +14,7 @@ const who = (sub: string) => JSON.stringify({ sub });
 
 describe("admission on the real pool", () => {
   it("twelve concurrent anonymous spinning calls on a pool sized for them: eight run, four are 429 quota, and an identified caller still gets an executor (#301)", async () => {
-    // Flat calls run `size` at a time (the default is 2); `maxWorkers` only lets a composing tree's blocked parents
+    // Flat calls run `size` at a time (the default is 4); `maxWorkers` only lets a composing tree's blocked parents
     // go beyond it. Eight admitted calls plus the identified caller's one need nine running at once.
     const pool = await makePool({ size: 9 });
     try {
@@ -45,15 +45,15 @@ describe("admission on the real pool", () => {
     }
   });
 
-  it("at the default pool size an identified caller still gets an executor while two callers' spinning calls hold the pool (#301)", async () => {
-    // Both spins are one key, so the second place is alice's; she answers while both spins are still running.
+  it("at the default pool size an identified caller still gets an executor while one caller's spinning calls fill its share and queue (#301)", async () => {
+    // Five spins of one key: its share of three run and two queue, so the fourth place is alice's.
     const pool = await makePool();
     try {
       const r = rig({ runner: pool as never, requestTimeoutMs: 120_000 });
       await putPublic(r, "spin:v", { src: verb("while (true) {}"), query: "wall_ms=3000" });
       await put(r, "up:v", { src: verb("return 'up'") });
       const ends: number[] = [];
-      const spins = [0, 1].map(() =>
+      const spins = [0, 1, 2, 3, 4].map(() =>
         r
           .call("POST", "/spin:v", { as: who("mallory"), body: "x" })
           .finally(() => ends.push(performance.now())),
@@ -66,18 +66,18 @@ describe("admission on the real pool", () => {
         `an identified caller still gets an executor: ${alice.status}`,
       );
       // A first-in first-out queue answers her only after a spin's wall; a key's share leaves her a place at once.
-      assert.equal(ends.length, 0, "alice was answered while neither spin had ended");
+      assert.equal(ends.length, 0, "alice was answered while no spin had ended");
       await Promise.all(spins);
     } finally {
       await pool.close();
     }
   });
 
-  it("two callers each sending two spinning calls at the default pool size: an identified caller is served ahead of their queued second spins (#301)", async () => {
+  it("two callers each sending two spinning calls on a pool of two, one place per key: an identified caller is served ahead of their queued second spins (#301)", async () => {
     // One place per key: mallory and eve each run one spin (2 s wall) and queue a second (5 s wall, counted from its
     // request). First-in first-out serves alice only when the second spins end near 5 s; the key order serves her
     // when the first spins free their places near 2 s.
-    const pool = await makePool();
+    const pool = await makePool({ size: 2 });
     try {
       const r = rig({ runner: pool as never, requestTimeoutMs: 120_000 });
       await putPublic(r, "spin:v", { src: verb("while (true) {}"), query: "wall_ms=2000" });

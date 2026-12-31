@@ -95,7 +95,7 @@ import { createCore, memoryStore } from "@restact/core";
 import { bearerProvider } from "@restact/core/bearer";
 import { createPool } from "@restact/runner/node";
 
-const runner = createPool({ size: 2 });
+const runner = createPool();
 const { objects, verbs, artifacts } = memoryStore();
 
 const core = createCore({
@@ -224,9 +224,10 @@ a body with none is charged as it arrives and the read stops at the first chunk 
 limits is told about its own. Over `core.invoke` and `/mcp` tool calls the same answers carry no `Retry-After`, and the
 `detail` is the signal. The details name no principal and no figure.
 
-**Sizing.** The pool runs `size` calls at once (2 by default), and at most `size` - 1 of them for one caller: one
-verified caller, or every anonymous caller together. **So at the default, one caller, or all anonymous traffic together, runs one call at a time; a public host should
-raise `size`.** A call from a second caller runs beside one caller's calls, and a free place goes to the caller whose
+**Sizing.** The pool runs `size` calls at once, and at most `size` - 1 of them for one caller: one
+verified caller, or every anonymous caller together. The worker pool's default `size` is 4, so one caller, or all
+anonymous traffic together, runs three calls at once. **The process pool's default is 2, so there one caller runs one
+call at a time.** A busy public host should raise `size`. A call from a second caller runs beside one caller's calls, and a free place goes to the caller whose
 last call started longest ago. A cold component build runs outside the share, so a caller's concurrent first calls to
 cold verbs can hold every place for one compile.
 
@@ -235,7 +236,7 @@ a host whose traffic is mostly one caller, or mostly anonymous, runs `size` - 1 
 above the calls it wants to run. `maxWorkers`, or `maxProcesses` for the process executor, only lets a composing
 tree's waiting parents go beyond `size`; keep it above `calls` so one caller's deepest tree leaves an executor for
 another (the defaults, `maxWorkers` 9 against `calls` 8, do). The share is per caller, not per person: a caller with several identities, or
-anonymous callers beside an identified one, holds a place for each, and two such callers fill a default pool until
+anonymous callers beside an identified one, holds places for each, and two such callers can fill a default pool until
 one call ends.
 
 A host with `admission: false` keeps the share for plain calls, but one caller's composing tree can

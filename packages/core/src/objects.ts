@@ -861,7 +861,8 @@ export async function put(
   // A body that only removes shrinks the object, so it is never refused for size (as an import's removal is not).
   // A value write adds `version`, so it is measured too.
   const sets = Object.keys(body.members).length > 0 || minted !== undefined;
-  if (sets && new TextEncoder().encode(JSON.stringify(members)).length > ctx.maxBytes) {
+  const measured = sets ? sizeOf(members) : undefined;
+  if (measured !== undefined && measured > ctx.maxBytes) {
     return problem(413, "object-too-large");
   }
   // Only a policy written now is measured: a kept one passed when it was written, a removed one shrinks.
@@ -903,7 +904,9 @@ export async function put(
     const over = await objectsOver(ctx, next.owner, [
       {
         n: absent ? 1 : 0,
-        bytes: () => (absent ? sizeOf(members) : sizeOf(members) - sizeOf(kept)),
+        // A new object holds only what this request sent. An updated one also holds the store's own nested values, which
+        // may have changed since they were measured above.
+        bytes: () => (absent ? (measured ?? sizeOf(members)) : sizeOf(members) - sizeOf(kept)),
       },
     ]);
     if (over === FAIL) return unavailable(ctx.dl);

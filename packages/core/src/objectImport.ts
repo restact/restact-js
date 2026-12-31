@@ -601,11 +601,17 @@ export function objectImport(
           if (o.anon && hold) throw refuse("forbidden");
           const grows =
             !o.anon && !remove && (cas || [...buf, ...add].some(([, v]) => v !== REMOVED));
-          if (grows && size(next) > ctx.maxBytes) throw refuse("object-too-large");
+          // Measured once at most for this decision, which runs again after any other call may have changed the frame.
+          let bytes: number | undefined;
+          const nextBytes = () => {
+            bytes ??= size(next);
+            return bytes;
+          };
+          if (grows && nextBytes() > ctx.maxBytes) throw refuse("object-too-large");
           // Charged to the stored owner, or to the caller at a free path (ADR 0033 section 7).
           const grown: Growth = {
             n: acc ? 0 : 1,
-            bytes: () => (acc ? size(next) - size(stored) : size(next)),
+            bytes: () => (acc ? nextBytes() - size(stored) : nextBytes()),
           };
           if (!hold) return { next, grown, delta: 0 };
           const { delta } = holdDelta(at, add);

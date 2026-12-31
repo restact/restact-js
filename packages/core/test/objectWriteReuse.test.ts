@@ -5,8 +5,14 @@ import { describe, it } from "node:test";
 import type { EffectiveGrants } from "../src/grants.ts";
 import { objectImport } from "../src/objectImport.ts";
 import type { Settled } from "../src/settle.ts";
-import type { Principal, VerbRecord } from "../src/types.ts";
+import type { ObjectStore, Principal, Stored, VerbRecord } from "../src/types.ts";
 import type { VerbsCtx } from "../src/verbs.ts";
+import { type Rig, rig, seed } from "./dataPlane.helpers.ts";
+import { putPublic } from "./invoke.helpers.ts";
+import { asyncStore, type Fn, objectRig, refusal, run, text } from "./object.helpers.ts";
+
+const PUB = { read: ["public"], write: ["public"] };
+const sizeOf = (v: unknown) => new TextEncoder().encode(JSON.stringify(v)).length;
 
 // --- a frame with no object import -------------------------------------------------------------------------------
 
@@ -94,5 +100,282 @@ describe("a frame whose object grant is none", () => {
       const n = constructed(() => void frame(g));
       assert.ok(n.maps > 0 && n.encoders > 0, g);
     }
+  });
+});
+
+// --- byte counts --------------------------------------------------------------------------------------------------
+
+// Runs `fn` and counts how often the core turns an object with the member `probe` into JSON and then into bytes, the
+// store's own calls left out.
+let inStore = 0;
+async function measured(fn: () => unknown): Promise<number> {
+  const { stringify } = JSON;
+  const { encode } = TextEncoder.prototype;
+  let last: string | undefined;
+  let n = 0;
+  JSON.stringify = ((v: unknown, ...a: []) => {
+    const s = stringify(v, ...a);
+    if (inStore === 0 && v !== null && typeof v === "object" && Object.hasOwn(v, "probe")) last = s;
+    return s;
+  }) as typeof stringify;
+  TextEncoder.prototype.encode = function (s?: string) {
+    // Node encodes the bodies of requests and responses itself.
+    if (inStore === 0 && s === last && !new Error().stack?.includes("undici")) n++;
+    last = undefined;
+    return encode.call(this, s);
+  };
+  try {
+    await fn();
+  } finally {
+    JSON.stringify = stringify;
+    TextEncoder.prototype.encode = encode;
+  }
+  return n;
+}
+const apart = (i: ObjectStore): ObjectStore =>
+  Object.fromEntries(
+    Object.entries(i).map(([k, v]) => [
+      k,
+      typeof v === "function"
+        ? (...a: unknown[]) => {
+            inStore++;
+            try {
+              return v.apply(i, a);
+            } finally {
+              inStore--;
+            }
+          }
+        : v,
+    ]),
+  ) as unknown as ObjectStore;
+
+const QUOTA = { objects: 100, objectBytes: 100_000 };
+async function verbRig(fn: Fn, o: NonNullable<Parameters<typeof objectRig>[0]> = {}) {
+  const r = objectRig({ objects: apart, ownerQuota: QUOTA, ...o });
+  r.use(fn);
+  await putPublic(r, "x/y:v");
+  return r;
+}
+const stored = async (r: Rig, path = "/x/y") => (await r.inner.getObject(path)) as Stored;
+
+describe("byte counts of one write decision under a byte quota", () => {
+  const put = async (r: Rig, body: unknown, want: number, path = "/x/y") => {
+    const res = await r.call("PUT", path, { as: "alice", body });
+    assert.equal(res.status, want, await res.clone().text());
+  };
+
+  it("a creating PUT measures the object once", async () => {
+    const r = rig({ objects: apart, ownerQuota: QUOTA });
+    assert.equal(await measured(() => put(r, { probe: "é" }, 201)), 1);
+  });
+
+  it("an updating PUT measures the result at each check, and the stored object once", async () => {
+    const r = rig({ objects: apart, ownerQuota: QUOTA });
+    await seed(r.inner, "/x/y", { members: { probe: "a", n: [1] } });
+    assert.equal(await measured(() => put(r, { probe: "b" }, 200)), 3);
+  });
+
+  it("a PUT that only removes is measured for the quota alone", async () => {
+    const r = rig({ objects: apart, ownerQuota: QUOTA });
+    await seed(r.inner, "/x/y", { members: { probe: "a", n: 1 } });
+    assert.equal(await measured(() => put(r, { n: null }, 200)), 2);
+  });
+
+  it("without a byte quota a PUT measures for the size limit alone", async () => {
+    for (const ownerQuota of [undefined, { objects: 5 }]) {
+      const r = rig({ objects: apart, ownerQuota });
+      assert.equal(await measured(() => put(r, { probe: "a" }, 201)), 1);
+      assert.equal(await measured(() => put(r, { probe: "b" }, 200)), 1);
+    }
+  });
+
+  const verb = (r: Rig) => async () => {
+    const res = await run(r, "x/y:v");
+    assert.equal(res.status, 200, JSON.stringify(res.out));
+  };
+
+  it("a direct create measures the object once", async () => {
+    const r = await verbRig((o) => o.setAt?.("x/z", "probe", text("é")));
+    assert.equal(await measured(verb(r)), 1);
+  });
+
+  it("a direct update measures the new and the stored object once each", async () => {
+    const r = await verbRig((o) => o.setAt?.("x/z", "probe", text("b")));
+    await seed(r.inner, "/x/z", { members: { probe: "a" } });
+    assert.equal(await measured(verb(r)), 2);
+  });
+
+  it("a conditional update measures the new and the stored object once each", async () => {
+    const r = await verbRig((o) => o.setAtIf?.("x/z", "probe", text("b"), text("a")));
+    await seed(r.inner, "/x/z", { members: { probe: "a" } });
+    assert.equal(await measured(verb(r)), 2);
+  });
+
+  it("a held create measures once for each of its three decisions", async () => {
+    // Before the reads, after them, and at the commit.
+    const r = await verbRig((o) => o.set?.("probe", text("a")));
+    assert.equal(await measured(verb(r)), 3);
+  });
+
+  it("a held update measures the new and the stored object once at the call and once at the commit", async () => {
+    const r = await verbRig((o) => o.set?.("probe", text("b")));
+    await seed(r.inner, "/x/y", { members: { probe: "a" } });
+    assert.equal(await measured(verb(r)), 4);
+  });
+
+  it("a held removal is measured for the quota alone", async () => {
+    const r = await verbRig((o) => o.remove?.("n"));
+    await seed(r.inner, "/x/y", { members: { probe: "a", n: 1 } });
+    assert.equal(await measured(verb(r)), 4);
+  });
+});
+
+describe("the limits a reused byte count is compared with", () => {
+  // Long enough that the limit still admits the verb's own source.
+  const VALUE = "é€😀".repeat(50);
+  const SIZE = sizeOf({ probe: VALUE });
+  const usage =
+    (bytes: number, then: (i: ObjectStore) => ObjectStore = (i) => i) =>
+    (i: ObjectStore): ObjectStore =>
+      then({ ...i, usage: () => ({ objects: 0, bytes }) });
+  const code = (res: { status: number; out: unknown }) =>
+    (res.out as { restact_code?: string }).restact_code ?? res.status;
+
+  for (const [name, store] of [
+    ["a sync store", (i: ObjectStore) => i],
+    [
+      "an async store",
+      (i: ObjectStore) => ({ ...asyncStore(i), usage: async () => i.usage?.("alice") }),
+    ],
+  ] as [string, (i: ObjectStore) => ObjectStore][]) {
+    const forms: [string, Fn][] = [
+      ["set", (o) => o.set?.("probe", text(VALUE))],
+      ["setAt", (o) => o.setAt?.("x/y", "probe", text(VALUE))],
+      ["setAtIf", (o) => o.setAtIf?.("x/z", "probe", text(VALUE), undefined)],
+    ];
+    for (const [form, fn] of forms) {
+      it(`${form} on ${name}: an object of exactly the limit and the quota fits, and one byte less of either refuses`, async () => {
+        const at = async (maxObjectBytes: number, objectBytes: number) => {
+          const r = await verbRig(fn, {
+            objects: usage(10, store),
+            maxObjectBytes,
+            ownerQuota: { objectBytes: objectBytes + 10 },
+          });
+          return code(await run(r, "x/y:v"));
+        };
+        assert.equal(await at(SIZE, SIZE), 200);
+        assert.equal(await at(SIZE, SIZE - 1), "quota");
+        assert.equal(await at(SIZE - 1, SIZE), "object-too-large");
+        assert.equal(await at(SIZE - 1, SIZE - 1), "object-too-large", "the size limit is first");
+      });
+    }
+
+    it(`PUT on ${name}: the same limits`, async () => {
+      const at = async (maxObjectBytes: number, objectBytes: number) => {
+        const r = rig({
+          objects: usage(10, store),
+          maxObjectBytes,
+          ownerQuota: { objectBytes: objectBytes + 10 },
+        });
+        const res = await r.call("PUT", "/x/y", { as: "alice", body: { probe: VALUE } });
+        return res.status;
+      };
+      assert.deepEqual(
+        [await at(SIZE, SIZE), await at(SIZE, SIZE - 1), await at(SIZE - 1, SIZE)],
+        [201, 429, 413],
+      );
+    });
+
+    it(`a shrinking write passes over the quota on ${name}, and a growing one does not`, async () => {
+      let value = "ab";
+      const fn: Fn = (o) => o.setAt?.("x/z", "probe", text(value));
+      const r = await verbRig(fn, {
+        objects: usage(1000, store),
+        ownerQuota: { objectBytes: 5 },
+      });
+      await seed(r.inner, "/x/z", { members: { probe: "abc" } });
+      assert.equal(code(await run(r, "x/y:v")), 200);
+      const put = async (probe: string) =>
+        (await r.call("PUT", "/x/z", { as: "alice", body: { probe } })).status;
+      assert.equal(await put("a"), 200);
+      assert.equal(await put("bcd"), 429);
+      value = "bcd";
+      assert.equal(code(await run(r, "x/y:v")), "quota");
+      assert.deepEqual((await stored(r, "/x/z")).members, { probe: "a" });
+    });
+  }
+
+  it("a write decided again after a lost race is measured again", async () => {
+    // The object shrinks under the first attempt, so the same write then grows it past the quota.
+    const shrink = (inner: ObjectStore) => (i: ObjectStore) => {
+      let left = 1;
+      return {
+        ...i,
+        usage: () => ({ objects: 1, bytes: 1000 }),
+        putObject: (p, n, v, o) => {
+          if (p === "/x/z" && left-- > 0) {
+            const { version, ...rest } = inner.getObject(p) as Stored;
+            inner.putObject?.(p, { ...rest, members: { probe: "a" } }, version);
+            return false;
+          }
+          return i.putObject?.(p, n, v, o) ?? false;
+        },
+      } as ObjectStore;
+    };
+    const over = { objects: (i: ObjectStore) => shrink(i)(i), ownerQuota: { objectBytes: 5 } };
+    const r = await verbRig((o) => o.setAt?.("x/z", "probe", text("bc")), over);
+    await seed(r.inner, "/x/z", { members: { probe: "abcd" } });
+    assert.equal(code(await run(r, "x/y:v")), "quota");
+
+    const d = rig(over);
+    await seed(d.inner, "/x/z", { members: { probe: "abcd" } });
+    const res = await d.call("PUT", "/x/z", { as: "alice", body: { probe: "bc" } });
+    assert.equal(res.status, 429);
+  });
+
+  it("two overlapping held writes are each measured with the other's value", async () => {
+    const two = { a: "é", b: "é" };
+    const at = async (objectBytes: number) => {
+      const r = await verbRig(
+        async (o) =>
+          Promise.all(
+            Object.entries(two).map(
+              async ([k, v]) => (await refusal(() => o.set?.(k, text(v)))).code,
+            ),
+          ),
+        {
+          objects: (i) => ({ ...asyncStore(i), usage: async () => ({ objects: 0, bytes: 0 }) }),
+          ownerQuota: { objectBytes },
+        },
+      );
+      return (await run(r, "x/y:v")).out;
+    };
+    assert.deepEqual(await at(sizeOf(two)), ["ok", "ok"]);
+    assert.deepEqual(await at(sizeOf(two) - 1), ["ok", "quota"]);
+  });
+
+  it("an updating PUT counts a nested stored value as it is when the quota is checked", async () => {
+    // A store may hand out a value it still holds. This one grows while the representation reads an ancestor.
+    const nested = ["a"];
+    const r = rig({
+      objects: (i) => ({
+        ...i,
+        usage: () => ({ objects: 1, bytes: 0 }),
+        getAccess: (p) => i.getObject(p),
+        getObject: (p) => {
+          if (p === "/x") nested.push("b".repeat(200));
+          const o = i.getObject(p) as Stored | undefined;
+          return p === "/x/y" && o ? { ...o, members: { ...o.members, nested } } : o;
+        },
+      }),
+      dataProperties: [
+        { pattern: "x/{id}", name: "color", inherit: true, acl: { read: ["public"] } },
+      ],
+      ownerQuota: { objectBytes: 100 },
+    });
+    await seed(r.inner, "/x/y", { members: { probe: "a" }, policy: PUB });
+    const res = await r.call("PUT", "/x/y", { as: "alice", body: { probe: "b" } });
+    assert.ok(nested.length > 1, "the ancestor was read");
+    assert.equal(res.status, 200, "both sides of the difference hold the grown value");
   });
 });

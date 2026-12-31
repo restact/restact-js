@@ -160,6 +160,17 @@ const DELETED = "the object was deleted earlier in this call";
 const DELETES_SPENT = "the call has deleted as many objects as it may";
 const HELD_FULL = "the call holds writes to as many objects as it may";
 
+// What `objectImport` answers for a frame that gets no function of the interface: with nothing to call, nothing is ever
+// held, written or refused.
+const unsupplied = () => ({
+  imports: {},
+  commit: async (): Promise<Response | undefined> => undefined,
+  mayHaveLanded: () => false,
+  lostAnswer: (): Response | undefined => undefined,
+  stop: () => {},
+  pending: () => false,
+});
+
 // The `object` import of one frame (ADR 0013), and the commit of its shared records and held writes. One
 // implementation: it awaits only a promise, so a `sync` store gives a synchronous import. A refusal is recorded like
 // compose's, so the frame answers it when the verb lets it out.
@@ -177,6 +188,7 @@ export function objectImport(
   // The invocation tree's write count (ADR 0040 section 6), kept beside this frame's own.
   tree?: { n: number },
 ) {
+  if (eff.object === "none") return unsupplied();
   const refuse = (code: Code, detail?: string) => {
     const [status, message0] = SAY[code];
     // The request deadline's timeout carries its own detail; SAY.timeout is the verb's wall timeout.
@@ -1250,33 +1262,31 @@ export function objectImport(
           getBytesAt: noBytes,
           ...(ctx.grants.query ? { query } : {}),
         }
-      : eff.object === "read"
-        ? {
-            ...reads,
-            set: forbidden,
-            setAt: forbidden,
-            setAtIf: forbidden,
-            updateAt: forbidden,
-            updateAtIf: forbidden,
-            setSubject: forbidden,
-            setSubjectAt: forbidden,
-            remove: forbidden,
-            removeAt: forbidden,
-            setBytes: forbidden,
-            setBytesAt: forbidden,
-            removeBytes: forbidden,
-            removeBytesAt: forbidden,
-            delete: forbidden,
-            deleteAt: forbidden,
-            shape: noShape,
-            shapeAt: noShape,
-            getBytes: noBytes,
-            getBytesAt: noBytes,
-            query: ctx.grants.query ? query : noPage,
-            // Not offered under either tier; it has no result to carry a refusal, so it answers no rows.
-            querySelect: noPage,
-          }
-        : {};
+      : {
+          ...reads,
+          set: forbidden,
+          setAt: forbidden,
+          setAtIf: forbidden,
+          updateAt: forbidden,
+          updateAtIf: forbidden,
+          setSubject: forbidden,
+          setSubjectAt: forbidden,
+          remove: forbidden,
+          removeAt: forbidden,
+          setBytes: forbidden,
+          setBytesAt: forbidden,
+          removeBytes: forbidden,
+          removeBytesAt: forbidden,
+          delete: forbidden,
+          deleteAt: forbidden,
+          shape: noShape,
+          shapeAt: noShape,
+          getBytes: noBytes,
+          getBytesAt: noBytes,
+          query: ctx.grants.query ? query : noPage,
+          // Not offered under either tier; it has no result to carry a refusal, so it answers no rows.
+          querySelect: noPage,
+        };
   // The frame's answer once a read failed or a refusal ended the frame, whatever the verb did after (checked before
   // any other outcome).
   const lostAnswer = () =>

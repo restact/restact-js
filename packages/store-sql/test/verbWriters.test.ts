@@ -95,6 +95,14 @@ describe("sqlStore verb headers: unparseable extra (#396)", () => {
     assert.deepEqual(writers(bad), { codeBy: undefined, declBy: undefined });
   });
 
+  it("anchored still answers, and the corrupt row reads no writers", async () => {
+    const s = await corrupt();
+    const items = (await s.verbs.anchored?.("animals/dogs"))?.items ?? [];
+    assert.deepEqual(items.map((i) => i.name).sort(), ["noise", "other"]);
+    const bad = items.find((i) => i.name === "noise");
+    assert.deepEqual(writers(bad), { codeBy: undefined, declBy: undefined });
+  });
+
   it("candidates still answers, and the corrupt row reads no writers", async () => {
     const s = await corrupt();
     const got = await candidatesOf(s.verbs)("animals/dogs/fido", "noise");

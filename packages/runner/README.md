@@ -1344,7 +1344,7 @@ What refuses a wrong setup:
 `childSecondsPerDay` limits the child time the front counts per UTC day. It cannot cap your Cloudflare bill.
 A child can run beyond its reservation without adding to the count. The executor's calls to retire an isolate and
 check that it ended have no separate reservation. Even a refusal before dispatch can involve the front Worker
-and both Durable Objects. Waiting for I/O after dispatch uses child time without using child CPU.
+and Durable Objects. Waiting for I/O after dispatch uses child time without using child CPU.
 
 Suppose you serve 10,000 requests a day. Each root frame takes 80 ms from send to answer, including a nested call
 whose own frame takes 20 ms. If both answer within their reservations, allow
@@ -1368,8 +1368,8 @@ Check these figures in your account and project each over the billing period.
   More active tenants, overlapping frames or a new build can increase the count. At 40 distinct pairs each day,
   allow `40 × 30 = 1,200` creations over those same 30 days. Check the total in Workers & Pages → Overview.
 - For [Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/), count requests and
-  duration in GB-seconds for the executor slots and the budget object. Concurrent requests on one object share
-  duration. Include SQLite rows read and written and stored data for the budget ledger.
+  duration in GB-seconds for the executor slots and every budget object your configuration uses. Concurrent
+  requests on one object share duration. Include SQLite rows read and written and stored data for each ledger.
 - Add [D1](https://developers.cloudflare.com/d1/platform/pricing/) usage if you use the example store, and
   [Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/#pricing) ingestion
   and storage if enabled.

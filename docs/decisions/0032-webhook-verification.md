@@ -58,8 +58,8 @@ Amended 2026-12-25, for #689: section 5, a signed delivery whose URL carries a q
 
 Amended 2026-12-26, for #689: section 4, item 1, a verify-gated verb declares no query parameter.
 
-Amended 2026-12-27 (Nathan Byrd), for #982: sections 1, 3, 4 and 5, the key can come from the host's own lookup. See the
-amendment of 2026-12-27.
+Amended 2026-12-27 (Nathan Byrd), for #982: sections 1, 3, 4 and 5, the key can come from the host's own lookup. For #983:
+sections 3, 4 and 5, the core's own secrets are at `/secrets` and no path is a mount. See the two amendments of 2026-12-27.
 
 ## Context
 
@@ -90,7 +90,7 @@ A host that turns it on (illustrative):
 createCore({
   // ...
   httpVerbs: {},
-  secrets: { mounts: ["ws/{id}/secrets/{id}"], backend }, // ADR 0030
+  secrets: { backend }, // ADR 0030
   webhooks: { ledger: store.ledger }, // durable; account and maxBytes take their defaults
 });
 ```
@@ -629,3 +629,17 @@ record changes. With `resolve`:
 - Section 5, step 5. The principal is the owner with the subject alone, as for the mount. The reasons are the same:
   `secret-denied`, `not-bound`, `secret-unavailable` and `key-too-short`, all behind the one `503`. A refusal stops the next
   delivery.
+
+## Amendment, 2026-12-27: keys at /secrets (#983)
+
+The core's own secrets are at `/secrets` and no path is a mount ([ADR 0030](0030-secrets-mount.md)). Where this record says "mount", read "the core's
+own secrets"; the option is `secrets: { backend }`.
+
+- Section 3. The key is the one kept for the secret's name, record and version. A secret deleted and created again is another
+  record, so neither a kept key nor a remembered failure carries over.
+- Section 4, item 1. A `verify_secret` that is not a secret name is `400` `invalid-input` naming it, with either form.
+- Section 4, item 4. `secret-not-mount` does not exist. A secret without a version is `secret-too-short`, and so is one whose
+  `DELETE` has begun.
+- Section 5, step 5. A secret without a version, or one whose `DELETE` has begun, is `secret-unavailable`, and the backend is
+  not asked.
+- `verifiers` is an array of `{ route, owner }` objects in a request, an answer and the stored record.

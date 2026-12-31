@@ -81,7 +81,7 @@ async function boot(
   open: OpenStore,
   d: Durable,
   webhooks: Partial<WebhooksOptions> = {},
-  secrets: SecretsOptions = { mounts: ["vault/{id}"], backend: d.backend },
+  secrets: SecretsOptions = { backend: d.backend },
 ) {
   const { store: s, close: closeStore } = open(d.file);
   let pool: Awaited<ReturnType<typeof makePool>> | undefined;
@@ -149,20 +149,15 @@ async function boot(
   // The secret reference and one gated receiver per scheme, all as alice.
   async function setUp(schemes: Scheme[] = SCHEMES) {
     const json = { "content-type": "application/json" };
-    const put = await alice(`/act${REF}`, {
+    const put = await alice(`/secrets${REF}`, {
       method: "PUT",
       headers: json,
       body: JSON.stringify({
+        value: KEY,
         verifiers: listing(...schemes.map((s) => ({ route: route(s), owner: "alice" }))),
       }),
     });
     assert.ok(put.status < 300, await put.clone().text());
-    const sealed = await alice(`/act${REF}:seal`, {
-      method: "POST",
-      headers: json,
-      body: JSON.stringify({ value: KEY }),
-    });
-    assert.equal(sealed.status, 200, await sealed.clone().text());
     for (const s of schemes) {
       const res = await receiver(s);
       assert.equal(res.status, 201, await res.clone().text());
@@ -350,7 +345,7 @@ export function webhookHttpSuite(label: string, mount: Mount, open: OpenStore) {
         assert.deepEqual(statuses, [200, 200, 200, 429, 429, 429, 429, 429]);
         assert.equal(d.runs(), 3, "refused deliveries did not run");
         assert.deepEqual(d.reasons(), ["quota", "quota", "quota", "quota", "quota"]);
-        const other = await h.alice(`/act${REF}`);
+        const other = await h.alice(`/secrets${REF}`);
         assert.equal(other.status, 200, "an unrelated request is still served");
       });
 
@@ -369,7 +364,7 @@ export function webhookHttpSuite(label: string, mount: Mount, open: OpenStore) {
           ["guard-full", "guard-full", "guard-full"],
           "the cap, not a ledger failure",
         );
-        assert.equal((await h.alice(`/act${REF}`)).status, 200);
+        assert.equal((await h.alice(`/secrets${REF}`)).status, 200);
       });
     });
   });

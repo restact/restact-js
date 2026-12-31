@@ -26,7 +26,7 @@ import {
   flagsOf,
   grantsRig,
   hostRig,
-  TWENTY_ONE,
+  TWENTY_FOUR,
 } from "./grants.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { putRaw } from "./invoke.helpers.ts";
@@ -195,6 +195,39 @@ describe("calls: the kind of each edge (l.946, l.1219-1221, ruling N3)", () => {
 });
 
 describe("calls: replacing code and redeploying (l.993-994)", () => {
+  it("reads the replaced header's route once in order on redeploy and code replacement", async () => {
+    const reads: string[] = [];
+    const r = composeRig({
+      verbs: (v) => ({
+        ...v,
+        list(...args) {
+          const page = v.list(...args);
+          assert.ok("items" in page);
+          return {
+            ...page,
+            items: page.items.map((h) => ({
+              ...h,
+              get pattern() {
+                reads.push("pattern");
+                return h.pattern;
+              },
+              get name() {
+                reads.push("name");
+                return h.name;
+              },
+            })),
+          };
+        },
+      }),
+    });
+    await put(r, "r:v");
+    assert.equal((await dep(r, "r:v", calls("r:v"))).status, 200);
+    assert.deepEqual(reads, ["pattern", "name"]);
+    reads.length = 0;
+    assert.equal((await putCode(r, "/r:v", { as: "alice" })).status, 200);
+    assert.deepEqual(reads, ["pattern", "name"]);
+  });
+
   // An edge that resolves to the definition being deployed takes the new kind, not the stored one.
   it("a function redeployed as an action with an edge to its own definition records the edge as action", async () => {
     const r = composeRig();
@@ -832,8 +865,8 @@ describe("a deploy on a host that grants none of a kind (ADR 0025 section 5)", (
     await runBody(r, "allowed");
     assert.deepEqual(
       r.cap.seen[0]?.object,
-      TWENTY_ONE.slice().sort(),
-      "the read tier's twenty-one functions",
+      TWENTY_FOUR.slice().sort(),
+      "the read tier's twenty-four functions",
     );
     assert.deepEqual((await stored(r)).map((h) => h?.declarations.grants).filter(Boolean), [
       { object: "deny" },

@@ -25,13 +25,13 @@ runner-reserved code such as `cpu-budget` that this package would report as the 
 descends from `cbc0b19`. If a pinned runner fails the heap guard test (ADR 0003), the floor moves to the restactd
 commit that fixes it.
 
-The current pin is the js runner of restactd release `v0.1.0-rc.2`, built from commit
-`9060bd7904ddda0e6a4ae8ef7e69197a5e731b60` by release run 51872113225
-(<https://github.com/restact/restactd/actions/runs/51872113225>), asset `restactd-runners-v0.1.0-rc.2.tar.gz` (sha256
-`2ad2f8c43825df678075c513515df4b5c98f595290e3ad9d9a5a44418b81b8dc`, from the release's `checksums.txt`).
-`packages/runner/vendor/js_runner.wasm` has sha256 `06e834111bd53e00b858bef51b92386cbdf18a05129bf09ac6cd10ee82b1ed73`.
+The current pin is the js runner of restactd release `v0.1.0-rc.4`, built from commit
+`a05aa521ba71d8e00f79fd38694896edbdbb0ea6` by release run 52812646947
+(<https://github.com/restact/restactd/actions/runs/52812646947>), asset `restactd-runners-v0.1.0-rc.4.tar.gz` (sha256
+`c10a3c943d44352da2c6a90d5ba4606fcc9b9531a169d35dab8331619aff6045`, from the release's `checksums.txt`).
+`packages/runner/vendor/js_runner.wasm` has sha256 `f9825fc335db96870286eb54ff9433d80ef55c925cb9998dbd245405ddf0d6b0`.
 `vendor/js_runner.json` records the repository, full commit, run URL, release, asset, file, sha256, retrieval date
-(2026-12-26) and the release page as evidence (<https://github.com/restact/restactd/releases/tag/v0.1.0-rc.2>). The
+and the release page as evidence (<https://github.com/restact/restactd/releases/tag/v0.1.0-rc.4>). The
 committed bytes are the pin; a version release does not expire, so its page is the lasting record. The wasm-runner pair
 comes from the same asset and keeps its own pin file ([ADR 0015](0015-wasm-verbs.md)).
 

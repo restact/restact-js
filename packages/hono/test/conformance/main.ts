@@ -38,12 +38,10 @@ import {
   PORTS,
   parseOutput,
   resolveInputs,
-  SECRETS_PATH,
   type Server,
   sameCells,
   sameDiscovery,
   startServer,
-  WEBHOOK_SECRET_PATH,
 } from "./harness.ts";
 import { fillPool, warmChain } from "./warm.ts";
 
@@ -355,15 +353,7 @@ const runPass = async (pass: Pass, inputs: Inputs): Promise<number> => {
         fixtures,
         only: pass.only,
         requireFeatures: pass.requireFeatures,
-        ...(pass.webhooks
-          ? {
-              webhook: {
-                secretPath: WEBHOOK_SECRET_PATH,
-                owner: DEPLOYER_SUBJECT,
-                secretsPath: SECRETS_PATH,
-              },
-            }
-          : {}),
+        ...(pass.webhooks ? { webhookOwner: DEPLOYER_SUBJECT } : {}),
       }),
       stdio: ["ignore", "pipe", "pipe"],
     });

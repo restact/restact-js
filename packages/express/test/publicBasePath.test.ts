@@ -25,19 +25,13 @@ function splitCore() {
   const real = createCore({
     basePath: "",
     publicBasePath: PUBLIC,
-    // An HTTP verb answers what request.apiRoot() reads; any other verb echoes its input.
-    httpVerbs: {},
+    // The verb "root" answers what host.apiRoot() reads; any other verb echoes its input.
     runner: {
       preempts: true,
-      httpFrames: true,
-      invoke: (
-        _s: string,
-        i: Uint8Array,
-        o: { http?: boolean; imports?: { request?: { apiRoot?: () => string } } },
-      ) =>
+      invoke: (s: string, i: Uint8Array, o: { imports?: { host?: { apiRoot?: () => string } } }) =>
         Promise.resolve({
           ok: true as const,
-          value: o.http ? new TextEncoder().encode(String(o.imports?.request?.apiRoot?.())) : i,
+          value: s === "root" ? new TextEncoder().encode(String(o.imports?.host?.apiRoot?.())) : i,
         }),
     },
     etagKey: "k".repeat(32),
@@ -110,14 +104,14 @@ for (const [label, ex] of MAJORS) {
       assert.ok(seen.includes("/.well-known/restact"));
     });
 
-    it("answers request.apiRoot() with the public prefix, whatever the caller forwards", async () => {
+    it("answers host.apiRoot() with the public prefix, whatever the caller forwards", async () => {
       const send = (path: string, init: RequestInit = {}) =>
         fetch(`${proxy.origin}${PUBLIC}${path}`, init);
       await ensureAnchor(send, "a:root");
-      const dep = await send("/act/modules?verb=a%3Aroot&kind=action&http=true", {
+      const dep = await send("/act/modules?verb=a%3Aroot&kind=action", {
         method: "POST",
         headers: { "content-type": "text/javascript" },
-        body: "export default () => 1",
+        body: "root",
       });
       assert.equal(dep.status, 201, await dep.clone().text());
       const res = await send("/act/a:root", {

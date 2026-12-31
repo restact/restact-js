@@ -11,11 +11,12 @@ import { refuseReserved, refuseUnknown } from "./queryParams.ts";
 import { type Dim, type Quota, quotaProblem, usageOf } from "./quota.ts";
 import {
   mintVersion,
+  nextSecret,
   OWNER_ONLY,
   ownerOnlyOrNarrower,
-  PUT_VALUE_DETAIL,
+  retiredOf,
   type Secrets,
-  STORED_ONLY,
+  shownSecret,
 } from "./secrets.ts";
 import { judgeObject, type SiteRegistry } from "./siteChecks.ts";
 import { CASCADE_REFUSED, CASCADE_RUNS_AS } from "./texts.ts";
@@ -27,6 +28,7 @@ import type {
   ObjectStore,
   Principal,
   PrincipalProvider,
+  SecretRef,
   Stored,
   VerbHeader,
 } from "./types.ts";
@@ -40,8 +42,11 @@ export type ObjectsCtx = {
   // Records one verb query call may examine (ADR 0031 section 6).
   queryExaminedLimit: number;
   maxPathBytes: number;
-  // ADR 0030: present only while the host configured a mount.
+  // ADR 0030: present only while the host configured a backend.
   secrets?: Secrets;
+  // The secret this context serves, by name; the path it is served with is then the record's internal key. Set by
+  // secretsRoot.ts alone.
+  secret?: string;
   props: Props;
   writable: boolean;
   vary: string;
@@ -202,7 +207,7 @@ export async function serveObject(
       return problem(403, "forbidden", {}, { detail: SCOPE_DETAIL.outside });
     if (reserved) return reserved;
     if (m === "DELETE") return retrying(() => del(ctx, request, principal, path, noCascade));
-    const body = await readPut(ctx, request, ctx.maxBytes, !!ctx.secrets?.isMount(path));
+    const body = await readPut(ctx, request, ctx.maxBytes);
     if (body instanceof Response) return body;
     // A shared name depends on configuration alone, so it is refused before any store call, readable or not.
     const gov = ctx.props.at(path);
@@ -306,6 +311,9 @@ export function foreignCheck(
   );
 }
 
+const BIRTH_DETAIL =
+  "a new secret is its owner's alone: leave $policy out, and share the secret with a later PUT";
+
 const claimed = () => problem(409, "ancestor-claim", {}, { detail: CLAIM_DETAIL });
 
 // Every verb anchored at `path`, all pages, each checked like a candidates answer. undefined: a read failed or an
@@ -388,26 +396,6 @@ export function deleteRight(acc: Pick<Access, "owner" | "policy"> | undefined, p
   };
 }
 
-// A mounted reference's backend value goes before its object (ADR 0030 section 6); deleting an absent ref succeeds,
-// so a retry finishes. "moved": the object changed since the access read.
-export function dropMounted(
-  ctx: ObjectsCtx,
-  path: string,
-  acc: Access | Stored,
-): MaybePromise<"dropped" | "moved" | "lost"> {
-  return after(membersAt(ctx, path, acc), (m) => {
-    if (m === FAIL) return "lost";
-    if (m === null) return "moved";
-    const { version } = m;
-    if (typeof version !== "string") return "dropped";
-    const backend = (ctx.secrets as Secrets).backend;
-    return after(
-      guard(() => ctx.dl.gate((o) => backend.delete({ path, version }, o))),
-      (v) => (v === FAIL ? "lost" : "dropped"),
-    );
-  });
-}
-
 export const notFound = (ctx: ObjectsCtx, detail?: string) =>
   problem(404, "not-found", PRIVATE(ctx), detail === undefined ? {} : { detail });
 
@@ -445,39 +433,7 @@ export function represent(
   owner: string | null,
   only?: string,
 ): MaybePromise<{ members: Record<string, Json>; declared: boolean } | typeof FAIL> {
-  if (!ctx.secrets?.isMount(path)) return representMembers(ctx, path, o, p, owner, only);
-  // At a mount path `value` is never shown, even one stored before the mount existed. `version`, `connectors` and
-  // `verifiers` come from the stored member alone: an inherited or default one would show a value the server does
-  // not use. The declarations of the two lists stay, since their read lists still judge a stored member.
-  const props: Props = {
-    at: (at) =>
-      new Map(
-        [...ctx.props.at(at)]
-          .filter(([n]) => n !== "value" && n !== "version")
-          .map(([n, g]) => [n, STORED_ONLY.has(n) ? { ...g, inherit: false } : g]),
-      ),
-  };
-  const members = Object.fromEntries(Object.entries(o.members).filter(([k]) => k !== "value"));
-  return after(
-    representMembers({ ...ctx, props }, path, { ...o, members }, p, owner, only),
-    (r) => {
-      if (r === FAIL) return r;
-      return {
-        ...r,
-        members: Object.fromEntries(Object.entries(r.members).filter(([k]) => k !== "value")),
-      };
-    },
-  );
-}
-
-function representMembers(
-  ctx: ObjectsCtx,
-  path: string,
-  o: Stored,
-  p: Principal,
-  owner: string | null,
-  only?: string,
-): MaybePromise<{ members: Record<string, Json>; declared: boolean } | typeof FAIL> {
+  if (ctx.secret !== undefined) return { members: shownSecret(o.members), declared: false };
   const gov = ctx.props.at(path);
   if (gov.size === 0) return { members: o.members, declared: false };
   const out = Object.entries(o.members).filter(([k]) => {
@@ -539,7 +495,12 @@ function representMembers(
 // The server's own handling of an object takes no parameter.
 const refuseStray = (req: Request) => refuseUnknown(new URL(req.url), "object");
 
-async function get(ctx: ObjectsCtx, req: Request, p: Principal, path: string): Promise<Response> {
+export async function get(
+  ctx: ObjectsCtx,
+  req: Request,
+  p: Principal,
+  path: string,
+): Promise<Response> {
   let o: Stored | undefined;
   try {
     o = await ctx.dl.gate((s) => ctx.store.getObject(path, s));
@@ -591,9 +552,8 @@ type PutBody =
       policy?: ObjectPolicy;
       removePolicy: boolean;
       owners: unknown[];
-      // A mount path's secret, which only `seal` sets: kept apart from the members, which are what the store holds.
+      // A secret's value, which secretsRoot.ts alone sets: kept apart from the members, which are what the store holds.
       value?: string;
-      ifVersion?: string;
     };
 
 export const essence = (t: string) => t.split(";", 1)[0]?.trim().toLowerCase() ?? "";
@@ -692,12 +652,7 @@ export async function readBytes(
   return buf.length === size ? buf : buf.slice(0, size);
 }
 
-async function readPut(
-  ctx: ObjectsCtx,
-  req: Request,
-  cap: number,
-  mount: boolean,
-): Promise<Response | PutBody> {
+async function readPut(ctx: ObjectsCtx, req: Request, cap: number): Promise<Response | PutBody> {
   const json = isJsonType(req.headers.get("content-type"));
   // An unlabeled or non-JSON body is refused as soon as it is known to be non-empty (415 depends on nothing stored).
   const bytes = await readBytes(req, cap, ctx.dl, (c) =>
@@ -714,10 +669,6 @@ async function readPut(
   }
   const obj = parseObject(text);
   if (!obj) return bad;
-  // Before the other members, so none of them can change the answer.
-  if (mount && Object.hasOwn(obj, "value")) {
-    return problem(400, "invalid-input", {}, { detail: PUT_VALUE_DETAIL });
-  }
   const members: Record<string, Json> = {};
   const owners: unknown[] = [];
   const removes: string[] = [];
@@ -737,8 +688,6 @@ async function readPut(
       if (v === null) return bad;
       owners.push(v); // a non-string never matches, so it is a 403 once authority is known
     } else if (k.startsWith("$") || k.startsWith("@")) return bad;
-    else if (mount && k === "version")
-      return bad; // mediation-owned, refused on every client write
     else if (v === null) removes.push(k);
     else
       Object.defineProperty(members, k, {
@@ -748,8 +697,6 @@ async function readPut(
         configurable: true,
       });
   }
-  // A reference never loses its policy, so the removal is refused before any store read.
-  if (mount && removePolicy) return problem(422, "invalid-input");
   return {
     tooLarge: false,
     members,
@@ -797,7 +744,7 @@ async function tagFrom(
   return rep === FAIL ? FAIL : tagOf(ctx, path, rep.members, acc.owner, acc.policy);
 }
 
-async function put(
+export async function put(
   ctx: ObjectsCtx,
   req: Request,
   p: Principal,
@@ -849,6 +796,12 @@ async function put(
     !acc || (!policyOnly && !canRead && (!canWrite || (claims && !isOwner) || refuses(owner)));
   // At a free path, and for a refused non-reader, the caller would be the owner.
   if (refuses(asFree ? p.sub : owner)) return problem(403, "forbidden");
+  const secret = ctx.secret !== undefined;
+  // A creating policy lets nobody but the owner in, so nobody else can use a secret before its owner shares it
+  // (ADR 0030 section 5). A refused non-reader gets it as at a free name.
+  if (secret && asFree && !body.tooLarge && body.policy && !ownerOnlyOrNarrower(body.policy)) {
+    return problem(400, "invalid-input", {}, { detail: BIRTH_DETAIL });
+  }
   // After the authority above and before the preconditions. A refused non-reader gets it too, as a free path would give
   // it, so the answer says nothing of the object.
   const stray = refuseStray(req);
@@ -879,30 +832,11 @@ async function put(
   if (preconditionFails(req, asFree ? null : tag, !asFree && !canRead)) {
     return problem(412, "precondition-failed");
   }
-  // `seal`'s condition: the reference's `version`, "0" where there is none. The compare-and-set below makes it
-  // atomic with the write. A caller who may write and may not read is refused without the comparison.
-  if (!body.tooLarge && body.ifVersion !== undefined) {
-    let current: unknown = "0";
-    if (!asFree) {
-      if (!canRead) return problem(412, "precondition-failed");
-      const m = await load();
-      if (m === FAIL) return unavailable(ctx.dl);
-      if (m === null) return null;
-      if (Object.hasOwn(kept, "version")) current = kept.version;
-    }
-    if (current !== body.ifVersion) return problem(412, "precondition-failed");
-  }
   if (body.tooLarge) return problem(413, "object-too-large");
-  const mount = ctx.secrets?.isMount(path) === true;
   // A refused non-reader runs the free path's checks below as the creator, in the free path's order, and ends in
   // not-found only where the free path would go on to the write.
   const phantom = asFree && !!acc;
   const absent = !acc || phantom;
-  // A creating policy lets nobody but the owner in: a reference is never born more widely readable than its owner
-  // chose (ADR 0030 section 5). An object that exists was born under this rule or predates the mount.
-  if (mount && absent && body.policy && !ownerOnlyOrNarrower(body.policy)) {
-    return problem(400, "invalid-input");
-  }
   if (live && !loaded) {
     const m = await load();
     if (m === FAIL) return unavailable(ctx.dl);
@@ -913,14 +847,17 @@ async function put(
   }
   // fromEntries defines own properties, so a member named `__proto__` stays data.
   const gone = new Set(removes);
-  // Each write at a mount path drops a `value` the store already holds and names the version this write minted.
-  const minted = mount && body.value !== undefined ? mintVersion() : undefined;
-  const members = Object.fromEntries([
-    ...Object.entries(kept).filter(([k]) => !gone.has(k) && !(mount && k === "value")),
-    ...Object.entries(body.members),
-    ...(minted === undefined ? [] : [["version", minted] as [string, Json]]),
-  ]);
-  const previous = mount && typeof kept.version === "string" ? kept.version : undefined;
+  // A write that sets a secret's value names the version it minted.
+  const minted = secret && body.value !== undefined ? mintVersion() : undefined;
+  const { members, sweep } = secret
+    ? nextSecret(kept, body.members, minted)
+    : {
+        members: Object.fromEntries([
+          ...Object.entries(kept).filter(([k]) => !gone.has(k)),
+          ...Object.entries(body.members),
+        ]),
+        sweep: [],
+      };
   // A body that only removes shrinks the object, so it is never refused for size (as an import's removal is not).
   // A value write adds `version`, so it is measured too.
   const sets = Object.keys(body.members).length > 0 || minted !== undefined;
@@ -931,21 +868,21 @@ async function put(
   if (!removePolicy && body.policy && policyBytes(body.policy) > ctx.maxBytes) {
     return problem(413, "object-too-large");
   }
-  // A value write onto an object with no policy of its own is the owner's (write is the owner's by default), and
-  // writes owner-only with it, so a planted object never holds a value under a policy its owner did not choose.
-  const born = mount && (absent || (body.value !== undefined && !acc.policy));
   const policy = removePolicy
     ? undefined
-    : (body.policy ?? (phantom ? undefined : acc?.policy) ?? (born ? OWNER_ONLY : undefined));
+    : (body.policy ??
+      (phantom ? undefined : acc?.policy) ??
+      (secret && absent ? OWNER_ONLY : undefined));
   const next = { owner: phantom ? p.sub : owner, members, ...(policy ? { policy } : {}) };
   // Representation and tag come before the write: a failure answers 503 for a write that did not land. Judged
   // against the policy about to be written: an owner who removes their own read access gets no tag (§non-reader).
   const headers: Record<string, string> = { "content-type": "application/json" };
-  let shown = body.members;
+  // What a caller who may not read the result is told: of an object what it sent, of a secret the new version alone.
+  let shown: Record<string, Json> = body.members;
+  if (secret) shown = minted === undefined ? {} : { version: minted };
   const written = parseStored(next.policy, next.owner);
   // A refused non-reader runs it too, for the 503 a free path can give here; its result is discarded.
-  // `seal` answers with the version alone, so it needs neither.
-  if (!policyOnly && minted === undefined && written && admits(written.read, p, next.owner)) {
+  if ((!policyOnly || secret) && written && admits(written.read, p, next.owner)) {
     const rep = await represent(ctx, path, { ...next, version: "" }, p, next.owner);
     if (rep === FAIL) return unavailable(ctx.dl);
     const t = await tagOf(ctx, path, rep.members, next.owner, next.policy);
@@ -955,25 +892,43 @@ async function put(
       shown = rep.members;
     }
   }
-  if (absent) {
-    const c = await foreignCheck(ctx, p, path);
+  const claim = async () => {
+    if (!absent) return undefined;
+    const c = await foreignCheck(ctx, p, secret ? `/${ctx.secret}` : path);
     if (c === "lost") return unavailable(ctx.dl);
     if (c === "refused") return problem(403, "forbidden", {}, { detail: CREATE_DETAIL });
-    if (c === "claimed") return claimed();
+    return c === "claimed" ? claimed() : undefined;
+  };
+  const room = async () => {
+    const over = await objectsOver(ctx, next.owner, [
+      {
+        n: absent ? 1 : 0,
+        bytes: () => (absent ? sizeOf(members) : sizeOf(members) - sizeOf(kept)),
+      },
+    ]);
+    if (over === FAIL) return unavailable(ctx.dl);
+    return over.length > 0 ? quotaProblem(over) : undefined;
+  };
+  // A secret's ancestor claim is its last refusal (ADR 0030 section 4).
+  for (const refusal of secret ? [room, claim] : [claim, room]) {
+    const r = await refusal();
+    if (r) return r;
   }
-  const over = await objectsOver(ctx, next.owner, [
-    { n: absent ? 1 : 0, bytes: () => (absent ? sizeOf(members) : sizeOf(members) - sizeOf(kept)) },
-  ]);
-  if (over === FAIL) return unavailable(ctx.dl);
-  if (over.length > 0) return quotaProblem(over);
   if (phantom) return notFound(ctx);
+  // A DELETE under way removes the record at the version it marked, so this write would be lost after its answer.
+  if (secret && minted === undefined && kept.deleting === true) {
+    return problem(409, "conflict", {}, { detail: DELETING_DETAIL });
+  }
   const secrets = ctx.secrets as Secrets;
-  const ref = { path, version: minted as string };
+  const name = `/${ctx.secret}`;
+  const ref = { path: name, version: minted as string };
   // The backend first: a failure stores nothing and never falls back to the object store.
   if (minted !== undefined) {
     try {
       await ctx.dl.gate((o) => secrets.backend.put(ref, body.value as string, o));
     } catch {
+      // It may have stored the value before it failed, and no record names it.
+      await discard(ctx, ref);
       return unavailable(ctx.dl);
     }
   }
@@ -983,20 +938,15 @@ async function put(
       (await ctx.dl.gate((o) => ctx.store.putObject?.(path, next, acc ? acc.version : null, o))) ??
       false;
   } catch {
-    // The outcome is unknown: the row may name the minted ref, so it stays. A lost compare-and-set below is certain.
+    if (minted !== undefined && acc) await fenceOff(ctx, path, acc, kept, ref.version);
     return unavailable(ctx.dl);
   }
   if (v === false) {
     if (minted !== undefined) await discard(ctx, ref);
     return null;
   }
-  // The rotation has committed; the old value's ref goes best effort and never changes the answer.
-  if (minted !== undefined && previous !== undefined)
-    await discard(ctx, { path, version: previous });
-  if (policyOnly) return new Response(null, { status: 204 });
-  if (minted !== undefined) {
-    return new Response(JSON.stringify({ version: minted }), { headers });
-  }
+  if (sweep.length > 0) await sweepRetired(ctx, path, next, v, sweep);
+  if (policyOnly && !secret) return new Response(null, { status: 204 });
   const status = acc ? 200 : 201;
   const covered = ctx.site?.covering(path.slice(1), "get");
   if (!covered) return new Response(JSON.stringify(shown), { status, headers });
@@ -1014,42 +964,94 @@ async function put(
   return new Response(sent, { status, headers });
 }
 
-// The write behind `seal`: the authority, birth policy, quota and backend steps are a PUT's.
-export const sealValue = (
+// After a rotation whose record write failed without a clear answer. It may have landed, or may still land, so no read
+// shows that the new value can go. Writing the earlier record again at the version it was read at does: once that
+// succeeds, the failed write must lose its own compare-and-set. Anything else leaves the value, which is never resolved
+// unless the record names it. A create has no record to write again, so its value stays.
+async function fenceOff(
   ctx: ObjectsCtx,
-  req: Request,
-  p: Principal,
-  path: string,
-  value: string,
-  ifVersion?: string,
-): Promise<Response> =>
-  retrying(() =>
-    put(ctx, req, p, path, {
-      tooLarge: false,
-      members: {},
-      removes: [],
-      removePolicy: false,
-      owners: [],
-      value,
-      ...(ifVersion === undefined ? {} : { ifVersion }),
-    }),
-  );
+  key: string,
+  { owner, policy, version: read }: Access,
+  kept: Record<string, Json>,
+  version: string,
+) {
+  const retired = [...retiredOf(kept), version];
+  const same = { owner, members: { ...kept, retired }, ...(policy ? { policy } : {}) };
+  const v = await guard(() => ctx.dl.gate((o) => ctx.store.putObject?.(key, same, read, o)));
+  if (typeof v === "string") await sweepRetired(ctx, key, same, v, retired);
+}
 
-// Best effort: a failure is dropped, so a backend's message never reaches a response or a log. Past the deadline the
-// call is made without the aborted signal and not awaited.
-async function discard(ctx: ObjectsCtx, ref: { path: string; version: string }) {
+// Removes a value from the backend and says whether that is confirmed. A failure is dropped, so a backend's message
+// never reaches a response or a log. Past the deadline the call is made without the aborted signal and not awaited.
+async function discard(ctx: ObjectsCtx, ref: SecretRef): Promise<boolean> {
   const backend = (ctx.secrets as Secrets).backend;
   try {
-    if (ctx.dl.expired()) void Promise.resolve(backend.delete(ref)).catch(() => {});
-    else await ctx.dl.gate((o) => backend.delete(ref, o));
+    if (ctx.dl.expired()) {
+      void Promise.resolve(backend.delete(ref)).catch(() => {});
+      return false;
+    }
+    await ctx.dl.gate((o) => backend.delete(ref, o));
+    return true;
   } catch {
-    // dropped on purpose
+    return false;
   }
+}
+const discardAll = (ctx: ObjectsCtx, versions: string[]) =>
+  Promise.all(versions.map((version) => discard(ctx, { path: `/${ctx.secret}`, version })));
+
+// After a committed write: removes the values the record no longer names, then drops from it the versions whose removal
+// is confirmed. Best effort, and never changes the answer: a version that stays listed goes with a later write or the
+// secret's DELETE.
+async function sweepRetired(
+  ctx: ObjectsCtx,
+  key: string,
+  next: Omit<Stored, "version">,
+  version: string,
+  retired: string[],
+) {
+  const gone = await discardAll(ctx, retired);
+  const left = retired.filter((_, i) => !gone[i]);
+  if (left.length === retired.length) return;
+  const { retired: _all, ...members } = next.members;
+  const tidy = { ...next, members: left.length > 0 ? { ...members, retired: left } : members };
+  await guard(() => ctx.dl.gate((o) => ctx.store.putObject?.(key, tidy, version, o)));
+}
+
+const DELETING_DETAIL =
+  "the secret is being deleted: send DELETE again to finish, or set a value to keep the secret";
+
+// Every value the secret had goes, then its record (ADR 0030 section 6). The record is first marked by a
+// compare-and-set, so a DELETE that lost to another write has removed nothing, and until it ends only a write that sets a
+// value is taken. A backend failure leaves the marked record, which reads as before, and a retry finishes.
+async function dropSecret(ctx: ObjectsCtx, key: string, acc: Access | Stored) {
+  const m = await membersAt(ctx, key, acc);
+  if (m === FAIL) return unavailable(ctx.dl);
+  if (m === null) return null;
+  const versions = retiredOf(m);
+  if (typeof m.version === "string") versions.push(m.version);
+  let at = acc.version;
+  if (versions.length > 0 && m.deleting !== true) {
+    const { owner, policy } = acc;
+    const marked = { owner, members: { ...m, deleting: true }, ...(policy ? { policy } : {}) };
+    const v = await guard(() => ctx.dl.gate((o) => ctx.store.putObject?.(key, marked, at, o)));
+    if (v === FAIL) return unavailable(ctx.dl);
+    if (typeof v !== "string") return null;
+    at = v;
+  }
+  if ((await discardAll(ctx, versions)).includes(false)) return unavailable(ctx.dl);
+  const done = await guard(() => ctx.dl.gate((o) => ctx.store.deleteObject?.(key, at, o)));
+  if (done === FAIL) return unavailable(ctx.dl);
+  if (done) return new Response(null, { status: 204 });
+  if (versions.length === 0) return null;
+  // Another DELETE finished first, or a write set a new value and is decided on anew.
+  const now = await guard(() => ctx.dl.gate((o) => ctx.store.getObject(key, o)));
+  if (now === FAIL) return unavailable(ctx.dl);
+  return now ? null : new Response(null, { status: 204 });
 }
 
 // The most verbs one refused DELETE names; the README states it.
 const MAX_BLOCKING_VERBS = 16;
-async function del(
+export async function del(
   ctx: ObjectsCtx,
   req: Request,
   p: Principal,
@@ -1093,6 +1095,7 @@ async function del(
     tag = t;
   }
   if (preconditionFails(req, tag, !canRead)) return problem(412, "precondition-failed");
+  if (ctx.secret !== undefined) return dropSecret(ctx, path, acc);
   // A verb that lends its owner's authority goes only by a request that names it (ADR 0027 section 7), and with
   // `_cascade=refuse` no verb goes.
   let blocking: VerbHeader[];
@@ -1126,12 +1129,6 @@ async function del(
     );
     if (gone === FAIL) return unavailable(ctx.dl);
     if (gone !== true) return null;
-  }
-  // A mounted reference's value goes first: a backend failure is 503 with nothing removed.
-  if (ctx.secrets?.isMount(path)) {
-    const gone = await dropMounted(ctx, path, acc);
-    if (gone === "lost") return unavailable(ctx.dl);
-    if (gone === "moved") return null;
   }
   let done: boolean;
   try {

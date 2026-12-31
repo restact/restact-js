@@ -32,7 +32,7 @@ import {
   type TreeRec,
   treeStub,
 } from "./nativeCompose.helpers.ts";
-import { FRONT_NOTHING_RAN, front, HOSTED } from "./workerdFront.helpers.ts";
+import { front, HOSTED } from "./workerdFront.helpers.ts";
 
 type Behave = Record<string, (c: StubCall, rec: TreeRec) => StubOutcome | Promise<StubOutcome>>;
 // A core over a stub driver that records each call's tree; a verb's source is the name of its behaviour.
@@ -343,23 +343,28 @@ describe("a stub driver that applies the workerd front's tree rule", () => {
     assert.deepEqual(r.s.reopened, [], "no token opened a second tree");
   });
 
-  it("a late grandchild of an ended uploaded child is refused with nothing run, and does not join the next child's tree", async () => {
+  it("a late grandchild of an ended uploaded child ends with it: it reaches no driver and joins no tree", async () => {
     const x = await lateGrandchild(true);
     assert.equal(x.res.status, 200, await x.res.clone().text());
     assert.equal(await x.res.text(), "c2 bytes", "C2's bytes reach the root");
     assert.ok(x.seen.held >= 1, "the late grandchild's record read was held");
-    const c1 = treeOf(x.r, "C1");
-    const gc = treeOf(x.r, "GC1");
-    assert.deepEqual(gc, { ...c1, nested: true }, "the grandchild carries C1's token, nested");
-    assert.notEqual(treeOf(x.r, "C2").token, c1.token, "C2 must not reuse C1's token");
-    assert.equal((x.answer() as { code?: string }).code, "unavailable");
+    assert.notEqual(
+      treeOf(x.r, "C2").token,
+      treeOf(x.r, "C1").token,
+      "C2 must not reuse C1's token",
+    );
+    assert.equal((x.answer() as { code?: string }).code, "timeout");
     assert.equal(x.ranGc, 0, "nothing ran");
+    assert.deepEqual(
+      x.r.s.recs.map((rec) => rec.source),
+      ["C1", "C2"],
+      "the core asked no driver to run it",
+    );
     assert.deepEqual(x.r.s.reopened, []);
-    assert.deepEqual(x.r.s.refused, ["GC1"], "the front refused it");
   });
 });
 
-// The same scenario with no stub rule: the front's own tree table refuses. Its executor is the runner tests' fake, which
+// The same scenario on the real front, with no stub rule. Its executor is the runner tests' fake, which
 // answers by source, and a lost session is a rejected run.
 describe("the real workerd front under a native root", () => {
   it("the late grandchild on the workerd driver", async () => {
@@ -382,10 +387,6 @@ describe("the real workerd front under a native root", () => {
           }
           if (source === "C2") {
             g.open();
-            await until(
-              () => calls.some((c) => c.source === "GC1" && c.out !== undefined),
-              "the late grandchild was answered",
-            );
             return { kind: "result", value: { ok: true, value: enc("c2 bytes") } };
           }
           return { kind: "result", value: { ok: true, value: enc("gc1 ran") } };
@@ -429,14 +430,14 @@ describe("the real workerd front under a native root", () => {
       assert.ok(c, `the core asked the front to run ${source}`);
       return c;
     };
-    assert.deepEqual(of("GC1").tree, { ...of("C1").tree, nested: true }, "C1's token, nested");
     assert.notEqual(of("C2").tree.token, of("C1").tree.token, "C2 must not reuse C1's token");
-    assert.deepEqual(of("GC1").out, {
-      ok: false,
-      error: { code: "unavailable", message: FRONT_NOTHING_RAN, minted: true },
-    });
+    assert.deepEqual(
+      calls.map((c) => c.source),
+      ["C1", "C2"],
+      "the core never asked the front to run the late grandchild",
+    );
     assert.deepEqual(ran, ["C1", "C2"], "nothing of the late grandchild reached an executor");
-    assert.equal(fake.ops("tryAdmit").length, 2, "the refused frame took no slot");
+    assert.equal(fake.ops("tryAdmit").length, 2, "the ended frame took no slot");
     assert.deepEqual(
       fake.sessions.map((s) => s.released),
       [1, 1],
@@ -495,7 +496,7 @@ describe("on the Node pool, at size 2 and one place per key", () => {
   after(() => pool.close());
   const pr = (p: Pool, entries: unknown) => rig({ runner: p as never, nativeVerbs: entries });
 
-  it("a late grandchild holds its own token, so the next child waits for the key's place instead of joining the dead tree", {
+  it("a grandchild still running when its composer ends is ended before the next child gets the key's place", {
     timeout: 10_000,
   }, async () => {
     await warm(pool);
@@ -510,10 +511,11 @@ describe("on the Node pool, at size 2 and one place per key", () => {
             };
           }
         ).compose;
-        // GC1 gets 2 s, far beyond the pool's wall: only the wall ends its spin.
+        // GC1 gets 2 s; it is on the pool when C1 ends, which ends its spin.
         void (async () => {
           await imp?.invoke?.call(imp, "g:gcone", new Uint8Array(), { remainingMs: 2000 });
         })().catch(() => undefined);
+        await until(() => gc1Reached, "GC1 reached the pool", 4000);
         return {
           ok: false,
           error: { code: "unavailable", message: NOTHING_RAN, minted: true },
@@ -525,9 +527,6 @@ describe("on the Node pool, at size 2 and one place per key", () => {
         mark(done, "gc1");
         return out;
       }
-      await until(() => gc1Reached, "GC1 reached the pool", 4000);
-      // GC1's job holds a worker once one of the two is no longer spare.
-      await until(() => pool.executors.spare <= 1, "GC1's worker took the place", 4000);
       const out = await real();
       mark(done, "c2");
       return out;
@@ -543,17 +542,17 @@ describe("on the Node pool, at size 2 and one place per key", () => {
       ),
     ]);
     await putFn(r, "c:one", { src: C1_SRC, query: `${WALL}&calls=g%3Agcone` });
-    // C2 queues behind GC1's spin and the pool's job timer starts at submit (ADR 0023), so its wall must outlast
-    // GC1's: the test proves who runs first, not what a waiting child is given.
-    await putFn(r, "c:two", { src: C2_SRC, query: "wall_ms=3000" });
-    await putFn(r, "g:gcone", { src: SPIN, query: WALL });
+    // GC1's wall outlasts C2's, so only the end of GC1's composer can free the key's one place in time for C2. The
+    // pool's job timer starts at submit (ADR 0023).
+    await putFn(r, "c:two", { src: C2_SRC, query: "wall_ms=1500" });
+    await putFn(r, "g:gcone", { src: SPIN, query: "wall_ms=3000" });
     const res = await post(r, "n:r");
     assert.equal(res.status, 200, await res.clone().text());
     await until(() => done.length === 2, "both calls settled", 4000);
     assert.deepEqual(
       done.map((d) => d.what),
       ["gc1", "c2"],
-      "C2 settles only after GC1 has: it waits for the key's one place",
+      "GC1 has ended by the time C2 settles",
     );
   });
 

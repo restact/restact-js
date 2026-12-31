@@ -15,6 +15,8 @@ import jspi_7 from "../../../runner/gen/js_runner_jspi/js_runner_jspi.conditiona
 import jspi_8 from "../../../runner/gen/js_runner_jspi/js_runner_jspi.conditional-host-import-8.wasm";
 import jspi_9 from "../../../runner/gen/js_runner_jspi/js_runner_jspi.conditional-host-import-9.wasm";
 import jspi_10 from "../../../runner/gen/js_runner_jspi/js_runner_jspi.conditional-host-import-10.wasm";
+import jspi_11 from "../../../runner/gen/js_runner_jspi/js_runner_jspi.conditional-host-import-11.wasm";
+import jspi_12 from "../../../runner/gen/js_runner_jspi/js_runner_jspi.conditional-host-import-12.wasm";
 import { handler } from "./serve.ts";
 
 const h = handler({
@@ -34,6 +36,8 @@ const h = handler({
     "js_runner_jspi/js_runner_jspi.conditional-host-import-8.wasm": jspi_8,
     "js_runner_jspi/js_runner_jspi.conditional-host-import-9.wasm": jspi_9,
     "js_runner_jspi/js_runner_jspi.conditional-host-import-10.wasm": jspi_10,
+    "js_runner_jspi/js_runner_jspi.conditional-host-import-11.wasm": jspi_11,
+    "js_runner_jspi/js_runner_jspi.conditional-host-import-12.wasm": jspi_12,
   },
 });
 export default { fetch: (req) => h(req) };

@@ -9,7 +9,6 @@ import { assertProblem } from "./helpers.ts";
 import { put, putRaw } from "./invoke.helpers.ts";
 import { run as invoke, type Obj, objectRig, refusal, seed, text } from "./object.helpers.ts";
 import { code, DELETED, del, delAt, exists, OPEN, replace, SHOWN } from "./objectDelete.helpers.ts";
-import { backendOf, MOUNTS } from "./secrets.helpers.ts";
 
 const HIDDEN = { read: ["owner"], write: ["owner"] };
 type Opts = NonNullable<Parameters<typeof objectRig>[0]>;
@@ -145,21 +144,6 @@ describe("a held delete of the caller's own stored object frees its room", () =>
       await isQuota(await both(OTHER, { ownerQuota: { objectBytes: 17 } }, run, plant));
     });
   }
-
-  it("a refused delete at a secrets mount frees nothing", async () => {
-    const secrets = { mounts: MOUNTS, backend: backendOf() };
-    const codes: string[] = [];
-    const run: Steps = async (o) => {
-      codes.push((await refusal(() => o.deleteAt?.("vault/x"))).code);
-      await OTHER.write(o);
-    };
-    const plant = planted(owned("/vault/x", SEVENTEEN), owned("/own/keep"));
-    for (const ownerQuota of [{ objects: 2 }, { objectBytes: 26 }]) {
-      const pair = await both(OTHER, { ownerQuota, secrets }, run, plant);
-      assert.deepEqual(codes.splice(0), ["forbidden", "forbidden"]);
-      await isQuota(pair);
-    }
-  });
 });
 
 describe("a held delete of another owner's object frees nothing of the caller's", () => {

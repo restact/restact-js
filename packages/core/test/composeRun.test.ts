@@ -155,7 +155,9 @@ describe("the child runs as the tree's principal, under its own policy (section 
       },
       src: prog(["call", "c:v"]),
     });
-    await verbProblem(await post(r, "p:v"), 403, "forbidden");
+    const b = await verbProblem(await post(r, "p:v"), 403, "forbidden");
+    assert.equal(b.detail, "the verb is not granted compose");
+    assert.deepEqual(r.stub.promised, [true]);
     assert.equal(r.stub.calls.length, 1);
   });
 
@@ -574,23 +576,22 @@ describe("each refusal of section 2, passed up unchanged, answers its own status
 
 describe("what the runner is handed and the log of a tree (sections 4 and 5)", () => {
   // ADR 0025 section 3: each interface is imported where the host grants it. Compose needs a full host, so in process
-  // none is given; response needs `httpVerbs`, and without it a script's request holds apiRoot alone, to trap
-  // (H§http-features). The list is exact in each of the four, so a new import or a grant given where it is not held
-  // both fail.
+  // none is given; request and response need `httpVerbs`; host is ambient. The list is exact in each of the four, so a
+  // new import or a grant given where it is not held both fail.
   for (const [name, flags, http, want] of [
-    ["composition is advertised", undefined, false, ["compose", "object", "request"]],
-    ["composition is not advertised", IN_PROCESS, false, ["object", "request"]],
+    ["composition is advertised", undefined, false, ["compose", "host", "object"]],
+    ["composition is not advertised", IN_PROCESS, false, ["host", "object"]],
     [
       "composition is advertised and httpVerbs is set",
       undefined,
       true,
-      ["compose", "object", "request", "response"],
+      ["compose", "host", "object", "request", "response"],
     ],
     [
       "composition is not advertised and httpVerbs is set",
       IN_PROCESS,
       true,
-      ["object", "request", "response"],
+      ["host", "object", "request", "response"],
     ],
   ] as const) {
     it(`the runner call carries exactly ${want.join(", ")}, and its result is a promise only when ${name} (ADR 0009, section 4)`, async () => {
@@ -609,10 +610,8 @@ describe("what the runner is handed and the log of a tree (sections 4 and 5)", (
       for (const c of r.stub.calls) {
         // ADR 0013: every frame also carries the `object` import (a sync store, so in process too).
         assert.deepEqual(Object.keys((c.opts.imports ?? {}) as object).sort(), [...want]);
-        if (!http) {
-          const { request } = c.opts.imports as { request?: object };
-          assert.deepEqual(Object.keys(request ?? {}), ["apiRoot"]);
-        }
+        const { host } = c.opts.imports as { host?: object };
+        assert.deepEqual(Object.keys(host ?? {}), ["apiRoot"]);
       }
       // In process there is no compose import, so no call is made and nothing is recorded.
       if (flags === undefined) {

@@ -30,3 +30,27 @@ export function composeRefusal(e: unknown): { tag: "err"; val: { code: string; m
   if (typeof code !== "string" || typeof message !== "string") throw e;
   return { tag: "err", val: { code, message } };
 }
+
+export type CallLimits = { fuel?: bigint; wallMs?: number };
+
+// The JSPI build's fuel import: the refusal mapping above, awaited. `lent` never reaches the embedder (the core meters by
+// the wall clock) and comes straight back as `back`.
+export function fuelImportAsync(
+  invoke: (verb: string, input: Uint8Array) => Promise<unknown>,
+  invokeLimited: (verb: string, input: Uint8Array, limits: CallLimits) => Promise<unknown>,
+) {
+  const metered = async (run: () => Promise<unknown>, lent: bigint) => {
+    try {
+      return { reply: (await run()) as { tag: "ok"; val: Uint8Array }, back: lent };
+    } catch (e) {
+      return { reply: composeRefusal(e), back: lent };
+    }
+  };
+  return {
+    compose: (verb: string, input: Uint8Array, lent: bigint) =>
+      metered(() => invoke(verb, input), lent),
+    composeLimited: (verb: string, input: Uint8Array, limits: CallLimits, lent: bigint) =>
+      metered(() => invokeLimited(verb, input, limits), lent),
+    settle(_left: bigint): void {},
+  };
+}

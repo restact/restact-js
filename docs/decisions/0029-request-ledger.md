@@ -43,8 +43,9 @@ past it" holds for the core's frames and not for host code. The core README tell
 idempotent across runs of one request that overlap (ADR 0040 section 12, item 10).
 
 Amended 2026-12-22, for [#696](https://github.com/restact/restact-js/issues/696): the `seal` verb of a secrets mount
-refuses `Idempotency-Key` with `400`, with the option on or off, and never reaches the ledger ([ADR 0030](0030-secrets-mount.md),
-amendment of 2026-12-22).
+refuses `Idempotency-Key` with `400`, with the option on or off, and never reaches the ledger.
+Amended 2026-12-27, for [#983](https://github.com/restact/restact-js/issues/983): the verb is gone. `/secrets` ignores `Idempotency-Key` and never reaches the ledger
+([ADR 0030](0030-secrets-mount.md) section 8).
 
 Amended 2026-12-26, for #689: section 2 and the threat model, the fingerprint covers the declared query parameters a
 request carries. See "Amendment, 2026-12-26 (#689)".

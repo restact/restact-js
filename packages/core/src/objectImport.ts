@@ -1,6 +1,5 @@
 import { isFullAuthority } from "./binding.ts";
 import { requestTimeout, TIMEOUT_DETAIL } from "./deadline.ts";
-import { listedTo } from "./frame.ts";
 import type { EffectiveGrants } from "./grants.ts";
 import { jcs, parseJson } from "./json.ts";
 import {
@@ -40,8 +39,8 @@ import { bestHead, checkedHeaders, overBytes, storable } from "./path.ts";
 import { problem } from "./problem.ts";
 import { admitsAll, type Rule } from "./props.ts";
 import { type Dim, quotaBody, quotaProblem } from "./quota.ts";
-import { OWNER_ONLY, SEAL, STORED_ONLY } from "./secrets.ts";
 import type { Settled } from "./settle.ts";
+import { offeredTo } from "./trustedAuthor.ts";
 import type {
   Access,
   Json,
@@ -101,7 +100,9 @@ const same = (a: Json | undefined, b: Json | undefined) =>
 // how many have started, and how many have not settled.
 const DIRECT = new WeakMap<object, { begun: number; live: number }>();
 function directOf(tree: object) {
-  const d = DIRECT.get(tree) ?? { begun: 0, live: 0 };
+  const existing = DIRECT.get(tree);
+  if (existing) return existing;
+  const d = { begun: 0, live: 0 };
   DIRECT.set(tree, d);
   return d;
 }
@@ -285,9 +286,6 @@ export function objectImport(
           : o;
     return { d, seen };
   };
-  // A name whose shared value no read of the object at `key` shows.
-  const storedOnly = (key: string, name: string) =>
-    ctx.secrets?.isMount(key) === true && STORED_ONLY.has(name);
   const read = (at: string | undefined, name: unknown) => {
     // A deleted object reads as a path holding none, shared names included.
     if (denied || at === undefined || !readable(name) || deletes.has(at)) return undefined;
@@ -300,7 +298,7 @@ export function objectImport(
         if (v === FAIL) throw lost();
         if (!v) return undefined;
         const g = ctx.props.at(key).get(name);
-        if (g?.scope === "shared" && !storedOnly(key, name)) {
+        if (g?.scope === "shared") {
           // No stored object, no shared read: a free path answers as an unreadable one (ADR 0018 section 8).
           if (!o) return undefined;
           return after(sharedValue(g, true), (x) => {
@@ -336,7 +334,7 @@ export function objectImport(
       for (const [k, x] of Object.entries(rep.members)) if (readable(k)) out.set(k, x);
       // The shared names in effect with a set value the caller may read.
       const sh = [...ctx.props.at(key).values()].filter(
-        (g) => g.scope === "shared" && admitsAll(g.read, p, NOBODY) && !storedOnly(key, g.name),
+        (g) => g.scope === "shared" && admitsAll(g.read, p, NOBODY),
       );
       const add = (i: number): MaybePromise<Map<string, Json> | undefined | typeof FAIL> => {
         const g = sh[i];
@@ -557,7 +555,6 @@ export function objectImport(
           const cur = Object.hasOwn(stored, cas.name) ? stored[cas.name] : undefined;
           if (!same(cur, cas.expected)) throw refuse("precondition-failed");
         }
-        const mount = ctx.secrets?.isMount(key) === true;
         const size = (m: Record<string, Json>) => enc.encode(JSON.stringify(m)).length;
         // The write as the frame stands: every refusal up to the frame's budgets, then what it would store.
         const decideNow = () => {
@@ -574,8 +571,6 @@ export function objectImport(
           if (names.some((n) => gov.get(n)?.final && isSet(n))) throw end("property-final");
           if (big) throw refuse("object-too-large");
           const next: Record<string, Json> = { ...stored };
-          // A `value` already stored at a mount path is dropped by every write there.
-          if (mount) delete next.value;
           for (const [k, v] of !cas ? [...buf, ...add] : add) {
             if (v === REMOVED) {
               delete next[k];
@@ -643,7 +638,7 @@ export function objectImport(
         const body = {
           owner: d.owner,
           members: next,
-          ...(acc?.policy ? { policy: acc.policy } : mount && !acc ? { policy: OWNER_ONLY } : {}),
+          ...(acc?.policy ? { policy: acc.policy } : {}),
         };
         // A create is checked against the objects below it right before it is written (ADR 0027 section 8).
         return after(acc ? "clear" : foreignCheck(ctx, p, key), (c) => {
@@ -704,10 +699,6 @@ export function objectImport(
   const gate = (at: string | undefined, name: unknown, conditional = false) => {
     caller(at, conditional);
     if (at === undefined || !readable(name)) throw refuse("forbidden");
-    // Decided from the path and the configuration alone, so it is the same whether or not an object exists.
-    if (ctx.secrets?.isMount(`/${at}`) && (name === "value" || name === "version")) {
-      throw refuse("forbidden");
-    }
     return { at, name };
   };
 
@@ -967,9 +958,6 @@ export function objectImport(
     if (at === undefined) throw refuse("forbidden");
     scoped(at, undefined);
     stop();
-    // Decided from the path alone, so the answer tells nothing about what is stored (ADR 0030).
-    if (ctx.secrets?.isMount(`/${at}`))
-      throw refuse("forbidden", "a verb may not delete an object at the secrets mount");
     if (deletes.has(at)) throw refuse("not-found");
     const hold = at === bound || eff.httpVerb !== undefined;
     // A buffered set makes a free path hold an object, which the delete only drops.
@@ -1062,8 +1050,7 @@ export function objectImport(
             const names = Object.keys(rep.members).filter(readable);
             // The shared names in effect with a set value the caller may read (section 6).
             const sh = [...ctx.props.at(key).values()].filter(
-              (g) =>
-                g.scope === "shared" && admitsAll(g.read, p, NOBODY) && !storedOnly(key, g.name),
+              (g) => g.scope === "shared" && admitsAll(g.read, p, NOBODY),
             );
             const add = (i: number): MaybePromise<string[]> => {
               const g = sh[i];
@@ -1145,10 +1132,8 @@ export function objectImport(
             }
             const out: string[] = [];
             for (const [n, g] of byName) {
-              // Reserved by a secrets mount: no invocation reaches a definition of the name.
-              if (ctx.secrets && n === SEAL) continue;
               const h = bestHead(g, at, n);
-              if (h !== undefined && listedTo(h, p, ctx.features)) out.push(n);
+              if (h !== undefined && offeredTo(ctx, h, p)) out.push(n);
             }
             return out.sort();
           } catch {
@@ -1163,7 +1148,7 @@ export function objectImport(
     );
   };
 
-  // Under `full` the functions of ADR 0013, 0014 and 0031 and the two deletes act. Under `read` all twenty-one of the
+  // Under `full` the functions of ADR 0013, 0014 and 0031 and the two deletes act. Under `read` all twenty-four of the
   // interface are supplied, so no call reaches the runner's stand-in: reads answer as under `full`, every other function
   // answers the same for every argument and reaches no store (ADR 0025 section 3). Under `none` nothing is supplied.
   const reads = {
@@ -1271,6 +1256,8 @@ export function objectImport(
             set: forbidden,
             setAt: forbidden,
             setAtIf: forbidden,
+            updateAt: forbidden,
+            updateAtIf: forbidden,
             setSubject: forbidden,
             setSubjectAt: forbidden,
             remove: forbidden,
@@ -1286,6 +1273,8 @@ export function objectImport(
             getBytes: noBytes,
             getBytesAt: noBytes,
             query: ctx.grants.query ? query : noPage,
+            // Not offered under either tier; it has no result to carry a refusal, so it answers no rows.
+            querySelect: noPage,
           }
         : {};
   // The frame's answer once a read failed or a refusal ended the frame, whatever the verb did after (checked before

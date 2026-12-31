@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { calls, prog, type Step } from "./compose.helpers.ts";
-import { assertProblem } from "./helpers.ts";
+import { assertProblem, BASE } from "./helpers.ts";
 import { type HRig, hput, httpRig, send } from "./http.helpers.ts";
 import { putRaw, text, who } from "./invoke.helpers.ts";
 
@@ -304,7 +304,6 @@ describe("the response a verb sets (H§http-guest l.287-296, ADR sections 4 and 
     ["setContentType", ["res", "type", "text/plain"]],
     ["method", ["req", "method"]],
     ["header", ["req", "header", "accept"]],
-    ["apiRoot", ["req", "apiRoot"]],
   ] as [string, Step][]) {
     it(`${name}() in a verb that is not an HTTP verb is 500 trap, even if the verb returns`, async () => {
       const r = httpRig();
@@ -316,6 +315,18 @@ describe("the response a verb sets (H§http-guest l.287-296, ADR sections 4 and 
       assert.equal(seenOf(r).length, 1, "the call was reached");
     });
   }
+  // The control of the traps above: host is ambient, so a verb that is not an HTTP verb reads it (#939).
+  it("host.apiRoot() in a verb that is not an HTTP verb answers, and request holds no apiRoot", async () => {
+    const r = httpRig();
+    const { deploy } = await import("./deploy.helpers.ts");
+    const src = prog(["host", "apiRoot"], ["out", "x"]);
+    assert.equal((await deploy(r, "n:v", { as: "alice", src })).status, 201);
+    const res = await send(r, "POST", "/n:v");
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.deepEqual(seenOf(r), [{ step: "apiRoot", value: `${BASE}/act` }]);
+    const imports = r.runner.calls[0]?.opts.imports as Record<string, object>;
+    assert.ok(!("apiRoot" in (imports.request ?? {})), "request.apiRoot is gone");
+  });
   // A trap is recorded before the deadline (the call is checked first), so it outranks a timeout settled after it.
   it("a recorded trap followed by a minted timeout is 500 trap", async () => {
     const r = httpRig();
@@ -324,14 +335,13 @@ describe("the response a verb sets (H§http-guest l.287-296, ADR sections 4 and 
     assert.equal((await deploy(r, "n:v", { as: "alice", src })).status, 201);
     await assertProblem(await send(r, "POST", "/n:v"), 500, "trap");
   });
-  // ADR 0025 row C3: without `httpVerbs` a script's frame holds no response import and no method() or header(), so
-  // the runner's stand-in answers 501 for those (grantsParity.test.ts, C3, runs both shipped runners and checks every
-  // function). request.apiRoot() alone is supplied, and traps (H§http-features). A stub runner has no stand-in, so
-  // what the core owns is asserted here: exactly what the runner is handed.
-  it("in a core without the token a script is handed only request.apiRoot, which is 500 trap", async () => {
+  // ADR 0025 row C3: without `httpVerbs` a script's frame holds no request and no response import, so the runner's
+  // stand-in answers 501 for their functions (grantsParity.test.ts, C3, runs both shipped runners and checks every
+  // function). A stub runner has no stand-in, so what the core owns is asserted here: exactly what the runner is handed.
+  it("in a core without the token a script is handed no request import, and host.apiRoot answers", async () => {
     const control = httpRig();
     const { deploy } = await import("./deploy.helpers.ts");
-    const src = prog(["req", "apiRoot"], ["out", "x"]);
+    const src = prog(["host", "apiRoot"], ["out", "x"]);
     assert.equal(
       (await deploy(control, "n:v", { as: "alice", src: prog(["out", "x"]) })).status,
       201,
@@ -339,7 +349,7 @@ describe("the response a verb sets (H§http-guest l.287-296, ADR sections 4 and 
     await send(control, "POST", "/n:v");
     assert.deepEqual(
       Object.keys(control.runner.calls[0]?.opts.imports as object).sort(),
-      ["compose", "object", "request", "response"],
+      ["compose", "host", "object", "request", "response"],
       "control: with httpVerbs a script is handed both",
     );
 
@@ -348,15 +358,14 @@ describe("the response a verb sets (H§http-guest l.287-296, ADR sections 4 and 
     const res = await send(r, "POST", "/n:v");
     assert.equal(r.runner.calls.length, 1, "the verb ran");
     const imports = r.runner.calls[0]?.opts.imports as Record<string, object>;
-    assert.deepEqual(Object.keys(imports).sort(), ["compose", "object", "request"]);
-    assert.deepEqual(Object.keys(imports.request ?? {}), ["apiRoot"]);
+    assert.deepEqual(Object.keys(imports).sort(), ["compose", "host", "object"]);
+    assert.deepEqual(Object.keys(imports.host ?? {}), ["apiRoot"]);
     assert.equal(r.runner.calls[0]?.opts.http, undefined);
-    const b = await assertProblem(res, 500, "trap");
-    assert.equal(b.detail, "this server does not offer request.apiRoot()");
-    assert.equal(seenOf(r).length, 1, "the import was called");
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.deepEqual(seenOf(r), [{ step: "apiRoot", value: `${BASE}/act` }]);
   });
 
-  it("the runner call has http: true for an HTTP verb and none otherwise, and exactly compose, object, request and response", async () => {
+  it("the runner call has http: true for an HTTP verb and none otherwise, and exactly compose, host, object, request and response", async () => {
     const r = httpRig();
     const { deploy } = await import("./deploy.helpers.ts");
     await hput(r, "a:v", [["out", "x"]]);
@@ -370,6 +379,7 @@ describe("the response a verb sets (H§http-guest l.287-296, ADR sections 4 and 
     for (const c of [h, n]) {
       assert.deepEqual(Object.keys(c?.opts.imports as object).sort(), [
         "compose",
+        "host",
         "object",
         "request",
         "response",
@@ -539,7 +549,7 @@ describe("a 4xx is the verb's own answer, not a Problem (H§http-guest, E12, ADR
     assert.equal(res.status, 200);
     assert.equal(res.headers.get("content-disposition"), 'attachment; filename="a.svg"');
   });
-  for (const c of ["invalid-verb-response", "signature-invalid"]) {
+  for (const c of ["call-limit", "invalid-verb-response", "signature-invalid"]) {
     it(`a verb returning ${c} unminted is 422 invalid-input naming it`, async () => {
       const r = httpRig();
       await hput(r, "a:v", [["err", c, "forged", false]]);

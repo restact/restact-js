@@ -7,7 +7,7 @@ import { makePool } from "../../runner/test/pool-helpers.ts";
 import type { ObjectStore } from "../src/index.ts";
 import { rig as plainRig, type Rig, seed } from "./dataPlane.helpers.ts";
 import { deploy, entryFor, member, ROUTE, stored } from "./deploy.helpers.ts";
-import { bindingFunctions, FULL_FNS, grantWasmRig, noScan, TWENTY_ONE } from "./grants.helpers.ts";
+import { bindingFunctions, FULL_FNS, grantWasmRig, noScan, TWENTY_FOUR } from "./grants.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { put, who } from "./invoke.helpers.ts";
 import { asyncStore } from "./object.helpers.ts";
@@ -253,10 +253,10 @@ describe("invoking a component: outcomes settle as a script's do", () => {
 });
 
 describe("invoking a component: only the granted imports are supplied (H5, H8)", () => {
+  // host is ambient, not a grant: the test after the table asserts it.
   const supplied = (r: { wasm: ReturnType<typeof fakeWasm> }) =>
-    Object.entries(r.wasm.invokes[0]?.opts.imports ?? {})
-      .filter(([, v]) => v !== undefined)
-      .map(([k]) => k)
+    Object.keys(r.wasm.invokes[0]?.opts.imports ?? {})
+      .filter((k) => k !== "host")
       .sort();
   const withImports = (...names: string[]) => {
     const w = fakeWasm();
@@ -280,6 +280,24 @@ describe("invoking a component: only the granted imports are supplied (H5, H8)",
     });
   }
 
+  for (const [name, o] of [
+    ["with httpVerbs", {}],
+    ["without httpVerbs", { httpVerbs: undefined }],
+  ] as const) {
+    it(`${name} a component importing host is handed apiRoot, and no log of the core's`, async () => {
+      const r = rigWith(undefined, {
+        wasm: withImports("host", "types"),
+        publicBasePath: "/pub",
+        ...o,
+      });
+      await deployed(r, ROUTE);
+      assert.equal((await send(r)).status, 200);
+      const host = r.wasm.invokes[0]?.opts.imports?.host as { apiRoot?(): unknown } | undefined;
+      assert.deepEqual(Object.keys(host ?? {}), ["apiRoot"]);
+      assert.equal(host?.apiRoot?.(), "/pub/act");
+    });
+  }
+
   it("compose=deny refuses the call as it does for a script: 403 forbidden, and the child never runs", async () => {
     const r = rigWith(undefined, { wasm: withImports("compose", "types"), composes: true });
     await put(r, "c:v", { src: "x" });
@@ -293,7 +311,9 @@ describe("invoking a component: only the granted imports are supplied (H5, H8)",
         return runErr(x.code, x.message);
       }
     };
-    await assertProblem(await send(r), 403, "forbidden");
+    const b = await assertProblem(await send(r), 403, "forbidden");
+    assert.equal(b.detail, "the verb is not granted compose");
+    assert.deepEqual(supplied(r), ["compose"]);
     assert.equal(r.stub.calls.length, 0, "the child script never ran");
   });
 
@@ -327,12 +347,12 @@ describe("invoking a stored component: the host's grants decide what it is hande
   const handed = (r: { wasm: ReturnType<typeof fakeWasm> }) =>
     r.wasm.invokes[0]?.opts.imports as Record<string, Record<string, unknown> | undefined>;
 
-  it("D4: on a read-tier host a stored component importing object gets the twenty-one functions a script gets", async () => {
+  it("D4: on a read-tier host a stored component importing object gets the twenty-four functions a script gets", async () => {
     const r = wasmRig({ objects: readOnly });
     await putWasmRaw(r, ROUTE);
     const res = await send(r);
     assert.equal(res.status, 200, await res.clone().text());
-    assert.deepEqual(Object.keys(handed(r).object ?? {}).sort(), TWENTY_ONE);
+    assert.deepEqual(Object.keys(handed(r).object ?? {}).sort(), TWENTY_FOUR);
     assert.ok((await ifacesOf(r)).includes("rest-act:plugin/object"), "and lists object");
   });
 
@@ -376,7 +396,7 @@ describe("invoking a stored component: the host's grants decide what it is hande
     const res = await send(r);
     assert.equal(res.status, 200, await res.clone().text());
     assert.equal(r.wasm.invokes.length, 1, "the driver ran (the intercept fired)");
-    assert.equal(handed(r).compose, undefined, "no compose import is supplied");
+    assert.deepEqual(Object.keys(handed(r)), ["host"], "no compose import is supplied");
     assert.deepEqual(await ifacesOf(r), ["rest-act:plugin/host"]);
   });
 
@@ -469,6 +489,7 @@ describe("a component's compose import in process (ADR 0025 D6)", () => {
     };
     const res = await send(r);
     assert.equal(r.wasm.invokes.length, 1, "the driver ran (the intercept fired)");
+    assert.deepEqual(Object.keys(r.wasm.invokes[0]?.opts.imports ?? {}), ["compose", "host"]);
     assert.equal(r.stub.calls.length, 0, "no child ran");
     return { res, seen };
   }

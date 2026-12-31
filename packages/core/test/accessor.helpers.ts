@@ -39,7 +39,7 @@ export function accRig(o: Over = {}): ARig {
     } catch {
       // an unbound verb has no path import to call
     }
-    // Without httpVerbs a script holds apiRoot alone (ADR 0025 section 3).
+    // Without httpVerbs a script holds no request import (ADR 0025 section 3).
     if (imports?.request?.method) {
       e.method = String(await imports.request.method());
       try {

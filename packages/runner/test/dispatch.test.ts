@@ -278,6 +278,25 @@ for (const [iface, fn] of lookups) {
   );
 }
 
+// #939: host is in the table for apiRoot alone, so the host.log refusal above is about the function, not the interface.
+test("dispatch: host.apiRoot is served with no argument, one argument is malformed, and request.apiRoot is outside the WIT", async () => {
+  const sig: Sig = { iface: "host", fn: "apiRoot", params: [] };
+  const served = await tryCall(sig, []);
+  assert.deepEqual(served.s.calls, [[]]);
+  assert.equal(served.r.breaches().length, 0);
+  assert.equal(served.exec.replies[0]?.id, 1);
+  await served.r.finish();
+  for (const [bad, args] of [
+    [sig, ["x"]],
+    [{ ...sig, iface: "request" }, []],
+  ] as [Sig, unknown[]][]) {
+    const { r, s, exec } = await tryCall(bad, args);
+    assert.equal(s.calls.length, 0, `${bad.iface}.apiRoot(${args}) was dispatched`);
+    assert.ok(exec.replies.every((x) => (x.r as { k?: string }).k !== "ok"));
+    await r.finish();
+  }
+});
+
 test("dispatch: a call is served from its own imports object, never another call's", async () => {
   const r = await makeRig();
   const mine = spy();
@@ -318,6 +337,10 @@ const sampleOf = (t: string): unknown => {
       return ["a", "b"];
     case "QueryCursor | undefined":
       return { orderValue: "o", path: "p" };
+    case "CallLimits":
+      return { fuel: 5n, wallMs: 100 };
+    case "Array<string>":
+      return ["a"];
     case "CompletionRequest":
       return { connector: "c", messages: [{ role: "user", content: "hi" }] };
   }
@@ -334,7 +357,13 @@ const wrongOf = (t: string): unknown => {
 };
 const show = (v: unknown) =>
   JSON.stringify(v, (_k, x) =>
-    x instanceof Uint8Array ? { u8: [...x] } : x === undefined ? null : x,
+    x instanceof Uint8Array
+      ? { u8: [...x] }
+      : typeof x === "bigint"
+        ? `${x}n`
+        : x === undefined
+          ? null
+          : x,
   );
 
 async function tryCall(sig: Sig, args: unknown[]) {
@@ -355,8 +384,8 @@ test("dispatch: every WIT function is served with well-typed arguments", async (
     const args = sig.params.map(sampleOf);
     const { r, s, exec } = await tryCall(sig, args);
     const got = s.calls[0];
-    // compose's third argument is the host's remainingMs, compared in its own test.
-    const gotShown = got && sig.iface === "compose" ? show(got.slice(0, 2)) : show(got);
+    // compose's last argument is the host's remainingMs, compared in its own test.
+    const gotShown = got && sig.iface === "compose" ? show(got.slice(0, args.length)) : show(got);
     if (!got || gotShown !== show(args) || r.breaches().length !== 0 || exec.replies[0]?.id !== 1)
       bad.push(sig.iface + "." + sig.fn);
     await r.finish();

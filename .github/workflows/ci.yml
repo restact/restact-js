@@ -20,9 +20,9 @@ permissions:
 env:
   # The restactd release the conformance binary comes from, its asset and the asset's sha256 (from the
   # release's checksums.txt). A bump changes all three and the expected-red list in the same PR (ADR 0008).
-  RESTACT_CONFORMANCE_TAG: v0.1.0-rc.2
-  RESTACT_CONFORMANCE_ASSET: restact-conformance-v0.1.0-rc.2-x86_64-unknown-linux-gnu.tar.gz
-  RESTACT_CONFORMANCE_SHA256: c82aac06f0109b89254b1001b8dae8da514de8cbb92c06f4e63682ae9a887a9d
+  RESTACT_CONFORMANCE_TAG: v0.1.0-rc.4
+  RESTACT_CONFORMANCE_ASSET: restact-conformance-v0.1.0-rc.4-x86_64-unknown-linux-gnu.tar.gz
+  RESTACT_CONFORMANCE_SHA256: 3f2084528c993d341847c83218d7ab2528ff55cb2f323d6defa8d4cee17cee2d
   # The ShellCheck release that lints the limit shell (scripts/lint-sh.mts), and its tarball's sha256. The version is
   # mise.toml's pin; a bump changes both here and there in the same PR.
   SHELLCHECK_VERSION: 0.11.0
@@ -105,6 +105,12 @@ jobs:
       - name: Check docs/process-executor.md against the refusal texts and the job names
         timeout-minutes: 2
         run: node --test packages/runner/test/process-docs.test.ts
+      # This one runs the page's commands, so it needs the built core.
+      - name: Run the commands of docs/access.md
+        timeout-minutes: 5
+        run: |
+          pnpm --filter @restact/core build
+          node --test examples/two-principal-node/test/access.test.ts
       - run: node --test scripts/conformance-pin.test.mts
       - run: node --test scripts/tap-check.test.mts
 
@@ -598,12 +604,13 @@ jobs:
           node "$GITHUB_WORKSPACE/scripts/tap-check.mts" $? "$RUNNER_TEMP/a7.tap" A7 '# fail 0'
 
   # The same tests under Node 24 (ADR 0001): engine behaviour differs between majors. A job of its own so it runs beside
-  # the coverage run instead of after it; it takes about 17 minutes on a hosted runner (#499).
+  # the coverage run instead of after it. It takes 24 to 30 minutes on a hosted runner, and about 32 on a slow one with
+  # the external executor's conformance file, so the limit leaves room above that.
   test-node24:
     needs: classify
     if: ${{ !cancelled() && needs.classify.outputs.docs_only != 'true' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     # As in the ci job: the Postgres tests of @restact/store-sql run against this throwaway server (ADR 0016). Keep the
     # image digest in step with the ci job's; Dependabot does not bump service images.
     services:

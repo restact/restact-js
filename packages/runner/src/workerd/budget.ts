@@ -5,6 +5,7 @@
 import { isObj, own } from "../own.ts";
 
 const LEASE_TIMEOUT_MS = 5000;
+const SPENT_RETRY_MS = 60_000;
 const BACKOFF_FIRST_MS = 1000;
 const BACKOFF_MAX_MS = 30_000;
 const UNIT_MIN_MS = 10_000;
@@ -116,8 +117,8 @@ export function createLedger(o: LedgerOptions): Ledger {
   let backoffMs = BACKOFF_FIRST_MS;
   let backoffReason: Refusal["reason"] = "budget-unreachable";
   let unreachableEntered = false;
-  // What this isolate knows of a spent day.
-  let spent: { leftMs: number; endsAt: number; day: string } | undefined;
+  // Another isolate can give time back. Limit how long we trust the remainder without polling.
+  let spent: { leftMs: number; endsAt: number; retryAt: number } | undefined;
   let spentEntered: string | undefined;
 
   const inBackoff = () => o.now() < backoffUntil;
@@ -129,13 +130,16 @@ export function createLedger(o: LedgerOptions): Ledger {
       day = undefined;
       idle = 0;
     }
-    if (spent && wall >= spent.endsAt) spent = undefined;
+    if (spent && (wall >= spent.endsAt || o.now() >= spent.retryAt)) spent = undefined;
   }
 
   function refusalFor(need: number): Refusal | undefined {
     const short = Math.max(0, need - idle);
     if (spent && short > spent.leftMs)
-      return { reason: "budget-spent", retryAfterMs: Math.max(1, spent.endsAt - o.wallNow()) };
+      return {
+        reason: "budget-spent",
+        retryAfterMs: Math.max(1, Math.min(spent.endsAt - o.wallNow(), spent.retryAt - o.now())),
+      };
     if (inBackoff() && short > 0)
       return { reason: backoffReason, retryAfterMs: Math.max(1, backoffUntil - o.now()) };
     return undefined;
@@ -236,13 +240,14 @@ export function createLedger(o: LedgerOptions): Ledger {
       }
       serve(true);
     } else if (a.kind === "spent") {
-      spent = { leftMs: a.leftMs, endsAt: a.endsAt, day: a.day };
+      spent = { leftMs: a.leftMs, endsAt: a.endsAt, retryAt: o.now() + SPENT_RETRY_MS };
+      const retryAfterMs = Math.max(1, Math.min(SPENT_RETRY_MS, a.endsAt - o.wallNow()));
       if (spentEntered !== a.day) {
         spentEntered = a.day;
         o.emit({
           kind: "backoff-entered",
           classification: "budget-spent",
-          retryAfterMs: Math.max(1, a.endsAt - o.wallNow()),
+          retryAfterMs,
         });
       }
       // What the idle balance covers is served first. Each waiter left is judged on its own shortfall, with the ones
@@ -256,7 +261,7 @@ export function createLedger(o: LedgerOptions): Ledger {
           refuse(h, {
             ok: false,
             reason: "budget-spent",
-            retryAfterMs: Math.max(1, a.endsAt - o.wallNow()),
+            retryAfterMs,
           });
         else {
           kept += h.need;

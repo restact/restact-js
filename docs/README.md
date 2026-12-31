@@ -54,6 +54,7 @@ see how to [use your existing data](existing-data.md).
 - [Core](../packages/core/README.md) covers HTTP requests, discovery, policies and invocation.
 - [Runner](../packages/runner/README.md) covers execution, resource limits and isolation.
 - [Process executor](process-executor.md) explains which hosts can run the Linux process pool and why it might refuse to start.
+- [Isolation evidence](isolation-evidence.md) lists what the process pool's tests showed, at which versions, and what was not tested.
 - [When a verb runs out of time](when-time-runs-out.md) says what is stopped, what is saved and what the caller gets.
 - [External executor](external-executor.md) explains how to connect the front end to the execution server and diagnose startup failures.
 - [Hono](../packages/hono/README.md) and [Express](../packages/express/README.md) cover the adapters.

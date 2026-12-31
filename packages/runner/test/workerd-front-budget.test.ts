@@ -321,7 +321,7 @@ const REFUSALS: Case[] = [
     name: "a spent day",
     lease: () => spent(100, { message: SECRET }),
     text: SPENT_TEXT,
-    retryAfterMs: 3_600_000,
+    retryAfterMs: 60_000,
     startFailed: "budget-spent",
     entered: "budget-spent",
   },
@@ -424,8 +424,8 @@ scenario(
       assert.equal(errOf(o).message, SPENT_TEXT, name);
       assert.equal(
         (errOf(o) as { retryAfterMs?: number }).retryAfterMs,
-        3_599_000,
-        name + ": the time to the day's end, read from the wall clock now",
+        59_000,
+        name + ": the remaining time before the front can ask again",
       );
     }
     await flush();

@@ -1287,13 +1287,17 @@ charged the whole reservation. A frame never sent is charged nothing. Wall time 
 suspended in imports, and a composed frame is charged on top of its suspended ancestors, so the count runs above the
 CPU a call bills. Size the figure for that.
 
-What a caller sees: when the day's remainder cannot cover a call, or the object cannot be reached, the call answers
-`unavailable` with nothing run, which the core sends as 503 with `Retry-After` between 1 and 30 s. A spent day counts
-down to 00:00 UTC; an unreachable object counts down its backoff, 1 s doubling to 30 s. The front fails closed: frames its
-balance covers still run, the rest are refused, and no trusted or untrusted call is exempt. `budget: false` is the
-named opt-out. Operators see `start-failed` events classified `budget-spent`, `budget-unreachable` or
-`budget-wire-mismatch`, and `backoff-entered` and `backoff-left` events classified `budget-spent`,
-`budget-unreachable`, `day-rolled` or `period-ended`. Deploy the front script whole, from one `@restact/runner` version.
+When the day's remainder cannot cover a call, or the object cannot be reached, the call answers `unavailable`
+with nothing run. The core sends 503 with `Retry-After` between 1 and 30 s. Another isolate may return unused time,
+so the front remembers the reported remainder for 60 s or until 00:00 UTC, whichever comes first. During that time
+it refuses calls whose shortfall exceeds that remainder. Smaller shortfalls can still get a lease. Afterwards the
+next call that needs a lease asks again. An unreachable object has a separate backoff of 1 s doubling to 30 s.
+
+The front fails closed. Frames its balance covers still run, the rest are refused, and no trusted or untrusted
+call is exempt. `budget: false` is the named opt-out. Operators see `start-failed` events classified
+`budget-spent`, `budget-unreachable` or `budget-wire-mismatch`, and `backoff-entered` and `backoff-left` events
+classified `budget-spent`, `budget-unreachable`, `day-rolled` or `period-ended`. Deploy the front script whole,
+from one `@restact/runner` version.
 
 Sizing. Each isolate the platform evicts strands its last balance, about one call's limit plus 3 s plus one lease unit
 (a thousandth of the figure, held between 10 s and 300 s). Count the evictions in a day and add
@@ -1398,7 +1402,8 @@ The package ships restactd's `js_runner.wasm` from restactd commit `a05aa521ba71
 [`v0.1.0-rc.4` release](https://github.com/restact/restactd/releases/tag/v0.1.0-rc.4), asset
 `restactd-runners-v0.1.0-rc.4.tar.gz`.
 `vendor/js_runner.json` records the pin. The build refuses to transpile bytes that do not match it, and the loader
-checks each core module's hash before compiling. See [ADR 0002](../../docs/decisions/0002-runner-provenance.md).
+checks each core module's hash before compiling. The licence texts of the third-party code compiled into the runners are
+in `vendor/THIRD-PARTY-LICENSES.txt`, from the same archive. See [ADR 0002](../../docs/decisions/0002-runner-provenance.md).
 
 ## Status
 

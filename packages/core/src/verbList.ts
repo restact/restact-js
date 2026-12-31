@@ -9,7 +9,7 @@ import type { MaybePromise, Page, VerbHeader, VerbStore } from "./types.ts";
 export function allHeaders(
   verbs: VerbStore,
   verb: string | undefined,
-  dl: Deadline,
+  dl: Pick<Deadline, "gate">,
   native?: NativeRegistry,
 ): MaybePromise<VerbHeader[]> {
   const stored = storedHeaders(verbs, verb, dl);
@@ -26,7 +26,7 @@ export function allHeaders(
 function storedHeaders(
   verbs: VerbStore,
   verb: string | undefined,
-  dl: Deadline,
+  dl: Pick<Deadline, "gate">,
 ): MaybePromise<VerbHeader[]> {
   const out: VerbHeader[] = [];
   const sent = new Set<string>();

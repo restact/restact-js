@@ -225,7 +225,7 @@ test(
   },
 );
 
-test("the tarball holds nothing beyond the package files, dist, gen and the two pins", slow, () => {
+test("the tarball holds nothing beyond package files, dist, gen, licences and pins", slow, () => {
   const paths = listing.filter((f) => !f.endsWith("/"));
   const ok = (f: string) =>
     ["package/package.json", "package/README.md", "package/LICENSE", "package/LICENSE.md"].includes(
@@ -233,6 +233,7 @@ test("the tarball holds nothing beyond the package files, dist, gen and the two 
     ) ||
     f.startsWith("package/dist/") ||
     f.startsWith("package/gen/") ||
+    f === "package/vendor/THIRD-PARTY-LICENSES.txt" ||
     f === "package/vendor/js_runner.json" ||
     f === "package/vendor/wasm-runner.pin.json";
   assert.deepEqual(

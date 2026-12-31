@@ -627,16 +627,15 @@ export function startNative(a: NativeStart): NativeStarted {
   }
 
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let onAbort: (() => void) | undefined;
+  let remove: (() => void) | undefined;
   const ended = new Promise<"end">((res) => {
     timer = setTimeout(() => res("end"), ms);
     // The handler's signal aborts with the frame's, in the same turn, as a driver's does.
-    onAbort = () => {
+    remove = a.dl.onAbort(() => {
       decided = true; // first: a listener on the handler's signal meets a revoked context
       ctl.abort(new DOMException("the verb exceeded its time limit", "TimeoutError"));
       res("end");
-    };
-    a.dl.signal.addEventListener("abort", onAbort, { once: true });
+    });
   });
   const drained: Promise<HandlerOutcome> = (
     outcome ?? Promise.resolve(sync as HandlerOutcome)
@@ -698,7 +697,7 @@ export function startNative(a: NativeStart): NativeStarted {
       return { kind: "settled", s: failed };
     } finally {
       clearTimeout(timer);
-      if (onAbort) a.dl.signal.removeEventListener("abort", onAbort);
+      remove?.();
     }
   })();
   return { kind: "running", result };

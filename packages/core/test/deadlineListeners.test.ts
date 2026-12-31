@@ -1,8 +1,8 @@
 // How many abort listeners one request puts on its signal (#240). Node warns (`MaxListenersExceededWarning`) past 10
-// on one AbortSignal, and the tree shares one. The pool adds one per job, the core's `gate` one per pending
-// asynchronous store call, and the body read one that it removes before the verb runs. A tree 8 frames deep (the
-// composition depth limit) parks every ancestor in a pool job, so the most at once is the leaf's own gate plus the
-// jobs of all 8 frames.
+// on one AbortSignal, and the tree shares one. The pool adds one per job, and once the signal has been read the core's
+// `gate` one per pending asynchronous store call and the body read one that it removes before the verb runs. A tree 8
+// frames deep (the composition depth limit) parks every ancestor in a pool job, so the most at once is the leaf's own
+// gate plus the jobs of all 8 frames.
 import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
 import { after, before, describe, it } from "node:test";

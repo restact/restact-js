@@ -2143,7 +2143,7 @@ const UID_FIT: Record<string, { values: Record<string, unknown>; with: string; w
       values: { ids: "2001,2003", pids: "4711,4712" },
       with: (golden["uid-range-busy"] as Golden).text.split("\n")[2] as string,
       without:
-        "Fix: restart the container or the systemd unit (`systemctl restart UNIT`), not the host process alone, so that no process of those ids is left; another uidBase leaves them running, so use one only if the pids are another running pool's.",
+        "Fix: restart the container or the systemd unit (`systemctl restart UNIT`), not the host process alone. If the pids belong to another running pool, leave it running and set a different uidBase after checking that the new range owns no files and overlaps no other pool, including idle slots.",
     },
   };
 const textWith = (code: string, values: Record<string, unknown>) =>

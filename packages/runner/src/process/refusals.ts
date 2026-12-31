@@ -825,7 +825,7 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       val(v, "mode") +
       ", and the check wants every directory from it up to / owned by the host's uid or root with no group or other write bit",
     fix: () =>
-      "start the host with TMPDIR, and NODE_COMPILE_CACHE where it is set, at a directory that the host's uid or root owns and that neither group nor others can write, with every directory above it owned and closed the same way: in Docker and podman `--tmpfs /run/restact-tmp:rw,mode=0700,size=16m -e TMPDIR=/run/restact-tmp`, in a systemd unit `RuntimeDirectory=restact-tmp`, `RuntimeDirectoryMode=0700` and `Environment=TMPDIR=%t/restact-tmp`",
+      "start the host with TMPDIR, and NODE_COMPILE_CACHE where it is set, at a directory that the host's uid or root owns and that neither group nor others can write, with every directory above it owned and closed the same way: in a Docker, podman or Kubernetes image use `RUN install -d -m 0700 /restact-tmp` then `ENV TMPDIR=/restact-tmp` (give a non-root host ownership). For writes on a read-only root use a writable mount, such as `--tmpfs /run/restact-tmp:rw,mode=0700,size=16m -e TMPDIR=/run/restact-tmp` in Docker or podman. In a systemd unit use `RuntimeDirectory=restact-tmp`, `RuntimeDirectoryMode=0700` and `Environment=TMPDIR=%t/restact-tmp`",
     optOut: "launcher",
   },
   "launcher-absent": {
@@ -929,9 +929,11 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
     fix: (v) => {
       const base = suggestedBase(v);
       return (
-        "restart the container or the systemd unit (`systemctl restart UNIT`), not the host process alone, so that no process of those ids is left; another uidBase leaves them running, so use one " +
-        (base === undefined ? "" : "(uidBase " + String(base) + " is free on this host now) ") +
-        "only if the pids are another running pool's"
+        "restart the container or the systemd unit (`systemctl restart UNIT`), not the host process alone. If the pids belong to another running pool, leave it running and set a different uidBase " +
+        (base === undefined
+          ? ""
+          : "(the host saw no process in the range starting at uidBase " + String(base) + ") ") +
+        "after checking that the new range owns no files and overlaps no other pool, including idle slots"
       );
     },
     optOut: "launcher",
@@ -1527,6 +1529,14 @@ export class ProcessPoolRefusedError extends Error {
 
 // A message shows at most this many refusals; the error's refusals array holds all of them.
 const MAX_BLOCKS = 16;
+
+// Preflight is an operator's diagnostic. Show each fix even when the ordinary startup message would be cut.
+export function rethrowPreflight(error: unknown): never {
+  if (error instanceof ProcessPoolRefusedError && error.refusals.length > MAX_BLOCKS) {
+    throw new ProcessPoolRefusedError(error.refusals, error.refusals.map(refusalText).join("\n\n"));
+  }
+  throw error;
+}
 
 // One rejection for every refusal found, in the catalogue's order. A single refusal is its own text.
 export function refuse(rs: readonly Refusal[]): ProcessPoolRefusedError {

@@ -626,6 +626,18 @@ export const pool = () => ${name}(5);
 `;
     assert.equal(check("node-consumer.ts", use("createPool", "node")), "", "control: ./node");
     assert.equal(check("process-consumer.ts", use("createProcessPool", "process")), "");
+    assert.equal(
+      check(
+        "preflight-consumer.ts",
+        `
+import { preflightProcessPool, type ContainmentReport, type ProcessPoolOptions } from "@restact/runner/process";
+export const check: (options?: ProcessPoolOptions) => Promise<ContainmentReport> = preflightProcessPool;
+// @ts-expect-error options are an object
+preflightProcessPool(5);
+`,
+      ),
+      "",
+    );
   },
 );
 

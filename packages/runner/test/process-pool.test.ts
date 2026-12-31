@@ -96,6 +96,12 @@ type FactoryInput = {
 } & Record<string, unknown>;
 type PoolModule = {
   createProcessPool(o?: unknown): Promise<Pool>;
+  startPool(
+    o: unknown,
+    internal: { extraReachTargets: readonly string[] },
+    deps: Deps,
+    mode: "preflight",
+  ): Promise<Pool["containment"]>;
   startForwardingPool(
     o: unknown,
     internal: { extraReachTargets: readonly string[]; onEvent?: (e: never) => unknown },
@@ -1435,6 +1441,53 @@ const UID_OPTIONS = {
   maxProcesses: 4,
   memoryLimitBytes: MIN_MEMORY,
 } as const;
+
+test("673 preflight ends after the uid proof and a later pool proves the host again", async () => {
+  const { startPool } = await load();
+  const r = rig({ proof: proofUid(300_000, 4) });
+  const report = await startPool(UID_OPTIONS, { extraReachTargets: [] }, r.deps, "preflight");
+  assert.equal(r.t.proves.length, 1);
+  assert.equal(r.t.proves[0]?.reach, "test");
+  assert.equal(r.t.proves[0]?.memoryLimitBytes, MIN_MEMORY);
+  assert.equal(r.t.helperStarts.length, 0);
+  assert.equal(r.t.factoryInputs.length, 0);
+  assert.equal(r.t.fake.execs.length, 0);
+  assert.ok(Object.isFrozen(report));
+  assert.deepEqual(report.uidRange, { first: 300_000, last: 300_004, helper: 300_004 });
+  await withPool(UID_OPTIONS, r, async (pool) => {
+    assert.equal(r.t.proves.length, 2);
+    assert.equal(r.t.helperStarts.length, 1);
+    assert.deepEqual(pool.containment, report);
+  });
+});
+
+test("673 preflight rejects bad options before proof and keeps every refusal from the proof", async () => {
+  const { startPool } = await load();
+  const error = refuse(
+    Array.from(
+      { length: 17 },
+      (_, i): Refusal => ({
+        code: "uid-range",
+        values: { id: 300_000 + i, place: i % 2 ? "/etc/group" : "/etc/passwd" },
+      }),
+    ),
+  );
+  const r = rig({ proveError: error });
+  const preflight = (o: unknown) => startPool(o, { extraReachTargets: [] }, r.deps, "preflight");
+  await assert.rejects(preflight({ ...UID_OPTIONS, maxProcesses: 1 }), RangeError);
+  assert.equal(r.t.proves.length, 0);
+  await assert.rejects(preflight({ ...UID_OPTIONS, maxProcesses: 16, uncontained: true }), (e) => {
+    assert.ok(e instanceof ProcessPoolRefusedError);
+    assert.deepEqual(e.refusals, error.refusals);
+    assert.equal(e.message.match(/^Fix: /gm)?.length, 17);
+    assert.equal(e.message.match(/^Docs: .*#uid-range$/gm)?.length, 17);
+    return true;
+  });
+  assert.equal(r.t.proves.length, 1);
+  assert.equal(r.t.proves[0]?.launcher.preset?.k, "uid");
+  assert.equal(r.t.helperStarts.length, 0);
+  assert.equal(r.t.factoryInputs.length, 0);
+});
 
 test("7h.14 the uid run-time helper starts with replyMs equal to the end's own wait, over the range", async () => {
   const h = fakeRuntimeHelper();

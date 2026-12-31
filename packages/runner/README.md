@@ -139,6 +139,11 @@ the [example server](../../examples/process-pool-node/README.md). The
 [process executor guide](../../docs/process-executor.md) says [which preset fits which host](../../docs/process-executor.md#choose-by-host),
 how to set it up and what each [refusal](../../docs/process-executor.md#refusals) means.
 
+To [check the host before deployment](../../docs/process-executor.md#testing-your-setup), import
+`preflightProcessPool` from `@restact/runner/process`. It takes the same options and runs the same startup proof,
+including its child processes and memory growth. It returns a `Promise<ContainmentReport>` and opens no pool.
+On refusal, its `ProcessPoolRefusedError` message includes every fix. Starting the pool repeats the proof.
+
 **A refusal ends the process.** When the host cannot contain verbs, `createProcessPool` rejects with
 `ProcessPoolRefusedError`. Print it and exit. Do not catch it to start `createPool` instead: the server would look
 healthy and contain nothing.

@@ -1,7 +1,7 @@
 // createProcessPool and the internal forwarding pool (ADR 0024 sections 1 and 6, slice 7; ADR 0023 section 1, the Drivers
 // amendment; ADR 0042 section 10). The pool checks its options, proves its limits, starts the uid preset's run-time helper
 // and hands a process executor factory to the shared scheduler, as createPool hands it threads. The ./process
-// entry (index.ts) publishes createProcessPool and no other part of this module.
+// entry (index.ts) exposes the plain pool and its preflight.
 //
 // Every call goes through the scheduler, and every child starts only after the proof passed: there is no option, call
 // field or environment variable that skips it.
@@ -27,7 +27,7 @@ import {
 import { MAX_OUTPUT_BYTES } from "../../process/frames.ts";
 import { type CheckedProcessOptions, checkProcessOptions } from "../../process/options.ts";
 import { type ContainmentProof, END_WAIT_MS } from "../../process/proof.ts";
-import { refuse } from "../../process/refusals.ts";
+import { refuse, rethrowPreflight } from "../../process/refusals.ts";
 import {
   type ContainmentReport,
   containmentReport,
@@ -138,6 +138,12 @@ export async function startPool(
   options: unknown,
   internal: Internal,
   deps: PoolDeps,
+  mode: "preflight",
+): Promise<ContainmentReport>;
+export async function startPool(
+  options: unknown,
+  internal: Internal,
+  deps: PoolDeps,
   mode: "plain",
 ): Promise<ProcessPool>;
 export async function startPool(
@@ -156,8 +162,8 @@ export async function startPool(
   options: unknown,
   internal: Internal,
   deps: PoolDeps,
-  mode: Mode,
-): Promise<ProcessPool | ForwardingPool> {
+  mode: Mode | "preflight",
+): Promise<ProcessPool | ForwardingPool | ContainmentReport> {
   // The options come first: any error rejects before anything else is read or run.
   const o = checkProcessOptions(options);
   // An own property: one on a prototype is not the caller's.
@@ -196,7 +202,7 @@ export async function startPool(
     const h = readFloor();
     return Object.hasOwn(h, "code") ? [] : (h as FloorHost).skips;
   };
-  const proof = await proveFn({
+  const proving = proveFn({
     memoryLimitBytes: o.memoryLimitBytes,
     ...(o.taskLimit === undefined ? {} : { taskLimit: o.taskLimit }),
     size: o.size,
@@ -206,8 +212,11 @@ export async function startPool(
     launcher,
     ...targeted,
   });
+  const proof = await (mode === "preflight" ? proving.catch(rethrowPreflight) : proving);
   const yama = launcher.preset?.k === "bubblewrap" ? yamaWarning(readScope) : undefined;
   const containment = containmentReport(o, proof, yama, extra.length > 0);
+  // The proof has closed its own helper. Preflight never takes the range for a running pool.
+  if (mode === "preflight") return containment;
 
   // Events from the helper and the executors go out through the scheduler's emitter, which exists once the factory does.
   let sched: Scheduler | undefined;

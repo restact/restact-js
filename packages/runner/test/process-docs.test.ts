@@ -150,9 +150,9 @@ const PHRASES: Partial<Record<RefusalCode, [object, string][]>> = {
   "uid-range-busy": [
     [
       {},
-      "restart the container or the systemd unit (systemctl restart UNIT), not the host process alone, so that no process of those ids is left; another uidBase leaves them running, so use one only if the pids are another running pool's",
+      "restart the container or the systemd unit (systemctl restart UNIT), not the host process alone. If the pids belong to another running pool, leave it running and set a different uidBase after checking that the new range owns no files and overlaps no other pool, including idle slots",
     ],
-    [{ fitUidBase: 98304 }, "is free on this host now"],
+    [{ fitUidBase: 98304 }, "the host saw no process in the range starting at uidBase 98304"],
   ],
 };
 
@@ -591,7 +591,18 @@ const STEPS: Partial<Record<RefusalCode, StepRow[]>> = {
     [/a machine/i, undefined, true, says("hidepid=0", "/etc/fstab")],
   ],
   "uid-tmp-writable": [
-    [/Docker/, "uid", true, only0700(/\bmode=(\w+)/g, "--tmpfs", "TMPDIR=")],
+    [
+      /Docker/,
+      "uid",
+      true,
+      only0700(
+        /(?:-m |\bmode=)(\w+)/g,
+        "RUN install -d",
+        "ENV TMPDIR=/restact-tmp",
+        "--tmpfs",
+        "TMPDIR=",
+      ),
+    ],
     [/Kubernetes/, undefined, true, only0700(/(?:-m |--mode=|chmod )(\w+)/g, "ENV TMPDIR=")],
     [/systemd/, undefined, true, only0700(/Mode=(\w+)/g, "RuntimeDirectory=", "TMPDIR=")],
     [
@@ -649,6 +660,82 @@ describe('673.D01 each step in a platform table names the system it was tested o
       }
     });
   }
+});
+
+test("673 the container guide starts with the image recipe and explains when to mount tmpfs", () => {
+  const text = entry(section("The uid preset"), "In a container").join("\n");
+  const image = text.indexOf("RUN install -d -m 0700 /restact-tmp\nENV TMPDIR=/restact-tmp");
+  assert.ok(image >= 0 && image < text.indexOf("--tmpfs"));
+  says(
+    "Docker",
+    "podman",
+    "Kubernetes",
+    "by reading",
+    "-o UID -g GID",
+    "read-only",
+    "cannot write",
+  )(text);
+});
+
+test("673 the guide points to the uid tests on the official Node images", () => {
+  const text = entry(section("The uid preset"), "In a container").join("\n");
+  says(
+    "../.github/workflows/ci.yml",
+    "official Node",
+    "bookworm-slim",
+    "Alpine",
+    "7h.K01",
+    "8.K02",
+  )(text);
+});
+
+test("673 the preflight example prints the report on success and every fix on failure", async () => {
+  const text = section("Testing your setup").join("\n");
+  says("docker run -i", "podman run -i", "kubectl exec -i", "empty script")(text);
+  const code =
+    /node --input-type=module <<'JS'\nimport \{ preflightProcessPool \} from "@restact\/runner\/process";\n(.+?)\nJS\n/s.exec(
+      text,
+    )?.[1];
+  assert.ok(code);
+  const output: unknown[] = [];
+  const report = { preset: "uid" };
+  const run = async (preflightProcessPool: () => Promise<unknown>) => {
+    let status = 0;
+    let flushed = false;
+    const process = {
+      stderr: {
+        write(text: string, done: () => void) {
+          output.push(text);
+          queueMicrotask(() => {
+            flushed = true;
+            done();
+          });
+        },
+      },
+      exit(code: number) {
+        assert.ok(flushed, "the command exited before stderr finished writing");
+        status = code;
+      },
+    };
+    const print = (v: unknown) => output.push(v);
+    await runInNewContext(`(async () => { ${code} })()`, {
+      preflightProcessPool,
+      process,
+      console: { log: print, error: print },
+      Error,
+    });
+    return status;
+  };
+  assert.equal(await run(async () => report), 0);
+  assert.deepEqual(output.splice(0), [report]);
+  const message = "Cause: first\nFix: one\nCause: second\nFix: two";
+  assert.equal(
+    await run(async () => {
+      throw new Error(message);
+    }),
+    1,
+  );
+  assert.deepEqual(output, [message + "\n"]);
 });
 
 // The pages a user of the package reads. Records, plans and the CHANGELOG tell history, so they are not among them.

@@ -68,6 +68,10 @@ clamp is 768 MiB (section 5 and the Evidence).
 Amended 2026-12-30 for slice 9, issue [#247](https://github.com/restact/restact-js/issues/247): what was built (Slices),
 the tenant ruling there, two notes in section 2, the Consequences and the Proposals.
 
+Amended 2026-12-31 for [#673](https://github.com/restact/restact-js/issues/673), ruled by Nathan. The public
+`./process` entry adds `preflightProcessPool` (section 1). The uid preset still requires `uidBase` and still checks
+the host's temporary directory and all its ancestors, sticky directories included (sections 4 and 7).
+
 ## Context
 
 Ruled (ruling B, Nathan, 2026-11-24): an in-repo child process with memory and time limits, an empty environment, a
@@ -111,6 +115,13 @@ follows (`src/process/options.ts`):
 
 The executor server passes the pool an internal list of extra reach targets, which no option of `createProcessPool`
 reaches (section 4). The pool starts up to `size` spares as soon as it resolves.
+
+`preflightProcessPool(options?)` takes the same `ProcessPoolOptions` and runs the same runtime, package, option
+and host checks and section 6 proof as `createProcessPool`. It resolves to the same kind of read-only
+`ContainmentReport`. It rejects with the same errors, with a fix for every refusal found even beyond the first
+16 in the ordinary startup message. The proof still stops at the first failed behavioural step. Its canaries and
+uid helper have the same cleanup rules. No runtime helper, scheduler or spare starts. No later pool can use the
+result in place of its own proof.
 
 ### 2. The child
 
@@ -1381,8 +1392,8 @@ the bound on unread answers of Task 0b.
 The points this record did not decide, as built (this record's design, from the plan):
 
 1. The entry is a file of its own, `src/node/process/index.ts`, under the `./process` key. `pool.ts` stays internal.
-2. Its run-time names are `createProcessPool` and `ProcessPoolRefusedError`. The rest is types. The refusal codes are a
-   type and a page of the guide, not an array.
+2. Its run-time names at slice 9 were `createProcessPool` and `ProcessPoolRefusedError`. Section 1 adds
+   `preflightProcessPool` for #673. The rest is types. The refusal codes are a type and a page of the guide, not an array.
 3. `createProcessPool` takes a public type, `ProcessPoolOptions`, and still checks every option at run time, reading own
    properties only.
 4. A package that a bundler inlined is refused by name before anything is read from the host.
@@ -1444,6 +1455,10 @@ Beyond the process column of ADR 0023's:
   rootless podman and a rootful Docker container, a pool on Alpine and a host with user namespaces off; and in
   `slow.yml` the job `destructive`, weekly and by hand, with `RESTACT_DESTRUCTIVE=1`
   ([ADR 0001](0001-toolchain.md), amendment of 2026-12-24).
+  Amended 2026-12-31 (issue #673, approved by Nathan). In the `uid` job on GitHub-hosted Ubuntu 26.04 only, A8b
+  runs 7h.K01 and 8.K02 on the official Node 22.23.4 Debian bookworm-slim image before Alpine. The workflow and
+  its test pin the digest and command. Like Alpine it uses the image's Node, four capabilities, a read-only root,
+  no network, a private tmpfs, 512 tasks, 4 GiB with no swap and a 13-minute step. Both tests must pass.
 - `taskLimit`: its range (`RangeError`), none without a preset (`TypeError`), a shell without either letter, a
   `pids.max` too small.
 - End: an `end` that fails and then works, one that hangs, one that exits 0 after the fallback, an engine the host

@@ -35,7 +35,7 @@ describe("an answer before the request body has arrived", async () => {
 
   it("over HTTP/2 the same refusal arrives with no connection field", async () => {
     const h2 = rig();
-    const app2 = await listen(h2.app, http2.createServer);
+    const app2 = await listen(h2.app, { createServer: http2.createServer });
     const client = http2.connect(app2.origin);
     try {
       const head = await new Promise<http2.IncomingHttpHeaders>((resolve, reject) => {

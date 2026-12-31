@@ -141,6 +141,8 @@ export function rig(
     noEtagKey?: boolean;
     // ADR 0027: who may deploy at root scope. Passed through a cast so the rig typechecks before CoreOptions names it.
     operator?: (p: Principal) => boolean;
+    // ADR 0052: whose code runs with a caller's authority; unknown so a test can pass a malformed one.
+    trustedAuthor?: unknown;
     // ADR 0051: whom the host refuses; unknown so a test can pass a malformed one.
     refuseSubject?: unknown;
     // ADR 0050: who may create an object; unknown so a test can pass a malformed one.
@@ -237,6 +239,9 @@ export function rig(
       ? {}
       : { dataProperties: over.dataProperties }) as Partial<CoreOptions>),
     ...((over.operator === undefined ? {} : { operator: over.operator }) as Partial<CoreOptions>),
+    ...((over.trustedAuthor === undefined
+      ? {}
+      : { trustedAuthor: over.trustedAuthor }) as Partial<CoreOptions>),
     ...((over.refuseSubject === undefined
       ? {}
       : { refuseSubject: over.refuseSubject }) as Partial<CoreOptions>),

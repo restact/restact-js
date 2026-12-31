@@ -435,7 +435,8 @@ export type WasmVerbDriver = {
       imports?: unknown;
       onLog?: (e: RunnerLogEntry) => void;
       http?: boolean; // run as an HTTP verb (RUN mode 0x03), decided by the record
-      // The request deadline's signal (#240); the call resolves `timeout` when it aborts.
+      // The request deadline's signal (#240), or for a composed call one that also aborts when its composer ends; the
+      // call resolves `timeout` when it aborts.
       signal?: AbortSignal;
       // Names this call in a driver's operator events; `Core.executorContext` maps it back.
       correlationId?: string;
@@ -482,8 +483,8 @@ export type VerbRunner = {
       onLog?: (e: RunnerLogEntry) => void;
       // The verb's memory limit in bytes, from its stored `mem_mb`; passed only to a runner with `heapCap`.
       heapBytes?: number;
-      // The request deadline's signal (#240): resolve `timeout` when it aborts. A rejection after the deadline is
-      // still answered 504.
+      // The request deadline's signal (#240), or for a composed call one that also aborts when its composer ends:
+      // resolve `timeout` when it aborts. A rejection after the deadline is still answered 504.
       signal?: AbortSignal;
       // Names this call in a driver's operator events; `Core.executorContext` maps it back.
       correlationId?: string;
@@ -630,6 +631,9 @@ export type CoreOptions<H = unknown> = {
   // deploy may lend its own authority to its code and to every caller that code's `execute` policy admits. Absent or
   // false, a stored record that carries the opt-in is held (501). Anything other than a boolean throws.
   runsAsOwner?: boolean;
+  // ADR 0052: whose verbs may run with somebody else's authority. Asked with a verb's owner, or with `null` for a verb that
+  // has no owner and no recorded writer. Synchronous; only `true` trusts. Needs a configured provider. Absent: everybody.
+  trustedAuthor?: (sub: string | null) => boolean;
   // ADR 0051: asked with the subject of each signed-in request, and with the owner's before a verb runs as that owner.
   // `true` refuses: a 401 for the request, a 503 for the verb. A throw, a rejection, another value or no answer in time is
   // a 503. Needs a configured provider. Absent: nobody is refused.

@@ -103,6 +103,8 @@ new, empty store. Call `await runner.close()` when the app shuts down.
     Its `pairwiseKey` must be at least 32 bytes or `createCore` throws. Set `PAIRWISE_KEY`
     to the base64 encoding of at least 32 random bytes. Give every instance the same value.
 - **Who may do what.** `createCore` takes more functions that the starter leaves out.
+  - `trustedAuthor` decides [whose verbs may run for others](../packages/core/README.md#whose-verbs-may-run-for-others).
+    Without it a verb runs with its caller's authority, whoever wrote it.
   - `refuseSubject` [refuses a person](../packages/core/README.md#refusing-a-person): their own requests, and the verbs
     that run as them.
   - `mayCreate` decides who can [create an object](../packages/core/README.md#who-may-create-an-object), and at which

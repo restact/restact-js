@@ -69,8 +69,10 @@ import {
   RUNS_AS_HELD,
   RUNS_AS_TOKEN,
   retryAfterSeconds,
+  UNTRUSTED_AUTHOR,
   withClause,
 } from "./texts.ts";
+import { mayBorrow } from "./trustedAuthor.ts";
 import type {
   InvokeResult,
   Principal,
@@ -342,7 +344,9 @@ function composeImport(
         ctx.dl.at,
       );
       const pinned = pins.get(key);
-      const d = await runVerb(ctx, t, p, {
+      // The child's own deadline, so it ends with this frame's driver call as well as with the request.
+      const link = ctx.dl.child();
+      const d = await runVerb({ ...ctx, dl: link.dl }, t, p, {
         ...(pinned === undefined ? {} : { pinned }),
         check: (c) =>
           // Optional for the same reason as the route's check: it runs before authority.
@@ -370,7 +374,7 @@ function composeImport(
               ? treeTimeout(ctx)
               : undefined,
         until: end,
-      });
+      }).finally(link.done);
       if (!(d instanceof Response)) {
         // A child's own 4xx is a refusal to its parent; its fields and type are dropped (ADR 0011 section 9).
         if (d.http && d.http.status >= 400) {
@@ -778,6 +782,18 @@ async function frameBody(
       return problem(403, "delegation-bound", {}, { detail: LENT_CHILD_DELEGATED });
     }
   }
+  // After every check on lent authority, so a chain those refuse answers as it does without the option (ADR 0052).
+  // The grants are read once per frame: every import below is built from them (ADR 0025).
+  let eff: EffectiveGrants;
+  try {
+    eff = effectiveGrants(rec, ctx.grants);
+    const read = { borrowsNothing: optedIn || gated, grants: eff };
+    if (!mayBorrow(ctx, rec, p, nat !== undefined, read)) {
+      return problem(403, "forbidden", PRIVATE(ctx), { detail: UNTRUSTED_AUTHOR });
+    }
+  } catch {
+    return unavailable(ctx.dl);
+  }
   // Before admission, the identity computation and the body read, and reading nothing at a write target: under a
   // scope a verb that runs as another principal may not write for the caller who bound itself to it (ADR 0038
   // section 7). A verify-gated root's delivery preflight (413, route 403, body read) has already run.
@@ -805,9 +821,6 @@ async function frameBody(
   if (Array.isArray(required) && required.some((t) => !ctx.features.includes(t as string))) {
     return problem(501, "unsupported-feature");
   }
-  // Once per frame, after authority since it reads the declarations: the bindings every import below is built from
-  // (ADR 0025).
-  const eff = effectiveGrants(rec, ctx.grants);
   // After authority, so a caller who may not run the verb learns nothing of the names it declared (ADR 0011 section 5).
   // The synthetic request's URL is that of this frame's own route, with no query.
   let view: View = {
@@ -1076,9 +1089,9 @@ async function frameBody(
       tenantFailed = true;
     }
   }
-  // Measured last, so no frame outlives the tree (ADR 0010 section 3).
+  // Measured last, so no frame outlives the tree (ADR 0010 section 3), nor starts once its composer has ended.
   const deadlineMs = Math.min(limit, until - performance.now());
-  if (deadlineMs <= 0) return treeTimeout(ctx);
+  if (deadlineMs <= 0 || ctx.dl.signal.aborted) return treeTimeout(ctx);
 
   const sink = o.onLog ?? ctx.log;
   const frame = { route: logSafe(key), depth: at.depth };
@@ -1238,7 +1251,10 @@ async function frameBody(
     }
     const rejected = covered ? await judged(r.value, end) : undefined;
     if (rejected) return rejected;
-    if (objects.pending() && performance.now() >= until) return treeTimeout(ctx);
+    if (objects.pending() && (performance.now() >= until || ctx.dl.signal.aborted)) {
+      return treeTimeout(ctx);
+    }
+    ctx.dl.committing();
     const refusedCommit = await objects.commit();
     if (refusedCommit) return refusedCommit;
     return { rec, output: r.value };
@@ -1321,7 +1337,7 @@ async function frameBody(
       const sha = built.sha;
       // The artifact read, rebuild and put count against the tree: measured again so no frame outlives it.
       const left = Math.min(limit, until - performance.now());
-      if (left <= 0) return treeTimeout(ctx);
+      if (left <= 0 || ctx.dl.signal.aborted) return treeTimeout(ctx);
       frameEnd = performance.now() + left;
       const lim = wasmLimits({ ...ctx, wasm }, caps ?? {});
       // The driver builds its frame from these two and keeps neither (#195). They go through an array that is emptied
@@ -1368,6 +1384,8 @@ async function frameBody(
     threw = true;
     out = { ok: false, error: { code: "host-error", message: "", minted: true } };
   } finally {
+    // Whatever the outcome, and before anything else is awaited.
+    ctx.dl.endComposed();
     exec?.end();
   }
   // The runner is host-supplied: an outcome of the wrong shape is a host fault, never a throw.
@@ -1418,12 +1436,15 @@ async function frameBody(
         requestHeaders: eff.httpVerb?.requestHeaders ?? [],
       };
     // Before the output goes anywhere: a refused commit is the frame's answer and the output is dropped.
-    // A frame past the tree's deadline, a root included, commits nothing (#240).
-    if (objects.pending() && performance.now() >= until) return treeTimeout(ctx);
+    // A frame past the tree's deadline, a root included, commits nothing (#240), nor does one whose composer ended.
+    if (objects.pending() && (performance.now() >= until || ctx.dl.signal.aborted)) {
+      return treeTimeout(ctx);
+    }
     // A delivery's claim settles on what the commit reports (ADR 0032 section 6): complete is accept; refused or cut
     // short is accept only where a write it issued may have landed.
     let refusedCommit: Response | undefined;
     let complete = false;
+    ctx.dl.committing();
     try {
       refusedCommit = await objects.commit();
       complete = refusedCommit === undefined;

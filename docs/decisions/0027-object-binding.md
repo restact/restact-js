@@ -7,6 +7,9 @@ Status: Accepted by Nathan, 2026-11-29, for #244 (settles #185); implemented in 
 2026-11-24 on #244 and #185, Nathan's rulings of 2026-11-28 on each choice below, and two rulings of 2026-11-29 on
 removal (choices 6 and 11).
 
+Amended 2026-12-27, for [#983](https://github.com/restact/restact-js/issues/983): a secret is no object and has no verb anchored at it ([ADR 0030](0030-secrets-mount.md)), so the
+exceptions for a secrets mount in the removal rules are gone. Only a store without `deleteBound` departs from the draft.
+
 Amended by ADR 0033 (2026-11-30), for #166: the ancestor claim's place in the order of refusals; the owner's quota check follows it.
 
 References: #185, #244, #304 (a prefix index for the memory store's guard), #305 (an audit helper for a store switched

@@ -27,9 +27,9 @@ import { problem } from "./problem.ts";
 import { makeProps, parseDecls } from "./props.ts";
 import { checkOwnerQuota } from "./quota.ts";
 import { type AskRefused, askRefused } from "./refuseSubject.ts";
-import { sealEntries } from "./seal.ts";
 import { hostLookup, storedLookup } from "./secretLookup.ts";
-import { checkSecrets, hostResolver, SEAL } from "./secrets.ts";
+import { checkSecrets, hostResolver } from "./secrets.ts";
+import { secretsRoute, serveSecrets, underSecrets } from "./secretsRoot.ts";
 import { checkSiteChecks } from "./siteChecks.ts";
 import { NOT_STARTED, NOTHING_RAN, RUNS_AS_TOKEN, retryAfterSeconds, withClause } from "./texts.ts";
 import type { Core, CoreOptions, Principal, PrincipalProvider, VerbRunner } from "./types.ts";
@@ -481,17 +481,12 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     throw new TypeError("createCore: maxPathBytes must be a positive integer");
   }
   const native = checkNativeVerbs(opts.nativeVerbs, maxPathBytes);
-  // With the host's own lookup `secrets` stays undefined, so no path is a mount and no management is served.
+  // With the host's own lookup `secrets` stays undefined, so no management is served.
   const resolver = opts.secrets === undefined ? undefined : hostResolver(opts.secrets);
-  const secrets =
-    opts.secrets === undefined || resolver ? undefined : checkSecrets(opts.secrets, maxPathBytes);
+  const secrets = opts.secrets === undefined || resolver ? undefined : checkSecrets(opts.secrets);
   const lookup = resolver
     ? hostLookup(resolver, maxPathBytes)
-    : secrets && storedLookup(opts.objects, secrets);
-  // A silent shadow would drop a verb the embedder wrote.
-  if (secrets && native && native.named(SEAL).length > 0) {
-    throw new TypeError('createCore: nativeVerbs cannot name a verb "seal" while secrets is set');
-  }
+    : secrets && storedLookup(opts.objects, secrets, maxPathBytes);
   const requestTimeoutMs = checkRequestTimeout(opts.requestTimeoutMs);
   const siteCheckTimeMs = checkSiteCheckTime(opts.siteCheckTimeMs);
   // One per core: the slots are fixed lines, never shared between cores.
@@ -535,6 +530,10 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     opts.objects.atomicConditional &&
     hasWrites(opts.objects, "putObject") &&
     hasWrites(opts.objects, "deleteObject");
+  // The records are written to this store, and the listing walks them with `scan`.
+  if (secrets && !(objectsWritable && hasWrites(opts.objects, "scan"))) {
+    throw new TypeError("createCore: secrets.backend needs a writable objects store with scan");
+  }
   const verbsWritable =
     opts.verbs.atomicConditional && hasWrites(opts.verbs, "put") && hasWrites(opts.verbs, "delete");
   const quota = checkOwnerQuota(opts.ownerQuota, {
@@ -680,11 +679,10 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         ]
       : []),
     ...(grants.compose === "full" ? ["composition"] : []),
-    ...(http
-      ? ["verb-http-handler", "verb-relative-location", "request-api-root", "verb-http-query"]
-      : []),
+    ...(http ? ["verb-http-handler", "verb-relative-location", "verb-http-query"] : []),
     ...(mcp !== undefined ? ["mcp-facet"] : []),
     "invocation-write-scope",
+    "host-api-root",
     "presentation-verbs",
     ...(idempotency ? ["idempotency-key"] : []),
     ...(accessors
@@ -888,6 +886,25 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         );
       }
 
+      if (underSecrets(url.pathname, base)) {
+        // Before the body is looked at: a client that missed the feature may have sent a secret.
+        if (!secrets) return problem(404, "not-found");
+        const secretRoute = secretsRoute(request, url, base, maxPathBytes);
+        if (secretRoute instanceof Response) return secretRoute;
+        const who = await authenticate(
+          provider,
+          refusals,
+          request,
+          host,
+          objectsCtx.vary,
+          dl,
+          note,
+          false,
+        );
+        if (who instanceof Response) return who;
+        return serveSecrets(contexts(undefined).octx, request, who, secretRoute);
+      }
+
       const root = `${base}/act/`;
       // `<base>/act/` names no object; it is answered like `<base>/act`.
       const route =
@@ -954,7 +971,6 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
             verbs.headers.set("vary", objectsCtx.vary);
             return verbs;
           }
-          verbs.push(...sealEntries(vctx, auth));
           return new Response(JSON.stringify({ service, verbs }), {
             headers: { "content-type": "application/json", ...PRIVATE(octx) },
           });
@@ -974,9 +990,8 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         }
       }
       if (route?.kind === "object") {
-        // A secrets mount is never dispatched: its path holds a secret, not a document an accessor may stand in for.
         let res: Response | undefined;
-        if (accessors && !octx.secrets?.isMount(route.path)) {
+        if (accessors) {
           res = await serveAccessor(octx, vctx, request, auth, route.path);
         }
         res ??= await serveObject(octx, request, auth, route.path, noCascade);

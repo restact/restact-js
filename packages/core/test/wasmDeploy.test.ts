@@ -594,24 +594,36 @@ describe("component deploy: H15, methods restact-js does not implement", () => {
     });
   }
 
-  const apiRoot = (imports: string[]) =>
-    fakeWasm(() => envelope({ imports, functions: [`${REQUEST}#api-root`] }));
+  // #939: api-root is host's, beside log, and ambient: no http=true and no httpVerbs.
+  const HOST = "rest-act:plugin/host@0.1.0";
+  const OTHERS = IMPORTS.filter((i) => i !== HOST);
+  const importing = (imports: string[], ...functions: string[]) =>
+    fakeWasm(() => envelope({ imports, functions }));
 
-  it(`accepts ${REQUEST}#api-root with http=true on a core with verb-http-handler`, async () => {
-    const r = wasmRig({ wasm: apiRoot([...IMPORTS, REQUEST]) });
+  for (const [name, o, query] of [
+    ["without http=true", {}, undefined],
+    ["with http=true", {}, "http=true"],
+    ["on a core without httpVerbs", { httpVerbs: undefined }, undefined],
+  ] as const) {
+    it(`accepts ${HOST}#api-root ${name}`, async () => {
+      const wasm = importing([...OTHERS, HOST], `${HOST}#log`, `${HOST}#api-root`);
+      const r = wasmRig({ wasm, ...o });
+      const res = await deployWasm(r, ROUTE, query ? { query } : {});
+      assert.equal(res.status, 201, await res.clone().text());
+      assert.equal(r.wasm.compiles.length, 1, "the component was compiled and read");
+    });
+  }
+
+  it(`refuses ${REQUEST}#api-root 403 naming the entry, with http=true on a core with verb-http-handler`, async () => {
+    const r = wasmRig({ wasm: importing([...IMPORTS, REQUEST], `${REQUEST}#api-root`) });
     const res = await deployWasm(r, ROUTE, { query: "http=true" });
-    assert.equal(res.status, 201, await res.clone().text());
-    assert.equal(r.wasm.compiles.length, 1, "the component was compiled and read");
-  });
-
-  it(`without verb-http-handler, ${REQUEST}#api-root is 403 disallowed-import`, async () => {
-    const r = wasmRig({ httpVerbs: undefined, wasm: apiRoot([...IMPORTS, REQUEST]) });
-    await assertProblem(await deployWasm(r, ROUTE), 403, "disallowed-import");
+    const b = await assertProblem(res, 403, "disallowed-import");
+    assert.equal(b.detail, `module imports forbidden method '${REQUEST}#api-root'`);
     await refusedAfterOneCompile(r);
   });
 
-  it(`without http=true, ${REQUEST}#api-root is 400 invalid-input naming http`, async () => {
-    const r = wasmRig({ wasm: apiRoot([...IMPORTS, REQUEST]) });
+  it(`without http=true, ${REQUEST}#method is 400 invalid-input naming http`, async () => {
+    const r = wasmRig({ wasm: importing([...IMPORTS, REQUEST], `${REQUEST}#method`) });
     const b = await assertProblem(await deployWasm(r, ROUTE), 400, "invalid-input");
     assert.equal(
       b.detail,
@@ -621,7 +633,11 @@ describe("component deploy: H15, methods restact-js does not implement", () => {
   });
 
   // A function a later pair adds (ADR 0015 section 3 step 4.3).
-  for (const entry of [`${REQUEST}#later`, "rest-act:plugin/response@0.1.0#later"]) {
+  for (const entry of [
+    `${REQUEST}#later`,
+    "rest-act:plugin/response@0.1.0#later",
+    `${HOST}#later`,
+  ]) {
     it(`refuses ${entry} 403 naming the entry, with http=true`, async () => {
       const iface = entry.slice(0, entry.lastIndexOf("#"));
       const r = wasmRig({
@@ -634,8 +650,8 @@ describe("component deploy: H15, methods restact-js does not implement", () => {
     });
   }
 
-  it(`refuses ${REQUEST}#api-root 403 when the interface is not imported`, async () => {
-    const r = wasmRig({ wasm: apiRoot(IMPORTS) });
+  it(`refuses ${REQUEST}#method 403 when the interface is not imported`, async () => {
+    const r = wasmRig({ wasm: importing(IMPORTS, `${REQUEST}#method`) });
     const res = await deployWasm(r, ROUTE, { query: "http=true" });
     await assertProblem(res, 403, "disallowed-import");
     await refusedAfterOneCompile(r);
@@ -853,12 +869,14 @@ describe("component deploy: the host's grants at upload (ADR 0025 section 6)", (
       await refusedAfterOneCompile(r);
     });
 
-    // The eighteen functions of the interface outside the tier, in the order of the Objects draft's WIT block, written out
+    // The twenty-one functions of the interface outside the tier, in the order of the Objects draft's WIT block, written out
     // here and not read from the code under test.
     const OUTSIDE_TIER = [
       "set",
       "set-at",
       "set-at-if",
+      "update-at",
+      "update-at-if",
       "set-subject",
       "set-subject-at",
       "remove",
@@ -874,9 +892,10 @@ describe("component deploy: the host's grants at upload (ADR 0025 section 6)", (
       "remove-bytes",
       "remove-bytes-at",
       "query",
+      "query-select",
     ];
 
-    it("names all eighteen functions outside the tier, once each and in WIT order, when the list gave them in reverse", async () => {
+    it("names all twenty-one functions outside the tier, once each and in WIT order, when the list gave them in reverse", async () => {
       const r = mk(objFns("path", "get", "get-at", ...[...OUTSIDE_TIER].reverse()));
       const b = await assertProblem(await deployWasm(r, ROUTE), 403, "disallowed-import");
       assert.equal(b.detail, `${TIER} ${OUTSIDE_TIER.map((n) => `'${n}'`).join(", ")}`);

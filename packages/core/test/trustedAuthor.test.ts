@@ -20,7 +20,7 @@ import {
   type VOpts,
   verbAt,
 } from "./runsAsFrame.helpers.ts";
-import { backendOf, MOUNTS } from "./secrets.helpers.ts";
+import { backendOf } from "./secrets.helpers.ts";
 import { envelope, fakeWasm, putWasmRaw, wasmRig } from "./wasm.helpers.ts";
 import { dep, KEY, putRef } from "./webhook.helpers.ts";
 import { signed } from "./webhookDelivery.helpers.ts";
@@ -482,7 +482,7 @@ describe("trustedAuthor: every way a verb is reached", () => {
     const r = await world({
       trustedAuthor: trust().trustedAuthor,
       http: true,
-      secrets: { mounts: MOUNTS, backend: backendOf() },
+      secrets: { backend: backendOf() },
       webhooks: { ledger: recordingLedger({ durable: true }).ledger },
     });
     await putRef(r);

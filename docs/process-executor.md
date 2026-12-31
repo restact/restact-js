@@ -401,6 +401,8 @@ Every start of a pool runs a proof before any call, and no option skips it. It r
 
 Run `preflightProcessPool` before deployment to check the host without opening a pool. Run it as the service user with the same environment, capabilities, mounts, limits and pool options as the service. For the uid preset, [check your range](#choosing-uidbase) first and replace the example base below. Stop any pool using that range before testing it. For the default bubblewrap preset call `preflightProcessPool()` instead.
 
+If you send the script below from the host into a container, keep standard input open with `docker run -i`, `podman run -i` or `kubectl exec -i`. Otherwise Node can read an empty script and exit with status 0. Require a containment report before treating the check as successful.
+
 ```sh
 node --input-type=module <<'JS'
 import { preflightProcessPool } from "@restact/runner/process";

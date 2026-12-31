@@ -691,6 +691,7 @@ test("673 the guide points to the uid tests on the official Node images", () => 
 
 test("673 the preflight example prints the report on success and every fix on failure", async () => {
   const text = section("Testing your setup").join("\n");
+  says("docker run -i", "podman run -i", "kubectl exec -i", "empty script")(text);
   const code =
     /node --input-type=module <<'JS'\nimport \{ preflightProcessPool \} from "@restact\/runner\/process";\n(.+?)\nJS\n/s.exec(
       text,

@@ -627,11 +627,10 @@ export function startNative(a: NativeStart): NativeStarted {
   }
 
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let onAbort: (() => void) | undefined;
+  let remove: (() => void) | undefined;
   const ended = new Promise<"end">((res) => {
     timer = setTimeout(() => res("end"), ms);
-    onAbort = () => res("end");
-    a.dl.signal.addEventListener("abort", onAbort, { once: true });
+    remove = a.dl.onAbort(() => res("end"));
   });
   const drained: Promise<HandlerOutcome> = (
     outcome ?? Promise.resolve(sync as HandlerOutcome)
@@ -693,7 +692,7 @@ export function startNative(a: NativeStart): NativeStarted {
       return { kind: "settled", s: failed };
     } finally {
       clearTimeout(timer);
-      if (onAbort) a.dl.signal.removeEventListener("abort", onAbort);
+      remove?.();
     }
   })();
   return { kind: "running", result };

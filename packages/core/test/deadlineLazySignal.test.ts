@@ -1,0 +1,366 @@
+// The request's AbortController exists only for a holder that asks for the signal: ending a request nobody listened to
+// must build no DOMException and abort nothing, while a signal that was read is still always aborted.
+import assert from "node:assert/strict";
+import { describe, it, type TestContext } from "node:test";
+import { bodyTimeout, type GateOpts, RequestTimeout, startDeadline } from "../src/deadline.ts";
+import { readBytes } from "../src/objects.ts";
+import { PATH, rig, seed } from "./dataPlane.helpers.ts";
+import { answeredAfter, clock, MS, noUnhandled, optsOf, until } from "./deadline.helpers.ts";
+import { deploy } from "./deploy.helpers.ts";
+import { stubRunner } from "./helpers.ts";
+import { asyncStore } from "./object.helpers.ts";
+import { source } from "./readBytes.helpers.ts";
+import { deployWasm, wasmRig } from "./wasm.helpers.ts";
+
+// Counts what an abort costs from here on. Code under test resolves both names at call time.
+function costs(t: TestContext) {
+  const Real = globalThis.DOMException;
+  const seen = { made: 0 };
+  globalThis.DOMException = class extends Real {
+    constructor(message?: string, name?: string) {
+      super(message, name);
+      seen.made++;
+    }
+  } as typeof DOMException;
+  t.after(() => {
+    globalThis.DOMException = Real;
+  });
+  const abort = t.mock.method(AbortController.prototype, "abort");
+  return () => ({ DOMException: seen.made, abort: abort.mock.callCount() });
+}
+const FREE = { DOMException: 0, abort: 0 };
+const never = <T>() => new Promise<T>(() => {});
+const reason = (s: AbortSignal) => {
+  const r = s.reason as DOMException;
+  return [r.name, r.message];
+};
+const ENDED = ["AbortError", "the request ended"];
+const TIMED_OUT = ["TimeoutError", "the request timed out"];
+
+describe("a signal nothing read costs no abort", () => {
+  // Guards the zeros below: a rename of what is counted would otherwise pass them all.
+  it("the counters see the abort of a signal that was read", (t) => {
+    clock(t);
+    const count = costs(t);
+    const { dl, done } = startDeadline(MS);
+    assert.equal(dl.signal.aborted, false);
+    done();
+    assert.deepEqual(count(), { DOMException: 1, abort: 1 });
+  });
+
+  it("done()", (t) => {
+    clock(t);
+    const count = costs(t);
+    startDeadline(MS).done();
+    assert.deepEqual(count(), FREE);
+  });
+
+  it("the deadline's timer firing", async (t) => {
+    const c = clock(t);
+    const count = costs(t);
+    const { dl, done } = startDeadline(MS);
+    await c.advance(MS);
+    assert.equal(dl.expired(), true);
+    done();
+    assert.deepEqual(count(), FREE);
+  });
+
+  it("expired() is true after done()", (t) => {
+    clock(t);
+    const { dl, done } = startDeadline(MS);
+    assert.equal(dl.expired(), false);
+    done();
+    assert.equal(dl.expired(), true);
+  });
+
+  it("a gate that settled on a promise whose call never read opts.signal", async (t) => {
+    clock(t);
+    const count = costs(t);
+    const { dl, done } = startDeadline(MS);
+    assert.equal(await dl.gate(() => Promise.resolve(1)), 1);
+    await assert.rejects(async () => dl.gate(() => Promise.reject(new Error("boom"))), /boom/);
+    done();
+    assert.deepEqual(count(), FREE);
+  });
+
+  it("a gate still pending at done(), which still rejects RequestTimeout", async (t) => {
+    clock(t);
+    const count = costs(t);
+    const { dl, done } = startDeadline(MS);
+    const p = Promise.resolve(dl.gate(() => never()));
+    done();
+    await assert.rejects(answeredAfter(p), RequestTimeout);
+    assert.deepEqual(count(), FREE);
+  });
+
+  it("a gate still pending at the deadline, which still rejects RequestTimeout", async (t) => {
+    const c = clock(t);
+    const count = costs(t);
+    const { dl, done } = startDeadline(MS);
+    const p = Promise.resolve(dl.gate(() => never()));
+    const out = assert.rejects(p, RequestTimeout);
+    await c.advance(MS);
+    await out;
+    done();
+    assert.deepEqual(count(), FREE);
+  });
+
+  it("a body read, finished or timed out", async (t) => {
+    const c = clock(t);
+    const count = costs(t);
+    const { dl, done } = startDeadline(MS);
+    const whole = source((i) => (i === 0 ? new Uint8Array([1, 2]) : undefined));
+    assert.deepEqual(await readBytes(whole.req, 10, dl), new Uint8Array([1, 2]));
+    let waiting = false;
+    const stalled = source(() => undefined, {
+      atEnd: () => {
+        waiting = true;
+        return never<void>();
+      },
+      cancel: () => never<void>(),
+    });
+    const p = readBytes(stalled.req, 10, dl);
+    await until(() => waiting, "the stalled read");
+    await c.advance(MS);
+    const out = await answeredAfter(p);
+    assert.ok(out instanceof Response);
+    assert.equal(out.status, bodyTimeout().status);
+    done();
+    assert.deepEqual(count(), FREE);
+  });
+});
+
+describe("a whole request that hands its signal to nobody who reads it", () => {
+  for (const [kind, objects] of [
+    ["a sync store", undefined],
+    ["an async store that ignores the signal", asyncStore],
+  ] as const) {
+    it(`object GET and PUT on ${kind}`, async (t) => {
+      const r = rig(objects ? { objects } : {});
+      await seed(r.inner, PATH);
+      const count = costs(t);
+      const got = await r.call("GET", PATH, { as: "alice" });
+      assert.equal(got.status, 200);
+      assert.deepEqual(count(), FREE, "GET");
+      const put = await r.call("PUT", PATH, { as: "alice", body: { n: 2 } });
+      assert.equal(put.status, 200);
+      assert.deepEqual(count(), FREE, "PUT");
+    });
+  }
+
+  it("a verb GET with a runner that ignores its options", async (t) => {
+    const r = rig();
+    assert.equal((await deploy(r, "k:v", { as: "alice", kind: "function" })).status, 201);
+    const count = costs(t);
+    const res = await r.call("GET", "/k:v", { as: "alice" });
+    assert.equal(res.status, 200);
+    assert.equal(r.stub.calls.length, 1, "the runner ran");
+    assert.deepEqual(count(), FREE);
+  });
+
+  it("a wasm verb GET with a driver that ignores its options", async (t) => {
+    const r = wasmRig();
+    assert.equal((await deployWasm(r, "k:w", { kind: "function" })).status, 201);
+    const count = costs(t);
+    const res = await r.call("GET", "/k:w", { as: "alice" });
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal(r.wasm.invokes.length, 1, "the driver ran");
+    assert.deepEqual(count(), FREE);
+  });
+});
+
+describe("a signal that was read is always aborted", () => {
+  it("at done(), with the AbortError, though nothing listens", (t) => {
+    clock(t);
+    const { dl, done } = startDeadline(MS);
+    const { signal } = dl;
+    const stop = () => {};
+    signal.addEventListener("abort", stop);
+    signal.removeEventListener("abort", stop);
+    const any = AbortSignal.any([signal]);
+    assert.equal(signal.aborted, false);
+    done();
+    assert.equal(signal.aborted, true);
+    assert.deepEqual(reason(signal), ENDED);
+    assert.equal(any.aborted, true, "a derived signal follows");
+  });
+
+  it("at the deadline, with the TimeoutError, which done() does not replace", async (t) => {
+    const c = clock(t);
+    const { dl, done } = startDeadline(MS);
+    const { signal } = dl;
+    await c.advance(MS);
+    assert.deepEqual(reason(signal), TIMED_OUT);
+    const first = signal.reason;
+    done();
+    assert.equal(signal.reason, first);
+  });
+
+  it("when first read after done()", (t) => {
+    clock(t);
+    const { dl, done } = startDeadline(MS);
+    done();
+    assert.equal(dl.signal.aborted, true);
+    assert.deepEqual(reason(dl.signal), ENDED);
+  });
+
+  it("when first read after the timeout and done()", async (t) => {
+    const c = clock(t);
+    const { dl, done } = startDeadline(MS);
+    await c.advance(MS);
+    done();
+    assert.equal(dl.signal.aborted, true);
+    assert.deepEqual(reason(dl.signal), TIMED_OUT);
+  });
+
+  it("and is one object for every reader, spread opts included", async (t) => {
+    clock(t);
+    const { dl, done } = startDeadline(MS);
+    const seen: AbortSignal[] = [];
+    const call = (o: GateOpts) => {
+      assert.ok("signal" in o);
+      const copy = { ...o };
+      assert.ok(copy.signal instanceof AbortSignal);
+      seen.push(copy.signal, o.signal);
+      return 0;
+    };
+    dl.gate(call);
+    dl.gate(call);
+    seen.push(dl.signal);
+    assert.equal(new Set(seen).size, 1);
+    done();
+    assert.equal(seen[0]?.aborted, true);
+  });
+
+  it("when a call reads it from kept opts only after the request ended", (t) => {
+    clock(t);
+    const { dl, done } = startDeadline(MS);
+    let kept: GateOpts | undefined;
+    dl.gate((o) => {
+      kept = o;
+      return 0;
+    });
+    done();
+    assert.equal(kept?.signal.aborted, true);
+  });
+
+  for (const late of [false, true]) {
+    it(`for a runner that kept it, ${late ? "read after" : "read during"} the call`, async () => {
+      let signal: AbortSignal | undefined;
+      let during: boolean | undefined;
+      const runner = stubRunner((c) => {
+        if (!late) {
+          signal = (c.opts as { signal?: AbortSignal }).signal;
+          during = signal?.aborted;
+        }
+        return { ok: true, value: new Uint8Array() };
+      });
+      const r = rig({ runner });
+      assert.equal((await deploy(r, "k:v", { as: "alice" })).status, 201);
+      const res = await r.call("POST", "/k:v", { as: "alice", body: "x" });
+      assert.ok(res.ok, `status ${res.status}`);
+      assert.equal(runner.calls.length, 1, "the runner ran");
+      if (late) signal = optsOf(runner).signal;
+      else assert.equal(during, false, "not aborted while the run is on");
+      assert.ok(signal instanceof AbortSignal);
+      assert.equal(signal.aborted, true);
+      assert.deepEqual(reason(signal), ENDED);
+    });
+  }
+
+  it("a store's listener and the gates reject in the order they were registered", async (t) => {
+    const unhandled = noUnhandled(t);
+    clock(t);
+    const { dl, done } = startDeadline(MS);
+    const order: string[] = [];
+    const first = Promise.resolve(dl.gate(() => never())).catch((e) => {
+      assert.ok(e instanceof RequestTimeout);
+      order.push("first gate");
+    });
+    const second = Promise.resolve(
+      dl.gate(
+        ({ signal }) =>
+          new Promise((_, no) => {
+            signal.addEventListener("abort", () => {
+              order.push("store listener");
+              no(new Error("store stopped"));
+            });
+          }),
+      ),
+    ).catch((e) => {
+      assert.ok(e instanceof RequestTimeout, "the gate's refusal, not the store's error");
+      order.push("second gate");
+    });
+    done();
+    await Promise.all([first, second]);
+    assert.deepEqual(order, ["store listener", "first gate", "second gate"]);
+    await unhandled.check();
+  });
+});
+
+describe("dl.onAbort", () => {
+  it("runs once at done(), and builds no abort of its own", (t) => {
+    clock(t);
+    const count = costs(t);
+    const { dl, done } = startDeadline(MS);
+    let n = 0;
+    dl.onAbort(() => n++);
+    assert.equal(n, 0);
+    done();
+    done();
+    assert.equal(n, 1);
+    assert.deepEqual(count(), FREE);
+  });
+
+  it("runs once when the deadline passes, and not again at done()", async (t) => {
+    const c = clock(t);
+    const { dl, done } = startDeadline(MS);
+    let n = 0;
+    dl.onAbort(() => n++);
+    await c.advance(MS);
+    assert.equal(n, 1);
+    done();
+    assert.equal(n, 1);
+  });
+
+  it("does not run once removed", (t) => {
+    clock(t);
+    const { dl, done } = startDeadline(MS);
+    const ran: string[] = [];
+    const remove = dl.onAbort(() => ran.push("removed"));
+    dl.onAbort(() => ran.push("kept"));
+    remove();
+    remove();
+    done();
+    assert.deepEqual(ran, ["kept"]);
+  });
+
+  for (const how of ["done()", "the timeout"] as const) {
+    it(`does nothing when registered after ${how}`, async (t) => {
+      const c = clock(t);
+      const { dl, done } = startDeadline(MS);
+      if (how === "done()") done();
+      else await c.advance(MS);
+      let n = 0;
+      const remove = dl.onAbort(() => n++);
+      remove();
+      dl.onAbort(() => n++);
+      done();
+      await c.advance(MS);
+      assert.equal(n, 0);
+    });
+  }
+
+  it("keeps registration order across the first read of the signal", (t) => {
+    clock(t);
+    const { dl, done } = startDeadline(MS);
+    const ran: number[] = [];
+    dl.onAbort(() => ran.push(1));
+    dl.onAbort(() => ran.push(2));
+    assert.equal(dl.signal.aborted, false);
+    dl.onAbort(() => ran.push(3));
+    done();
+    assert.deepEqual(ran, [1, 2, 3]);
+    assert.equal(dl.signal.aborted, true);
+  });
+});

@@ -50,6 +50,8 @@ export type Deadline = {
   left(): number;
   expired(): boolean;
   gate<T>(call: (o: GateOpts) => MaybePromise<T>): MaybePromise<T>;
+  // Runs `fn` when the signal would abort, without making one; returns the remover. A no-op once stopped.
+  onAbort(fn: () => void): () => void;
 };
 
 const isThenable = (v: unknown): v is PromiseLike<unknown> =>
@@ -57,37 +59,71 @@ const isThenable = (v: unknown): v is PromiseLike<unknown> =>
 
 export function startDeadline(ms: number): { dl: Deadline; done: () => void } {
   const at = performance.now() + ms;
-  const ctl = new AbortController();
+  // The controller is built only for a holder that reads the signal: an abort nobody can see is not worth its cost.
+  let ctl: AbortController | undefined;
+  let stopped: "timeout" | "ended" | undefined;
+  const waiters = new Set<() => void>();
+  const reason = () =>
+    stopped === "timeout"
+      ? new DOMException("the request timed out", "TimeoutError")
+      : new DOMException("the request ended", "AbortError");
+  const stop = (why: "timeout" | "ended") => {
+    if (stopped) return;
+    stopped = why;
+    // Waiters all precede the first signal read, so running them before the abort keeps registration order.
+    for (const fn of waiters) fn();
+    waiters.clear();
+    // A read signal is always aborted, listened to or not: a holder can poll it or follow it through AbortSignal.any
+    // or fetch, which no listener count shows.
+    ctl?.abort(reason());
+  };
   // A plain timer, not AbortSignal.timeout, so mocked timers can drive it.
-  const timer = setTimeout(
-    () => ctl.abort(new DOMException("the request timed out", "TimeoutError")),
-    ms,
-  );
-  const signal = ctl.signal;
+  const timer = setTimeout(() => stop("timeout"), ms);
   // A timer can fire a hair before the clock reads `at`, so an abort counts as passed. So does the request's end: a
   // step an orphaned import starts after the answer is refused as late.
-  const expired = () => signal.aborted || performance.now() >= at;
+  const expired = () => stopped !== undefined || performance.now() >= at;
   const dl: Deadline = {
     at,
-    signal,
+    get signal() {
+      if (!ctl) {
+        ctl = new AbortController();
+        if (stopped) ctl.abort(reason());
+      }
+      return ctl.signal;
+    },
     left: () => at - performance.now(),
     expired,
+    onAbort(fn) {
+      if (stopped) return () => {};
+      if (ctl) {
+        const { signal } = ctl;
+        signal.addEventListener("abort", fn, { once: true });
+        return () => signal.removeEventListener("abort", fn);
+      }
+      waiters.add(fn);
+      return () => {
+        waiters.delete(fn);
+      };
+    },
     gate<T>(call: (o: GateOpts) => MaybePromise<T>): MaybePromise<T> {
       if (expired()) throw new RequestTimeout();
-      const v = call({ signal });
+      const v = call({
+        get signal() {
+          return dl.signal;
+        },
+      });
       if (!isThenable(v)) return v;
       return new Promise<T>((resolve, reject) => {
-        const onAbort = () => reject(new RequestTimeout());
-        signal.addEventListener("abort", onAbort, { once: true });
+        const remove = dl.onAbort(() => reject(new RequestTimeout()));
         // The losing promise's rejection is handled here, so it is never unhandled.
         Promise.resolve(v as PromiseLike<T>).then(
           (x) => {
-            signal.removeEventListener("abort", onAbort);
+            remove();
             if (expired()) reject(new RequestTimeout());
             else resolve(x);
           },
           (e: unknown) => {
-            signal.removeEventListener("abort", onAbort);
+            remove();
             reject(expired() ? new RequestTimeout() : e);
           },
         );
@@ -98,7 +134,7 @@ export function startDeadline(ms: number): { dl: Deadline; done: () => void } {
   // store call or driver outlives the answer; not a TimeoutError, since the deadline did not pass.
   const done = () => {
     clearTimeout(timer);
-    ctl.abort(new DOMException("the request ended", "AbortError"));
+    stop("ended");
   };
   return { dl, done };
 }

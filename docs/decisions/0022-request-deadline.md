@@ -301,3 +301,22 @@ Options considered:
 - abort the signal at the request's end (chosen). Store work stops, and nothing outlives the answer;
 - reject the pending gates at the request's end and leave the signal to the deadline. The import returns within a
   bound and the stores see no new abort, but the store call itself still runs until it ends.
+
+## Amendment, 2026-12-30 (#1097)
+
+The signal is made when something first reads it. A store gets it as `opts.signal` and a driver in its options, both
+as accessors, so a request whose stores and runner never read it creates no `AbortController` and no `DOMException`.
+The core's own waits (the gate and the body read) register with the deadline and do not read it.
+
+The promise of the 2026-12-15 amendment holds for every signal that was read: it aborts at `at` or at the request's
+end, whether or not anything listens to it then. A first read after either is of a signal already aborted with the
+matching reason.
+
+Options considered:
+
+- make the signal on the first read (chosen);
+- count the listeners and skip the abort when there are none. A holder can poll `signal.aborted`, or follow the signal
+  through `AbortSignal.any` or `fetch`, and no count shows it, so its work would outlive the answer;
+- one shared `AbortError` for every request, which would hand one mutable object to unrelated callers.
+
+A runner that reads the signal, as the Node pool does for each job, still costs one abort per request.

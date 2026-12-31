@@ -1313,7 +1313,9 @@ async function frameBody(
           fuel: lim.maxComputeUnits,
           memoryBytes: lim.maxMemoryBytes,
           deadlineMs: left,
-          signal: ctx.dl.signal,
+          get signal() {
+            return ctx.dl.signal;
+          },
           correlationId: exec.id,
           ...tree,
           imports,
@@ -1334,7 +1336,9 @@ async function frameBody(
       st.called = true;
       out = await ctx.runner.invoke(source, input, {
         deadlineMs,
-        signal: ctx.dl.signal,
+        get signal() {
+          return ctx.dl.signal;
+        },
         correlationId: exec.id,
         ...tree,
         ...(fr.isHttp ? { http: true } : {}),
@@ -1769,7 +1773,7 @@ async function answerInner(
   const headers = outputHeaders(contentTypeOf(d.rec));
   if (!get) return keep(new Response(new Uint8Array(d.output), { headers }), d.output);
 
-  const etag = `W/"${await sha256Hex(new Uint8Array(d.output))}"`;
+  const etag = `W/"${await sha256Hex(d.output)}"`;
   const im = req.headers.get("if-match");
   // A weak tag never matches strongly, so only `*` passes (RFC 9110 13.1.1).
   if (im !== null && !tagsOf(im)?.includes("*"))

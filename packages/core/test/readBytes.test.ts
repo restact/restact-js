@@ -14,6 +14,7 @@ import { source, TARGET } from "./readBytes.helpers.ts";
 function deadline(t: TestContext, ms = 600_000): Deadline {
   const { dl, done } = startDeadline(ms);
   t.after(done);
+  void dl.signal; // Read first, so onAbort goes through real listeners that listeners() can count.
   return dl;
 }
 const listeners = (dl: Deadline) => getEventListeners(dl.signal, "abort").length;

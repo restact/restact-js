@@ -8,6 +8,47 @@ The five packages share one version. The rule for what a bump means while the ve
 
 ## Unreleased
 
+This is the first release of restact-js. It adds [REST:ACT](https://github.com/restact/restact) to a JavaScript or
+TypeScript app: people upload small programs, called verbs, and call them over HTTP. The app decides who may upload and
+what a verb may reach, and every run has a time limit. [Try it](README.md#try-it), or
+[add it to your app](docs/mounting.md).
+
+**What is in it**
+
+- [`@restact/core`](packages/core/README.md) answers the HTTP requests: stored objects with access rules, deploying and
+  calling verbs, and discovery. A verb runs with its caller's authority. If the app allows it, an uploader can make a verb
+  run as its owner.
+- [`@restact/runner`](packages/runner/README.md) runs verbs written in JavaScript or compiled to WebAssembly components, with
+  limits on time and memory. An uploaded verb has no network access.
+- [`@restact/hono`](packages/hono/README.md) and [`@restact/express`](packages/express/README.md) mount the core in an app.
+- [`@restact/store-sql`](packages/store-sql/README.md) keeps objects and verbs in SQLite, Postgres or Cloudflare D1.
+- Options of the core add [MCP for agents](docs/agents.md), [verbs that shape their HTTP response](packages/core/README.md#http-verbs),
+  [signed incoming webhooks](packages/core/README.md#webhook-verification), [secrets](packages/core/README.md#secrets),
+  [quotas](packages/core/README.md#owner-quota) and [verbs in the app's own code, over data it already has](docs/existing-data.md).
+
+The core runs on Node, Deno, Bun and Cloudflare Workers; the Express adapter needs Node.
+[Runtimes](README.md#runtimes) says which runner to use on each. The in-process runner cannot stop every verb on time, so
+use it only for code you trust.
+
+**What it does not promise yet**
+
+- **A stable API.** While the version is `0.x`, a minor release may break your code
+  ([version rule](CONTRIBUTING.md#version-rule)).
+- **An outside audit.** Nobody independent has reviewed the sandbox. Read the [security policy](SECURITY.md) before you run
+  code from strangers.
+- **A proof of isolation.** Tests are not a proof. For tenants who do not trust each other, use the
+  [process pool](docs/process-executor.md) on Linux with Node, which CI tests on x64. [Isolation evidence](docs/isolation-evidence.md) lists the results, the versions
+  and what was not tested. The default pool, `createPool`, does not contain a verb that breaks out of the JavaScript or
+  WebAssembly engine.
+- **A settled setup for self-hosted workerd,** the open-source Workers runtime. The [external executor](docs/external-executor.md)
+  has not been run against the protocol's test suite, so its options can still change ([#319](https://github.com/restact/restact-js/issues/319)).
+- **Exact time limits on hosted Cloudflare.** A hostile verb can run up to about twice its limit plus 2.3 s.
+- **Everything the protocol describes.** Missing are event subscriptions, schedules, background calls, listing objects over
+  HTTP, binary values such as images, language-model calls from a verb, and verbs in Python. A server's discovery document
+  lists what it supports.
+
+The entries below have the details.
+
 ### Added
 
 - [`preflightProcessPool`](docs/process-executor.md#testing-your-setup) in `@restact/runner/process` runs the startup proof without opening a pool. It returns a containment report or reports every refusal it finds with its fix ([#673](https://github.com/restact/restact-js/issues/673)).
@@ -191,7 +232,9 @@ The five packages share one version. The rule for what a bump means while the ve
 - `@restact/runner` takes a host import, on every driver, only when the interface object and the function are own data properties. A host whose `imports` are class instances breaks: a prototype method or a getter is now refused with `unsupported-feature`, like a function not supplied, so wrap the methods in a plain object. Each interface object must be an object that is not an array: a function, a class with static methods or an array is refused. A Proxy must report each member as an own data property, so one that supplies functions only through a `get` trap is refused; where it does, the function its `get` trap returns is the one called. On the in-process runner a trap that throws is now handled like the function throwing: a plain `{ code, message }` is a refusal and anything else is `host-error`. The fields of `tree` are read as own properties too: an inherited `token` is a malformed tree, and an inherited `tenant` or `nested` is ignored. See [the runner README](packages/runner/README.md#api) ([#681](https://github.com/restact/restact-js/issues/681), [#736](https://github.com/restact/restact-js/issues/736), [#760](https://github.com/restact/restact-js/issues/760)).
 - The process executor's `Fix:` lines for `uid-capabilities`, `setpriv-absent`, `uid-proc-hidden`, `uid-tmp-writable` and `cgroup-pids` in `@restact/runner` name the container flag, the systemd setting or the package to use, and `cgroup-pids` gives the pids limit to set. The [guide](docs/process-executor.md#refusals) has a table of steps per platform for `uid-capabilities`, `setpriv-absent`, `uid-proc-hidden`, `uid-tmp-writable` and `host-pid-one`; `cgroup-pids` has none. No check, refusal code or opt-out changes ([#673](https://github.com/restact/restact-js/issues/673)).
 - In `@restact/runner`, a `uid-range` refusal can suggest a `uidBase` whose range passes the host's static checks. A `uid-range-busy` refusal can suggest one that passes the same checks and where the host saw no process holding any of the ids. Consecutive ids with the same reason appear in one `uid-range` refusal with a new `last` value. The `uid-range-busy` fix gives the systemd restart command. If another running pool holds the ids, it tells the operator to check file ownership and every pool's full range, including idle slots, before setting a different `uidBase` ([Choosing uidBase](docs/process-executor.md#choosing-uidbase), [#673](https://github.com/restact/restact-js/issues/673)).
+- `@restact/core` spends less on each request: it parses a JSON body in one scan and one `JSON.parse`, `memoryStore()` reads plain records without `structuredClone`, and the request's `AbortSignal` is made on its first read. Entity tags and answers are the same ([ADR 0022](docs/decisions/0022-request-deadline.md), [#1097](https://github.com/restact/restact-js/issues/1097)).
 - `@restact/store-sql`: `sqliteStore` over `node:sqlite` keeps its prepared statements, up to 128 and none that bound more than 16,384 characters and bytes, instead of preparing each one on every call. `verbs.candidates` answers a path of up to 3 segments with at most 15 point lookups instead of the recursive walk, on SQLite, Postgres and D1. Its answers are the same ([ADR 0021](docs/decisions/0021-indexed-route-lookup.md), [#1095](https://github.com/restact/restact-js/issues/1095)).
+- Buffered `obj.set()` and `obj.remove()` calls in `@restact/core`, and an HTTP verb's `setAt` and `removeAt`, no longer measure the whole object at each call, so the JSON a frame produces for them grows with their number and not its square while the object does not change in between and the objects it writes to fit `maxObjectBytes` together. On a `sync` store with `getAccess`, such as `memoryStore` and `sqliteStore`, they also share a read of the members; an asynchronous store is read at each call as before. Limits, refusals and the commit are the same ([ADR 0013](docs/decisions/0013-object-imports.md), [#1096](https://github.com/restact/restact-js/issues/1096)).
 
 ### Removed
 
@@ -200,6 +243,8 @@ The five packages share one version. The rule for what a bump means while the ve
 
 ### Fixed
 
+- `@restact/runner` ships the licence texts of the third-party code compiled into its runners, `vendor/THIRD-PARTY-LICENSES.txt`, taken from the pinned restactd archive. `pnpm check:pack` fails when the file is missing or differs from its recorded hash, and a test fails when a re-pin replaces a runner and leaves the texts alone ([#1112](https://github.com/restact/restact-js/issues/1112)).
+- `createWorkerdDriver` in `@restact/runner/workerd` can use child time another isolate returns after the budget appeared spent. The front remembers the reported remainder for at most 60 seconds, then asks again on demand. A temporary shortage could otherwise cause 503 responses until midnight UTC ([#1040](https://github.com/restact/restact-js/issues/1040)).
 - `PUT …:verb/policy` in `@restact/core` checks every rule of a verify-gated verb that a deploy checks on the stored record: an action, a concrete route, a name that is not reserved, no redirects, no declared query parameter, an owner and an `execute` policy that admits everyone. A record another server wrote that breaks a rule answers `400` `invalid-input` naming it. When the kind, the redirect grant or the query parameters break it, redeploy the verb, then change its policy ([ADR 0032](docs/decisions/0032-webhook-verification.md), [#943](https://github.com/restact/restact-js/issues/943)).
 - The process executor's `proof-end` refusal gives the time of each part of the end it judged: the exit 0 of an operator's `end`, the exit, the process gone and, by preset, the sandbox's init gone or the slot's id clear, each in ms from the start of the end or `not seen` ([proof-end](docs/process-executor.md#proof-end), [#1013](https://github.com/restact/restact-js/issues/1013)).
 - `@restact/runner`: a name on the host's `Object.prototype` no longer reaches the environment of a process the runner starts (a pool child, the uid helper, the launcher probes and the proof's short processes), and the process executor and its startup proof no longer read one as a limit, a slot, a probe's result or a launcher preset that was left out ([#932](https://github.com/restact/restact-js/issues/932)).

@@ -1,3 +1,4 @@
+import { copyTree, isTree } from "./copy.ts";
 import type {
   Access,
   ArtifactStore,
@@ -70,7 +71,8 @@ function tally() {
 }
 
 // Every call checks and writes in one synchronous step on one thread, so the conditional write is
-// atomic without a lock. Values are cloned on the way in and out so a caller cannot edit a stored one.
+// atomic without a lock. Values are cloned on the way in and out so a caller cannot edit a stored one: structuredClone
+// on every write, and on a read copyTree where the stored record is plain data.
 export function memoryStore(opts: { maxArtifactBytes?: number } = {}): {
   objects: ObjectStore;
   verbs: VerbStore;
@@ -83,6 +85,11 @@ export function memoryStore(opts: { maxArtifactBytes?: number } = {}): {
   const nextVersion = () => `v${++counter}`;
 
   const objs = new Map<string, Stored>();
+  // The stored records, of objects and verbs, that copyTree copies as structuredClone would.
+  const trees = new WeakSet<object>();
+  // `v` is `record` or a part of it.
+  const copyOf = <T>(record: object, v: T): T =>
+    trees.has(record) ? copyTree(v) : structuredClone(v);
   // The keys below each ancestor path, so a read below a path does not pass over the whole store. A key is held under
   // its first INDEX_DEPTH ancestors only: whoever may write must not be able to make one object cost a set per segment
   // of a long path. A set keeps the order of `objs`, and an empty one is dropped.
@@ -136,22 +143,22 @@ export function memoryStore(opts: { maxArtifactBytes?: number } = {}): {
     atomicConditional: true,
     getObject: (path) => {
       const o = objs.get(path);
-      return o && structuredClone(o);
+      return o && copyOf(o, o);
     },
     getAccess: (path): Access | undefined => {
       const o = objs.get(path);
       if (!o) return undefined;
       const { owner, policy, version } = o;
-      return structuredClone(
-        policy === undefined ? { owner, version } : { owner, policy, version },
-      );
+      return copyOf(o, policy === undefined ? { owner, version } : { owner, policy, version });
     },
     putObject: (path, next, ifVersion) => {
       const was = objs.get(path);
       if ((was?.version ?? null) !== ifVersion) return false;
       const version = nextVersion();
       if (was && !shared(path, was.owner)) move(was.owner, -1, -sizeOf(was));
-      objs.set(path, { ...structuredClone(next), version });
+      const stored = { ...structuredClone(next), version };
+      if (isTree(stored)) trees.add(stored);
+      objs.set(path, stored);
       if (!was) index(path);
       if (!shared(path, next.owner)) move(next.owner, 1, sizeOf(next));
       return version;
@@ -181,9 +188,10 @@ export function memoryStore(opts: { maxArtifactBytes?: number } = {}): {
       // One more than the page, for `more`.
       const keys = firstAfter([...below(prefix.slice(0, -1))], after, limit + 1, order);
       return {
-        items: keys
-          .slice(0, limit)
-          .map((k) => ({ path: k, object: structuredClone(objs.get(k) as Stored) })),
+        items: keys.slice(0, limit).map((k) => {
+          const o = objs.get(k) as Stored;
+          return { path: k, object: copyOf(o, o) };
+        }),
         more: keys.length > limit,
       };
     },
@@ -203,12 +211,10 @@ export function memoryStore(opts: { maxArtifactBytes?: number } = {}): {
   const recs = new Map<string, VerbRecord>();
   const { held: verbHeld, move: moveVerb } = tally();
   const key = (pattern: string, name: string) => `${pattern}\0${name}`;
-  const headerOf = ({
-    lang: _l,
-    code: _c,
-    artifactHashes: _a,
-    ...header
-  }: VerbRecord): VerbHeader => structuredClone(header);
+  const headerOf = (r: VerbRecord): VerbHeader => {
+    const { lang: _l, code: _c, artifactHashes: _a, ...header } = r;
+    return copyOf(r, header);
+  };
 
   // A segment trie of the patterns beside the record map, so a lookup costs the nodes along the path and not the
   // catalog. Maps, not objects, because a segment such as "__proto__" is data. Empty nodes are pruned on delete.
@@ -321,11 +327,9 @@ export function memoryStore(opts: { maxArtifactBytes?: number } = {}): {
     const was = recs.get(k);
     if (was) moveVerb(was.owner, -1, -was.code.length);
     moveVerb(rec.owner, 1, rec.code.length);
-    const stored: VerbRecord = {
-      ...structuredClone({ ...rec, code: undefined }),
-      code: new Uint8Array(rec.code),
-      version,
-    };
+    const rest = structuredClone({ ...rec, code: undefined });
+    const stored: VerbRecord = { ...rest, code: new Uint8Array(rec.code), version };
+    if (isTree(rest)) trees.add(stored);
     recs.set(k, stored);
     insert(stored);
     return version;
@@ -406,7 +410,7 @@ export function memoryStore(opts: { maxArtifactBytes?: number } = {}): {
     get: (pattern, name) => {
       const r = recs.get(key(pattern, name));
       // A fresh array: structuredClone would carry a pooled Buffer's whole backing store.
-      return r && { ...structuredClone({ ...r, code: undefined }), code: new Uint8Array(r.code) };
+      return r && { ...copyOf(r, { ...r, code: undefined }), code: new Uint8Array(r.code) };
     },
     put: putRec,
     delete: (pattern, name, ifVersion) => {

@@ -1934,6 +1934,13 @@ counts the adoption twice. A
 verb that appends to a list or keeps a running total has the same problem, and so does one that reads `n` and calls
 `setAtIf` with `n + 1` and an `expected` of `n`: the replay reads the new `n` and increments again.
 
+A `set` that succeeds is not a lock either, even on a [`final`](#declared-data-properties) property. The value waits in
+the buffer, so two requests that overlap can both `set` an unset `claimed` and go on. The second is `409` when it
+commits, after any `setAt` of another path it made has landed. To let one request through, claim with
+`obj.setAtIf(path, "claimed", value, null)` before the other write and stop on `precondition-failed`. An HTTP verb
+has no `setAtIf` and needs none for this: it commits the bound object first, so when the claim is a `set` on that object
+and is refused, its writes to other paths are not made.
+
 A verb makes itself safe to retry. [`Idempotency-Key`](#idempotency-key) covers a lost response when the host sets
 `idempotency`, and it frees the key on every failure, so it does not cover a partial commit. A store commit that spans
 objects ([#264](https://github.com/restact/restact-js/issues/264)) may come later. What a verb can do:

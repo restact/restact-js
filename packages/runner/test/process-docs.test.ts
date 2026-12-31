@@ -746,6 +746,7 @@ const USER_PAGES = [
     globSync(p, { cwd: fileURLToPath(repo) }),
   ),
 ].sort();
+const EVIDENCE = "docs/isolation-evidence.md";
 const RUNNER_README = "packages/runner/README.md";
 const POOL_SECTION = "Node on Linux, process pool";
 
@@ -986,9 +987,10 @@ describe("the documents of the process pool (ADR 0024 slice 9, task 8)", () => {
     );
   });
 
-  // A reader cannot use one run of CI: a number stands with its machine and Node version instead.
-  test("9g.06 no user page links to a single CI run", () => {
-    const linked = USER_PAGES.flatMap((page) =>
+  // A reader cannot use one run of CI: a number stands with its machine and Node version instead. The evidence page is
+  // the exception, since it says which run each result comes from.
+  test("9g.06 no user page but the evidence page links to a single CI run", () => {
+    const linked = USER_PAGES.filter((page) => page !== EVIDENCE).flatMap((page) =>
       [...readRepo(page).matchAll(/restact\/restact-js\/actions\/runs\/\d+/g)].map(
         (m) => page + ": " + m[0],
       ),

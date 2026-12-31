@@ -55,7 +55,7 @@ What restact-js has, which bounds the design:
 - `description` is a member of the record's `declarations`. `entryOf` passes every stored declaration member it does
   not compute through to the descriptor, and discovery, `meta`, the deploy answer and the MCP `list_verbs` tool share
   that builder. `replaced` in `verbRecord.ts` keeps `declarations` on a code-only write, a policy write and a repin.
-- `memoryStore()` clones records with `structuredClone`. `@restact/store-sql` keeps `declarations` as JSON text in a
+- `memoryStore()` clones records on every write and read. `@restact/store-sql` keeps `declarations` as JSON text in a
   `TEXT` column, written with `JSON.stringify` and read with `JSON.parse`.
 - `json.ts` holds the core's JSON reader, `parseJson`: nesting at most 64 (`tooDeep`, a scan of the text with no
   recursion), no member name repeated in one object, finite numbers, integers within ±(2^53−1) unless its `anyInteger` option lifts that bound, no lone

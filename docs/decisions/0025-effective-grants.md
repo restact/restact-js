@@ -248,7 +248,7 @@ under `full` and `read` where the store has `scan`; without `scan`, `read` answe
 `full` ends the invocation `501`. A component or envelope importing `query` is accepted where `verb-object-query` is
 advertised and `403` `disallowed-import` elsewhere, and `getBytes` and `getBytesAt` stay refused at upload.
 
-The last four rows look at nothing (the `query` row only where `verb-object-query` is not advertised): no argument, no
+The last five rows look at nothing (the `query` row only where `verb-object-query` is not advertised): no argument, no
 kind of verb or frame, no principal, no earlier failed read, no store. A write is refused before `forbidden-side-effect`, `unsupported-consistency`, `unauthorized` and every check of
 a name, a path or a value. A failed read in the same frame still makes the frame's answer `503`, or `504` once the
 request deadline has passed (ADR 0013 section 5, ADR 0022 section 4).

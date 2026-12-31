@@ -52,6 +52,17 @@ test("the wasm-runner pin names the v0.1.0-rc.4 release, commit and run", () => 
   assert.equal(wrPin.evidence, "https://github.com/restact/restactd/releases/tag/v0.1.0-rc.4");
 });
 
+// The record repeats the hashes of the runners the texts were taken for, so a re-pin that leaves the texts alone fails
+// here. The bytes cannot prove where the texts came from: take them from the same archive before editing these hashes.
+test("the licence texts are recorded for the pinned runners and hash to their record", () => {
+  const { file, sha256, jsRunnerSha256, wasmRunnerSha256SUMS } = wrPin.licenses;
+  assert.equal(file, "THIRD-PARTY-LICENSES.txt");
+  assert.equal(hex(readFileSync(join(PKG, "vendor", file))), sha256);
+  const stale = "take the licence texts from the new archive, then update their record";
+  assert.equal(jsRunnerSha256, pin.sha256, stale);
+  assert.equal(wasmRunnerSha256SUMS, wrPin.sha256SUMS, stale);
+});
+
 test("SHA256SUMS hashes to the pin and lists exactly three bare names in byte order", () => {
   const sums = readFileSync(join(WR, "SHA256SUMS"));
   assert.equal(hex(sums), wrPin.sha256SUMS);

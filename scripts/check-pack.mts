@@ -2,8 +2,9 @@
 // and every built file `main`, `types` and `exports` name. Needs `pnpm build` first: the runner's and core's `prepack`
 // scripts rebuild their dist, so a pass for those two does not prove the build was complete. pnpm adds the workspace root's
 // LICENSE to a package that has none, so the check relies on that rather than keeping a copy per package. It also refuses a
-// tarball that holds a wasm core module twice.
+// tarball that holds a wasm core module twice, and a runner tarball without the licence texts of the code compiled into it.
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,6 +18,22 @@ const targets = (x: unknown): string[] =>
 const copied = [
   { dir: "runner", packed: "dist/node/process/limit.sh", source: "src/node/process/limit.sh" },
 ];
+
+// The runner's tarball holds the licence texts its pin records. That they belong to the pinned runners is pin.test.ts's.
+function licences(cwd: string, tarball: string): string[] {
+  const { licenses } = JSON.parse(
+    readFileSync(join(cwd, "vendor", "wasm-runner.pin.json"), "utf8"),
+  );
+  if (!licenses) return ["vendor/wasm-runner.pin.json records no licence texts"];
+  const packed = spawnSync("tar", ["-xzOf", tarball, `package/vendor/${licenses.file}`], {
+    encoding: "buffer",
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  if (packed.status !== 0) return [`tarball lacks vendor/${licenses.file}`];
+  if (createHash("sha256").update(packed.stdout).digest("hex") !== licenses.sha256)
+    return [`vendor/${licenses.file} does not match its pinned sha256`];
+  return [];
+}
 
 const root = join(import.meta.dirname, "..");
 const out = mkdtempSync(join(tmpdir(), "restact-pack-"));
@@ -68,6 +85,8 @@ try {
           `${pkg.name}: ${a.packed} is missing from the tarball or differs from ${a.source}`,
         );
     }
+    if (dir === "runner")
+      for (const w of licences(cwd, tarball)) failures.push(`${pkg.name}: ${w}`);
     if ([...files].some((f) => f.endsWith(".wasm"))) {
       const unpacked = join(out, `${dir}-unpacked`);
       mkdirSync(unpacked);

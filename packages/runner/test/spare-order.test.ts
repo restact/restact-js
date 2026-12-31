@@ -252,7 +252,7 @@ for (const [kind, skip] of KINDS) {
       r.close();
     });
     assert.equal(okV(await p), "x");
-    // The JSPI glue reaches the import a turn after the call has started.
+    // The JSPI glue reaches the import after the queued microtask.
     const expected = ["import", "microtask"];
     assert.deepEqual(w.log, kind === "sync" ? expected : expected.reverse());
   });
@@ -275,6 +275,32 @@ for (const [kind, skip] of KINDS) {
     assert.deepEqual(w.unhandled, []);
     await r.close();
   });
+
+  for (const method of ["invoke", "validate"] as const) {
+    test(`${kind}: ${method} aborted while it holds a replacement that fails is timeout`, {
+      skip,
+    }, async (t) => {
+      const w = await watch(t, kind);
+      const r = await w.warm();
+      const first = sync(w.log, () => {
+        w.state.armed = true;
+      });
+      okV(await r.invoke(GET, enc(""), { deadlineMs: D, imports: first }));
+      w.reset();
+      const ctl = new AbortController();
+      const opts = { deadlineMs: D, signal: ctl.signal };
+      const p = method === "invoke" ? r.invoke(UP, enc(""), opts) : r.validate(UP, opts);
+      ctl.abort();
+      const e = err((await p) as Awaited<ReturnType<typeof r.invoke>>);
+      assert.equal(w.state.thrown, 1, "the failure was not hit by the replacement");
+      assert.equal(e.code, "timeout");
+      await w.settle();
+      assert.equal(w.instances(), 0, "an instance was built for an aborted call");
+      assert.equal(okV(await r.invoke(UP, enc(""), { deadlineMs: D })), "up");
+      assert.deepEqual(w.unhandled, []);
+      await r.close();
+    });
+  }
 
   test(`${kind}: a source that always fails to load is tried once per call`, {
     skip,

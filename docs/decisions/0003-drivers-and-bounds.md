@@ -565,8 +565,8 @@ synchronous setup ran before the verb of the call that took it.
   while the host reads the result. A job that arrives meanwhile waits for it, as before.
 - A child of the process pool runs one job, so it builds no replacement.
 - A call that finds no spare builds its own instance. A replacement that fails to build is dropped, and a call that took
-  it while it was building makes one of its own, so the failure costs no call. A call that joined a first load which
-  fails is not given a second one.
+  it while it was building makes one of its own, so the failure costs no call. If that call was aborted meanwhile, it
+  answers `timeout` and builds nothing. A call that joined a first load which fails is not given a second one.
 - `createRunner` starts no replacement for a call whose own build failed. The next call builds again, unless the modules
   failed their integrity check, which stays `host-error`.
 - On the JSPI build no spare is made while a call is suspended, unless another call ends. A call that starts beside

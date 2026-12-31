@@ -354,16 +354,17 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
     return {
       // `retry` is for the caller's rejection branch, so a ready spare costs its call no extra turn. A replacement can
       // fail after a call took it, and that failure is not the call's: `retry` builds it an instance of its own, once.
-      // It rethrows the failure of the call's own build and of a first load, which would read the source again.
+      // It rethrows the failure of the call's own build and of a first load, which would read the source again. It is
+      // undefined for an aborted call, which answers as aborted and builds nothing.
       take(signal?: AbortSignal) {
         const s = spare;
         spare = undefined;
         const replacement = s !== undefined && built;
         return {
           inst: s ?? make(),
-          retry: (e: unknown): Promise<T> => {
-            if (!replacement || closed || isAborted(signal)) throw e;
-            return make();
+          retry: (e: unknown): Promise<T> | undefined => {
+            if (!replacement || closed) throw e;
+            return isAborted(signal) ? undefined : make();
           },
         };
       },
@@ -414,7 +415,9 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
       try {
         spareInst = await taken.inst;
       } catch (e) {
-        spareInst = await taken.retry(e);
+        const again = taken.retry(e);
+        if (!again) return aborted();
+        spareInst = await again;
       }
     } catch (e) {
       if (closed) return failed("unavailable", "the runner is closed");
@@ -461,7 +464,9 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
         try {
           spareInst = await taken.inst;
         } catch (e) {
-          spareInst = await taken.retry(e);
+          const again = taken.retry(e);
+          if (!again) return aborted();
+          spareInst = await again;
         }
       } catch (e) {
         if (closed) return failed("unavailable", "the runner is closed");

@@ -1,9 +1,12 @@
 // A thread worker is sent a wasm build's compiled modules once, keeps one wasm verbs object for its life, and
 // still runs every call on a fresh guest.
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { Worker } from "node:worker_threads";
 import { wasmRunner } from "../gen/integrity.js";
 import { compileModules } from "../src/load.ts";
@@ -196,4 +199,21 @@ test("successive runs in one worker share no memory, fuel or minted codes", asyn
       await p.close();
     }
   });
+});
+
+// A worker has its own Object.prototype, so the getter is planted by a preload that the workers of a child inherit.
+test("a job without modules takes none from the worker's Object.prototype", async () => {
+  ensureGen();
+  const plant = `import { isMainThread } from "node:worker_threads";
+if (!isMainThread) Object.defineProperty(Object.prototype, "mods", { get() { throw new Error("inherited"); } });`;
+  const { stdout } = await promisify(execFile)(
+    process.execPath,
+    [
+      "--import",
+      `data:text/javascript,${encodeURIComponent(plant)}`,
+      fileURLToPath(new URL("fixtures/pool-inherited-mods.ts", import.meta.url)),
+    ],
+    { timeout: 90_000 },
+  );
+  assert.deepEqual(JSON.parse(stdout), ["ok", "ok", "ok", "ok"]);
 });

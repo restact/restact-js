@@ -197,7 +197,7 @@ for (const b of BUILDS) {
 
 type Lean = (
   glue: string,
-  build: { name: string; jspi: boolean; shim: Uint8Array; fixup: Uint8Array },
+  build: { name: string; jco: string; jspi: boolean; shim: Uint8Array; fixup: Uint8Array },
 ) => string;
 const leanGlue = async () => ((await import("../scripts/glue.ts")) as { leanGlue: Lean }).leanGlue;
 
@@ -256,9 +256,15 @@ function input(name: "js_runner" | "js_runner_jspi"): Input {
   built.set(name, got);
   return got;
 }
-const lean = async (i: Input, over: Partial<Input> = {}) =>
+const JCO = (
+  JSON.parse(
+    readFileSync(join(PKG, "node_modules/@bytecodealliance/jco/package.json"), "utf8"),
+  ) as { version: string }
+).version;
+const lean = async (i: Input, over: Partial<Input & { jco: string }> = {}) =>
   (await leanGlue())(over.glue ?? i.glue, {
     name: i.name,
+    jco: over.jco ?? JCO,
     jspi: i.jspi,
     shim: over.shim ?? i.shim,
     fixup: over.fixup ?? i.fixup,
@@ -363,4 +369,36 @@ test("leanGlue: refuses a fixup module that does not start _initialize", async (
   const fixup = Uint8Array.from([...i.fixup.subarray(0, start[1]), ...i.fixup.subarray(start[3])]);
   assert.ok(WebAssembly.validate(fixup));
   await assert.rejects(lean(i, { fixup }), refusedBy(i.name));
+});
+
+// The first function that passes its first two parameters on, with the two swapped: still valid, still the right callee.
+test("leanGlue: refuses a shim that hands its arguments over in another order", async () => {
+  const i = input("js_runner");
+  await lean(i);
+  const [, , body, end] = sections(i.shim).find(([id]) => id === 10) ?? [0, 0, 0, 0];
+  const GET = 0x20;
+  let at = body;
+  while (at < end && [GET, 0, GET, 1].some((x, k) => i.shim[at + k] !== x)) at++;
+  assert.ok(at < end, "no shim function passes two parameters");
+  const shim = i.shim.slice();
+  shim.set([GET, 1, GET, 0], at);
+  assert.ok(WebAssembly.validate(shim));
+  await assert.rejects(lean(i, { shim }), refusedBy(i.name));
+});
+
+test("leanGlue: refuses a conditional helper that does more than the one it replaces", async () => {
+  const i = input("js_runner_jspi");
+  await lean(i);
+  const slow = "slow: new context.WebAssembly.Suspending(fn)";
+  assert.ok(i.glue.includes(slow), "jco's glue has no suspending path");
+  const glue = i.glue.replace(
+    slow,
+    "slow: new context.WebAssembly.Suspending((...a) => (check(context), fn(...a)))",
+  );
+  await assert.rejects(lean(i, { glue }), refusedBy(i.name));
+});
+
+test("leanGlue: refuses the glue of a jco it was not written for", async () => {
+  const i = input("js_runner");
+  await assert.rejects(lean(i, { jco: "1.44.1" }), refusedBy(i.name));
 });

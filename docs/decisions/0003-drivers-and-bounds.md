@@ -560,21 +560,25 @@ For ADR 0024 slice 9 ([#247](https://github.com/restact/restact-js/issues/247)).
 
 A call still gets a fresh instance, and no bound changed. Three edits to jco's glue, made by `scripts/glue.ts` when `gen/` is built
 ([ADR 0002](0002-runner-provenance.md)), take work out of each instantiation. They apply to the js runner and the wasm runner, on
-the synchronous and the JSPI builds. The compiler build runs only at a deploy and keeps jco's glue.
+the synchronous and the JSPI builds. The compiler build runs at a deploy, on an artifact cache miss and at a re-pin, never on an ordinary call, and keeps jco's glue.
 
 - jco links a component through two small modules, a table of trampolines and one that fills it, because the runner's core
   imports functions that need the core's own memory. Those functions are JavaScript closures that read the memory when they are
   called, so the core now imports them directly and the glue calls `_initialize` itself. The build runs the two modules on
-  stand-ins first and stops unless trampoline N reaches function N for every N and `_initialize` runs once.
+  stand-ins first and stops unless trampoline N hands its arguments to function N in order and returns its result, for every N,
+  and `_initialize` runs once.
 - jco made a subclass of each of its five task classes per instance, and V8 then laid out the objects of each anew. The
   instance now gets a function that returns the shared class. Each instance keeps its own counters and tables.
 - On the JSPI builds jco made one instance per suspending import, about 40 a call, to choose a path that cannot suspend when the
   task may not block. The import is now a `WebAssembly.Suspending` function itself. Outside `WebAssembly.promising` an engine
-  refuses such a function with a `SuspendError`, and only `_initialize` runs there. The runner calls no suspending import from it,
-  which `test/glue.test.ts` checks; a runner that did would fail every instantiation, and no verb would run.
+  refuses such a function with a `SuspendError`. Three exports run there: `_initialize`, `cabi_realloc` and `cabi_post_invoke`. The
+  pinned runner calls no suspending import from any of them. `test/glue.test.ts` checks `_initialize`; the component model
+  already forbids an import from the other two, and jco's may-leave guard refused one before.
 
 One instantiation creates 1 wasm instance, where it created 3 on the synchronous builds and 44 (js) or 45 (wasm) on the JSPI ones. The
-two linking modules and the per-import ones stay in the integrity maps, so a `{ modules }` source needs the same names.
+two linking modules and the per-import ones stay in the integrity maps, so a `{ modules }` source needs the same names. Bytes
+are still hashed against those maps. A `{ modules }` source is checked by name only, as before, and the two linking modules are no
+longer instantiated: a wrong module under one of their names used to end the call `unavailable` and now has no effect.
 
 A thread worker is sent a wasm build's compiled modules with its first job of that build, not with each job, and keeps one
 `wasmVerbs` for its life. That object holds compiled modules and options and nothing of a call. A worker that replaces another is

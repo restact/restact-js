@@ -7,6 +7,7 @@ import {
   workerData,
 } from "node:worker_threads";
 import { pluginFunctions } from "../load.ts";
+import { own } from "../own.ts";
 import { dispatchJob } from "../process/job.ts";
 import type { Imports, Runner } from "../runner.ts";
 import { createRunner, failed, poolCap, warmUp } from "../runner.ts";
@@ -101,11 +102,13 @@ const sink = (e: LogEntry) => port0.postMessage({ t: "log", e });
 
 // The main thread sends each build's compiled modules once, so the source's map grows as they arrive. Only those: the
 // shim stays empty, and the pool's limits apply (ADR 0015 section 5).
-const wasmModules: Record<string, WebAssembly.Module> = {};
+const wasmModules: Record<string, WebAssembly.Module> = Object.create(null);
 // One per component cap, for the worker's life; every call still gets a fresh instance.
 const wasmRunners = new Map<number, Runner>();
-const wasmVerbs = ({ mods, cap }: WasmJob) => {
-  Object.assign(wasmModules, mods);
+const wasmVerbs = (job: WasmJob) => {
+  const { cap } = job;
+  // A job without modules must not take any that Object.prototype holds.
+  Object.assign(wasmModules, own(job, "mods"));
   let r = wasmRunners.get(cap);
   if (!r) {
     // poolCap is a symbol key, so it is outside createRunner's public option type.

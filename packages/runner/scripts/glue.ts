@@ -1,13 +1,31 @@
 // The one rewrite of jco's generated glue, made at generation time so the integrity hashes cover its result. It only
 // removes per-instance work, and refuses any glue or module pair that does not have exactly the expected pieces.
 
+// The edits rest on what jco's helpers do and not only on their text, so any other version is refused until someone has
+// read its glue against them.
+const WRITTEN_FOR = "1.44.0";
+
+const CONDITIONAL =
+  "const $cm$conditionalSuspendingHostImport = (context, module, componentIdx, fn) => ";
+// The helper's whole body as it is replaced: a check that jco adds to it must stop the build.
+const CONDITIONAL_BODY = `new context.WebAssembly.Instance(module, { "": {
+	mayBlock: () => {
+		const saved = context.threads.registers[$cm$registerSlot(componentIdx)];
+		return (saved ? $cm$getCurrentThread(context.threads, saved.componentIdx, saved.threadID) : null)?.task.mayBlock() ?? false;
+	},
+	fast: fn,
+	slow: new context.WebAssembly.Suspending(fn)
+} }).exports.run;`;
+
 export function leanGlue(
   glue: string,
-  build: { name: string; jspi: boolean; shim: Uint8Array; fixup: Uint8Array },
+  build: { name: string; jco: string; jspi: boolean; shim: Uint8Array; fixup: Uint8Array },
 ): string {
   const refuse = (what: string): never => {
     throw new Error(`${build.name}: ${what}`);
   };
+  if (build.jco !== WRITTEN_FOR)
+    refuse(`scripts/glue.ts was written for jco ${WRITTEN_FOR}, not ${build.jco}`);
   let text = glue;
   const replace = (re: RegExp, times: number, what: string, to: (...m: string[]) => string) => {
     let n = 0;
@@ -100,29 +118,34 @@ export function leanGlue(
   );
 
   // jco instantiates a module per suspending import to skip suspension when the task may not block. The plain import
-  // already returns or throws there, and the runner calls none during _initialize.
-  replace(
-    /^(const \$cm\$conditionalSuspendingHostImport = \(context, module, componentIdx, fn\) => )new context\.WebAssembly\.Instance[\s\S]*?\}\)\.exports\.run;/gm,
-    build.jspi ? 1 : 0,
-    "the conditional helper",
-    (_, head = "") => `${head}new context.WebAssembly.Suspending(fn);`,
+  // already returns or throws there, and the runner calls none outside its promising invoke.
+  const helpers = text.split(CONDITIONAL).length - 1;
+  if (
+    helpers !== (build.jspi ? 1 : 0) ||
+    (build.jspi && !text.includes(CONDITIONAL + CONDITIONAL_BODY))
+  )
+    refuse("the conditional helper is not the expected one");
+  text = text.replace(
+    CONDITIONAL + CONDITIONAL_BODY,
+    () => `${CONDITIONAL}new context.WebAssembly.Suspending(fn);`,
   );
   return text;
 }
 
-// Runs the two modules on sentinels: shim export N must reach actual N, and _initialize must start once.
+// Runs the two modules on sentinels: shim export N must hand its arguments to actual N in order and hand back the result,
+// and _initialize must start once.
 function checkPair(shim: Uint8Array, fixup: Uint8Array): number {
   const exports = new WebAssembly.Instance(new WebAssembly.Module(shim as BufferSource)).exports;
   const names = Object.keys(exports).filter((n) => n !== "$imports");
   const calls: string[] = [];
   let initialized = 0;
-  // "0" converts for every core value type, as a result and as an argument.
+  // A string of digits converts to every core value type, as an argument and as a result.
   const actual = Object.fromEntries(
     names.map((_, i) => [
       `${i}`,
-      () => {
-        calls.push(`${i}`);
-        return "0";
+      (...args: unknown[]) => {
+        calls.push([i, ...args].join());
+        return "99";
       },
     ]),
   );
@@ -140,9 +163,12 @@ function checkPair(shim: Uint8Array, fixup: Uint8Array): number {
     const f = exports[`${i}`] as ((...a: string[]) => unknown) | undefined;
     if (!f) throw new Error(`no shim export ${i}`);
     calls.length = 0;
-    f(...Array<string>(f.length).fill("0"));
-    if (calls.join() !== `${i}`)
-      throw new Error(`shim export ${i} calls ${calls.join() || "nothing"}`);
+    const args = Array.from({ length: f.length }, (_, k) => `${k + 1}`);
+    const result = f(...args);
+    if (calls.length !== 1 || calls[0] !== [i, ...args].join())
+      throw new Error(`shim export ${i} calls ${calls.join(" then ") || "nothing"}`);
+    if (result !== undefined && String(result) !== "99")
+      throw new Error(`shim export ${i} changes the result`);
   }
   return names.length;
 }

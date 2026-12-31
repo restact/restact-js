@@ -7,6 +7,7 @@ import {
   type ResourceLimits,
   Worker,
 } from "node:worker_threads";
+import { own } from "../own.ts";
 import type { Executor, ExecutorExit, ExecutorFactory, WasmJob, WorkerJob } from "../scheduler.ts";
 import { REPLY, STOP } from "./flag.ts";
 import { codeExt, here } from "./located.ts";
@@ -162,9 +163,10 @@ function thread(
     send: (job: WorkerJob) => {
       let msg = seams.crashSecondJob && seams.jobsSent++ === 1 ? { ...job, crashJob: true } : job;
       // A build's modules go to a worker once. The job is the scheduler's, so a copy drops them.
-      const build = job.wasm?.mods && job.wasm.op;
-      if (build && holds.has(build)) {
-        const { mods: _, ...wasm } = job.wasm as WasmJob;
+      const sent = own(job, "wasm") as WasmJob | undefined;
+      const build = sent && own(sent, "mods") ? sent.op : undefined;
+      if (sent && build && holds.has(build)) {
+        const { mods: _, ...wasm } = sent;
         msg = { ...msg, wasm };
       }
       w.postMessage(msg);

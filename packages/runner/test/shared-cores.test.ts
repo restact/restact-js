@@ -252,8 +252,9 @@ test("JSPI: a map with only the sync builds fails a script with host-error and a
   assert.equal(e.message, "this host has no wasm runner");
 });
 
-// A stand-in for jco that writes the pristine output again, with jco's own copy of each JSPI core, and then alters the build
-// named in HURT: the pinned bytes never give two different cores, so only a stand-in can show that the generator looks.
+// A stand-in for jco that runs the real one once for each build, gives that output every time it is asked, and then alters
+// the build named in HURT: the pinned bytes never give two different cores, so only a stand-in can show that the generator
+// looks. gen/ would not do as its source, since the glue there is already rewritten.
 function fakeJco(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "fake-jco-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -261,21 +262,19 @@ function fakeJco(t: TestContext) {
   writeFileSync(
     jco,
     `#!${process.execPath}
-import { cpSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { cpSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const a = process.argv.slice(2);
-const dir = a[a.indexOf("-o") + 1];
+const at = a.indexOf("-o") + 1;
+const dir = a[at];
 const name = a[a.indexOf("--name") + 1];
-const gen = ${JSON.stringify(pristineGen().gen)};
-const home = (n) => (n === "js_runner" ? gen : join(gen, n));
-mkdirSync(dir, { recursive: true });
-for (const f of readdirSync(home(name)))
-  if (f.startsWith(name + ".") || f === "interfaces") cpSync(join(home(name), f), join(dir, f), { recursive: true });
-if (name.endsWith("_jspi")) {
-  const sync = name.slice(0, -"_jspi".length);
-  for (const f of readdirSync(home(sync)))
-    if (f.startsWith(sync + ".core")) cpSync(join(home(sync), f), join(dir, name + f.slice(sync.length)));
+const real = join(${JSON.stringify(dir)}, "real", name);
+if (!existsSync(real)) {
+  const r = spawnSync(${JSON.stringify(join(PKG, "node_modules", ".bin", "jco"))}, a.with(at, real), { stdio: "inherit" });
+  if (r.status !== 0) process.exit(1);
 }
+cpSync(real, dir, { recursive: true });
 if (name === process.env.HURT) {
   const f = join(dir, name + ".core2.wasm");
   if (process.env.HOW === "change") {

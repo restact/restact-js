@@ -390,3 +390,35 @@ test("evicting a live ledger cannot reset its quota and returns only unused time
   assert.ok(isErr(await call(next.driver, TENANT), "quota"));
   assert.equal((await call(next.driver, TENANT, 999)).ok, true);
 });
+
+test("only names and balances cross requests, never a Durable Object I/O stub", async (t) => {
+  clock(t);
+  const { budget, namespace, gives, leases } = budgets();
+  budget.childSecondsPerTenantPerDay = 1000;
+  let request = 0;
+  const get = namespace.get;
+  namespace.get = (name) => {
+    const owner = request;
+    const object = get(name);
+    return {
+      async lease(req) {
+        if (owner !== request) throw new Error("lease from a different request");
+        return object.lease(req);
+      },
+      async give(req) {
+        if (owner !== request) throw new Error("give from a different request");
+        return object.give(req);
+      },
+    };
+  };
+  const { driver } = await mk({}, { budget, tenantKey: TENANT_KEY });
+  assert.equal((await call(driver, TENANT, 20_000)).ok, true);
+  request++;
+  // A small call spends from both balances and returns their excess to the two objects.
+  assert.equal((await call(driver, TENANT)).ok, true);
+  await flush();
+  assert.equal(gives.length, 2);
+  request++;
+  assert.equal((await call(driver, TENANT, 20_000)).ok, true);
+  assert.equal(leases.length, 4);
+});

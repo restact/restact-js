@@ -443,22 +443,25 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
     setTimeout: (fn, ms) => setTimeout(fn, ms),
     clearTimeout: (t) => clearTimeout(t as number),
   });
-  // Built with the driver, but the BUDGET stub only on the first lease: construction touches no namespace.
+  // Billing state spans requests, but a Durable Object stub can only perform I/O for the request
+  // that obtained it. Cache the name and acquire a fresh stub for each lease and give.
   const now = () => performance.now();
   const makeLedger = (ns: BudgetNamespace, limit: number, tenant?: string): Ledger => {
     const stub = (name: string) => ns.get(ns.idFromName(name)) as BudgetStub;
+    const objectName = async () => {
+      if (tenant === undefined) return BUDGET_OBJECT_NAME;
+      // One counter across levels, slots, deploys and invokes. A failed name lookup is a failed lease.
+      const label = tenant === ANON || nameOf === undefined ? tenant : await nameOf(tenant);
+      return `${BUDGET_OBJECT_NAME}:${label}`;
+    };
     return createLedger({
       figureMs: limit,
       quota: tenant !== undefined,
       stub: () => {
-        if (tenant === undefined) return stub(BUDGET_OBJECT_NAME);
-        // One counter across levels, slots, deploys and invokes. A failed name lookup is a failed lease.
-        const named = (label: string) => stub(`${BUDGET_OBJECT_NAME}:${label}`);
-        if (tenant === ANON || nameOf === undefined) return named(tenant);
-        const object = nameOf(tenant).then(named);
+        const name = objectName();
         return {
-          lease: async (req) => (await object).lease(req),
-          give: async (req) => (await object).give(req),
+          lease: async (req) => stub(await name).lease(req),
+          give: async (req) => stub(await name).give(req),
         };
       },
       now,

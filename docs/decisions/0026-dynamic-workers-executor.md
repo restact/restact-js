@@ -659,7 +659,8 @@ opt-in `budget` options. `childSecondsPerTenantPerDay` applies separately to eac
 `anonymousChildSecondsPerDay` applies once to all anonymous traffic. The range and units match `childSecondsPerDay`.
 Omitting both preserves the deployment breaker alone. `budget: false` disables all three.
 
-The deployment ledger keeps its name, storage format and lease protocol. Each enabled quota has a ledger over
+The deployment ledger keeps its name, storage format and lease protocol. Each lease and return gets a fresh
+Durable Object stub, since workerd binds the stub to its request. Each enabled quota has a ledger over
 another object in the same namespace, named `restact-budget:anon` or `restact-budget:<tenant label>`. The label
 is the slot HMAC where a key is configured. A key rotation starts new identified quotas. The label includes no
 level, slot, tree token or deploy marker. Each object holds one day and one count. Each front caches at most

@@ -8,8 +8,8 @@ component can be an HTTP verb and runs in mode `0x03`. Amended 2026-11-23 (Natha
 belong on the pool only (see "Amendment, 2026-11-23"). Rulings A to F (Nathan, 2026-11-15) and G to L (Nathan,
 2026-11-19 and 2026-11-20) are under "Rulings"; the 2026-11-16 ruling on `maxComputeUnits` is in section 5.
 Amended 2026-11-24 (Nathan), for #242 (ruling N): a record holds one trusted hash per runner pin. Amended
-2026-11-24 (Nathan), for #255: `compile` takes `{ recompile }` only. Amended 2026-12-26, for #261: the pair from
-restactd `v0.1.0-rc.2` (see "Amendment, 2026-12-26"). Amended 2026-12-26, for #689: section 3 step 4.3 and the
+2026-11-24 (Nathan), for #255: `compile` takes `{ recompile }` only. The pair is that of
+restactd `v0.1.0-rc.4` (see "Amendment, 2026-12-26 (#261)"). Amended 2026-12-26, for #689: section 3 step 4.3 and the
 list of refused functions (see "Amendment, 2026-12-26 (#689)").
 
 Amended 2026-12-26, for #703: section 3 step 4.3 implements `delete` and `delete-at` (see "Amendment, 2026-12-26 (#703)").
@@ -151,6 +151,10 @@ type Envelope = {
   `{ tag: "ok", val }` or `{ tag: "err", val }`. A refusal is returned there and recorded as handed, as a thrown
   refusal is for a script. It is never thrown, since a throw from a function with no result type aborts the RUN; a
   recorded host failure or the deadline still aborts it, as for any import. `lent` and `back` are u64, so bigints.
+  `fuel.compose-limited(verb, input, limits, lent)` sends the verb's `compose.invoke-limited` through the same wiring,
+  to the embedder's optional `compose.invokeLimited`, with `limits` before the time left. The core supplies none,
+  because it keeps no compute budget for a whole tree and does not advertise `composition-limits`: `reply` is then the
+  refusal `unsupported-feature`, `back` equals `lent`, and no verb runs.
   `fuel.settle(left)` does nothing and is always bound. The binding is typed against jco's typings for the runtime
   build, so a re-pin that changes those imports fails the typecheck until the binding follows (restactd "Version
   policy").
@@ -700,20 +704,18 @@ the figures are in [ADR 0026](0026-dynamic-workers-executor.md) (amendment 2026-
 
 ## Amendment, 2026-12-26 (#261)
 
-The pair moved to restactd `v0.1.0-rc.2`. `wasm-runner.json` differs from the earlier one in the Wasmtime version alone
-(50.0.2 to 51.0.2), so no constant in the source changed. An artifact compiled by the earlier pair is recompiled on its
-first call (section 6).
+The pair is that of restactd `v0.1.0-rc.4`, on Wasmtime 52.0.1. Its `wasm-runner.json` turns `wasm_component_model_map` off, and
+no constant in the source depends on that. An artifact compiled by another pair is recompiled on its first call (section 6).
 
-restactd measured this pair on a slower machine (Intel i7-8665U, 1.90 GHz) than the one its earlier figures came from (AMD
-Ryzen 7 5800X), so the two sets do not show how the builds differ:
+restactd measured this pair on an AMD Ryzen 7 5800X:
 
-- Compile on Node: 295 ms at 64 KiB, 3.71 s at 1 MiB and 6.90 s at the pool's 2 MiB cap, under its 10 s validate limit. On
-  workerd: 292 ms at 64 KiB and 3.87 s at 1 MiB.
-- Fuel: the lowest rate is 1.01e8 per second, on workerd, for a verb that branches to itself. The in-process rate of
-  100,000,000 per second (ruling L) is 0.99 of that, where it was 0.53 of the rate on the faster machine. On a machine
-  slower than this one such a loop can pass its wall limit before its fuel ends. The rate is unchanged.
-- Hashing an artifact: 5 to 7 ms per MiB.
-- Memory peaks are within 10% of the earlier ones for the code-heavy components.
+- Compile on Node: 185 ms at 64 KiB, 2.48 s at 1 MiB and 4.97 s at the pool's 2 MiB cap, under its 10 s validate limit. On
+  workerd: 171 ms at 64 KiB and 2.38 s at 1 MiB.
+- Fuel: the lowest rate is 1.90e8 per second, on workerd, for a verb that branches to itself. The in-process rate of
+  100,000,000 per second (ruling L) is 0.53 of that. On a machine about half as fast such a loop can pass its wall limit
+  before its fuel ends.
+- Hashing an artifact: 3.4 to 4.5 ms per MiB on Node and workerd.
+- Memory: a code-heavy component peaks at 20.6 MiB at 1 MiB and at 39.4 MiB at 2 MiB.
 
 The pair's verb world declares `delete`, `delete-at`, `remove-bytes`, `remove-bytes-at`, `update-at`, `update-at-if` and
 `query-select` on `object`, `query` and `query-all` on `request`, `invoke-limited` on `compose` and `api-root` on `host`. A

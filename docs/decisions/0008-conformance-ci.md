@@ -660,26 +660,21 @@ Amendment line, 2026-12-24 (#840): the pin is unchanged at `v0.1.0-rc.1`. The co
 [#761](https://github.com/restact/restact-js/issues/761) moves the pin; until then
 [`cascadeRefuse.test.ts`](../../packages/core/test/cascadeRefuse.test.ts) covers the rule.
 
-The asset job pins release `v0.1.0-rc.4` (restactd commit
-`a05aa521ba71d8e00f79fd38694896edbdbb0ea6`), asset `restact-conformance-v0.1.0-rc.4-x86_64-unknown-linux-gnu.tar.gz`,
-sha256 `3f2084528c993d341847c83218d7ab2528ff55cb2f323d6defa8d4cee17cee2d`, with the runners of the same release. The first
-pass is 197 PASS, 0 FAIL, 1 WARN and 106 SKIP; `EXPECTED_PASSES` is 197 and `EXPECTED_SKIPS` is 106. That binary states the
-kind of an upload, so the twelve checks listed for it pass and `AUTHZ/EXEC-STRICT` tests `exec`. `CORE/META-ENTRY` asks
-whether the server exposes a verb's `/props` (restact/restactd#2313) and `OPT/LEADSLASH-VERB` no longer needs the event
-capability (restact/restactd#2282), so both pass and leave the list, which holds the WARN of `CORE/LIM-02` alone.
-The 27 `OPT/JSG-` checks of the JavaScript guest contract that the core draft holds are new and pass. The new SKIPs are
-for features the core does not advertise and for Python, and `CORE/CORS-01` skips because the run names no allowed origin
-(`RESTACT_CONFORMANCE_CORS_ORIGIN`).
+The asset job pins release `v0.1.0-rc.4` (restactd commit `a05aa521ba71d8e00f79fd38694896edbdbb0ea6`), asset
+`restact-conformance-v0.1.0-rc.4-x86_64-unknown-linux-gnu.tar.gz`, sha256
+`3f2084528c993d341847c83218d7ab2528ff55cb2f323d6defa8d4cee17cee2d`, with the runners of the same release. The first pass
+is 197 PASS, 0 FAIL, 1 WARN and 106 SKIP; `EXPECTED_PASSES` is 197 and `EXPECTED_SKIPS` is 106. The list of the first
+pass holds the WARN of `CORE/LIM-02` alone. The 27 `OPT/JSG-` checks of the JavaScript guest contract that the core
+draft holds pass. The SKIPs are for features the core does not advertise and for Python, and `CORE/CORS-01` skips
+because the run names no allowed origin (`RESTACT_CONFORMANCE_CORS_ORIGIN`).
 
 The second pass also selects `OPT/PRES-`, `OPT/SECRETS-`, `OPT/FAILDETAIL-TRAP`, the ten `OPT/JSG-` checks of the HTTP
-Verbs draft (and `OPT/JSG-JOBS-HANDLED`, which shares a prefix with one of them), and `OPT/DELETE-REFUSE-CASCADE` and `AUTHZ/CASCADE-REFUSE-PARITY`, which the Objects draft holds and
-`--profile core` leaves out. It gets the mount's path in
-`RESTACT_CONFORMANCE_SECRETS_PATH` and the fixture `http_probe_query.wasm` in `RESTACT_FIX_HTTP_QUERY`, and requires
-`secrets-management`. The MCP checks call the six tools, the webhook checks
-write their keys through `seal`, and `OPT/HTTPV-LOCATION` leaves the relative reference to `OPT/HTTPV-LOCATION-RELATIVE`.
-The third pass also runs `OPT/ACCESSOR-QUERY-01`, which its prefix selects, and
-`OPT/PRES-VIEW-01`, whose verb `get` this core deploys only with accessors on; it is 14 PASS and 0 SKIP. No entry under
-#761 is left, so `conformancePinGuard.test.ts` is removed with it.
+Verbs draft (and `OPT/JSG-JOBS-HANDLED`, which shares a prefix with one of them), and `OPT/DELETE-REFUSE-CASCADE` and
+`AUTHZ/CASCADE-REFUSE-PARITY`, which the Objects draft holds and `--profile core` leaves out. It gets the fixture
+`http_probe_query.wasm` in `RESTACT_FIX_HTTP_QUERY` and requires `secrets-management`. The MCP checks call the six
+tools, the webhook checks store their keys at `/secrets`, and `OPT/HTTPV-LOCATION` leaves the relative reference to
+`OPT/HTTPV-LOCATION-RELATIVE`. The third pass also runs `OPT/ACCESSOR-QUERY-01`, which its prefix selects, and
+`OPT/PRES-VIEW-01`, whose verb `get` this core deploys only with accessors on; it is 14 PASS and 0 SKIP.
 
 The core advertises `host-api-root`, so `OPT/HOST-API-ROOT` runs in the first pass.
 
@@ -687,31 +682,18 @@ Amendment line, 2026-12-26 (#689): the core advertises `verb-http-query` with `v
 `OPT/HTTPV-QUERY-` checks run in the second pass, which now requires the token. The pin and the other
 passes are unchanged.
 
-Amendment line, 2026-12-26 (#703): the core advertises `object-delete`, and `REQUIRED_FEATURES` has it. The second pass
-also selects `OPT/OBJDELETE-`, seven checks of the Objects draft. Six pass. `OPT/OBJDELETE-FUNCTION` sends a function's
-input as `GET` content, which the core draft makes a MAY and this core refuses, so it gets `400` before the function runs.
-Nathan Byrd ruled on 2026-12-26 that it is an expected FAIL, pinned to that refusal, until a checker with
-[restact/restactd#2749](https://github.com/restact/restactd/issues/2749) fixed is pinned.
-[`objectDelete.test.ts`](../../packages/core/test/objectDelete.test.ts) covers a function's refused delete until then. The
-pin and the other passes are unchanged.
+The core advertises `object-delete`, and `REQUIRED_FEATURES` has it. The second pass also selects `OPT/OBJDELETE-`,
+seven checks of the Objects draft, and all seven pass.
 
-Amendment line, 2026-12-27 (#983): the core serves secrets at `/secrets` and has no mount and no `seal`
-([ADR 0030](0030-secrets-mount.md)), so what this record says of a mount path, `RESTACT_CONFORMANCE_SECRETS_PATH` and
-`RESTACT_CONFORMANCE_WEBHOOK_SECRET_PATH` no longer applies: the second pass gives the binary the owner of the webhook keys
-alone. The checks of `/secrets` are in restact/restactd#2779. `v0.1.0-rc.2` seeds its keys through `seal`, so its
-`OPT/SECRETS-` and `OPT/WEBHOOK-` checks skip and the second pass is off its counts until `RESTACT_CONFORMANCE_TAG` names a
-release with the new checks. `pinned-run-http-verbs.txt`, `HTTPV_PASSES` and `HTTPV_SKIPS` record the pinned binary's run and
-move with the tag. No skip is listed as expected meanwhile, so the job stays red and this change cannot merge unnoticed.
+The core serves secrets at `/secrets` ([ADR 0030](0030-secrets-mount.md)). The second pass gives the binary the owner of
+the webhook keys, in `RESTACT_CONFORMANCE_WEBHOOK_OWNER`, and no path. A dated line above that names a mount path or
+`seal` describes the run of its own pin.
 
 ### The Objects checks
 
 `--profile core` leaves out the checks of the Objects draft. The second pass runs those whose feature the core advertises
-and that a server can answer without a verb's `/props`. It is 90 PASS, 3 FAIL, 0 WARN and 5 SKIP.
+and that a server can answer without a verb's `/props`. It is 105 PASS, 0 FAIL, 0 WARN and 12 SKIP.
 
-- Two FAILs, `OPT/OBJDELETE-FUNCTION` and `OPT/OBJREMOVE-01`, send a function's input as `GET` content, which this core
-  refuses ([restact/restactd#2749](https://github.com/restact/restactd/issues/2749)). The third, `OPT/PUTNULL-05`, refuses
-  the `200` that this core answers to a `PUT` that replaces an object
-  ([restact/restactd#2785](https://github.com/restact/restactd/issues/2785)).
 - The checks that declare a property through `/props` are not selected, since the core serves no `/props` for a verb
   (#186): `OPT/DATAPROP-`, `OPT/PROPDEF-`, `OPT/PUTNULL-FINAL` and `OPT/OBJQUERY-ORDER-`. `OBJ/READ-TIER-GET` and
   `AUTHZ/ANCESTOR-CLAIM-VERB-FRAME` are selected and skip for the same reason.

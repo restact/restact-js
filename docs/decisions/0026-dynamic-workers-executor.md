@@ -118,7 +118,8 @@ to the executor's answer, at most the reservation and at least 1 ms, and the who
 frame never sent is charged nothing. The reservation the front will ask for is `R = cpuMs + 3,000 ms` (13,000 ms for
 `validate` and `compile`), which W7c computes. When the object cannot be reached (a rejected, malformed or timed-out
 lease) the ledger fails closed: frames its balance cannot cover are refused, and no lease is tried for 1 s, doubling to
-30 s and reset by a grant. A spent day refuses what the remainder cannot cover until `endsAt`. It emits
+30 s and reset by a grant. On a `spent` answer the ledger refuses shortfalls above `leftMs` for 60 s or until `endsAt`,
+whichever comes first (amendment in section 10, 2026-12-31). It emits
 `backoff-entered` and `backoff-left` with the classifications `budget-spent`, `budget-unreachable`, `day-rolled` and
 `period-ended`. What an evicted isolate holds is never returned, so eviction errs closed; a child that outruns its
 charge is undercounted. The figure is per deployment, not per tenant. The kill-rate backoff of section 10 is a separate
@@ -634,8 +635,9 @@ unanswered when the request ends is settled `rejected` and charged `R`, so no ho
 refused hold ends the call through `bridge.refuse(message, retryAfterMs)`, which settles `unavailable` with
 `minted: true`; the front's fixed text is the only text the caller sees, never the object's. The texts are "the day's
 child-time budget is spent and nothing ran" and "the child-time budget could not be checked and nothing ran".
-`retryAfterMs` is the time to the day's end for a spent day and the backoff left for an unreachable object; the core
-sends 503 with `Retry-After` clamped to 1 to 30 s. Refusals are `start-failed` events classified `budget-spent`,
+`retryAfterMs` is the time until the front can ask again for a spent budget (section 10, amendment 2026-12-31)
+or the backoff left for an unreachable object. The core sends 503 with `Retry-After` clamped to 1 to 30 s.
+Refusals are `start-failed` events classified `budget-spent`,
 `budget-unreachable` or `budget-wire-mismatch` (the last with the fix "deploy the front script whole, from one
 @restact/runner version"); `events.ts` and the core are unchanged. A composed frame reserves its own `R` and a suspended
 ancestor keeps its hold, so a tree of depth d can hold d reservations. The guards apply to every call, trusted or not;
@@ -651,6 +653,13 @@ Amendment, 2026-12-23 (diagnostics and memory use only; no limit, budget, backof
 The executor's check of a child bundle decodes each core into a preallocated array with an index loop, not through a list of its characters. Measured in Node with the shipped `js`, `wr` and `cc` bundles, not inside workerd. On Node 22.23.4, over 9 runs of each on one machine, the whole check took a median 1.1 s of CPU (0.96 to 2.8 s) decoding through a list and 0.17 s (0.14 to 0.31 s) with the loop. With no heap limit set, the V8 heap peaked near 190 MB with the list. The smallest old-generation limit at which the check passed was 104 to 112 MB with the list on Node 22.23.4 and 24.24.0 (96 MB on 24.22.2), and 40 MB or less with the loop. A Durable Object isolate is limited to 128 MB: the list decode came close to that and was not shown to exceed it. That memory resets caused the rejected runs of the hosted run of 2026-12-23 is suspected and unconfirmed ([#621](https://github.com/restact/restact-js/issues/621)).
 
 ### 10. Spend guards
+
+Amendment, 2026-12-31 (Nathan Byrd, [#1040](https://github.com/restact/restact-js/issues/1040), W7b and W7c).
+Another isolate can return unused time after the object answers `spent`. The front remembers `leftMs` for 60 s
+or until the object's UTC day ends, whichever comes first. During that interval a smaller shortfall that fits
+can still request a lease, and a grant clears the remembered remainder. After the interval, the next call that
+needs a lease asks again. There is no background poll. Another `spent` starts a new interval. The front still
+emits `backoff-entered` for `budget-spent` only once per day.
 
 - `cpuMs` on every child call; `requestTimeoutMs` stays the host's ceiling.
 - S x T trees per tenant, enforced structurally in the executors (section 8).

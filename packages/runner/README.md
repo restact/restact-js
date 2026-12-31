@@ -1356,10 +1356,10 @@ Estimate the bill separately. Sample a representative day, including cold starts
 Check these figures in your account and project each over the billing period.
 
 - For [Workers](https://developers.cloudflare.com/workers/platform/pricing/), count requests and CPU milliseconds
-  for the front and the children together. Each RPC on a Dynamic Worker stub adds a request. For anonymous calls
-  and for identified tenants with `freshIsolatePerCall: true`, include `retire` and any probes as well as `run`.
-  Child CPU includes startup and execution. Use measured CPU, since a child can keep running after the front
-  answers `timeout`
+  for the front and the children together. Each RPC on a Dynamic Worker stub adds a request. Count `retire` and
+  any probes as well as `run` for all deploys (`validate` and `compile`), all anonymous invocations and invocations
+  by identified tenants with `freshIsolatePerCall: true`. Child CPU includes startup and execution. Use measured
+  CPU, since a child can keep running after the front answers `timeout`
   ([hosted measurements](../../docs/decisions/0026-dynamic-workers-executor.md#cost)). If the front and children
   together average 12 ms of CPU per request to the front, the example uses `10,000 × 12 × 30 = 3,600,000` CPU ms
   over 30 days.

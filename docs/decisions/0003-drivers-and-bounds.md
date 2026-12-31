@@ -28,6 +28,9 @@ capped on a host with more than 1 GiB of memory; see Amendment, 2026-12-22 (#820
 Amended 2026-12-24 for [#334](https://github.com/restact/restact-js/issues/334) (Nathan Byrd): the JSPI builds run the
 synchronous builds' core modules, which the package holds once; see Amendment, 2026-12-24 (#334).
 
+Amended 2026-12-30 for [#1093](https://github.com/restact/restact-js/issues/1093): the work an instantiation does and the modules a
+pool worker is sent; see Amendment, 2026-12-30 (#1093).
+
 ## Context
 
 The draft requires a wall-clock, a compute and a memory limit per invocation (§limits), one shared budget per
@@ -594,3 +597,61 @@ ms over 400 calls spaced 8 ms apart, before and then after:
 Calls made back to back still pay for one build each: 5.37 and 5.66 ms per call on Node 22.23.4, 6.16 and 5.19 ms on
 24.22.2, within the noise of a loaded machine. A process child with one job instantiates 3 core modules, where it
 instantiated 6.
+
+## Amendment, 2026-12-30 (#1093)
+
+A call still gets a fresh instance, and no bound changed. Three edits to jco's glue, made by `scripts/glue.ts` when `gen/` is built
+([ADR 0002](0002-runner-provenance.md)), take work out of each instantiation. They apply to the js runner and the wasm runner, on
+the synchronous and the JSPI builds. The compiler build runs at a deploy, on an artifact cache miss and at a re-pin, never on an ordinary call, and keeps jco's glue.
+
+- jco links a component through two small modules, a table of trampolines and one that fills it, because the runner's core
+  imports functions that need the core's own memory. Those functions are JavaScript closures that read the memory when they are
+  called, so the core now imports them directly and the glue calls `_initialize` itself. The build runs the two modules on
+  stand-ins first and stops unless trampoline N hands its arguments to function N in order and returns its result, for every N,
+  and `_initialize` runs once.
+- jco made a subclass of each of its five task classes per instance, and V8 then laid out the objects of each anew. The
+  instance now gets a function that returns the shared class. Each instance keeps its own counters and tables.
+- On the JSPI builds jco made one instance per suspending import, more than 40 a call, to choose a path that cannot suspend when the
+  task may not block. The import is now a `WebAssembly.Suspending` function itself. Outside `WebAssembly.promising` an engine
+  refuses such a function with a `SuspendError`. Three exports run there: `_initialize`, `cabi_realloc` and `cabi_post_invoke`. The
+  pinned runner calls no suspending import from any of them. `test/glue.test.ts` checks `_initialize`; the component model
+  already forbids an import from the other two, and jco's may-leave guard refused one before.
+
+One instantiation creates 1 wasm instance, where it created 3 on the synchronous builds and 48 (js) or 49 (wasm) on the JSPI ones.
+The #1092 amendment above counts 3 core modules an instantiation; it was measured before this change. The
+two linking modules and the per-import ones stay in the integrity maps, so a `{ modules }` source needs the same names. Bytes
+are still hashed against those maps. A `{ modules }` source is checked by name only, as before, and neither the linking modules nor the
+per-import ones are instantiated any more. A wrong module under one of those names has no effect now. Before, one that
+failed to instantiate made a script call `unavailable` and a wasm verb call a minted `host-error`, and one that did instantiate could
+end the call in a `trap`.
+
+A thread worker is sent a wasm build's compiled modules with its first job of that build, not with each job, and keeps one
+`wasmVerbs` for its life. That object holds compiled modules and options and nothing of a call. A worker that replaces another is
+sent them again.
+
+Measured with the runners of restactd `v0.1.0-rc.2`, on a shared, loaded machine, with a script that returns its input and a wasm
+verb that returns the caller's subject, which it asks the host for. The wall times are the median of three alternating rounds of
+`test/bench/percall.ts`; CPU is one interleaved run. Milliseconds, before and after:
+
+| Case                           | median      | p99           | calls/s   | CPU per call |
+| ------------------------------ | ----------- | ------------- | --------- | ------------ |
+| Node 22.23.4, in process       | 3.43 → 2.59 | 11.75 → 13.15 | 260 → 345 | 5.39 → 4.43  |
+| Node 22.23.4, pool             | 4.15 → 2.99 | 9.91 → 8.78   | 361 → 455 | 6.22 → 4.27  |
+| Node 22.23.4, pool, wasm verb  | 4.86 → 3.48 | 12.45 → 10.06 | 317 → 478 | 9.32 → 6.90  |
+| Node 24.24.0, in process       | 3.64 → 2.81 | 12.97 → 10.70 | 251 → 322 | 4.62 → 3.63  |
+| Node 24.24.0, in process, JSPI | 5.24 → 3.45 | 21.72 → 12.32 | 165 → 269 | 7.30 → 4.75  |
+| Node 24.24.0, pool             | 4.53 → 3.39 | 12.35 → 9.99  | 254 → 367 | 7.14 → 6.24  |
+| Node 24.24.0, pool, wasm verb  | 6.16 → 4.76 | 17.25 → 15.14 | 213 → 299 | 11.37 → 9.32 |
+
+p99 varied from run to run: it rose in one of these rows, and in three pool rows of the CPU run. What moved it was not isolated. On the JSPI build RSS
+climbs sooner: over two runs of 20,000 calls it held at 281 and 289 MiB from about 15,000 on, and before the change it was at 285 and
+275 MiB at the end and still rising. The JavaScript heap stayed at 9 MiB, and before the change ended at 10.
+
+What is left of a trivial call is mostly QuickJS starting: on Node 22.23.4 a `validate` of a one-line script takes 0.48 ms on a
+ready instance and a whole run 0.54 ms. Only the runner can remove that. A `js_runner.wasm` that restactd ships already
+initialized (a Wizer snapshot taken after the engine and the SDK are set up) would skip it, if the hash seed is drawn after the
+snapshot and not stored in it, and it would come here as a re-pin ([restactd#2852](https://github.com/restact/restactd/issues/2852)).
+
+Lost: resetting an instance's memory between calls. The runner's globals and tables are not exported, so a reset could not
+be shown complete, and a reused instance breaks per-instance `MINTED`. Lost: a spare for wasm verbs, which costs one
+instance's memory per worker; an instantiation is under the 5 ms mark (ADR 0015).

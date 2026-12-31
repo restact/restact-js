@@ -44,7 +44,7 @@ The bytes are checked twice:
   test and pack, first refuses a vendored wasm that fails its pin, then rebuilds `gen/` when the component hash, the
   glue hash, a core module's hash or the jco version differs (a hand-edited glue among them) or a listed file is
   missing, or when the `generator` digest (SHA-256 of `scripts/transpile.ts` and `scripts/pair.ts`, where the jco flags
-  live, and since 2026-12-24 of `src/coreNames.ts`, which names the shared core modules) differs. The Dynamic Workers child bundle (`gen/workerd/js-child.js`, [ADR
+  live, since 2026-12-24 of `src/coreNames.ts`, which names the shared core modules, and since 2026-12-30 of `scripts/glue.ts`) differs. The Dynamic Workers child bundle (`gen/workerd/js-child.js`, [ADR
   0026](0026-dynamic-workers-executor.md)) has its own entries, `jsChild` and `childBuild`, and so do the wr and cc
   bundles (`wrChild`, `ccChild`; `childBuild` is taken over every digest present). The wr kind runs a second JSPI build
   of the pinned `wasm_runner`, `gen/wasm_runner_jspi/`, made by `transpile.ts` from the same pinned bytes, with entries
@@ -97,6 +97,14 @@ ecosystem. The jco PR's author runs the transpile on the base and on the head an
 The core module hashes in `gen/integrity.js` should not change, because jco takes those modules from the pinned
 component; if one does, jco now alters the runner's bytes and the PR stops until we know why. jco releases are
 watched by hand; Dependabot gives no notice of them.
+
+Amended 2026-12-30 ([#1093](https://github.com/restact/restact-js/issues/1093)): `scripts/glue.ts` rewrites jco's glue for the
+js runner and the wasm runner, both builds of each, before `transpile.ts` hashes it ([ADR 0003](0003-drivers-and-bounds.md),
+Amendment, 2026-12-30 (#1093)). The core modules keep their bytes and hashes. `glue.ts` holds
+the SHA-256 of the jco output each edit was read against, and the build stops on any other output, since a text that still matches
+an edit may behave differently around it. A jco bump that changes the glue therefore changes `glue.ts`: read the new glue against
+the edits, then record the hash the build prints. A pull request that changes `glue.ts` puts the `gen/`
+diff in its description, as a jco bump does.
 
 ## Alternatives considered
 

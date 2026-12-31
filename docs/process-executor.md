@@ -531,6 +531,8 @@ Opt-out: `uncontained: true` with no `launcher`.
 | Alpine         | `apk add setpriv dash-binsh`. The preset also needs dash or bash as `/bin/sh` | Alpine in Docker on Ubuntu 26.04 |
 | Debian, Ubuntu | `apt-get update && apt-get install -y --reinstall util-linux`                 | by reading                       |
 
+The preset uses `setpriv` to set `NoNewPrivs` and drop capabilities as well as change ids. It checks those settings on the slot and the helper. It has no fallback to Node's `spawn` with `uid` and `gid` alone.
+
 ### setpriv-writable
 
 Cause: `setpriv`, or a directory above it, is a symbolic link, is not owned by root, or can be written by group or others. The host runs `setpriv` with its four capabilities.
@@ -579,7 +581,7 @@ Fix: mount proc at /proc without the hidepid option, so that the host reads ever
 
 Opt-out: `uncontained: true` with no `launcher`.
 
-Without `hidepid`, every local user can list every process and its command line.
+Adding `gid=` to a `hidepid` mount does not clear this refusal. The preset checks the mount options even when the host belongs to that group. Without `hidepid`, every local user can list every process and its command line.
 
 | Platform  | Step                                                                                    | Tested on  |
 | --------- | --------------------------------------------------------------------------------------- | ---------- |
@@ -593,6 +595,8 @@ Cause: `os.tmpdir()` or the compile cache directory, or a directory above it, ca
 Fix: start the host with TMPDIR, and NODE_COMPILE_CACHE where it is set, at a directory that the host's uid or root owns and that neither group nor others can write, with every directory above it owned and closed the same way: in Docker and podman `--tmpfs /run/restact-tmp:rw,mode=0700,size=16m -e TMPDIR=/run/restact-tmp`, in a systemd unit `RuntimeDirectory=restact-tmp`, `RuntimeDirectoryMode=0700` and `Environment=TMPDIR=%t/restact-tmp`.
 
 Opt-out: `uncontained: true` with no `launcher`.
+
+This check protects the host. Slots start with an empty environment. A private directory under a shared `/tmp` still fails the check because another user can write to its parent.
 
 Set `TMPDIR` when the host starts. A `TMPDIR` that the app sets later passes the check, and code already loaded from `/tmp` is not seen.
 
@@ -647,7 +651,9 @@ Opt-out: `uncontained: true` with no `launcher`.
 
 Cause: Processes hold ids of the range. The message names the ids and the pids, and `unreadable` among the ids for a process whose status could not be read.
 
-Fix: restart the container or the systemd unit (`systemctl restart UNIT`), not the host process alone, so that no process of those ids is left; another uidBase leaves them running, so use one only if the pids are another running pool's. Where the host found a base, the message adds "(uidBase 98304 is free on this host now)" after "so use one", with the base it found. See [Choosing uidBase](#choosing-uidbase). On a machine where the host runs in neither, reboot, or end those processes yourself once you know that no running pool owns them. That a unit's restart ends every process of the unit rests on the default `KillMode=control-group`, by reading (systemd.kill(5)).
+Fix: restart the container or the systemd unit (`systemctl restart UNIT`), not the host process alone. If the pids belong to another running pool, leave it running and set a different uidBase after checking that the new range owns no files and overlaps no other pool, including idle slots. A unit's restart ends every process of the unit with the default `KillMode=control-group`, by reading (systemd.kill(5)). On a machine where the host runs in neither, reboot, or end those processes yourself once you know that no running pool owns them.
+
+When the startup proof finds the range busy, it abandons its helper without sweeping the range. The message can suggest a base, for example “the host saw no process in the range starting at uidBase 98304”. The scan cannot tell whether an idle slot belongs to another pool. See [Choosing uidBase](#choosing-uidbase).
 
 Opt-out: `uncontained: true` with no `launcher`.
 

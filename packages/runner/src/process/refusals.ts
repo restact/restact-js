@@ -929,9 +929,11 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
     fix: (v) => {
       const base = suggestedBase(v);
       return (
-        "restart the container or the systemd unit (`systemctl restart UNIT`), not the host process alone, so that no process of those ids is left; another uidBase leaves them running, so use one " +
-        (base === undefined ? "" : "(uidBase " + String(base) + " is free on this host now) ") +
-        "only if the pids are another running pool's"
+        "restart the container or the systemd unit (`systemctl restart UNIT`), not the host process alone. If the pids belong to another running pool, leave it running and set a different uidBase " +
+        (base === undefined
+          ? ""
+          : "(the host saw no process in the range starting at uidBase " + String(base) + ") ") +
+        "after checking that the new range owns no files and overlaps no other pool, including idle slots"
       );
     },
     optOut: "launcher",

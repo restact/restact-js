@@ -31,6 +31,9 @@ synchronous builds' core modules, which the package holds once; see Amendment, 2
 Amended 2026-12-26 for [#261](https://github.com/restact/restact-js/issues/261): the runner re-pin to `v0.1.0-rc.2`; see
 Amendment, 2026-12-26 (#261).
 
+Amended 2026-12-30 for [#1093](https://github.com/restact/restact-js/issues/1093): the work an instantiation does and the modules a
+pool worker is sent; see Amendment, 2026-12-30 (#1093).
+
 ## Context
 
 The draft requires a wall-clock, a compute and a memory limit per invocation (§limits), one shared budget per
@@ -552,3 +555,36 @@ For ADR 0024 slice 9 ([#247](https://github.com/restact/restact-js/issues/247)).
   have its own end and loss rules.
 - Node entry: `@restact/runner/node` is unchanged. The process pool has an entry of its own ([ADR
   0024](0024-process-executor.md), "As built, slice 9").
+
+## Amendment, 2026-12-30 (#1093)
+
+A call still gets a fresh instance, and no bound changed. Three edits to jco's glue, made by `scripts/glue.ts` when `gen/` is built
+([ADR 0002](0002-runner-provenance.md)), take work out of each instantiation. They apply to the js runner and the wasm runner, on
+the synchronous and the JSPI builds. The compiler build runs only at a deploy and keeps jco's glue.
+
+- jco links a component through two small modules, a table of trampolines and one that fills it, because the runner's core
+  imports functions that need the core's own memory. Those functions are JavaScript closures that read the memory when they are
+  called, so the core now imports them directly and the glue calls `_initialize` itself. The build runs the two modules on
+  stand-ins first and stops unless trampoline N reaches function N for every N and `_initialize` runs once.
+- jco made a subclass of each of its five task classes per instance, and V8 then laid out the objects of each anew. The
+  instance now gets a function that returns the shared class. Each instance keeps its own counters and tables.
+- On the JSPI builds jco made one instance per suspending import, about 40 a call, to choose a path that cannot suspend when the
+  task may not block. The import is now a `WebAssembly.Suspending` function itself. Outside `WebAssembly.promising` an engine
+  refuses such a function with a `SuspendError`, and only `_initialize` runs there. The runner calls no suspending import from it,
+  which `test/glue.test.ts` checks; a runner that did would fail every instantiation, and no verb would run.
+
+One instantiation creates 1 wasm instance, where it created 3 on the synchronous builds and 44 (js) or 45 (wasm) on the JSPI ones. The
+two linking modules and the per-import ones stay in the integrity maps, so a `{ modules }` source needs the same names.
+
+A thread worker is sent a wasm build's compiled modules with its first job of that build, not with each job, and keeps one
+`wasmVerbs` for its life. That object holds compiled modules and options and nothing of a call. A worker that replaces another is
+sent them again.
+
+What is left of a trivial call is mostly QuickJS starting: on Node 22.23.4 a `validate` of a one-line script takes 0.48 ms on a
+ready instance and a whole run 0.54 ms. Only the runner can remove that. A `js_runner.wasm` that restactd ships already
+initialized (a Wizer snapshot taken after the engine and the SDK are set up) would skip it, if the hash seed is drawn after the
+snapshot and not stored in it, and it would come here as a re-pin ([restactd#2852](https://github.com/restact/restactd/issues/2852)).
+
+Lost: resetting an instance's memory between calls. The runner's globals and tables are not exported, so a reset could not
+be shown complete, and a reused instance breaks per-instance `MINTED`. Lost: a spare for wasm verbs, which costs one
+instance's memory per worker; an instantiation is under the 5 ms mark (ADR 0015).

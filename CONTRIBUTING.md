@@ -101,6 +101,7 @@ For each release, follow these steps.
 The release commit also does the following. Delete this section in the same commit.
 
 - Remove `"private": true` from each published package, and the assertion in `packages/runner/test/pack.test.ts` that the runner is private.
+- Update the assertion in `packages/runner/test/external-guide-checks.ts` that the external executor guide links to the pack steps.
 - Replace the steps that build and pack a checkout with an npm install: [mounting guide](docs/mounting.md#use-the-packages-outside-this-checkout), [external executor](docs/external-executor.md), [docs index](docs/README.md), [project overview](README.md#add-it-to-your-app), and the READMEs of [hono](packages/hono/README.md) and [store-sql](packages/store-sql/README.md) (SQLite and Postgres).
 - Update the text that calls the packages pre-release or says they are not on npm: the introduction of the [project overview](README.md), [SECURITY.md](SECURITY.md) (the bounty sentence and the supported versions), the [core](packages/core/README.md) introduction, the [runner](packages/runner/README.md#status) status and the head of [CHANGELOG.md](CHANGELOG.md).
 - Point the project overview's changelog link at the new version, since it names `#unreleased`.

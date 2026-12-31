@@ -39,7 +39,7 @@ export async function refusal(sha: string, get: Get): Promise<string | null> {
     }
     if (r.conclusion !== "success") {
       why.push(
-        `${r.html_url} ended ${r.conclusion}. Rerun it until it passes, then rerun this job.`,
+        `${r.html_url} ended ${r.conclusion}. If the failure is not in the code, rerun it until it passes, then rerun this job. Otherwise fix it on main and tag that commit.`,
       );
       continue;
     }
@@ -52,7 +52,7 @@ export async function refusal(sha: string, get: Get): Promise<string | null> {
     });
     if (off.length === 0) return null;
     why.push(
-      `${r.html_url} did not test this commit (${off.join(", ")}). A docs-only change skips the tests: tag a commit on main whose run ran them.`,
+      `${r.html_url} did not test this commit (${off.join(", ")}). Tag a commit on main whose run passed them all. A docs-only change skips them, and a renamed job must be renamed in TEST_JOBS too.`,
     );
   }
   return `${sha} is not tested on main:\n${why.join("\n")}`;

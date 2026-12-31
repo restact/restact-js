@@ -17,12 +17,18 @@ const run: Run = {
 const green: Job[] = TEST_JOBS.map((name) => ({ name, conclusion: "success" }));
 const api =
   ({ status = "behind", runs = [run], jobs = green }) =>
-  async (path: string) =>
-    path.startsWith("compare/")
-      ? { status }
-      : path.startsWith("actions/runs/")
-        ? { jobs }
-        : { workflow_runs: runs };
+  async (path: string) => {
+    // Exact paths: the compare direction, the workflow and the filters decide what is accepted.
+    const answers: Record<string, unknown> = {
+      [`compare/main...${SHA}`]: { status },
+      [`actions/workflows/ci.yml/runs?head_sha=${SHA}&branch=main&event=push&per_page=100`]: {
+        workflow_runs: runs,
+      },
+      "actions/runs/7/jobs?filter=latest&per_page=100": { jobs },
+    };
+    assert.ok(path in answers, `unexpected request: ${path}`);
+    return answers[path];
+  };
 const ask = (o: Parameters<typeof api>[0]) => refusal(SHA, api(o));
 
 test("a commit on main whose push run passed every test job is accepted", async () => {
@@ -53,7 +59,9 @@ test("an unfinished or failed run is refused and says what to do", async () => {
   for (const conclusion of ["failure", "cancelled"])
     assert.match(
       (await ask({ runs: [{ ...run, conclusion }] })) ?? "",
-      new RegExp(`ended ${conclusion}\\. Rerun it`),
+      new RegExp(
+        `ended ${conclusion}\\. If the failure is not in the code, rerun it.* fix it on main`,
+      ),
     );
 });
 
@@ -78,5 +86,7 @@ test("the test jobs are the jobs of ci.yml that a docs-only change skips, less t
   const gated = jobs
     .filter((j) => j.includes("\n    if: ${{ !cancelled() && needs.classify.outputs.docs_only"))
     .map((j) => j.trim().split(":")[0]);
+  // The API lists a job by its display name, so a test job with a name: would no longer be found by its id.
+  for (const j of jobs) assert.doesNotMatch(j, /^ {4}name:/m);
   assert.deepEqual(gated.filter((n) => n !== "restactd-asset").sort(), [...TEST_JOBS].sort());
 });

@@ -313,9 +313,9 @@ function judgeChain(
   return undefined;
 }
 
-const S_IFMT = 0o170000;
-const S_IFDIR = 0o040000;
-const S_IFLNK = 0o120000;
+export const S_IFMT = 0o170000;
+export const S_IFDIR = 0o040000;
+export const S_IFLNK = 0o120000;
 
 // A link at setpriv's own path is judged even where the path is not one to run, so a dangling one is named as a link.
 export const isSetprivLink = (chain: readonly ChainLink[]): boolean =>
@@ -415,6 +415,139 @@ export function judgeIdState(
   if (status.noNewPrivs !== 1) return bad("no-new-privs", "1", String(status.noNewPrivs));
   if (status.ppid !== want.ppid) return bad("ppid", String(want.ppid), String(status.ppid));
   return undefined;
+}
+
+// ---- what the programs load (ADR 0024) ----------------------------------------------------------------------------
+
+export type ProgramPath = { program: string; path: string; uid: number; mode: number };
+
+export type ProgramReading =
+  | { k: "ok"; v: readonly ProgramPath[] }
+  | { k: "unlisted"; program: string; status: string }
+  | { k: "unreadable"; path: string; errno: string };
+
+/** Only root can write it: owned by uid 0, with no group or other write bit. */
+export const isClosed = (s: { uid: number; mode: number }): boolean =>
+  s.uid === 0 && (s.mode & 0o022) === 0;
+
+// A library's line, or the loader's own: an optional name, an absolute path and the address. The classes leave out
+// control characters, and the name a space too, so a line is matched in one pass.
+// biome-ignore lint/suspicious/noControlCharactersInRegex: the classes exclude every C0 control character and DEL
+const LOADED = /^\t(?:([^\x00-\x20\x7f]+) => )?(\/[^\x00-\x1f\x7f]*) \(0x[0-9a-f]+\)$/;
+// The object the kernel maps, which has no file.
+const KERNEL_OBJECT = /^\tlinux-(?:vdso(?:32|64)?|gate)\.so\.1(?: => )? \(0x[0-9a-f]+\)$/;
+
+/**
+ * The paths of a loader's list, in order. Any other line, or a list with no path, gives undefined: a list that is read in
+ * part would leave a loaded file unchecked.
+ */
+export function parseLoadList(text: string): readonly string[] | undefined {
+  const out: string[] = [];
+  for (const line of (text.endsWith("\n") ? text.slice(0, -1) : text).split("\n")) {
+    if (KERNEL_OBJECT.test(line)) continue;
+    const [, name, path] = LOADED.exec(line) ?? [];
+    if (path === undefined) return undefined;
+    // A name that is a path is what the program asks for, and may be a link to the other.
+    if (name?.startsWith("/")) out.push(name);
+    out.push(path);
+  }
+  return out.length === 0 ? undefined : out;
+}
+
+export const NSSWITCH = "/etc/nsswitch.conf";
+/** openSUSE's glibc reads this one where the file in /etc cannot be opened. */
+export const USR_NSSWITCH = "/usr/etc/nsswitch.conf";
+/** An account module's file is this, its service and ".so.2". */
+export const NSS_PREFIX = "libnss_";
+// Statuses of a list that cannot be had, shared with the refusal that names a Fix for each.
+export const RELATIVE_SEARCH_DIR = "a search directory is not an absolute path";
+export const LOADER_REPLACED = "the loader file was replaced";
+export const UNKNOWN_ARCH = "the architecture is not known";
+
+const NSS_LINE = /^[ \t\r\v\f]*(passwd|group|passwd_compat|group_compat)[ \t\r\v\f:]/;
+const NSS_SPACE = /[ \t\r\v\f]+/;
+const NSS_WORD = /^[A-Za-z0-9_-]+$/;
+// A closed action list names no service.
+const withoutActions = (words: string): string => words.replace(/\[[^\]]*\]/g, " ");
+
+/**
+ * The services nsswitch.conf names for accounts and groups, each once, or why there is no list. A service name becomes
+ * a library's file name, so only a plain word is taken, and no status holds the text.
+ */
+export function parseNsswitch(text: string): readonly string[] | string {
+  const all = readNssLines(text);
+  if (typeof all === "string" || text.endsWith("\n")) return all;
+  // glibc 2.36 and 2.41 ignore a last line with no newline at its end, so both readings count.
+  const cut = readNssLines(text.slice(0, text.lastIndexOf("\n") + 1));
+  return typeof cut === "string" ? cut : [...new Set([...all, ...cut])];
+}
+
+function readNssLines(text: string): readonly string[] | string {
+  const services = new Set<string>();
+  // Each database's services, and the databases with a line that names one before any "#".
+  const named = new Map<string, Set<string>>();
+  const lines = new Set<string>();
+  for (const whole of text.split("\n")) {
+    const line = whole.split("#", 1)[0] ?? "";
+    const [head, database] = NSS_LINE.exec(line) ?? [];
+    if (head === undefined || database === undefined) continue;
+    const own = named.get(database) ?? new Set<string>();
+    named.set(database, own);
+    const words = withoutActions(line.slice(head.length));
+    if (words.includes("[")) return "an action list does not end";
+    for (const word of words.split(NSS_SPACE)) {
+      if (word === "") continue;
+      if (!NSS_WORD.test(word)) return "a service name is not a plain word";
+      lines.add(database);
+      services.add(word);
+      own.add(word);
+    }
+    // glibc 2.33 and later reads past a "#", up to 2.32 does not: both count, and nothing past it refuses.
+    const past = withoutActions(whole.slice(head.length)).split("[", 1)[0] ?? "";
+    for (const word of past.split(NSS_SPACE)) {
+      if (!NSS_WORD.test(word)) continue;
+      services.add(word);
+      own.add(word);
+    }
+  }
+  for (const database of ["passwd", "group"]) {
+    const missing = !lines.has(database);
+    // With no line, glibc reads the files; some builds read compat and then the files.
+    if (missing) services.add("files").add("compat");
+    // compat takes its source from the _compat line, and nis where there is none.
+    if ((missing || named.get(database)?.has("compat")) && !lines.has(database + "_compat")) {
+      services.add("nis");
+    }
+  }
+  return [...services];
+}
+
+/** The first path that a slot could write is the refusal. Links are followed by the reader and never judged. */
+export function judgeProgramPaths(paths: readonly ProgramPath[]): Refusal | undefined {
+  if (paths.length === 0) throw restactError("no path of the programs was checked");
+  for (const p of paths) {
+    const type = p.mode & S_IFMT;
+    if (type === S_IFLNK) throw restactError("a program's path is judged after its links");
+    if (isClosed(p)) continue;
+    return {
+      code: "uid-program-writable",
+      values: {
+        program: p.program,
+        path: p.path,
+        kind: type === S_IFDIR ? "directory" : "file",
+        owner: p.uid,
+        mode: (p.mode & 0o7777).toString(8),
+      },
+    };
+  }
+  return undefined;
+}
+
+/** An unreadable path is the host-file refusal of the evaluator, not one of these. */
+export function judgeProgramReading(r: ProgramReading): Refusal | undefined {
+  if (r.k === "ok") return judgeProgramPaths(r.v);
+  if (r.k === "unreadable") return undefined;
+  return { code: "uid-program-unlisted", values: { program: r.program, status: r.status } };
 }
 
 // ---- the helper's wire (ADR 0024 section 8) ---------------------------------------------------------------------------

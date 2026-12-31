@@ -116,9 +116,9 @@ export function memoryStore(opts: { maxArtifactBytes?: number } = {}): {
       );
     },
     putObject: (path, next, ifVersion) => {
-      if ((objs.get(path)?.version ?? null) !== ifVersion) return false;
-      const version = nextVersion();
       const was = objs.get(path);
+      if ((was?.version ?? null) !== ifVersion) return false;
+      const version = nextVersion();
       if (was && !shared(path, was.owner)) move(was.owner, -1, -sizeOf(was));
       objs.set(path, { ...structuredClone(next), version });
       if (!was) index(path);

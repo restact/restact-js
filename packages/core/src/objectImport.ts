@@ -1,6 +1,5 @@
 import { isFullAuthority } from "./binding.ts";
 import { requestTimeout, TIMEOUT_DETAIL } from "./deadline.ts";
-import { listedTo } from "./frame.ts";
 import type { EffectiveGrants } from "./grants.ts";
 import { jcs, parseJson } from "./json.ts";
 import {
@@ -42,6 +41,7 @@ import { admitsAll, type Rule } from "./props.ts";
 import { type Dim, quotaBody, quotaProblem } from "./quota.ts";
 import { OWNER_ONLY, SEAL, STORED_ONLY } from "./secrets.ts";
 import type { Settled } from "./settle.ts";
+import { offeredTo } from "./trustedAuthor.ts";
 import type {
   Access,
   Json,
@@ -101,7 +101,9 @@ const same = (a: Json | undefined, b: Json | undefined) =>
 // how many have started, and how many have not settled.
 const DIRECT = new WeakMap<object, { begun: number; live: number }>();
 function directOf(tree: object) {
-  const d = DIRECT.get(tree) ?? { begun: 0, live: 0 };
+  const existing = DIRECT.get(tree);
+  if (existing) return existing;
+  const d = { begun: 0, live: 0 };
   DIRECT.set(tree, d);
   return d;
 }
@@ -1148,7 +1150,7 @@ export function objectImport(
               // Reserved by a secrets mount: no invocation reaches a definition of the name.
               if (ctx.secrets && n === SEAL) continue;
               const h = bestHead(g, at, n);
-              if (h !== undefined && listedTo(h, p, ctx.features)) out.push(n);
+              if (h !== undefined && offeredTo(ctx, h, p)) out.push(n);
             }
             return out.sort();
           } catch {

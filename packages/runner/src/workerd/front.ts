@@ -653,7 +653,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
   function start(req: Req): Promise<Outcome<unknown>> {
     const { tree } = req;
     const tenant = req.deploy?.tenant ?? tree?.tenant ?? ANON;
-    let root = tree === undefined ? undefined : roots.get(tree.token);
+    const root = tree === undefined ? undefined : roots.get(tree.token);
     // A late frame of an ended tree must not start a new one: the core marks a frame nested only when an uploaded frame
     // of its driver tree sits above it, and no token opens two trees, so nested with no live root means the tree ended.
     // A root never takes a live token.
@@ -680,7 +680,6 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       frames: [],
       orphans: 0,
     };
-    root = r;
     if (owner && tree !== undefined) roots.set(tree.token, r);
     const token = `f${++r.n}`;
     const t0 = performance.now();
@@ -858,7 +857,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
         }
         if (hold) {
           const h = await hold.ready;
-          seen.holdMs = since() - (seen.admitMs ?? 0);
+          seen.holdMs = since() - seen.admitMs;
           // A refusal or the call's end settled the frame already.
           if (!h.ok || settled) return;
           if (r.ended) {

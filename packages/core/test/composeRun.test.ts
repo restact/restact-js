@@ -155,7 +155,9 @@ describe("the child runs as the tree's principal, under its own policy (section 
       },
       src: prog(["call", "c:v"]),
     });
-    await verbProblem(await post(r, "p:v"), 403, "forbidden");
+    const b = await verbProblem(await post(r, "p:v"), 403, "forbidden");
+    assert.equal(b.detail, "the verb is not granted compose");
+    assert.deepEqual(r.stub.promised, [true]);
     assert.equal(r.stub.calls.length, 1);
   });
 

@@ -255,9 +255,8 @@ describe("invoking a component: outcomes settle as a script's do", () => {
 describe("invoking a component: only the granted imports are supplied (H5, H8)", () => {
   // host is ambient, not a grant: the test after the table asserts it.
   const supplied = (r: { wasm: ReturnType<typeof fakeWasm> }) =>
-    Object.entries(r.wasm.invokes[0]?.opts.imports ?? {})
-      .filter(([k, v]) => k !== "host" && v !== undefined)
-      .map(([k]) => k)
+    Object.keys(r.wasm.invokes[0]?.opts.imports ?? {})
+      .filter((k) => k !== "host")
       .sort();
   const withImports = (...names: string[]) => {
     const w = fakeWasm();
@@ -312,7 +311,9 @@ describe("invoking a component: only the granted imports are supplied (H5, H8)",
         return runErr(x.code, x.message);
       }
     };
-    await assertProblem(await send(r), 403, "forbidden");
+    const b = await assertProblem(await send(r), 403, "forbidden");
+    assert.equal(b.detail, "the verb is not granted compose");
+    assert.deepEqual(supplied(r), ["compose"]);
     assert.equal(r.stub.calls.length, 0, "the child script never ran");
   });
 
@@ -395,7 +396,7 @@ describe("invoking a stored component: the host's grants decide what it is hande
     const res = await send(r);
     assert.equal(res.status, 200, await res.clone().text());
     assert.equal(r.wasm.invokes.length, 1, "the driver ran (the intercept fired)");
-    assert.equal(handed(r).compose, undefined, "no compose import is supplied");
+    assert.deepEqual(Object.keys(handed(r)), [], "no compose import is supplied");
     assert.deepEqual(await ifacesOf(r), ["rest-act:plugin/host"]);
   });
 
@@ -488,6 +489,7 @@ describe("a component's compose import in process (ADR 0025 D6)", () => {
     };
     const res = await send(r);
     assert.equal(r.wasm.invokes.length, 1, "the driver ran (the intercept fired)");
+    assert.deepEqual(Object.keys(r.wasm.invokes[0]?.opts.imports ?? {}), ["compose"]);
     assert.equal(r.stub.calls.length, 0, "no child ran");
     return { res, seen };
   }

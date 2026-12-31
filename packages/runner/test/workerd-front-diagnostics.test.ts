@@ -9,13 +9,20 @@ import {
   type Behaviour,
   BUSY,
   type BudgetBehaviour,
+  deferred,
   fakeBudgetNamespace,
   GRANT,
+  grantAsked,
   IN,
   isErr,
   mk,
+  nest,
   okRun,
+  owner,
   SRC,
+  sleep,
+  until,
+  wasmCall,
 } from "./workerd-front-helpers.ts";
 
 type Diag = {
@@ -26,6 +33,7 @@ type Diag = {
   cause: string;
   cpuMs: number | null;
   admitMs: number | null;
+  holdMs: number | null;
   runMs: number | null;
   totalMs: number;
   child: { wallMs: number; cold: boolean } | null;
@@ -655,6 +663,262 @@ test("guard: with diagnostics, a hostile rejection is still charged cpuMs + 3,00
     clock.mock.restore();
   }
 });
+
+test("a record's times start and end where each phase does", async () => {
+  let now = 1_000_000;
+  const admitted = deferred<void>();
+  const bud = fakeBudgetNamespace({
+    lease: async (req) => {
+      await admitted.promise;
+      await sleep(20);
+      now += 200;
+      return grantAsked(req);
+    },
+  });
+  const { driver, seen } = await rig(
+    {
+      tryAdmit: () => {
+        now += 500;
+        admitted.resolve();
+        return GRANT;
+      },
+      run: () => {
+        now += 300;
+        return okRun();
+      },
+    },
+    { budget: { childSecondsPerDay: 10_000, namespace: bud.ns } },
+  );
+  const clock = mock.method(performance, "now", () => now);
+  try {
+    assert.equal((await driver.invoke(SRC, IN, opts())).ok, true);
+  } finally {
+    clock.mock.restore();
+  }
+  const d = seen[0] as Diag;
+  assert.deepEqual([d.admitMs, d.holdMs, d.cpuMs, d.runMs, d.totalMs], [500, 200, 4300, 300, 1000]);
+});
+
+test("a nested frame waiting on its root's admission records why that failed", async () => {
+  const answer = deferred();
+  const { raw, seen, fake } = await rig({ tryAdmit: () => answer.promise });
+  const root = owner(raw);
+  const child = nest(raw);
+  await until(() => fake.ops("tryAdmit").length === 1, "the root to ask for a slot");
+  answer.resolve({ status: "unavailable", reason: "queue-full", message: SECRET });
+  assert.ok(isErr(await root, "unavailable"));
+  assert.ok(isErr(await child, "unavailable"));
+  assert.deepEqual(
+    seen.map((d) => d.cause),
+    ["admit-queue-full", "admit-queue-full"],
+  );
+});
+
+// ---- #1074: what a driver does with the option on and off ----
+// Each case runs once with a sink and once without on a fixed clock, then makes one more call that asks for more time
+// than the first lease left, so that lease shows what the case was charged.
+
+type Rigged = Awaited<ReturnType<typeof mk>>;
+type Case = {
+  behaviour: Behaviour;
+  lease?: BudgetBehaviour["lease"];
+  /** Runs the case's calls and answers their outcomes. */
+  calls?: (r: Rigged) => Promise<unknown[]>;
+  causes: string[];
+  /** The clock reads the record alone needs: start and end, admission, hold, and the run's two. */
+  clockReads: number;
+  /** The run calls that reached a session, the last call's not counted. */
+  runs: number;
+};
+const one = async ({ driver }: Rigged) => [
+  await driver.invoke(SRC, IN, { deadlineMs: 2000, correlationId: "c-1" }),
+];
+const cancelled =
+  (ready: (r: Rigged) => boolean) =>
+  async (r: Rigged): Promise<unknown[]> => {
+    const ac = new AbortController();
+    const p = r.driver.invoke(SRC, IN, { deadlineMs: 2000, signal: ac.signal });
+    await until(() => ready(r), "the call to reach the point where it is cancelled");
+    ac.abort();
+    return [await p];
+  };
+const firstRun = (first: () => unknown): Behaviour => {
+  let n = 0;
+  return { run: () => (n++ === 0 ? first() : okRun()) };
+};
+const refusal = (reason: string) => ({
+  kind: "error",
+  code: "unavailable",
+  message: SECRET,
+  reason,
+});
+
+const ON_OFF: Record<string, () => Case> = {
+  "an answered call": () => ({
+    behaviour: {},
+    causes: ["answered"],
+    clockReads: 6,
+    runs: 1,
+  }),
+  "an answered validate": () => ({
+    behaviour: {},
+    calls: async ({ driver }) => [await driver.validate(SRC, { tree: { token: "t-v" } })],
+    causes: ["answered"],
+    clockReads: 6,
+    runs: 1,
+  }),
+  "an answered compile": () => ({
+    behaviour: {},
+    calls: async ({ driver }) => [
+      await driver.wasmVerbs.compile(IN, { recompile: false, tree: { token: "t-c" } }),
+    ],
+    causes: ["answered"],
+    clockReads: 6,
+    runs: 1,
+  }),
+  "an answered wasm call": () => ({
+    behaviour: {},
+    calls: async ({ driver }) => [await driver.wasmVerbs.invoke(IN, IN, wasmCall())],
+    causes: ["answered"],
+    clockReads: 6,
+    runs: 1,
+  }),
+  "a call whose child ended": () => ({
+    behaviour: firstRun(() => childEnd({ category: "cpu-limit", textChars: 3 })),
+    causes: ["child-ended"],
+    clockReads: 6,
+    runs: 1,
+  }),
+  "a run the executor refused": () => ({
+    behaviour: firstRun(() => refusal("queue-full")),
+    causes: ["executor-refused"],
+    clockReads: 6,
+    runs: 1,
+  }),
+  "a run refused for a damaged bundle": () => ({
+    behaviour: firstRun(() => refusal("bundle-refused")),
+    causes: ["executor-refused"],
+    clockReads: 6,
+    runs: 1,
+  }),
+  "a run that rejected": () => ({
+    behaviour: firstRun(() => {
+      throw new Error(SECRET);
+    }),
+    causes: ["run-rejected"],
+    clockReads: 6,
+    runs: 1,
+  }),
+  "a call refused at admission": () => ({
+    behaviour: {
+      tryAdmit: (_slot, _arg, n) =>
+        n === 0 ? { status: "unavailable", reason: "queue-full", message: SECRET } : GRANT,
+    },
+    causes: ["admit-queue-full"],
+    clockReads: 3,
+    runs: 0,
+  }),
+  "a call refused by its hold, then one refused at entry": () => ({
+    behaviour: { tryAdmit: () => new Promise(() => {}) },
+    lease: spent,
+    calls: async (r) => [...(await one(r)), ...(await one(r))],
+    causes: ["budget-spent", "budget-spent"],
+    clockReads: 3,
+    runs: 0,
+  }),
+  "a call cancelled while its run is out": () => ({
+    behaviour: firstRun(() => new Promise(() => {})),
+    calls: cancelled((r) => r.fake.sessions[0]?.runs.length === 1),
+    causes: ["front-ended"],
+    clockReads: 5,
+    runs: 1,
+  }),
+  "a call cancelled while it waits for admission": () => ({
+    behaviour: {
+      tryAdmit: (_slot, _arg, n) => (n === 0 ? new Promise(() => {}) : GRANT),
+    },
+    calls: cancelled((r) => r.fake.ops("tryAdmit").length === 1),
+    causes: ["front-ended"],
+    clockReads: 3,
+    runs: 0,
+  }),
+};
+
+// The fixed clock also stops until(), so the runner's own limit ends a case that hangs.
+for (const [what, make] of Object.entries(ON_OFF))
+  test(`${what} is the same with diagnostics on and off, and off reads no clock for a record`, {
+    timeout: 20_000,
+  }, async () => {
+    const play = async (on: boolean) => {
+      const c = make();
+      const bud = fakeBudgetNamespace(c.lease === undefined ? {} : { lease: c.lease });
+      const records: Diag[] = [];
+      const r = await mk(c.behaviour, {
+        budget: { childSecondsPerDay: 10_000, namespace: bud.ns },
+        // One slot each, so both drivers ask the same one.
+        slots: { identified: 1, anonymous: 1 },
+        ...(on ? { diagnostics: (d: Diag) => records.push(d) } : {}),
+      });
+      let reads = 0;
+      // Every read counts: the fakes, the deadline, the ledger and the events read as often with the option as without.
+      const clock = mock.method(performance, "now", () => {
+        reads++;
+        return 1_000_000;
+      });
+      const wall = Date.now();
+      const day = mock.method(Date, "now", () => wall - (wall % 86_400_000) + 3_600_000);
+      let outcomes: unknown[];
+      let clockReads: number;
+      try {
+        outcomes = await (c.calls ?? one)(r);
+        // The last clock read of a call may come a microtask after its outcome.
+        await new Promise<void>((done) => setImmediate(done));
+        clockReads = reads;
+        outcomes.push(await r.driver.invoke(SRC, IN, { deadlineMs: 60_000 }));
+        await new Promise<void>((done) => setImmediate(done));
+      } finally {
+        clock.mock.restore();
+        day.mock.restore();
+      }
+      await r.driver.close();
+      return {
+        c,
+        records,
+        clockReads,
+        seen: {
+          outcomes,
+          sessions: r.fake.sessions.map((s) => ({
+            ...s,
+            runs: s.runs.map(({ frame, cpuMs, kind, opts: { diagnose: _, ...sent } }) => ({
+              frame,
+              cpuMs,
+              kind,
+              opts: sent,
+            })),
+          })),
+          ops: r.fake.log.map(({ op, slot }) => ({ op, slot })),
+          asked: bud.leases,
+          given: bud.gives.map((g) => g.ms),
+          events: r.events,
+        },
+      };
+    };
+    const on = await play(true);
+    const off = await play(false);
+    assert.deepEqual(off.seen, on.seen);
+    assert.deepEqual(
+      on.records.slice(0, on.c.causes.length).map((d) => d.cause),
+      on.c.causes,
+    );
+    assert.equal(off.records.length, 0);
+    const lastRan = on.c.lease === undefined ? 1 : 0;
+    assert.equal(
+      on.seen.sessions.flatMap((s) => s.runs).length,
+      on.c.runs + lastRan,
+      "the case did not take the path it names",
+    );
+    assert.equal(on.clockReads - off.clockReads, on.c.clockReads);
+  });
 
 test("workerd child timing reads own fields once and propagates getter failures", () => {
   let reads = 0;

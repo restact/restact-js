@@ -10,6 +10,7 @@ import type { VerbsCtx } from "../src/verbs.ts";
 import { type Rig, rig, seed } from "./dataPlane.helpers.ts";
 import { putPublic } from "./invoke.helpers.ts";
 import { asyncStore, type Fn, objectRig, refusal, run, text } from "./object.helpers.ts";
+import { backendOf } from "./secrets.helpers.ts";
 
 const PUB = { read: ["public"], write: ["public"] };
 const sizeOf = (v: unknown) => new TextEncoder().encode(JSON.stringify(v)).length;
@@ -377,5 +378,114 @@ describe("the limits a reused byte count is compared with", () => {
     const res = await r.call("PUT", "/x/y", { as: "alice", body: { probe: "b" } });
     assert.ok(nested.length > 1, "the ancestor was read");
     assert.equal(res.status, 200, "both sides of the difference hold the grown value");
+  });
+});
+
+// --- property rules -----------------------------------------------------------------------------------------------
+
+// Runs `fn` and counts how often the rules of a path are resolved. A path that `probe` is declared for gets one entry of
+// that name in each result.
+async function resolved(fn: () => unknown): Promise<number> {
+  const { set } = Map.prototype;
+  let n = 0;
+  Map.prototype.set = function (k: unknown, v: unknown) {
+    if (k === "probe" && Array.isArray((v as { write?: unknown } | null)?.write)) n++;
+    return set.call(this, k, v);
+  };
+  try {
+    await fn();
+  } finally {
+    Map.prototype.set = set;
+  }
+  return n;
+}
+
+describe("how often one operation resolves the property rules of a path", () => {
+  const dataProperties = [{ pattern: "x/{id}", name: "probe", acl: PUB }];
+  const call = async (r: Rig, method: string, want: number, init: object = {}, path = "/x/y") => {
+    const res = await r.call(method, path, { as: "alice", ...init });
+    assert.equal(res.status, want, await res.clone().text());
+    return res;
+  };
+  const verb = async (fn: Fn, members: Record<string, string> = { probe: "a" }) => {
+    const r = objectRig({ dataProperties });
+    r.use(fn);
+    await putPublic(r, "z:v");
+    await seed(r.inner, "/x/y", { members });
+    return resolved(async () => {
+      const res = await run(r, "z:v");
+      assert.equal(res.status, 200, JSON.stringify(res.out));
+    });
+  };
+
+  it("a creating PUT once", async () => {
+    const r = rig({ dataProperties });
+    assert.equal(await resolved(() => call(r, "PUT", 201, { body: { probe: "a" } })), 1);
+  });
+
+  it("a PUT with a precondition once", async () => {
+    const r = rig({ dataProperties });
+    await seed(r.inner, "/x/y", { members: { probe: "a" } });
+    const etag = (await call(r, "GET", 200)).headers.get("etag") as string;
+    const init = { body: { probe: "b" }, headers: { "if-match": etag } };
+    assert.equal(await resolved(() => call(r, "PUT", 200, init)), 1);
+  });
+
+  it("a PUT decided again after a lost race once", async () => {
+    let left = 2;
+    const r = rig({
+      dataProperties,
+      objects: (i) => ({
+        ...i,
+        putObject: (p, n, v, o) => (left-- > 0 ? false : (i.putObject?.(p, n, v, o) ?? false)),
+      }),
+    });
+    assert.equal(await resolved(() => call(r, "PUT", 201, { body: { probe: "a" } })), 1);
+  });
+
+  it("a conditional write twice: before the store is reached and at the decision", async () => {
+    assert.equal(await verb((o) => o.setAtIf?.("x/y", "probe", text("b"), text("a"))), 2);
+  });
+
+  it("a read once", async () => {
+    assert.equal(await verb((o) => o.getAt?.("x/y", "probe")), 1);
+  });
+
+  it("a shape once", async () => {
+    assert.equal(await verb((o) => o.shapeAt?.("x/y")), 1);
+  });
+
+  it("a query once for each row", async () => {
+    const r = objectRig({ dataProperties });
+    r.use(async (o) => {
+      const q = o.query as (...a: unknown[]) => Promise<{ objects: unknown[] }>;
+      return (await q("x/", undefined, false, undefined, 10, undefined)).objects.length;
+    });
+    await putPublic(r, "z:v");
+    for (const p of ["a", "b", "c"]) await seed(r.inner, `/x/${p}`, { members: { probe: p } });
+    const n = await resolved(async () => assert.equal((await run(r, "z:v")).out, 3));
+    assert.equal(n, 3);
+  });
+
+  it("a write to /secrets never: no declared property applies to a secret", async () => {
+    const r = rig({
+      dataProperties: [
+        {
+          pattern: "{id}/vault/db",
+          name: "probe",
+          acl: { read: ["owner"], write: ["sub:nobody"] },
+        },
+        {
+          pattern: "{id}/vault/db",
+          name: "value",
+          acl: { read: ["owner"], write: ["sub:nobody"] },
+        },
+      ],
+      secrets: { backend: backendOf() },
+    });
+    const n = await resolved(() =>
+      call(r, "PUT", 201, { root: true, body: { value: "s" } }, "/secrets/vault/db"),
+    );
+    assert.equal(n, 0);
   });
 });

@@ -309,7 +309,8 @@ export function objectImport(
         const v = visible(at, o);
         if (v === FAIL) throw lost();
         if (!v) return undefined;
-        const g = ctx.props.at(key).get(name);
+        const gov = ctx.props.at(key);
+        const g = gov.get(name);
         if (g?.scope === "shared") {
           // No stored object, no shared read: a free path answers as an unreadable one (ADR 0018 section 8).
           if (!o) return undefined;
@@ -319,7 +320,7 @@ export function objectImport(
           });
         }
         if (!v.seen) return undefined;
-        return after(represent(ctx, key, v.seen, p, v.d.owner, name), (rep) => {
+        return after(represent(ctx, key, v.seen, p, v.d.owner, name, gov), (rep) => {
           if (rep === FAIL) throw lost();
           if (!Object.hasOwn(rep.members, name)) return undefined;
           return wire(rep.members[name] as Json);
@@ -340,12 +341,13 @@ export function objectImport(
     const d = decide(o, p);
     if (!d) return FAIL;
     if (!d.canRead) return undefined;
-    return after(represent(rctx, key, o, p, d.owner), (rep) => {
+    const gov = ctx.props.at(key);
+    return after(represent(rctx, key, o, p, d.owner, undefined, gov), (rep) => {
       if (rep === FAIL) return FAIL;
       const out = new Map<string, Json>();
       for (const [k, x] of Object.entries(rep.members)) if (readable(k)) out.set(k, x);
       // The shared names in effect with a set value the caller may read.
-      const sh = [...ctx.props.at(key).values()].filter(
+      const sh = [...gov.values()].filter(
         (g) => g.scope === "shared" && admitsAll(g.read, p, NOBODY),
       );
       const add = (i: number): MaybePromise<Map<string, Json> | undefined | typeof FAIL> => {
@@ -555,7 +557,7 @@ export function objectImport(
       // A non-reader's `expected` is never compared, so a mismatch cannot reveal the stored value. Decided on this
       // access read, before the members are read at its version.
       // The member's own read acl is the same rule (ADR 0018 section 7 step 10); an inherited value is never compared.
-      const decl = cas && ctx.props.at(key).get(cas.name);
+      const decl = cas && gov.get(cas.name);
       if (cas && acc && (!d.canRead || (decl && !admitsAll(decl.read, p, d.owner)))) {
         throw refuse("precondition-failed");
       }
@@ -1063,11 +1065,12 @@ export function objectImport(
           const d = decide(o, p);
           if (!d) throw lost(); // an unparseable policy is never readable
           if (!o || !d.canRead) return [];
-          return after(represent(ctx, key, o, p, d.owner), (rep) => {
+          const gov = ctx.props.at(key);
+          return after(represent(ctx, key, o, p, d.owner, undefined, gov), (rep) => {
             if (rep === FAIL) throw lost();
             const names = Object.keys(rep.members).filter(readable);
             // The shared names in effect with a set value the caller may read (section 6).
-            const sh = [...ctx.props.at(key).values()].filter(
+            const sh = [...gov.values()].filter(
               (g) => g.scope === "shared" && admitsAll(g.read, p, NOBODY),
             );
             const add = (i: number): MaybePromise<string[]> => {

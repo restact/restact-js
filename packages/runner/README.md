@@ -563,7 +563,8 @@ a queued one ends `unavailable` with "the frame that composed this call has ende
 after its composer's frame has ended, while that frame's compose import is still running, is refused the same way, and a
 composed frame answers only once its own compose import has returned, so two frames of one tree never run at once
 ([ADR 0023](../../docs/decisions/0023-executor-family.md#amendment-2026-12-15)). The pool on Deno and Bun runs the same
-scheduler. A child on another driver of the same tree and an uploaded child below a native frame are not ended early
+scheduler. The core ends a child on another driver of the same tree when it sees its composer's end. For a composed
+frame that is only once its own compose import has returned, so such a child can run until that frame's deadline
 ([#646](https://github.com/restact/restact-js/issues/646)).
 
 ### Wasm code GC on Node

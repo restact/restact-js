@@ -452,6 +452,8 @@ deep tree started stay up idle and are reaped on a timer, and the compile limit 
 executor. ADR 0023, Amendment, 2026-12-22, has the mechanism, the reap time and its memory cost. For the thread pool, at
 the default `maxWorkers` of 9 and a `size` of 2, at most 7 workers of 12 to 14 MiB are kept, 84 to 98 MiB. The peak
 is unchanged.
+Amended 2026-12-30 ([#1094](https://github.com/restact/restact-js/issues/1094)): the default `size` is 4, so at most 5
+are kept, 60 to 70 MiB (ADR 0023, Amendment, 2026-12-30).
 
 ## Amendment, 2026-12-22 (#820)
 

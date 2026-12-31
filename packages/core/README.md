@@ -94,7 +94,7 @@ import { createCore, memoryStore } from "@restact/core";
 import { bearerProvider } from "@restact/core/bearer";
 import { createPool } from "@restact/runner/node";
 
-const runner = createPool({ size: 2 });
+const runner = createPool();
 const { objects, verbs, artifacts } = memoryStore();
 
 const core = createCore({

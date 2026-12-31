@@ -10,7 +10,7 @@ const key = crypto.getRandomValues(new Uint8Array(32));
 
 const core = createCore({
   basePath: "/restact",
-  runner: createPool({ size: 2 }),
+  runner: createPool(),
   ...memoryStore(),
   etagKey: crypto.getRandomValues(new Uint8Array(32)),
   principal: bearerProvider({ issuer: "local", audience: "restact", algorithms: ["HS256"], key }),

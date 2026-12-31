@@ -91,7 +91,7 @@ new, empty store. Call `await runner.close()` when the app shuts down.
 - **Execution.** The Node pool can interrupt uploaded code. Review [admission limits](../packages/core/README.md#admission)
   when choosing how many calls your app should handle at once. For calls the core sends, each
   caller, and all anonymous traffic together as one caller, runs at most `size` - 1 calls at
-  once, so `size: 2` means one at a time. See the [runner README](../packages/runner/README.md#the-pool-and-its-queue).
+  once: three at the default `size` of 4, and one at `size: 2`. See the [runner README](../packages/runner/README.md#the-pool-and-its-queue).
 - **Deployment options.** The starter leaves these settings commented out. Use your own values.
   [Who may do what](access.md#what-the-host-decides) lists the ones that decide access.
   - `hosts` defaults to `localhost`, `127.0.0.1` and `[::1]`. Other hosts get `403`.

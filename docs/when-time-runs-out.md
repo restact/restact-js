@@ -35,8 +35,8 @@ The rest of the setup belongs to the core and is the same for both pools:
 - **What a verb may do.** Lower the [grant ceiling](../packages/core/README.md#grant-ceiling) where verbs need less. A
   server that needs no composition sets `grants: { compose: "deny" }`.
 - **How much one caller may hold.** Keep [admission](../packages/core/README.md#admission) on, and raise the pool's
-  `size` on a public host: at the default of 2, one signed-in caller runs one call at a time, with
-  the calls that it composes.
+  `size` on a public host. One signed-in caller runs at most `size` - 1 calls at once, each with the calls that it
+  composes: three on the worker pool, whose default `size` is 4, and one on the process pool, whose default is 2.
 
 [One verb, two callers](../examples/two-principal-node/README.md) runs this kind of setup on the worker pool with
 `memoryStore()`. It shows what each caller can read and who can replace the code.

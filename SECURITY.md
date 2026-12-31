@@ -40,7 +40,8 @@ says what to run for tenants who do not trust each other: on Node on Linux, the 
 `@restact/runner/process`. On self-hosted workerd the
 [external executor](docs/external-executor.md) runs
 [untrusted verbs](packages/runner/README.md#untrusted-verbs-on-workerd) in a process pool on the same
-machine. The [process executor guide](docs/process-executor.md) says what that pool will and will not contain, host by host. Base deployment decisions on the runner
+machine. The [process executor guide](docs/process-executor.md) says what that pool will and will not contain, host by host, and
+[Isolation evidence](docs/isolation-evidence.md) what its tests showed. Base deployment decisions on the runner
 you have installed. `trustedVerbs: true` means you trust every verb the store can
 return, including code written through another host.
 

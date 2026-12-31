@@ -100,7 +100,9 @@ const same = (a: Json | undefined, b: Json | undefined) =>
 // how many have started, and how many have not settled.
 const DIRECT = new WeakMap<object, { begun: number; live: number }>();
 function directOf(tree: object) {
-  const d = DIRECT.get(tree) ?? { begun: 0, live: 0 };
+  const existing = DIRECT.get(tree);
+  if (existing) return existing;
+  const d = { begun: 0, live: 0 };
   DIRECT.set(tree, d);
   return d;
 }

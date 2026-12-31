@@ -776,6 +776,9 @@ reads it: the string `"act"`, or an array whose first segment is `"act"`. A nest
 
 ## Object data and policy
 
+[Who may do what](../../docs/access.md) explains access from the start, with recipes for sharing. This section is the
+reference.
+
 Objects are served at `<basePath>/act/<path>` with `GET`, `HEAD`, `PUT`, `DELETE` and `OPTIONS`; `PATCH` and `POST` are
 `405`. `PUT` is a member-wise merge: the members the body names are written, the members it leaves out are kept, and a
 `null` member removes its property (an unset one is a no-op, and a removal never deletes the object). A `PUT` without
@@ -923,6 +926,8 @@ both, and `@restact/store-sql` answers from its owner indexes. [ADR 0033](../../
 reasoning.
 
 ### The policy profile
+
+[Who can be named](../../docs/access.md#who-can-be-named) explains the entries.
 
 Policy is the simple profile ("The simple (MOO-style) profile" in the
 [protocol draft](https://github.com/restact/restact/blob/main/draft-byrd-restact-protocol-00.md)): `read`, `write` and
@@ -2054,6 +2059,8 @@ passes it up answers `429` with "the verb may have written" and no `Retry-After`
 
 ### Verb properties
 
+[Which list decides](../../docs/access.md#which-list-decides) says who may read and change them.
+
 Verb properties, at `<base>/act/<path>:<verb>/<property>`:
 
 | Property | Methods                        | Notes                                                                                        |
@@ -2330,6 +2337,8 @@ The design is in [ADR 0011](../../docs/decisions/0011-http-verbs.md); the black-
 
 ## Declared data properties
 
+[How the rules work together](../../docs/access.md#how-the-rules-work-together) shows where these fit.
+
 ```ts
 const core = createCore({
   basePath: "/restact",
@@ -2371,7 +2380,8 @@ chooses a verb. So with `notes/{id}` and `notes/1` both declaring `color`, the f
 object's policy alone.
 
 - An omitted `acl.read` is public and an omitted `acl.write` is `owner`, for every scope. A property `acl` narrows the
-  object's policy and never widens it: a caller needs both. The object's rule is asked first, so on an object with no
+  object's policy and never widens it: a caller needs both. A verb's write of a `shared` property is the exception: the
+  declaration's `acl` alone decides it. The object's rule is asked first, so on an object with no
   `$policy` a public `acl.read` shows the property to nobody but [its owner](#an-object-without-a-policy). `owner` matches the object's `$owner`, or the caller at a
   path that holds no object. In a `shared` acl `owner` matches no one, so a `shared` property that anyone should write
   names its writers.
@@ -2574,6 +2584,9 @@ in the backend): the request answers `503` or `504` while the write may still la
 [ADR 0030](../../docs/decisions/0030-secrets-mount.md).
 
 ## Runs as owner
+
+[How the rules work together](../../docs/access.md#how-the-rules-work-together) compares this with a verb that acts for its
+caller.
 
 ```ts
 const core = createCore({
@@ -3722,6 +3735,8 @@ identity, so a repeat with another scope, or none, replays. A malformed field is
 The conformance check `REC/IDEM-01` is an expected pass.
 
 ### Write scope
+
+[How the rules work together](../../docs/access.md#how-the-rules-work-together) shows where this fits.
 
 A caller bounds what a verb can write for one request with the `Restact-Write-Scope` field. The field names up to 16
 object paths, as written after `/act/` with no leading `/`, or the token `none`. A member sent with one leading `/`

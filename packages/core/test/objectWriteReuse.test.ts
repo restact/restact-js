@@ -9,8 +9,9 @@ import type { ObjectStore, Principal, Stored, VerbRecord } from "../src/types.ts
 import type { VerbsCtx } from "../src/verbs.ts";
 import { type Rig, rig, seed } from "./dataPlane.helpers.ts";
 import { putPublic } from "./invoke.helpers.ts";
-import { asyncStore, type Fn, objectRig, refusal, run, text } from "./object.helpers.ts";
+import { asyncStore, type Fn, fail, objectRig, refusal, run, text } from "./object.helpers.ts";
 import { backendOf } from "./secrets.helpers.ts";
+import { pipeRig, ready, send } from "./webhookPipeline.helpers.ts";
 
 const PUB = { read: ["public"], write: ["public"] };
 const sizeOf = (v: unknown) => new TextEncoder().encode(JSON.stringify(v)).length;
@@ -101,6 +102,49 @@ describe("a frame whose object grant is none", () => {
       const n = constructed(() => void frame(g));
       assert.ok(n.maps > 0 && n.encoders > 0, g);
     }
+  });
+});
+
+describe("an invocation on a host that denies the object grant", () => {
+  const grants = { object: "deny" };
+  for (const [what, fn, finish] of [
+    ["answers", () => "ok", { accepts: 1, releases: 0 }],
+    ["fails", () => fail("boom", "m", false), { accepts: 0, releases: 1 }],
+  ] as [string, Fn, { accepts: number; releases: number }][]) {
+    it(`settles a webhook delivery whose verb ${what}`, async () => {
+      const r = pipeRig({ grants });
+      await ready(r);
+      r.run(fn);
+      const t = Math.floor(Date.now() / 1000);
+      assert.equal((await send(r, { t })).ok, finish.accepts === 1);
+      const { accepts, releases } = r.rec;
+      await r.rec.until(() => accepts.length + releases.length > 0, 1500, "the finish");
+      assert.deepEqual({ accepts: accepts.length, releases: releases.length }, finish);
+      const again = await send(r, { t });
+      assert.equal(again.headers.get("restact-webhook-replay"), finish.accepts ? "1" : null);
+      assert.deepEqual(r.imports().map(Object.keys), finish.accepts ? [[]] : [[], []]);
+    });
+  }
+
+  it("answers a composed call, and the caller sees the composed verb's error", async () => {
+    type Invoke = (r: string, i: Uint8Array, c: { remainingMs: number }) => Promise<Uint8Array>;
+    const r = objectRig({ grants });
+    let boom = false;
+    r.use(async (_o, c) => {
+      if (c.source !== "caller") return boom ? fail("boom", "m", false) : "composed";
+      const { invoke } = (c.opts.imports as { compose: { invoke: Invoke } }).compose;
+      const out = await invoke("x/b:v", new Uint8Array(), { remainingMs: c.opts.deadlineMs });
+      return JSON.parse(new TextDecoder().decode(out));
+    });
+    await putPublic(r, "x/b:v", { src: "composed" });
+    await putPublic(r, "x/a:v", { src: "caller", query: "calls=x%2Fb%3Av" });
+    const ok = await run(r, "x/a:v");
+    assert.deepEqual([ok.status, ok.out], [200, "composed"]);
+    boom = true;
+    const bad = await run(r, "x/a:v");
+    assert.equal(bad.status, 422);
+    assert.equal((bad.out as { restact_code: string }).restact_code, "boom");
+    assert.deepEqual(r.imports().map(Object.keys), [[], [], [], []]);
   });
 });
 
@@ -229,6 +273,15 @@ describe("byte counts of one write decision under a byte quota", () => {
     await seed(r.inner, "/x/y", { members: { probe: "a", n: 1 } });
     assert.equal(await measured(verb(r)), 4);
   });
+
+  it("without a byte quota a removal by a verb is not measured", async () => {
+    for (const fn of [(o) => o.remove?.("n"), (o) => o.removeAt?.("x/y", "n")] as Fn[]) {
+      const r = await verbRig(fn, { ownerQuota: undefined });
+      await seed(r.inner, "/x/y", { members: { probe: "a", n: 1 } });
+      assert.equal(await measured(verb(r)), 0);
+      assert.deepEqual((await stored(r)).members, { probe: "a" });
+    }
+  });
 });
 
 describe("the limits a reused byte count is compared with", () => {
@@ -356,15 +409,15 @@ describe("the limits a reused byte count is compared with", () => {
   });
 
   it("an updating PUT counts a nested stored value as it is when the quota is checked", async () => {
-    // A store may hand out a value it still holds. This one grows while the representation reads an ancestor.
-    const nested = ["a"];
+    // A store may hand out a value it still holds. This one shrinks while the representation reads an ancestor, so a
+    // count from before that read would charge for bytes that are gone.
+    const nested = ["b".repeat(200)];
     const r = rig({
       objects: (i) => ({
         ...i,
         usage: () => ({ objects: 1, bytes: 0 }),
-        getAccess: (p) => i.getObject(p),
         getObject: (p) => {
-          if (p === "/x") nested.push("b".repeat(200));
+          if (p === "/x") nested.length = 0;
           const o = i.getObject(p) as Stored | undefined;
           return p === "/x/y" && o ? { ...o, members: { ...o.members, nested } } : o;
         },
@@ -376,8 +429,16 @@ describe("the limits a reused byte count is compared with", () => {
     });
     await seed(r.inner, "/x/y", { members: { probe: "a" }, policy: PUB });
     const res = await r.call("PUT", "/x/y", { as: "alice", body: { probe: "b" } });
-    assert.ok(nested.length > 1, "the ancestor was read");
-    assert.equal(res.status, 200, "both sides of the difference hold the grown value");
+    assert.equal(res.status, 200, "both sides of the difference hold the value as it is now");
+    assert.deepEqual((await stored(r)).members, { probe: "b", nested: [] });
+  });
+
+  it("a creating PUT with no member is counted too", async () => {
+    const at = async (objectBytes: number) => {
+      const r = rig({ objects: usage(0), ownerQuota: { objectBytes } });
+      return (await r.call("PUT", "/x/y", { as: "alice", body: {} })).status;
+    };
+    assert.deepEqual([await at(2), await at(1)], [201, 429]);
   });
 });
 

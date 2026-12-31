@@ -14,8 +14,6 @@ list of refused functions (see "Amendment, 2026-12-26 (#689)").
 
 Amended 2026-12-26, for #703: section 3 step 4.3 implements `delete` and `delete-at` (see "Amendment, 2026-12-26 (#703)").
 
-Amended 2026-12-31, for #1112: the pin also records the asset's licence texts (section 1).
-
 Amended by ADR 0025 (2026-11-25): section 3 steps 4.1 and 4.3 refuse at upload an import the host does not grant, and a function outside the read tier; section 4 step 6 builds the bindings from `effectiveGrants`; section 7: a component's `interfaces` are its imports less the kinds not granted or withheld.
 
 Amended by ADR 0022 (2026-11-25): a root's build wait is bounded by the request deadline (section 6).

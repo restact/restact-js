@@ -2,7 +2,7 @@
 
 [Decision records](README.md) · [Runner provenance](../../packages/runner/README.md#provenance)
 
-Status: Accepted, 2026-11-08, approved by Chris. Amended 2026-12-31, for #1112: the licence texts in the tarball and in a re-pin.
+Status: Accepted.
 
 ## Context
 

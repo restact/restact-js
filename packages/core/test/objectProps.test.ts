@@ -911,7 +911,7 @@ describe("shape and a query row read the same shared names, in declaration order
   const decls = [
     { pattern: "a/{id}/b", name: "zed", ...SHARED },
     { pattern: "a/{id}/b", name: "own", acl: ADMIT },
-    { pattern: "{id}/1/b", name: "hid", scope: "shared", acl: { read: ["sub:carol"] } },
+    { pattern: "{id}/1/b", name: "hid", scope: "shared", acl: { read: ["owner"] } },
     { pattern: "a/1/b", name: "mid", ...SHARED },
     { pattern: "a/1/{id}", name: "abc", ...SHARED },
   ];

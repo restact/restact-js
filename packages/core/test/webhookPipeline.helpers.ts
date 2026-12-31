@@ -35,6 +35,8 @@ export type Opts = {
   configured?: boolean;
   // Replaces the built-in secrets, e.g. with a host's own lookup.
   secrets?: unknown;
+  // The host's grant ceiling, passed through to the core.
+  grants?: unknown;
 };
 
 export function pipeRig(o: Opts = {}) {
@@ -55,6 +57,7 @@ export function pipeRig(o: Opts = {}) {
     ...(o.admission === undefined ? {} : { admission: o.admission }),
     ...(o.requestTimeoutMs === undefined ? {} : { requestTimeoutMs: o.requestTimeoutMs }),
     ...(o.configured === undefined ? {} : { configured: o.configured }),
+    ...(o.grants === undefined ? {} : { grants: o.grants }),
   });
   // One entry per run of the verb: its input bytes. A test that expects no run asserts this stays empty.
   const runs: { input: Uint8Array; source: string }[] = [];

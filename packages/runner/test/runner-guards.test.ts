@@ -99,7 +99,7 @@ test("builds in flight at close() do not go on to instantiate", async () => {
 
   const shut = gets();
   const r = (await create())({ wasm: { modules: shut.modules }, asyncImports: false });
-  const pending = r.invoke(verb("return 1"), bytes(""), { deadlineMs: D }); // starts the call's build and the spare
+  const pending = r.invoke(verb("return 1"), bytes(""), { deadlineMs: D }); // starts the call's own build
   await r.close();
   assert.equal(fail(await pending).code, "unavailable");
   await sleep(1000);
@@ -147,7 +147,7 @@ test("a tampered source is loaded once; later invokes do not call bytes() again"
   });
   const e = fail(await r.invoke(verb("return 1"), bytes(""), { deadlineMs: D }));
   assert.equal(e.code, "host-error");
-  await sleep(500); // the spare's own load settles
+  await sleep(500); // any load in the background settles
   const after = calls;
   assert.ok(after > 0, "the tampered source must have been used");
   for (let i = 0; i < 2; i++) {

@@ -324,8 +324,9 @@ test("pool signal: the abort listener is on the signal while the job lives and g
     ab.abort(new DOMException("deadline", "TimeoutError"));
     await settled(b);
     assert.equal(abortListeners(ab.signal), 0);
-    // Ended by its own timer: the signal outlives the job. The listener is on before the call returns, and the
-    // 300 ms timer may fire before a fresh worker reaches the import, so the test does not wait for it to run.
+    // Ended by its own timer: the signal outlives the job. The listener is on by the next macrotask (a warm call is
+    // handed over after invoke returns), and the 300 ms timer may fire before a fresh worker reaches the import, so
+    // the test does not wait for it to run.
     const h3 = parked();
     const late = new AbortController();
     const c = p.invoke(PARK, bytes(""), {
@@ -333,6 +334,7 @@ test("pool signal: the abort listener is on the signal while the job lives and g
       signal: late.signal,
       imports: h3.imports,
     });
+    await new Promise((r) => setImmediate(r));
     assert.equal(abortListeners(late.signal), 1);
     assert.equal(fail(await c).code, "timeout");
     assert.equal(abortListeners(late.signal), 0);

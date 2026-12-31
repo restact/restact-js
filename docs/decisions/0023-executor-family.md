@@ -11,6 +11,8 @@ agreed by Nathan Byrd, 2026-12-09, on #301: see Amendment, 2026-12-04. Rulings 3
 [#593](https://github.com/restact/restact-js/issues/593): see Amendment, 2026-12-15. Nathan Byrd's ruling on
 [#614](https://github.com/restact/restact-js/issues/614), 2026-12-15, lists composition on the pool on Deno and Bun: see
 the second Amendment, 2026-12-15.
+The default `size` of `createPool` is 4, for [#1094](https://github.com/restact/restact-js/issues/1094): see Amendment,
+2026-12-30 (#1094).
 
 Amended by [ADR 0040](0040-native-verbs.md) (2026-12-13), for #530: section 5. A native function's `503`
 `unavailable`, raised through `ctx.unavailable`, is not a "nothing ran" answer and still carries the handler's
@@ -609,6 +611,8 @@ admissible tree leaves an executor for another key.
 - Not work-conserving: one key alone gets `size` - 1 places. At the default, all anonymous traffic on a host with a
   provider, or a host that serves one caller, runs one call at a time. `size` buys the throughput back;
   `maxRunningPerKey: size` does too on a single-tenant host, and reopens #301 there.
+  Amended 2026-12-30: `createPool`'s default `size` is 4, so this holds at the default for the process pool only
+  (Amendment, 2026-12-30 (#1094)).
 - With `admission: false`, one key's composing tree holds up to depth + 1 executors, all 9 of `maxWorkers` at depth 8,
   and other keys find a running place but no executor until it ends. The ruling covers plain calls; admission on, or
   `maxWorkers` above 9, closes this.
@@ -1250,6 +1254,46 @@ on hosted Cloudflare under promise 2's two-part form ([ADR 0026](0026-dynamic-wo
 which holds the runs). This replaces what section 6 and slice 11 say about the driver being planned and reporting
 `preempts: false` until that job passes. Self-hosted `workerd` and `wrangler dev` are unchanged. The text above is kept
 as decided.
+
+## Amendment, 2026-12-30 (#1094)
+
+For [#1094](https://github.com/restact/restact-js/issues/1094), decided in the pull request for that issue. The text
+above is kept as decided.
+
+### The default size
+
+With `createPool`'s `size` at 2, ruling 33 gave one caller key one place, so one signed-in caller, or all anonymous
+traffic together, ran one call at a time on a default deployment. The issue measured 614 req/s and a 13.0 ms median at
+8 concurrent calls, against 988 req/s and 6.8 ms at `size` 4.
+
+- `createPool`'s default `size` is 4. Ruling 33 and the default share of `size` - 1 are unchanged, so one key runs up to
+  three trees at once and a second caller still gets a place.
+- With `maxWorkers` set and `size` not, the default is `min(4, max(2, floor(maxWorkers)))`. Since `maxWorkers` is never below
+  `size`, a default of 4 would otherwise raise a `maxWorkers` of 2 or 3 to 4, past what the host asked for. An explicit
+  `size` wins.
+- `createProcessPool` keeps a default `size` of 2. Each place there is a sandboxed child process kept started ahead of a
+  call, with a data limit of 1 GiB by default, and [its guide](../process-executor.md#sizing) says that one caller runs
+  one call at a time at the default.
+
+Cost: a worker costs about 12 to 14 MiB on Node. On Deno and Bun a slot is a process of about 54 to 70 MB unused and
+140 to 380 MB once it has served calls. A process is started for a call that needs one, or to refill the pool to `size`
+after one is ended, so a host pays for more places under concurrency. With admission on, one key still holds at most
+`calls` frames, 8 by default, under a `maxWorkers` of 9. With `admission: false`, one key's three trees can together
+hold all 9 executors, where at `size` 2 its one tree of at most 8 frames could not. Such a host keeps admission on, or
+sets `maxWorkers` above 8 for each of the key's `size` - 1 trees, 25 at the default.
+
+Alternatives refused:
+
+- `maxRunningPerKey` equal to `size`: no place is kept free for a second caller, which reopens #301.
+- Borrowing, where a lone key takes every place: refused under Amendment, 2026-12-04, for the reason given there.
+- A default taken from the CPU count: the default would differ from one host to another.
+
+### The warm hand-over
+
+A call whose modules are loaded, the Wasm build it needs included, arms no timer and adds no abort listener for the load.
+It still goes to the scheduler on the third microtask, where a call whose load has just settled goes too. So an abort or
+a `close()` in the caller's turn reaches no worker, no submit, worker start or event happens inside the caller's call,
+and a warm call cannot pass one whose load settled before it was made.
 
 ## Slices
 

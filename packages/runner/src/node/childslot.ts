@@ -72,7 +72,7 @@ const runner = createRunner({
   wasm: nodeSource,
   maxTicks: cfg.maxTicks,
   asyncImports: true,
-  [poolCap]: { rawLog: true },
+  [poolCap]: { rawLog: true, ownerRefills: true },
 } as never) as Runner & { [warmUp]: () => Promise<void> };
 const sink = (e: LogEntry) => send({ t: "log", e });
 
@@ -145,6 +145,8 @@ function onLine(line: string): void {
       if (waiting.size > 0) return;
       // Always false: the replies are read as they arrive, so none is left unread when a job ends.
       send({ t: "done", outcome, stray: false });
+      // Built after done is written. A failed refill is dropped and the next job builds its own.
+      runner[warmUp]().catch(() => {});
     });
 }
 

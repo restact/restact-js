@@ -158,7 +158,7 @@ test("a JSPI build in flight at close() does not go on to instantiate", { skip }
 
   const shut = await jspiModules();
   const r = await makeJ({ asyncImports: true, wasm: { modules: shut.modules } });
-  const pending = r.invoke(verb("return 1"), enc(""), { deadlineMs: D }); // starts the call's build and the spare
+  const pending = r.invoke(verb("return 1"), enc(""), { deadlineMs: D }); // starts the call's own build
   await r.close();
   assert.equal(err(await pending).code, "unavailable");
   await settle(1_000);

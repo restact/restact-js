@@ -699,7 +699,23 @@ test("673 the preflight example prints the report on success and every fix on fa
   const output: unknown[] = [];
   const report = { preset: "uid" };
   const run = async (preflightProcessPool: () => Promise<unknown>) => {
-    const process = { exitCode: 0 };
+    let status = 0;
+    let flushed = false;
+    const process = {
+      stderr: {
+        write(text: string, done: () => void) {
+          output.push(text);
+          queueMicrotask(() => {
+            flushed = true;
+            done();
+          });
+        },
+      },
+      exit(code: number) {
+        assert.ok(flushed, "the command exited before stderr finished writing");
+        status = code;
+      },
+    };
     const print = (v: unknown) => output.push(v);
     await runInNewContext(`(async () => { ${code} })()`, {
       preflightProcessPool,
@@ -707,7 +723,7 @@ test("673 the preflight example prints the report on success and every fix on fa
       console: { log: print, error: print },
       Error,
     });
-    return process.exitCode;
+    return status;
   };
   assert.equal(await run(async () => report), 0);
   assert.deepEqual(output.splice(0), [report]);
@@ -718,7 +734,7 @@ test("673 the preflight example prints the report on success and every fix on fa
     }),
     1,
   );
-  assert.deepEqual(output, [message]);
+  assert.deepEqual(output, [message + "\n"]);
 });
 
 // The pages a user of the package reads. Records, plans and the CHANGELOG tell history, so they are not among them.

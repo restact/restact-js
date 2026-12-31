@@ -125,7 +125,7 @@ RUN install -d -m 0700 /restact-tmp
 ENV TMPDIR=/restact-tmp
 ```
 
-For a non-root host, add `-o UID -g GID` before the path in the first line, using the host's numeric ids. The preset accepts root as owner, but a non-root host needs to own a 0700 directory to use it. The check looks at owners and modes up to `/`. On a read-only root the image directory passes that check, but the host cannot write there. See [Docker’s read-only mount rules](https://docs.docker.com/reference/cli/docker/container/run/#mount-volume--v) and [Linux directory permissions](https://man7.org/linux/man-pages/man7/path_resolution.7.html).
+For a non-root host, add `-o UID -g GID` before the path in the first line, using the host's numeric ids. The preset accepts root as owner, but a non-root host needs to own a 0700 directory to use it. The check looks at owners and modes up to `/`. On a read-only root the image directory passes that check, but the host cannot write there. See [Docker’s read-only mount rules](https://docs.docker.com/reference/cli/docker/container/run/#read-only) and [Linux directory permissions](https://man7.org/linux/man-pages/man7/path_resolution.7.html).
 
 If the host needs to write temporary files on a read-only root, mount a private writable directory. The Docker command below uses `--tmpfs` and sets `TMPDIR` to the mount instead. The same two flags work with podman.
 
@@ -228,7 +228,7 @@ Linux counts `taskLimit` per uid in the user namespace, so equal uids in two suc
 
 Check each figure against your own account files and file owners.
 
-A [`uid-range`](#uid-range) or [`uid-range-busy`](#uid-range-busy) message can suggest a base. The host tries 98304, then steps of 256 up to 99584, then 60928, which fits a namespace of 65,536 ids, and names the first whose range passes the check of the id maps, the host's own ids and the four account files. A candidate's range, the helper's id included, ends at 99999 at most, or at 61183 for 60928. So at a `maxProcesses` of 1024 only 98304, 98560 and 98816 are tried, and in a namespace of 65,536 ids a base is suggested only up to a `maxProcesses` of 255. It names none where one of those files could not be read. For `uid-range-busy` the range must also hold no process in `/proc`, and it names none where `/proc` or a process's status could not be read. It does not see processes in other pid namespaces: two containers that share a user namespace can both be told that 98304 is free, and then share one task count. The suggestion does not look for files that the ids own, for the range of another pool whose slots are idle, or for accounts that only a directory or another account source names.
+A [`uid-range`](#uid-range) or [`uid-range-busy`](#uid-range-busy) message can suggest a base. The host tries 98304, then steps of 256 up to 99584, then 60928, which fits a namespace of 65,536 ids, and names the first whose range passes the check of the id maps, the host's own ids and the four account files. A candidate's range, the helper's id included, ends at 99999 at most, or at 61183 for 60928. So at a `maxProcesses` of 1024 only 98304, 98560 and 98816 are tried, and in a namespace of 65,536 ids a base is suggested only up to a `maxProcesses` of 255. It names none where one of those files could not be read. For `uid-range-busy` the range must also hold no process in `/proc`, and it names none where `/proc` or a process's status could not be read. It does not see processes in other pid namespaces: two containers that share a user namespace can both see no process in the range starting at 98304, and then share one task count. The suggestion does not look for files that the ids own, for the range of another pool whose slots are idle, or for accounts that only a directory or another account source names.
 
 sssd's default id mapping spans 200000 to 2000200000 (by reading, sssd-ldap(5)), which covers 300000. No check reads it, so on a host joined to a directory use the suggested base, such as 98304, after checking it against your own account sources.
 
@@ -409,13 +409,13 @@ try {
   const report = await preflightProcessPool({ launcher: "uid", uidBase: 98304 });
   console.log(report);
 } catch (error) {
-  console.error(error instanceof Error ? error.message : String(error));
-  process.exitCode = 1;
+  const message = error instanceof Error ? error.message : String(error);
+  process.stderr.write(message + "\n", () => process.exit(1));
 }
 JS
 ```
 
-The command prints the containment report on success. On failure it exits with status 1. Fix any option errors first. On Linux the proof reports all failed static checks together. Only when they pass does it run the behavioural checks, which stop at the first failure. The command prints each refusal with its fix, even when the usual startup message would stop at 16. Keep this output private.
+The command prints the containment report on success. On failure it exits with status 1. Fix any option errors first. On Linux the proof reports every static refusal it can determine in one pass. Fixing one can reveal another. For example, the host checks which libraries `setpriv` loads only after its path passes. Once all static checks pass, the behavioural checks run and stop at the first failure. The command prints each refusal with its fix, even when the usual startup message would stop at 16. Keep this output private.
 
 Preflight runs real children and, for uid, the proof's helper. It uses the same memory as the startup proof. It starts no runtime helper, scheduler or spare workers and reserves no ids. There is nothing to close. A later `createProcessPool` repeats the checks and can still refuse if the host changed or the runtime helper fails.
 

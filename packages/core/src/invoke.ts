@@ -1255,10 +1255,14 @@ async function frameBody(
       }
     : {};
   // Its tree is filled in once the frame's call id exists; the compose import reads it when a call is made.
-  const compose = composeImport(ctx, rec, eff, record, place, p, sink, objects.stop, pins);
+  // Even an omitted binding observes the full import's kind read here. A store getter can throw.
+  const compose =
+    eff.compose === "none"
+      ? void rec.declarations.kind
+      : composeImport(ctx, rec, eff, record, place, p, sink, objects.stop, pins);
   // Each `none` binding is left out, so the runner's stand-in refuses the call (ADR 0025 section 3).
   const imports = {
-    ...(eff.compose === "none" ? {} : { compose }),
+    ...(compose ? { compose } : {}),
     ...(eff.object === "none" ? {} : { object: objects.imports }),
     ...(identity ? { identity } : {}),
     ...fr.imports,

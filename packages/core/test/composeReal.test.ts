@@ -112,7 +112,7 @@ describe("timing: a chain of 8 frames on the Node pool", () => {
   });
   after(() => pool.close());
 
-  it("a chain of 8 frames completes on the default pool (size 2, maxWorkers 9)", async () => {
+  it("a chain of 8 frames completes on the default pool (size 4, maxWorkers 9)", async () => {
     const r = pr(pool, TIMING_MS);
     // Seven frames wait on a cold worker start, and every frame's own wall (2 s by default) spans the frames below
     // it, so a loaded machine can exhaust the default. Each takes the maximum: this checks that the chain completes,

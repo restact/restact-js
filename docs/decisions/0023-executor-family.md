@@ -1271,8 +1271,9 @@ traffic together, ran one call at a time on a default deployment. The issue meas
 Cost: a worker costs about 12 to 14 MiB on Node. On Deno and Bun a slot is a process of about 54 to 70 MB unused and
 140 to 380 MB once it has served calls. A process is started for a call that needs one, or to refill the pool to `size`
 after one is ended, so a host pays for more places under concurrency. With admission on, one key still holds at most
-`calls` frames, 8 by default, under a `maxWorkers` of 9. With `admission: false` the residual risk of a composing tree
-holding every executor stands (Amendment, 2026-12-04).
+`calls` frames, 8 by default, under a `maxWorkers` of 9. With `admission: false`, one key's three trees can together
+hold all 9 executors, where at `size` 2 its one tree of at most 8 frames could not; the residual risk under Amendment,
+2026-12-04, and its two remedies apply.
 
 Alternatives refused:
 
@@ -1282,10 +1283,10 @@ Alternatives refused:
 
 ### The warm hand-over
 
-A call whose modules are loaded, the Wasm build it needs included, with no earlier call still in its load, goes to the
-scheduler after one microtask, with no timer or abort listener of its own for the load. The microtask stays: a call
-aborted in the same turn, or a pool closed in it, reaches no worker; no submit, worker start or event happens inside the
-caller's call; and calls reach the scheduler in the order they were made.
+A call whose modules are loaded, the Wasm build it needs included, arms no timer and adds no abort listener for the load.
+It still goes to the scheduler on the third microtask, where a call whose load has just settled goes too. So an abort or
+a `close()` in the caller's turn reaches no worker, no submit, worker start or event happens inside the caller's call,
+and a warm call cannot pass one whose load settled before it was made.
 
 ## Slices
 

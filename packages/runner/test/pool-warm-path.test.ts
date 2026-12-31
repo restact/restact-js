@@ -3,10 +3,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import integrity from "../gen/integrity.js";
+import integrity, { wasmRunner } from "../gen/integrity.js";
 import { createPoolWith, type PoolOptions } from "../src/node/pool.ts";
 import { createScheduler, type SchedulerJob, type SchedulerOptions } from "../src/scheduler.ts";
 import type { Tree } from "../src/tree.ts";
+import { lazyModules } from "../src/wasm.ts";
 import { ensureGen } from "./helpers.ts";
 import { busy, bytes, fail, ok, text, verb } from "./invoke-helpers.ts";
 import { PENDING, sleep, within } from "./pool-ceilings-helpers.ts";
@@ -196,6 +197,59 @@ for (const c of sameTurn) {
   });
 }
 
+// The hand-over is on the third microtask, the one a call whose load has just settled gets: an abort or a close() before
+// it reaches no worker, and one after it finds the job on its worker.
+for (const act of ["abort", "close"] as const) {
+  test(`warm: ${act} on each microtask after the call meets the hand-over on the third`, async () => {
+    ensureGen();
+    const sent: number[] = [];
+    for (let k = 0; k <= 4; k++) {
+      const { seen, make } = counted();
+      const pool = createPoolWith({ size: 1, maxWorkers: 1 }, make);
+      try {
+        ok(await pool.invoke(SRC, NONE, { deadlineMs: D }));
+        const ac = new AbortController();
+        const call = pool.invoke(SRC, NONE, { deadlineMs: D, signal: ac.signal });
+        for (let i = 0; i < k; i++) await undefined;
+        if (act === "abort") ac.abort();
+        const closing = act === "close" ? pool.close() : undefined;
+        const out = await call;
+        if (k <= 2) assert.equal(fail(out).code, act === "abort" ? "timeout" : "unavailable");
+        await closing;
+        sent.push(seen.sent - 1);
+      } finally {
+        await pool.close();
+      }
+    }
+    assert.deepEqual(sent, [0, 0, 0, 1, 1]);
+  });
+}
+
+test("a build is ready only with the modules get() serves", async () => {
+  const gen = ensureGen();
+  let fetched = false;
+  let inner: Promise<unknown> | undefined;
+  const lazy = lazyModules(
+    {
+      // The first fetch asks for the build again and then fails: the inner load succeeds, but get() kept the outer one.
+      bytes: async (n: string) => {
+        if (!fetched) {
+          fetched = true;
+          inner = lazy.get();
+          throw new Error("the source is down");
+        }
+        return new Uint8Array(readFileSync(join(gen, n)));
+      },
+    },
+    wasmRunner,
+  );
+  await assert.rejects(lazy.get(), /the source is down/);
+  await inner;
+  assert.ok(lazy.ready() === undefined, "ready with modules of a load that get() dropped");
+  const mods = await lazy.get();
+  assert.ok(lazy.ready() === mods, "ready() and get() give different modules");
+});
+
 test("default size is 4, lowered by maxWorkers alone and never over an explicit size", async () => {
   const table: [PoolOptions, number, number][] = [
     [{}, 4, 9],
@@ -203,6 +257,7 @@ test("default size is 4, lowered by maxWorkers alone and never over an explicit 
     [{ maxWorkers: 1 }, 2, 2],
     [{ maxWorkers: 2 }, 2, 2],
     [{ maxWorkers: 3 }, 3, 3],
+    [{ maxWorkers: 3.5 }, 3, 3.5], // a fractional size would have the refill start a slot that does not exist
     [{ maxWorkers: 4 }, 4, 4],
     [{ maxWorkers: 16 }, 4, 16],
     [{ size: 1 }, 1, 9],

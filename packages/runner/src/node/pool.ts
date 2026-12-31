@@ -211,7 +211,7 @@ export function createPoolWith(opts: PoolOptions, makeScheduler: typeof createSc
   } else checkPackageFiles({ worker: true, wasm: wasm === undefined }); // the thread path reads the worker entry, and the default wasm unless one is supplied
   // 4, so a tenant's default share (size - 1) is three calls at once. maxWorkers is never below size, so the default gives
   // way to a smaller maxWorkers instead of raising it.
-  const size = Math.max(1, read.size ?? Math.min(4, Math.max(2, read.maxWorkers ?? 4)));
+  const size = Math.max(1, read.size ?? Math.min(4, Math.max(2, Math.floor(read.maxWorkers ?? 4))));
   // Depth 8 + 1, so one deepest composition tree fits, on a thread or a process alike. A tree deeper than maxWorkers - 1
   // is refused at once: its frames hold every executor and the next one is queued behind them.
   const maxWorkers = Math.max(read.maxWorkers ?? 9, size, 1);
@@ -229,6 +229,7 @@ export function createPoolWith(opts: PoolOptions, makeScheduler: typeof createSc
   let modulesReady: Record<string, WebAssembly.Module> | undefined;
   let closing: Promise<void> | undefined;
   let modules: Promise<Record<string, WebAssembly.Module>> | undefined;
+  let loadedModules: typeof modules; // `modules`, once it has resolved
   const seamCount = (v: unknown, max: number) =>
     typeof v === "number" && Number.isInteger(v) && v > 0 ? Math.min(v, max) : 0;
   const seams = {
@@ -254,7 +255,7 @@ export function createPoolWith(opts: PoolOptions, makeScheduler: typeof createSc
 
   // A call refused for capacity still starts the loads, so a pool that refuses everything while cold warms. Marking
   // the modules ready here, not in the calls, means the next call finds them loaded even if this one was refused.
-  const builtReady = new WeakMap<object, Mods>();
+  const builtReady = new WeakSet<object>();
   const load = () => {
     if (modules) return modules;
     const m = compileModules(wasmSource);
@@ -262,6 +263,7 @@ export function createPoolWith(opts: PoolOptions, makeScheduler: typeof createSc
     m.then(
       (mods) => {
         modulesReady = mods;
+        if (modules === m) loadedModules = m;
       },
       () => {
         if (modules === m) modules = undefined; // a failed load is retried, not cached
@@ -272,7 +274,7 @@ export function createPoolWith(opts: PoolOptions, makeScheduler: typeof createSc
   const startLoads = (build: ReturnType<typeof lazyModules> | undefined) => {
     load().catch(() => {});
     build?.get().then(
-      (mods) => builtReady.set(build, mods),
+      () => builtReady.add(build),
       () => {},
     );
   };
@@ -318,10 +320,10 @@ export function createPoolWith(opts: PoolOptions, makeScheduler: typeof createSc
     // Reserved before any copy, so a call over a ceiling copies nothing. A call that will wait (on a cold load, or in
     // the queue because no executor is free) also takes a place in maxQueue; the scheduler re-checks once it is
     // queued, for a call that raced this one.
-    const builtMods = build && builtReady.get(build);
-    const loadedNow =
-      modulesReady !== undefined && (build === undefined || builtMods !== undefined);
-    const waits = !loadedNow || sched.wouldWait(tree);
+    const waits =
+      modulesReady === undefined ||
+      (build !== undefined && !builtReady.has(build)) ||
+      sched.wouldWait(tree);
     // Asked before the reservation, which counts this call as in transit.
     const refusal = waits ? undefined : sched.backoffRefusal(tree);
     const wasmBytes = bytes?.byteLength ?? 0; // read once
@@ -354,11 +356,6 @@ export function createPoolWith(opts: PoolOptions, makeScheduler: typeof createSc
     const handOver = (wasmMods: Mods | undefined): Promise<Outcome<T>> | Outcome<T> => {
       const { input: copy, bytes: wasmCopy } = held;
       held.input = held.bytes = undefined;
-      // Before the scheduler, whose own first answer for a pool closed meanwhile is the closed one.
-      if (isAborted(signal)) {
-        reservation.release();
-        return aborted();
-      }
       return sched.submit({
         ...job,
         input: copy,
@@ -369,10 +366,21 @@ export function createPoolWith(opts: PoolOptions, makeScheduler: typeof createSc
           wasm && wasmCopy && wasmMods ? { ...wasm, bytes: wasmCopy, mods: wasmMods } : undefined,
       }) as Promise<Outcome<T>>;
     };
-    // Nothing to load, so no load timer or listener. The one microtask keeps the hand-over out of the caller's turn: an
-    // abort or a close() in that turn still reaches no worker, and no event fires inside the call. While any call is in
-    // its load this one takes the same path, so it cannot pass one whose load has just settled.
-    if (loadedNow && inflight.size === 0) return Promise.resolve(builtMods).then(handOver);
+    // Nothing to load, so no load timer or listener. The hand-over is on the third microtask, as for a call whose load
+    // settles now: an abort or a close() in the caller's turn reaches no worker, and a call made after a load settles
+    // does not pass the calls that waited on it.
+    const wasmMods = build?.ready();
+    if (modules !== undefined && modules === loadedModules && (!build || wasmMods))
+      return (async () => {
+        await undefined;
+        await undefined;
+        const cut = isAborted(signal); // from here on the scheduler answers for the signal
+        await undefined;
+        if (!cut) return handOver(wasmMods);
+        reservation.release();
+        held.input = held.bytes = undefined;
+        return aborted();
+      })();
     // The cold load runs under the call's own timer and abort, so a slow source cannot outlast the deadline; the
     // scheduler takes over with the time that is left.
     const loaded = new Promise<{ early: Outcome<never> } | { early?: undefined; wasmMods?: Mods }>(
@@ -390,7 +398,7 @@ export function createPoolWith(opts: PoolOptions, makeScheduler: typeof createSc
         Promise.all([load(), build?.get()]).then(
           ([mods, wasmMods]) => {
             modulesReady = mods;
-            if (build && wasmMods) builtReady.set(build, wasmMods);
+            if (build) builtReady.add(build);
             end({ wasmMods });
           },
           (e) => {

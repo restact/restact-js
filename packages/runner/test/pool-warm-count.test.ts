@@ -1,6 +1,8 @@
 // What one call on a warm pool costs the main thread (#1094). A file of its own: src/signal.ts takes addEventListener from
 // the prototype when it loads, so the counter has to be in place before anything that imports the pool is loaded.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 
 let watched: unknown;
@@ -17,6 +19,7 @@ EventTarget.prototype.addEventListener = function (
 const { makePool } = await import("./pool-helpers.ts");
 const { sleep, view, WASM_CALL } = await import("./pool-ceilings-helpers.ts");
 const { bytes, ok, verb } = await import("./invoke-helpers.ts");
+const { ensureGen } = await import("./helpers.ts");
 const { fixture } = await import("./wasm-contract.ts");
 type CPool = import("./pool-ceilings-helpers.ts").CPool;
 type Outcome<T> = import("./contract.ts").Outcome<T>;
@@ -91,6 +94,40 @@ test("a warm call arms only the scheduler's timers and its one abort listener", 
       wasm: { timers: 1, listeners: 1 },
     });
   } finally {
+    await pool.close();
+  }
+});
+
+test("a wasm build that is still loading adds nothing to a warm JS call", async () => {
+  const gen = ensureGen();
+  let open!: () => void;
+  const gate = new Promise<void>((r) => (open = r));
+  let held = false;
+  const pool = (await makePool({
+    size: 1,
+    maxWorkers: 1,
+    wasm: {
+      bytes: async (n: string) => {
+        if (!n.startsWith("js_runner")) {
+          held = true;
+          await gate;
+        }
+        return new Uint8Array(readFileSync(join(gen, n)));
+      },
+    },
+  })) as unknown as CPool;
+  try {
+    ok(await pool.invoke(SRC, view(0), { deadlineMs: D }));
+    const compiling = pool.wasmVerbs.compile(fixture("probe"), { recompile: false });
+    await sleep(20);
+    assert.ok(held, "the build is not loading");
+    const c = await cost((signal) => pool.invoke(SRC, view(0), { deadlineMs: D, signal }));
+    ok(c.out);
+    assert.deepEqual([c.delays.length, c.listeners], [1, 1]);
+    open();
+    await compiling;
+  } finally {
+    open();
     await pool.close();
   }
 });

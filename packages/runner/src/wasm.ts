@@ -158,7 +158,10 @@ export const lazyModules = (
   shared: Record<string, string> = {},
 ) => {
   let modules: Promise<Mods> | undefined;
+  let ready: Mods | undefined;
   return {
+    // The modules get() would answer with, once they are loaded.
+    ready: () => ready,
     present: () => {
       const read = source && readSource(source);
       if (!read || !("modules" in read)) return true;
@@ -170,9 +173,14 @@ export const lazyModules = (
       const p = compileModules(source, map, { digest });
       modules = p;
       // Tampered bytes never improve on retry and stay cached; any other failure is retried.
-      p.catch((e) => {
-        if (modules === p && !(e instanceof RunnerIntegrityError)) modules = undefined;
-      });
+      p.then(
+        (mods) => {
+          if (modules === p) ready = mods;
+        },
+        (e) => {
+          if (modules === p && !(e instanceof RunnerIntegrityError)) modules = undefined;
+        },
+      );
       return p;
     },
   };

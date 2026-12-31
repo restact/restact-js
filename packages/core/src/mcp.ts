@@ -15,6 +15,7 @@ import { notFound, readBytes, serveObject } from "./objects.ts";
 import { grammarRefusal, splitObjectPath } from "./path.ts";
 import { problem } from "./problem.ts";
 import type { Json, Principal } from "./types.ts";
+import { exactUtf8 } from "./utf8.ts";
 import { serveModules, type VerbsCtx, verbEntries } from "./verbs.ts";
 import { fromBase64 } from "./webhook.ts";
 import { type ParsedScope, readWriteScope, SCOPE_DETAIL } from "./writeScope.ts";
@@ -239,12 +240,7 @@ function decodeName(field: string): string | undefined {
   const encoded = /^=\?base64\?(.*)\?=$/.exec(field)?.[1];
   if (encoded === undefined) return /^[\t -~]*$/.test(field) ? field : undefined;
   const bytes = fromBase64(encoded);
-  if (!bytes) return undefined;
-  try {
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-  } catch {
-    return undefined;
-  }
+  return bytes && exactUtf8(bytes);
 }
 
 // The revision a request runs under, or its refusal (ADR 0017 section 3). Under MODERN the header fields must repeat

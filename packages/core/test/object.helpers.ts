@@ -64,6 +64,7 @@ export function objectRig(
     // ADR 0040: native verbs, passed through to rig.
     nativeVerbs?: unknown;
     runsAsOwner?: unknown; // ADR 0038, passed through to rig
+    grants?: unknown; // the host's grant ceiling, passed through to rig
   } = {},
 ): ORig {
   const flags = o.flags ?? { asyncImports: true, preempts: true };

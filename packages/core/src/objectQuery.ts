@@ -15,8 +15,9 @@ const SCAN_PAGE = 256;
 // The guest heap is 24 MiB; a page of rows stays well under it.
 const PAGE_BYTES = 4 * 1024 * 1024;
 
-// Code-point order, which is UTF-8 byte order; `<` and the default sort compare UTF-16 units.
-function byCodePoint(a: string, b: string): number {
+// Code-point order on well-formed text, which is UTF-8 byte order; `<` and the default sort compare UTF-16 units. A lone
+// surrogate, which a stored value may hold, sorts above U+E000 here and below it in memory.ts's, so the two stay apart.
+export function byCodePoint(a: string, b: string): number {
   const n = Math.min(a.length, b.length);
   for (let i = 0; i < n; i++) {
     let x = a.charCodeAt(i);

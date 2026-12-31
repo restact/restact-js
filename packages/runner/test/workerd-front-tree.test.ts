@@ -528,7 +528,7 @@ for (const name of ["fix", "message"] as const)
   });
 
 // The compose import's signal on the workerd front (#646).
-async function composingFrame(nested: boolean) {
+async function composingFrame(nested: boolean, limited = false) {
   const rootEnd = deferred<void>();
   const childDone = deferred<void>();
   const entered = deferred<unknown>();
@@ -538,6 +538,8 @@ async function composingFrame(nested: boolean) {
     run: async (r) => {
       // The root of a nested case only holds the tree open.
       if (nested && ++runs === 1) await rootEnd.promise;
+      else if (limited)
+        await r.bridge.call("compose", "invokeLimited", ["v", IN, { fuel: 5n, wallMs: 100 }]);
       else await compose(r, "v");
       return okRun();
     },
@@ -545,16 +547,19 @@ async function composingFrame(nested: boolean) {
   const root = nested ? owner(raw, { imports: imports({}) }) : undefined;
   if (nested) await until(() => runs === 1, "the root's run");
   const ac = new AbortController();
+  const open = async (c: { signal?: unknown }) => {
+    entered.resolve(c.signal);
+    await release.promise;
+    childDone.resolve();
+    return IN;
+  };
   const given = {
     signal: ac.signal,
     imports: {
       compose: {
-        invoke: async (_v: string, _i: Uint8Array, c: { signal?: unknown }) => {
-          entered.resolve(c.signal);
-          await release.promise;
-          childDone.resolve();
-          return IN;
-        },
+        invoke: (_v: string, _i: Uint8Array, c: { signal?: unknown }) => open(c),
+        invokeLimited: (_v: string, _i: Uint8Array, _l: unknown, c: { signal?: unknown }) =>
+          open(c),
       },
     },
   };
@@ -575,9 +580,14 @@ async function composingFrame(nested: boolean) {
   };
 }
 
-for (const nested of [false, true])
-  test(`compose signal: a ${nested ? "nested" : "root"} frame ended while composing aborts it`, async () => {
-    const f = await composingFrame(nested);
+for (const [nested, limited] of [
+  [false, false],
+  [true, false],
+  [false, true],
+  [true, true],
+] as const)
+  test(`compose signal: a ${nested ? "nested" : "root"} frame ended while in ${limited ? "composeLimited" : "compose"} aborts it`, async () => {
+    const f = await composingFrame(nested, limited);
     try {
       assert.equal(f.signal.aborted, false);
       f.ac.abort();

@@ -172,8 +172,8 @@ the mount too (honojs/hono#5634). Earlier versions ignore the option and still r
   serves the path as the runtime normalized it.
 - `@hono/node-server` answers an empty `400` for a single malformed `Host`, and for a backslash in the request path
   (2.1.6 and later, GHSA-jpvv-r467-5p4w) or a percent-encoded dot segment there (2.1.13 and later), before the adapter
-  runs, so those answers lack the core's `restact_code`. A `Host` it lets
-  through that the URL parser then refuses, such as `1.2.3.999`, is the core's `400` `invalid-input`.
+  runs, so those answers lack the core's `restact_code`. [An error handler](#refusals-by-the-node-server) adds it.
+  A `Host` the server lets through and the URL parser then refuses, such as `1.2.3.999`, is the core's `400` `invalid-input`.
   See [Runtimes](#runtimes) for the version to serve with.
 - When the core, or `restactCors` with a preflight answer, answers an HTTP/1.1 request before its body has fully
   arrived, such as a `413` for an oversized upload, the adapter adds `Connection: close`, and Node closes the
@@ -188,10 +188,38 @@ the core reads the request's `url`. `hono` and `@restact/core` are peer dependen
 suite runs on Hono 4.13.28 and 5.0.6, under the peer range `^4.13.28 || ^5.0.5`, whose lower ends carry security fixes.
 
 Serve with `@hono/node-server` 2.1.13 or later, which has
-[security fixes](https://github.com/honojs/node-server/releases/tag/v2.1.13). The full
-[conformance result](#conformance-run) was made with 2.1.6: later versions answer a path with a percent-encoded dot
-segment themselves, `400` with an empty body, so the check `CORE/ADDR-04` fails there. It wants `restact_code`
-`invalid-input`. The request is refused either way.
+[security fixes](https://github.com/honojs/node-server/releases/tag/v2.1.13).
+
+### Refusals by the Node server
+
+`@hono/node-server` refuses some requests before your app runs: a malformed `Host`, a backslash in the path and a
+percent-encoded dot segment there. `serve` answers them `400` with an empty body. REST:ACT wants the code
+`invalid-input` in a problem body, and the conformance check `CORE/ADDR-04` fails without it. To send that body, create
+the server yourself and pass an error handler:
+
+```ts
+import { createServer } from "node:http";
+import { getRequestListener, RequestError } from "@hono/node-server";
+
+const errorHandler = (error: unknown) => {
+  if (error instanceof RequestError) {
+    return Response.json(
+      { type: "about:blank", title: "Invalid input", status: 400, restact_code: "invalid-input" },
+      { status: 400, headers: { "content-type": "application/problem+json" } },
+    );
+  }
+  console.error(error);
+  return new Response(null, { status: 500 });
+};
+
+const listener = getRequestListener(app.fetch, { errorHandler, hostname: "127.0.0.1" });
+createServer(listener).listen(8787, "127.0.0.1");
+```
+
+This replaces the `serve` call. `hostname` is the host for an HTTP/1.0 request that names none, as in `serve`. The
+handler gets the error and not the request, so your app's other paths answer such a request with the same body. It also
+gets any error that escapes `app.fetch`, and must return a response for it: without one the client waits until it gives
+up.
 
 ## Conformance run
 
@@ -199,8 +227,8 @@ Run `pnpm conformance` from the repository root after configuring the binary bel
 The test harness serves the core through Hono on Node with `objectBinding: "strict"`,
 the default under authentication. The runner and harness create the objects their verbs need.
 
-The run uses Hono 4.13.28 on `@hono/node-server` 2.1.6, and its result is for those versions. On 2.1.13 or later one
-check fails: see [Runtimes](#runtimes).
+The run uses Hono 4.13.28 on `@hono/node-server` 2.2.0 with
+[the error handler above](#refusals-by-the-node-server), and its result is for those versions.
 
 The three passes use restactd’s `restact-conformance`. Each link shows the recorded
 output for the pinned version.

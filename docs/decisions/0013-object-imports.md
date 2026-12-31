@@ -50,6 +50,9 @@ path, and "braces" in the held-write list of paths that do not parse. An object 
 stores and serves these paths, so a verb can now read and write each row `query` gives it. The brace is a literal
 character, and the object's policy decides as for any path. A verb's route is not affected.
 
+Amended 2026-12-30, for [#1096](https://github.com/restact/restact-js/issues/1096): how a held write meets steps 11 and
+13 of section 6 (see "Amendment, 2026-12-30").
+
 ## Context
 
 A verb reaches object data only through the `rest-act:plugin/object` interface (O l.471-601). The runner bridges every
@@ -570,6 +573,25 @@ Three choices go beyond the draft:
 - A verb may not delete on a secrets mount, although a `DELETE` of the same object removes it. A removed secret value
   cannot be restored if the invocation fails later, and a verb cannot call `seal` either. The cost is that a verb that
   clears a workspace cannot remove its secrets.
+
+## Amendment, 2026-12-30 (#1096)
+
+A held write reads and measures only what it changes, so a frame's work grows with its writes and not with their square.
+Steps 11 and 13 of section 6 are met this way for a held write; the order of checks and every answer are the same.
+
+- The access read of step 7 is made at every call, so authority and the version are always current.
+- The first write a frame holds for a path at a stored version reads the members and measures the object. The frame
+  keeps the version, the members as JSON text of its own and the size with its buffer applied. It never keeps the
+  store's object, which a store may change in place.
+- A later held write whose access read gives the same version uses that copy and adjusts the size by the member it
+  changes. A store never reuses a version (the object store contract), so equal versions mean equal members. Another
+  version is read and measured again.
+- The kept copies of a frame hold at most `maxObjectBytes` of JSON together, or one object if it alone is larger. Where
+  another would pass that, the others are dropped and measured again when next written.
+- The commit, `setAtIf` and a write applied at the call read and measure the whole object each time.
+
+A members read that a held write no longer makes can no longer fail or lose a race at the call. The commit's own read
+decides both.
 
 ## Tests
 

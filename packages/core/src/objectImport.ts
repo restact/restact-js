@@ -1,6 +1,5 @@
 import { isFullAuthority } from "./binding.ts";
 import { requestTimeout, TIMEOUT_DETAIL } from "./deadline.ts";
-import { listedTo } from "./frame.ts";
 import type { EffectiveGrants } from "./grants.ts";
 import { jcs, parseJson } from "./json.ts";
 import {
@@ -41,6 +40,7 @@ import { problem } from "./problem.ts";
 import { admitsAll, type Rule } from "./props.ts";
 import { type Dim, quotaBody, quotaProblem } from "./quota.ts";
 import type { Settled } from "./settle.ts";
+import { offeredTo } from "./trustedAuthor.ts";
 import type {
   Access,
   Json,
@@ -1133,7 +1133,7 @@ export function objectImport(
             const out: string[] = [];
             for (const [n, g] of byName) {
               const h = bestHead(g, at, n);
-              if (h !== undefined && listedTo(h, p, ctx.features)) out.push(n);
+              if (h !== undefined && offeredTo(ctx, h, p)) out.push(n);
             }
             return out.sort();
           } catch {

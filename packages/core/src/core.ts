@@ -500,6 +500,15 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       "createCore: refuseSubject needs a configured principal provider; without one every caller is anonymous",
     );
   }
+  const { trustedAuthor } = opts;
+  if (trustedAuthor !== undefined && typeof trustedAuthor !== "function") {
+    throw new TypeError("createCore: trustedAuthor must be a function when present");
+  }
+  if (trustedAuthor !== undefined && !provider.configured) {
+    throw new TypeError(
+      "createCore: trustedAuthor needs a configured principal provider; without one every caller is anonymous",
+    );
+  }
   const refusals = refuseSubject === undefined ? undefined : askRefused(refuseSubject, note);
   if (opts.runsAsOwner !== undefined && typeof opts.runsAsOwner !== "boolean") {
     throw new TypeError("createCore: runsAsOwner must be a boolean");
@@ -718,6 +727,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     ...(http ? { http } : {}),
     ...(webhooks ? { webhooks } : {}),
     ...(refusals ? { refuseSubject: refusals } : {}),
+    ...(trustedAuthor ? { trustedAuthor } : {}),
     ...(opts.log ? { log: opts.log } : {}),
     maxTreeLogLines,
     maxTreeLogBytes,

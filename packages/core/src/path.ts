@@ -164,7 +164,7 @@ export const routeKey = (r: { pattern: string; name: string }) => `${r.pattern}:
 
 // A candidates answer from a store, copied and checked before any of it is used. Every entry must be an object with a
 // string name and a string pattern, whatever its name: a dropped entry could hide the definition that wins and let a
-// less specific one run. The six header fields are read once each by property access, so a getter or a class instance
+// less specific one run. The header fields are read once each by property access, so a getter or a class instance
 // (an ORM row) works and a getter cannot answer differently later. Throws on anything else; the callers turn that
 // into their fail-closed answer.
 export function checkedHeaders(heads: unknown): VerbHeader[] {
@@ -174,7 +174,7 @@ export function checkedHeaders(heads: unknown): VerbHeader[] {
     if (typeof h !== "object" || h === null)
       throw new TypeError("candidates entry is not an object");
     const o = h as Partial<VerbHeader>;
-    const { pattern, name, declarations, owner, policy, version } = o;
+    const { pattern, name, declarations, owner, policy, codeBy, codeFullAuthority, version } = o;
     if (typeof name !== "string" || typeof pattern !== "string") {
       throw new TypeError("candidates entry has no string name and pattern");
     }
@@ -184,6 +184,9 @@ export function checkedHeaders(heads: unknown): VerbHeader[] {
       declarations,
       owner,
       ...(policy === undefined ? {} : { policy }),
+      // Who wrote the code: `shape` asks it as the call does (ADR 0052).
+      ...(codeBy === undefined ? {} : { codeBy }),
+      ...(codeFullAuthority === undefined ? {} : { codeFullAuthority }),
       version,
     } as VerbHeader);
   }

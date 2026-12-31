@@ -12,7 +12,6 @@ import { rootTree } from "./callTree.ts";
 import type { Deadline } from "./deadline.ts";
 import { RequestTimeout, requestTimeout } from "./deadline.ts";
 import type { ExecutorContext, Executors } from "./executors.ts";
-import { listedTo } from "./frame.ts";
 import {
   COMPOSE,
   effectiveGrants,
@@ -95,6 +94,7 @@ import {
   UNAVAILABLE,
   UPLOAD_PRECONDITION,
 } from "./texts.ts";
+import { offeredTo, type TrustedAuthor, untrustedAuthorWarning } from "./trustedAuthor.ts";
 import type {
   ArtifactHash,
   ArtifactStore,
@@ -150,6 +150,8 @@ export type VerbsCtx = ObjectsCtx & {
   grants: HostGrants;
   // Present when identity is configured (ADR 0028).
   identity?: IdentityCtx;
+  // Whose code may run with a caller's authority (ADR 0052).
+  trustedAuthor?: TrustedAuthor;
   // Whom the host refuses (ADR 0051); asked before a verb runs as its owner.
   refuseSubject?: AskRefused;
   // The request's applied-scope cell (core.fetch); a replayed answer overwrites it with the stored original's scope.
@@ -660,7 +662,7 @@ export async function verbEntries(ctx: VerbsCtx, p: Principal): Promise<unknown[
   // A record whose declarations cannot be read is left out, not a reason to refuse the listing for everyone.
   return all.flatMap((h) => {
     try {
-      if (!listedTo(h, p, ctx.features)) return [];
+      if (!offeredTo(ctx, h, p)) return [];
     } catch {
       return [];
     }
@@ -1885,6 +1887,8 @@ async function modules(
       code,
       ...(built ? { artifactHashes: [built.artifactHash] } : {}),
     };
+    const untrusted = untrustedAuthorWarning(ctx, rec);
+    if (untrusted) warnings = [...(warnings ?? []), untrusted];
     return {
       write: rec,
       status: cur ? 200 : 201,
@@ -2052,11 +2056,14 @@ async function verbPath(
         if (again instanceof Response) return again;
         rec = again;
       }
+      const saved = kept(rec, cv, p);
+      const untrusted = untrustedAuthorWarning(ctx, saved);
       return {
-        write: kept(rec, cv, p),
+        write: saved,
         status: cur ? 200 : 201,
         body: {
-          ...deployedOf(kept(rec, cv, p), ctx),
+          ...deployedOf(saved, ctx),
+          ...(untrusted ? { warnings: [untrusted] } : {}),
           ...(keptOnPut ? { kept: keptOnPut } : {}),
         },
         ...(built ? { afterWrite: built.put } : {}),

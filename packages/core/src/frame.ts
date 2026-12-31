@@ -41,7 +41,7 @@ export type HttpOutcome = {
 };
 
 // Throws when the record cannot be read.
-export const carriesRunsAs = (h: VerbHeader) =>
+export const carriesRunsAs = (h: Pick<VerbHeader, "declarations">) =>
   (h.declarations as Record<string, unknown> | null | undefined)?.runsAs !== undefined;
 
 // Discovery's predicate: a verb is listed to its owner and to whoever may read or execute it. Not listed: an HTTP verb

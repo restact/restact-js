@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import type { Server } from "node:http";
+import { createServer as createHttpServer, type Server } from "node:http";
 import type { createServer as createHttp2Server, Http2Server } from "node:http2";
 import type { AddressInfo } from "node:net";
 import { connect } from "node:net";
-import { serve } from "@hono/node-server";
+import { getRequestListener, RequestError, serve } from "@hono/node-server";
 import type { Core, Principal, PrincipalProvider } from "@restact/core";
 import { Hono } from "hono";
 // Source, not the package: the core is unbuilt when tests run, and the adapter itself imports only its types.
@@ -12,6 +12,8 @@ import { ensureAnchor } from "../../core/test/helpers.ts";
 import { restact } from "../src/index.ts";
 
 export const BASE = "/restact";
+// The installed directory of the Hono under test (scripts/hono5.ts), for the tests that bundle or link it by path.
+export const HONO = process.env.RESTACT_TEST_HONO ?? "hono";
 const ALICE: Principal = {
   sub: "alice",
   roles: [],
@@ -34,7 +36,7 @@ export function rig(
   mount: "base" | "all" = "base",
   mcp = false,
   // Core options the rig does not set itself, such as `requestTimeoutMs` (#240).
-  extra: { requestTimeoutMs?: number } = {},
+  extra: { requestTimeoutMs?: number; admission?: unknown } = {},
 ) {
   const m = memoryStore();
   const hosts: unknown[] = [];
@@ -56,7 +58,7 @@ export function rig(
     artifacts: m.artifacts,
     principal,
     ...(mcp ? { mcp: true } : {}),
-    ...extra,
+    ...(extra as object),
   });
   const fetched: { request: Request; target: string | null; bodyUsed: boolean }[] = [];
   const core: Core = {
@@ -71,11 +73,31 @@ export function rig(
   return { app, real, fetched, hosts };
 }
 
-export async function listen(app: Hono, createServer?: typeof createHttp2Server) {
-  const server = await new Promise<Server | Http2Server>((resolve) => {
-    const s = serve({ fetch: app.fetch, port: 0, hostname: "127.0.0.1", createServer }, () =>
-      resolve(s as Server | Http2Server),
+// The error handler the README shows; node.test.ts compares the two texts.
+const errorHandler = (error: unknown) => {
+  if (error instanceof RequestError) {
+    return Response.json(
+      { type: "about:blank", title: "Invalid input", status: 400, restact_code: "invalid-input" },
+      { status: 400, headers: { "content-type": "application/problem+json" } },
     );
+  }
+  console.error(error);
+  return new Response(null, { status: 500 });
+};
+
+// `problems` builds the server the README shows in place of serve(), so the server's own refusals carry the core's code.
+export async function listen(
+  app: Pick<Hono, "fetch">,
+  { createServer, problems }: { createServer?: typeof createHttp2Server; problems?: boolean } = {},
+) {
+  const server = await new Promise<Server | Http2Server>((resolve) => {
+    const s = problems
+      ? createHttpServer(
+          getRequestListener(app.fetch, { errorHandler, hostname: "127.0.0.1" }),
+        ).listen(0, "127.0.0.1", () => resolve(s as Server))
+      : serve({ fetch: app.fetch, port: 0, hostname: "127.0.0.1", createServer }, () =>
+          resolve(s as Server | Http2Server),
+        );
   });
   const { port } = server.address() as AddressInfo;
   return {
@@ -118,7 +140,7 @@ export const anchored = (origin: string, route: string) =>
 export async function deploy(origin: string, route: string, produces = "application/octet-stream") {
   await anchored(origin, route);
   const res = await fetch(
-    `${origin}${BASE}/v1/modules?verb=${encodeURIComponent(route)}&kind=action&produces=${encodeURIComponent(produces)}`,
+    `${origin}${BASE}/act/modules?verb=${encodeURIComponent(route)}&kind=action&produces=${encodeURIComponent(produces)}`,
     {
       method: "POST",
       headers: { "content-type": "text/javascript" },
@@ -149,5 +171,35 @@ export function stalled(port: number, method: string, path: string, ms = 5000): 
       if (m) done(Number(m[1]));
     });
     sock.setTimeout(ms, () => done(0));
+  });
+}
+
+// The head of the first response on a fresh connection, after writing `head` and then `body` in full.
+export function firstHead(
+  port: number,
+  head: string[],
+  body: string | Uint8Array,
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let got = "";
+    const sock = connect(port, "127.0.0.1", () => {
+      sock.write(`${head.join("\r\n")}\r\n\r\n`);
+      if (body.length) sock.write(body);
+    });
+    sock.setEncoding("latin1");
+    sock.on("data", (s: string) => {
+      got += s;
+      const end = got.indexOf("\r\n\r\n");
+      if (end >= 0) {
+        sock.destroy();
+        resolve(got.slice(0, end));
+      }
+    });
+    // The server may reset a connection whose body it left unread; the head has arrived by then or the test fails.
+    sock.on("error", () => {});
+    sock.on("close", () =>
+      reject(new Error(`closed before a response head: ${JSON.stringify(got)}`)),
+    );
+    sock.setTimeout(5000, () => sock.destroy());
   });
 }

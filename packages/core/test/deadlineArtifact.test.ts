@@ -132,7 +132,12 @@ describe("a component verb's artifact steps end at the request deadline", () => 
     await assertProblem(await answeredAfter(p), 503, "unavailable");
     const sig = k.slow.calls.find((x) => x.method === "get" && x.store === "artifacts")?.signal;
     assert.ok(sig instanceof AbortSignal, "the artifact read got opts.signal");
-    assert.equal(sig.aborted, false, "the request deadline is 30 s away");
+    // The request's end aborted it once the answer was out; the deadline (30 s away) never did.
+    assert.equal(
+      (sig.reason as Error | undefined)?.name,
+      "AbortError",
+      "the request deadline is 30 s away",
+    );
     k.build.open();
     await flush();
   });
@@ -151,8 +156,60 @@ describe("a component verb's artifact steps end at the request deadline", () => 
 });
 
 describe("the writes around a shared build", () => {
+  it("a throwing hold reports the failure without failing the compile or its writes", async (t) => {
+    const k = await deployed(t);
+    const warn = t.mock.method(console, "warn", () => {});
+    Object.assign(k.w, {
+      hold() {
+        throw new Error("private details");
+      },
+    });
+    k.goCold();
+    const p = call(k);
+    await built(k);
+    k.build.open();
+    assert.equal((await answeredAfter(p)).status, 200);
+    assert.equal(k.steer.puts.length, 1);
+    assert.deepEqual(
+      warn.mock.calls.map((c) => c.arguments),
+      [["restact: wasmVerbs.hold threw. Shared build writes may stop when the request ends."]],
+    );
+  });
+
+  it("a stalled put releases the hold 30 s from compile start, even after the leader timed out", async (t) => {
+    const k = await deployed(t);
+    const holds: Promise<unknown>[] = [];
+    Object.assign(k.w, { hold: (p: Promise<unknown>) => holds.push(p) });
+    k.goCold();
+    k.slow.hold("artifacts.put");
+    const p = call(k);
+    await built(k);
+    assert.equal(holds.length, 1);
+    let released = false;
+    void holds[0]?.then(() => {
+      released = true;
+    });
+    await k.c.advance(2000);
+    k.build.open();
+    await k.slow.reached("artifacts.put");
+    await k.c.advance(MS - 2000);
+    await timeout(p);
+    await k.c.advance(29_999 - MS);
+    assert.equal(released, false);
+    await k.c.advance(1);
+    assert.equal(released, true);
+  });
+
   it("a build released after the 504 still stores its artifact and lists the pin on the record", async (t) => {
     const k = wasmCore(t);
+    const enlist = k.slow.hold("verbs.put");
+    let released = false;
+    Object.assign(k.w, {
+      hold: (p: Promise<unknown>) =>
+        p.then(() => {
+          released = true;
+        }),
+    });
     // The record does not list this pin, so the leader's writes are an artifact put and an enlist.
     await putWasmRaw(k.r, "k:v", {}, { artifactHashes: [] });
     k.reset();
@@ -167,6 +224,9 @@ describe("the writes around a shared build", () => {
     assert.equal(k.steer.puts.length, 1, "the artifact is stored although its caller is gone");
     await until(() => k.slow.methods("verbs").includes("verbs.put"), "the enlist");
     await flush();
+    assert.equal(released, false, "still held through the record write");
+    await enlist.release();
+    await until(() => released, "the hold ends when the writes settle");
     const rec = await k.r.innerVerbs.get("k", "v");
     assert.deepEqual(
       (rec?.artifactHashes ?? []).map((h) => [h.pin, h.sha256]),
@@ -186,5 +246,33 @@ describe("the writes around a shared build", () => {
     await timeout(p);
     assert.deepEqual(k.slow.methods("artifacts"), [], "no artifact put after the deadline");
     assert.equal(k.steer.puts.length, 0);
+  });
+
+  // The record is written first, so the deploy's answer for a put that outlasts the request is the deadline's, and the
+  // put is told to stop through the request's signal.
+  it("the deploy's own artifact put held past the deadline is 504, the record is written, and the put got the live signal", async (t) => {
+    const k = wasmCore(t);
+    const h = k.slow.hold("artifacts.put");
+    const p = deployWasm(k.r, "k:v", { as: "alice" });
+    await k.slow.reached("artifacts.put");
+    const sig = k.slow.calls.find((x) => x.store === "artifacts" && x.method === "put")?.signal;
+    assert.ok(sig instanceof AbortSignal, "the put was given the request's signal");
+    assert.equal(sig.aborted, false, "live before the deadline");
+    await k.c.advance(MS);
+    await timeout(p);
+    assert.equal(sig.aborted, true, "aborted at the deadline");
+    assert.ok(await k.r.innerVerbs.get("k", "v"), "the record was written before the put");
+    await h.release();
+  });
+
+  it("the deploy's own artifact put failing before the deadline is ignored: the deploy is still 201", async (t) => {
+    const k = wasmCore(t);
+    const h = k.slow.hold("artifacts.put");
+    const p = deployWasm(k.r, "k:v", { as: "alice" });
+    await k.slow.reached("artifacts.put");
+    await h.fail(new Error("artifact store down"));
+    const res = await answeredAfter(p);
+    assert.equal(res.status, 201, await res.clone().text());
+    assert.ok(await k.r.innerVerbs.get("k", "v"), "the record stands");
   });
 });

@@ -7,8 +7,10 @@ import { verb } from "../../runner/test/invoke-helpers.ts";
 import type { ObjectStore } from "../src/index.ts";
 import { calls } from "./compose.helpers.ts";
 import { rig, seed } from "./dataPlane.helpers.ts";
-import { put, putFn, verbProblem } from "./invoke.helpers.ts";
+import { noScan } from "./grants.helpers.ts";
+import { put, putFnPublic, putPublic, verbProblem } from "./invoke.helpers.ts";
 import { asyncStore, keepEvidence, run, tracedPool, tracedRunner } from "./object.helpers.ts";
+import { refusedPrefix } from "./objectQuery.helpers.ts";
 
 keepEvidence();
 
@@ -57,8 +59,8 @@ async function tree(r: ReturnType<typeof rig>) {
   await seed(r.inner, "/p", { policy: PUB, members: { x: 1, y: 2 } });
   await seed(r.inner, "/p/q", { policy: PUB });
   await seed(r.inner, "/p/r", { owner: "alice", policy: { read: ["owner"] } });
-  await put(r, "a/b:v", { src: SHAPES });
-  await put(r, "p:x");
+  await putPublic(r, "a/b:v", { src: SHAPES });
+  await putPublic(r, "p:x");
 }
 
 // What a verb sees, as the same cases run on each driver.
@@ -85,7 +87,7 @@ function reads(name: string, mk: () => { runner: () => Runner | Pool }) {
         policy: { read: ["owner"] },
         members: MEMBERS,
       });
-      await putFn(r, "a/b:f", { src: PROBE });
+      await putFnPublic(r, "a/b:f", { src: PROBE });
       const bob = await run(r, "a/b:f", "bob", "GET");
       assert.deepEqual([bob.status, bob.out], [200, ["a/b", null, null, null, null, null, null]]);
       assert.deepEqual((await run(r, "a/b:f", "alice", "GET")).out, SEEN);
@@ -144,18 +146,39 @@ function reads(name: string, mk: () => { runner: () => Runner | Pool }) {
       assert.equal((await run(r, "ok:v")).out, "up");
     });
 
-    for (const f of ["query({})", "getBytes()", "getBytesAt('/p')"]) {
-      // These refuse until their own record (ADR 0013 section 1); shape and shapeAt are supplied (ADR 0014).
-      it(`obj.${f} still ends 501 unsupported-feature`, async () => {
+    // The runner's bridge carries the refusal out of the guest, where catching it does not help.
+    for (const [label, body] of [
+      ["uncaught", "obj.query({ prefix: 'ws' }); return 'x'"],
+      ["caught", "try { obj.query({ prefix: 'ws' }); } catch (e) {} return 'x'"],
+    ] as const) {
+      it(`obj.query with a malformed prefix, ${label}, ends 422 invalid-input`, async () => {
         const r = rig({ runner: mk().runner() as never });
-        await put(r, "a/b:v", { src: verb(`try { obj.${f}; } catch (e) {} return 'x'`) });
-        await verbProblem(
-          await r.call("POST", "/a/b:v", { as: "alice", body: "x" }),
-          501,
-          "unsupported-feature",
-        );
+        await put(r, "a/b:v", { src: verb(body) });
+        await put(r, "ok:v", { src: verb("return 'up'") });
+        await refusedPrefix(await r.call("POST", "/a/b:v", { as: "alice", body: "x" }));
+        assert.equal((await run(r, "ok:v")).out, "up");
       });
     }
+
+    // shape and shapeAt are supplied (ADR 0014), getBytes and getBytesAt answer none (ADR 0031 section 1), and query
+    // is supplied where the store has scan (section 7). Unsupplied, the runner ends the invocation even when the verb
+    // catches the call.
+    it("obj.query({}) over a store without scan ends 501 unsupported-feature", async () => {
+      const r = rig({ runner: mk().runner() as never, objects: noScan });
+      await put(r, "a/b:v", { src: verb("try { obj.query({}); } catch (e) {} return 'x'") });
+      await verbProblem(
+        await r.call("POST", "/a/b:v", { as: "alice", body: "x" }),
+        501,
+        "unsupported-feature",
+      );
+    });
+
+    it("obj.query({}) over a store with scan is supplied, so the same verb finishes", async () => {
+      const r = rig({ runner: mk().runner() as never });
+      await put(r, "a/b:v", { src: verb("try { obj.query({}); } catch (e) {} return 'x'") });
+      const res = await run(r, "a/b:v");
+      assert.deepEqual([res.status, res.out], [200, "x"]);
+    });
   });
 }
 
@@ -195,10 +218,10 @@ describe("object imports on the Node pool", () => {
 describe("object imports in process", () => {
   let runner: Runner;
   before(async () => {
-    runner = await tracedRunner();
+    runner = await tracedRunner({ asyncImports: false });
   });
   after(() => runner.close());
-  // The in-process runner is not an `asyncImports` runner, so a sync store is what carries the import.
+  // The synchronous build is not an `asyncImports` runner, so a sync store is what carries the import.
   reads("in process", () => ({ runner: () => runner }));
 
   // ADR 0025 row B11: where reads cannot bind the host grants no object token, so `path` is the runner's stand-in too.
@@ -281,7 +304,7 @@ describe("a shared counter on the Node pool", () => {
     // the barrier lets both frames read the record before either commits
     const r = rig({ runner: p as never, objects: barrier, dataProperties: decl });
     await seed(r.inner, "/a/1", { policy: OPEN });
-    await put(r, "a/1:v", { src: BUMP });
+    await putPublic(r, "a/1:v", { src: BUMP });
     const out = await Promise.all([run(r, "a/1:v", "alice"), run(r, "a/1:v", "bob")]);
     assert.deepEqual(out.map((x) => x.status).sort(), [200, 409]);
     await verbProblem(out.find((x) => x.status === 409)?.res as Response, 409, "conflict");

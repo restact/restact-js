@@ -66,7 +66,13 @@ describe("a component HTTP verb: the frame mode and the supplied imports (H17, H
     assert.equal((await post(r)).status, 200);
     const o = r.wasm.invokes[0]?.opts;
     assert.equal(o?.http, true);
-    assert.deepEqual(Object.keys(o?.imports ?? {}).sort(), ["object", "request", "response"]);
+    // host is ambient, so whether a record that does not list it is handed it is no grant and not asserted.
+    assert.deepEqual(
+      Object.keys(o?.imports ?? {})
+        .filter((k) => k !== "host")
+        .sort(),
+      ["object", "request", "response"],
+    );
   });
 
   it("a component verb without the declaration gets neither http: true nor request or response", async () => {
@@ -89,6 +95,21 @@ describe("a component HTTP verb: the frame mode and the supplied imports (H17, H
     assert.equal(o?.imports?.request, undefined);
     assert.equal(o?.imports?.response, undefined);
   });
+
+  for (const [name, record] of [
+    ["lists request", { imports: STORED_HTTP_IMPORTS }],
+    ["lists no import", {}],
+  ] as const) {
+    it(`on a core without httpVerbs a component whose record ${name} is handed no request import`, async () => {
+      const r = wasmRig({ httpVerbs: undefined });
+      await putWasmRaw(r, ROUTE, record);
+      assert.equal((await post(r)).status, 200);
+      assert.equal(r.wasm.invokes.length, 1, "the driver ran");
+      const o = r.wasm.invokes[0]?.opts;
+      assert.equal(o?.imports?.request, undefined);
+      assert.equal(o?.imports?.response, undefined);
+    });
+  }
 
   it("an HTTP verb whose record does not list request is not handed it, whatever it imported", async () => {
     const r = await httpRig({ record: { imports: ["rest-act:plugin/response"] } });
@@ -186,7 +207,7 @@ describe("the request a component sees (H17: its own frame, H§http-request)", (
     assert.equal(wasm.invokes.length, 2);
   });
 
-  it("the MCP facet's invoke_verb sees the synthetic method of its kind", async () => {
+  it("the MCP facet's call_action sees the synthetic method of its kind", async () => {
     const wasm = fakeWasm();
     const r = wasmRig({ wasm, mcp: true });
     await putWasmRaw(r, ROUTE, { kind: "action", imports: STORED_HTTP_IMPORTS, httpVerb: HTTPV });
@@ -204,7 +225,7 @@ describe("the request a component sees (H17: its own frame, H§http-request)", (
           jsonrpc: "2.0",
           id: 1,
           method: "tools/call",
-          params: { name: "invoke_verb", arguments: { route: ROUTE } },
+          params: { name: "call_action", arguments: { route: ROUTE } },
         }),
       }),
       {},

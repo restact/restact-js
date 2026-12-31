@@ -8,7 +8,7 @@ import { makePool } from "../../runner/test/pool-helpers.ts";
 import { rig as plainRig, type Rig } from "./dataPlane.helpers.ts";
 import { deploy, entryFor, member, ROUTE } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
-import { ENV_SHA, fakeWasm, fixture, MiB, wasmRig } from "./wasm.helpers.ts";
+import { ENV_SHA, fakeWasm, fixture, MiB, until, wasmRig } from "./wasm.helpers.ts";
 
 const enc = (s: string) => new TextEncoder().encode(s);
 const dec = (b: Uint8Array) => new TextDecoder().decode(b);
@@ -91,7 +91,7 @@ describe("a component's header (ADR 0015 sections 4 step 5 and 5)", () => {
   it("nothing in the request reaches the header", async () => {
     const r = limitRig("in process");
     await deployed(r, "fuel=1000&mem_mb=8", new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 2, 3, 4]));
-    const res = await r.call("POST", `/${ROUTE}?fuel=99999&mem_mb=999&wall_ms=1`, {
+    const init = {
       as: "alice",
       body: "hi",
       headers: {
@@ -99,7 +99,11 @@ describe("a component's header (ADR 0015 sections 4 step 5 and 5)", () => {
         "x-restact-memory": "999999999",
         "x-sha256": "00".repeat(32),
       },
-    });
+    };
+    const query = await r.call("POST", `/${ROUTE}?fuel=99999&mem_mb=999&wall_ms=1`, init);
+    assert.equal(query.status, 400, await query.clone().text());
+    assert.equal(r.wasm.invokes.length, 0);
+    const res = await r.call("POST", `/${ROUTE}`, init);
     assert.equal(res.status, 200, await res.clone().text());
     const o = r.wasm.invokes[0]?.opts;
     assert.equal(r.wasm.invokes.length, 1);
@@ -150,14 +154,17 @@ const probe = (...n: number[]) => Uint8Array.from(n);
 function runaway(name: Driver, make: () => Promise<unknown>) {
   describe(`runaway components on the real ${name} driver`, { timeout: 90_000 }, () => {
     let r: Rig;
-    let runner: { close?: () => unknown };
+    let runner: { close?: () => unknown; executors?: { spare: number } };
     before(async () => {
       runner = (await make()) as typeof runner;
       r = plainRig({ runner: runner as never });
       await deployed(r, `${LIMITS[name]}&mem_mb=8`, fixture("probe"));
     });
     after(() => runner.close?.());
+    // A call that finds no started executor spends the deploy's 1 s limit on a cold start, so wait for the replacement first.
     const alive = async () => {
+      if (runner.executors)
+        await until(() => (runner.executors?.spare ?? 0) >= 1, "a ready executor", 30_000);
       const ok = await send(r, probe(0, ...enc("up")));
       assert.equal(ok.status, 200, await ok.clone().text());
       assert.equal(
@@ -172,7 +179,8 @@ function runaway(name: Driver, make: () => Promise<unknown>) {
     it(`a loop is ${status} ${code} and the host stays responsive`, async () => {
       const t0 = performance.now();
       await assertProblem(await send(r, probe(1)), status, code);
-      assert.ok(performance.now() - t0 < 10_000, "ended near its limit");
+      // The pool's 1 s wall ends the loop; in process the 429 itself shows the fuel did, since a run past the wall reads as timeout.
+      if (name === "pool") assert.ok(performance.now() - t0 < 10_000, "ended near its limit");
       await alive();
     });
 

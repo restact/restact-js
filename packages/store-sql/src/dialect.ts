@@ -17,13 +17,15 @@ export type Dialect = {
   // statistics do not make the planner multiply the selectivities of ns, name and pattern and scan the table when
   // namespaces share it. It does not prevent a Seq Scan on a table of a few pages. SQLite keeps plain equality.
   point(col: string, value: string): string;
-  // How putBound ties the verb write to the anchor's new version: "with" is one statement (a data-modifying WITH),
+  // How putBound and deleteBound tie the verb write to the anchor's row: "with" is one statement (a data-modifying WITH),
   // "batch" is two statements the driver runs atomically.
   boundWrite: "with" | "batch";
 };
 
-// The columns of a verb header, which a lookup reads and a definition's code and extra are not part of.
-export const HEADER_COLS = "x.pattern, x.name, x.declarations, x.owner, x.policy, x.version";
+// The columns of a verb header, which a lookup reads. They include extra, which carries the codeBy and declBy writers
+// and the full-authority mark; the definition's code is not part of them.
+export const HEADER_COLS =
+  "x.pattern, x.name, x.declarations, x.owner, x.policy, x.version, x.extra";
 
 // shortcut: Dialect has no insert-if-absent or upsert hook because SQLite and Postgres share ON CONFLICT; add an
 // optional hook with this default when #159 needs one.

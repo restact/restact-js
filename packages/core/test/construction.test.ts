@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
+import { hostGrants } from "../src/grants.ts";
 import { createCore, memoryStore } from "../src/index.ts";
-import { answered, callVerb, deployed, isPending } from "./deadline.helpers.ts";
+import { answeredAfter, callVerb, deployed, isPending } from "./deadline.helpers.ts";
 import {
   assertProblem,
   BASE,
@@ -208,6 +209,9 @@ describe("createCore construction", () => {
       /cannot preempt/.test(e.message) &&
       /createPool/.test(e.message) &&
       /@restact\/runner\/node/.test(e.message) &&
+      /createProcessPool from @restact\/runner\/process/.test(e.message) &&
+      /createWorkerdDriver from @restact\/runner\/workerd/.test(e.message) &&
+      /createExternalDriver from @restact\/runner\/workerd\/external/.test(e.message) &&
       /trustedVerbs: true/.test(e.message);
 
     for (const [storeName, over] of Object.entries(stores)) {
@@ -570,6 +574,85 @@ describe("grants (ADR 0025)", () => {
   });
 });
 
+// ADR 0031 section 7: `HostGrants.query` is true when object is full or read and the store has `scan`.
+describe("hostGrants and verb-object-query (ADR 0031 section 7)", () => {
+  type In = Parameters<typeof hostGrants>[0];
+  const POOL = { asyncImports: true, preempts: true };
+  const INPROC = { asyncImports: false, preempts: false };
+  const stores = (o: Partial<In["objects"]> & { scan: boolean }) =>
+    ({ writable: true, children: true, sync: true, ...o }) as In["objects"];
+  const grants = (
+    runner: typeof POOL,
+    objects: In["objects"],
+    object: "allow" | "deny" = "allow",
+    verbsSync = true,
+  ) =>
+    hostGrants({
+      ceiling: { compose: "allow", object },
+      runner,
+      objects,
+      verbs: { sync: verbsSync },
+      http: false,
+      identity: false,
+    }) as ReturnType<typeof hostGrants> & { query?: boolean };
+
+  const rows: [string, ReturnType<typeof grants>, "full" | "read" | "none", boolean][] = [
+    ["full with scan", grants(POOL, stores({ scan: true })), "full", true],
+    ["full without scan", grants(POOL, stores({ scan: false })), "full", false],
+    [
+      "read (no children) with scan",
+      grants(POOL, stores({ children: false, scan: true })),
+      "read",
+      true,
+    ],
+    [
+      "read (no children) without scan",
+      grants(POOL, stores({ children: false, scan: false })),
+      "read",
+      false,
+    ],
+    [
+      "read (read-only) with scan",
+      grants(POOL, stores({ writable: false, scan: true })),
+      "read",
+      true,
+    ],
+    [
+      "read in process, async VerbStore, with scan",
+      grants(INPROC, stores({ scan: true }), "allow", false),
+      "read",
+      true,
+    ],
+    [
+      "none in process over an async store, with scan",
+      grants(INPROC, stores({ sync: false, scan: true })),
+      "none",
+      false,
+    ],
+    [
+      "none under the ceiling, with scan",
+      grants(POOL, stores({ scan: true }), "deny"),
+      "none",
+      false,
+    ],
+  ];
+  for (const [name, g, tier, query] of rows) {
+    it(`${name}: object is ${tier} and query is ${query}`, () => {
+      assert.equal(g.object, tier, "control: the tier is the one section 2 gives");
+      assert.equal(g.query, query);
+    });
+  }
+
+  it("is decided by the store's scan alone: the same host, scan removed, loses query and nothing else", () => {
+    const { query: _q, ...rest } = grants(POOL, stores({ scan: true }));
+    const without = grants(POOL, stores({ scan: false }));
+    const { query: _w, ...restWithout } = without;
+    assert.equal(grants(POOL, stores({ scan: true })).query, true);
+    assert.equal(without.query, false);
+    assert.deepEqual(rest, restWithout);
+  });
+});
+
 describe("the request deadline option (#240)", () => {
   it("refuses a requestTimeoutMs that is not an integer from 1 to 2**31 - 1", () => {
     for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 31, "45000"]) {
@@ -586,7 +669,7 @@ describe("the request deadline option (#240)", () => {
       await c.advance(ms - 1);
       assert.equal(await isPending(p), true, `still waiting at ${ms - 1} ms`);
       await c.advance(1);
-      await assertProblem(await answered(p), 504, "timeout");
+      await assertProblem(await answeredAfter(p), 504, "timeout");
     });
   }
 
@@ -598,6 +681,6 @@ describe("the request deadline option (#240)", () => {
     await c.advance(44_999);
     assert.equal(await isPending(p), true, "still waiting at 44,999 ms");
     await c.advance(1);
-    await assertProblem(await answered(p), 504, "timeout");
+    await assertProblem(await answeredAfter(p), 504, "timeout");
   });
 });

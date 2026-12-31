@@ -15,6 +15,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { Outcome } from "./contract.ts";
+import { plainExports } from "./helpers.ts";
 import { bytes } from "./invoke-helpers.ts";
 import {
   type Ev,
@@ -220,11 +221,12 @@ export function witSignatures(): Sig[] {
   for (const dir of dirs) {
     for (const file of readdirSync(dir)) {
       const m = /^rest-act-plugin-(\w+)\.d\.ts$/.exec(file);
-      if (!m || m[1] === "types" || m[1] === "host") continue;
+      if (!m || m[1] === "types") continue;
       const iface = m[1] as string;
-      for (const line of readFileSync(dir + file, "utf8").split("\n")) {
+      for (const line of plainExports(readFileSync(dir + file, "utf8")).split("\n")) {
         const f = /^export function (\w+)\((.*)\): .+;$/.exec(line);
-        if (!f) continue;
+        // host.log is the runner's own stub, never dispatched.
+        if (!f || (iface === "host" && f[1] === "log")) continue;
         const params = splitTop(f[2] as string).map((p) => norm(p.slice(p.indexOf(":") + 1)));
         seen.set(iface + "." + f[1], { iface, fn: f[1] as string, params });
       }

@@ -4,7 +4,9 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   act,
+  actPublic,
   type CRig,
+  calls,
   chain,
   composeRig,
   flakyVerbs,
@@ -13,13 +15,22 @@ import {
   post,
   prog,
   put,
+  type Step,
   verbProblem,
 } from "./compose.helpers.ts";
 import { aliceOperator } from "./dataPlane.helpers.ts";
 import { clock, DETAIL } from "./deadline.helpers.ts";
-import { deploy } from "./deploy.helpers.ts";
+import { deploy, putCode } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
-import { MAX_INPUT, putRaw, text, who } from "./invoke.helpers.ts";
+import { MAX_INPUT, putPublic, putRaw, text, who } from "./invoke.helpers.ts";
+import {
+  assertAdmitted,
+  assertWithheld,
+  SCRIPT_TEXT,
+  SECRET,
+  TRAP_TEXT,
+  thrown,
+} from "./withheld.helpers.ts";
 
 const body = async (res: Response) => ({ status: res.status, text: await res.text() });
 const ok200 = async (res: Response, want: string) =>
@@ -76,7 +87,7 @@ describe("the child runs as the tree's principal, under its own policy (section 
   it("a child with execute owner: alice's tree runs it, bob's is 403 forbidden, the anonymous caller's is 401 with the challenge (l.1192-1201, l.1298-1302)", async () => {
     const r = composeRig();
     await put(r, "c:v", { src: prog(["out", "secret"]), query: "exec=owner" });
-    await act(r, "p:v", [["call", "c:v"]], ["c:v"]);
+    await actPublic(r, "p:v", [["call", "c:v"]], ["c:v"]);
     await ok200(await post(r, "p:v", "alice"), "secret");
     await verbProblem(await post(r, "p:v", "bob"), 403, "forbidden");
     const anon = await post(r, "p:v", null);
@@ -144,7 +155,9 @@ describe("the child runs as the tree's principal, under its own policy (section 
       },
       src: prog(["call", "c:v"]),
     });
-    await verbProblem(await post(r, "p:v"), 403, "forbidden");
+    const b = await verbProblem(await post(r, "p:v"), 403, "forbidden");
+    assert.equal(b.detail, "the verb is not granted compose");
+    assert.deepEqual(r.stub.promised, [true]);
     assert.equal(r.stub.calls.length, 1);
   });
 
@@ -178,22 +191,26 @@ describe("the child runs as the tree's principal, under its own policy (section 
 
   it("forbidden-side-effect is decided before the child's execute policy", async () => {
     const r = composeRig();
-    await fn(r, "f:v", [["call", "c:v"]], ["c:v"]);
+    await fn(r, "f:v", [["call", "c:v"]], ["c:v"], "exec=public");
     await put(r, "c:v", { src: prog(["out", "x"]), query: "exec=owner" });
     await verbProblem(await r.call("GET", "/f:v", { as: "bob" }), 403, "forbidden-side-effect");
   });
 
   it("a child requiring an unadvertised token is 501 to a principal with execute and 403 to one without (l.995-996)", async () => {
     const r = composeRig();
-    const requires = { kind: "action", requiresFeatures: ["verb-schemas"] };
-    await putRaw(r, "c:v", { declarations: requires, src: prog(["out", "x"]) });
+    const requires = { kind: "action", requiresFeatures: ["x-no-such-feature"] };
+    await putRaw(r, "c:v", {
+      declarations: requires,
+      policy: { execute: "public" },
+      src: prog(["out", "x"]),
+    });
     await putRaw(r, "d:v", {
       declarations: requires,
       policy: { execute: "owner" },
       src: prog(["out", "x"]),
     });
-    await act(r, "p:v", [["call", "c:v"]], ["c:v"]);
-    await act(r, "q:v", [["call", "d:v"]], ["d:v"]);
+    await actPublic(r, "p:v", [["call", "c:v"]], ["c:v"]);
+    await actPublic(r, "q:v", [["call", "d:v"]], ["d:v"]);
     await verbProblem(await post(r, "p:v", "bob"), 501, "unsupported-feature");
     await verbProblem(await post(r, "q:v", "bob"), 403, "forbidden");
     await verbProblem(await post(r, "q:v", "alice"), 501, "unsupported-feature");
@@ -483,7 +500,7 @@ const scenarios: Scn[] = [
     as: "bob",
     setup: async (r) => {
       await child(r, "exec=owner");
-      await act(r, "p:v", [["call", "c:v"]], ["c:v"]);
+      await actPublic(r, "p:v", [["call", "c:v"]], ["c:v"]);
     },
   },
   {
@@ -493,7 +510,7 @@ const scenarios: Scn[] = [
     as: null,
     setup: async (r) => {
       await child(r, "exec=owner");
-      await act(r, "p:v", [["call", "c:v"]], ["c:v"]);
+      await actPublic(r, "p:v", [["call", "c:v"]], ["c:v"]);
     },
   },
   {
@@ -512,7 +529,7 @@ const scenarios: Scn[] = [
     code: "unsupported-feature",
     setup: async (r) => {
       await putRaw(r, "c:v", {
-        declarations: { kind: "action", requiresFeatures: ["verb-schemas"] },
+        declarations: { kind: "action", requiresFeatures: ["x-no-such-feature"] },
         src: prog(["out", "x"]),
       });
       await act(r, "p:v", [["call", "c:v"]], ["c:v"]);
@@ -559,22 +576,22 @@ describe("each refusal of section 2, passed up unchanged, answers its own status
 
 describe("what the runner is handed and the log of a tree (sections 4 and 5)", () => {
   // ADR 0025 section 3: each interface is imported where the host grants it. Compose needs a full host, so in process
-  // none is given; request and response need `httpVerbs`. The list is exact in each of the four, so a new import or a
-  // grant given where it is not held both fail.
+  // none is given; request and response need `httpVerbs`; host is ambient. The list is exact in each of the four, so a
+  // new import or a grant given where it is not held both fail.
   for (const [name, flags, http, want] of [
-    ["composition is advertised", undefined, false, ["compose", "object"]],
-    ["composition is not advertised", IN_PROCESS, false, ["object"]],
+    ["composition is advertised", undefined, false, ["compose", "host", "object"]],
+    ["composition is not advertised", IN_PROCESS, false, ["host", "object"]],
     [
       "composition is advertised and httpVerbs is set",
       undefined,
       true,
-      ["compose", "object", "request", "response"],
+      ["compose", "host", "object", "request", "response"],
     ],
     [
       "composition is not advertised and httpVerbs is set",
       IN_PROCESS,
       true,
-      ["object", "request", "response"],
+      ["host", "object", "request", "response"],
     ],
   ] as const) {
     it(`the runner call carries exactly ${want.join(", ")}, and its result is a promise only when ${name} (ADR 0009, section 4)`, async () => {
@@ -593,6 +610,8 @@ describe("what the runner is handed and the log of a tree (sections 4 and 5)", (
       for (const c of r.stub.calls) {
         // ADR 0013: every frame also carries the `object` import (a sync store, so in process too).
         assert.deepEqual(Object.keys((c.opts.imports ?? {}) as object).sort(), [...want]);
+        const { host } = c.opts.imports as { host?: object };
+        assert.deepEqual(Object.keys(host ?? {}), ["apiRoot"]);
       }
       // In process there is no compose import, so no call is made and nothing is recorded.
       if (flags === undefined) {
@@ -668,5 +687,79 @@ describe("what the runner is handed and the log of a tree (sections 4 and 5)", (
     assert.equal(out.ok && text(out.output), "ok");
     assert.deepEqual(mine, ["root@p:v/0", "child@c:v/1"]);
     assert.deepEqual(core, []);
+  });
+});
+
+describe("a composed callee's runtime message (ADR 0045)", () => {
+  const RAN = ["err", "script-error", thrown(), false] as const;
+  // bob's root over alice's callee: the caller of a tree and the owner of the failed verb differ. The root is open, so
+  // alice can call it.
+  const bobsRoot = async (r: CRig, route: string, steps: Step[], edges: string[]) => {
+    const res = await deploy(r, route, {
+      as: "bob",
+      src: prog(...steps),
+      query: `exec=public&${calls(...edges)}`,
+    });
+    assert.equal(res.status, 201, await res.clone().text());
+  };
+
+  it("the calling verb that catches it is handed the code and the fixed text only, and its own answer carries nothing", async () => {
+    const r = composeRig();
+    await put(r, "c:v", { src: prog([...RAN]) });
+    await put(r, "d:v", { src: prog(["err", "trap", `Trap ${SECRET}`, true]) });
+    await act(
+      r,
+      "p:v",
+      [
+        ["call", "c:v", { mode: "catch" }],
+        ["call", "d:v", { mode: "catch" }],
+        ["out", "fine"],
+      ],
+      ["c:v", "d:v"],
+    );
+    // alice owns all three: admission decides what she is told, never what a verb's code is handed.
+    await ok200(await post(r, "p:v"), "fine");
+    assert.deepEqual(
+      r.stub.caught.map((c) => ({ code: c.code, message: c.message })),
+      [
+        { code: "script-error", message: SCRIPT_TEXT },
+        { code: "trap", message: TRAP_TEXT },
+      ],
+    );
+  });
+
+  it("the callee's owner is told it through another's root verb; the root's owner, who may not replace the callee, is not", async () => {
+    const r = composeRig();
+    await putPublic(r, "c:v", { src: prog([...RAN]) });
+    await bobsRoot(r, "p:v", [["call", "c:v"]], ["c:v"]);
+    await assertWithheld(await post(r, "p:v", "bob"));
+    await assertAdmitted(await post(r, "p:v", "alice"), "c:v");
+    // The premise, by the write route itself.
+    const code = (as: string) => putCode(r, "/c:v", { as, src: prog(["out", "x"]) });
+    assert.equal((await code("bob")).status, 403);
+    assert.ok((await code("alice")).ok);
+  });
+
+  it("a parent that throws the first of two same-coded refusals reports the second, and only to who may replace that one", async () => {
+    const r = composeRig();
+    await put(r, "c:v", { src: prog(["err", "script-error", thrown("FIRST-1c"), false]) });
+    const res = await deploy(r, "d:v", {
+      as: "bob",
+      src: prog([...RAN]),
+      query: "exec=public",
+    });
+    assert.equal(res.status, 201);
+    await actPublic(
+      r,
+      "p:v",
+      [
+        ["call", "c:v", { mode: "catch" }],
+        ["call", "d:v", { mode: "catch" }],
+        ["err", "script-error", SCRIPT_TEXT, true],
+      ],
+      ["c:v", "d:v"],
+    );
+    await assertWithheld(await post(r, "p:v", "alice"));
+    await assertAdmitted(await post(r, "p:v", "bob"), "d:v");
   });
 });

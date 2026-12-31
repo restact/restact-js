@@ -15,7 +15,7 @@ import {
   type JobSpec,
   kinds,
   makeSched,
-  type watch,
+  watch,
 } from "./scheduler-helpers.ts";
 
 const zero: Counts = { live: 0, spare: 0, lost: 0, backingOff: 0 };
@@ -67,6 +67,21 @@ test("scheduler: a killed slot takes no job and counts toward the maximum until 
   await flush();
   assert.equal(code(b.value), "ok");
   f.check();
+  await finish(t, clock);
+});
+
+test("scheduler: a deadline that passes while the executor is still starting ends the job then", async () => {
+  const clock = new FakeClock();
+  const f = fakeFactory({ autoReady: false });
+  const t = await makeSched({ size: 1, maxWorkers: 1, factory: f, clock });
+  const a = t.submit({ deadlineMs: 2000 });
+  await flush();
+  assert.equal(f.execs.length, 1, "the job did not start an executor");
+  await clock.advance(1999);
+  assert.equal(code(a.value), "pending");
+  await clock.advance(1);
+  assert.equal(code(a.value), "timeout");
+  assert.equal(f.execs[0]?.endCalls, 1, "the starting executor was not ended");
   await finish(t, clock);
 });
 
@@ -771,4 +786,192 @@ test("scheduler: close with a lost slot resolves and leaves no timer", async () 
   await finish(t, clock); // the lost slot's end never comes; close must not wait on it past its bound
   assert.equal(clock.pending, 0, "a timer is left behind after close");
   f.check();
+});
+
+// The compose import's signal (#646): it aborts when the frame ends while that import is open.
+
+// A compose import that records its arguments and answers when the test says so.
+function composeRecorder() {
+  const calls: unknown[][] = [];
+  const answers: (() => void)[] = [];
+  const invoke = (...a: unknown[]) => {
+    calls.push(a);
+    return new Promise<Uint8Array>((r) => answers.push(() => r(bytes("v"))));
+  };
+  return {
+    calls,
+    imports: { compose: { invoke } } as JobSpec["imports"],
+    answer: (i = 0) => answers[i]?.(),
+    signal(i = 0): AbortSignal {
+      const s = (calls[i]?.[2] as { signal?: unknown } | undefined)?.signal;
+      assert.ok(s instanceof AbortSignal, `compose import ${i} was given no signal`);
+      return s;
+    },
+  };
+}
+
+async function composing(extra: JobSpec = {}) {
+  const clock = new FakeClock();
+  const f = fakeFactory();
+  const t = await makeSched({ size: 1, maxWorkers: 1, factory: f, clock });
+  const rec = composeRecorder();
+  const w = t.submit({ deadlineMs: 1000, imports: rec.imports, ...extra });
+  await flush();
+  const e = f.execs[0];
+  assert.ok(e, "no executor started");
+  e.bridge(1, "compose");
+  await flush();
+  assert.equal(rec.calls.length, 1, "the compose import was not called");
+  return { clock, f, t, rec, w, e };
+}
+
+test("scheduler: compose is handed remainingMs and an unaborted signal in one object", async () => {
+  const r = await composing();
+  assert.equal(r.rec.calls[0]?.length, 3, "the signal must not be a fourth argument");
+  assert.deepEqual(Object.keys(r.rec.calls[0]?.[2] as object).sort(), ["remainingMs", "signal"]);
+  assert.equal(r.rec.signal().aborted, false);
+  r.rec.answer();
+  await finish(r.t, r.clock);
+});
+
+type Composing = Awaited<ReturnType<typeof composing>>;
+const LOSSES: [string, string, (r: Composing, ac: AbortController) => unknown][] = [
+  ["its own timer", "timeout", (r) => r.clock.advance(1000)],
+  ["the request's signal", "timeout", (_r, ac) => ac.abort()],
+  ["a lost executor", "host-error", (r) => r.e.crash("exit")],
+  ["a protocol breach", "host-error", (r) => r.e.post({ t: "nonsense" })],
+];
+for (const [name, want, lose] of LOSSES) {
+  test(`scheduler: a frame ended by ${name} while compose is open aborts the signal`, async () => {
+    const ac = new AbortController();
+    const r = await composing({ signal: ac.signal });
+    const signal = r.rec.signal();
+    await lose(r, ac);
+    await flush();
+    assert.equal(code(r.w.value), want);
+    assert.equal(signal.aborted, true);
+    r.rec.answer();
+    await finish(r.t, r.clock);
+  });
+
+  test(`scheduler: a nested frame ended by ${name} aborts the signal while its outcome is held`, async () => {
+    const ac = new AbortController();
+    const r = await composing({
+      signal: ac.signal,
+      tree: { token: "held-signal", tenant: "a".repeat(16), nested: true },
+    });
+    const signal = r.rec.signal();
+    await lose(r, ac);
+    await flush();
+    assert.equal(signal.aborted, true);
+    assert.equal(r.w.done, false, "the outcome is held until the import returns");
+    r.rec.answer();
+    await flush();
+    assert.equal(code(r.w.value), want);
+    await finish(r.t, r.clock);
+  });
+}
+
+test("scheduler: a signal is not aborted once its compose import returned, whatever ends the frame", async () => {
+  const r = await composing();
+  const signal = r.rec.signal();
+  r.rec.answer();
+  await flush();
+  await r.clock.advance(1000);
+  assert.equal(code(r.w.value), "timeout");
+  assert.equal(signal.aborted, false);
+  await finish(r.t, r.clock);
+});
+
+test("scheduler: a normal end aborts no compose signal", async () => {
+  const r = await composing();
+  const signal = r.rec.signal();
+  r.rec.answer();
+  await flush();
+  r.e.done();
+  await flush();
+  assert.equal(code(r.w.value), "ok");
+  await r.clock.advance(120_000);
+  assert.equal(signal.aborted, false);
+  await finish(r.t, r.clock);
+});
+
+test("scheduler: each compose import has its own signal, and only the open one aborts", async () => {
+  const r = await composing();
+  const first = r.rec.signal(0);
+  r.rec.answer(0);
+  await flush();
+  r.e.bridge(2, "compose");
+  await flush();
+  const second = r.rec.signal(1);
+  assert.notEqual(first, second);
+  await r.clock.advance(1000);
+  assert.equal(second.aborted, true);
+  assert.equal(first.aborted, false);
+  r.rec.answer(1);
+  await finish(r.t, r.clock);
+});
+
+// The abort comes after the frame's descendants were ended, so a queued child keeps its parent-ended answer.
+test("scheduler: a queued child submitted with the signal still ends parent-ended", async () => {
+  const clock = new FakeClock();
+  const f = fakeFactory();
+  const t = await makeSched({ size: 2, maxWorkers: 2, factory: f, clock });
+  const tree = (nested: boolean) => ({ token: "t-signal", tenant: "a".repeat(16), nested });
+  t.submit({ source: "other", deadlineMs: 60_000 });
+  let child: ReturnType<typeof watch<Outcome<Uint8Array>>> | undefined;
+  let signal: AbortSignal | undefined;
+  const parent = t.submit({
+    source: "parent",
+    deadlineMs: 1000,
+    tree: tree(false),
+    imports: {
+      compose: {
+        invoke: (_v: string, _i: Uint8Array, call: { signal?: AbortSignal }) => {
+          signal = call.signal;
+          const p = t.s.submit({
+            kind: "run",
+            source: "child",
+            input: bytes(""),
+            deadlineMs: 60_000,
+            signal: call.signal,
+            tree: tree(true),
+          } as never);
+          child = watch(p);
+          return p.then(() => bytes("v"));
+        },
+      },
+    },
+  });
+  await flush();
+  const e = f.execs.find((x) => (x.sent[0] as { source: string }).source === "parent");
+  assert.ok(e, "the parent is on no executor");
+  // The third job takes no executor while the parent holds its place.
+  t.submit({ source: "filler", deadlineMs: 60_000 });
+  await flush();
+  e.bridge(1, "compose");
+  await flush();
+  assert.equal(child?.done, false, "setup: the child is not waiting");
+  assert.ok(
+    !f.execs.some((x) => x.sent.some((j) => (j as { source: string }).source === "child")),
+    "setup: the child was started, not queued",
+  );
+  await clock.advance(1000);
+  assert.equal(code(parent.value), "timeout");
+  assert.equal(code(child?.value), "unavailable");
+  assert.equal(signal?.aborted, true);
+  await finish(t, clock);
+});
+
+test("control: an import other than compose is handed no added argument", async () => {
+  const clock = new FakeClock();
+  const f = fakeFactory();
+  const t = await makeSched({ size: 1, maxWorkers: 1, factory: f, clock });
+  const seen: unknown[][] = [];
+  t.submit({ imports: { event: { publish: (...a: unknown[]) => void seen.push(a) } } });
+  await flush();
+  f.execs[0]?.bridge(1, "event");
+  await flush();
+  assert.equal(seen[0]?.length, 3);
+  await finish(t, clock);
 });

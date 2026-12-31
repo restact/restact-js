@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import http2 from "node:http2";
 import { after, before, describe, it } from "node:test";
-import { BASE, deploy, listen, problemCode, raw, rig } from "./harness.ts";
+import { anchored, BASE, deploy, listen, problemCode, raw, rig } from "./harness.ts";
 
 // The adapter on @hono/node-server over a real socket (ADR 0004; ADR 0008 serves the harness this way).
 describe("restact(core) on @hono/node-server", () => {
@@ -19,16 +20,28 @@ describe("restact(core) on @hono/node-server", () => {
     assert.equal(r.fetched.length > 0, true, "the request reached core.fetch");
   });
 
-  it("round-trips an object PUT then GET under <base>/v1", async () => {
-    const put = await fetch(`${srv.origin}${BASE}/v1/pets/fido`, {
+  it("round-trips an object PUT then GET under <base>/act", async () => {
+    const put = await fetch(`${srv.origin}${BASE}/act/pets/fido`, {
       method: "PUT",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ name: "Fido" }),
     });
     assert.ok(put.status === 200 || put.status === 201, `PUT ${put.status}`);
-    const got = await fetch(`${srv.origin}${BASE}/v1/pets/fido`);
+    const got = await fetch(`${srv.origin}${BASE}/act/pets/fido`);
     assert.equal(got.status, 200);
     assert.equal(((await got.json()) as { name?: string }).name, "Fido");
+  });
+
+  // #717: /v1 is retired outright, so it is the same 404 as any unserved path, not a distinct refusal.
+  it("<base>/v1/pets/fido answers the same 404 as an unserved path", async () => {
+    const old = await fetch(`${srv.origin}${BASE}/v1/pets/fido`);
+    const other = await fetch(`${srv.origin}${BASE}/nope/pets/fido`);
+    assert.equal(old.status, 404);
+    assert.equal(old.status, other.status);
+    assert.equal(old.headers.get("content-type"), other.headers.get("content-type"));
+    const body = await old.text();
+    assert.equal(body, await other.text());
+    assert.equal(problemCode(body), "not-found");
   });
 
   // ADR 0004 "Base path": a request outside the base is the core's 404, not the host's.
@@ -36,7 +49,7 @@ describe("restact(core) on @hono/node-server", () => {
     const all = rig("all");
     const s = await listen(all.app);
     try {
-      for (const p of ["/other/v1/x", "/restactx/v1/x"]) {
+      for (const p of ["/other/act/x", "/restactx/act/x"]) {
         const res = await fetch(`${s.origin}${p}`);
         assert.equal(res.status, 404, p);
         assert.match(res.headers.get("content-type") ?? "", /^application\/problem\+json/);
@@ -49,14 +62,16 @@ describe("restact(core) on @hono/node-server", () => {
   });
 
   // ADR 0004 "target": WHATWG parsing removes dot segments, so only the raw target shows them to the core.
+  // @hono/node-server refuses an encoded one itself, with an empty 400.
   for (const t of [
-    "/restact/v1/a/../b",
-    "/restact/v1/a/./b",
-    "/restact/v1/a/%2e%2e/b",
-    "/restact/v1/a/%2E/b",
-    "/restact/v1/a/.%2e/b",
+    "/restact/act/a/../b",
+    "/restact/act/a/./b",
+    "/restact/act/a/%2e%2e/b",
+    "/restact/act/a/%2E/b",
+    "/restact/act/a/.%2e/b",
   ]) {
-    it(`refuses ${JSON.stringify(t)} 400 invalid-input, proving the raw target reached the core`, async () => {
+    const byServer = /%2e/i.test(t);
+    it(`refuses ${JSON.stringify(t)} 400 ${byServer ? "before the adapter runs" : "invalid-input, proving the raw target reached the core"}`, async () => {
       const before = r.fetched.length;
       const res = await raw(srv.port, [
         `GET ${t} HTTP/1.1`,
@@ -64,12 +79,86 @@ describe("restact(core) on @hono/node-server", () => {
         "Connection: close",
       ]);
       assert.equal(res.status, 400, res.head);
+      if (byServer) {
+        // An empty body, or the last chunk of an empty chunked one.
+        assert.match(res.body, /^(0\r\n\r\n)?$/);
+        assert.equal(r.fetched.length, before, "core.fetch was not called, so no verb ran");
+        return;
+      }
       assert.equal(problemCode(res.body), "invalid-input");
       const last = r.fetched.at(-1);
       assert.equal(r.fetched.length, before + 1, "core.fetch was called");
       assert.equal(last?.target, t, "target is the incoming url, unnormalized");
     });
   }
+
+  // #1017: with the README's error handler the server's own refusals read as the core's.
+  describe("with the README's error handler", () => {
+    let own: Awaited<ReturnType<typeof listen>>;
+    before(async () => {
+      own = await listen(
+        {
+          fetch: (req, env) => {
+            if (new URL(req.url).pathname === "/escapes") throw new TypeError("not a refusal");
+            if (new URL(req.url).pathname === "/rejects")
+              return Promise.reject(new TypeError("nor this"));
+            return r.app.fetch(req, env);
+          },
+        },
+        { problems: true },
+      );
+    });
+    after(() => own.close());
+    const send = (target: string, host = `127.0.0.1:${own.port}`) =>
+      raw(own.port, [`GET ${target} HTTP/1.1`, `Host: ${host}`, "Connection: close"]);
+    const type = (head: string) => /^content-type: (.*)$/im.exec(head)?.[1];
+
+    for (const [what, target, host] of [
+      ["an encoded dot segment", "/restact/act/a/%2e%2e/b"],
+      ["a half-encoded dot segment", "/restact/act/a/.%2e/b"],
+      ["a backslash", "/restact/act/a/..\\b"],
+      ["a malformed Host", "/restact/.well-known/restact", "127.0.0.1/x"],
+    ] as const)
+      it(`${what} gets the answer the core gives a literal dot segment`, async () => {
+        const byCore = await send("/restact/act/a/../b");
+        const before = r.fetched.length;
+        const res = await send(target, host);
+        assert.equal(r.fetched.length, before, "core.fetch was not called");
+        assert.equal(res.status, 400, res.head);
+        assert.equal(type(res.head), "application/problem+json");
+        assert.equal(type(res.head), type(byCore.head));
+        assert.equal(res.body, byCore.body);
+      });
+
+    it("a request the server takes is served as before", async () => {
+      assert.equal((await send("/restact/.well-known/restact")).status, 200);
+    });
+
+    for (const path of ["/escapes", "/rejects"])
+      it(`an error of the app at ${path} is a 500, not a refusal`, async (t) => {
+        const logged = t.mock.method(console, "error", () => {});
+        const res = await send(path);
+        assert.equal(res.status, 500, res.head);
+        assert.doesNotMatch(res.body, /restact_code/);
+        assert.equal(logged.mock.callCount(), 1);
+      });
+
+    it("a request without a Host is served, as serve() does", async () => {
+      const res = await raw(own.port, ["GET /restact/.well-known/restact HTTP/1.0"]);
+      assert.equal(res.status, 200, res.head);
+    });
+
+    it("the README shows the handler tested here", () => {
+      const read = (file: string) => readFileSync(new URL(file, import.meta.url), "utf8");
+      const shown = (text: string) => [
+        /^const errorHandler = [\s\S]*?^};$/m.exec(text)?.[0],
+        /getRequestListener\(app\.fetch, \{.*?\}\)/.exec(text)?.[0],
+      ];
+      const tested = shown(read("./harness.ts"));
+      assert.ok(tested.every(Boolean));
+      assert.deepEqual(shown(read("../README.md")), tested);
+    });
+  });
 
   // The core's Host check (RFC 9112 §3.2, #55) refuses repeated Host lines: Fetch joins them with ", ".
   const repeated: [string, string[]][] = [
@@ -120,7 +209,7 @@ describe("restact(core) on @hono/node-server", () => {
   // Host must not be refused.
   it("an HTTP/2 request has no Host header field and still passes", async () => {
     const h2 = rig();
-    const app2 = await listen(h2.app, http2.createServer);
+    const app2 = await listen(h2.app, { createServer: http2.createServer });
     const client = http2.connect(app2.origin);
     try {
       const status = await new Promise<number>((resolve, reject) => {
@@ -145,7 +234,7 @@ describe("restact(core) on @hono/node-server", () => {
   it("a backslash in the path is 400 from the server and never reaches the core", async () => {
     const before = r.fetched.length;
     const res = await raw(srv.port, [
-      "GET /restact/v1/a/..\\b HTTP/1.1",
+      "GET /restact/act/a/..\\b HTTP/1.1",
       `Host: 127.0.0.1:${srv.port}`,
       "Connection: close",
     ]);
@@ -153,8 +242,8 @@ describe("restact(core) on @hono/node-server", () => {
     assert.equal(r.fetched.length, before, "core.fetch was not called");
   });
 
-  // @hono/node-server refuses a single malformed Host itself, with an empty 400, before the adapter runs
-  // (verified at 2.1.6); the Problem Details form of this refusal is asserted in core's hosts.test.ts.
+  // @hono/node-server refuses a single malformed Host itself, with an empty 400, before the adapter
+  // runs; core's hosts.test.ts asserts the Problem Details form of the core's own refusal.
   for (const h of ["127.0.0.1 x", "127.0.0.1/x", "u@127.0.0.1", "[::1", "127.0.0.1:abc"]) {
     it(`a malformed Host ${JSON.stringify(h)} is 400 and never authenticates`, async () => {
       const calls = r.hosts.length;
@@ -200,7 +289,7 @@ describe("restact(core) on @hono/node-server", () => {
     await deploy(srv.origin, "a:echo");
     const bytes = Uint8Array.from([0x00, 0xff, 0xfe, 0x80, 0xc3, 0x28, 0x7b, 0x22, 0x0a]);
     const n = r.fetched.length;
-    const res = await fetch(`${srv.origin}${BASE}/v1/a:echo`, {
+    const res = await fetch(`${srv.origin}${BASE}/act/a:echo`, {
       method: "POST",
       headers: { "content-type": "application/octet-stream" },
       body: bytes,
@@ -212,13 +301,13 @@ describe("restact(core) on @hono/node-server", () => {
 
     // The core's own headers survive: the same request straight to the core answers with the same ones.
     const direct = await r.real.fetch(
-      new Request(`${srv.origin}${BASE}/v1/a:echo`, {
+      new Request(`${srv.origin}${BASE}/act/a:echo`, {
         method: "POST",
         headers: { "content-type": "application/octet-stream" },
         body: bytes,
       }),
       {},
-      `${BASE}/v1/a:echo`,
+      `${BASE}/act/a:echo`,
     );
     const norm = (h: Headers) => [...h].filter(([k]) => k !== "date").sort();
     assert.deepEqual(
@@ -227,6 +316,20 @@ describe("restact(core) on @hono/node-server", () => {
       ),
       norm(direct.headers).filter(([k]) => !["content-length"].includes(k)),
     );
+  });
+
+  // #691: the shared core's script default, seen through the adapter.
+  it("a verb deployed without produces answers application/json", async () => {
+    await anchored(srv.origin, "a:plain");
+    const dep = await fetch(`${srv.origin}${BASE}/act/modules?verb=a%3Aplain&kind=action`, {
+      method: "POST",
+      headers: { "content-type": "text/javascript" },
+      body: "export default () => 1",
+    });
+    assert.equal(dep.status, 201, await dep.clone().text());
+    const res = await fetch(`${srv.origin}${BASE}/act/a:plain`, { method: "POST", body: "x" });
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal(res.headers.get("content-type"), "application/json");
   });
 
   // ADR 0004 "The core treats host as opaque": the Hono context is what the principal provider receives.

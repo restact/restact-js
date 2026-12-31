@@ -67,18 +67,18 @@ describe("a core over sqliteStore on a file", () => {
         );
       }
 
-      const put = await call(core, "PUT", `${BASE}/v1/pets/fido`, {
+      const put = await call(core, "PUT", `${BASE}/act/pets/fido`, {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ name: "Fido" }),
       });
       assert.ok(put.status === 200 || put.status === 201, `PUT ${put.status}`);
-      const got = await call(core, "GET", `${BASE}/v1/pets/fido`);
+      const got = await call(core, "GET", `${BASE}/act/pets/fido`);
       assert.equal(got.status, 200);
       etag = got.headers.get("etag");
       assert.ok(etag, "the object has an ETag");
 
       // The deploy's anchor object comes first (ADR 0027 strict binding), made by the same caller.
-      const anchor = await call(core, "PUT", `${BASE}/v1/animals/dogs/fido`, {
+      const anchor = await call(core, "PUT", `${BASE}/act/animals/dogs/fido`, {
         headers: { "content-type": "application/json" },
         body: "{}",
       });
@@ -86,14 +86,14 @@ describe("a core over sqliteStore on a file", () => {
       const dep = await call(
         core,
         "POST",
-        `${BASE}/v1/modules?verb=animals%2Fdogs%2Ffido%3Anoise&kind=action&produces=text%2Fplain`,
+        `${BASE}/act/modules?verb=animals%2Fdogs%2Ffido%3Anoise&kind=action&produces=text%2Fplain`,
         {
           headers: { "content-type": "text/javascript" },
           body: SRC,
         },
       );
       assert.equal(dep.status, 201, await dep.clone().text());
-      const ran = await call(core, "POST", `${BASE}/v1/animals/dogs/fido:noise`, { body: "x" });
+      const ran = await call(core, "POST", `${BASE}/act/animals/dogs/fido:noise`, { body: "x" });
       assert.equal(ran.status, 200);
       assert.equal(await ran.text(), SRC);
     } finally {
@@ -106,16 +106,16 @@ describe("a core over sqliteStore on a file", () => {
     const db = new DatabaseSync(file);
     try {
       const core = bootCore(db);
-      const got = await call(core, "GET", `${BASE}/v1/pets/fido`);
+      const got = await call(core, "GET", `${BASE}/act/pets/fido`);
       assert.equal(got.status, 200);
       assert.deepEqual(await got.json(), { name: "Fido" });
       assert.equal(got.headers.get("etag"), etag, "same version, same key, same tag");
-      const cond = await call(core, "GET", `${BASE}/v1/pets/fido`, {
+      const cond = await call(core, "GET", `${BASE}/act/pets/fido`, {
         headers: { "if-none-match": etag as string },
       });
       assert.equal(cond.status, 304, "the first core's tag still validates");
 
-      const ran = await call(core, "POST", `${BASE}/v1/animals/dogs/fido:noise`, { body: "x" });
+      const ran = await call(core, "POST", `${BASE}/act/animals/dogs/fido:noise`, { body: "x" });
       assert.equal(ran.status, 200);
       assert.equal(await ran.text(), SRC, "the stored code ran");
     } finally {
@@ -126,7 +126,7 @@ describe("a core over sqliteStore on a file", () => {
   it("a different etagKey changes the tag, so the match above was the key and the stored version", async () => {
     const db = new DatabaseSync(file);
     try {
-      const got = await call(bootCore(db, "z".repeat(32)), "GET", `${BASE}/v1/pets/fido`);
+      const got = await call(bootCore(db, "z".repeat(32)), "GET", `${BASE}/act/pets/fido`);
       assert.equal(got.status, 200);
       assert.notEqual(got.headers.get("etag"), etag);
     } finally {
@@ -138,11 +138,80 @@ describe("a core over sqliteStore on a file", () => {
     const db = new DatabaseSync(file);
     try {
       const core = bootCore(db, ETAG_KEY, { namespace: "other" });
-      assert.equal((await call(core, "GET", `${BASE}/v1/pets/fido`)).status, 404);
+      assert.equal((await call(core, "GET", `${BASE}/act/pets/fido`)).status, 404);
       assert.equal(
-        (await call(core, "POST", `${BASE}/v1/animals/dogs/fido:noise`, { body: "x" })).status,
+        (await call(core, "POST", `${BASE}/act/animals/dogs/fido:noise`, { body: "x" })).status,
         404,
       );
+    } finally {
+      db.close();
+    }
+  });
+});
+
+// ADR 0041 section 6: the stored value is the parsed schema, and the same file gives it back after a restart.
+describe("verb schemas on a core over sqliteStore", () => {
+  const ROUTE = "schemas/cats/tom:meow";
+  const IN = JSON.parse(
+    '{"properties":{"__proto__":{"type":"string"},"constructor":{"type":"integer"},"é":{"description":"a\\u0000b 😀"}}}',
+  );
+  const OUT = { type: "array", items: { $ref: "#" } };
+
+  const read = async (core: Core) => {
+    const doc = JSON.parse(
+      await (await call(core, "GET", `${BASE}/.well-known/restact`)).text(),
+    ) as {
+      verbs: { route: string; verb?: Record<string, unknown> }[];
+    };
+    const e = doc.verbs.find((v) => v.route.replace(/^\//, "") === ROUTE);
+    assert.ok(e, "the verb is listed");
+    const meta = JSON.parse(await (await call(core, "GET", `${BASE}/act/${ROUTE}/meta`)).text());
+    return {
+      entry: (e.verb ?? e) as Record<string, unknown>,
+      meta: (meta.verb ?? meta) as Record<string, unknown>,
+    };
+  };
+
+  it("takes both schemas in a deploy", async () => {
+    const db = new DatabaseSync(file);
+    try {
+      const core = bootCore(db);
+      const anchor = await call(core, "PUT", `${BASE}/act/schemas/cats/tom`, {
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      });
+      assert.equal(anchor.status, 201, "creating the anchor object");
+      const q = `input_schema=${encodeURIComponent(JSON.stringify(IN))}&output_schema=${encodeURIComponent(JSON.stringify(OUT))}`;
+      const dep = await call(
+        core,
+        "POST",
+        `${BASE}/act/modules?verb=${encodeURIComponent(ROUTE)}&kind=action&${q}`,
+        { headers: { "content-type": "text/javascript" }, body: SRC },
+      );
+      assert.equal(dep.status, 201, await dep.clone().text());
+      const { entry, meta } = await read(core);
+      assert.deepEqual(entry.inputSchema, IN);
+      assert.deepEqual(meta.inputSchema, IN);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("a new core over the same file reads both back, in discovery and in meta", async () => {
+    const db = new DatabaseSync(file);
+    try {
+      const core = bootCore(db);
+      const { entry, meta } = await read(core);
+      for (const [where, v] of [
+        ["discovery", entry],
+        ["meta", meta],
+      ] as const) {
+        assert.deepEqual(v.inputSchema, IN, `${where} inputSchema`);
+        assert.deepEqual(v.outputSchema, OUT, `${where} outputSchema`);
+        const props = (v.inputSchema as { properties: object }).properties;
+        assert.ok(Object.hasOwn(props, "__proto__"), `${where}: __proto__ is an own member`);
+        assert.equal(Object.getPrototypeOf(props), Object.prototype);
+      }
     } finally {
       db.close();
     }

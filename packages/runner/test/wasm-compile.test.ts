@@ -15,7 +15,9 @@ type Wasm = { bytes(n: string): Promise<Uint8Array> } | { modules: Record<string
 async function make(wasm: Wasm): Promise<Runner & WasmRunner> {
   const ns = (await import("../src/index.ts")) as unknown as { createRunner?: CreateRunner };
   assert.equal(typeof ns.createRunner, "function", "src/index.ts must export createRunner");
-  return ns.createRunner?.({ wasm: wasm as never }) as Runner & WasmRunner;
+  // A {modules} source here holds the synchronous build's modules, so the runner is the synchronous build too.
+  const sync = "modules" in wasm ? { asyncImports: false } : {};
+  return ns.createRunner?.({ wasm: wasm as never, ...sync }) as Runner & WasmRunner;
 }
 // A {bytes} source over gen/ that records every name asked for, so a test can assert what was (not) fetched.
 function counting(tamper?: (name: string, b: Uint8Array) => void) {

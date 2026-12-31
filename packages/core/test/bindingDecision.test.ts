@@ -7,6 +7,7 @@ import {
   anchor,
   ENTRIES,
   implicitRig,
+  inherited,
   problem,
   putRaw,
   stored,
@@ -27,9 +28,23 @@ describe("strict: a missing anchor is 409 object-binding naming the anchor (sect
         "object-binding",
       );
       assert.match(String(b.detail), /\/animals\/dogs\/fido/);
+      assert.match(
+        String(b.detail),
+        /create it first with PUT \/restact\/act\/animals\/dogs\/fido$/,
+      );
       assert.deepEqual(await stored(r), []);
     });
   }
+  // The fix is a request the client can send, so it carries the prefix clients use, not the routing base.
+  it("the detail names the request with publicBasePath, not the routing base", async () => {
+    const r = strictRig({ publicBasePath: "/pub" });
+    const b = await problem(
+      await deploy(r, "animals/dogs/fido:noise", { as: "bob" }),
+      409,
+      "object-binding",
+    );
+    assert.match(String(b.detail), /create it first with PUT \/pub\/act\/animals\/dogs\/fido$/);
+  });
   it("a parent object does not stand in for the anchor", async () => {
     const r = strictRig();
     await anchor(r, "/animals/dogs", "bob");
@@ -42,10 +57,11 @@ describe("strict: the owner of the anchor is admitted (section 4)", () => {
     it(`${kind}: bob creates, then replaces, a verb on his own object`, async () => {
       const r = strictRig();
       await anchor(r, "/pets", "bob");
+      const above = await inherited(kind, r, "pets:feed");
       assert.equal((await enter(r, "pets:feed", "bob")).status, 201);
       const res = await enter(r, "pets:feed", "bob", "export default () => 'again'");
       assert.ok(res.status === 200 || res.status === 201, String(res.status));
-      assert.equal((await stored(r)).length, 1);
+      assert.equal((await stored(r)).length, above + 1);
     });
   }
 });
@@ -67,21 +83,9 @@ describe("strict: a caller who may read a foreign anchor gets 403 (section 4 ste
   }
 });
 
-// An object with no stored policy gets the default object policy, whose read is public (policy.ts DEFAULTS), so
-// the caller may read it and step 6 answers 403; it is not a hidden anchor.
-describe("strict: a foreign anchor with no stored policy is readable by default, so 403 (section 4 step 6)", () => {
-  for (const [kind, enter] of ENTRIES) {
-    it(`${kind}: bob is refused 403, not the absent 409`, async () => {
-      const r = strictRig();
-      await anchor(r, "/pets", "alice", undefined);
-      await problem(await enter(r, "pets:feed", "bob"), 403, "forbidden");
-      assert.deepEqual(await stored(r), []);
-    });
-  }
-});
-
 describe("strict: a foreign anchor the caller may not read answers as an absent one (section 10)", () => {
-  const hidden: [string, Record<string, unknown>][] = [
+  const hidden: [string, Record<string, unknown> | null][] = [
+    ["no policy stored, which is the owner alone", null],
     ["read limited to the owner", { read: ["owner"] }],
     ["read granted to carol alone", { read: ["sub:carol"] }],
   ];
@@ -141,6 +145,7 @@ describe("strict: binding belongs to the definition's pattern (section 3)", () =
       const b = await problem(await enter(r, "counters/{id}/x:go", "alice"), 409, "object-binding");
       assert.match(String(b.detail), /\/counters\b(?!\/)/);
       await anchor(r, "/counters", "alice");
+      await inherited(kind, r, "counters:go");
       assert.equal((await enter(r, "counters/{id}/x:go", "alice")).status, 201);
     });
     it(`${kind}: ws/1/{id}/{id} is anchored at /ws/1`, async () => {
@@ -148,6 +153,7 @@ describe("strict: binding belongs to the definition's pattern (section 3)", () =
       const b = await problem(await enter(r, "ws/1/{id}/{id}:go", "alice"), 409, "object-binding");
       assert.match(String(b.detail), /\/ws\/1\b(?!\/)/);
       await anchor(r, "/ws/1", "alice");
+      await inherited(kind, r, "ws:go");
       assert.equal((await enter(r, "ws/1/{id}/{id}:go", "alice")).status, 201);
     });
   }
@@ -183,6 +189,8 @@ describe("strict: binding belongs to the definition's pattern (section 3)", () =
     const r = strictRig();
     await anchor(r, "/a", "alice", { read: ["public"] });
     await anchor(r, "/a/b/c", "bob");
+    assert.equal((await deploy(r, "a:v", { as: "alice" })).status, 201);
+    assert.equal((await putPolicy(r, "/a:v", { read: ["public"] })).status, 200);
     assert.equal((await putCode(r, "/a/b/c:v", { as: "bob" })).status, 201);
     await problem(await deploy(r, "a:v", { as: "bob" }), 403, "forbidden");
   });
@@ -253,6 +261,7 @@ describe("implicit: the same acts need no anchor (the contrast)", () => {
   for (const [kind, enter] of ENTRIES) {
     it(`${kind}: a deploy with no object, and over another principal's object, is created`, async () => {
       const r = implicitRig();
+      await inherited(kind, r, "pets:feed");
       assert.equal((await enter(r, "pets:feed", "bob")).status, 201);
       await anchor(r, "/cats", "alice", { read: ["public"] });
       assert.equal((await enter(r, "cats:feed", "bob")).status, 201);

@@ -1,5 +1,7 @@
 # 0002. Runner provenance and integrity
 
+[Decision records](README.md) · [Runner provenance](../../packages/runner/README.md#provenance)
+
 Status: Accepted, 2026-11-08, approved by Chris.
 
 ## Context
@@ -23,32 +25,35 @@ runner-reserved code such as `cpu-budget` that this package would report as the 
 descends from `cbc0b19`. If a pinned runner fails the heap guard test (ADR 0003), the floor moves to the restactd
 commit that fixes it.
 
-The current pin is the js runner of restactd prerelease `nightly-20261123`, built from commit
-`c2bf9b5041718e7ce72ca3c07297749698f84cb6` by release run 45238952856, asset
-`restactd-runners-v0.0.0-nightly.20261123.tar.gz` (sha256
-`3feb67231799c341cf85d58c1217129bb02d473c40b972b08eee8bdce294ab51`, from the release's `checksums.txt`).
-`packages/runner/vendor/js_runner.wasm` has sha256
-`d7e4ac38341505eae13b697c98b04b850476dc6ec0f3b07a612a34d16461b991`. `vendor/js_runner.json` records the
-repository, full commit, run URL, release, asset, file, sha256, retrieval date and an evidence link, the provenance
-comment on #2 (<https://github.com/stackumi/restact-js/issues/2#issuecomment-7151309885>). The committed bytes are
-the pin; the release page (<https://github.com/stackumi/restactd/releases/tag/nightly-20261123>) is where they came
-from, and the comment is the lasting record.
+The current pin is the js runner of restactd release `v0.1.0-rc.4`, built from commit
+`a05aa521ba71d8e00f79fd38694896edbdbb0ea6` by release run 52812646947
+(<https://github.com/restact/restactd/actions/runs/52812646947>), asset `restactd-runners-v0.1.0-rc.4.tar.gz` (sha256
+`c10a3c943d44352da2c6a90d5ba4606fcc9b9531a169d35dab8331619aff6045`, from the release's `checksums.txt`).
+`packages/runner/vendor/js_runner.wasm` has sha256 `f9825fc335db96870286eb54ff9433d80ef55c925cb9998dbd245405ddf0d6b0`.
+`vendor/js_runner.json` records the repository, full commit, run URL, release, asset, file, sha256, retrieval date
+and the release page as evidence (<https://github.com/restact/restactd/releases/tag/v0.1.0-rc.4>). The
+committed bytes are the pin; a version release does not expire, so its page is the lasting record. The wasm-runner pair
+comes from the same asset and keeps its own pin file ([ADR 0015](0015-wasm-verbs.md)).
 
 The bytes are checked twice:
 
-- At transpile. `scripts/transpile.ts` (run by `build`; `prepack` runs `ensure-gen`, which transpiles only
-  when `gen/` is stale) hashes `vendor/js_runner.wasm` and refuses to run jco when the hash differs from
-  `js_runner.json`. It then clears `gen/` and writes each core module's sha256, the component's, the glue's
-  (`gen/js_runner.js`) and the jco version's, to `gen/integrity.js`, a module the loader imports.
-  `scripts/ensure-gen.ts`, which runs before typecheck, test and pack, first refuses a vendored wasm that fails its
-  pin, then rebuilds `gen/` when the component hash, the glue hash, a core module's hash or the jco version
-  differs (a hand-edited glue among them) or a listed file is missing, or when the `generator` digest (SHA-256 of
-  `scripts/transpile.ts` and `scripts/pair.ts`, where the jco flags live) differs. The Dynamic Workers child bundle
-  (`gen/workerd/js-child.js`, [ADR 0026](0026-dynamic-workers-executor.md)) has its own entries, `jsChild` and
-  `childBuild`; `ensure-gen` regenerates it on its own with `transpile.ts --child`, which leaves the jco part of `gen/`
-  as it is and refuses to run if that part is missing or stale. The expected
-  hashes therefore ship with the glue and never come through the byte source; `bytes(name)` serves `.wasm` files
-  only.
+- At transpile. `scripts/transpile.ts` (run by `build`; `prepack` runs `ensure-gen`, which transpiles only when `gen/`
+  is stale) hashes `vendor/js_runner.wasm` and refuses to run jco when the hash differs from `js_runner.json`. It then
+  clears `gen/` and writes each core module's sha256, the component's, the glue's (`gen/js_runner.js`) and the jco
+  version's, to `gen/integrity.js`, a module the loader imports. `scripts/ensure-gen.ts`, which runs before typecheck,
+  test and pack, first refuses a vendored wasm that fails its pin, then rebuilds `gen/` when the component hash, the
+  glue hash, a core module's hash or the jco version differs (a hand-edited glue among them) or a listed file is
+  missing, or when the `generator` digest (SHA-256 of `scripts/transpile.ts` and `scripts/pair.ts`, where the jco flags
+  live, and since 2026-12-24 of `src/coreNames.ts`, which names the shared core modules) differs. The Dynamic Workers child bundle (`gen/workerd/js-child.js`, [ADR
+  0026](0026-dynamic-workers-executor.md)) has its own entries, `jsChild` and `childBuild`, and so do the wr and cc
+  bundles (`wrChild`, `ccChild`; `childBuild` is taken over every digest present). The wr kind runs a second JSPI build
+  of the pinned `wasm_runner`, `gen/wasm_runner_jspi/`, made by `transpile.ts` from the same pinned bytes, with entries
+  `wasmRunnerJspi` and `wasmRunnerJspiGlue`; the cc kind reuses the sync compiler glue (`wasmCompiler`,
+  `wasmCompilerGlue`). `ensure-gen` regenerates the three child bundles on their own with `transpile.ts --child`, which
+  leaves the jco part of `gen/` as it is and refuses to run if that part is missing or stale. A JSPI build has no core
+  modules of its own in `gen/`: `transpile.ts` checks that jco's copies equal the synchronous build's and drops them, and a
+  `gen/` that still has one is stale ([ADR 0003](0003-drivers-and-bounds.md), Amendment, 2026-12-24). The expected hashes
+  therefore ship with the glue and never come through the byte source; `bytes(name)` serves `.wasm` files only.
 - At load, in one of two forms. With bytes (`{bytes(name)}`, by default fetched next to the module through
   `import.meta.url`), each core module is hashed with `crypto.subtle` and compared with `gen/integrity.js`
   before it is compiled, on a fresh copy of the bytes; a mismatch throws `RunnerIntegrityError` and nothing is
@@ -57,6 +62,15 @@ The bytes are checked twice:
   compile wasm from bytes at run time, a `WebAssembly.Module` exposes no bytes to hash. Load checks that the
   module names are exactly those in `gen/integrity.js` and throws `RunnerIntegrityError` otherwise, and the byte
   check is the one transpile ran on the files the deployer bundled from `gen/`.
+
+`gen/integrity.js` also exports `integrityDigest` (added 2026-12-14, [ADR 0042](0042-external-executor.md) R10): the
+SHA-256 over an injective, tagged serialization of the file's other exports (`integrityText` in
+`src/workerd/digest.ts`, no `node:` import). `scripts/transpile.ts` and the child bundle step write it last, after the
+child entries; the process executor's child recomputes it at start and refuses with the `integrity` start error on a
+difference, and the external server recomputes it as `gen-hash` (ADR 0042). `gen/version.js` carries `runnerVersion`,
+the package's `version` (1 to 64 bytes of printable ASCII), which `ensure-gen` rewrites from `package.json` without a
+jco rebuild. It is a separate file so `pin` and `integrityDigest` stay equal across releases with identical runner
+bytes.
 
 The load check catches bytes that came from somewhere other than this package: a bundler or CDN serving a stale or
 different file, or an embedder's `bytes()` returning the wrong module. It does not protect an installed package
@@ -68,8 +82,7 @@ restactd never built or tested, and the pin would no longer say where they came 
 linear-memory maximum is restactd#1238 and not a transpile step here.
 
 A re-pin is one PR that replaces both vendor files, names a commit at or after the floor, and records new evidence;
-the full test suite, the heap guard included, runs on the new bytes. Re-pins are planned at restactd#485, when the
-evidence becomes a release asset that does not expire, and at restactd#899, the tight CPU bound ADR 0003 waits on.
+the full test suite, the heap guard included, runs on the new bytes. The next is planned at restactd's `v0.1.0`.
 
 ## jco bumps
 
@@ -100,21 +113,23 @@ watched by hand; Dependabot gives no notice of them.
 
 ## Consequences
 
-- Anyone can hash the committed runner against the comment on #2 (the `evidence` link). That comment can be edited,
-  though GitHub keeps its edit history; a release asset after restactd#485 is the stronger record.
+- Anyone can hash the committed runner against the asset of the release the `evidence` link names.
 - A runner bug cannot be hotfixed here. It waits on restactd and a re-pin.
 - On workerd the load check is by name only, and the deployer's bundle is trusted as the rest of their code is.
 - Every jco bump costs its own PR and a manual `gen/` diff.
 
 Revisit when:
 
-- restactd#485 ships: re-pin to the release asset and point the evidence at it.
 - restactd#899 lands: re-pin, and ADR 0003's CPU bound changes.
 - The first package is published: npm provenance joins this chain in the release record ADR 0001 names.
 
 ## JCO_DEBUG
 
-jco's glue, the js runner's and the wasm compiler's each, reads `globalThis?.process?.env?.JCO_DEBUG` and, when it is
-set, logs through `console.debug`, which bypasses the caps `onLog` applies to line length and count. We leave the
-generated glue as it is. `JCO_DEBUG` must stay unset in production. Deno embedders need `--allow-env=JCO_DEBUG`, or
-the reads prompt or throw. The entry test allowlists these two reads of a Node global and fails on any other.
+The glue of jco 1.41.0, the version before 1.44.0 here, read `globalThis?.process?.env?.JCO_DEBUG` on every call and,
+when it was set, logged through `console.debug`, past the caps `onLog` applies to line length and count. Deno embedders
+needed `--allow-env=JCO_DEBUG`.
+
+Amended 2026-12-23 ([#799](https://github.com/restact/restact-js/issues/799)): the glue jco 1.44.0 generates has neither
+the read nor the logging, so the variable does nothing and Deno needs no access to the environment. The glue's one read
+of a Node global is `globalThis.process?.versions?.node`, behind the `nodejsCompat` flag that `--no-nodejs-compat`
+turns off. The entry test allows that read and fails on any other.

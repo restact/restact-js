@@ -8,11 +8,11 @@
     "start": "node ../../packages/runner/scripts/ensure-gen.ts && node src/server.ts"
   },
   "dependencies": {
-    "@hono/node-server": "2.1.6",
+    "@hono/node-server": "2.2.0",
     "@restact/core": "workspace:*",
     "@restact/hono": "workspace:*",
     "@restact/runner": "workspace:*",
-    "hono": "4.13.19",
-    "jose": "6.2.18"
+    "hono": "4.13.28",
+    "jose": "6.3.1"
   }
 }

@@ -399,6 +399,13 @@ export function defineRunContract(label: string, make: () => Promise<WasmRunner>
     assert.equal(dec(value(await runFx("http", b(), { http: true, imports }))), "PATCH");
   });
 
+  for (const http of [false, true]) {
+    test(`${label}: api-root answers what the host supplies in a mode 0x0${http ? 3 : 1} RUN`, async () => {
+      const imports = { host: { apiRoot: () => "/pub/act" } } as never;
+      assert.equal(dec(value(await runFx("api-root", b(), { http, imports }))), "/pub/act");
+    });
+  }
+
   test(`${label}: two concurrent HTTP runs each see their own request`, async () => {
     const run1 = (method: string) =>
       runFx("http", b(), { http: true, imports: { request: { method: () => method } } });

@@ -1,0 +1,6 @@
+# Findings gitleaks reports in past commits that hold no credential. Each entry names one commit, so the
+# same text added anywhere else is still reported.
+# The getting-started sample output: a truncated JWT header ({"alg":"HS256"}) with no payload or signature.
+7cf1414de0191df5a26ddabfde0ebe1ef62531c0:docs/getting-started.md:generic-api-key:22
+# A core README example: a sample idempotency key.
+6cac4645cfd09e18e32ddafd277b982a2ff72693:packages/core/README.md:generic-api-key:1472

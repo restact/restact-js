@@ -29,8 +29,16 @@ export async function put(
   const res = await deploy(r, route, { as: "alice", kind: o.kind ?? "action", ...o });
   assert.equal(res.status, 201, `deploying ${route}: ${await res.clone().text()}`);
 }
-export const putFn = (r: Rig, route: string, o: Parameters<typeof put>[2] = {}) =>
+type PutOpts = Parameters<typeof put>[2];
+export const putFn = (r: Rig, route: string, o: PutOpts = {}) =>
   put(r, route, { ...o, kind: "function" });
+
+// `put` and `putFn` leave the verb to alice alone, as an upload does. These two open its `execute` to everyone, for a
+// test whose caller is someone else and whose point is what the verb then does.
+export const putPublic = (r: Rig, route: string, o: PutOpts = {}) =>
+  put(r, route, { ...o, query: ["exec=public", o?.query].filter(Boolean).join("&") });
+export const putFnPublic = (r: Rig, route: string, o: PutOpts = {}) =>
+  putPublic(r, route, { ...o, kind: "function" });
 
 // A record the deploy route would refuse (or that a store could hold regardless), written straight to the store.
 export async function putRaw(
@@ -41,6 +49,13 @@ export async function putRaw(
     owner?: string | null;
     policy?: Record<string, unknown>;
     src?: string;
+    // The principal that last wrote the code (ADR 0034); absent as a host without the feature leaves it.
+    codeBy?: string;
+    // ADR 0038 section 6: set when a full-authority principal wrote the code. Typed unknown so a test can store 1,
+    // "true" or false, which this core never writes.
+    codeFullAuthority?: unknown;
+    // The owner of each exact edge as the deploy recorded it (ADR 0043). Typed unknown so a test can store a malformed one.
+    callOwners?: unknown;
   } = {},
 ) {
   const i = route.lastIndexOf(":");
@@ -50,6 +65,11 @@ export async function putRaw(
       name: route.slice(i + 1),
       declarations: over.declarations ?? { kind: "action" },
       owner: over.owner === undefined ? "alice" : over.owner,
+      ...(over.codeBy === undefined ? {} : { codeBy: over.codeBy }),
+      ...(over.codeFullAuthority === undefined
+        ? {}
+        : { codeFullAuthority: over.codeFullAuthority }),
+      ...(over.callOwners === undefined ? {} : { callOwners: over.callOwners }),
       ...(over.policy ? { policy: over.policy } : {}),
       lang: "text/javascript",
       code: new TextEncoder().encode(over.src ?? "raw"),

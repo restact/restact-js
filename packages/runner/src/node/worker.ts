@@ -7,20 +7,25 @@ import {
   workerData,
 } from "node:worker_threads";
 import { pluginFunctions } from "../load.ts";
+import { dispatchJob } from "../process/job.ts";
 import type { Imports, Runner } from "../runner.ts";
 import { createRunner, failed, poolCap, warmUp } from "../runner.ts";
 import type { WasmJob } from "../scheduler.ts";
 import type { LogEntry } from "../stubs.ts";
+import { REPLY } from "./flag.ts";
 
-const { modules, memoryCeiling, sab, port, crash, late, maxTicks } = workerData as {
-  modules: Record<string, WebAssembly.Module>;
-  memoryCeiling: number; // the pool's wasmMaxMemoryBytes, already checked
-  sab: SharedArrayBuffer;
-  port: MessagePort;
-  crash: boolean;
-  maxTicks?: number;
-  late: boolean; // test seam: the first request waits late, see __lateNotify in pool.ts
-};
+const { modules, memoryCeiling, sab, port, crash, exitInImport, breach, late, maxTicks } =
+  workerData as {
+    modules: Record<string, WebAssembly.Module>;
+    memoryCeiling: number; // the pool's wasmMaxMemoryBytes, already checked
+    sab: SharedArrayBuffer;
+    port: MessagePort;
+    crash: boolean;
+    exitInImport: boolean; // test seam: the worker exits with its first import outstanding, see __exitInImport in pool.ts
+    breach: boolean; // test seam: the worker sends a message the protocol forbids, see __breach in pool.ts
+    maxTicks?: number;
+    late: boolean; // test seam: the first request waits late, see __lateNotify in pool.ts
+  };
 const port0 = parentPort as NonNullable<typeof parentPort>;
 const flag = new Int32Array(sab);
 
@@ -42,21 +47,29 @@ const bridge =
   (iface: string, fn: string) =>
   (...args: unknown[]) => {
     const id = ++seq;
-    // The in-process driver appends the tree's time left to compose.invoke; the host's own clock supplies it.
+    // The in-process driver appends the tree's time left to each compose call; the host's own clock supplies it.
     port0.postMessage({
       t: "bridge",
       id,
       iface,
       fn,
-      args: iface === "compose" ? args.slice(0, 2) : args,
+      args: iface === "compose" ? args.slice(0, -1) : args,
     });
+    if (exitInImport) {
+      // Let the request leave the thread before it ends, so the main thread has the import outstanding.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+      process.exit(7);
+    }
     if (slow) {
       slow = false;
       for (const until = performance.now() + 200; performance.now() < until; ) {}
     }
     // A wake is not a reply: a notify can arrive after the flag was already consumed, so wait until it is set.
+    // A stop is the pool ending this worker: Deno's terminate() does not end a thread blocked here, so it leaves on its
+    // own, before it reads the port.
     while (Atomics.load(flag, 0) === 0) Atomics.wait(flag, 0, 0);
-    Atomics.store(flag, 0, 0);
+    // Takes a reply only: a stop that lands after this stays in the flag and ends the worker at its next wait.
+    if (Atomics.compareExchange(flag, 0, REPLY, 0) !== REPLY) process.exit(0);
     const r = receiveMessageOnPort(port)?.message as Reply | undefined;
     if (r?.id !== id) return desynced();
     // A plain object is a refusal the driver hands to the guest; an Error is a host failure.
@@ -77,9 +90,11 @@ const imports = Object.fromEntries(
 
 // poolCap is a symbol key, so it is outside createRunner's public option type; rawLog makes the stubs send each log
 // line as raw text, and the host escapes it.
+// The worker runs the synchronous build: the pool bridges imports itself and its composition needs invokeSync.
 const runner = createRunner({
   wasm: { modules },
   maxTicks,
+  asyncImports: false,
   [poolCap]: { rawLog: true },
 } as never) as Runner & { [warmUp]: () => Promise<void> };
 const sink = (e: LogEntry) => port0.postMessage({ t: "log", e });
@@ -96,7 +111,7 @@ const warm = runner[warmUp]().then(
 port0.on(
   "message",
   async (m: {
-    kind: string;
+    kind: "run" | "validate";
     source: string;
     input: Uint8Array;
     log: boolean;
@@ -104,40 +119,26 @@ port0.on(
     http?: boolean;
     heapBytes?: number;
     wasm?: WasmJob;
+    crashJob?: boolean; // test seam: see __crashSecondJob in pool.ts
   }) => {
     await warm;
-    if (crash) process.exit(7); // test-only hook, see __crashFirstWorker in pool.ts
+    if (crash || m.crashJob === true) process.exit(7); // test-only hook, see __crashFirstWorker in pool.ts
+    if (breach) port0.postMessage({ t: "breach" }); // test-only hook, see __breach in pool.ts
     let outcome: unknown;
     try {
-      if (m.wasm) {
+      outcome = await dispatchJob(m, {
+        runner: () => runner,
         // The main thread's compiled build only: the shim stays empty, and the pool's limits apply (ADR 0015 section 5).
-        const w = m.wasm;
         // poolCap is a symbol key, so it is outside createRunner's public option type.
-        const v = createRunner({
-          wasm: { modules: w.mods },
-          [poolCap]: { component: w.cap, memory: memoryCeiling, rawLog: true },
-        } as never).wasmVerbs;
-        outcome =
-          w.op === "compile"
-            ? await v.compile(w.bytes, { recompile: w.recompile === true })
-            : await v.invoke(w.bytes, m.input as Uint8Array, {
-                ...(w.call as NonNullable<typeof w.call>),
-                deadlineMs: m.ms,
-                imports,
-                onLog: m.log ? sink : undefined,
-                http: m.http === true,
-              });
-      } else
-        outcome =
-          m.kind === "run"
-            ? await runner.invoke(m.source, m.input, {
-                deadlineMs: m.ms,
-                imports,
-                onLog: m.log ? sink : undefined,
-                http: m.http,
-                heapBytes: m.heapBytes,
-              })
-            : await runner.validate(m.source);
+        verbs: () =>
+          createRunner({
+            wasm: { modules: (m.wasm as WasmJob).mods },
+            asyncImports: false,
+            [poolCap]: { component: (m.wasm as WasmJob).cap, memory: memoryCeiling, rawLog: true },
+          } as never).wasmVerbs,
+        imports,
+        onLog: m.log ? sink : undefined,
+      });
     } catch {
       outcome = failed("host-error", "the worker failed");
     }

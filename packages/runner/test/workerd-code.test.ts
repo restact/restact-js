@@ -136,7 +136,7 @@ test("a bundle that differs from gen/integrity.js in one place is refused, and t
       );
       return true;
     });
-    await assert.rejects(cc.verify(), RunnerIntegrityError, `${what}: verify()`);
+    await assert.rejects(cc.verify("js"), RunnerIntegrityError, `${what}: verify()`);
   }
 });
 
@@ -151,7 +151,7 @@ test("verification runs once over many calls, and a failure stays failed", async
     assert.ok(once > 0, "the first call hashed nothing through crypto.subtle.digest");
     const cb = ok.code("js");
     await Promise.all([cb(), cb(), cb(), cb(), cb()]);
-    await ok.verify();
+    await ok.verify("js");
     assert.equal(digest.mock.callCount(), once, "later calls verified again");
 
     const [, bad] = mutations(bundle)[0] as [string, Bundle, string];
@@ -248,7 +248,7 @@ test("an extra core named __proto__ or constructor is refused like any other ext
     // The intercept: the key really is an own property of what the child code will read.
     assert.ok(Object.hasOwn(m.cores, name), `${name} was not planted`);
     const cc = childCode({ js: m });
-    await assert.rejects(cc.verify(), RunnerIntegrityError, `${name}: verify()`);
+    await assert.rejects(cc.verify("js"), RunnerIntegrityError, `${name}: verify()`);
     await assert.rejects(cc.code("js")(), RunnerIntegrityError, `${name}: code()`);
   }
 });
@@ -271,7 +271,7 @@ test("a missing or non-object bundle is refused with RunnerIntegrityError and no
   ];
   for (const [what, b] of bad) {
     const cc = childCode({ js: b as never });
-    for (const run of [() => cc.verify(), () => cc.code("js")()]) {
+    for (const run of [() => cc.verify("js"), () => cc.code("js")()]) {
       await assert.rejects(run(), (e: unknown) => {
         assert.ok(e instanceof RunnerIntegrityError, `${what}: ${String(e)}`);
         assert.ok(
@@ -326,7 +326,7 @@ test("a non-string mainModule, compatibilityDate or module value is refused and 
       `${what} was not planted`,
     );
     const cc = childCode({ js: m });
-    await assert.rejects(cc.verify(), RunnerIntegrityError, `${what}: verify()`);
+    await assert.rejects(cc.verify("js"), RunnerIntegrityError, `${what}: verify()`);
     await assert.rejects(cc.code("js")(), RunnerIntegrityError, `${what}: code() handed it out`);
   }
 });
@@ -335,7 +335,7 @@ test("loads hand out the verified snapshot: editing the bundle after verify() ch
   const { bundle, childCode } = await setup();
   const live = cloneBundle(bundle);
   const cc = childCode({ js: live });
-  await cc.verify();
+  await cc.verify("js");
   const glue = live.modules[GLUE] as string;
   const core = Object.keys(live.cores)[0] as string;
   const coreText = live.cores[core] as string;

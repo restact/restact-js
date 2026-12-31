@@ -26,6 +26,8 @@ export type Obj = Record<string, ((...a: unknown[]) => unknown) | undefined> & {
   get?: (name: string) => unknown;
   getAt?: (path: string, name: string) => unknown;
 };
+// A verb result that is an empty output (a 204 answers with no body), which JSON never writes.
+export const EMPTY = Symbol("empty output");
 export type Fn = (o: Obj, c: StubCall) => unknown | Promise<unknown>;
 
 // Returned by a stub verb to end the invocation with this error, as a trap or an error return does.
@@ -47,8 +49,22 @@ export function objectRig(
     configured?: boolean;
     dataProperties?: unknown; // ADR 0018 declarations, passed through to rig
     operator?: (p: Principal) => boolean; // ADR 0027: who may deploy at root scope
+    mayCreate?: unknown; // ADR 0050, passed through to rig
     objectBinding?: "implicit" | "strict"; // ADR 0027; these suites assert paths with no object, so they default to implicit
+    ownerQuota?: unknown; // ADR 0033, passed through to rig
     http?: true; // the runner reports HTTP frames and the core opts in, so `http=true` deploys
+    // Passed through to rig, for the webhook suites.
+    secrets?: unknown;
+    webhooks?: unknown;
+    idempotency?: unknown;
+    mcp?: true;
+    admission?: unknown;
+    requestTimeoutMs?: number;
+    siteCheckTimeMs?: number; // ADR 0049
+    // ADR 0040: native verbs, passed through to rig.
+    nativeVerbs?: unknown;
+    runsAsOwner?: unknown; // ADR 0038, passed through to rig
+    grants?: unknown; // the host's grant ceiling, passed through to rig
   } = {},
 ): ORig {
   const flags = o.flags ?? { asyncImports: true, preempts: true };
@@ -68,6 +84,7 @@ export function objectRig(
           },
         });
         const v = await fn(strict, c);
+        if (v === EMPTY) return outOk("");
         const f = (v as Fail | undefined)?.fail;
         if (f && typeof f === "object") return outErr(f.code, f.message, f.minted);
         return outOk(JSON.stringify(v, (_k, x) => (x === undefined ? NONE : x)));
@@ -101,6 +118,12 @@ export function objectRig(
     imports: () => seen,
   });
 }
+
+// A store with its write methods left out, so a host serves the read tier over it.
+export const readOnly = (i: ObjectStore): ObjectStore => {
+  const { putObject: _p, deleteObject: _d, ...rest } = i;
+  return rest;
+};
 
 // The object store as an async backend sees it: no `sync` marker, every answer a promise.
 export const asyncStore = (i: ObjectStore): ObjectStore => {
@@ -322,9 +345,10 @@ subscribe("worker_threads", (m) => {
 
 export const tracedPool = async (opts: PoolOpts = {}) =>
   traced(await makePool({ wasm, onLog, ...opts }), "pool");
-export const tracedRunner = async () =>
+// `asyncImports: false` forces the synchronous build, the one a runtime without JSPI gets.
+export const tracedRunner = async (extra: { asyncImports?: boolean } = {}) =>
   traced(
-    await makeRunner({ wasm, onLog } as Parameters<typeof makeRunner>[0]),
+    await makeRunner({ wasm, onLog, ...extra } as Parameters<typeof makeRunner>[0]),
     "in-process runner",
   );
 

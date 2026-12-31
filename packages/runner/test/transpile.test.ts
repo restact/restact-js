@@ -132,6 +132,7 @@ test("--out equal to the package dir is refused, nothing deleted", (t) => {
   // PKG derives from the script's location. The whole scripts dir and src/ come along: transpile.ts imports its siblings
   // and builds the child bundle from src/, and the refusal under test must be the --out check, not a missing module.
   cpSync(join(PKG, "scripts"), join(pkg, "scripts"), { recursive: true });
+  cpSync(join(PKG, "package.json"), join(pkg, "package.json")); // the generator reads runnerVersion from it
   cpSync(join(PKG, "src"), join(pkg, "src"), { recursive: true });
   writeFileSync(join(pkg, "sentinel.txt"), "keep");
   const r = spawnSync(
@@ -197,7 +198,7 @@ test("gen/integrity.js holds the pair's core module hashes and the pin, apart fr
   }
   // The default map stays js_runner's alone, so its name check never passes pair modules.
   assert.ok(Object.keys(m.default as object).every((k) => k.startsWith("js_runner")));
-  // Every core module jco emitted is in exactly one map.
+  // Every module in gen/ is in a map (a JSPI build's map repeats the sync build's core modules), and every entry is a file.
   const all = (d: string): string[] =>
     readdirSync(d, { withFileTypes: true }).flatMap((e) =>
       e.isDirectory() ? all(join(d, e.name)).map((f) => join(e.name, f)) : [e.name],
@@ -205,10 +206,10 @@ test("gen/integrity.js holds the pair's core module hashes and the pin, apart fr
   const emitted = all(out)
     .filter((f) => f.endsWith(".wasm"))
     .sort();
-  const mapped = ["default", "wasmCompiler", "wasmRunner", "jspiRunner"].flatMap((k) =>
-    Object.keys(m[k] as object),
+  const mapped = ["default", "wasmCompiler", "wasmRunner", "jspiRunner", "wasmRunnerJspi"].flatMap(
+    (k) => Object.keys(m[k] as object),
   );
-  assert.deepEqual(mapped.sort(), emitted);
+  assert.deepEqual([...new Set(mapped)].sort(), emitted);
 });
 
 // Each build's typings stay its own: a shared interfaces/ let the last jco run overwrite the others'.

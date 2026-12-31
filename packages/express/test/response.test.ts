@@ -92,14 +92,14 @@ for (const [name, ex] of MAJORS) {
       try {
         await deploy(s.origin, "a:echo");
         await deploy(s.origin, "f:echo", "function");
-        const act = await fetch(`${s.origin}${BASE}/v1/a:echo`, { method: "POST", body: "x" });
+        const act = await fetch(`${s.origin}${BASE}/act/a:echo`, { method: "POST", body: "x" });
         assert.equal(act.status, 200);
         assert.equal(act.headers.get("etag"), null, "Express's own ETag was not added");
 
-        const url = `${s.origin}${BASE}/v1/f:echo`;
+        const url = `${s.origin}${BASE}/act/f:echo`;
         const fn = await fetch(url);
         assert.equal(fn.status, 200);
-        const direct = await r.real.fetch(new Request(url), {}, `${BASE}/v1/f:echo`);
+        const direct = await r.real.fetch(new Request(url), {}, `${BASE}/act/f:echo`);
         assert.ok(fn.headers.get("etag"));
         assert.equal(fn.headers.get("etag"), direct.headers.get("etag"));
         const cond = await fetch(url, {

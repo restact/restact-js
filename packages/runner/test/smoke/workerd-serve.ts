@@ -11,7 +11,7 @@ import { createInterface } from "node:readline";
 // Resolved from this file, so a caller in another package needs no workerd dependency of its own.
 // shortcut: the package name below covers linux and darwin; Windows (workerd-windows-64, .exe) is not handled.
 const req = createRequire(createRequire(import.meta.url).resolve("workerd/package.json"));
-const bin = req.resolve(
+export const bin = req.resolve(
   `@cloudflare/workerd-${process.platform}-${process.arch === "x64" ? "64" : process.arch}/bin/workerd`,
 );
 
@@ -22,6 +22,12 @@ export type WorkerdOptions = {
   bindings?: string;
   /** One bound for startup and the checks; default 120 s. */
   timeoutMs?: number;
+  /** Capnp text of further services, comma-separated, each (name = "x", worker = (...)); they may embed any file under root. */
+  services?: string;
+  /** Name of a service from `services` that becomes the main worker's globalOutbound, so its fetch can reach loopback. */
+  globalOutbound?: string;
+  /** Paths under root to copy beside the main modules, for the further services to embed. */
+  files?: string[];
 };
 
 // `modules` are paths under `root`; the first is the worker entry (workerd treats every export of it as a handler).
@@ -34,7 +40,7 @@ export async function withWorkerd(
 ): Promise<number> {
   const tmp = mkdtempSync(join(tmpdir(), "restact-workerd-"));
   try {
-    for (const [rel] of modules) {
+    for (const rel of [...modules.map(([m]) => m), ...(options.files ?? [])]) {
       const to = join(tmp, rel);
       mkdirSync(dirname(to), { recursive: true });
       if (rel.endsWith(".ts"))
@@ -49,8 +55,13 @@ const config :Workerd.Config = (
   services = [(name = "main", worker = (
     compatibilityDate = "2026-10-01",
     modules = [${modules.map(([n, t]) => `(name = "${n}", ${t} = embed "${n}")`).join(", ")}],
-    bindings = [${options.bindings ?? ""}],
-  ))],
+    bindings = [${options.bindings ?? ""}],${
+      options.globalOutbound
+        ? `
+    globalOutbound = "${options.globalOutbound}",`
+        : ""
+    }
+  ))${options.services ? `, ${options.services}` : ""}],
   sockets = [(name = "http", address = "127.0.0.1:0", http = (), service = "main")],
 );
 `,

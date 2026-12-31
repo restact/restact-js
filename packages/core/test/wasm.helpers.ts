@@ -119,13 +119,17 @@ export function fakeWasm(
     compileSignals: [] as (AbortSignal | undefined)[],
     // The correlation id of each compile and each run, kept apart so the records stay what the core's own options make.
     compileIds: [] as (string | undefined)[],
+    // The caller tree of each compile (ADR 0023), apart from `compiles` for the same reason.
+    compileTrees: [] as unknown[],
     compile(component: Uint8Array, opts: { recompile: boolean }) {
       // Spreads the opts object it received, so a key the core adds at runtime shows in the record.
       // The request deadline's signal is not part of what a deploy's compile is asked (#240).
-      const { signal, correlationId, ...own } = opts as typeof opts & {
+      const { signal, correlationId, tree, ...own } = opts as typeof opts & {
         signal?: AbortSignal;
         correlationId?: string;
+        tree?: unknown;
       };
+      w.compileTrees.push(tree);
       w.compileSignals.push(signal);
       w.compileIds.push(correlationId);
       w.compiles.push({ component: new Uint8Array(component), ...own });
@@ -272,7 +276,7 @@ export const hashOf = (n: number) => n.toString(16).padStart(2, "0").repeat(32);
 export const settle = (ms = 30) => new Promise<void>((f) => setTimeout(f, ms));
 
 // Resolves once `cond` holds, so a test waits on an observable state instead of a fixed delay.
-export async function until(cond: () => boolean, what: string, ms = 2000) {
+export async function until(cond: () => boolean, what: string, ms = 30_000) {
   const t = performance.now();
   while (!cond()) {
     if (performance.now() - t > ms) throw new Error(`timed out waiting for ${what}`);

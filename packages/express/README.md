@@ -1,48 +1,72 @@
 # @restact/express
 
-Mounts a `@restact/core` instance in an [Express](https://expressjs.com) 4 or 5 app on Node. `restact(core)` is a
-middleware that turns the request into a Fetch `Request`, calls `core.fetch` and writes the `Response`. Private and
-pre-release.
+[Documentation](../../docs/README.md) · [Project overview](../../README.md)
+
+Serve REST:ACT inside an [Express](https://expressjs.com) 4 or 5 app on Node.
+The middleware converts the incoming request to a Fetch `Request`, calls `core.fetch`
+and streams the response back. Your authentication provider can read the Express `req`.
+
+[Run the local example](../../examples/express-node/README.md) or
+[build `restact.ts` for your app](../../docs/mounting.md#build-the-core). Place this
+file beside it. The order matters because REST:ACT needs the original request bytes.
 
 ```ts
 import express from "express";
-import { createCore, memoryStore } from "@restact/core";
 import { restact } from "@restact/express";
+import { core } from "./restact.ts";
 
-// `runner` and `principal` as in the root README.
-const { objects, verbs, artifacts } = memoryStore();
-const core = createCore({
-  basePath: "/restact",
-  runner,
-  objects,
-  verbs,
-  artifacts,
-  principal,
-  etagKey: process.env.ETAG_KEY, // at least 32 bytes, shared by every instance on one store
-});
 const app = express();
 app.use("/restact", restact(core));
-app.listen(8787);
+app.use(express.json()); // for the rest of the app
+app.get("/", (_req, res) => res.send("Club home"));
+app.listen(8788, "127.0.0.1");
 ```
+
+Visit `/` for the home page and `/restact/.well-known/restact` for discovery. If discovery
+works but an object PUT fails with `500 internal`, check [body parsers](#request-bodies) first.
 
 ## Mount rule
 
-Mount the middleware at the core's `basePath` with `app.use(basePath, restact(core))`. `basePath` is the full path
-from the origin: under `app.use("/api", router)`, a router that mounts the core at `/restact` needs a core with
-`basePath: "/api/restact"`. The adapter never calls `next()` to fall through, so a request that reaches it is the
-core's. Mounted at the root it answers every path, and the core answers `404` outside its base. Two mounts are two
-cores, with two discovery documents and two sets of stores.
+Give the core the full path a client requests. Express may split that path across routers.
+
+| Express registration                                                  | Core `basePath`  |
+| --------------------------------------------------------------------- | ---------------- |
+| `app.use("/restact", restact(core))`                                  | `"/restact"`     |
+| `app.use("/api", router)` and `router.use("/restact", restact(core))` | `"/api/restact"` |
+
+The adapter handles every request it receives, including a `404` outside the base.
+It never calls `next()` to fall through to another route. Give separate mounts their
+own cores, stores and discovery documents.
+
+## Cross-origin calls
+
+`restactCors(core)` sends the CORS fields for the origins in the core's `origins`. Register it before the adapter,
+on the same path:
+
+```ts
+app.use("/restact", restactCors(core));
+app.use("/restact", restact(core));
+```
+
+It answers preflights itself and sets the fields before `next()`, so an error page has them too. See
+[Allow calls from another origin](../../docs/mounting.md#allow-calls-from-another-origin) before you use it.
 
 ## Request bodies
 
-Mount the adapter before body parsers. The core needs the bytes the caller sent, so the adapter uses, in this order:
-the `Buffer` that `express.raw()` leaves in `req.body`; a `Buffer` in `req.rawBody` (for example from the `verify`
-hook of `express.json()`); the request stream, when nothing has read it. A parsed body (`express.json()`,
-`express.urlencoded()`, `express.text()`) is never re-serialised, and a stream that was read is never taken as empty:
-the request gets `500` `internal`, with a detail naming the fix. A `Buffer` is also refused when the request has a
-`Content-Encoding`, since a parser has decoded it.
+Mount REST:ACT before any body parser. The core needs the original bytes.
+The adapter looks for them in this order.
 
-If the app needs a body parser ahead of the core, mount this on the base:
+1. The `Buffer` that `express.raw()` puts in `req.body`.
+2. A `Buffer` in `req.rawBody`, for example from the `verify` hook of `express.json()`.
+3. The request stream, if nothing has read it.
+
+If a parser such as `express.json()`, `express.urlencoded()` or `express.text()` has
+already consumed the body, the adapter can’t reconstruct the original bytes.
+Without a saved copy it returns `500` `internal` and tells you how to fix the mount.
+It also refuses a `Buffer` when the request has a `Content-Encoding` because a
+parser has decoded the body.
+
+If a parser must run first, mount this one on the REST:ACT path.
 
 ```ts
 app.use("/restact", express.raw({ type: () => true, inflate: false, limit: "16mb" }));
@@ -54,14 +78,22 @@ gets body-parser's error, not Problem Details.
 
 `GET`, `HEAD` and `TRACE` carry no body. When the core answers without reading the whole body (`415`, `413`, any
 refusal, or an error passed to `next`), the adapter drains the rest once the handler settles, up to 64 MiB or 500 ms.
-Past that it destroys the socket. Express's final handler answers an error only once the request ends, so a client still
+Past that it destroys the socket. A client still uploading has that long only while no answer has been written; an early
+answer closes the connection sooner, as the next paragraph says. Express's final handler answers an error only once the request ends, so a client still
 uploading at that point gets a closed connection instead of the `500`. An error handler that reads or waits on the body
-works within the same bound. Middleware before the adapter that listens for `data` keeps receiving the body.
+works within the same bound. Middleware before the adapter that listens for `data` keeps receiving the body until an
+early answer is sent.
+
+An answer to an HTTP/1.1 request whose body has not fully arrived, such as a `413` for an oversized upload or an
+answer from `restactCors`, carries `Connection: close`, and Node closes the connection once it is written. Otherwise the
+drain could destroy the socket under a keep-alive client's next request (RFC 9112 §9.6). A client still uploading must
+read the early answer, as curl, `fetch` and most HTTP clients do; one that only writes sees a broken pipe.
 
 ## Host and target
 
 - The URL is the scheme, the `Host` field and `req.originalUrl`. The scheme is `https` when the socket is TLS.
-  `req.protocol`, `req.host` and `X-Forwarded-*` are never read.
+  `req.protocol`, `req.host` and `X-Forwarded-*` are never read. Behind a proxy that rewrites `Host` or ends TLS, set
+  `publicOrigin` on the core for the origin written into emitted URIs.
 - An absolute-form target (`GET http://host/path`) is the URL itself, matched case-insensitively. The core checks
   the target's host against `hosts`, not against the `Host` field, so a target host outside `hosts` is `403`.
 - The core gets `req.originalUrl` as `target`, so it sees dot segments and refuses them.
@@ -88,13 +120,15 @@ test suite, under the peer range `^4.22.3 || ^5.3.0`. Bun, Deno and HTTP/2 are n
 
 ## HTTP verbs
 
-Nothing in the adapter is specific to them. With `httpVerbs` on the core ([HTTP verbs](../core/README.md#http-verbs)),
-the adapter hands the core a `Request` whose fields come from `req.rawHeaders`, each line appended to a `Headers`, so a
-declared field sent on two lines arrives combined with `, ` and reaches the verb so (the core README has the rule). The
-response write copies the status and every field the core built (`Location`, `Content-Disposition`, `Cache-Control`,
-`Vary`, the entity tag) and the body, so a `201`, `302` or a verb's own `404` leaves as the core made it, except that
-`Vary` is the union of the core's fields and any that middleware (`cors`, for one) already set. There is no Express test
-with an HTTP verb; the hono black-box tests cover the core's answers.
+With `httpVerbs` enabled on the core ([HTTP verbs](../core/README.md#http-verbs)), the
+adapter creates a `Request` from `req.rawHeaders`. It appends each line to `Headers`.
+If a declared header appears twice, the verb receives the values joined with `, `.
+
+The adapter forwards the status, body and headers, including `Location`, `Content-Disposition`,
+`Cache-Control`, `Vary` and the entity tag. The client sees the core’s `201`, `302` or the
+verb’s own `404`. The adapter combines `Vary` with fields that middleware such as
+`restactCors` already set. Hono’s black-box tests cover the core’s responses.
+The Express suite doesn’t yet test an HTTP verb directly.
 
 ## Conformance
 

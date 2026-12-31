@@ -10,9 +10,10 @@ import { calls } from "./compose.helpers.ts";
 import { seed } from "./dataPlane.helpers.ts";
 import { deploy, entryFor, member } from "./deploy.helpers.ts";
 import {
-  BINDING_FUNCTIONS,
+  bindingFunctions,
   expectComposition,
   expectObject,
+  FULL_FNS,
   grantsRig,
   hostRig,
   RUNNERS,
@@ -21,7 +22,6 @@ import {
   STORE_KINDS,
   STORES,
   type StoreKind,
-  TEN,
   type Tier,
   VERBS,
   VERBS_KINDS,
@@ -92,9 +92,15 @@ describe("every combination: discovery, meta, the deploy answer and the imports 
         for (const mode of MODES) {
           it(runner + ", " + store + ", verbs " + verbs + ", httpVerbs " + mode, async () => {
             let runs = 0;
-            for (const cc of ["allow", "deny"] as const) {
+            for (const [cc, scan] of [
+              ["allow", true],
+              ["allow", false],
+              ["deny", true],
+              ["deny", false],
+            ] as const) {
               for (const co of ["allow", "deny"] as const) {
                 const r = hostRig(runner, store, verbs, {
+                  scan,
                   grants: { compose: cc, object: co },
                   ...(mode === "absent" ? {} : { http: true }),
                 });
@@ -108,6 +114,7 @@ describe("every combination: discovery, meta, the deploy answer and the imports 
                       store,
                       verbs,
                       mode,
+                      scan ? "scan" : "no scan",
                       "ceiling",
                       cc,
                       co,
@@ -117,12 +124,28 @@ describe("every combination: discovery, meta, the deploy answer and the imports 
                     ].join(" ");
                     const name = "v" + rc[0] + ro[0];
                     const route = "a/b:" + name;
-                    const query =
-                      "compose=" +
-                      rc +
-                      "&object=" +
-                      ro +
-                      (mode === "http verb" ? "&http=true" : "");
+                    // `allow` is refused where the host grants none of the kind (section 5). The record of
+                    // such a verb is the one an omitted flag stores, so the row deploys without the flag.
+                    const stated = (flag: string, v: string, granted: boolean) =>
+                      v === "deny" || granted ? [flag + "=" + v] : [];
+                    const httpFlag = mode === "http verb" ? ["http=true"] : [];
+                    for (const [flag, v, granted] of [
+                      ["compose", rc, composeFull],
+                      ["object", ro, tier !== "none"],
+                    ] as const) {
+                      if (v !== "allow" || granted) continue;
+                      const refused = await deploy(r, route, {
+                        as: "alice",
+                        query: [flag + "=allow", ...httpFlag].join("&"),
+                        src: "return 1",
+                      });
+                      assert.equal(refused.status, 400, label + ": " + flag + "=allow is refused");
+                    }
+                    const query = [
+                      ...stated("compose", rc, composeFull),
+                      ...stated("object", ro, tier !== "none"),
+                      ...httpFlag,
+                    ].join("&");
                     const dep = await deploy(r, route, { as: "alice", query, src: "return 1" });
                     assert.equal(dep.status, 201, label + ": " + (await dep.clone().text()));
                     const deployed = verbOf(await dep.json());
@@ -161,12 +184,20 @@ describe("every combination: discovery, meta, the deploy answer and the imports 
                     const given = r.cap.seen[before] ?? {};
                     const expected: Record<string, string[]> = {};
                     if (composeFull) expected.compose = ["invoke"];
-                    if (tier !== "none") expected.object = [...BINDING_FUNCTIONS[tier]].sort();
+                    if (tier !== "none") expected.object = bindingFunctions(tier, scan);
+                    // host is ambient: no ceiling, record flag or HTTP setup changes it.
+                    expected.host = ["apiRoot"];
                     // A verb that is not an HTTP verb is given the trapping pair where the host has httpVerbs.
                     if (mode !== "absent") {
-                      expected.request = ["header", "method"];
+                      expected.request = ["header", "method", "query", "queryAll"];
                       expected.response = ["setContentType", "setHeader", "setStatus"];
                     }
+                    // handedOf filters out undefined values. An omitted binding must have no key at all.
+                    assert.deepEqual(
+                      Object.keys(r.cap.calls[before]?.opts.imports ?? {}),
+                      Object.keys(expected),
+                      label + ": the import keys",
+                    );
                     assert.deepEqual(
                       given,
                       expected,
@@ -182,7 +213,7 @@ describe("every combination: discovery, meta, the deploy answer and the imports 
                 }
               }
             }
-            assert.equal(runs, 16, "every combination ran");
+            assert.equal(runs, 32, "every combination ran");
           });
         }
       }
@@ -197,7 +228,8 @@ let pool: Pool;
 let inProcess: InProcess;
 before(async () => {
   pool = await tracedPool();
-  inProcess = await tracedRunner();
+  // Rows with runner I are the synchronous build; the JSPI build reads as the pool does.
+  inProcess = await tracedRunner({ asyncImports: false });
 });
 after(() => Promise.all([pool.close(), inProcess.close()]));
 
@@ -235,13 +267,24 @@ function classify(res: Out, working: (v: unknown) => boolean): Class {
   return working(o.ok) ? "working" : "denied";
 }
 
-const OBJECT_FNS: { fn: string; call: string; working: (v: unknown) => boolean }[] = [
+// `route` and `on` name the verb a probe deploys and calls, where it is not `p:x<fn>`: a delete takes an object that
+// anchors no verb and that the other probes do not read.
+type Probe = {
+  fn: string;
+  call: string;
+  working: (v: unknown) => boolean;
+  route?: string;
+  on?: string;
+};
+const OBJECT_FNS: Probe[] = [
   { fn: "path", call: "obj.path()", working: (v) => v === "p" },
   { fn: "get", call: "obj.get('k')", working: (v) => v === "v" },
   { fn: "getAt", call: "obj.getAt('/p', 'k')", working: (v) => v === "v" },
   { fn: "set", call: "obj.set('w1', 'x')", working: () => true },
   { fn: "setAt", call: "obj.setAt('/p', 'w2', 'x')", working: () => true },
   { fn: "setAtIf", call: "obj.setAtIf('/p', 'w3', 'x', null)", working: () => true },
+  { fn: "updateAt", call: "obj.updateAt('/p', 'k', 'x')", working: () => true },
+  { fn: "updateAtIf", call: "obj.updateAtIf('/p', 'k', 'x', null)", working: () => true },
   { fn: "remove", call: "obj.remove('k2')", working: () => true },
   { fn: "removeAt", call: "obj.removeAt('/p', 'k3')", working: () => true },
   { fn: "setSubject", call: "obj.setSubject('k')", working: () => true },
@@ -256,9 +299,29 @@ const OBJECT_FNS: { fn: string; call: string; working: (v: unknown) => boolean }
     call: "obj.shapeAt('/p')",
     working: (v) => ((v as { properties?: string[] })?.properties ?? []).includes("k"),
   },
-  { fn: "getBytes", call: "obj.getBytes('k')", working: () => false },
-  { fn: "getBytesAt", call: "obj.getBytesAt('/p', 'k')", working: () => false },
-  { fn: "query", call: "obj.query({})", working: () => false },
+  {
+    fn: "delete",
+    call: "obj.delete()",
+    working: () => true,
+    route: "q/{id}:xdelete",
+    on: "q/1:xdelete",
+  },
+  { fn: "deleteAt", call: "obj.deleteAt('/d')", working: () => true },
+  { fn: "removeBytes", call: "obj.removeBytes()", working: () => true },
+  { fn: "removeBytesAt", call: "obj.removeBytesAt('/p')", working: () => true },
+  { fn: "getBytes", call: "obj.getBytes('k')", working: (v) => v === "<none>" },
+  { fn: "getBytesAt", call: "obj.getBytesAt('/p', 'k')", working: (v) => v === "<none>" },
+  // A page with a row in it; a page with none is the withheld and the no-scan answer (ADR 0031 section 7).
+  {
+    fn: "query",
+    call: "obj.query({})",
+    working: (v) => ((v as { objects?: unknown[] })?.objects?.length ?? 0) > 0,
+  },
+  {
+    fn: "querySelect",
+    call: "obj.querySelect({properties: []})",
+    working: (v) => ((v as { objects?: unknown[] })?.objects?.length ?? 0) > 0,
+  },
 ];
 const READ_FNS = ["path", "get", "getAt"];
 
@@ -279,7 +342,11 @@ describe("the probed object functions are exactly the pinned runner's object imp
 // Section 3: what each binding gives a function, and what a record that withholds the kind changes.
 function expectClass(tier: Tier, withheld: boolean, fn: string): Class {
   if (tier === "none") return "unsupported";
-  if (tier === "full" && !TEN.includes(fn)) return "unsupported";
+  // The two byte reads answer none under both tiers, a withheld grant included (ADR 0031 section 1).
+  if (fn === "getBytes" || fn === "getBytesAt") return "working";
+  // These rigs' stores have scan, so query is supplied under both tiers; a withheld grant answers an empty page.
+  if (fn === "query") return withheld ? "denied" : "working";
+  if (tier === "full" && !FULL_FNS.includes(fn)) return "unsupported";
   if (withheld) return "denied";
   if (tier === "full") return "working";
   return READ_FNS.includes(fn) ? "working" : "denied";
@@ -355,14 +422,18 @@ describe("shipped runners: object, row by row (ADR 0025 B1 to B12)", () => {
         policy: { read: ["public"], write: ["owner"] },
         members: { k: "v", k2: "x", k3: "y" },
       });
+      for (const path of ["/q", "/q/1", "/d"]) {
+        await seed(r.inner, path, { owner: "alice", policy: { write: ["owner"] } });
+      }
       for (const f of OBJECT_FNS) {
-        await put(r, "p:x" + f.fn, {
+        await put(r, f.route ?? "p:x" + f.fn, {
           src: probe(f.call),
           ...(row.record ? { query: "object=deny" } : {}),
         });
       }
       const got: Record<string, Class> = {};
-      for (const f of OBJECT_FNS) got[f.fn] = classify(await run(r, "p:x" + f.fn), f.working);
+      for (const f of OBJECT_FNS)
+        got[f.fn] = classify(await run(r, f.on ?? "p:x" + f.fn), f.working);
       const want: Record<string, Class> = {};
       for (const f of OBJECT_FNS) want[f.fn] = expectClass(row.tier, row.record === "deny", f.fn);
       assert.deepEqual(got, want, "what each function does");
@@ -374,12 +445,19 @@ describe("shipped runners: object, row by row (ADR 0025 B1 to B12)", () => {
         "object is listed exactly when get and getAt work",
       );
       assert.equal(listed, row.tier !== "none" && row.record !== "deny");
-      // Under the full tier every one of the ten works, under read exactly path, get and getAt.
+      // Under the full tier FULL_FNS and query work, under read exactly path, get, getAt, the byte reads and query.
       const working = Object.keys(got).filter((k) => got[k] === "working");
       if (!row.record) {
         assert.deepEqual(
           working.sort(),
-          (row.tier === "full" ? TEN : row.tier === "read" ? READ_FNS : []).slice().sort(),
+          (row.tier === "full"
+            ? [...FULL_FNS, "query"]
+            : row.tier === "read"
+              ? [...READ_FNS, "getBytes", "getBytesAt", "query"]
+              : []
+          )
+            .slice()
+            .sort(),
         );
       }
     });
@@ -438,6 +516,8 @@ describe("shipped runners: request and response, row by row (ADR 0025 C1 to C6)"
   const HTTP_FNS: { fn: string; call: string }[] = [
     { fn: "method", call: "request.method()" },
     { fn: "header", call: "request.header('accept')" },
+    { fn: "query", call: "request.query('tag')" },
+    { fn: "queryAll", call: "request.queryAll('tag')" },
     { fn: "setStatus", call: "response.setStatus(200)" },
     { fn: "setHeader", call: "response.setHeader('Content-Language', 'en')" },
     { fn: "setContentType", call: "response.setContentType('application/octet-stream')" },
@@ -474,7 +554,13 @@ describe("shipped runners: request and response, row by row (ADR 0025 C1 to C6)"
         for (const f of HTTP_FNS) {
           await put(r, "p:x" + f.fn, {
             src: probe(f.call),
-            ...(row.asHttp ? { query: "http=true&request_headers=accept" } : {}),
+            // The type the setContentType probe sets must be declared.
+            ...(row.asHttp
+              ? {
+                  query:
+                    "http=true&request_headers=accept&request_query=tag&produces=application%2Foctet-stream",
+                }
+              : {}),
           });
         }
         const got: Record<string, Class> = {};
@@ -483,6 +569,17 @@ describe("shipped runners: request and response, row by row (ADR 0025 C1 to C6)"
           got,
           Object.fromEntries(HTTP_FNS.map((f) => [f.fn, row.want])),
           "what each function does",
+        );
+        // host.api-root is ambient, so it works in every row (#939).
+        await put(r, "p:xroot", {
+          src: probe("apiRoot()"),
+          ...(row.asHttp ? { query: "http=true" } : {}),
+        });
+        const root = await run(r, "p:xroot");
+        assert.equal(
+          classify(root, (v) => typeof v === "string" && /^(\/.*)?\/act$/.test(v)),
+          "working",
+          "apiRoot()",
         );
         const ifaces = interfacesOf(await entryFor(r, "p:xmethod", "alice")) ?? [];
         assert.equal(ifaces.includes(REQUEST) && ifaces.includes(RESPONSE), row.listed);

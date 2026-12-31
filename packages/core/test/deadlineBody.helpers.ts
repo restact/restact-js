@@ -24,7 +24,7 @@ export const BODY_CASES: BodyCase[] = [
   {
     name: "a verb POST",
     setup: (t) => deployed(t),
-    send: at("POST", "/v1/k:v", "text/plain"),
+    send: at("POST", "/act/k:v", "text/plain"),
   },
   {
     name: "an HTTP verb POST",
@@ -34,27 +34,27 @@ export const BODY_CASES: BodyCase[] = [
         query: "http=true",
         src: prog(["out", "x"]),
       }),
-    send: at("POST", "/v1/k:v", "text/plain"),
+    send: at("POST", "/act/k:v", "text/plain"),
   },
   {
     name: "an object PUT",
     setup: (t) => deployed(t),
-    send: at("PUT", "/v1/pets/fido", "application/json"),
+    send: at("PUT", "/act/pets/fido", "application/json"),
   },
   {
     name: "a module deploy",
     setup: (t) => deployed(t),
-    send: at("POST", "/v1/modules?verb=n%3Av&kind=action", "text/javascript"),
+    send: at("POST", "/act/modules?verb=n%3Av&kind=action", "text/javascript"),
   },
   {
     name: "a code property PUT",
     setup: (t) => deployed(t),
-    send: at("PUT", "/v1/k:v/code", "text/javascript"),
+    send: at("PUT", "/act/k:v/code", "text/javascript"),
   },
   {
     name: "another property PUT",
     setup: (t) => deployed(t),
-    send: at("PUT", "/v1/k:v/policy", "application/json"),
+    send: at("PUT", "/act/k:v/policy", "application/json"),
   },
   {
     name: "an MCP POST",

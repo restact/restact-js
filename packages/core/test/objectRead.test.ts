@@ -2,9 +2,11 @@
 // `memoryStore()`. Line numbers are in the drafts the ADR cites; the real runner is objectReal.test.ts.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import type { ObjectStore } from "../src/index.ts";
 import { calls, IN_PROCESS } from "./compose.helpers.ts";
 import { deploy, discovery } from "./deploy.helpers.ts";
-import { put, putFn, putRaw, verbProblem, who } from "./invoke.helpers.ts";
+import { noScan } from "./grants.helpers.ts";
+import { put, putFn, putPublic, putRaw, verbProblem, who } from "./invoke.helpers.ts";
 import { asyncStore, fail, json, NONE, objectRig, run, seed, text } from "./object.helpers.ts";
 
 const CALLS = [
@@ -16,12 +18,16 @@ const CALLS = [
   "setAtIf",
   "remove",
   "removeAt",
+  "delete",
+  "deleteAt",
   "shape",
   "shapeAt",
+  "getBytes",
+  "getBytesAt",
 ] as const;
-const OTHERS = ["query", "getBytes", "getBytesAt"] as const;
+const OTHERS = ["query"] as const;
 
-// The five object tokens a full host advertises (ADR 0013 Q1, ADR 0014, ADR 0025 section 2): `object-data-read` joins
+// The object tokens a full host advertises (ADR 0013 Q1, ADR 0014, ADR 0025 section 2): `object-data-read` joins
 // the four that shape and shapeAt carried.
 const OBJECT_TOKENS = [
   "object-data-read",
@@ -29,6 +35,7 @@ const OBJECT_TOKENS = [
   "object-self-path",
   "object-cas",
   "object-remove",
+  "object-delete",
 ];
 
 describe("path (O l.477-489)", () => {
@@ -91,12 +98,22 @@ describe("path (O l.477-489)", () => {
 
 describe("what the runner is handed (ADR 0013 section 2)", () => {
   const cases = [
-    ["the pool (asyncImports) on an async store", undefined, asyncStore, true],
-    ["a sync store in process", IN_PROCESS, undefined, true],
-    ["an async store in process", IN_PROCESS, asyncStore, false],
+    // The last column is whether the store has `scan`, which supplies query (ADR 0031 section 7).
+    [
+      "the pool (asyncImports) on an async store without scan",
+      undefined,
+      (i: ObjectStore) => noScan(asyncStore(i)),
+      true,
+      false,
+    ],
+    ["the pool on a sync store with scan", undefined, undefined, true, true],
+    ["the pool on a sync store without scan", undefined, noScan, true, false],
+    ["a sync store in process, with scan", IN_PROCESS, undefined, true, true],
+    ["a sync store in process, without scan", IN_PROCESS, noScan, true, false],
+    ["an async store in process", IN_PROCESS, asyncStore, false, false],
   ] as const;
-  for (const [name, flags, objects, full] of cases) {
-    it(`${name}: ${full ? "path, get, getAt, set, setAt, setAtIf, remove, removeAt, shape and shapeAt, and none of the unsupplied" : "no function of the interface"}`, async () => {
+  for (const [name, flags, objects, full, scan] of cases) {
+    it(`${name}: ${full ? `path, get, getAt, set, setAt, setAtIf, remove, removeAt, delete, deleteAt, shape, shapeAt, getBytes and getBytesAt, and ${scan ? "query" : "not query"}` : "no function of the interface"}`, async () => {
       const r = objectRig({ ...(flags ? { flags } : {}), ...(objects ? { objects } : {}) });
       r.use(() => "ok");
       await put(r, "a/b:v");
@@ -107,8 +124,8 @@ describe("what the runner is handed (ADR 0013 section 2)", () => {
       } else {
         assert.deepEqual(Object.keys(o), []);
       }
-      // query, getBytes and getBytesAt stay refused by the runner (no result type, 501)
-      for (const f of OTHERS) assert.equal(o[f], undefined, f);
+      // Unsupplied, query is refused by the runner (no result type, 501).
+      for (const f of OTHERS) assert.equal(typeof o[f], scan ? "function" : "undefined", f);
     });
   }
 
@@ -181,8 +198,8 @@ describe("read authority is the data plane's (ADR 0013 section 3, O l.490-492)",
     const r = objectRig();
     await seed(r.inner, "/a/b", owner);
     r.use(probe);
-    await put(r, "a/b:v");
-    await put(r, "c/d:v");
+    await putPublic(r, "a/b:v");
+    await putPublic(r, "c/d:v");
     const reader = (await run(r, "a/b:v", "alice")).out;
     assert.deepEqual(reader, [json("1"), NONE, json("1"), NONE], "control: the owner reads it");
     const hidden = await run(r, "a/b:v", "bob");
@@ -197,7 +214,7 @@ describe("read authority is the data plane's (ADR 0013 section 3, O l.490-492)",
     const r = objectRig();
     await seed(r.inner, "/a/b", { ...owner, policy: { read: ["owner"], write: ["public"] } });
     r.use(probe);
-    await put(r, "a/b:v");
+    await putPublic(r, "a/b:v");
     assert.deepEqual((await run(r, "a/b:v", "bob")).out, [NONE, NONE, NONE, NONE]);
   });
 
@@ -205,7 +222,7 @@ describe("read authority is the data plane's (ADR 0013 section 3, O l.490-492)",
     const r = objectRig();
     await seed(r.inner, "/a/b", { ...owner, policy: { read: ["public"] } });
     r.use(probe);
-    await put(r, "a/b:v");
+    await putPublic(r, "a/b:v");
     for (const as of ["bob", null]) {
       assert.deepEqual((await run(r, "a/b:v", as)).out, [json("1"), NONE, json("1"), NONE]);
     }
@@ -215,7 +232,7 @@ describe("read authority is the data plane's (ADR 0013 section 3, O l.490-492)",
     const r = objectRig();
     await seed(r.inner, "/other", owner);
     r.use((o) => [o.getAt?.("other", "n"), o.getAt?.("/other", "n")]);
-    await put(r, "z:v");
+    await putPublic(r, "z:v");
     assert.deepEqual((await run(r, "z:v", "alice")).out, [json("1"), json("1")]);
     assert.deepEqual((await run(r, "z:v", "bob")).out, [NONE, NONE]);
   });
@@ -239,7 +256,7 @@ describe("getAt paths (O l.544-545, l.589)", () => {
     assert.match(await (await r.call("GET", "/a%252Fb", { as: "alice" })).text(), /encoded/);
   });
 
-  it("a path that is empty, has an empty, . or .. segment, an @ prefix, a colon or a brace is none with no store call", async () => {
+  it("a path that is empty, has an empty, . or .. segment, an @ prefix or a colon is none with no store call", async () => {
     const r = objectRig();
     await seed(r.inner, "/a/b", { members: { v: "x" } });
     await seed(r.inner, "/", { members: { v: "root" } });
@@ -253,8 +270,6 @@ describe("getAt paths (O l.544-545, l.589)", () => {
       "@x",
       "a/@x",
       "a:b",
-      "a/{id}",
-      "a/}",
       "//a/b",
       "a/b/",
       "/a/b/",
@@ -438,7 +453,7 @@ describe("a store failure is never none (ADR 0013 section 5, ADR 0006)", () => {
     const r = objectRig();
     await seed(r.inner, "/a/b", { policy: { read: [42] } });
     r.use((o) => o.get?.("n"));
-    await put(r, "a/b:v");
+    await putPublic(r, "a/b:v");
     for (const as of ["alice", "bob"]) {
       await verbProblem(await r.call("POST", "/a/b:v", { as, body: "x" }), 503, "unavailable");
     }
@@ -447,12 +462,12 @@ describe("a store failure is never none (ADR 0013 section 5, ADR 0006)", () => {
 });
 
 describe("discovery advertises the object tokens (ADR 0014, ADR 0025)", () => {
-  // shape and shapeAt are supplied, so the four tokens are advertised together (ADR 0013 Q1).
+  // shape and shapeAt are supplied, so the tokens are advertised together (ADR 0013 Q1).
   for (const [name, flags] of [
     ["the pool", undefined],
     ["in process", IN_PROCESS],
   ] as const) {
-    it(`${name}: the five object tokens, and requires=object-data-access deploys 201 and the verb runs`, async () => {
+    it(`${name}: the object tokens, and requires=object-data-access deploys 201 and the verb runs`, async () => {
       const r = objectRig(flags ? { flags } : {});
       r.use(() => "ran");
       const doc = (await (await discovery(r, "alice")).json()) as {

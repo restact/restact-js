@@ -80,13 +80,42 @@ for (const d of drivers) {
           src: verb(`try { ${call} } catch (e) { log('caught'); return 'caught' } return 'ran'`),
         });
         lines.length = 0;
-        await verbProblem(await post(r, "a:v"), 500, "trap");
+        const b = await verbProblem(await post(r, "a:v"), 500, "trap");
+        assert.equal(b.detail, "the verb is not an HTTP verb; deploy it with http=true");
         assert.ok(
           !lines.some((l) => l.includes("caught")),
           `the catch ran: ${JSON.stringify(lines)}`,
         );
       });
     }
+
+    // #939: host.api-root is ambient, so neither http=true nor httpVerbs decides whether apiRoot() answers.
+    for (const [name, o, query] of [
+      ["an HTTP verb's", { httpVerbs: {} }, "http=true"],
+      ["a plain verb's", { httpVerbs: {} }, ""],
+      ["on a core without httpVerbs, a verb's", {}, ""],
+    ] as const) {
+      it(`${name} apiRoot() is the public base path followed by /act, and its log still arrives`, async () => {
+        const r = rig({ runner, publicBasePath: "/pub", ...o });
+        await put(r, "a:v", { src: verb("log('here'); return apiRoot()"), query });
+        lines.length = 0;
+        const res = await post(r, "a:v");
+        assert.equal(res.status, 200, await res.clone().text());
+        assert.equal(await res.text(), "/pub/act");
+        assert.ok(
+          lines.some((l) => l.includes("here")),
+          `the log line is missing: ${JSON.stringify(lines)}`,
+        );
+      });
+    }
+
+    it("request has no apiRoot, in an HTTP verb either", async () => {
+      const r = rig({ runner, httpVerbs: {} });
+      await put(r, "a:v", { src: verb("return typeof request.apiRoot"), query: "http=true" });
+      const res = await post(r, "a:v");
+      assert.equal(res.status, 200, await res.clone().text());
+      assert.equal(await res.text(), "undefined");
+    });
 
     // #130: the real runner's bound object commits only for a status below 400.
     for (const [status, stored] of [

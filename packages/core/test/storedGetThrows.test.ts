@@ -41,7 +41,7 @@ async function mcpInvoke(r: CR, route: string) {
         jsonrpc: "2.0",
         id: 1,
         method: "tools/call",
-        params: { name: "invoke_verb", arguments: { route } },
+        params: { name: "call_action", arguments: { route } },
       }),
     }),
     {},
@@ -69,7 +69,7 @@ const ENTRIES_503: [string, (r: CR) => Promise<[number, string]>][] = [
     },
   ],
   [
-    "MCP invoke_verb",
+    "MCP call_action",
     async (r) => {
       let p: Record<string, unknown> = {};
       await assert.doesNotReject(async () => {

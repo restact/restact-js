@@ -1,0 +1,1 @@
+{ "imports": { "probe-dep": "./dep.js" } }

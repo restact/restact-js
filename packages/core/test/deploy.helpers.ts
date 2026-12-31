@@ -6,7 +6,7 @@ export { rig };
 export const JS = "text/javascript";
 export const SRC = "export default () => 'woof'";
 export const SRC2 = "export default () => 'meow'";
-// The route as `verb=` carries it, and the path of the same verb under /v1.
+// The route as `verb=` carries it, and the path of the same verb under /act.
 export const ROUTE = "animals/dogs/fido:noise";
 export const VERB = "/animals/dogs/fido:noise";
 
@@ -15,16 +15,18 @@ type Deploy = {
   kind?: string; // "action" unless named
   query?: string; // further parameters, already encoded
   src?: string | Uint8Array; // bytes for a component
-  ct?: string;
+  ct?: string | null; // null sends none
+  headers?: Record<string, string>;
 };
 
-// POST <base>/v1/modules, the reference profile of the draft's deployment section.
+// POST <base>/act/modules, the reference profile of the draft's deployment section.
 export function deploy(r: Rig, route: string, o: Deploy = {}): Promise<Response> {
   const q = `verb=${encodeURIComponent(route)}&kind=${o.kind ?? "action"}${o.query ? `&${o.query}` : ""}`;
   return r.call("POST", `/modules?${q}`, {
     ...(o.as === undefined ? {} : { as: o.as }),
     body: o.src ?? SRC,
-    headers: { "content-type": o.ct ?? JS },
+    noType: o.ct === null,
+    headers: { ...(o.ct === null ? {} : { "content-type": o.ct ?? JS }), ...o.headers },
   });
 }
 
@@ -33,7 +35,8 @@ export function putCode(r: Rig, path: string, o: Deploy = {}): Promise<Response>
   return r.call("PUT", `${path}/code`, {
     ...(o.as === undefined ? {} : { as: o.as }),
     body: o.src ?? SRC,
-    headers: { "content-type": o.ct ?? JS },
+    noType: o.ct === null,
+    headers: o.ct === null ? {} : { "content-type": o.ct ?? JS },
   });
 }
 export function putPolicy(

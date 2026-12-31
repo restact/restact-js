@@ -65,7 +65,7 @@ for (const [name, ex] of MAJORS) {
 
     for (const [what, t, code] of [
       ["an unparsable authority", `http://1.2.3.999${BASE}/.well-known/restact`, "invalid-input"],
-      ["a dot segment", `http://127.0.0.1:PORT${BASE}/v1/a/../b`, "invalid-input"],
+      ["a dot segment", `http://127.0.0.1:PORT${BASE}/act/a/../b`, "invalid-input"],
     ] as const) {
       it(`an absolute-form target with ${what} is 400 ${code}`, async () => {
         const r = rig(ex);

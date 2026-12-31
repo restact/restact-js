@@ -8,7 +8,7 @@ type D1Bound = {
 export type D1Like = {
   prepare(sql: string): { bind(...params: unknown[]): D1Bound };
   // The batch must run as one transaction, atomic and isolated (D1's does). A binding that cannot promise that must
-  // not provide batch; without it the store has no putBound.
+  // not provide batch; without it the store has no putBound or deleteBound.
   batch?(statements: D1Bound[]): Promise<{ meta: { changes: number } }[]>;
 };
 
@@ -45,6 +45,8 @@ export function d1Store(db: D1Like, opts: StoreOptions = {}): ReturnType<typeof 
     // One chunk per query: through miniflare, one SELECT of 32 chunks of 1 MiB kills the runtime (a few work), and
     // reads cost about the same per MiB whatever the group size.
     chunksPerRead: 1,
+    // D1 documents a limit of 2,000,000 bytes on a row.
+    maxRowBytes: 2_000_000,
   };
   return sqlStore(driver, sqliteDialect, opts);
 }

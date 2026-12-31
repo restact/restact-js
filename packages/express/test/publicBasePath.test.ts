@@ -25,9 +25,14 @@ function splitCore() {
   const real = createCore({
     basePath: "",
     publicBasePath: PUBLIC,
+    // The verb "root" answers what host.apiRoot() reads; any other verb echoes its input.
     runner: {
       preempts: true,
-      invoke: (_s: string, i: Uint8Array) => Promise.resolve({ ok: true as const, value: i }),
+      invoke: (s: string, i: Uint8Array, o: { imports?: { host?: { apiRoot?: () => string } } }) =>
+        Promise.resolve({
+          ok: true as const,
+          value: s === "root" ? new TextEncoder().encode(String(o.imports?.host?.apiRoot?.())) : i,
+        }),
     },
     etagKey: "k".repeat(32),
     objects: m.objects,
@@ -51,14 +56,14 @@ async function scenario(client: string, headers: Record<string, string> = {}) {
   const send = (path: string, init: RequestInit = {}) =>
     fetch(`${client}${PUBLIC}${path}`, { ...init, headers: { ...init.headers, ...headers } });
   await ensureAnchor(send, "a:v");
-  const dep = await send("/v1/modules?verb=a%3Av&kind=action", {
+  const dep = await send("/act/modules?verb=a%3Av&kind=action", {
     method: "POST",
     headers: { "content-type": "text/javascript" },
     body: "export default () => 1",
   });
   // 200 when an earlier test in this file already deployed it.
   assert.ok([200, 201].includes(dep.status), await dep.clone().text());
-  const res = await send("/v1/a/b:v/code");
+  const res = await send("/act/a/b:v/code");
   assert.equal(res.status, 200);
   return { res, send };
 }
@@ -84,13 +89,13 @@ for (const [label, ex] of MAJORS) {
 
     it("answers a verb property read with Content-Location carrying the public prefix", async () => {
       const { res } = await scenario(proxy.origin);
-      assert.equal(res.headers.get("content-location"), `${PUBLIC}/v1/a:v/code`);
+      assert.equal(res.headers.get("content-location"), `${PUBLIC}/act/a:v/code`);
       // The intercepts fired: the proxy stripped, and the app routed the unprefixed path.
       assert.ok(
-        proxy.forwarded.includes("/v1/a/b:v/code"),
+        proxy.forwarded.includes("/act/a/b:v/code"),
         "the proxy forwarded the stripped path",
       );
-      assert.ok(seen.includes("/v1/a/b:v/code"), "the core was handed the stripped path");
+      assert.ok(seen.includes("/act/a/b:v/code"), "the core was handed the stripped path");
     });
 
     it("serves discovery at the unprefixed path the app sees", async () => {
@@ -99,12 +104,102 @@ for (const [label, ex] of MAJORS) {
       assert.ok(seen.includes("/.well-known/restact"));
     });
 
+    it("answers host.apiRoot() with the public prefix, whatever the caller forwards", async () => {
+      const send = (path: string, init: RequestInit = {}) =>
+        fetch(`${proxy.origin}${PUBLIC}${path}`, init);
+      await ensureAnchor(send, "a:root");
+      const dep = await send("/act/modules?verb=a%3Aroot&kind=action", {
+        method: "POST",
+        headers: { "content-type": "text/javascript" },
+        body: "root",
+      });
+      assert.equal(dep.status, 201, await dep.clone().text());
+      const res = await send("/act/a:root", {
+        method: "POST",
+        headers: { "x-forwarded-prefix": "/evil", "x-forwarded-host": "evil.example" },
+      });
+      assert.equal(res.status, 200, await res.clone().text());
+      assert.equal(await res.text(), `${PUBLIC}/act`);
+      assert.ok(proxy.forwarded.includes("/act/a:root"), "the proxy forwarded the stripped path");
+    });
+
     it("X-Forwarded-Prefix from the caller changes nothing", async () => {
       const { res } = await scenario(proxy.origin, {
         "x-forwarded-prefix": "/evil",
         "x-forwarded-host": "evil.example",
       });
-      assert.equal(res.headers.get("content-location"), `${PUBLIC}/v1/a:v/code`);
+      assert.equal(res.headers.get("content-location"), `${PUBLIC}/act/a:v/code`);
+    });
+  });
+}
+
+// #347: the uri names the configured public origin whatever the proxy's forwarding fields say.
+for (const [label, ex] of MAJORS) {
+  describe(`${label} publicOrigin`, () => {
+    it("an MCP binary uri names publicOrigin and ignores a forged X-Forwarded-Host", async () => {
+      const m = memoryStore();
+      const core = createCore({
+        basePath: "",
+        publicBasePath: PUBLIC,
+        publicOrigin: "https://pub.example",
+        mcp: true,
+        runner: {
+          preempts: true,
+          invoke: () =>
+            Promise.resolve({ ok: true as const, value: new Uint8Array([0xff, 0xfe, 0x89]) }),
+        },
+        etagKey: "k".repeat(32),
+        objects: m.objects,
+        verbs: m.verbs,
+        artifacts: m.artifacts,
+        principal: {
+          configured: true,
+          identityFields: ["authorization"],
+          challenge: 'Bearer realm="restact"',
+          authenticate: () => Promise.resolve({ principal: ALICE }),
+        },
+      } as Parameters<typeof createCore>[0]);
+      const express = ex();
+      express.use(restact(core));
+      const srv = await listen(express);
+      try {
+        const send = (path: string, init: RequestInit = {}) =>
+          fetch(`${srv.origin}${path}`, {
+            ...init,
+            headers: {
+              "x-forwarded-host": "evil.example",
+              "x-forwarded-proto": "https",
+              ...init.headers,
+            },
+          });
+        await ensureAnchor(send, "a:v");
+        const dep = await send(
+          "/act/modules?verb=a%3Av&kind=action&produces=application%2Fx-thing",
+          {
+            method: "POST",
+            headers: { "content-type": "text/javascript" },
+            body: "export default () => 1",
+          },
+        );
+        assert.ok([200, 201].includes(dep.status), await dep.clone().text());
+        const res = await send("/mcp", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: { name: "call_action", arguments: { route: "a:v" } },
+          }),
+        });
+        const out = (await res.json()) as {
+          result?: { content: { resource?: { uri: string } }[] };
+        };
+        const uri = out.result?.content[0]?.resource?.uri;
+        assert.equal(uri, `https://pub.example${PUBLIC}/act/a:v`);
+      } finally {
+        await srv.close();
+      }
     });
   });
 }

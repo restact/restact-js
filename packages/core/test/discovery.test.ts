@@ -18,10 +18,12 @@ import {
   dep,
   expectComposition,
   expectObject,
+  expectQuery,
   features,
   hostRig,
   NEVER,
   OBJECT_TOKENS,
+  queryTokens,
   RUNNERS,
   refused,
   SECTION2,
@@ -112,7 +114,13 @@ describe("discovery: the service object (draft Discovery)", () => {
 
   it("advertises deploy and code management only while the registry is writable (ADR 0005)", async () => {
     const writable = (await doc(rig())).service.features as string[];
-    for (const t of ["code-management", "verb-reference-deployment", "data-plane"]) {
+    for (const t of [
+      "code-management",
+      "verb-reference-deployment",
+      "verb-owned-by-caller",
+      "data-plane",
+      "verb-schemas",
+    ]) {
       assert.ok(writable.includes(t), t);
     }
     const ro = rig({
@@ -130,12 +138,14 @@ describe("discovery: the service object (draft Discovery)", () => {
     const features = (await doc(ro)).service.features as string[];
     assert.ok(!features.includes("code-management"));
     assert.ok(!features.includes("verb-reference-deployment"));
+    assert.ok(!features.includes("verb-owned-by-caller"));
+    assert.ok(!features.includes("verb-schemas"));
   });
 
   it("does not advertise what it refuses", async () => {
     const f = (await doc(rig())).service.features as string[];
-    // composition only for a runner with asyncImports and preempts, and the default stub lacks asyncImports (ADR 0010); deny rules 400 (ADR 0006); verb-schemas parameters are unrecognized
-    for (const t of ["composition", "policy-deny-rules", "verb-schemas", "verb-private-default"]) {
+    // composition only for a runner with asyncImports and preempts, and the default stub lacks asyncImports (ADR 0010); deny rules 400 (ADR 0006)
+    for (const t of ["composition", "policy-deny-rules"]) {
       assert.ok(!f.includes(t), t);
     }
   });
@@ -161,6 +171,18 @@ describe("discovery: the service object (draft Discovery)", () => {
     assert.ok((await featuresOf({ asyncImports: true, preempts: true })).includes("composition"));
     // composeRig opts a non-preempting runner into trustedVerbs: true to construct.
     assert.ok(!(await featuresOf({ asyncImports: true, preempts: false })).includes("composition"));
+  });
+
+  it("advertises no composition for a runner that says composes: false, whatever else it reports", async () => {
+    const featuresOf = async (flags: { composes?: boolean }) =>
+      (await doc(composeRig({ flags: { asyncImports: true, preempts: true, ...flags } }))).service
+        .features as string[];
+    assert.ok(
+      (await featuresOf({})).includes("composition"),
+      "control: the same runner without the flag",
+    );
+    assert.ok((await featuresOf({ composes: true })).includes("composition"));
+    assert.ok(!(await featuresOf({ composes: false })).includes("composition"));
   });
 
   it("states no compute limit, as the core sets none per verb (draft l.1137)", async () => {
@@ -225,8 +247,8 @@ describe("discovery: the verbs array", () => {
 
   it("is decided against current state: a narrowed policy takes effect on the next request", async () => {
     const r = rig();
-    await deploy(r, "pets/fido:noise", { as: "alice" });
-    assert.ok(await entryFor(r, "pets/fido:noise", "bob"), "public by default");
+    await deploy(r, "pets/fido:noise", { as: "alice", query: "exec=public" });
+    assert.ok(await entryFor(r, "pets/fido:noise", "bob"), "open to everyone");
     await putPolicy(r, "/pets/fido:noise", { read: ["owner"], execute: ["owner"] });
     assert.equal(await entryFor(r, "pets/fido:noise", "bob"), undefined);
   });
@@ -296,7 +318,46 @@ describe("discovery: object and composition tokens by host (ADR 0025)", () => {
       );
       assertImplications(f, name);
     });
+
+    // ADR 0031 section 7: the token is the tier's answer joined with whether the store has `scan`.
+    for (const scan of [true, false]) {
+      it(
+        name +
+          ", " +
+          (scan ? "with" : "without") +
+          " scan: verb-object-query is advertised only where the tier and scan allow",
+        async () => {
+          const f = await features(
+            hostRig(row.runner, row.store, row.verbs, {
+              ...(row.deny ? { grants: { object: "deny" } } : {}),
+              scan,
+            }),
+          );
+          assert.deepEqual(
+            queryTokens(f),
+            expectQuery(row.tier, scan) ? ["verb-object-query"] : [],
+          );
+          assert.deepEqual(
+            objectTokens(f),
+            [...TOKENS[row.tier]].sort(),
+            "scan changes no other object token",
+          );
+          assertImplications(f, name + " scan " + scan);
+        },
+      );
+    }
   }
+
+  it("the control: a store with scan and one without are told apart by the document alone", async () => {
+    const withScan = await features(hostRig("P", "W,c,s", "s"));
+    const without = await features(hostRig("P", "W,c,s", "s", { scan: false }));
+    assert.ok(withScan.includes("verb-object-query"), "memoryStore has scan");
+    assert.deepEqual(
+      withScan.filter((t) => t !== "verb-object-query"),
+      without,
+      "dropping scan removes that token and no other",
+    );
+  });
 
   // Every implication of O l.822-834 holds in every configuration, and path is given where object-self-path is.
   for (const runner of RUNNERS) {
@@ -316,6 +377,17 @@ describe("discovery: object and composition tokens by host (ADR 0025)", () => {
                 assertImplications(f, label);
                 const tier = expectObject(runner, store, verbs, object === "deny");
                 assert.deepEqual(objectTokens(f), [...TOKENS[tier]].sort(), label);
+                for (const scan of [true, false]) {
+                  const g = await features(
+                    hostRig(runner, store, verbs, { grants: { compose, object }, scan }),
+                  );
+                  assert.equal(
+                    g.includes("verb-object-query"),
+                    expectQuery(tier, scan),
+                    label + " scan " + scan + ": verb-object-query",
+                  );
+                  assertImplications(g, label + " scan " + scan);
+                }
                 assert.equal(
                   f.includes("composition"),
                   expectComposition(runner, compose === "deny"),
@@ -366,7 +438,37 @@ describe("discovery: requires and the object tokens (ADR 0025)", () => {
     }
   });
 
-  for (const token of ["object-data-access", "object-cas", "object-remove"]) {
+  // ADR 0031 section 7 (O l.340-343): a verb that needs the token is refused where it is not advertised.
+  it("requires=verb-object-query deploys on a full and on a read-tier host with scan", async () => {
+    for (const mk of [FULL, READ]) {
+      const r = mk();
+      assert.ok((await features(r)).includes("verb-object-query"), "control: advertised");
+      const res = await dep(r, "r:v", "requires=verb-object-query");
+      assert.equal(res.status, 201, await res.clone().text());
+    }
+  });
+
+  it("requires=verb-object-query is 501 naming requires without scan, where object is none or denied, and stores nothing", async () => {
+    const hosts: [string, () => ReturnType<typeof hostRig>][] = [
+      ["a full host without scan", () => hostRig("P", "W,c,s", "s", { scan: false })],
+      ["a read-tier host without scan", () => hostRig("P", "R,s", "s", { scan: false })],
+      ["object none", NONE],
+      ["object denied", DENIED],
+    ];
+    for (const [name, mk] of hosts) {
+      const r = mk();
+      assert.ok(!(await features(r)).includes("verb-object-query"), name + ": not advertised");
+      await refused(
+        r,
+        await dep(r, "r:v", "requires=verb-object-query"),
+        501,
+        "unsupported-feature",
+        "requires",
+      );
+    }
+  });
+
+  for (const token of ["object-data-access", "object-cas", "object-remove", "object-delete"]) {
     it("requires=" + token + " deploys on a full host and is 501 on a read-tier host", async () => {
       const ok = await dep(FULL(), "r:v", "requires=" + token);
       assert.equal(ok.status, 201, "control: the full host grants it");
@@ -455,15 +557,21 @@ describe("discovery: the ceiling drops a kind's tokens (ADR 0025 section 5)", ()
     it(
       '{ object: "deny" } on ' +
         label +
-        ": the five object tokens go, every other token stays, requires=object-data-read is 501",
+        ": the object tokens go, every other token stays, requires=object-data-read is 501",
       async () => {
         const r = mk();
         const f = await features(r);
         for (const t of OBJECT_TOKENS) assert.ok(!f.includes(t), t);
         const base = hostRig("P", label === "a full host" ? "W,c,s" : "R,s", "s");
-        const was = (await features(base)).filter((t) => !OBJECT_TOKENS.includes(t as never));
+        assert.ok(!f.includes("verb-object-query"), "verb-object-query goes with them");
+        assert.ok(
+          (await features(base)).includes("verb-object-query"),
+          "control: it is advertised there without the ceiling",
+        );
+        const gone = (t: string) => OBJECT_TOKENS.includes(t as never) || t === "verb-object-query";
+        const was = (await features(base)).filter((t) => !gone(t));
         assert.deepEqual(
-          f.filter((t) => !OBJECT_TOKENS.includes(t as never)).sort(),
+          f.filter((t) => !gone(t)).sort(),
           was.sort(),
           "the data plane keeps its tokens",
         );

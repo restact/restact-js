@@ -2,6 +2,7 @@
 // held promises, and flushes on setImmediate (which is not mocked), so no test sleeps or races the wall clock.
 import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
+import type { Deadline } from "../src/deadline.ts";
 import type { ArtifactStore, CoreOptions, ObjectStore, VerbStore } from "../src/index.ts";
 import { rig } from "./dataPlane.helpers.ts";
 import { deploy } from "./deploy.helpers.ts";
@@ -58,16 +59,10 @@ export async function until(cond: () => boolean, what: string, ms = 10_000): Pro
 }
 
 const PENDING: unique symbol = Symbol("pending");
-// What a promise gave after the queue drained, or "pending"; a request that never answers fails an assertion, not a hang.
-export async function settle<T>(p: Promise<T>): Promise<T | typeof PENDING> {
-  return Promise.race([p, flush().then((): typeof PENDING => PENDING)]);
-}
-export async function answered(p: Promise<Response>): Promise<Response> {
-  const out = await settle(p);
-  assert.notEqual(out, PENDING, "the request answered (it is still waiting)");
-  return out as Response;
-}
-export const isPending = async (p: Promise<unknown>) => (await settle(p)) === PENDING;
+// True when `p` has not settled within six turns. It shows only that an answer has not come yet; `answeredAfter` is
+// the check that one came.
+export const isPending = async (p: Promise<unknown>) =>
+  (await Promise.race([p, flush().then((): typeof PENDING => PENDING)])) === PENDING;
 
 export type Held = {
   release(): Promise<void>;
@@ -323,7 +318,8 @@ export async function deployed(
 export const callVerb = (r: Awaited<ReturnType<typeof deployed>>["r"]) =>
   r.call("POST", "/k:v", { as: "alice", body: "x" });
 
-// The answer of a request that must answer once the clock has moved: waits for it to settle instead of counting turns.
+// The answer of a request that must answer with no further step from the test. It waits in real time, not for a count of
+// turns, and a request that never answers fails an assertion instead of hanging.
 export async function answeredAfter<T>(p: Promise<T>): Promise<T> {
   let done = false;
   p.then(
@@ -339,11 +335,14 @@ export async function answeredAfter<T>(p: Promise<T>): Promise<T> {
 }
 
 // No request deadline: a test that calls a core function directly supplies its own clocks.
-export const NO_DEADLINE = {
+export const NO_DEADLINE: Deadline = {
   at: Number.POSITIVE_INFINITY,
   signal: new AbortController().signal,
   left: () => Number.POSITIVE_INFINITY,
   expired: () => false,
   gate: <T>(call: (o: { signal: AbortSignal }) => T) =>
     call({ signal: new AbortController().signal }),
+  child: () => ({ dl: NO_DEADLINE, done: () => {} }),
+  endComposed: () => {},
+  committing: () => {},
 };

@@ -13,8 +13,9 @@ import {
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { coreCopies } from "./core-copies.mts";
 
-export type App = "hono" | "express";
+export type App = "hono" | "express" | "process-pool";
 export type Stage = "pack" | "manifest" | "install" | "import" | "start" | "deploy" | "invoke";
 export type Tarballs = ReadonlyMap<string, string>;
 
@@ -28,11 +29,13 @@ export class SmokeError extends Error {
 }
 
 const root = join(import.meta.dirname, "..");
-const PORTS: Record<App, number> = { hono: 8787, express: 8788 };
+const PORTS: Record<App, number> = { hono: 8787, express: 8788, "process-pool": 8789 };
 const DEPENDENCY_FIELDS = ["dependencies", "peerDependencies", "optionalDependencies"];
 const PNPM_MS = 180_000;
 const IMPORT_MS = 30_000;
 const START_MS = 30_000;
+// The process pool's startup proof runs before the server listens.
+const PROOF_START_MS = 120_000;
 const HTTP_MS = 10_000;
 
 type Manifest = { name: string; exports?: Record<string, unknown> } & Record<string, unknown>;
@@ -251,15 +254,15 @@ const bareEnv = (): NodeJS.ProcessEnv => ({ PATH: process.env.PATH ?? "" });
 
 // Imports every exports key of every package by name, from the project, in one child.
 async function importAll(tarballs: Tarballs, dir: string): Promise<void> {
-  // gen/integrity.js is not an exports entry, so it is read by path. The wasm pairs load lazily, so only their
-  // hashes show a file missing from the tarball.
+  // gen/integrity.js is not an exports entry, so it is read by path. The wasm pairs and the JSPI builds load
+  // lazily (the JSPI builds only in workerd's child isolate), so only their hashes show a file missing from the tarball.
   const script = `
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 const gen = "node_modules/@restact/runner/gen/";
 const integrity = await import(pathToFileURL(gen + "integrity.js").href);
-for (const label of ["default", "wasmCompiler", "wasmRunner"]) {
+for (const label of ["default", "wasmCompiler", "wasmRunner", "jspiRunner", "wasmRunnerJspi"]) {
   const files = Object.entries(integrity[label] ?? {});
   if (files.length === 0) throw new Error("gen/integrity.js: the " + label + " map is missing or empty");
   for (const [file, sha] of files) {
@@ -268,12 +271,27 @@ for (const label of ["default", "wasmCompiler", "wasmRunner"]) {
     if (createHash("sha256").update(bytes).digest("hex") !== sha) throw new Error("gen/" + file + " does not match its hash");
   }
 }
+const glues = {
+  glue: "js_runner.js",
+  wasmCompilerGlue: "wasm_compiler/wasm_compiler.js",
+  wasmRunnerGlue: "wasm_runner/wasm_runner.js",
+  jspiRunnerGlue: "js_runner_jspi/js_runner_jspi.js",
+  wasmRunnerJspiGlue: "wasm_runner_jspi/wasm_runner_jspi.js",
+};
+for (const [label, file] of Object.entries(glues)) {
+  let bytes;
+  try { bytes = readFileSync(gen + file); } catch { throw new Error("gen/" + file + " is missing"); }
+  if (createHash("sha256").update(bytes).digest("hex") !== integrity[label]) throw new Error("gen/" + file + " does not match its hash");
+}
 for (const name of ${JSON.stringify([...tarballs.keys()])}) {
   const m = JSON.parse(readFileSync("node_modules/" + name + "/package.json", "utf8"));
   for (const key of Object.keys(m.exports)) await import(key === "." ? name : name + key.slice(1));
 }`;
   writeFileSync(join(dir, "import-all.mjs"), script);
   await run("import", process.execPath, ["import-all.mjs"], dir, IMPORT_MS, bareEnv());
+  // The maps say which modules must be there; this says that none of the cores is there twice.
+  const copies = coreCopies(join(dir, "node_modules/@restact/runner"));
+  if (copies.length > 0) throw new SmokeError("import", copies.join("\n"));
 }
 
 const free = (port: number) =>
@@ -294,15 +312,26 @@ const listening = (port: number) =>
   });
 
 // Resolves the bearer token once the server prints it and the port accepts; fails if the child dies first.
-async function start(server: Child, port: number): Promise<string> {
-  const deadline = Date.now() + START_MS;
+async function start(server: Child, port: number, ms: number): Promise<string> {
+  const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
     if (server.done) throw new SmokeError("start", `server ${server.ended}\n${server.output}`);
     const token = /TOKEN=(\S+)/.exec(server.output)?.[1];
     if (token && (await listening(port))) return token;
     await new Promise((ok) => setTimeout(ok, 100));
   }
-  throw new SmokeError("start", `no TOKEN and open port within ${START_MS} ms\n${server.output}`);
+  throw new SmokeError("start", `no TOKEN and open port within ${ms} ms\n${server.output}`);
+}
+
+// A process pool that started is not enough: its report has to say that it is contained and that the reach was tested.
+export function judgeStart(output: string): void {
+  let report: { preset?: unknown; reach?: unknown; uncontained?: unknown } | undefined;
+  const lines = [...output.matchAll(/^CONTAINMENT=(.*)$/gm)];
+  try {
+    if (lines.length === 1) report = JSON.parse(lines[0]?.[1] ?? "") ?? undefined;
+  } catch {} // not JSON
+  if (report?.preset !== "bubblewrap" || report.reach !== "test" || report.uncontained !== false)
+    throw new SmokeError("start", `not a tested bubblewrap pool\n${output}`);
 }
 
 const call = (url: string, init: RequestInit & { token?: string } = {}) =>
@@ -351,7 +380,7 @@ export async function smoke(app: App, tarballs: Tarballs): Promise<void> {
   dirs.add(tmp);
   const dir = join(tmp, "app");
   const port = PORTS[app];
-  const base = `http://127.0.0.1:${port}/restact/v1`;
+  const base = `http://127.0.0.1:${port}/restact/act`;
   let stage: Stage = "manifest";
   let server: Child | undefined;
   try {
@@ -363,7 +392,8 @@ export async function smoke(app: App, tarballs: Tarballs): Promise<void> {
     stage = "start";
     await free(port);
     server = new Child(process.execPath, ["src/server.ts"], dir, bareEnv());
-    const token = await start(server, port);
+    const token = await start(server, port, app === "process-pool" ? PROOF_START_MS : START_MS);
+    if (app === "process-pool") judgeStart(server.output);
     stage = "deploy";
     await deploy(base, token);
     stage = "invoke";

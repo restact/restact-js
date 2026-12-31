@@ -41,6 +41,8 @@ export function rig(
     mcp?: boolean;
     // #240: the request deadline, for the cells that stall a body.
     requestTimeoutMs?: number;
+    // ADR 0036: the admission option, passed through untyped until CoreOptions names it.
+    admission?: unknown;
   } = {},
 ) {
   const m = memoryStore();
@@ -65,6 +67,7 @@ export function rig(
     principal,
     ...(o.mcp ? { mcp: true } : {}),
     ...(o.requestTimeoutMs === undefined ? {} : { requestTimeoutMs: o.requestTimeoutMs }),
+    ...(o.admission === undefined ? {} : ({ admission: o.admission } as object)),
   });
   const fetched: { request: Request; target: string | null; bodyUsed: boolean; host: unknown }[] =
     [];
@@ -223,7 +226,7 @@ export async function deploy(
 ) {
   if (anchor) await anchored(origin, route, base);
   const res = await fetch(
-    `${origin}${base}/v1/modules?verb=${encodeURIComponent(route)}&kind=${kind}&produces=application%2Foctet-stream`,
+    `${origin}${base}/act/modules?verb=${encodeURIComponent(route)}&kind=${kind}&produces=application%2Foctet-stream`,
     {
       method: "POST",
       headers: { "content-type": "text/javascript" },

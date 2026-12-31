@@ -10,6 +10,8 @@ export {
 export type { RunnerSource } from "./load.ts";
 export { RunnerIntegrityError } from "./load.ts";
 export type {
+  AsyncCallOptions,
+  AsyncImports,
   CallOptions,
   Imports,
   Outcome,
@@ -20,5 +22,6 @@ export type {
 } from "./runner.ts";
 export { createRunner, RunnerNotReadyError } from "./runner.ts";
 export type { LogEntry } from "./stubs.ts";
+export type { Tree } from "./tree.ts";
 export type { Envelope, WasmVerbs } from "./wasm.ts";
 export const PACKAGE = "@restact/runner";

@@ -6,7 +6,9 @@ import { enc, ensureGen } from "./helpers.ts";
 
 export const TAG = "\u0001restact-host-error\u0001"; // restactd js-runner HOST_ERR_TAG
 
-export async function makeRunner(opts: { onLog?: (e: LogEntry) => void } = {}): Promise<Runner> {
+export async function makeRunner(
+  opts: { onLog?: (e: LogEntry) => void; asyncImports?: boolean } = {},
+): Promise<Runner> {
   const ns = (await import("../src/index.ts")) as unknown as { createRunner?: CreateRunner };
   assert.equal(typeof ns.createRunner, "function", "src/index.ts must export createRunner");
   const gen = ensureGen();

@@ -1,5 +1,5 @@
 // ADR 0011 section 9, "Composition, stub": an HTTP verb as a caller and as a callee. H§ names a section of
-// draft-byrd-restact-http-verbs-00.md at stackumi/restact 254f20b (l.608-640).
+// draft-byrd-restact-http-verbs-00.md at restact/restact 254f20b (l.608-640).
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { calls, prog, put, verbProblem } from "./compose.helpers.ts";
@@ -119,6 +119,34 @@ describe("the request a composed HTTP child sees (ADR 0011 section 9)", () => {
         r.runner.seen.map((s) => s.value),
         [kind === "function" ? "GET" : "POST", undefined],
       );
+    });
+  }
+});
+
+describe("a composed child's relative Location resolves against its own route", () => {
+  // From a route one segment deep the result begins with "//"; from a deeper one it does not.
+  const value = "../..//evil.example/";
+  const cases = [
+    { root: "p:v", child: "a/b:v", status: 200 },
+    { root: "a/b:v", child: "c:v", status: 500 },
+  ];
+  for (const { root, child, status } of cases) {
+    it(`${root} composing ${child} answers ${status}`, async () => {
+      const r = httpRig();
+      await hput(r, child, [
+        ["res", "status", 201],
+        ["res", "field", "Location", value],
+        ["out", "kid"],
+      ]);
+      await put(r, root, { src: prog(["call", child]), query: calls(child) });
+      const res = await call(r, root);
+      assert.equal(r.runner.calls.length, 2, "the child ran");
+      if (status === 500) {
+        await assertProblem(res, 500, "invalid-verb-response");
+        return;
+      }
+      assert.equal(res.status, 200, await res.clone().text());
+      assert.equal(await res.text(), "kid");
     });
   }
 });

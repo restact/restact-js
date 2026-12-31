@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import vm from "node:vm";
 import type { VerbHeader, VerbRecord, VerbStore } from "../src/index.ts";
-import { act, type CRig, composeRig, prog } from "./compose.helpers.ts";
+import { act, actPublic, type CRig, composeRig, prog } from "./compose.helpers.ts";
 import { seed } from "./dataPlane.helpers.ts";
 import { entryFor, listing, member, routeOf } from "./deploy.helpers.ts";
 import { grantRig, grantWasmRig, handedOf, outOk } from "./grants.helpers.ts";
@@ -78,6 +78,48 @@ describe("the fixtures are what they claim to be (harness check)", () => {
     const other = vm.runInNewContext("({})") as object;
     assert.notEqual(Object.getPrototypeOf(other), Object.prototype);
   });
+});
+
+describe("the stored kind read at compose binding", () => {
+  for (const [language, binding] of [
+    ["script", "none"],
+    ["script", "full"],
+    ["Wasm", "none"],
+    ["Wasm", "stub"],
+    ["Wasm", "full"],
+  ] as const) {
+    it(`${language} with ${binding} compose reads kind after the HTTP frame unless it gets a stub`, async () => {
+      const fault = new Error("compose kind");
+      let reads = 0;
+      const verbs = through(
+        ["g"],
+        (d) => ({
+          ...d,
+          get kind() {
+            // core.invoke reads kind for the entry and the HTTP frame before binding compose.
+            if (++reads === 3) throw fault;
+            return d.kind;
+          },
+        }),
+        { n: 0 },
+      );
+      const r = grantWasmRig({ verbs, composes: binding === "full" });
+      if (language === "script") await putRaw(r, "a:g", {});
+      else await putWasmRaw(r, "a:g", { imports: binding === "none" ? [] : [COMPOSE] });
+      const result = r.core.invoke("a:g", new Uint8Array(), { principal: who("alice") });
+      if (binding === "stub") {
+        assert.equal((await result).ok, true);
+        assert.equal(reads, 2);
+        assert.equal(r.wasm.invokes.length, 1);
+      } else {
+        await assert.rejects(result, (e) => e === fault);
+        assert.equal(reads, 3);
+        assert.equal(r.wasm.compiles.length, 0);
+        assert.equal(r.wasm.invokes.length, 0);
+        assert.equal(r.stub.calls.length, 0);
+      }
+    });
+  }
 });
 
 describe("a stored grants that is not a plain object withholds both kinds, however it is built (ADR 0025 section 7)", () => {
@@ -232,13 +274,14 @@ describe("an ORM-shaped httpVerb is read: produces and header names come through
         httpVerbs: {},
         verbs: through(["g"], (d) => ({ ...d, httpVerb: build(STORED) }), hits),
       });
-      await putRaw(r, "a/b:g", { declarations: { kind: "action" } });
+      await putRaw(r, "a/b:g", { declarations: { kind: "action", produces: "text/plain" } });
       r.runner.use(async (c) => {
         const im = c.opts.imports as { request?: { header(n: string): unknown } };
         return outOk(JSON.stringify({ accept: (await im.request?.header("accept")) ?? null }));
       });
       const want = {
         requestHeaders: ["accept"],
+        requestQuery: [],
         produces: ["text/plain"],
         redirects: "same-origin",
       };
@@ -263,7 +306,7 @@ describe("an ORM-shaped httpVerb is read: produces and header names come through
 
 // An httpVerb whose members throw when read declares nothing: the verb is still an HTTP verb, never an exception.
 describe("an httpVerb whose members throw on read declares nothing (ADR 0025 section 7)", () => {
-  const NOTHING = { requestHeaders: [], produces: [], redirects: "none" };
+  const NOTHING = { requestHeaders: [], requestQuery: [], produces: [], redirects: "none" };
   const hostile: [string, () => object][] = [
     [
       "a throwing produces getter",
@@ -348,7 +391,7 @@ const ENTRIES: [string, Entry][] = [
     "a composed call",
     async (r, route, as) => {
       const parent = "p:c" + parents++;
-      await act(r, parent, [["call", route, { mode: "pass" }]], [route]);
+      await actPublic(r, parent, [["call", route, { mode: "pass" }]], [route]);
       const res = await r.call("POST", "/" + parent, { as, body: "x" });
       return problemSeen((await res.json()) as Decl, res.status);
     },
@@ -362,7 +405,7 @@ const ENTRIES: [string, Entry][] = [
     },
   ],
   [
-    "MCP invoke_verb",
+    "MCP call_action",
     async (r, route, as) => {
       const res = await r.core.fetch(
         new Request("http://localhost" + BASE + "/mcp", {
@@ -372,7 +415,7 @@ const ENTRIES: [string, Entry][] = [
             jsonrpc: "2.0",
             id: 1,
             method: "tools/call",
-            params: { name: "invoke_verb", arguments: { route } },
+            params: { name: "call_action", arguments: { route } },
           }),
         }),
         {},
@@ -682,7 +725,7 @@ describe("a stored record whose httpVerb getter throws is unavailable, never a c
     const r = composeRig({ mcp: true, httpVerbs: {}, verbs: through(["g"], armed, hits) });
     on.v = false;
     await putRaw(r, "a/b:g", { declarations: { kind: "action" }, policy: OWNER, src: RAN });
-    await act(r, "p:hostilehttp", [["call", "a/b:g", { mode: "pass" }]], ["a/b:g"]);
+    await actPublic(r, "p:hostilehttp", [["call", "a/b:g", { mode: "pass" }]], ["a/b:g"]);
     on.v = true;
     const res = await r.call("POST", "/p:hostilehttp", { as: "alice", body: "x" });
     const got = problemSeen((await res.json()) as Decl, res.status);
@@ -749,38 +792,23 @@ describe("a stored record whose httpVerb getter throws is unavailable, never a c
   });
 });
 
-// A component whose `imports` read succeeds where runVerb checks it and throws where the grants are computed has
-// unreadable imports there: it must be given nothing, never the grants of a script (ADR 0025 section 7).
+// A component whose `imports` read throws where the grants are computed and succeeds later has unreadable imports: it must be given nothing, never the grants of a script (ADR 0025 section 7).
 describe("a stored component whose imports read throws part-way is given and lists no import (ADR 0025 section 7)", () => {
   const REQUEST = "rest-act:plugin/request";
   const RESPONSE = "rest-act:plugin/response";
   const ALL = [COMPOSE, OBJECT, HOST, REQUEST, RESPONSE];
   const FOUR = ["compose", "object", "request", "response"];
   const ROUTE = "a/b:g";
-  // "arm": imports reads fine until requiresFeatures is read (runVerb reads it right after the lang check and before
-  // the grants). "first": the first imports read throws and later ones answer (the listing reads the grants first).
-  const flaky = (mode: "arm" | "first") => (d: Decl) => {
-    let armed = false;
+  // The first imports read throws and later ones answer: a run and a listing both read the grants first.
+  const flaky = (d: Decl) => {
     let reads = 0;
-    return Object.defineProperties(
-      { ...d },
-      {
-        imports: {
-          enumerable: true,
-          get() {
-            if (mode === "arm" ? armed : reads++ === 0) throw new Error("trap imports");
-            return d.imports;
-          },
-        },
-        requiresFeatures: {
-          enumerable: true,
-          get() {
-            armed = true;
-            return d.requiresFeatures;
-          },
-        },
+    return Object.defineProperty({ ...d }, "imports", {
+      enumerable: true,
+      get() {
+        if (reads++ === 0) throw new Error("trap imports");
+        return d.imports;
       },
-    );
+    });
   };
   const mkRig = (edit?: (d: Decl) => unknown, hits = { n: 0 }) =>
     grantWasmRig({
@@ -800,7 +828,7 @@ describe("a stored component whose imports read throws part-way is given and lis
 
   it("a run is handed no compose, object, request or response", async () => {
     const hits = { n: 0 };
-    const r = mkRig(flaky("arm"), hits);
+    const r = mkRig(flaky, hits);
     await putWasmRaw(r, ROUTE, { imports: ALL, httpVerb: JS_HTTP });
     const res = await r.call("POST", "/" + ROUTE, { as: "alice", body: "x" });
     assert.ok(hits.n > 0, "the record was handed back through the interception");
@@ -812,7 +840,7 @@ describe("a stored component whose imports read throws part-way is given and lis
 
   it("discovery and meta list none of the four", async () => {
     const hits = { n: 0 };
-    const r = mkRig(flaky("first"), hits);
+    const r = mkRig(flaky, hits);
     await putWasmRaw(r, ROUTE, { imports: ALL, httpVerb: JS_HTTP });
     const entry = await entryFor(r, ROUTE, "alice");
     assert.ok(hits.n > 0, "the record was handed back through the interception");
@@ -883,7 +911,7 @@ describe("a stored declarations row that is a class instance runs on every entry
         (await r.core.invoke(route, enc.encode("x"), { principal: who("alice") })).ok,
     ],
     [
-      "MCP invoke_verb",
+      "MCP call_action",
       async (r, route) => {
         const res = await r.core.fetch(
           new Request("http://localhost" + BASE + "/mcp", {
@@ -893,7 +921,7 @@ describe("a stored declarations row that is a class instance runs on every entry
               jsonrpc: "2.0",
               id: 1,
               method: "tools/call",
-              params: { name: "invoke_verb", arguments: { route } },
+              params: { name: "call_action", arguments: { route } },
             }),
           }),
           {},

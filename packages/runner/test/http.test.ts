@@ -289,7 +289,7 @@ for (const d of drivers) {
 }
 
 test("in process: invokeSync carries http to frame mode 0x03", async () => {
-  const r = await makeRunner();
+  const r = await makeRunner({ asyncImports: false });
   try {
     await r.invoke(verb("return 1"), bytes(""), { deadlineMs: D }); // load, so invokeSync is ready
     const seen: number[] = [];

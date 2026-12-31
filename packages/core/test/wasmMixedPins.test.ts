@@ -7,7 +7,7 @@ import { describe, it } from "node:test";
 import { artifactOf, type WasmCtx } from "../src/artifact.ts";
 import { createExecutors } from "../src/executors.ts";
 import type { VerbRecord } from "../src/index.ts";
-import { NO_DEADLINE } from "./deadline.helpers.ts";
+import { NO_DEADLINE, until as reaches } from "./deadline.helpers.ts";
 import { deploy, ROUTE, VERB } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import {
@@ -400,7 +400,9 @@ describe("deadlines of a shared build (Behaviour 6)", () => {
   }, async () => {
     const { r, w } = await tree();
     w.next = () => new Promise(() => {});
-    const out = parentRuns(w, 300);
+    // The child's budget leaves room for the code hash, which can take hundreds of ms on a loaded machine, so the build
+    // starts before the child gives up (#272).
+    const out = parentRuns(w, 1000);
     await ok(await rootCall(r, "p:v"));
     assert.equal(w.compiles.length, 1);
     assert.deepEqual(
@@ -409,7 +411,7 @@ describe("deadlines of a shared build (Behaviour 6)", () => {
       "the build is given only recompile",
     );
     assert.equal(out.caught?.code, "unavailable");
-    assert.ok(out.ms >= 200 && out.ms < 1500, `the child waited ${out.ms} ms for a 300 ms budget`);
+    assert.ok(out.ms >= 900 && out.ms < 2200, `the child waited ${out.ms} ms for a 1000 ms budget`);
   });
 
   it("a child that stops waiting leaves the build to a root that joined it: the root answers 200 from one compile", {
@@ -421,7 +423,7 @@ describe("deadlines of a shared build (Behaviour 6)", () => {
       await g.p;
       return envelope({ imports: imps });
     };
-    const out = parentRuns(w, 100);
+    const out = parentRuns(w, 1000); // room for the code hash before the build starts (#272)
     const parent = rootCall(r, "p:v");
     await until(() => w.compiles.length === 1, "the child's build to start");
     const gets = () => (r.artifacts?.calls ?? []).filter((c) => c === "get").length;
@@ -440,15 +442,16 @@ describe("deadlines of a shared build (Behaviour 6)", () => {
 
   // t.mock restores the timers when the test ends, a timeout included.
   it("a caller with no until stops waiting after 30 s with 503, drops the flight, and the next call builds again", {
-    timeout: 5000,
+    timeout: 60_000,
   }, async (t) => {
     const { r, w } = await tree();
     w.next = () => new Promise(() => {});
     t.mock.timers.enable({ apis: ["setTimeout"] });
     try {
       const first = rootCall(r, "c:v");
-      for (let i = 0; i < 200 && w.compiles.length < 1; i++)
-        await new Promise((f) => setImmediate(f));
+      // Real time, not a count of turns: the build starts behind crypto.subtle work on libuv's thread pool. This
+      // until polls on setImmediate, so the mocked setTimeout cannot stall it as it would wasm.helpers' until.
+      await reaches(() => w.compiles.length >= 1, "the build to start");
       assert.equal(w.compiles.length, 1, "the build started");
       for (let i = 0; i < 20; i++) await new Promise((f) => setImmediate(f)); // the wait timer is set
       let done = false;
@@ -507,7 +510,7 @@ describe("artifactOf", () => {
       version: "1",
       artifactHashes: [{ pin: A, sha256: hashOf(1) }],
     } as VerbRecord;
-    const out = await artifactOf(ctx, rec, performance.now() - 1);
+    const out = await artifactOf(ctx, rec, performance.now() - 1, true);
     assert.ok(out instanceof Response);
     await assertProblem(out, 503, "unavailable");
     assert.equal(compiled, 0);
@@ -636,7 +639,7 @@ describe("artifactOf: the deadline covers the artifact read", () => {
   it("an artifact read that outlasts until starts no build and answers 503", async () => {
     const f = fake();
     f.h.get = () => settle(150);
-    const out = await artifactOf(f.ctx, listedB(), performance.now() + 50);
+    const out = await artifactOf(f.ctx, listedB(), performance.now() + 50, true);
     assert.ok(out instanceof Response);
     await assertProblem(out, 503, "unavailable");
     assert.equal(f.s.compiles, 0);
@@ -646,40 +649,58 @@ describe("artifactOf: the deadline covers the artifact read", () => {
     timeout: 5000,
   }, async () => {
     const f = fake();
-    f.h.get = () => settle(200);
+    let readEnd = 0;
+    f.h.get = async () => {
+      await settle(200);
+      readEnd = performance.now();
+      return undefined;
+    };
     f.h.compile = never;
     const t = performance.now();
-    const out = await artifactOf(f.ctx, listedB(), t + 300);
+    const out = await artifactOf(f.ctx, listedB(), t + 300, true);
+    const end = performance.now();
     assert.ok(out instanceof Response);
     assert.equal(out.status, 503);
-    assert.ok(
-      performance.now() - t < 420,
-      `waited ${performance.now() - t} ms for a 300 ms budget`,
-    );
+    assert.ok(readEnd > 0, "the artifact was read");
+    // The caller stops at its until, or at the read's end when a slow code hash pushed the read past it; a wait that
+    // restarted after the read would end 300 ms after it (#272).
+    const bound = Math.max(t + 300, readEnd);
+    assert.ok(end - bound < 120, `stopped ${end - bound} ms past max(until, read end)`);
   });
 });
 
 describe("artifactOf: the flight's lifecycle", () => {
   it("a build no caller outlasts still puts the artifact and lists the pin, so the next call compiles nothing", async () => {
     const f = fake();
+    // The build ends only after the caller has given up, however slow the machine: the caller's deadline is ample for
+    // the build to start and the gate, not a timer, keeps it running past that deadline.
+    const hold = gate();
     f.h.compile = async () => {
-      await settle(80);
+      await hold.p;
       return envelope({ artifactSha256: hashOf(2), artifact: art(2) });
     };
     const out = await artifactOf(
       f.ctx,
       recordOf([{ pin: A, sha256: hashOf(1) }]),
-      performance.now() + 20,
+      performance.now() + 1000,
+      true,
     );
     assert.ok(out instanceof Response);
     await assertProblem(out, 503, "unavailable");
+    assert.equal(f.s.compiles, 1, "the build had started when the caller left");
+    hold.open();
     await until(() => f.s.written.length === 1, "the abandoned build's record write");
     assert.equal(f.s.artifactPuts, 1);
     assert.deepEqual(f.s.written[0]?.artifactHashes, [
       { pin: A, sha256: hashOf(1) },
       { pin: B, sha256: hashOf(2) },
     ]);
-    const again = await artifactOf(f.ctx, f.s.written[0] as VerbRecord, performance.now() + 1000);
+    const again = await artifactOf(
+      f.ctx,
+      f.s.written[0] as VerbRecord,
+      performance.now() + 30_000,
+      true,
+    );
     assert.ok(!(again instanceof Response));
     assert.equal(f.s.compiles, 1, "the second call read the artifact");
   });
@@ -691,13 +712,15 @@ describe("artifactOf: the flight's lifecycle", () => {
     const real = performance.now.bind(performance);
     const fired = t.mock.method(performance, "now", () => real() + skew);
     t.mock.timers.enable({ apis: ["Date"] });
-    const first = await artifactOf(f.ctx, listedB(), performance.now() + 20);
+    // Room for the code hash, so the first flight starts before its caller leaves (#272).
+    const first = await artifactOf(f.ctx, listedB(), performance.now() + 1000, true);
     assert.ok(first instanceof Response);
+    assert.equal(f.s.compiles, 1, "the first flight had started");
     assert.ok(fired.mock.callCount() > 0, "the clock this test moves is the one artifactOf reads");
     skew = 30_000;
     t.mock.timers.tick(30_000);
     f.h.put = () => undefined;
-    const second = await artifactOf(f.ctx, listedB(), performance.now() + 200);
+    const second = await artifactOf(f.ctx, listedB(), performance.now() + 1000, true);
     assert.ok(!(second instanceof Response), "a new build served it");
     assert.equal(f.s.compiles, 2);
   });
@@ -712,14 +735,14 @@ describe("artifactOf: the flight's lifecycle", () => {
       await (n++ === 0 ? g1.p : g2.p);
       return envelope({ artifactSha256: hashOf(2), artifact: art(2) });
     };
-    const c1 = artifactOf(f.ctx, listedB());
+    const c1 = artifactOf(f.ctx, listedB(), undefined, true);
     await until(() => f.s.compiles === 1, "the first build");
     f.ctx.wasm.builds.clear(); // what a waiter that hit the 30 s bound does
-    const c2 = artifactOf(f.ctx, listedB());
+    const c2 = artifactOf(f.ctx, listedB(), undefined, true);
     await until(() => f.s.compiles === 2, "the second build");
     g1.open();
     await c1;
-    const c3 = artifactOf(f.ctx, listedB());
+    const c3 = artifactOf(f.ctx, listedB(), undefined, true);
     await flush();
     assert.equal(f.s.compiles, 2, "the third call joined the second flight");
     g2.open();
@@ -732,7 +755,7 @@ describe("artifactOf: the flight's lifecycle", () => {
     const f = fake();
     f.h.put = () => g.p;
     let done = false;
-    const call = artifactOf(f.ctx, recordOf()).then((r) => {
+    const call = artifactOf(f.ctx, recordOf(), undefined, true).then((r) => {
       done = true;
       return r;
     });
@@ -748,9 +771,10 @@ describe("artifactOf: the flight's lifecycle", () => {
   }, async () => {
     const f = fake();
     f.h.put = never;
-    const lead = artifactOf(f.ctx, listedB(), performance.now() + 150);
+    // Both deadlines leave room for the code hash, so the leader starts the build and the follower joins it (#272).
+    const lead = artifactOf(f.ctx, listedB(), performance.now() + 1000, true);
     await until(() => f.s.compiles === 1, "the build");
-    const out = await artifactOf(f.ctx, listedB(), performance.now() + 100);
+    const out = await artifactOf(f.ctx, listedB(), performance.now() + 1000, true);
     assert.ok(!(out instanceof Response));
     assert.equal(out.sha, hashOf(2));
     assert.equal(f.s.compiles, 1);
@@ -763,10 +787,16 @@ describe("artifactOf: the flight's lifecycle", () => {
     timeout: 5000,
   }, async () => {
     const f = fake();
-    (f.ctx.verbs as { put: unknown }).put = () => new Promise(() => {});
-    const lead = artifactOf(f.ctx, recordOf(), performance.now() + 150);
+    let writes = 0;
+    (f.ctx.verbs as { put: unknown }).put = () => {
+      writes++;
+      return new Promise(() => {});
+    };
+    // Both deadlines leave room for the code hash, so the leader starts the build and the follower joins it (#272).
+    const lead = artifactOf(f.ctx, recordOf(), performance.now() + 1000, true);
     await until(() => f.s.compiles === 1, "the build");
-    const follow = await artifactOf(f.ctx, recordOf(), performance.now() + 100);
+    const follow = await artifactOf(f.ctx, recordOf(), performance.now() + 1000, true);
+    assert.equal(writes, 2, "the follower joined the flight and began its own record write");
     assert.ok(follow instanceof Response, "the follower stopped at its own until");
     assert.equal(follow.status, 503);
     assert.ok((await lead) instanceof Response);
@@ -776,7 +806,7 @@ describe("artifactOf: the flight's lifecycle", () => {
   it("the wait's timer is cleared once the build answers", async () => {
     const timers = () => process.getActiveResourcesInfo().filter((r) => r === "Timeout").length;
     const before = timers();
-    const out = await artifactOf(fake().ctx, recordOf());
+    const out = await artifactOf(fake().ctx, recordOf(), undefined, true);
     assert.ok(!(out instanceof Response));
     assert.equal(timers(), before);
   });
@@ -786,7 +816,7 @@ describe("artifactOf: the flight's lifecycle", () => {
     (f.ctx.wasm.driver as { compile: unknown }).compile = () => {
       throw new Error("sync");
     };
-    const out = await artifactOf(f.ctx, recordOf());
+    const out = await artifactOf(f.ctx, recordOf(), undefined, true);
     assert.ok(out instanceof Response);
     await assertProblem(out, 500, "internal");
     assert.equal(f.ctx.wasm.builds.size, 0);

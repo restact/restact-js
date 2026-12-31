@@ -1,5 +1,5 @@
 // ADR 0025 "The read tier": a host that binds object reads and cannot give the full interface (a read-only store, a
-// writable store without children, a sync store beside an async VerbStore in process) hands the guest all seventeen
+// writable store without children, a sync store beside an async VerbStore in process) hands the guest all twenty-four
 // functions of the object interface. Reads answer as on a full host; every write is `forbidden`; shape, bytes and query
 // look at nothing. A stub runner over a real core, as object.helpers.ts sets up; the shipped runners are in
 // grantsParity.test.ts.
@@ -8,15 +8,16 @@ import { describe, it, mock } from "node:test";
 import type { ObjectStore, VerbStore } from "../src/index.ts";
 import { calls, IN_PROCESS } from "./compose.helpers.ts";
 import { deploy, discovery, entryFor, member } from "./deploy.helpers.ts";
-import { SEVENTEEN } from "./grants.helpers.ts";
+import { noScan, TWENTY_FOUR } from "./grants.helpers.ts";
 import { assertProblem } from "./helpers.ts";
-import { put, putFn, putRaw, verbProblem } from "./invoke.helpers.ts";
+import { put, putFn, putPublic, putRaw, verbProblem } from "./invoke.helpers.ts";
 import {
   json,
   NONE,
   type Obj,
   type ORig,
   objectRig,
+  readOnly,
   refusal,
   run,
   seed,
@@ -27,10 +28,6 @@ const OBJECT = "rest-act:plugin/object";
 const code = (v: unknown) => (v as { code: string }).code;
 const EMPTY = { properties: [], children: [], verbs: [] };
 
-const readOnly = (i: ObjectStore): ObjectStore => {
-  const { putObject: _p, deleteObject: _d, ...rest } = i;
-  return rest;
-};
 const noChildren = (i: ObjectStore): ObjectStore => {
   const { children: _c, ...rest } = i;
   return rest;
@@ -85,12 +82,18 @@ const WRITES: [string, (o: Obj) => unknown][] = [
   ["set", (o) => o.set?.("n", json("2"))],
   ["setAt", (o) => o.setAt?.("a/b", "n", json("2"))],
   ["setAtIf", (o) => o.setAtIf?.("a/b", "n", json("2"), json("1"))],
+  ["updateAt", (o) => o.updateAt?.("a/b", "n", json("2"))],
+  ["updateAtIf", (o) => o.updateAtIf?.("a/b", "n", json("2"), json("1"), undefined)],
   ["setSubject", (o) => o.setSubject?.("carol")],
   ["setSubjectAt", (o) => o.setSubjectAt?.("a/b", "carol")],
   ["remove", (o) => o.remove?.("n")],
   ["removeAt", (o) => o.removeAt?.("a/b", "n")],
   ["setBytes", (o) => o.setBytes?.("text/plain", new Uint8Array([1]))],
   ["setBytesAt", (o) => o.setBytesAt?.("a/b", "text/plain", new Uint8Array([1]))],
+  ["removeBytes", (o) => o.removeBytes?.()],
+  ["removeBytesAt", (o) => o.removeBytesAt?.("a/b")],
+  ["delete", (o) => o.delete?.()],
+  ["deleteAt", (o) => o.deleteAt?.("a/b")],
 ];
 
 // A store with write methods and no atomic conditional writes is served read-only (the core says so once), so its
@@ -103,7 +106,7 @@ describe("a store with write methods and atomicConditional false gets the read t
   ] as const) {
     it(
       name +
-        ": advertises the read tokens only, hands seventeen functions and refuses every write forbidden",
+        ": advertises the read tokens only, hands twenty-four functions and refuses every write forbidden",
       async () => {
         const warn = mock.method(console, "warn", () => {});
         try {
@@ -117,7 +120,13 @@ describe("a store with write methods and atomicConditional false gets the read t
             f.includes("object-data-read") && f.includes("object-self-path"),
             "read tokens",
           );
-          for (const t of ["object-data-access", "object-cas", "object-remove", "data-plane"]) {
+          for (const t of [
+            "object-data-access",
+            "object-cas",
+            "object-remove",
+            "object-delete",
+            "data-plane",
+          ]) {
             assert.ok(!f.includes(t), t + " is not advertised");
           }
           await seed(r.inner, "/a/b", { owner: "alice", members: { n: 1 } });
@@ -135,7 +144,7 @@ describe("a store with write methods and atomicConditional false gets the read t
             Object.fromEntries(WRITES.map(([fn]) => [fn, "forbidden"])),
           );
           assert.deepEqual((res.out as { read: unknown }).read, json("1"), "the read binds");
-          assert.deepEqual(Object.keys(r.imports()[0] ?? {}).sort(), SEVENTEEN);
+          assert.deepEqual(Object.keys(r.imports()[0] ?? {}).sort(), TWENTY_FOUR);
           assert.ok(!r.spy.calls.includes("putObject"), "nothing was written");
         } finally {
           warn.mock.restore();
@@ -151,17 +160,17 @@ describe("what a read-tier host advertises and hands (ADR 0025 section 2, 3)", (
       const f = await featuresOf(rigFor(h));
       assert.ok(f.includes("object-data-read"), "object-data-read");
       assert.ok(f.includes("object-self-path"), "object-self-path");
-      for (const t of ["object-data-access", "object-cas", "object-remove"]) {
+      for (const t of ["object-data-access", "object-cas", "object-remove", "object-delete"]) {
         assert.ok(!f.includes(t), `${t} is not advertised`);
       }
     });
 
-    it(`${h.name}: hands all seventeen functions, so no call reaches the runner's stand-in`, async () => {
+    it(`${h.name}: hands all twenty-four functions, so no call reaches the runner's stand-in`, async () => {
       const r = rigFor(h);
       r.use(() => "ok");
       await put(r, "a/b:v");
       assert.equal((await run(r, "a/b:v")).out, "ok");
-      assert.deepEqual(Object.keys(r.imports()[0] ?? {}).sort(), SEVENTEEN);
+      assert.deepEqual(Object.keys(r.imports()[0] ?? {}).sort(), TWENTY_FOUR);
     });
 
     it(`${h.name}: lists the object interface, and requires=object-data-read deploys and runs while requires=object-data-access is 501`, async () => {
@@ -234,7 +243,7 @@ describe("path, get and getAt answer as on a full host (O l.835-836)", () => {
       o.getAt?.("p/q", "count"),
       o.getAt?.("p/q", "hidden"),
     ]);
-    await put(r, "a/b:v");
+    await putPublic(r, "a/b:v");
     const by = async (as: string | null) => {
       const res = await run(r, "a/b:v", as);
       assert.equal(res.status, 200, JSON.stringify(res.out));
@@ -359,7 +368,7 @@ describe("every write is forbidden and the stored value is unchanged (O l.845-85
         const route = c.kind === "function" ? "a/b:f" : c.kind === "deny" ? "a/b:d" : "a/b:v";
         if (c.kind === "function") await putFn(r, route);
         else if (c.kind === "deny") await put(r, route, { query: "object=deny" });
-        else await put(r, route);
+        else await putPublic(r, route);
         r.spy.calls.length = 0;
         const res = await r.call(c.kind === "function" ? "GET" : "POST", `/${route}`, {
           ...(c.kind === "anon" ? {} : { as: "alice" }),
@@ -397,7 +406,8 @@ describe("shape, shapeAt, the byte reads and query look at nothing (O l.845-858)
     invalid: o.shapeAt?.("a//b"),
     bytes: o.getBytes?.(),
     bytesAt: [o.getBytesAt?.("other"), o.getBytesAt?.("nope"), o.getBytesAt?.("a//b")],
-    page: o.query?.("a", undefined, false, undefined, 10, undefined),
+    page: o.query?.("a/", undefined, false, undefined, 10, undefined),
+    selected: o.querySelect?.("a/", undefined, false, undefined, 10, undefined, ["n"]),
   });
   async function seeded(r: ORig) {
     await seed(r.inner, "/a/b", {
@@ -427,17 +437,19 @@ describe("shape, shapeAt, the byte reads and query look at nothing (O l.845-858)
     });
   }
 
+  // query is among them only over a store with no scan (ADR 0031 section 7, O l.860-861).
   for (const h of HOSTS) {
-    it(`${h.name}: three empty lists, no bytes and an empty page, with no store call`, async () => {
-      const r = rigFor(h);
+    it(`${h.name}, store without scan: three empty lists, no bytes and an empty page, with no store call`, async () => {
+      const r = rigFor(h, { objects: noScan });
       await seeded(r);
       r.use(probe as never);
-      await put(r, "a/b:v");
+      await putPublic(r, "a/b:v");
       r.spy.calls.length = 0;
       const res = await run(r, "a/b:v", "bob");
       assert.equal(res.status, 200, JSON.stringify(res.out));
       const out = res.out as Record<string, unknown> & {
         page: { objects: unknown[]; cursor?: unknown };
+        selected: { objects: unknown[] };
       };
       for (const k of ["shape", "other", "missing", "hidden", "invalid"]) {
         assert.deepEqual(out[k], EMPTY, k);
@@ -445,8 +457,33 @@ describe("shape, shapeAt, the byte reads and query look at nothing (O l.845-858)
       assert.equal(out.bytes, NONE);
       assert.deepEqual(out.bytesAt, [NONE, NONE, NONE]);
       assert.deepEqual(out.page.objects, []);
+      assert.deepEqual(out.selected.objects, []);
       assert.ok(out.page.cursor === undefined || out.page.cursor === NONE, "no cursor");
       assert.deepEqual(r.spy.calls, []);
+      assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
+    });
+  }
+
+  for (const h of HOSTS) {
+    it(`${h.name}, store with scan: query reads the objects bob may read; the rest still look at nothing`, async () => {
+      const r = rigFor(h);
+      await seeded(r);
+      r.use(probe as never);
+      await putPublic(r, "a/b:v");
+      r.spy.calls.length = 0;
+      const res = await run(r, "a/b:v", "bob");
+      assert.equal(res.status, 200, JSON.stringify(res.out));
+      const out = res.out as Record<string, unknown> & {
+        page: { objects: unknown[] };
+        selected: { objects: unknown[] };
+      };
+      for (const k of ["shape", "other", "missing", "hidden", "invalid"]) {
+        assert.deepEqual(out[k], EMPTY, k);
+      }
+      assert.equal(out.bytes, NONE);
+      assert.ok(out.page.objects.length > 0, "a page with rows, not the empty stand-in");
+      assert.ok(r.spy.calls.includes("scan"), "the page came from the store's scan");
+      assert.deepEqual(out.selected.objects, [], "the select form is not offered, so no rows");
       assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
     });
   }
@@ -455,7 +492,7 @@ describe("shape, shapeAt, the byte reads and query look at nothing (O l.845-858)
     const r = objectRig();
     await seeded(r);
     r.use((o) => o.shapeAt?.("other"));
-    await put(r, "a/b:v");
+    await putPublic(r, "a/b:v");
     assert.notDeepEqual((await run(r, "a/b:v", "bob")).out, EMPTY);
   });
 });

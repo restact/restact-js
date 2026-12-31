@@ -6,6 +6,7 @@ import type { Principal } from "../src/index.ts";
 import {
   ENTRIES,
   implicitRig,
+  inherited,
   MODES,
   problem,
   putRaw,
@@ -56,6 +57,16 @@ describe("root scope: a caller who is not the operator is refused 403 (section 2
           const empty = await enter(kind, r, spelling, "bob");
           const b = await problem(empty, 403, "forbidden");
           assert.match(String(b.detail), /root scope/i);
+          assert.match(
+            String(b.detail),
+            /under an object path/,
+            "names the way out for a deployer",
+          );
+          assert.match(
+            String(b.detail),
+            /operator option of createCore/,
+            "names the host's switch",
+          );
           assert.ok(!JSON.stringify(b).includes("alice"), "the operator's subject is never named");
           assert.deepEqual(await stored(r), []);
 
@@ -102,15 +113,15 @@ describe("root scope: the operator is admitted (section 2)", () => {
         kind === "POST /modules" ? p : `/${p.replace(/\{id\}/g, "%7Bid%7D")}`;
       it(`${mode} ${kind}: alice defines an unbound root verb with no object`, async () => {
         const r = make();
-        assert.equal(
-          (await enter(kind, r, kind === "POST /modules" ? ":v" : "/:v", "alice")).status,
-          201,
-        );
-        assert.equal((await stored(r)).length, 1);
+        // Nothing is above the root, so a code PUT there only edits: past the operator check it is 404.
+        const post = kind === "POST /modules";
+        assert.equal((await enter(kind, r, post ? ":v" : "/:v", "alice")).status, post ? 201 : 404);
+        assert.equal((await stored(r)).length, post ? 1 : 0);
       });
       if (mode === "implicit") {
         it(`implicit ${kind}: alice defines {id}:v and {id}/x:v`, async () => {
           const r = make();
+          await inherited(kind, r, ":v");
           assert.equal((await enter(kind, r, only("{id}:v"), "alice")).status, 201);
           assert.equal((await enter(kind, r, only("{id}/x:v"), "alice")).status, 201);
         });
@@ -296,7 +307,8 @@ describe("root scope: a delegated request is never an operator (I1)", () => {
         const operator = mock.fn((p: Principal) => p.sub === "alice");
         const r = make({ operator });
         const res = await enter(kind, r, kind === "POST /modules" ? ":v" : "/:v", "alice");
-        assert.equal(res.status, 201, await res.clone().text());
+        // Nothing is above the root for a code PUT to override.
+        assert.equal(res.status, kind === "POST /modules" ? 201 : 404, await res.clone().text());
         assert.ok(operator.mock.callCount() >= 1, "the predicate decided (the guard is live)");
       });
     }

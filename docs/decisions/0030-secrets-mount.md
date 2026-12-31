@@ -1,330 +1,216 @@
-# 0030. The mediated secrets mount
+# 0030. Secrets at /secrets
 
-Status: Accepted by Nathan, 2026-11-29, for #339. It encodes Nathan's rulings of 2026-11-29 on #339 (D9 and D10 of the gap plan).
-Every choice below waits for a maintainer's review, and sections 5 and 6 wait on spec questions 1 and 2.
+[Decision records](README.md) · [Secrets](../../packages/core/README.md#secrets)
 
-References: #339, #76 (the features that use a secret reference, ADR 0032), #132 (verb object query, ADR 0031),
-stackumi/restactd ADR-0087 (its backend trait and mount).
+Status: Accepted by Nathan Byrd, 2026-12-27, for [#983](https://github.com/restact/restact-js/issues/983), by the design he approved in
+[restact/restact#434](https://github.com/restact/restact/issues/434).
 
-Draft citations: "C l." is draft-byrd-restact-connectors-00.md, "O l." is draft-byrd-restact-objects-00.md and "l." is
-draft-byrd-restact-protocol-00.md, all at stackumi/restact a417865. Code references are to main at 7be66fa.
+This record had another decision from 2026-11-29 (#339) to 2026-12-27: secrets were objects at operator-configured mount
+patterns under `/act`, written by a server verb `seal` (2026-12-22, #696; 2026-12-23, #847). The present decision replaces
+all of it. What stands from the earlier one is the backend seam, the random version and owner-only birth.
+
+References: ADR 0005 (stores and the compare-and-set), ADR 0022 (request deadline), ADR 0027 (object binding), ADR 0031
+(verb object query), ADR 0032 (webhook verification), ADR 0033 (owner quota).
 
 ## Context
 
-What the draft requires of a server that advertises `secrets-management`:
+A secret in the object tree made one path mean two things. `value` was plain data everywhere but at a mount, so a client that
+missed the mount stored a key where everyone could read it. Each feature that walks objects (imports, `query`, MCP, accessors,
+site checks, the cascade) needed a rule of its own for mount paths, and a new one that forgot it would leak. A server verb with
+a reserved name needed the same in deploy, discovery, composition and MCP.
 
-- A mount is an operator-configured route pattern over the object grammar. A `PUT` on a mount path that carries a
-  `value` member forwards the value to an external secrets backend and persists metadata only. No path on the server
-  returns the value (C l.140-147). Serving a method by passing a member's value outside the server is extension point
-  E7, and the object's own policy still governs the method (C l.134-136, l.425-429).
-- The object at a mount path is an ordinary governed object. Two members are reserved: `value` is write-only, never
-  persisted and never returned, and `version` is mediation-owned and refused on every client write. A non-JSON `PUT`
-  on a mount path is refused. A `GET` serves metadata only. A reference created this way is born with an explicit
-  owner-only `$policy` set in its creating write (C l.149-155).
-- A backend that cannot be reached is `503` `unavailable`, with no fallback to storing the value (C l.157-159).
-- `"value": null` is `400` `invalid-input`; `version` is refused on every client write, `null` included; a `PUT`
-  carrying `value` with any `null` member is refused. Under `put-null-removes`, `"$policy": null` on a mount path is
-  `422` `invalid-input` (C l.161-166).
-- The server advertises `secrets-management`; without it a client treats `value` as ordinary data (C l.168-169).
-- A verb's `set`, `set-at`, `set-at-if`, `remove` and `remove-at` refuse with `forbidden`, at the step that reads
-  nothing stored, any member the server reserves at that path, such as `value` and `version` on a mount path
-  (O l.789-796).
-
-What main does:
-
-- `put` in `objects.ts` merges the body's members into the stored ones, writes them with a compare-and-set on the
-  access version (`retrying`, `ATTEMPTS` = 3), and echoes the written members in the response body. The entity tag
-  is computed over the members the caller may read.
-- A body that is not JSON is `415` `invalid-input` as soon as it is known to be non-empty (`readPut`), since the core
-  does not advertise `binary-values`. `put-null-removes` is advertised (`core.ts`), so `"$policy": null` removes the
-  policy today.
-- Only the owner writes `$policy`; at a free path the caller would be the owner and may set it in the creating write.
-- The object import refuses names in the `$` and `@` namespaces (`objectImport.ts`). Nothing else is reserved.
-- The MCP facet has `get_object` and `list_objects` and no write tool (`mcp.ts`).
-- No secrets code exists.
-
-The rulings (Nathan, 2026-11-29, #339):
-
-- D9: the host supplies a `SecretsBackend`; the package ships `memorySecrets()` for development. store-sql gets no
-  secrets table.
-- D10: the `secret-*` codes (`secret-not-bound`, `secret-not-mount`, `secret-denied`, `secret-too-short` and the
-  rest) belong to the features that use a secret reference and move to #76. C l.253-286 lists them under
-  `mediated-egress`, `llm-connector`, `webhook-connector` and `webhook-verification`. This record covers the mount
-  itself: write-only values, owner-only birth and the reserved members.
+A separate root removes the shared namespace instead of guarding it.
 
 ## Decision
 
-### 1. The `secrets` option
+### 1. The option and the backend
 
-`CoreOptions` gains one member (illustrative):
-
-```ts
-// Illustrative only.
-secrets?: { mounts: string[]; backend: SecretsBackend };
-```
-
-- `mounts` are definition patterns in the object grammar: concrete segments and `{id}` wildcard segments, the form
-  verb routes use (ADR 0021). A path is a mount path when it has exactly as many segments as a pattern and every
-  concrete segment matches. The draft's `{ws}` and `{name}` are illustrative; the core accepts `{id}` only. An
-  ancestor or a descendant of a mount path is an ordinary path.
-- `createCore` throws a `TypeError` when `secrets` is present and `mounts` is empty, a pattern does not parse, two
-  patterns are equal, or `backend` lacks `put`, `resolve` or `delete`. The feature is never half on.
-- Without `secrets` the feature does not exist: no token, no reserved member, and `value` is ordinary data everywhere.
-- The mount patterns are not advertised (as restactd ADR-0087 D7). A client knows its own path convention.
-
-### 2. The backend seam
+`secrets: { backend }` turns the root on and advertises `secrets-management`. `createCore` throws a `TypeError` when the
+backend lacks `put`, `resolve` or `delete`, when the object store cannot write or has no `scan` (the listing needs it), and for
+`mounts`: ignored, that member would hide that the paths it names are ordinary objects. The other form of the option, a host's
+own lookup, is in the amendment of 2026-12-27 below.
 
 ```ts
 // Illustrative only; the implementation owns the real signatures.
 type SecretRef = { path: string; version: string };
 interface SecretsBackend {
-  put(ref: SecretRef, value: Json, opts?: { signal?: AbortSignal }): Promise<void>;
-  // Core-internal consumers only (#76). No route and no import reaches it.
-  resolve(ref: SecretRef, opts?: { signal?: AbortSignal }): Promise<Json | undefined>;
+  put(ref: SecretRef, value: string, opts?: { signal?: AbortSignal }): Promise<void>;
+  resolve(ref: SecretRef, opts?: { signal?: AbortSignal }): Promise<string | undefined>;
   // Idempotent: an absent ref counts as deleted.
   delete(ref: SecretRef, opts?: { signal?: AbortSignal }): Promise<void>;
 }
 ```
 
-- A value is keyed by the reference's concrete object path and a version together. Each mediated write stores a new
-  key, so two writers never overwrite each other's value, and a version planted in metadata can name at most another
-  version of the same path, never another reference's value.
-- `value` crosses the seam as the parsed JSON value of the member. The core does not refuse a non-string value at the
-  mount; the draft names no such refusal (question 3). A consumer that needs text, such as a webhook key, refuses a
-  non-string value with its own code under ADR 0032.
-- `resolve` has no caller in this record. Its first consumer is #76, which reads the reference's metadata through the
-  policy engine first and then resolves `{ path, version }`.
-- Every call receives the request's `AbortSignal` (#240) and runs under the request deadline (ADR 0022).
-- `memorySecrets()` lives in a new `packages/core/src/secrets.ts` and is exported from the core index. It keeps a map
-  in the core's own heap, clones a value on `put` and on `resolve` so no caller holds the stored object, and is
-  documented as development only and not persistent.
-- A backend contract suite in `packages/core/src/contract` (beside the store contracts) states the seam: `put` then
-  `resolve` returns an equal value, two versions of one path are independent, `delete` of an absent ref succeeds,
-  `resolve` of an absent ref is `undefined`, and a value put is not changed by mutating the argument afterwards. A
-  host runs it against its own backend.
+A value is keyed by the secret's name (`path`, with a leading `/`) and its version together, so two writers never overwrite each
+other's value. The core mints the version: 128 random bits, base64url, 22 characters. It carries no order and does not repeat,
+for a deleted secret's name either. `memorySecrets()` is for development, and `secretsBackendContract` checks a host's own.
 
-### 3. Versions
+### 2. Names, routes and records
 
-The core mints the version: 128 random bits from `crypto.getRandomValues`, base64url without padding (22
-characters). It is an opaque string. A client detects a rotation by a change of `version` or of the entity tag; the
-version carries no order.
+`<base>/secrets` and `<base>/secrets/<name>` stand beside `/act` and `/mcp`. The core routes them itself, so the adapters need
+no change. A name is an object path of printable ASCII without `: ? # % \ { }`, a space, or a segment that begins with `@`.
 
-### 4. A `PUT` at a mount path
+These refusals read the request alone, before authentication and before any store call, so they are alike for every credential
+and every stored state: a bad name, a query parameter the route does not take, and `Restact-Write-Scope` (each `400`). Without
+a backend every method is `404` with the body unread.
 
-The mount rules add steps to `readPut` and `put`; every existing step keeps its place.
+A record is an object under the internal key `/@secrets/<name>`, as shared properties are under `/@shared/`. No object path, verb
+import, query prefix or tool can name a segment that begins with `@`. The store interface does not change: `children` and
+`foreignBelow` never return the key, `usage` counts it for its owner, and `scan` returns it only under its own prefix or the
+root. A `query` over the root steps over the whole `/@` range without counting it, since a caller could otherwise learn from
+the bound on examined records how many secrets exist.
 
-1. Body refusals that depend on nothing stored, beside the existing ones in `readPut` and before any store read:
-   - a `value` member that is `null`: `400` `invalid-input`;
-   - a `value` member together with any `null` member, `$policy` included: `400` `invalid-input`;
-   - any `version` member, `null` included: `400` `invalid-input`, pending question 1;
-   - `"$policy": null` without `value`: `422` `invalid-input`, where `put-null-removes` would otherwise remove it;
-   - a non-JSON body: the existing `415` `invalid-input`, which already meets C l.153 because `binary-values` is not
-     advertised. If #132's binary values are ever advertised, a mount path keeps refusing a binary write.
-2. The existing authorization unchanged: the anonymous `401`, the `write` gate, the owner-only `$policy` and
-   `$owner` rules, the non-reader answers, preconditions, `final` and the size caps. The `value` member counts
-   toward the body cap as any member does.
-3. The birth policy of section 5 for a creating write.
-4. When the body carries `value`: the core mints a version and calls `backend.put({ path, version }, value)`. A throw
-   or a rejection is `503` `unavailable` (`504` past the request deadline, as `unavailable` answers), and nothing
-   is written to the store.
-5. The metadata write through the existing compare-and-set: the merged members without `value`, with `version` set
-   to the minted one when the body carried `value` and kept otherwise. A `value` member already stored at the path
-   (written before the mount was configured, or by a store this core did not write) is dropped by every write at a
-   mount path.
-6. A lost compare-and-set deletes the minted ref best effort and retries through `retrying`; each attempt mints a new
-   version. A store failure is `503` and also deletes the minted ref best effort.
-7. After the metadata write lands, the previous version's ref, if any, is deleted best effort. Its failure does not
-   change the answer: the rotation has committed.
-8. The response body and the entity tag are built from the metadata only. Both branches of today's echo (the
-   represented members, and `body.members` for a writer who may not read the result) omit `value`.
+### 3. Members
 
-A `PUT` without `value` is an ordinary write of the other members, such as the `connectors` and `verifiers` members
-that #76 reads, or an owner's `$policy` grant. It leaves `version` and the backend unchanged.
+`PUT` takes `value` (a string), `connectors` (object paths), `verifiers` (`{ route, owner }` objects), `$policy` and `$owner`,
+and merges. Everything else, `null` and `version` included, is `400` with a fixed text, because a client may have put the
+secret in any part of the body. A body over `maxObjectBytes` is `413` `payload-too-large` before authority, and since a value
+is never longer than its body, that is the cap on a value too. A `GET` shows `version` once a value was set, and both lists,
+`[]` when unset. A declared property, a site check and an accessor have no part in a secret.
 
-A refused or failed request never echoes the body. Problem details carry fixed texts. A backend's error message never
-reaches a response, a log line, a problem detail or a verb result, since a client library's message can quote the
-request it failed to send; a diagnostic names the path and the operation only.
+### 4. One write path
 
-### 5. Owner-only birth
+`get`, `put` and `del` of `objects.ts` serve a secret with a context field that names it. Authority, preconditions, entity tags,
+size, quota and the answers to a caller who may not read are therefore the object rules and not a copy of them. The tag covers
+what a `GET` shows, the owner and the policy, and is bound to the internal key.
 
-Every creating write at a mount path is born with an explicit owner-only policy in the same store write:
+A `PUT` refuses in this order: the request alone; authority, ending with the `400` for a broad creating policy; the precondition;
+record size and quota; `403` where `mayCreate` does not admit a create (ADR 0050); `409` `ancestor-claim`; the backend. A refused
+write has sent the backend nothing.
 
-- A creating write that carries no `$policy` gets `{ "read": ["owner"], "write": ["owner"], "delete": ["owner"] }`
-  written with it.
-- A creating write whose `$policy` lets any matcher other than `owner` read, write or delete is refused with `400`
-  `invalid-input` (SQ5), on every create at a mount path. restactd answers `400` for `$`-members alongside `value`. A
-  narrower one (an empty list) stands.
-- The rule covers a creating write with or without `value`, and a create by a verb's `set-at` or `set-at-if` at a
-  mount path (section 7). The draft binds a reference "created this way"; covering every create leaves no object at a
-  mount path that was ever more widely readable, whichever write made it.
-- A `value` write onto an existing object at a mount path that has no `$policy` of its own writes the owner-only
-  policy in the same write when the writer is the owner, and is refused otherwise: `403` `forbidden` to a reader and
-  the absent answer to a non-reader. Such an object predates the mount or came from another writer; restactd ADR-0087
-  D6 item 6 has the same rule, so that a planted object never holds a value under a policy its owner did not choose.
-- After birth the owner widens or narrows the policy through the ordinary `$policy` write. A `read` grant lets
-  another principal see the metadata and, under #76, use the reference; it never returns the value.
+### 5. Access
 
-The stamp is written by the core, not supplied by the caller, so it is the caller's own authority: the caller owns the
-new object and could have written that policy itself.
+Authority over a secret is what it would be over an object at its name with the same `$policy`, with these differences:
 
-### 6. `GET`, listing and `DELETE`
+- A create without `$policy` stores `{ "read": ["owner"], "write": ["owner"], "delete": ["owner"] }`. One that admits any matcher
+  but `owner` is `400`. The owner shares with a later write.
+- Only the secret's owner changes its `$policy` (Nathan Byrd, 2026-12-27). An object or a verb somebody else creates above the
+  name later gives them nothing. The core has no governing anchors, so this is the ordinary owner rule here.
+- The ancestor-creation guard runs on the objects below the name. Secrets are not looked at, and a secret never blocks or
+  claims anything in the object tree.
+- A delegated credential cannot send a `value`: `403` `delegation-bound`.
 
-- `GET` serves the metadata through the existing representation. At a mount path the representation never holds
-  `value`, even one stored before the mount was configured, and takes `version` from the stored member alone, never
-  from a declared property's `inherit` or `default` (ADR 0018). The entity tag is computed over what is shown.
-- The object listing, MCP `get_object` and `list_objects` go through the same representation.
-- `DELETE` keeps today's authorization and non-reader answers. It then deletes the backend ref of the stored version,
-  and only then the metadata (the backend-first order is confirmed, Nathan, 2026-11-29) with the existing
-  compare-and-set on the access version. A backend failure is `503`
-  with nothing removed. A lost compare-and-set re-reads and repeats, deleting the newer version's ref. A store failure
-  after the backend delete is `503`; the reference then names a deleted value until a retry, which completes because
-  a backend delete of an absent ref succeeds. Under strict binding the cascade of ADR 0027 section 7 removes the
-  anchored verbs first, then the backend ref, then the object.
+### 6. Writes, deletes and failures
 
-### 7. Object imports
+A record holds two members of the server's own, in no answer and no tag. `retired` lists earlier versions whose value is not yet
+confirmed removed. `deleting` marks a record whose `DELETE` has begun.
 
-At a mount path:
+**A `PUT` with a value:**
 
-- `set`, `setAt`, `setAtIf`, `remove` and `removeAt`, and `setSubject`, `setSubjectAt`, `setBytes` and `setBytesAt`
-  when the core grows them, refuse the names `value` and `version` with `forbidden` at O step 3. The mount match
-  reads only the path and the configuration, so the refusal is the same whether or not an object exists.
-- A verb's create of another member at a mount path is stamped with the birth policy at commit, as in section 5.
-- `get` and `getAt` of `value` return none, since nothing is stored, and a legacy stored `value` is withheld as on
-  `GET`. `version` is readable under the object's `read` policy, so a verb can notice a rotation.
-- `shape` and `shapeAt` never list `value`. ADR 0031's `query` rows never carry it, and its ordering treats `value`
-  as absent at a mount path.
+1. sends the backend the value under a new version; a failure is `503`, the record is unchanged, and the new version is
+   removed, since a backend may store a value and then fail;
+2. writes the record by compare-and-set, naming the new version and adding the earlier one to `retired` in the same write;
+3. removes the values of the retired versions, and drops from `retired` those confirmed removed with a second compare-and-set.
 
-The checks sit in `objectImport.ts`, which runs in the core for every executor, so the pool, the process executor,
-the Dynamic Workers executor and the in-process driver refuse alike.
+Step 3 is best effort and never changes the answer. A stop after step 2 leaves a record that still knows the old version.
 
-### 8. Discovery
+A lost compare-and-set removes the new value and decides again. A record write that fails without a clear answer is `503`. It may
+have landed, or may land a moment later over an SQL connection that was lost, so a read that shows the earlier record proves
+nothing. The core writes the earlier record again, with the new version on `retired`, by compare-and-set at the version it had
+read. If that succeeds, the failed write must lose its own compare-and-set, and the new value goes as any retired one does. If
+it is refused or fails, or the deadline has passed, the value stays, and so it does after a create, which has no earlier record
+to write. A value no record names is never used. After the `503` a client reads `version` to learn which value is in service.
 
-`secrets-management` is in `features` exactly while `secrets` is configured. Nothing else in discovery changes.
+**A `DELETE`:**
 
-### 9. Files
+1. sets `deleting` by compare-and-set at the version it was decided on, so one that loses to another write has removed nothing
+   (a record that names no version, current or retired, needs no mark: step 3 is the compare-and-set);
+2. removes the value of the current version and of every retired one; any failure is `503` and the record stays;
+3. deletes the record.
 
-New `packages/core/src/secrets.ts` (`memorySecrets`, mount matching) and a backend contract under
-`packages/core/src/contract`; `types.ts` (the option and the backend types); `core.ts` (validation, token);
-`objects.ts` (the steps of sections 4 to 6); `objectImport.ts` (section 7); the core index export; the core README.
-No fenced file is touched (`invoke.ts`, `settle.ts`, `texts.ts`, the runner).
+The marked record reads as before, tag included, so a conditional retry completes. Meanwhile:
+
+- a lookup never uses its value, whether or not the backend still has it: the owner asked for its removal;
+- a `PUT` without a value is `409` `conflict`, after authority, the precondition, size and quota, so a caller who may not write
+  learns nothing. Otherwise the `DELETE` would remove a write that was already answered `200`, or refuse with the value gone;
+- a `PUT` with a value retires the old version, clears the mark and is otherwise an ordinary rotation.
+
+So the owner finishes with another `DELETE` or keeps the secret by setting a value. If the last step finds a new value, or a
+secret created since, the `DELETE` is decided again from authority on.
+
+A failed read of the record is `503` before any backend call ([#973](https://github.com/restact/restact-js/issues/973)).
+
+A record without a version never resolves, and a lookup asks the backend only for the version the record names. So a value left
+behind by a crash, a lost store or a failed clean-up serves no later secret of that name.
+
+### 7. The listing
+
+`GET /secrets` returns the secrets the caller may read, in name order, 1000 to a page at most. It scans in batches until the page
+is full and then looks for one more readable record, so a page or a token never says that others exist. Only the request deadline
+bounds the scan. A token holds the last name it returned and a keyed tag over the name, the prefix and the caller. One record
+whose policy does not parse makes the listing `503`: leaving it out would hide it from its owner.
+
+### 8. Out of reach of code
+
+No verb, tool, query or `core.invoke` reads or writes a secret. `seal` is an ordinary verb name. A request on `/secrets` never
+reaches an accessor, a site check or the request ledger, and `Idempotency-Key` and `Prefer` are ignored there. A backend's error
+text is dropped everywhere, since a client library may quote the request it could not send.
 
 ## Threat model
 
-The attacker is an authenticated principal sending any request, the author of a verb that other principals invoke, a
-writer of object members and `$policy` (including a shared store this core did not write), or the anonymous caller.
-
-- Reading a value over HTTP or MCP. The value is never in the object store, so no `GET`, listing, MCP call or entity
-  tag can carry it. The `PUT` echo and the tag are built from metadata. A tag over the value would let a caller test
-  guesses by comparing tags; it is never computed.
-- Reading a value from an error. Problem details are fixed texts; backend messages are dropped.
-- Reading a value from a verb. No import returns it, a verb has no reference to the backend, and a legacy stored
-  `value` is withheld on every read path.
-- Planting or replacing a key from a verb. A verb cannot write `value` or `version` at a mount path, on any executor.
-- Forging a rotation. No client or verb write sets `version`. A planted `version` in a store this core did not write
-  names at most another version of the same path, so it cannot point a reference at another reference's value.
-- Creating a reference that others can read. Every create at a mount path is born owner-only in the same write, and
-  a broader creating policy is refused, so there is no instant of wider readability.
-- Substituting a value in someone else's slot. Writing `value` needs the object's `write` policy, which is the
-  owner's alone at birth. A value write onto an object with no own policy is admitted only for its owner.
-- Racing two rotations or a rotation and a delete. Each write has its own backend key and the metadata write is a
-  compare-and-set, so the metadata names exactly one value that was written; the loser's key is deleted best effort.
-- A backend that hangs or fails. Each call is bounded by the request deadline and answers `503` or `504` with
-  nothing stored; the core never falls back to the object store.
-- A caller outside the mount gets ordinary semantics.
-
-The mount only refuses requests and moves the `value` member out of the store. It grants no principal anything, so
-no attacker gains more than the authority of the caller whose request runs.
-
-## Runtimes
-
-The core changes are plain TypeScript. `crypto.getRandomValues` is present on Node, Deno, Bun and workerd, so the
-record holds on Node (the pool, the process executor and in process), Deno, Bun and workerd, including the Dynamic
-Workers executor. `memorySecrets` runs everywhere. The backend is the host's, and its runtime is the host's concern:
-a Workers secrets binding, a KMS client or a vault client. A verb on the pool, the process executor or a Dynamic
-Worker has no reference to the core's heap, so it cannot reach `memorySecrets`; the in-process driver runs only
-under `trustedVerbs` (ADR 0019). No dependency is added.
+- **Reading a value.** It is in the backend alone. No answer, tag, log line or stored record is built from it, and no refusal
+  quotes the body. Tests search every one of them for a planted value.
+- **Learning that a secret exists.** An unreadable secret and an absent one answer alike, for reads, writes and preconditions, and
+  the listing and the query bound say nothing.
+- **Using another's secret.** A new secret is its owner's alone, a use needs `read` and an entry in the record's own list, and a
+  freed name starts without a version.
+- **Residuals.** A secret in a query string is refused, but a proxy may have logged it. A crash, a failed clean-up or a write past
+  the deadline can leave a value no record names; the host's backend sweeps those. A value is a JavaScript string for the length
+  of a request and cannot be zeroized.
 
 ## Alternatives considered
 
-- An encrypted secrets table in store-sql (D9 option b): an in-repo production backend, but key management and a
-  crypto design of our own, at least one more M slice. Ruled out by D9.
-- The value as a member in the object store (D9 option c): breaks "never persisted".
-- A version the backend mints, or a decimal counter as restactd uses: two concurrent writers would read the same
-  counter and write the same backend key, so the metadata could name the other writer's value. A counter is safe only
-  with an atomic increment in the backend, which every host would have to build.
-- One backend key per path, overwritten on rotation: a lost race leaves the backend holding the loser's value under
-  metadata that names the winner, and a delete racing a rotation can orphan a value the next creator of the path
-  inherits.
-- Deleting the metadata first, then the backend value best effort (the gap plan's sketch): a backend failure then
-  answers `204` and leaves the value in the backend with no reference to find it again. The chosen order answers
-  `503` and a retry completes. Its cost is a window in which the reference names a deleted value, which a #76
-  consumer answers as `secret-unresolvable`.
-- Refusing every caller-supplied `$policy` on a creating write (restactd ADR-0087 D6 item 3): it keeps one birth
-  posture, but refuses an explicit owner-only policy that C l.154 describes as the normal case.
-- Accepting any creating `$policy`: a caller could create a world-readable reference, against C l.154.
-- The mount body refusals after authorization (the gap plan's sketch): the refusals depend on nothing stored, so
-  putting them with the other body refusals saves a store read and gives the same answer either way.
-- Serving the mount through native accessor verbs (restactd ADR-0087 D4): the core does not dispatch data-plane
-  methods to accessors, and the built-in path keeps one authorization path.
-- A `ping` at construction, as restactd checks its backend at boot: `createCore` is synchronous, and a failing backend
-  already answers `503` per request with nothing stored.
+- **Keeping the mounts beside the root.** Lost: every rule in the context above would stay.
+- **A second write path for `/secrets`.** Lost: it would copy the authorization rules of `put`, and the two would drift.
+- **A lock per secret.** Lost: it holds within one process, and hosts run several over one store.
+- **Dropping the version when a `DELETE` begins.** Lost: a failed one would then change the tag, and a conditional retry would be
+  `412`.
+- **Taking a `PUT` without a value while a `DELETE` runs.** Lost: no order of the two requests explains both answers.
+- **Deleting without the mark.** Lost: a `DELETE` that then lost to another write could answer `412` with the value already gone.
+- **Counting the records a listing passes over against a bound.** Lost: a short page would tell the caller that others exist.
 
-## Consequences
+## Amendment, 2026-12-27: a host's own secret lookup (#982)
 
-- A host that configures `secrets` brings its own production backend; `memorySecrets` loses every value on restart.
-- A value is a JavaScript string in the core's heap while a request runs and cannot be zeroized; it lives until
-  garbage collection.
-- A crash or a failed best-effort delete between a backend `put` and the end of the request leaves an orphaned
-  backend value that no reference names. No path returns it; the backend keeps it until a host-side sweep.
-- A legacy `value` stored at a mount path before the mount was configured stays in the object store until the next
-  write there, though no read path returns it. The core README tells an operator to rewrite or delete such objects.
-- A value-less create at a mount path, and a verb's create there, get the owner-only policy, which narrows today's
-  default (`read: [public]`) at those paths.
-- `"$policy": null` at a mount path answers `422` instead of removing the policy.
-- The conformance run gains nothing until the conformance suite covers `secrets-management`.
+Nathan Byrd approved the direction in [restact/restact#434](https://github.com/restact/restact/issues/434), which separates
+using a secret from managing one. Webhook verification needs only the first, so a host with a vault need not copy each key
+into a backend under a name and version the core chose.
 
-## Open questions
+`secrets` takes one of two forms:
 
-These are spec questions of the gap plan (section 6) and one new one. Each is filed in stackumi/restact (SQ4 as #232,
-SQ5 as #233, the `value` type as #234); none is worked around here, and each recommendation can change with the
-answer. restactd aligns in stackumi/restactd#1850.
+- `{ backend }`: everything above.
+- `{ resolve }`: a function of the host. It receives the secret's name, the principal and the use (for a webhook, the
+  verb's route and owner) and answers `{ value }` or `{ refuse: "denied" | "not-bound" }`. The core README has the
+  [contract](../../packages/core/README.md#your-own-secret-lookup).
 
-1. SQ4. C l.149 and l.161 refuse a client `version` write but give no status or code. Proposed: `400`
-   `invalid-input`, the code of the neighbouring `null`-member rule. restactd ADR-0087 R1 refuses it without naming a
-   status in the record; Filed as stackumi/restact#232.
-2. SQ5. C l.154, "born with an explicit owner-only `$policy` established in its creating write", does not say whether
-   the server imposes the policy or refuses a creating write without it, nor whether it binds a create without
-   `value` or a verb's create. Proposed: the server imposes it when the write carries none, refuses a broader one
-   with `400` `invalid-input`, and applies the rule to every create at a mount path. Filed as stackumi/restact#233.
-3. New. C l.149 does not say which JSON types `value` may hold, while `secret-not-utf8` (C l.286) implies a stored
-   value can be other than text. Proposed: `value` is a JSON string only, and a mount refuses any other type with `400`
-   `invalid-input`, as restactd does. Filed as stackumi/restact#234. Until answered the core forwards any JSON value
-   (section 2).
-4. Version identifiers. restactd writes `version` as a decimal counter from "1"; this record mints random identifiers
-   (section 3). Raised in stackumi/restact#232.
+**One internal call.** `secretLookup.ts` defines it, and both forms implement it: the built-in one reads the record, checks
+`read` in its policy, then its `verifiers` list, then asks the backend; the host's one asks the function.
+`webhookDeploy.ts` and `webhookDelivery.ts` use only this call, so a later feature that uses a secret gets both forms.
 
-## Slices
+**Rules of the host's form.**
 
-Each slice starts with test-engineer writing failing tests, then ts-engineer, then code-reviewer. The work depends on
-#162's change to `objectImport.ts` landing first and blocks #76's PR-9.
+- The host decides both questions, who and what for. The core has no record of the secret to check either against.
+- The two forms exclude each other, and `createCore` throws a `TypeError` for both. A backend passed as the option itself is
+  refused as well: it has a `resolve` of its own that takes another argument.
+- Nothing is cached: no value, no refusal and no failure. The built-in form can cache a key because the record's `version`
+  names it and the checks still run each time. A secret deleted and created again has another version, which the core
+  mints at random, so a key kept for the old one is never used for it, whoever owns it. A host's answer has no such name, and its decision is in the answer.
+  Deliveries that arrive together do not share a call either, since one answer would then serve several uses.
+- What the function throws is dropped, as a backend's text is: it may quote the key. A malformed answer is a failure
+  (`503`), and a refusal in a form the core does not know reads as `denied`.
+- The name is checked before the function is called, with the grammar restact/restact#434 gives a secret's name. The same
+  deployment is then valid on a server of either form, and a host never receives `..` or an escape to interpret.
+- With this form nothing above exists: `/secrets` is `404` and `secrets-management` is not advertised.
 
-1. Backend seam. test-engineer: the backend contract suite of section 2, run on `memorySecrets`; the clone checks.
-   ts-engineer: the types, `secrets.ts`, the contract module, the index export.
-2. Option and discovery. test-engineer: each `TypeError` of section 1; mount matching (exact depth, `{id}`, an
-   ancestor and a descendant are ordinary); `secrets-management` present with the option and absent without it.
-   ts-engineer: `core.ts` and the matcher.
-3. Data plane. test-engineer, over HTTP through Hono and Express and through MCP: each refusal of section 4 step 1
-   with no store call; the birth policy (imposed, owner-only accepted, broader refused `400`, value-less create
-   stamped, value write onto an unprotected object by its owner stamped and by another refused); a backend that
-   throws gives `503` with the object store unchanged; a backend that hangs past the deadline gives `504`; a store
-   wrapper that fails the compare-and-set once shows a fresh version and the loser's ref deleted; rotation deletes
-   the old ref; a value-less `PUT` keeps `version`; `DELETE` order and its retry after a store failure; a legacy
-   stored `value` withheld on `GET`, listing and MCP and dropped by the next write; a declared `version` default not
-   shown. A planted value is then searched for in the raw object store, every response body and header, every problem
-   detail and the captured log, and is never found. ts-engineer: `objects.ts`.
-4. Object imports. test-engineer, on the pool and in process: `value` and `version` refused for every write import at
-   a mount path, the same whether or not an object exists; another member's create stamped; `getAt` of `value` none
-   and of `version` readable; `shapeAt` never lists `value`. ts-engineer: `objectImport.ts`.
-5. Documentation (docs-keeper): this record's status, a core README section (the option, the backend contract,
-   `memorySecrets` as development only, the legacy-value note, the orphan residual), the CHANGELOG under Unreleased,
-   and the D10 note on #339 for the coordinator.
+**Threat model.** The function is host code and trusted, as the backend is. A deployer controls the name. A sender without
+the key can cause one call per request that carries well-formed, timely signature fields, where the built-in form
+answers most from its cache; admission (ADR 0036) bounds how many run at once, and a host whose lookup is slow or billed
+puts a cache inside it. A value lives in the core's heap for one delivery and cannot be zeroized, as above; the
+decoded key bytes are overwritten.
+
+Alternatives considered:
+
+- A `resolve` that returns only the value, with the core checking permission. Lost: the core has no policy to check, so
+  every host key would be open to every deployer.
+- Asking the host for a version, to cache under. Lost: it leaves the core holding a key after the host withdrew it, for a
+  gain a host can have by caching inside the function.
+- A thrown error as the refusal. Lost: an outage would then read as a denial.

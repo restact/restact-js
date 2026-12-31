@@ -126,6 +126,11 @@ describe("dataProperties: construction (ADR 0018 section 1)", () => {
     for (const acl of ["public", ["public"], 5]) refuses({ pattern: "a", name: "m", acl });
   });
 
+  it("refuses an empty acl list", () => {
+    refuses({ pattern: "a", name: "m", acl: { read: [] } });
+    refuses({ pattern: "a", name: "m", acl: { read: ["public"], write: [] } });
+  });
+
   it("refuses an acl list the object-policy parser refuses, and one holding readers: or prop:", () => {
     for (const read of [
       "bogus:x",
@@ -216,12 +221,26 @@ describe("dataProperties: which declaration governs (ADR 0018 section 2)", () =>
     assert.equal(await bobSees([hide("a/b/c"), hide("a/z")], "/a/b"), true);
   });
 
+  // At one level every acl applies (dataPropsCombined.test.ts); the most specific entry gives the default.
+  const givesDefault = async (winner: string, loser: string, path: string) => {
+    const entry = (pattern: string) => ({ pattern, name: "x", inherit: true, default: pattern });
+    for (const decls of [
+      [entry(winner), entry(loser)],
+      [entry(loser), entry(winner)],
+    ]) {
+      const r = rig({ dataProperties: decls });
+      await seed(r.inner, path);
+      const body = await (await r.call("GET", path, { as: "bob" })).json();
+      assert.equal(body.x, winner);
+    }
+  };
+
   it("a literal segment beats {id} at the same level, whatever the configuration order", async () => {
-    await governs("a/b", "a/{id}", "/a/b");
+    await givesDefault("a/b", "a/{id}", "/a/b");
   });
 
   it("{id}/b against a/{id} picks a/{id}: the first differing segment decides", async () => {
-    await governs("a/{id}", "{id}/b", "/a/b");
+    await givesDefault("a/{id}", "{id}/b", "/a/b");
   });
 
   it("a root declaration governs a path nothing deeper declares, and loses to a deeper one", async () => {

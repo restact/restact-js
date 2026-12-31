@@ -56,7 +56,7 @@ describe("an HTTP component on the real drivers", { timeout: 120_000 }, () => {
         runner: (kind === "pool" ? pool : await makeRunner()) as never,
         httpVerbs: {},
       });
-      // http_produces, not produces: the declared default stays octet-stream, so text/plain can only come from the setter.
+      // http_produces, not produces: a component's default stays octet-stream, so text/plain can only come from the setter.
       await deployed(r, ROUTE, "http-handler", "http=true&http_produces=text/plain");
       const res = await post(r, ROUTE, cat(Uint8Array.of(2), enc("text/plain")));
       assert.equal(res.status, 200, await res.clone().text());
@@ -77,6 +77,17 @@ describe("an HTTP component on the real drivers", { timeout: 120_000 }, () => {
     it(`on the ${kind}: a verb forging invalid-verb-response is 422 invalid-input, not 500`, async () => {
       const r = await make();
       await assertProblem(await post(r, ROUTE, Uint8Array.of(7)), 422, "invalid-input");
+    });
+
+    it(`on the ${kind}: a component importing host#api-root answers the public path with no http=true and no httpVerbs`, async () => {
+      const r = plainRig({
+        runner: (kind === "pool" ? pool : await makeRunner()) as never,
+        publicBasePath: "/pub",
+      });
+      await deployed(r, ROUTE, "api-root", "");
+      const res = await post(r, ROUTE, enc("x"));
+      assert.equal(res.status, 200, await res.clone().text());
+      assert.equal(await res.text(), "/pub/act");
     });
 
     it(`on the ${kind}: core.invoke sees the synthetic POST of an action, and a 409 comes back as a result`, async () => {

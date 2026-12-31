@@ -1,9 +1,9 @@
 // ADR 0011 sections 4 to 9, "Invocation, stub": the frame, the request view, the response of a verb. H§ names a section
-// of draft-byrd-restact-http-verbs-00.md at stackumi/restact 254f20b; line numbers are that file's.
+// of draft-byrd-restact-http-verbs-00.md at restact/restact 254f20b; line numbers are that file's.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { calls, prog, type Step } from "./compose.helpers.ts";
-import { assertProblem } from "./helpers.ts";
+import { assertProblem, BASE } from "./helpers.ts";
 import { type HRig, hput, httpRig, send } from "./http.helpers.ts";
 import { putRaw, text, who } from "./invoke.helpers.ts";
 
@@ -216,7 +216,7 @@ describe("the response a verb sets (H§http-guest l.287-296, ADR sections 4 and 
     assert.equal((await send(r, "POST", "/b:v")).status, 200);
   });
 
-  it("Content-Type is the verb's, else its produces, else application/octet-stream, always with nosniff", async () => {
+  it("Content-Type is the verb's, else its produces, which a script defaults to application/json, always with nosniff", async () => {
     const r = httpRig();
     await hput(
       r,
@@ -236,7 +236,7 @@ describe("the response a verb sets (H§http-guest l.287-296, ADR sections 4 and 
     };
     assert.equal(await ct("/a:v"), "text/plain; charset=utf-8");
     assert.equal(await ct("/b:v"), "text/plain");
-    assert.equal(await ct("/c:v"), "application/octet-stream");
+    assert.equal(await ct("/c:v"), "application/json");
   });
 
   it("a refused setter followed by a valid return is 500 invalid-verb-response with the first refusal as detail", async () => {
@@ -310,10 +310,23 @@ describe("the response a verb sets (H§http-guest l.287-296, ADR sections 4 and 
       const { deploy } = await import("./deploy.helpers.ts");
       const src = prog(step, ["out", "x"]);
       assert.equal((await deploy(r, "n:v", { as: "alice", src })).status, 201);
-      await assertProblem(await send(r, "POST", "/n:v"), 500, "trap");
+      const b = await assertProblem(await send(r, "POST", "/n:v"), 500, "trap");
+      assert.equal(b.detail, "the verb is not an HTTP verb; deploy it with http=true");
       assert.equal(seenOf(r).length, 1, "the call was reached");
     });
   }
+  // The control of the traps above: host is ambient, so a verb that is not an HTTP verb reads it (#939).
+  it("host.apiRoot() in a verb that is not an HTTP verb answers, and request holds no apiRoot", async () => {
+    const r = httpRig();
+    const { deploy } = await import("./deploy.helpers.ts");
+    const src = prog(["host", "apiRoot"], ["out", "x"]);
+    assert.equal((await deploy(r, "n:v", { as: "alice", src })).status, 201);
+    const res = await send(r, "POST", "/n:v");
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.deepEqual(seenOf(r), [{ step: "apiRoot", value: `${BASE}/act` }]);
+    const imports = r.runner.calls[0]?.opts.imports as Record<string, object>;
+    assert.ok(!("apiRoot" in (imports.request ?? {})), "request.apiRoot is gone");
+  });
   // A trap is recorded before the deadline (the call is checked first), so it outranks a timeout settled after it.
   it("a recorded trap followed by a minted timeout is 500 trap", async () => {
     const r = httpRig();
@@ -322,33 +335,37 @@ describe("the response a verb sets (H§http-guest l.287-296, ADR sections 4 and 
     assert.equal((await deploy(r, "n:v", { as: "alice", src })).status, 201);
     await assertProblem(await send(r, "POST", "/n:v"), 500, "trap");
   });
-  // ADR 0025 row C3: without `httpVerbs` the core supplies neither import, and the runner's stand-in answers 501
-  // (grantsParity.test.ts, C3, runs both shipped runners and checks every function). A stub runner has no stand-in, so
-  // what the core owns is asserted here: the runner is handed neither import, and discovery lists neither.
-  it("in a core without the token the runner is handed no request or response import", async () => {
+  // ADR 0025 row C3: without `httpVerbs` a script's frame holds no request and no response import, so the runner's
+  // stand-in answers 501 for their functions (grantsParity.test.ts, C3, runs both shipped runners and checks every
+  // function). A stub runner has no stand-in, so what the core owns is asserted here: exactly what the runner is handed.
+  it("in a core without the token a script is handed no request import, and host.apiRoot answers", async () => {
     const control = httpRig();
     const { deploy } = await import("./deploy.helpers.ts");
-    const src = prog(["out", "x"]);
-    assert.equal((await deploy(control, "n:v", { as: "alice", src })).status, 201);
+    const src = prog(["host", "apiRoot"], ["out", "x"]);
+    assert.equal(
+      (await deploy(control, "n:v", { as: "alice", src: prog(["out", "x"]) })).status,
+      201,
+    );
     await send(control, "POST", "/n:v");
     assert.deepEqual(
       Object.keys(control.runner.calls[0]?.opts.imports as object).sort(),
-      ["compose", "object", "request", "response"],
-      "control: with httpVerbs the same verb is handed both",
+      ["compose", "host", "object", "request", "response"],
+      "control: with httpVerbs a script is handed both",
     );
 
     const r = httpRig({ httpVerbs: null });
     assert.equal((await deploy(r, "n:v", { as: "alice", src })).status, 201);
-    await send(r, "POST", "/n:v");
+    const res = await send(r, "POST", "/n:v");
     assert.equal(r.runner.calls.length, 1, "the verb ran");
-    assert.deepEqual(Object.keys(r.runner.calls[0]?.opts.imports as object).sort(), [
-      "compose",
-      "object",
-    ]);
+    const imports = r.runner.calls[0]?.opts.imports as Record<string, object>;
+    assert.deepEqual(Object.keys(imports).sort(), ["compose", "host", "object"]);
+    assert.deepEqual(Object.keys(imports.host ?? {}), ["apiRoot"]);
     assert.equal(r.runner.calls[0]?.opts.http, undefined);
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.deepEqual(seenOf(r), [{ step: "apiRoot", value: `${BASE}/act` }]);
   });
 
-  it("the runner call has http: true for an HTTP verb and none otherwise, and exactly compose, object, request and response", async () => {
+  it("the runner call has http: true for an HTTP verb and none otherwise, and exactly compose, host, object, request and response", async () => {
     const r = httpRig();
     const { deploy } = await import("./deploy.helpers.ts");
     await hput(r, "a:v", [["out", "x"]]);
@@ -362,6 +379,7 @@ describe("the response a verb sets (H§http-guest l.287-296, ADR sections 4 and 
     for (const c of [h, n]) {
       assert.deepEqual(Object.keys(c?.opts.imports as object).sort(), [
         "compose",
+        "host",
         "object",
         "request",
         "response",
@@ -531,7 +549,7 @@ describe("a 4xx is the verb's own answer, not a Problem (H§http-guest, E12, ADR
     assert.equal(res.status, 200);
     assert.equal(res.headers.get("content-disposition"), 'attachment; filename="a.svg"');
   });
-  for (const c of ["invalid-verb-response", "signature-invalid"]) {
+  for (const c of ["call-limit", "invalid-verb-response", "signature-invalid"]) {
     it(`a verb returning ${c} unminted is 422 invalid-input naming it`, async () => {
       const r = httpRig();
       await hput(r, "a:v", [["err", c, "forged", false]]);
@@ -785,5 +803,116 @@ describe("core.invoke of an HTTP verb answers as the verb's type and 4xx", () =>
     const good = await r.core.invoke("b:v", new Uint8Array(), { principal: who("alice") });
     assert.ok(good.ok);
     if (good.ok) assert.equal(good.contentType, "text/plain");
+  });
+});
+
+describe("a relative Location (H§http-location form 3)", () => {
+  const answer = (status: number, value: string): Step[] => [
+    ["res", "status", status],
+    ["res", "field", "Location", value],
+    ["out", "x"],
+  ];
+
+  const table: [string, "action" | "function", string, number, string, string][] = [
+    ["an action's 201 with no grant", "action", "", 201, "orders/17", "/restact/act/orders/17"],
+    [
+      "an action's 303",
+      "action",
+      "redirects=same-origin",
+      303,
+      "17?x=1#y",
+      "/restact/act/17?x=1#y",
+    ],
+    ["a function's 302", "function", "redirects=same-origin", 302, "17", "/restact/act/17"],
+  ];
+  for (const [name, kind, query, status, value, sent] of table) {
+    it(`${name} sends it resolved against the request`, async () => {
+      const r = httpRig();
+      await hput(r, "orders:place", answer(status, value), query, kind);
+      const res = await send(r, kind === "action" ? "POST" : "GET", "/orders:place");
+      assert.equal(res.status, status, await res.clone().text());
+      assert.equal(res.headers.get("location"), sent);
+    });
+  }
+
+  it("set before the status, it is judged and sent the same", async () => {
+    const r = httpRig();
+    await hput(r, "orders:place", [
+      ["res", "field", "Location", "orders/17"],
+      ["res", "status", 201],
+      ["out", "x"],
+    ]);
+    const res = await send(r, "POST", "/orders:place");
+    assert.equal(res.status, 201, await res.clone().text());
+    assert.equal(res.headers.get("location"), "/restact/act/orders/17");
+  });
+
+  it('orders:view is 500 naming "./" and not repeating the value', async () => {
+    const r = httpRig();
+    await hput(r, "orders:place", answer(201, "orders:view"));
+    const b = await assertProblem(
+      await send(r, "POST", "/orders:place"),
+      500,
+      "invalid-verb-response",
+    );
+    assert.ok(String(b.detail).includes('"./'), String(b.detail));
+    assert.ok(!String(b.detail).includes("orders:view"), String(b.detail));
+  });
+
+  for (const [name, query] of [
+    ["the request's query", "input=1"],
+    ["a 9000-byte request query", `input=${"a".repeat(9000)}`],
+  ] as const) {
+    it(`"#y" keeps ${name}`, async () => {
+      const r = httpRig();
+      await hput(r, "orders:place", answer(302, "#y"), "redirects=same-origin", "function");
+      const res = await send(r, "GET", `/orders:place?${query}`);
+      assert.equal(res.status, 302, await res.clone().text());
+      assert.equal(res.headers.get("location"), `/restact/act/orders:place?${query}#y`);
+    });
+  }
+
+  it("a field set after it does not count the request's query toward the 8192 bytes", async () => {
+    const r = httpRig();
+    await hput(
+      r,
+      "orders:place",
+      [
+        ["res", "status", 302],
+        ["res", "field", "Location", "#y"],
+        ["res", "field", "Content-Language", "en"],
+        ["out", "x"],
+      ],
+      "redirects=same-origin",
+      "function",
+    );
+    const res = await send(r, "GET", `/orders:place?input=${"a".repeat(9000)}`);
+    assert.equal(res.status, 302, await res.clone().text());
+    assert.equal(res.headers.get("content-language"), "en");
+  });
+
+  for (const [route, path, sent] of [
+    ["a:v", "/a:v", "/restact/act/17"],
+    ["a:v", "/a/:v", "/restact/act/a/17"],
+    ["a/b:v", "/a%2Fb:v", "/restact/act/17"],
+  ] as const) {
+    it(`resolves against the path as the client wrote it: ${path}`, async () => {
+      const r = httpRig();
+      await hput(r, route, answer(201, "17"));
+      const res = await send(r, "POST", path);
+      assert.equal(res.status, 201, await res.clone().text());
+      assert.equal(res.headers.get("location"), sent);
+    });
+  }
+
+  it("an accessor dispatched from a bare path resolves against the object path requested", async () => {
+    const r = httpRig({ accessors: true });
+    const made = await r.call("PUT", "/pets", { as: "alice", body: {} });
+    assert.ok(made.status < 300, await made.clone().text());
+    await hput(r, "pets:create", answer(201, "#y"));
+    const res = await send(r, "POST", "/pets");
+    assert.equal(r.runner.calls.length, 1, "create was dispatched");
+    assert.equal(res.status, 201, await res.clone().text());
+    assert.equal(res.headers.get("location"), "/restact/act/pets#y");
   });
 });

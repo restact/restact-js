@@ -1,15 +1,56 @@
 # 0013. Object imports
 
+[Decision records](README.md) · [Object imports](../../packages/core/README.md#the-object-import)
+
 Status: Accepted, 2026-11-14, for #101. Implemented in dispatches D1 to D4. Rulings under "Rulings" (Nathan,
 2026-11-14 and 2026-11-15).
 
 Amended by ADR 0018 section 7 (2026-11-20): the order of checks for an object write is replaced; abort is in section 9.
+Amended 2026-12-26, for #703: section 1 supplies `delete` and `deleteAt` under the `full` grant (see "Amendment,
+2026-12-26").
+Amended 2026-12-26 (Christopher Byrd and Nathan Byrd), for [#969](https://github.com/restact/restact-js/issues/969): the
+amendment for #703, a verb's delete on a secrets mount (restact/restact#418) and at the commit (restact/restact#408).
+Amended 2026-12-27, for [#983](https://github.com/restact/restact-js/issues/983): the amendment for #703 has no step 6 and no rule for a secrets mount. No verb can name a
+secret ([ADR 0030](0030-secrets-mount.md) section 8), so there is no path to refuse.
 Amended 2026-11-23 (Nathan), for #225: an HTTP verb's writes to other paths are held, not refused (see the amendment).
+Amended by ADR 0025 section 5 (2026-12-19, #729): `object=allow` is `400` naming `object` on a host that grants no
+object, and an omitted flag still deploys there.
+
+Amended by [ADR 0035](0035-write-scope.md) (2026-12-04), for #323: section 6 gains the write scope check, step 5a of ADR 0018 section 7, after the path and name check and before the value check.
+
+Amended by ADR 0033 (2026-11-30), for #166: step 13 of section 6 gains the owner quota check, section 8's free-path
+answer can be `quota`, and the code table gains a `quota` row (`429`).
+
+Amended 2026-12-04, for #404: section 8 computes a non-reader's answer with the free path's reads (the guard's probe and
+the caller's own figure), in the order section 8 lists.
+
+Amended 2026-12-27, for [#971](https://github.com/restact/restact-js/issues/971): a held write that would create an
+object runs the ancestor guard and the owner quota at the call and again at the commit, and section 8's order for a
+non-reader covers held writes too (ADR 0027 section 8, ADR 0033 section 8).
+
+Amended by ADR 0022 (2026-11-25), section 4: a failed read is `504`, not `503`, once the request deadline has passed.
 
 Amended by ADR 0025 (2026-11-25): sections 1, 2 and 6 and the code table: the functions a verb gets come from the host's tier (`full`, `read` or `none`); step 3's store check is gone, and step 1 covers the read tier.
 
 Amended 2026-11-29 for #15 (accepted by Nathan): section 2 and Runtimes, the object imports in process on any store where the
-engine has JSPI. See the amendment before Tests.
+engine has JSPI. See the amendment of 2026-11-29 (#15).
+
+Amended 2026-12-13 (accepted by Nathan): the Runtimes list of the amendment of 2026-11-29, where Bun 1.4 and later
+moves to the engines with JSPI. See the amendment before Tests.
+
+Amended 2026-11-30 by ADR 0028: section 1 supplies `setSubject` and `setSubjectAt` under the `full` grant while the `identity`
+option is configured.
+
+Amended by ADR 0031 (2026-11-29), for #132: section 1's `query`, `getBytes` and `getBytesAt` bullet. `getBytes` and
+`getBytesAt` are supplied and answer none. `query` is supplied under `full` and `read` where the store has `scan`, and
+`verb-object-query` is advertised there. Without `scan`, `query` under `full` stays unsupplied and ends the invocation
+`501`, and under `read` it answers a page with no rows.
+
+Amended 2026-12-22 (ruled by Nathan), for #743: section 4. A path a verb names may have a segment holding `{` or `}`, in
+every call that takes one. This replaces "no `{` or `}`" in the path rule, the consequence that a verb never names such a
+path, and "braces" in the held-write list of paths that do not parse. An object path is not a pattern, and the data plane
+stores and serves these paths, so a verb can now read and write each row `query` gives it. The brace is a literal
+character, and the object's policy decides as for any path. A verb's route is not affected.
 
 ## Context
 
@@ -25,7 +66,7 @@ restact-js does not implement `data-properties` (O l.757-833), so every property
 `final`, and governed by the object's policy alone (O l.823-825). There is no property `acl`, `inherit` or `shared`
 scope.
 
-Line numbers are to the drafts at stackumi/restact 254f20b: `l.` for the core draft, `O l.` for the Objects draft and
+Line numbers are to the drafts at restact/restact 254f20b: `l.` for the core draft, `O l.` for the Objects draft and
 `H l.` for the HTTP Verbs draft. A verb, an object value and a request are untrusted. Host code, the stores among it,
 is trusted.
 
@@ -34,11 +75,19 @@ is trusted.
 ### 1. Functions, tokens and the grant
 
 - The core supplies `path`, `get`, `getAt`, `set`, `setAt`, `setAtIf`, `remove` and `removeAt`.
-- `query`, `getBytes` and `getBytesAt` stay unsupplied. None has a result type, so a call ends the invocation `501`
-  `unsupported-feature`. ADR 0014 supplies `shape` and `shapeAt`.
+- `delete` and `deleteAt` are supplied under the `full` grant, with the token `object-delete` (amendment of
+  2026-12-26).
+- `setSubject` and `setSubjectAt` are supplied under the `full` grant while the `identity` option is configured (ADR 0028
+  section 8). Without it they stay unsupplied and the runner's stand-in answers `unsupported-feature`. Both have result
+  types, so a verb can catch that error, and only an uncaught one ends the invocation `501`.
+- `getBytes` and `getBytesAt` are supplied and answer none, since no object holds a binary value (ADR 0031 section 1).
+  `query` is supplied where the store has `scan`, with the token `verb-object-query` (ADR 0031); without `scan` it stays
+  unsupplied under `full`, and its call ends the invocation `501` `unsupported-feature`, since it has no error return;
+  under `read` it answers a page with no rows (ADR 0025 section 3). ADR 0014 supplies `shape` and `shapeAt`.
 - ADR 0014 advertises the object tokens. `shape` and `shapeAt` carry no token of their own (O l.546-549), so they
   belong to `object-data-access`, and discovery lists only the tokens a server supports (l.1878). `object-data-access`,
-  `object-self-path`, `object-cas` and `object-remove` are advertised together once `shape` and `shapeAt` are supplied
+  `object-self-path`, `object-cas`, `object-remove` and `object-delete` are advertised together once `shape` and
+  `shapeAt` are supplied
   (Q1). Until then the supplied imports behave as their section says (l.1176-1178), and `requires=object-data-access`
   stays `501`.
 - The reference profile's `object` grant flag (l.1029-1031) is accepted as `compose` is (ADR 0010 section 7, N4):
@@ -56,7 +105,8 @@ is trusted.
 - One implementation serves both. It never awaits a value that is not a promise, so a `sync` store gives a synchronous
   import. A synchronous throw and a rejection both count as a store failure. A `sync` store that returns a promise
   makes the import return one, which the in-process runner fails as `host-error`, answered `500` (ADR 0005); when that
-  promise rejects before the frame is settled, the failed read answers `503` (section 5).
+  promise rejects before the frame is settled, the failed read answers `503`, or `504` past the request deadline
+  (section 5).
 
 ### 3. Authority
 
@@ -101,15 +151,15 @@ is trusted.
 ### 5. Reads
 
 `get` and `getAt` read with `getObject`, as the data-plane `GET` does (ADR 0005). A store failure or an unparseable
-stored policy ends the invocation `503` `unavailable`, out of reach of the verb's `catch`, since neither function has a
-result type: a failed read is never none (ADR 0006). A read of the bound path applies the frame's buffer (section 7) to
-the stored members, and it is still gated by the `read` decision on what is stored: a principal who may not read the
-stored object reads none, even for a property it set. With nothing stored, the buffer is the frame's own creation and
-reads back.
+stored policy ends the invocation `503` `unavailable`, or `504` once the request deadline has passed (ADR 0022 section
+4), out of reach of the verb's `catch`, since neither function has a result type: a failed read is never none (ADR
+0006). A read of the bound path applies the frame's buffer (section 7) to the stored members, and it is still gated by
+the `read` decision on what is stored: a principal who may not read the stored object reads none, even for a property it
+set. With nothing stored, the buffer is the frame's own creation and reads back.
 
-Once a read fails, every later write and composed call is refused `unavailable` at its first store step, and the
-frame answers `503` over any other outcome, a trap, a limit failure and a refused setter included. `shape` and
-`shapeAt` follow the same rule (ADR 0014).
+Once a read fails, every later write and composed call is refused `unavailable` at its first store step, and the frame
+answers `503` (`504` past the request deadline) over any other outcome, a trap, a limit failure and a refused setter
+included. `shape` and `shapeAt` follow the same rule (ADR 0014).
 
 ### 6. Writes: the order of checks
 
@@ -133,6 +183,11 @@ for `remove`:
 13. The members after the write, with the frame's buffer for the bound path, as compact JSON, over `maxObjectBytes`:
     `object-too-large`. Skipped for `remove` and `removeAt`, which only shrink the object, and at the commit when only
     removals are buffered; a bound removal is checked again at the commit with the sets buffered beside it.
+
+    Then the owner's quota (ADR 0033), where `ownerQuota` is set and the write grows a capped dimension past its cap,
+    for the stored owner or, at a free path, the caller: `quota`. A failed usage read is `unavailable`. Skipped for
+    `remove` and `removeAt`, and for a write that grows nothing. A held write that would create an object also runs the
+    ancestor guard and this check at the call, before it is buffered.
 14. The write: into the frame's buffer for the bound path, else `putObject(path, next, version or null)`. `false` is a
     lost race, back to step 7, and the third is `conflict`. A throw is `unavailable`.
 
@@ -149,11 +204,12 @@ Steps 1 to 6 call no store. Authority comes before every check on stored state (
   `runVerb` before its output goes anywhere. An HTTP verb's frame commits after its status is known and only when it is
   below `400`; a status of `400` or more discards them. A trap, a limit, an error return or a host failure discards them
   (O l.605-609, O l.646-647, l.983-985).
-- The commit is one `putObject` of the object as it then stands with the buffer applied, run through steps 7, 9, 11, 13
-  and 14 again. A refusal there is the frame's answer and the verb's output is dropped; a composed child's refusal
-  reaches its parent's `compose` call. Two invocations that write one property race, and the later commit wins (O
-  l.603-605). With no object stored at commit and only removals buffered, nothing is written (O l.886-889); after a set
-  and a remove of one name on a free path the frame sees no object, so a further `remove` is `not-found`.
+- The commit is one `putObject` of the object as it then stands with the buffer applied, run through steps 7, 9, 11, 13,
+  its quota check and 14 again. A refusal there is the frame's answer and the verb's output is dropped; a composed
+  child's refusal reaches its parent's `compose` call. Two invocations that write one property race, and the later
+  commit wins (O l.603-605). With no object stored at commit and only removals buffered, nothing is written (O
+  l.886-889); after a set and a remove of one name on a free path the frame sees no object, so a further `remove` is
+  `not-found`.
 - Outside an HTTP verb's frame, `setAt` and `removeAt` of any other path, and every `setAtIf`, commit at the call and
   are not rolled back when the verb later fails (O l.605-609, O l.618-621). In an HTTP verb's frame a `setAt` or
   `removeAt` of another path is held (amendment, 2026-11-23). A buffered write of a property a `setAtIf` wrote commits after it and
@@ -178,11 +234,29 @@ or any other bound on what the principal or its credential may read):
 
 The "`forbidden` / `not-found`" above holds only where the same call at a free path would succeed. A caller who may
 neither read nor write gets exactly what the call gets at a path holding no object (core §non-reader, l.952-967; O
-l.657-661), computed from the call's own arguments on empty state with no stored read: `precondition-failed` for a
-`setAtIf` whose `expected` is not none (a free path's empty state never matches it), `object-too-large` where the new
-object `{name: value}` would exceed `maxObjectBytes` (raw text over the cap included), else `not-found`. The size counts
-the frame's buffer for a bound-path write other than `setAtIf`, and for the commit. This is the ruling of Nathan,
-2026-11-15, under "Rulings".
+l.657-661), computed from the call's own arguments and the frame's buffer on empty state, in the free path's order:
+
+- `not-found` for `remove` and `removeAt`, since a free path holds nothing to remove;
+- `forbidden`, which ends the frame, where a property's write `acl` refuses the caller as owner (ADR 0018 section 7
+  step 9);
+- `precondition-failed` for a `setAtIf` whose `expected` is not none (a free path's empty state never matches it);
+- `object-too-large` for raw text over `maxObjectBytes`;
+- `forbidden` for the anonymous principal's `setSubject` once it passes the raw-text cap. A write the frame holds is
+  refused here, before the frame's limits. An anonymous write measures no object size, so the size cap does not apply
+  to it;
+- `object-too-large` where the new object `{name: value}` would exceed `maxObjectBytes`. For a held write the same
+  answer covers the frame's held bytes (the bound path's removals and the other paths' writes each have a budget)
+  and its 64 held paths. The size counts the frame's buffer for a bound-path write other than `setAtIf`, and for the
+  commit;
+- for a write that is not held, and for a held write that is no removal: `ancestor-claim` where strict binding with a
+  configured auth provider finds an object below the path with another owner (a `null` owner included) or more than 1000
+  objects below, then `forbidden` for the anonymous principal's `setSubject`, then `quota` where `ownerQuota` is set and
+  the write would take the caller's own figure past a cap (ADR 0033 section 8). The guard covers every unheld write,
+  `setAtIf` included, and every held create;
+- else `not-found`.
+
+The only reads are the caller's own figure and the guard's probe of the paths below; none reads the hidden object's
+members. This is the ruling of Nathan, 2026-11-15, under "Rulings".
 
 An `expected` whose raw text is over the cap is never parsed and never matches, even where its compact form would equal
 a stored value; that is the same raw-text cap as for values.
@@ -216,6 +290,7 @@ the `compose` import records its own (ADR 0010 section 5), since a refused capab
 | `precondition-failed`     | 412    | a `setAtIf` mismatch; any `setAtIf` by a writer who may not read                            |
 | `object-too-large`        | 413    | the members after the write over `maxObjectBytes`; an HTTP frame's held writes over a bound |
 | `conflict`                | 409    | a third lost race                                                                           |
+| `quota`                   | 429    | the write would grow a dimension of the owner's `ownerQuota` past its cap (ADR 0033)        |
 | `unavailable`             | 503    | a store failure or an unparseable stored policy                                             |
 
 ### 10. Where the changes land
@@ -252,6 +327,9 @@ quotas govern (l.1871-1875).
   JSPI (#15). No Dynamic Workers driver exists.
 - Node runs the full suite. The Deno, Bun and workerd smokes each deploy a verb that calls `path`, `get` and `set` on
   `memoryStore()` and read the stored result back.
+
+Amended 2026-12-30 (slice 9, [#247](https://github.com/restact/restact-js/issues/247)): the process pool,
+`@restact/runner/process` on Node on Linux, supplies every function on any store, as the pool does.
 
 ## Alternatives considered
 
@@ -295,7 +373,7 @@ Nathan, 2026-11-14:
 
 - Q1. The four tokens are advertised together once `shape` and `shapeAt` are supplied, and none before.
 - Q2. HTTP verbs read and never write in this increment. Replaced by the amendment of 2026-11-19, and for other paths by that of 2026-11-23.
-- Q3. The size disclosure of the threat model is accepted, and the question goes to stackumi/restact.
+- Q3. The size disclosure of the threat model is accepted, and the question goes to restact/restact.
 - Q4. `remove` and `removeAt` ship in this increment as dispatch D4.
 - #43 closes with D3. Its `final` and per-property `acl` cases move to the `data-properties` follow-up.
 
@@ -402,6 +480,99 @@ Where the changes land: `packages/runner` (`createRunner`, per ADR 0003's amendm
 `hostGrants` already reads `asyncImports`. The root README's object line and the core README's object import section
 gain the JSPI rows with that pull request.
 
+## Amendment, 2026-12-13
+
+Accepted by Nathan 2026-12-13. It corrects the Runtimes list of the amendment of 2026-11-29 (#15), which placed Bun on
+JavaScriptCore among the engines without JSPI. Bun 1.4 has `WebAssembly.Suspending` and `WebAssembly.promising`, and
+the Bun smoke pins `asyncImports: true` (`packages/runner/test/smoke/expect.ts`). Runtimes, in place of that
+amendment's two in-process lines:
+
+- In process where the engine has JSPI: every supplied function on any store, such as the SQL store on Node and Deno,
+  and D1 and Workers KV on workerd. Expected: Node 24 and later, Deno, Bun 1.4 and later, and workerd (the
+  `jspi-workerd` test of #314 W2 runs the JSPI build there). The smokes pin which runtimes report
+  `asyncImports: true`; this list is not assumed.
+- In process without JSPI, or with `asyncImports: false`: every supplied function on a `sync` store and `path` alone
+  on any other, as before. Expected: Node 22, which lacks `WebAssembly.Suspending` even behind
+  `--experimental-wasm-jspi` (`jspi-run.test.ts`).
+
+Nothing else in that amendment changes, and no code changes with this one.
+
+## Amendment, 2026-12-26 (#703)
+
+Nathan Byrd ruled on 2026-12-17 (restact/restact#308) that a verb can delete an object, and restact/restact#341 has the
+spec text. Under the `full` grant the import supplies `delete` and `delete-at`, which return nothing, and a native verb
+gets `objects.delete()` and `objects.deleteAt(path)` (ADR 0040 section 2). Christopher Byrd and Nathan Byrd ruled on
+2026-12-26 that a verb cannot delete on a secrets mount (restact/restact#418) and that a held delete whose object is gone
+at the commit is `conflict` (restact/restact#408); this amendment states both (#969). `object-delete` is advertised
+exactly when `object-remove` is. Under `read` both are `forbidden`, under `none` neither is supplied, and a component
+that imports one on a read-tier host is `403` `disallowed-import` (ADR 0025 section 6).
+
+The order of checks for one call:
+
+1. The verb's object grant is withheld: `forbidden`.
+2. The verb is a function: `forbidden-side-effect`.
+3. The caller is anonymous where writes need authentication: `unauthorized`.
+4. The path addresses no object, or `delete` is called by an unbound verb: `forbidden`. This holds in an HTTP verb's
+   frame too, where `setAt` of such a path is `unsupported-feature`, because the draft gives `delete-at` one answer in
+   every frame.
+5. The path is outside the request's write scope (ADR 0035): `forbidden`.
+6. The path is on a secrets mount (ADR 0030): `forbidden`, "a verb may not delete an object at the secrets mount". The
+   path and the mount configuration decide it, so the answer is the same whether or not an object is there. A `DELETE`
+   request is not affected.
+7. No object is there as the frame sees it, because none is stored or buffered or the frame has deleted it: `not-found`.
+8. The stored object's `delete` rule, as a `DELETE` applies it: a reader gets `forbidden` and a non-reader `not-found`,
+   with the body a free path gives. An unparseable policy or a failed read is `unavailable`. Property ACLs, `final` and
+   the owner quota are not consulted.
+9. Under `strict` binding, if any verb is anchored at the object, whoever owns it and a native one included:
+   `object-binding` (`409`), which names no verb. A listing that fails or is malformed is `unavailable`.
+
+Steps 1 to 6 read no store and do not call the secrets backend. Every refusal is catchable and leaves the frame's other
+writes in place.
+
+Where the delete happens:
+
+- `delete`, and `delete-at` of the bound path, wait with the bound object's writes and drop what was buffered for it.
+- `delete-at` of another path deletes at the call, as `set-at` commits, and stays deleted if the verb then fails. An HTTP
+  verb's frame holds it in call order with its other held paths, inside the same 64 paths, and discards it at `400` or
+  more.
+
+The removal is `ObjectStore.deleteObject` at the version the decision read, never `deleteBound` or a verb delete, so no
+race can remove a verb. A lost race decides steps 7 to 9 again on a fresh read, three attempts in all, then `conflict`.
+A deploy at the object meanwhile moves its version (ADR 0027 section 6), so the delete loses and the next attempt sees
+the verb. A held delete is decided again at the commit, in the order of the other held writes, and a refusal there is
+the frame's answer with its output dropped. Where the decision of a stored object would be `not-found` then, because no
+object is stored or the caller may neither read nor delete it, the commit is refused with `conflict` (`409`) instead,
+and the two cases get the same answer. This holds after a lost race inside the commit too. A caller who may read but no
+longer delete gets `forbidden`, and one who may still delete succeeds, whether or not it may read.
+
+In the quota check of section 8 a held delete drops the writes held for its path and, for the caller's own stored
+object, counts as one object and its members less, at the path's place in the commit order.
+
+After a delete in the frame, `get` and `get-at` of the path return none, `shared` names included, while `query` and
+`shape` read committed state. `delete` and `remove` of it are `not-found`, a write of one of its own properties is
+`conflict` ("the object was deleted earlier in this call"), and a `shared` name can still be written. A composed child
+is its own frame: its delete commits when it returns and the parent then reads no object, while a parent's held delete is
+not visible to the child.
+
+A path deleted at the call stays closed for the rest of the frame and is held in host memory, so each frame has a budget
+of `maxObjectBytes` for these paths, apart from its held writes, each path counting its UTF-8 bytes and 32 more. Past
+it the call is `object-too-large`, decided after steps 7 to 9 and before the store is asked to remove anything. A delete
+that then fails keeps its share.
+
+Three choices go beyond the draft:
+
+- A write of the object's own property after its delete is `conflict`. Letting it through would create a new object,
+  owned by the caller, at the path the same call had just removed.
+- A held delete of a stored object that is gone or hidden at the commit is `conflict`, not success. A verb that uses up
+  an object, such as one that redeems a ticket, needs exactly one of two racing calls to succeed. The cost is that a
+  clean-up verb can get `409` although the object is already gone. A caller who may still
+  delete the object succeeds, whether or not it may read, as the `DELETE` decision has it (Nathan Byrd, 2026-12-26, on
+  restact/restact#408). A delete that only dropped buffered sets at a free path removes nothing and is no refusal, even if
+  another writer has created the object since, because the call was never authorized against that object.
+- A verb may not delete on a secrets mount, although a `DELETE` of the same object removes it. A removed secret value
+  cannot be restored if the invocation fails later, and a verb cannot call `seal` either. The cost is that a verb that
+  clears a workspace cannot remove its secrets.
+
 ## Tests
 
 "stub" drives `core.fetch` or `core.invoke` with a stub runner whose commands call `opts.imports.object.*` and return
@@ -411,15 +582,16 @@ calling `obj.*` on the real runner.
 
 Reads and plumbing:
 
-- stub: `path` is `a/b` for `GET /v1/a/b:v` and `core.invoke("a/b:v")`, `a/x` for an `a/{id}` definition invoked on
+- stub: `path` is `a/b` for `GET /act/a/b:v` and `core.invoke("a/b:v")`, `a/x` for an `a/{id}` definition invoked on
   `a/x`, a composed child's own path, and none for `:v` or under `object=deny`; a function may call it (O l.477-489).
 - stub: `get` of a stored string is `text`; of `5`, `true`, `[1]` and `{"b":1,"a":2}` it is `json` `5`, `true`, `[1]`,
   `{"a":2,"b":1}`; of an unset property, an absent object or under `:v`, none (O l.490-497).
 - stub: with `read: "owner"` owned by alice, bob's `get` and `getAt` of a set property are none, as of an unset one.
-- stub: `getAt` of `a/b` and `/a/b` reads the object `GET /v1/a/b` serves; `a%2Fb` reads the one `/v1/a%252Fb`
+- stub: `getAt` of `a/b` and `/a/b` reads the object `GET /act/a/b` serves; `a%2Fb` reads the one `/act/a%252Fb`
   serves (l.589); the paths `""`, `a//b`, `a/./b`, `@x`, `a:b` and `a/{id}` are none with no store call, and the names
   `$policy` and `$owner` are none.
-- stub: a `get` the verb wraps in `try` ends `503` when `getObject` throws or the stored policy does not parse.
+- stub: a `get` the verb wraps in `try` ends `503` (`504` past the request deadline) when `getObject` throws or the
+  stored policy does not parse.
 - stub: `object=deny` deploys and shows `grants`; `object=Deny` and `object=` are `400` naming `object`.
 - in process: on `memoryStore()` `get` and `set` work; on a store without `sync`, `path` works, `get` ends `501` and
   `set` returns `unsupported-feature` the verb can catch; the pool on that store runs both; a `sync` store returning a
@@ -447,8 +619,7 @@ Writes:
 - stub: `json` values `{`, `null`, `1e400`, `9007199254740993`, a duplicate name and depth 65 are `invalid-input`;
   `json` `"s"` stores `s` and reads back as `text`; `text` `{"a":1}` stores a string.
 - stub: members after the write at exactly `maxObjectBytes` pass, one byte over is `object-too-large` and nothing is
-  buffered; a non-reader without `write` gets what the same call gets at a free path: `object-too-large` for an
-  oversize value or name, else `not-found`.
+  buffered; a non-reader without `write` gets what the same call gets at a free path, in the order of section 8.
 - stub: a read-only store answers every write `unsupported-feature`; `object=deny` gives `forbidden` before
   `forbidden-side-effect`.
 - stub: each of steps 1 to 6 refuses with no store call, in the order of section 6.

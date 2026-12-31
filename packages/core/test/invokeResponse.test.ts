@@ -19,6 +19,8 @@ describe("feature tokens (l.299-306, l.699-700)", () => {
       "conditional-requests",
       "source-languages",
       "code-management",
+      "verb-owned-by-caller",
+      "verb-schemas",
     ]) {
       assert.ok(s.features.includes(t), t);
     }
@@ -33,19 +35,23 @@ describe("feature tokens (l.299-306, l.699-700)", () => {
       "caller-identity",
       "caller-groups",
       "runs-as-owner",
-      "verb-private-default",
       "operations",
       "verb-conditional-requests",
-      "verb-schemas",
     ]) {
       assert.ok(!features.includes(t), t);
     }
   });
 
   // ADR 0014: advertised together, once shape and shapeAt are supplied (ADR 0013 Q1); memoryStore() is sync with children.
-  it("advertises the four object tokens", async () => {
+  it("advertises the object tokens", async () => {
     const { features } = await service(rig());
-    for (const t of ["object-data-access", "object-self-path", "object-cas", "object-remove"]) {
+    for (const t of [
+      "object-data-access",
+      "object-self-path",
+      "object-cas",
+      "object-remove",
+      "object-delete",
+    ]) {
       assert.ok(features.includes(t), t);
     }
   });
@@ -65,6 +71,8 @@ describe("feature tokens (l.299-306, l.699-700)", () => {
     });
     const s = await service(r);
     assert.ok(!s.features.includes("source-languages"));
+    assert.ok(!s.features.includes("verb-owned-by-caller"));
+    assert.ok(!s.features.includes("verb-schemas"));
     assert.equal(s.acceptedSourceLanguages, undefined);
     assert.ok(s.features.includes("query-input"));
   });
@@ -97,7 +105,7 @@ describe("feature tokens (l.299-306, l.699-700)", () => {
 });
 
 describe("the path grammar's empty verb name (l.519, l.526-528)", () => {
-  it("POST /v1/a/:x runs a:x and GET /v1/a/:x/meta reads it", async () => {
+  it("POST /act/a/:x runs a:x and GET /act/a/:x/meta reads it", async () => {
     const r = rig();
     await put(r, "a:x");
     assert.equal((await r.call("POST", "/a/:x", { as: "alice", body: "x" })).status, 200);
@@ -107,7 +115,7 @@ describe("the path grammar's empty verb name (l.519, l.526-528)", () => {
     assert.equal(((await meta.json()) as { route: string }).route.replace(/^\//, ""), "a:x");
   });
 
-  it("/v1/a//:x is still 400 (an empty segment)", async () => {
+  it("/act/a//:x is still 400 (an empty segment)", async () => {
     const r = rig();
     await assertProblem(
       await r.call("POST", "/a//:x", { as: "alice", body: "x" }),
@@ -116,7 +124,7 @@ describe("the path grammar's empty verb name (l.519, l.526-528)", () => {
     );
   });
 
-  it("POST /v1/modules?verb=a/:x stores and lists a:x", async () => {
+  it("POST /act/modules?verb=a/:x stores and lists a:x", async () => {
     const r = rig();
     const res = await r.call("POST", "/modules?verb=a%2F:x&kind=action", {
       as: "alice",
@@ -136,7 +144,7 @@ describe("the path grammar's empty verb name (l.519, l.526-528)", () => {
     ["a%20b:x", "/a%20b:x"],
     ["a%3Fb:x", "/a%3Fb:x"],
   ] as const) {
-    it(`verb=${raw} deploys and POST /v1${path} runs it (l.522, l.553-558)`, async () => {
+    it(`verb=${raw} deploys and POST /act${path} runs it (l.522, l.553-558)`, async () => {
       const r = rig();
       const res = await r.call("POST", `/modules?verb=${raw}&kind=action`, {
         as: "alice",
@@ -161,11 +169,11 @@ describe("the success response (l.671-682, l.1996-2012)", () => {
     assert.equal(await res.text(), "hello");
   });
 
-  it("is application/octet-stream when the verb declares no produces", async () => {
+  it("is application/json for a script verb deployed without produces", async () => {
     const r = rig();
     await put(r, "a:v");
     const res = await r.call("POST", "/a:v", { as: "alice", body: "x" });
-    assert.equal(res.headers.get("content-type"), "application/octet-stream");
+    assert.equal(res.headers.get("content-type"), "application/json");
   });
 
   it("carries nosniff and a policy that allows no script, loads no frames and submits no forms", async () => {

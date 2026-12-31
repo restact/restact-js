@@ -6,8 +6,9 @@ import { forge, makeRunner, verb } from "../../runner/test/invoke-helpers.ts";
 import { makePool } from "../../runner/test/pool-helpers.ts";
 import { detailOf, MAY_HAVE_WRITTEN, UNAVAILABLE } from "./clientTexts.helpers.ts";
 import { type CRig, calls, composeRig, prog, type Step } from "./compose.helpers.ts";
-import { rig } from "./deploy.helpers.ts";
-import { put, putFn, verbProblem, who } from "./invoke.helpers.ts";
+import { deploy, rig } from "./deploy.helpers.ts";
+import { put, putFn, putPublic, verbProblem, who } from "./invoke.helpers.ts";
+import { SCRIPT_TEXT, SECRET } from "./withheld.helpers.ts";
 
 type Pool = Awaited<ReturnType<typeof makePool>>;
 // The timing tests below set the request deadline well past the default, so a loaded machine cannot turn a chain into 504
@@ -16,6 +17,8 @@ const TIMING_MS = 120_000;
 const pr = (pool: Pool, requestTimeoutMs?: number) =>
   rig({ runner: pool as never, ...(requestTimeoutMs === undefined ? {} : { requestTimeoutMs }) });
 const edges = (...r: string[]) => (r.length ? calls(...r) : "");
+// A root waits on its composed pool children under its own wall, so it takes the maximum.
+const ROOT_WALL = (...r: string[]) => [edges(...r), "wall_ms=30000"].filter(Boolean).join("&");
 const post = (r: { call: CRig["call"] }, route: string, as: string | null = "alice") =>
   r.call("POST", `/${route}`, { ...(as === null ? {} : { as }), body: "x" });
 
@@ -29,16 +32,32 @@ describe("composition on the Node pool", () => {
   it("a child that throws forge('timeout', 'x') under a parent returning compose('c:v', '') answers 422 invalid-input (#19)", async () => {
     const r = pr(pool);
     await put(r, "c:v", { src: verb(forge("timeout", "x")) });
-    await put(r, "p:v", { src: verb("return compose('c:v', '')"), query: edges("c:v") });
+    await put(r, "p:v", { src: verb("return compose('c:v', '')"), query: ROOT_WALL("c:v") });
     await verbProblem(await post(r, "p:v"), 422, "invalid-input");
   });
 
   it("a parent passing up a plain child's method() trap answers 500 trap with the child's detail", async () => {
     const r = rig({ runner: pool as never, httpVerbs: {} });
-    await put(r, "c:v", { src: verb("request.method(); return 'c'") });
-    await put(r, "p:v", { src: verb("return compose('c:v', '')"), query: edges("c:v") });
+    await putPublic(r, "c:v", { src: verb("request.method(); return 'c'") });
+    await putPublic(r, "p:v", { src: verb("return compose('c:v', '')"), query: ROOT_WALL("c:v") });
     const b = await verbProblem(await post(r, "p:v"), 500, "trap");
     assert.equal(b.detail, "the verb is not an HTTP verb; deploy it with http=true");
+    // A fixed text of the core, so a caller who may not replace either verb reads it too.
+    const other = await verbProblem(await post(r, "p:v", "bob"), 500, "trap");
+    assert.equal(other.detail, b.detail);
+    assert.equal(other.restact_failure, undefined);
+  });
+
+  it("without httpVerbs, a parent and the child it composes read one apiRoot()", async () => {
+    const r = rig({ runner: pool as never, publicBasePath: "/pub" });
+    await putPublic(r, "c:v", { src: verb("return apiRoot()") });
+    await putPublic(r, "p:v", {
+      src: verb("return apiRoot() + ' ' + compose('c:v', '')"),
+      query: ROOT_WALL("c:v"),
+    });
+    const res = await post(r, "p:v");
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal(await res.text(), "/pub/act /pub/act");
   });
 
   it("a verb with no edges composing noexist:verb is 403 not-declared (OPT/JS-COMPOSE-DENY)", async () => {
@@ -73,7 +92,7 @@ describe("composition on the Node pool", () => {
       await put(r, `m/c${n}:v`, { src: verb(`log('child${n}'); return 'ok'`) });
       await put(r, `m/r${n}:v`, {
         src: verb(`log('root${n}'); return compose('m/c${n}:v', '')`),
-        query: edges(`m/c${n}:v`),
+        query: ROOT_WALL(`m/c${n}:v`),
       });
     }
     const seen: Record<string, string[]> = { 1: [], 2: [] };
@@ -106,7 +125,7 @@ describe("timing: a chain of 8 frames on the Node pool", () => {
       const last = i === 7;
       await put(r, `k${i}:v`, {
         src: verb(last ? "return 'leaf'" : `return compose('k${i + 1}:v', input)`),
-        query: [edges(...(last ? [] : [`k${i + 1}:v`])), "wall_ms=30000"].filter(Boolean).join("&"),
+        query: ROOT_WALL(...(last ? [] : [`k${i + 1}:v`])),
       });
     }
     const res = await post(r, "k0:v");
@@ -116,7 +135,7 @@ describe("timing: a chain of 8 frames on the Node pool", () => {
 });
 
 describe("a full pool ends the tree, it never hangs (ADR 0003)", () => {
-  it("with maxWorkers 2, a 3-frame chain ends 504 at the tree deadline", async () => {
+  it("with maxWorkers 2, a 3-frame chain's grandchild is refused at once and the root answers 503 (ADR 0023 ruling 34)", async () => {
     const pool = await makePool({ size: 2, maxWorkers: 2 });
     try {
       const r = pr(pool);
@@ -124,12 +143,12 @@ describe("a full pool ends the tree, it never hangs (ADR 0003)", () => {
       await put(r, "k1:v", { src: verb("return compose('k2:v', '')"), query: edges("k2:v") });
       await put(r, "k0:v", {
         src: verb("return compose('k1:v', '')"),
-        query: `${edges("k1:v")}&wall_ms=1000`,
+        query: `${edges("k1:v")}&wall_ms=20000`,
       });
       const t0 = performance.now();
-      await verbProblem(await post(r, "k0:v"), 504, "timeout");
-      // the two workers are blocked, so the grandchild can never start: the margin is for a slow host only
-      assert.ok(performance.now() - t0 < 10_000, "ended near the deadline");
+      await verbProblem(await post(r, "k0:v"), 503, "unavailable");
+      // both workers wait on a composed call, so the grandchild is refused well before the 20 s deadline
+      assert.ok(performance.now() - t0 < 10_000, "refused before the deadline");
     } finally {
       await pool.close();
     }
@@ -148,7 +167,7 @@ describe("a full pool ends the tree, it never hangs (ADR 0003)", () => {
       assert.ok(warm, "the pool never warmed");
       const r = pr(pool);
       await put(r, "c:v", { src: verb("return 'ok'") });
-      await put(r, "p:v", { src: verb("return compose('c:v', '')"), query: edges("c:v") });
+      await put(r, "p:v", { src: verb("return compose('c:v', '')"), query: ROOT_WALL("c:v") });
       const body = await verbProblem(await post(r, "p:v"), 503, "unavailable");
       // The child's refusal passed up by a parent that ran: the cause plus the may-have-written clause.
       assert.equal(body.detail, detailOf(UNAVAILABLE, MAY_HAVE_WRITTEN));
@@ -210,6 +229,8 @@ type Scn = {
   name: string;
   status: number;
   get?: true;
+  // The root only runs, with no composed pool call, so the slow pool adds nothing.
+  noPoolChild?: true;
   as?: string | null;
   setup: (r: CRig, m: Mode) => Promise<void>;
 };
@@ -234,7 +255,7 @@ const chainOf =
       const last = i === n - 1;
       await put(r, `k${i}:v`, {
         src: last ? src.out(m, "leaf") : src.call(m, `k${i + 1}:v`),
-        query: [edges(...(last ? [] : [`k${i + 1}:v`])), "wall_ms=30000"].filter(Boolean).join("&"),
+        query: ROOT_WALL(...(last ? [] : [`k${i + 1}:v`])),
       });
     }
   };
@@ -243,13 +264,14 @@ const scenarios: Scn[] = [
   {
     name: "not-declared",
     status: 403,
+    noPoolChild: true,
     setup: async (r, m) => void (await put(r, "k0:v", { src: src.call(m, "zz:u") })),
   },
   {
     name: "a cycle",
     status: 508,
     setup: async (r, m) => {
-      await put(r, "k0:v", { src: src.call(m, "b:v"), query: edges("b:v") });
+      await put(r, "k0:v", { src: src.call(m, "b:v"), query: ROOT_WALL("b:v") });
       await put(r, "b:v", { src: src.call(m, "k0:v"), query: edges("k0:v") });
     },
   },
@@ -259,13 +281,15 @@ const scenarios: Scn[] = [
     status: 508,
     setup: async (r, m) => {
       await put(r, "c:v", { src: src.out(m, "ok") });
-      await put(r, "k0:v", { src: src.call(m, "c:v", 17), query: edges("c:v") });
+      // 16 composed calls in a row share k0's own wall, which the 2 s default lets a starved CPU exhaust.
+      await put(r, "k0:v", { src: src.call(m, "c:v", 17), query: ROOT_WALL("c:v") });
     },
   },
   {
     name: "forbidden-side-effect",
     status: 403,
     get: true,
+    noPoolChild: true,
     setup: async (r, m) => {
       await putFn(r, "k0:v", { src: src.call(m, "c:v"), query: edges("c:v") });
       await put(r, "c:v", { src: src.out(m, "effect") });
@@ -275,9 +299,10 @@ const scenarios: Scn[] = [
     name: "a child's 403",
     status: 403,
     as: "bob",
+    noPoolChild: true,
     setup: async (r, m) => {
       await put(r, "c:v", { src: src.out(m, "secret"), query: "exec=owner" });
-      await put(r, "k0:v", { src: src.call(m, "c:v"), query: edges("c:v") });
+      await putPublic(r, "k0:v", { src: src.call(m, "c:v"), query: edges("c:v") });
     },
   },
   {
@@ -285,37 +310,170 @@ const scenarios: Scn[] = [
     status: 422,
     setup: async (r, m) => {
       await put(r, "c:v", { src: src.forge(m, "timeout") });
-      await put(r, "k0:v", { src: src.call(m, "c:v"), query: edges("c:v") });
+      await put(r, "k0:v", { src: src.call(m, "c:v"), query: ROOT_WALL("c:v") });
     },
   },
 ];
 
-describe("timing: one tree gives the same status, code and body on the pool and on the stub (#32)", () => {
+const answer = async (r: CRig, s: Scn) => {
+  const res = s.get
+    ? await r.call("GET", "/k0:v", { as: "alice" })
+    : await post(r, "k0:v", s.as === undefined ? "alice" : s.as);
+  return {
+    status: res.status,
+    type: res.headers.get("content-type"),
+    body: await res.text(),
+  };
+};
+
+// A slow pool stands in for a starved CPU: each call waits before it runs, so many composed calls in a row cost the
+// ancestors above them (not the frame's own wall) more than the 2 s default.
+const slow = (pool: Pool, ms: number): Pool =>
+  Object.create(pool, {
+    invoke: {
+      value: async (...a: Parameters<Pool["invoke"]>) => {
+        await new Promise((res) => setTimeout(res, ms));
+        return pool.invoke(...a);
+      },
+    },
+  });
+
+const pools = [
+  {
+    title:
+      "timing: one tree gives the same status, code and body on the pool and on the stub (#32)",
+    delayMs: 0,
+  },
+  {
+    title: "timing: the pool and the stub agree when every pool call is slow (#459)",
+    delayMs: 300, // 7 calls above a chain's 2 s default, so a root without its own wall fails on an idle machine too
+  },
+];
+
+for (const { title, delayMs } of pools) {
+  describe(title, () => {
+    let pool: Pool;
+    before(async () => {
+      pool = await makePool();
+    });
+    after(() => pool.close());
+
+    for (const s of scenarios.filter((x) => delayMs === 0 || !x.noPoolChild)) {
+      it(s.name, async () => {
+        const stub = composeRig();
+        await s.setup(stub, "stub");
+        const real = {
+          ...pr(delayMs === 0 ? pool : slow(pool, delayMs), TIMING_MS),
+          stub: stub.stub,
+        } as CRig;
+        await s.setup(real, "js");
+        const [a, b] = [await answer(stub, s), await answer(real, s)];
+        assert.deepEqual(b, a);
+        assert.equal(a.status, s.status);
+      });
+    }
+  });
+}
+
+describe("a composed callee's thrown message on the Node pool (ADR 0045)", () => {
   let pool: Pool;
   before(async () => {
     pool = await makePool();
   });
   after(() => pool.close());
 
-  const answer = async (r: CRig, s: Scn) => {
-    const res = s.get
-      ? await r.call("GET", "/k0:v", { as: "alice" })
-      : await post(r, "k0:v", s.as === undefined ? "alice" : s.as);
-    return {
-      status: res.status,
-      type: res.headers.get("content-type"),
-      body: await res.text(),
-    };
+  const THROWS = verb(`throw new Error('${SECRET}')`);
+  // Open to everyone, so that alice, who owns the callee, can call it.
+  const bobsRoot = async (r: ReturnType<typeof pr>, route: string, body: string) => {
+    const query = `exec=public&${ROOT_WALL("c:v")}`;
+    const res = await deploy(r, route, { as: "bob", src: verb(body), query });
+    assert.equal(res.status, 201, await res.clone().text());
   };
-  for (const s of scenarios) {
-    it(s.name, async () => {
-      const stub = composeRig();
-      await s.setup(stub, "stub");
-      const real = { ...pr(pool, TIMING_MS), stub: stub.stub } as CRig;
-      await s.setup(real, "js");
-      const [a, b] = [await answer(stub, s), await answer(real, s)];
-      assert.deepEqual(b, a);
-      assert.equal(a.status, s.status);
+
+  it("the calling verb's code sees the fixed text and nothing of the message, even for the callee's owner", async () => {
+    const r = pr(pool);
+    await put(r, "c:v", { src: THROWS });
+    await bobsRoot(
+      r,
+      "p:v",
+      "try { compose('c:v', '') } catch (e) { return [String(e), e && e.message, JSON.stringify(e)].join('|') } return 'ran'",
+    );
+    const res = await post(r, "p:v", "alice");
+    const out = await res.text();
+    assert.equal(res.status, 200, out);
+    assert.ok(out.includes(SCRIPT_TEXT), out);
+    assert.ok(!out.includes(SECRET) && !out.includes("eval_script"), out);
+  });
+
+  it("uncaught, the callee's owner gets its message and position; the root's owner gets neither", async () => {
+    const r = pr(pool);
+    await putPublic(r, "c:v", { src: THROWS });
+    await bobsRoot(r, "p:v", "return compose('c:v', '')");
+
+    const other = await post(r, "p:v", "bob");
+    const raw = await other.clone().text();
+    assert.ok(![SECRET, "eval_script", "restact_failure"].some((p) => raw.includes(p)), raw);
+    assert.equal((await verbProblem(other, 422, "script-error")).detail, SCRIPT_TEXT);
+
+    const b = await verbProblem(await post(r, "p:v", "alice"), 422, "script-error");
+    assert.equal(b.detail, SCRIPT_TEXT);
+    const f = b.restact_failure as {
+      message: string;
+      source: { name: string };
+      line: number;
+      column: number;
+    };
+    assert.ok(f, JSON.stringify(b));
+    assert.deepEqual(f.source, { name: "c:v" });
+    assert.ok(f.message.includes(SECRET), f.message);
+    assert.ok(f.line >= 1 && f.column >= 1, JSON.stringify(f));
+    assert.ok(f.message.includes(`eval_script:${f.line}:${f.column}`), f.message);
+  });
+
+  const UNSENDABLE = "the verb returned a response the server cannot send";
+  // The runner quotes the returned key, so the key is the callee's data.
+  const malformed = async (r: ReturnType<typeof pr>) => {
+    await putPublic(r, "c:v", {
+      src: `function handle(i) { return { "${SECRET}": 1 }; }`,
+      query: "http=true",
     });
-  }
+  };
+  const httpRig = () => rig({ runner: pool as never, httpVerbs: {} });
+
+  it("a callee's malformed handle return reaches the calling verb as the code and the fixed text alone", async () => {
+    const r = httpRig();
+    await malformed(r);
+    await bobsRoot(
+      r,
+      "p:v",
+      "try { compose('c:v', '') } catch (e) { return JSON.stringify([String(e), e.message, e]) } return 'ran'",
+    );
+    const res = await post(r, "p:v", "alice");
+    const out = await res.text();
+    assert.equal(res.status, 200, out);
+    // The runner frames a host refusal with control-character separators; past its tag, only the code and text remain.
+    const [, message, error] = JSON.parse(out) as [string, string, Record<string, unknown>];
+    const parts = message
+      .split(String.fromCharCode(1))
+      .filter((x) => x && x !== "restact-host-error");
+    assert.deepEqual(parts, ["invalid-verb-response", UNSENDABLE], out);
+    assert.deepEqual(error, { message }, out);
+    assert.ok(!out.includes(SECRET) && !out.includes("handle returned"), out);
+  });
+
+  it("uncaught, only the callee's owner is told the returned key", async () => {
+    const r = httpRig();
+    await malformed(r);
+    await bobsRoot(r, "p:v", "return compose('c:v', '')");
+
+    const other = await post(r, "p:v", "bob");
+    const raw = await other.clone().text();
+    assert.ok(![SECRET, "7f3a", "restact_failure"].some((x) => raw.includes(x)), raw);
+    assert.equal((await verbProblem(other, 500, "invalid-verb-response")).detail, UNSENDABLE);
+
+    const b = await verbProblem(await post(r, "p:v", "alice"), 500, "invalid-verb-response");
+    assert.equal(b.detail, UNSENDABLE);
+    const f = b.restact_failure as { message?: string } | undefined;
+    assert.match(String(f?.message), /handle returned 'SECRET-7f3a'/);
+  });
 });

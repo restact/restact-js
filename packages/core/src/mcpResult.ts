@@ -2,6 +2,7 @@ import type { HttpOutcome } from "./frame.ts";
 import { parseJson } from "./json.ts";
 import { essence, isJsonType } from "./objects.ts";
 import type { Json } from "./types.ts";
+import { exactUtf8 } from "./utf8.ts";
 
 type Item = Record<string, unknown>;
 export type CallToolResult = {
@@ -17,15 +18,6 @@ function base64(b: Uint8Array): string {
   return btoa(s);
 }
 
-// ignoreBOM: a verb's output is never rewritten, and the shared decoder drops a leading BOM.
-function decodeUtf8(bytes: Uint8Array): string | undefined {
-  try {
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-  } catch {
-    return undefined;
-  }
-}
-
 // The one item for bytes that are not text: image, audio, else an embedded resource at `uri`.
 function binaryItem(bytes: Uint8Array, media: string, uri: string): Item {
   const blob = base64(bytes);
@@ -38,16 +30,20 @@ function binaryItem(bytes: Uint8Array, media: string, uri: string): Item {
 }
 
 // ADR 0017 section 6, the non-HTTP-verb forms: one HTTP Response converted once. `uri` is the absolute URL of the
-// equivalent HTTP request, for a binary body that has no better item type.
+// equivalent HTTP request, for a binary body that has no better item type. `anyInteger` is for list_verbs, whose schemas
+// are I-JSON and may hold an integer beyond the data plane's bound; verb output keeps that bound.
 export async function toToolResult(
   res: Response,
   version: string,
   uri: string,
+  anyInteger = false,
 ): Promise<CallToolResult> {
   const bytes = new Uint8Array(await res.arrayBuffer());
-  const text = decodeUtf8(bytes);
+  const text = exactUtf8(bytes);
   const json =
-    text !== undefined && isJsonType(res.headers.get("content-type")) ? parseJson(text) : undefined;
+    text !== undefined && isJsonType(res.headers.get("content-type"))
+      ? parseJson(text, undefined, { anyInteger })
+      : undefined;
   // Under the older revisions only an object is structured; the raw bytes stay in the text item either way.
   const structured =
     json !== undefined &&
@@ -66,7 +62,7 @@ export async function toToolResult(
 // never the bare body; a status of 400 or more is a tool error that says the content is the verb's own.
 export function httpVerbResult(http: HttpOutcome, output: Uint8Array, uri: string): CallToolResult {
   const location = http.fields.find(([n]) => n.toLowerCase() === "location")?.[1];
-  const text = output.length === 0 ? undefined : decodeUtf8(output);
+  const text = output.length === 0 ? undefined : exactUtf8(output);
   const json =
     text !== undefined && isJsonType(http.contentType ?? null) ? parseJson(text) : undefined;
   const body = json !== undefined ? json : text;

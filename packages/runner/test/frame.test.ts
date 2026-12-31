@@ -2,7 +2,7 @@
 // length, script, input; FRAME_RUN 0x01, FRAME_VALIDATE 0x02; a source over MAX_SOURCE_BYTES (256 KiB)
 // or an input over MAX_INPUT_BYTES (12 MiB) throws an error with `.code === "payload-too-large"`.
 //
-// Golden vectors are copied from stackumi/restactd at 58c2d805bbeb16e470cacda174ca5a66a8857b4b:
+// Golden vectors are copied from restact/restactd at 58c2d805bbeb16e470cacda174ca5a66a8857b4b:
 //   host/src/wasm_exec/frame.rs, test `frame_pins_wire_format_and_roundtrips`
 //   examples/js-runner/src/lib.rs, tests `parse_frame_roundtrips_run_and_validate`
 //   and `parse_frame_fails_closed_on_bad_input` (the 7-byte header floor).

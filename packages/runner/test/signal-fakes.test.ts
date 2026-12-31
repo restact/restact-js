@@ -105,6 +105,7 @@ const makeProcessDriver = async (): Promise<Driver> => {
   const ns = (await import("../src/index.ts")) as unknown as { createRunner: CreateRunner };
   const r = ns.createRunner({
     wasm: { bytes: async (n: string) => new Uint8Array(readFileSync(join(gen, n))) },
+    asyncImports: false,
   }) as unknown as WasmRunner & {
     validate(s: string, o?: { signal?: AbortSignal }): Promise<Outcome<void>>;
     invoke(

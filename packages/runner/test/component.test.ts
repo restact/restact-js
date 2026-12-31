@@ -46,22 +46,52 @@ test("validate: a syntax error gives syntax-error with line and column in the me
   assert.match(message, /\b2:\d+|line 2\b/i);
 });
 
-// The cap counts every QuickJS allocation, typed arrays included; measured: the throw comes at 23 MiB.
+// The cap counts every QuickJS allocation, typed arrays included; measured: the refusal comes at 23 MiB. A refused
+// allocation is not a catchable exception: the call ends memory-limit, so the band is probed with two fixed loops.
 // Below 20 means something other than the cap stopped the bomb. Past 24 MiB the cap no longer bounds
 // memory under jco, so report it rather than widen the band.
-test("heap guard: retained 1 MiB Uint8Arrays throw out of memory between 20 and 24 MiB", async () => {
-  const inst = await instance();
-  const bomb = `function invoke(){
-    var keep = [], n = 0, err = "none";
-    try { for (; n < 64; n++) keep.push(new Uint8Array(1 << 20)); } catch (e) { keep = null; err = String(e && e.message || e); }
-    return n + "|" + err;
+const retain = (mib: number) => `function invoke(){
+    var keep = [];
+    try { for (var n = 0; n < ${mib}; n++) keep.push(new Uint8Array(1 << 20)); } catch (e) { return "caught:" + n; }
+    return "held:" + n;
   }`;
-  const out = new TextDecoder().decode(inst.invoke(encodeFrame(FRAME_RUN, enc(bomb))));
-  const [count, err = ""] = out.split("|");
-  const n = Number(count);
-  assert.match(err, /out of memory/i);
-  assert.ok(
-    n >= 20 && n <= 24,
-    `heap cap tripped after ${n} MiB retained; expected 20..24 (measured 23)`,
-  );
+
+test("heap guard: 20 MiB of retained Uint8Arrays fit under the cap", async () => {
+  const inst = await instance();
+  const out = new TextDecoder().decode(inst.invoke(encodeFrame(FRAME_RUN, enc(retain(20)))));
+  assert.equal(out, "held:20");
+});
+
+test("heap guard: 25 MiB of retained Uint8Arrays end memory-limit, and a guest try/catch never sees it", async () => {
+  const inst = await instance();
+  let caught: unknown;
+  let out = "";
+  try {
+    out = new TextDecoder().decode(inst.invoke(encodeFrame(FRAME_RUN, enc(retain(25)))));
+  } catch (e) {
+    caught = e;
+  }
+  assert.equal(out, "", `the guest's catch handled the refusal: ${out}`);
+  assert.ok(caught, "the call must end in an error");
+  const { code, message } = codeOf(caught);
+  assert.equal(code, "memory-limit");
+  assert.match(message, /heap limit/i);
+});
+
+// restactd#1812: a stack overflow is not catchable either; the guest cannot swallow it and keep running.
+test("stack guard: runaway recursion ends memory-limit, and a guest try/catch never sees it", async () => {
+  const inst = await instance();
+  const src = `function invoke(){ function f(n){ return f(n + 1) + 1 } try { return String(f(0)) } catch (e) { return "caught" } }`;
+  let caught: unknown;
+  let out = "";
+  try {
+    out = new TextDecoder().decode(inst.invoke(encodeFrame(FRAME_RUN, enc(src))));
+  } catch (e) {
+    caught = e;
+  }
+  assert.equal(out, "", `the guest's catch handled the overflow: ${out}`);
+  assert.ok(caught, "the call must end in an error");
+  const { code, message } = codeOf(caught);
+  assert.equal(code, "memory-limit");
+  assert.equal(message, "script stack limit exceeded");
 });

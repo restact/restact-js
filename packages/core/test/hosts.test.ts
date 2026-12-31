@@ -49,8 +49,16 @@ describe("Host allowlist", () => {
     const principal = fakeProvider();
     const core = makeCore({ principal });
     const res = await core.fetch(get(DISCOVERY, "evil.example"), {}, null);
-    await assertProblem(res, 403, "forbidden");
+    const b = await assertProblem(res, 403, "forbidden");
     assert.equal(principal.calls, 0);
+    assert.match(String(b.detail), /hosts option of createCore/);
+    for (const listed of ["localhost", "127.0.0.1", "::1"]) {
+      assert.ok(
+        !JSON.stringify(b).includes(listed),
+        `the allowlist entry ${listed} is not revealed`,
+      );
+    }
+    assert.ok(!JSON.stringify(b).includes("evil.example"), "the refused host name is not echoed");
   });
 
   // A runtime may hand over a request.url it never parsed (@hono/node-server's fast path, Deno): the core answers

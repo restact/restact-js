@@ -11,18 +11,28 @@ import {
   checkResponse,
   checkStatus,
   checkTotal,
+  isRelative,
   type Kind,
   label,
   VALUE,
 } from "./http.ts";
 import { admits, parseVerbStored } from "./policy.ts";
 import { problem } from "./problem.ts";
+import { ANY_QUERY } from "./queryParams.ts";
 import type { Settled } from "./settle.ts";
+import { RUNS_AS_TOKEN } from "./texts.ts";
 import type { Principal, VerbHeader, VerbRecord } from "./types.ts";
 import type { VerbsCtx } from "./verbs.ts";
 
-// The request as a frame sees it: null fields is the synthetic request of a composed or core.invoke frame.
-export type View = { method: string; fields: ReadonlyMap<string, string> | null };
+// The request as a frame sees it: null fields is the synthetic request of a composed or core.invoke frame. `base` is
+// the path and query a relative Location resolves against, under the public prefix.
+// `query` holds the declared parameters the request carries, and no other.
+export type View = {
+  method: string;
+  fields: ReadonlyMap<string, string> | null;
+  query: ReadonlyMap<string, readonly string[]>;
+  base: string;
+};
 export type HttpOutcome = {
   status: number;
   // Canonical name and the value the server will send, in the order set.
@@ -30,24 +40,33 @@ export type HttpOutcome = {
   contentType: string | undefined;
 };
 
+// Throws when the record cannot be read.
+export const carriesRunsAs = (h: Pick<VerbHeader, "declarations">) =>
+  (h.declarations as Record<string, unknown> | null | undefined)?.runsAs !== undefined;
+
 // Discovery's predicate: a verb is listed to its owner and to whoever may read or execute it. Not listed: an HTTP verb
-// without verb-http-handler (H§http-features) and a verify-gated one, since webhook-verification is never advertised
+// without verb-http-handler (H§http-features) and a verify-gated one where webhook-verification is not advertised
 // (ADR 0025 section 7).
 export const listedTo = (h: VerbHeader, p: Principal, features: readonly string[]) => {
   if (isHttpVerb(h) && !features.includes("verb-http-handler")) return false;
-  if (verifyGated(h)) return false;
+  if (verifyGated(h) && !features.includes("webhook-verification")) return false;
+  // A record that carries the opt-in is held where runs-as-owner is not advertised (ADR 0038 section 1).
+  if (!features.includes(RUNS_AS_TOKEN) && carriesRunsAs(h)) return false;
   const r = parseVerbStored(h.policy);
   return !!r && (h.owner === p.sub || admits(r.read, p, h.owner) || admits(r.execute, p, h.owner));
 };
 
 // Section 5, run once at the root's entry: a declared name the server no longer allows is 501, and a value that is not
-// visible ASCII is 400, so the verb never reads "absent" for a field the caller did send.
+// visible ASCII is 400, so the verb never reads "absent" for a field the caller did send. `skip` names fields whose
+// values are judged elsewhere: a verify-gated verb's scheme fields are step 4's, and a bad byte there is
+// malformed-header (ADR 0032 section 5). They are still declared names, so the ceiling judges them above.
 export function entryView(
   ctx: VerbsCtx,
   decl: EffectiveGrants["httpVerb"],
   method: string,
   headers: Headers,
-): Response | View {
+  skip: readonly string[] = [],
+): Response | Omit<View, "base" | "query"> {
   const names = decl?.requestHeaders ?? [];
   const fields = new Map<string, string>();
   // Every declared name is judged before any value is read, so a bad value never hides a lowered ceiling.
@@ -70,7 +89,7 @@ export function entryView(
     const v = headers.get(n);
     if (v === null) continue;
     // A repeated field arrives combined with `, `; the verb reads the combined value.
-    if (!VALUE.test(v)) {
+    if (!skip.includes(n) && !VALUE.test(v)) {
       return problem(
         400,
         "invalid-input",
@@ -115,6 +134,15 @@ export function httpFrame(
     return { code: "invalid-input", message };
   };
   const notDeclared = () => refuseInput("the field is not declared in request_headers");
+  const queryNames = new Set(decl?.requestQuery);
+  const queryValues = (name: unknown) => {
+    if (!decl) throw trap();
+    const k = String(name);
+    if (k === ANY_QUERY || !queryNames.has(k)) {
+      throw refuseInput("the query parameter is not declared in request_query");
+    }
+    return view.query.get(k) ?? [];
+  };
   // The first refusal is the one reported, whatever the verb does next.
   const refuse = (detail: string) => {
     st.refused ??= detail;
@@ -134,6 +162,8 @@ export function httpFrame(
     use(r.value);
   };
   const imports = {
+    // Configuration only, never the request, so no caller can steer the links a verb writes.
+    host: { apiRoot: () => `${ctx.publicBase}/act` },
     request: {
       method() {
         if (!decl) throw trap();
@@ -145,11 +175,13 @@ export function httpFrame(
         if (!decl.requestHeaders.includes(k)) throw notDeclared();
         return view.fields?.get(k);
       },
+      query: (name: unknown) => queryValues(name)[0],
+      queryAll: (name: unknown) => [...queryValues(name)],
     },
     response: {
       setStatus: (n: unknown) =>
         setter(
-          () => checkStatus(kind, cx.grant, n as number),
+          () => checkStatus(kind, cx.grant, n as number, rec.name),
           (v) => {
             st.status = v;
           },
@@ -164,8 +196,8 @@ export function httpFrame(
               // The status may still change, so the setter judges the value against each status this verb's kind and
               // grant can send with one; the return check pairs it with the final status.
               const tries = [201, 302, 303]
-                .filter((status) => checkStatus(cx.kind, cx.grant, status).ok)
-                .map((status) => checkLocation(out, { ...cx, status }));
+                .filter((status) => checkStatus(cx.kind, cx.grant, status, rec.name).ok)
+                .map((status) => checkLocation(out, { ...cx, status, base: view.base }));
               const good = tries.find((t) => t.ok);
               if (!good?.ok) {
                 return (tries[0] ?? {
@@ -178,7 +210,10 @@ export function httpFrame(
             const key = r.value.name.toLowerCase();
             const given = new Map(st.given).set(key, [r.value.name, value as string]);
             const sent = new Map(st.sent).set(key, [r.value.name, out]);
-            for (const m of [given, sent]) {
+            // A relative Location counts as the verb wrote it, not with the request's path and query it carries.
+            const loc = given.get("location");
+            const counted = loc && isRelative(loc[1]) ? new Map(sent).set("location", loc) : sent;
+            for (const m of [given, counted]) {
               const total = checkTotal([...m.values()]);
               if (!total.ok) return total;
             }
@@ -200,20 +235,21 @@ export function httpFrame(
   };
 
   // Section 4 step 4: the checks that need the whole response, on a verb's success.
-  const outcome = (bodyLength: number): HttpOutcome | Response => {
+  const outcome = (bodyLength: number): HttpOutcome | { refused: string } => {
     const status = st.status ?? 200;
     const fields = Object.fromEntries([...st.sent].map(([k, [, v]]) => [k, v]));
-    const loc = st.sent.get("location");
+    // The verb's own value is judged: the resolved one can carry text from the base that a verb may not write.
+    const loc = st.given.get("location");
     const why = [
       checkResponse({ status, fields, bodyLength }),
-      ...(loc ? [checkLocation(loc[1], { ...cx, status })] : []),
+      ...(loc ? [checkLocation(loc[1], { ...cx, status, base: view.base })] : []),
     ].find((c) => !c.ok);
-    if (why && !why.ok) return problem(500, "invalid-verb-response", {}, { detail: why.detail });
+    if (why && !why.ok) return { refused: why.detail };
     return { status, fields: [...st.sent.values()], contentType: st.contentType };
   };
-  // Only what the bindings supply: a `none` interface is left to the runner's stand-in.
   return {
     imports: {
+      host: imports.host,
       ...(eff.request === "none" ? {} : { request: imports.request }),
       ...(eff.response === "none" ? {} : { response: imports.response }),
     },

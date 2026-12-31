@@ -1,5 +1,5 @@
 // ADR 0011 sections 2, 3 and 10: the switch, the ceiling, the fixed deny, deployment and discovery. H§ names a section
-// of draft-byrd-restact-http-verbs-00.md at stackumi/restact 254f20b; line numbers are that file's.
+// of draft-byrd-restact-http-verbs-00.md at restact/restact 254f20b; line numbers are that file's.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createCore, memoryStore } from "../src/index.ts";
@@ -40,6 +40,7 @@ describe("the switch: nothing is advertised or accepted without httpVerbs (N5, H
     const on = httpRig();
     const s = await serviceOf(on);
     assert.ok((s.features as string[]).includes("verb-http-handler"));
+    assert.ok((s.features as string[]).includes("verb-relative-location"));
     assert.ok(s.httpVerbs, "service.httpVerbs is present (l.707-714)");
     for (const off of [
       httpRig({ httpVerbs: null }),
@@ -47,6 +48,7 @@ describe("the switch: nothing is advertised or accepted without httpVerbs (N5, H
     ]) {
       const t = await serviceOf(off);
       assert.ok(!(t.features as string[]).includes("verb-http-handler"));
+      assert.ok(!(t.features as string[]).includes("verb-relative-location"));
       assert.equal(t.httpVerbs, undefined, "no discovery member the token covers (l.213)");
     }
   });
@@ -83,6 +85,50 @@ describe("the switch: nothing is advertised or accepted without httpVerbs (N5, H
     );
     const on = httpRig();
     assert.equal((await dep(on, "a:v", "requires=verb-http-handler")).status, 201);
+  });
+
+  // #939: the function is host.api-root, which every verb holds, so its token depends on no other feature.
+  it("advertises host-api-root with and without verb-http-handler, and request-api-root never", async () => {
+    for (const [r, http] of [
+      [httpRig(), true],
+      [httpRig({ httpVerbs: null }), false],
+      [httpRig({ httpVerbs: null, httpFrames: false }), false],
+    ] as const) {
+      const features = (await serviceOf(r)).features as string[];
+      assert.equal(features.includes("verb-http-handler"), http, "control");
+      assert.ok(features.includes("host-api-root"), features.join());
+      assert.ok(!features.includes("request-api-root"), features.join());
+    }
+  });
+
+  for (const [name, o] of [
+    ["without httpVerbs", { httpVerbs: null }],
+    ["with httpVerbs", {}],
+  ] as const) {
+    it(`${name}, requires=host-api-root is 201 and requires=request-api-root is 501 as any unknown token`, async () => {
+      const r = httpRig(o);
+      const res = await dep(r, "a:v", "requires=host-api-root");
+      assert.equal(res.status, 201, await res.clone().text());
+      const detail = async (token: string) => {
+        const p = await assertProblem(
+          await dep(r, "a:w", `requires=${token}`),
+          501,
+          "unsupported-feature",
+        );
+        return String(p.detail).replaceAll(token, "<token>");
+      };
+      assert.equal(await detail("request-api-root"), await detail("no-such-token"));
+      assert.equal((await stored(r)).length, 1, "only the accepted verb was stored");
+    });
+  }
+
+  it("requires=verb-relative-location is 501 without httpVerbs and 201 with it", async () => {
+    const q = "requires=verb-relative-location";
+    const off = httpRig({ httpVerbs: null });
+    await assertProblem(await dep(off, "a:v", q), 501, "unsupported-feature");
+    const on = httpRig();
+    const res = await dep(on, "a:v", q);
+    assert.equal(res.status, 201, await res.clone().text());
   });
 });
 
@@ -124,6 +170,13 @@ describe("createCore refuses a bad httpVerbs (ADR 0011 section 2, H§http-reques
       assert.throws(() => build({ requestHeaders: [name.toUpperCase()] }));
     });
   }
+  // ADR 0029: the key is the host's to read, never a verb's, whether or not the host enabled idempotency.
+  it("refuses to start with idempotency-key in requestHeaders", () => {
+    assert.throws(() => build({ requestHeaders: ["idempotency-key"] }));
+    assert.throws(() => build({ requestHeaders: ["Idempotency-Key"] }));
+    // Control: another name beside it builds, so the refusal is about this field.
+    assert.doesNotThrow(() => build({ requestHeaders: ["accept"] }));
+  });
   it("refuses a name from the principal provider's identityFields", () => {
     assert.throws(() =>
       build({ requestHeaders: ["x-api-key"] }, { identityFields: ["X-API-Key"] }),
@@ -458,6 +511,7 @@ describe("discovery and meta carry httpVerb (H§http-discovery l.707-735)", () =
     assert.equal((await dep(r, "a:v", q)).status, 201);
     const want = {
       requestHeaders: ["accept", "x-github-event"],
+      requestQuery: [],
       produces: ["text/plain", "image/png"],
       redirects: "same-origin",
     };
@@ -469,8 +523,8 @@ describe("discovery and meta carry httpVerb (H§http-discovery l.707-735)", () =
     assert.deepEqual(member(meta, "httpVerb"), want);
     assert.deepEqual(
       (await stored(r))[0]?.declarations.httpVerb,
-      want,
-      "the record stores the same",
+      { ...want, httpProduces: ["image/png", "text/plain"] },
+      "the record stores the same, and http_produces as sent",
     );
   });
   it("deduplicates produces on the essence without case", async () => {
@@ -485,12 +539,13 @@ describe("discovery and meta carry httpVerb (H§http-discovery l.707-735)", () =
       ["text/plain"],
     );
   });
-  it("defaults produces to application/octet-stream and redirects to none", async () => {
+  it("defaults produces to application/json and redirects to none", async () => {
     const r = httpRig();
     await dep(r, "a:v", "http=true&http_produces=text/plain");
     assert.deepEqual(member(await entryFor(r, "a:v", "alice"), "httpVerb"), {
       requestHeaders: [],
-      produces: ["application/octet-stream", "text/plain"],
+      requestQuery: [],
+      produces: ["application/json", "text/plain"],
       redirects: "none",
     });
   });

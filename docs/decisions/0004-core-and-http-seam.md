@@ -1,5 +1,7 @@
 # 0004. Core package and HTTP seam
 
+[Decision records](README.md) · [Mounting guide](../mounting.md)
+
 Status: Accepted, 2026-11-10.
 
 Amended 2026-11-22 (#111): `target` stays a required, positional argument of `core.fetch`. The Hono, Express and fetch
@@ -15,7 +17,7 @@ mount point the path prefix of the server's base URL. Callers are untrusted: the
 field, the body and the credential.
 
 Section references in this record and in records 0005 to 0008 are to `draft-byrd-restact-protocol-00.md` at
-stackumi/restact be1b753, by section anchor and, inside a long section, by paragraph name.
+restact/restact be1b753, by section anchor and, inside a long section, by paragraph name.
 
 ## Decision
 
@@ -50,7 +52,7 @@ re-dispatch or a binding named `incoming` cannot stand in. With no target (`null
 `\`, in the `Request`'s own `url` (Nathan, 2026-11-12; the `\`, 2026-11-14). Deno and workerd hand that over as
 received, dot segments included, so the core refuses them there too. Where the runtime parsed it first (Node's
 `Request`, Bun 1.4) it has none left, and the core serves the path as the platform normalized it, which §grammar exempts
-(stackumi/restact#115). The core's smokes run `core.fetch` behind each runtime's own server, since `new Request()`
+(restact/restact#115). The core's smokes run `core.fetch` behind each runtime's own server, since `new Request()`
 parses the URL on every runtime and would never show a dot segment, and workerd loads the type-stripped sources with
 no bundler. They assert `400` on Deno and workerd and `200` on Bun (#95). A Worker on `workers.dev` received
 `/a/../b`, `/a/%2e%2e/b`, `/a/./b`, `/a\b` and `/a%5cb` unchanged in `request.url` over HTTP/1.1 and HTTP/2 (#120,
@@ -110,10 +112,10 @@ Base path:
   none: the `service` object of discovery does not depend on the caller (§discovery "Per-caller listing"), and
   a prefix a caller could choose would reach other callers through every link the server writes.
 - The core removes the base path from the request path only at a segment boundary: under `/restact`,
-  `/restact/v1/x` is inside the base and `/restactx/v1/x` is not. A request outside the base is answered
+  `/restact/act/x` is inside the base and `/restactx/act/x` is not. A request outside the base is answered
   `404` (`not-found`) and reaches no store.
 - Discovery is at `<base>/.well-known/restact` (§discovery "Under a prefix"), and objects, verbs and deploy are
-  at `<base>/v1/...`. Under a prefix the core does not answer at the origin's `/.well-known/restact`.
+  at `<base>/act/...`. Under a prefix the core does not answer at the origin's `/.well-known/restact`.
   restact-conformance finds both once it is given the base URL.
 - Object paths and routes never carry the prefix: a discovery `route`, `$name`, the path of a `readers:`
   matcher, a path a verb composes or passes to a capability interface, and every path a store sees. URI
@@ -186,6 +188,10 @@ change an authorization decision. A caller gains nothing beyond its own authorit
 - The Express URL's authority from `req.host` or `X-Forwarded-Host`, or its scheme from `req.protocol`: under
   `trust proxy` they follow fields the caller may set (`X-Forwarded-Host`, `X-Forwarded-Proto`), and the URL
   would differ from what Hono sees for the same request.
+- The public origin from `Forwarded` or `X-Forwarded-*` behind a configured trusted proxy: the core is never given
+  the peer address, and workerd has none to give, so it cannot tell a trusted proxy's field from a caller's, and an
+  origin taken from a field outside a cache's key would reach other callers.
+- A path-only `uri` on an MCP binary resource: it is not the URI of the equivalent HTTP request (MCP draft, Parity).
 - Refusing an absolute-form target: RFC 9112 §3.2.2 requires a server to accept it, and `@hono/node-server`
   does, so the two frameworks would answer one request differently.
 - The `Host` check in each adapter: a copy of the check and of the core's Problem Details body in every adapter,
@@ -212,7 +218,8 @@ change an authorization decision. A caller gains nothing beyond its own authorit
   its origin"). The Content-Security-Policy on every response whose body is a verb's output is then a MUST,
   and so are the same rules on every response that carries client-supplied content, `GET …:verb/code` among
   them. The core sets both on every such response.
-- Behind a proxy that removes the prefix, `publicBasePath` carries the prefix clients use (see the amendment below).
+- Behind a proxy that removes the prefix, `publicBasePath` carries the prefix clients use; behind
+  one that rewrites `Host` or ends TLS, `publicOrigin` carries the origin (see the amendments below).
 - Host middleware can replace the headers the core sets on verb output (§security "Verb output on the server's origin").
   Express runs earlier middleware first, and the adapter replaces a same-named field it set; middleware that hooks
   `writeHead` (`on-headers`) runs after the adapter and is not covered. Hono runs a middleware's code after
@@ -242,3 +249,37 @@ A second option, `publicBasePath`, covers a proxy that removes the prefix before
 - Like `basePath`, it comes from configuration only, never from a request header field, so a caller cannot choose
   the prefix and a cached response carries no caller's prefix.
 - An HTTP verb's own `Location` is the verb's and is not rewritten.
+
+## Amendment, 2026-12-01 (#347)
+
+A third option, `publicOrigin`, covers a proxy that rewrites `Host` or ends TLS. Accepted, approved by Christopher Byrd, 2026-12-01.
+
+- `publicOrigin` is the scheme and authority written into every absolute URI the core emits, with `publicBasePath`
+  after it. Today that is the `uri` of an MCP binary resource. A future absolute reference must use it too.
+- `createCore` throws a `TypeError` naming `publicOrigin` unless it equals `new URL(value).origin` and the scheme is
+  `http` or `https`: no path, query, fragment, trailing `/`, userinfo, upper case or default port. It also refuses
+  `*` in the host, an empty label and port 0, and accepts a single trailing dot. It is not checked against `hosts`.
+- It defaults to the request URL's origin. Routing, the `hosts` check, the cross-site check and the requests the MCP
+  facet builds for itself keep the request URL.
+- Setting it does not make that origin same-origin for the cross-site check, which compares `Origin` with the request
+  URL. A deployment that serves browsers lists the public origin in `origins`.
+- Like `basePath` and `publicBasePath`, it comes from configuration only. `Forwarded`, `X-Forwarded-Host` and
+  `X-Forwarded-Proto` are never read: the core is never given the peer address, and workerd has none to give, so it
+  cannot tell a trusted proxy's field from a caller's, and an origin taken from a field outside a cache's key would
+  reach other callers.
+- Channel reach: the MCP facet only. The HTTP API writes no absolute URI.
+
+Revisit when a deployment needs a different public origin per request; a function-valued `publicOrigin` is the
+additive path.
+
+## Amendment, 2026-12-23 (#706)
+
+A relative `Location` of an HTTP verb is a URI reference the core writes: it is resolved under `publicBasePath`, else
+`basePath`, and the resolved path is sent ([ADR 0011](0011-http-verbs.md), Amendment, 2026-12-23, #706). A
+`Location` that the verb writes as a path or an absolute URL still gets no prefix.
+
+## Amendment, 2026-12-30: the process pool
+
+For ADR 0024 slice 9 ([#247](https://github.com/restact/restact-js/issues/247)). The package table has the pool on Node
+only. It also runs on Deno and Bun (ADR 0023 section 7), and the package exports the process pool at `./process`, for
+Node on Linux ([ADR 0024](0024-process-executor.md), "As built, slice 9").

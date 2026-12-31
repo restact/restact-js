@@ -117,6 +117,32 @@ test("getCoreModule returns a held module and throws on a missing or unknown nam
   assert.ok(out.ok);
 });
 
+// #939: the core supplies host.api-root, and the runner's own log stays beside it.
+test("the host import holds the bridged apiRoot and the child's own log, which never crosses as a call", async () => {
+  const instantiate: Instantiate = async (_get, imports) => ({
+    invoke: async () => {
+      const host = iface(imports as never, "rest-act:plugin/host") as unknown as {
+        apiRoot(): Promise<string>;
+        log(level: string, message: string): void;
+      };
+      assert.equal(typeof host.log, "function", "no host.log");
+      assert.equal(typeof host.apiRoot, "function", "no host.apiRoot");
+      host.log("info", "mine");
+      return enc(await host.apiRoot());
+    },
+  });
+  const f = fakeFwd(newSeen(), { call: () => "/pub/act" });
+  const child = await createChild({ instantiate, modules: {} });
+  const out = await child.run(frame(), f.fwd, { kind: "js" });
+  assert.ok(out.ok, JSON.stringify(out));
+  assert.deepEqual(out.value, enc("/pub/act"));
+  assert.deepEqual(
+    f.calls.map((c) => `${c.iface}.${c.fn}`),
+    ["host.apiRoot"],
+  );
+  assert.equal(f.logs.length, 1, "the log line did not reach the front");
+});
+
 test("an instantiate that fails (a missing module) ends the call as a failure outcome and leaks no text", async () => {
   const g = fakeGlue((get) => {
     get("js_runner_jspi.missing-module.wasm");
@@ -297,9 +323,17 @@ test("the child entry and the src files it takes have no node: import and no top
   for (const rel of [
     "workerd/child.ts",
     "workerd/entry.ts",
+    // The wr and cc children ship in their own bundles and hold to the same rule.
+    "workerd/wasm-child.ts",
+    "workerd/compile-child.ts",
     // code.ts and digest.ts run in the executor, also on workerd.
     "workerd/code.ts",
     "workerd/digest.ts",
+    // The wr and cc bundles ship these too.
+    "workerd/cores.ts",
+    "workerd/logs.ts",
+    "workerd/wire.ts",
+    "wasmCodes.ts",
     "call.ts",
     "plugin.ts",
     "stubs.ts",

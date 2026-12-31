@@ -20,6 +20,8 @@ import type { Principal, VerbStore } from "./types.ts";
 export type BindingConfig = {
   readonly mode: "implicit" | "strict";
   readonly operator: ((principal: Principal) => boolean) | undefined;
+  // Who may create an object (ADR 0050); undefined: any caller the other rules admit.
+  readonly mayCreate: ((principal: Principal, path: string) => boolean) | undefined;
   // The ancestor-creation guard applies: strict, with authentication.
   readonly guard: boolean;
   readonly verbs: VerbStore;
@@ -52,6 +54,7 @@ const fullAuthority = new WeakSet<Principal>();
 export const markFullAuthority = (principal: Principal): void => {
   fullAuthority.add(principal);
 };
+export const isFullAuthority = (principal: Principal): boolean => fullAuthority.has(principal);
 
 // Keyed by core as well as principal: one principal object can meet two cores with different predicates.
 const decided = new WeakMap<object, WeakMap<Principal, boolean>>();
@@ -100,7 +103,8 @@ export function refuseRootScope(
   refuseSlash(pattern);
   if (!ctx.provider.configured || !isRootScope(pattern) || isOperator(ctx, principal)) return null;
   return problem(403, "forbidden", PRIVATE(ctx), {
-    detail: "a verb at root scope reaches every object; only an operator may define or replace one",
+    detail:
+      "a verb at root scope reaches every object, so only an operator may define or replace one; deploy it under an object path, or set the operator option of createCore to accept this caller",
   });
 }
 
@@ -123,7 +127,7 @@ export type Binding =
 // One body for an absent anchor and for one the caller may not read, so the two cannot be told apart.
 const unbound = (ctx: ObjectsCtx, anchor: string) =>
   problem(409, "object-binding", PRIVATE(ctx), {
-    detail: `no object exists at ${anchor}; create it first`,
+    detail: `no object exists at ${anchor}; create it first with PUT ${ctx.publicBase}/act${anchor}`,
   });
 
 // Under strict, for a define, replace, policy write ("bind") or code delete ("remove"). An unanchored pattern ("")

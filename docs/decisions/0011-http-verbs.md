@@ -1,16 +1,53 @@
 # 0011. HTTP verbs and webhook verification
 
+[Decision records](README.md) · [HTTP verbs](../../packages/core/README.md#http-verbs)
+
 Status: Accepted, 2026-11-15, for #74. Pre-release; rulings N5 to N8 (Nathan, 2026-11-12), N11 and N12 (Nathan,
 2026-11-14). Tasks T0 to T6 are done: T0 (PR #123, pin nightly-20261114, ADR 0002), T1 and T2 (PR #77), T3 and T4 (PR
 #78), T5 (PR #144) and T6 (this record's close and the READMEs; its PR also closes #140, #146 and #147). Accepted first
 2026-11-12; amended 2026-11-14 for `interfaces` (#52, section 10), N11 and N12. T0 landed 2026-11-14, pin
 nightly-20261114 (ADR 0002).
 
-Amended 2026-11-15: stackumi/restact#131, #134 and #142 were answered (restact#135 and #145), which supersedes N6 and
+Amended 2026-11-15: restact/restact#131, #134 and #142 were answered (restact#135 and #145), which supersedes N6 and
 the non-HTTP part of N11 and N12. Sections 4, 5 and 11, the rulings and the tests below describe the answered state; the
 rulings keep their words and are marked. See "Amendment, 2026-11-15" before the tests.
 
+Amended by [ADR 0039](0039-active-properties.md) (2026-12-06), for #532: with the `accessors` option on, accessor names
+can be deployed and bare object paths dispatch to them. Section 9's "accessor dispatch is not served" and the accessor
+notes in the deploy section hold only with the option off, except the status rule: the frame checks a status against the
+verb's name whatever the option (ADR 0039 section 5), so "cannot arise" in the accessor rules is false with the option
+off too, for a record another writer stored at an accessor name.
+
 Amended by ADR 0025 (2026-11-25): sections 3, 9 and 10: the `httpVerb` in discovery and `meta` is the parse the frame enforces; a stored record whose `httpVerb` has a `verify` member is held `501` and left out of discovery; and the hold of section 9, "at the `requires` step", comes after authority and before the `requires` check.
+
+Amended 2026-12-22, for #749: section 3's stored shape gains `httpProduces`, the `http_produces` list as sent, which a
+redeploy that keeps the declaration reads (Nathan Byrd's ruling of 2026-12-22).
+
+Amended 2026-12-23, for #706: sections 2, 6 and 10 gain the relative `Location` (form 3) and the token
+`verb-relative-location`. See "Amendment, 2026-12-23 (#706)".
+
+Amended 2026-12-26, for #689: sections 2, 3, 4 and 10 gain declared query parameters (`request_query`, `request.query`,
+`request.queryAll`) and the token `verb-http-query`. See "Amendment, 2026-12-26 (#689)".
+
+Amended by ADR 0029 (2026-12-03): section 2's fixed deny gains `idempotency-key`.
+
+Amended by [ADR 0035](0035-write-scope.md) (2026-12-04), for #323: section 2's fixed deny of request fields gains `restact-write-scope`, and the response field of that name is outside the allowlist a verb may set. The core owns the field.
+
+Amended by ADR 0033 (2026-11-30), for #166: section 12's cost bullet says the webhook account is separate from the `ownerQuota` caps.
+
+Amended by [ADR 0038](0038-runs-as-owner.md) (2026-12-13), for #503: a verified delivery of a verb that runs as its
+owner runs as that owner's attenuated principal, not the anonymous one (ADR 0038 section 8). The authority bullet holds
+for a verb that runs as its caller.
+
+Amended 2026-12-27, for [#982](https://github.com/restact/restact-js/issues/982) and
+[#983](https://github.com/restact/restact-js/issues/983): section 12. `webhook-verification` needs the `secrets` option in either
+form and not the token `secrets-management`, which a host's own lookup does not advertise. No path is a mount: a key is a secret
+at `/secrets` ([ADR 0030](0030-secrets-mount.md)) or comes from that lookup. See the two amendments of 2026-12-27 in
+[ADR 0032](0032-webhook-verification.md).
+
+Amended by [ADR 0045](0045-failure-detail.md) (2026-12-22), for #704: section 1's minted `invalid-verb-response` row
+answers a fixed `detail` for a `handle` return whose shape is wrong, and the runner's message goes in `restact_failure`
+to a caller who may replace the failed verb's code.
 
 ## Context
 
@@ -22,7 +59,7 @@ pass (ADR 0008, #191); it selects none for `webhook-verification`.
 
 References: "H§x" is a section of `draft-byrd-restact-http-verbs-00.md`, "§x" one of
 `draft-byrd-restact-protocol-00.md` and "C§x" one of `draft-byrd-restact-connectors-00.md`, all by section anchor at
-stackumi/restact 254f20b. restactd references are to `wit/http.wit`,
+restact/restact 254f20b. restactd references are to `wit/http.wit`,
 `spec/decisions/0161-http-shaped-verbs-in-the-reference-host.md` (ADR-0161) and its plan
 `spec/decisions/board-0161/plan.md` at 2bfea3d7.
 
@@ -32,7 +69,8 @@ What restact-js has today, which bounds this design:
   issue and arrives here as a re-pin.
 - The core supplies one import, `compose` (ADR 0010). No verb can write an object, publish an event, read an identity,
   call a model or reach the network. Composition runs only on the Node pool.
-- `Idempotency-Key` and `Prefer: respond-async` are ignored (ADR 0009 section 6).
+- `Idempotency-Key` and `Prefer: respond-async` are ignored (ADR 0009 section 6). Amended by ADR 0029 (2026-12-03):
+  `Idempotency-Key` is honored when `createCore` has `idempotency`.
 - The grammar refuses the reserved names `get`, `list`, `set`, `create`, `update`, `delete` and `on*` (`path.ts`), so no
   accessor verb or lifecycle hook can be deployed. There is no MCP facet, subscription or schedule.
 - The seam is a Fetch `Request` (ADR 0004). Every Fetch runtime combines repeated field lines into one value joined by
@@ -89,7 +127,9 @@ At the re-pin, `@restact/runner` changes in these places and nowhere else:
 H§http-request, H§http-rule-kinds, H§http-reference-defaults.
 
 - `createCore` gains `httpVerbs?: { requestHeaders?: readonly string[]; redirectOrigins?: readonly string[] }`. Without
-  it the core advertises neither token (N5). With it the core advertises `verb-http-handler`, and `createCore` throws a
+  it the core advertises none of these tokens (N5). With it the core advertises `verb-http-handler` and, always beside
+  it, `verb-relative-location` (section 6) and `verb-http-query`
+  (Amendment, 2026-12-26, #689), and `createCore` throws a
   `TypeError` when `runner.httpFrames !== true`: a runner without the interfaces cannot frame an HTTP verb's call or
   carry its header reads and setters, so the token would promise what no verb could do (H§http-features).
 - The ceiling is the reference default (`accept`, `accept-language`, `content-type`, `x-hub-signature-256`,
@@ -100,7 +140,8 @@ H§http-request, H§http-rule-kinds, H§http-reference-defaults.
 - The fixed deny is `authorization`, `proxy-authorization`, `cookie` and `cookie2`; the principal provider's
   `identityFields` (ADR 0006: the fields identity is read from); the ten proxy fields H§http-request lists; and the
   connection-specific fields `connection`, `proxy-connection`, `keep-alive`, `te`, `transfer-encoding` and `upgrade`
-  (RFC 9110 §7.6.1). A name in `requestHeaders` that is on the deny throws: the server refuses to start. A default name
+  (RFC 9110 §7.6.1); and `idempotency-key`, added by restact-js (ADR 0029, 2026-12-03), which the core owns when
+  `idempotency` is set. A name in `requestHeaders` that is on the deny throws: the server refuses to start. A default name
   that is on the deny, because a provider reads identity from it, leaves the ceiling without a word.
 - `redirectOrigins` are the origins of the `listed-origins` grant. Each must be an `https` origin that serializes to
   itself (`new URL(o).origin === o`), or `createCore` throws. The list is empty by default and there is no other
@@ -112,8 +153,9 @@ H§http-request, H§http-rule-kinds, H§http-reference-defaults.
 
 H§http-deploy, H§http-content-type, H§http-entries, §deployment.
 
-`POST /v1/modules` recognizes `http`, `request_headers`, `http_produces` and `redirects` only while `verb-http-handler`
-is advertised. Elsewhere each stays an unrecognized parameter, `400` naming it (H§http-features).
+`POST /act/modules` recognizes `http`, `request_headers`, `http_produces` and `redirects` only while `verb-http-handler`
+is advertised. Elsewhere each stays an unrecognized parameter, `400` naming it (H§http-features). `request_query` joins
+them, and the stored shape gains `requestQuery` (Amendment, 2026-12-26, #689).
 
 - `http`: `true` or `false`, exactly.
 - `request_headers`: split on `,`, never trimmed; an empty value declares none. Each entry is a token, compared
@@ -136,9 +178,12 @@ is advertised. Elsewhere each stays an unrecognized parameter, `400` naming it (
   is not advertised, so no `*:` edge exists to refuse.
 
 These are `400`s and sit with the other `400`s of a deploy, before its `415` and `501` (ADR 0009, ADR 0010). The record
-stores `declarations.httpVerb = { requestHeaders, produces, redirects }`: the declared names sorted, then the effective
-`produces` type (the declared one, or `application/octet-stream`) followed by the `http_produces` types not already
-listed, then the grant. A verb that is not an HTTP verb has no `httpVerb` member. `PUT …:verb/code` keeps it and a
+stores `declarations.httpVerb = { requestHeaders, produces, redirects, httpProduces }`: the declared names sorted, then the declared
+`produces` type, if any, followed by the `http_produces` types not already listed, then the grant. When none is declared,
+discovery, `meta` and the frame put the default of the current code first
+([ADR 0046](0046-script-produces-default.md)). `httpProduces` is the `http_produces` list as sent, present only when the
+parameter was sent. Discovery and `meta` never show it; a redeploy that keeps the declaration reads it
+([ADR 0032](0032-webhook-verification.md) section 4). A verb that is not an HTTP verb has no `httpVerb` member. `PUT …:verb/code` keeps it and a
 redeploy re-declares it, which `replaced()` and `serveModules` already do (H§http-deploy last paragraph).
 
 The accessor rules (no `3xx`, `201` only for `create`) cannot arise: the grammar refuses accessor names (a redirect
@@ -150,6 +195,8 @@ deployed with `http=true` is an HTTP verb and runs in mode `0x03` (ADR 0015 sect
 ### 4. The frame
 
 H§http-guest "Frames" and "Setters", H§http-request "Which frame sees the request".
+
+The `request` interface also has `query` and `queryAll` (Amendment, 2026-12-26, #689).
 
 `runVerb` builds one frame per invocation, holding the request view and the response state, and passes the runner the
 `request` and `response` interfaces beside `compose`. Illustrative only:
@@ -170,6 +217,8 @@ type HttpState = {
   fields it read at entry (section 5). Every other frame, a composed child or a `core.invoke` call, gets the synthetic
   view: no fields, and `GET` for a function or `POST` for an action. The view is a parameter of that one `runVerb`
   call and never shared state, so no frame reads another's.
+- `apiRoot()` is a function of the `host` interface, which every verb has. It belongs neither to `request` nor to the view
+  (section "The API root's path").
 - `request.method()` returns the view's method in a frame of an HTTP verb. A frame of a verb that is not an HTTP verb
   holds neither `request` nor `response`: any call to `method`, `header` or a setter ends the invocation (H§http-guest,
   answered in restact#145). The import object stays, because the frame's import set is fixed (N11); its functions
@@ -182,8 +231,8 @@ type HttpState = {
   and throws `invalid-verb-response` with the refusal's detail. A later call replaces an earlier value.
 - A frame of a verb that is not an HTTP verb gets the same imports; calling any of them is the trap of the first
   bullet, with the detail "the verb is not an HTTP verb; deploy it with http=true".
-- While the token is not advertised, `method`, `header` and the setters throw `unsupported-feature`, so no code the
-  token covers is emitted (H§http-features).
+- While the token is not advertised, `method`, `header`, `query`, `queryAll` and the setters throw
+  `unsupported-feature`, so no code the token covers is emitted (H§http-features).
 - The runner call carries `http: true` for an HTTP verb's frame (mode `0x03`) and nothing otherwise (mode `0x01`).
 
 At the frame's boundary the outcome is decided in this order, after a failed object read, which outranks all of
@@ -253,7 +302,7 @@ Fields:
 
 - Only `Content-Disposition`, `Cache-Control`, `Content-Language` and `Location`, compared case-insensitively. A value
   is visible ASCII, space and tab. The names and values set total at most 8192 bytes, counted on the verb's values and
-  again on the values the server will send.
+  again on the values the server will send, except that a relative `Location` counts only as the verb wrote it.
 - `Content-Disposition` is parsed into `inline` or `attachment` and an optional file name from `filename` (token or
   quoted string) or `filename*` (RFC 8187, `UTF-8` only; it wins when both are present). Any other or repeated parameter
   is refused, and so is a decoded name over 255 bytes of UTF-8 or holding `/`, `\`, `"`, `%`, a character of category
@@ -269,12 +318,25 @@ Fields:
   path does not begin with `//`. H§http-location allows any fixed `https` origin and says every one gives the same
   result for this form, so the check does not depend on `Host`. Form 2 (an absolute `https` URL) needs the
   `listed-origins` grant, passes the same text rules plus no `userinfo`, and its WHATWG origin must equal a listed one.
-  The value sent is the checked serialization, `pathname + search + hash` for form 1 and `href` for form 2, and it is
-  checked again for 2048 bytes and a leading `//`. A `201` takes form 1 under every grant and form 2 under
-  `listed-origins`; a `302` or `303` takes form 1 under `same-origin` and both forms under `listed-origins`.
+  Form 3 (a relative reference) is a value that is not empty, does not begin with `/`, matches RFC 3986 `relative-ref`,
+  passes the text rules of form 1 and is at most 2048 bytes. It is resolved with the WHATWG parser against the fixed
+  origin followed by the base: the path and query of the request as the client sent it, with the public prefix
+  (`publicBasePath` when set, else `basePath`) in place of the routing prefix. It is accepted when the result keeps the
+  origin and its path does not begin with `//`. The text rules apply to the verb's value only, so a `%2F` or `\` that the
+  base carries in its query refuses nothing. A value whose first segment (up to the first `/`, `?` or `#`) holds `:` is
+  refused, under every grant, and the detail says that such a reference begins with `./`. An `https://` value under
+  `listed-origins` is form 2.
+  The value sent is the checked serialization, `pathname + search + hash` for forms 1 and 3 and `href` for form 2, in the
+  HTTP response and as the `location` of an MCP result. Forms 1 and 2 are checked again for 2048 bytes and a leading
+  `//`. A `201` takes forms 1 and 3 under every grant and form 2 under `listed-origins`; a `302` or `303` takes forms 1
+  and 3 under `same-origin`, all three under `listed-origins` and none under `none`.
+- The base is configuration and the request line; nothing is read from `Host` or a forwarded field. A frame that sees
+  the synthetic request (a composed call, an MCP call, `core.invoke`) uses the URL that a request to its own route would
+  have, `<public prefix>/act/<route pattern, percent-encoded>:<name>`, with no query. An accessor dispatched from a bare
+  object path (ADR 0039) is the root of the request, so its base is the object path the client requested.
 
 Content type: exactly one media type that is a legal header value, whose essence equals the essence of a declared type
-(the `produces` type or one of `http_produces`), parameters kept.
+(the `produces` type or its default, or one of `http_produces`), parameters kept.
 
 Assembled: a `204` has an empty body; `Location` comes only with `201`, `302` or `303`, so a `202` never has one; a
 `302` or `303` needs a `Location`.
@@ -286,7 +348,8 @@ H§http-caching, H§http-content-type, §security.
 For the root's HTTP outcome the core answers:
 
 - the verb's status and the stored field values;
-- `Content-Type`: the type the verb set, else its `produces`, else `application/octet-stream`;
+- `Content-Type`: the type the verb set, else its `produces`, else the default of its code
+  ([ADR 0046](0046-script-produces-default.md));
 - the hardening of `outputHeaders` after the verb's fields: `nosniff`, the policy, and for a script-capable type other
   than `text/html` a disposition of `attachment`, rebuilt with the verb's file name (§security "Verb output on the
   server's origin");
@@ -339,7 +402,8 @@ H§http-entries, H§http-request, H§http-features.
 - A stored HTTP verb on a core that does not advertise the token, as in a store shared with another host, is `501`
   `unsupported-feature` naming `verb-http-handler` on every entry, at the `requires` step, and is left out of
   discovery (H§http-features). Amended by ADR 0025 (2026-11-25): the hold comes after authority and before the `requires` check, and a null-`declarations` `500` comes before it.
-- Lifecycle hooks, subscriptions, schedules and accessor dispatch are not served. Each gives an HTTP verb the
+- Lifecycle hooks, subscriptions, schedules and accessor dispatch are not served (accessor dispatch is served with the
+  `accessors` option, ADR 0039, amended 2026-12-06). Each gives an HTTP verb the
   synthetic view and the table's code for `400` or more when it arrives.
 - Amended 2026-11-19 for #107: the MCP facet now serves an HTTP verb through `invoke_verb`, with the result form of
   ADR 0017 section 6.
@@ -350,6 +414,10 @@ H§http-discovery, H§http-codes, §errors.
 
 - `service.httpVerbs: { requestHeaders }` while the token is advertised: the ceiling, lowercase and sorted, never a deny
   name. `webhookSchemes` joins it with section 12.
+- `verb-relative-location` is advertised exactly when `verb-http-handler` is (Amendment, 2026-12-23, #706).
+- `host-api-root` is advertised by every core, with or without `httpVerbs` (section "The API root's path").
+- `verb-http-query` is advertised exactly when `verb-http-handler` is, and `httpVerb` carries `requestQuery`
+  (Amendment, 2026-12-26, #689).
 - A verb's descriptor and `meta` carry `httpVerb` from its declarations (section 3).
 - The core serves no OpenAPI document, so the OpenAPI SHOULD has nothing to describe.
 - `settle`'s server-only set gains `invalid-verb-response` and `signature-invalid`. A verb that returns either itself
@@ -371,6 +439,9 @@ H§http-discovery, H§http-codes, §errors.
   `Content-Disposition` and `Location`, and must not vary the list by verb (H§http-caching); the core README says so.
 
 ### 12. Webhook verification
+
+Amended 2026-12-27, for #982 and #983: the `secrets` option in either form is enough, `secrets-management` is not needed, and
+there is no mount. See the amendment line at the top and [ADR 0032](0032-webhook-verification.md).
 
 H§http-webhooks and its subsections, C§secrets-mount, C§egress-codes.
 
@@ -395,10 +466,10 @@ store is configured (H§http-features). The decisions the program starts from:
   computed MAC (H§http-replay), so the raw MAC is never stored. Retention is the timestamp plus 360 seconds for a
   scheme with one and 72 hours from acceptance for `github`, the reference defaults. A claim's lease is the tree's wall
   limit plus a margin, after which a crashed holder's claim lapses.
-- Cost (E13, H§http-webhook-cost): restact-js keeps no per-principal quota, so the webhook account is the only account
-  and cannot draw on the owner's own. Its bound is a count of deliveries per owner per day, 65536 by default, held by
-  `charge`; each delivery is also bounded by its wall limit and heap. Exhaustion is `429` `quota` with a detail naming
-  the webhook account, and the claim is released.
+- Cost (E13, H§http-webhook-cost): the webhook account is its own account, separate from the `ownerQuota` caps on stored
+  objects and verbs (ADR 0033), and it cannot draw on the owner's own compute. Its bound is a count of deliveries per
+  owner per day, 65536 by default, held by `charge`; each delivery is also bounded by its wall limit and heap.
+  Exhaustion is `429` `quota` with a detail naming the webhook account, and the claim is released.
 - Authority: restact-js has no `runs-as-owner`, so a verified delivery runs as the anonymous principal
   (§exec-identity).
 - The owner's `read` on the reference is evaluated for a principal holding only the owner's subject, since restact-js
@@ -411,8 +482,8 @@ store is configured (H§http-features). The decisions the program starts from:
   computed over the content as received. A runtime that decodes `Content-Encoding` before the application sees the
   body fails such a delivery closed, with `mismatch`.
 
-The pipeline's order (H§http-verify-order steps 1 to 9), the deployment invariants of H§http-verify-deploy, the
-failure answers and the audit record get their own record when the program starts.
+The pipeline's order, the deployment invariants, the failure answers and the audit record are in
+[ADR 0032](0032-webhook-verification.md).
 
 ## Threat model
 
@@ -459,6 +530,10 @@ runs on every driver of ADR 0003, the Node pool and the in-process driver on Nod
 re-pinned runner is loaded there; composition stays pool-only (ADR 0010). A Dynamic Workers driver (#16) needs only to
 carry the frame mode and the two interfaces. The `, ` rule of section 5 gives one answer on every runtime. Node
 runs the full suite; Deno, Bun and workerd run a smoke.
+
+Amended 2026-12-30 (slice 9, [#247](https://github.com/restact/restact-js/issues/247)): `verb-http-handler` also runs on
+the process pool, `@restact/runner/process`, where the conformance leg runs the HTTP verbs pass ([ADR
+0008](0008-conformance-ci.md)).
 
 `webhook-verification` uses WebCrypto, present on every runtime, and needs a durable `WebhookStore`: a SQL table on
 Node, a Durable Object on workerd, nothing on the in-memory store.
@@ -513,20 +588,20 @@ All by Nathan; N5 to N8 on 2026-11-12, N11 and N12 on 2026-11-14, N13 on 2026-11
   redirect within the origin, offer downloads under any file name and read the ceiling's fields, and the host chooses
   that.
 - N6 (superseded 2026-11-15, see the amendment): a declared non-list field whose combined value contains `, ` counts
-  as repeated (section 5) until stackumi/restact#131 is answered: it fails closed and answers the same on every runtime,
+  as repeated (section 5) until restact/restact#131 is answered: it fails closed and answers the same on every runtime,
   and a rare single-line value is refused.
 - N7: `webhook-verification` is its own issue, #76 (post-release, blocked by #4). #74 keeps `verb-http-handler`.
 - N8: tasks T1 to T4 start now against a stub runner, with nothing advertised until T0 (the re-pin, #17, which must
-  carry stackumi/restactd#975 task T12).
+  carry restact/restactd#975 task T12).
 - N11 (Nathan, 2026-11-14; the non-HTTP part superseded 2026-11-15): `request.method()` throws in a frame of a verb
   that is not an HTTP verb, as an absent import would (section 4).
 - N12 (Nathan, 2026-11-14, two rulings; the non-HTTP part superseded 2026-11-15): a verb that is not an HTTP verb and
   calls `request.method()` keeps N11's refusal detail, and the refusal is the frame's answer. Second ruling: that answer
   is `422` `invalid-input`, not `500` `invalid-verb-response`, because protocol §errors has a refused capability call
-  raise its refusal's code in the tree (stackumi/restact#142). `header()` of an undeclared name is the same, so uncaught
+  raise its refusal's code in the tree (restact/restact#142). `header()` of an undeclared name is the same, so uncaught
   it answers `422` `invalid-input` with its detail.
 - N13 (Nathan, 2026-11-15): an empty `Content-Disposition` file name is dropped, as restactd does, until
-  stackumi/restact#149 answers whether the draft refuses or drops it.
+  restact/restact#149 answers whether the draft refuses or drops it.
 
 ## Amendment, 2026-11-15
 
@@ -551,7 +626,7 @@ Rulings N6, N11 and N12 held until the spec answered. It answered on 2026-11-15,
 
 ## Spec questions
 
-Filed on stackumi/restact as #131 (Q1), #132 (Q2) and #133 (Q3); all three are closed, answered by restact#135
+Filed on restact/restact as #131 (Q1), #132 (Q2) and #133 (Q3); all three are closed, answered by restact#135
 (2026-11-15), and N12 raised #142 (`method()` in a verb that is not an HTTP verb), closed 2026-11-15 and answered by
 restact#145. The text below is what was asked.
 
@@ -565,7 +640,7 @@ therefore also refuses a single field line holding that sequence." The same sent
 
 Q2. `Location` under a base URL with a path prefix. H§http-location resolves a path against the server's origin, and
 §base-url puts a prefixed server's resources under its prefix, but a verb has no way to learn the prefix. A verb
-written for a server without one that answers `201` with `Location: /v1/orders/1` points outside a prefixed server.
+written for a server without one that answers `201` with `Location: /act/orders/1` points outside a prefixed server.
 Proposed informative text for H§http-location: "On a server whose base URL has a path prefix, a path that names one of
 the server's resources includes the prefix. A verb learns it only from its deployer, since no interface carries it."
 
@@ -587,6 +662,11 @@ Response rules, pure:
   is refused with its reason, and `302` from an action names `303`.
 - Every row of H§http-location's vector table, under each grant; `/a/./b` is sent as `/a/b`; `/a/../..//x` is refused
   after resolution; a value of 2048 bytes passes and 2049 is refused.
+- Form 3, against the base `/restact/act/orders:place`: `orders/17`, `17?x=1#y`, `./orders:view`, `evil.example/x`,
+  `../../x` (sent as `/x`) and `..//evil.example/` are accepted and sent resolved; `orders:view` (the detail names
+  `./`), `../..//evil.example/`, `.\evil.example/` and `%2F%2Fevil.example/` are refused. A `302` or `303` under
+  `none` refuses a relative reference. The 2048 and 8192 byte limits count the verb's text: `#y` on a base with a
+  9000-byte query is accepted.
 - `Content-Disposition`: `attachment; filename="a.txt"` is rebuilt; `inline`; a `filename*` with UTF-8 is sent as
   `filename*`; both forms present takes `filename*`; a `size` parameter, a repeated `filename`, a name with `/`, `\`,
   `"`, `%` or a control character, and a 256-byte name are refused; the refusal never contains the value.
@@ -714,3 +794,72 @@ ts-engineer makes them pass; code-reviewer reviews against this record and the d
 vectors (needs only W1's interface); W3, `verify` and `verify_secret` at deployment with H§http-verify-deploy's
 invariants; W4, the pipeline, the entry gate, replay, the webhook account and the audit record; W5, a black box through
 Hono with signed deliveries for each scheme.
+
+## Amendment, 2026-12-23 (#826)
+
+Section 8: a site check judges an HTTP verb's answer at every status before the commit, and a refused, failed or late answer writes nothing ([ADR 0049](0049-site-checks.md) section 12).
+
+## Amendment, 2026-12-23 (#706)
+
+A verb may answer with a reference relative to the request URL (form 3 of H§http-location, restact/restact#343;
+ruling of Nathan Byrd on #706). Sections 2, 6 and 10 and the pure tests state the rules.
+
+The spec leaves open whether the server sends the verb's text or the resolved value. restact-js sends the resolved path,
+query and fragment. The value checked is then the value sent. An MCP client has no request URL of the verb's route to
+resolve a relative reference against. Form 1 already sends its normalized path. The cost is that a wrong
+`publicBasePath` gives a wrong link, where the client would have resolved the verb's own text correctly.
+
+The size limits count what the verb wrote. The resolved value can carry the client's own path and query, and a long
+request must not make the server refuse a short reference.
+
+`apiRoot()`, the other half of #706, has its own section below.
+
+## The API root's path
+
+`apiRoot()` returns `publicBasePath` (else `basePath`) followed by `/act`, with no scheme, authority or trailing slash
+(core draft, "The API root's path"). It is for the links a verb writes into its output. It is a function of the `host`
+interface, so every script and component has it, in every frame, with or without `http=true` and the `httpVerbs`
+option. It takes no grant. A component imports it as `api-root` of `host`. The core always advertises `host-api-root`.
+
+The value is not a member of the frame's `View` (section 4). The view differs between the root of an HTTP request and
+every other frame, while the API root is the server's and is the same in every frame. No request can change it.
+
+## Amendment, 2026-12-26 (#689)
+
+An HTTP verb may declare the query parameters it reads (restact/restact#289; ruled by Nathan Byrd, 2026-12-17,
+[the ruling](https://github.com/restact/restact/issues/289#issuecomment-7821201741)). The core advertises
+`verb-http-query` exactly when it advertises `verb-http-handler`. Without the `httpVerbs` option `request_query` is an
+unrecognized deploy parameter, `400` naming it. The
+[core README](../../packages/core/README.md#http-verbs) states the behavior; what follows is what it adds to this record.
+
+- **Deploy (section 3).** `request_query` needs `http=true`. It is a comma-separated list of at most 16 names, each 1 to
+  64 characters from `A-Z a-z 0-9 . _ ~ -` and never `input`, `access_token` or a name starting with `_`, and may hold
+  the entry `*`, which is not counted. The count is judged first. Each refusal is `400` naming `request_query` and stores
+  nothing. It is stored as `httpVerb.requestQuery`, in the order declared with `*` last, and is `[]` when the verb
+  declares none. A redeploy that leaves it out declares none and `PUT …:verb/code` keeps it. A verb gated by `verify` may
+  not declare a name or `*` ([ADR 0032](0032-webhook-verification.md)).
+- **Request (section 4).** `access_token` and a `_` name are refused from the request alone. Any other name the verb did
+  not declare is refused at the place [ADR 0009](0009-invocation.md) section 2 gives, unless `*` is declared, which
+  drops it. `input` on an action is refused either way. A declared value that is not UTF-8 is `400`. A repeat of a
+  declared name is accepted.
+- **Reading (section 4).** `request.query(name)` gives the first value and `request.queryAll(name)` every value in order.
+  An undeclared name, `*` included, is a catchable `invalid-input` whose detail names `request_query` and repeats
+  neither the name nor a value. Only the root frame of a request, and an accessor a bare object path dispatched to,
+  see values. A composed call, an MCP call and `core.invoke` read none. A verb that is not an HTTP verb traps as for
+  `header()`. The `query` and `query-all` imports of a component are accepted where `header` is.
+- **Discovery (section 10).** `requestQuery` is present on every HTTP verb, including a record stored before this
+  amendment.
+- **Warning.** A deploy of a function that is an HTTP verb, lists `text/html` in `produces` or `http_produces` and
+  declares no `*` carries an entry in `warnings`: a shared link that gains a parameter will be refused.
+
+The ruling leaves these to the server.
+
+- **A stored entry that a deploy would refuse is dropped.** Another host may have written anything, so a stored `input`,
+  `access_token` or `_` name is never declared, and a record with a `verify` member declares none. A value of the wrong
+  type, or a member that throws on read, declares none. Refusing the whole record instead would take a verb offline for
+  one bad entry, and reading the entry as written would admit a name the server reserves.
+- **Entries are not trimmed**, as for `request_headers`. A space or an encoded space is not an unreserved character, so
+  the deploy is `400` rather than storing a repaired name. The `400` states the rule and names `request_query`; it does
+  not repeat the entry.
+- **A deployed accessor may declare any name a verb may.** The draft bars only names the server answers before it chooses
+  an accessor. This core answers none that `request_query` admits.

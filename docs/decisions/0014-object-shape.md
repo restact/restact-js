@@ -1,12 +1,21 @@
 # 0014. Object shape
 
+[Decision records](README.md) · [Object access in JavaScript](../authoring-verbs.md#obj-the-bound-object-and-others)
+
 Status: Accepted, 2026-11-15, for #129. Rulings under "Rulings" (Nathan, 2026-11-15).
 
 Amended by ADR 0018 section 6 (2026-11-20): `properties` lists the names a `getAt` returns.
 
 Amended by ADR 0021 (2026-11-24): `verbs` is one `verbs.candidates(at)` call, not a walk of `verbs.list()`.
 
-Amended by ADR 0025 (2026-11-25): section 4: the tokens follow the tier, and a writable store without `children` gets the read tier.
+Amended by ADR 0022 (2026-11-25), section 4: section 3's failed read is `504`, not `503`, once the request deadline
+has passed.
+
+Amended by ADR 0025 (2026-11-25): section 4: the tokens follow the tier, and a writable store without `children` gets
+the read tier.
+
+Amended 2026-12-26, for #703: section 4: `object-delete` is advertised with the four tokens, under the same condition
+(ADR 0013, amendment of 2026-12-26).
 
 ## Context
 
@@ -26,7 +35,7 @@ function has a result type, so a failure can only end the invocation.
 `ObjectStore.children?(path, cursor)` returns a `Page<string>` (ADR 0005) and has no caller; `memoryStore()` lacks it.
 The interface returns one list, while `query` must clamp its page (O l.587-589).
 
-Line numbers are to the drafts at stackumi/restact 8ad7355: `l.` for the core draft and `O l.` for the Objects draft.
+Line numbers are to the drafts at restact/restact 8ad7355: `l.` for the core draft and `O l.` for the Objects draft.
 A verb, an object value and a request are untrusted. Host code, the stores among it, is trusted.
 
 ## Decision
@@ -79,13 +88,15 @@ parent, and the child is one its `GET` would return.
   gives the empty shape with no store call. `shapeAt` of the bound path equals `shape()`.
 - Both are reads: a function's frame, an HTTP verb's frame and a composed child call them as any frame does, each for
   its own bound path.
-- A store failure, from `getObject`, `children`, a child's `readAccess` or `verbs.candidates` (amended by ADR 0021, 2026-11-24: it was `verbs.list`), and an unparseable stored
-  policy on the object or on any examined child, ends the invocation `503` `unavailable` through `refuse`, as `get`
-  does. A failed read is never a short list. An unparseable verb policy omits that verb, as discovery does.
+- A store failure, from `getObject`, `children`, a child's `readAccess` or `verbs.candidates`
+  (amended by ADR 0021, 2026-11-24: it was `verbs.list`), and an unparseable stored policy on the object or on any
+  examined child, ends the invocation `503` `unavailable`, or `504` once the request deadline has passed (ADR 0022
+  section 4), through `refuse`, as `get` does. A failed read is never a short list. An unparseable verb policy omits
+  that verb, as discovery does.
 
 ### 4. Supply and tokens
 
-- The four tokens are advertised, in `core.ts`, when the ObjectStore is writable (ADR 0005, Q2), has `children`, and
+- The four tokens, and with them `object-delete`, are advertised, in `core.ts`, when the ObjectStore is writable (ADR 0005, Q2), has `children`, and
   the runner has `asyncImports` or both the ObjectStore and the VerbStore are `sync`. The VerbStore is in the
   condition because `shape` calls `verbs.list()` inside a synchronous import in process (amended by ADR 0021,
   2026-11-24: it calls `verbs.candidates()`, which a `sync` store answers with a value).
@@ -138,6 +149,9 @@ call takes longer for a larger object, as `get` does (ADR 0013).
 - Node runs the full suite. The core smokes on Deno, Bun and workerd invoke no verb, so the object imports run under
   test on Node only.
 
+Amended 2026-12-30 (slice 9, [#247](https://github.com/restact/restact-js/issues/247)): the process pool,
+`@restact/runner/process` on Node on Linux, has `shape` and the tokens as Node with the pool does.
+
 ## Alternatives considered
 
 - The empty shape for every caller who may not read the object: a free path must then be empty too, which hides the
@@ -175,7 +189,7 @@ call takes longer for a larger object, as `get` does (ADR 0013).
 ## Spec change
 
 The core draft sets no bound on the work of a host call (l.1263-1274), and O l.546-549
-enumerates every child. Proposed text after O l.549, for stackumi/restact:
+enumerates every child. Proposed text after O l.549, for restact/restact:
 
 > A server MAY bound the number of direct children one `shape` or `shape-at` call examines, at a limit it chooses, whatever the principal may
 > read, and list the readable children among those it examined. A verb that must see every child pages them with
@@ -191,7 +205,7 @@ Nathan, 2026-11-15:
 
 - Q1. `children` is bounded: the core examines at most `maxShapeChildren` direct children per call, default 1000,
   configurable per core because the cost of a read check per child depends on the store. The disclosure in the threat
-  model is accepted, and the spec change above goes to stackumi/restact.
+  model is accepted, and the spec change above goes to restact/restact.
 - Q2. The four tokens are advertised only on a writable ObjectStore, as `data-plane` is.
 
 ## Tests
@@ -240,8 +254,9 @@ Paths, grants and kinds:
 
 Failures:
 
-- stub: a verb that wraps the call in `try` ends `503` `unavailable` when `getObject`, `children`, a child's
-  `getAccess` or `verbs.candidates` throws (amended by ADR 0021, 2026-11-24: it was `verbs.list`), and when the object's or an examined child's stored policy does not parse.
+- stub: a verb that wraps the call in `try` ends `503` `unavailable` (`504` past the request deadline) when `getObject`,
+  `children`, a child's `getAccess` or `verbs.candidates` throws (amended by ADR 0021, 2026-11-24: it was `verbs.list`),
+  and when the object's or an examined child's stored policy does not parse.
 
 Supply and discovery:
 
@@ -258,7 +273,7 @@ Supply and discovery:
 Real runner:
 
 - pool and in process: `JSON.stringify(obj.shape())` and `obj.shapeAt('/p')` on `memoryStore()` give the three lists;
-  a throwing store ends `503`; a composed child's `shape()` describes its own path.
+  a throwing store ends `503` (`504` past the request deadline); a composed child's `shape()` describes its own path.
 
 ## Dispatch
 

@@ -1,6 +1,13 @@
 # 0007. Invocation trees
 
-Status: Accepted, 2026-11-10.
+[Decision records](README.md) · [Verb logs](../../packages/core/README.md#verb-logs)
+
+Status: Accepted, 2026-11-10. Amended 2026-11-30, for #315: a tree-wide log budget (Tree log budget, under Decision); the
+amendment is Accepted, approved by Christopher Byrd, 2026-12-02.
+
+Amended by [ADR 0038](0038-runs-as-owner.md) (2026-12-13), for #503: with `runsAsOwner` on, a frame may run as its
+verb's owner. The consequence that a child runs as the tree's principal and that restact-js offers no `runs-as-owner`
+holds only with the option off.
 
 ## Context
 
@@ -20,6 +27,9 @@ invocation tree ("Codes only the server attests").
 The pool runs a composed child in another worker through the async import bridge (ADR 0003). The in-process
 driver has no async imports until JSPI (#15), so a child there has to run synchronously inside the parent's
 import call. The runner gives one log sink per driver today, which cannot tell concurrent calls apart (#21).
+
+Amended 2026-12-30 (slice 9, [#247](https://github.com/restact/restact-js/issues/247)): the process pool,
+`@restact/runner/process`, runs a composed child in another child process through the same bridge, and it composes.
 
 ## Decision
 
@@ -100,6 +110,24 @@ Per-call logs:
 - A line reaches the sink as a JSON string literal, so a verb cannot write a second line into the host's log,
   and no line ever enters a response.
 
+Tree log budget (#315):
+
+- One budget per invocation tree. The root frame opens it and every composed frame draws on it, so a wide or
+  deep tree cannot send more than the budget however many frames it runs. Two trees never share one.
+- An entry is any `log` or `stderr` line the runner hands the sink. It costs 1 line plus the UTF-8 byte length of
+  `entry.line`. Defaults are 256 lines and 262144 bytes (256 KiB), set by `createCore({ maxTreeLogLines,
+  maxTreeLogBytes })`; each is a positive safe integer or the core throws a `TypeError`.
+- An entry is delivered only if it fits both totals. The first one that does not fit closes the budget, and it and
+  every later entry in that tree are dropped, even a shorter one that would fit. That keeps the cut at one point
+  in the log.
+- When the root settles, if anything was dropped, the sink gets one last entry made by the core: stream
+  `dropped`, the root's `{ route, depth: 0 }`, and `dropped: { lines, bytes }`. This happens before
+  `core.invoke` or the response resolves. A late line after that is dropped, with no second marker. The core
+  forwards only `log` and `stderr` entries from a runner, rebuilt field by field, so a verb cannot forge the
+  marker. With no sink there is nothing to count.
+- It is a count per tree because the core keeps no state between requests.
+- The runner's cap of 64 lines of 4 KiB per frame, and the cut of a long line, are unchanged.
+
 ## Threat model
 
 A verb controls its code, the input it gives each child, the codes it returns and its log lines. It spends CPU up to the
@@ -112,6 +140,9 @@ it. A verb gains nothing beyond the caller's authority.
 
 ## Alternatives considered
 
+- Rate buckets for logs, as restactd has (ADR-0100 D6: 200 lines/s per process, and 20 lines/s with a burst of 50
+  per billing account): a process rate means nothing across Workers isolates, and the core keeps no state to
+  hold a per-account one.
 - A record of refusals across the whole tree, as restactd's `TreeRefusals`: more state, threaded through every
   `compose` call, to pass through codes a verb was not handed in its own invocation. Settling at each boundary
   answers those as `invalid-input` instead, which §errors permits.
@@ -131,7 +162,7 @@ it. A verb gains nothing beyond the caller's authority.
 
 - One tree gives the same result on both drivers; the tests for #32 run each case on both.
 - In process, a tree can overrun its deadline by one native builtin call per running frame (ADR 0003).
-  Composition rule 3 (§composition at stackumi/restact be1b753) allows that per-invocation cap only where the deadline
+  Composition rule 3 (§composition at restact/restact be1b753) allows that per-invocation cap only where the deadline
   terminates a running invocation (Open, above).
 - A server-attested code a verb returns without having been handed it reads as `invalid-input` on restact-js
   and restactd alike; one raised elsewhere in its tree, or handed with another message, keeps its code on

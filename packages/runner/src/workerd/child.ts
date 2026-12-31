@@ -5,13 +5,15 @@
 import { jspiRunner } from "../../gen/integrity.js";
 import { checkMaxTicks, failed, isU8, runOnAsync, type Slot, TICK_CAP_ENV } from "../call.ts";
 import { FRAME_HEAP_CAP, FRAME_VALIDATE, heapCapToSend } from "../frame.ts";
-import { pluginFunctions } from "../plugin.ts";
-import type { AsyncImports, Outcome } from "../runner.ts";
-import { createWasiStubs } from "../stubs.ts";
+import type { Outcome } from "../runner.ts";
+import { createWasiStubs, withHost } from "../stubs.ts";
+import { coreGetter } from "./cores.ts";
+import { forwardLogs } from "./logs.ts";
+import { wirePlugin } from "./wire.ts";
 
 export type ChildFwd = {
   call(iface: string, fn: string, args: unknown): Promise<unknown>;
-  log(line: unknown): void;
+  log(line: unknown): unknown;
   poll(seq: number): Promise<unknown>;
 };
 type Imports = Record<string, Record<string, unknown>>;
@@ -21,17 +23,12 @@ export type ChildDeps = {
     get: (name: string) => WebAssembly.Module,
     imports: Imports,
   ): Promise<{ invoke(frame: Uint8Array): Promise<Uint8Array> }>;
-  /** Compiled, integrity-checked core modules keyed by the bare name the glue asks for. */
+  /** Compiled, integrity-checked core modules keyed by file name: the last part of each jspiRunner key. */
   modules: Record<string, WebAssembly.Module>;
 };
 
 // First poll after this many ticks; later ones after the k the front answers (ADR 0026 section 5).
 const K0 = 256;
-// How long the end of a call waits for its log lines to be received before it returns anyway.
-const LOG_FLUSH_MS = 250;
-const bare = (key: string) => key.slice(key.lastIndexOf("/") + 1);
-// The names the glue may ask for, from the integrity map: a module the child was handed that is not listed is never used.
-const KNOWN = new Set(Object.keys(jspiRunner).map(bare));
 
 // An answer is go-on only when it says so in terms the child can read; anything else, from an untrusted front, stops the call.
 function nextK(answer: unknown): number | undefined {
@@ -62,12 +59,7 @@ function withHeap(frame: unknown, heapBytes: unknown): Uint8Array<ArrayBuffer> |
 }
 
 export function createChild({ instantiate, modules }: ChildDeps) {
-  // Never falls back to inline bytes: a name that is not both supplied and listed in the integrity map throws.
-  const getCoreModule = (name: string): WebAssembly.Module => {
-    const m = Object.hasOwn(modules, name) && KNOWN.has(name) ? modules[name] : undefined;
-    if (!(m instanceof WebAssembly.Module)) throw new Error("core module not available");
-    return m;
-  };
+  const getCoreModule = coreGetter(jspiRunner, modules, "js_runner_jspi");
 
   async function run(
     frame: Uint8Array,
@@ -78,7 +70,7 @@ export function createChild({ instantiate, modules }: ChildDeps) {
       if (typeof opts !== "object" || opts === null)
         return failed("host-error", "bad call options");
       // Read once: a getter must not change between check and use.
-      const { kind, maxTicks, heapBytes } = opts as Record<string, unknown>;
+      const { kind, maxTicks, heapBytes, log } = opts as Record<string, unknown>;
       if (kind !== "js") return failed("host-error", "this child runs js verbs only");
       try {
         checkMaxTicks(maxTicks);
@@ -112,6 +104,9 @@ export function createChild({ instantiate, modules }: ChildDeps) {
           ticks++;
         },
         onLog: (e) => slot.call?.log(e),
+        // The line goes raw and the host escapes it once (#359); log: false means no sink would receive it.
+        raw: true,
+        wanted: () => log !== false,
         env: maxTicks === undefined ? [] : [[TICK_CAP_ENV, String(maxTicks)]],
       });
       const clock = {
@@ -130,74 +125,26 @@ export function createChild({ instantiate, modules }: ChildDeps) {
           return BigInt(Math.round(performance.now() * 1e6));
         },
       };
-      const plugin: Imports = {};
-      for (const [iface, fns] of Object.entries(pluginFunctions)) {
-        plugin[`rest-act:plugin/${iface}`] = Object.fromEntries(
-          fns.map((fn) => [
-            fn,
-            async (...args: unknown[]) => {
-              if (!slot.call) throw new Error("no invocation is attached");
-              return await slot.call.dispatchAsync(iface, fn, args);
-            },
-          ]),
-        );
-      }
-      // The child holds no deadline of its own, so compose's trailing {remainingMs} is dropped here: the front computes
-      // the child's remaining time from its own deadline when it serves compose.
-      const forward: AsyncImports = {};
-      for (const [iface, fns] of Object.entries(pluginFunctions)) {
-        (forward as Imports)[iface] = Object.fromEntries(
-          fns.map((fn) => [
-            fn,
-            (...a: unknown[]) => fwd.call(iface, fn, iface === "compose" ? a.slice(0, -1) : a),
-          ]),
-        );
-      }
+      const { plugin, forward } = wirePlugin(slot, fwd);
       const { end, captured: _captured, ...wasi } = stubs;
       let root: Awaited<ReturnType<ChildDeps["instantiate"]>>;
       try {
         root = await instantiate(getCoreModule, {
-          ...wasi,
+          ...withHost(wasi, plugin),
           "wasi:clocks/monotonic-clock": clock,
-          ...plugin,
         } as Imports);
       } catch {
         return failed("host-error", "the runner could not be instantiated");
       }
-      const logged: Promise<void>[] = [];
+      const logs = forwardLogs(fwd);
       const outcome = await runOnAsync(
         { inst: { invoke: (f: Uint8Array) => root.invoke(f), end }, slot },
         bytes,
         forward,
         Number.POSITIVE_INFINITY,
-        (e) => {
-          // Not returned: on workerd it is an RPC promise, and the sink's own result is never read. Kept here so the
-          // lines can be waited for below; both handlers, as an RPC promise's then() throws without them.
-          const r: unknown = fwd.log(e);
-          if (r && typeof (r as PromiseLike<unknown>).then === "function")
-            logged.push(
-              new Promise<void>((res) => {
-                (r as PromiseLike<unknown>).then(
-                  () => res(),
-                  () => res(),
-                );
-              }),
-            );
-        },
+        logs.sink,
       );
-      // A log call that is only sent is not yet received: without this the front can see the result first. The wait is
-      // bounded by a timer that only limits how long the child waits for log acks; it decides no outcome, and guest code
-      // cannot reach it. A log that never settles must not hold the call.
-      if (logged.length > 0) {
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        await Promise.race([
-          Promise.all(logged),
-          new Promise<void>((res) => {
-            timer = setTimeout(res, LOG_FLUSH_MS);
-          }),
-        ]);
-        clearTimeout(timer);
-      }
+      await logs.flush();
       return outcome;
     } catch {
       return failed("host-error", "the host failed during the call");

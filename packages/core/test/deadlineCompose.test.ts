@@ -5,7 +5,6 @@ import { describe, it, type TestContext } from "node:test";
 import { calls } from "./compose.helpers.ts";
 import { rig } from "./dataPlane.helpers.ts";
 import {
-  answered,
   answeredAfter,
   clock,
   DETAIL,
@@ -71,7 +70,7 @@ describe("a tree queued behind a busy slot ends at its own deadline", () => {
     assert.equal(slow.methods("verbs").includes("verbs.put"), false);
     assert.equal(await isPending(a), true, "A has 1 s left");
     await runner.open("a");
-    assert.equal((await answered(a)).status, 200, "A is untouched");
+    assert.equal((await answeredAfter(a)).status, 200, "A is untouched");
   });
 
   it("B's child waits in the queue; the child's timeout reaches the parent, which answers 504", async (t) => {
@@ -89,7 +88,7 @@ describe("a tree queued behind a busy slot ends at its own deadline", () => {
     assert.deepEqual(runner.queued(), [], "the child left the queue");
     assert.deepEqual(runner.started, ["hold:a", "call:b:c"], "the child never ran");
     await runner.open("a");
-    assert.equal((await answered(a)).status, 200, "A is untouched");
+    assert.equal((await answeredAfter(a)).status, 200, "A is untouched");
     await flush();
   });
 });

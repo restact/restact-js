@@ -3,9 +3,12 @@
 // surface of src/dispatch.ts and the raw message shapes.
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
+import { GCProfiler } from "node:v8";
+import { createDispatch } from "../src/dispatch.ts";
 import { RUNNER_CODES } from "../src/runner.ts";
 import { escapeAndCut } from "../src/stubs.ts";
 import { WASM_CODES } from "../src/wasm.ts";
+import { timeLeft } from "./bridge-serve-cases.ts";
 import {
   assertBreach,
   bridgeMsg,
@@ -276,6 +279,25 @@ for (const [iface, fn] of lookups) {
   );
 }
 
+// #939: host is in the table for apiRoot alone, so the host.log refusal above is about the function, not the interface.
+test("dispatch: host.apiRoot is served with no argument, one argument is malformed, and request.apiRoot is outside the WIT", async () => {
+  const sig: Sig = { iface: "host", fn: "apiRoot", params: [] };
+  const served = await tryCall(sig, []);
+  assert.deepEqual(served.s.calls, [[]]);
+  assert.equal(served.r.breaches().length, 0);
+  assert.equal(served.exec.replies[0]?.id, 1);
+  await served.r.finish();
+  for (const [bad, args] of [
+    [sig, ["x"]],
+    [{ ...sig, iface: "request" }, []],
+  ] as [Sig, unknown[]][]) {
+    const { r, s, exec } = await tryCall(bad, args);
+    assert.equal(s.calls.length, 0, `${bad.iface}.apiRoot(${args}) was dispatched`);
+    assert.ok(exec.replies.every((x) => (x.r as { k?: string }).k !== "ok"));
+    await r.finish();
+  }
+});
+
 test("dispatch: a call is served from its own imports object, never another call's", async () => {
   const r = await makeRig();
   const mine = spy();
@@ -316,6 +338,10 @@ const sampleOf = (t: string): unknown => {
       return ["a", "b"];
     case "QueryCursor | undefined":
       return { orderValue: "o", path: "p" };
+    case "CallLimits":
+      return { fuel: 5n, wallMs: 100 };
+    case "Array<string>":
+      return ["a"];
     case "CompletionRequest":
       return { connector: "c", messages: [{ role: "user", content: "hi" }] };
   }
@@ -332,7 +358,13 @@ const wrongOf = (t: string): unknown => {
 };
 const show = (v: unknown) =>
   JSON.stringify(v, (_k, x) =>
-    x instanceof Uint8Array ? { u8: [...x] } : x === undefined ? null : x,
+    x instanceof Uint8Array
+      ? { u8: [...x] }
+      : typeof x === "bigint"
+        ? `${x}n`
+        : x === undefined
+          ? null
+          : x,
   );
 
 async function tryCall(sig: Sig, args: unknown[]) {
@@ -353,8 +385,8 @@ test("dispatch: every WIT function is served with well-typed arguments", async (
     const args = sig.params.map(sampleOf);
     const { r, s, exec } = await tryCall(sig, args);
     const got = s.calls[0];
-    // compose's third argument is the host's remainingMs, compared in its own test.
-    const gotShown = got && sig.iface === "compose" ? show(got.slice(0, 2)) : show(got);
+    // compose's last argument is the host's remainingMs, compared in its own test.
+    const gotShown = got && sig.iface === "compose" ? show(got.slice(0, args.length)) : show(got);
     if (!got || gotShown !== show(args) || r.breaches().length !== 0 || exec.replies[0]?.id !== 1)
       bad.push(sig.iface + "." + sig.fn);
     await r.finish();
@@ -482,7 +514,7 @@ test("dispatch: compose gets remainingMs from the host's clock", async () => {
   exec.post(bridgeMsg(1, "compose", "invoke", ["child", new Uint8Array(1)]));
   await flush();
   assert.equal(s.calls.length, 1, "compose.invoke was not called");
-  assert.deepEqual(s.calls[0]?.[2], { remainingMs: 3800 });
+  assert.deepEqual(timeLeft(s.calls[0]?.[2]), { remainingMs: 3800 });
   await r.finish();
 });
 
@@ -940,4 +972,116 @@ test("dispatch: a good outcome passes through with its bytes", async () => {
   assert.equal(o?.ok, true);
   assert.equal(new TextDecoder().decode((w.value as { value: Uint8Array }).value), "kept");
   await r.finish();
+});
+
+// Bytes allocated while fn runs: heapUsed's growth plus what each collection inside the window freed, so a
+// collection's timing neither hides an allocation nor adds one.
+function allocated(fn: () => void): number {
+  const profiler = new GCProfiler();
+  profiler.start();
+  const before = process.memoryUsage().heapUsed;
+  fn();
+  const after = process.memoryUsage().heapUsed;
+  let freed = 0;
+  for (const gc of profiler.stop().statistics)
+    freed += gc.beforeGC.heapStatistics.usedHeapSize - gc.afterGC.heapStatistics.usedHeapSize;
+  return after - before + freed;
+}
+
+// A done frame's error message is whatever the executor wrote, up to the frame cap. The host looks a message up against
+// the pairs it handed over without serializing it: serializing 1 MiB of a three-byte character and control characters
+// costs about 9 MB of heap. The handed-pair behaviour is covered by the tests above that name a handed pair (a pair the
+// host handed over stays minted, a composed child's handed timeout, the unsupported-feature pair, and a handed pair not
+// carrying over to the next job).
+test("5.75 dispatch: a done error message of 1 MiB is checked under 4 MiB of heap", () => {
+  const checkOf = (message: string) => () => {
+    const d = createDispatch();
+    d.begin("bytes");
+    assert.equal(d.accept({ t: "ready" }, false).k, "ignore");
+    const error = { code: "trap", message, minted: true };
+    const v = d.accept({ t: "done", outcome: { ok: false, error }, stray: false }, true);
+    if (v.k !== "done") assert.fail(JSON.stringify(v).slice(0, 200));
+  };
+  // structuredClone gives flat, on-heap strings, as a posted frame is; each big message is fresh (its last character
+  // differs), so nothing a check keeps per message carries over. The short message has the same first 4 KiB of UTF-8,
+  // so the cut does the same work.
+  const big = (i: number) =>
+    structuredClone("€".repeat(349_525) + "\x01".repeat(699_050) + String.fromCharCode(0x41 + i));
+  const bigs = [0, 1, 2, 3].map((i) => checkOf(big(i)));
+  assert.equal(big(0).length, 1_048_576); // 1 MiB of UTF-16 units
+  const small = checkOf(structuredClone("€".repeat(8_192)));
+  // What one check costs depends on whether V8 has optimized it yet (unoptimized, the cut alone is over 4 MiB), so each
+  // big call is measured against a short one just before it and only the difference counts. A tier-up between the two
+  // can only lower a difference, so the least of three never fails a correct check. A cost that scales with the
+  // message, such as serializing it (about 9 MB), is in every big call; a tier-up inside a pair can hide up to about
+  // 4 MB of it (#427).
+  bigs[0]?.();
+  small();
+  let extra = Number.POSITIVE_INFINITY;
+  for (const check of bigs.slice(1)) {
+    const s = allocated(small);
+    extra = Math.min(extra, allocated(check) - s);
+  }
+  assert.ok(
+    extra < 4 * 1024 * 1024,
+    "the 1 MiB message cost " + extra + " bytes more than a short one",
+  );
+});
+
+// The executor's own word for a child that asks again with its last answer still unread. Only that word, and only as the
+// message's own property, is taken; anything else stays what a hostile message always was.
+test("9h.05 dispatch: a breach message's own why of unread-reply is unread-reply, any other is malformed", () => {
+  const verdict = (raw: object) => {
+    const d = createDispatch();
+    d.begin("bytes");
+    d.accept({ t: "ready" }, false);
+    return d.accept(raw, true);
+  };
+  assert.deepEqual(verdict({ t: "breach", why: "unread-reply" }), {
+    k: "breach",
+    why: "unread-reply",
+  });
+  const inherited = Object.assign(Object.create({ why: "unread-reply" }) as { t?: string }, {
+    t: "breach",
+  });
+  for (const [what, raw] of [
+    ["another breach's word", { t: "breach", why: "wrong-id" }],
+    ["a made-up word", { t: "breach", why: "unread-replies" }],
+    ["a number", { t: "breach", why: 5 }],
+    ["no why", { t: "breach" }],
+    ["an inherited why", inherited],
+  ] as const) {
+    assert.deepEqual(verdict(raw), { k: "breach", why: "malformed" }, what);
+  }
+});
+
+test("dispatch reads an own message tag by direct access on each check", () => {
+  const accept = (raw: unknown) => createDispatch().accept(raw, true);
+  let reads = 0;
+  const message = {
+    get t() {
+      reads++;
+      return "breach";
+    },
+    why: "unread-reply",
+  };
+  for (const raw of [null, {}, Object.create(message), Object.assign([], { t: "ready" })])
+    assert.deepEqual(accept(raw), { k: "breach", why: "malformed" });
+  assert.equal(reads, 0);
+  assert.deepEqual(accept(message), { k: "breach", why: "unread-reply" });
+  assert.equal(reads, 2); // First check for ready, then dispatch by tag.
+
+  const failure = new Error("tag");
+  const broken = new Proxy(
+    { t: "ready" },
+    {
+      get() {
+        throw failure;
+      },
+    },
+  );
+  assert.throws(
+    () => accept(broken),
+    (e) => e === failure,
+  );
 });

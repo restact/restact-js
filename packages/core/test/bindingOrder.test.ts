@@ -6,6 +6,7 @@ import type { ObjectStore } from "../src/index.ts";
 import {
   anchor,
   ENTRIES,
+  inherited,
   problem,
   putRaw,
   stored,
@@ -226,10 +227,11 @@ describe("the anchor changes between the decision and the write", () => {
     it(`${kind}: alice's deploy does not land on bob's new object`, async () => {
       const { r, state } = racing();
       await anchor(r, "/pets", "alice");
+      const above = await inherited(kind, r, "pets:feed");
       const res = await enter(r, "pets:feed", "alice");
       assert.equal(state.fired, 1, "the interleaving ran");
       assert.ok(res.status === 403 || res.status === 409, `status ${res.status}`);
-      assert.deepEqual(await stored(r), [], "nothing is bound to the new object");
+      assert.equal((await stored(r)).length, above, "nothing is bound to the new object");
       assert.equal((await r.inner.getAccess?.("/pets"))?.owner, "bob");
     });
   }

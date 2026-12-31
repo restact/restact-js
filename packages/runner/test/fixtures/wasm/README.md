@@ -1,12 +1,17 @@
 # Wasm test components
 
-Small components the wasm-verb tests run against. Each `.wasm` here is the build of its source in `src/` with
-the installed jco (`jco parse`, `jco embed`, `jco new`); `node build.ts` rebuilds them in place, and
-`test/wasm-fixtures.test.ts` fails when a committed file differs from a fresh build.
+[Documentation](../../../../../docs/README.md) · [Wasm verbs](../../../README.md#wasm-verbs)
+
+The runner tests use these small WebAssembly components. After [setting up the checkout](../../../../../CONTRIBUTING.md#set-up),
+run `node build.ts` in this directory to rebuild them in place. The [build script](build.ts)
+runs `jco parse`, `jco embed` and `jco new` on the sources in `src/`.
+The [fixture test](../../wasm-fixtures.test.ts) compares each committed file with a fresh build.
 
 `wit/rest-act.wit` holds the `rest-act:plugin@0.1.0` interfaces, copied from restactd's frozen `wit/`. Each
 fixture's world is `src/<world>.wit`. `wit/deps/` holds `wasi:random@0.2.12` and a stand-in
 `wasi:sockets/tcp@0.2.12` (one function, enough for the runner to see the import name).
+
+The `wit/rest-act.wit` copy also carries `object.set-subject` and `object.set-subject-at` (the `subject-writer` fixture imports them) and `host.api-root` (the `api-root` fixture imports it); the other fixtures' bytes do not change with it.
 
 Every component exports `invoke(payload) -> result<payload, invocation-error>` and imports `rest-act:plugin/types`.
 
@@ -38,6 +43,14 @@ The probe's allocator traps with `unreachable` when a grow is refused, so a resu
 Imports `object`. Calls `get` with the whole input as the property name and returns the value's text, or an
 empty payload when the property is absent.
 
+## subject-writer
+
+Imports `object` and calls `set-subject` or `set-subject-at`, the functions of the `object-set-subject` token. The first input byte picks the call and the rest is the name: byte 0 is `set-subject(name)`, byte 1 is `set-subject-at("/x/y", name)`. An `ok` returns `ok`; an `err` is returned as it came. The core refuses it at deploy unless `object-set-subject` is advertised.
+
+## byte-writer
+
+Imports `object` and calls `set-bytes` with N MiB of zeros, N the first input byte. An `ok` returns the input; an `err` is returned as it came.
+
 ## bytes
 
 Like `objects`, and also imports `object.get-bytes`, a method restact-js does not implement. VALIDATE accepts it; the core refuses it at deploy (H15, `403`).
@@ -54,6 +67,10 @@ Imports `wasi:sockets/tcp`. The runner refuses it before compiling.
 ## http
 
 Imports `request`. VALIDATE accepts it (the envelope lists `request#method`); the core refuses it at deploy unless the write declares `http` (H16), and a mode 0x01 RUN of it is `internal`. Calls `method` and returns it.
+
+## api-root
+
+Imports `host`. Calls `api-root` and returns it, in a mode 0x01 or 0x03 RUN.
 
 ## http-handler
 

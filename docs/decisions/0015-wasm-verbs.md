@@ -1,16 +1,30 @@
 # 0015. Wasm verbs
 
+[Decision records](README.md) · [WebAssembly components](../../packages/core/README.md#webassembly-components)
+
 Status: Accepted, 2026-11-19, for #27. Amended 2026-11-20 (Nathan), for #190: the pair from restactd
 `nightly-20261120` and its host contract at `3d3c8bea5`. Amended 2026-11-20 (Nathan), for #174 (ruling M): a
 component can be an HTTP verb and runs in mode `0x03`. Amended 2026-11-23 (Nathan), for #239: untrusted wasm verbs
 belong on the pool only (see "Amendment, 2026-11-23"). Rulings A to F (Nathan, 2026-11-15) and G to L (Nathan,
 2026-11-19 and 2026-11-20) are under "Rulings"; the 2026-11-16 ruling on `maxComputeUnits` is in section 5.
 Amended 2026-11-24 (Nathan), for #242 (ruling N): a record holds one trusted hash per runner pin. Amended
-2026-11-24 (Nathan), for #255: `compile` takes `{ recompile }` only.
+2026-11-24 (Nathan), for #255: `compile` takes `{ recompile }` only. The pair is that of
+restactd `v0.1.0-rc.4` (see "Amendment, 2026-12-26 (#261)"). Amended 2026-12-26, for #689: section 3 step 4.3 and the
+list of refused functions (see "Amendment, 2026-12-26 (#689)").
+
+Amended 2026-12-26, for #703: section 3 step 4.3 implements `delete` and `delete-at` (see "Amendment, 2026-12-26 (#703)").
 
 Amended by ADR 0025 (2026-11-25): section 3 steps 4.1 and 4.3 refuse at upload an import the host does not grant, and a function outside the read tier; section 4 step 6 builds the bindings from `effectiveGrants`; section 7: a component's `interfaces` are its imports less the kinds not granted or withheld.
 
 Amended by ADR 0022 (2026-11-25): a root's build wait is bounded by the request deadline (section 6).
+
+Amended 2026-12-22, for #783: section 3 steps 4.2 and 5. On a host with `webhooks`, a `POST /act/modules` that sends
+neither `http` nor `verify` may keep a stored `http` declaration (ADR 0032 section 4), so its `400` for a `request` or
+`response` import is decided as a `PUT …:verb/code`'s is: against the record, after the authority decision. Every other
+`POST` is still refused before the store read.
+
+Amended 2026-11-30 by ADR 0028: section 3 steps 4.1 and 4.3, ruling I and the Alternatives treat `identity` and
+`set-subject` as implemented while the `identity` option is configured.
 
 ## Context
 
@@ -37,9 +51,10 @@ accepted 2026-11-11 and amended 2026-11-13; the host contract is restactd `docs/
   the runner forwards each of their calls to the host's import of the same name, and the verb's payload is the
   response body. Its world, `restactd:wasm-runner/runner`, imports `host`, `object`, `event`, `llm`, `identity`,
   `request` and `response`, and in place of `compose` its own `restactd:wasm-runner/fuel@0.1.0`. A verb's `compose.invoke` reaches the host as
-  `fuel.compose(verb, input, lent)`, which answers the reply and the fuel the frame resumes with, and a RUN that built
+  `fuel.compose(verb, input, lent)`, which answers the reply and the fuel the frame resumes with, and its
+  `compose.invoke-limited` as `fuel.compose-limited(verb, input, limits, lent)`, with the same answer. A RUN that built
   its store ends with `fuel.settle(left)`. A host binds every one of these imports to instantiate the build.
-- `wasm-runner.json` (Wasmtime 50.0.2, the engine config, frame versions, the worlds, limits, the VALIDATE trap
+- `wasm-runner.json` (Wasmtime 52.0.1, the engine config, frame versions, the worlds, limits, the VALIDATE trap
   mapping) and `SHA256SUMS`, which lists the other three files by bare name in C byte order.
 
 Pulley is a Wasmtime Tier 2 feature, which gets no security advisories. ADR-0162 accepts it on the condition that the
@@ -51,16 +66,14 @@ waited on from restactd have landed: `SHA256SUMS` lists bare names and covers `w
 builds' declared maximums (1024 MiB for the compiler, 2112 MiB for the runner) as the memory bound a JavaScript host
 can rely on, and the calibration is published.
 
-The pinned build is restactd prerelease `nightly-20261120`, main at `fcb8f2505bcdfd38a812a3b7a890feb5afaf3450`,
-release run 44666374396, asset `restactd-runners-v0.0.0-nightly.20261120.tar.gz` (sha256 `11e6b438…cb5242` in the
-release's `checksums.txt`). Its `SHA256SUMS` has sha256
-`410bba7986beeccc8c31ab33fb2ef6b3dc4934b2fd74359abf9ae44c1e77f870` and lists compiler `373196c8…2f8419` and runner
-`b18f26bb…f8b730`. The contract at `3d3c8bea5` gives these two sha256s as the pair its calibration measured, on
-Wasmtime 50.0.2, and the reference does not change between `3d3c8bea5` and the release's commit. One sentence of
-that reference says the pair with the HTTP handler world has not been re-measured; its generated `pair_sha256` is
-the pinned pair, and this record takes the figures as measured on it.
+The pinned build is restactd release `v0.1.0-rc.4`, commit `a05aa521ba71d8e00f79fd38694896edbdbb0ea6`, release run
+52812646947, asset `restactd-runners-v0.1.0-rc.4.tar.gz` (sha256 `c10a3c94…ff6045` in the release's `checksums.txt`).
+Its `SHA256SUMS` has sha256 `3641d94415016ae6baea1e0d75738e2fced968379993f7471c7b2a7f853db577` and lists compiler
+`c52746bc…adc942` and runner `04954ddc…99a1f`. The contract at that commit names these two sha256s as the pair its
+calibration measured, on Wasmtime 52.0.1. The figures in the sections below are from the calibration at `3d3c8bea5`,
+which measured the pair of `nightly-20261120` on another machine; the amendment of 2026-12-26 has the new ones.
 
-Section references are to `draft-byrd-restact-protocol-00.md` at stackumi/restact `ea711356`; `H§` is
+Section references are to `draft-byrd-restact-protocol-00.md` at restact/restact `ea711356`; `H§` is
 `draft-byrd-restact-http-verbs-00.md` at the same commit. At `7459e88` H§http-guest also states the `400` for a code
 replacement that would leave such a component under a record without the `http` declaration, which at `ea711356`
 follows from H§http-deploy. A verb, an object value and a request are untrusted. Host code and the stores are
@@ -138,6 +151,10 @@ type Envelope = {
   `{ tag: "ok", val }` or `{ tag: "err", val }`. A refusal is returned there and recorded as handed, as a thrown
   refusal is for a script. It is never thrown, since a throw from a function with no result type aborts the RUN; a
   recorded host failure or the deadline still aborts it, as for any import. `lent` and `back` are u64, so bigints.
+  `fuel.compose-limited(verb, input, limits, lent)` sends the verb's `compose.invoke-limited` through the same wiring,
+  to the embedder's optional `compose.invokeLimited`, with `limits` before the time left. The core supplies none,
+  because it keeps no compute budget for a whole tree and does not advertise `composition-limits`: `reply` is then the
+  refusal `unsupported-feature`, `back` equals `lent`, and no verb runs.
   `fuel.settle(left)` does nothing and is always bound. The binding is typed against jco's typings for the runtime
   build, so a re-pin that changes those imports fails the typecheck until the binding follows (restactd "Version
   policy").
@@ -151,7 +168,7 @@ type Envelope = {
 
 ### 3. Deploy
 
-`POST /v1/modules` and `PUT …:verb/code` with `Content-Type: application/wasm`, on a core whose runner has
+`POST /act/modules` and `PUT …:verb/code` with `Content-Type: application/wasm`, on a core whose runner has
 `wasmVerbs` and that has an ArtifactStore. Without either, the answer stays `501` (`unsupported-feature`). In order:
 
 1. Every refusal the core makes today before reading the body (ADR 0005 step 1, ADR 0009), and the anonymous
@@ -171,13 +188,14 @@ type Envelope = {
    stripped, so `@0.1.1` and `@0.1.0+x` match as `@0.1.0` does.
    1. An import whose namespace is neither `rest-act:plugin/` nor `wasi:` is `403` (`disallowed-import`); the runner
       has refused it already, so this is a second check, not the first. A `rest-act:plugin/` interface outside
-      `types`, `host`, `compose`, `object`, `request` and `response` is `403` naming it: restact-js does not implement
-      `identity`, `event`, `llm` or `webhook`. This check stands where H16 puts the `llm` connector check.
+      `types`, `host`, `compose`, `object`, `request`, `response` and, while the `identity` option is configured,
+      `identity` is `403` naming it: restact-js does not implement `event`, `llm` or `webhook`
+      (ADR 0028 section 7). This check stands where H16 puts the `llm` connector check.
    2. H16 and H§http-guest. An import of `rest-act:plugin/request` or `rest-act:plugin/response` is `403`
       (`disallowed-import`), "module imports forbidden interface '<name>'", on a core that does not advertise
       `verb-http-handler`. On a core that does, it is `400` (`invalid-input`) naming `http`, "the component imports
       <name> but is deployed without the http parameter (http=true)", when the write would leave the component under
-      a record without the `http` declaration. A `POST /v1/modules` declares it with `http=true`, so a deploy without
+      a record without the `http` declaration. A `POST /act/modules` declares it with `http=true`, so a deploy without
       it is refused here. A `PUT …:verb/code` carries no `http` parameter and keeps the stored declaration
       (H§http-deploy), so its `400` is decided against the record it would replace, after the store read and the
       authority decision of step 5: over an HTTP verb the component is accepted, and over any other verb, or at a
@@ -185,18 +203,22 @@ type Envelope = {
       refuse before this check. The `403` needs no record and stays here on both writes.
    3. H15. Each function entry is split at its last `#`. Entries on `wasi:` interfaces are not checked. Any other
       entry whose function restact-js does not implement is `403` (`disallowed-import`), "module imports forbidden
-      method '<entry>'". The implemented functions are `log` on `host`, `invoke` on `compose`, and `path`, `get`,
-      `get-at`, `set`, `set-at`, `set-at-if`, `remove`, `remove-at`, `shape` and `shape-at` on `object`, `method`
-      and `header` on `request`, and `set-status`, `set-header` and `set-content-type` on `response`; every other
+      method '<entry>'". The implemented functions are `log` and `api-root` on `host`, `invoke` on `compose`, and `path`, `get`,
+      `get-at`, `set`, `set-at`, `set-at-if`, `remove`, `remove-at`, `delete`, `delete-at`, `shape` and `shape-at` on `object`,
+      `method`, `header`, `query` and `query-all` (see "Amendment, 2026-12-26 (#689)") on
+      `request`, `subject`, `subject-kind`, `is-anonymous`, `roles`, `scopes`, `groups` and `claim` on `identity` while
+      the `identity` option is configured, and `set-status`, `set-header` and `set-content-type` on `response`; every other
       interface, `types` included, has none. A `request` or `response` method entry counts only when the component
       also imports that interface: H16 judges the import list, and VALIDATE never produces an envelope in which the
       two disagree. At this pin the verb world's `object` also declares `get-bytes`,
       `get-bytes-at` (`object-binary`), `set-bytes`, `set-bytes-at` (`object-binary-write`), `query`
-      (`verb-object-query`), `set-subject` and `set-subject-at` (`object-set-subject`), and each is refused.
+      (`verb-object-query`), and each is refused, as are `invoker` and `actor` on `identity`. `set-subject` and
+      `set-subject-at` (`object-set-subject`) are implemented while that token is advertised, which needs the `identity`
+      option and the `full` object tier.
       A method a later pair adds is refused until restact-js implements it, since the draft gives every added method
       its own token (§wit-contract). Every entry is checked, so a component that imports the interface twice, under
       two names, is refused for a method either name declares.
-      `path`, `set-at-if`, `remove`, `remove-at`, `shape` and `shape-at` are accepted whether or not this core
+      `path`, `set-at-if`, `remove`, `remove-at`, `delete`, `delete-at`, `shape` and `shape-at` are accepted whether or not this core
       advertises their tokens, as `compose` and `object` are, which §capabilities lets a server do.
    4. The grants: the record's `declarations.imports`, as step 5 says.
 
@@ -339,6 +361,9 @@ component (H10).
   build. A wait the request deadline ended answers `504`; one the 30 s bound ended with time left stays `503`. A
   flight belongs to no request: the compile and the flight's bookkeeping writes get no signal, so the request that
   started a build cannot cut them off.
+  Amended 2026-12-30, for #707: For each shared build, the core calls the optional `WasmVerbDriver.hold` once with a
+  promise that settles when compilation and the leader's artifact and record writes finish or 30 seconds after
+  compilation starts, whichever comes first.
 - On a read-only VerbStore an unlisted pin answers `500` (`internal`), with a detail that the verb was compiled for
   another runner, and nothing is compiled. A listed pin runs and, on a miss, builds with no record write.
 - A recompile that the pin's compiler refuses is `500` (`internal`) on every call from that pin until the verb is
@@ -474,8 +499,9 @@ does. It is not part of this record.
   compiler on the invocation path at the planter's choosing. The call fails closed instead.
 - Grant from discovery's `interfaces` rule for scripts: a component's imports are its manifest (§capabilities), and
   a server that granted less than it imports would only fail at the call.
-- Accept `identity`, `event` or `llm` imports and refuse each call: §capabilities requires `403` at upload for an
-  interface the server does not implement, and a deployer learns it then rather than at run time.
+- Accept `event` or `llm` imports, or `identity` on a core without the `identity` option, and refuse each call:
+  §capabilities requires `403` at upload for an interface the server does not implement, and a deployer learns it then
+  rather than at run time.
 - Parse the component in the core for H15: decided against on 2026-11-11, and the envelope carries the function list.
 - H15 as a list of the refused methods in place of the implemented ones: a method a later pair adds would deploy
   and fail at the call, which §capabilities forbids.
@@ -519,7 +545,7 @@ does. It is not part of this record.
 ## Consequences
 
 - The 15 wasm entries left the expected-red list (ADR 0008). Eight checks pass. Seven moved to other causes, and the
-  `nightly-20261121` pin (stackumi/restact-js#181) cleared them: four through stackumi/restactd#1446, CORE/RES-05 and
+  `nightly-20261121` pin (restact/restact-js#181) cleared them: four through restact/restactd#1446, CORE/RES-05 and
   OPT/REQUIRES-01 through #1745, and OPT/LIM-03 through #1746.
 - The repository carries 7.9 MB more binary in history per re-pin of the pair.
 - A wasm deploy costs a compile: 0.18 s at 64 KiB to 4.68 s at the 2 MiB cap on Node, 0.16 s to 2.2 s at 1 MiB on
@@ -539,13 +565,15 @@ does. It is not part of this record.
   else `400` naming `http`, H16), at a `POST` and at a `PUT …:verb/code` over a verb without the declaration.
 - A mode `0x03` RUN costs a mode `0x01` RUN plus two linked interfaces and a host crossing per call of them
   (restactd "Calibration"). Nothing here was measured for it.
-- restactd's conformance fixture `http_probe.wasm` deploys on this core at `nightly-20261122` (stackumi/restactd#1759),
+- restactd's conformance fixture `http_probe.wasm` deploys on this core at `nightly-20261122` (restact/restactd#1759),
   so the `OPT/HTTPV-*` checks run against it, and all of them pass except OPT/HTTPV-ABSENT, which skips.
 - A component that declares a method restact-js does not implement (an object byte method, `query`, `set-subject`)
   is refused `403` at deploy (H15), including one built by hand that declares a method it never calls.
 - In a composed tree each wasm frame runs on its own record's fuel, so a tree can spend more than its root's fuel;
   the tree's deadline is the bound.
-- ArtifactStore entries for an old pin stay until the host expires them; the interface has no delete (#182, #173).
+- The ArtifactStore interface has no delete, so entries for an old pin stay until the store drops them. `memoryStore`
+  bounds its cache by total bytes (`maxArtifactBytes`, default 64 MiB): the least recently used entries go first, and
+  an artifact over the cap is not cached. A miss costs a recompile. The SQL store's sweep is #173.
 - A verb builds on the first call of each pin and writes one record entry for it. Later calls on that pin, in any
   process, run the stored artifact and do not write the record; a lost artifact costs a rebuild and no record write.
   First calls that overlap in different processes each build. Replicas on up to four pins share a store; five live
@@ -574,23 +602,24 @@ All six as proposed (Nathan, 2026-11-15).
   (4.68 s), and the 512 MiB ceiling kept with its worst case documented.
 - **E. Components that import `request` or `response`.** H§http-guest requires `400` naming `http` for such a
   component deployed without the `http` declaration; the runner refused it `403` first. Ruled: answer `403`,
-  draft a clarification for stackumi/restact that the `400` applies where a server accepts those interfaces in a
+  draft a clarification for restact/restact that the `400` applies where a server accepts those interfaces in a
   component, and ask restactd for a runner build that serves the HTTP frame. Filed as
-  stackumi/restact#153 and stackumi/restactd#1498. Superseded by ruling J.
+  restact/restact#153 and restact/restactd#1498. Superseded by ruling J.
 - **F. `fuel` for a script.** §deployment requires `501` from a server that enforces no compute limit it can set per
   verb. Ruled: accept `fuel` for components and keep `501` for scripts, which keeps the rule's purpose (no
   deployer believes a limit applies that does not), and draft a one-line clarification that the rule applies per
-  language. Filed as stackumi/restact#154.
+  language. Filed as restact/restact#154.
 
 For #190 (Nathan, 2026-11-19 and 2026-11-20):
 
 - **G. The pin.** Re-pin to `nightly-20261120`, the first build of the pair that restactd's calibration measured,
   without waiting for restactd#485. This answers ruling A's question.
-- **H. Fuel.** restactd's per-frame mode: `fuel.compose` returns `back` equal to `lent`, and `settle` does nothing.
+- **H. Fuel.** restactd's per-frame mode: `fuel.compose` and `fuel.compose-limited` return `back` equal to `lent`, and `settle` does nothing.
   `maxComputeUnits` stays off a core that composes (section 5).
 - **I. H15.** The core refuses at deploy the methods it does not implement (section 3 step 4.3): `get-bytes`,
   `get-bytes-at`, `set-bytes`, `set-bytes-at` and `query`, and `path`, `set-at-if`, `remove` and `remove-at` are
-  accepted. `set-subject` and `set-subject-at`, which the pinned verb world also declares, fall under the same rule.
+  accepted. `set-subject` and `set-subject-at`, which the pinned verb world also declares, fall under the same rule while
+  `object-set-subject` is not advertised.
   This closes #154.
 - **J. H16.** `request` and `response` imports are refused at deploy (section 3 step 4.2), the runtime build's
   `request` and `response` imports are bound to stand-ins that refuse, and mode `0x03` stays out of this record
@@ -643,16 +672,73 @@ For #16 (ruled by Nathan Byrd, 2026-11-29; see [ADR 0023](0023-executor-family.m
 - Section 5, the fuel bullet: the clamp applies "on one that does not preempt (in process), or one that reports
   `fuelClamp: true` (the Dynamic Workers driver, whose wasm runs read no clock): the smaller of that and 100,000,000 per
   second of the verb's own wall limit". The rate is measured on local workerd; on hosted Cloudflare it is unmeasured
-  (M22d). `fuelClamp` is a proposed name for a read-only driver flag. The core's check at `invoke.ts:74` changes in W6
-  of ADR 0026 (#314); today it clamps only when `preempts !== true`.
+  (M22d). `fuelClamp` is a proposed name for a read-only driver flag. The core's check changed in W6b
+  of ADR 0026 (#314, 2026-12-13): it clamps when `preempts !== true` or `fuelClamp === true`, read once at
+  construction, and a present non-boolean `fuelClamp` is a `TypeError`.
 - Section 8 and the Runtimes table: the workerd row serves trusted verbs only until the Dynamic Workers driver ships.
   Then hosted Cloudflare serves untrusted wasm verbs under the two-part promise 2 of ADR 0023, a wasm run being ended by
   the fuel clamp and a wasm compile by `cpuMs` and the platform's overrun, which has landed 2.1 to 2.3 s after the limit
   on a fresh isolate (ADR 0026).
 
+## Amendment, 2026-12-22: the process pool
+
+For ADR 0024 slice 7 ([#247](https://github.com/restact/restact-js/issues/247)). The process pool is built and not
+exported.
+
+- Section 5: a verb's memory there is at most `wasmVerbs.maxMemoryBytes`, which is (`memoryLimitBytes` − 768 MiB) / 4 in
+  whole wasm pages: 64 MiB at the default 1024 MiB and 480 MiB at the largest limit (the base was raised 2026-12-29,
+  [ADR 0024](0024-process-executor.md) section 5). `wasmMaxMemoryBytes` lowers it.
+- H14's message: a first compile that runs out of the child's memory is `invalid-component`, "compiling the component
+  needs more memory than this host allows (memoryLimitBytes = 1024 MiB)", with the pool's own limit. The thread pool's
+  text, which names `RESTACT_COMPILE_MAX_MEMORY_MB`, is unchanged. A recompile that does so is `internal`.
+
+Amended 2026-12-30 (slice 9, [#247](https://github.com/restact/restact-js/issues/247)): the pool is exported from
+`@restact/runner/process`. Untrusted wasm verbs may run on it, on Node on Linux, as section 5 and the Runtimes table
+allow for the pool. It refuses Deno and Bun.
+
+## Amendment, 2026-12-24: hosted Cloudflare
+
+For [#843](https://github.com/restact/restact-js/issues/843). The Dynamic Workers driver's gate is open, so hosted Cloudflare serves untrusted wasm
+verbs as the 2026-11-29 amendment describes. The fuel clamp is unchanged. The hosted fuel rate has since been measured;
+the figures are in [ADR 0026](0026-dynamic-workers-executor.md) (amendment 2026-12-24).
+
+## Amendment, 2026-12-26 (#261)
+
+The pair is that of restactd `v0.1.0-rc.4`, on Wasmtime 52.0.1. Its `wasm-runner.json` turns `wasm_component_model_map` off, and
+no constant in the source depends on that. An artifact compiled by another pair is recompiled on its first call (section 6).
+
+restactd measured this pair on an AMD Ryzen 7 5800X:
+
+- Compile on Node: 185 ms at 64 KiB, 2.48 s at 1 MiB and 4.97 s at the pool's 2 MiB cap, under its 10 s validate limit. On
+  workerd: 171 ms at 64 KiB and 2.38 s at 1 MiB.
+- Fuel: the lowest rate is 1.90e8 per second, on workerd, for a verb that branches to itself. The in-process rate of
+  100,000,000 per second (ruling L) is 0.53 of that. On a machine about half as fast such a loop can pass its wall limit
+  before its fuel ends.
+- Hashing an artifact: 3.4 to 4.5 ms per MiB on Node and workerd.
+- Memory: a code-heavy component peaks at 20.6 MiB at 1 MiB and at 39.4 MiB at 2 MiB.
+
+The pair's verb world declares `delete`, `delete-at`, `remove-bytes`, `remove-bytes-at`, `update-at`, `update-at-if` and
+`query-select` on `object`, `query` and `query-all` on `request`, `invoke-limited` on `compose` and `api-root` on `host`. A
+component that imports one the core does not implement is refused `disallowed-import` at deploy, as section 3 step 4.3 says.
+
+Of these the core implements `api-root` ([ADR 0011](0011-http-verbs.md)), `query`, `query-all`, `delete` and `delete-at`. It
+refuses the others.
+
+## Amendment, 2026-12-26 (#689)
+
+The core implements `query` and `query-all` on `request` for declared query parameters
+([ADR 0011](0011-http-verbs.md), amendment of that date). A component's import of them is accepted or refused where
+its import of `method` and `header` is. Of the seven functions above, `remove-bytes` and `remove-bytes-at` stay
+refused.
+
+## Amendment, 2026-12-26 (#703)
+
+Section 3 step 4.3 lists `delete` and `delete-at` among the functions of `object` the core implements, so a component that
+imports them deploys. On a read-tier host they are outside the tier and are refused as ADR 0025 section 6 has it. Ruling
+I records the methods as they were ruled.
+
 ## Revisit when
 
-- restactd#485 ships a release: re-pin to it and point the evidence at it.
 - restactd publishes a calibration for a later pair: re-read the fuel rate, the compile times and the memory figures.
 - In-process composition is advertised (ADR 0007): a synchronous child would need a `sync` ArtifactStore and an
   `invokeSync` for wasm.

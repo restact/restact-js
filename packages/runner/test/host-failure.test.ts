@@ -40,7 +40,7 @@ test("a verb that catches a thrown host failure and returns normally still gets 
 });
 
 test("a verb that catches a Promise-returning import and returns normally still gets host-error", async () => {
-  const r = await makeRunner();
+  const r = await makeRunner({ asyncImports: false });
   let set = 0;
   const e = fail(
     await r.invoke(

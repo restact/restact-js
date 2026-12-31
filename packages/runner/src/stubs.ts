@@ -9,7 +9,7 @@ export type LogEntry = {
   truncated: boolean;
 };
 
-const MAX_LINE_BYTES = 4096;
+export const MAX_LINE_BYTES = 4096;
 const MAX_LINES = 64;
 const utf8 = new TextEncoder();
 
@@ -225,7 +225,7 @@ export function createWasiStubs(
     "wasi:cli/environment": {
       getEnvironment: () => (opts.env ?? []).map(([k, v]) => [k, v] as [string, string]),
     },
-    "wasi:cli/exit": { exit: unsupported("exit") },
+    "wasi:cli/exit": { exit: unsupported("exit"), exitWithCode: unsupported("exit-with-code") },
     "wasi:cli/stderr": { getStderr: () => stderr },
     "wasi:cli/stdout": { getStdout: () => stdout },
     "wasi:cli/stdin": { getStdin: () => stdin },
@@ -275,4 +275,12 @@ export function createWasiStubs(
     },
   } satisfies Record<string, Record<string, unknown>>;
   return { ...imports, end, captured: () => kept };
+}
+
+const HOST = "rest-act:plugin/host";
+// The stubs with a plugin's interfaces over them; host is merged, and the runner's own log always wins.
+export function withHost(stubs: object, plugin: object): Record<string, object> {
+  const s = stubs as Record<string, object>;
+  const p = plugin as Record<string, object>;
+  return { ...s, ...p, [HOST]: { ...p[HOST], ...s[HOST] } };
 }

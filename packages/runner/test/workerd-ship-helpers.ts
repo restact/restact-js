@@ -7,7 +7,7 @@
 //   scripts/scan.ts            exports scan(src) -> { specs, code }, the scanner now in test/entry.test.ts
 //   gen/workerd/js-child.js    exports mainModule, compatibilityDate, modules (path -> JS text), cores (path -> base64)
 //   gen/integrity.js           gains jsChild (64 hex), childBuild (16 hex) and generator (64 hex)
-//   src/workerd/code.ts        exports childCode(bundles) -> { build, code(kind), verify() }
+//   src/workerd/code.ts        exports childCode(bundles) -> { build, code(kind), verify(kind) }
 //   src/workerd/entry.ts       exports defineRunner(Base, child, getAbort)
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -40,7 +40,7 @@ export type WorkerCode = {
 export type ChildCode = {
   build: string;
   code(kind: string): () => Promise<WorkerCode>;
-  verify(): Promise<unknown>;
+  verify(kind: string): Promise<unknown>;
 };
 
 export const sha256 = (b: Uint8Array | string) => createHash("sha256").update(b).digest("hex");
@@ -94,12 +94,17 @@ export const stripped = (file: string) => stripTypeScriptTypes(readFileSync(file
 
 // Package-relative files reachable from `entries` through relative specifiers, on the stripped text (strip mode turns an
 // all-type import into a side-effect import, so a type-only edge counts), plus every specifier each file holds.
-export function closure(scan: Awaited<ReturnType<typeof loadScan>>, entries: string[]) {
+// `root` defaults to this package; the pack tests pass an installed copy to walk what a consumer receives.
+export function closure(
+  scan: Awaited<ReturnType<typeof loadScan>>,
+  entries: string[],
+  root: string = PKG,
+) {
   const files = new Map<string, { specs: string[]; code: string }>();
   const unresolved: string[] = [];
   const walk = (rel: string) => {
     if (files.has(rel)) return;
-    const abs = join(PKG, rel);
+    const abs = join(root, rel);
     if (!existsSync(abs)) {
       unresolved.push(rel);
       return;
@@ -108,7 +113,7 @@ export function closure(scan: Awaited<ReturnType<typeof loadScan>>, entries: str
     const scanned = scan(text);
     files.set(rel, scanned);
     for (const s of scanned.specs)
-      if (s.startsWith(".")) walk(relative(PKG, resolve(dirname(abs), s)));
+      if (s.startsWith(".")) walk(relative(root, resolve(dirname(abs), s)));
   };
   for (const e of entries) walk(e);
   return { files, unresolved };

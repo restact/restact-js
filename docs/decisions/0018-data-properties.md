@@ -1,10 +1,22 @@
 # 0018. Declared data properties
 
+[Decision records](README.md) · [Declared data properties](../../packages/core/README.md#declared-data-properties)
+
 Status: Accepted, 2026-11-19, for #131. Implemented in P1 to P5, 2026-11-20.
 Rulings on Q1 to Q9 under "Rulings" (Nathan, 2026-11-19). It amends ADR 0005 (`PUT` semantics, core-owned store
 keys), ADR 0013 (the order of checks for an object write) and ADR 0014 (`properties`).
 
+Amended by ADR 0022 (2026-11-25), section 4: section 6's failed read is `504`, not `503`, once the request deadline has
+passed.
+
 Amended by ADR 0025 (2026-11-25): section 7 step 3 changes as ADR 0013 section 6 does.
+
+Amended by ADR 0033 (2026-11-30), for #166: section 7 step 14 gains the owner quota check.
+
+Amended 2026-12-27, for [#983](https://github.com/restact/restact-js/issues/983): the longest object key the core sends at the default cap is 1034 bytes, `/@secrets/` and a
+1024-byte name ([ADR 0030](0030-secrets-mount.md) section 2). A declared property has no part in a secret.
+
+Amended by [ADR 0035](0035-write-scope.md) (2026-12-04), for #323: section 7 gains a step 5a after the path and name check and before the value check. A write whose target is outside the request's write scope is a catchable `forbidden` and reads no store. The target is the object's path, or the declaring pattern for a `shared` name.
 
 Amended 2026-11-29 by [ADR 0027](0027-object-binding.md): that record settles #185 (object-binding modes and the
 root-scope gate) before the release. Where this record places #185 after the release (the follow-up line under
@@ -19,7 +31,7 @@ flag, value inheritance, a default and a per-property `acl` (O l.978-1060), and 
 records that every property is undeclared today: instance scope, never `final`, governed by the object's policy alone
 (O l.1044-1046). Two of #43's cases need a declared property and moved here from #101 (ADR 0013 "Rulings").
 
-Line numbers are to the drafts at stackumi/restact main 7459e88 (2026-11-19): `l.` for the core draft and `O l.` for
+Line numbers are to the drafts at restact/restact main 7459e88 (2026-11-19): `l.` for the core draft and `O l.` for
 the Objects draft. The task named 254f20b; main has moved since. The data-properties section changed in three places:
 `props` now has a defined wire shape (O l.1052-1060), `"$owner": null` is refused by the core draft on every server
 (O l.1101-1105), and a `set` then `remove` buffered at a free path writes nothing (O l.1115-1119). ADR 0013 cites
@@ -202,8 +214,9 @@ or of its removal alone, answers `204` with no body. The size and the tag now de
 property's `read`, then, for an unstored `inherit` property of an existing object, the ancestor walk and the default.
 A refused read, an absent value and a non-existent object all return none (O l.515-517, O l.527-529). A read of the
 bound path applies the frame's buffer, and a buffered set on a free path counts toward existence, so the frame's reads
-of its own new object inherit (O l.1014-1016). A failure on any read, an ancestor's included, is the frame's `503`
-whatever the verb does (ADR 0013 section 5). A `shared` name reads the declaration's state (section 8).
+of its own new object inherit (O l.1014-1016). A failure on any read, an ancestor's included, is the frame's `503`,
+or `504` once the request deadline has passed (ADR 0022 section 4), whatever the verb does (ADR 0013 section 5). A
+`shared` name reads the declaration's state (section 8).
 
 `shape` and `shapeAt` list in `properties` exactly the names a `getAt` of the path by the caller would return a value
 for, from committed state: the representation of section 4 and the `shared` names in effect with a set value the
@@ -242,6 +255,8 @@ the error of the first step that fails.
     stored members with the frame's buffer for the bound path, or the declaration's state with the frame's shared
     buffer): `property-final` (409). A removal of an unset `final` property passes.
 14. Size: `object-too-large`, as ADR 0013 step 13.
+
+    Then the owner's quota, as ADR 0013 step 13 states it (ADR 0033): `quota`. Skipped for a removal.
 15. The write: into the frame's buffer for the bound path, into the frame's shared buffer for a `shared` name, else
     `putObject` at the version read. A lost race goes back to step 7; the third is `conflict`.
 
@@ -359,6 +374,9 @@ synchronous. The runtime matrix of ADR 0013 holds unchanged: Node with the pool 
 Bun and workerd on a `sync` store; `path` alone elsewhere. No Dynamic Workers driver exists. The data-plane changes run
 on every runtime.
 
+Amended 2026-12-30 (slice 9, [#247](https://github.com/restact/restact-js/issues/247)): the process pool,
+`@restact/runner/process` on Node on Linux, is as Node with the pool: any store.
+
 ## Alternatives considered
 
 - `props` as a verb property, as the reference host serves it. Resolution would need every declaring verb header on
@@ -402,14 +420,14 @@ on every runtime.
 - The object contract suite and ADR 0016's key-length figures change by one case and 8 bytes.
 - The conformance checks `OPT/DATAPROP-*` and `OPT/PUTNULL-FINAL` declare through `props`, so they cannot run here;
   they are outside `--profile core`. `OPT/PUTNULL-01` to `-05` can. `OPT/DATAPLANE-04` is in the Core document and
-  skips at nightly-20261122 (stackumi/restactd#1767).
+  skips at nightly-20261122 (restact/restactd#1767).
 - Follow-up issues: #185 (object-binding modes and the root-scope gate) and #186 (multi-tenant verb authors and
   `props`), both post-release (Q1); the spec questions below, each filed in
-  stackumi/restact once ruled.
+  restact/restact once ruled.
 
 ## Spec questions
 
-Candidate issues for stackumi/restact. None blocks this record; each choice above is the conservative reading.
+Candidate issues for restact/restact. None blocks this record; each choice above is the conservative reading.
 
 1. What `owner` (and `prop:`) matches in a `shared` property's ACL. The draft calls `shared` state "state of its
    declaration, not of an object" (O l.1036-1037) and gives the ACL a `write: [owner]` default (O l.1028-1029), but
@@ -433,7 +451,7 @@ Candidate issues for stackumi/restact. None blocks this record; each choice abov
 9. `remove-at` of the bound object is `remove` (O l.608-609); `set-at` of the bound object has no such sentence, which
    now decides whether it may write a `shared` name.
 
-For stackumi/restactd, not the draft: its conformance `dp_props` sends `props` as a bare array and expects `204`, while
+For restact/restactd, not the draft: its conformance `dp_props` sends `props` as a bare array and expects `204`, while
 the draft now requires an object with a `dataProperties` member (O l.1054-1056).
 
 ## Rulings

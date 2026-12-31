@@ -1,5 +1,7 @@
 # 0022. Request deadline
 
+[Decision records](README.md) · [Request deadline](../../packages/core/README.md#request-deadline)
+
 Status: Accepted, 2026-11-25, for #240. Rulings 1 to 11 under "Rulings" (Chris, 2026-11-25).
 
 ## Context
@@ -130,7 +132,7 @@ object import's retry after a lost race) is checked before each attempt. It cove
 
 - the data plane's `putObject` and `deleteObject`;
 - deploy and verb property writes: `VerbStore.put` and `delete`, and the deploy's own artifact put;
-- a verb's writes: those made at the call (`setAt` and `removeAt` of another path outside an HTTP verb, and every
+- a verb's writes: those made at the call (`setAt`, `removeAt` and `deleteAt` of another path outside an HTTP verb, and every
   `setAtIf`), and at the commit each `shared` record, the bound object and each held path.
 
 **The shared build (ruling 7).** A shared build's bookkeeping writes are exempt and get no signal. They are the artifact
@@ -143,6 +145,10 @@ otherwise never be stored and would be built again by each caller. Options consi
   more `enlist` on the record's next call;
 - every one checked against the deadline of the request that issues it, which is simpler to state but can leave a slow
   store with a build that nobody keeps.
+
+Amended by ADR 0029 (2026-12-03): the request ledger's `accept` and `release` are bookkeeping writes too. They are exempt
+from this section and run under a bound of 5 seconds of their own, so a request whose deadline has passed still gives
+its claim back. A ledger `sweep` started from a keyed request has the same 5 second bound.
 
 A write already issued is not rolled back. A `504` means some of the request's writes may have landed, the same
 contract as a refused commit (the core README, "Partial commits and retries"). For a verb, they are the writes that
@@ -238,17 +244,18 @@ this record. An admission limit (#248) waits on the signal and needs no clock of
   repeats an action, as for a refused commit.
 - A store-sql artifact put stopped between its chunk inserts and its head swap leaves chunks no head names, the same as
   a crash. One stopped after the swap rejects although the swap landed, and leaves the replaced generation's chunks.
-  #173 sweeps them.
+  The sweep of #173 removes them (ADR 0016).
 - With Express, a body parsed before the adapter (`express.raw`) is read outside the deadline, which starts when the
   adapter calls `core.fetch`.
 - The MCP facet answers a deadline inside a tool call as a tool error with `timeout`, as it answers other refusals. A
   slow MCP request body gets the HTTP answer of ruling 5.
 - The real-pool depth tests (the chain of 8, and the parity table's chain of 9 that answers `508`) depend on timing.
   They set `requestTimeoutMs` explicitly and live apart from the stub-runner test that pins the depth limit.
-- This record amends ADR 0003 ("Composition and deadlines"), ADR 0005 (the store method signatures), ADR 0009
-  section 4, ADR 0010 section 3 (a root's tree deadline) and ADR 0015 section 6 (a root's build wait), and the
-  core README sections "Creating a core", "Partial commits and retries", "Composition" and "Verbs: resolution and
-  invocation", and the build-wait list under "Upgrading the runner".
+- This record amends ADR 0003 ("Composition and deadlines"), ADR 0005 (the store method signatures), ADR 0009 section 4,
+  ADR 0010 section 3 (a root's tree deadline), ADR 0013 section 5, ADR 0014 section 3 and ADR 0018 section 6 (a failed
+  read past the deadline), and ADR 0015 section 6 (a root's build wait), and the core README sections "Creating a core",
+  "Partial commits and retries", "Composition" and "Verbs: resolution and invocation", and the build-wait list under
+  "Upgrading the runner".
 
 ## Rulings
 
@@ -270,3 +277,28 @@ Chris, 2026-11-25, on #240, each as recommended:
 10. `signal` joins the existing options of the drivers' `invoke` and `compile`, with an optional second argument to
     `validate`. The pool treats an abort like its timer.
 11. A figure below the 30 s wall ceiling is allowed. The effective wall is the smaller of the two.
+
+## Amendment, 2026-12-15 (#657)
+
+Ruling (Chris, 2026-12-15): the request's end also aborts the signal, narrowing ruling 4 ("The signal follows the deadline
+only") and the signal promise of section 8. Nathan, as the restact-js design owner,
+confirmed it on 2026-12-23.
+
+The request's end also aborts the signal. When `fetch` or `core.invoke` returns, the core clears the timer and aborts
+the signal with an `AbortError`. A store call that an orphaned import has in flight, such as a compose import or an
+object read that a verb started and did not wait for, then ends with the request instead of at the store's own
+timeouts. A gate still pending rejects, and a gate started later is refused before it calls its store or driver.
+`expired()` reads true from then on, so a late step is refused as `timeout`. Nobody sees that answer: the root has
+already answered.
+
+Section 8 now reads: one `AbortSignal` that aborts once, at `at` with a `TimeoutError`, or at the request's end with
+an `AbortError`, whichever comes first. A composed call has a signal of its own, which aborts with the request's and
+also, with an `AbortError`, when the core sees that the call that composed it has ended. A client disconnect is still
+not wired. A store or driver that listens for the abort removes its listener when its call settles, so the end of one
+request never reaches the next call on a shared connection.
+
+Options considered:
+
+- abort the signal at the request's end (chosen). Store work stops, and nothing outlives the answer;
+- reject the pending gates at the request's end and leave the signal to the deadline. The import returns within a
+  bound and the stores see no new abort, but the store call itself still runs until it ends.

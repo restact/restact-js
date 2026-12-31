@@ -18,6 +18,7 @@ import {
 
 const INPUT = "INPUT-MARKER-7f3a";
 const SOURCE = "function invoke() { return 'SOURCE-MARKER-9c1e' }";
+const STALL_FIX = "raise maxWorkers: every executor waits on a composed call";
 const FIX = "every worker this pool ended is still running; restart the host process";
 const ALLOWED = new Set([
   "kind",
@@ -41,8 +42,8 @@ function captureWarn() {
   };
 }
 
-// One run that makes each of the seven scheduler kinds happen once, on a one-slot pool, in this order:
-// start-failed + backoff-entered, backoff-left, executor-lost, slot-lost + all-slots-lost, slot-recovered.
+// One run that makes each of the eight scheduler kinds happen once, on a one-slot pool, in this order:
+// start-failed + backoff-entered, backoff-left, executor-lost, slot-lost + all-slots-lost, slot-recovered, compose-stalled.
 async function allKinds(onEvent: ((e: Ev) => void) | null) {
   const clock = new FakeClock();
   const f = fakeFactory({ endMode: "manual" });
@@ -65,6 +66,21 @@ async function allKinds(onEvent: ((e: Ev) => void) | null) {
   await clock.advance(1000);
   f.execs.find((e) => e.endCalls > 0 && !e.gone)?.settleEnd();
   await flush();
+  // compose-stalled: the one executor waits on a compose import and the child it composed is queued behind it.
+  const tr = { token: "t4", tenant: "a".repeat(16) };
+  t.submit({
+    ...job,
+    correlationId: "c4",
+    tree: tr,
+    imports: { compose: { invoke: () => new Promise<Uint8Array>(() => {}) } } as never,
+  });
+  await flush();
+  const waiting = f.busy();
+  assert.ok(waiting, "the parent never reached an executor");
+  waiting.bridge(1);
+  await flush();
+  t.submit({ ...job, correlationId: "c5", tree: { ...tr, nested: true } });
+  await flush();
   return { t, f, clock, outcomes: [c1.value, c2.value, c3.value] };
 }
 
@@ -81,6 +97,12 @@ const expected: Record<string, Partial<Ev>> = {
     fix: FIX,
   },
   "slot-recovered": { slot: 0, correlationId: null, classification: "end-observed" },
+  "compose-stalled": {
+    slot: null,
+    correlationId: "c5",
+    classification: "every-slot-waiting",
+    fix: STALL_FIX,
+  },
 };
 
 test("events: each kind goes out once per state change with its slot, correlation id, classification, security and dropped", async () => {
@@ -280,6 +302,8 @@ test("events: with no onEvent each event is one console.warn line: kind, slot, c
       "restact: slot-lost slot=0 correlation=c3 classification=end-not-observed",
       "restact: all-slots-lost slot=- correlation=- classification=end-not-observed: " + FIX,
       "restact: slot-recovered slot=0 correlation=- classification=end-observed",
+      "restact: compose-stalled slot=- correlation=c5 classification=every-slot-waiting: " +
+        STALL_FIX,
     ];
     assert.deepEqual([...w.lines()].sort(), [...want].sort());
     assert.ok(
@@ -401,4 +425,50 @@ test("events: an executor lost by messageerror has that classification and no un
   assert.equal(e?.classification, "messageerror");
   assert.equal(e?.untrustedHead, undefined);
   await finish(t, clock);
+});
+
+// ---- ADR 0042 X3b: an emitter that arms no timer ------------------------------------------------------------------
+
+test("X3b.01 an emitter built with now only holds an event without a timer and frees it on the next one or close()", async () => {
+  const { createEmitter } = await import("../src/events.ts");
+  const clock = new FakeClock();
+  const got: Ev[] = [];
+  const breach = (n: number) => ({
+    kind: "protocol-breach" as const,
+    slot: null,
+    correlationId: "c" + String(n),
+    classification: "bad-frame-type",
+    security: true,
+  });
+  // The options carry now and onEvent only: no setTimeout and no clearTimeout. The cast is the type change X3b makes.
+  const opts = { onEvent: (e: Ev) => void got.push(e), now: clock.now };
+  const warn = captureWarn();
+  try {
+    const em = createEmitter(opts as unknown as Parameters<typeof createEmitter>[0]);
+    em.emit(breach(1));
+    assert.equal(got.length, 1, "the first breach is delivered at once");
+    clock.t = 500;
+    em.emit(breach(2));
+    assert.equal(got.length, 1, "a second breach inside the window is held");
+    clock.t = 1_400;
+    assert.equal(got.length, 1, "nothing arms a timer, so time passing delivers nothing");
+    assert.equal(clock.pending, 0, "no timer was armed");
+    clock.t = 1_500;
+    em.emit(breach(3));
+    assert.equal(got.length, 2, "the next event after the window is delivered");
+    assert.equal(got[1]?.correlationId, "c3");
+    assert.equal(got[1]?.dropped, 1, "it stands in for the held one");
+    assert.equal(clock.pending, 0);
+
+    // close() frees a held event.
+    clock.t = 1_600;
+    em.emit(breach(4));
+    assert.equal(got.length, 2);
+    em.close();
+    assert.equal(got.length, 3, "close() delivers the held event");
+    assert.equal(got[2]?.correlationId, "c4");
+    assert.equal(clock.pending, 0);
+  } finally {
+    warn.restore();
+  }
 });

@@ -2,7 +2,9 @@
 // verb's own record meet here, and discovery, verb metadata and import binding all read the one answer.
 
 import { GRANTS, type Grant } from "./http.ts";
+import { storedQuery } from "./queryParams.ts";
 import type { VerbHeader, VerbRunner } from "./types.ts";
+import { servedType, typeList } from "./verbRecord.ts";
 
 export type Ceiling = Readonly<{ compose: "allow" | "deny"; object: "allow" | "deny" }>;
 
@@ -10,6 +12,10 @@ export type HostGrants = Readonly<{
   compose: "full" | "unadvertised" | "denied";
   object: "full" | "read" | "none";
   http: boolean;
+  // Whether identity is configured (ADR 0028).
+  identity: boolean;
+  // ADR 0031 section 7: the verb tier's `query`, where object is full or read and the store can scan.
+  query: boolean;
 }>;
 
 type Tri = "full" | "trap" | "none";
@@ -17,16 +23,17 @@ type Tri = "full" | "trap" | "none";
 export type EffectiveGrants = Readonly<{
   compose: "full" | "stub" | "none";
   object: "full" | "read" | "none";
+  identity: "full" | "none";
   request: Tri;
   response: Tri;
   // The record's own `grants`: a withheld kind that is bound still refuses every call.
   withheld: Readonly<{ compose: boolean; object: boolean }>;
-  httpVerb?: Readonly<{ requestHeaders: string[]; produces: string[]; redirects: Grant }>;
+  httpVerb?: Readonly<Declared>;
   interfaces: readonly string[];
 }>;
 
 const MEMBERS = ["compose", "object"] as const;
-const isPlain = (v: unknown) => {
+export const isPlain = (v: unknown) => {
   if (v === null || typeof v !== "object" || Array.isArray(v)) return false;
   const proto = Object.getPrototypeOf(v);
   return proto === Object.prototype || proto === null;
@@ -62,26 +69,29 @@ export function checkGrants(raw: unknown): Ceiling {
 // What this host can give any verb, from its ceiling, its runner and its stores (ADR 0025 section 2).
 export function hostGrants(o: {
   ceiling: Ceiling;
-  runner: Pick<VerbRunner, "asyncImports" | "preempts">;
-  objects: { writable: boolean; children: boolean; sync: boolean };
+  runner: Pick<VerbRunner, "asyncImports" | "preempts" | "composes">;
+  objects: { writable: boolean; children: boolean; sync: boolean; scan: boolean };
   verbs: { sync: boolean };
   http: boolean;
+  identity: boolean;
 }): HostGrants {
   const async = o.runner.asyncImports === true;
   const compose =
     o.ceiling.compose === "deny"
       ? "denied"
-      : async && o.runner.preempts === true
+      : async && o.runner.preempts === true && o.runner.composes !== false
         ? "full"
         : "unadvertised";
-  // In process a read must answer synchronously, so only a sync store binds. `shape` asks the VerbStore, so the full
-  // tier needs it to answer in step too.
+  // On the synchronous build a read must answer synchronously, so only a sync store binds; on the JSPI build any store
+  // does. `shape` asks the VerbStore, so the full tier needs it to answer in step too.
   const reads = o.ceiling.object !== "deny" && (async || o.objects.sync);
   const full = o.objects.writable && o.objects.children && (async || o.verbs.sync);
   return Object.freeze({
     compose,
     object: reads ? (full ? "full" : "read") : "none",
     http: o.http,
+    identity: o.identity,
+    query: reads && o.objects.scan,
   });
 }
 
@@ -101,16 +111,28 @@ export function withheld(rec: Pick<VerbHeader, "declarations">, name: string): b
 // Throws on null or undefined declarations, as the plain member read does.
 const httpOf = (decls: unknown): never => (decls as { httpVerb: never }).httpVerb;
 
-type Declared = { requestHeaders: string[]; produces: string[]; redirects: Grant };
+type Declared = {
+  requestHeaders: string[];
+  requestQuery: string[];
+  produces: string[];
+  redirects: Grant;
+};
+const nothing = (): Declared => ({
+  requestHeaders: [],
+  requestQuery: [],
+  produces: [],
+  redirects: "none",
+});
 
 // The stored `httpVerb`, read defensively: a record from another host may hold anything. Any non-null value marks an
 // HTTP verb, so a core without the token holds it; a malformed one, or one whose members throw on read, declares nothing.
-function httpDecl(rec: Pick<VerbHeader, "declarations">): Declared | undefined {
+// `component` picks the default type; the caller reads `imports`, so one read decides the type and the grants.
+function httpDecl(rec: Pick<VerbHeader, "declarations">, component: boolean): Declared | undefined {
   let decls: unknown;
   try {
     decls = rec.declarations;
   } catch {
-    return { requestHeaders: [], produces: [], redirects: "none" };
+    return nothing();
   }
   // Missing declarations are a lost store, not a malformed member, so this read throws; `shape` answers it 503.
   if (decls === null || decls === undefined) return httpOf(decls);
@@ -119,23 +141,30 @@ function httpDecl(rec: Pick<VerbHeader, "declarations">): Declared | undefined {
     h = (decls as Record<string, unknown>).httpVerb;
   } catch {
     // Unreadable, so it may be an HTTP verb: held as one (and gated by verifyGated), declaring nothing.
-    return { requestHeaders: [], produces: [], redirects: "none" };
+    return nothing();
   }
   if (h === undefined || h === null) return undefined;
   const strs = (v: unknown): string[] =>
     Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
   // A member read or an array walk that throws declares nothing, so a trap cannot widen a grant.
   let requestHeaders: string[] = [];
+  let requestQuery: string[] = [];
   let produces: string[] = [];
   let redirects: unknown;
   try {
     if (typeof h === "object" && !Array.isArray(h)) {
       const s = h as Record<string, unknown>;
-      // Locals first, assigned together, so a throw part-way leaves all three empty.
+      // Locals first, assigned together, so a throw part-way leaves all of them empty.
       const rh = strs(s.requestHeaders).map((n) => n.toLowerCase());
-      const pr = strs(s.produces);
+      // No scheme signs the query, so a verify-gated record declares none.
+      const rq = "verify" in s ? [] : storedQuery(s.requestQuery);
+      // The declared type leads the stored list; a default is never stored, so it is put first here (ADR 0046).
+      const d = decls as Record<string, unknown>;
+      const own = strs(s.produces);
+      const pr = typeof d.produces === "string" ? own : typeList([servedType(d, component)], own);
       const rd = s.redirects;
       requestHeaders = rh;
+      requestQuery = rq;
       produces = pr;
       redirects = rd;
     }
@@ -144,6 +173,7 @@ function httpDecl(rec: Pick<VerbHeader, "declarations">): Declared | undefined {
   }
   return {
     requestHeaders,
+    requestQuery,
     produces,
     // An unknown redirect grant is no grant.
     redirects: (GRANTS as readonly unknown[]).includes(redirects) ? (redirects as Grant) : "none",
@@ -151,10 +181,11 @@ function httpDecl(rec: Pick<VerbHeader, "declarations">): Declared | undefined {
 }
 
 // Whether a stored record is an HTTP verb: the one test every path shares.
-export const isHttpVerb = (rec: Pick<VerbHeader, "declarations">) => httpDecl(rec) !== undefined;
+export const isHttpVerb = (rec: Pick<VerbHeader, "declarations">) =>
+  httpDecl(rec, true) !== undefined;
 
-// A stored `httpVerb` with a `verify` member, own or inherited, needs the webhook verification this core does not
-// advertise (ADR 0025 section 7). A read that throws counts as gated, so a trap cannot hide it.
+// A stored `httpVerb` with a `verify` member, own or inherited, is held where webhook-verification is not advertised
+// (ADR 0025 section 7). A read that throws counts as gated, so a trap cannot hide it.
 export function verifyGated(rec: Pick<VerbHeader, "declarations">): boolean {
   try {
     const h: unknown = rec.declarations.httpVerb;
@@ -167,6 +198,7 @@ export function verifyGated(rec: Pick<VerbHeader, "declarations">): boolean {
 const PLUGIN = "rest-act:plugin/";
 export const COMPOSE = `${PLUGIN}compose`;
 export const OBJECT = `${PLUGIN}object`;
+export const IDENTITY = `${PLUGIN}identity`;
 const HOST = `${PLUGIN}host`;
 const REQUEST = `${PLUGIN}request`;
 const RESPONSE = `${PLUGIN}response`;
@@ -178,7 +210,6 @@ export function effectiveGrants(
   host: HostGrants,
 ): EffectiveGrants {
   const w = { compose: withheld(rec, "compose"), object: withheld(rec, "object") };
-  const decl = httpDecl(rec);
   let stored: unknown;
   try {
     stored = rec.declarations.imports;
@@ -186,8 +217,10 @@ export function effectiveGrants(
     // Unreadable, so it is judged as a component that imports nothing, which is granted nothing.
     stored = [];
   }
+  const decl = httpDecl(rec, Array.isArray(stored));
   let compose: EffectiveGrants["compose"];
   let object: EffectiveGrants["object"];
+  let identity: EffectiveGrants["identity"];
   let request: Tri;
   let response: Tri;
   let names: string[];
@@ -200,20 +233,24 @@ export function effectiveGrants(
           ? "full"
           : "stub";
     object = imports.has(OBJECT) ? host.object : "none";
+    identity = host.identity && imports.has(IDENTITY) ? "full" : "none";
     const http = decl !== undefined && host.http;
     request = http && imports.has(REQUEST) ? "full" : "none";
     response = http && imports.has(RESPONSE) ? "full" : "none";
     names = [...imports]
       .filter((i) => !(i === COMPOSE && (compose !== "full" || w.compose)))
       .filter((i) => !(i === OBJECT && (object === "none" || w.object)))
+      .filter((i) => !(i === IDENTITY && identity === "none"))
       .sort();
   } else {
     compose = host.compose === "full" ? "full" : "none";
     object = host.object;
+    identity = host.identity ? "full" : "none";
     request = response = !host.http ? "none" : decl ? "full" : "trap";
     names = [
       HOST,
       ...(compose === "full" && !w.compose ? [COMPOSE] : []),
+      ...(identity === "full" ? [IDENTITY] : []),
       ...(object !== "none" && !w.object ? [OBJECT] : []),
       ...(request === "full" ? [REQUEST] : []),
       ...(response === "full" ? [RESPONSE] : []),
@@ -222,6 +259,7 @@ export function effectiveGrants(
   return {
     compose,
     object,
+    identity,
     request,
     response,
     withheld: w,

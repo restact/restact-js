@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -16,6 +17,11 @@ import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { bearerProvider } from "../../core/src/bearer.ts";
 import {
+  ACCESSOR_EXPECTED,
+  ACCESSOR_ONLY,
+  ACCESSOR_PASSES,
+  ACCESSOR_REQUIRED_FEATURES,
+  ACCESSOR_SKIPS,
   EXPECTED,
   type Expected,
   HTTPV_EXPECTED,
@@ -38,6 +44,7 @@ import {
   PORTS,
   parseOutput,
   resolveInputs,
+  sameCells,
   startServer,
   type Tokens,
 } from "./conformance/harness.ts";
@@ -46,30 +53,49 @@ import { problemCode } from "./harness.ts";
 const here = new URL(".", import.meta.url).pathname;
 const pinned = readFileSync(`${here}conformance/pinned-run.txt`, "utf8");
 const pinnedHttp = readFileSync(`${here}conformance/pinned-run-http-verbs.txt`, "utf8");
+// The third pass's table as the binary printed it against the core: fourteen PASS.
+const pinnedAccessors = readFileSync(`${here}conformance/pinned-run-accessors.txt`, "utf8");
 const ok = { code: 1, signal: null } as const;
-// The exit of a run with no FAIL line, which is the second pass's pinned run.
+// The exit of a run with no FAIL line, as the third pinned run is.
 const pass = { code: 0, signal: null } as const;
 
 const FEATURES = [
+  "ancestor-creation-guard",
   "atomic-conditional",
+  "caller-groups",
+  "caller-identity",
   "code-management",
   "composition",
   "conditional-requests",
   "data-plane",
   "data-properties",
+  "delete-refuse-cascade",
+  "host-api-root",
+  "idempotency-key",
+  "identity-subject-kind",
+  "invocation-write-scope",
   "mcp-facet",
+  "object-binding",
   "object-cas",
   "object-data-access",
   "object-data-read",
+  "object-delete",
   "object-policy",
   "object-remove",
   "object-self-path",
+  "object-set-subject",
+  "presentation-verbs",
   "property-inheritance",
   "put-null-removes",
   "query-input",
+  "runs-as-owner",
   "source-languages",
   "typed-values",
+  "verb-object-query",
+  "verb-owned-by-caller",
+  "verb-private-default",
   "verb-reference-deployment",
+  "verb-schemas",
 ];
 
 // A table in the binary's shape, so a test states only the lines it cares about.
@@ -114,20 +140,50 @@ async function sign(claims: Record<string, unknown>, secret: Uint8Array) {
 describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
   test("1: the pinned binary's output parses to every result line, ids of any length", () => {
     const p = parseOutput(pinned);
-    assert.equal(p.results.length, 162);
-    assert.equal(new Set(p.results.map((r) => r.id)).size, 162);
+    assert.equal(p.results.length, 304);
+    assert.equal(new Set(p.results.map((r) => r.id)).size, 304);
     const by = new Map(p.results.map((r) => [r.id, r]));
     assert.equal(by.get("CORE/BASE-01")?.outcome, "PASS");
     assert.equal(by.get("CORE/METH-05")?.outcome, "PASS");
     assert.equal(by.get("CORE/LIM-01")?.outcome, "PASS");
-    // Passes under implicit binding; strict binding made the runner's deploy answer 409.
+    // Passes under strict binding too: the harness creates the anchors its port deploys hang from.
     assert.equal(by.get("CORE/LIM-05")?.outcome, "PASS");
     assert.equal(by.get("CORE/LIM-02")?.outcome, "WARN");
     assert.equal(by.get("AUTHZ/ROOT-SCOPE-DEFINE-403")?.outcome, "PASS");
     assert.equal(by.get("AUTHZ/ROOT-SCOPE-REPLACE-403")?.outcome, "PASS");
     assert.equal(by.get("IDENT/INVOKER-PY")?.outcome, "SKIP");
+    // The core advertises idempotency-key and honors Idempotency-Key, so the check runs.
+    assert.equal(by.get("REC/IDEM-01")?.outcome, "PASS");
+    // ADR 0028 slice 5: the core runs with identity configured, so the pairwise checks run. The two invoker checks
+    // skip on identity-invoker, which this core does not advertise.
+    for (const id of [
+      "IDENT/SUBJECT-KIND",
+      "IDENT/PAIRWISE",
+      "IDENT/CLAIM-SUB",
+      "IDENT/GROUPS",
+      "IDENT/REQUIRES-REAL",
+    ]) {
+      assert.equal(by.get(id)?.outcome, "PASS", id);
+    }
+    for (const id of ["IDENT/INVOKER", "IDENT/INVOKER-PAIRWISE"]) {
+      assert.equal(by.get(id)?.outcome, "SKIP", id);
+      assert.match(by.get(id)?.reason ?? "", /identity-invoker/);
+    }
     assert.match(by.get("ACL/PROP-MATCHER")?.reason ?? "", /prop-matchers/);
-    assert.deepEqual(p.summary, { passed: 95, failed: 0, warned: 1, skipped: 66 });
+    assert.deepEqual(p.summary, { passed: 197, failed: 0, warned: 1, skipped: 106 });
+    // The core advertises host-api-root with or without HTTP verbs, so its check runs in this pass.
+    assert.equal(by.get("OPT/HOST-API-ROOT")?.outcome, "PASS");
+    // The core advertises verb-schemas, so both checks run (ADR 0041).
+    for (const id of ["OPT/VERB-SCHEMAS-01", "OPT/VERB-SCHEMAS-02"]) {
+      assert.equal(by.get(id)?.outcome, "PASS", id);
+    }
+    // The guest contract for a JavaScript verb: every check of the core draft runs and passes.
+    const guest = p.results.filter((r) => r.id.startsWith("OPT/JSG-"));
+    assert.ok(guest.length > 0);
+    assert.deepEqual(
+      guest.filter((r) => r.outcome !== "PASS"),
+      [],
+    );
     // target:, features and the slowest-checks block are not results.
     assert.ok(![...by.keys()].some((id) => /^(target:|advertised|\d+)$/.test(id)));
   });
@@ -190,7 +246,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     const skipped = pinned.replace(/PASS(\S*) (CORE\/BASE-01) /, "SKIP$1 $2 ");
     assert.match(
       judge(parseOutput(skipped), pass, EXPECTED).join("\n"),
-      /94 checks passed, expected 95/,
+      /196 checks passed, expected 197/,
     );
   });
 
@@ -210,7 +266,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     const passed = pinned.replace(/SKIP(\S*) (IDENT\/INVOKER) /, "PASS$1 $2 ");
     assert.match(
       judge(parseOutput(passed), pass, EXPECTED).join("\n"),
-      /65 checks skipped, expected 66/,
+      /105 checks skipped, expected 106/,
     );
   });
 
@@ -315,28 +371,44 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     }
   });
 
-  // The ROOT-SCOPE checks must never be listed: the gate holds under implicit binding.
-  test("8: expected.ts holds 0 FAIL and 1 WARN entry, each naming an issue", () => {
-    assert.equal(EXPECTED.length, 1);
-    assert.equal(EXPECTED.filter((e) => e.outcome === "FAIL").length, 0);
-    assert.equal(EXPECTED.filter((e) => e.outcome === "WARN").length, 1);
-    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 1);
+  // The ROOT-SCOPE checks must never be listed: the gate holds under both binding modes.
+  test("8: expected.ts holds the WARN of CORE/LIM-02 alone, naming an issue", () => {
+    assert.deepEqual(
+      EXPECTED.map((e) => [e.id, e.outcome]),
+      [["CORE/LIM-02", "WARN"]],
+    );
     for (const e of EXPECTED) {
       assert.match(e.issue, /^(#\d+|[\w.-]+\/[\w.-]+#\d+)$/, e.id);
       assert.ok(!e.id.startsWith("AUTHZ/ROOT-SCOPE-"), `${e.id} must pass`);
     }
+    // No write-scope check is listed: each passes or skips.
+    assert.deepEqual(
+      EXPECTED.filter((e) => e.id.startsWith("OPT/WSCOPE-")),
+      [],
+      "the write-scope checks pass or skip",
+    );
   });
 
-  test("8: the required features are the nineteen the core advertises under implicit binding (ADR 0025 adds object-data-read)", () => {
+  test("8: the required features are those the core advertises under strict binding (ADR 0025 adds object-data-read)", () => {
     assert.deepEqual([...REQUIRED_FEATURES].sort(), FEATURES);
   });
 });
 
-describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11-21)", () => {
-  test("the pinned second run parses to its OPT/HTTPV- results", () => {
+// The binary exits 1 when a check fails.
+const judgeHttp = (text: string) =>
+  judge(
+    parseOutput(text),
+    /^ {2}FAIL /m.test(text) ? ok : pass,
+    HTTPV_EXPECTED,
+    HTTPV_PASSES,
+    HTTPV_SKIPS,
+  );
+
+describe("the second pass: HTTP Verbs, MCP, webhook and secrets checks (ADR 0008 amendment 2026-11-21)", () => {
+  test("the pinned second run parses to the selected results, none failing", () => {
     const p = parseOutput(pinnedHttp);
     assert.equal(p.results.length, HTTPV_EXPECTED.length + HTTPV_PASSES + HTTPV_SKIPS);
-    assert.ok(p.results.every((r) => r.id.startsWith("OPT/HTTPV-")));
+    assert.ok(p.results.every((r) => HTTPV_ONLY.some((prefix) => r.id.startsWith(prefix))));
     assert.deepEqual(p.summary, {
       passed: HTTPV_PASSES,
       failed: HTTPV_EXPECTED.length,
@@ -344,20 +416,103 @@ describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11
       skipped: HTTPV_SKIPS,
     });
     const by = new Map(p.results.map((r) => [r.id, r.outcome]));
-    assert.equal(by.get("OPT/HTTPV-DISCOVERY-SERVICE"), "PASS");
-    assert.equal(by.get("OPT/HTTPV-ABSENT"), "SKIP");
-    // The MCP facet's checks are inside the prefix and deploy a verb; they pass under implicit binding.
-    assert.equal(by.get("OPT/HTTPV-MCP-RESPONSE"), "PASS");
-    assert.equal(by.get("OPT/HTTPV-MCP-BINARY"), "PASS");
+    for (const id of [
+      "OPT/HTTPV-DISCOVERY-SERVICE",
+      "OPT/HTTPV-LOCATION",
+      "OPT/HTTPV-LOCATION-RELATIVE",
+      "OPT/HTTPV-MCP-RESPONSE",
+      "OPT/HTTPV-MCP-BINARY",
+      "OPT/PRES-KIND-01",
+      "OPT/FAILDETAIL-TRAP",
+      ...["CRUD", "MERGE", "REFUSED-BODY"].map((c) => `OPT/SECRETS-${c}`),
+      "OPT/OBJDELETE-FUNCTION",
+      "OPT/PUTNULL-05",
+      "AUTHZ/REDEPLOY-NONREADER-409",
+      "AUTHZ/WRITE-AUTHORITY-OWNER-403",
+      // The core advertises delete-refuse-cascade, so both of its checks run.
+      "OPT/DELETE-REFUSE-CASCADE",
+      "AUTHZ/CASCADE-REFUSE-PARITY",
+      ...["ASYNC", "PLAIN", "JOBS", "HTTP"].map((c) => `OPT/JSG-${c}-HANDLE`),
+      "OPT/JSG-HTTP-INVOKE",
+      ...["ABSENT", "APPLY", "NOT-FUNCTION", "REFUSED", "SYMBOL-KEY"].map(
+        (c) => `OPT/JSG-HANDLE-${c}`,
+      ),
+      ...["GITHUB", "STRIPE", "SLACK", "STANDARD", "METHOD", "IN-FLIGHT"].map(
+        (c) => `OPT/WEBHOOK-${c}`,
+      ),
+    ]) {
+      assert.equal(by.get(id), "PASS", id);
+    }
+    // Each skip with the reason it has: a check that starts to skip for another cause is noticed here.
+    const skips = p.results.filter((r) => r.outcome === "SKIP");
+    const why = (id: string) => skips.find((r) => r.id === id)?.reason ?? "";
+    assert.match(why("OPT/HTTPV-ABSENT"), /'verb-http-handler' is advertised/);
+    assert.match(why("OPT/PRES-VIEW-01"), /did not deploy confpres:get \(answered 400\)/);
+    assert.match(why("OPT/SECRETS-ABSENT"), /secrets-management is advertised/);
+    // The core serves no /props for a verb, so these skip; the first PASS or FAIL of one is judged.
+    for (const id of [
+      "OBJ/READ-TIER-GET",
+      "AUTHZ/ANCESTOR-CLAIM-VERB-FRAME",
+      "OPT/SECRETS-LISTS-CONNECTORS",
+      "OPT/SECRETS-LISTS-VERIFIERS",
+    ]) {
+      assert.match(why(id), /does not expose props/, id);
+    }
+    for (const [id, feature] of [
+      ["LATER-ANCHOR", "object-policy-inheritance"],
+      ["SUBTOKEN", "path-scoped-tokens"],
+      ["NO-HOOK", "lifecycle-hooks"],
+      ["INHERITED-USE", "inherited-matcher"],
+      ["BIND-CONNECTOR", "llm-connector"],
+    ] as const) {
+      assert.ok(why(`OPT/SECRETS-${id}`).includes(`feature '${feature}' not advertised`), id);
+    }
+    for (const c of ["READ", "REFUSE", "STAR", "DEPLOY", "FRAMES", "DISCOVERY"]) {
+      assert.equal(by.get(`OPT/HTTPV-QUERY-${c}`), "PASS", c);
+    }
   });
 
-  test("the second list is exactly the pinned second run's FAIL lines (none), with its own counts", () => {
-    assert.deepEqual(
-      judge(parseOutput(pinnedHttp), pass, HTTPV_EXPECTED, HTTPV_PASSES, HTTPV_SKIPS),
-      [],
-    );
-    assert.equal(HTTPV_PASSES, 21);
-    assert.equal(HTTPV_SKIPS, 1);
+  test("the second pass lists no check, with its own counts", () => {
+    assert.deepEqual(HTTPV_EXPECTED, []);
+    assert.equal(HTTPV_PASSES, 105);
+    assert.equal(HTTPV_SKIPS, 12);
+    assert.deepEqual(judgeHttp(pinnedHttp), []);
+    assert.deepEqual(HTTPV_ONLY, [
+      "OPT/HTTPV-",
+      "OPT/PRES-",
+      "OPT/SECRETS-",
+      "OPT/WEBHOOK-",
+      "OPT/FAILDETAIL-TRAP",
+      "OPT/JSG-ASYNC-HANDLE",
+      "OPT/JSG-HANDLE-",
+      "OPT/JSG-HTTP-",
+      "OPT/JSG-JOBS-HANDLE",
+      "OPT/JSG-PLAIN-HANDLE",
+      "AUTHZ/ANCESTOR-CLAIM",
+      "AUTHZ/CAS-NONREADER",
+      "AUTHZ/CASCADE-",
+      "AUTHZ/FRESHKEY-OTHER-403",
+      "AUTHZ/FRESHKEY-WILDCARD-403",
+      "AUTHZ/REDEPLOY-NONREADER-409",
+      "AUTHZ/WRITE-AUTHORITY-OWNER-403",
+      "OBJ/READ-TIER-GET",
+      "OBJ/READ-TIER-IMPLIED",
+      "OPT/DATAPLANE-RESERVED-02",
+      "OPT/DELETE-REFUSE-CASCADE",
+      "OPT/OBJBIND-01",
+      "OPT/OBJBIND-CASCADE",
+      "OPT/OBJBIND-ELEVATED-DELETE",
+      "OPT/OBJBIND-GATE",
+      "OPT/OBJBIND-LEADING-WILDCARD",
+      "OPT/OBJBIND-TOKEN",
+      "OPT/OBJDELETE-",
+      "OPT/OBJQUERY-COMMITTED-01",
+      "OPT/OBJQUERY-PREFIX-",
+      "OPT/OBJREMOVE-",
+      "OPT/OBJSHAPE-COMMITTED-01",
+      "OPT/OBJWRITE-RESERVED-NAME",
+      "OPT/PUTNULL-0",
+    ]);
   });
 
   test("the second list stays out of the first's judgement, and the first's out of the second's", () => {
@@ -365,34 +520,207 @@ describe("the second pass: HTTP Verbs and MCP checks (ADR 0008 amendment 2026-11
     assert.ok(judge(parseOutput(pinned), ok, HTTPV_EXPECTED, HTTPV_PASSES, HTTPV_SKIPS).length > 0);
   });
 
-  test("an unexpected pass of a listed check is a problem, and the counts move with it", () => {
-    // A synthetic entry stands in for a listed check that starts to pass.
-    const listed: Expected[] = [
-      { id: "OPT/HTTPV-DISCOVERY-SERVICE", outcome: "FAIL", issue: "stackumi/restact-js#1" },
-    ];
-    const out = judge(parseOutput(pinnedHttp), pass, listed, HTTPV_PASSES - 1, HTTPV_SKIPS).join(
-      "\n",
+  // Negative: an unlisted check of any of the pass's prefixes that fails or stops running is a problem.
+  for (const id of [
+    "OPT/HTTPV-MCP-RESPONSE",
+    "OPT/WEBHOOK-GITHUB",
+    "OPT/SECRETS-CRUD",
+    "OPT/OBJBIND-GATE",
+    "OPT/OBJDELETE-FUNCTION",
+    "OPT/PUTNULL-05",
+  ]) {
+    test(`${id} failing or skipping is a problem`, () => {
+      const at = new RegExp(`^  PASS ${id} .*$`, "m");
+      assert.match(pinnedHttp, at);
+      const failed = pinnedHttp.replace(at, () => `  FAIL ${id} x §Y — status 500 [1 ms]`);
+      assert.match(judgeHttp(failed).join("\n"), new RegExp(`${id} is FAIL and not on the`));
+      const skipped = pinnedHttp.replace(at, () => `  SKIP ${id} x §Y (why) [1 ms]`);
+      assert.match(
+        judgeHttp(skipped).join("\n"),
+        new RegExp(`${HTTPV_PASSES - 1} checks passed, expected ${HTTPV_PASSES}`),
+      );
+    });
+  }
+
+  // An entry may name SKIP: a skip is then tolerated only as listed.
+  const CAUSE = "the port is closed (status 400)";
+  const listed: Expected[] = ["S/1", "S/2"].map((id) => ({
+    id,
+    outcome: "SKIP",
+    issue: "#1",
+    detail: CAUSE,
+  }));
+  const second = (to?: string) => {
+    const lines = [line("SKIP", "S/1", `core §X (${CAUSE})`), ...(to ? [to] : [])];
+    const n = (o: string) => lines.filter((l) => l.startsWith(`  ${o} `)).length;
+    const text = table(
+      lines,
+      `${n("PASS")} passed, ${n("FAIL")} failed, 0 warned, ${n("SKIP")} skipped`,
     );
-    assert.match(out, /OPT\/HTTPV-DISCOVERY-SERVICE is expected FAIL but came out PASS/);
-    assert.match(out, /21 checks passed, expected 20/);
+    return judge(parseOutput(text), n("FAIL") > 0 ? ok : pass, listed, 0, listed.length);
+  };
+
+  test("a listed skip is tolerated with its cause alone", () => {
+    assert.deepEqual(second(line("SKIP", "S/2", `core §X (${CAUSE})`)), []);
+    assert.match(
+      second(line("SKIP", "S/2", "core §X (the port is closed (status 403))")).join("\n"),
+      /S\/2 is SKIP and not on the expected list as that/,
+    );
   });
 
-  test("the second list is empty, and any entry would name the check's prefix and an issue, once", () => {
-    assert.equal(new Set(HTTPV_EXPECTED.map((e) => e.id)).size, HTTPV_EXPECTED.length);
-    for (const e of HTTPV_EXPECTED) {
-      assert.ok(e.id.startsWith("OPT/HTTPV-"), e.id);
-      assert.match(e.issue, /^[\w.-]+\/[\w.-]+#\d+$/, e.id);
-    }
-    // All 22 lines of the pass hold under implicit binding; a strict run is #312.
-    assert.equal(HTTPV_EXPECTED.length, 0);
-    assert.deepEqual(HTTPV_ONLY, ["OPT/HTTPV-"]);
+  test("a listed skip that passes, fails or is absent is a problem", () => {
+    assert.ok(second(line("PASS", "S/2")).includes("S/2 is expected SKIP but came out PASS"));
+    const failed = second(line("FAIL", "S/2", `core §X — ${CAUSE}`));
+    assert.ok(failed.includes("S/2 is expected SKIP but came out FAIL"), failed.join("\n"));
+    assert.match(failed.join("\n"), /S\/2 is FAIL and not on the expected list/);
+    assert.ok(second().includes("S/2 is expected SKIP but is absent"));
   });
 
-  test("the second pass requires the first's features and verb-http-handler", () => {
+  test("the second pass requires the first's features and those httpVerbs, webhooks and secrets add", () => {
     assert.deepEqual(
       [...HTTPV_REQUIRED_FEATURES].sort(),
-      [...FEATURES, "verb-http-handler"].sort(),
+      [
+        ...FEATURES,
+        "secrets-management",
+        "verb-http-handler",
+        "verb-http-query",
+        "verb-relative-location",
+        "webhook-verification",
+      ].sort(),
     );
+  });
+});
+
+describe("the third pass: accessor checks (ADR 0039)", () => {
+  test("the pinned third run parses to its fourteen cells, all passing", () => {
+    const p = parseOutput(pinnedAccessors);
+    assert.equal(p.results.length, ACCESSOR_EXPECTED.length + ACCESSOR_PASSES + ACCESSOR_SKIPS);
+    assert.deepEqual(p.results.map((r) => r.id).sort(), [
+      "OPT/ACCESSOR-CREATE",
+      "OPT/ACCESSOR-FALLBACK",
+      "OPT/ACCESSOR-GET",
+      "OPT/ACCESSOR-KIND",
+      "OPT/ACCESSOR-LIST",
+      "OPT/ACCESSOR-PATCH-FALLTHROUGH",
+      "OPT/ACCESSOR-QUERY-01",
+      "OPT/FNCOND-ACCESSOR-01",
+      "OPT/PRES-VIEW-01",
+      "OPT/QINPUT-ACCESSOR-01",
+      "OPT/WSCOPE-PATCH",
+      "OPT/WSCOPE-RUNS-AS-OTHER",
+      "OPT/WSCOPE-RUNS-AS-OTHER-COMPOSED",
+      "OPT/WSCOPE-RUNS-AS-OWN",
+    ]);
+    const failing = p.results
+      .filter((r) => r.outcome === "FAIL")
+      .map((r) => r.id)
+      .sort();
+    assert.deepEqual(failing, []);
+    assert.deepEqual(ACCESSOR_EXPECTED, []);
+    assert.equal(ACCESSOR_PASSES, 14);
+    assert.equal(ACCESSOR_SKIPS, 0);
+  });
+
+  // Negative: with no expected reds, any FAIL of an accessor cell is a problem.
+  test("an accessor cell that fails is a problem", () => {
+    const other = pinnedAccessors
+      .replace(/PASS (OPT\/ACCESSOR-GET) (.*) \[\d+ ms\]/, "FAIL $1 $2 — status 500 (wanted 200)")
+      .replace("14 passed, 0 failed", "13 passed, 1 failed");
+    assert.notEqual(other, pinnedAccessors, "the pinned line has the shape this test rewrites");
+    const out = judge(parseOutput(other), ok, ACCESSOR_EXPECTED, ACCESSOR_PASSES, ACCESSOR_SKIPS);
+    assert.match(out.join("\n"), /OPT\/ACCESSOR-GET is FAIL/);
+  });
+
+  // Negative: a listed FAIL carries the cause it is listed for; the same check failing for another cause is new.
+  test("a listed cell failing for another reason is a problem", () => {
+    const listed = [{ ...exp("A/1"), detail: "known cause" }];
+    const exit = { code: 1, signal: null };
+    const sameCause = table(
+      [line("FAIL", "A/1", "core §X — known cause")],
+      "0 passed, 1 failed, 0 warned, 0 skipped",
+    );
+    assert.deepEqual(run(sameCause, exit, listed), []);
+    const other = table(
+      [line("FAIL", "A/1", "core §X — boom")],
+      "0 passed, 1 failed, 0 warned, 0 skipped",
+    );
+    assert.match(
+      run(other, exit, listed).join("\n"),
+      /A\/1 is FAIL and not on the expected list as that/,
+    );
+  });
+
+  test("the third list judges the pinned third run clean and the others' runs not", () => {
+    assert.deepEqual(
+      judge(parseOutput(pinnedAccessors), pass, ACCESSOR_EXPECTED, ACCESSOR_PASSES, ACCESSOR_SKIPS),
+      [],
+    );
+    assert.ok(
+      judge(parseOutput(pinnedHttp), pass, ACCESSOR_EXPECTED, ACCESSOR_PASSES, ACCESSOR_SKIPS)
+        .length > 0,
+    );
+  });
+
+  // Negative: a cell that skips because the option is off must not read as a pass of the pass.
+  test("a skipped cell is a problem, so a core without accessors cannot satisfy the pass", () => {
+    const skipped = pinnedAccessors
+      .replace("PASS OPT/ACCESSOR-CREATE", "SKIP OPT/ACCESSOR-CREATE")
+      .replace(
+        "14 passed, 0 failed, 0 warned, 0 skipped",
+        "13 passed, 0 failed, 0 warned, 1 skipped",
+      );
+    const out = judge(
+      parseOutput(skipped),
+      pass,
+      ACCESSOR_EXPECTED,
+      ACCESSOR_PASSES,
+      ACCESSOR_SKIPS,
+    ).join("\n");
+    assert.match(out, /13 checks passed, expected 14/);
+    assert.match(out, /1 checks skipped, expected 0/);
+  });
+
+  test("the selection names the accessor prefixes and the write-scope cells, and the features add the three accessor tokens", () => {
+    assert.deepEqual(ACCESSOR_ONLY, [
+      "OPT/ACCESSOR-",
+      "OPT/QINPUT-ACCESSOR-01",
+      "OPT/FNCOND-ACCESSOR-01",
+      "OPT/WSCOPE-PATCH",
+      "OPT/WSCOPE-RUNS-AS-",
+      "OPT/PRES-VIEW-01",
+    ]);
+    assert.deepEqual(
+      [...ACCESSOR_REQUIRED_FEATURES].sort(),
+      [
+        ...FEATURES,
+        "active-properties",
+        "bare-path-accessor-dispatch",
+        "set-list-accessors",
+      ].sort(),
+    );
+  });
+
+  test("12c: the third pass's environment selects its cells and requires its features", async () => {
+    const tokens = await mintTokens(newSecret());
+    const env = binaryEnv({
+      parent: { PATH: "/usr/bin" },
+      baseUrl: "http://127.0.0.1:1/restact",
+      tokens,
+      fixtures: {
+        demo: "/f/demo.wasm",
+        wc: "/f/word_count.wasm",
+        net: "/f/netizen.wasm",
+        counter: "/r/counter.js",
+        http: "/f/http_probe.wasm",
+        httpQuery: "/f/http_probe_query.wasm",
+        objprobe: "/f/obj_probe_wscope_sdk.wasm",
+        bytes: "/f/bytes_sdk.wasm",
+      },
+      only: ACCESSOR_ONLY,
+      requireFeatures: ACCESSOR_REQUIRED_FEATURES,
+    });
+    assert.equal(env.RESTACT_CONFORMANCE_ONLY, ACCESSOR_ONLY.join(","));
+    assert.equal(env.RESTACT_CONFORMANCE_REQUIRE_FEATURES, ACCESSOR_REQUIRED_FEATURES.join(","));
   });
 });
 
@@ -415,9 +743,17 @@ describe("tokens (ADR 0008 amendment, test list 9-11)", () => {
       assert.ok("principal" in r, `refused: ${JSON.stringify(r)}`);
       return r.principal;
     };
-    assert.equal((await who(tokens.RESTACT_CONFORMANCE_TOKEN)).sub, "conformance");
+    // The deploying principal is alice, as in restactd's own run (a strict core needs the setup's anchors to be hers).
+    assert.equal((await who(tokens.RESTACT_CONFORMANCE_TOKEN)).sub, "alice");
     assert.equal((await who(tokens.RESTACT_TOKEN_ALICE)).sub, "alice");
     assert.equal((await who(tokens.RESTACT_TOKEN_BOB)).sub, "bob");
+    // Consent for set-subject on a verb the caller does not own, under the core's pairwise identity.
+    for (const t of [tokens.RESTACT_TOKEN_ALICE, tokens.RESTACT_TOKEN_BOB]) {
+      assert.ok((await who(t)).scopes.includes("identity:disclose"));
+    }
+    // Nobody else holds it: the groups and operator tokens must not be able to disclose.
+    assert.deepEqual((await who(tokens.RESTACT_TOKEN_GROUPS)).scopes, []);
+    assert.deepEqual((await who(tokens.RESTACT_TOKEN_OPERATOR)).scopes, []);
     const gina = await who(tokens.RESTACT_TOKEN_GROUPS);
     assert.equal(gina.sub, "gina");
     assert.ok(gina.groups.includes("builders"));
@@ -428,7 +764,7 @@ describe("tokens (ADR 0008 amendment, test list 9-11)", () => {
     try {
       const t = s.tokens.RESTACT_TOKEN_DELEGATED_AUD;
       const get = (tok: string) =>
-        fetch(`${s.baseUrl}/v1/conf:none`, { headers: { authorization: `Bearer ${tok}` } });
+        fetch(`${s.baseUrl}/act/conf:none`, { headers: { authorization: `Bearer ${tok}` } });
       assert.equal((await get(t)).status, 401);
       const claims = payload(t);
       assert.deepEqual(claims.aud, ["restact-js", "restact-delegated"]);
@@ -445,11 +781,11 @@ describe("tokens (ADR 0008 amendment, test list 9-11)", () => {
     const b = await startServer();
     try {
       assert.notDeepEqual(a.secret, b.secret);
-      const res = await fetch(`${a.baseUrl}/v1/conf:none`, {
+      const res = await fetch(`${a.baseUrl}/act/conf:none`, {
         headers: { authorization: `Bearer ${b.tokens.RESTACT_TOKEN_ALICE}` },
       });
       assert.equal(res.status, 401);
-      const own = await fetch(`${a.baseUrl}/v1/conf:none`, {
+      const own = await fetch(`${a.baseUrl}/act/conf:none`, {
         headers: { authorization: `Bearer ${a.tokens.RESTACT_TOKEN_ALICE}` },
       });
       assert.notEqual(own.status, 401);
@@ -477,6 +813,9 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     net: "/f/net.wasm",
     counter: "/r/counter.js",
     http: "/f/http_probe.wasm",
+    httpQuery: "/f/http_probe_query.wasm",
+    objprobe: "/f/obj_probe_wscope_sdk.wasm",
+    bytes: "/f/bytes_sdk.wasm",
   };
 
   test("12: the environment holds exactly the listed variables, whatever the parent has", async () => {
@@ -501,9 +840,11 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
       "RESTACT_CONFORMANCE_REQUIRE_FEATURES",
       "RESTACT_CONFORMANCE_TIMING",
       "RESTACT_CONFORMANCE_TOKEN",
+      "RESTACT_FIX_BYTES",
       "RESTACT_FIX_COUNTER",
       "RESTACT_FIX_DEMO",
       "RESTACT_FIX_NET",
+      "RESTACT_FIX_OBJPROBE",
       "RESTACT_FIX_WC",
       "RESTACT_TOKEN_ALICE",
       "RESTACT_TOKEN_BOB",
@@ -518,11 +859,13 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     assert.equal(env.RESTACT_CONFORMANCE_TIMING, "1");
     assert.equal(env.RESTACT_FIX_DEMO, "/f/demo.wasm");
     assert.equal(env.RESTACT_FIX_COUNTER, "/r/counter.js");
+    assert.equal(env.RESTACT_FIX_OBJPROBE, "/f/obj_probe_wscope_sdk.wasm");
+    assert.equal(env.RESTACT_FIX_BYTES, "/f/bytes_sdk.wasm");
     assert.equal(env.RESTACT_CONFORMANCE_REQUIRE_FEATURES, FEATURES.join(","));
     assert.equal(env.RESTACT_TOKEN_ALICE, tokens.RESTACT_TOKEN_ALICE);
   });
 
-  test("12b: the second pass adds the check selection, its features and the probe fixture, and nothing else", async () => {
+  test("12b: the second pass adds the check selection, its features, the two probe fixtures and the webhook keys' owner, and nothing else", async () => {
     const tokens = await mintTokens(newSecret());
     const base = { parent: { PATH: "/usr/bin" }, baseUrl: "http://127.0.0.1:1/restact", tokens };
     const core = binaryEnv({ ...base, fixtures });
@@ -531,15 +874,26 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
       fixtures,
       only: HTTPV_ONLY,
       requireFeatures: HTTPV_REQUIRED_FEATURES,
+      webhookOwner: "alice",
     });
     assert.deepEqual(
       Object.keys(http)
         .filter((k) => !(k in core))
         .sort(),
-      ["RESTACT_CONFORMANCE_ONLY", "RESTACT_FIX_HTTP"],
+      [
+        "RESTACT_CONFORMANCE_ONLY",
+        "RESTACT_CONFORMANCE_WEBHOOK_OWNER",
+        "RESTACT_FIX_HTTP",
+        "RESTACT_FIX_HTTP_QUERY",
+      ],
     );
-    assert.equal(http.RESTACT_CONFORMANCE_ONLY, "OPT/HTTPV-");
+    assert.equal(http.RESTACT_CONFORMANCE_WEBHOOK_OWNER, "alice");
+    assert.equal(
+      http.RESTACT_CONFORMANCE_ONLY,
+      "OPT/HTTPV-,OPT/PRES-,OPT/SECRETS-,OPT/WEBHOOK-,OPT/FAILDETAIL-TRAP,OPT/JSG-ASYNC-HANDLE,OPT/JSG-HANDLE-,OPT/JSG-HTTP-,OPT/JSG-JOBS-HANDLE,OPT/JSG-PLAIN-HANDLE,AUTHZ/ANCESTOR-CLAIM,AUTHZ/CAS-NONREADER,AUTHZ/CASCADE-,AUTHZ/FRESHKEY-OTHER-403,AUTHZ/FRESHKEY-WILDCARD-403,AUTHZ/REDEPLOY-NONREADER-409,AUTHZ/WRITE-AUTHORITY-OWNER-403,OBJ/READ-TIER-GET,OBJ/READ-TIER-IMPLIED,OPT/DATAPLANE-RESERVED-02,OPT/DELETE-REFUSE-CASCADE,OPT/OBJBIND-01,OPT/OBJBIND-CASCADE,OPT/OBJBIND-ELEVATED-DELETE,OPT/OBJBIND-GATE,OPT/OBJBIND-LEADING-WILDCARD,OPT/OBJBIND-TOKEN,OPT/OBJDELETE-,OPT/OBJQUERY-COMMITTED-01,OPT/OBJQUERY-PREFIX-,OPT/OBJREMOVE-,OPT/OBJSHAPE-COMMITTED-01,OPT/OBJWRITE-RESERVED-NAME,OPT/PUTNULL-0",
+    );
     assert.equal(http.RESTACT_FIX_HTTP, "/f/http_probe.wasm");
+    assert.equal(http.RESTACT_FIX_HTTP_QUERY, "/f/http_probe_query.wasm");
     assert.equal(http.RESTACT_CONFORMANCE_REQUIRE_FEATURES, HTTPV_REQUIRED_FEATURES.join(","));
     assert.equal(core.RESTACT_CONFORMANCE_REQUIRE_FEATURES, FEATURES.join(","));
   });
@@ -590,7 +944,19 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     for (const f of files) writeFileSync(join(d, "fixtures", f), "");
     return d;
   };
-  const all = ["counter.js", "demo.wasm", "http_probe.wasm", "netizen.wasm", "word_count.wasm"];
+  const all = [
+    "bytes_sdk.wasm",
+    "counter.js",
+    "demo.wasm",
+    "http_probe.wasm",
+    "http_probe_query.wasm",
+    "netizen.wasm",
+    "obj_probe_sdk.wasm",
+    "obj_probe_wscope_sdk.wasm",
+    "word_count.wasm",
+  ];
+  // The asset ships nine fixtures; the harness uses eight (obj_probe_sdk.wasm is for the events check this core skips).
+  const used = all.filter((f) => f !== "obj_probe_sdk.wasm");
 
   test("20: BIN and FIXTURES name the binary and the real fixtures", () => {
     const d = fakeAsset(true, all);
@@ -605,10 +971,13 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
       net: join(d, "fixtures/netizen.wasm"),
       counter: join(d, "fixtures/counter.js"),
       http: join(d, "fixtures/http_probe.wasm"),
+      httpQuery: join(d, "fixtures/http_probe_query.wasm"),
+      objprobe: join(d, "fixtures/obj_probe_wscope_sdk.wasm"),
+      bytes: join(d, "fixtures/bytes_sdk.wasm"),
     });
   });
 
-  test("21: RESTACTD_DIR with FIXTURES takes the checkout's binary and all five real fixtures", () => {
+  test("21: RESTACTD_DIR with FIXTURES takes the checkout's binary and all eight fixtures it uses", () => {
     const d = fakeCheckout(true);
     const a = fakeAsset(false, all);
     const r = resolveInputs({
@@ -622,6 +991,9 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
       net: join(a, "fixtures/netizen.wasm"),
       counter: join(a, "fixtures/counter.js"),
       http: join(a, "fixtures/http_probe.wasm"),
+      httpQuery: join(a, "fixtures/http_probe_query.wasm"),
+      objprobe: join(a, "fixtures/obj_probe_wscope_sdk.wasm"),
+      bytes: join(a, "fixtures/bytes_sdk.wasm"),
     });
   });
 
@@ -662,7 +1034,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
       () => resolveInputs({ RESTACTD_DIR: co, RESTACT_CONFORMANCE_FIXTURES: "fx" }),
       /absolute/,
     );
-    for (const name of all) {
+    for (const name of used) {
       const bad = fakeAsset(
         false,
         all.filter((f) => f !== name),
@@ -699,7 +1071,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
         }),
       /does not exist/,
     );
-    for (const name of all) {
+    for (const name of used) {
       const bad = fakeAsset(
         true,
         all.filter((f) => f !== name),
@@ -733,6 +1105,11 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     assert.match(r.stdout, new RegExp(`RESTACT_FIX_WC=${join(d, "fixtures/word_count.wasm")}`));
     assert.match(r.stdout, new RegExp(`RESTACT_FIX_NET=${join(d, "fixtures/netizen.wasm")}`));
     assert.match(r.stdout, new RegExp(`RESTACT_FIX_COUNTER=${join(d, "fixtures/counter.js")}`));
+    assert.match(
+      r.stdout,
+      new RegExp(`RESTACT_FIX_OBJPROBE=${join(d, "fixtures/obj_probe_wscope_sdk.wasm")}`),
+    );
+    assert.match(r.stdout, new RegExp(`RESTACT_FIX_BYTES=${join(d, "fixtures/bytes_sdk.wasm")}`));
   });
 
   test("25: main.ts with no mode exits 2 naming both modes", () => {
@@ -767,15 +1144,18 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
   };
   const pinnedFile = `${here}conformance/pinned-run.txt`;
   const pinnedHttpFile = `${here}conformance/pinned-run-http-verbs.txt`;
-  // The stand-in answers each pass with its own pinned table; the second pass is the one run without `--profile`.
-  const bothPasses = (core = pinnedFile, http = pinnedHttpFile) =>
-    `if [ "$1" = "--profile" ]; then cat '${core}'; grep -q '^  FAIL ' '${core}' && exit 1; exit 0; else cat '${http}'; grep -q '^  FAIL ' '${http}' && exit 1; exit 0; fi`;
+  const pinnedAccessorsFile = `${here}conformance/pinned-run-accessors.txt`;
+  // The stand-in answers each pass with its own pinned table: the first runs with `--profile`, the other two are told
+  // apart by their check selection.
+  const bothPasses = (core = pinnedFile, http = pinnedHttpFile, accessors = pinnedAccessorsFile) =>
+    `if [ "$1" = "--profile" ]; then f='${core}'; elif echo "$RESTACT_CONFORMANCE_ONLY" | grep -q "^OPT/HTTPV-"; then f='${http}'; else f='${accessors}'; fi; cat "$f"; grep -q '^  FAIL ' "$f" && exit 1; exit 0`;
 
   test("13: main.ts exits 0 when both passes' runs are exactly the expected ones", () => {
     const r = runMain(bothPasses());
     assert.equal(r.status, 0, r.stdout.slice(-500) + r.stderr);
     assert.match(r.stdout, /conformance: core: as expected/);
     assert.match(r.stdout, /conformance: http-verbs: as expected/);
+    assert.match(r.stdout, /conformance: accessors: as expected/);
   });
 
   test("13b: main.ts exits non-zero when only the second pass is off, and still runs both", () => {
@@ -799,14 +1179,33 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     assert.match(r.stderr, /CORE\/LIM-01/);
   });
 
-  test("13d: the first pass runs --profile core without a selection; the second runs the default profile narrowed to OPT/HTTPV-", () => {
+  test("13d: the first pass runs --profile core without a selection; the second runs the default profile narrowed to HTTPV_ONLY's checks", () => {
     const r = runMain(
-      'echo "ARGS=[$*] ONLY=[$RESTACT_CONFORMANCE_ONLY] HTTP=[$RESTACT_FIX_HTTP]"; exit 0',
+      'echo "ARGS=[$*] ONLY=[$RESTACT_CONFORMANCE_ONLY] HTTP=[$RESTACT_FIX_HTTP] WH=[$RESTACT_CONFORMANCE_WEBHOOK_OWNER]"; exit 0',
     );
     const runs = r.stdout.split("\n").filter((l) => l.startsWith("ARGS="));
-    assert.equal(runs.length, 2);
-    assert.match(runs[0] ?? "", /^ARGS=\[--profile core\] ONLY=\[\] HTTP=\[\]$/);
-    assert.match(runs[1] ?? "", /^ARGS=\[\] ONLY=\[OPT\/HTTPV-\] HTTP=\[\/.*\/http_probe\.wasm\]$/);
+    assert.equal(runs.length, 3);
+    assert.match(runs[0] ?? "", /^ARGS=\[--profile core\] ONLY=\[\] HTTP=\[\] WH=\[\]$/);
+    assert.match(
+      runs[1] ?? "",
+      /^ARGS=\[\] ONLY=\[OPT\/HTTPV-,OPT\/PRES-,OPT\/SECRETS-,OPT\/WEBHOOK-,OPT\/FAILDETAIL-TRAP,OPT\/JSG-ASYNC-HANDLE,OPT\/JSG-HANDLE-,OPT\/JSG-HTTP-,OPT\/JSG-JOBS-HANDLE,OPT\/JSG-PLAIN-HANDLE,AUTHZ\/ANCESTOR-CLAIM,AUTHZ\/CAS-NONREADER,AUTHZ\/CASCADE-,AUTHZ\/FRESHKEY-OTHER-403,AUTHZ\/FRESHKEY-WILDCARD-403,AUTHZ\/REDEPLOY-NONREADER-409,AUTHZ\/WRITE-AUTHORITY-OWNER-403,OBJ\/READ-TIER-GET,OBJ\/READ-TIER-IMPLIED,OPT\/DATAPLANE-RESERVED-02,OPT\/DELETE-REFUSE-CASCADE,OPT\/OBJBIND-01,OPT\/OBJBIND-CASCADE,OPT\/OBJBIND-ELEVATED-DELETE,OPT\/OBJBIND-GATE,OPT\/OBJBIND-LEADING-WILDCARD,OPT\/OBJBIND-TOKEN,OPT\/OBJDELETE-,OPT\/OBJQUERY-COMMITTED-01,OPT\/OBJQUERY-PREFIX-,OPT\/OBJREMOVE-,OPT\/OBJSHAPE-COMMITTED-01,OPT\/OBJWRITE-RESERVED-NAME,OPT\/PUTNULL-0\] HTTP=\[\/.*\/http_probe\.wasm\] WH=\[alice\]$/,
+    );
+    assert.match(
+      runs[2] ?? "",
+      /^ARGS=\[\] ONLY=\[OPT\/ACCESSOR-,OPT\/QINPUT-ACCESSOR-01,OPT\/FNCOND-ACCESSOR-01,OPT\/WSCOPE-PATCH,OPT\/WSCOPE-RUNS-AS-,OPT\/PRES-VIEW-01\] HTTP=\[/,
+    );
+  });
+
+  test("13e: main.ts exits non-zero when only the third pass is off, and still runs all three", () => {
+    const off = pinnedAccessors.replace(/PASS (OPT\/ACCESSOR-CREATE) /, "FAIL $1 ");
+    const file = join(fakeCheckout(false), "off.txt");
+    writeFileSync(file, off);
+    const r = runMain(bothPasses(pinnedFile, pinnedHttpFile, file));
+    assert.notEqual(r.status, 0);
+    assert.match(r.stdout, /conformance: core: as expected/);
+    assert.match(r.stdout, /conformance: http-verbs: as expected/);
+    assert.match(r.stdout, /conformance: accessors: \d+ problem/);
+    assert.match(r.stderr, /OPT\/ACCESSOR-CREATE/);
   });
 
   test("13: main.ts exits non-zero when the run has problems, such as a binary that crashed", () => {
@@ -865,7 +1264,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
       // outside coverage it is not ignored, so a real leak of it still fails.
       .filter((k): k is string => !!k && !ignored.includes(k))
       .sort();
-    // Both passes print the table: the union of their environments, the second pass's two extras included.
+    // Both passes print the table: the union of their environments, the second pass's extras included.
     assert.deepEqual(
       [...new Set(keys)],
       [
@@ -875,10 +1274,14 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
         "RESTACT_CONFORMANCE_ONLY",
         "RESTACT_CONFORMANCE_REQUIRE_FEATURES",
         "RESTACT_CONFORMANCE_TIMING",
+        "RESTACT_CONFORMANCE_WEBHOOK_OWNER",
+        "RESTACT_FIX_BYTES",
         "RESTACT_FIX_COUNTER",
         "RESTACT_FIX_DEMO",
         "RESTACT_FIX_HTTP",
+        "RESTACT_FIX_HTTP_QUERY",
         "RESTACT_FIX_NET",
+        "RESTACT_FIX_OBJPROBE",
         "RESTACT_FIX_WC",
         "RESTACT_TOKEN_ALICE",
         "RESTACT_TOKEN_BOB",
@@ -928,6 +1331,23 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
     }
   });
 
+  // The harness core is what the third pass runs against; the option must reach createCore and show in discovery.
+  test("15b: with accessors on, discovery advertises the three accessor features and accessorDispatch", async () => {
+    const s = await startServer({ accessors: { implicitBinding: "allow" } });
+    try {
+      const res = await fetch(`${s.baseUrl}/.well-known/restact`, {
+        headers: { authorization: `Bearer ${s.tokens.RESTACT_CONFORMANCE_TOKEN}` },
+      });
+      const doc = (await res.json()) as {
+        service: { features: string[]; accessorDispatch?: boolean };
+      };
+      assert.deepEqual([...doc.service.features].sort(), [...ACCESSOR_REQUIRED_FEATURES].sort());
+      assert.equal(doc.service.accessorDispatch, true);
+    } finally {
+      await s.close();
+    }
+  });
+
   test("16: the 26 setup() routes in order, no fuel, conf:slow 300 ms and conf:run 2000 ms", () => {
     assert.equal(PORTS.length, 26);
     assert.deepEqual(
@@ -947,7 +1367,7 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
         s.tokens.RESTACT_CONFORMANCE_TOKEN,
         s.tokens.RESTACT_TOKEN_OPERATOR,
       );
-      const res = await fetch(`${s.baseUrl}/v1/conf:run`, {
+      const res = await fetch(`${s.baseUrl}/act/conf:run`, {
         method: "POST",
         headers: { authorization: `Bearer ${s.tokens.RESTACT_CONFORMANCE_TOKEN}` },
         body: "echo hi",
@@ -963,7 +1383,7 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
     const s = await startServer();
     try {
       const define = (token: string) =>
-        fetch(`${s.baseUrl}/v1/modules?verb=:rootprobe`, {
+        fetch(`${s.baseUrl}/act/modules?verb=:rootprobe&kind=action`, {
           method: "POST",
           headers: { authorization: `Bearer ${token}`, "content-type": "text/javascript" },
           body: "function invoke() { return 'x'; }",
@@ -980,6 +1400,101 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
     } finally {
       await s.close();
     }
+  });
+
+  // Negative: a harness that silently fell back to implicit binding would hide the checks strict binding is for.
+  test("16d: the core runs strict binding: a deploy onto an absent object is refused and creates no object", async () => {
+    const s = await startServer();
+    try {
+      const auth = { authorization: `Bearer ${s.tokens.RESTACT_CONFORMANCE_TOKEN}` };
+      const doc = (await (
+        await fetch(`${s.baseUrl}/.well-known/restact`, { headers: auth })
+      ).json()) as {
+        service: { objectBinding?: string };
+      };
+      assert.equal(doc.service.objectBinding, "strict");
+      const res = await fetch(`${s.baseUrl}/act/modules?verb=absent-anchor:v&kind=function`, {
+        method: "POST",
+        headers: { ...auth, "content-type": "text/javascript" },
+        body: "function invoke() { return 'x'; }",
+      });
+      const body = await res.text();
+      assert.equal(res.status, 409, body);
+      assert.equal(problemCode(body), "object-binding");
+      assert.equal((await fetch(`${s.baseUrl}/act/absent-anchor`, { headers: auth })).status, 404);
+    } finally {
+      await s.close();
+    }
+  });
+
+  test("16e: deployPorts creates only the anchors the ports hang from, as the deploying principal", async () => {
+    const s = await startServer();
+    try {
+      await deployPorts(
+        s.baseUrl,
+        s.tokens.RESTACT_CONFORMANCE_TOKEN,
+        s.tokens.RESTACT_TOKEN_OPERATOR,
+      );
+      const get = (path: string, token: string) =>
+        fetch(`${s.baseUrl}/act${path}`, { headers: { authorization: `Bearer ${token}` } });
+      for (const path of ["/conf", "/conf/1", "/conf/7", "/dp-default"]) {
+        assert.equal((await get(path, s.tokens.RESTACT_CONFORMANCE_TOKEN)).status, 200, path);
+      }
+      // The anchors are the deploying principal's and private: bob reads none, and his write is refused as at a free
+      // path above those verbs.
+      const bobWrite = await fetch(`${s.baseUrl}/act/conf`, {
+        method: "PUT",
+        headers: {
+          authorization: `Bearer ${s.tokens.RESTACT_TOKEN_BOB}`,
+          "content-type": "application/json",
+        },
+        body: "{}",
+      });
+      assert.equal(bobWrite.status, 409, "bob's write to /conf");
+      assert.equal(problemCode(await bobWrite.text()), "ancestor-claim");
+      assert.equal((await get("/conf", s.tokens.RESTACT_TOKEN_BOB)).status, 404);
+      // Controls: the owner overwrites the anchor, and bob may create a path of his own.
+      const put = (path: string, token: string) =>
+        fetch(`${s.baseUrl}/act${path}`, {
+          method: "PUT",
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+          body: "{}",
+        });
+      assert.equal((await put("/conf", s.tokens.RESTACT_CONFORMANCE_TOKEN)).status, 200);
+      assert.equal((await put("/bob-fresh", s.tokens.RESTACT_TOKEN_BOB)).status, 201);
+      await fetch(`${s.baseUrl}/act/bob-fresh`, {
+        method: "DELETE",
+        headers: { authorization: `Bearer ${s.tokens.RESTACT_TOKEN_BOB}` },
+      });
+      // The whole store holds exactly the anchor set: the ports' own anchors and what they hang from.
+      const anchors = new Set<string>();
+      for (const { q } of PORTS) {
+        const parts = anchorOfPort(q).split("/").filter(Boolean);
+        for (let i = 1; i <= parts.length; i++) anchors.add(`/${parts.slice(0, i).join("/")}`);
+      }
+      const stored = (await s.objects.scan?.("/", undefined, 1000))?.items.map((i) => i.path) ?? [];
+      assert.deepEqual(stored.sort(), [...anchors].sort());
+    } finally {
+      await s.close();
+    }
+  });
+
+  test("16f: the webhook option adds the secrets and webhook tokens, and without it neither exists", async () => {
+    const features = async (webhooks: boolean) => {
+      const s = await startServer({ httpVerbs: {}, webhooks });
+      try {
+        const res = await fetch(`${s.baseUrl}/.well-known/restact`, {
+          headers: { authorization: `Bearer ${s.tokens.RESTACT_CONFORMANCE_TOKEN}` },
+        });
+        return ((await res.json()) as { service: { features: string[] } }).service.features;
+      } finally {
+        await s.close();
+      }
+    };
+    const on = await features(true);
+    for (const f of ["webhook-verification", "secrets-management"]) assert.ok(on.includes(f), f);
+    const off = await features(false);
+    for (const f of ["webhook-verification", "secrets-management"]) assert.ok(!off.includes(f), f);
   });
 
   test("16c: the anchor of each port is its literal prefix, and the root port has none", () => {
@@ -1013,7 +1528,7 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
         s.tokens.RESTACT_TOKEN_OPERATOR,
       );
       const post = (verb: string, body: string) =>
-        fetch(`${s.baseUrl}/v1/${verb}`, { method: "POST", headers: auth, body });
+        fetch(`${s.baseUrl}/act/${verb}`, { method: "POST", headers: auth, body });
 
       const echo = await post("conf:run", "echo hi");
       assert.equal(echo.status, 200);
@@ -1022,7 +1537,7 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
       const call = await post("conf:run", "call conf:other echo z");
       assert.equal(await call.text(), "via conf:other: z");
 
-      const wc = await fetch(`${s.baseUrl}/v1/conf:wc?input=alpha%20beta%20gamma`, {
+      const wc = await fetch(`${s.baseUrl}/act/conf:wc?input=alpha%20beta%20gamma`, {
         headers: auth,
       });
       assert.equal(await wc.text(), "3");
@@ -1039,6 +1554,373 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
       assert.equal(fan.status, 508);
     } finally {
       await s.close();
+    }
+  });
+});
+
+describe("the leg on the process pool (ADR 0024 slice 9, task 6)", () => {
+  const conf = `${here}conformance/`;
+  const PINNED = {
+    core: readFileSync(`${conf}pinned-run.txt`, "utf8"),
+    http: pinnedHttp,
+    accessors: pinnedAccessors,
+  };
+  const FIXTURES = [
+    "demo.wasm",
+    "word_count.wasm",
+    "netizen.wasm",
+    "counter.js",
+    "http_probe.wasm",
+    "http_probe_query.wasm",
+    "obj_probe_wscope_sdk.wasm",
+    "bytes_sdk.wasm",
+  ];
+  const dirs: string[] = [];
+  after(() => {
+    for (const d of dirs) rmSync(d, { recursive: true, force: true });
+  });
+
+  type Wall = number | null | "absent";
+  type Run = {
+    args: string[];
+    only: string;
+    require: string;
+    walls: (number | null)[];
+    fan: Wall;
+    at: number;
+  };
+  type Event = { event: string; pool: number; options?: unknown; at?: number };
+
+  // Runs main.ts with the fake pool and a stand-in binary that records how it was called, and the wall of each of the
+  // chain's verbs, then prints the pass's table.
+  const leg = (
+    args: string[],
+    scenario: Record<string, unknown> = {},
+    tables: Partial<typeof PINNED> = {},
+  ) => {
+    const d = mkdtempSync(join(tmpdir(), "restact-leg-"));
+    dirs.push(d);
+    mkdirSync(join(d, "target/debug"), { recursive: true });
+    mkdirSync(join(d, "fixtures"));
+    for (const f of FIXTURES) writeFileSync(join(d, "fixtures", f), "x");
+    const all = { ...PINNED, ...tables };
+    for (const [name, text] of Object.entries(all)) writeFileSync(join(d, name), text);
+    const runs = join(d, "runs.jsonl");
+    const events = join(d, "pool.jsonl");
+    writeFileSync(join(d, "scenario.json"), JSON.stringify({ log: events, ...scenario }));
+    const bin = join(d, "target/debug/restact-conformance");
+    writeFileSync(
+      bin,
+      `#!${process.execPath}
+const fs = require("node:fs");
+const env = process.env;
+(async () => {
+  const res = await fetch(env.RESTACT_BASE_URL + "/.well-known/restact", {
+    headers: { authorization: "Bearer " + env.RESTACT_CONFORMANCE_TOKEN },
+  });
+  const doc = await res.json();
+  const at = Date.now();
+  const wallOf = (name) => {
+    const found = doc.verbs.find((e) => e.verb.name === name);
+    if (!found) return "absent";
+    return found.verb.capabilities.maxDurationSeconds ?? null;
+  };
+  const walls = Array.from({ length: 9 }, (_, i) => wallOf("c" + i));
+  const fan = wallOf("fan");
+  const args = process.argv.slice(2);
+  const only = env.RESTACT_CONFORMANCE_ONLY || "";
+  const require_ = env.RESTACT_CONFORMANCE_REQUIRE_FEATURES;
+  fs.appendFileSync(${JSON.stringify(runs)}, JSON.stringify({ args, only, require: require_, walls, fan, at }) + "\\n");
+  const name = args[0] === "--profile" ? "core" : only.startsWith("OPT/HTTPV-") ? "http" : "accessors";
+  const table = fs.readFileSync(${JSON.stringify(d)} + "/" + name, "utf8");
+  process.stdout.write(table, () => process.exit(/^  FAIL /m.test(table) ? 1 : 0));
+})();
+`,
+    );
+    chmodSync(bin, 0o755);
+    const r = spawnSync(
+      process.execPath,
+      ["--import", `${here}fixtures/conformance/use-fake-process.ts`, `${conf}main.ts`, ...args],
+      {
+        env: {
+          PATH: process.env.PATH,
+          RESTACTD_DIR: d,
+          RESTACT_CONFORMANCE_FIXTURES: join(d, "fixtures"),
+          FAKE_PROCESS_SCENARIO: join(d, "scenario.json"),
+        },
+        encoding: "utf8",
+        timeout: 120_000,
+      },
+    );
+    const lines = <T>(f: string): T[] =>
+      existsSync(f)
+        ? readFileSync(f, "utf8")
+            .split("\n")
+            .filter(Boolean)
+            .map((l) => JSON.parse(l) as T)
+        : [];
+    return {
+      status: r.status,
+      out: r.stdout,
+      err: r.stderr,
+      runs: lines<Run>(runs),
+      events: lines<Event>(events),
+    };
+  };
+  const PROCESS = ["--driver", "process"];
+  const count = (events: Event[], name: string) => events.filter((e) => e.event === name).length;
+  const said = (r: { out: string; err: string }) => r.out.slice(-1500) + r.err.slice(-1500);
+  // One PASS and one SKIP change places: every count stays, and no FAIL or WARN appears.
+  const swapped = PINNED.core
+    .replace(/PASS (REC\/IDEM-01) /, "SWAP $1 ")
+    .replace(/SKIP (IDENT\/INVOKER) /, "PASS $1 ")
+    .replace(/SWAP (REC\/IDEM-01) /, "SKIP $1 ");
+
+  test("9e.01: an unknown or missing driver, or one with --composition, exits 2 and starts nothing", () => {
+    for (const args of [
+      ["--driver", "proces"],
+      ["--driver"],
+      [...PROCESS, "--composition", "--runtime", "node"],
+    ]) {
+      const r = leg(args);
+      assert.equal(r.status, 2, `${args.join(" ")}: ${said(r)}`);
+      assert.match(r.err, /--driver/);
+      assert.deepEqual(r.runs, [], "the binary ran");
+      assert.deepEqual(r.events, [], "a process pool was started");
+    }
+  });
+
+  test("9e.02: a runner that is not bubblewrap with a reach test ends the leg with 2, before the binary", () => {
+    for (const containment of [
+      { preset: "none", reach: "skip" },
+      { preset: "uid", reach: "test" },
+      { preset: "operator", reach: "test" },
+      { preset: "bubblewrap", reach: "skip" },
+      { preset: "bubblewrap", reach: "floor" },
+    ]) {
+      const what = JSON.stringify(containment);
+      const r = leg(PROCESS, { containment });
+      assert.ok(count(r.events, "create") > 0, "the fake pool was not used");
+      assert.equal(r.status, 2, `${what}: ${said(r)}`);
+      assert.deepEqual(r.runs, [], `${what}: the binary ran`);
+      assert.equal(
+        count(r.events, "close"),
+        count(r.events, "create"),
+        `${what}: a pool stayed open`,
+      );
+    }
+  });
+
+  test("9e.03: a PASS and a SKIP that change places fail the process leg, naming both ids", () => {
+    const r = leg(PROCESS, {}, { core: swapped });
+    assert.equal(r.status, 1, said(r));
+    assert.equal(r.runs.length, 3, "a red pass stops no other");
+    assert.match(r.err, /REC\/IDEM-01/);
+    assert.match(r.err, /IDENT\/INVOKER\b/);
+  });
+
+  test("9e.03: the same change fails the pool leg", () => {
+    const r = leg([], {}, { core: swapped });
+    assert.deepEqual(r.events, [], "the pool leg started a process pool");
+    assert.equal(r.status, 1, said(r));
+    assert.match(r.err, /REC\/IDEM-01/);
+    assert.match(r.err, /IDENT\/INVOKER\b/);
+  });
+
+  test("9e.04: the process leg runs the pool leg's passes against the same lists and tables, on a pool of 8", () => {
+    const core = PINNED.core.replace(/(PASS OPT\/COMP-05 .*)\[\d+ ms\]/, "$1[4321 ms]");
+    assert.notEqual(core, PINNED.core, "the core table has no OPT/COMP-05");
+    const pool = leg([]);
+    const contained = leg(PROCESS, {}, { core });
+    assert.equal(pool.status, 0, said(pool));
+    assert.equal(contained.status, 0, said(contained));
+    const asked = (runs: Run[]) => runs.map(({ walls: _, fan: __, at: ___, ...a }) => a);
+    assert.equal(contained.runs.length, 3);
+    assert.deepEqual(asked(contained.runs), asked(pool.runs));
+    assert.deepEqual(
+      contained.events.filter((e) => e.event === "create").map((e) => e.options),
+      [{ size: 8 }, { size: 8 }, { size: 8 }],
+    );
+    assert.equal(count(contained.events, "close"), 3);
+    // What a reader of the job log needs: the containment, and the depth-8 check's time outside the table.
+    assert.match(contained.out, /bubblewrap/);
+    assert.match(contained.out, /^(?! +PASS ).*COMP-05.*4321/m);
+  });
+
+  test("9e.05: the leg compares discovery with the pool's: features and each verb's interfaces", () => {
+    const r = leg(PROCESS, { composes: false });
+    assert.ok(count(r.events, "create") > 0, "the fake pool was not used");
+    assert.notEqual(r.status, 0, said(r));
+    assert.match(r.err, /composition|compose/);
+    assert.deepEqual(r.runs, [], "the binary ran against a server that differs");
+  });
+
+  test("9e.05: two documents that differ in one interface are reported, and equal ones are not", async () => {
+    const harness = (await import("./conformance/harness.ts")) as unknown as {
+      sameDiscovery?: (pool: unknown, contained: unknown) => string[];
+    };
+    const sameDiscovery = harness.sameDiscovery;
+    assert.ok(sameDiscovery, "harness.ts exports no sameDiscovery");
+    const doc = (interfaces: string[]) => ({
+      service: { features: ["composition"] },
+      verbs: [{ route: "/conf", verb: { name: "c0", capabilities: { interfaces } } }],
+    });
+    assert.deepEqual(sameDiscovery(doc(["a", "b"]), doc(["a", "b"])), []);
+    const found = sameDiscovery(doc(["a", "b"]), doc(["a"])).join("\n");
+    assert.match(found, /c0/);
+    assert.match(found, /\bb\b/);
+  });
+
+  test("9e.06: fewer than 8 spares after 30 s ends that pass with a message and closes its server", () => {
+    const r = leg(PROCESS, { shortPool: 1 });
+    assert.equal(r.status === null, false, "the leg hung");
+    assert.notEqual(r.status, 0, said(r));
+    assert.match(r.err, /spare/);
+    assert.equal(r.runs.length, 2, "the short pass ran the binary, or it stopped the others");
+    assert.equal(count(r.events, "create"), 3);
+    assert.equal(count(r.events, "close"), 3);
+  });
+
+  test("9e.07: the chain's wall is 2000 ms plus nine measured starts", () => {
+    const r = leg(PROCESS, { startMs: 400 });
+    assert.equal(r.status, 0, said(r));
+    assert.equal(r.runs.length, 3);
+    for (const { walls } of r.runs) {
+      const wall = walls[0];
+      assert.ok(typeof wall === "number" && wall >= 5.5 && wall <= 6.5, `wall ${wall} s`);
+      assert.deepEqual(walls, Array(9).fill(wall));
+      assert.ok(r.out.includes(String(Math.round(wall * 1000))), "the wall is not printed");
+    }
+  });
+
+  test("9e.07: a slow start stops the wall at 30 s", () => {
+    const r = leg(PROCESS, { startMs: 5000 });
+    assert.equal(r.status, 0, said(r));
+    assert.equal(r.runs.length, 3);
+    for (const { walls } of r.runs) assert.deepEqual(walls, Array(9).fill(30));
+  });
+
+  // Passes today: it holds the pool leg where it is.
+  test("9e.07: the pool leg deploys the chain without a wall", () => {
+    const r = leg([]);
+    assert.equal(r.status, 0, said(r));
+    assert.equal(r.runs.length, 3);
+    for (const { walls } of r.runs) assert.deepEqual(walls, Array(9).fill(null));
+  });
+
+  // Decided for OPT/COMP-06: 18 starts, the fan, its 16 children in turn and the refused one. The measured start
+  // carries the same clock error as 9e.07's, times 18.
+  test("9e.08: conf:fan's wall is 2000 ms plus eighteen measured starts, and is printed", () => {
+    const r = leg(PROCESS, { startMs: 400 });
+    assert.equal(r.status, 0, said(r));
+    assert.equal(r.runs.length, 3);
+    for (const { fan } of r.runs) {
+      assert.ok(typeof fan === "number" && fan >= 9.1 && fan <= 11, `conf:fan's wall is ${fan} s`);
+      assert.ok(r.out.includes(String(Math.round(fan * 1000))), "the fan's wall is not printed");
+    }
+  });
+
+  test("9e.08: a slow start stops conf:fan's wall at 30 s", () => {
+    const r = leg(PROCESS, { startMs: 5000 });
+    assert.equal(r.status, 0, said(r));
+    assert.equal(r.runs.length, 3);
+    for (const { fan } of r.runs) assert.equal(fan, 30);
+  });
+
+  // Passes today: it holds the pool leg where it is.
+  test("9e.08: the pool leg deploys conf:fan without a wall", () => {
+    const r = leg([]);
+    assert.equal(r.status, 0, said(r));
+    assert.equal(r.runs.length, 3);
+    for (const { fan } of r.runs) assert.equal(fan, null);
+  });
+
+  test("9e.09: a runner the core refuses is closed once, and the refusal comes through", async () => {
+    let closed = 0;
+    await assert.rejects(
+      startServer({
+        makeRunner: () => ({
+          preempts: false,
+          invoke: async () => assert.fail("a refused runner was invoked"),
+          close: async () => {
+            closed++;
+          },
+        }),
+      }),
+      { name: "TypeError", message: /^createCore: the runner cannot preempt/ },
+    );
+    assert.equal(closed, 1);
+  });
+
+  test("9e.10: sameCells reports an id printed twice on either side, in either order", () => {
+    const line = (outcome: "PASS" | "FAIL") => ({ id: "X/TWICE-01", outcome, reason: "" });
+    const orders = [
+      [line("PASS"), line("FAIL")],
+      [line("FAIL"), line("PASS")],
+    ];
+    for (const twice of orders) {
+      // The single line agrees with whichever of the two a map keeps.
+      const once = [twice[1] as ReturnType<typeof line>];
+      for (const [side, results, pinned] of [
+        ["run", twice, once],
+        ["pinned table", once, twice],
+      ] as const) {
+        assert.match(
+          sameCells(results, pinned).join("\n"),
+          /X\/TWICE-01.*twice/,
+          `${side}: ${twice.map((l) => l.outcome).join(", ")}`,
+        );
+      }
+    }
+  });
+
+  // The forms in use are "--driver process" (ci.yml) and "--composition --runtime deno|bun" (package.json).
+  test("9e.11: an argument the leg does not understand exits 2 and starts nothing", () => {
+    for (const args of [
+      ["--driver=process"],
+      ["--composition=deno"],
+      ["--composition=true", "--runtime", "node"],
+      ["--runtime=node"],
+      ["--drivers", "process"],
+      ["process"],
+      [...PROCESS, "--verbose"],
+    ]) {
+      const r = leg(args);
+      assert.equal(r.status, 2, `${args.join(" ")}: ${said(r)}`);
+      assert.deepEqual(r.runs, [], `${args.join(" ")}: the binary ran`);
+      assert.deepEqual(r.events, [], `${args.join(" ")}: a process pool was started`);
+    }
+  });
+
+  test("9e.12: an interface that differs only once the verbs are deployed ends the leg before the binary", () => {
+    const r = leg(PROCESS, { driftAfterDeploy: true });
+    assert.deepEqual(r.runs, [], "the binary ran against a server that differs");
+    assert.notEqual(r.status, 0, said(r));
+    assert.match(r.err, /discovery differs/);
+    assert.ok(count(r.events, "drifted") > 0, "no discovery document was changed");
+  });
+
+  test("9e.13: the binary starts only when the spares the deploys used are back", () => {
+    const respawnAfterDeployMs = 3000;
+    const r = leg(PROCESS, { respawnAfterDeployMs });
+    assert.equal(r.status, 0, said(r));
+    assert.equal(r.runs.length, 3);
+    const deploys = r.events.filter((e) => e.event === "deployed").map((e) => e.at as number);
+    assert.ok(deploys.length > 0, "no deploy was seen");
+    for (const { at } of r.runs) {
+      const last = Math.max(...deploys.filter((d) => d <= at));
+      assert.ok(at - last >= respawnAfterDeployMs, `the binary started ${at - last} ms after`);
+    }
+  });
+
+  test("9e.14: what only a pool's first call pays is not in the measured start", () => {
+    const r = leg(PROCESS, { startMs: 400, firstStartMs: 5000 });
+    assert.equal(count(r.events, "slow-first"), 3, "the slow first call did not happen");
+    assert.equal(r.status, 0, said(r));
+    assert.equal(r.runs.length, 3);
+    for (const { walls } of r.runs) {
+      const wall = walls[0];
+      assert.ok(typeof wall === "number" && wall >= 5.5 && wall <= 6.5, `wall ${wall} s`);
     }
   });
 });

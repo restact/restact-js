@@ -5,3 +5,5 @@ node = "22.23.4"
 pnpm = "12.15.0"
 deno = "2.9.7"
 bun = "1.4.4"
+# Development tool only (GPL-3.0, never in a tarball): the lint of the limit shell, scripts/lint-sh.mts.
+shellcheck = "0.11.0"

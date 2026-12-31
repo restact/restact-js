@@ -425,6 +425,33 @@ test("ids: an id is free only when its child's end is observed; the front's canc
   await Promise.all([b, c]);
 });
 
+// Mutant: cancel frees the token. The front's cancel does not end the child, so a frame reusing the token is still a duplicate.
+test("tokens: a front cancel of a running frame does not free its token until the child ends", async () => {
+  const { fake, admit } = await make();
+  const s = await admit();
+  const a = run(s, 1);
+  await tick();
+  await s.cancel(tokenOf(1));
+  const again = await prompt(run(s, 2, { opts: { token: tokenOf(1) } }));
+  assert.equal(again.kind, "error");
+  assert.equal(again.code, "unavailable");
+  assert.equal(
+    fake.children.some((c) => c.frame[0] === 2),
+    false,
+    "the duplicate started while the first child still ran",
+  );
+  fake.byFrame(1).done.resolve("late");
+  await a;
+  const b = run(s, 3, { opts: { token: tokenOf(1) } });
+  await tick();
+  assert.ok(
+    fake.children.some((c) => c.frame[0] === 3),
+    "the token stayed taken after the child ended",
+  );
+  fake.byFrame(3).done.resolve("x");
+  await b;
+});
+
 test("ids: a child that rejects ends too, and its id is leased again", async () => {
   const { fake, admit } = await make();
   const s = await admit();
@@ -1267,4 +1294,107 @@ test("tokens: a token is free again once its frame has ended, on a result and on
   assert.equal(fake.byFrame(3).frame[0], 3, "the third frame with the same token started");
   fake.byFrame(3).done.resolve("x");
   assert.equal((await third).kind, "result");
+});
+
+// W5b (ADR 0026 section 2, #364): the forwarder hands back the front's own log promise, so a child that waits for its
+// lines waits for the front. Without it the child's end can overtake a line the front has not yet taken.
+test("forwarder: log returns the bridge's promise, so a line sent just before the child returns reaches a front that acks late", async () => {
+  const { fake, admit } = await make();
+  const s = await admit();
+  const ack = deferred<void>();
+  const b = bridge() as any;
+  b.log = function (l: unknown) {
+    this.logs.push(l);
+    return ack.promise;
+  };
+  const p = s.run(frameOf(1), b, 1000, "js", { token: tokenOf(1) });
+  await tick();
+  const { fwd, done } = fake.byFrame(1);
+  const sent = fwd.log("last line");
+  assert.equal(typeof sent?.then, "function", "fwd.log returned no promise to wait on");
+  assert.deepEqual(b.logs, ["last line"], "the line did not reach the bridge");
+  let acked = false;
+  // The child's shape: wait for the log's ack, then return.
+  void Promise.resolve(sent).then(() => {
+    acked = true;
+    done.resolve("x");
+  });
+  await tick();
+  assert.equal(acked, false, "the log promise settled before the front acked");
+  ack.resolve();
+  const r = await p;
+  assert.equal(acked, true);
+  assert.deepEqual(r, { kind: "result", value: "x" });
+  assert.deepEqual(b.logs, ["last line"]);
+});
+
+test("forwarder: a log after the child's end does not reach the bridge and returns no live promise of it", async () => {
+  const { fake, admit } = await make();
+  const s = await admit();
+  const b = bridge() as any;
+  b.log = function (l: unknown) {
+    this.logs.push(l);
+    return Promise.resolve();
+  };
+  const p = s.run(frameOf(1), b, 1000, "js", { token: tokenOf(1) });
+  await tick();
+  const { fwd, done } = fake.byFrame(1);
+  done.resolve("x");
+  await p;
+  try {
+    await fwd.log("late");
+  } catch {
+    // Throwing is as good as dropping.
+  }
+  assert.deepEqual(b.logs, [], "a log after the end reached the bridge");
+});
+
+test("cancel: a running frame's forwarder refuses at once, its id stays leased, and another frame's forwarder is untouched", async () => {
+  const { fake, admit } = await make();
+  const s = await admit();
+  const b1 = bridge();
+  const b2 = bridge();
+  const p1 = s.run(frameOf(1), b1, 1000, "js", { token: tokenOf(1) });
+  const p2 = s.run(frameOf(2), b2, 1000, "js", { token: tokenOf(2) });
+  await tick();
+  const one = fake.byFrame(1);
+  const two = fake.byFrame(2);
+  // Control: both forwarders work before the cancel, so the refusals below are about it.
+  assert.equal(await one.fwd.call("iface", "fn", [1]), "ok");
+  assert.equal(await two.fwd.call("iface", "fn", [1]), "ok");
+  s.cancel("no-such-token");
+  s.cancel(7 as never);
+  assert.equal(
+    await one.fwd.call("iface", "fn", [2]),
+    "ok",
+    "a cancel of another token revoked a forwarder",
+  );
+  s.cancel(tokenOf(1));
+  await assert.rejects(async () => one.fwd.call("iface", "fn", [3]), "call after cancel");
+  await assert.rejects(async () => one.fwd.poll(9), "poll after cancel");
+  try {
+    await one.fwd.log("after cancel");
+  } catch {
+    // Throwing is as good as dropping; the bridge must not see the line either way.
+  }
+  assert.equal(b1.calls.length, 2, "a call reached the front after the cancel");
+  assert.deepEqual(b1.polls, [], "a poll reached the front after the cancel");
+  assert.deepEqual(b1.logs, [], "a log line reached the front after the cancel");
+  assert.equal(
+    await two.fwd.call("iface", "fn", [4]),
+    "ok",
+    "the cancel revoked another frame's forwarder",
+  );
+  // The id frees only at the child's observed end: a third frame does not get frame 1's id.
+  const p3 = s.run(frameOf(3), bridge(), 1000, "js", { token: tokenOf(3) });
+  await tick();
+  assert.notEqual(
+    fake.byFrame(3).id,
+    one.id,
+    "the cancelled frame's id was leased again before its child ended",
+  );
+  one.done.resolve("late");
+  await p1;
+  for (const x of [two, fake.byFrame(3)]) x.done.resolve("x");
+  await Promise.all([p2, p3]);
 });

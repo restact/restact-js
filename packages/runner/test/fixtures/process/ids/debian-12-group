@@ -1,0 +1,6 @@
+root:x:0:
+daemon:x:1:
+adm:x:4:devuser1
+www-data:x:33:
+nogroup:x:65534:
+devuser1:x:1000:

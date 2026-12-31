@@ -92,7 +92,6 @@ describe("the input query parameter (l.689-698)", () => {
     ["?input", ""],
     ["?input=", ""],
     ["", ""],
-    ["?other=1", ""],
   ] as const) {
     it(`${JSON.stringify(q)} hands the verb ${JSON.stringify(want)}`, async () => {
       const { r, res } = await run(q);
@@ -107,7 +106,7 @@ describe("the input query parameter (l.689-698)", () => {
     assert.deepEqual([...(r.stub.calls[0]?.input ?? [])], [0, 1, 0x61]);
   });
 
-  for (const q of ["?input=%FF", "?input=a&input=b", "?input&input"]) {
+  for (const q of ["?input=%FF", "?input=a&input=b", "?input&input", "?other=1"]) {
     it(`${q} is 400 invalid-input and the runner is not called`, async () => {
       const { r, res } = await run(q);
       await verbProblem(res, 400, "invalid-input");
@@ -165,13 +164,13 @@ describe("the input query parameter (l.689-698)", () => {
     const r = rig();
     await put(r, "a:v");
     const res = await r.core.fetch(
-      new Request("http://localhost/restact/v1/a:v", {
+      new Request("http://localhost/restact/act/a:v", {
         method: "POST",
         headers: { "x-as": "alice", "content-type": "application/octet-stream" },
         body: new Uint8Array([0xff, 0, 1]),
       }),
       {},
-      "/restact/v1/a:v",
+      "/restact/act/a:v",
     );
     assert.equal(res.status, 200);
     assert.deepEqual([...(r.stub.calls[0]?.input ?? [])], [0xff, 0, 1]);

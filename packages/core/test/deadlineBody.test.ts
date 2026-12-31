@@ -6,11 +6,11 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { bodyTimeout } from "../src/deadline.ts";
 import {
+  answeredAfter,
   deployed,
   isPending,
   MS,
   optsOf,
-  settle,
   streamRequest,
   trickleBody,
   until,
@@ -27,13 +27,7 @@ describe("a body that never finishes ends the request at the deadline", () => {
       assert.equal(await isPending(p), true, "waiting for the body");
       await until(() => body.waiting, "the body read");
       await s.c.advance(MS);
-      const res = await settle(p);
-      assert.notEqual(
-        typeof res,
-        "symbol",
-        "the request answered at the deadline (it is still waiting)",
-      );
-      const r = res as Response;
+      const r = await answeredAfter(p);
       // Whichever status the ruling picks, every body path answers it through the one function (#240).
       assert.equal(r.status, bodyTimeout().status, "the body timeout's status");
       await assertProblem(r, r.status, "timeout");
@@ -49,17 +43,22 @@ describe("a body that never finishes ends the request at the deadline", () => {
     const s = await deployed(t);
     const body = trickleBody();
     const p = s.r.core.fetch(
-      streamRequest("POST", `${BASE}/v1/k:v`, body.body, { "content-type": "text/plain" }),
+      streamRequest("POST", `${BASE}/act/k:v`, body.body, { "content-type": "text/plain" }),
       {},
-      `${BASE}/v1/k:v`,
+      `${BASE}/act/k:v`,
     );
     await until(() => body.waiting, "the body read");
     await s.c.advance(MS - 1);
     await body.finish();
-    const res = (await settle(p)) as Response;
+    const res = await answeredAfter(p);
     assert.equal(res.status, 200);
     const sig = optsOf(s.r.stub).signal;
     assert.ok(sig instanceof AbortSignal, "the runner call got the signal");
-    assert.equal(sig.aborted, false);
+    // Ended by the answer, not by the deadline.
+    assert.equal(
+      (sig.reason as Error | undefined)?.name,
+      "AbortError",
+      "the signal was live until the answer",
+    );
   });
 });

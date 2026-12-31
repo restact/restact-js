@@ -139,7 +139,7 @@ test("cloudflare:workers is the only bare specifier, only in the main module, wh
   assert.match(scan(b.modules[b.mainModule] as string).code, /\bextends\b/);
 });
 
-test("the cores are the JSPI cores under gen/, base64 of the bytes the integrity map hashes, and the glue hashes to jspiRunnerGlue", async () => {
+test("the cores are the modules jspiRunner lists, base64 of the bytes the integrity map hashes, and the glue hashes to jspiRunnerGlue", async () => {
   ensureGen();
   const b = await loadBundle();
   const i = await loadIntegrity();

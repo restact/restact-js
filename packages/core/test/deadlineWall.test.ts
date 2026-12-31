@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { act, composeRig, post, prog } from "./compose.helpers.ts";
 import {
-  answered,
+  answeredAfter,
   callVerb,
   clock,
   DETAIL,
@@ -15,8 +15,10 @@ import {
   optsOf,
   until,
 } from "./deadline.helpers.ts";
+import { deploy, ROUTE } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 import { put, who } from "./invoke.helpers.ts";
+import { COMPONENT, fakeWasm, type RunCall, wasmRig } from "./wasm.helpers.ts";
 
 describe("the request deadline caps a frame's wall", () => {
   it("requestTimeoutMs 10,000 and wall_ms 30,000: the runner's deadlineMs is at most 10,000", async (t) => {
@@ -37,7 +39,7 @@ describe("the request deadline caps a frame's wall", () => {
     await slow.reached("verbs.candidates");
     await c.skew(4_000);
     await h.release();
-    assert.equal((await answered(p)).status, 200);
+    assert.equal((await answeredAfter(p)).status, 200);
     const ms = optsOf(r.stub).deadlineMs;
     assert.ok(ms <= 6_000 && ms > 0, `deadlineMs ${ms}`);
   });
@@ -85,6 +87,34 @@ describe("the signal the runner gets", () => {
     await flush();
     await p;
   });
+
+  // ADR 0022 section 6: deadlineMs ends a driver's run in time, and the signal lets the pool drop a queued job or end a
+  // worker once the request has gone.
+  it("a component's driver gets the same: live until the deadline, then aborted with a TimeoutError", async (t) => {
+    const c = clock(t);
+    const w = fakeWasm();
+    const r = wasmRig({ wasm: w, requestTimeoutMs: MS });
+    const d = await deploy(r, ROUTE, { as: "alice", ct: "application/wasm", src: COMPONENT });
+    assert.equal(d.status, 201, "deploying the component");
+    w.invokes.length = 0;
+    // A driver that rejects when its signal aborts, as fetch does, ends in the deadline's 504.
+    w.run = (_i, o) =>
+      new Promise((_ok, no) => {
+        (o as RunCall & { signal?: AbortSignal }).signal?.addEventListener("abort", () =>
+          no(new Error("aborted")),
+        );
+      });
+    const p = r.call("POST", `/${ROUTE}`, { as: "alice", body: "x" });
+    await until(() => w.invokes.length > 0, "the driver call");
+    const sig = (w.invokes[0]?.opts as (RunCall & { signal?: unknown }) | undefined)?.signal;
+    assert.ok(sig instanceof AbortSignal, "the driver call got a signal");
+    await c.advance(MS - 1);
+    assert.equal(sig.aborted, false);
+    await c.advance(1);
+    assert.equal(sig.aborted, true);
+    assert.equal((sig.reason as Error | undefined)?.name, "TimeoutError");
+    await assertProblem(await answeredAfter(p), 504, "timeout");
+  });
 });
 
 describe("core.invoke", () => {
@@ -94,8 +124,7 @@ describe("core.invoke", () => {
     const p = r.core.invoke("k:v", new Uint8Array(), { principal: who("alice") });
     await slow.reached("verbs.candidates");
     await c.advance(MS);
-    assert.equal(await isPending(p), false, "invoke returned at the deadline");
-    const out = await p;
+    const out = await answeredAfter(p);
     assert.deepEqual([out.ok, !out.ok && out.status, !out.ok && out.code], [false, 504, "timeout"]);
     assert.equal(!out.ok && out.detail, DETAIL, "the fixed detail");
   });
@@ -113,7 +142,7 @@ describe("a runner that ignores the signal", () => {
     await until(() => r.stub.calls.length === 1, "the runner was called");
     await c.advance(MS);
     finish();
-    const res = await answered(p);
+    const res = await answeredAfter(p);
     assert.equal(res.status, 200);
   });
 });
@@ -130,7 +159,7 @@ describe("a runner that rejects when the signal aborts", () => {
     const p = callVerb(r);
     await until(() => r.stub.calls.length === 1, "the runner was called");
     await c.advance(MS);
-    const res = await answered(p);
+    const res = await answeredAfter(p);
     assert.equal((await assertProblem(res, 504, "timeout")).detail, DETAIL);
   });
 });
@@ -146,11 +175,11 @@ describe("one deadline per request", () => {
     const pb = callVerb(r);
     await slow.reached("verbs.candidates", 2);
     await c.advance(4_000);
-    const resA = await answered(pa);
+    const resA = await answeredAfter(pa);
     assert.equal((await assertProblem(resA, 504, "timeout")).detail, DETAIL);
     assert.equal(await isPending(pb), true, "B has 6 s left");
     await a.release();
     await b.release();
-    assert.equal((await answered(pb)).status, 200);
+    assert.equal((await answeredAfter(pb)).status, 200);
   });
 });

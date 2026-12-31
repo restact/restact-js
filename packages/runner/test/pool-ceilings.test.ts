@@ -488,3 +488,82 @@ test("pool ceilings: after a job is handed to its worker the pool holds no copy 
     `the pool kept ${o.extra} bytes of the input after hand-over, through ${o.attempts} collections`,
   );
 });
+
+// With every slot lost no call can be served, whatever the ceilings say: the answer names the operator, and a capacity
+// refusal would have the core send Retry-After (#365). __lateEnd keeps the killed worker's end unobserved. The call that
+// loses the slot is parked in an import and ended by an abort: a worker still running at its deadline can end the call by
+// its own clock before the pool's timer fires, and a worker that finished its call is kept, not killed (#837).
+const LOST = "operator: every executor slot is lost; restart the host process";
+const allLost = async (p: CPool) => {
+  const counts = () => (p as unknown as { executors: { lost: number } }).executors.lost;
+  const until = performance.now() + D;
+  while (counts() !== 1) {
+    assert.ok(performance.now() < until, "the slot was never lost: the test proved nothing");
+    await sleep(20);
+  }
+};
+const operator = async (p: Promise<Outcome<unknown>>, what: string) => {
+  const o = await within(p, 1000);
+  assert.notEqual(o, PENDING, what + ": still waiting");
+  const e = fail(o as Outcome<unknown>);
+  assert.deepEqual([e.code, e.message], ["unavailable", LOST], what);
+  assert.equal("retryAfterMs" in e, false, what);
+};
+
+test("pool ceilings: with every slot lost, a wasm call whose build is not loaded gets the operator refusal under maxQueue 0", async () => {
+  const p = (await makePool({
+    size: 1,
+    maxWorkers: 1,
+    maxQueue: 0,
+    __lateEnd: 60_000,
+  } as never)) as unknown as CPool;
+  try {
+    // maxQueue 0 refuses every call until the first one's load is done.
+    const until = performance.now() + D;
+    while (!(await p.validate(srcOf(100))).ok) {
+      assert.ok(performance.now() < until, "the pool never warmed");
+      await sleep(20);
+    }
+    const held = parked();
+    const stop = new AbortController();
+    const first = p.invoke(PARK, view(0), {
+      deadlineMs: 60_000,
+      imports: held.imports,
+      signal: stop.signal,
+    });
+    await reach(held.running);
+    stop.abort();
+    assert.equal(fail(await first).code, "timeout");
+    await allLost(p);
+    await operator(p.wasmVerbs.compile(view(8), { recompile: false }), "compile");
+    await operator(
+      p.wasmVerbs.invoke(view(8), view(0), { deadlineMs: D, ...WASM_CALL }),
+      "wasm invoke",
+    );
+  } finally {
+    releaseAll();
+    await p.close();
+  }
+});
+
+test("pool ceilings: with every slot lost and the byte ceiling held by queued calls, a call gets the operator refusal", async () => {
+  await onWarm({ maxQueuedBytes: CEIL, __lateEnd: 60_000 } as never, async (p) => {
+    const held = parked();
+    const stop = new AbortController();
+    const first = p.invoke(PARK, view(0), {
+      deadlineMs: 60_000,
+      imports: held.imports,
+      signal: stop.signal,
+    });
+    await reach(held.running);
+    const queued = fill(0).map((j) => run(p, j, { deadlineMs: 60_000 }));
+    await refusedAtOnce(run(p, { source: srcOf(100), input: view(0) }), "before the loss");
+    stop.abort();
+    assert.equal(fail(await first).code, "timeout");
+    await allLost(p);
+    for (const q of queued)
+      assert.equal(await within(q, 0), PENDING, "a queued call ended: its bytes are free");
+    await operator(run(p, { source: srcOf(100), input: view(0) }), "invoke");
+    await operator(p.validate(srcOf(100)), "validate");
+  });
+});

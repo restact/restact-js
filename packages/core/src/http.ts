@@ -2,7 +2,9 @@
 // caller through it), so each rule fails closed, and no detail repeats a value, only the rule and the field name.
 
 import { MEDIA_TYPE } from "./objects.ts";
+import { ACCESSOR } from "./path.ts";
 import type { CoreOptions } from "./types.ts";
+import { exactUtf8 } from "./utf8.ts";
 
 export type Kind = "function" | "action";
 export const GRANTS = ["none", "same-origin", "listed-origins"] as const;
@@ -33,9 +35,22 @@ const REFUSED: [RegExp, string][] = [
 ];
 
 // H§http-status: the status a verb may set, per kind and grant.
-export function checkStatus(kind: Kind, grant: Grant, status: number): Checked<number> {
+// An accessor name narrows it (H l.450-452): no 3xx, 201 only from create, 204 only from create, update, set and delete.
+export function checkStatus(
+  kind: Kind,
+  grant: Grant,
+  status: number,
+  name?: string,
+): Checked<number> {
   if (!Number.isInteger(status) || status < 100 || status > 599) {
     return no("status: not an integer from 100 to 599");
+  }
+  if (name !== undefined && ACCESSOR.test(name)) {
+    if (status >= 300 && status < 400) return no(`status: an accessor never answers a 3xx`);
+    if (status === 201 && name !== "create") return no("status: only create may answer 201");
+    if (status === 204 && !["create", "update", "set", "delete"].includes(name)) {
+      return no(`status: ${name} may not answer 204`);
+    }
   }
   const own = kind === "function" ? 302 : 303;
   const other = kind === "function" ? 303 : 302;
@@ -135,12 +150,8 @@ function pctDecode(v: string): string | undefined {
     if (p.startsWith("%")) b.push(Number.parseInt(p.slice(1), 16));
     else for (const c of p) b.push(c.charCodeAt(0));
   }
-  try {
-    // ignoreBOM keeps a leading U+FEFF, so the file-name check sees it.
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(new Uint8Array(b));
-  } catch {
-    return undefined;
-  }
+  // A leading U+FEFF is kept, so the file-name check sees it.
+  return exactUtf8(new Uint8Array(b));
 }
 
 const attr = (s: string) =>
@@ -151,6 +162,12 @@ const attr = (s: string) =>
         : `%${b.toString(16).toUpperCase().padStart(2, "0")}`,
     )
     .join("");
+
+// The decoded name in a `filename*` the server sends, read by the decoder that accepted the verb's.
+export function encodedName(sent: string): string | undefined {
+  const m = /^(?:inline|attachment); filename\*=(.*)$/.exec(sent);
+  return m ? pctDecode(m[1] as string) : undefined;
+}
 
 function contentDisposition(value: string, f: string): Checked<string> {
   const bad = (why: string) => no(`response field ${f}: ${why} (rule http-headers)`);
@@ -188,7 +205,7 @@ function contentDisposition(value: string, f: string): Checked<string> {
         "a control or format character, or a space other than U+0020",
     );
   }
-  // N13: an empty name is dropped, as restactd does, until stackumi/restact answers whether to refuse it.
+  // N13: an empty name is dropped, as restactd does, until restact/restact answers whether to refuse it.
   const name = star || plain || undefined;
   if (name === undefined) return ok(type);
   return ok(
@@ -226,13 +243,32 @@ export function checkTotal(entries: readonly (readonly [string, string])[]): Che
 
 const ORIGIN = "https://origin.invalid";
 const PCHAR = "A-Za-z0-9\\-._~!$&'()*+,;=:@";
-const PATH = new RegExp(`^(?:/(?:[${PCHAR}]|%[0-9A-Fa-f]{2})*)+$`);
 const TAIL = new RegExp(`^(?:[${PCHAR}/?]|%[0-9A-Fa-f]{2})*$`);
 
-// H§http-location: `status` decides which forms the grant admits (201, 302, 303).
+// A URL path with what it cannot carry percent-encoded; `:` and `/` stay, so it reads as the route does.
+export const encodePath = (path: string) =>
+  path.replace(/[^A-Za-z0-9\-._~!$&'()*+,;=:@/]/gu, encodeURIComponent);
+
+// Whether an accepted Location value is a relative reference, which is sent longer than the verb wrote it.
+export const isRelative = (value: string) => !value.startsWith("/") && !/^https:\/\//i.test(value);
+
+// The characters RFC 3986 allows in a path, a query and a fragment. The caller judges how the path begins.
+function reference(value: string): boolean {
+  const hash = value.indexOf("#");
+  const front = hash < 0 ? value : value.slice(0, hash);
+  const q = front.indexOf("?");
+  return (
+    TAIL.test(q < 0 ? front : front.slice(0, q)) &&
+    TAIL.test(q < 0 ? "" : front.slice(q + 1)) &&
+    (hash < 0 || TAIL.test(value.slice(hash + 1)))
+  );
+}
+
+// H§http-location: `status` decides which forms the grant admits (201, 302, 303), and a relative reference is resolved
+// against `base`, the request's path and query under the public prefix.
 export function checkLocation(
   value: string,
-  o: { grant: Grant; origins: readonly string[]; status: number },
+  o: { grant: Grant; origins: readonly string[]; status: number; base: string },
 ): Checked<string> {
   const bad = (why: string) => no(`Location: ${why} (rule http-location)`);
   if (![201, 302, 303].includes(o.status)) return bad("only a 201, 302 or 303 carries it");
@@ -241,33 +277,33 @@ export function checkLocation(
     return bad("holds a space, control or non-ASCII character, a backslash, %2F or %5C");
   }
   const redirect = o.status !== 201;
-  if (value.startsWith("/")) {
-    if (value[1] === "/") return bad("begins with two slashes");
+  const local = value.startsWith("/");
+  // A ":" in the first segment is a scheme to a URL parser, so such a value is no relative reference.
+  if (local || !/^[^/?#]*:/.test(value)) {
+    if (local && value[1] === "/") return bad("begins with two slashes");
     if (redirect && o.grant === "none") return bad("a redirect needs a grant");
-    const hash = value.indexOf("#");
-    const front = hash < 0 ? value : value.slice(0, hash);
-    const q = front.indexOf("?");
-    if (
-      !PATH.test(q < 0 ? front : front.slice(0, q)) ||
-      !TAIL.test(q < 0 ? "" : front.slice(q + 1)) ||
-      (hash >= 0 && !TAIL.test(value.slice(hash + 1)))
-    ) {
-      return bad("not a path");
-    }
+    if (!reference(value)) return bad("not a path");
     let u: URL;
     try {
-      u = new URL(value, ORIGIN);
+      // The base is appended, never resolved, so it cannot name another origin.
+      u = new URL(value, local ? ORIGIN : ORIGIN + o.base);
     } catch {
       return bad("not a path");
     }
     const sent = u.pathname + u.search + u.hash;
     if (u.origin !== ORIGIN || sent.startsWith("//"))
       return bad("resolves off the server's origin");
-    return bytes(sent) > 2048 ? bad("over 2048 bytes") : ok(sent);
+    // A relative reference is bounded as written: the request's own path and query never refuse it.
+    return local && bytes(sent) > 2048 ? bad("over 2048 bytes") : ok(sent);
   }
-  if (o.grant !== "listed-origins") return bad("an absolute URL needs the listed-origins grant");
-  if (!/^https:\/\/[^/?#@]+(?:[/?#]|$)/i.test(value))
-    return bad("not an https URL without userinfo");
+  if (o.grant !== "listed-origins" || !/^https:\/\//i.test(value)) {
+    return bad(
+      'an absolute URL is https:// and needs the listed-origins grant; a relative reference with ":" ' +
+        'in its first segment begins with "./"',
+    );
+  }
+  const parts = /^https:\/\/[^/?#@]+([/?#].*)?$/i.exec(value);
+  if (!parts) return bad("not an https URL without userinfo");
   let u: URL;
   try {
     u = new URL(value);
@@ -278,19 +314,7 @@ export function checkLocation(
     return bad("not an https URL without userinfo");
   if (!o.origins.includes(u.origin)) return bad("origin is not listed");
   // The authority is checked; the rest follows form 1's text rules, on the value as given.
-  const rest = value.slice(value.indexOf("/", 8) < 0 ? value.length : value.indexOf("/", 8));
-  const at = rest.search(/[?#]/);
-  const path = at < 0 ? rest : rest.slice(0, at);
-  const tail = at < 0 ? "" : rest.slice(at);
-  const hash = tail.indexOf("#");
-  const query = tail.startsWith("?") ? (hash < 0 ? tail.slice(1) : tail.slice(1, hash)) : "";
-  if (
-    !(path === "" || PATH.test(path)) ||
-    !TAIL.test(query) ||
-    (hash >= 0 && !TAIL.test(tail.slice(hash + 1)))
-  ) {
-    return bad("not a path");
-  }
+  if (!reference(parts[1] ?? "")) return bad("not a path, query or fragment");
   return bytes(u.href) > 2048 ? bad("over 2048 bytes") : ok(u.href);
 }
 
@@ -341,7 +365,8 @@ const DEFAULT_CEILING = [
   "webhook-timestamp",
   "webhook-signature",
 ];
-// H§http-request: credentials, the proxy-injected token fields, and the connection-specific fields of RFC 9110 7.6.1.
+// H§http-request: the protocol's categories (credentials, proxy-injected token fields, connection-specific fields of
+// RFC 9110 7.6.1) plus idempotency-key and restact-write-scope, which restact-js adds itself (ADRs 0029, 0035).
 const DENY = new Set([
   "authorization",
   "proxy-authorization",
@@ -363,6 +388,8 @@ const DENY = new Set([
   "te",
   "transfer-encoding",
   "upgrade",
+  "idempotency-key",
+  "restact-write-scope",
 ]);
 
 export type HttpVerbsOptions = NonNullable<CoreOptions["httpVerbs"]>;

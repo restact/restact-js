@@ -14,10 +14,13 @@ export const FIXTURES: Record<string, string | null> = {
   probe: "probe",
   objects: "objects",
   bytes: "bytes",
+  "subject-writer": "subject-writer",
+  "byte-writer": "byte-writer",
   identity: "identity-reader",
   sockets: "sockets",
   http: "http",
   "http-handler": "http-handler",
+  "api-root": "api-root",
   "not-a-component": null,
 };
 

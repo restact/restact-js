@@ -1,5 +1,7 @@
 # 0010. Composition
 
+[Decision records](README.md) · [Composition](../../packages/core/README.md#composition)
+
 Status: Accepted, 2026-11-12, for #32 (task T5). Rulings N3 and N4: Nathan, 2026-11-12. Amended 2026-11-14 for
 `capabilities.interfaces` in place of `grants` (#52, section 7), and 2026-11-15 for the order of splitting and
 decoding `calls` (#139, section 1).
@@ -8,8 +10,36 @@ Amended by ADR 0025 (2026-11-25): section 6's synchronous compose import is no l
 
 Amended by ADR 0022 (2026-11-25): section 3's tree deadline is never later than the request's.
 
+Amended by ADR 0025 section 5 (2026-12-19, #729): section 7's `compose=allow` is `400` naming `compose` on a host that grants no compose, and an omitted flag still deploys there.
+
 Amended 2026-11-29 for #15 (accepted by Nathan): sections 6 and 7 where the in-process driver has JSPI; composition stays
 unadvertised in process. See the amendment before Tests.
+
+Amended 2026-11-30 by ADR 0028: section 7 lists `rest-act:plugin/identity` while the `identity` option is configured.
+
+Amended 2026-12-15 for #614 (Nathan Byrd): the pool on Deno and Bun advertises composition, so the Node-only ruling of
+2026-11-10 in "Rulings in force", section 7's `composes: false` over child processes and the Runtimes section no longer
+hold. See the amendment before Tests.
+
+Amended by [ADR 0038](0038-runs-as-owner.md) (2026-12-13), for #503: with `runsAsOwner` on, `runs-as-owner` is
+advertised and a composed child that runs as its owner switches to it (ADR 0038 section 6). The notes that
+`runs-as-owner` is not advertised and that every frame runs as the tree's principal hold only with the option off.
+
+Amended by [ADR 0040](0040-native-verbs.md) (2026-12-13), for #530: section 4's compose import serves a native parent,
+whose `ctx.compose` calls go through the same checks, and section 5's record of a parent takes a child's retry hint. The
+`Place` of section 3 carries the tree's write count.
+
+Amended by [ADR 0023](0023-executor-family.md) (2026-12-13), for #586: section 4's full pool. When no executor can free
+until a queued child starts, the scheduler refuses one queued child `unavailable` at once, and its parent receives it as
+any refused composed call (section 5). A tree deeper than `maxWorkers` - 1 frames meets the same refusal. The pool's
+last free executor goes to a queued child of a tree that holds one before any root (ADR 0023 ruling 35).
+
+Amendment by [ADR 0043](0043-lent-reach.md) (2026-12-15), for #634, accepted by Nathan Byrd 2026-12-15: section 4's
+compose import passes the owner the calling verb's record pinned for the admitting edge, and a child below a switch that
+belongs to neither the lender nor that owner is refused `unavailable` before it runs.
+
+Amended by [ADR 0045](0045-failure-detail.md) (2026-12-22), for #704: section 5 hands a parent a child's code and the
+fixed text for a `trap`, a `script-error` or the runner's `invalid-verb-response`, and only the root adds `restact_failure`.
 
 ## Context
 
@@ -21,12 +51,12 @@ in-process path and the feature condition.
 
 Rulings in force: composition is advertised only on the Node pool; where it is not, a deploy carrying `calls` is `400`
 naming `calls` and one whose `requires` names `composition` is `501` (Chris, 2026-11-10, ADRs 0005 and 0007). Fan-out
-over the bound is `508` `composition-cycle` (Chris, 2026-11-10, stackumi/restact#114). Verbs bind implicitly (Nathan,
+over the bound is `508` `composition-cycle` (Chris, 2026-11-10, restact/restact#114). Verbs bind implicitly (Nathan,
 2026-11-10). The pinned runner does not end a pure loop in process at the deadline (restactd#1308, re-pin #17), and a
 native builtin can hold the thread past it even after that (restactd#1349), so in-process composition stays
 unadvertised here.
 
-Line numbers are to `draft-byrd-restact-protocol-00.md` at stackumi/restact 9a6a28b. restactd references are to
+Line numbers are to `draft-byrd-restact-protocol-00.md` at restact/restact 9a6a28b. restactd references are to
 `host/src/wasm_exec.rs` (`compose_invoke_inner`, `invoke_core`) and `host/src/management.rs` at 576b9cd1. A verb, an
 object value and a request are untrusted; host code is trusted.
 
@@ -34,17 +64,17 @@ object value and a request are untrusted; host code is trusted.
 
 ### 1. Declared edges
 
-- `calls` is a recognised parameter of `POST /v1/modules` only where `composition` is advertised (section 7). Elsewhere
+- `calls` is a recognised parameter of `POST /act/modules` only where `composition` is advertised (section 7). Elsewhere
   it stays an unrecognised parameter, `400` naming it (l.973-979).
 - The raw value is split on `,`, then each entry is form-decoded once, as `verb` is, so a `,` inside a route is written
-  `%2C` (§deployment "The `calls` parameter" at stackumi/restact ea71135). An empty value declares no edge. Each entry
+  `%2C` (§deployment "The `calls` parameter" at restact/restact ea71135). An empty value declares no edge. Each entry
   must be a concrete route: the parse `core.invoke` already uses (`parseRoute`: a leading `/` dropped, `a/:x` normalized
   to `a:x`, a verb name per l.521 and not reserved, no empty, `.`, `..` or `@`-prefixed segment), and in addition no `{`
   or `}` anywhere in the object path, the literal `{id}` included, since a concrete name never holds an unescaped brace
   (l.542-543), and no `*`, the `compose-patterns` form this server does not advertise (l.1184-1191). Entries are never
   trimmed or decoded again. Any entry that fails, an empty one included (`a:v,,b:w`, a trailing comma), refuses the
   deploy `400` `invalid-input` naming `calls`, deploying nothing (l.973-976). More than 256 entries is refused the same
-  way: restactd's `MAX_DECLARED_CALLS`, and stackumi/restact#87 proposes the MAY. Entries equal after normalization are
+  way: restactd's `MAX_DECLARED_CALLS`, and restact/restact#87 proposes the MAY. Entries equal after normalization are
   merged.
 - Each edge gets its kind when the verb is deployed (l.946, l.1219-1221). Every edge of a function is `function`. An
   edge of an action takes the kind of the definition its route resolves to at deploy (ADR 0009 section 1, over every
@@ -148,6 +178,8 @@ Each of these is a refusal the server raises in the tree (l.1714-1715), so its c
 - Per-call logs: the child's sink is bound to `{ route: logSafe(target route), depth: parent depth + 1 }`, and
   `core.invoke`'s `onLog` replaces `log` for every frame of its tree (ADR 0007, ADR 0009 section 3).
 
+Since 2026-12-23 a site check judges a child's result before its parent sees it ([ADR 0049](0049-site-checks.md)).
+
 ### 6. The in-process path
 
 - Composition is not advertised (the ruling). `calls` is `400` and `requires=composition` is `501` through the code
@@ -172,8 +204,8 @@ Each of these is a refusal the server raises in the tree (l.1714-1715), so its c
 
 ### 7. Discovery and features
 
-- `composition` is advertised when `runner.asyncImports === true && runner.preempts === true`. `createPool` sets
-  `preempts: true`; `createRunner` sets `preempts: false`. A host's own runner without the field gets no composition.
+- `composition` is advertised when `runner.asyncImports === true && runner.preempts === true && runner.composes !== false`.
+  `createPool` sets `preempts: true`, and `composes: false` over child processes (Deno and Bun); `createRunner` sets `preempts: false`. A host's own runner without the field gets no composition.
   `asyncImports` alone would admit a JSPI driver (#15), which cannot end a running invocation (ADR 0005).
 - With it: `calls` is recognised, `requires=composition` deploys, and each verb with edges shows `callGraph`.
 - Still not advertised: `compose-patterns`, `verb-not-deployed`, `runs-as-owner`. No depth or fan-out member is added
@@ -189,19 +221,20 @@ Each of these is a refusal the server raises in the tree (l.1714-1715), so its c
 - Where `composition` is not advertised, on any runner, the compose import is synchronous and runs no child: `403`
   for a withheld grant or an undeclared target, `501` for a declared edge (section 6).
 - Every verb's descriptor, its discovery entry and its `meta`, carries `capabilities.interfaces` (§discovery at
-  stackumi/restact 254f20b). For a verb in a source-only language the list is the server's record of what the script
+  restact/restact 254f20b). For a verb in a source-only language the list is the server's record of what the script
   is granted, enforced at the host boundary, not the runtime component's imports (§languages). The core computes it
   when it answers, from the stored record and its own features, and it replaces any stored `interfaces`; the stored
   limits stay beside it. It lists, sorted, the unversioned interface ids of `registries/capability-interfaces.md`:
   - `rest-act:plugin/host`, always;
+  - `rest-act:plugin/identity` while the `identity` option is configured (ADR 0028 section 2);
   - `rest-act:plugin/compose` while `composition` is advertised and the grant is not withheld;
   - `rest-act:plugin/request` and `rest-act:plugin/response` for an HTTP verb while `verb-http-handler` is advertised
     (ADR 0011 section 10).
 
   Where `composition` is not advertised no compose call can run a child, so the core grants compose to no verb and
-  lists it for none; the same record served by a pool core lists it. The core supplies nothing else: `identity`,
-  `object`, `event` and `llm` are the runner's stand-ins, which refuse every call, and `types` has no functions, so
-  none is listed, as restactd lists no `types` for a script verb (`verb_descriptor_json_inner` in
+  lists it for none; the same record served by a pool core lists it. The core supplies nothing else: `event` and `llm`,
+  and `identity` without the `identity` option, are the runner's stand-ins, which refuse every call, and `types` has no
+  functions, so none is listed, as restactd lists no `types` for a script verb (`verb_descriptor_json_inner` in
   `host/src/discovery.rs` at 2bfea3d7). No `world` is emitted, and `defaultCapabilities` gains no `interfaces`; every
   member of a `capabilities` object is optional (§discovery).
 
@@ -240,9 +273,16 @@ may see the verb, and says nothing about the caller.
 
 ## Runtimes
 
-The Node pool advertises composition. The in-process driver on Node, Deno, Bun and workerd does not, and answers a
-compose call `403` or `501` as in section 6. No Dynamic Workers driver exists; one would need `preempts`. Node runs
+The Node pool advertises composition. The pool on Deno and Bun, whose slots are child processes (ADR 0023 section 7),
+reports `composes: false` and does not advertise it; advertising it there is a maintainer ruling, tracked as
+[#614](https://github.com/restact/restact-js/issues/614). The in-process driver on any runtime and workerd do not
+either.
+Each answers a compose call `403` or `501` as in section 6. No Dynamic Workers driver exists; one would need `preempts`. Node runs
 the full suite; Deno, Bun and workerd run a smoke.
+
+Amended 2026-12-30 (slice 9, [#247](https://github.com/restact/restact-js/issues/247)): the process pool,
+`@restact/runner/process` on Node on Linux, sets `preempts: true` and `composes: true`, so it advertises composition.
+The pool on Deno and Bun does too (Amendment, 2026-12-15).
 
 ## Alternatives considered
 
@@ -286,7 +326,7 @@ the full suite; Deno, Bun and workerd run a smoke.
 - An action whose `function` edge's target is later redeployed as an action is refused `403` on that call until the
   action is redeployed (N3).
 - `core.invoke` now refuses a route with an unescaped brace `400`, as compose does; ADR 0009 said they share a parser.
-- ADR 0007's fan-out question is answered (stackumi/restact#114). Its "one tree gives the same result on both drivers"
+- ADR 0007's fan-out question is answered (restact/restact#114). Its "one tree gives the same result on both drivers"
   becomes the pool and a stub driver, since in process does not compose. ADR 0009's "any other minted code" row holds,
   behind the per-frame record.
 - Every invocation carries a compose import, in process too, so ADR 0009's "T4 passes the runner no imports" and its
@@ -303,9 +343,9 @@ taken up, or when the spec answers the question below.
   and restactd runs it. This is the reading of l.1219-1221 that makes "declared as an action call" bind.
 - N4 (Nathan, 2026-11-12). `compose=deny`, the reference profile's grant flag (l.954), is accepted (section 7), so a
   deploy URL that declares a withheld grant on restactd declares it here too (l.950). Both values are accepted:
-  superseded by the draft at stackumi/restact a75f4b4, Nathan, 2026-11-12.
+  superseded by the draft at restact/restact a75f4b4, Nathan, 2026-11-12.
 
-Spec question, filed as stackumi/restact#128: the reference profile names `calls` (l.953) but gives no grammar, and
+Spec question, filed as restact/restact#128: the reference profile names `calls` (l.953) but gives no grammar, and
 rule 5 requires a call to an action to be "declared as an action call" (l.1220-1221), which a list of routes cannot say.
 restactd reads `calls` as a comma-separated list of routes and resolves each edge's kind at read time. Proposed text:
 "`calls` is a comma-separated list of the concrete routes the verb may compose, in the form a composed call names
@@ -316,7 +356,7 @@ that time."
 ## Amendment, 2026-11-29 (#15)
 
 Accepted by Nathan 2026-11-29 for #15, under Nathan's rulings D11 (option a) and D12 on
-[#15](https://github.com/stackumi/restact-js/issues/15). It takes effect with the pull request that makes
+[#15](https://github.com/restact/restact-js/issues/15). It takes effect with the pull request that makes
 `createRunner` report `asyncImports: true` (PR-11 of the gap plan). ADR 0003's amendment of the same date holds the
 runner side.
 
@@ -362,9 +402,29 @@ Tests, added to the list below:
 - runner: `createRunner().preempts` is `false` in both modes.
 
 What it waits for: ADR 0023 PR B (the `Runner` type in `runner.ts`, `stubs.ts`, `dispatch.ts`) and #314 W3
-(stackumi/restact-js#343) to merge; agreement with the #314 session on any change to `Call`, `runOnAsync` or the
+(restact/restact-js#343) to merge; agreement with the #314 session on any change to `Call`, `runOnAsync` or the
 import adapter, since its later slices build on them; and a ruling on question Q15-1 of ADR 0003's amendment (wasm
 verbs).
+
+## Amendment, 2026-12-15 (#614)
+
+Ruled by Nathan Byrd on 2026-12-15 on [#614](https://github.com/restact/restact-js/issues/614): the pool on Deno and Bun
+advertises composition. Composition is core to the system, so a supported runtime does not answer `501` to it. This
+replaces the first clause of "Rulings in force" (composition advertised only on the Node pool; Chris Byrd, 2026-11-10).
+The rest of that paragraph stands: where composition is not advertised, `calls` is `400` and `requires=composition` is
+`501`; fan-out over the bound is `508`; verbs bind implicitly.
+
+- Section 7: the condition is unchanged. `createPool` reports `composes: true` on every runtime, so `createCore` lists
+  `composition` on Deno and Bun as on Node. `VerbRunner.composes` stays for a host's own runner, where only `false` acts.
+  The in-process driver and workerd still advertise none.
+- Runtimes: the pool on Node, Deno and Bun composes. Deno and Bun run the composition cells of the conformance suite in
+  CI under Deno 2.9.7 and Bun 1.4.4 (ADR 0008, amendment of 2026-12-15); the pool's smokes check a parent that composes a
+  leaf.
+- The cost is memory. A slot there is a whole process, 54 to 70 MB idle and 140 to 380 MB once used (ADR 0023 section 7).
+  The deepest tree, 8 frames, holds 8 slots, so one such tree holds about 1.1 to 3.0 GB; the default `maxWorkers` of 9 fits
+  it with one slot over. A chain of 9 frames answers `508`, so no tree needs more. The figure of 9 slots on #614 is the
+  `depth + 1` of ADR 0023 section 7, which counts the slot the next child waits for; the measurement of 2026-12-15 held
+  8 slots at depth 8. The runner README carries the sizing next to `maxWorkers`.
 
 ## Tests
 
@@ -382,7 +442,7 @@ Declared edges:
   `meta` show it; a deploy without `calls`, or with `calls=`, has no `callGraph` (l.946, l.951, l.1803).
 - stub: each of `a`, `a:B`, `a:get`, `a/{id}:v`, `a/%7B:v` after form decoding, `a/./b:v`, `@x:v`, `a//b:v`, `*:v`,
   `a/*:v`, `a:v,,b:w` and `a:v,` is `400` naming `calls`, and nothing is stored (l.539-543, l.973-976, l.1184-1191).
-- stub: 256 entries deploy; 257 are `400` naming `calls` (stackumi/restact#87).
+- stub: 256 entries deploy; 257 are `400` naming `calls` (restact/restact#87).
 - stub: an action's edge to a deployed function is `function`, to a deployed action `action`, to nothing `action`; a
   function's edges are `function` (l.946, l.1219-1221).
 - stub: a function with an edge to a deployed action is `400` `invalid-call-graph` naming `calls`, nothing stored

@@ -6,7 +6,7 @@ import type { VerbHeader, VerbStore } from "../src/index.ts";
 import { act, composeRig, IN_PROCESS, post } from "./compose.helpers.ts";
 import { rig } from "./deploy.helpers.ts";
 import { assertProblem } from "./helpers.ts";
-import { put, putFn, putRaw, who } from "./invoke.helpers.ts";
+import { put, putFn, putPublic, putRaw, who } from "./invoke.helpers.ts";
 import { objectRig, run } from "./object.helpers.ts";
 
 const enc = (s: string) => new TextEncoder().encode(s);
@@ -91,10 +91,10 @@ describe("candidates answered with prototype-getter rows", () => {
         const c = { asked: 0 };
         const r = objectRig({ ...(flags ? { flags } : {}), verbs: orm(c) });
         r.use((o) => (call === "shape" ? o.shape?.() : o.shapeAt?.("p/q")));
-        await put(r, "p/q:go");
-        await put(r, "p:x");
+        await putPublic(r, "p/q:go");
+        await putPublic(r, "p:x");
         await putRaw(r, "p/q:y", { policy: { read: ["owner"], execute: ["owner"] } });
-        await put(r, "p/{id}:y");
+        await putPublic(r, "p/{id}:y");
         c.asked = 0;
         const seen = async (as: string) => {
           const res = await run(r, "p/q:go", as);

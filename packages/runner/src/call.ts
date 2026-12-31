@@ -1,8 +1,10 @@
 // One call's state and the checks every import makes (ADR 0023 section 1): a leaf, so the Dynamic Workers child
 // can ship it without the runner's glue. runner.ts re-exports it. No node: imports.
 
+import { PayloadTooLargeError } from "./frame.ts";
+import { isObj, member } from "./own.ts";
 import type { AsyncImports, Outcome, RunnerError } from "./runner.ts";
-import { isAborted } from "./signal.ts";
+import { isAborted, notSignal } from "./signal.ts";
 import type { LogEntry } from "./stubs.ts";
 
 export type Failure = { code: string; message: string };
@@ -33,16 +35,27 @@ export const RUNNER_CODES = new Set([
 // itself, so the driver wraps every return: an embedder value shaped like that is data, never a forged err.
 export const RESULT_TYPED = new Set([
   "compose.invoke",
+  "compose.invokeLimited",
   "event.publish",
   "llm.complete",
+  "object.delete",
+  "object.deleteAt",
   "object.set",
   "object.setAt",
   "object.setAtIf",
+  "object.updateAt",
+  "object.updateAtIf",
   "object.remove",
   "object.removeAt",
+  "object.removeBytes",
+  "object.removeBytesAt",
   "object.setBytes",
   "object.setBytesAt",
+  "object.setSubject",
+  "object.setSubjectAt",
   "request.header",
+  "request.query",
+  "request.queryAll",
   "response.setContentType",
   "response.setHeader",
   "response.setStatus",
@@ -65,10 +78,28 @@ export const isOverflow = (e: unknown) =>
   e.constructor === overflow.constructor &&
   e.message === overflow.message;
 
+// The runner reports a source nested past its own stack limit as a syntax error with the engine's overflow text.
+// validate runs no guest code, so a source cannot forge that message except by overflowing; it is the same
+// memory-limit the in-process host overflow and the run path give.
+export const validateOverflow = <T extends { ok: boolean }>(out: T): T => {
+  const e = (out as { error?: { code?: unknown; message?: unknown } }).error;
+  if (
+    out.ok ||
+    e?.code !== "syntax-error" ||
+    typeof e.message !== "string" ||
+    e.message.trimEnd() !== "Error: Maximum call stack size exceeded"
+  )
+    return out;
+  return failed("memory-limit", "script stack limit exceeded") as unknown as T;
+};
+
 // #240: what an aborted call resolves to, in one place. The core's 504 mapping keys on `timeout` (core invoke.ts),
 // so a different code here changes it too.
 export const ABORTED = { code: "timeout", message: "deadline exceeded" } as const;
 export const aborted = () => failed(ABORTED.code, ABORTED.message);
+
+// What a composed frame gets when the frame that composed it has already ended (ADR 0023, #593).
+export const PARENT_ENDED = "the frame that composed this call has ended and nothing ran";
 
 // A Uint8Array from another realm fails `instanceof`, so match the tag.
 export const isU8 = (x: unknown): x is Uint8Array =>
@@ -126,8 +157,17 @@ export class Call {
     // After a recorded failure nothing may reach the embedder, whatever the verb does next.
     if (this.failure) throw new HostAbort(this.failure.message);
     this.check();
-    const target = this.imports[iface];
-    const f = target?.[fn];
+    // Every driver's rule: the interface object and the function are own data properties.
+    let target: unknown;
+    let f: unknown;
+    try {
+      target = member(this.imports, iface);
+      f = isObj(target) ? member(target, fn) : undefined;
+    } catch (e) {
+      // A guarding Proxy's trap threw: the same as its function throwing.
+      this.check();
+      return this.rejected(e, iface, fn);
+    }
     if (typeof f !== "function")
       throw this.hand("unsupported-feature", `${iface}.${fn} is not supplied`);
     if (iface === "compose") {
@@ -150,7 +190,7 @@ export class Call {
   // The same mapping and wrapping for a result however it arrived.
   private settle(iface: string, fn: string, result: unknown): unknown {
     if (iface === "compose") {
-      if (!isU8(result)) this.fail("host-error", "compose.invoke did not return a Uint8Array");
+      if (!isU8(result)) this.fail("host-error", `compose.${fn} did not return a Uint8Array`);
       result = new Uint8Array(result); // a local copy: the embedder's buffer may be foreign or reused
     }
     this.check();
@@ -163,6 +203,9 @@ export class Call {
     try {
       result = f.apply(target, a);
     } catch (e) {
+      if (this.failure) throw new HostAbort(this.failure.message);
+      // An import that aborted the call's own signal ends it as a timeout, as on the async path.
+      this.check();
       return this.rejected(e, iface, fn);
     }
     if (typeof (result as { then?: unknown } | null)?.then === "function") {
@@ -257,6 +300,31 @@ export const failed = (code: string, message: string): { ok: false; error: Runne
 });
 
 const timedOut = (): RunnerError => failed("timeout", "deadline exceeded").error;
+
+// One argument check for invoke on the runner and the pool; null when the arguments are usable.
+export const checkCallOptions = (
+  input: unknown,
+  deadlineMs: unknown,
+  sink: unknown,
+  signal: unknown,
+) =>
+  !isU8(input) ||
+  typeof deadlineMs !== "number" ||
+  !Number.isFinite(deadlineMs) ||
+  deadlineMs < 0 ||
+  (sink !== undefined && typeof sink !== "function") ||
+  notSignal(signal)
+    ? failed(
+        "host-error",
+        "invoke needs a Uint8Array input, a finite deadlineMs >= 0, a function onLog and an AbortSignal signal if any",
+      )
+    : null;
+
+// What a framing throw means to the caller; shared by the js and wasm paths.
+export const frameFailure = (e: unknown) =>
+  e instanceof PayloadTooLargeError
+    ? failed("payload-too-large", e.message)
+    : failed("host-error", "the request could not be framed");
 
 // The tick cap is the runner's own interrupt budget (restactd#899): the one variable the guest's environment
 // holds. Unset leaves the environment empty and the runner at its default.

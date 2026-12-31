@@ -5,7 +5,7 @@ import { describe, it } from "node:test";
 import type { ObjectStore } from "../src/index.ts";
 import { calls } from "./compose.helpers.ts";
 import { assertProblem } from "./helpers.ts";
-import { put, verbProblem } from "./invoke.helpers.ts";
+import { put, putPublic, verbProblem } from "./invoke.helpers.ts";
 import {
   asyncStore,
   type Fn,
@@ -19,6 +19,7 @@ import {
   seed,
   text,
 } from "./object.helpers.ts";
+import { ask } from "./objectQuery.helpers.ts";
 
 const PUB = { read: ["public"], write: ["public"] };
 const OWN = { read: ["owner"], write: ["owner"] };
@@ -34,7 +35,7 @@ describe("a member hidden by its read acl is none (section 6)", () => {
   it("getAt: alice reads it, bob gets none, and an undeclared member still reads for bob", async () => {
     const r = await setup();
     r.use((o) => [o.getAt?.("pets/fido", "secret"), o.getAt?.("pets/fido", "n")]);
-    await put(r, "z:v");
+    await putPublic(r, "z:v");
     assert.deepEqual((await run(r, "z:v", "alice")).out, [text("s1"), { tag: "json", val: "1" }]);
     assert.deepEqual((await run(r, "z:v", "bob")).out, [NONE, { tag: "json", val: "1" }]);
     assert.equal(r.imports().length, 2, "the verb ran twice (the intercept fired)");
@@ -43,7 +44,7 @@ describe("a member hidden by its read acl is none (section 6)", () => {
   it("get of the bound path: the same, and equal to what the data plane GET shows that caller", async () => {
     const r = await setup();
     r.use((o) => o.get?.("secret"));
-    await put(r, "pets/fido:v");
+    await putPublic(r, "pets/fido:v");
     assert.deepEqual((await run(r, "pets/fido:v", "alice")).out, text("s1"));
     assert.equal((await run(r, "pets/fido:v", "bob")).out, NONE);
     // premise: the plane agrees, so the import does not diverge from it
@@ -54,7 +55,7 @@ describe("a member hidden by its read acl is none (section 6)", () => {
   it("a hidden member is indistinguishable from an unset one", async () => {
     const r = await setup();
     r.use((o) => [o.getAt?.("pets/fido", "secret"), o.getAt?.("pets/fido", "nope")]);
-    await put(r, "z:v");
+    await putPublic(r, "z:v");
     assert.deepEqual((await run(r, "z:v", "bob")).out, [NONE, NONE]);
   });
 });
@@ -76,7 +77,7 @@ describe("an inherited member through getAt matches the data plane GET (section 
       o.getAt?.("dflt/x", "mood"),
       o.getAt?.("pets/free/kid", "color"),
     ]);
-    await put(r, "z:v");
+    await putPublic(r, "z:v");
     return r;
   }
 
@@ -141,7 +142,7 @@ describe("a hidden stored member is absent for the walk, as on the data plane (s
     await seed(r.inner, "/a", { owner: "bob", policy: PUB, members: { x: "bobs" } });
     await seed(r.inner, "/a/b", { owner: "alice", policy: PUB, members: own });
     r.use(use);
-    await put(r, route);
+    await putPublic(r, route);
     return r;
   }
 
@@ -173,7 +174,7 @@ describe("a very deep path does not overflow the walk (P3 review)", () => {
     await seed(r.inner, "/a", { owner: "carol", policy: PUB, members: { c: "red" } });
     await seed(r.inner, `/${deep}`, { owner: "carol", policy: PUB, members: { n: 1 } });
     r.use((o) => o.getAt?.(deep, "c"));
-    await put(r, "z:v");
+    await putPublic(r, "z:v");
     assert.deepEqual((await run(r, "z:v", "bob")).out, text("red"));
     assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
   });
@@ -188,7 +189,7 @@ describe("regression guards for the walk (P3 review)", () => {
     await seed(r.inner, "/pets", { owner: "carol", policy: PUB, members: { color: "red" } });
     await seed(r.inner, "/pets/a/b", { owner: "carol", policy: PUB, members: { n: 1 } });
     r.use((o) => o.getAt?.("pets/a/b", "color"));
-    await put(r, "z:v");
+    await putPublic(r, "z:v");
     assert.deepEqual((await run(r, "z:v", "bob")).out, text("red"));
     assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
     const g = await (await r.call("GET", "/pets/a/b", { as: "bob" })).json();
@@ -213,7 +214,7 @@ describe("regression guards for the walk (P3 review)", () => {
     await seed(r.inner, "/a/b", { owner: "carol", policy: PUB, members: { x: "bx" } });
     await seed(r.inner, "/a/b/c", { owner: "carol", policy: PUB, members: { n: 1 } });
     r.use((o) => o.getAt?.("a/b/c", "x"));
-    await put(r, "z:v");
+    await putPublic(r, "z:v");
     assert.deepEqual((await run(r, "z:v", "bob")).out, text("bx"));
     assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
   });
@@ -284,7 +285,7 @@ describe("an acl write refusal ends the frame even when the verb catches it (sec
       const e = await refusal(() => o.set?.("secret", val("x")));
       return `survived:${e.code}`;
     });
-    await put(r, "pets/fido:v");
+    await putPublic(r, "pets/fido:v");
     r.spy.calls.length = 0;
     const res = await run(r, "pets/fido:v", "bob");
     await verbProblem(res.res, 403, "forbidden", ":v");
@@ -306,7 +307,7 @@ describe("an acl write refusal ends the frame even when the verb catches it (sec
       );
       return "done";
     });
-    await put(r, "pets/fido:v");
+    await putPublic(r, "pets/fido:v");
     await verbProblem((await run(r, "pets/fido:v", "bob")).res, 403, "forbidden", ":v");
     assert.deepEqual(later, ["forbidden", "forbidden", "forbidden"]);
     assert.deepEqual(await members(r, "/x/kept"), { v: "1" }, "an earlier setAt stays");
@@ -321,7 +322,7 @@ describe("an acl write refusal ends the frame even when the verb catches it (sec
       await refusal(() => o.setAt?.("pets/rex", "secret", val("x")));
       return "done";
     });
-    await put(r, "z:v");
+    await putPublic(r, "z:v");
     await verbProblem((await run(r, "z:v", "bob")).res, 403, "forbidden", ":v");
     assert.deepEqual(await members(r, "/pets/rex"), { n: 0 });
   });
@@ -348,7 +349,7 @@ describe("a refusal by the object's own policy stays catchable (section 9, ADR 0
       await o.setAt?.("x/y", "v", val("1")); // still allowed
       return e.code;
     });
-    await put(r, "z:v");
+    await putPublic(r, "z:v");
     const res = await run(r, "z:v", "bob");
     assert.deepEqual([res.status, res.out], [200, "forbidden"]);
     assert.deepEqual(await members(r, "/x/y"), { v: "1" });
@@ -486,7 +487,7 @@ describe("a sync store keeps the read imports synchronous for an inherited decla
       const [a, g, s] = [o.getAt?.("pets/a", "color"), o.get?.("color"), o.shape?.()];
       return [probe(a), probe(g), probe(s), a];
     });
-    await put(r, "pets/a:v");
+    await putPublic(r, "pets/a:v");
     assert.deepEqual((await run(r, "pets/a:v", "bob")).out, [
       "undefined",
       "undefined",
@@ -506,7 +507,7 @@ describe("a sync store keeps the imports synchronous for a shared name (P5 revie
       const probe = (x: unknown) => typeof (x as { then?: unknown } | undefined)?.then;
       return [probe(o.get?.("count")), probe(o.set?.("count", num(5))), probe(o.shape?.())];
     });
-    await put(r, "a/1:v");
+    await putPublic(r, "a/1:v");
     assert.deepEqual((await run(r, "a/1:v", "bob")).out, ["undefined", "undefined", "undefined"]);
     assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
   });
@@ -529,7 +530,7 @@ describe("a non-reader at step 9 gets the free path's answer (section 7)", () =>
       got = await refusal(() => (rm ? o.removeAt?.(path, "s") : o.setAt?.(path, "s", val("x"))));
       return "survived";
     });
-    await put(r, "z:v");
+    await putPublic(r, "z:v");
     const res = await run(r, "z:v", "bob");
     assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
     return { got, res, r };
@@ -597,7 +598,7 @@ describe("owner in a property write acl is the object's $owner (section 3)", () 
   it("bob is forbidden and the frame ends, even when the verb catches it", async () => {
     const r = await setup();
     r.use(async (o) => (await refusal(() => o.set?.("s", val("x")))).code);
-    await put(r, "pets/fido:v");
+    await putPublic(r, "pets/fido:v");
     await verbProblem((await run(r, "pets/fido:v", "bob")).res, 403, "forbidden", ":v");
     assert.deepEqual(await members(r, "/pets/fido"), { n: 0 });
     assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
@@ -606,7 +607,7 @@ describe("owner in a property write acl is the object's $owner (section 3)", () 
   it("carol, the owner, writes it", async () => {
     const r = await setup();
     r.use((o) => o.set?.("s", val("x")));
-    await put(r, "pets/fido:v");
+    await putPublic(r, "pets/fido:v");
     assert.equal((await run(r, "pets/fido:v", "carol")).status, 200);
     assert.deepEqual(await members(r, "/pets/fido"), { n: 0, s: "x" });
   });
@@ -618,7 +619,7 @@ describe("owner in a property write acl is the object's $owner (section 3)", () 
       await rewrite(r.inner, "/pets/fido", { owner: "dave" });
       return "done";
     });
-    await put(r, "pets/fido:v");
+    await putPublic(r, "pets/fido:v");
     await verbProblem((await run(r, "pets/fido:v", "carol")).res, 403, "forbidden", ":v");
     assert.deepEqual(await members(r, "/pets/fido"), { n: 0 });
   });
@@ -635,7 +636,7 @@ describe("the abort and composed calls (section 9, Q7)", () => {
     const r = objectRig({ dataProperties: decls });
     await seed(r.inner, "/pets/fido", { owner: "carol", policy: PUB, members: { n: 0 } });
     await seed(r.inner, "/c/d", { owner: "carol", policy: PUB, members: { k: 0 } });
-    await put(r, "c/d:v", { src: "child" });
+    await putPublic(r, "c/d:v", { src: "child" });
     return r;
   };
 
@@ -654,7 +655,7 @@ describe("the abort and composed calls (section 9, Q7)", () => {
       return "survived";
     });
     await seed(r.inner, "/pets/p", { owner: "bob", policy: PUB, members: { n: 0 } });
-    await put(r, "pets/p:v", { src: "parent", query: calls("c/d:v") });
+    await putPublic(r, "pets/p:v", { src: "parent", query: calls("c/d:v") });
     await verbProblem((await run(r, "pets/p:v", "bob")).res, 403, "forbidden", ":v");
     assert.equal(code, "forbidden");
     assert.equal(childRan, 0, "the child did not run");
@@ -676,7 +677,7 @@ describe("the abort and composed calls (section 9, Q7)", () => {
       return "parent-ok";
     });
     await seed(r.inner, "/pets/p", { owner: "bob", policy: PUB, members: { n: 0 } });
-    await put(r, "pets/p:v", { src: "parent", query: calls("c/d:v") });
+    await putPublic(r, "pets/p:v", { src: "parent", query: calls("c/d:v") });
     const res = await run(r, "pets/p:v", "bob");
     assert.equal(code, "forbidden", "premise: the child's abort reached the parent");
     assert.equal(childRan, 1, "the child ran, so the refusal is its abort, not a withheld compose");
@@ -767,7 +768,7 @@ describe("the acl alone gates a shared write (section 8, Q5)", () => {
     const r = objectRig({ dataProperties: shared(ADMIT) });
     await seed(r.inner, "/a/1", { owner: "carol", policy: OWN, members: { n: 0 } });
     r.use((o) => o.set?.("count", num(1)));
-    await put(r, "a/1:v");
+    await putPublic(r, "a/1:v");
     assert.equal((await run(r, "a/1:v", "bob")).status, 200);
     assert.deepEqual(await members(r, KEY), { count: 1 });
   });
@@ -776,7 +777,7 @@ describe("the acl alone gates a shared write (section 8, Q5)", () => {
     const r = objectRig({ dataProperties: shared({ read: ["public"], write: ["sub:alice"] }) });
     await seed(r.inner, "/a/1", { owner: "carol", policy: PUB, members: { n: 0 } });
     r.use(async (o) => (await refusal(() => o.set?.("count", num(1)))).code);
-    await put(r, "a/1:v");
+    await putPublic(r, "a/1:v");
     await verbProblem((await run(r, "a/1:v", "bob")).res, 403, "forbidden", ":v");
     assert.equal(await members(r, KEY), undefined);
     assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
@@ -802,7 +803,7 @@ describe("the acl alone gates a shared write (section 8, Q5)", () => {
     // owner null: were `owner` compared with the principal's null, anonymous would match
     await seed(r.inner, "/a/1", { owner: null, policy: PUB, members: { n: 0 } });
     r.use(async (o) => (await refusal(() => o.set?.("count", num(1)))).code);
-    await put(r, "a/1:v");
+    await putPublic(r, "a/1:v");
     await verbProblem((await run(r, "a/1:v", null)).res, 403, "forbidden", ":v");
     assert.equal(await members(r, KEY), undefined);
     assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
@@ -815,7 +816,7 @@ describe("a shared read honours the acl's read (sections 6 and 8)", () => {
     await seed(r.inner, "/a/1", { policy: PUB, members: { n: 0 } });
     await seed(r.inner, KEY, { owner: null, members: { count: 5 } });
     r.use((o) => o.get?.("count"));
-    await put(r, "a/1:v");
+    await putPublic(r, "a/1:v");
     assert.deepEqual((await run(r, "a/1:v", "alice")).out, num(5));
     assert.equal((await run(r, "a/1:v", "bob")).out, NONE);
   });
@@ -834,7 +835,7 @@ describe("a shared read honours the acl's read (sections 6 and 8)", () => {
     await seed(r.inner, "/a/1", { owner: "alice", policy: PUB, members: { n: 0 } });
     await seed(r.inner, KEY, { owner: null, members: { count: 5 } });
     r.use((o) => o.get?.("count"));
-    await put(r, "a/1:v");
+    await putPublic(r, "a/1:v");
     assert.deepEqual((await run(r, "a/1:v", "bob")).out, num(5));
   });
 
@@ -845,8 +846,8 @@ describe("a shared read honours the acl's read (sections 6 and 8)", () => {
     await seed(r.inner, "/a/1", { owner: "carol", policy: OWN, members: { n: 0 } });
     await seed(r.inner, KEY, { owner: null, members: { count: 5 } });
     r.use((o) => o.get?.("count"));
-    await put(r, "a/1:v");
-    await put(r, "a/9:v");
+    await putPublic(r, "a/1:v");
+    await putPublic(r, "a/9:v");
     const hidden = (await run(r, "a/1:v", "bob")).out;
     const free = (await run(r, "a/9:v", "bob")).out;
     assert.equal(hidden, NONE);
@@ -860,7 +861,7 @@ describe("a shared read honours the acl's read (sections 6 and 8)", () => {
     await seed(r.inner, "/a/2", { owner: "carol", policy: PUB, members: { n: 0 } });
     await seed(r.inner, KEY, { owner: null, members: { count: 5 } });
     r.use((o) => o.get?.("count"));
-    await put(r, "a/2:v");
+    await putPublic(r, "a/2:v");
     assert.deepEqual((await run(r, "a/2:v", "bob")).out, num(5));
   });
 });
@@ -896,11 +897,58 @@ describe("shape lists a shared name exactly when getAt returns a value (section 
       await seed(r.inner, "/a/1", { policy: PUB, members: { n: 0 } });
       if (value !== undefined) await seed(r.inner, KEY, { owner: null, members: { count: value } });
       r.use(probe);
-      await put(r, "z:v");
+      await putPublic(r, "z:v");
       const out = (await run(r, "z:v", who)).out as { listed: boolean; got: unknown };
       assert.equal(out.listed, listed);
       assert.equal(out.got !== NONE, listed, "listed exactly when getAt returns a value");
       assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
+    });
+  }
+});
+
+describe("shape and a query row read the same shared names, in declaration order", () => {
+  const SHARED = { scope: "shared", acl: ADMIT };
+  const decls = [
+    { pattern: "a/{id}/b", name: "zed", ...SHARED },
+    { pattern: "a/{id}/b", name: "own", acl: ADMIT },
+    { pattern: "{id}/1/b", name: "hid", scope: "shared", acl: { read: ["owner"] } },
+    { pattern: "a/1/b", name: "mid", ...SHARED },
+    { pattern: "a/1/{id}", name: "abc", ...SHARED },
+  ];
+  const cases: [string, Fn, string[]][] = [
+    [
+      "shape",
+      async (o) => (((await o.shapeAt?.("a/1/b")) ?? {}) as { properties: string[] }).properties,
+      ["n", "zed", "mid", "abc"],
+    ],
+    [
+      "a query row",
+      async (o) => {
+        const { objects } = await ask(o, { prefix: "a/", limit: 5 });
+        return objects.flatMap((x) => x.properties.map(([n]) => n));
+      },
+      ["abc", "mid", "n", "zed"],
+    ],
+  ];
+  for (const [what, f, names] of cases) {
+    it(what, async () => {
+      const r = objectRig({ dataProperties: decls });
+      await seed(r.inner, "/a/1/b", { owner: "alice", policy: PUB, members: { n: 0 } });
+      // The record holds a member of the name that is not shared, so reading it as a shared one would show it.
+      await seed(r.inner, "/@shared/a/{id}/b", { owner: null, members: { zed: 1, own: 2 } });
+      await seed(r.inner, "/@shared/{id}/1/b", { owner: null, members: { hid: 3 } });
+      await seed(r.inner, "/@shared/a/1/b", { owner: null, members: { mid: 4 } });
+      await seed(r.inner, "/@shared/a/1/{id}", { owner: null, members: { abc: 5 } });
+      const reads: string[] = [];
+      const get = r.inner.getObject.bind(r.inner);
+      r.inner.getObject = (p, o) => {
+        if (p.startsWith("/@shared")) reads.push(p);
+        return get(p, o);
+      };
+      r.use(f);
+      await putPublic(r, "z:v");
+      assert.deepEqual((await run(r, "z:v", "bob")).out, names);
+      assert.deepEqual(reads, ["/@shared/a/{id}/b", "/@shared/a/1/b", "/@shared/a/1/{id}"]);
     });
   }
 });
@@ -928,7 +976,7 @@ describe("a final shared name (section 8, blocking)", () => {
       if (seeded) await seed(r.inner, KEY, { owner: null, members: { id: 1 } });
       // the verb catches the refusal: the frame's answer still carries it
       r.use(async (o) => (await refusal(() => f(o))).code);
-      await put(r, "a/1:v");
+      await putPublic(r, "a/1:v");
       const res = await run(r, "a/1:v", "bob");
       assert.equal(res.status, status);
       if (code) await assertProblem(res.res as Response, 409, code);
@@ -944,7 +992,7 @@ describe("a final shared name (section 8, blocking)", () => {
       await o.set?.("id", num(1));
       return (await refusal(() => o.set?.("id", num(2)))).code;
     });
-    await put(r, "a/1:v");
+    await putPublic(r, "a/1:v");
     const res = await run(r, "a/1:v", "bob");
     assert.equal(res.status, 409);
     await assertProblem(res.res as Response, 409, "property-final");
@@ -958,7 +1006,7 @@ describe("shared size and store failures (section 8)", () => {
     const r = objectRig({ maxObjectBytes: 64, dataProperties: shared(ADMIT) });
     await seed(r.inner, KEY, { owner: null, members: { other: "x".repeat(40) } });
     r.use(async (o) => (await refusal(() => o.set?.("count", text("y".repeat(30))))).code);
-    await put(r, "a/1:v");
+    await putPublic(r, "a/1:v");
     const res = await run(r, "a/1:v", "bob");
     assert.equal(res.out, "object-too-large");
     assert.deepEqual(await members(r, KEY), { other: "x".repeat(40) }, "the record is unchanged");
@@ -980,7 +1028,7 @@ describe("shared size and store failures (section 8)", () => {
     const r = down();
     await seed(r.inner, "/a/1", { owner: "alice", policy: PUB, members: { n: 1 } });
     r.use(async (o) => (await refusal(() => o.get?.("count"))).code);
-    await put(r, "a/1:v");
+    await putPublic(r, "a/1:v");
     await verbProblem((await run(r, "a/1:v", "bob")).res, 503, "unavailable");
     assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
   });
@@ -989,7 +1037,7 @@ describe("shared size and store failures (section 8)", () => {
     const r = down();
     await seed(r.inner, "/a/1", { owner: "alice", policy: PUB, members: { n: 1 } });
     r.use(async (o) => (await refusal(() => o.set?.("count", num(1)))).code);
-    await put(r, "a/1:v");
+    await putPublic(r, "a/1:v");
     assert.equal((await run(r, "a/1:v", "bob")).out, "unavailable");
     assert.equal(r.imports().length, 1, "the verb ran (the intercept fired)");
   });
@@ -1033,7 +1081,7 @@ describe("shared commit order and version pins (section 8, Q8)", () => {
       await o.set?.("count", num(1));
       return seen;
     });
-    await put(r, "a/1:v");
+    await putPublic(r, "a/1:v");
     const res = await run(r, "a/1:v", "bob");
     assert.equal(res.status, 409);
     await assertProblem(res.res as Response, 409, "conflict");
@@ -1057,7 +1105,7 @@ describe("a shared write after the frame ended is refused (section 9; code revie
       second = await refusal(() => o.set?.("count", num(1)));
       return "after";
     });
-    await put(r, "a/1:v");
+    await putPublic(r, "a/1:v");
     await verbProblem((await run(r, "a/1:v", "bob")).res, 403, "forbidden", ":v");
     assert.equal(second.code, "forbidden");
     assert.equal(await members(r, KEY), undefined);

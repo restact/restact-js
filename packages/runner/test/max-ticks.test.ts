@@ -8,18 +8,20 @@ import { createRunner } from "../src/index.ts";
 import { createPool } from "../src/node/index.ts";
 import { createWasiStubs } from "../src/stubs.ts";
 import { withoutEnv } from "../src/wasm.ts";
-import { ensureGen, iface } from "./helpers.ts";
+import { cpuMsOf, deadlineFor, ensureGen, iface } from "./helpers.ts";
 import { bytes, fail, makeRunner, ok, verb } from "./invoke-helpers.ts";
 import { makePool } from "./pool-helpers.ts";
 
-const D = 60_000;
+// The deadline is a hang guard, far past what the cap needs at the present CPU share.
+const D = () => deadlineFor(30_000);
 const source = () => {
   const gen = ensureGen();
   return { bytes: async (n: string) => new Uint8Array(readFileSync(join(gen, n))) };
 };
-// About 30 us per tick on the reference box, so 20,000 ticks is well under a second and the default
-// 4,000,000 is minutes: the deadline here is far past the low cap and only the cap can end the loop.
+// Wall time follows the CPU share, so a capped call is bounded by CPU time: about 1.2 s for LOW against about 121 s
+// for the default cap, whatever the load.
 const LOW = 20_000;
+const CPU_BOUND_MS = 20_000;
 
 test("the guest environment is empty without maxTicks and holds only the cap with it", () => {
   assert.deepEqual(iface(createWasiStubs(), "wasi:cli/environment").getEnvironment(), []);
@@ -45,15 +47,16 @@ test("a process.env that sets RESTACT_JS_MAX_TICKS never reaches the guest", asy
   }
 });
 
-test("a low maxTicks ends while(true){} in cpu-budget, minted, far sooner than the default", async () => {
+test("a low maxTicks ends while(true){} in cpu-budget, minted", async () => {
   const r = createRunner({ wasm: source(), maxTicks: LOW });
-  await r.invoke(verb("return ''"), bytes(""), { deadlineMs: D }); // warm
-  const t0 = performance.now();
-  const e = fail(await r.invoke(verb("while (true) {}"), bytes(""), { deadlineMs: D }));
-  const ms = performance.now() - t0;
+  await r.invoke(verb("return ''"), bytes(""), { deadlineMs: D() }); // warm
+  const [out, cpu] = await cpuMsOf(() =>
+    r.invoke(verb("while (true) {}"), bytes(""), { deadlineMs: D() }),
+  );
+  const e = fail(out);
   assert.equal(e.code, "cpu-budget");
   assert.equal(e.minted, true);
-  assert.ok(ms < 20_000, `ended after ${ms} ms`);
+  assert.ok(cpu < CPU_BOUND_MS, `LOW ended it, not the default cap: ${cpu} ms of CPU`);
 });
 
 test("a cap that a call does not spend leaves the call alone, and the cap is per call", async () => {
@@ -61,7 +64,7 @@ test("a cap that a call does not spend leaves the call alone, and the cap is per
   for (let i = 0; i < 2; i++)
     assert.equal(
       new TextDecoder().decode(
-        ok(await r.invoke(verb("return 'fine'"), bytes(""), { deadlineMs: D })),
+        ok(await r.invoke(verb("return 'fine'"), bytes(""), { deadlineMs: D() })),
       ),
       "fine",
     );
@@ -70,9 +73,14 @@ test("a cap that a call does not spend leaves the call alone, and the cap is per
 test("pool: maxTicks reaches the workers", async () => {
   const p = await makePool({ maxTicks: LOW } as never);
   try {
-    const e = fail(await p.invoke(verb("while (true) {}"), bytes(""), { deadlineMs: D }));
+    const [out, cpu] = await cpuMsOf(() =>
+      p.invoke(verb("while (true) {}"), bytes(""), { deadlineMs: D() }),
+    );
+    const e = fail(out);
     assert.equal(e.code, "cpu-budget");
     assert.equal(e.minted, true);
+    // The workers are threads of this process, so their CPU counts here.
+    assert.ok(cpu < CPU_BOUND_MS, `LOW ended it, not the default cap: ${cpu} ms of CPU`);
   } finally {
     await p.close();
   }
@@ -102,7 +110,7 @@ for (const [name, make] of [
     try {
       const e = fail(
         await (r as ReturnType<typeof createRunner>).invoke(verb("while (true) {}"), bytes(""), {
-          deadlineMs: D,
+          deadlineMs: D(),
         }),
       );
       assert.equal(e.code, "cpu-budget"); // the checked LOW, not the later 0 (which would be internal)

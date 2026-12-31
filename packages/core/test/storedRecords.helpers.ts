@@ -90,17 +90,31 @@ function rewrite<T extends Named>(h: T, edit: (d: Decl) => Decl | null): T {
   return out as T;
 }
 
-// A store whose answers for the named verbs carry `edit`'s declarations. The memory store answers synchronously, and so
-// does this wrapper.
-export function malformedThrough(
+// Stored owners that are neither a string nor null.
+export const BAD_OWNERS: [string, unknown][] = [
+  ["a number", 42],
+  ["an object", { sub: "alice" }],
+  ["an array holding the caller's name", ["alice"]],
+  ["undefined", undefined],
+];
+
+// A store whose answers for the named verbs carry `edit`'s declarations.
+export const malformedThrough = (
   names: string[],
   edit: (d: Decl) => Decl | null,
   hits: { n: number },
-) {
+) => rewriting(names, (h) => rewrite(h, edit), hits);
+
+// A store whose answers for the named verbs carry `owner`.
+export const ownedThrough = (names: string[], owner: unknown, hits: { n: number }) =>
+  rewriting(names, (h) => ({ ...h, owner }), hits);
+
+// The memory store answers synchronously, and so does this wrapper.
+function rewriting(names: string[], change: <T extends Named>(h: T) => T, hits: { n: number }) {
   const fix = <T extends Named>(h: T): T => {
     if (!names.includes(h.name)) return h;
     hits.n++;
-    return rewrite(h, edit);
+    return change(h);
   };
   return (v: VerbStore): VerbStore => ({
     ...v,

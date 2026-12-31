@@ -14,44 +14,15 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, type TestContext, test } from "node:test";
-import { PKG } from "./helpers.ts";
-
-// One transpile for the file: every fixture starts from a copy of this pristine gen/, which is what a transpile of
-// the unchanged vendor/ gives (the copied vendor of the tests that edit it starts out identical). The rebuilds the
-// tests provoke still run the real ensure-gen.ts and transpile.ts.
-let pristine: { root: string; gen: string } | { error: unknown } | undefined;
-let templateRoot: string | undefined;
-function pristineGen() {
-  if (!pristine) {
-    try {
-      const root = mkdtempSync(join(tmpdir(), "ensure-template-"));
-      templateRoot = root; // removed by the after hook even when the build below fails
-      cpSync(join(PKG, "scripts"), join(root, "scripts"), { recursive: true });
-      // transpile.ts builds the child bundle from src/, so a temp root needs it.
-      cpSync(join(PKG, "src"), join(root, "src"), { recursive: true });
-      symlinkSync(join(PKG, "vendor"), join(root, "vendor"));
-      symlinkSync(join(PKG, "node_modules"), join(root, "node_modules"));
-      const built = spawnSync(process.execPath, [join(root, "scripts", "transpile.ts")], {
-        encoding: "utf8",
-      });
-      assert.equal(built.status, 0, built.stderr);
-      pristine = { root, gen: join(root, "gen") };
-    } catch (error) {
-      pristine = { error }; // later cases fail fast with this error, not by rebuilding
-    }
-  }
-  if ("error" in pristine) throw pristine.error;
-  return pristine;
-}
-after(() => {
-  if (templateRoot) rmSync(templateRoot, { recursive: true, force: true });
-});
+import { type TestContext, test } from "node:test";
+import { pathToFileURL } from "node:url";
+import { PKG, pristineGen } from "./helpers.ts";
 
 function fixture(t: TestContext, copyVendor = false) {
   const pkg = mkdtempSync(join(tmpdir(), "ensure-"));
   t.after(() => rmSync(pkg, { recursive: true, force: true }));
   cpSync(join(PKG, "scripts"), join(pkg, "scripts"), { recursive: true });
+  cpSync(join(PKG, "package.json"), join(pkg, "package.json")); // the generator reads runnerVersion from it
   // transpile.ts builds the child bundle from src/, so a temp root needs it.
   cpSync(join(PKG, "src"), join(pkg, "src"), { recursive: true });
   // A copy when the test edits a vendored file: the real vendor/ is the trust root and is never touched.
@@ -148,3 +119,56 @@ for (const name of ["wasm_compiler", "wasm_runner"]) {
     assert.ok(existsSync(join(gen, "sentinel.txt")), "a refusal must not rebuild");
   });
 }
+
+// ---- X1c: runnerVersion and integrityDigest are generator output that ensure-gen keeps current without a jco rebuild.
+
+test("X1c.11 a stale gen/version.js is rewritten to the package version, with no rebuild", (t) => {
+  const { gen, ensure } = fixture(t);
+  const want = (JSON.parse(readFileSync(join(PKG, "package.json"), "utf8")) as { version: string })
+    .version;
+  writeFileSync(join(gen, "version.js"), 'export const runnerVersion = "9.9.9";\n');
+  assert.equal(ensure().status, 0);
+  assert.ok(existsSync(join(gen, "sentinel.txt")), "a version change must not rebuild jco output");
+  assert.equal(
+    readFileSync(join(gen, "version.js"), "utf8").trim(),
+    `export const runnerVersion = ${JSON.stringify(want)};`,
+  );
+});
+
+test("X1c.12 an integrity.js with a wrong integrityDigest line is rewritten, with no rebuild", async (t) => {
+  const { gen, ensure } = fixture(t);
+  const want = (
+    (await import(pathToFileURL(join(pristineGen().gen, "integrity.js")).href)) as {
+      integrityDigest?: string;
+    }
+  ).integrityDigest;
+  assert.match(want ?? "", /^[0-9a-f]{64}$/, "the generator writes integrityDigest");
+  const f = join(gen, "integrity.js");
+  const src = readFileSync(f, "utf8").replace(
+    /^export const integrityDigest = .*\n/m,
+    `export const integrityDigest = "${"0".repeat(64)}";\n`,
+  );
+  writeFileSync(f, src);
+  assert.equal(ensure().status, 0);
+  assert.ok(existsSync(join(gen, "sentinel.txt")), "a digest rewrite must not rebuild jco output");
+  assert.match(
+    readFileSync(f, "utf8"),
+    new RegExp(`^export const integrityDigest = "${want}";$`, "m"),
+  );
+});
+
+test("X1c.13 runnerVersion follows package.json's version; a 65-byte version is refused", (t) => {
+  const { pkg, gen, ensure } = fixture(t);
+  const edit = (version: string) => {
+    const j = JSON.parse(readFileSync(join(pkg, "package.json"), "utf8")) as { version: string };
+    j.version = version;
+    writeFileSync(join(pkg, "package.json"), JSON.stringify(j));
+  };
+  edit("1.2.3");
+  assert.equal(ensure().status, 0);
+  assert.match(readFileSync(join(gen, "version.js"), "utf8"), /runnerVersion = "1\.2\.3"/);
+  edit("1".repeat(65));
+  const r = ensure();
+  assert.notEqual(r.status, 0);
+  assert.match(`${r.stderr}${r.stdout}`, /package\.json.*version|version.*package\.json/i);
+});

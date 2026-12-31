@@ -26,7 +26,7 @@ describe("restact(core) through app.request(), no Node server", () => {
   // called with a context whose raw request carries an unparsed url.
   it("refuses a dot segment in a url the runtime did not parse, 400 invalid-input", async () => {
     const r = rig();
-    const url = `http://localhost${BASE}/v1/a/../b`;
+    const url = `http://localhost${BASE}/act/a/../b`;
     const raw = { url, method: "GET", headers: new Headers({ host: "localhost" }) } as Request;
     const res = await restact(r.real)({ req: { raw }, env: {} } as unknown as Context);
     assert.equal(res.status, 400);
@@ -64,13 +64,13 @@ describe("restact(core) through app.request(), no Node server", () => {
 
   it("round-trips an object PUT then GET", async () => {
     const r = rig();
-    const put = await r.app.request(`${BASE}/v1/pets/fido`, {
+    const put = await r.app.request(`${BASE}/act/pets/fido`, {
       method: "PUT",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ name: "Fido" }),
     });
     assert.ok(put.status === 200 || put.status === 201, `PUT ${put.status}`);
-    const got = await r.app.request(`${BASE}/v1/pets/fido`);
+    const got = await r.app.request(`${BASE}/act/pets/fido`);
     assert.equal(got.status, 200);
     assert.equal(((await got.json()) as { name?: string }).name, "Fido");
     assert.deepEqual(
@@ -109,7 +109,7 @@ describe("the request deadline through the Hono adapter", () => {
     const body = new ReadableStream<Uint8Array>({ pull: () => new Promise(() => {}) });
     let backstop: NodeJS.Timeout | undefined;
     const res = await Promise.race([
-      r.app.request(`http://localhost${BASE}/v1/pets/fido`, {
+      r.app.request(`http://localhost${BASE}/act/pets/fido`, {
         method: "PUT",
         headers: { "content-type": "application/json" },
         body,
@@ -127,7 +127,7 @@ describe("the request deadline through the Hono adapter", () => {
     const r = rig("base", false, { requestTimeoutMs: 100 });
     const s = await listen(r.app);
     try {
-      answered(await stalled(s.port, "PUT", `${BASE}/v1/pets/fido`));
+      answered(await stalled(s.port, "PUT", `${BASE}/act/pets/fido`));
     } finally {
       await s.close();
     }

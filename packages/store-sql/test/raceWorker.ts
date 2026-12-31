@@ -1,5 +1,4 @@
 // One racer: its own connection to the shared file, released by the main thread so both start together.
-import { DatabaseSync } from "node:sqlite";
 import {
   type MessagePort,
   parentPort,
@@ -7,6 +6,7 @@ import {
   workerData,
 } from "node:worker_threads";
 import { sqliteStore } from "../src/sqlite.ts";
+import { openRaceDb } from "./raceHarness.ts";
 
 type Data = {
   file: string;
@@ -18,8 +18,7 @@ type Data = {
 };
 const { file, id, kind, n, flags, port } = workerData as Data;
 
-const db = new DatabaseSync(file, { timeout: 5000 });
-db.exec("PRAGMA journal_mode=WAL");
+const db = openRaceDb(file);
 const store = sqliteStore(db);
 
 // Blocks until the main thread sets flags[slot]; that is the only synchronization, so the loops overlap in real time.

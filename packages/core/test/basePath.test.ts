@@ -27,7 +27,7 @@ function mounted(basePath: string) {
 
 const put = async (call: ReturnType<typeof mounted>["call"], route: string) => {
   await ensureAnchor((path, init) => call(init?.method ?? "GET", path, init), route);
-  return call("POST", `/v1/modules?verb=${encodeURIComponent(route)}&kind=action`, {
+  return call("POST", `/act/modules?verb=${encodeURIComponent(route)}&kind=action`, {
     headers: { "content-type": "text/javascript" },
     body: "export default () => 1",
   });
@@ -43,15 +43,15 @@ for (const basePath of ["", "/restact"]) {
     it("an inherited property read names the ancestor in Content-Location, with the base", async () => {
       const { call } = mounted(basePath);
       assert.equal((await put(call, "a:v")).status, 201);
-      const res = await call("GET", "/v1/a/b:v/code");
+      const res = await call("GET", "/act/a/b:v/code");
       assert.equal(res.status, 200);
-      assert.equal(res.headers.get("content-location"), `${basePath}/v1/a:v/code`);
+      assert.equal(res.headers.get("content-location"), `${basePath}/act/a:v/code`);
     });
 
     it("discovery routes and store paths never carry the base", async () => {
       const { m, call } = mounted(basePath);
       assert.equal((await put(call, "animals/dogs/fido:noise")).status, 201);
-      const wrote = await call("PUT", "/v1/pets/fido", {
+      const wrote = await call("PUT", "/act/pets/fido", {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ n: 1 }),
       });
@@ -67,10 +67,10 @@ for (const basePath of ["", "/restact"]) {
         held.map((h) => `${h.pattern}:${h.name}`),
         ["animals/dogs/fido:noise"],
       );
-      // The object was reached by its path under /v1, so the store sees exactly that path.
+      // The object was reached by its path under /act, so the store sees exactly that path.
       assert.ok(
         await m.objects.getObject("/pets/fido"),
-        "stored under /pets/fido, no base and no /v1",
+        "stored under /pets/fido, no base and no /act",
       );
     });
   });

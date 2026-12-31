@@ -49,7 +49,7 @@ export function anchorOfRoute(route: string): string | null {
 }
 
 // Creates the anchor object of a deploy over HTTP, as the deployer's own data-plane PUT, when it is absent.
-// `send` takes a path under /v1 and the request init, and carries the deployer's credentials. Under strict
+// `send` takes a path under /act and the request init, and carries the deployer's credentials. Under strict
 // binding (ADR 0027) a deploy needs this first; the call fails loudly if the PUT is refused.
 export async function ensureAnchor(
   send: (path: string, init?: RequestInit) => Promise<Response>,
@@ -57,9 +57,9 @@ export async function ensureAnchor(
 ): Promise<void> {
   const anchor = anchorOfRoute(route);
   if (anchor === null) return;
-  const probe = await send(`/v1${anchor}`);
+  const probe = await send(`/act${anchor}`);
   if (probe.status !== 404) return;
-  const res = await send(`/v1${anchor}`, {
+  const res = await send(`/act${anchor}`, {
     method: "PUT",
     headers: { "content-type": "application/json" },
     body: "{}",

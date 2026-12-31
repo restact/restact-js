@@ -1,0 +1,15 @@
+{
+  "name": "@restact/example-session-provider-node",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "node ../../packages/runner/scripts/ensure-gen.ts && tsc --noEmit",
+    "test": "node ../../packages/runner/scripts/ensure-gen.ts && node --test test/*.test.ts",
+    "test:coverage": "node ../../packages/runner/scripts/ensure-gen.ts && node --experimental-test-coverage --test-coverage-include=\"src/**\" --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@restact/core": "workspace:*",
+    "@restact/runner": "workspace:*"
+  }
+}

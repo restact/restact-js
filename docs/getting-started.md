@@ -1,375 +1,242 @@
-# Getting started
+# Give the club a hand picking a game
 
-This guide takes you from a checkout to a running REST:ACT endpoint: mount the core, create an object, deploy a function, call it,
-write an object and restrict who can read it. Every command below was run against the example server, and the output
-shown is what it printed. Response headers such as `Date` are left out, and a token or an `ETag` differs on every
-run.
+[Documentation](README.md) · [Project overview](../README.md)
 
-None of the packages is on npm yet, so everything runs from a checkout of this repository. You need Node 22 and
-pnpm 12 (`mise install` reads the versions from `mise.toml`) and `curl`.
+The club’s filter suggests games for a given number of players. This week the
+club picked Kites. Next week they’d like to try something else. You’ll save
+their choice and change the filter to skip it, all while the server is running.
 
-## Install and start the server
+**Coming from the README?** Keep both terminals open. You can
+[check the shelf](#create-the-object) or [go straight to recording a game](#remember-what-you-played).
+Restarting the example clears the shelf and invalidates your token.
 
-From the repository root:
+## Start a server
 
-```sh
-pnpm install --frozen-lockfile
-pnpm build
-pnpm --filter @restact/example-hono-node start
-```
-
-```text
-$ node ../../packages/runner/scripts/ensure-gen.ts && node src/server.ts
-listening on http://127.0.0.1:8787/restact
-TOKEN=eyJhbGciOiJIUzI1NiJ9...
-```
-
-[`examples/hono-node`](../examples/hono-node/src/server.ts) is a Hono app with one mount line. It builds a core from
-a runner (the Node worker pool, which runs verbs on worker threads), the in-memory stores and a bearer provider, and
-serves it at `/restact`. It binds loopback only. For development it makes an HS256 key when it starts and signs its
-own token with [`jose`](https://github.com/panva/jose), so it needs no identity provider; the token stops working when
-the process ends. In production you give `bearerProvider` your issuer and its key set (see
-[Authentication outcomes](../packages/core/README.md#authentication-outcomes)). There is an Express version in
-[`examples/express-node`](../examples/express-node/README.md), and the next sections work against either.
-
-In another terminal, set the base URL and paste the token the server printed:
-
-```sh
-BASE=http://127.0.0.1:8787/restact
-TOKEN=<the token the server printed>
-```
-
-Without a token a caller is anonymous. Anonymous callers can read but not deploy or write:
-
-```sh
-curl -sS -i -X PUT -H 'Content-Type: application/json' --data '{"a":1}' "$BASE/v1/anon/1"
-```
-
-```text
-HTTP/1.1 401 Unauthorized
-content-type: application/problem+json
-vary: authorization
-www-authenticate: Bearer
-Content-Length: 88
-
-{"type":"about:blank","title":"Unauthorized","status":401,"restact_code":"unauthorized"}
-```
+If you’re starting here, follow the [Hono setup](../examples/hono-node/README.md#run)
+or the [Express setup](../examples/express-node/README.md#run). Stop after the discovery
+request. Keep the `BASE` and `TOKEN` you set in your second terminal.
 
 ## Create the object
 
-A verb binds to an object, so the object has to exist before the verb is deployed. A core with a principal provider
-enforces this by default (see [Object binding](../packages/core/README.md#object-binding)). Create `demo`, an empty object you own:
+If you haven’t yet, [create the shelf](../README.md#create-the-shelf) and
+[add the filter](../README.md#add-the-filter). Use your running server’s `BASE` for both.
+The shelf is an **object**, a collection of properties at a path. The filter is a
+**function**, a verb that can read those properties. Inspect them and try four players.
 
 ```sh
-curl -sS -o /dev/null -w '%{http_code}\n' -X PUT -H "Authorization: Bearer $TOKEN" \
-  -H 'Content-Type: application/json' --data '{}' "$BASE/v1/demo"
+curl -sS "$BASE/act/shelf"
+curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/act/shelf:fits/meta"
+curl -sS "$BASE/act/shelf:fits?input=4"
 ```
 
-```text
-201
-```
+The first request returns all three games. The second describes the function, including
+its name, kind and the interfaces it can use. Only you can read that description,
+so the second request needs your token. Anyone can run the filter. The last runs the function and returns `["Kites","Red Moon"]`. A client
+that doesn’t know the route yet can look it up in
+[discovery](../packages/core/README.md#discovery-document).
 
-## Deploy a function
+## Remember what you played
 
-A route is `<object>:<verb>`. Here the object is `demo` and the verb is `greet`. A `function` is safe and cacheable
-and is called with `GET`; the source is JavaScript with an `invoke` function that takes the input as a string:
+The vote goes to Kites. The club wants to give the other games a turn next week. You need
+a way to record the choice, and `fits` is a function, so it can’t write. Add an **action**
+called `played` to the same shelf.
 
 ```sh
-curl -sS -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript' \
-  --data 'function invoke(input) { return "hello, " + input; }' \
-  "$BASE/v1/modules?verb=demo:greet&kind=function"
+curl -sS "$BASE/act/modules?verb=shelf:played&kind=action" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript' \
+  --data 'function invoke(title) {
+    if (!obj.get("games").some(g => g.title === title)) {
+      throw new Error("Pick a game on the shelf");
+    }
+    obj.set("lastPlayed", title);
+    return { lastPlayed: title };
+  }'
 ```
 
-```text
-{"route":"demo:greet","verb":{"name":"greet","kind":"function","capabilities":{"interfaces":["rest-act:plugin/compose","rest-act:plugin/host","rest-act:plugin/object"]}},"owner":"dev-user"}
-```
-
-`201` created it; deploying the same route again replaces it with `200`. You own the verb, because you deployed it.
-Without the `demo` object the deploy is `409` `object-binding`.
-The deploy parameters are listed in the core README under
-[Deploy parameters](../packages/core/README.md#deploy-parameters).
-
-## Call it
-
-Pass the input in `?input=`:
+This upload leaves out the `exec=public` you gave `fits`, so only the verb’s owner can call
+this action. The example token identifies you as `dev-user`, the owner of both the shelf and
+the verb. Send the title in a POST body.
 
 ```sh
-curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/v1/demo:greet?input=world"
+curl -sS "$BASE/act/shelf:played" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: text/plain' --data 'Kites'
 ```
 
-```text
-hello, world
+```json
+{ "lastPlayed": "Kites" }
 ```
 
-An action, deployed with `kind=action`, is called with `POST` and takes its input from the body instead.
+Read the shelf again with `curl -sS "$BASE/act/shelf"`. You’ll see `lastPlayed` alongside
+`games`. Try sending a title that isn’t on the shelf. You’ll get `422 script-error` and
+the previous choice will still be there. You own this verb, so the response has your
+“Pick a game on the shelf” in `restact_failure.message`. A caller who may run a verb
+but not replace its code sees only a [fixed `detail`](authoring-verbs.md#errors).
 
-## Write an object
+## Change the rule
 
-Objects live at `$BASE/v1/<path>`. A `PUT` creates one, and you become its owner:
+Ask for four-player games again. You’ll still get Kites. The shelf remembers it, but the
+filter hasn’t learned the club’s new rule yet.
+
+A verb has its own URL for its source. Replace just the code with `PUT`. This keeps
+the function’s name, output type and permissions.
 
 ```sh
-curl -sS -i -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  --data '{"title":"first note"}' "$BASE/v1/notes/1"
+curl -sS -i -X PUT "$BASE/act/shelf:fits/code" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: text/javascript' \
+  --data 'function invoke(input) {
+    const n = Number(input);
+    const last = obj.get("lastPlayed");
+    return (obj.get("games") ?? [])
+      .filter(g => g.min <= n && n <= g.max && g.title !== last)
+      .map(g => g.title);
+  }'
 ```
 
-```text
-HTTP/1.1 201 Created
-content-type: application/json
-etag: "5d3a66946de6607f4508f77297d9054cbc712d4f1a7ee1aeb0490de530837d73"
-Content-Length: 22
-
-{"title":"first note"}
-```
-
-Read it back. By default anyone may read an object and only its owner may write it, so this works without a token
-too:
+Now follow the same link you gave the club.
 
 ```sh
-curl -sS "$BASE/v1/notes/1"
+curl -sS "$BASE/act/shelf:fits?input=4"
 ```
 
-```text
-{"title":"first note"}
+```json
+["Red Moon"]
 ```
+
+If you’re following the [agent walkthrough](agents.md#see-what-the-agent-sees), repeat
+the MCP request now. If you have [the club page](#put-the-filter-on-a-page) open, click
+**Check the shelf** again. Next, compare what a visitor and the shelf’s owner can see.
 
 ## Set a policy
 
-A policy names who may `read`, `write` and `delete` an object. You set it with a `$policy` member in a `PUT`, and
-only the owner may. Restrict reading to the owner:
+So far anyone who can reach this example can read the shelf, because its `$policy` says so. Make it private.
 
 ```sh
-curl -sS -i -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  --data '{"$policy":{"read":"owner"}}' "$BASE/v1/notes/1"
+curl -sS -i -X PUT "$BASE/act/shelf" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' --data '{"$policy":{"read":"owner"}}'
 ```
 
-```text
-HTTP/1.1 204 No Content
-```
-
-A `PUT` whose only member is `$policy` changes the policy and keeps the object's other members. An anonymous caller
-now gets the answer for an object that is not there:
+A policy-only update returns `204` and leaves the games alone. Compare these requests.
 
 ```sh
-curl -sS -i "$BASE/v1/notes/1"
+curl -sS -i "$BASE/act/shelf"
+curl -sS "$BASE/act/shelf:fits?input=4"
+curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/act/shelf:fits?input=4"
 ```
 
-```text
-HTTP/1.1 404 Not Found
-content-type: application/problem+json
-cache-control: private
-vary: authorization
-Content-Length: 82
+- The anonymous read gets `404`. The server hides the existence of a private object.
+- The anonymous function call returns `[]`. Anyone can still run `fits`, but `obj.get("games")`
+  returns `undefined` for this visitor. That’s why the revised function has a fallback.
+- With your token the same function sees the games and returns `["Red Moon"]` if Kites
+  was the last game played.
 
-{"type":"about:blank","title":"Not found","status":404,"restact_code":"not-found"}
-```
-
-You still read it:
+Three permissions matter here. Visitors can run `fits` because you set `exec=public`.
+They can’t read the games or the source code. To share the code while keeping the
+games private, change the verb’s policy. Keep credentials out of the source.
 
 ```sh
-curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/v1/notes/1"
+curl -sS -i -X PUT "$BASE/act/shelf:fits/policy" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' --data '{"read":["public"]}'
 ```
 
-```text
-{"title":"first note"}
+See [who may do what](access.md) to share with one person or a group, and
+[policy matchers](../packages/core/README.md#the-policy-profile) for every entry a rule can hold. The
+[two-caller example](../examples/two-principal-node/README.md) shows how object policies apply to a query across many
+objects.
+
+To let everyone read this demo shelf again, send the policy you created it with.
+
+```sh
+curl -sS -i -X PUT "$BASE/act/shelf" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' --data '{"$policy":{"read":["public"]}}'
 ```
 
-The matchers (`public`, `owner`, `sub:<id>`, `role:<r>`, `group:<g>`, `scope:<s>` and `claim:<k>=<v>`) and the
-defaults are in the core README under [The policy profile](../packages/core/README.md#the-policy-profile) and
-[Setting a policy](../packages/core/README.md#setting-a-policy).
+Sending `null` for `$policy` removes it instead. An
+[object without a policy](../packages/core/README.md#an-object-without-a-policy) is its owner’s alone.
 
-The core does not serve a policy back: reading an object's policy is an optional feature it does not offer.
+## Put the filter on a page
 
-Stop the server with Ctrl-C.
+Give club members a form where they can enter a player count. It calls the same
+public URL you tried with curl, so the browser never needs an operator token.
+Adding the page requires a restart. After that you can change the filter
+without editing the page or restarting the server.
+
+Start with the [Hono server](../examples/hono-node/src/server.ts) or the
+[Express server](../examples/express-node/src/server.ts). Put this block immediately
+before `serve(...)` in Hono or `app.listen(...)` in Express. Then add the route for your framework right below the
+block, still before the server starts.
+
+```ts
+const page = `<!doctype html>
+<html lang="en">
+  <title>Game night</title>
+  <h1>What can we play?</h1>
+  <form>
+    <label>Players <input name="input" type="number" min="1" value="4" required></label>
+    <button>Check the shelf</button>
+  </form>
+  <p role="status"></p>
+  <script>
+    const form = document.querySelector("form");
+    const result = document.querySelector('[role="status"]');
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const query = new URLSearchParams(new FormData(form));
+      try {
+        const response = await fetch("/restact/act/shelf:fits?" + query);
+        if (!response.ok) throw new Error();
+        const games = await response.json();
+        result.textContent = games.join(", ") || "No matches tonight.";
+      } catch {
+        result.textContent = "Couldn’t read the shelf.";
+      }
+    });
+  </script>
+</html>`;
+```
+
+For Hono, add this route.
+
+```ts
+app.get("/club", (c) => c.html(page));
+```
+
+For Express, use this one.
+
+```ts
+app.get("/club", (_req, res) => res.send(page));
+```
+
+Start or restart [Hono](../examples/hono-node/README.md#run) or
+[Express](../examples/express-node/README.md#run) to serve the new page.
+Use the fresh token and the matching `BASE` in your second terminal, then
+[create the shelf and add the filter](../README.md#create-the-shelf).
+Open [the Hono page](http://127.0.0.1:8787/club) or [the Express page](http://127.0.0.1:8788/club)
+and click **Check the shelf**. You should see **Kites, Red Moon**.
+
+Keep the page open. In the terminal, [record Kites and change the rule](#remember-what-you-played).
+Click the button again. This time only **Red Moon** appears. The club can revise the
+rule again tomorrow without touching this page.
 
 ## Mounting
 
-`@restact/core` has no HTTP server in it. `core.fetch(request, host, target)` takes a standard `Request` and returns
-a `Response`, so any host that gives you a `Request` can serve it. The Hono and Express packages are thin adapters
-that do the same thing. The three arguments:
+The examples keep everything in memory, so Ctrl-C gives you a clean slate.
+To keep the shelf between restarts, [mount the core in your app](mounting.md)
+and [use SQLite](../packages/store-sql/README.md#sqlite). To keep experimenting
+locally, [write a verb in a file](authoring-verbs.md#a-first-verb) or
+[connect an agent over MCP](agents.md).
 
-- `request` is the `Request`, unread.
-- `host` is whatever your principal provider wants to look at. `bearerProvider` reads nothing from it, so `{}` is
-  enough; an adapter passes the framework's context.
-- `target` is the request-target as the server received it, or `null`. The core refuses a `.` or `..` segment
-  (percent-encoded too) and a `\` in the path, but URL parsing removes dot segments before a `Request` exists, so a
-  server that has the raw target passes it, and one that only has a `Request` passes `null` and the core reads the
-  `Request`'s own `url`. Deno and workerd hand over `url` as received, so `null` still catches those paths there. Bun
-  normalizes the URL first, so with `null` the core serves the path as Bun normalized it. Node's `req.url` is the raw
-  target, so Node passes it. [Dot segments](../packages/core/README.md#dot-segments) has the detail.
+## When the first call fails
 
-The snippets share one module. Put these files in a new directory, `examples/hono-node/mount`, which already has
-the packages they import. The first file builds the core, the same one as in the example, and the runner and
-`trustedVerbs` are parameters because each host takes a different pair:
+Add `-i` to curl to see the status. Look for `restact_code` and `detail` in the JSON response.
 
-```ts
-// core.ts
-import { createCore, memoryStore } from "@restact/core";
-import { bearerProvider } from "@restact/core/bearer";
-import { SignJWT } from "jose";
-
-// For local development only: a fresh key on every start, so a printed token dies with the process.
-const key = crypto.getRandomValues(new Uint8Array(32));
-
-export function makeCore(
-  runner: Parameters<typeof createCore>[0]["runner"],
-  options: { trustedVerbs?: boolean } = {},
-) {
-  return createCore({
-    basePath: "/restact",
-    runner,
-    // The host's assertion that every verb this store can return is its own code. createCore requires it for a
-    // runner that cannot preempt.
-    trustedVerbs: options.trustedVerbs ?? false,
-    ...memoryStore(),
-    etagKey: crypto.getRandomValues(new Uint8Array(32)),
-    principal: bearerProvider({ issuer: "local", audience: "restact", algorithms: ["HS256"], key }),
-  });
-}
-
-export const token = await new SignJWT()
-  .setProtectedHeader({ alg: "HS256" })
-  .setIssuer("local")
-  .setAudience("restact")
-  .setSubject("dev-user")
-  .setExpirationTime("1h")
-  .sign(key);
-```
-
-Deno and Bun run the in-process runner from `@restact/runner`, which has no `node:` imports and cannot preempt a
-verb, so they pass `trustedVerbs: true`: the option asserts that every verb the store can return is the operator's own.
-These servers bind loopback, and only the holder of the printed token can deploy, so that is true of them. Start each
-in its own terminal from `examples/hono-node/mount`, after `pnpm build` at the root.
-
-### Deno
-
-```ts
-// deno.ts
-import { createRunner } from "@restact/runner";
-import { makeCore, token } from "./core.ts";
-
-const core = makeCore(createRunner(), { trustedVerbs: true });
-// Deno hands over the URL as received, so there is no separate target.
-Deno.serve({ hostname: "127.0.0.1", port: 8789 }, (req) => core.fetch(req, {}, null));
-console.log(`TOKEN=${token}`);
-```
-
-```sh
-deno run --allow-net=127.0.0.1 --allow-read=../../../packages/runner/gen --allow-env=JCO_DEBUG deno.ts
-```
-
-### Bun
-
-```ts
-// bun.ts
-import { createRunner } from "@restact/runner";
-import { makeCore, token } from "./core.ts";
-
-const core = makeCore(createRunner(), { trustedVerbs: true });
-Bun.serve({ hostname: "127.0.0.1", port: 8790, fetch: (req) => core.fetch(req, {}, null) });
-console.log(`TOKEN=${token}`);
-```
-
-```sh
-bun bun.ts
-```
-
-### Node `http`
-
-Node hands you an `IncomingMessage`, not a `Request`, so you convert it, and convert the `Response` back. This form
-keeps repeated header lines, streams the body in, passes `req.url` as the target and answers `400` for a request
-Fetch cannot represent. It differs from the Express adapter in these ways:
-
-- `TRACE` gets `400` here, where Express answers `405`.
-- The response is buffered, not piped.
-- The scheme is always `http`. Behind `https.createServer` it must come from `req.socket.encrypted`, or the core's
-  cross-site check sees the wrong origin.
-- There is no HTTP/2.
-
-For production use the [Express adapter](../packages/express/README.md).
-
-```ts
-// node.ts
-import { createServer } from "node:http";
-import { problem } from "@restact/core";
-import { createPool } from "@restact/runner/node";
-import { makeCore, token } from "./core.ts";
-
-const core = makeCore(createPool({ size: 2 }));
-// Node 22 has ReadableStream.from; the DOM typings do not declare it yet.
-const streamFrom = (
-  ReadableStream as unknown as { from(s: AsyncIterable<unknown>): ReadableStream }
-).from;
-
-createServer(async (req, res) => {
-  const target = req.url ?? "";
-  let response: Response;
-  try {
-    const headers = new Headers();
-    for (const [name, value] of Object.entries(req.headersDistinct))
-      for (const v of value ?? []) headers.append(name, v);
-    // An absolute-form target is the URL itself; an origin-form one needs a Host.
-    const url = /^https?:\/\//i.test(target)
-      ? target
-      : req.headers.host
-        ? `http://${req.headers.host}${target}`
-        : "";
-    const hasBody = req.method !== "GET" && req.method !== "HEAD";
-    const request = new Request(url, {
-      method: req.method,
-      headers,
-      body: hasBody ? streamFrom(req) : undefined,
-      duplex: "half",
-    } as RequestInit);
-    response = await core.fetch(request, req, target);
-  } catch {
-    // A URL or method Fetch refuses (TRACE), or a client that went away mid-body.
-    response = problem(400, "invalid-input");
-  }
-  res.writeHead(response.status, [...response.headers].flat());
-  res.end(Buffer.from(await response.arrayBuffer()));
-}).listen(8791, "127.0.0.1");
-console.log(`TOKEN=${token}`);
-```
-
-```sh
-node node.ts
-```
-
-The Node server uses the worker pool, as the example does. On Node 22 `node node.ts` strips the types itself.
-
-### Calling each one
-
-Each prints `TOKEN=...` when it is ready. In process, a long call into a native builtin runs past the deadline,
-so Deno and Bun serve only code you trust; the Node server's pool ends such a call at the deadline. Trust in the code
-does not bound a caller's input: a call sized by the input still blocks every other request in process. Set
-`BASE` to the server's port (8789 for Deno, 8790 for Bun, 8791 for Node) and `TOKEN` to its token, then deploy and
-call the same function as above:
-
-```sh
-BASE=http://127.0.0.1:8789/restact   # Deno; the others differ only in the port
-curl -sS -o /dev/null -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  --data '{}' "$BASE/v1/demo"
-curl -sS -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/javascript' \
-  --data 'function invoke(input) { return "hello, " + input; }' \
-  "$BASE/v1/modules?verb=demo:greet&kind=function"
-curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/v1/demo:greet?input=world"
-```
-
-Deno and Bun printed this:
-
-```text
-{"route":"demo:greet","verb":{"name":"greet","kind":"function","capabilities":{"interfaces":["rest-act:plugin/host","rest-act:plugin/object"]}},"owner":"dev-user"}
-hello, world
-```
-
-Node `http` printed the same, except that its `capabilities` also list `rest-act:plugin/compose`. The core advertises
-composition, and so lists `compose`, only for a runner that preempts, which the worker pool does and the in-process
-runner does not (see [Composition](../packages/core/README.md#composition)). Stop each server with Ctrl-C.
-
-## Where next
-
-- [`packages/core`](../packages/core/README.md) is the reference for every rule the core applies.
-- [`packages/runner`](../packages/runner/README.md) covers the runners and their limits.
-- [`packages/store-sql`](../packages/store-sql/README.md) keeps data in SQL instead of memory.
-- [`packages/hono`](../packages/hono/README.md) and [`packages/express`](../packages/express/README.md) cover their
-  mount rules.
+| Symptom                                     | What to check                                                                                                                                                                                                                                                                                                                   |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `401 unauthorized`                          | Paste the current server’s entire `TOKEN=...` line into the shell running curl. The token expires after an hour and changes on restart.                                                                                                                                                                                         |
+| `403 forbidden` on a write                  | Check the owner and [binding rules](../packages/core/README.md#object-binding). Only an operator may install a site-wide verb like `:ping`.                                                                                                                                                                                     |
+| `401` or `403` on someone else’s call       | A new verb is its owner’s alone. Upload it with `exec=public`, or set its [`policy`](#set-a-policy).                                                                                                                                                                                                                            |
+| `403` mentioning the host                   | Use `127.0.0.1` locally. For a deployed app, configure the [host allowlist](../packages/core/README.md#host-allowlist).                                                                                                                                                                                                         |
+| `405`                                       | Call a function with GET and an action with POST. To install a verb, `POST` it to `/act/modules`; to change one, `PUT` to its `/code`.                                                                                                                                                                                          |
+| `409 object-binding`                        | On a deploy, create the object first; a caller who can’t read the object sees the same error. On an object `DELETE`, delete the verbs in `restact_blocking_verbs` first.                                                                                                                                                        |
+| `415` on upload                             | Send `Content-Type: text/javascript` for source and `application/json` for object data.                                                                                                                                                                                                                                         |
+| `422`                                       | Check `detail`. A syntax error is reported at deployment. A runtime exception shows its message in `restact_failure` to callers who may replace the verb.                                                                                                                                                                       |
+| `createCore` says the runner cannot preempt | Use [a pool](../packages/runner/README.md#node-worker-pool) for user uploads, or the [process pool](../packages/runner/README.md#node-on-linux-process-pool) on Linux for tenants who don’t trust each other. Only opt into [trusted verbs](../packages/core/README.md#trusted-verbs) if you control all the code in the store. |

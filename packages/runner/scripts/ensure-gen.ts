@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { jsChildCurrent } from "./child-bundle.ts";
+import { childrenCurrent } from "./child-bundle.ts";
 import { generatorDigest, integrityField, jcoPartFresh } from "./fresh.ts";
 import { checkPair } from "./pair.ts";
 
@@ -48,9 +48,9 @@ if (!fresh) {
   });
   process.exit(r.status ?? 1);
 }
-// The child bundle is rebuilt in memory on every run (about ten type strips and a base64 pass) and rewritten only when it
+// The child bundles are rebuilt in memory on every run (about thirty type strips and three base64 passes) and rewritten only when one
 // differs, so an edit to a shipped src file costs a bundle rewrite and not five jco transpiles.
-if (!(await jsChildCurrent(pkg, gen))) {
+if (!(await childrenCurrent(pkg, gen))) {
   const r = spawnSync(process.execPath, [join(pkg, "scripts", "transpile.ts"), "--child"], {
     stdio: "inherit",
   });

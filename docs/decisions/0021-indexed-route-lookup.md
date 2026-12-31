@@ -1,7 +1,15 @@
 # 0021. Indexed route lookup
 
+[Decision records](README.md) · [Route lookup](../../packages/store-sql/README.md#route-lookup-and-its-index)
+
 Status: Accepted, 2026-11-23, for #241. Approved by Nathan, 2026-11-23. It reverses an alternative that
 [ADR 0005](0005-stores.md) rejected on 2026-11-17, and amends ADRs 0005, 0009, 0014 and 0016.
+
+Amended by [ADR 0040](0040-native-verbs.md) (2026-12-13), for #530: resolution reads a second source, the registry of
+native verbs, beside the VerbStore's `candidates` answer. A stored header at a native key is dropped.
+
+Amended 2026-12-30, for [#1095](https://github.com/restact/restact-js/issues/1095): section 3, a path of up to 3
+segments is answered by listing its patterns, not by the walk.
 
 ## Context
 
@@ -123,6 +131,30 @@ Every dialect answers `candidates` with one statement.
 - Tests assert the plans: SQLite after `ANALYZE` and without it over about 2,000 unrelated rows, and Postgres with no
   sequential scan of the verbs table over 10,000 rows, with buffers that do not grow with unrelated rows of the same
   name or with other names under the walked prefix.
+
+#### Short paths are listed, not walked
+
+Amended 2026-12-30, for [#1095](https://github.com/restact/restact-js/issues/1095). For a path of at most 3 segments
+(`SHORT = 3`) the store lists every pattern that can match, each segment as itself or `{id}`, and the statement joins
+that list to the stored rows with the same `fetch` and `point` fragments as the walk's final read. The list travels in
+the walk's one JSON parameter. A path of 4 or more segments is walked as above.
+
+- The bound holds and is tighter. Every access is a point lookup on `ns`, `name` when given, and `pattern`, at most
+  2^4 - 1 = 15 of them whatever is stored, against up to 15 walk nodes with two probes each and then the final read.
+  There is no successor probe, so the stale-statistics crowd below is not read, and a dead row costs only at a pattern
+  the lookup asks for.
+  Postgres may still answer each lookup on a small analyzed table with a Seq Scan, as it does for the walk's probes.
+- "Alternatives considered" rejects enumeration because it grows as 2^k. That still rules it out for long paths, and is
+  why the cutoff is fixed and small.
+- The cutoff is 3 because of Postgres. The cost there is a small analyzed table that Postgres scans per probe, with
+  prepared statements: at 200 patterns a 4-segment path (31 probes) went from 0.7 to between 1.1 and 1.8 ms. At 3
+  segments it is still slower, about 0.6 against 1.0 ms, where an unprepared lookup is faster, about 1.7 against 0.9 to
+  1.4 ms.
+
+Measured on one machine, for paths of 1 to 3 segments: on SQLite the statement prepares in 17 us against 95 us and runs
+in 2 to 9 us against 12 to 21 us, on catalogs of 1 and 100 verbs. On Postgres 17 an unprepared lookup over 200,000 rows
+takes about 0.5 to 0.7 ms against 1.0 to 1.7 ms. On D1 through miniflare a lookup reads 3, 8 and 16 rows against 11, 22
+and 31. These figures are not part of the shipped suite.
 
 #### Why the walk stops at 8 segments
 

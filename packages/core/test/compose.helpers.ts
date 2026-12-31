@@ -30,9 +30,11 @@ export type Step =
   | ["call", string, CallOpts?]
   | ["log", string]
   | ["when", string, Step[]] // the steps run only when the input is exactly this text
-  // The `request` and `response` imports (ADR 0011 section 4); a refusal is caught and recorded, as a verb would.
+  // The `request`, `response` and `host` imports (ADR 0011 section 4); a refusal is caught and recorded, as a verb would.
   | ["req", "method"]
   | ["req", "header", string]
+  | ["req", "query" | "queryAll", string]
+  | ["host", "apiRoot"]
   | ["res", "status", number]
   | ["res", "field", string, string]
   | ["res", "type", string];
@@ -47,7 +49,7 @@ const isRefusal = (e: unknown): e is Refusal =>
 const enc = (s: string) => new TextEncoder().encode(s);
 const dec = (b: Uint8Array) => new TextDecoder().decode(b);
 
-export type Flags = { asyncImports?: boolean; preempts?: boolean };
+export type Flags = { asyncImports?: boolean; preempts?: boolean; composes?: boolean };
 const BOTH: Flags = { asyncImports: true, preempts: true };
 export const IN_PROCESS: Flags = { asyncImports: false, preempts: false };
 
@@ -57,7 +59,7 @@ type ComposeImport = (route: string, input: Uint8Array, call?: { remainingMs: nu
 export function composeStub(flags: Flags = BOTH) {
   const promised: boolean[] = []; // one entry per compose call: did the import return a promise
   const caught: Refusal[] = [];
-  const seen: { step: string; value?: unknown; error?: unknown }[] = []; // one per request/response import call
+  const seen: { step: string; value?: unknown; error?: unknown }[] = []; // one per request, response or host import call
   async function exec(
     c: StubCall,
     steps: Step[],
@@ -68,17 +70,20 @@ export function composeStub(flags: Flags = BOTH) {
       if (step[0] === "err") return outErr(step[1], step[2], step[3]);
       if (step[0] === "log") {
         c.opts.onLog?.({ stream: "log", line: step[1], truncated: false });
-      } else if (step[0] === "req" || step[0] === "res") {
+      } else if (step[0] === "req" || step[0] === "res" || step[0] === "host") {
         const name = {
           method: "method",
           header: "header",
+          query: "query",
+          queryAll: "queryAll",
+          apiRoot: "apiRoot",
           status: "setStatus",
           field: "setHeader",
           type: "setContentType",
         }[step[1]];
         const imp = (
           c.opts.imports as Record<string, Record<string, unknown> | undefined> | undefined
-        )?.[step[0] === "req" ? "request" : "response"];
+        )?.[{ req: "request", res: "response", host: "host" }[step[0]]];
         const f = imp?.[name];
         if (typeof f !== "function") return outErr("no-http-import", name);
         try {
@@ -201,6 +206,15 @@ export const fn = (r: CRig, route: string, steps: Step[], edges: string[] = [], 
     src: prog(...steps),
     query: [edges.length ? calls(...edges) : "", query].filter(Boolean).join("&"),
   });
+
+// `act`, open for everyone to run: for a test whose caller is not alice.
+export const actPublic = (
+  r: CRig,
+  route: string,
+  steps: Step[],
+  edges: string[] = [],
+  query = "",
+) => act(r, route, steps, edges, ["exec=public", query].filter(Boolean).join("&"));
 
 // k0:v calls k1:v ... the last answers "leaf": `n` frames, so depth 0 to n-1.
 export async function chain(r: CRig, n: number) {

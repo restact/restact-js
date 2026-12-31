@@ -1,8 +1,19 @@
 // The getCode callback of ADR 0026 section 1: childCode(bundles).code(kind) is what LOADER.get takes. Each bundle is
 // checked against gen/integrity.js, never against its own claims (ADR 0002), once, before any isolate loads it.
 // No node: imports.
-import { childBuild, jsChild, jspiRunner, jspiRunnerGlue } from "../../gen/integrity.js";
-import { RunnerIntegrityError } from "../load.ts";
+import {
+  ccChild,
+  childBuild,
+  jsChild,
+  jspiRunner,
+  jspiRunnerGlue,
+  wasmCompiler,
+  wasmCompilerGlue,
+  wasmRunnerJspi,
+  wasmRunnerJspiGlue,
+  wrChild,
+} from "../../gen/integrity.js";
+import { RunnerIntegrityError } from "../integrityError.ts";
 import { bundleDigest, type DigestBundle, sha256Hex } from "./digest.ts";
 
 export type ChildBundle = DigestBundle & {
@@ -18,15 +29,33 @@ export type WorkerCode = {
   globalOutbound: null;
 };
 
-const GLUE = "gen/js_runner_jspi/js_runner_jspi.js";
-// Only the js kind has a bundle; any other kind is refused before anything runs.
+const gen = (map: Readonly<Record<string, string>>) =>
+  Object.fromEntries(Object.entries(map).map(([k, v]) => [`gen/${k}`, v]));
+// Each kind is checked against its own digest, cores and glue; a kind with no entry here, or no bundle, is refused
+// before anything runs. cc ships the sync compiler build, so its glue is the in-process driver's.
 const EXPECTED: Readonly<
-  Record<string, { digest: string; cores: Readonly<Record<string, string>>; glue: string }>
+  Record<
+    string,
+    { digest: string; cores: Readonly<Record<string, string>>; glue: string; gluePath: string }
+  >
 > = {
   js: {
     digest: jsChild,
-    cores: Object.fromEntries(Object.entries(jspiRunner).map(([k, v]) => [`gen/${k}`, v])),
+    cores: gen(jspiRunner),
     glue: jspiRunnerGlue,
+    gluePath: "gen/js_runner_jspi/js_runner_jspi.js",
+  },
+  wr: {
+    digest: wrChild,
+    cores: gen(wasmRunnerJspi),
+    glue: wasmRunnerJspiGlue,
+    gluePath: "gen/wasm_runner_jspi/wasm_runner_jspi.js",
+  },
+  cc: {
+    digest: ccChild,
+    cores: gen(wasmCompiler),
+    glue: wasmCompilerGlue,
+    gluePath: "gen/wasm_compiler/wasm_compiler.js",
   },
 };
 
@@ -63,13 +92,17 @@ async function verifyBundle(kind: string, source: ChildBundle): Promise<Verified
     const decoded: Record<string, Uint8Array> = Object.create(null);
     const hashes: Record<string, string> = Object.create(null);
     for (const name of names) {
-      const bytes = Uint8Array.from(atob(encoded[name] as string), (c) => c.charCodeAt(0));
+      // Filled by index: Uint8Array.from would first list every character, and the check would then need about 100 MB of
+      // heap for the shipped bundles.
+      const binary = atob(encoded[name] as string);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
       decoded[name] = bytes;
       hashes[name] = await sha256Hex(bytes);
     }
     if (!wanted.every((k) => hashes[k] === want.cores[k])) return refuse();
-    if (typeof modules[GLUE] !== "string" || (await sha256Hex(modules[GLUE])) !== want.glue)
-      return refuse();
+    const glue = modules[want.gluePath];
+    if (typeof glue !== "string" || (await sha256Hex(glue)) !== want.glue) return refuse();
     if ((await bundleDigest({ mainModule, compatibilityDate, modules }, hashes)) !== want.digest)
       return refuse();
     return { compatibilityDate, mainModule, modules, cores: decoded };
@@ -91,13 +124,12 @@ export function childCode(bundles: Readonly<Record<string, ChildBundle>>) {
     }
     return p;
   };
-  const kinds = () => Object.keys(bundles).filter((k) => Object.hasOwn(EXPECTED, k));
+  const shipped = (kind: string) => Object.hasOwn(EXPECTED, kind) && Object.hasOwn(bundles, kind);
   return {
     build: childBuild,
     // Synchronous for a kind with no bundle, so the executor answers unavailable with nothing run.
     code(kind: string): () => Promise<WorkerCode> {
-      if (!Object.hasOwn(EXPECTED, kind) || !Object.hasOwn(bundles, kind))
-        throw new Error("no child bundle for this kind");
+      if (!shipped(kind)) throw new Error("no child bundle for this kind");
       return async () => {
         const v = await verifyKind(kind);
         return {
@@ -115,9 +147,12 @@ export function childCode(bundles: Readonly<Record<string, ChildBundle>>) {
         };
       };
     },
-    /** Rejects with RunnerIntegrityError when any shipped bundle fails; the same verdict every call. */
-    async verify(): Promise<void> {
-      await Promise.all(kinds().map(verifyKind));
+    /**
+     * Rejects with RunnerIntegrityError when the kind's bundle fails; the same verdict every call. A kind with no
+     * bundle resolves: it is no integrity failure, and code() refuses it.
+     */
+    async verify(kind: string): Promise<void> {
+      if (shipped(kind)) await verifyKind(kind);
     },
   };
 }

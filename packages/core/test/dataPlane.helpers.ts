@@ -57,13 +57,18 @@ export const bodyOf = (n: number) => `{"s":"${"x".repeat(n - 8)}"}`;
 
 const RIG_KEY = "rig-key-padded-to-32-bytes-or-more";
 export const PATH = "/pets/fido";
+// Everyone reads; write and delete stay with the owner.
+const SHARED = { read: ["public"] };
 
 export type CallInit = {
   as?: Who | Spec;
   body?: unknown; // string is sent as is, anything else as JSON
   headers?: Record<string, string>;
+  noType?: boolean; // sends the body with no Content-Type
   // A deploy by an authenticated caller gets its anchor object created first; this skips that.
   noAnchor?: boolean;
+  // `path` is relative to the base URL, not to the API root: /secrets.
+  root?: boolean;
 };
 
 // The route a deploy request names: the `verb` parameter of POST /modules, or the path of PUT <verb>/code.
@@ -100,7 +105,7 @@ export function anchoring(read: ObjectStore, fallback: ObjectStore) {
     }
     await (target.putObject ? target : fallback).putObject?.(
       anchor,
-      { owner: sub, members: {} } as Omit<Stored, "version">,
+      { owner: sub, members: {}, policy: SHARED } as Omit<Stored, "version">,
       null,
     );
   };
@@ -120,6 +125,9 @@ export function rig(
     maxObjectBytes?: number;
     maxShapeChildren?: number;
     maxPathBytes?: number;
+    // The tree-wide log budget; unknown so a test can pass a value the type refuses.
+    maxTreeLogLines?: unknown;
+    maxTreeLogBytes?: unknown;
     // The request deadline (#240).
     requestTimeoutMs?: number;
     // ADR 0018 declarations; unknown because the bobSees and tree fixtures build them untyped.
@@ -135,13 +143,48 @@ export function rig(
     noEtagKey?: boolean;
     // ADR 0027: who may deploy at root scope. Passed through a cast so the rig typechecks before CoreOptions names it.
     operator?: (p: Principal) => boolean;
+    // ADR 0052: whose code runs with a caller's authority; unknown so a test can pass a malformed one.
+    trustedAuthor?: unknown;
+    // ADR 0051: whom the host refuses; unknown so a test can pass a malformed one.
+    refuseSubject?: unknown;
+    // ADR 0050: who may create an object; unknown so a test can pass a malformed one.
+    mayCreate?: unknown;
     // ADR 0027: "implicit" for a test whose point is a deploy with no anchor object.
     objectBinding?: "implicit" | "strict";
     // The routing base and the base that references carry (#37); both default to the rig's BASE.
     basePath?: string;
     publicBasePath?: unknown;
+    // ADR 0028: the caller-identity option; unknown so a test can pass a malformed one.
+    identity?: unknown;
+    // The origin references carry, the Host allowlist and the cross-site allowlist (#347).
+    publicOrigin?: unknown;
+    hosts?: string[];
+    origins?: string[];
+    // ADR 0033: the per-owner caps. Passed through a cast so the rig typechecks before CoreOptions names it.
+    ownerQuota?: unknown;
+    // ADR 0036: the admission option; unknown so a test can pass a malformed or a not-yet-typed one.
+    admission?: unknown;
+    // ADR 0031 section 6: the objects one query call may examine; passed through a cast so the rig typechecks before CoreOptions names it.
+    queryExaminedLimit?: number;
     // Skips creating anchors for deploys, for a suite whose point is a path with no object (it should also set objectBinding "implicit").
     noAnchors?: boolean;
+    // ADR 0030: the secrets option; unknown so the rig typechecks before CoreOptions names it.
+    secrets?: unknown;
+    // ADR 0032: the webhook verification option; unknown so a test can pass a malformed one.
+    webhooks?: unknown;
+    // ADR 0029: the idempotency option; unknown so a test can pass a malformed one.
+    idempotency?: unknown;
+    // ADR 0038: the runs-as-owner option; unknown so a test can pass a malformed one.
+    runsAsOwner?: unknown;
+    // ADR 0040: host-registered native verbs; unknown so a test can pass a malformed one before CoreOptions names it.
+    nativeVerbs?: unknown;
+    // ADR 0025: the operator's ceiling on object and compose grants.
+    grants?: unknown;
+    // ADR 0039: the accessors option; unknown so a test can pass a malformed one.
+    accessors?: unknown;
+    // ADR 0049: the site checks; unknown so a test can pass a malformed one.
+    siteChecks?: unknown;
+    siteCheckTimeMs?: unknown;
   } = {},
 ) {
   const stub: Stub = Object.assign(stubRunner(), { preempts: true, heapCap: true });
@@ -166,6 +209,11 @@ export function rig(
     ...((over.publicBasePath === undefined
       ? {}
       : { publicBasePath: over.publicBasePath }) as Partial<CoreOptions>),
+    ...((over.publicOrigin === undefined
+      ? {}
+      : { publicOrigin: over.publicOrigin }) as Partial<CoreOptions>),
+    ...(over.hosts ? { hosts: over.hosts } : {}),
+    ...(over.origins ? { origins: over.origins } : {}),
     runner,
     ...(preempts ? {} : { trustedVerbs: true }),
     ...(over.log ? { log: over.log } : {}),
@@ -180,6 +228,12 @@ export function rig(
     ...(over.maxObjectBytes === undefined ? {} : { maxObjectBytes: over.maxObjectBytes }),
     ...(over.maxShapeChildren === undefined ? {} : { maxShapeChildren: over.maxShapeChildren }),
     ...(over.maxPathBytes === undefined ? {} : { maxPathBytes: over.maxPathBytes }),
+    ...((over.maxTreeLogLines === undefined
+      ? {}
+      : { maxTreeLogLines: over.maxTreeLogLines }) as Partial<CoreOptions>),
+    ...((over.maxTreeLogBytes === undefined
+      ? {}
+      : { maxTreeLogBytes: over.maxTreeLogBytes }) as Partial<CoreOptions>),
     ...((over.requestTimeoutMs === undefined
       ? {}
       : { requestTimeoutMs: over.requestTimeoutMs }) as Partial<CoreOptions>),
@@ -187,13 +241,54 @@ export function rig(
       ? {}
       : { dataProperties: over.dataProperties }) as Partial<CoreOptions>),
     ...((over.operator === undefined ? {} : { operator: over.operator }) as Partial<CoreOptions>),
+    ...((over.trustedAuthor === undefined
+      ? {}
+      : { trustedAuthor: over.trustedAuthor }) as Partial<CoreOptions>),
+    ...((over.refuseSubject === undefined
+      ? {}
+      : { refuseSubject: over.refuseSubject }) as Partial<CoreOptions>),
+    ...((over.mayCreate === undefined
+      ? {}
+      : { mayCreate: over.mayCreate }) as Partial<CoreOptions>),
+    ...((over.secrets === undefined ? {} : { secrets: over.secrets }) as Partial<CoreOptions>),
+    ...((over.webhooks === undefined ? {} : { webhooks: over.webhooks }) as Partial<CoreOptions>),
+    ...((over.idempotency === undefined
+      ? {}
+      : { idempotency: over.idempotency }) as Partial<CoreOptions>),
+    ...((over.runsAsOwner === undefined
+      ? {}
+      : { runsAsOwner: over.runsAsOwner }) as Partial<CoreOptions>),
+    ...((over.nativeVerbs === undefined
+      ? {}
+      : { nativeVerbs: over.nativeVerbs }) as Partial<CoreOptions>),
+    ...((over.siteChecks === undefined
+      ? {}
+      : { siteChecks: over.siteChecks }) as Partial<CoreOptions>),
+    // Unknown and cast, so a test typechecks before CoreOptions names it.
+    ...((over.siteCheckTimeMs === undefined
+      ? {}
+      : { siteCheckTimeMs: over.siteCheckTimeMs }) as Partial<CoreOptions>),
+    ...((over.grants === undefined ? {} : { grants: over.grants }) as Partial<CoreOptions>),
+    ...((over.accessors === undefined
+      ? {}
+      : { accessors: over.accessors }) as Partial<CoreOptions>),
     ...((over.objectBinding === undefined
       ? {}
       : { objectBinding: over.objectBinding }) as Partial<CoreOptions>),
+    ...((over.identity === undefined ? {} : { identity: over.identity }) as Partial<CoreOptions>),
+    ...((over.ownerQuota === undefined
+      ? {}
+      : { ownerQuota: over.ownerQuota }) as Partial<CoreOptions>),
+    ...((over.admission === undefined
+      ? {}
+      : { admission: over.admission }) as Partial<CoreOptions>),
+    ...((over.queryExaminedLimit === undefined
+      ? {}
+      : { queryExaminedLimit: over.queryExaminedLimit }) as Partial<CoreOptions>),
   });
   const anchorFirst = anchoring(objects, m.objects);
   async function call(method: string, path: string, init: CallInit = {}): Promise<Response> {
-    const target = `${over.basePath ?? BASE}/v1${path}`;
+    const target = `${over.basePath ?? BASE}${init.root ? "" : "/act"}${path}`;
     const headers: Record<string, string> = { ...init.headers };
     if (init.as !== undefined && init.as !== null) {
       headers["x-as"] = typeof init.as === "string" ? init.as : JSON.stringify(init.as);
@@ -211,8 +306,10 @@ export function rig(
         : typeof init.body === "string" || init.body instanceof Uint8Array
           ? (init.body as BodyInit)
           : JSON.stringify(init.body);
-    if (body !== undefined) headers["content-type"] ??= "application/json";
-    const req = new Request(`http://localhost${target}`, { method, headers, body });
+    if (body !== undefined && !init.noType) headers["content-type"] ??= "application/json";
+    // A string body would bring its own type.
+    const sent = init.noType && typeof body === "string" ? new TextEncoder().encode(body) : body;
+    const req = new Request(`http://localhost${target}`, { method, headers, body: sent });
     return core.fetch(req, {}, target);
   }
   // `inner` is the store without the spy, so seeding and reading back leave `spy.calls` alone.
@@ -230,6 +327,7 @@ export function rig(
   };
 }
 
+// Readable by everyone unless `o` names a policy; `policy: undefined` stores none, which leaves the object to its owner.
 export async function seed(
   s: ObjectStore,
   path: string,
@@ -237,7 +335,7 @@ export async function seed(
 ): Promise<string> {
   const v = await s.putObject?.(
     path,
-    { owner: "alice", members: { n: 1 }, ...o } as Omit<Stored, "version">,
+    { owner: "alice", members: { n: 1 }, policy: SHARED, ...o } as Omit<Stored, "version">,
     null,
   );
   assert.equal(typeof v, "string", "seed must create the object");

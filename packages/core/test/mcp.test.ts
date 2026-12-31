@@ -61,7 +61,10 @@ type Key =
   | "type"
   | "required"
   | "additionalProperties"
-  | "invoke_verb"
+  | "call_function"
+  | "call_action"
+  | "get_operation"
+  | "annotations"
   | "list_verbs"
   | "list_objects"
   | "get_object";
@@ -137,10 +140,11 @@ describe("mcp facet: methods and origin", () => {
   });
 });
 
-describe("mcp facet: listing needs no authentication", () => {
-  it("initialize, ping, tools/list and a notification succeed while the provider throws", async () => {
-    const p = throwing();
+describe("mcp facet: every POST authenticates once, before its body is read", () => {
+  it("initialize, ping, tools/list and a notification succeed for an anonymous caller, the provider asked once per POST", async () => {
+    const p = aliceProvider();
     const core = mk(true, { principal: p });
+    let asked = 0;
     for (const body of [
       rpc("initialize", { protocolVersion: "2025-06-18" }),
       rpc("ping"),
@@ -149,11 +153,12 @@ describe("mcp facet: listing needs no authentication", () => {
       const res = await post(core, body);
       assert.equal(res.status, 200, body.method);
       assert.ok("result" in (await json(res)), body.method);
+      asked++;
+      assert.equal(p.calls, asked, `${body.method} authenticated once`);
     }
     const note = await post(core, rpc("notifications/initialized", undefined, null));
     assert.equal(note.status, 202);
     assert.equal(await note.text(), "");
-    assert.equal(p.calls, 0);
   });
 });
 
@@ -163,14 +168,16 @@ describe("mcp facet: initialize", () => {
     return (await json(res)).result as Deep;
   };
 
-  for (const v of ["2025-06-18", "2025-11-25", "2026-07-28"]) {
+  for (const v of ["2025-06-18", "2025-11-25"]) {
     it(`requested ${v} answers ${v}`, async () => {
       assert.equal((await init(v)).protocolVersion, v);
     });
   }
 
-  it("an unsupported revision answers the newest, 2026-07-28", async () => {
-    assert.equal((await init("1999-01-01")).protocolVersion, "2026-07-28");
+  it("2026-07-28, which has no handshake, and an unsupported revision answer 2025-11-25", async () => {
+    for (const v of ["2026-07-28", "1999-01-01"]) {
+      assert.equal((await init(v)).protocolVersion, "2025-11-25", v);
+    }
   });
 
   it("result has capabilities.tools and serverInfo.name restact-js", async () => {
@@ -206,23 +213,35 @@ describe("mcp facet: tools/list", () => {
     ((await json(await post(core, rpc("tools/list")))).result as unknown as { tools: Tool[] })
       .tools;
 
-  it("is exactly the four tools with closed schemas and the draft's members", async () => {
+  const NAMES = [
+    "call_function",
+    "call_action",
+    "get_operation",
+    "list_verbs",
+    "list_objects",
+    "get_object",
+  ];
+
+  it("is exactly the six tools, in order, with closed schemas and the draft's members", async () => {
     const tools = await list(mk(true));
-    assert.deepEqual(tools.map((t) => t.name).sort(), [
-      "get_object",
-      "invoke_verb",
-      "list_objects",
-      "list_verbs",
-    ]);
+    assert.deepEqual(
+      tools.map((t) => t.name),
+      NAMES,
+    );
     const by = Object.fromEntries(tools.map((t) => [t.name, t.inputSchema])) as Deep;
     for (const t of tools) {
       assert.equal(t.inputSchema.additionalProperties, false, t.name);
       assert.equal(typeof t.description, "string", t.name);
     }
-    assert.deepEqual(Object.keys(by.invoke_verb.properties ?? {}).sort(), ["input", "route"]);
-    assert.deepEqual(by.invoke_verb.required, ["route"]);
-    assert.equal(by.invoke_verb.properties.route.type, "string");
-    assert.equal(by.invoke_verb.properties.input.type, "object");
+    for (const call of [by.call_function, by.call_action]) {
+      assert.deepEqual(Object.keys(call.properties ?? {}).sort(), ["input", "route"]);
+      assert.deepEqual(call.required, ["route"]);
+      assert.equal(call.properties.route.type, "string");
+      assert.equal(call.properties.input.type, "object");
+    }
+    assert.deepEqual(Object.keys(by.get_operation.properties ?? {}), ["name"]);
+    assert.deepEqual(by.get_operation.required, ["name"]);
+    assert.equal(by.get_operation.properties.name.type, "string");
     assert.deepEqual(Object.keys(by.list_verbs.properties ?? {}), []);
     assert.deepEqual(Object.keys(by.list_objects.properties).sort(), [
       "pageSize",
@@ -233,6 +252,18 @@ describe("mcp facet: tools/list", () => {
     assert.equal(by.list_objects.properties.pageSize.minimum, 1);
     assert.deepEqual(Object.keys(by.get_object.properties), ["path"]);
     assert.deepEqual(by.get_object.required, ["path"]);
+  });
+
+  it("marks every tool but call_action read-only, and call_action carries neither hint", async () => {
+    const tools = (await list(mk(true))) as (Tool & { annotations?: Record<string, unknown> })[];
+    assert.deepEqual(
+      tools.filter((t) => t.annotations?.readOnlyHint === true).map((t) => t.name),
+      NAMES.filter((n) => n !== "call_action"),
+    );
+    const action = tools.find((t) => t.name === "call_action");
+    assert.ok(action, "call_action is listed");
+    assert.notEqual(action.annotations?.readOnlyHint, true);
+    assert.equal(Object.hasOwn(action.annotations ?? {}, "destructiveHint"), false);
   });
 
   it("is identical for an anonymous and an authenticated caller", async () => {

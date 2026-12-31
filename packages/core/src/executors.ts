@@ -4,7 +4,10 @@ export type ExecutorContext = {
   route: string;
   depth: number;
   owner: string | null;
+  // The request's subject at every frame of the tree, whatever principal the frame runs as.
   caller: string | null;
+  // "owner" for a frame that runs as its verb's owner (ADR 0038 section 10).
+  runsAs?: "owner";
 };
 
 // Settled frames kept after they end; live ones are always kept.

@@ -1,7 +1,14 @@
-// Data only: the expected reds of restact-conformance --profile core from restactd nightly-20261125 (ADR 0008,
-// "Expected reds"), and the features the core advertises, which the binary must find or fail. A bump of
-// RESTACT_CONFORMANCE_TAG in ci.yml re-checks both.
-export type Expected = { id: string; outcome: "FAIL" | "WARN"; issue: string };
+// Data only: the expected reds of restact-conformance from restactd v0.1.0-rc.4 (ADR 0008, "Expected reds"), and the
+// features the core advertises, which the binary must find or fail. A bump of RESTACT_CONFORMANCE_TAG in ci.yml re-checks
+// both.
+// `detail`, when set, must appear in the FAIL, WARN or SKIP line's reason, so only that cause is expected; any other
+// failure of the same check is unexpected.
+export type Expected = {
+  id: string;
+  outcome: "FAIL" | "WARN" | "SKIP";
+  issue: string;
+  detail?: string;
+};
 
 export const EXPECTED: Expected[] = [
   // WARN, a SHOULD the core meets a different way: a runaway loop meets the 2 s deadline (504 timeout) before the
@@ -11,48 +18,167 @@ export const EXPECTED: Expected[] = [
 
 // PASS lines of the pinned run: a pass that becomes a SKIP or disappears shows as fewer, so the count moves with the
 // list.
-export const EXPECTED_PASSES = 95;
+export const EXPECTED_PASSES = 197;
 
 // SKIP lines of the pinned run: a check that starts or stops being skipped (a feature newly advertised, a fixture gone)
-// moves the count. A pin bump (ADR 0008) updates it in the same PR.
-export const EXPECTED_SKIPS = 66;
+// moves the count. A pin bump (ADR 0008) updates it in the same PR. The strict-binding skips are listed in its
+// 2026-12-05 amendment.
+export const EXPECTED_SKIPS = 106;
 
-// The harness runs implicit binding (harness.ts), under which discovery does not advertise object-binding or
-// ancestor-creation-guard; a strict run (#312) adds them back.
+// The harness runs strict binding (harness.ts), which advertises object-binding and ancestor-creation-guard.
 export const REQUIRED_FEATURES: string[] = [
+  "ancestor-creation-guard",
   "atomic-conditional",
+  "caller-groups",
+  "caller-identity",
   "code-management",
   "composition",
   "conditional-requests",
   "data-plane",
   "data-properties",
+  "delete-refuse-cascade",
+  "host-api-root",
+  "idempotency-key",
+  "identity-subject-kind",
+  "invocation-write-scope",
   "mcp-facet",
+  "object-binding",
   "object-cas",
   "object-data-access",
   "object-data-read",
+  "object-delete",
   "object-policy",
   "object-remove",
   "object-self-path",
+  "object-set-subject",
+  "presentation-verbs",
   "property-inheritance",
   "put-null-removes",
   "query-input",
+  "runs-as-owner",
   "source-languages",
   "typed-values",
+  "verb-object-query",
+  "verb-owned-by-caller",
+  "verb-private-default",
   "verb-reference-deployment",
+  "verb-schemas",
 ];
 
 // The second pass (ADR 0008, "The second pass"): the full profile, narrowed to the HTTP Verbs document's `OPT/HTTPV-`
-// checks (the MCP facet's `OPT/HTTPV-MCP-*` share the prefix), against a core with `httpVerbs` on. The webhook checks
-// of the same document use `OPT/WEBHOOK-` and are not part of it. A bump of RESTACT_CONFORMANCE_TAG re-checks the list.
-export const HTTPV_ONLY: string[] = ["OPT/HTTPV-"];
+// checks (the MCP facet's `OPT/HTTPV-MCP-*` share the prefix), its `OPT/WEBHOOK-` and guest-contract checks, the
+// Presentation draft's `OPT/PRES-`, the `OPT/SECRETS-` checks of `/secrets` and the lines below, against a core with
+// `httpVerbs`, `webhooks` and `secrets`. A bump of RESTACT_CONFORMANCE_TAG re-checks the list.
+export const HTTPV_ONLY: string[] = [
+  "OPT/HTTPV-",
+  "OPT/PRES-",
+  "OPT/SECRETS-",
+  "OPT/WEBHOOK-",
+  // Needs a verb that can trap after it wrote, which the check deploys with http=true.
+  "OPT/FAILDETAIL-TRAP",
+  // The guest-contract checks of the HTTP Verbs draft; the first pass runs those of the core draft. JOBS-HANDLE also
+  // takes the core draft's JOBS-HANDLED.
+  "OPT/JSG-ASYNC-HANDLE",
+  "OPT/JSG-HANDLE-",
+  "OPT/JSG-HTTP-",
+  "OPT/JSG-JOBS-HANDLE",
+  "OPT/JSG-PLAIN-HANDLE",
+  // Checks of the Objects draft, which `--profile core` leaves out: those whose feature the core advertises.
+  // ADR 0008 names the ones left out and why.
+  "AUTHZ/ANCESTOR-CLAIM",
+  "AUTHZ/CAS-NONREADER",
+  "AUTHZ/CASCADE-",
+  "AUTHZ/FRESHKEY-OTHER-403",
+  "AUTHZ/FRESHKEY-WILDCARD-403",
+  "AUTHZ/REDEPLOY-NONREADER-409",
+  "AUTHZ/WRITE-AUTHORITY-OWNER-403",
+  "OBJ/READ-TIER-GET",
+  "OBJ/READ-TIER-IMPLIED",
+  "OPT/DATAPLANE-RESERVED-02",
+  "OPT/DELETE-REFUSE-CASCADE",
+  "OPT/OBJBIND-01",
+  "OPT/OBJBIND-CASCADE",
+  "OPT/OBJBIND-ELEVATED-DELETE",
+  "OPT/OBJBIND-GATE",
+  "OPT/OBJBIND-LEADING-WILDCARD",
+  "OPT/OBJBIND-TOKEN",
+  "OPT/OBJDELETE-",
+  "OPT/OBJQUERY-COMMITTED-01",
+  "OPT/OBJQUERY-PREFIX-",
+  "OPT/OBJREMOVE-",
+  "OPT/OBJSHAPE-COMMITTED-01",
+  "OPT/OBJWRITE-RESERVED-NAME",
+  "OPT/PUTNULL-0",
+];
 
+// No expected reds: every check of the second pass passes or skips.
 export const HTTPV_EXPECTED: Expected[] = [];
 
-// PASS lines of the second pass: the `OPT/HTTPV-` checks that do not deploy a verb (all of them, under implicit binding).
-export const HTTPV_PASSES = 21;
+// PASS lines of the second pass.
+export const HTTPV_PASSES = 105;
 
-// SKIP lines of the second pass: OPT/HTTPV-ABSENT, which only runs against a server without `verb-http-handler`.
-export const HTTPV_SKIPS = 1;
+// SKIP lines of the second pass: OPT/HTTPV-ABSENT and OPT/SECRETS-ABSENT, which only run against a server without the
+// feature; OPT/PRES-VIEW-01, which deploys `confpres:get` and so runs in the third pass; OBJ/READ-TIER-GET,
+// AUTHZ/ANCESTOR-CLAIM-VERB-FRAME, OPT/SECRETS-LISTS-CONNECTORS and OPT/SECRETS-LISTS-VERIFIERS, which read a verb's
+// `/props`, which the core does not serve (restact-js#186); and five `OPT/SECRETS-` checks of features the core does not
+// advertise (LATER-ANCHOR, SUBTOKEN, NO-HOOK, INHERITED-USE and BIND-CONNECTOR).
+export const HTTPV_SKIPS = 12;
 
-// The first pass's features and `verb-http-handler`, so a core that loses it fails the pass instead of skipping.
-export const HTTPV_REQUIRED_FEATURES: string[] = [...REQUIRED_FEATURES, "verb-http-handler"];
+// The first pass's features and those `httpVerbs`, `webhooks` and `secrets` add: a core that loses one fails the pass and
+// does not skip.
+export const HTTPV_REQUIRED_FEATURES: string[] = [
+  ...REQUIRED_FEATURES,
+  "secrets-management",
+  "verb-http-handler",
+  "verb-http-query",
+  "verb-relative-location",
+  "webhook-verification",
+];
+
+// The third pass (ADR 0039): the full profile narrowed to the accessor checks, against a core with
+// `accessors: { implicitBinding: "allow" }`.
+// A bump of RESTACT_CONFORMANCE_TAG re-checks the list.
+export const ACCESSOR_ONLY: string[] = [
+  "OPT/ACCESSOR-",
+  "OPT/QINPUT-ACCESSOR-01",
+  "OPT/FNCOND-ACCESSOR-01",
+  // ADR 0039 with ADR 0038: the write-scope cells that need accessors, and the runs-as cells with accessors on.
+  "OPT/WSCOPE-PATCH",
+  "OPT/WSCOPE-RUNS-AS-",
+  // Its third verb has the reserved name `get`, which this core deploys only with accessors on.
+  "OPT/PRES-VIEW-01",
+];
+
+// No expected reds: every check of the third pass passes.
+export const ACCESSOR_EXPECTED: Expected[] = [];
+
+// PASS lines of the third pass: the nine accessor cells, OPT/WSCOPE-PATCH, the three OPT/WSCOPE-RUNS-AS- cells and
+// OPT/PRES-VIEW-01.
+export const ACCESSOR_PASSES = 14;
+
+// SKIP lines of the third pass: none, since every cell's feature is advertised.
+export const ACCESSOR_SKIPS = 0;
+
+// The first pass's features and the three the accessor option adds, so a core that loses one fails instead of skipping.
+export const ACCESSOR_REQUIRED_FEATURES: string[] = [
+  ...REQUIRED_FEATURES,
+  "active-properties",
+  "bare-path-accessor-dispatch",
+  "set-list-accessors",
+];
+
+// The composition leg (#614): the cells of each pass that compose, run under Deno and Bun over the child-process pool.
+// Each runs with the Node run's expectation, read from that pass's pinned table, so a cell that comes out differently
+// on those runtimes is a problem. A bump of RESTACT_CONFORMANCE_TAG re-checks the prefixes.
+export const COMPOSITION_ONLY = {
+  core: [
+    "OPT/COMP-",
+    "OPT/JS-COMPOSE-DENY",
+    "OPT/WSCOPE-COMPOSED",
+    "OPT/WSCOPE-RUNS-AS-OTHER-COMPOSED",
+    "AUTHZ/JS-COMPOSE-CALLER",
+    "COMPOSE/",
+  ],
+  httpVerbs: ["OPT/HTTPV-COMPOSE"],
+  accessors: ["OPT/WSCOPE-RUNS-AS-OTHER-COMPOSED"],
+} as const;

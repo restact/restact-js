@@ -1,6 +1,6 @@
 // Shared pieces for the strict-binding suites on the coupled delete, the ancestor guard and store failures
 // (ADR 0027 sections 7 to 10).
-import type { Access, ObjectStore, VerbStore } from "../src/index.ts";
+import type { Access, VerbStore } from "../src/index.ts";
 import type { Rig } from "./dataPlane.helpers.ts";
 
 // A store with some members replaced. Each replacement gets the real store first (so it can call through), then
@@ -54,13 +54,13 @@ export const objectExists = async (r: Rig, path: string) =>
   (await r.inner.getObject(path)) !== undefined;
 
 // A verb landing at the store the way a concurrent deploy does: bound to the anchor at the version it has now.
-export async function lateDeploy(r: Rig, anchor: string, name: string) {
+export async function lateDeploy(r: Rig, anchor: string, name: string, runsAs: object = {}) {
   const acc = (await r.inner.getAccess?.(anchor)) as Access;
   const v = await (r.innerVerbs as VerbStore).putBound?.(
     {
       pattern: anchor.slice(1),
       name,
-      declarations: { kind: "action" },
+      declarations: { kind: "action", ...runsAs },
       owner: "alice",
       lang: "text/javascript",
       code: enc.encode("export default () => 1"),

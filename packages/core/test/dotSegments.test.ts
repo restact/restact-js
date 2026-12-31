@@ -188,12 +188,12 @@ describe("dot segments in the request-target", () => {
   });
 });
 
-// #90: `\` is not a pchar, but URL parsing turns it into `/` for http, so `/restact\v1\x` would be served as
-// `/restact/v1/x`. The core refuses it in the path of the target, or of request.url when the target is null.
+// #90: `\` is not a pchar, but URL parsing turns it into `/` for http, so `/restact\act\x` would be served as
+// `/restact/act/x`. The core refuses it in the path of the target, or of request.url when the target is null.
 describe("a backslash in the request-target path", () => {
   for (const t of [
     `${BASE}\\.well-known\\restact`,
-    `${BASE}/v1\\pets`,
+    `${BASE}/act\\pets`,
     `${DISCOVERY}\\`,
     "http://localhost/restact\\.well-known/restact",
   ]) {

@@ -104,6 +104,8 @@ describe("a path, pattern, name or owner the store cannot key is refused before 
         ["putObject owner", () => objects.putObject?.("/ok", obj({ owner: bad }), null)],
         ["deleteObject", () => objects.deleteObject?.(`/${bad}`, "v")],
         ["children", () => objects.children?.(`/${bad}`)],
+        ["putBound path", () => verbs.putBound?.(verb(), null, { path: `/${bad}`, version: "v" })],
+        ["deleteBound path", () => verbs.deleteBound?.({ path: `/${bad}`, version: "v" })],
         ["verbs.put pattern", () => verbs.put?.(verb({ pattern: `/${bad}` }), null)],
         ["verbs.put name", () => verbs.put?.(verb({ name: bad }), null)],
         ["verbs.put owner", () => verbs.put?.(verb({ owner: bad }), null)],
@@ -302,6 +304,24 @@ describe("namespaces: tenants share a table set and never see each other", () =>
     assert.ok(va);
   });
 
+  it("deleteBound leaves another namespace's object and verbs at the same path", () => {
+    const db = freshDb();
+    const a = sqliteStore(db, { namespace: "a" });
+    const b = sqliteStore(db, { namespace: "b" });
+    const at = (s: typeof a) => {
+      const version = win(s.objects.putObject?.("/p", obj(), null) as never);
+      win(s.verbs.put?.(verb({ pattern: "p/{id}" }), null) as never);
+      return { path: "/p", version };
+    };
+    const [ofA, ofB] = [at(a), at(b)];
+    const count = (s: typeof a) => (s.verbs.list() as { items: unknown[] }).items.length;
+    assert.equal(b.verbs.deleteBound?.(ofA), false, "b cannot delete at a's version");
+    assert.deepEqual([count(a), count(b)], [1, 1]);
+    assert.equal(b.verbs.deleteBound?.(ofB), true);
+    assert.deepEqual([count(a), count(b)], [1, 0]);
+    assert.ok(a.objects.getObject("/p"));
+  });
+
   it("every statement but the meta read binds the namespace, and none interpolates it", async () => {
     const ns = "tenant-é'; DROP TABLE restact_objects; --";
     const db = freshDb();
@@ -320,6 +340,14 @@ describe("namespaces: tenants share a table set and never see each other", () =>
     await verbs.list("noise");
     await verbs.put?.(verb(), vv);
     await verbs.delete?.("/animals/dogs", "noise", vv);
+    const bound = win((await objects.putObject?.("/p", obj(), null)) as never);
+    const next = await verbs.putBound?.(verb({ pattern: "p" }), null, {
+      path: "/p",
+      version: bound,
+    });
+    assert.equal(typeof next, "string");
+    const now = (await objects.getObject("/p"))?.version as string;
+    assert.equal(await verbs.deleteBound?.({ path: "/p", version: now }), true);
     const others = rec.calls.filter((c) => !c.sql.includes("restact_meta"));
     assert.ok(others.length >= 12, `statements were recorded (${others.length})`);
     for (const c of others) {
@@ -605,7 +633,7 @@ describe("the shared definition runs over a sync and an async driver", () => {
 });
 
 describe("schema", () => {
-  it("is idempotent, leaves two meta rows (schema 1, compat 1), and keeps data", () => {
+  it("is idempotent, leaves two meta rows (schema 3, compat 1), and keeps data", () => {
     const db = freshDb();
     const first = sqliteStore(db);
     win(first.objects.putObject?.("/keep", obj({ members: { k: 1 } }), null) as never);
@@ -613,13 +641,13 @@ describe("schema", () => {
     install(db);
     assert.deepEqual(metaRows(db), [
       ["compat", 1],
-      ["schema", 1],
+      ["schema", 3],
     ]);
     const again = sqliteStore(db); // runs the schema a third time on a used database
     assert.deepEqual((again.objects.getObject("/keep") as { members: unknown }).members, { k: 1 });
     assert.deepEqual(metaRows(db), [
       ["compat", 1],
-      ["schema", 1],
+      ["schema", 3],
     ]);
   });
 
@@ -730,9 +758,29 @@ describe("schema", () => {
 });
 
 describe("the schema check", () => {
-  it("schema 2 with compat 1 runs", async () => {
+  // The build writes schema 3, so a database a later release marked compat 3 is still this build's to use.
+  it("schema 3 with compat 3 runs", async () => {
     const db = freshDb();
-    setMeta(db, "schema", 2);
+    setMeta(db, "schema", 3);
+    setMeta(db, "compat", 3);
+    const { objects } = sqlStore(driverFor(db), sqliteDialect);
+    win(objects.putObject?.("/x", obj(), null) as never);
+    const asy = sqlStore(driverFor(db, "async"), sqliteDialect);
+    assert.ok(await asy.objects.getObject("/x"));
+  });
+
+  it("names schema 3 as this build's when a database needs a newer one", () => {
+    const db = freshDb();
+    setMeta(db, "schema", 4);
+    setMeta(db, "compat", 4);
+    assert.throws(() => sqlStore(driverFor(db), sqliteDialect), {
+      message: /need schema 4 or newer and this build is schema 3; upgrade/,
+    });
+  });
+
+  it("schema 3 with compat 1 runs", async () => {
+    const db = freshDb();
+    setMeta(db, "schema", 3);
     const { objects } = sqlStore(driverFor(db), sqliteDialect);
     win(objects.putObject?.("/x", obj(), null) as never);
     const asy = sqlStore(driverFor(db, "async"), sqliteDialect);
@@ -740,7 +788,9 @@ describe("the schema check", () => {
   });
 
   for (const [label, schemaV, compatV, message] of [
-    ["compat 2", 2, 2, NEWER(2)],
+    ["compat 4", 4, 4, NEWER(4)],
+    ["schema 1 with compat 1", 1, 1, MSG()],
+    ["schema 2 with compat 1", 2, 1, MSG()],
     ["compat 7", 9, 7, NEWER(7)],
     ["schema 0", 0, 0, MSG()],
   ] as const) {
@@ -752,26 +802,26 @@ describe("the schema check", () => {
     });
   }
 
-  it("compat 3 under a custom prefix names that prefix and the compat value", async () => {
+  it("compat 4 under a custom prefix names that prefix and the compat value", async () => {
     const db = freshDb({ prefix: "t_" });
-    setMeta(db, "schema", 3, "t_");
-    setMeta(db, "compat", 3, "t_");
+    setMeta(db, "schema", 4, "t_");
+    setMeta(db, "compat", 4, "t_");
     assert.throws(() => sqlStore(driverFor(db), sqliteDialect, { prefix: "t_" }), {
-      message: NEWER(3, "t_"),
+      message: NEWER(4, "t_"),
     });
     const { objects } = sqlStore(driverFor(db, "async"), sqliteDialect, { prefix: "t_" });
-    await assert.rejects(async () => objects.getObject("/x"), { message: NEWER(3, "t_") });
+    await assert.rejects(async () => objects.getObject("/x"), { message: NEWER(4, "t_") });
   });
 
-  it("compat 2: an async driver rejects the first call, again on the next, then works once the row is 1", async () => {
+  it("compat 4: an async driver rejects the first call, again on the next, then works once the row is 1", async () => {
     const db = freshDb();
-    setMeta(db, "schema", 2);
-    setMeta(db, "compat", 2);
+    setMeta(db, "schema", 4);
+    setMeta(db, "compat", 4);
     const { objects, verbs } = sqlStore(driverFor(db, "async"), sqliteDialect);
-    await assert.rejects(async () => objects.getObject("/x"), { message: NEWER(2) });
+    await assert.rejects(async () => objects.getObject("/x"), { message: NEWER(4) });
     await assert.rejects(
       async () => verbs.list(),
-      { message: NEWER(2) },
+      { message: NEWER(4) },
       "a failure is not memoized",
     );
     setMeta(db, "compat", 1);
@@ -1014,9 +1064,12 @@ describe("an object path must start with a slash", () => {
     it(`${JSON.stringify(path)} is a TypeError on every object operation, and no statement runs`, () => {
       const db = freshDb();
       const rec = recorder(db);
-      const { objects } = sqlStore(rec.driver, sqliteDialect);
+      const { objects, verbs } = sqlStore(rec.driver, sqliteDialect);
       rec.calls.length = 0;
+      const anchor = { path, version: "v" };
       const ops: [string, () => unknown][] = [
+        ["putBound", () => verbs.putBound?.(verb(), null, anchor)],
+        ["deleteBound", () => verbs.deleteBound?.(anchor)],
         ["putObject", () => objects.putObject?.(path, obj(), null)],
         ["getObject", () => objects.getObject(path)],
         ["getAccess", () => objects.getAccess?.(path)],

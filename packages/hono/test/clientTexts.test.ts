@@ -63,7 +63,7 @@ describe("client texts through Hono", () => {
   const call = async (answer: unknown) => {
     runner.answer = answer;
     const before = runner.calls;
-    const res = await fetch(`${srv.origin}${BASE}/v1/a:v`, { method: "POST", body: "x" });
+    const res = await fetch(`${srv.origin}${BASE}/act/a:v`, { method: "POST", body: "x" });
     assert.equal(runner.calls, before + 1, "the runner was reached");
     return { res, body: (await res.json()) as { detail?: string } };
   };
@@ -76,7 +76,7 @@ describe("client texts through Hono", () => {
         jsonrpc: "2.0",
         id: 1,
         method: "tools/call",
-        params: { name: "invoke_verb", arguments: { route: "a:v" } },
+        params: { name: "call_action", arguments: { route: "a:v" } },
       }),
     });
     return (await res.json()) as {

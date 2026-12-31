@@ -1,3 +1,5 @@
+import { refusalResponse, type Slot } from "./admit.ts";
+import type { DriverTree } from "./callTree.ts";
 import { requestTimeout } from "./deadline.ts";
 import { sha256Hex } from "./json.ts";
 import { unavailable } from "./objects.ts";
@@ -9,8 +11,8 @@ import { MAX_WALL_MS, replaced } from "./verbRecord.ts";
 import type { VerbsCtx } from "./verbs.ts";
 
 export type WasmCtx = VerbsCtx & { wasm: NonNullable<VerbsCtx["wasm"]> };
-// What a shared build keeps: no request's deadline, so its writes cannot be cut off by whoever led it (#240).
-type FlightCtx = Omit<WasmCtx, "dl">;
+// What a shared build keeps: no request's deadline or write scope, so its writes cannot be cut off by whoever led it (#240).
+type FlightCtx = Omit<WasmCtx, "dl" | "writeScope">;
 
 // ADR 0015 section 6: a record keeps the hashes of this many pins, the newest last.
 export const MAX_PINS = 4;
@@ -76,8 +78,10 @@ function trustedHash(rec: VerbRecord, pin: string): string | undefined | null {
 export async function artifactOf(
   ctx: WasmCtx,
   rec: VerbRecord,
-  until?: number,
-  root = true, // false in a composed child's frame
+  until: number | undefined, // undefined: the 30 s bound alone
+  root: boolean, // false in a composed child's frame, whose parent may have written already
+  slot?: Slot, // the frame's admission slot: a build it leads is charged to it
+  tree: { tree?: DriverTree } = {}, // the call's tree option: a build it leads runs under it
 ): Promise<{ art: Uint8Array; sha: string } | Response> {
   const { driver, artifacts, builds } = ctx.wasm;
   const listed = trustedHash(rec, driver.pin);
@@ -106,18 +110,52 @@ export async function artifactOf(
   // Measured again, since the store read counts against the caller's time.
   const wait = left();
   if (wait <= 0) return unavailable(ctx.dl);
-  const { dl: _dl, ...held } = ctx;
+  const { dl: _dl, writeScope: _scope, ...held } = ctx;
   let flight = builds.get(key);
   let led: Promise<Build> | undefined;
   // No caller joins a flight older than the bound, so one that never ends strands nobody.
   if (!flight || performance.now() - flight.at >= MAX_WALL_MS) {
-    const own: Flight = { out: build(held, rec), at: performance.now() };
+    // The leader holds the component while the build runs; a waiter holds nothing (ADR 0036 R6, R7).
+    const size = rec.code.length;
+    const over = slot?.charge(size);
+    if (over) {
+      const res = refusalResponse(over, root, slot?.cell);
+      if (root) ranOrNot.add(res);
+      return res;
+    }
+    // Always nested: the build is counted and ordered under the leader's key but never capped, so a same-caller child
+    // does not wait on its leader's cap and a leader's cold build does not hold others' places behind it.
+    const nested = tree.tree ? { tree: { ...tree.tree, nested: true } } : {};
+    const at = performance.now();
+    const own: Flight = { out: build(held, rec, nested), at };
     flight = own;
     builds.set(key, own);
     // The leader's writes hold only the leader: a waiter needs the build alone, so a hung or cancelled put strands
     // nobody. They run even if the leader stops waiting, so a build no caller outlasts still counts.
+    // The run frame then charges the artifact itself, so the build's charge ends with the compile.
+    own.out.then(() => slot?.give(size));
     led = own.out.then((b) => store(held, rec, key, listed, b));
-    led.then(() => forget(builds, key, own));
+    const done = led.then(() => forget(builds, key, own));
+    // A workerd request can end before its writes. Bound the hold from the start of the
+    // compile, even if the store never answers. A waiter still waits only for own.out.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      driver.hold?.(
+        new Promise<void>((resolve) => {
+          const remaining = Math.max(0, MAX_WALL_MS - (performance.now() - at));
+          timer = setTimeout(resolve, remaining);
+          done.then(() => {
+            clearTimeout(timer);
+            resolve();
+          });
+        }),
+      );
+    } catch {
+      clearTimeout(timer);
+      console.warn(
+        "restact: wasmVerbs.hold threw. Shared build writes may stop when the request ends.",
+      );
+    }
   }
   // A caller's own record write counts against its wait, as the leader's does.
   const mine =
@@ -127,12 +165,22 @@ export async function artifactOf(
       return b;
     });
   let timer: ReturnType<typeof setTimeout> | undefined;
+  // A composed child stops waiting when its composer ends; the build runs on for the others.
+  let onEnd: (() => void) | undefined;
   const out = await Promise.race([
     mine,
-    new Promise<"expired">((resolve) => {
+    new Promise<"expired" | "ended">((resolve) => {
       timer = setTimeout(() => resolve("expired"), wait);
+      if (root) return;
+      onEnd = () => resolve("ended");
+      if (ctx.dl.signal.aborted) onEnd();
+      else ctx.dl.signal.addEventListener("abort", onEnd, { once: true });
     }),
-  ]).finally(() => clearTimeout(timer));
+  ]).finally(() => {
+    clearTimeout(timer);
+    if (onEnd) ctx.dl.signal.removeEventListener("abort", onEnd);
+  });
+  if (out === "ended") return requestTimeout();
   if (out === "expired") {
     if (wait >= MAX_WALL_MS) forget(builds, key, flight);
     // A wait the request's own deadline bounded is the deadline's 504 even if its timer fired a millisecond before the
@@ -185,7 +233,7 @@ function forget(builds: Map<string, Flight>, key: string, flight: Flight) {
 // build others wait on. The flight is the compile alone; the leader's writes follow it in store().
 // Its correlation id is its own and names the record, not the caller that led it: later callers wait on the same
 // compile, so no one caller is the one an operator's event concerns.
-async function build(ctx: FlightCtx, rec: VerbRecord): Promise<Build> {
+async function build(ctx: FlightCtx, rec: VerbRecord, tree: { tree?: DriverTree }): Promise<Build> {
   let call: ReturnType<typeof ctx.executors.begin> | undefined;
   try {
     call = ctx.executors.begin({
@@ -197,6 +245,7 @@ async function build(ctx: FlightCtx, rec: VerbRecord): Promise<Build> {
     const out = await ctx.wasm.driver.compile(rec.code, {
       recompile: true,
       correlationId: call.id,
+      ...tree,
     });
     if (!out.ok) {
       const { code: c, message, minted, retryAfterMs } = out.error;

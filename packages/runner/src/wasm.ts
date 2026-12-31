@@ -1,19 +1,25 @@
 // The in-process driver's wasm-verb member (ADR 0015 section 2): VALIDATE through the pinned compiler build.
 // No node: imports, so it loads on any runtime.
-import { pin, wasmCompiler, wasmRunner } from "../gen/integrity.js";
+import { pin, wasmCompiler, wasmRunner, wasmRunnerJspi } from "../gen/integrity.js";
 import { instantiate } from "../gen/wasm_compiler/wasm_compiler.js";
 import {
   type ImportObject,
   instantiate as instantiateRunner,
 } from "../gen/wasm_runner/wasm_runner.js";
+import { jspiCoreFile } from "./coreNames.ts";
 import {
   compileModules,
+  type Digest,
   loadFailure,
   type PluginImports,
   RunnerIntegrityError,
   type RunnerSource,
+  readSource,
 } from "./load.ts";
 import {
+  type AsyncCallOptions,
+  type AsyncImports,
+  type AsyncSpare,
   aborted,
   type CallOptions,
   checkCallOptions,
@@ -24,16 +30,26 @@ import {
   type Spare,
 } from "./runner.ts";
 import { isAborted, notSignal } from "./signal.ts";
-import { createWasiStubs } from "./stubs.ts";
+import { createWasiStubs, withHost } from "./stubs.ts";
+import type { Gate, Place } from "./suspend.ts";
+import { checkTree, readOptions, type Tree } from "./tree.ts";
+import {
+  type CallLimits,
+  composeRefusal,
+  fuelImportAsync,
+  mapValidateTrap,
+  WASM_CODES,
+} from "./wasmCodes.ts";
 import {
   decodeEnvelope,
   encodeRun,
   encodeValidate,
   FUEL_IMPORT,
   MAX_MEMORY,
-  VALIDATE_TRAP,
   WasmFrameError,
 } from "./wasmFrame.ts";
+
+export { fuelImportAsync, mapValidateTrap, WASM_CODES };
 
 export type Envelope = {
   artifactSha256: string;
@@ -42,30 +58,36 @@ export type Envelope = {
   artifact: Uint8Array;
 };
 
-type FuelImport = ImportObject["restactd:wasm-runner/fuel@0.1.0"];
+type FuelImport = ImportObject["restactd:wasm-runner/fuel"];
+// The wired compose functions; the call behind them is the sync or the awaiting one.
+type FuelCompose = {
+  invoke(verb: string, input: Uint8Array): Promise<unknown>;
+  invokeLimited(verb: string, input: Uint8Array, limits: CallLimits): Promise<unknown>;
+};
 
-// The runtime build's per-frame fuel import: a verb's compose goes to the embedder's compose. `lent` never reaches
+// The runtime build's per-frame fuel import: a verb's compose, limited or not, goes to the embedder's. `lent` never reaches
 // the embedder (the core meters by the wall clock) and comes straight back as `back`, so no fuel is credited or lost.
-export function fuelImport(invoke: (verb: string, input: Uint8Array) => unknown) {
+export function fuelImport(
+  invoke: (verb: string, input: Uint8Array) => unknown,
+  invokeLimited: (verb: string, input: Uint8Array, limits: CallLimits) => unknown,
+) {
+  const metered = (run: () => unknown, lent: bigint) => {
+    try {
+      return { reply: run() as { tag: "ok"; val: Uint8Array }, back: lent };
+    } catch (e) {
+      return { reply: composeRefusal(e), back: lent };
+    }
+  };
   return {
-    compose(verb: string, input: Uint8Array, lent: bigint) {
-      try {
-        return { reply: invoke(verb, input) as { tag: "ok"; val: Uint8Array }, back: lent };
-      } catch (e) {
-        // Only a refusal carrying its own payload is the verb's err; a host failure ends the run.
-        const p = Object.hasOwn(e ?? {}, "payload")
-          ? (e as { payload: unknown }).payload
-          : undefined;
-        const { code, message } = (p ?? {}) as { code?: unknown; message?: unknown };
-        if (typeof code !== "string" || typeof message !== "string") throw e;
-        return { reply: { tag: "err" as const, val: { code, message } }, back: lent };
-      }
-    },
+    compose: (verb: string, input: Uint8Array, lent: bigint) =>
+      metered(() => invoke(verb, input), lent),
+    composeLimited: (verb: string, input: Uint8Array, limits: CallLimits, lent: bigint) =>
+      metered(() => invokeLimited(verb, input, limits), lent),
     settle(_left: bigint): void {},
   } satisfies FuelImport;
 }
 // RUN carries only what the header holds (H11): the hash the compile recorded, the fuel and the memory cap.
-export type WasmCall = CallOptions & {
+export type WasmCall = AsyncCallOptions & {
   expectedSha256: string;
   fuel: number;
   memoryBytes: number;
@@ -78,18 +100,10 @@ export type WasmVerbs = {
   // cannot interrupt one.
   compile(
     component: Uint8Array,
-    opts: { recompile: boolean; signal?: AbortSignal; correlationId?: string },
+    opts: { recompile: boolean; signal?: AbortSignal; correlationId?: string; tree?: Tree },
   ): Promise<Outcome<Envelope>>;
   invoke(artifact: Uint8Array, input: Uint8Array, opts: WasmCall): Promise<Outcome<Uint8Array>>;
 };
-
-// The runtime build mints these four (H7); a verb's own forgery of one is invalid-input, not minted.
-export const WASM_CODES: ReadonlySet<string> = new Set([
-  "cpu-budget",
-  "memory-limit",
-  "trap",
-  "internal",
-]);
 
 // What the js driver shares with the wasm one: the per-call imports wiring and the one outcome mapper.
 export type WasmHost = {
@@ -99,12 +113,27 @@ export type WasmHost = {
   runOn(
     spare: Spare,
     bytes: Uint8Array<ArrayBuffer>,
-    imports: CallOptions["imports"],
+    imports: AsyncImports | undefined,
     deadlineAt: number,
     sink: CallOptions["onLog"],
     attested: ReadonlySet<string>,
     signal?: AbortSignal,
   ): Outcome<Uint8Array>;
+  // In JSPI mode a component runs on the JSPI build of the runner under the same cap as a script (ADR 0003, amendment of
+  // 2026-11-29, Q15-1): a place first, then its imports suspend through the same race.
+  jspi?: {
+    gate: Gate;
+    wire(): ReturnType<WasmHost["wire"]>;
+    runOn(
+      spare: AsyncSpare,
+      bytes: Uint8Array<ArrayBuffer>,
+      imports: AsyncImports | undefined,
+      deadlineAt: number,
+      sink: CallOptions["onLog"],
+      attested: ReadonlySet<string>,
+      signal?: AbortSignal,
+    ): Promise<Outcome<Uint8Array>>;
+  };
 };
 
 const MiB = 1024 * 1024;
@@ -113,17 +142,6 @@ const fail = (code: string, message: string): { ok: false; error: RunnerError } 
   ok: false,
   error: { code, message, minted: true },
 });
-
-// H14: a trapped VALIDATE is classified by what the compiler wrote to stderr before it died.
-export function mapValidateTrap(o: { capture: Uint8Array; recompile: boolean }): RunnerError {
-  const text = new TextDecoder().decode(o.capture);
-  const t = o.recompile
-    ? VALIDATE_TRAP.recompile
-    : VALIDATE_TRAP.markers.some((m) => text.includes(m))
-      ? VALIDATE_TRAP.outOfMemory
-      : VALIDATE_TRAP.other;
-  return { code: t.code, message: t.message, minted: true };
-}
 
 // maxTicks is the js runner's variable; a wasm verb's guest gets no environment.
 export const withoutEnv = <T extends { env?: unknown }>({
@@ -137,15 +155,24 @@ type Mods = Record<string, WebAssembly.Module>;
 // One lazy, cached load per build. A {modules} source that bundles only the js runner's modules holds
 // neither build: scripts keep working and a wasm call is refused as unavailable (ADR 0015 section 8).
 // The pool uses it on the main thread so a build is fetched and compiled once, however many jobs race.
-export const lazyModules = (source: RunnerSource | undefined, map: Record<string, string>) => {
+export const lazyModules = (
+  source: RunnerSource | undefined,
+  map: Record<string, string>,
+  digest?: Digest,
+  // Modules this build shares with another: holding only those does not count as holding this build.
+  shared: Record<string, string> = {},
+) => {
   let modules: Promise<Mods> | undefined;
   return {
-    present: () =>
-      !(source && "modules" in source) ||
-      Object.keys(map).some((n) => Object.hasOwn(source.modules, n)),
+    present: () => {
+      const read = source && readSource(source);
+      if (!read || !("modules" in read)) return true;
+      const given = read.modules as Mods;
+      return Object.keys(map).some((n) => !Object.hasOwn(shared, n) && Object.hasOwn(given, n));
+    },
     get(): Promise<Mods> {
       if (modules) return modules;
-      const p = compileModules(source, map);
+      const p = compileModules(source, map, { digest });
       modules = p;
       // Tampered bytes never improve on retry and stay cached; any other failure is retried.
       p.catch((e) => {
@@ -165,12 +192,15 @@ export function createWasmVerbs(
   host?: WasmHost,
   componentCap?: number, // the pool worker's 2 MiB (ADR 0015 section 5); in process it stays 1 MiB
   memoryCeiling: number = 16 * MiB, // the pool worker's 512 MiB; set explicitly, never inferred from componentCap
+  digest?: Digest, // the process child's synchronous hash; see compileModules
 ): WasmVerbs {
   const maxComponentBytes = componentCap ?? 1 * MiB;
   const maxMemoryBytes = memoryCeiling;
-  const lazyBuild = (map: Record<string, string>) => lazyModules(source, map);
+  const lazyBuild = (map: Record<string, string>, shared?: Record<string, string>) =>
+    lazyModules(source, map, digest, shared);
   const compiler = lazyBuild(wasmCompiler);
   const runtime = lazyBuild(wasmRunner);
+  const runtimeJspi = lazyBuild(wasmRunnerJspi, wasmRunner);
   const closed = () => fail("unavailable", "the runner is closed");
 
   return {
@@ -180,7 +210,6 @@ export function createWasmVerbs(
     async invoke(artifact, input, o) {
       try {
         if (isClosed()) return closed();
-        // Options are read once: a getter must not change between the check and the use.
         const {
           deadlineMs,
           onLog: sink,
@@ -190,84 +219,132 @@ export function createWasmVerbs(
           memoryBytes,
           http,
           signal,
-        } = o ?? ({} as WasmCall);
-        const bad = checkCallOptions(input, deadlineMs, sink, signal);
+          tree,
+        } = readOptions(
+          o ?? ({} as WasmCall),
+          "deadlineMs",
+          "onLog",
+          "imports",
+          "expectedSha256",
+          "fuel",
+          "memoryBytes",
+          "http",
+          "signal",
+          "tree",
+        );
+        const bad = checkCallOptions(input, deadlineMs, sink, signal) ?? checkTree(tree);
         if (bad) return bad;
         // Before the frame is built and the runtime loaded: the caller's deadline is already spent.
         if (isAborted(signal)) return aborted();
         if (!isU8(artifact)) return fail("host-error", "the artifact must be a Uint8Array");
         const deadlineAt = performance.now() + deadlineMs;
-        // The header is checked before anything loads: a refused one fetches no module (H11).
-        let frame: Uint8Array<ArrayBuffer>;
-        try {
-          frame = encodeRun({
-            hash: expectedSha256,
-            fuel,
-            // An out-of-range ask stays out of range so encodeRun still refuses it; only a valid one is clamped.
-            memory:
-              Number.isInteger(memoryBytes) && memoryBytes <= MAX_MEMORY
-                ? Math.min(memoryBytes, maxMemoryBytes)
-                : memoryBytes,
-            artifact,
-            input,
-            http: http === true,
-          });
-        } catch (e) {
-          return frameFailure(e);
+        const jspi = host?.jspi;
+        // The place comes before the frame, so a queued call holds no copy of its input and artifact.
+        let place: Place | undefined;
+        if (jspi) {
+          const acquired = jspi.gate.acquire(deadlineAt, signal);
+          const got = acquired instanceof Promise ? await acquired : acquired;
+          if (!got.ok) return got;
+          place = got.value;
         }
-        // The frame holds both now; letting go of the caller's buffers lets the input and the artifact be collected
-        // while the run is under way (#195).
-        artifact = input = NONE;
-        if (!host) return fail("unavailable", "this host cannot run wasm verbs");
-        if (!runtime.present()) return fail("unavailable", "this host has no wasm runner");
-        let mods: Mods;
         try {
-          mods = await runtime.get();
-        } catch (e) {
-          const f = loadFailure(e);
-          return fail(f.code, f.message);
-        }
-        if (isClosed()) return closed(); // a load finishing after close() is dropped
-        // An abort during the load, or a spent deadline, refuses before the verb's instance exists.
-        if (isAborted(signal)) return aborted();
-        if (performance.now() >= deadlineAt) return fail("timeout", "deadline exceeded");
-        // A fresh runner instance per RUN, never shared across callers (H4).
-        const { slot, ...wired } = host.wire();
-        const w = withoutEnv(wired);
-        const stubs = createWasiStubs(w);
-        const root = await instantiateRunner(
-          (name) => {
-            const m = mods[`wasm_runner/${name}`];
+          if (isClosed()) return closed();
+          if (isAborted(signal)) return aborted();
+          // The header is checked before anything loads: a refused one fetches no module (H11).
+          let frame: Uint8Array<ArrayBuffer>;
+          try {
+            frame = encodeRun({
+              hash: expectedSha256,
+              fuel,
+              // An out-of-range ask stays out of range so encodeRun still refuses it; only a valid one is clamped.
+              memory:
+                Number.isInteger(memoryBytes) && memoryBytes <= MAX_MEMORY
+                  ? Math.min(memoryBytes, maxMemoryBytes)
+                  : memoryBytes,
+              artifact,
+              input,
+              http: http === true,
+            });
+          } catch (e) {
+            return frameFailure(e);
+          }
+          // The frame holds both now; letting go of the caller's buffers lets the input and the artifact be collected
+          // while the run is under way (#195).
+          artifact = input = NONE;
+          if (!host) return fail("unavailable", "this host cannot run wasm verbs");
+          const build = jspi ? runtimeJspi : runtime;
+          if (!build.present()) return fail("unavailable", "this host has no wasm runner");
+          let mods: Mods;
+          let glue: typeof import("../gen/wasm_runner_jspi/wasm_runner_jspi.js") | undefined;
+          try {
+            // The JSPI glue loads beside the modules, so a cold first run pays for the slower of the two.
+            [mods, glue] = await Promise.all([
+              build.get(),
+              jspi ? import("../gen/wasm_runner_jspi/wasm_runner_jspi.js") : undefined,
+            ]);
+          } catch (e) {
+            const f = loadFailure(e);
+            return fail(f.code, f.message);
+          }
+          if (isClosed()) return closed(); // a load finishing after close() is dropped
+          // An abort during the load, or a spent deadline, refuses before the verb's instance exists.
+          if (isAborted(signal)) return aborted();
+          if (performance.now() >= deadlineAt) return fail("timeout", "deadline exceeded");
+          // A fresh runner instance per RUN, never shared across callers (H4).
+          const { slot, ...wired } = (jspi ?? host).wire();
+          const w = withoutEnv(wired);
+          const stubs = createWasiStubs(w);
+          // wire() always supplies compose; the cast narrows the wiring's generic signature.
+          const compose = w.plugin["rest-act:plugin/compose"] as unknown as FuelCompose;
+          const get = (name: string) => {
+            const m = mods[jspi ? jspiCoreFile("wasm_runner_jspi", name) : `wasm_runner/${name}`];
             if (!m) throw new Error(`missing core module ${name}`);
             return m;
-          },
-          {
-            ...stubs,
-            ...w.plugin,
-            // wire() always supplies compose; the cast narrows the wiring's generic signature.
-            [FUEL_IMPORT]: fuelImport(
-              w.plugin["rest-act:plugin/compose"]?.invoke as (v: string, i: Uint8Array) => unknown,
-            ),
-          } as never,
-        ); // jco's ImportObject keys carry @version suffixes it does not read
-        if (isClosed()) return closed();
-        return host.runOn(
-          { inst: Object.assign(root, { end: stubs.end }), slot },
-          frame,
-          imports,
-          deadlineAt,
-          sink,
-          WASM_CODES,
-          signal,
-        );
+          };
+          // The casts: w.plugin's type names no interface, and jco's typings show the async compose as synchronous.
+          const root = glue
+            ? await glue.instantiate(get, {
+                ...withHost(stubs, w.plugin),
+                [FUEL_IMPORT]: fuelImportAsync(compose.invoke, compose.invokeLimited),
+              } as never)
+            : await instantiateRunner(get, {
+                ...withHost(stubs, w.plugin),
+                [FUEL_IMPORT]: fuelImport(compose.invoke, compose.invokeLimited),
+              } as never);
+          if (isClosed()) return closed();
+          if (jspi) {
+            return await jspi.runOn(
+              { inst: Object.assign(root, { end: stubs.end }) as AsyncSpare["inst"], slot },
+              frame,
+              imports,
+              deadlineAt,
+              sink,
+              WASM_CODES,
+              signal,
+            );
+          }
+          return host.runOn(
+            { inst: Object.assign(root, { end: stubs.end }) as Spare["inst"], slot },
+            frame,
+            imports,
+            deadlineAt,
+            sink,
+            WASM_CODES,
+            signal,
+          );
+        } finally {
+          place?.release();
+        }
       } catch {
         return fail("host-error", "the host failed during the call");
       }
     },
     async compile(component, o) {
       if (isClosed()) return closed();
-      const signal = o.signal; // read once
+      const { signal, tree, recompile } = readOptions(o, "signal", "tree", "recompile");
       if (notSignal(signal)) return fail("host-error", "signal must be an AbortSignal");
+      const badTree = checkTree(tree);
+      if (badTree) return badTree;
       if (isAborted(signal)) return aborted();
       // The cap comes first: nothing over it is fetched or compiled (H12).
       let frame: Uint8Array;
@@ -297,7 +374,7 @@ export function createWasmVerbs(
           const m = mods[`wasm_compiler/${name}`];
           if (!m) throw new Error(`missing core module ${name}`);
           return m;
-        }, stubs as never); // jco's ImportObject keys carry @version suffixes it does not read
+        }, stubs as never);
         if (isClosed()) return closed();
         if (isAborted(signal)) return aborted();
         const env = decodeEnvelope(root.invoke(frame));
@@ -319,7 +396,7 @@ export function createWasmVerbs(
           return fail(p.code, p.message);
         return {
           ok: false,
-          error: mapValidateTrap({ capture: stubs.captured(), recompile: o.recompile }),
+          error: mapValidateTrap({ capture: stubs.captured(), recompile }),
         };
       }
     },

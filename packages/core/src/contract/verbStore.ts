@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import type { ObjectStore, VerbHeader, VerbRecord, VerbStore } from "../index.ts";
 import type { TestApi } from "./index.ts";
+import { verbUsage } from "./usage.ts";
 
 type Factory = () => VerbStore | Promise<VerbStore>;
 const enc = (s: string) => new TextEncoder().encode(s);
@@ -166,6 +167,10 @@ const PATHS = [
   "p/q/r",
 ];
 
+const WRITERS = { codeBy: "bob", declBy: "carol" } satisfies Pick<VerbHeader, "codeBy" | "declBy">;
+const fullOf = (h: VerbHeader | undefined) => h?.codeFullAuthority;
+const writersOf = (h: VerbHeader | undefined) => ({ codeBy: h?.codeBy, declBy: h?.declBy });
+
 function rec(over: Partial<Omit<VerbRecord, "version">> = {}): Omit<VerbRecord, "version"> {
   return {
     pattern: "/animals/dogs",
@@ -249,6 +254,97 @@ export function verbStoreContract(t: TestApi, name: string, make: Factory, pair?
       assert.equal(await s.get("/animals/dogs", "noise"), undefined);
     });
 
+    // #396: who last wrote a verb's code and declarations rides on the record, in get, list and candidates.
+    t.it("round-trips codeBy and declBy through get and list", async () => {
+      const s = await make();
+      await s.put?.(rec(WRITERS), null);
+      assert.deepEqual(writersOf(await s.get("/animals/dogs", "noise")), WRITERS, "get");
+      assert.deepEqual(writersOf((await flat(s))[0]), WRITERS, "list");
+    });
+
+    // ADR 0038 section 6: codeFullAuthority rides beside codeBy and is compared strictly, as the run-time check does.
+    t.it("round-trips codeFullAuthority through get and list", async () => {
+      const s = await make();
+      await s.put?.(rec({ ...WRITERS, codeFullAuthority: true }), null);
+      assert.equal(fullOf(await s.get("/animals/dogs", "noise")), true, "get");
+      assert.equal(fullOf((await flat(s))[0]), true, "list");
+    });
+
+    // ADR 0043: the owner each exact edge reached rides on the record, read through get.
+    t.it("round-trips callOwners through get, and a put without it reads none back", async () => {
+      const s = await make();
+      const pins = { "ws/1:render": "alice", "lib:fmt": "zed" };
+      const v1 = (await s.put?.(
+        rec({ callOwners: pins } as unknown as Parameters<typeof rec>[0]),
+        null,
+      )) as string;
+      const got = (await s.get("/animals/dogs", "noise")) as { callOwners?: unknown } | undefined;
+      assert.deepEqual(got?.callOwners, pins, "get");
+      assert.equal(typeof (await s.put?.(rec(), v1)), "string", "the replacing put wins");
+      const after = (await s.get("/animals/dogs", "noise")) as { callOwners?: unknown } | undefined;
+      assert.equal(after?.callOwners, undefined, "a put without it leaves none");
+    });
+
+    t.it("candidates: carries codeFullAuthority", async () => {
+      const s = await make();
+      await s.put?.(rec({ ...WRITERS, codeFullAuthority: true, pattern: "animals/dogs" }), null);
+      const got = await ask(s, "animals/dogs/fido", "noise");
+      assert.equal(got.length, 1, "the record is a candidate for its own path");
+      assert.equal(fullOf(got[0]), true);
+    });
+
+    t.it("a put without the mark over a marked record reads none back", async () => {
+      const s = await make();
+      const v1 = (await s.put?.(rec({ ...WRITERS, codeFullAuthority: true }), null)) as string;
+      assert.equal(typeof (await s.put?.(rec(WRITERS), v1)), "string", "the replacing put wins");
+      assert.equal(fullOf(await s.get("/animals/dogs", "noise")), undefined, "get");
+      assert.equal(fullOf((await flat(s))[0]), undefined, "list");
+    });
+
+    // Named for candidates so the suite's own sabotage checks attribute a store that drops it to a candidates case.
+    t.it("candidates: carries codeBy and declBy", async () => {
+      const s = await make();
+      // pattern form has no leading slash; a store that matches strictly would answer nothing for rec()'s default
+      await s.put?.(rec({ ...WRITERS, pattern: "animals/dogs" }), null);
+      const got = await ask(s, "animals/dogs/fido", "noise");
+      assert.equal(got.length, 1, "the record is a candidate for its own path");
+      assert.deepEqual(writersOf(got[0]), WRITERS);
+    });
+
+    t.it("a record put without writers reads none back", async () => {
+      const s = await make();
+      await s.put?.(rec(), null);
+      const none = { codeBy: undefined, declBy: undefined };
+      assert.deepEqual(writersOf(await s.get("/animals/dogs", "noise")), none, "get");
+      assert.deepEqual(writersOf((await flat(s))[0]), none, "list");
+    });
+
+    // Replace, not merge: a store that merges would keep stale writers, and ownedByCaller would read true.
+    t.it("a put without writers over a record with writers reads none back", async () => {
+      const s = await make();
+      const v1 = (await s.put?.(rec(WRITERS), null)) as string;
+      assert.equal(typeof v1, "string");
+      const v2 = await s.put?.(rec(), v1);
+      assert.equal(typeof v2, "string", "the replacing put wins");
+      const none = { codeBy: undefined, declBy: undefined };
+      assert.deepEqual(writersOf(await s.get("/animals/dogs", "noise")), none, "get");
+      assert.deepEqual(writersOf((await flat(s))[0]), none, "list");
+    });
+
+    // Named for candidates so the suite's sabotage checks attribute it correctly.
+    t.it(
+      "candidates: a put without writers over a record with writers reads none back",
+      async () => {
+        const s = await make();
+        const v1 = (await s.put?.(rec({ ...WRITERS, pattern: "animals/dogs" }), null)) as string;
+        const v2 = await s.put?.(rec({ pattern: "animals/dogs" }), v1);
+        assert.equal(typeof v2, "string", "the replacing put wins");
+        const got = await ask(s, "animals/dogs/fido", "noise");
+        assert.equal(got.length, 1, "the record is a candidate for its own path");
+        assert.deepEqual(writersOf(got[0]), { codeBy: undefined, declBy: undefined });
+      },
+    );
+
     // One trusted hash per runner pin (ADR 0015); the order is part of the data, the oldest pin first.
     t.it("round-trips artifactHashes in order, and keeps them off the list headers", async () => {
       const s = await make();
@@ -289,6 +385,45 @@ export function verbStoreContract(t: TestApi, name: string, make: Factory, pair?
       assert.deepEqual((await s.get("/animals/dogs", "noise"))?.declarations.imports, imports);
       assert.deepEqual((await flat(s))[0]?.declarations.imports, imports);
     });
+
+    // ADR 0041 section 6: a schema is nested JSON in the declarations, with member names a naive store mangles. A store
+    // that rebuilds it through a plain object, sorts or flattens it, or aliases the returned value fails here.
+    t.it(
+      "round-trips nested JSON declarations, __proto__ and constructor members included, in get, list and candidates",
+      async () => {
+        const s = await make();
+        let chain: unknown = { type: "string" };
+        for (let i = 0; i < 60; i++) chain = { not: chain };
+        const text =
+          '{"maximum":9007199254740993,"minimum":-1e300,' +
+          '"properties":{"__proto__":{"type":"string"},"constructor":{"type":"integer"},"10":{},"2":{}},' +
+          '"description":"é 😀 \\u0000 end","$defs":{"chain":' +
+          JSON.stringify(chain) +
+          "}}";
+        // The expectation is a separate parse of the same text, so a store that keeps the caller's object cannot
+        // pass by sharing it with the comparison.
+        const x = JSON.parse(text);
+        const want = { kind: "function", inputSchema: JSON.parse(text), outputSchema: true };
+        await s.put?.(
+          rec({ declarations: { kind: "function", inputSchema: x, outputSchema: true } }),
+          null,
+        );
+        const check = (got: Record<string, unknown> | undefined, where: string) => {
+          assert.deepEqual(got, want, where);
+          const props = ((got ?? {}).inputSchema as { properties: object }).properties;
+          assert.ok(Object.hasOwn(props, "__proto__"), `${where}: __proto__ is an own member`);
+          assert.equal(Object.getPrototypeOf(props), Object.prototype, where);
+        };
+        const got = await s.get("/animals/dogs", "noise");
+        check(got?.declarations, "get");
+        check((await flat(s))[0]?.declarations, "list");
+        check((await ask(s, "/animals/dogs", "noise"))[0]?.declarations, "candidates");
+        // a value a caller mutates must not reach the next read
+        (got?.declarations.inputSchema as { description?: string }).description = "changed";
+        (x as { description?: string }).description = "caller changed it after put";
+        check((await s.get("/animals/dogs", "noise"))?.declarations, "get after a mutation");
+      },
+    );
 
     t.it("lists headers without the code, and filters by verb name", async () => {
       const s = await make();
@@ -740,6 +875,120 @@ export function verbStoreContract(t: TestApi, name: string, make: Factory, pair?
       },
     );
 
+    // Per-owner usage (#166, ADR 0033 sections 5 and 10): a verb count and the byte length of the stored code. `usage`
+    // is optional, so these return early on a store without it; each shipped store has a cell asserting it exists.
+    t.it("usage: an owner with nothing, and null, hold zero", async () => {
+      const s = await make();
+      const usage = verbUsage(s);
+      if (!usage) return;
+      assert.deepEqual(await usage("alice"), { verbs: 0, bytes: 0 });
+      assert.deepEqual(await usage(null), { verbs: 0, bytes: 0 });
+    });
+
+    t.it("usage: a script and a byte array each add one verb and their code length", async () => {
+      const s = await make();
+      const usage = verbUsage(s);
+      if (!usage) return;
+      const script = enc("export default () => 'é😀'"); // multi-byte: bytes, not characters
+      const wasm = new Uint8Array(37).map((_, i) => i); // not text
+      await s.put?.(rec({ pattern: "/a", code: script }), null);
+      assert.deepEqual(await usage("alice"), { verbs: 1, bytes: script.length });
+      await s.put?.(rec({ pattern: "/b", lang: "application/wasm", code: wasm }), null);
+      assert.deepEqual(await usage("alice"), { verbs: 2, bytes: script.length + 37 });
+    });
+
+    t.it(
+      "usage: a redeploy that changes the code length moves the bytes by the difference",
+      async () => {
+        const s = await make();
+        const usage = verbUsage(s);
+        if (!usage) return;
+        const v1 = (await s.put?.(rec({ code: enc("x".repeat(10)) }), null)) as string;
+        const v2 = (await s.put?.(rec({ code: enc("x".repeat(300)) }), v1)) as string;
+        assert.deepEqual(await usage("alice"), { verbs: 1, bytes: 300 });
+        await s.put?.(rec({ code: enc("x".repeat(4)) }), v2);
+        assert.deepEqual(await usage("alice"), { verbs: 1, bytes: 4 });
+      },
+    );
+
+    t.it(
+      "usage: a delete takes away the verb and its code, and the last returns to zero",
+      async () => {
+        const s = await make();
+        const usage = verbUsage(s);
+        if (!usage) return;
+        const va = (await s.put?.(rec({ pattern: "/a", code: enc("aaa") }), null)) as string;
+        const vb = (await s.put?.(rec({ pattern: "/b", code: enc("bbbbb") }), null)) as string;
+        assert.equal(await s.delete?.("/a", "noise", va), true);
+        assert.deepEqual(await usage("alice"), { verbs: 1, bytes: 5 });
+        assert.equal(await s.delete?.("/b", "noise", vb), true);
+        assert.deepEqual(await usage("alice"), { verbs: 0, bytes: 0 });
+      },
+    );
+
+    t.it("usage: a lost create, replace or delete changes nothing", async () => {
+      const s = await make();
+      const usage = verbUsage(s);
+      if (!usage) return;
+      const v1 = (await s.put?.(rec({ code: enc("one") }), null)) as string;
+      await s.put?.(rec({ code: enc("twotwo") }), v1);
+      const held = { verbs: 1, bytes: 6 };
+      assert.equal(await s.put?.(rec({ owner: "bob", code: enc("z".repeat(50)) }), null), false);
+      assert.equal(await s.put?.(rec({ code: enc("z".repeat(50)) }), v1), false, "stale replace");
+      assert.equal(await s.delete?.("/animals/dogs", "noise", v1), false, "stale delete");
+      assert.deepEqual(await usage("alice"), held);
+      assert.deepEqual(await usage("bob"), { verbs: 0, bytes: 0 });
+    });
+
+    t.it("usage: owners are separate, and null is an owner of its own", async () => {
+      const s = await make();
+      const usage = verbUsage(s);
+      if (!usage) return;
+      await s.put?.(rec({ pattern: "/a", owner: "alice", code: enc("a") }), null);
+      const vb = (await s.put?.(
+        rec({ pattern: "/b", owner: "bob", code: enc("bb") }),
+        null,
+      )) as string;
+      await s.put?.(rec({ pattern: "/c", owner: null, code: enc("ccc") }), null);
+      assert.deepEqual(await usage("alice"), { verbs: 1, bytes: 1 });
+      assert.deepEqual(await usage("bob"), { verbs: 1, bytes: 2 });
+      assert.deepEqual(await usage(null), { verbs: 1, bytes: 3 });
+      await s.delete?.("/b", "noise", vb);
+      assert.deepEqual(await usage("alice"), { verbs: 1, bytes: 1 }, "bob's delete leaves alice's");
+      assert.deepEqual(await usage(null), { verbs: 1, bytes: 3 }, "and the null owner's");
+    });
+
+    t.it("usage: the figures are of type number", async () => {
+      const s = await make();
+      const usage = verbUsage(s);
+      if (!usage) return;
+      await s.put?.(rec(), null);
+      for (const owner of ["alice", "nobody", null]) {
+        const u = await usage(owner);
+        assert.equal(typeof u.verbs, "number");
+        assert.equal(typeof u.bytes, "number");
+      }
+    });
+
+    t.it(
+      "usage: sixteen concurrent creates of distinct routes by one owner count exactly sixteen",
+      async () => {
+        const s = await make();
+        const usage = verbUsage(s);
+        if (!usage) return;
+        const results = await Promise.all(
+          Array.from({ length: 16 }, (_, i) =>
+            s.put?.(rec({ pattern: `/c/${i}`, code: enc("x".repeat(i + 1)) }), null),
+          ),
+        );
+        assert.ok(
+          results.every((r) => typeof r === "string"),
+          "every distinct create wins",
+        );
+        assert.deepEqual(await usage("alice"), { verbs: 16, bytes: (16 * 17) / 2 });
+      },
+    );
+
     // The core asks `candidates(path, undefined, { signal })` on every request.
     t.it(
       "candidates: accepts a trailing unaborted { signal } and answers as without one",
@@ -837,6 +1086,38 @@ function boundVerbCases(t: TestApi, name: string, pair: PairFactory) {
       assert.notEqual(v2, v1);
       assertBytes((await s.get(BOUND_PATTERN, "noise"))?.code, enc("two"));
       assert.notEqual((await objects.getObject(ANCHOR))?.version, a2);
+    });
+
+    // The strict-binding deploy writes through putBound, so the figure has to follow it as it follows put (ADR 0033 section 7).
+    t.it("usage: a putBound create and a putBound replace move the figure like put", async () => {
+      const { s, objects, anchorVersion } = await boundPair(pair);
+      const usage = verbUsage(s);
+      if (!usage) return;
+      assert.ok(s.putBound);
+      const v1 = (await s.putBound(rec({ pattern: BOUND_PATTERN, code: enc("one") }), null, {
+        path: ANCHOR,
+        version: anchorVersion,
+      })) as string;
+      assert.deepEqual(await usage("alice"), { verbs: 1, bytes: 3 });
+      const a2 = (await objects.getObject(ANCHOR))?.version as string;
+      await s.putBound(rec({ pattern: BOUND_PATTERN, code: enc("twotwo") }), v1, {
+        path: ANCHOR,
+        version: a2,
+      });
+      assert.deepEqual(await usage("alice"), { verbs: 1, bytes: 6 });
+      assert.equal(
+        await s.putBound(rec({ pattern: BOUND_PATTERN, code: enc("z".repeat(40)) }), v1, {
+          path: ANCHOR,
+          version: a2,
+        }),
+        false,
+        "a lost putBound",
+      );
+      assert.deepEqual(
+        await usage("alice"),
+        { verbs: 1, bytes: 6 },
+        "a lost putBound changes nothing",
+      );
     });
 
     t.it("putBound with a stale verb version is false and writes and bumps nothing", async () => {
@@ -996,6 +1277,160 @@ function boundVerbCases(t: TestApi, name: string, pair: PairFactory) {
           )),
           "string",
         );
+      },
+    );
+
+    // deleteBound is optional (ADR 0027 section 7), so these return early on a store without it.
+    const verbsAt = [
+      [BOUND_PATTERN, "noise"],
+      ["counters", "exact"],
+      ["counters/{id}/x/{id}", "deep"],
+    ] as const;
+    const verbsNear = [
+      ["counters/a", "v"],
+      ["counters/a/{id}", "v"],
+      ["counters2", "v"],
+      ["counter", "v"],
+      ["{id}", "v"],
+      ["", "v"],
+    ] as const;
+    async function deletable() {
+      const { s, objects, anchorVersion } = await boundPair(pair);
+      if (!s.deleteBound) return undefined;
+      await seedAll(s, [...verbsAt, ...verbsNear]);
+      const left = async () => (await flat(s)).map(route).sort();
+      const all = [...verbsAt, ...verbsNear].map(([p, n]) => `${p}:${n}`).sort();
+      const near = verbsNear.map(([p, n]) => `${p}:${n}`).sort();
+      const drop = s.deleteBound.bind(s);
+      return { s, objects, version: anchorVersion, left, all, near, drop };
+    }
+
+    t.it("deleteBound removes the object and every verb anchored there, no other", async () => {
+      const d = await deletable();
+      if (!d) return;
+      const { s, objects, version, left, near, drop } = d;
+      await objects.putObject?.("/counters/a", { owner: "alice", members: {} }, null);
+      // A write that leaves the object's version alone does not make a listed verb outlive it.
+      const cur = (await s.get("counters", "exact"))?.version as string;
+      assert.equal(
+        typeof (await s.put?.(rec({ pattern: "counters", name: "exact" }), cur)),
+        "string",
+      );
+      const o = { signal: new AbortController().signal };
+      assert.equal(await drop({ path: ANCHOR, version }, o), true);
+      assert.equal(await objects.getObject(ANCHOR), undefined);
+      assert.ok(await objects.getObject("/counters/a"), "an object below stays");
+      assert.deepEqual(await left(), near);
+      for (const [p, n] of verbsAt) assert.equal(await s.get(p, n), undefined);
+      const found = (await s.candidates("counters", "exact")).map(route);
+      assert.equal(found.includes("counters:exact"), false);
+    });
+
+    t.it("deleteBound removes an object no verb is anchored at", async () => {
+      const { s, objects, anchorVersion } = await boundPair(pair);
+      if (!s.deleteBound) return;
+      assert.equal(await s.deleteBound({ path: ANCHOR, version: anchorVersion }), true);
+      assert.equal(await objects.getObject(ANCHOR), undefined);
+    });
+
+    t.it("deleteBound with a stale version is false and removes nothing", async () => {
+      const d = await deletable();
+      if (!d) return;
+      const { objects, version, left, all, drop } = d;
+      assert.equal(await drop({ path: ANCHOR, version: "stale" }), false);
+      assert.deepEqual(await left(), all);
+      assert.equal((await objects.getObject(ANCHOR))?.version, version);
+    });
+
+    t.it("deleteBound with an absent object is false and removes no verb", async () => {
+      const d = await deletable();
+      if (!d) return;
+      const { objects, version, left, all, drop } = d;
+      assert.equal(await objects.deleteObject?.(ANCHOR, version), true);
+      assert.equal(await drop({ path: ANCHOR, version }), false);
+      assert.deepEqual(await left(), all);
+    });
+
+    t.it("deleteBound after a putBound is false and leaves every verb and the object", async () => {
+      const d = await deletable();
+      if (!d) return;
+      const { s, objects, version, left, all, drop } = d;
+      const late = await s.putBound?.(rec({ pattern: BOUND_PATTERN, name: "late" }), null, {
+        path: ANCHOR,
+        version,
+      });
+      assert.equal(typeof late, "string");
+      assert.equal(await drop({ path: ANCHOR, version }), false);
+      assert.deepEqual(await left(), [...all, `${BOUND_PATTERN}:late`].sort());
+      assert.ok(await objects.getObject(ANCHOR), "the object stays");
+    });
+
+    t.it("a putBound and a deleteBound at one version: exactly one wins", async () => {
+      const d = await deletable();
+      if (!d) return;
+      const { s, objects, version, left, all, near, drop } = d;
+      assert.ok(s.putBound);
+      const put = s.putBound.bind(s);
+      const anchor = { path: ANCHOR, version };
+      const [wrote, gone] = await Promise.all([
+        (async () => put(rec({ pattern: BOUND_PATTERN, name: "late" }), null, anchor))(),
+        (async () => drop(anchor))(),
+      ]);
+      if (gone) {
+        assert.equal(wrote, false);
+        assert.deepEqual(await left(), near, "no verb is left on an absent object");
+        assert.equal(await objects.getObject(ANCHOR), undefined);
+      } else {
+        assert.equal(typeof wrote, "string");
+        assert.deepEqual(await left(), [...all, `${BOUND_PATTERN}:late`].sort());
+        assert.ok(await objects.getObject(ANCHOR), "the object stays");
+      }
+    });
+
+    // What `_cascade=refuse` rests on (ADR 0027 section 7), and a cascade on a store without deleteBound.
+    t.it("a putBound and a deleteObject at one version: exactly one wins", async () => {
+      const { s, objects, anchorVersion: version } = await boundPair(pair);
+      assert.ok(s.putBound && objects.deleteObject);
+      const put = s.putBound.bind(s);
+      const drop = objects.deleteObject.bind(objects);
+      const [wrote, gone] = await Promise.all([
+        (async () => put(rec({ pattern: BOUND_PATTERN }), null, { path: ANCHOR, version }))(),
+        (async () => drop(ANCHOR, version))(),
+      ]);
+      const left = await s.get(BOUND_PATTERN, "noise");
+      if (gone) {
+        assert.equal(wrote, false);
+        assert.equal(left, undefined, "no verb is left on an absent object");
+        assert.equal(await objects.getObject(ANCHOR), undefined);
+      } else {
+        assert.equal(typeof wrote, "string");
+        assert.ok(left);
+        assert.ok(await objects.getObject(ANCHOR), "the object stays");
+      }
+    });
+
+    // The patterns treat {id} as a wildcard, so none of them is anchored at an object whose path spells it.
+    t.it("deleteBound at a path with a literal {id} removes the object and no verb", async () => {
+      const d = await deletable();
+      if (!d) return;
+      const { objects, left, all, drop } = d;
+      const path = "/counters/{id}";
+      const version = await objects.putObject?.(path, { owner: "alice", members: {} }, null);
+      assert.equal(await drop({ path, version: version as string }), true);
+      assert.equal(await objects.getObject(path), undefined);
+      assert.deepEqual(await left(), all);
+    });
+
+    t.it(
+      "usage: a deleteBound takes the verbs and the object off their owner's figures",
+      async () => {
+        const d = await deletable();
+        if (!d) return;
+        const usage = verbUsage(d.s);
+        if (!usage || !d.objects.usage) return;
+        assert.equal(await d.drop({ path: ANCHOR, version: d.version }), true);
+        assert.equal((await usage("alice")).verbs, verbsNear.length);
+        assert.equal((await d.objects.usage("alice")).objects, 0);
       },
     );
 

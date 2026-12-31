@@ -56,7 +56,7 @@ for (const d of drivers) {
       ]) {
         await anchored(server.origin, `a:${name}`);
         const res = await fetch(
-          `${server.origin}${BASE}/v1/modules?verb=${encodeURIComponent(`a:${name}`)}&kind=action${query}`,
+          `${server.origin}${BASE}/act/modules?verb=${encodeURIComponent(`a:${name}`)}&kind=action${query}`,
           { method: "POST", headers: { "content-type": "text/javascript" }, body: EIGHT },
         );
         assert.equal(res.status, 201, `deploying ${name}: ${await res.text()}`);
@@ -68,7 +68,7 @@ for (const d of drivers) {
     });
 
     const post = (name: string) =>
-      fetch(`${server.origin}${BASE}/v1/a:${name}`, { method: "POST", body: "x" });
+      fetch(`${server.origin}${BASE}/act/a:${name}`, { method: "POST", body: "x" });
 
     it("an 8 MiB allocation under mem_mb=2 is 507 memory-limit", async () => {
       const res = await post("capped");

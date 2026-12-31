@@ -10,17 +10,25 @@ import { ensureGen, PKG } from "./helpers.ts";
 import { loadIntegrity } from "./workerd-ship-helpers.ts";
 
 type Build = (pkg: string, gen: string, integrity: unknown) => unknown;
+type BuildKind = (kind: string, pkg: string, gen: string, integrity: unknown) => unknown;
 const CHILD = join("src", "workerd", "child.ts");
 
 async function setup() {
   ensureGen();
-  const ns = (await import(join(PKG, "scripts", "child-bundle.ts"))) as { buildJsChild?: Build };
+  const ns = (await import(join(PKG, "scripts", "child-bundle.ts"))) as {
+    buildJsChild?: Build;
+    buildChild?: BuildKind;
+  };
   assert.equal(
     typeof ns.buildJsChild,
     "function",
     "scripts/child-bundle.ts must export buildJsChild",
   );
-  return { build: ns.buildJsChild as Build, integrity: await loadIntegrity() };
+  return {
+    build: ns.buildJsChild as Build,
+    buildKind: ns.buildChild as BuildKind,
+    integrity: await loadIntegrity(),
+  };
 }
 
 function tree(t: { after(fn: () => void): void }) {
@@ -61,3 +69,23 @@ test("the generator refuses a closure that reaches a must-not prefix", async (t)
   writeFileSync(f, `${readFileSync(f, "utf8")}\nimport "../node/clean.js";\n`);
   assert.throws(() => build(pkg, join(PKG, "gen"), integrity), /must not ship/);
 });
+
+// Each kind ships only its own children: the wr and cc entries are legal in their own bundle and dead weight in the other.
+// Both files are real and clean, so only the per-kind exclusion can refuse the edit.
+const CROSS: [string, string, string, string][] = [
+  ["wr", join("src", "workerd", "wasm-child.ts"), "./compile-child.js", "the cc child"],
+  ["cc", join("src", "workerd", "compile-child.ts"), "./child.js", "the js child"],
+  ["wr", join("src", "workerd", "wasm-child.ts"), "./child.js", "the js child"],
+];
+for (const [kind, file, spec, what] of CROSS) {
+  test(`the ${kind} bundle refuses a closure that reaches ${what}`, async (t) => {
+    const { buildKind, integrity } = await setup();
+    assert.equal(typeof buildKind, "function", "scripts/child-bundle.ts must export buildChild");
+    const pkg = tree(t);
+    const f = join(pkg, file);
+    // The control: the unedited tree builds, so the refusal below is about the added import.
+    assert.doesNotThrow(() => buildKind(kind, pkg, join(PKG, "gen"), integrity));
+    writeFileSync(f, `${readFileSync(f, "utf8")}\nimport "${spec}";\n`);
+    assert.throws(() => buildKind(kind, pkg, join(PKG, "gen"), integrity), /must not ship/);
+  });
+}

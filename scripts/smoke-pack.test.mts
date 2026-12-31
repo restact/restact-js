@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -15,9 +16,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, before, beforeEach, test } from "node:test";
 import { pathToFileURL } from "node:url";
+import { coreCopies } from "./core-copies.mts";
 import {
   type App,
   cooldown,
+  judgeStart,
   packAll,
   SmokeError,
   type Stage,
@@ -99,7 +102,7 @@ afterEach(async () => {
     [],
     "smoke left a restact-smoke-* directory behind",
   );
-  for (const port of [8787, 8788]) assert.ok(await portFree(port), `port ${port} still held`);
+  for (const port of [8787, 8788, 8789]) assert.ok(await portFree(port), `port ${port} still held`);
 });
 
 let n = 0;
@@ -151,8 +154,10 @@ test("a missing runner wasm fails", slow, async () => {
 });
 
 // The pair loads lazily, for wasm verbs only, so no verb call would notice it gone. One half per run, so a
-// check that covers only one of the two maps is caught.
-for (const half of ["wasm_compiler", "wasm_runner"]) {
+// check that covers only one of the two maps is caught. The two JSPI builds load only where the engine has JSPI, so again
+// only their hashes show a file gone. Their directories hold their conditional-host-import modules, hence the wider
+// pattern; the core modules they share go with the sync builds' files.
+for (const half of ["wasm_compiler", "wasm_runner", "js_runner_jspi", "wasm_runner_jspi"]) {
   test(`a missing ${half} module fails`, slow, async () => {
     const bad = rewrite("@restact/runner", (p) => {
       const dir = join(p, "gen", half);
@@ -163,8 +168,44 @@ for (const half of ["wasm_compiler", "wasm_runner"]) {
     await rejectsAt(
       smoke("hono", bad),
       "import",
-      new RegExp(`gen/${half}/${half}\\.core\\d*\\.wasm is missing`),
+      new RegExp(`gen/${half}/${half}\\..*\\.wasm is missing`),
     );
+  });
+}
+
+for (const [core, copy] of [
+  ["js_runner.core.wasm", "js_runner_jspi/js_runner_jspi.core.wasm"],
+  ["wasm_runner/wasm_runner.core2.wasm", "wasm_runner_jspi/wasm_runner_jspi.core2.wasm"],
+] as const) {
+  test(`a second copy of ${core} fails`, slow, async () => {
+    const bad = rewrite("@restact/runner", (p) =>
+      copyFileSync(join(p, "gen", core), join(p, "gen", copy)),
+    );
+    await rejectsAt(smoke("hono", bad), "import", /\.wasm is a second copy of \S+\.wasm/);
+  });
+}
+
+test("coreCopies passes the small modules two JSPI builds repeat, and names a copy whatever it is called", () => {
+  const dir = mkdtempSync(join(scratch, "copies-"));
+  mkdirSync(join(dir, "gen/a_jspi"), { recursive: true });
+  mkdirSync(join(dir, "gen/b_jspi"));
+  writeFileSync(join(dir, "gen/a.core.wasm"), "core");
+  writeFileSync(join(dir, "gen/a_jspi/a_jspi.conditional-host-import-0.wasm"), "small");
+  writeFileSync(join(dir, "gen/b_jspi/b_jspi.conditional-host-import-3.wasm"), "small");
+  assert.deepEqual(coreCopies(dir), []);
+  writeFileSync(join(dir, "gen/b_jspi/other.wasm"), "core");
+  assert.deepEqual(coreCopies(dir), ["gen/b_jspi/other.wasm is a second copy of gen/a.core.wasm"]);
+});
+
+// A glue .js is checked by hash only: it is not in the per-file maps, and a changed byte still imports.
+for (const glue of ["gen/wasm_runner_jspi/wasm_runner_jspi.js", "gen/js_runner.js"]) {
+  test(`a changed byte in ${glue} fails`, slow, async () => {
+    const bad = rewrite("@restact/runner", (p) => {
+      const file = join(p, glue);
+      assert.ok(existsSync(file), `fixture: the runner tarball has ${glue}`);
+      writeFileSync(file, `${readFileSync(file, "utf8")}\n`);
+    });
+    await rejectsAt(smoke("hono", bad), "import", /does not match its hash/);
   });
 }
 
@@ -219,8 +260,8 @@ function withHandler(body: string): Tarballs {
   return rewrite("@restact/hono", (p) => {
     const file = join(p, "dist/index.js");
     const src = readFileSync(file, "utf8");
-    const call = "return core.fetch(c.req.raw, c, target);";
-    assert.ok(src.includes(call), "fixture: hono's handler still ends in core.fetch");
+    const call = "const res = await core.fetch(c.req.raw, c, target);";
+    assert.ok(src.includes(call), "fixture: hono's handler still awaits core.fetch");
     writeFileSync(file, src.replace(call, body));
   });
 }
@@ -543,4 +584,187 @@ test("a failing pnpm pack names the package, the exit code and pnpm's output", s
     process.env.PATH = path;
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// ---- the process pool example (ADR 0024 slice 9, task 7) -----------------------------------------------------------
+
+const POOL: App = "process-pool";
+const repo = join(import.meta.dirname, "..");
+
+const CONTAINED = { preset: "bubblewrap", reach: "test", uncontained: false, notContained: [] };
+const printed = (report: object) =>
+  `listening on http://127.0.0.1:8789/restact\nCONTAINMENT=${JSON.stringify(report)}\nTOKEN=t\n`;
+
+function judged(output: string, message?: RegExp) {
+  assert.throws(
+    () => judgeStart(output),
+    (e) => {
+      assert.ok(e instanceof SmokeError, `expected SmokeError, got ${String(e)}`);
+      assert.equal(e.stage, "start", e.message);
+      if (message) assert.match(e.message, message);
+      return true;
+    },
+    output,
+  );
+}
+
+test("9f.01 a report of a tested bubblewrap pool passes the judge", () => {
+  judgeStart(printed(CONTAINED));
+});
+
+test("9f.01 any other report, no report, a TypeError and a crash fail the judge", () => {
+  judgeStart(printed(CONTAINED)); // the control: the judge does not fail everything
+  const { uncontained: _, ...unsaid } = CONTAINED;
+  for (const report of [
+    { ...CONTAINED, preset: "uid" },
+    { ...CONTAINED, preset: "operator" },
+    { ...CONTAINED, preset: "none" },
+    { ...CONTAINED, reach: "floor" },
+    { ...CONTAINED, reach: "skip" },
+    { ...CONTAINED, uncontained: true },
+    unsaid,
+    {},
+  ])
+    judged(printed(report));
+  judged("listening on http://127.0.0.1:8789/restact\nTOKEN=t\n");
+  judged("CONTAINMENT=not-json\nTOKEN=t\n");
+  judged(printed(CONTAINED) + printed({ ...CONTAINED, uncontained: true }));
+  judged(printed(CONTAINED) + printed(CONTAINED));
+  judged("TypeError: createProcessPool is not a function\n    at file:///app/src/server.ts:9:1\n");
+  judged("Segmentation fault (core dumped)\n");
+  judged("");
+});
+
+test("9f.02 every refusal fails the judge, and the message has the code", () => {
+  const texts = JSON.parse(
+    readFileSync(join(repo, "packages/runner/test/fixtures/process/refusal-texts.json"), "utf8"),
+  ) as Record<string, { text: string }>;
+  const codes = Object.keys(texts);
+  assert.ok(codes.includes("bwrap-absent") && codes.length > 50, codes.join(" "));
+  for (const code of codes) judged(`${texts[code]?.text}\n`, new RegExp(`\\(${code}\\)`));
+});
+
+// Nothing a test below starts may reach the proof, on a red run either: every child_process call in the consumer
+// throws, so no canary and no child of a pool can start. The record shows that the guard loaded and was never called.
+function guarded(change: (pkgDir: string, entry: string) => void): {
+  bad: Tarballs;
+  record: string;
+} {
+  const record = join(scratch, `spawns-${n}`);
+  const bad = rewrite("@restact/runner", (p) => {
+    const entry = join(p, "dist/node/process/index.js");
+    assert.ok(existsSync(entry), "fixture: the runner tarball has the ./process entry");
+    change(p, entry);
+    const guard = `import __cp from "node:child_process";
+import { appendFileSync as __note } from "node:fs";
+import { syncBuiltinESMExports as __sync } from "node:module";
+for (const name of ["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"])
+  __cp[name] = () => {
+    __note(${JSON.stringify(record)}, "spawn " + name + "\\n");
+    throw new Error("a child process refused by the smoke test");
+  };
+__sync();
+__note(${JSON.stringify(record)}, "armed\\n");
+`;
+    writeFileSync(entry, guard + readFileSync(entry, "utf8"));
+  });
+  return { bad, record };
+}
+
+function assertGuardHeld(record: string) {
+  const seen = readFileSync(record, "utf8").split("\n").filter(Boolean);
+  assert.ok(seen.includes("armed"), "the spawn guard never loaded");
+  assert.deepEqual(
+    seen.filter((l) => l !== "armed"),
+    [],
+    "the consumer tried to start a child",
+  );
+}
+
+// A stand-in entry whose pool is the worker pool under a report that says it is not contained.
+test("9f.01 the smoke judges the report of the server it started", slow, async () => {
+  const report = { ...CONTAINED, reach: "skip", uncontained: true };
+  const { bad, record } = guarded((_p, entry) =>
+    writeFileSync(
+      entry,
+      `import { createPool } from "../index.js";
+export class ProcessPoolRefusedError extends Error {}
+export async function createProcessPool() {
+  return Object.assign(createPool({ size: 1 }), { containment: ${JSON.stringify(report)} });
+}
+`,
+    ),
+  );
+  await rejectsAt(smoke(POOL, bad), "start", /CONTAINMENT=\{.*"uncontained":true/);
+  assertGuardHeld(record);
+});
+
+// No gate: the entry refuses a package with a file missing before it reads the host or starts anything.
+test(
+  "9f.03 a runner tarball without limit.sh fails at the start stage with the file's name",
+  slow,
+  async () => {
+    const { bad, record } = guarded((p) => {
+      const file = join(p, "dist/node/process/limit.sh");
+      assert.ok(existsSync(file), "fixture: the runner tarball has dist/node/process/limit.sh");
+      rmSync(file);
+    });
+    await rejectsAt(
+      smoke(POOL, bad),
+      "start",
+      /server exited 1[\s\S]*files were not found[\s\S]*dist\/node\/process\/limit\.sh/,
+    );
+    assertGuardHeld(record);
+  },
+);
+
+// Every file under examples/, and the fenced blocks of the READMEs and of the guides under docs/. The decision
+// records and plans are not guides.
+function snippets(): [string, string][] {
+  const found: [string, string][] = [];
+  const walk = (dir: string, skip: string[]): string[] =>
+    readdirSync(join(repo, dir), { withFileTypes: true }).flatMap((d) => {
+      const path = `${dir}/${d.name}`;
+      if (["node_modules", "dist", ...skip].includes(d.name)) return [];
+      if (d.isDirectory()) return walk(path, skip);
+      return d.isFile() ? [path] : [];
+    });
+  const read = (path: string) => readFileSync(join(repo, path), "utf8");
+  for (const path of walk("examples", []))
+    if (!path.endsWith(".md")) found.push([path, read(path)]);
+  const pages = [
+    "README.md",
+    ...walk("docs", ["decisions", "superpowers"]),
+    ...walk("examples", []),
+    ...readdirSync(join(repo, "packages")).map((p) => `packages/${p}/README.md`),
+  ].filter((p) => p.endsWith(".md") && existsSync(join(repo, p)));
+  for (const path of pages)
+    for (const block of read(path).matchAll(/^[ \t]*```[^\n]*\n([\s\S]*?)^[ \t]*```/gm))
+      found.push([path, block[1] ?? ""]);
+  return found;
+}
+
+test("9f.04 no example and no code block of a README or a guide turns the sandbox off", () => {
+  const all = snippets();
+  const paths = new Set(all.map(([path]) => path));
+  // The scan reaches the process pool's example, its README's blocks and the guide of the executor.
+  for (const want of [
+    "examples/process-pool-node/src/server.ts",
+    "examples/process-pool-node/README.md",
+    "docs/process-executor.md",
+  ])
+    assert.ok(paths.has(want), `not scanned: ${want}`);
+  assert.deepEqual(
+    all.filter(([, text]) => /\buncontained["']?\s*[:=]\s*true\b/.test(text)).map(([p]) => p),
+    [],
+  );
+});
+
+const live = process.env.RESTACT_PROOF_LIVE === "1" && process.env.RESTACT_BWRAP === "1";
+
+test("9f.L01 the packed packages serve a verb from the example, on a contained pool", {
+  ...slow,
+  skip: live ? false : "needs RESTACT_PROOF_LIVE=1 and RESTACT_BWRAP=1",
+}, async () => {
+  await smoke(POOL, tarballs);
 });

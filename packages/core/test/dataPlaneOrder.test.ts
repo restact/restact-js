@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
 import type { ObjectStore, Stored } from "../src/index.ts";
-import { bodyOf, ok, PATH, rig, SHARED_KEY, seed, sideTag } from "./dataPlane.helpers.ts";
+import { over } from "./cascade.helpers.ts";
+import { bodyOf, ok, PATH, type Rig, rig, SHARED_KEY, seed, sideTag } from "./dataPlane.helpers.ts";
 import { assertProblem } from "./helpers.ts";
 
 // ADR 0005's five-step write order, observed through the calls the store receives.
@@ -174,7 +175,11 @@ describe("compare-and-swap races", () => {
         const x = racing(i, async (_op, n) => {
           fired++;
           if (n === 1)
-            await i.putObject?.(PATH, { owner: "alice", members: { who: "alice" } }, null);
+            await i.putObject?.(
+              PATH,
+              { owner: "alice", policy: { read: ["public"] }, members: { who: "alice" } },
+              null,
+            );
         });
         log = x.log;
         return x.store;
@@ -183,7 +188,7 @@ describe("compare-and-swap races", () => {
     let fired = 0;
     const res = await r.call("PUT", PATH, { as: "bob", body: { who: "bob" } });
     assert.ok(fired >= 1, "the race was staged");
-    await assertProblem(res, 403, "forbidden"); // bob may read alice's default-public object
+    await assertProblem(res, 403, "forbidden"); // bob may read alice's object
     const got = await inner.getObject(PATH);
     assert.equal(got?.owner, "alice");
     assert.deepEqual(got?.members, { who: "alice" });
@@ -273,11 +278,16 @@ describe("compare-and-swap races", () => {
       objects: (i) => {
         inner = i;
         return racing(i, async (_op, n) => {
-          if (n === 1) await bump(i, PATH, { n: "other" }, { policy: { write: ["owner"] } });
+          if (n === 1)
+            await bump(i, PATH, { n: "other" }, { policy: { read: ["public"], write: ["owner"] } });
         }).store;
       },
     });
-    await seed(r.inner, PATH, { owner: "alice", members: { n: 1 }, policy: { write: ["public"] } });
+    await seed(r.inner, PATH, {
+      owner: "alice",
+      members: { n: 1 },
+      policy: { read: ["public"], write: ["public"] },
+    });
     const res = await r.call("PUT", PATH, {
       as: "bob",
       body: { n: "bob" },
@@ -302,41 +312,57 @@ describe("compare-and-swap races", () => {
     });
     await seed(r.inner, PATH);
     const res = await r.call("PUT", PATH, { as: "alice", body: { n: "mine" } });
+    assert.equal(res.headers.get("retry-after"), null, "a write conflict gives no retry time");
     await assertProblem(res, 409, "conflict");
     assert.equal(log.length, 3);
     assert.deepEqual((await inner.getObject(PATH))?.members, { n: "other" });
   });
 
-  it("DELETE: a lost race to another delete re-decides to the absent answer; three losses are 409", async () => {
-    const once = rig({
-      objects: (i) =>
-        racing(i, async (_op, n) => {
-          if (n === 1) await i.deleteObject?.(PATH, (await i.getObject(PATH))?.version as string);
-        }).store,
-    });
-    await seed(once.inner, PATH);
-    await assertProblem(await once.call("DELETE", PATH, { as: "alice" }), 404, "not-found");
+  for (const member of ["deleteBound", "deleteObject"] as const) {
+    // `meanwhile` runs before each store delete reaches the store; `tries` counts them.
+    const contested = (meanwhile: (i: ObjectStore, n: number) => Promise<void>) => {
+      let n = 0;
+      const act = () => meanwhile(r.inner, ++n);
+      const r: Rig = rig({
+        verbs: (i) =>
+          over(i, {
+            deleteBound:
+              member === "deleteObject"
+                ? undefined
+                : async (real, a: { path: string; version: string }) => {
+                    await act();
+                    return real.deleteBound?.(a);
+                  },
+          }),
+        objects: (i) => racing(i, act).store,
+      });
+      return { r, tries: () => n };
+    };
 
-    let log!: ReturnType<typeof racing>["log"];
-    const always = rig({
-      objects: (i) => {
-        const x = racing(i, async () => {
-          await bump(i, PATH, { n: "other" });
-        });
-        log = x.log;
-        return x.store;
-      },
+    it(`DELETE through ${member}: a lost race to another delete re-decides to the absent answer; three losses are 409`, async () => {
+      const once = contested(async (i, n) => {
+        if (n === 1) await i.deleteObject?.(PATH, (await i.getObject(PATH))?.version as string);
+      });
+      await seed(once.r.inner, PATH);
+      await assertProblem(await once.r.call("DELETE", PATH, { as: "alice" }), 404, "not-found");
+      assert.equal(once.tries(), 1);
+
+      const always = contested(async (i) => {
+        await bump(i, PATH, { n: "other" });
+      });
+      await seed(always.r.inner, PATH);
+      await assertProblem(await always.r.call("DELETE", PATH, { as: "alice" }), 409, "conflict");
+      assert.equal(always.tries(), 3);
+      assert.ok(await always.r.inner.getObject(PATH));
     });
-    await seed(always.inner, PATH);
-    await assertProblem(await always.call("DELETE", PATH, { as: "alice" }), 409, "conflict");
-    assert.equal(log.length, 3);
-    assert.ok(await always.inner.getObject(PATH));
-  });
+  }
 
   it("two creators at once: exactly one wins and owns, the other is refused", async () => {
     const r = rig();
     const rs = await Promise.all(
-      ["alice", "bob"].map((u) => r.call("PUT", PATH, { as: u, body: { who: u } })),
+      ["alice", "bob"].map((u) =>
+        r.call("PUT", PATH, { as: u, body: { who: u, $policy: { read: ["public"] } } }),
+      ),
     );
     const winners = rs
       .map((x, i) => ({ x, u: ["alice", "bob"][i] as string }))
@@ -384,7 +410,10 @@ describe("order of refusals on a merge", () => {
     { pattern: "pets", name: "locked", acl: { write: ["sub:alice"] } },
     { pattern: "pets", name: "tag", final: true },
   ];
-  const setup = async (policy: Stored["policy"] = { write: ["public"] }, over = {}) => {
+  const setup = async (
+    policy: Stored["policy"] = { read: ["public"], write: ["public"] },
+    over = {},
+  ) => {
     const r = rig({ dataProperties: decls, ...over });
     await seed(r.inner, PATH, { owner: "alice", members: { locked: "a", tag: "t", n: 1 }, policy });
     return r;

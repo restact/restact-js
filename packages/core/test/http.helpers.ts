@@ -33,6 +33,11 @@ type O = {
   httpFrames?: boolean; // the runner's report; true unless a test says otherwise
   identityFields?: string[];
   flags?: Flags;
+  accessors?: unknown; // ADR 0039; unknown so a test can pass a malformed one
+  idempotency?: unknown;
+  mcp?: true;
+  verbs?: NonNullable<Parameters<typeof rig>[0]>["verbs"];
+  runsAsOwner?: unknown;
 };
 // A core with `verb-http-handler` switched on by default, an empty `httpVerbs` being the host's whole opt-in (N5).
 export function httpRig(o: O = {}) {
@@ -41,6 +46,11 @@ export function httpRig(o: O = {}) {
     runner,
     ...(o.httpVerbs === null ? {} : { httpVerbs: o.httpVerbs ?? {} }),
     ...(o.identityFields ? { identityFields: o.identityFields } : {}),
+    ...(o.accessors === undefined ? {} : { accessors: o.accessors }),
+    ...(o.idempotency === undefined ? {} : { idempotency: o.idempotency }),
+    ...(o.mcp ? { mcp: o.mcp } : {}),
+    ...(o.verbs ? { verbs: o.verbs } : {}),
+    ...(o.runsAsOwner === undefined ? {} : { runsAsOwner: o.runsAsOwner }),
   });
   return Object.assign(r, { runner });
 }
@@ -103,7 +113,7 @@ export function send(
 ) {
   const headers = new Headers(as === null ? {} : { "x-as": as });
   for (const [k, v] of lines) headers.append(k, v);
-  const target = `/restact/v1${path}`;
+  const target = `/restact/act${path}`;
   const body = method === "POST" ? "x" : undefined;
   return r.core.fetch(
     new Request(`http://localhost${target}`, { method, headers, body }),

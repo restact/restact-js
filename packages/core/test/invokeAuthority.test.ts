@@ -4,7 +4,7 @@ import { describe, it, mock } from "node:test";
 import type { CoreOptions } from "../src/index.ts";
 import type { Rig } from "./dataPlane.helpers.ts";
 import { putPolicy, rig } from "./deploy.helpers.ts";
-import { grantRig } from "./grants.helpers.ts";
+import { grantRig, noScan } from "./grants.helpers.ts";
 import { assertProblem, makeCore, outErr, outOk, stubRunner } from "./helpers.ts";
 import { input, MAX_INPUT, put, putFn, putRaw, text, verbProblem, who } from "./invoke.helpers.ts";
 
@@ -42,7 +42,7 @@ describe("execute is decided on the effective definition's stored policy (l.1298
   it("a verb requiring an unadvertised token is 501 to a caller with execute and 403 to one without (l.995-996)", async () => {
     const r = rig();
     await putRaw(r, "a:v", {
-      declarations: { kind: "action", requiresFeatures: ["verb-schemas"] },
+      declarations: { kind: "action", requiresFeatures: ["x-no-such-feature"] },
       policy: { execute: "owner" },
     });
     await verbProblem(
@@ -89,7 +89,9 @@ describe("core.invoke and HTTP refuse alike for one principal (ADR 0007, 0009 se
     {
       name: "an unadvertised requirement",
       setup: (r) =>
-        putRaw(r, "a:v", { declarations: { kind: "action", requiresFeatures: ["verb-schemas"] } }),
+        putRaw(r, "a:v", {
+          declarations: { kind: "action", requiresFeatures: ["x-no-such-feature"] },
+        }),
       as: "alice",
       status: 501,
       code: "unsupported-feature",
@@ -129,13 +131,13 @@ describe("core.invoke and HTTP refuse alike for one principal (ADR 0007, 0009 se
       await c.setup(r);
       const body = c.big ? new Uint8Array(MAX_INPUT + 1) : enc.encode("x");
       const http = await r.core.fetch(
-        new Request("http://localhost/restact/v1/a:v", {
+        new Request("http://localhost/restact/act/a:v", {
           method: "POST",
           headers: c.as ? { "x-as": c.as } : {},
           body,
         }),
         {},
-        "/restact/v1/a:v",
+        "/restact/act/a:v",
       );
       const viaHttp = await assertProblem(http, c.status, c.code);
       const out = await r.core.invoke("a:v", body, { principal: who(c.as) });
@@ -165,7 +167,7 @@ describe("core.invoke (ADR 0009 section 3)", () => {
     assert.ok(act.ok);
     if (act.ok) {
       assert.equal(text(act.output), "got 2");
-      assert.equal(act.contentType, "application/octet-stream");
+      assert.equal(act.contentType, "application/json");
     }
   });
 
@@ -236,17 +238,17 @@ describe("what the runner is handed", () => {
   const pooled = (o: { httpVerbs?: object; grants?: CoreOptions["grants"] }) =>
     grantRig({ runner: Object.assign(stubRunner(), POOL), ...o });
   const configs: [string, () => Rig, string[]][] = [
-    ["a sync store and a runner that cannot compose", () => rig(), ["object"]],
-    ["a pool-like runner", () => pooled({}), ["compose", "object"]],
+    ["a sync store and a runner that cannot compose", () => rig(), ["host", "object"]],
+    ["a pool-like runner", () => pooled({}), ["compose", "host", "object"]],
     [
       "a pool-like runner and httpVerbs",
       () => pooled({ httpVerbs: {} }),
-      ["compose", "object", "request", "response"],
+      ["compose", "host", "object", "request", "response"],
     ],
     [
       "a pool-like runner, httpVerbs and a ceiling that denies compose and object",
       () => pooled({ httpVerbs: {}, grants: { compose: "deny", object: "deny" } }),
-      ["request", "response"],
+      ["host", "request", "response"],
     ],
   ];
   for (const [name, mk, want] of configs) {
@@ -257,35 +259,58 @@ describe("what the runner is handed", () => {
       assert.equal(r.stub.calls.length, 1, "the runner was reached");
       const imports = r.stub.calls[0]?.opts.imports as Record<string, unknown> | undefined;
       assert.deepEqual(Object.keys(imports ?? {}).sort(), want);
+      // log is the runner's own, so the core hands host.apiRoot alone.
+      assert.deepEqual(Object.keys((imports?.host as object) ?? {}), ["apiRoot"]);
     });
   }
 
-  // ADRs 0010 and 0011 section 8: the function lists of each import, on the host that grants all four.
-  it("only the compose, object, request and response imports, so a verb reaches nothing that carries the principal (l.1477-1481)", async () => {
+  // ADRs 0010 and 0011 section 8: the function lists of each import, on the host that grants all of them.
+  it("only the compose, host, object, request and response imports, so a verb reaches nothing that carries the principal (l.1477-1481)", async () => {
     const r = pooled({ httpVerbs: {} });
     await put(r, "a:v");
     await r.call("POST", "/a:v", { as: "alice", body: "x" });
     const imports = r.stub.calls[0]?.opts.imports as Record<string, unknown> | undefined;
     assert.deepEqual(Object.keys(imports ?? {}).sort(), [
       "compose",
+      "host",
       "object",
       "request",
       "response",
     ]);
-    // ADR 0013 and 0014: the object import carries the reads and shape, and none of the three functions that stay refused
+    // ADR 0013 and 0014 give the reads and shape, ADR 0031 the two byte reads and, over a store with scan, query
     const obj = Object.keys((imports?.object as object) ?? {});
-    for (const f of ["path", "get", "getAt", "shape", "shapeAt"]) assert.ok(obj.includes(f), f);
-    for (const f of ["query", "getBytes", "getBytesAt"]) {
-      assert.ok(!obj.includes(f), f);
-    }
+    for (const f of ["path", "get", "getAt", "shape", "shapeAt", "getBytes", "getBytesAt", "query"])
+      assert.ok(obj.includes(f), f);
     assert.deepEqual(Object.keys((imports?.compose as object) ?? {}), ["invoke"]);
-    assert.deepEqual(Object.keys((imports?.request as object) ?? {}), ["method", "header"]);
+    assert.deepEqual(Object.keys((imports?.request as object) ?? {}), [
+      "method",
+      "header",
+      "query",
+      "queryAll",
+    ]);
     assert.deepEqual(Object.keys((imports?.response as object) ?? {}), [
       "setStatus",
       "setHeader",
       "setContentType",
     ]);
     assert.equal(input(r), "x");
+  });
+
+  it("a store without scan is handed no query under the full tier, and every other object function stays", async () => {
+    const r = grantRig({
+      runner: Object.assign(stubRunner(), POOL),
+      httpVerbs: {},
+      objects: noScan,
+    });
+    await put(r, "a:v");
+    await r.call("POST", "/a:v", { as: "alice", body: "x" });
+    const imports = r.stub.calls[0]?.opts.imports as Record<string, unknown> | undefined;
+    const obj = Object.keys((imports?.object as object) ?? {});
+    assert.ok(
+      obj.includes("get") && obj.includes("shape"),
+      "the control: the object import is handed",
+    );
+    assert.ok(!obj.includes("query"), "query");
   });
 
   it("its log lines reach the core's log with the route and depth 0", async () => {

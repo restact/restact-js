@@ -1,9 +1,14 @@
 # 0005. Stores
 
+[Decision records](README.md) · [Store interfaces](../../packages/core/README.md#stores)
+
 Status: Accepted, 2026-11-10. "Uploaded components" follows [0015](0015-wasm-verbs.md).
 
 Amended by ADR 0018 section 5 (2026-11-20): `PUT` is a member-wise merge, not a full replace; the core-owned
 `/@shared/` keys (section 8) are an exception to the store's path rule.
+
+Amended by [ADR 0041](0041-verb-schemas.md) (2026-12-06), for #545: `verb-schemas` joins `code-management`,
+`verb-reference-deployment` and `source-languages` among the tokens advertised only while the VerbStore is writable.
 
 Amended by ADR 0021 (2026-11-24): route lookup is `VerbStore.candidates(path, name?)`, not `list(name)`; see the notes under "The
 verb registry" and "Alternatives considered".
@@ -13,6 +18,15 @@ Amended 2026-11-24 (Nathan), for #242: a record keeps one artifact hash per runn
 
 Amended by ADR 0022 (2026-11-25): every store method takes a trailing optional `opts?: { signal?: AbortSignal }`; see
 the note under the interfaces.
+
+Amended by ADR 0033 (2026-11-30), for #166: `ObjectStore` and `VerbStore` gain an optional `usage(owner, opts?)`, which the
+core's `ownerQuota` caps read.
+
+Amended 2026-12-24, for #896: a deploy with `If-None-Match: *` creates and never replaces; see step 3 of a registration
+under "The verb registry".
+
+Amended 2026-12-04, for #404: a write by a caller who may not read an existing object runs the checks a create at a free
+path runs and is `404` only where that create would succeed (see the threat model's request bullet).
 
 ## Context
 
@@ -114,7 +128,7 @@ Objects:
 
 Path length (Nathan, 2026-11-17): the core refuses an object path or a verb pattern longer than `maxPathBytes` UTF-8
 bytes, default 1024. None of the refusals reaches a store first. A path in the request URL is `400`
-(`invalid-input`, detail `path is longer than <n> bytes`), refused before authentication. On `POST /v1/modules` an
+(`invalid-input`, detail `path is longer than <n> bytes`), refused before authentication. On `POST /act/modules` an
 over-long `verb` gets that answer after authentication, because the route refuses an anonymous caller before it reads
 any parameter; an over-long `calls` edge is `400` (`invalid-input`) with the list's own detail. On a verb route in the
 request URL, the pattern and the part after the verb are each measured against `maxPathBytes` and the name against 256
@@ -193,7 +207,7 @@ The verb registry:
   Amended by ADR 0021 (2026-11-24): a database store no longer serves resolution from `list(name)`, which still read
   every header that shares the name. Resolution and `shape` call `candidates`, which returns the headers that can
   match the path. `list` is read in full by discovery and the deploy `calls` check only.
-- A registration is a write to the definition at one path pattern and verb name, through `POST /v1/modules`,
+- A registration is a write to the definition at one path pattern and verb name, through `POST /act/modules`,
   `PUT …:verb/code`, `PUT …:verb/policy` or `DELETE …:verb/code`, and it runs the same five steps as an
   object write:
   1. Every refusal that does not depend on what is stored, before any store call: the route and name
@@ -203,10 +217,20 @@ The verb registry:
      at the verb's path is not read: under `implicit` binding a verb does not depend on it (draft l.322-327, l.1944), so
      the non-reader rule for verbs the server ties to an object (l.866) does not apply, and a refused caller
      gets the verb policy's answer whether or not an object is stored there (Nathan, 2026-11-10).
-  3. The authority decision against what step 2 read. With no definition there, a deploy or `PUT …:verb/code`
-     creates the verb and the deployer becomes its owner, and a `PUT …:verb/policy` or `DELETE …:verb/code` is
-     `404` (`not-found`). With one, the existing verb's policy decides, as §deployment "Replacement" and
+  3. The authority decision against what step 2 read. With no definition there, a deploy creates
+     the verb and the deployer becomes its owner, and a `PUT …:verb/policy` or `DELETE …:verb/code` is `404`
+     (`not-found`). Amended 2026-12-22, for #785: a `PUT …:verb/code` there reads the inherited definition, as a `GET` of
+     the code does. With one it creates a local definition the caller owns, which keeps the inherited declarations and the
+     `read` and `execute` rules. It is `409` (`conflict`) where the inherited verb runs as its owner, verifies webhooks or
+     holds a redirect grant, and `404` where nothing is inherited. The inherited record is a snapshot: a change to it
+     after that read isn't checked at the write. With one, the existing verb's policy decides, as §deployment "Replacement" and
      §verb-properties direct for that interface.
+     Amended 2026-12-24, for #896: a deploy with `If-None-Match: *` is `412` (`precondition-failed`) when step 2 read a
+     definition and the deployer could have replaced it; a deployer who could not gets that refusal. A deploy that loses
+     the race to create is evaluated again from step 2, so it gets the `412` too. A deploy with another `If-None-Match`, or
+     any `If-Match`, is `400` (`invalid-input`) at the same point, with or without a definition there: after the binding
+     and authority decisions, so a deployer who may not write the verb gets that refusal. Both answers come before the
+     checks of what the deployment declares, such as its webhook reference and its calls.
   4. The write, which keeps the existing owner on a replacement (§ownership).
   5. `put` passes the version step 2 read, or `null` (create-only) when no definition was there, and
      `delete` passes that version. A `false` result means the definition changed after the decision, and the
@@ -251,6 +275,11 @@ What runs where:
 | Node without the pool, Deno, Bun | in process           | the calling thread | `invokeSync`, same thread                                     | `sync` stores only                                                      | any store, awaited     |
 | workerd                          | in process           | the isolate        | `invokeSync`, same isolate                                    | `sync` stores only; Durable Object SQL storage is synchronous, untested | any store, awaited     |
 
+Amended 2026-12-30 (slice 9, [#247](https://github.com/restact/restact-js/issues/247)): the process pool,
+`@restact/runner/process` on Node on Linux, runs as the first row does, with a child process where that row has a
+worker: `asyncImports` is `true`, so any store serves verb-side reads. It composes, so composition is advertised on it
+too ([ADR 0010](0010-composition.md)).
+
 Composition is advertised only on the Node pool for now (ADR 0007: the in-process driver cannot end a running invocation
 at the tree deadline). Once it can, it is advertised in process only when the VerbStore and the ObjectStore are both
 `sync`. Where it is not advertised, discovery omits the token, a deploy that carries `calls` is refused `400`
@@ -286,7 +315,7 @@ Uploaded components:
   makes the call fail closed with `500` (`internal`).
 - The ArtifactStore is shared across isolates. A per-isolate map misses on every new workerd isolate, which
   would then load the compiler build (6.2 MiB) on the invocation path.
-- No artifact is ever accepted from a client: `PUT …:verb/code` and `POST /v1/modules` take a component.
+- No artifact is ever accepted from a client: `PUT …:verb/code` and `POST /act/modules` take a component.
 
 ## Threat model
 
@@ -295,8 +324,10 @@ Uploaded components:
   ETag is computed by the core, so a value cannot choose it.
 - A request: the core validates the path and makes every refusal that does not depend on stored data before
   any store call, so a store never sees a refused path. It reads owner and policy, decides authority, and only
-  then checks preconditions and size and writes, so a non-reader's answer does not depend on the members, and
-  with `getAccess` its time does not either. Every write is tied to the version its authority was decided on,
+  then checks preconditions and size and writes. A non-reader's answer does not depend on the stored members: a
+  write it may not make runs the checks a create at a free path runs (the body measured as stored, the policy, the
+  ancestor-creation guard under strict binding, the owner quota) and is `404` only where that create would succeed.
+  With `getAccess` its time does not depend on the stored members either. Every write is tied to the version its authority was decided on,
   and only a store with atomic conditional writes is written, so a caller racing another's create cannot take
   ownership.
 - A deployer: every registration is tied to the version its authority was decided on, so one racing another
@@ -395,8 +426,12 @@ Revisit when:
 The core refuses a key that no store can hold as text: one with U+0000 or a lone surrogate (`isWellFormed` false). One predicate in `path.ts` answers for every entry point, before any store call. A store keeps its own refusal as a second line.
 
 - Object path on the data plane and the MCP facet: `400` `invalid-input`.
-- `?verb=` and `calls` on `POST /v1/modules`, and a `PUT` of `:code`: `400` `invalid-input`. A `:code` refusal names no parameter. The refusal precedes every store call. Under strict binding, a bad `calls` edge can answer `409` (`object-binding`) first when the binding also fails.
+- `?verb=` and `calls` on `POST /act/modules`, and a `PUT` of `:code`: `400` `invalid-input`. A `:code` refusal names no parameter. The refusal precedes every store call. Under strict binding, a bad `calls` edge can answer `409` (`object-binding`) first when the binding also fails.
 - A path a verb names through an object import: not client-addressable. Reads return none, writes are forbidden, and `shapeAt` is empty.
 - A compose target: `403` `not-declared`. A `core.invoke` route: `400` `invalid-input`.
 
 A U+0000 or a lone surrogate in a member name or a string value of a JSON body is outside this rule: `store-sql` keeps members as JSON text, where both are escaped.
+
+## Amendment, 2026-12-23 (#826)
+
+A site check can refuse the read of a stored object and leave the representation out of the response to a write that has landed ([ADR 0049](0049-site-checks.md) section 11).

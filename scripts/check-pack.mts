@@ -1,15 +1,22 @@
 // Packs each workspace package and checks the tarball holds what a consumer needs: LICENSE, README, package.json
-// and every built file `main`, `types` and `exports` name. Needs `pnpm build` first, and the runner's `prepack`
-// rebuilds its own dist, so a runner pass does not prove the build was complete. pnpm adds the workspace root's
-// LICENSE to a package that has none, so the check relies on that rather than keeping a copy per package.
+// and every built file `main`, `types` and `exports` name. Needs `pnpm build` first: the runner's and core's `prepack`
+// scripts rebuild their dist, so a pass for those two does not prove the build was complete. pnpm adds the workspace root's
+// LICENSE to a package that has none, so the check relies on that rather than keeping a copy per package. It also refuses a
+// tarball that holds a wasm core module twice.
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { coreCopies } from "./core-copies.mts";
 
 // The string leaves of an `exports` value, through subpaths and conditions.
 const targets = (x: unknown): string[] =>
   typeof x === "string" ? [x] : x && typeof x === "object" ? Object.values(x).flatMap(targets) : [];
+
+// Files that scripts/copy-assets.ts copies into dist, with their sources.
+const copied = [
+  { dir: "runner", packed: "dist/node/process/limit.sh", source: "src/node/process/limit.sh" },
+];
 
 const root = join(import.meta.dirname, "..");
 const out = mkdtempSync(join(tmpdir(), "restact-pack-"));
@@ -50,6 +57,26 @@ try {
       if (f) need.add(`package/${f.replace(/^\.\//, "")}`);
     for (const f of need) if (!files.has(f)) missing.push(f);
     for (const f of missing) failures.push(`${pkg.name}: tarball lacks ${f}`);
+    // A file the build copies beside tsc's output has to arrive unchanged.
+    for (const a of copied.filter((c) => c.dir === dir)) {
+      const packed = spawnSync("tar", ["-xzOf", tarball, `package/${a.packed}`], {
+        encoding: "buffer",
+      });
+      const source = readFileSync(join(cwd, a.source));
+      if (packed.status !== 0 || !packed.stdout.equals(source))
+        failures.push(
+          `${pkg.name}: ${a.packed} is missing from the tarball or differs from ${a.source}`,
+        );
+    }
+    if ([...files].some((f) => f.endsWith(".wasm"))) {
+      const unpacked = join(out, `${dir}-unpacked`);
+      mkdirSync(unpacked);
+      const x = spawnSync("tar", ["-xzf", tarball, "-C", unpacked], { encoding: "utf8" });
+      if (x.error || x.status !== 0)
+        failures.push(`${pkg.name}: tar failed: ${x.error ? x.error.message : x.stderr}`);
+      else
+        for (const c of coreCopies(join(unpacked, "package"))) failures.push(`${pkg.name}: ${c}`);
+    }
     console.log(`${pkg.name}: ${files.size} files${missing.length > 0 ? ", incomplete" : ""}`);
   }
 } finally {

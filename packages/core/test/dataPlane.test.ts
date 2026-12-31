@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
+import type { Stored } from "../src/index.ts";
+import { over } from "./cascade.helpers.ts";
 import {
   bodyOf,
   isPrivate,
@@ -40,8 +42,11 @@ describe("GET, HEAD", () => {
     const ta = (await a.call("GET", PATH)).headers.get("etag");
     assert.ok(ta);
     assert.equal((await b.call("GET", PATH)).headers.get("etag"), ta);
-    await a.inner.putObject?.(PATH, { owner: "alice", members: { x: 1, y: 3 } }, v);
-    assert.notEqual((await a.call("GET", PATH)).headers.get("etag"), ta);
+    const now = (await a.inner.getObject(PATH)) as Stored;
+    await a.inner.putObject?.(PATH, { ...now, members: { x: 1, y: 3 } }, v);
+    const changed = await a.call("GET", PATH);
+    assert.equal(changed.status, 200);
+    assert.notEqual(changed.headers.get("etag"), ta);
   });
 
   it("never returns $policy, $owner or the store's version", async () => {
@@ -151,7 +156,7 @@ describe("PUT: create, replace, ownership", () => {
     const got = await r.inner.getObject(PATH);
     assert.equal(got?.owner, "alice");
     assert.deepEqual(got?.members, members);
-    assert.deepEqual(await (await r.call("GET", PATH, { as: "bob" })).json(), members);
+    assert.deepEqual(await (await r.call("GET", PATH, { as: "alice" })).json(), members);
   });
 
   it("creating passes create-only (ifVersion null) to the store", async () => {
@@ -180,7 +185,10 @@ describe("PUT: create, replace, ownership", () => {
         },
       }),
     });
-    const v = await seed(r.inner, PATH, { owner: "alice", policy: { write: ["public"] } });
+    const v = await seed(r.inner, PATH, {
+      owner: "alice",
+      policy: { read: ["public"], write: ["public"] },
+    });
     const res = await r.call("PUT", PATH, { as: "bob", body: { n: 9 } });
     assert.equal(res.status, 200, "a replace is 200, not 201");
     assert.equal(res.headers.get("etag"), await tagNow(r, PATH, "bob"));
@@ -224,8 +232,9 @@ describe("PUT: create, replace, ownership", () => {
     const open = rig({ configured: false });
     await seed(open.inner, PATH, { owner: null });
     const body = { a: 2, $policy: { read: ["public"] } };
+    const before = await open.inner.getObject(PATH);
     await assertProblem(await open.call("PUT", PATH, { as: "bob", body }), 403, "forbidden");
-    assert.equal((await open.inner.getObject(PATH))?.policy, undefined);
+    assert.deepEqual(await open.inner.getObject(PATH), before);
     // configured: bob may not read, so the refusal is the free-path answer
     const conf = rig();
     await seed(conf.inner, PATH, { owner: null, policy: { read: ["owner"], write: ["public"] } });
@@ -246,12 +255,14 @@ describe("PUT: create, replace, ownership", () => {
 });
 
 describe("$policy and $owner on PUT", () => {
-  it("the born policy on create is the default: public read, owner write and delete", async () => {
+  it("an object created without $policy stores none and is its owner's alone", async () => {
     const r = rig();
     await r.call("PUT", PATH, { as: "alice", body: { n: 1 } });
-    assert.equal((await r.call("GET", PATH, { as: "bob" })).status, 200);
-    await assertProblem(await r.call("PUT", PATH, { as: "bob", body: { n: 2 } }), 403, "forbidden");
-    await assertProblem(await r.call("DELETE", PATH, { as: "bob" }), 403, "forbidden");
+    assert.equal((await r.inner.getObject(PATH))?.policy, undefined);
+    assert.equal((await r.call("GET", PATH, { as: "alice" })).status, 200);
+    await assertProblem(await r.call("GET", PATH, { as: "bob" }), 404, "not-found");
+    await assertProblem(await r.call("PUT", PATH, { as: "bob", body: { n: 2 } }), 404, "not-found");
+    await assertProblem(await r.call("DELETE", PATH, { as: "bob" }), 404, "not-found");
   });
 
   it("$policy sets the policy beside the members, not inside them", async () => {
@@ -306,7 +317,10 @@ describe("$policy and $owner on PUT", () => {
 
   it("only the owner sets $policy: a non-owner who may read and write gets 403 and nothing is written", async () => {
     const r = rig();
-    await seed(r.inner, PATH, { owner: "alice", policy: { write: ["public"] } });
+    await seed(r.inner, PATH, {
+      owner: "alice",
+      policy: { read: ["public"], write: ["public"] },
+    });
     const res = await r.call("PUT", PATH, {
       as: "bob",
       body: { n: 2, $policy: { read: ["public"], write: ["public"], delete: ["public"] } },
@@ -314,7 +328,7 @@ describe("$policy and $owner on PUT", () => {
     await assertProblem(res, 403, "forbidden");
     const got = await r.inner.getObject(PATH);
     assert.deepEqual(got?.members, { n: 1 });
-    assert.deepEqual(got?.policy, { write: ["public"] });
+    assert.deepEqual(got?.policy, { read: ["public"], write: ["public"] });
     assert.ok(!r.spy.calls.includes("putObject"));
     // control: the same non-owner's PUT without $policy is allowed, so the 403 above is about $policy
     assert.equal((await r.call("PUT", PATH, { as: "bob", body: { n: 3 } })).status, 200);
@@ -334,19 +348,16 @@ describe("$policy and $owner on PUT", () => {
     assert.deepEqual(got?.policy, { read: ["owner"], write: ["public"] });
   });
 
-  it("$policy is stored with 'inherit' and round-trips it, but evaluation ignores it", async () => {
+  it("$policy is stored with 'inherit: false' as sent, which grants and removes nothing", async () => {
     const r = rig();
-    const policy = { read: ["owner"], inherit: { from: "pets" } };
+    const policy = { read: ["owner"], inherit: false };
     assert.equal(
       (await r.call("PUT", PATH, { as: "alice", body: { n: 1, $policy: policy } })).status,
       201,
     );
     assert.deepEqual((await r.inner.getObject(PATH))?.policy, policy);
-    // ignored: it grants and removes nothing
     assert.equal((await r.call("GET", PATH, { as: "bob" })).status, 404);
     assert.equal((await r.call("GET", PATH, { as: "alice" })).status, 200);
-    await seed(r.inner, "/open", { policy: { read: ["public"], inherit: ["x"] } });
-    assert.equal((await r.call("GET", "/open", { as: "bob" })).status, 200);
   });
 
   it("restating $owner as the owner is accepted and changes nothing", async () => {
@@ -360,7 +371,10 @@ describe("$policy and $owner on PUT", () => {
 
   it("any other $owner from a reader is 403 and writes nothing, even one naming the caller", async () => {
     const r = rig();
-    await seed(r.inner, PATH, { owner: "alice", policy: { write: ["public"] } });
+    await seed(r.inner, PATH, {
+      owner: "alice",
+      policy: { read: ["public"], write: ["public"] },
+    });
     for (const who of ["bob", "alice"]) {
       const res = await r.call("PUT", PATH, { as: who, body: { n: 2, $owner: "bob" } });
       await assertProblem(res, 403, "forbidden");
@@ -486,7 +500,7 @@ describe("representation refusals (nothing written, no store call)", () => {
     const r = rig();
     const s = 'héllo \u0000 😀 "q"';
     await r.call("PUT", PATH, { as: "alice", body: { s } });
-    assert.deepEqual(await (await r.call("GET", PATH)).json(), { s });
+    assert.deepEqual(await (await r.call("GET", PATH, { as: "alice" })).json(), { s });
   });
 
   it("object data over the per-object cap is 413 object-too-large and nothing is written", async () => {
@@ -619,25 +633,37 @@ describe("preconditions", () => {
 });
 
 describe("DELETE", () => {
-  it("removes the object and passes the version the access read returned", async () => {
-    const seen: string[] = [];
-    const r = rig({
-      objects: (i) => ({
-        ...i,
-        deleteObject: (p, v) => {
-          seen.push(v);
-          return i.deleteObject?.(p, v) as boolean;
-        },
-      }),
+  for (const member of ["deleteBound", "deleteObject"] as const) {
+    it(`removes the object and passes ${member} the version the access read returned`, async () => {
+      const seen: string[] = [];
+      const r = rig({
+        verbs: (i) =>
+          over(i, {
+            deleteBound:
+              member === "deleteObject"
+                ? undefined
+                : (real, a: { path: string; version: string }) => {
+                    seen.push(`deleteBound ${a.version}`);
+                    return real.deleteBound?.(a);
+                  },
+          }),
+        objects: (i) => ({
+          ...i,
+          deleteObject: (p, v) => {
+            seen.push(`deleteObject ${v}`);
+            return i.deleteObject?.(p, v) as boolean;
+          },
+        }),
+      });
+      const v = await seed(r.inner, PATH);
+      const del = await r.call("DELETE", PATH, { as: "alice" });
+      assert.equal(del.status, 204);
+      assert.equal(await del.text(), "");
+      assert.deepEqual(seen, [`${member} ${v}`]);
+      assert.equal(await r.inner.getObject(PATH), undefined);
+      await assertProblem(await r.call("GET", PATH, { as: "alice" }), 404, "not-found");
     });
-    const v = await seed(r.inner, PATH);
-    const del = await r.call("DELETE", PATH, { as: "alice" });
-    assert.equal(del.status, 204);
-    assert.equal(await del.text(), "");
-    assert.deepEqual(seen, [v]);
-    assert.equal(await r.inner.getObject(PATH), undefined);
-    await assertProblem(await r.call("GET", PATH, { as: "alice" }), 404, "not-found");
-  });
+  }
 
   it("a later create at the path is owned by its creator, nothing of the old owner remains", async () => {
     const r = rig();
@@ -900,7 +926,11 @@ describe("a $policy-only PUT", () => {
 
   it("a non-owner's is still 403 (may read) and nothing changes", async () => {
     const r = rig();
-    const stored = { owner: "alice", members: members3, policy: { write: ["public"] } };
+    const stored = {
+      owner: "alice",
+      members: members3,
+      policy: { read: ["public"], write: ["public"] },
+    };
     await seed(r.inner, PATH, stored);
     await assertProblem(
       await r.call("PUT", PATH, { as: "bob", body: { $policy: { read: ["public"] } } }),
@@ -915,12 +945,16 @@ describe("a $policy-only PUT", () => {
   it("a non-owner who may not write gets 403 too, not a way to set the policy", async () => {
     const r = rig();
     await seed(r.inner, PATH, { owner: "alice", members: members3 });
+    const before = await r.inner.getObject(PATH);
     await assertProblem(
-      await r.call("PUT", PATH, { as: "bob", body: { $policy: { write: ["public"] } } }),
+      await r.call("PUT", PATH, {
+        as: "bob",
+        body: { $policy: { read: ["public"], write: ["public"] } },
+      }),
       403,
       "forbidden",
     );
-    assert.equal((await r.inner.getObject(PATH))?.policy, undefined);
+    assert.deepEqual(await r.inner.getObject(PATH), before);
   });
 
   it("an unparseable $policy alone is still 400 and stores nothing", async () => {
@@ -938,6 +972,7 @@ describe("a $policy-only PUT", () => {
     it("a stale tag is 412 and nothing changes; the current tag applies it", async () => {
       const r = rig();
       await seed(r.inner, PATH, { owner: "alice", members: members3 });
+      const before = await r.inner.getObject(PATH);
       await assertProblem(
         await r.call("PUT", PATH, {
           as: "alice",
@@ -947,7 +982,7 @@ describe("a $policy-only PUT", () => {
         412,
         "precondition-failed",
       );
-      assert.equal((await r.inner.getObject(PATH))?.policy, undefined);
+      assert.deepEqual(await r.inner.getObject(PATH), before);
       const res = await r.call("PUT", PATH, {
         as: "alice",
         body: { $policy: only },

@@ -22,7 +22,7 @@ describe("U+0000 over HTTP through Hono", () => {
     assert.equal(problemCode(text), "invalid-input");
   };
   const modules = (q: string) =>
-    fetch(url(`/v1/modules?${q}`), {
+    fetch(url(`/act/modules?${q}`), {
       method: "POST",
       headers: { "content-type": "text/javascript" },
       body: "export default () => 1",
@@ -32,7 +32,7 @@ describe("U+0000 over HTTP through Hono", () => {
     const seen = fetched.length;
     for (const method of ["GET", "PUT", "DELETE"]) {
       await refused(
-        await fetch(url("/v1/pets/a%00b"), {
+        await fetch(url("/act/pets/a%00b"), {
           method,
           ...(method === "PUT"
             ? { headers: { "content-type": "application/json" }, body: "{}" }
@@ -52,6 +52,6 @@ describe("U+0000 over HTTP through Hono", () => {
     await anchored(srv.origin, "caf\xe9:v");
     const res = await modules("verb=caf%C3%A9%3Av&kind=action");
     assert.equal(res.status, 201, await res.clone().text());
-    assert.notEqual((await fetch(url("/v1/caf%C3%A9"))).status, 400);
+    assert.notEqual((await fetch(url("/act/caf%C3%A9"))).status, 400);
   });
 });

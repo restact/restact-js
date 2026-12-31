@@ -10,6 +10,10 @@ import {
   verbStoreContract,
 } from "@restact/core/contract";
 import pg from "pg";
+import { cascadeRefuseCases } from "../../core/test/cascadeRefuse.cases.ts";
+import { createOnlyUploads } from "../../core/test/createOnly.cases.ts";
+import { postgresDialect } from "../src/index.ts";
+import { postgresStore } from "../src/postgres.ts";
 import {
   aPath,
   CATALOG,
@@ -22,6 +26,7 @@ import {
   MSG,
   mixedCatalog,
   NEWER,
+  NOT_INSTALLED,
   obj,
   PATHS,
   prng,
@@ -30,6 +35,8 @@ import {
   singleIdCatalog,
   verb,
 } from "./helpers.ts";
+import { pgIndexes, pgPlan, schemaThreeCases } from "./schemaThree.cases.ts";
+import { verbDeleteCases } from "./verbDelete.cases.ts";
 
 const URL = process.env.RESTACT_PG_URL;
 
@@ -52,7 +59,15 @@ if (!URL) {
   const query: Q = (sql, params) => pool.query(sql, params);
   // Loaded lazily, so a missing module fails each test and not the whole file.
   const load = () => import("../src/postgres.ts");
-  const TABLES = ["meta", "objects", "verbs", "artifacts", "artifact_chunks"];
+  const TABLES = [
+    "meta",
+    "objects",
+    "verbs",
+    "artifacts",
+    "artifact_chunks",
+    "ledger",
+    "ledger_charge",
+  ];
 
   let seq = 0;
   const prefixes: string[] = [];
@@ -120,6 +135,7 @@ if (!URL) {
       { describe, it },
       `postgresStore, ${label}`,
       async () => (await make(opts)).objects,
+      { scan: true, scanDescending: true },
     );
     verbStoreContract(
       { describe, it },
@@ -134,6 +150,43 @@ if (!URL) {
       { guard: true },
     );
   }
+  createOnlyUploads("postgresStore", () => make());
+  cascadeRefuseCases("postgresStore", () => make());
+  verbDeleteCases("postgresStore", () => make());
+
+  describe("postgresStore scan", () => {
+    it("defines scan, so the core can serve verb-object-query on it (ADR 0031)", async () => {
+      assert.equal(typeof ((await make()).objects as { scan?: unknown }).scan, "function");
+    });
+  });
+
+  // The deleteBound contract cases return early on a store without it, so each shipped store must have it.
+  it("postgres: verbs has deleteBound", async () => {
+    assert.equal(typeof (await make()).verbs.deleteBound, "function");
+  });
+
+  // #166: the contract cases for `usage` return early on a store without it, so each shipped store must have it.
+  describe("postgresStore usage", () => {
+    it("objects and verbs each have a usage method", async () => {
+      const { objects, verbs } = await make();
+      assert.equal(typeof (objects as { usage?: unknown }).usage, "function");
+      assert.equal(typeof (verbs as { usage?: unknown }).usage, "function");
+    });
+
+    it("two namespaces on one table set keep separate figures", async () => {
+      const prefix = freshPrefix();
+      await install(prefix);
+      const a = await storeOn(prefix, query, { namespace: "a" });
+      const b = await storeOn(prefix, query, { namespace: "b" });
+      await a.objects.putObject("/x", { owner: "alice", members: { n: 1 } }, null);
+      await a.objects.putObject("/y", { owner: "alice", members: { n: 1 } }, null);
+      await b.objects.putObject("/x", { owner: "alice", members: { n: 1 } }, null);
+      const count = async (s: object) =>
+        (await (s as { usage(o: string): Promise<{ objects: number }> }).usage("alice")).objects;
+      assert.equal(await count(a.objects), 2);
+      assert.equal(await count(b.objects), 1);
+    });
+  });
 
   // The plain write below commits while putBound waits on the verb row. putBound must then answer false and leave
   // the anchor's version alone: the verb write and the anchor bump are both-or-neither (ADR 0027 section 6).
@@ -236,6 +289,79 @@ if (!URL) {
     });
   });
 
+  // Each write below holds its row while the delete waits on it, then commits, so the delete decides on state that its
+  // own snapshot did not see.
+  describe("postgresStore deleteBound and deleteObject behind a concurrent write", () => {
+    async function behind(sql: (prefix: string) => string[], how: "bound" | "object" = "bound") {
+      const { prefix, objects, verbs } = await make();
+      const version = won(
+        await objects.putObject("/pets", { owner: "alice", members: {} } as never, null),
+      );
+      won(await verbs.put(verb({ pattern: "pets", name: "feed" }), null));
+      won(await verbs.put(verb({ pattern: "pets/{id}", name: "walk" }), null));
+      const holder = await pool.connect();
+      let pending: unknown;
+      try {
+        await holder.query("BEGIN");
+        for (const s of sql(prefix)) await holder.query(s);
+        pending =
+          how === "bound"
+            ? verbs.deleteBound({ path: "/pets", version })
+            : objects.deleteObject("/pets", version);
+        let waiting = 0;
+        for (let i = 0; i < 100 && waiting === 0; i++) {
+          const { rows } = await pool.query(
+            "SELECT count(*)::int AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE $1",
+            [how === "bound" ? `%${prefix}verbs%` : `DELETE FROM ${prefix}objects%`],
+          );
+          waiting = Number(rows[0]?.n);
+          if (waiting === 0) await new Promise((r) => setTimeout(r, 50));
+        }
+        assert.ok(waiting >= 1, "the delete waited on the held row (the intercept fired)");
+        await holder.query("COMMIT");
+      } catch (e) {
+        await holder.query("ROLLBACK").catch(() => {});
+        throw e;
+      } finally {
+        holder.release();
+      }
+      const names = async () => (await verbs.anchored("pets")).items.map((h) => h.name).sort();
+      return { objects, done: await pending, names };
+    }
+
+    it("a deploy that commits first: false, and every verb and the object stay", async () => {
+      const { objects, done, names } = await behind((p) => [
+        `UPDATE ${p}objects SET version = 'rival' WHERE path = '/pets'`,
+        `INSERT INTO ${p}verbs SELECT * FROM (SELECT ns, 'late' AS name, pattern, owner, policy, declarations, lang, code, extra, version, created_at, updated_at FROM ${p}verbs WHERE name = 'feed') v`,
+      ]);
+      assert.equal(done, false);
+      assert.deepEqual(await names(), ["feed", "late", "walk"]);
+      assert.equal((await objects.getAccess("/pets"))?.version, "rival");
+    });
+
+    it("deleteObject, as _cascade=refuse calls it, behind a deploy that commits first: false, and all stay", async () => {
+      const { objects, done, names } = await behind(
+        (p) => [
+          `UPDATE ${p}objects SET version = 'rival' WHERE path = '/pets'`,
+          `INSERT INTO ${p}verbs SELECT * FROM (SELECT ns, 'late' AS name, pattern, owner, policy, declarations, lang, code, extra, version, created_at, updated_at FROM ${p}verbs WHERE name = 'feed') v`,
+        ],
+        "object",
+      );
+      assert.equal(done, false);
+      assert.deepEqual(await names(), ["feed", "late", "walk"]);
+      assert.equal((await objects.getAccess("/pets"))?.version, "rival");
+    });
+
+    it("a verb write that leaves the object's version alone: true, and that verb goes too", async () => {
+      const { objects, done, names } = await behind((p) => [
+        `UPDATE ${p}verbs SET version = 'rival' WHERE name = 'feed'`,
+      ]);
+      assert.equal(done, true);
+      assert.deepEqual(await names(), []);
+      assert.equal(await objects.getObject("/pets"), undefined);
+    });
+  });
+
   describe("postgresStore declarations", () => {
     it("is async, conditional and atomic", async () => {
       const { objects, verbs, artifacts } = await make();
@@ -252,8 +378,25 @@ if (!URL) {
       const { rows } = await pool.query(`SELECT key, value FROM ${prefix}meta ORDER BY key`);
       assert.deepEqual(rows, [
         { key: "compat", value: 1 },
-        { key: "schema", value: 1 },
+        { key: "schema", value: 3 },
       ]);
+    });
+  });
+
+  describe("schema 3", () => {
+    schemaThreeCases(it, {
+      dialect: postgresDialect,
+      fresh: async () => freshPrefix(),
+      exec: async (sql) => {
+        await pool.query(sql);
+      },
+      rows: async (sql) => (await pool.query(sql)).rows,
+      indexes: (table) => pgIndexes(async (s) => (await pool.query(s)).rows, table),
+      store: (prefix) => postgresStore(query, { prefix }) as never,
+      plan: pgPlan(
+        async (sql, params) => pool.query(sql, params),
+        (q, prefix) => postgresStore(q, { prefix }) as never,
+      ),
     });
   });
 
@@ -446,18 +589,18 @@ if (!URL) {
       await assert.rejects(async () => objects.getObject?.("/x"), m);
       await assert.rejects(async () => objects.putObject?.("/x", obj(), null), m);
       await assert.rejects(async () => verbs.list(), m);
-      await assert.rejects(async () => artifacts.get("k"), m);
+      await assert.rejects(async () => artifacts.get("k"), { message: NOT_INSTALLED(prefix) });
       await install(prefix);
       assert.equal(await objects.getObject("/x"), undefined);
       won(await objects.putObject?.("/x", obj(), null));
       assert.ok(await objects.getObject("/x"));
     });
 
-    it("compat 2 rejects with the upgrade message, and a failure is not memoized", async () => {
+    it("compat 4 rejects with the upgrade message, and a failure is not memoized", async () => {
       const { prefix, objects, verbs } = await make();
-      await pool.query(`UPDATE ${prefix}meta SET value = 2`);
-      await assert.rejects(async () => objects.getObject("/x"), { message: NEWER(2, prefix) });
-      await assert.rejects(async () => verbs.list(), { message: NEWER(2, prefix) });
+      await pool.query(`UPDATE ${prefix}meta SET value = 4`);
+      await assert.rejects(async () => objects.getObject("/x"), { message: NEWER(4, prefix) });
+      await assert.rejects(async () => verbs.list(), { message: NEWER(4, prefix) });
       await pool.query(`UPDATE ${prefix}meta SET value = 1 WHERE key = 'compat'`);
       assert.equal(await objects.getObject("/x"), undefined);
     });
@@ -597,7 +740,8 @@ if (!URL) {
       );
       assert.equal(fired, 1);
       assert.equal(
-        calls.filter((c) => c.startsWith(`UPDATE ${prefix}artifacts`)).length,
+        calls.filter((c) => new RegExp(`^(UPDATE|INSERT INTO) ${prefix}artifacts\\b`).test(c))
+          .length,
         0,
         "no swap",
       );
@@ -610,7 +754,7 @@ if (!URL) {
       await artifacts.put("k", old);
       let fired = 0;
       const { q } = spy((sql) => {
-        if (sql.startsWith(`UPDATE ${prefix}artifacts SET`)) {
+        if (new RegExp(`^(UPDATE|INSERT INTO) ${prefix}artifacts\\b`).test(sql)) {
           fired++;
           throw lost();
         }
@@ -928,6 +1072,22 @@ if (!URL) {
       });
     }
 
+    it("deleteBound leaves another namespace's object and verbs at the same path", async () => {
+      const prefix = freshPrefix();
+      await install(prefix);
+      const one = await storeOn(prefix, query, { namespace: "one" });
+      const two = await storeOn(prefix, query, { namespace: "two" });
+      const version = await one.objects.putObject?.("/p", obj(), null);
+      await two.objects.putObject?.("/p", obj(), null);
+      for (const s of [one, two]) await s.verbs.put?.(verb({ pattern: "p/{id}" }), null);
+      const anchor = { path: "/p", version: version as string };
+      assert.equal(await two.verbs.deleteBound?.(anchor), false, "not at the other's version");
+      assert.equal(await one.verbs.deleteBound?.(anchor), true);
+      assert.equal((await one.verbs.list()).items.length, 0);
+      assert.equal((await two.verbs.list()).items.length, 1);
+      assert.ok(await two.objects.getObject("/p"));
+    });
+
     it("keeps two namespaces on one prefix apart, and compares segments by bytes", async () => {
       const prefix = freshPrefix();
       await install(prefix);
@@ -960,6 +1120,35 @@ if (!URL) {
       assert.match(String(rows[0]?.indexdef), /\(ns, pattern, name\)/);
     });
   });
+
+  // A short path's statement only probes: every index access to the verbs table has an equality on ns, pattern and,
+  // when named, name, and at most 15 probes keep the pages few.
+  async function assertPointProbes(prefix: string, sql: string, params: unknown[], named: boolean) {
+    const { rows } = await pool.query(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${sql}`, params);
+    const top = (rows[0]?.["QUERY PLAN"] as { Plan: Plan }[] | undefined)?.[0]?.Plan;
+    assert.ok(top, "the server returned a plan");
+    assert.equal(
+      walk(top).filter((n) => n["Node Type"] === "Recursive Union").length,
+      0,
+      "a short path does not walk",
+    );
+    const mine = walk(top).filter(
+      (n) =>
+        n["Relation Name"] === `${prefix}verbs` ||
+        String(n["Index Name"] ?? "").startsWith(`${prefix}verbs`),
+    );
+    assert.ok(mine.length >= 1, "the plan reads the verbs table");
+    for (const n of mine) {
+      assert.notEqual(n["Node Type"], "Seq Scan", "no sequential scan of the verbs table");
+      const cond =
+        n["Index Cond"] ?? (n as Plan & { "Recheck Cond"?: string })["Recheck Cond"] ?? "";
+      for (const col of named ? ["ns", "name", "pattern"] : ["ns", "pattern"]) {
+        assert.match(cond, new RegExp(`\\b${col} = `), `${n["Node Type"]} probes ${col}: ${cond}`);
+      }
+    }
+    const blocks = (top["Shared Hit Blocks"] ?? 0) + (top["Shared Read Blocks"] ?? 0);
+    assert.ok(blocks <= 60, `${blocks} buffers`);
+  }
 
   // The plan is the one the server picks for the statement the store sends, over rows no path asks for.
   describe("the candidates statement's plan over 10,000 rows", () => {
@@ -1022,15 +1211,19 @@ if (!URL) {
           );
           if (analyze) await pool.query(`ANALYZE ${prefix}verbs`);
           const cand = candidatesOf(verbs);
-          seen.length = 0;
-          const got = await cand("a/b/c", name);
-          assert.deepEqual(idsOf(got), expectedFor(cat, "a/b/c", name), "the answer is right");
-          assert.equal(seen.length, 1, "one statement");
-          const [{ sql, params }] = seen as [{ sql: string; params: unknown[] }];
-          const { rows } = await pool.query(`EXPLAIN (FORMAT JSON) ${sql}`, params);
-          const top = (rows[0]?.["QUERY PLAN"] as { Plan: PlanNode }[] | undefined)?.[0]?.Plan;
-          assert.ok(top, "the server returned a plan");
-          assertIndexed(prefix, top, name !== undefined);
+          await cand("a", name); // the first call also runs the memoised schema check
+          for (const path of ["a/b/c/d", "a/b/c"]) {
+            seen.length = 0;
+            const got = await cand(path, name);
+            assert.deepEqual(idsOf(got), expectedFor(cat, path, name), "the answer is right");
+            assert.equal(seen.length, 1, "one statement");
+            const [{ sql, params }] = seen as [{ sql: string; params: unknown[] }];
+            const { rows } = await pool.query(`EXPLAIN (FORMAT JSON) ${sql}`, params);
+            const top = (rows[0]?.["QUERY PLAN"] as { Plan: PlanNode }[] | undefined)?.[0]?.Plan;
+            assert.ok(top, "the server returned a plan");
+            assertIndexed(prefix, top, name !== undefined);
+            if (path === "a/b/c") await assertPointProbes(prefix, sql, params, name !== undefined);
+          }
         });
       }
     }
@@ -1271,8 +1464,8 @@ if (!URL) {
         if (analyze) await pool.query(`ANALYZE ${prefix}verbs`);
         const cand = candidatesOf(verbs);
         seen.length = 0;
-        const got = await cand("a/b/c", "pick");
-        assert.deepEqual(idsOf(got), expectedFor(cat, "a/b/c", "pick"));
+        const got = await cand("a/b/c/d", "pick");
+        assert.deepEqual(idsOf(got), expectedFor(cat, "a/b/c/d", "pick"));
         assert.equal(seen.length, 1, "one statement");
         const [{ sql, params }] = seen as [{ sql: string; params: unknown[] }];
         const { rows } = await pool.query(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${sql}`, params);
@@ -1315,6 +1508,15 @@ if (!URL) {
         // Reading the 20,000 rows of other names costs hundreds of pages; the primary key reads a few per probe.
         const blocks = (top["Shared Hit Blocks"] ?? 0) + (top["Shared Read Blocks"] ?? 0);
         assert.ok(blocks <= 150, `${blocks} buffers`);
+
+        for (const name of ["pick", undefined]) {
+          seen.length = 0;
+          const short = await cand("a/b/c", name);
+          assert.deepEqual(idsOf(short), expectedFor(cat, "a/b/c", name));
+          assert.equal(seen.length, 1, "one statement");
+          const [sent] = seen as [{ sql: string; params: unknown[] }];
+          await assertPointProbes(prefix, sent.sql, sent.params, name !== undefined);
+        }
       });
     }
   });
@@ -1342,6 +1544,11 @@ if (!URL) {
       "other-name rows under the walked prefix": "'a/b/x' || g, 'other' || (g % 9)",
     };
     const PATHS3 = ["a/b/c", "other/x5/leaf", "zzz/b/c"];
+    // Four segments, so the walk is measured against each crowd too.
+    const WALKED = {
+      "same-name rows elsewhere": "other/x5/leaf/y",
+      "other-name rows under the walked prefix": "a/b/c/d",
+    };
     const BUFFER_SLACK = 100; // an index grows a page per probe between the sizes
     const ROWS_BOUND = 100; // two probes per walked node, a few walked nodes, and the matching rows
 
@@ -1412,7 +1619,7 @@ if (!URL) {
           return ready;
         };
         for (const name of ["pick", undefined]) {
-          for (const path of PATHS3) {
+          for (const path of [...PATHS3, WALKED[crowd]]) {
             it(`${crowd}, ${analyze ? "after" : "without"} ANALYZE, ${name === undefined ? "unnamed" : "named"}, path ${JSON.stringify(path)}`, {
               timeout: 120_000,
             }, async () => {
@@ -1587,7 +1794,7 @@ if (!URL) {
             }),
         },
       });
-      const url = "/restact/v1/k:go";
+      const url = "/restact/act/k:go";
       const res = await core.fetch(
         new Request(`http://localhost${url}`, { method: "POST", body: "x" }),
         {},
@@ -1808,19 +2015,23 @@ if (!URL) {
           });
           const cand = candidatesOf(verbs);
           await cand("a", "v"); // the first call also runs the memoised schema check
-          seen.length = 0;
-          const got = await cand("u/5/leaf", name);
-          assert.deepEqual(
-            idsOf(got),
-            expectedFor([...cat, ["u/5/leaf", "n5"]], "u/5/leaf", name),
-            "the answer is exact",
-          );
-          assert.equal(seen.length, 1, "one statement, so the plan is the one sent");
-          const [{ sql, params }] = seen as [{ sql: string; params: unknown[] }];
-          const { rows } = await client.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`, params);
-          const top = (rows[0]?.["QUERY PLAN"] as { Plan: Plan; JIT?: unknown }[] | undefined)?.[0];
-          assert.ok(top, "the server returned a plan");
-          assert.equal(top.JIT, undefined, "the plan has no JIT section");
+          for (const path of ["u/5/leaf", "u/5/leaf/x"]) {
+            seen.length = 0;
+            const got = await cand(path, name);
+            assert.deepEqual(
+              idsOf(got),
+              expectedFor([...cat, ["u/5/leaf", "n5"]], path, name),
+              "the answer is exact",
+            );
+            assert.equal(seen.length, 1, "one statement, so the plan is the one sent");
+            const [{ sql, params }] = seen as [{ sql: string; params: unknown[] }];
+            const { rows } = await client.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`, params);
+            const top = (
+              rows[0]?.["QUERY PLAN"] as { Plan: Plan; JIT?: unknown }[] | undefined
+            )?.[0];
+            assert.ok(top, "the server returned a plan");
+            assert.equal(top.JIT, undefined, "the plan has no JIT section");
+          }
         } finally {
           await client.query("RESET jit_above_cost");
           client.release();

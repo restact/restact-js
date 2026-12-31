@@ -159,6 +159,7 @@ const FRONT_SET = [
     "budget-name",
     "budget-object",
     "budget",
+    "quota",
     "diagnostics",
   ].map((f) => `dist/workerd/${f}.js`),
   ...[

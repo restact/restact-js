@@ -10,6 +10,8 @@ import {
 import { problem } from "./problem.ts";
 import {
   CALLER_FULL,
+  CHILD_QUOTA,
+  childQuotaAnswer,
   HOST_FULL,
   NOTHING_RAN,
   retryAfterSeconds,
@@ -183,6 +185,13 @@ export function enterBody(
   if (!cell) return undefined;
   const s = enter(cell, length !== null && /^\d{1,15}$/.test(length) ? Number(length) : 0);
   return typeof s === "string" ? refusalResponse(s, true, cell) : s;
+}
+
+// A driver refused a deploy or a cold build before dispatch. Only a root can say nothing ran.
+export function childQuotaResponse(retryAfterMs: unknown, root: boolean): Response {
+  if (!root) return problem(429, "quota", {}, { detail: CHILD_QUOTA });
+  const { headers, detail } = childQuotaAnswer(retryAfterMs);
+  return problem(429, "quota", headers, { detail });
 }
 
 // A root's refusal runs nothing: it says so, and a retry-able one carries Retry-After (R5, R12). A child's goes to its

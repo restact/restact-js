@@ -654,6 +654,30 @@ The executor's check of a child bundle decodes each core into a preallocated arr
 
 ### 10. Spend guards
 
+Amendment, 2026-12-31 ([#595](https://github.com/restact/restact-js/issues/595)). Nathan Byrd chose two independent,
+opt-in `budget` options. `childSecondsPerTenantPerDay` applies separately to each identified tenant and
+`anonymousChildSecondsPerDay` applies once to all anonymous traffic. The range and units match `childSecondsPerDay`.
+Omitting both preserves the deployment breaker alone. `budget: false` disables all three.
+
+The deployment ledger keeps its name, storage format and lease protocol. Each enabled quota has a ledger over
+another object in the same namespace, named `restact-budget:anon` or `restact-budget:<tenant label>`. The label
+is the slot HMAC where a key is configured. A key rotation starts new identified quotas. The label includes no
+level, slot, tree token or deploy marker. Each object holds one day and one count. Each front caches at most
+1,024 identified ledgers plus the anonymous and deployment ledgers. On eviction a ledger returns unused time
+once its outstanding holds and lease finish. A replacement must lease against the durable count. A lost return
+errs closed. The 60 s bound below applies separately to each ledger.
+
+A cached deployment refusal takes precedence. Otherwise the front reserves quota before deployment time,
+alongside admission. This keeps over-quota traffic from consuming deployment leases. A failed second reservation
+releases the first. Both shrink at dispatch, use the same send and settlement timestamps, and follow section 9
+for cancellations, unanswered runs and refunds. Each hold belongs to its reservation day. No refused frame runs.
+
+A spent quota is `quota-spent` in events and diagnostics. The front mints `quota` and the core answers 429 with
+fixed text for invokes, validation, compilation and cold rebuilds. A root receives the same bounded retry hint as
+for the deployment breaker. A parent passing up a refusal gets no retry hint and cannot say nothing ran. A shared
+build refused on another tenant's quota can be retried once under the waiter's own tenant within its deadline.
+Successful builds and stored artifacts stay shared. Deployment exhaustion and unreachable objects remain 503.
+
 Amendment, 2026-12-31 (Nathan Byrd, [#1040](https://github.com/restact/restact-js/issues/1040), W7b and W7c).
 Another isolate can return unused time after the object answers `spent`. The front remembers `leftMs` for 60 s
 or until the object's UTC day ends, whichever comes first. During that interval a smaller shortfall that fits

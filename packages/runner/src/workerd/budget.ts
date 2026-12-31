@@ -23,7 +23,7 @@ export type BudgetEvent = {
 };
 
 export type Refusal = {
-  reason: "budget-spent" | "budget-unreachable" | "budget-wire-mismatch";
+  reason: "quota-spent" | "budget-spent" | "budget-unreachable" | "budget-wire-mismatch";
   retryAfterMs: number;
 };
 
@@ -33,15 +33,16 @@ export type Hold = {
   /** Settles when the time is held or refused; never rejects. */
   ready: Promise<HoldResult>;
   /** The frame is sent now: the hold falls to `toMs` and the rest returns to the balance. */
-  shrink(toMs: number): void;
+  shrink(toMs: number, now?: number): void;
   /** The frame ended: charge the front's wall time since the send (at most the hold), or all of it if rejected. */
-  settle(outcome: "answered" | "rejected"): void;
+  settle(outcome: "answered" | "rejected", now?: number): void;
   /** The frame was never sent: return the whole hold, charge nothing. */
   release(): void;
 };
 
 export type LedgerOptions = {
   figureMs: number;
+  quota?: boolean;
   /** Called on the first lease, never at construction. */
   stub: () => BudgetStub;
   /** Monotonic clock, ms. */
@@ -54,6 +55,8 @@ export type LedgerOptions = {
 };
 
 export type Ledger = {
+  /** Eviction stops new reservations here. Return all unused time once the last outstanding hold settles. */
+  retire(): void;
   /** A synchronous refusal when this isolate already knows the need cannot be met; undefined otherwise. */
   check(needMs: number): Refusal | undefined;
   reserve(needMs: number, gone: Promise<unknown>): Hold;
@@ -103,6 +106,8 @@ function parse(a: unknown, needMs: number, wantMs: number): Answer {
 export function createLedger(o: LedgerOptions): Ledger {
   const unit = Math.min(UNIT_MAX_MS, Math.max(UNIT_MIN_MS, Math.floor(o.figureMs / 1000)));
 
+  const spentReason = o.quota ? "quota-spent" : "budget-spent";
+  let retired = false;
   let stub: BudgetStub | undefined;
   let idle = 0;
   let day: string | undefined;
@@ -137,7 +142,7 @@ export function createLedger(o: LedgerOptions): Ledger {
     const short = Math.max(0, need - idle);
     if (spent && short > spent.leftMs)
       return {
-        reason: "budget-spent",
+        reason: spentReason,
         retryAfterMs: Math.max(1, Math.min(spent.endsAt - o.wallNow(), spent.retryAt - o.now())),
       };
     if (inBackoff() && short > 0)
@@ -172,7 +177,7 @@ export function createLedger(o: LedgerOptions): Ledger {
     // Inside an answer the give waits for the answer's end, so one answer gives back once.
     if (outstanding > 0 || inFlight || answering || queue.length > 0) return;
     roll();
-    const keep = periodMax + unit;
+    const keep = retired ? 0 : periodMax + unit;
     periodMax = 0;
     if (day === undefined || idle <= keep) return;
     const ms = idle - keep;
@@ -246,7 +251,7 @@ export function createLedger(o: LedgerOptions): Ledger {
         spentEntered = a.day;
         o.emit({
           kind: "backoff-entered",
-          classification: "budget-spent",
+          classification: spentReason,
           retryAfterMs,
         });
       }
@@ -260,7 +265,7 @@ export function createLedger(o: LedgerOptions): Ledger {
         if (Math.max(0, kept + h.need - idle) > a.leftMs)
           refuse(h, {
             ok: false,
-            reason: "budget-spent",
+            reason: spentReason,
             retryAfterMs,
           });
         else {
@@ -325,6 +330,11 @@ export function createLedger(o: LedgerOptions): Ledger {
   }
 
   return {
+    retire() {
+      retired = true;
+      maybeGiveBack();
+    },
+
     check(needMs) {
       roll();
       return refusalFor(needMs);
@@ -377,20 +387,20 @@ export function createLedger(o: LedgerOptions): Ledger {
       };
       return {
         ready,
-        shrink(toMs) {
+        shrink(toMs, now) {
           if (h.state !== "held") return;
           const to = Math.max(0, Math.min(h.amount, Math.ceil(toMs)));
           giveBack(h.amount - to);
           h.amount = to;
-          h.sentAt = o.now();
+          h.sentAt = now ?? o.now();
           if (queue.length > 0) {
             serve();
             startLease();
           }
         },
-        settle(outcome) {
+        settle(outcome, now) {
           if (h.state !== "held") return;
-          const wall = Math.max(1, Math.ceil(o.now() - h.sentAt));
+          const wall = Math.max(1, Math.ceil((now ?? o.now()) - h.sentAt));
           const charge = outcome === "rejected" ? h.amount : Math.min(h.amount, wall);
           giveBack(h.amount - charge);
           h.amount = 0;

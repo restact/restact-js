@@ -1,4 +1,4 @@
-import { refusalResponse, type Slot } from "./admit.ts";
+import { childQuotaResponse, refusalResponse, type Slot } from "./admit.ts";
 import type { DriverTree } from "./callTree.ts";
 import { requestTimeout } from "./deadline.ts";
 import { sha256Hex } from "./json.ts";
@@ -22,6 +22,7 @@ type Refusal = { refusal: { operator: boolean; retryAfterMs?: unknown } };
 type Built = { art: Uint8Array; sha: string };
 type Build =
   | Built
+  | { quota: true; tenant: string | undefined; retryAfterMs: unknown }
   | Refusal // the driver minted `unavailable`
   | "unavailable" // the driver timed out or could not answer
   | "internal"; // any other refusal, or a throw
@@ -82,6 +83,7 @@ export async function artifactOf(
   root: boolean, // false in a composed child's frame, whose parent may have written already
   slot?: Slot, // the frame's admission slot: a build it leads is charged to it
   tree: { tree?: DriverTree } = {}, // the call's tree option: a build it leads runs under it
+  tenantOnly = false, // retry after a shared build was refused on another caller's quota
 ): Promise<{ art: Uint8Array; sha: string } | Response> {
   const { driver, artifacts, builds } = ctx.wasm;
   const listed = trustedHash(rec, driver.pin);
@@ -111,7 +113,10 @@ export async function artifactOf(
   const wait = left();
   if (wait <= 0) return unavailable(ctx.dl);
   const { dl: _dl, writeScope: _scope, ...held } = ctx;
-  let flight = builds.get(key);
+  // Keep sharing successful builds and stored artifacts across tenants. Only a retry after another
+  // tenant's refusal needs a separate flight, so that it runs against the waiter's own quota.
+  const flightKey = tenantOnly ? JSON.stringify([key, tree.tree?.tenant]) : key;
+  let flight = builds.get(flightKey);
   let led: Promise<Build> | undefined;
   // No caller joins a flight older than the bound, so one that never ends strands nobody.
   if (!flight || performance.now() - flight.at >= MAX_WALL_MS) {
@@ -129,13 +134,13 @@ export async function artifactOf(
     const at = performance.now();
     const own: Flight = { out: build(held, rec, nested), at };
     flight = own;
-    builds.set(key, own);
+    builds.set(flightKey, own);
     // The leader's writes hold only the leader: a waiter needs the build alone, so a hung or cancelled put strands
     // nobody. They run even if the leader stops waiting, so a build no caller outlasts still counts.
     // The run frame then charges the artifact itself, so the build's charge ends with the compile.
     own.out.then(() => slot?.give(size));
     led = own.out.then((b) => store(held, rec, key, listed, b));
-    const done = led.then(() => forget(builds, key, own));
+    const done = led.then(() => forget(builds, flightKey, own));
     // A workerd request can end before its writes. Bound the hold from the start of the
     // compile, even if the store never answers. A waiter still waits only for own.out.
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -181,7 +186,7 @@ export async function artifactOf(
   });
   if (out === "ended") return requestTimeout();
   if (out === "expired") {
-    if (wait >= MAX_WALL_MS) forget(builds, key, flight);
+    if (wait >= MAX_WALL_MS) forget(builds, flightKey, flight);
     // A wait the request's own deadline bounded is the deadline's 504 even if its timer fired a millisecond before the
     // clock reads `at`; one the 30 s bound ended with time left is a 503.
     return wait < MAX_WALL_MS && until !== undefined && until >= ctx.dl.at
@@ -191,6 +196,12 @@ export async function artifactOf(
   if (out === "unavailable" || (typeof out === "object" && "refusal" in out))
     return answer(ctx, out, root);
   if (out === "internal") return problem(500, "internal");
+  if (!built(out)) {
+    if (ctx.dl.expired()) return requestTimeout();
+    if (!tenantOnly && out.tenant !== tree.tree?.tenant)
+      return artifactOf(ctx, rec, until, root, slot, tree, true);
+    return childQuotaResponse(out.retryAfterMs, root);
+  }
   // Every caller holds the build to its own record, whoever started it.
   if (listed !== undefined && out.sha !== listed) return problem(500, "internal");
   return out;
@@ -248,6 +259,8 @@ async function build(ctx: FlightCtx, rec: VerbRecord, tree: { tree?: DriverTree 
     });
     if (!out.ok) {
       const { code: c, message, minted, retryAfterMs } = out.error;
+      if (c === "quota" && minted === true)
+        return { quota: true, tenant: tree.tree?.tenant, retryAfterMs };
       if (c === "unavailable" && minted === true) {
         // The operator case carries no retry hint; a backoff refusal carries the driver's remaining time.
         const operator = typeof message === "string" && isOperator(message);

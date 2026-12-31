@@ -160,6 +160,7 @@ export type CallCause =
   | "admit-wire-mismatch"
   | "admit-rpc-failed"
   | "admit-bad-answer"
+  | "quota-spent"
   | "budget-spent"
   | "budget-unreachable"
   | "budget-wire-mismatch"
@@ -319,6 +320,7 @@ export function readChild(v: unknown): ChildTiming | undefined {
 /** The cause of a refused hold. A reason the front does not know is its own word, never "unreachable". */
 export function budgetCause(reason: string): CallCause {
   switch (reason) {
+    case "quota-spent":
     case "budget-spent":
     case "budget-unreachable":
     case "budget-wire-mismatch":

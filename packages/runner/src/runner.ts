@@ -59,8 +59,6 @@ import { createWasmVerbs, type WasmVerbs } from "./wasm.ts";
 import { checkMemoryOption } from "./wasmFrame.ts";
 
 export type { Slot };
-// retryAfterMs: set only on an `unavailable` the driver itself minted for a call it refused during a failed-start
-// backoff: the time until the backoff ends. The core turns it into a Retry-After header; an executor's claim never carries it.
 export {
   ABORTED,
   aborted,
@@ -74,6 +72,8 @@ export {
   runOnAsync,
   TICK_CAP_ENV,
 };
+// The driver alone sets retryAfterMs on a refusal it minted (unavailable or child-time quota).
+// The core turns it into Retry-After on a root refusal. An executor's claim never carries it.
 export type RunnerError = { code: string; message: string; minted: boolean; retryAfterMs?: number };
 export type Outcome<T> = { ok: true; value: T } | { ok: false; error: RunnerError };
 export type PropertyValue = { tag: "text"; val: string } | { tag: "json"; val: string };

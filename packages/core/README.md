@@ -3548,6 +3548,11 @@ route or `POST /mcp` is the first kind. An [admission](#admission) refusal is th
 and `503` for the server's, each with `Retry-After: 1`. A composed call that admission refused and its parent passed up
 is "the verb may have written", since the root had begun.
 
+The [workerd driver's optional daily caps](../runner/README.md#hosted-cloudflare) can also refuse a call or deploy
+with 429 `quota`. A root refusal says nothing ran and gives `Retry-After` of 1 to 30 seconds over HTTP. A parent
+passing on a child's refusal says the verb may have written and gives no retry hint. The deployment-wide breaker
+and failures to check a budget still give 503 `unavailable`.
+
 ```http
 HTTP/1.1 503 Service Unavailable
 Retry-After: 2
@@ -3568,7 +3573,7 @@ Content-Type: application/problem+json
  "detail":"the verb runner failed during the call; the verb may have written, so check state before retrying"}
 ```
 
-Among these answers `Retry-After` is sent only on a "nothing ran" 503, as whole seconds from 1 to 30. A runner that
+Among these 5xx answers `Retry-After` is sent only on a "nothing ran" 503, as whole seconds from 1 to 30. A runner that
 gives `retryAfterMs` on an `unavailable` it minted (the pool does during a failed-start backoff) sets it, rounded up; otherwise it is 1.
 A 503 that needs the operator (`the verb runner needs its operator; nothing ran`) carries none, and neither does a code
 an executor claimed. A runner whose integrity check fails answers `500` with `the verb runner failed its integrity

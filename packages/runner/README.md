@@ -1278,11 +1278,36 @@ classified `kill-rate` for each slot it skips. When every slot is backing off, t
 call waits. The constants are fixed. One tenant's kills back off only that tenant's slots. See
 [ADR 0026](../../docs/decisions/0026-dynamic-workers-executor.md).
 
-`budget` is required: `{ childSecondsPerDay, namespace }`, or `false` to run without the breaker. `childSecondsPerDay`
-is a positive integer up to 2147483647, and `namespace` is the namespace bound to the `Budget` class, with `idFromName`
-and `get`. Construction touches no namespace; the `BUDGET` object is first reached by the first call that needs time. The
-object is one Durable Object per deployment, named `restact-budget`, so the figure covers every tenant. It counts in
-milliseconds per UTC day and rolls at 00:00 UTC.
+Set `budget` to an object with `childSecondsPerDay` and `namespace`, or to `false` to run without any child-time
+caps. The deployment figure covers all callers together. You can also set either or both of these limits inside
+`budget`. Each omitted limit leaves those callers subject only to the deployment figure.
+
+| Option                        | Who shares the daily allowance                                                                       |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `childSecondsPerTenantPerDay` | Each identified tenant gets this much time, shared across that tenant's slots, invokes and deploys.  |
+| `anonymousChildSecondsPerDay` | All anonymous callers together, including `anon`, calls without a tenant and deploys without a tree. |
+
+For example, to allow 86,400 seconds in all, up to 3,600 for each identified tenant and 900 for anonymous traffic
+in total, pass this example as `budget`. Choose the figures for your own deployment.
+
+```ts
+const budget = {
+  namespace: c.env.BUDGET,
+  childSecondsPerDay: 86_400,
+  childSecondsPerTenantPerDay: 3_600,
+  anonymousChildSecondsPerDay: 900,
+};
+```
+
+All figures are positive whole seconds up to 2,147,483,647. Choose limits large enough to reserve a frame,
+including the 13 seconds a deploy needs. A tenant cap reserves no share for other callers. Several tenants can
+still exhaust the deployment figure.
+
+Use the same settings and `Budget` namespace on all fronts. The namespace needs `idFromName` and `get`.
+The driver contacts it on demand. The deployment counter stays at `restact-budget`. Each enabled quota uses
+another object of the same class, one per identified tenant or one for the anonymous bucket. Rotating `tenantKey`
+moves identified tenants to new quota counters. The shared anonymous and deployment counters stay in place.
+All counters use milliseconds and roll at 00:00 UTC.
 
 Every call, including a deploy, reserves its largest possible child time before the front sends it: `cpuMs` plus 3 s,
 or 13 s for `validate` and `compile`. When the front's isolate holds too little, it leases more from the `BUDGET` object
@@ -1293,23 +1318,26 @@ charged the whole reservation. A frame never sent is charged nothing. Wall time 
 suspended in imports, and a composed frame is charged on top of its suspended ancestors, so the count runs above the
 CPU a call bills. Size the figure for that.
 
-When the day's remainder cannot cover a call, or the object cannot be reached, the call answers `unavailable`
-with nothing run. The core sends 503 with `Retry-After` between 1 and 30 s. Another isolate may return unused time,
-so the front remembers the reported remainder for 60 s or until 00:00 UTC, whichever comes first. During that time
+The front checks a configured quota before reserving deployment time and charges both for the same frame.
+When a tenant or anonymous allowance cannot cover a reservation, the core answers 429 `quota`. A spent deployment
+budget or a failed check of either object gives 503 `unavailable`. A root invoke refused before dispatch carries
+`Retry-After` between 1 and 30 s. Another isolate may return unused time, so for each counter the front remembers
+the reported remainder for 60 s or until 00:00 UTC, whichever comes first. During that time
 it refuses calls whose shortfall exceeds that remainder. Smaller shortfalls can still get a lease. Afterwards the
 next call that needs a lease asks again. An unreachable object has a separate backoff of 1 s doubling to 30 s.
 
 The front fails closed. Frames its balance covers still run, the rest are refused, and no trusted or untrusted
 call is exempt. `budget: false` is the named opt-out. Operators see `start-failed` events classified
-`budget-spent`, `budget-unreachable` or `budget-wire-mismatch`, and `backoff-entered` and `backoff-left` events
-classified `budget-spent`, `budget-unreachable`, `day-rolled` or `period-ended`. Deploy the front script whole,
+`quota-spent`, `budget-spent`, `budget-unreachable` or `budget-wire-mismatch`, and `backoff-entered` and `backoff-left`
+events classified `quota-spent`, `budget-spent`, `budget-unreachable`, `day-rolled` or `period-ended`. Deploy the front script whole,
 from one `@restact/runner` version.
 
-Sizing. Each isolate the platform evicts strands its last balance, about one call's limit plus 3 s plus one lease unit
+Sizing. Apply this rule to each enabled cap. Each isolate the platform evicts strands its last balance, about one
+call's limit plus 3 s plus one lease unit
 (a thousandth of the figure, held between 10 s and 300 s). Count the evictions in a day and add
 `evictions x (longest call limit + 3 s + unit)` to the expected spend. Add the slots too: a tenant that keeps its
 slots computing all day spends one day per slot, 2 x 86,400 child-seconds for an identified tenant and 4 x 86,400 for
-the anonymous bucket by default. A figure below that lets one tenant, or anyone through the anonymous bucket, trip the
+the anonymous bucket by default. Without a separate cap, a figure below that lets one tenant or the anonymous bucket trip the
 breaker for every tenant until 00:00 UTC. The example figure of 86,400 s is one child-second per second for a day, which a busy deployment can exceed. See [ADR 0026](../../docs/decisions/0026-dynamic-workers-executor.md).
 
 `waitUntil` is required: pass the function that `cloudflare:workers` exports, not a method of one request's context. Several
@@ -1332,7 +1360,7 @@ What refuses a wrong setup:
 | Front and executor from different wire versions                                                                  | `unavailable` with `wire-mismatch` and the fix text                                      |
 | Neither or both containment statements, or no `budget`                                                           | `TypeError` from `createWorkerdDriver`                                                   |
 | No `waitUntil`, one that is not a function, or one that throws, as an unbound `ctx.waitUntil` does               | `TypeError` from `createWorkerdDriver` naming `waitUntil`                                |
-| `budget` without `namespace`, or a figure that is not a positive integer                                         | `TypeError` from `createWorkerdDriver` naming `budget.namespace` or `childSecondsPerDay` |
+| `budget` without `namespace`, or a figure that is not a positive integer                                         | `TypeError` from `createWorkerdDriver` naming `budget.namespace` or the invalid cap name |
 | The `BUDGET` object unreachable or out of version                                                                | `unavailable` (503, nothing ran) with `Retry-After`; a `start-failed` event              |
 | `externallyContained` without a `tenantKey` of 32 bytes                                                          | `TypeError` from `createWorkerdDriver` naming `tenantKey`                                |
 | `createWorkerdDriver` as an isolate's first build at module scope, a lazily imported module's top level included | `TypeError` from `createWorkerdDriver`                                                   |

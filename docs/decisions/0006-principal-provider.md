@@ -115,7 +115,8 @@ Challenges:
   condition carries.
 - A `refuse` result's `challenge` is the field for that refusal. The provider's `challenge` is the field for
   every other `401`, the core's refusal of an anonymous deploy or write among them, and for a `refuse`
-  without one. `createCore` refuses a provider whose `challenge` is not a non-empty string.
+  without one. A person the host refuses gets the provider's `invalidChallenge` where it has one
+  ([ADR 0051](0051-refuse-subject.md)). `createCore` refuses a provider whose `challenge` is not a non-empty string.
 - A verb's own `unauthorized` never reaches the caller as a `401`: ADR 0007 answers an unminted code that only
   the server attests as `invalid-input`, without the header fields its condition carries.
 

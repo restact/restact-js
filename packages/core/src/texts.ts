@@ -61,6 +61,9 @@ export const RUNS_AS_WARNING = "anyone may run this verb as its owner";
 export const SHARED_LINK_WARNING =
   "a link to this page that gains a query parameter is refused with 400; * in request_query accepts and drops such parameters";
 export const RUNS_AS_CANNOT = "this verb cannot run as its owner now";
+// ADR 0051: fixed, so it names no verb and no person.
+export const OWNER_REFUSED =
+  "a verb in this request runs as its owner, and this server runs nothing as that owner now";
 export const RUNS_AS_TOKEN = "runs-as-owner";
 // ADR 0040: fixed causes for native verbs; a host's own error text never reaches a client.
 export const NATIVE_UNAVAILABLE = "a service the verb depends on is unavailable";

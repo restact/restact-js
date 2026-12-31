@@ -89,6 +89,8 @@ type Sized = {
   version: string | undefined;
   // The stored members as text the core owns, since a store may change its own object in place; parsed at first use.
   members: string | Record<string, Json>;
+  // How many names were stored: the text leaves out one whose value JSON cannot hold.
+  names: number;
   stored: number;
   // With the frame's buffer applied.
   size: number;
@@ -282,6 +284,24 @@ export function objectImport(
   };
   // Only paths the frame holds, each entered when its write is buffered.
   const sizes = new Map<string, Sized>();
+  // The frame's own copy of the members of `at` at `version`; none where the text lost a name, which `final` must see.
+  const owned = (at: string, version: string | undefined) => {
+    const r = sizes.get(at);
+    if (!r || r.version !== version) return undefined;
+    if (typeof r.members === "string") {
+      r.members = JSON.parse(r.members) as Record<string, Json>;
+      if (Object.keys(r.members).length !== r.names) {
+        sizes.delete(at);
+        return undefined;
+      }
+    }
+    return r.members;
+  };
+  // Whether the frame has a set waiting for `at`, a free path: its record answers without a walk of the removals.
+  const waits = (at: string) => {
+    const r = sizes.get(at);
+    return r && r.version === undefined ? r.size > 2 : hasSets(bufOf(at));
+  };
   // The record of `at` at `version`, else measured from `stored`. A caller looks it up in the turn it decides in, since
   // an overlapping call may have buffered since.
   const measure = (
@@ -297,12 +317,9 @@ export function objectImport(
     // A `value` already stored at a mount path is dropped by every write there.
     const dropped = mount && Object.hasOwn(stored, "value");
     const base = dropped ? sizeAfter(bytes, stored, NONE, new Map([["value", REMOVED]])) : bytes;
-    return {
-      version,
-      members: text,
-      stored: bytes,
-      size: sizeAfter(base, stored, NONE, bufOf(at)),
-    };
+    const names = Object.keys(stored).length;
+    const size = sizeAfter(base, stored, NONE, bufOf(at));
+    return { version, members: text, names, stored: bytes, size };
   };
   // The kept objects stay within `maxBytes` of JSON, the newest always kept; a dropped one is only measured again.
   const remember = (at: string, r: Sized) => {
@@ -580,7 +597,7 @@ export function objectImport(
       closed();
       // Judged on stored state with the buffer applied, before authority: a free path with buffered sets holds an
       // object. A removal finding none is not-found; the commit, with only removals left, writes nothing.
-      if (!acc && !hasSets(buf)) {
+      if (!acc && !waits(at)) {
         if (remove) throw refuse("not-found");
         if (add.size === 0) return;
       }
@@ -619,17 +636,15 @@ export function objectImport(
       if (cas && acc && (!d.canRead || (decl && !admitsAll(decl.read, p, d.owner)))) {
         throw refuse("precondition-failed");
       }
-      // At the version a held write of this path already measured, the frame's own copy stands for a second read.
-      const known = hold && acc ? sizes.get(at) : undefined;
-      let source: ReturnType<typeof membersAt> = {};
-      if (acc && known?.version === acc.version) {
-        if (typeof known.members === "string") known.members = JSON.parse(known.members);
-        source = known.members as Record<string, Json>;
-      } else if (acc) source = membersAt(ctx, key, acc);
-      return after(source, (stored) => {
-        if (stored === FAIL) throw down();
+      // At the version a held write of this path already measured, the frame's own copy stands for a second read. An
+      // asynchronous store is read all the same: skipping it would let this call pass one that overlaps it.
+      const known = hold && acc && ctx.store.sync ? owned(at, acc.version) : undefined;
+      return after(known ?? (acc ? membersAt(ctx, key, acc) : {}), (read) => {
+        if (read === FAIL) throw down();
         closed();
-        if (stored === null) return again();
+        if (read === null) return again();
+        // A held write measures and replaces members, so it takes each value from the store's object once.
+        const stored = hold && read !== known ? { ...read } : read;
         if (cas) {
           const cur = Object.hasOwn(stored, cas.name) ? stored[cas.name] : undefined;
           if (!same(cur, cas.expected)) throw refuse("precondition-failed");
@@ -675,8 +690,9 @@ export function objectImport(
           const next = hold ? {} : merged();
           let sized: Sized | undefined;
           if (hold) {
-            const r = measure(at, acc?.version, stored, mount);
-            sized = { ...r, size: sizeAfter(r.size, stored, buf, add) };
+            const own = owned(at, acc?.version) ?? stored;
+            const r = measure(at, acc?.version, own, mount);
+            sized = { ...r, size: sizeAfter(r.size, own, buf, add) };
           }
           const nextBytes = () => sized?.size ?? jsonBytes(next);
           const grows = !o.anon && !remove && (cas || hasSets(add) || hasSets(buf));
@@ -708,7 +724,7 @@ export function objectImport(
             for (const [k, v] of add) target.set(k, v);
             if (sized) remember(at, sized);
             // Removals alone commit nothing where no object is stored.
-            if (acc ? d.owner === p.sub : hasSets(target)) {
+            if (acc ? d.owner === p.sub : waits(at)) {
               const bytes = ctx.quota.objectBytes === undefined ? 0 : grown.bytes();
               growth.set(at, fixedGrowth(grown.n, bytes));
             } else growth.delete(at);

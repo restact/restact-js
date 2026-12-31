@@ -126,6 +126,38 @@ describe("the JSON text produced during held writes grows with the writes, not t
   }
 });
 
+it("sets and removals at a free path visit held entries in step with the calls", async () => {
+  const visits = async (n: number) => {
+    let seen = 0;
+    const real = Map.prototype.values;
+    const { res } = await frame({}, async (o) => {
+      Map.prototype.values = function (this: Map<unknown, unknown>) {
+        const it = real.call(this);
+        const next = it.next.bind(it);
+        it.next = () => {
+          seen++;
+          return next();
+        };
+        return it;
+      };
+      try {
+        for (const k of names(n)) {
+          await o.set?.(k, text("1"));
+          await o.remove?.(k);
+        }
+      } finally {
+        Map.prototype.values = real;
+      }
+    });
+    ok(res);
+    return seen;
+  };
+  const small = await visits(24);
+  const large = await visits(96);
+  assert.ok(small > 0, "the count saw a walk (the intercept fired)");
+  assert.ok(large < 6 * small, `4 times the pairs made ${(large / small).toFixed(1)} times`);
+});
+
 // mulberry32: the same sequence on every run.
 function random(seedValue: number) {
   let a = seedValue;

@@ -2,7 +2,7 @@
 // ADR 0033 section 8).
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { ObjectStore, Stored } from "../src/index.ts";
+import type { Json, ObjectStore, Stored } from "../src/index.ts";
 import { HIDDEN } from "./heldGuard.helpers.ts";
 import {
   bytes,
@@ -316,7 +316,8 @@ describe("held paths whose stored objects together pass the object cap", () => {
           opts: { maxObjectBytes: CAP, ...(objects ? { objects } : {}) },
           stored: Object.fromEntries(paths.map((p, i) => [`/${p}`, stored(i)])),
         },
-        async (o) => {
+        async (o, r) => {
+          r.spy.calls.length = 0;
           for (let round = 0; round < 3; round++) {
             for (const [i, p] of paths.entries()) {
               const full = "abc"[round]?.repeat(CAP - bytes({ ...stored(i), w: "" })) as string;
@@ -325,6 +326,8 @@ describe("held paths whose stored objects together pass the object cap", () => {
               final.set(p, { ...stored(i), w: full });
             }
           }
+          const reads = r.spy.calls.filter((c) => c === "getObject").length;
+          assert.ok(reads > paths.length, `a dropped copy is read again: ${reads} reads`);
         },
       );
       ok(res);
@@ -332,4 +335,66 @@ describe("held paths whose stored objects together pass the object cap", () => {
       for (const p of paths) assert.deepEqual(await members(`/${p}`), final.get(p));
     });
   }
+});
+
+describe("what a store may answer beside plain JSON members", () => {
+  it("a stored final member whose value JSON leaves out is still set, on a later write too", async () => {
+    const dataProperties = [{ pattern: "a/b", name: "f", final: true }];
+    const got: string[] = [];
+    const { res, members } = await frame(
+      { opts: { dataProperties }, stored: { "/a/b": { f: undefined as unknown as Json } } },
+      async (o) => {
+        got.push(await set(o, "x", "1"), await set(o, "f", "2"), await setAt(o, "o/p", "v", "1"));
+      },
+    );
+    assert.deepEqual(got, ["ok", "property-final", "property-final"]);
+    assert.equal(res.status, 409);
+    assert.equal(await members("/o/p"), undefined, "no write follows the refusal");
+  });
+
+  it("a member read once is measured and replaced as one value", async () => {
+    const objects = (i: ObjectStore): ObjectStore => ({
+      ...i,
+      getObject: (p) => {
+        const o = i.getObject(p) as Stored | undefined;
+        if (p !== "/a/b" || !o) return o;
+        let n = 0;
+        const members = Object.defineProperty({}, "x", {
+          enumerable: true,
+          get: () => (n++ === 0 ? "a" : "b".repeat(80)),
+        }) as Members;
+        return { ...o, members };
+      },
+    });
+    const got: string[] = [];
+    const { res } = await frame(
+      { opts: { maxObjectBytes: 40, objects }, stored: { "/a/b": { x: "a" } } },
+      async (o) => {
+        got.push(await set(o, "x", "1"), await set(o, "y", "y".repeat(30)));
+      },
+    );
+    assert.deepEqual(got, ["ok", "object-too-large"]);
+    ok(res);
+  });
+});
+
+describe("overlapping held writes of two paths on an asynchronous store", () => {
+  it("reach the frame's budget in the order their reads settle, whatever was held before", async () => {
+    let got: string[] = [];
+    const { res, members } = await frame(
+      {
+        http: true,
+        opts: { maxObjectBytes: 90, objects: asyncStore },
+        stored: { "/other/a": { s: "1" } },
+      },
+      async (o) => {
+        await setAt(o, "other/a", "v", "1");
+        got = await Promise.all([setAt(o, "other/a", "w", "1"), setAt(o, "other/b", "w", "1")]);
+      },
+    );
+    ok(res);
+    // The stored object takes a second read, so the free path is decided first.
+    assert.deepEqual(got, ["object-too-large", "ok"]);
+    assert.deepEqual(await members("/other/b"), { w: "1" });
+  });
 });

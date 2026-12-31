@@ -576,22 +576,25 @@ Three choices go beyond the draft:
 
 ## Amendment, 2026-12-30 (#1096)
 
-A held write reads and measures only what it changes, so a frame's work grows with its writes and not with their square.
-Steps 11 and 13 of section 6 are met this way for a held write; the order of checks and every answer are the same.
+A held write is measured by the member it changes, so the serialization a frame does grows with its writes and not with
+their square. Steps 11 and 13 of section 6 are met this way for a held write; the order of checks and every answer are
+the same.
 
 - The access read of step 7 is made at every call, so authority and the version are always current.
 - The first write a frame holds for a path at a stored version reads the members and measures the object. The frame
   keeps the version, the members as JSON text of its own and the size with its buffer applied. It never keeps the
   store's object, which a store may change in place.
-- A later held write whose access read gives the same version uses that copy and adjusts the size by the member it
-  changes. A store never reuses a version (the object store contract), so equal versions mean equal members. Another
-  version is read and measured again.
+- A later held write whose access read gives the same version adjusts that size by the member it changes. A store never
+  reuses a version (the object store contract), so equal versions mean equal members. Another version is measured again.
+- On a `sync` store that later write also uses the kept copy in place of a members read. An asynchronous store is read
+  at each call: without that read, a write would reach the frame's budgets ahead of one that overlaps it and change
+  which of the two is refused. A store without `getAccess` gives its members with every access read.
+- A copy whose JSON lost a name (a member stored as `undefined`) is not used, since `final` is decided on the name.
 - The kept copies of a frame hold at most `maxObjectBytes` of JSON together, or one object if it alone is larger. Where
   another would pass that, the others are dropped and measured again when next written.
 - The commit, `setAtIf` and a write applied at the call read and measure the whole object each time.
 
-A members read that a held write no longer makes can no longer fail or lose a race at the call. The commit's own read
-decides both.
+A members read that a held write does not make cannot fail at the call. The commit's own read decides it.
 
 ## Tests
 

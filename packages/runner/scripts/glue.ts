@@ -17,6 +17,17 @@ const CONDITIONAL_BODY = `new context.WebAssembly.Instance(module, { "": {
 	slow: new context.WebAssembly.Suspending(fn)
 } }).exports.run;`;
 
+// What follows the trampolines in the fixup's imports. Each binding is dropped, so each must be the one checkPair stands in for.
+const FIXUP_REST = `
+				["main"]: {
+					__proto__: null,
+					["_initialize"]: Object.assign(exports1._initialize, { _jcoMaySuspend: false })
+				},
+				["shim"]: {
+					__proto__: null,
+					["$imports"]: exports0.$imports
+				}`;
+
 export function leanGlue(
   glue: string,
   build: { name: string; jco: string; jspi: boolean; shim: Uint8Array; fixup: Uint8Array },
@@ -44,6 +55,13 @@ export function leanGlue(
   } catch (e) {
     refuse(`the shim and fixup modules are not the expected pair: ${(e as Error).message}`);
   }
+  // The pair that was checked must be the pair the glue instantiates.
+  for (const [variable, core] of [
+    ["module1", "core2"],
+    ["module2", "core3"],
+  ])
+    if (!text.includes(`\tconst ${variable} = getCoreModule("${build.name}.${core}.wasm");\n`))
+      refuse(`${variable} is not ${core}`);
   const actual = new Map<string, string>();
   replace(
     /^\t+\(\{exports: exports0\} = yield instantiateCore\(yield module1\)\);\n/gm,
@@ -56,12 +74,12 @@ export function leanGlue(
     1,
     "the fixup",
     (_, meta = "", imports = "") => {
-      const block = /\["actual"\]: \{\n\t+__proto__: null,\n([\s\S]*?)\n\t+\},\n\t+\["main"\]/.exec(
-        imports,
-      );
-      if (!/\["_initialize"\]: (?:Object\.assign\()?exports1\._initialize\b/.test(imports)) {
-        refuse("the fixup is not given _initialize");
-      }
+      const block =
+        /^\n\t+__proto__: null,\n\t+\["actual"\]: \{\n\t+__proto__: null,\n([\s\S]*?)\n\t+\},(\n[\s\S]*)$/.exec(
+          imports,
+        );
+      if (block?.[2] !== FIXUP_REST)
+        refuse("the fixup is not given exactly _initialize and the table");
       const lines = block?.[1]?.split("\n") ?? [];
       for (const line of lines) {
         const [, n, value = ""] = /^\t+\["(\d+)"\]: (.*?),?$/.exec(line) ?? [];

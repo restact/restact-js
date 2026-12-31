@@ -577,8 +577,9 @@ the synchronous and the JSPI builds. The compiler build runs at a deploy, on an 
 
 One instantiation creates 1 wasm instance, where it created 3 on the synchronous builds and 44 (js) or 45 (wasm) on the JSPI ones. The
 two linking modules and the per-import ones stay in the integrity maps, so a `{ modules }` source needs the same names. Bytes
-are still hashed against those maps. A `{ modules }` source is checked by name only, as before, and the two linking modules are no
-longer instantiated: a wrong module under one of their names used to end the call `unavailable` and now has no effect.
+are still hashed against those maps. A `{ modules }` source is checked by name only, as before, and neither the linking modules nor the
+per-import ones are instantiated any more. A wrong module under one of those names used to fail the instantiation, which a script
+call reported as `unavailable` and a wasm verb call as a minted `host-error`. It now has no effect.
 
 A thread worker is sent a wasm build's compiled modules with its first job of that build, not with each job, and keeps one
 `wasmVerbs` for its life. That object holds compiled modules and options and nothing of a call. A worker that replaces another is

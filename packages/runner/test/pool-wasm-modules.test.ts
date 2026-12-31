@@ -201,19 +201,42 @@ test("successive runs in one worker share no memory, fuel or minted codes", asyn
   });
 });
 
-// A worker has its own Object.prototype, so the getter is planted by a preload that the workers of a child inherit.
-test("a job without modules takes none from the worker's Object.prototype", async () => {
+// A worker has its own globals, so what a test plants there comes from a preload that the workers of a child inherit.
+async function planted(plant: string) {
   ensureGen();
-  const plant = `import { isMainThread } from "node:worker_threads";
-if (!isMainThread) Object.defineProperty(Object.prototype, "mods", { get() { throw new Error("inherited"); } });`;
+  const preload = `import { getEnvironmentData, isMainThread } from "node:worker_threads";
+if (!isMainThread) { ${plant} }`;
   const { stdout } = await promisify(execFile)(
     process.execPath,
     [
       "--import",
-      `data:text/javascript,${encodeURIComponent(plant)}`,
-      fileURLToPath(new URL("fixtures/pool-inherited-mods.ts", import.meta.url)),
+      `data:text/javascript,${encodeURIComponent(preload)}`,
+      fileURLToPath(new URL("fixtures/pool-one-worker.ts", import.meta.url)),
     ],
     { timeout: 90_000 },
   );
-  assert.deepEqual(JSON.parse(stdout), ["ok", "ok", "ok", "ok"]);
+  return JSON.parse(stdout) as { codes: string[]; counts: number[] };
+}
+
+test("a job without modules takes none from the worker's Object.prototype", async () => {
+  const { codes } = await planted(
+    `Object.defineProperty(Object.prototype, "mods", { get() { throw new Error("inherited"); } });`,
+  );
+  assert.deepEqual(codes, ["ok", "ok", "ok", "ok"]);
+});
+
+// A runner lists its source's module names when it loads a build and never again, so a worker that made a runner for
+// each job would list them for each job.
+test("a worker loads each build once and serves later jobs from it", async () => {
+  const { codes, counts } = await planted(`const keys = Object.keys;
+Object.keys = (o) => {
+  const names = keys(o);
+  if (names.some((n) => n.startsWith("wasm_") && o[n] instanceof WebAssembly.Module))
+    Atomics.add(getEnvironmentData("count"), 0, 1);
+  return names;
+};`);
+  assert.deepEqual(codes, ["ok", "ok", "ok", "ok"]);
+  const [compile1 = 0, compile2, run1 = 0, run2] = counts;
+  assert.ok(compile1 > 0 && run1 > compile1, `the loads are not seen: ${counts}`);
+  assert.deepEqual([compile2, run2], [compile1, run1]);
 });

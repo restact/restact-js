@@ -402,3 +402,34 @@ test("leanGlue: refuses the glue of a jco it was not written for", async () => {
   const i = input("js_runner");
   await assert.rejects(lean(i, { jco: "1.44.1" }), refusedBy(i.name));
 });
+
+// Each of these is dropped by the rewrite, so a changed one would vanish without a trace.
+for (const [what, from, to] of [
+  [
+    "another initializer",
+    "Object.assign(exports1._initialize, { _jcoMaySuspend: false })",
+    "exports1._initialize && (() => { throw new Error('init refused'); })",
+  ],
+  ["no table", '["$imports"]: exports0.$imports', '["$imports"]: null'],
+  [
+    "one more binding",
+    '["$imports"]: exports0.$imports',
+    '["$imports"]: exports0.$imports, extra: probe()',
+  ],
+] as const)
+  for (const name of ["js_runner", "js_runner_jspi"] as const)
+    test(`leanGlue (${name}): refuses a fixup given ${what}`, async () => {
+      const i = input(name);
+      await lean(i);
+      assert.equal(i.glue.split(from).length, 2, "the glue does not have the piece once");
+      await assert.rejects(lean(i, { glue: i.glue.replace(from, () => to) }), refusedBy(name));
+    });
+
+test("leanGlue: refuses a glue that takes its fixup from another module", async () => {
+  const i = input("js_runner");
+  await lean(i);
+  const from = 'const module2 = getCoreModule("js_runner.core3.wasm");';
+  assert.ok(i.glue.includes(from));
+  const glue = i.glue.replace(from, () => from.replace("core3", "core4"));
+  await assert.rejects(lean(i, { glue }), refusedBy(i.name));
+});

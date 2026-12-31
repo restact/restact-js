@@ -19,25 +19,20 @@ const copied = [
   { dir: "runner", packed: "dist/node/process/limit.sh", source: "src/node/process/limit.sh" },
 ];
 
-// The licence texts belong to one runners archive. Their record holds that archive's hash, because its name is edited on
-// every re-pin whether or not the texts were replaced.
+// The runner's tarball holds the licence texts its pin records. That they belong to the pinned runners is pin.test.ts's.
 function licences(cwd: string, tarball: string): string[] {
-  const read = (file: string) => JSON.parse(readFileSync(join(cwd, "vendor", file), "utf8"));
-  const { asset, assetSha256, licenses } = read("wasm-runner.pin.json");
+  const { licenses } = JSON.parse(
+    readFileSync(join(cwd, "vendor", "wasm-runner.pin.json"), "utf8"),
+  );
   if (!licenses) return ["vendor/wasm-runner.pin.json records no licence texts"];
-  const wrong = [];
-  if (licenses.assetSha256 !== assetSha256)
-    wrong.push("the licence texts are recorded for another archive than the pinned one");
-  if (read("js_runner.json").asset !== asset)
-    wrong.push("js_runner.json and wasm-runner.pin.json name different archives");
   const packed = spawnSync("tar", ["-xzOf", tarball, `package/vendor/${licenses.file}`], {
     encoding: "buffer",
     maxBuffer: 16 * 1024 * 1024,
   });
-  if (packed.status !== 0) wrong.push(`tarball lacks vendor/${licenses.file}`);
-  else if (createHash("sha256").update(packed.stdout).digest("hex") !== licenses.sha256)
-    wrong.push(`vendor/${licenses.file} does not match its pinned sha256`);
-  return wrong;
+  if (packed.status !== 0) return [`tarball lacks vendor/${licenses.file}`];
+  if (createHash("sha256").update(packed.stdout).digest("hex") !== licenses.sha256)
+    return [`vendor/${licenses.file} does not match its pinned sha256`];
+  return [];
 }
 
 const root = join(import.meta.dirname, "..");

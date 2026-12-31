@@ -4,7 +4,16 @@
 import { escapeAndCut } from "../stubs.ts";
 import { COST_BASE } from "./cost.ts";
 import { MIB, UID_MIN_PROCESSES } from "./options.ts";
-import { SETPRIV, SETPRIV_BIN } from "./uid.ts";
+import {
+  LOADER_REPLACED,
+  NSS_PREFIX,
+  NSSWITCH,
+  RELATIVE_SEARCH_DIR,
+  SETPRIV,
+  SETPRIV_BIN,
+  UNKNOWN_ARCH,
+  USR_NSSWITCH,
+} from "./uid.ts";
 
 // A full URL: an installed package has no docs directory to open.
 export const DOCS_PAGE = "https://github.com/restact/restact-js/blob/main/docs/process-executor.md";
@@ -26,6 +35,8 @@ const CODES = [
   "uid-capabilities",
   "setpriv-absent",
   "setpriv-writable",
+  "uid-program-writable",
+  "uid-program-unlisted",
   "setpriv-options",
   "uid-range",
   "uid-proc-hidden",
@@ -166,8 +177,18 @@ type ValuesByCode = {
   "setpriv-absent": { path: Scalar; found: Scalar };
   // program is there only where the preset runs SETPRIV_BIN.
   "setpriv-writable": { path: Scalar; kind: Scalar; owner: Scalar; mode: Scalar; program?: Scalar };
+  // kind is file or directory.
+  "uid-program-writable": {
+    program: Scalar;
+    path: Scalar;
+    kind: Scalar;
+    owner: Scalar;
+    mode: Scalar;
+  };
+  "uid-program-unlisted": { program: Scalar; status: Scalar };
   "setpriv-options": { status: Scalar; version: Scalar };
-  "uid-range": { id: Scalar; place: Scalar };
+  // last is there for a run of consecutive ids from id.
+  "uid-range": { id: Scalar; place: Scalar; last?: Scalar; fitUidBase?: Scalar };
   "uid-proc-hidden": { option: Scalar };
   "uid-tmp-writable": { kind: Scalar; path: Scalar; owner: Scalar; mode: Scalar };
   // member is argv or end; found is one of absent, not a regular file and not executable.
@@ -176,7 +197,7 @@ type ValuesByCode = {
   "bwrap-apparmor": { sysctl: Scalar; release: Scalar };
   "bwrap-setup": { status: Scalar };
   "helper-start": { status: Scalar; step: Scalar };
-  "uid-range-busy": { ids: Scalar; pids: Scalar };
+  "uid-range-busy": { ids: Scalar; pids: Scalar; fitUidBase?: Scalar };
   "uid-slot-ids": { want: Scalar; uid: Scalar; gid: Scalar };
   "reach-self-signal": { control: Scalar };
   "reach-self-environ": { control: Scalar };
@@ -266,6 +287,28 @@ function setprivProgram(v: object): string {
     ? SETPRIV_BIN
     : SETPRIV;
 }
+
+// What has to change for there to be a list, by the file or module that has none and why.
+function unlistedFix(v: object): string {
+  const program = String(scalar(v, "program"));
+  if (program === NSSWITCH || program === USR_NSSWITCH) {
+    // One of the two constants, so it is no host text.
+    return (
+      "correct the `passwd`, `group`, `passwd_compat` and `group_compat` lines of `" +
+      program +
+      "`, so that each holds only service names and closed `[...]` actions"
+    );
+  }
+  if (program.startsWith(NSS_PREFIX)) {
+    return "install that library and run `ldconfig`, or change the account lines of `/etc/nsswitch.conf` so that neither they nor glibc's defaults bring in its service";
+  }
+  const status = scalar(v, "status");
+  if (status === RELATIVE_SEARCH_DIR) return "make every directory in that file an absolute path";
+  if (status === LOADER_REPLACED) {
+    return "restart the host, so that it runs with the loader that is installed now";
+  }
+  return "install the distribution's dynamically linked program at that path, so that the loader lists what it loads (`LD_TRACE_LOADED_OBJECTS=1` on glibc, `--list` on musl)";
+}
 // Fixed words only, so neither value of a refusal puts other text outside the quotes.
 function launcherMember(v: object): string {
   return scalar(v, "member") === "end" ? "end" : "argv";
@@ -293,6 +336,13 @@ const byteText = (x: Scalar): string =>
 // A byte count with its MiB, one decimal at most.
 function bytes<V extends object>(v: V, key: keyof V & string): string {
   return byteText(scalar(v, key));
+}
+// The one test of a suggested uidBase: a uid that a slot may hold. No other value reaches a Fix.
+function suggestedBase(v: object): number | undefined {
+  const x = Object.hasOwn(v, "fitUidBase")
+    ? (v as Record<string, unknown>)["fitUidBase"]
+    : undefined;
+  return typeof x === "number" && Number.isInteger(x) && x >= 1 && x <= 4294967294 ? x : undefined;
 }
 // The largest figure that fits, which a precondition adds under a fit* key when it has computed it.
 function fit<V extends object>(v: V, key: keyof V & string, what: string, asBytes = false): string {
@@ -655,6 +705,35 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
     },
     optOut: "launcher",
   },
+  "uid-program-writable": {
+    cause: (v) =>
+      "the " +
+      // Fixed words only, so the value puts no other text outside the quotes.
+      (scalar(v, "kind") === "directory" ? "directory " : "file ") +
+      val(v, "path") +
+      " is owned by uid " +
+      val(v, "owner") +
+      " and has mode " +
+      val(v, "mode") +
+      ", and " +
+      val(v, "program") +
+      " is or loads it: a slot that can write it runs its own code as the host or in later calls",
+    fix: () =>
+      "make the path owned by root and closed to group and others, as a distribution installs it, or use the bubblewrap preset",
+    optOut: "launcher",
+  },
+  "uid-program-unlisted": {
+    cause: (v) =>
+      "the host could not read the list of what " +
+      val(v, "program") +
+      " loads: " +
+      val(v, "status"),
+    fix: (v) =>
+      scalar(v, "status") === UNKNOWN_ARCH
+        ? "use the bubblewrap preset: under a loader named `libc.so` this check knows x64 and arm64 alone"
+        : unlistedFix(v) + ", or use the bubblewrap preset",
+    optOut: "launcher",
+  },
   "setpriv-options": {
     cause: (v) =>
       "setpriv refused the uid preset's options with " +
@@ -666,18 +745,37 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
     optOut: "launcher",
   },
   "uid-range": {
-    cause: (v) =>
-      "the id " +
-      val(v, "id") +
-      " of the uid preset's range is " +
-      (scalar(v, "place") === "past 4294967294" ||
-      scalar(v, "place") === "the host's own uid" ||
-      scalar(v, "place") === "the host's own gid" ||
-      scalar(v, "place") === "one of the host's supplementary groups"
-        ? String(scalar(v, "place"))
-        : (/_map$/.test(String(scalar(v, "place"))) ? "not in " : "in ") + val(v, "place")),
-    fix: () =>
-      "set a uidBase whose maxProcesses + 1 ids are all at most 4294967294, mapped in uid_map and gid_map, none of them the host's own uid or gid or one of its supplementary groups, and named by no account file (as an id, a primary gid or a decimal account name) and no subordinate range",
+    cause: (v) => {
+      const run = Object.hasOwn(v, "last") && v.last !== undefined;
+      const place = String(scalar(v, "place"));
+      const subject =
+        (run ? "the ids " + val(v, "id") + " to " + val(v, "last") : "the id " + val(v, "id")) +
+        " of the uid preset's range " +
+        (run ? "are " : "is ");
+      if (run && place === "one of the host's supplementary groups") {
+        return subject + "supplementary groups of the host";
+      }
+      if (
+        place === "past 4294967294" ||
+        place === "the host's own uid" ||
+        place === "the host's own gid" ||
+        place === "one of the host's supplementary groups"
+      ) {
+        return subject + place;
+      }
+      return subject + (/_map$/.test(place) ? "not in " : "in ") + val(v, "place");
+    },
+    fix: (v) => {
+      const base = suggestedBase(v);
+      return (
+        "set a uidBase whose maxProcesses + 1 ids are all at most 4294967294, mapped in uid_map and gid_map, none of them the host's own uid or gid or one of its supplementary groups, and named by no account file (as an id, a primary gid or a decimal account name) and no subordinate range" +
+        (base === undefined
+          ? ""
+          : "; uidBase " +
+            String(base) +
+            " passes this check on this host, and files that its ids own are not looked for")
+      );
+    },
     optOut: "launcher",
   },
   "uid-proc-hidden": {
@@ -828,8 +926,14 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       val(v, "ids") +
       ", pids " +
       val(v, "pids"),
-    fix: () =>
-      "restart the container, not the host process, so that no process of those ids is left, and give each pool a range of its own, since one range serves one pool",
+    fix: (v) => {
+      const base = suggestedBase(v);
+      return (
+        "restart the container or the systemd unit (`systemctl restart UNIT`), not the host process alone, so that no process of those ids is left; another uidBase leaves them running, so use one " +
+        (base === undefined ? "" : "(uidBase " + String(base) + " is free on this host now) ") +
+        "only if the pids are another running pool's"
+      );
+    },
     optOut: "launcher",
   },
   "uid-slot-ids": {
@@ -1346,6 +1450,8 @@ const NO_WRAPPER: readonly RefusalCode[] = [
   "uid-capabilities",
   "setpriv-absent",
   "setpriv-writable",
+  "uid-program-writable",
+  "uid-program-unlisted",
   "setpriv-options",
   "uid-range",
   "uid-proc-hidden",

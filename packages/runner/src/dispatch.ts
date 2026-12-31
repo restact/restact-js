@@ -4,6 +4,7 @@
 // It has no node: import, so every transport (thread, child, Worker) shares it.
 import { isU8, RUNNER_CODES } from "./call.ts";
 import type { LogLine } from "./forwarding.ts";
+import { isObj, readOwnDirect } from "./own.ts";
 import type { Outcome } from "./runner.ts";
 import { cutRaw, escapeAndCut, type LogEntry, MAX_LINE_BYTES } from "./stubs.ts";
 import { WASM_CODES } from "./wasmCodes.ts";
@@ -61,11 +62,6 @@ const CHILD_TEXT: ReadonlySet<string> = new Set(["trap", "invalid-verb-response"
 const BAD = Symbol("bad");
 type Decoder = (v: unknown) => unknown;
 
-const isObj = (v: unknown): v is object => typeof v === "object" && v !== null && !Array.isArray(v);
-// An own data property only: a hostile value's prototype is never read.
-const own = (o: object, k: string): unknown =>
-  Object.hasOwn(o, k) ? (o as Record<string, unknown>)[k] : undefined;
-
 const str: Decoder = (v) => (typeof v === "string" ? v : BAD);
 const num: Decoder = (v) => (typeof v === "number" ? v : BAD);
 const bool: Decoder = (v) => (typeof v === "boolean" ? v : BAD);
@@ -94,7 +90,7 @@ const record =
     if (!isObj(v)) return BAD;
     const out = Object.create(null) as Record<string, unknown>;
     for (const f of fields) {
-      const raw = own(v, f.name);
+      const raw = readOwnDirect(v, f.name);
       if (raw === undefined) {
         if (f.optional) continue;
         return BAD;
@@ -124,13 +120,13 @@ const variant =
   (cases: readonly { tag: string; d: Decoder | null }[]): Decoder =>
   (v) => {
     if (!isObj(v)) return BAD;
-    const tag = own(v, "tag");
+    const tag = readOwnDirect(v, "tag");
     const c = cases.find((x) => x.tag === tag);
     if (!c) return BAD;
     const out = Object.create(null) as Record<string, unknown>;
     out.tag = c.tag;
     if (c.d) {
-      const x = c.d(own(v, "val"));
+      const x = c.d(readOwnDirect(v, "val"));
       if (x === BAD) return BAD;
       out.val = x;
     }
@@ -194,10 +190,10 @@ function decodeArgs(iface: string, fn: string, args: unknown): unknown[] | undef
 // A compile's envelope, rebuilt from its four fields.
 function envelope(v: unknown): Outcome<Uint8Array> | undefined {
   if (!isObj(v)) return undefined;
-  const hash = str(own(v, "artifactSha256"));
-  const imports = list(str)(own(v, "imports"));
-  const functions = list(str)(own(v, "functions"));
-  const artifact = u8(own(v, "artifact"));
+  const hash = str(readOwnDirect(v, "artifactSha256"));
+  const imports = list(str)(readOwnDirect(v, "imports"));
+  const functions = list(str)(readOwnDirect(v, "functions"));
+  const artifact = u8(readOwnDirect(v, "artifact"));
   if (hash === BAD || imports === BAD || functions === BAD || artifact === BAD) return undefined;
   // The outcome's value type is the run's; the pool reads a compile's value as its own Envelope.
   return {
@@ -229,20 +225,20 @@ function checkOutcome(
   expect: Expect,
 ): Outcome<Uint8Array> | undefined {
   if (!isObj(claim)) return undefined;
-  const ok = own(claim, "ok");
+  const ok = readOwnDirect(claim, "ok");
   if (ok === true) {
-    const v = own(claim, "value");
+    const v = readOwnDirect(claim, "value");
     if (expect === "none")
       return v === undefined ? { ok: true, value: undefined as never } : undefined;
     if (expect === "bytes") return isU8(v) ? { ok: true, value: new Uint8Array(v) } : undefined;
     return envelope(v);
   }
   if (ok !== false) return undefined;
-  const e = own(claim, "error");
+  const e = readOwnDirect(claim, "error");
   if (!isObj(e)) return undefined;
-  const code = own(e, "code");
-  const message = own(e, "message");
-  const minted = own(e, "minted");
+  const code = readOwnDirect(e, "code");
+  const message = readOwnDirect(e, "message");
+  const minted = readOwnDirect(e, "minted");
   if (typeof code !== "string" || typeof message !== "string" || typeof minted !== "boolean")
     return undefined;
   // A map by code, so a message of any length is hashed once and never serialized.
@@ -300,9 +296,9 @@ export function createDispatch(): Dispatch {
   const log = (e: unknown): Verdict => {
     if (lines++ >= MAX_LINES) return breach("log-flood");
     if (!isObj(e)) return breach("malformed");
-    const stream = own(e, "stream");
-    const level = own(e, "level");
-    const line = own(e, "line");
+    const stream = readOwnDirect(e, "stream");
+    const level = readOwnDirect(e, "level");
+    const line = readOwnDirect(e, "line");
     if (typeof line !== "string") return breach("malformed");
     if (!STREAMS.includes(stream) || (level !== undefined && !LEVELS.includes(level)))
       return breach("bad-log-field");
@@ -326,15 +322,15 @@ export function createDispatch(): Dispatch {
   };
 
   const bridge = (m: object): Verdict => {
-    const id = own(m, "id");
+    const id = readOwnDirect(m, "id");
     if (typeof id !== "number" || id !== seen + 1) return breach("wrong-id");
-    const iface = own(m, "iface");
-    const fn = own(m, "fn");
+    const iface = readOwnDirect(m, "iface");
+    const fn = readOwnDirect(m, "fn");
     if (typeof iface !== "string" || typeof fn !== "string") return breach("malformed");
     // Only WIT names are ever looked up, and the table's own keys decide that.
     if (!Object.hasOwn(WIT_ARG_TYPES, iface) || !Object.hasOwn(WIT_ARG_TYPES[iface] as object, fn))
       return breach("malformed");
-    const args = decodeArgs(iface, fn, own(m, "args"));
+    const args = decodeArgs(iface, fn, readOwnDirect(m, "args"));
     if (!args) return breach("malformed");
     seen = id;
     outstanding = true;
@@ -352,23 +348,25 @@ export function createDispatch(): Dispatch {
       // A ready is the executor saying it is up, and only its first message can be one; later it is a message like any other.
       const wasFirst = first;
       first = false;
-      if (wasFirst && isObj(raw) && own(raw, "t") === "ready") return { k: "ignore" };
+      if (wasFirst && isObj(raw) && readOwnDirect(raw, "t") === "ready") return { k: "ignore" };
       if (outstanding) return breach("message-while-outstanding");
       if (!hasJob) return breach("idle-message");
       if (!isObj(raw)) return breach("malformed");
-      switch (own(raw, "t")) {
+      switch (readOwnDirect(raw, "t")) {
         case "log":
-          return log(own(raw, "e"));
+          return log(readOwnDirect(raw, "e"));
         case "bridge":
           return bridge(raw);
         case "done": {
-          const outcome = checkOutcome(own(raw, "outcome"), handed, expect);
+          const outcome = checkOutcome(readOwnDirect(raw, "outcome"), handed, expect);
           if (!outcome) return breach("bad-outcome");
-          return { k: "done", outcome, stray: own(raw, "stray") !== false };
+          return { k: "done", outcome, stray: readOwnDirect(raw, "stray") !== false };
         }
         // The executor's own finding: a child that sends again while a write of the host's is still unfinished.
         case "breach":
-          return breach(own(raw, "why") === "unread-reply" ? "unread-reply" : "malformed");
+          return breach(
+            readOwnDirect(raw, "why") === "unread-reply" ? "unread-reply" : "malformed",
+          );
         default:
           return breach("malformed");
       }

@@ -194,6 +194,8 @@ export function makeProbeIo(
           return;
         }
         const child = spawnFn(file, argv.slice(1), {
+          // glibc takes a module named by a relative path from the working directory.
+          cwd: "/",
           env: childEnv(limits.env),
           stdio: ["ignore", "pipe", "pipe"],
           shell: false,

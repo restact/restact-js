@@ -331,6 +331,7 @@ export async function mk(b: Behaviour = {}, extra: Record<string, unknown> = {})
   const raw = create({
     executor: fake.ns,
     RpcTarget: FakeRpcTarget,
+    waitUntil: () => {},
     uncontained: true,
     budget: false,
     onEvent: (e: Ev) => events.push(e),

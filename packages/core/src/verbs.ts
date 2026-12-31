@@ -529,6 +529,15 @@ function delegatedOnOwnerRun(
   return problem(403, "delegation-bound", {}, { detail });
 }
 
+// The replacement is built locally. Only reuse its key for strings, since coercing a malformed store
+// value can run user code. Stored headers may have getters and are read in order.
+function withReplacement(stored: VerbHeader[], self: VerbHeader): VerbHeader[] {
+  if (stored.length === 0) return [self];
+  const key =
+    typeof self.pattern === "string" && typeof self.name === "string" ? routeKey(self) : undefined;
+  return [...stored.filter((h) => routeKey(h) !== (key ?? routeKey(self))), self];
+}
+
 // ADR 0043: the owner each of a stored verb's exact edges reaches now, taken as a deploy takes it, so a code write is the
 // calling verb's owner choosing again. A walk is made only where there are edges; one that fails is a failed store read.
 async function edgeOwners(
@@ -553,10 +562,7 @@ async function edgeOwners(
   } catch {
     return unavailable(ctx.dl);
   }
-  const heads = [
-    ...stored.filter((h) => routeKey(h) !== routeKey(rec)),
-    rec as unknown as VerbHeader,
-  ];
+  const heads = withReplacement(stored, rec as unknown as VerbHeader);
   const pins: Record<string, string> = {};
   for (const verb of keys) {
     const t = concreteRoute(verb, ctx.maxPathBytes, ctx.accessors);
@@ -580,7 +586,7 @@ async function graphOf(
   }
   // The definition being written resolves with its new kind, so an edge to itself is never judged by the old one.
   // A native verb is a callee as a stored one is (allHeaders merges it, less a stored header at its key).
-  const heads = [...stored.filter((h) => routeKey(h) !== routeKey(self)), self];
+  const heads = withReplacement(stored, self);
   const graph: { verb: string; kind: string }[] = [];
   const pins: Record<string, string> = {};
   const decl = self.declarations as Record<string, unknown>;

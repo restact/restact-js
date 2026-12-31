@@ -80,6 +80,48 @@ describe("the fixtures are what they claim to be (harness check)", () => {
   });
 });
 
+describe("the stored kind read at compose binding", () => {
+  for (const [language, binding] of [
+    ["script", "none"],
+    ["script", "full"],
+    ["Wasm", "none"],
+    ["Wasm", "stub"],
+    ["Wasm", "full"],
+  ] as const) {
+    it(`${language} with ${binding} compose reads kind after the HTTP frame unless it gets a stub`, async () => {
+      const fault = new Error("compose kind");
+      let reads = 0;
+      const verbs = through(
+        ["g"],
+        (d) => ({
+          ...d,
+          get kind() {
+            // core.invoke reads kind for the entry and the HTTP frame before binding compose.
+            if (++reads === 3) throw fault;
+            return d.kind;
+          },
+        }),
+        { n: 0 },
+      );
+      const r = grantWasmRig({ verbs, composes: binding === "full" });
+      if (language === "script") await putRaw(r, "a:g", {});
+      else await putWasmRaw(r, "a:g", { imports: binding === "none" ? [] : [COMPOSE] });
+      const result = r.core.invoke("a:g", new Uint8Array(), { principal: who("alice") });
+      if (binding === "stub") {
+        assert.equal((await result).ok, true);
+        assert.equal(reads, 2);
+        assert.equal(r.wasm.invokes.length, 1);
+      } else {
+        await assert.rejects(result, (e) => e === fault);
+        assert.equal(reads, 3);
+        assert.equal(r.wasm.compiles.length, 0);
+        assert.equal(r.wasm.invokes.length, 0);
+        assert.equal(r.stub.calls.length, 0);
+      }
+    });
+  }
+});
+
 describe("a stored grants that is not a plain object withholds both kinds, however it is built (ADR 0025 section 7)", () => {
   async function scenario(grants: unknown) {
     const hits = { n: 0 };

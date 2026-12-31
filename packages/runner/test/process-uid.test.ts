@@ -1218,3 +1218,145 @@ describe("6c.A09 judgeIdState", () => {
     );
   });
 });
+
+// #673 PR 2. Read through the namespace, so that a missing export fails these tests alone.
+type Host = Parameters<typeof judgeRange>[3];
+type FreeBase = (
+  slots: number,
+  maps: IdMaps,
+  files: IdFiles,
+  host: Host,
+  held: ReadonlySet<number>,
+) => number | undefined;
+const freeBase: FreeBase = (...a) =>
+  (uidModule as unknown as { freeBase: FreeBase }).freeBase(...a);
+
+describe("673.A01 freeBase", () => {
+  const SLOTS = 9;
+  const CANDIDATES = [98304, 98560, 98816, 99072, 99328, 99584, 60928];
+  const mapOf = (count: number): IdMaps => {
+    const m = [{ inside: 0, outside: 0, count }];
+    return { uid: m, gid: m };
+  };
+  const FULL = mapOf(4294967295);
+  const NONE: IdFiles = { passwd: [], group: [], subuid: [], subgid: [] };
+  const ROOT: Host = { uid: [0, 0, 0, 0], gid: [0, 0, 0, 0], groups: [] };
+  const NOTHING: ReadonlySet<number> = new Set();
+  const spans = (...ids: number[]): IdSpan[] => ids.map((first) => ({ first, count: 1 }));
+  const free = (
+    o: {
+      slots?: number;
+      maps?: IdMaps;
+      files?: Partial<IdFiles>;
+      host?: Host;
+      held?: number[];
+    } = {},
+  ) =>
+    freeBase(
+      o.slots ?? SLOTS,
+      o.maps ?? FULL,
+      { ...NONE, ...o.files },
+      o.host ?? ROOT,
+      o.held === undefined ? NOTHING : new Set(o.held),
+    );
+
+  test("the first candidate on a full map", () => {
+    assert.equal(free(), 98304);
+  });
+
+  test("60928 on a map of 65,536 ids", () => {
+    assert.equal(free({ maps: mapOf(65536) }), 60928);
+  });
+
+  test("a candidate touched anywhere in its range is passed over, and the id past it does not count", () => {
+    const at: [string, (id: number) => Parameters<typeof free>[0]][] = [
+      ["passwd", (id) => ({ files: { passwd: spans(id) } })],
+      ["group", (id) => ({ files: { group: spans(id) } })],
+      ["subuid", (id) => ({ files: { subuid: spans(id) } })],
+      ["subgid", (id) => ({ files: { subgid: spans(id) } })],
+      ["host uid", (id) => ({ host: { ...ROOT, uid: [0, id, 0, 0] } })],
+      ["host gid", (id) => ({ host: { ...ROOT, gid: [0, id, 0, 0] } })],
+      ["host group", (id) => ({ host: { ...ROOT, groups: [id] } })],
+      ["held", (id) => ({ held: [id] })],
+    ];
+    for (const [name, o] of at) {
+      // The first id and the spare.
+      assert.equal(free(o(98304)), 98560, name + " first");
+      assert.equal(free(o(98304 + SLOTS)), 98560, name + " spare");
+      assert.equal(free(o(98304 + SLOTS + 1)), 98304, name + " past");
+    }
+  });
+
+  test("the candidates in order, 60928 last, and no eighth", () => {
+    for (const [i, expected] of CANDIDATES.entries()) {
+      assert.equal(free({ held: CANDIDATES.slice(0, i) }), expected);
+    }
+    // Every other id is free.
+    assert.equal(free({ held: CANDIDATES }), undefined);
+  });
+
+  test("none free gives undefined", () => {
+    assert.equal(free({ maps: mapOf(1000) }), undefined);
+    assert.equal(free({ files: { subuid: [{ first: 0, count: 4294967295 }] } }), undefined);
+  });
+
+  // 61184 starts systemd's dynamic users, which no account file names, and 100000 the subordinate ids.
+  test("1,024 slots fit the first three candidates alone", () => {
+    assert.equal(free({ slots: 1024 }), 98304);
+    // One held id that leaves the second, and one that leaves the third.
+    assert.equal(free({ slots: 1024, held: [98400] }), 98560);
+    assert.equal(free({ slots: 1024, held: [98600] }), 98816);
+    // All three held: 99072 + 1024 is past 99999 and 60928 + 1024 past 61183.
+    assert.equal(free({ slots: 1024, held: [99000] }), undefined);
+    assert.equal(
+      free({ slots: 1024, files: { subuid: [{ first: 100000, count: 65536 }] } }),
+      98304,
+    );
+  });
+
+  test("60928 serves at most 255 slots", () => {
+    assert.equal(free({ slots: 255, maps: mapOf(65536) }), 60928);
+    assert.equal(free({ slots: 256, maps: mapOf(65536) }), undefined);
+  });
+
+  test("the last id is at most 99999", () => {
+    // 99000 is held by the first three candidates' ranges and lies below the fourth.
+    assert.equal(free({ slots: 927, held: [99000] }), 99072);
+    assert.equal(free({ slots: 928, held: [99000] }), undefined);
+    // The same boundary at a later candidate.
+    const held = [98600, 99000, 99400];
+    assert.equal(free({ slots: 415, held }), 99584);
+    assert.equal(free({ slots: 416, held }), undefined);
+  });
+
+  test("every result passes judgeRange, over the maps and files listed here", () => {
+    const maps = [1000, 61000, 61184, 65536, 98314, 99000, 100000, 100100, 4294967295].map(mapOf);
+    const files: Partial<IdFiles>[] = [
+      {},
+      { passwd: spans(98304) },
+      { group: spans(98313, 98561) },
+      { subuid: [{ first: 100000, count: 65536 }] },
+      { subuid: [{ first: 98304, count: 1536 }] },
+      { subgid: [{ first: 60000, count: 40000 }] },
+      { passwd: spans(60930), group: spans(99600) },
+      { passwd: spans(99000) },
+    ];
+    let found = 0;
+    for (const m of maps) {
+      for (const f of files) {
+        for (const slots of [2, 9, 255, 256, 300, 1024]) {
+          const base = free({ maps: m, files: f, slots });
+          if (base === undefined) continue;
+          found++;
+          assert.ok(CANDIDATES.includes(base), String(base));
+          assert.ok(base + slots <= (base === 60928 ? 61183 : 99999), `${base} + ${slots}`);
+          assert.deepStrictEqual(
+            judgeRange({ uidBase: base, slots }, m, { ...NONE, ...f }, ROOT),
+            [],
+          );
+        }
+      }
+    }
+    assert.ok(found > 100, "the table finds bases: " + String(found));
+  });
+});

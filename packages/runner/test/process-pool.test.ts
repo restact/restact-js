@@ -507,7 +507,7 @@ test("7h.05 NOT_CONTAINED names each residual of the threat model", async () => 
     ["none", "memory means the host's memory", /host'?s? memory|memory of the host/i],
     ["uid", "the host's uid and capabilities with code loaded from /tmp", /\/tmp/, /capabilit/i],
     ["uid", "no helper: network, CPU and slot outlast the deadline", /helper/i, /deadline/i],
-    ["uid", "trusted binaries, unchecked at startup", /trusted|root-owned/i, /start-?up/i],
+    ["uid", "what a startup check of owner and mode misses", /start-?up/i, /access control list/i],
     ["bubblewrap", "a workspace checkout's .env is readable", /\.env/, /workspace|checkout/i],
   ];
   const missing = residuals.filter(([preset, , ...res]) => !named(preset, ...res));
@@ -518,8 +518,11 @@ test("7h.05 NOT_CONTAINED names each residual of the threat model", async () => 
   );
   const uid = (NOT_CONTAINED.uid ?? []).join("\n");
   assert.doesNotMatch(uid, /slot runs setpriv/i, "a slot does not run setpriv");
-  assert.match(uid, /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/635/, "#635 is a full URL");
-  assert.doesNotMatch(uid, /(?<!issues\/)#635/, "a bare #635 is a link to nothing");
+  assert.doesNotMatch(
+    uid,
+    /issues\/635|#635/,
+    "what a slot can write is checked: no line cites 635",
+  );
 });
 
 // The residual lines as ADR 0024's threat model states them, and none of the lines they replace.
@@ -546,9 +549,7 @@ test("7h.05 NOT_CONTAINED carries the corrected residual lines and none of the l
       "If the host loads code from /tmp, an escaped verb can run its code as the host, with the host's uid and capabilities.",
       "While no helper runs, a slot's processes keep the network, CPU and slot past the deadline; maxProcesses such slots leave every call unavailable.",
       "After such a loss a restarted host refuses the uid range until the container restarts.",
-      "setpriv's loader and libraries, /bin/sh, env, cat and readlink are trusted to be root-owned and closed; startup does not check them.",
-      "A slot that can write setpriv's loader or a library it loads runs its own code as the host, with its four capabilities, at the next start.",
-      "A slot that can write /bin/sh, env, cat or readlink carries an escape into later calls: https://github.com/restact/restact-js/issues/635",
+      "Startup checks the owner and mode of setpriv, /bin/sh, env, cat, readlink and what they load: a change after startup, and an access control list, are not seen.",
       "A slot can read every file others may read, such as 0644 configuration and secret and token mounts, and every process's command line.",
     ],
   };
@@ -576,6 +577,9 @@ test("7h.05 NOT_CONTAINED carries the corrected residual lines and none of the l
       "While no helper runs, a slot's processes keep the network, CPU and slot past the deadline.",
       "setpriv, /bin/sh, env, cat and readlink are trusted to be root-owned and closed; startup checks neither.",
       "A slot that can write one of those files runs its own code as the host or in later calls: see https://github.com/restact/restact-js/issues/635",
+      "setpriv's loader and libraries, /bin/sh, env, cat and readlink are trusted to be root-owned and closed; startup does not check them.",
+      "A slot that can write setpriv's loader or a library it loads runs its own code as the host, with its four capabilities, at the next start.",
+      "A slot that can write /bin/sh, env, cat or readlink carries an escape into later calls: https://github.com/restact/restact-js/issues/635",
     ],
   };
   for (const [preset, lines] of Object.entries(want)) {
@@ -1026,12 +1030,14 @@ test("7h.08 a polluted Object.prototype.forwarding reaches neither the forwarder
   try {
     await forwardingProbe((forward, rawLog) => {
       proto.forwarding = { forward, rawLog, log: true };
+      proto.fw = { forward, rawLog, log: true };
       proto.__forwarding = { forward, rawLog, log: true };
       proto.rawLog = rawLog;
       return {};
     });
   } finally {
     delete proto.forwarding;
+    delete proto.fw;
     delete proto.__forwarding;
     delete proto.rawLog;
   }

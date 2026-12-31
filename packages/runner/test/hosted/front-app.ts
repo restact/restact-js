@@ -45,6 +45,7 @@ export type FrontEnv = {
 export type FrontDeps = {
   createDriver(o: Json): DriverLike;
   RpcTarget: new () => object;
+  waitUntil(promise: Promise<unknown>): void;
   contractChecks: readonly CheckLike[];
   core: CoreDeps;
   now(): number;
@@ -277,6 +278,7 @@ export function createFrontApp(deps: FrontDeps) {
         slots: { anonymous: slots },
         budget: { childSecondsPerDay: 3600, namespace: env.BUDGET },
         RpcTarget: deps.RpcTarget,
+        waitUntil: deps.waitUntil,
         executor: notedNamespace(executor, note),
         onEvent: (e: unknown) => {
           const ev = e as { kind?: unknown; classification?: unknown } | null;

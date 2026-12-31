@@ -11,14 +11,17 @@ import type { IdRange, Status } from "./procfs.ts";
 import type { Refusal } from "./refusals.ts";
 import {
   type ChainLink,
+  freeBase,
   type IdSpan,
   isSetprivLink,
   judgeProcMount,
+  judgeProgramReading,
   judgeRange,
   judgeSetprivChain,
   judgeSlotWritable,
   judgeUidHost,
   type ProcMount,
+  type ProgramReading,
   SETPRIV,
   type SetprivPath,
 } from "./uid.ts";
@@ -110,6 +113,8 @@ export type StaticInput = Readonly<{
         // Required when binary reads executable. Beside any other reading only a chain whose path is a link is accepted,
         // and it takes setpriv-absent's place; any other chain there throws.
         chain?: Exclude<Reading<readonly ChainLink[]>, { k: "absent" }>;
+        // What the programs load (readProgramPaths): required where the chain passes, and only there.
+        programs?: ProgramReading;
         probe?: { ok: true; version: string } | Refusal;
       }>
     | Readonly<{ k: "operator"; argv: Program; end?: Program }>
@@ -359,6 +364,7 @@ export function evaluateStatic(r: StaticReadings, i: StaticInput): readonly Refu
     if (i.preset.k === "uid") {
       out.push(...uidFileRefusals(i.preset.statics));
       if (i.preset.chain !== undefined) push(out, unusable(i.preset.chain));
+      if (i.preset.programs?.k === "unreadable") push(out, unusable(i.preset.programs));
     }
     // pid 1 as the host's own status reports it: the sandbox's init and the outer would not be told apart from the host.
     if (
@@ -389,6 +395,8 @@ export function evaluateStatic(r: StaticReadings, i: StaticInput): readonly Refu
     // four capabilities.
     const chainRefusal =
       p.k === "uid" && p.chain?.k === "ok" ? judgeSetprivChain(p.chain.v) : undefined;
+    const programRefusal =
+      p.k === "uid" && p.programs !== undefined ? judgeProgramReading(p.programs) : undefined;
     if (p.k === "uid") {
       // The proof reads the chain and runs the probe only for an executable binary, and runs the probe only on a chain
       // that passes: a missing chain or probe would leave setpriv unchecked, and a probe beside anything else means
@@ -404,7 +412,19 @@ export function evaluateStatic(r: StaticReadings, i: StaticInput): readonly Refu
           "restact: the uid preset's setpriv reads executable, so the chain of setpriv is required",
         );
       }
-      const probeDue = runnable && p.chain?.k === "ok" && chainRefusal === undefined;
+      const programsDue = runnable && p.chain?.k === "ok" && chainRefusal === undefined;
+      if (programsDue && p.programs === undefined) {
+        throw new TypeError(
+          "restact: the uid preset's chain of setpriv passes, so the reading of what its programs load is required",
+        );
+      }
+      if (!programsDue && p.programs !== undefined) {
+        throw new TypeError(
+          "restact: the uid preset has a reading of what its programs load, but its setpriv is not executable or its chain was refused or unreadable",
+        );
+      }
+      const probeDue =
+        programsDue && p.programs?.k !== "unreadable" && programRefusal === undefined;
       if (probeDue && p.probe === undefined) {
         throw new TypeError(
           "restact: the uid preset's setpriv reads executable and its chain passes, so the option probe's result is required",
@@ -412,7 +432,7 @@ export function evaluateStatic(r: StaticReadings, i: StaticInput): readonly Refu
       }
       if (!probeDue && p.probe !== undefined) {
         throw new TypeError(
-          "restact: the uid preset has an option probe's result, but its setpriv is not executable or its chain was refused or unreadable",
+          "restact: the uid preset has an option probe's result, but its setpriv is not executable, or its chain or programs did not pass",
         );
       }
       // The range check covers statics.range; a range that is not maxProcesses leaves slot ids unchecked.
@@ -443,6 +463,7 @@ export function evaluateStatic(r: StaticReadings, i: StaticInput): readonly Refu
       });
     }
     push(out, chainRefusal);
+    push(out, programRefusal);
     if (p.probe !== undefined && !Object.hasOwn(p.probe, "ok")) out.push(p.probe as Refusal);
     if (p.k === "uid") out.push(...uidJudgements(r, p.statics));
     else out.push(...judgeLayout(p.layout));
@@ -498,23 +519,59 @@ function uidFileRefusals(s: UidStatics): Refusal[] {
 
 const spansOf = (rd: Reading<readonly IdSpan[]>): readonly IdSpan[] => (rd.k === "ok" ? rd.v : []);
 
+const idFilesOf = (s: UidStatics) => ({
+  passwd: spansOf(s.files.passwd),
+  group: spansOf(s.files.group),
+  subuid: spansOf(s.files.subuid),
+  subgid: spansOf(s.files.subgid),
+});
+
+// A free base is offered only where nothing it rests on was left unread: an absent account file names no id, while an
+// unreadable or malformed one could name any.
+export function fitBase(
+  status: StaticReadings["status"],
+  s: UidStatics,
+  held: ReadonlySet<number>,
+): number | undefined {
+  const unread = Object.values(s.files).some((f) => f.k !== "ok" && f.k !== "absent");
+  if (unread || status.k !== "ok" || s.uidMap.k !== "ok" || s.gidMap.k !== "ok") return undefined;
+  const maps = { uid: s.uidMap.v, gid: s.gidMap.v };
+  return freeBase(s.range.slots, maps, idFilesOf(s), status.v, held);
+}
+
+// Consecutive ids with one place are one refusal, so a colliding range does not push other refusals out of the message.
+function joinRuns(refused: readonly Refusal[], fitUidBase: number | undefined): Refusal[] {
+  const runs: { id: number; last: number; place: string }[] = [];
+  for (const r of refused) {
+    if (r.code !== "uid-range") continue;
+    const id = Number(r.values.id);
+    const place = String(r.values.place);
+    const run = runs.at(-1);
+    if (run !== undefined && run.place === place && run.last + 1 === id) run.last = id;
+    else runs.push({ id, last: id, place });
+  }
+  return runs.map(({ id, last, place }) => ({
+    code: "uid-range",
+    values: {
+      id,
+      ...(last === id ? {} : { last }),
+      place,
+      ...(fitUidBase === undefined ? {} : { fitUidBase }),
+    },
+  }));
+}
+
 // A judge whose input could not be read is not run: the unreadable file is already a refusal, so the list is never empty.
 function uidJudgements(r: StaticReadings, s: UidStatics): Refusal[] {
   const out: Refusal[] = [];
   if (s.uidMap.k === "ok" && s.gidMap.k === "ok" && r.status.k === "ok") {
-    out.push(
-      ...judgeRange(
-        s.range,
-        { uid: s.uidMap.v, gid: s.gidMap.v },
-        {
-          passwd: spansOf(s.files.passwd),
-          group: spansOf(s.files.group),
-          subuid: spansOf(s.files.subuid),
-          subgid: spansOf(s.files.subgid),
-        },
-        { uid: r.status.v.uid, gid: r.status.v.gid, groups: r.status.v.groups },
-      ),
-    );
+    const refused = judgeRange(s.range, { uid: s.uidMap.v, gid: s.gidMap.v }, idFilesOf(s), {
+      uid: r.status.v.uid,
+      gid: r.status.v.gid,
+      groups: r.status.v.groups,
+    });
+    const fit = refused.length === 0 ? undefined : fitBase(r.status, s, new Set());
+    out.push(...joinRuns(refused, fit));
   }
   if (s.procMounts.k === "ok") push(out, judgeProcMount(s.procMounts.v));
   if (r.status.k === "ok") {

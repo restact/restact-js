@@ -59,6 +59,9 @@ const VARYING: Partial<Record<RefusalCode, [object, object]>> = {
   "proof-canary-lost": [{}, { canary: "reap shell" }],
   "proof-end": [{}, { check: "uid", pid: 0 }],
   "launcher-floor": [{}, { check: "host-read" }],
+  "uid-program-unlisted": [{}, { program: "/etc/nsswitch.conf" }],
+  "uid-range": [{}, { fitUidBase: 98304 }],
+  "uid-range-busy": [{}, { fitUidBase: 98304 }],
 };
 
 // One or two phrases a reader needs from each of those, with the values that make refusals.ts print it, so that a
@@ -95,6 +98,33 @@ const PHRASES: Partial<Record<RefusalCode, [object, string][]>> = {
     [{}, "ends every process of the child within 1 s"],
     [{ check: "end" }, "only once nothing of that child is left"],
   ],
+  // Every sentence whole.
+  "uid-program-unlisted": [
+    [
+      {},
+      "install the distribution's dynamically linked program at that path, so that the loader lists what it loads (LD_TRACE_LOADED_OBJECTS=1 on glibc, --list on musl), or use the bubblewrap preset",
+    ],
+    [
+      { program: "/etc/nsswitch.conf" },
+      "correct the passwd, group, passwd_compat and group_compat lines of /etc/nsswitch.conf, so that each holds only service names and closed [...] actions, or use the bubblewrap preset",
+    ],
+    [
+      { program: "libnss_sss.so.2" },
+      "install that library and run ldconfig, or change the account lines of /etc/nsswitch.conf so that neither they nor glibc's defaults bring in its service, or use the bubblewrap preset",
+    ],
+    [
+      { status: "a search directory is not an absolute path" },
+      "make every directory in that file an absolute path, or use the bubblewrap preset",
+    ],
+    [
+      { status: "the loader file was replaced" },
+      "restart the host, so that it runs with the loader that is installed now, or use the bubblewrap preset",
+    ],
+    [
+      { status: "the architecture is not known" },
+      "use the bubblewrap preset: under a loader named libc.so this check knows x64 and arm64 alone",
+    ],
+  ],
   // Both sentences whole: each is short, and the page holds both.
   "launcher-floor": [
     [
@@ -106,9 +136,28 @@ const PHRASES: Partial<Record<RefusalCode, [object, string][]>> = {
       "start the child as the host's own uid and gid, with a Node binary that the host can read, in the host's user namespace or one that the host's uid made; for children under another uid use the uid preset",
     ],
   ],
+  // The sentence without a figure whole, so that the page still holds what 8.D02 required.
+  "uid-range": [
+    [
+      {},
+      "set a uidBase whose maxProcesses + 1 ids are all at most 4294967294, mapped in uid_map and gid_map, none of them the host's own uid or gid or one of its supplementary groups, and named by no account file (as an id, a primary gid or a decimal account name) and no subordinate range",
+    ],
+    [
+      { fitUidBase: 98304 },
+      "passes this check on this host, and files that its ids own are not looked for",
+    ],
+  ],
+  "uid-range-busy": [
+    [
+      {},
+      "restart the container or the systemd unit (systemctl restart UNIT), not the host process alone, so that no process of those ids is left; another uidBase leaves them running, so use one only if the pids are another running pool's",
+    ],
+    [{ fitUidBase: 98304 }, "is free on this host now"],
+  ],
 };
 
-// Any value a text reads is present; the optional keys are present only when a variant names them.
+// Any value a text reads is present; the optional keys are present only when a variant names them. program is optional
+// except in the uid-program codes.
 function textFor(code: RefusalCode, over: object = {}): string {
   const given: Record<string, unknown> = {
     reason: "absent",
@@ -117,7 +166,9 @@ function textFor(code: RefusalCode, over: object = {}): string {
     died: "yes",
     ...over,
   };
-  const has = (k: string) => Object.hasOwn(given, k) || !(k.startsWith("fit") || k === "program");
+  const has = (k: string) =>
+    Object.hasOwn(given, k) ||
+    !(k.startsWith("fit") || k === "last" || (k === "program" && !code.startsWith("uid-program-")));
   const value = (k: string) => (Object.hasOwn(given, k) ? given[k] : 1);
   const values = new Proxy(
     {},

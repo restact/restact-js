@@ -127,6 +127,23 @@
     },
     "text": "restact: the process pool did not start (setpriv-writable).\nCause: the path \"/usr/bin\" is owned by uid 0 and has mode \"775\", and the uid preset wants /usr/bin/setpriv and each directory above it owned by root with no group or other write bit: the host runs /usr/bin/setpriv with CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP for every slot start and for the helper.\nFix: make /usr/bin/setpriv, /usr/bin, /usr and / owned by root and closed to group and others, with no symbolic link among them, as a distribution installs them, or use the bubblewrap preset.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: https://github.com/restact/restact-js/blob/main/docs/process-executor.md#setpriv-writable"
   },
+  "uid-program-writable": {
+    "values": {
+      "program": "/usr/bin/cat",
+      "path": "/usr/lib/x86_64-linux-gnu",
+      "kind": "directory",
+      "owner": 0,
+      "mode": "775"
+    },
+    "text": "restact: the process pool did not start (uid-program-writable).\nCause: the directory \"/usr/lib/x86_64-linux-gnu\" is owned by uid 0 and has mode \"775\", and \"/usr/bin/cat\" is or loads it: a slot that can write it runs its own code as the host or in later calls.\nFix: make the path owned by root and closed to group and others, as a distribution installs it, or use the bubblewrap preset.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: https://github.com/restact/restact-js/blob/main/docs/process-executor.md#uid-program-writable"
+  },
+  "uid-program-unlisted": {
+    "values": {
+      "program": "/usr/bin/env",
+      "status": "exit 1"
+    },
+    "text": "restact: the process pool did not start (uid-program-unlisted).\nCause: the host could not read the list of what \"/usr/bin/env\" loads: \"exit 1\".\nFix: install the distribution's dynamically linked program at that path, so that the loader lists what it loads (`LD_TRACE_LOADED_OBJECTS=1` on glibc, `--list` on musl), or use the bubblewrap preset.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: https://github.com/restact/restact-js/blob/main/docs/process-executor.md#uid-program-unlisted"
+  },
   "setpriv-options": {
     "values": {
       "status": "exit 1",
@@ -137,9 +154,10 @@
   "uid-range": {
     "values": {
       "id": 2001,
-      "place": "/etc/passwd"
+      "place": "/etc/passwd",
+      "fitUidBase": 98304
     },
-    "text": "restact: the process pool did not start (uid-range).\nCause: the id 2001 of the uid preset's range is in \"/etc/passwd\".\nFix: set a uidBase whose maxProcesses + 1 ids are all at most 4294967294, mapped in uid_map and gid_map, none of them the host's own uid or gid or one of its supplementary groups, and named by no account file (as an id, a primary gid or a decimal account name) and no subordinate range.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: https://github.com/restact/restact-js/blob/main/docs/process-executor.md#uid-range"
+    "text": "restact: the process pool did not start (uid-range).\nCause: the id 2001 of the uid preset's range is in \"/etc/passwd\".\nFix: set a uidBase whose maxProcesses + 1 ids are all at most 4294967294, mapped in uid_map and gid_map, none of them the host's own uid or gid or one of its supplementary groups, and named by no account file (as an id, a primary gid or a decimal account name) and no subordinate range; uidBase 98304 passes this check on this host, and files that its ids own are not looked for.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: https://github.com/restact/restact-js/blob/main/docs/process-executor.md#uid-range"
   },
   "uid-proc-hidden": {
     "values": {
@@ -196,9 +214,10 @@
   "uid-range-busy": {
     "values": {
       "ids": "2001,2003",
-      "pids": "4711,4712"
+      "pids": "4711,4712",
+      "fitUidBase": 98304
     },
-    "text": "restact: the process pool did not start (uid-range-busy).\nCause: processes hold ids of the uid preset's range: ids \"2001,2003\", pids \"4711,4712\".\nFix: restart the container, not the host process, so that no process of those ids is left, and give each pool a range of its own, since one range serves one pool.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: https://github.com/restact/restact-js/blob/main/docs/process-executor.md#uid-range-busy"
+    "text": "restact: the process pool did not start (uid-range-busy).\nCause: processes hold ids of the uid preset's range: ids \"2001,2003\", pids \"4711,4712\".\nFix: restart the container or the systemd unit (`systemctl restart UNIT`), not the host process alone, so that no process of those ids is left; another uidBase leaves them running, so use one (uidBase 98304 is free on this host now) only if the pids are another running pool's.\nOpt-out: `uncontained: true` with no `launcher`. Its cost: an engine escape owns a process of the host's uid, with that user's files and network; it reads the host's `environ`, signals the host and the other children, writes the package files and outlives its call, and at Yama scope 0 it reads their memory, credentials and other callers' inputs included. It is for internal systems, trusted code and development; code that an agent able to read untrusted content chose or deployed without a person's review, or with that agent's credential, is not trusted code. With no `launcher` the children have no wrapper and no task limit.\nDocs: https://github.com/restact/restact-js/blob/main/docs/process-executor.md#uid-range-busy"
   },
   "uid-slot-ids": {
     "values": {

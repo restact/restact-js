@@ -109,8 +109,10 @@ for (const name of ["bubblewrap", "setpriv"] as const) {
     const { makeProbeIo, probeBubblewrap } = await loadHost();
     const { probeSetpriv } = await import("../src/node/process/uid.ts");
     const got: Seen[] = [];
+    const dirs: unknown[] = [];
     const io = makeProbeIo(((_f: string, _a: string[], o: SpawnOptions) => {
       got.push(seen(o.env as object));
+      dirs.push(o.cwd);
       throw new Error("restact-test: no spawn");
     }) as never);
     await pollutedAsync(
@@ -123,6 +125,7 @@ for (const name of ["bubblewrap", "setpriv"] as const) {
       true,
     );
     assert.deepEqual(got, [...EMPTY, ...EMPTY], "the option run and the --version run");
+    assert.deepEqual(dirs, ["/", "/"], "neither runs in the host's working directory");
   });
 }
 

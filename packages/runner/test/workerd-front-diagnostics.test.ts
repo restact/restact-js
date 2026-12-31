@@ -16,10 +16,13 @@ import {
   IN,
   isErr,
   mk,
+  nest,
   okRun,
+  owner,
   SRC,
   sleep,
   until,
+  wasmCall,
 } from "./workerd-front-helpers.ts";
 
 type Diag = {
@@ -696,6 +699,21 @@ test("a record's times start and end where each phase does", async () => {
   assert.deepEqual([d.admitMs, d.holdMs, d.cpuMs, d.runMs, d.totalMs], [500, 200, 4300, 300, 1000]);
 });
 
+test("a nested frame waiting on its root's admission records why that failed", async () => {
+  const answer = deferred();
+  const { raw, seen, fake } = await rig({ tryAdmit: () => answer.promise });
+  const root = owner(raw);
+  const child = nest(raw);
+  await until(() => fake.ops("tryAdmit").length === 1, "the root to ask for a slot");
+  answer.resolve({ status: "unavailable", reason: "queue-full", message: SECRET });
+  assert.ok(isErr(await root, "unavailable"));
+  assert.ok(isErr(await child, "unavailable"));
+  assert.deepEqual(
+    seen.map((d) => d.cause),
+    ["admit-queue-full", "admit-queue-full"],
+  );
+});
+
 // ---- #1074: what a driver does with the option on and off ----
 // Each case runs once with a sink and once without on a fixed clock, then makes one more call that asks for more time
 // than the first lease left, so that lease shows what the case was charged.
@@ -738,6 +756,29 @@ const refusal = (reason: string) => ({
 const ON_OFF: Record<string, () => Case> = {
   "an answered call": () => ({
     behaviour: {},
+    causes: ["answered"],
+    clockReads: 6,
+    runs: 1,
+  }),
+  "an answered validate": () => ({
+    behaviour: {},
+    calls: async ({ driver }) => [await driver.validate(SRC, { tree: { token: "t-v" } })],
+    causes: ["answered"],
+    clockReads: 6,
+    runs: 1,
+  }),
+  "an answered compile": () => ({
+    behaviour: {},
+    calls: async ({ driver }) => [
+      await driver.wasmVerbs.compile(IN, { recompile: false, tree: { token: "t-c" } }),
+    ],
+    causes: ["answered"],
+    clockReads: 6,
+    runs: 1,
+  }),
+  "an answered wasm call": () => ({
+    behaviour: {},
+    calls: async ({ driver }) => [await driver.wasmVerbs.invoke(IN, IN, wasmCall())],
     causes: ["answered"],
     clockReads: 6,
     runs: 1,
@@ -803,8 +844,11 @@ const ON_OFF: Record<string, () => Case> = {
   }),
 };
 
+// The fixed clock also stops until(), so the runner's own limit ends a case that hangs.
 for (const [what, make] of Object.entries(ON_OFF))
-  test(`${what} is the same with diagnostics on and off, and off reads no clock for a record`, async () => {
+  test(`${what} is the same with diagnostics on and off, and off reads no clock for a record`, {
+    timeout: 20_000,
+  }, async () => {
     const play = async (on: boolean) => {
       const c = make();
       const bud = fakeBudgetNamespace(c.lease === undefined ? {} : { lease: c.lease });

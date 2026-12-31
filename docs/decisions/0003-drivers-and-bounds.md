@@ -568,7 +568,7 @@ the synchronous and the JSPI builds. The compiler build runs at a deploy, on an 
   and `_initialize` runs once.
 - jco made a subclass of each of its five task classes per instance, and V8 then laid out the objects of each anew. The
   instance now gets a function that returns the shared class. Each instance keeps its own counters and tables.
-- On the JSPI builds jco made one instance per suspending import, about 40 a call, to choose a path that cannot suspend when the
+- On the JSPI builds jco made one instance per suspending import, more than 40 a call, to choose a path that cannot suspend when the
   task may not block. The import is now a `WebAssembly.Suspending` function itself. Outside `WebAssembly.promising` an engine
   refuses such a function with a `SuspendError`. Three exports run there: `_initialize`, `cabi_realloc` and `cabi_post_invoke`. The
   pinned runner calls no suspending import from any of them. `test/glue.test.ts` checks `_initialize`; the component model
@@ -585,9 +585,9 @@ A thread worker is sent a wasm build's compiled modules with its first job of th
 `wasmVerbs` for its life. That object holds compiled modules and options and nothing of a call. A worker that replaces another is
 sent them again.
 
-Measured with the runners of restactd `v0.1.0-rc.2`, on a shared, loaded machine, with a script that returns its input and a wasm verb that returns the caller's subject, which
-it asks the host for. The wall times are the median of three alternating rounds
-of `test/bench/percall.ts`; CPU is one interleaved run. Milliseconds, before and after:
+Measured with the runners of restactd `v0.1.0-rc.2`, on a shared, loaded machine, with a script that returns its input and a wasm
+verb that returns the caller's subject, which it asks the host for. The wall times are the median of three alternating rounds of
+`test/bench/percall.ts`; CPU is one interleaved run. Milliseconds, before and after:
 
 | Case | median | p99 | calls/s | CPU per call |
 |---|---|---|---|---|

@@ -493,13 +493,13 @@ function fakeNodeFs(t: TestContext, entries: Record<string, { lstat?: Stat; stat
       return give(path);
     }) as never);
   };
-  const found = (path: string, s: Stat | undefined) => {
+  const found = (s: Stat | undefined) => {
     if (s === undefined) throw errno("ENOENT");
     return { ...s, isFile: () => (s.mode & 0o170000) === 0o100000 };
   };
-  over("lstatSync", (p) => found(p, entries[p]?.lstat));
-  over("statSync", (p) => found(p, entries[p]?.stat));
-  over("accessSync", (p) => void found(p, entries[p]?.stat));
+  over("lstatSync", (p) => found(entries[p]?.lstat));
+  over("statSync", (p) => found(entries[p]?.stat));
+  over("accessSync", (p) => void found(entries[p]?.stat));
   // The modules under test hold named imports of node:fs, which follow only after this.
   syncBuiltinESMExports();
   t.after(() => {

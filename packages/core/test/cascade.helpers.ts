@@ -1,6 +1,6 @@
 // Shared pieces for the strict-binding suites on the coupled delete, the ancestor guard and store failures
 // (ADR 0027 sections 7 to 10).
-import type { Access, ObjectStore, VerbStore } from "../src/index.ts";
+import type { Access, VerbStore } from "../src/index.ts";
 import type { Rig } from "./dataPlane.helpers.ts";
 
 // A store with some members replaced. Each replacement gets the real store first (so it can call through), then

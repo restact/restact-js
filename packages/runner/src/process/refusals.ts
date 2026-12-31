@@ -167,7 +167,8 @@ type ValuesByCode = {
   // program is there only where the preset runs SETPRIV_BIN.
   "setpriv-writable": { path: Scalar; kind: Scalar; owner: Scalar; mode: Scalar; program?: Scalar };
   "setpriv-options": { status: Scalar; version: Scalar };
-  "uid-range": { id: Scalar; place: Scalar };
+  // last is there for a run of consecutive ids from id.
+  "uid-range": { id: Scalar; place: Scalar; last?: Scalar; fitUidBase?: Scalar };
   "uid-proc-hidden": { option: Scalar };
   "uid-tmp-writable": { kind: Scalar; path: Scalar; owner: Scalar; mode: Scalar };
   // member is argv or end; found is one of absent, not a regular file and not executable.
@@ -176,7 +177,7 @@ type ValuesByCode = {
   "bwrap-apparmor": { sysctl: Scalar; release: Scalar };
   "bwrap-setup": { status: Scalar };
   "helper-start": { status: Scalar; step: Scalar };
-  "uid-range-busy": { ids: Scalar; pids: Scalar };
+  "uid-range-busy": { ids: Scalar; pids: Scalar; fitUidBase?: Scalar };
   "uid-slot-ids": { want: Scalar; uid: Scalar; gid: Scalar };
   "reach-self-signal": { control: Scalar };
   "reach-self-environ": { control: Scalar };
@@ -293,6 +294,13 @@ const byteText = (x: Scalar): string =>
 // A byte count with its MiB, one decimal at most.
 function bytes<V extends object>(v: V, key: keyof V & string): string {
   return byteText(scalar(v, key));
+}
+// The one test of a suggested uidBase: a uid that a slot may hold. No other value reaches a Fix.
+function suggestedBase(v: object): number | undefined {
+  const x = Object.hasOwn(v, "fitUidBase")
+    ? (v as Record<string, unknown>)["fitUidBase"]
+    : undefined;
+  return typeof x === "number" && Number.isInteger(x) && x >= 1 && x <= 4294967294 ? x : undefined;
 }
 // The largest figure that fits, which a precondition adds under a fit* key when it has computed it.
 function fit<V extends object>(v: V, key: keyof V & string, what: string, asBytes = false): string {
@@ -501,14 +509,28 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       val(v, "taskLimit") +
       " + 1) needs " +
       val(v, "needed"),
-    fix: (v) =>
-      "raise the pod's or unit's pids limit (`--pids-limit`, `TasksMax=`); failing that, lower " +
-      // The helper is the uid preset's, so maxProcesses is at its least here.
-      (Object.hasOwn(v, "helper") && yes(v, "helper") && Number(v.maxProcesses) <= UID_MIN_PROCESSES
-        ? ""
-        : "maxProcesses" + fit(v, "fitMaxProcesses", "at most") + " or ") +
-      "taskLimit" +
-      fit(v, "fitTaskLimit", "at most"),
+    fix: (v) => {
+      // The figure goes into commands, so it comes from two whole numbers or is left out.
+      const [held, needed] = [scalar(v, "pidsCurrent"), scalar(v, "needed")].map((x) =>
+        /^(0|[1-9][0-9]*)$/.test(String(x)) ? Number(x) : NaN,
+      ) as [number, number];
+      const limit = held + needed;
+      return (
+        "raise that cgroup's pids limit " +
+        (Number.isSafeInteger(limit)
+          ? `to at least ${limit} (\`--pids-limit=${limit}\` for a container, \`TasksMax=${limit}\` for a unit or slice, the kubelet's \`podPidsLimit\` for every pod of a node)`
+          : "(`--pids-limit` for a container, `TasksMax=` for a unit or slice, the kubelet's `podPidsLimit` for every pod of a node)") +
+        "; failing that, lower " +
+        // The helper is the uid preset's, so maxProcesses is at its least here.
+        (Object.hasOwn(v, "helper") &&
+        yes(v, "helper") &&
+        Number(v.maxProcesses) <= UID_MIN_PROCESSES
+          ? ""
+          : "maxProcesses" + fit(v, "fitMaxProcesses", "at most") + " or ") +
+        "taskLimit" +
+        fit(v, "fitTaskLimit", "at most")
+      );
+    },
     optOut: "launcher",
   },
   "cgroup-oom-group": {
@@ -589,7 +611,7 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       " and its CapAmb reads " +
       val(v, "capAmb"),
     fix: () =>
-      "give the host CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP in its effective set, as the container's root, or as another user that also holds them as ambient capabilities (file capabilities on Node do not reach setpriv), or use the bubblewrap preset",
+      "give the host CAP_SETUID, CAP_SETGID, CAP_KILL and CAP_SETPCAP in its effective set and, where it is not uid 0, in its ambient set: in Docker and podman run it as the container's root with `--cap-drop=ALL --cap-add=SETUID --cap-add=SETGID --cap-add=KILL --cap-add=SETPCAP`, in a systemd unit set `AmbientCapabilities=CAP_SETUID CAP_SETGID CAP_KILL CAP_SETPCAP` and `CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_KILL CAP_SETPCAP` (file capabilities on Node do not reach setpriv); or use the bubblewrap preset",
     optOut: "launcher",
   },
   "setpriv-absent": {
@@ -599,7 +621,7 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       " is " +
       val(v, "found"),
     fix: () =>
-      "install util-linux's setpriv so that /usr/bin/setpriv or /bin/setpriv exists (on Alpine, `apk add setpriv`), or use the bubblewrap preset",
+      "install util-linux's setpriv so that /usr/bin/setpriv or /bin/setpriv exists (on Alpine, `apk add setpriv`; on Debian and Ubuntu it is in the package `util-linux`), or use the bubblewrap preset",
     optOut: "launcher",
   },
   "setpriv-writable": {
@@ -652,18 +674,37 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
     optOut: "launcher",
   },
   "uid-range": {
-    cause: (v) =>
-      "the id " +
-      val(v, "id") +
-      " of the uid preset's range is " +
-      (scalar(v, "place") === "past 4294967294" ||
-      scalar(v, "place") === "the host's own uid" ||
-      scalar(v, "place") === "the host's own gid" ||
-      scalar(v, "place") === "one of the host's supplementary groups"
-        ? String(scalar(v, "place"))
-        : (/_map$/.test(String(scalar(v, "place"))) ? "not in " : "in ") + val(v, "place")),
-    fix: () =>
-      "set a uidBase whose maxProcesses + 1 ids are all at most 4294967294, mapped in uid_map and gid_map, none of them the host's own uid or gid or one of its supplementary groups, and named by no account file (as an id, a primary gid or a decimal account name) and no subordinate range",
+    cause: (v) => {
+      const run = Object.hasOwn(v, "last") && v.last !== undefined;
+      const place = String(scalar(v, "place"));
+      const subject =
+        (run ? "the ids " + val(v, "id") + " to " + val(v, "last") : "the id " + val(v, "id")) +
+        " of the uid preset's range " +
+        (run ? "are " : "is ");
+      if (run && place === "one of the host's supplementary groups") {
+        return subject + "supplementary groups of the host";
+      }
+      if (
+        place === "past 4294967294" ||
+        place === "the host's own uid" ||
+        place === "the host's own gid" ||
+        place === "one of the host's supplementary groups"
+      ) {
+        return subject + place;
+      }
+      return subject + (/_map$/.test(place) ? "not in " : "in ") + val(v, "place");
+    },
+    fix: (v) => {
+      const base = suggestedBase(v);
+      return (
+        "set a uidBase whose maxProcesses + 1 ids are all at most 4294967294, mapped in uid_map and gid_map, none of them the host's own uid or gid or one of its supplementary groups, and named by no account file (as an id, a primary gid or a decimal account name) and no subordinate range" +
+        (base === undefined
+          ? ""
+          : "; uidBase " +
+            String(base) +
+            " passes this check on this host, and files that its ids own are not looked for")
+      );
+    },
     optOut: "launcher",
   },
   "uid-proc-hidden": {
@@ -687,8 +728,18 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
         ", and the uid preset reads the status of every process of its range"
       );
     },
-    fix: () =>
-      "mount proc at /proc without the hidepid option, so that the host reads every process of the range",
+    fix: (v) => {
+      const option = String(scalar(v, "option"));
+      // The hidepid steps help only where proc is mounted there.
+      const steps =
+        option === "no /proc mount" || option.endsWith(" at /proc")
+          ? ""
+          : ": in a systemd unit remove `ProtectProc=`, on a machine take hidepid out of /etc/fstab and run `mount -o remount,hidepid=0 /proc` as root";
+      return (
+        "mount proc at /proc without the hidepid option, so that the host reads every process of the range" +
+        steps
+      );
+    },
     optOut: "launcher",
   },
   "uid-tmp-writable": {
@@ -703,7 +754,7 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       val(v, "mode") +
       ", and the check wants every directory from it up to / owned by the host's uid or root with no group or other write bit",
     fix: () =>
-      "point TMPDIR and NODE_COMPILE_CACHE at a directory that the host's uid or root owns and that neither group nor others can write, with every directory above it owned and closed the same way",
+      "start the host with TMPDIR, and NODE_COMPILE_CACHE where it is set, at a directory that the host's uid or root owns and that neither group nor others can write, with every directory above it owned and closed the same way: in Docker and podman `--tmpfs /run/restact-tmp:rw,mode=0700,size=16m -e TMPDIR=/run/restact-tmp`, in a systemd unit `RuntimeDirectory=restact-tmp`, `RuntimeDirectoryMode=0700` and `Environment=TMPDIR=%t/restact-tmp`",
     optOut: "launcher",
   },
   "launcher-absent": {
@@ -804,8 +855,14 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       val(v, "ids") +
       ", pids " +
       val(v, "pids"),
-    fix: () =>
-      "restart the container, not the host process, so that no process of those ids is left, and give each pool a range of its own, since one range serves one pool",
+    fix: (v) => {
+      const base = suggestedBase(v);
+      return (
+        "restart the container or the systemd unit (`systemctl restart UNIT`), not the host process alone, so that no process of those ids is left; another uidBase leaves them running, so use one " +
+        (base === undefined ? "" : "(uidBase " + String(base) + " is free on this host now) ") +
+        "only if the pids are another running pool's"
+      );
+    },
     optOut: "launcher",
   },
   "uid-slot-ids": {

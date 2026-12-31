@@ -79,6 +79,8 @@ export const core = createCore({
 });
 ```
 
+For uploads from people who do not trust each other, use the [process pool](../packages/runner/README.md#node-on-linux-process-pool) on Linux in place of `createPool`.
+
 Create the core once for the app. Creating it inside the handler would give each request a
 new, empty store. Call `await runner.close()` when the app shuts down.
 

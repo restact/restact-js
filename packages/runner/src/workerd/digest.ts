@@ -1,6 +1,8 @@
 // The one serializer for a child bundle's digest (ADR 0026 section 1, #314): the generator, ensure-gen and code.ts
 // all hash the same canonical text, so a bundle checked at load is the bundle that was recorded. No node: imports.
 
+import { isObj } from "../own.ts";
+
 export type DigestBundle = {
   mainModule: string;
   compatibilityDate: string;
@@ -60,7 +62,7 @@ export const INTEGRITY_EXPORTS: readonly string[] = Object.freeze([
 
 const encodeExport = (name: string, v: unknown): ["s", string] | ["m", [string, string][]] => {
   if (typeof v === "string") return ["s", v];
-  if (typeof v === "object" && v !== null && !Array.isArray(v)) {
+  if (isObj(v)) {
     const entries = Object.entries(v);
     if (entries.every(([, x]) => typeof x === "string"))
       return ["m", (entries as [string, string][]).sort(byKey)];

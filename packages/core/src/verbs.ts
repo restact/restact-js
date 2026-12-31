@@ -1,4 +1,4 @@
-import { type AdmissionCtx, chargedRead, enterBody, refusalResponse, type Slot } from "./admit.ts";
+import { type AdmissionCtx, chargedRead, enterBody, type Slot } from "./admit.ts";
 import type { Flight } from "./artifact.ts";
 import {
   bindingDecision,
@@ -529,6 +529,15 @@ function delegatedOnOwnerRun(
   return problem(403, "delegation-bound", {}, { detail });
 }
 
+// The replacement is built locally. Only reuse its key for strings, since coercing a malformed store
+// value can run user code. Stored headers may have getters and are read in order.
+function withReplacement(stored: VerbHeader[], self: VerbHeader): VerbHeader[] {
+  if (stored.length === 0) return [self];
+  const key =
+    typeof self.pattern === "string" && typeof self.name === "string" ? routeKey(self) : undefined;
+  return [...stored.filter((h) => routeKey(h) !== (key ?? routeKey(self))), self];
+}
+
 // ADR 0043: the owner each of a stored verb's exact edges reaches now, taken as a deploy takes it, so a code write is the
 // calling verb's owner choosing again. A walk is made only where there are edges; one that fails is a failed store read.
 async function edgeOwners(
@@ -553,10 +562,7 @@ async function edgeOwners(
   } catch {
     return unavailable(ctx.dl);
   }
-  const heads = [
-    ...stored.filter((h) => routeKey(h) !== routeKey(rec)),
-    rec as unknown as VerbHeader,
-  ];
+  const heads = withReplacement(stored, rec as unknown as VerbHeader);
   const pins: Record<string, string> = {};
   for (const verb of keys) {
     const t = concreteRoute(verb, ctx.maxPathBytes, ctx.accessors);
@@ -580,7 +586,7 @@ async function graphOf(
   }
   // The definition being written resolves with its new kind, so an edge to itself is never judged by the old one.
   // A native verb is a callee as a stored one is (allHeaders merges it, less a stored header at its key).
-  const heads = [...stored.filter((h) => routeKey(h) !== routeKey(self)), self];
+  const heads = withReplacement(stored, self);
   const graph: { verb: string; kind: string }[] = [];
   const pins: Record<string, string> = {};
   const decl = self.declarations as Record<string, unknown>;
@@ -1476,9 +1482,34 @@ async function validated(
   };
 }
 
+type DeployHold = { slot?: Slot };
+
+// The route's finally owns the slot from admission through registration, even on a failed read.
+// Return null for oversize so each route can apply its own refusal order.
+async function readDeployBody(
+  ctx: VerbsCtx,
+  req: Request,
+  p: Principal,
+  wasm: boolean,
+  hold: DeployHold,
+): Promise<Uint8Array | null | Response> {
+  const slot = enterBody(ctx.admission, p, ctx.dl.at, req.headers.get("content-length"));
+  if (slot instanceof Response) return slot;
+  hold.slot = slot;
+  const code = await readBytes(
+    req,
+    wasm ? componentCap(ctx) : Math.min(ctx.maxBytes, MAX_SOURCE),
+    ctx.dl,
+    chargedRead(slot),
+  );
+  if (code === null || code instanceof Response) return code;
+  if (!wasm && utf8(code) === undefined) return badSource();
+  return code;
+}
+
 export async function serveModules(ctx: VerbsCtx, req: Request, p: Principal): Promise<Response> {
   // A deploy holds its admission slot until its validate or compile, and its write, settle (ADR 0036 R7).
-  const hold: { slot?: Slot } = {};
+  const hold: DeployHold = {};
   try {
     return await modules(ctx, req, p, hold);
   } finally {
@@ -1490,7 +1521,7 @@ async function modules(
   ctx: VerbsCtx,
   req: Request,
   p: Principal,
-  hold: { slot?: Slot },
+  hold: DeployHold,
 ): Promise<Response> {
   const allow = ctx.verbsWritable ? "POST, OPTIONS" : "OPTIONS";
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: { allow } });
@@ -1712,19 +1743,8 @@ async function modules(
     return bad("requires", `feature ${missing} is not advertised`, 501, "unsupported-feature");
   }
 
-  const slot = enterBody(ctx.admission, p, ctx.dl.at, req.headers.get("content-length"));
-  if (slot instanceof Response) return slot;
-  hold.slot = slot;
-  const code = await readBytes(
-    req,
-    wasm ? componentCap(ctx) : Math.min(ctx.maxBytes, MAX_SOURCE),
-    ctx.dl,
-    chargedRead(slot),
-  );
+  const code = await readDeployBody(ctx, req, p, wasm, hold);
   if (code instanceof Response) return code;
-  const over = code && slot?.need(code.length);
-  if (over) return refusalResponse(over, true, slot?.cell);
-  if (!wasm && code !== null && utf8(code) === undefined) return badSource();
   // VALIDATE comes before any store call, edge resolution included (ADR 0015 section 3).
   const frame = deployFrame(route, p);
   let built: Component | undefined;
@@ -1899,7 +1919,7 @@ export async function serveVerb(
   p: Principal,
   r: Route,
 ): Promise<Response> {
-  const hold: { slot?: Slot } = {};
+  const hold: DeployHold = {};
   try {
     return tagged(await verbPath(ctx, req, p, r, hold), verbTag(r));
   } finally {
@@ -1912,7 +1932,7 @@ async function verbPath(
   req: Request,
   p: Principal,
   r: Route,
-  hold: { slot?: Slot },
+  hold: DeployHold,
 ): Promise<Response> {
   const m = req.method;
   const prop = propertyOf(r);
@@ -1965,19 +1985,8 @@ async function verbPath(
     const lang = languageOf(ctx, req.headers.get("content-type"));
     if (typeof lang !== "string") return lang;
     const wasm = lang === WASM;
-    const slot = enterBody(ctx.admission, p, ctx.dl.at, req.headers.get("content-length"));
-    if (slot instanceof Response) return slot;
-    hold.slot = slot;
-    const code = await readBytes(
-      req,
-      wasm ? componentCap(ctx) : Math.min(ctx.maxBytes, MAX_SOURCE),
-      ctx.dl,
-      chargedRead(slot),
-    );
+    const code = await readDeployBody(ctx, req, p, wasm, hold);
     if (code instanceof Response) return code;
-    const over = code && slot?.need(code.length);
-    if (over) return refusalResponse(over, true, slot?.cell);
-    if (!wasm && code !== null && utf8(code) === undefined) return badSource();
     const frame = deployFrame(r, p);
     let built: Component | undefined;
     if (wasm) {
@@ -2091,7 +2100,9 @@ async function verbPath(
     const { owner: o, ...rest } = obj;
     if (Object.hasOwn(obj, "owner") && typeof o !== "string") return problem(400, "invalid-input");
     const written = parseVerbWritten(rest);
-    if (!written) return problem(400, "invalid-input");
+    if (typeof written === "string") {
+      return problem(400, "invalid-input", {}, { detail: written });
+    }
     owner = o as string | undefined;
     patch = written;
   }

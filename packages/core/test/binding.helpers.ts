@@ -19,13 +19,18 @@ export const MODES = [
   ["implicit", implicitRig],
 ] as const;
 
-// The anchor object, owned by `owner`; `policy` is the object's own.
+// The anchor object, owned by `owner`; `policy` is the object's own: left out, everyone may read it; null stores none.
 export const anchor = (
   r: Rig,
   path: string,
   owner: string | null,
-  policy?: Record<string, unknown>,
-) => seed(r.inner, path, { owner, members: {}, ...(policy ? { policy } : {}) } as never);
+  policy?: Record<string, unknown> | null,
+) =>
+  seed(r.inner, path, {
+    owner,
+    members: {},
+    ...(policy === undefined ? {} : { policy: policy ?? undefined }),
+  } as never);
 
 const enc = (route: string) => route.replace(/\{id\}/g, "%7Bid%7D").replace(/^\//, "");
 

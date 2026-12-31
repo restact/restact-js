@@ -612,6 +612,23 @@ describe("access (section 5)", () => {
     assert.deepEqual(r.b.ops, []);
   });
 
+  it("a creating policy that names read alone stands: the lists it omits are the owner's", async () => {
+    const r = secretRig();
+    const $policy = { read: ["owner"] };
+    assert.equal((await secret(r, "PUT", "alice", { value: VALUE, $policy })).status, 201);
+    assert.deepEqual((await record(r))?.policy, $policy);
+    assert.equal((await secret(r, "PUT", "alice", { value: "v2" })).status, 200);
+  });
+  it("a write list without the owner refuses the owner's value before the backend", async () => {
+    const r = secretRig();
+    assert.equal((await secret(r, "PUT", "alice", { value: VALUE })).status, 201);
+    await share(r, { read: ["owner"], write: ["sub:bob"] });
+    const before = await record(r);
+    const ops = r.b.ops.length;
+    await assertProblem(await secret(r, "PUT", "alice", { value: "v2" }), 403, "forbidden");
+    assert.equal(r.b.ops.length, ops);
+    assert.deepEqual(await record(r), before);
+  });
   it("a caller who may not read is answered as at a free name, on every method", async () => {
     const r = secretRig();
     await kept(r);

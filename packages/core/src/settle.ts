@@ -38,6 +38,7 @@ const SERVER_ONLY = new Set([
   "timeout",
   "cpu-budget",
   "quota",
+  "call-limit",
   "memory-limit",
   "composition-cycle",
   "trap",

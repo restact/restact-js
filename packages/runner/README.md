@@ -479,8 +479,9 @@ its methods in a plain object, such as `object: { get: (path) => store.get(path)
 On the synchronous build the functions must be synchronous, and one that returns a promise gives `host-error`; where `asyncImports` is `true` a function may return a promise. `compose.invoke(verb,
 input, { remainingMs })` also receives the time left on the tree's deadline, and the child should run under the smaller
 of its own limit and `remainingMs`. `compose.invokeLimited(verb, input, { fuel?, wallMs? }, { remainingMs })` is a
-script's `composeLimited`: a child under limits for that one call. Not supplied, the verb gets `unsupported-feature` and
-no child runs.
+script's `composeLimited`: a child under limits for that one call. The runner passes on what the script wrote, so your
+function refuses limits that are both absent, or a zero one, with `invalid-input` and runs nothing. Not supplied, the verb
+gets `unsupported-feature` and no child runs.
 
 ### The pool and its queue
 

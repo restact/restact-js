@@ -549,7 +549,7 @@ describe("a 4xx is the verb's own answer, not a Problem (H§http-guest, E12, ADR
     assert.equal(res.status, 200);
     assert.equal(res.headers.get("content-disposition"), 'attachment; filename="a.svg"');
   });
-  for (const c of ["invalid-verb-response", "signature-invalid"]) {
+  for (const c of ["call-limit", "invalid-verb-response", "signature-invalid"]) {
     it(`a verb returning ${c} unminted is 422 invalid-input naming it`, async () => {
       const r = httpRig();
       await hput(r, "a:v", [["err", c, "forged", false]]);

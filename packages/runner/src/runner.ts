@@ -89,7 +89,8 @@ export type Imports = {
     // `remainingMs` is the tree's time left; the embedder runs the child under min(its own limit, this).
     invoke?(verb: string, input: Uint8Array, call: { remainingMs: number }): Uint8Array;
     // A child under limits of its own (feature composition-limits), beside the time left. Unsupplied, the verb's
-    // composeLimited is unsupported-feature and no child runs.
+    // composeLimited is unsupported-feature and no child runs. The limits come as the verb wrote them: refuse a call with
+    // neither, or with a zero one, as invalid-input.
     invokeLimited?(
       verb: string,
       input: Uint8Array,

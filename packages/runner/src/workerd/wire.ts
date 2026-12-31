@@ -1,6 +1,7 @@
 // How a Dynamic Workers child wires the plugin imports to its call and to the front (ADR 0026 section 5): shared by the js
 // and wr children. No node: imports.
 import type { Slot } from "../call.ts";
+import { isObj } from "../own.ts";
 import { pluginFunctions } from "../plugin.ts";
 import type { AsyncImports } from "../runner.ts";
 
@@ -10,8 +11,8 @@ type Imports = Record<string, Record<string, unknown>>;
 // guest can catch; an Error is a host failure it cannot. Anything that is not one of the three in-band forms, a
 // rejection included, ends as a fixed Error so no text from the front or executor reaches the guest.
 function decodeReply(r: unknown, iface: string, fn: string): unknown {
-  if (typeof r === "object" && r !== null && !Array.isArray(r)) {
-    const { k, v, code, message } = r as Record<string, unknown>;
+  if (isObj(r)) {
+    const { k, v, code, message } = r;
     if (k === "ok") return v;
     if (k === "refuse" && typeof code === "string" && typeof message === "string")
       throw { code, message };

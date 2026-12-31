@@ -8,6 +8,7 @@ import { aborted, checkCallOptions, checkMaxTicks, failed, frameFailure, isU8 } 
 import type { CallOpts, Compiled, DriverCalls, ValidateOpts, WasmCalls } from "../driverCalls.ts";
 import { createEmitter, type ExecutorEvent } from "../events.ts";
 import { encodeFrame, FRAME_HTTP, FRAME_RUN, FRAME_VALIDATE, heapCapToSend } from "../frame.ts";
+import { isObj, readOwnDirect } from "../own.ts";
 import type { Outcome } from "../runner.ts";
 import { isAborted, notSignal, onAbort } from "../signal.ts";
 import { escapeAndCut, type LogEntry } from "../stubs.ts";
@@ -168,9 +169,6 @@ const failedAfter = (message: string, retryAfterMs: number): Outcome<never> => {
 const budgetText = (reason: string): string =>
   reason === "budget-spent" ? BUDGET_SPENT : BUDGET_UNCHECKED;
 
-const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
-const own = (o: object, k: string): unknown => (Object.hasOwn(o, k) ? (o as Obj)[k] : undefined);
-
 // Runs a host-side effect whose failure must touch no call: a throw and a rejection are both dropped.
 function quietly(f: () => unknown): void {
   try {
@@ -199,23 +197,23 @@ type Admit =
     }
   | { status: "bad" };
 
-// The executor's answer is read by own data properties only.
+// The executor's answer is read by direct access to own properties only.
 function parseAdmit(v: unknown): Admit {
   if (!isObj(v)) return { status: "bad" };
-  const status = own(v, "status");
+  const status = readOwnDirect(v, "status");
   if (status === "busy") return { status };
   if (status === "unavailable") {
     // Only the reason field names a backoff; the executor's text is untrusted.
-    if (own(v, "reason") === "backoff") return { status: "backoff" };
+    if (readOwnDirect(v, "reason") === "backoff") return { status: "backoff" };
     return {
       status,
-      message: own(v, "message"),
-      wireMismatch: own(v, "reason") === "wire-mismatch",
-      reason: readAdmitReason(own(v, "reason")),
+      message: readOwnDirect(v, "message"),
+      wireMismatch: readOwnDirect(v, "reason") === "wire-mismatch",
+      reason: readAdmitReason(readOwnDirect(v, "reason")),
     };
   }
   if (status === "admitted") {
-    const session = own(v, "session");
+    const session = readOwnDirect(v, "session");
     if ((typeof session === "object" && session !== null) || typeof session === "function")
       return { status, session: session as Session };
   }
@@ -637,18 +635,18 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
   // What the executor said about a run, read as hostile input: only fixed vocabularies and bounded numbers are kept.
   function readRun(res: unknown, seen: Seen): void {
     if (!isObj(res)) return;
-    seen.child = readChild(own(res, "child"));
-    if (own(res, "kind") !== "error") {
+    seen.child = readChild(readOwnDirect(res, "child"));
+    if (readOwnDirect(res, "kind") !== "error") {
       seen.cause = "answered";
       return;
     }
-    if (own(res, "code") === "unavailable") {
+    if (readOwnDirect(res, "code") === "unavailable") {
       seen.cause = "executor-refused";
-      seen.refusal = readRefusal(own(res, "reason"));
+      seen.refusal = readRefusal(readOwnDirect(res, "reason"));
       return;
     }
     seen.cause = "child-ended";
-    seen.end = readEnd(own(res, "end"));
+    seen.end = readEnd(readOwnDirect(res, "end"));
   }
 
   // One frame of one tree. Never rejects: every path ends in the bridge's outcome.
@@ -902,15 +900,15 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
             // A damaged bundle needs the operator. As at admit, only the reason field classifies it.
             if (
               isObj(res) &&
-              own(res, "kind") === "error" &&
-              own(res, "code") === "unavailable" &&
-              own(res, "reason") === "bundle-refused"
+              readOwnDirect(res, "kind") === "error" &&
+              readOwnDirect(res, "code") === "unavailable" &&
+              readOwnDirect(res, "reason") === "bundle-refused"
             )
               startFailed(
                 req.correlationId,
                 "executor-unavailable",
                 undefined,
-                own(res, "message"),
+                readOwnDirect(res, "message"),
               );
             return bridge.finish(res);
           },

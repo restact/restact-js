@@ -189,6 +189,7 @@ const EXECUTOR_SET = [
     "wireVersion",
   ].map((f) => `dist/workerd/${f}.js`),
   "dist/integrityError.js",
+  "dist/own.js",
   "gen/integrity.js",
 ];
 const CHILD_FILES = ["js", "wr", "cc"].map((k) => `gen/workerd/${k}-child.js`);

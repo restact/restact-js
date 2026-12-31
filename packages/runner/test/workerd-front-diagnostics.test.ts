@@ -3,7 +3,7 @@
 // input: a category, a refusal or a number off the vocabulary is dropped.
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
-import { budgetCause } from "../src/workerd/diagnostics.ts";
+import { budgetCause, readChild } from "../src/workerd/diagnostics.ts";
 import { pollutedAsync } from "./pollute.ts";
 import {
   type Behaviour,
@@ -654,4 +654,35 @@ test("guard: with diagnostics, a hostile rejection is still charged cpuMs + 3,00
   } finally {
     clock.mock.restore();
   }
+});
+
+test("workerd child timing reads own fields once and propagates getter failures", () => {
+  let reads = 0;
+  const timing = {
+    get wallMs() {
+      reads++;
+      return 2.6;
+    },
+    cold: false,
+  };
+  for (const raw of [null, {}, Object.create(timing), Object.assign([], { wallMs: 1, cold: true })])
+    assert.equal(readChild(raw), undefined);
+  assert.equal(reads, 0);
+  const proxy = new Proxy(timing, {
+    get(target, key) {
+      return key === "cold" ? true : Reflect.get(target, key);
+    },
+  });
+  assert.deepEqual(readChild(proxy), { wallMs: 3, cold: true });
+  assert.equal(reads, 1);
+  const failure = new Error("wallMs");
+  const broken = {
+    get wallMs() {
+      throw failure;
+    },
+  };
+  assert.throws(
+    () => readChild(broken),
+    (e) => e === failure,
+  );
 });

@@ -7,6 +7,7 @@ import { aborted, checkCallOptions, failed, frameFailure, isU8 } from "../call.t
 import type { CallOpts, Compiled, DriverCalls, ValidateOpts, WasmCalls } from "../driverCalls.ts";
 import { createEmitter } from "../events.ts";
 import { heapCapToSend } from "../frame.ts";
+import { isObj } from "../own.ts";
 import { MAX_OUTPUT_BYTES } from "../process/frames.ts";
 import { MEMORY_LIMIT } from "../process/options.ts";
 import type { Outcome } from "../runner.ts";
@@ -67,9 +68,6 @@ const HANDSHAKE_MS = 10_000;
 const VALIDATE_MS = 10_000;
 const COMPONENT_RANGE = { min: 1, max: 2_097_152 } as const;
 const TREE_BAD = "tree must be { token, tenant?, nested? }";
-
-const isObj = (v: unknown): v is Record<string, unknown> =>
-  typeof v === "object" && v !== null && !Array.isArray(v);
 
 const refusal = (
   code: ExternalCode,

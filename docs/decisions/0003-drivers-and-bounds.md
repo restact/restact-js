@@ -585,6 +585,23 @@ A thread worker is sent a wasm build's compiled modules with its first job of th
 `wasmVerbs` for its life. That object holds compiled modules and options and nothing of a call. A worker that replaces another is
 sent them again.
 
+Measured on a shared, loaded machine with a verb that returns its input. The wall times are the median of three alternating rounds
+of `test/bench/percall.ts`; CPU is one interleaved run. Milliseconds, before and after:
+
+| Case | median | p99 | calls/s | CPU per call |
+|---|---|---|---|---|
+| Node 22.23.4, in process | 3.43 → 2.59 | 11.75 → 13.15 | 260 → 345 | 5.39 → 4.43 |
+| Node 22.23.4, pool | 4.15 → 2.99 | 9.91 → 8.78 | 361 → 455 | 6.22 → 4.27 |
+| Node 22.23.4, pool, wasm verb | 4.86 → 3.48 | 12.45 → 10.06 | 317 → 478 | 9.32 → 6.90 |
+| Node 24.24.0, in process | 3.64 → 2.81 | 12.97 → 10.70 | 251 → 322 | 4.62 → 3.63 |
+| Node 24.24.0, in process, JSPI | 5.24 → 3.45 | 21.72 → 12.32 | 165 → 269 | 7.30 → 4.75 |
+| Node 24.24.0, pool | 4.53 → 3.39 | 12.35 → 9.99 | 254 → 367 | 7.14 → 6.24 |
+| Node 24.24.0, pool, wasm verb | 6.16 → 4.76 | 17.25 → 15.14 | 213 → 299 | 11.37 → 9.32 |
+
+The load moved p99 more than the change did: it rose in one of these rows, and in three pool rows of the CPU run. On the JSPI build RSS
+climbs sooner and to the same height: over two runs of 20,000 calls it levelled off at 281 and 289 MiB after about 12,500, and before the
+change it reached 285 and 275 MiB and was still rising. The JavaScript heap stayed at 9 MiB.
+
 What is left of a trivial call is mostly QuickJS starting: on Node 22.23.4 a `validate` of a one-line script takes 0.48 ms on a
 ready instance and a whole run 0.54 ms. Only the runner can remove that. A `js_runner.wasm` that restactd ships already
 initialized (a Wizer snapshot taken after the engine and the SDK are set up) would skip it, if the hash seed is drawn after the

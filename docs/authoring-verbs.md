@@ -55,11 +55,12 @@ Call it twice and read the object.
 ```sh
 curl -sS -X POST -H "Authorization: Bearer $TOKEN" "$BASE/act/games/kites:tally"
 curl -sS -X POST -H "Authorization: Bearer $TOKEN" "$BASE/act/games/kites:tally"
-curl -sS "$BASE/act/games/kites"
+curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/act/games/kites"
 ```
 
 The first call returns `{"plays":1}`, the second `{"plays":2}`. The final read also
-returns `{"plays":2}`. The object holds the count between calls. A global variable in
+returns `{"plays":2}`. It needs your token, since an
+[object without a policy](../packages/core/README.md#an-object-without-a-policy) is its owner’s alone. The object holds the count between calls. A global variable in
 the script would start over every time.
 
 Each successful POST adds one, so blindly retrying after a lost response can count

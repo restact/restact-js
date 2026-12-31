@@ -57,6 +57,8 @@ export const bodyOf = (n: number) => `{"s":"${"x".repeat(n - 8)}"}`;
 
 const RIG_KEY = "rig-key-padded-to-32-bytes-or-more";
 export const PATH = "/pets/fido";
+// Everyone reads; write and delete stay with the owner.
+const SHARED = { read: ["public"] };
 
 export type CallInit = {
   as?: Who | Spec;
@@ -101,7 +103,7 @@ export function anchoring(read: ObjectStore, fallback: ObjectStore) {
     }
     await (target.putObject ? target : fallback).putObject?.(
       anchor,
-      { owner: sub, members: {} } as Omit<Stored, "version">,
+      { owner: sub, members: {}, policy: SHARED } as Omit<Stored, "version">,
       null,
     );
   };
@@ -318,6 +320,7 @@ export function rig(
   };
 }
 
+// Readable by everyone unless `o` names a policy; `policy: undefined` stores none, which leaves the object to its owner.
 export async function seed(
   s: ObjectStore,
   path: string,
@@ -325,7 +328,7 @@ export async function seed(
 ): Promise<string> {
   const v = await s.putObject?.(
     path,
-    { owner: "alice", members: { n: 1 }, ...o } as Omit<Stored, "version">,
+    { owner: "alice", members: { n: 1 }, policy: SHARED, ...o } as Omit<Stored, "version">,
     null,
   );
   assert.equal(typeof v, "string", "seed must create the object");

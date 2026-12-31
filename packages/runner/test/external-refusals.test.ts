@@ -15,7 +15,8 @@ import {
 import { COST_BASE } from "../src/process/cost.ts";
 
 const HEAD = "restact: the external executor driver did not start (";
-const DOCS = "docs/external-executor.md";
+// A full URL: an installed package has no docs directory to open.
+const DOCS = "https://github.com/restact/restact-js/blob/main/docs/external-executor.md";
 const UNREACHABLE_CAUSE =
   "the executor server did not answer the upgrade at the binding (%M; %R). workerd does not tell these apart: no server at the path; a socketPath that differs from the config's unix: address; the front's user outside the socket directory's group, a missing setgid bit, or a default ACL on the directory; a stale socket with nothing listening. workerd's log line whose wdErrId equals the reference names the OS error";
 const UNREACHABLE_FIX =
@@ -116,7 +117,7 @@ const GOLDEN: { name: string; r: ExternalRefusal; text: string }[] = [
     text: block(
       "external-loopback",
       "the executor server listens on loopback, where any local user can submit jobs or stand in for the server",
-      "bind the front to the server over a Unix socket (docs/external-executor.md#wrangler-dev covers wrangler dev)",
+      `bind the front to the server over a Unix socket (${DOCS}#wrangler-dev covers wrangler dev)`,
       "Opt-out: trustedLocalUsers: true on both halves, development only. Its cost: any local user can submit jobs or stand in for the server",
     ),
   },
@@ -353,4 +354,35 @@ describe("X3a.04 external-pin on the front's own digest", () => {
       );
     }
   });
+});
+
+// The guide's headings as GitHub anchors them, so that a link in a refusal opens on its section.
+test("X6m.04 every front refusal links the guide by full URL, at a heading that exists", () => {
+  const page = readFileSync(new URL("../../../docs/external-executor.md", import.meta.url), "utf8");
+  const anchors = new Set(
+    page
+      .split("\n")
+      .filter((l) => /^#{1,6} /.test(l))
+      .map((l) =>
+        l
+          .replace(/^#+ /, "")
+          .toLowerCase()
+          .replace(/[^a-z0-9 _-]/g, "")
+          .replaceAll(" ", "-"),
+      ),
+  );
+  assert.ok(anchors.has("wrangler-dev"), "the control: the headings were read");
+  const bad: string[] = [];
+  for (const g of GOLDEN) {
+    const text = externalRefusalText(g.r);
+    if (!text.endsWith(`\nDocs: ${DOCS}#${g.r.code}`) || !anchors.has(g.r.code)) {
+      bad.push(`${g.r.code}: ${String(text.split("\n").at(-1))}`);
+    }
+    // A Fix line may name the guide too, and must do so by the same URL.
+    for (const m of text.matchAll(/[^\s(`]*external-executor\.md#([a-z0-9_-]+)/g)) {
+      if (m[0] !== `${DOCS}#${m[1]}` || !anchors.has(m[1] as string))
+        bad.push(`${g.r.code}: ${m[0]}`);
+    }
+  }
+  assert.deepEqual(bad, []);
 });

@@ -171,7 +171,39 @@ test("X6k.05 a package.json of another name is refused as ./process refuses it",
   }
 });
 
-// The control for the two tests above, run after them because a module loads once: on a whole copy the server does
+// The runtime comes before the package check: a broken copy and a whole one are both refused as not-node, and ws is
+// not loaded. It runs before the control below, which loads ws.
+test("X6m.02 on Bun or Deno the server refuses before the package check and before ws", {
+  skip: SKIP,
+}, async () => {
+  const roots = [copy("x6m-missing", "src/node/process/limit.sh"), copy("x6m-whole")];
+  for (const root of roots) {
+    const e = await entries(root);
+    for (const runtime of ["Bun", "Deno"]) {
+      const name = `${runtime}, ${root}`;
+      const listed = readdirSync(socketDir);
+      const inode = lstatSync(stale).ino;
+      assert.equal(runtime in globalThis, false, "the test runs on Node");
+      hostReads.length = 0;
+      let got: Error;
+      Object.defineProperty(globalThis, runtime, { value: {}, configurable: true });
+      try {
+        got = await rejection(e.server({ socketPath: stale }));
+      } finally {
+        Reflect.deleteProperty(globalThis, runtime);
+      }
+      assert.equal((got as { code?: unknown }).code, "not-node", `${name}: ${got.message}`);
+      assert.equal(got.name, "ProcessPoolRefusedError", name);
+      assert.deepEqual(hostReads, [], name);
+      assert.equal(wsLoaded(), false, `${name}: ws was loaded`);
+      assert.deepEqual(spawned, [], name);
+      assert.deepEqual(readdirSync(socketDir), listed, name);
+      assert.equal(lstatSync(stale).ino, inode, name);
+    }
+  }
+});
+
+// The control for the tests above, run after them because a module loads once: on a whole copy the server does
 // load ws and read the socket's directory, so the empty records above mean something.
 test("X6k.05 a whole copy passes the check and reaches the server's own refusals", {
   skip: SKIP,

@@ -371,6 +371,9 @@ synchronous. The runtime matrix of ADR 0013 holds unchanged: Node with the pool 
 Bun and workerd on a `sync` store; `path` alone elsewhere. No Dynamic Workers driver exists. The data-plane changes run
 on every runtime.
 
+Amended 2026-12-30 (slice 9, [#247](https://github.com/restact/restact-js/issues/247)): the process pool,
+`@restact/runner/process` on Node on Linux, is as Node with the pool: any store.
+
 ## Alternatives considered
 
 - `props` as a verb property, as the reference host serves it. Resolution would need every declaring verb header on

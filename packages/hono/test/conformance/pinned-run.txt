@@ -219,14 +219,14 @@ advertised features: ancestor-creation-guard, atomic-conditional, caller-groups,
   PASS OPT/CODE-OVERRIDE-01 core §Verb properties (the program itself) [637 ms]
   PASS OPT/CODE-OVERRIDE-02 core §Verb properties (the program itself) [917 ms]
   PASS OPT/CODE-OVERRIDE-03 core §Verb properties (the program itself) [620 ms]
-  PASS OPT/CODE-OVERRIDE-04 core §Verb properties (the program itself) [1198 ms]
+  FAIL OPT/CODE-OVERRIDE-04 core §Verb properties (the program itself) — the inherited owner must not write it: status 409 (wanted 403); body={"type":"about:blank","title":"object-binding","status":409,"restact_code":"object-binding","detail":"no object exists at /confco-18f5a92f40586ede/2; create it … [871 ms]
   PASS OPT/CODE-OVERRIDE-05 core §Verb properties (the program itself) [622 ms]
   PASS OPT/CODE-OVERRIDE-06 core §Verb properties (the program itself) [614 ms]
   PASS AUTHZ/OWNER-01 core §Authorization and Identity [329 ms]
   PASS AUTHZ/ANON-401 core §Authorization and Identity [1 ms]
   PASS AUTHZ/OTHER-403 core §Authorization and Identity [0 ms]
   PASS AUTHZ/BADTOKEN-401 core §Authentication   [0 ms]
-  PASS AUTHZ/REDEPLOY-NONGRANTEE-403 core §Verb declaration (deployment profile) [671 ms]
+  FAIL AUTHZ/REDEPLOY-NONGRANTEE-403 core §Verb declaration (deployment profile) — status 409 (wanted 403); body={"type":"about:blank","title":"object-binding","status":409,"restact_code":"object-binding","detail":"no object exists at /confrd1; create it first with PUT /re… [476 ms]
   SKIP AUTHZ/REDEPLOY-GRANTEE core §Verb declaration (deployment profile) (feature 'verb-history' not advertised) [0 ms]
   SKIP OPT/VERB-OWNED-04 core §Ownership marker (feature 'verb-history' not advertised) [0 ms]
   PASS AUTHZ/REDEPLOY-MANAGE-403 core §Verb declaration (deployment profile) (control not run: without verb-history, so nothing shows the grantee's `write` is live) [352 ms]
@@ -287,4 +287,4 @@ advertised features: ancestor-creation-guard, atomic-conditional, caller-groups,
   PASS IDENT/REQUIRES-REAL core §Caller Identity  [2 ms]
   SKIP IDENT/REQUIRES-REAL-PY core §Caller Identity  (text/x-python not advertised) [0 ms]
 
-193 passed, 0 failed, 1 warned, 91 skipped
+191 passed, 2 failed, 1 warned, 91 skipped

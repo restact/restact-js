@@ -176,8 +176,8 @@ Every creating write at a mount path is born with an explicit owner-only policy 
 - A creating write that carries no `$policy` gets `{ "read": ["owner"], "write": ["owner"], "delete": ["owner"] }`
   written with it.
 - A creating write whose `$policy` lets any matcher other than `owner` read, write or delete is refused with `400`
-  `invalid-input` (SQ5), on every create at a mount path. restactd answers `400` for `$`-members alongside `value`. A
-  narrower one (an empty list) stands.
+  `invalid-input` (SQ5), on every create at a mount path. restactd answers `400` for `$`-members alongside `value`. One
+  that admits the owner alone stands.
 - The rule covers a creating write with or without `value`, and a create by a verb's `set-at` or `set-at-if` at a
   mount path (section 7). The draft binds a reference "created this way"; covering every create leaves no object at a
   mount path that was ever more widely readable, whichever write made it.
@@ -310,8 +310,8 @@ under `trustedVerbs` (ADR 0019). No dependency is added.
   it; the backend keeps it until a host-side sweep.
 - A legacy `value` stored at a mount path before the mount was configured stays in the object store until the next
   write there, though no read path returns it. The core README tells an operator to rewrite or delete such objects.
-- A value-less create at a mount path, and a verb's create there, get the owner-only policy, which narrows today's
-  default (`read: [public]`) at those paths.
+- A value-less create at a mount path, and a verb's create there, get the owner-only policy, the same access an
+  object with a recorded owner has without one.
 - `"$policy": null` at a mount path answers `422` instead of removing the policy.
 - The conformance run gains nothing until the conformance suite covers `secrets-management`.
 

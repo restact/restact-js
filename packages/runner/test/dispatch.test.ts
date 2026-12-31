@@ -1024,3 +1024,34 @@ test("9h.05 dispatch: a breach message's own why of unread-reply is unread-reply
     assert.deepEqual(verdict(raw), { k: "breach", why: "malformed" }, what);
   }
 });
+
+test("dispatch reads an own message tag by direct access on each check", () => {
+  const accept = (raw: unknown) => createDispatch().accept(raw, true);
+  let reads = 0;
+  const message = {
+    get t() {
+      reads++;
+      return "breach";
+    },
+    why: "unread-reply",
+  };
+  for (const raw of [null, {}, Object.create(message), Object.assign([], { t: "ready" })])
+    assert.deepEqual(accept(raw), { k: "breach", why: "malformed" });
+  assert.equal(reads, 0);
+  assert.deepEqual(accept(message), { k: "breach", why: "unread-reply" });
+  assert.equal(reads, 2); // First check for ready, then dispatch by tag.
+
+  const failure = new Error("tag");
+  const broken = new Proxy(
+    { t: "ready" },
+    {
+      get() {
+        throw failure;
+      },
+    },
+  );
+  assert.throws(
+    () => accept(broken),
+    (e) => e === failure,
+  );
+});

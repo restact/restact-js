@@ -721,7 +721,8 @@ through `facetInvoke`, so `mcp.ts` does not change.
 The verb properties (`read`, verbs.ts:1571):
 
 - `meta`: the descriptor and `owner`.
-- `policy`: `{ owner, read, execute, write: [] }`. An empty list is an allow rule with no matchers (P l.1669-1672).
+- `policy`: `{ owner, read, execute, write: [] }`. The empty `write` says that nobody may write the verb; no
+  request may carry an empty list.
 - `code`: after the read decision (`401` or `403` as today), `404` `not-found` with the fixed detail `NATIVE_NO_CODE`,
   "the verb has no code representation". A server need not serve `GET …:verb/code` (P l.840-843), and `404` says the
   target has no current representation. `OPTIONS` is unchanged.

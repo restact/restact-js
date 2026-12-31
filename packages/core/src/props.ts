@@ -1,6 +1,6 @@
 // Declared data properties (ADR 0018): validation of the host's list and which declarations apply to a name.
 import { norm, tooDeep } from "./json.ts";
-import { bestHead, overBytes, parseRoute } from "./path.ts";
+import { bestOf, matches, overBytes, parseRoute, segsOf, splitHeads } from "./path.ts";
 import { admits, isPlain, type Matcher, parseAcl } from "./policy.ts";
 import type { Json, Principal } from "./types.ts";
 
@@ -161,9 +161,14 @@ export function makeProps(decls: readonly Decl[], pairs: readonly Pair[]): Props
     if (l) l.push(d);
     else byName.set(d.name, [d]);
   }
-  // Built once: `at` runs for every object and query row, and most entries have nothing beside them.
+  // Built once: `at` runs for every object and query row, and most entries have nothing beside them. The declarations
+  // never change, so their patterns are split here; nothing of a path is kept.
+  const split = [...byName].map(([n, l]) => [n, splitHeads(l)] as const);
+  const deepest = split.reduce((n, [, s]) => Math.max(n, s.deepest), 0);
   const alone = new Map(decls.map((d) => [d, ruleOf(d, [d])]));
-  const beside = new Map<Decl, Decl[]>();
+  // An overlap shares the split pattern: many declarations of a name can overlap pairwise.
+  const headOf = new Map(split.flatMap(([, s]) => s.heads.map((h) => [h[0], h] as const)));
+  const beside = new Map<Decl, (readonly [Decl, readonly string[]])[]>();
   for (const [i, j] of pairs) {
     const [a, b] = [decls[i] as Decl, decls[j] as Decl];
     for (const [x, y] of [
@@ -171,19 +176,20 @@ export function makeProps(decls: readonly Decl[], pairs: readonly Pair[]): Props
       [b, a],
     ] as const) {
       const l = beside.get(x);
-      if (l) l.push(y);
-      else beside.set(x, [y]);
+      const other = headOf.get(y) as readonly [Decl, readonly string[]];
+      if (l) l.push(other);
+      else beside.set(x, [other]);
     }
   }
   return {
     at(path) {
-      const pattern = path.slice(1);
+      const segs = segsOf(path.slice(1), deepest);
       const out = new Map<string, Rule>();
-      for (const [n, l] of byName) {
-        const d = bestHead(l, pattern, n);
+      for (const [n, l] of split) {
+        const d = bestOf(l, segs);
         if (!d) continue;
-        const more = beside.get(d)?.filter((o) => bestHead([o], pattern, n));
-        out.set(n, more?.length ? ruleOf(d, [d, ...more]) : (alone.get(d) as Rule));
+        const more = beside.get(d)?.filter(([, c]) => matches(c, segs));
+        out.set(n, more?.length ? ruleOf(d, [d, ...more.map(([o]) => o)]) : (alone.get(d) as Rule));
       }
       return out;
     },

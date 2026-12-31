@@ -55,8 +55,8 @@ import {
 import {
   ACCESSOR,
   ACCESSOR_KIND,
-  bestHead,
   concreteRoute,
+  headFinder,
   type ObjectRoute,
   parseRoute,
   RESERVED,
@@ -560,11 +560,11 @@ async function edgeOwners(
   } catch {
     return unavailable(ctx.dl);
   }
-  const heads = withReplacement(stored, rec as unknown as VerbHeader);
+  const find = headFinder(withReplacement(stored, rec as unknown as VerbHeader));
   const pins: Record<string, string> = {};
   for (const verb of keys) {
     const t = concreteRoute(verb, ctx.maxPathBytes, ctx.accessors);
-    const head = t && bestHead(heads, t.pattern, t.name);
+    const head = t && find(t.pattern, t.name);
     if (head && typeof head.owner === "string") pins[verb] = head.owner;
   }
   return Object.keys(pins).length ? { callOwners: pins } : {};
@@ -584,14 +584,14 @@ async function graphOf(
   }
   // The definition being written resolves with its new kind, so an edge to itself is never judged by the old one.
   // A native verb is a callee as a stored one is (allHeaders merges it, less a stored header at its key).
-  const heads = withReplacement(stored, self);
+  const find = headFinder(withReplacement(stored, self));
   const graph: { verb: string; kind: string }[] = [];
   const pins: Record<string, string> = {};
   const decl = self.declarations as Record<string, unknown>;
   // The declaration the write stores, stated or kept: an HTTP verb calls functions alone.
   const functionsOnly = decl.kind === "function" || decl.httpVerb !== undefined;
   for (const [verb, t] of [...edges].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
-    const head = bestHead(heads, t.pattern, t.name);
+    const head = find(t.pattern, t.name);
     // The owner this edge reaches now: the calling verb's owner chooses it by saving the verb (ADR 0043).
     if (head && typeof head.owner === "string") pins[verb] = head.owner;
     const read = head && calleeKind(head, ctx);

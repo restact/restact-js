@@ -18,6 +18,31 @@ const INDEX_DEPTH = 8;
 // can pin.
 const DEFAULT_MAX_ARTIFACT_BYTES = 64 * 1024 * 1024;
 
+// The first `n` of `keys` after the cursor, in `order`. It sorts at most `room` keys at a time, keeps n of them and passes
+// over a later key that comes after the n-th, so a small page of many keys is no sort of them all. Keys often arrive in
+// order or in the opposite one, and starting at the nearer end passes over the most.
+function firstAfter(
+  keys: string[],
+  after: string | undefined,
+  n: number,
+  order: (a: string, b: string) => number,
+): string[] {
+  if (keys.length > 1 && order(keys[0] as string, keys.at(-1) as string) > 0) keys.reverse();
+  const room = Math.max(4 * n, 1024);
+  const held: string[] = [];
+  let last: string | undefined;
+  for (const k of keys) {
+    if (after !== undefined && order(k, after) <= 0) continue;
+    if (last !== undefined && order(k, last) > 0) continue;
+    held.push(k);
+    if (held.length < room) continue;
+    held.sort(order);
+    held.length = n;
+    last = held[n - 1];
+  }
+  return held.sort(order).slice(0, n);
+}
+
 // Code-point order, which is UTF-8 byte order; the default sort and `<` compare UTF-16 code units.
 const byCodePoint = (a: string, b: string) => {
   const x = a[Symbol.iterator]();
@@ -137,7 +162,8 @@ export function memoryStore(opts: { maxArtifactBytes?: number } = {}): {
       return { objects: f?.n ?? 0, bytes: f?.bytes ?? 0 };
     },
     scanDescending: true,
-    // Each call sorts the keys below the prefix. Malformed input throws as store-sql's scan does.
+    // Each call reads every key below the prefix; an index in order would cost each write and each prefix its memory.
+    // Malformed input throws as store-sql's scan does.
     scan: (prefix, after, limit, o) => {
       for (const [v, what] of [
         [prefix, "scan prefix"],
@@ -150,13 +176,10 @@ export function memoryStore(opts: { maxArtifactBytes?: number } = {}): {
         throw new TypeError('memoryStore: scan prefix must start and end with "/"');
       if (!Number.isSafeInteger(limit) || limit < 1)
         throw new TypeError("memoryStore: limit must be a positive safe integer");
-      const down = o?.descending === true;
-      const keys = [...below(prefix.slice(0, -1))]
-        .filter(
-          (k) =>
-            after === undefined || (down ? byCodePoint(k, after) < 0 : byCodePoint(k, after) > 0),
-        )
-        .sort(down ? (a, b) => byCodePoint(b, a) : byCodePoint);
+      const order =
+        o?.descending === true ? (a: string, b: string) => byCodePoint(b, a) : byCodePoint;
+      // One more than the page, for `more`.
+      const keys = firstAfter([...below(prefix.slice(0, -1))], after, limit + 1, order);
       return {
         items: keys
           .slice(0, limit)

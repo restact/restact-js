@@ -85,8 +85,9 @@ trusted, except that whoever writes the ArtifactStore is never trusted to choose
 
 - `packages/runner/vendor/wasm-runner/` holds restactd's `share/restactd/runners/wasm-runner/` directory unchanged:
   `SHA256SUMS`, `wasm-runner.json`, `wasm_compiler.wasm`, `wasm_runner.wasm`. `vendor/wasm-runner.pin.json`, beside
-  it, records the repository, full commit, run URL, release, asset, the asset's sha256, the sha256 of `SHA256SUMS`,
-  the retrieval date and an evidence link, as `js_runner.json` does (ADR 0002).
+  it, records the repository, full commit, run URL, release, asset, the asset's sha256, the file and
+  hashes of the asset's licence texts, the sha256 of `SHA256SUMS`, the retrieval date and an evidence link, as
+  `js_runner.json` does (ADR 0002).
 - The pin is the sha256 of `SHA256SUMS` (H2, H9). It fixes the compiler build, the runner build and
   `wasm-runner.json` at once, so a change to any of them is a re-pin. An `artifactHashes` entry names it as its `pin`.
 - ADR 0002's rules apply to the pair as they do to `js_runner.wasm`. `scripts/transpile.ts` refuses to run jco

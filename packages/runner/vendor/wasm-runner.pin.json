@@ -5,6 +5,12 @@
   "release": "v0.1.0-rc.4",
   "asset": "restactd-runners-v0.1.0-rc.4.tar.gz",
   "assetSha256": "c10a3c943d44352da2c6a90d5ba4606fcc9b9531a169d35dab8331619aff6045",
+  "licenses": {
+    "file": "THIRD-PARTY-LICENSES.txt",
+    "sha256": "abd1c79bcd317baf81c3c86aee465bb685358742a410fad29a8358306bf43b2a",
+    "jsRunnerSha256": "f9825fc335db96870286eb54ff9433d80ef55c925cb9998dbd245405ddf0d6b0",
+    "wasmRunnerSha256SUMS": "3641d94415016ae6baea1e0d75738e2fced968379993f7471c7b2a7f853db577"
+  },
   "sha256SUMS": "3641d94415016ae6baea1e0d75738e2fced968379993f7471c7b2a7f853db577",
   "retrieved": "2026-12-31",
   "evidence": "https://github.com/restact/restactd/releases/tag/v0.1.0-rc.4"

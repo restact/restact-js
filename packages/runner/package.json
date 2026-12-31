@@ -51,6 +51,7 @@
   "files": [
     "dist",
     "gen",
+    "vendor/THIRD-PARTY-LICENSES.txt",
     "vendor/js_runner.json",
     "vendor/wasm-runner.pin.json"
   ],

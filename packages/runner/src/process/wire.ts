@@ -2,6 +2,8 @@
 // size and write of each field type. Bytes carry no type tags and no names, so decoding follows a type from the
 // frame's row or the WIT table, and a value is built only from that type. Pure ES2022: it runs in the host and in the
 // child, so it has no node: import.
+import { isObj } from "../own.ts";
+
 export type FrameBreach = "bad-frame" | "bad-frame-type" | "bad-utf8";
 export type CodecBreach = FrameBreach | "malformed" | "bad-log-field" | "bad-outcome";
 
@@ -58,8 +60,6 @@ const TWO_32 = 4294967296;
 
 const isBytes = (v: unknown): v is Uint8Array =>
   ArrayBuffer.isView(v) && Object.prototype.toString.call(v) === "[object Uint8Array]";
-const isObject = (v: unknown): v is { [k: string]: unknown } =>
-  typeof v === "object" && v !== null && !Array.isArray(v);
 const isInt = (v: unknown, max: number): v is number =>
   typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= max;
 
@@ -280,7 +280,7 @@ export function fieldSize(t: FieldType, v: unknown, c?: ItemCount): number | und
       return n === undefined ? undefined : 1 + n;
     }
     case "variant": {
-      if (!isObject(v)) return undefined;
+      if (!isObj(v)) return undefined;
       const tag = v.tag;
       const k = t.cases.find((x) => x.tag === tag);
       if (!k) return undefined;
@@ -310,7 +310,7 @@ export function fieldSize(t: FieldType, v: unknown, c?: ItemCount): number | und
       return total;
     }
     case "record": {
-      if (!isObject(v)) return undefined;
+      if (!isObj(v)) return undefined;
       let total = 0;
       for (let i = 0; i < t.fields.length; i++) {
         const f = t.fields[i] as { name: string; optional: boolean };

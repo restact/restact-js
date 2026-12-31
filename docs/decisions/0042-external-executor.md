@@ -1145,6 +1145,10 @@ Amended 2026-12-30 (slice 9, [#247](https://github.com/restact/restact-js/issues
 the core's refusal names `@restact/runner/workerd/external`. `./process/server` makes the package check of `./process`
 and not its runtime check (`not-node`), which [#1029](https://github.com/restact/restact-js/issues/1029) tracks.
 
+Amended 2026-12-30 ([#1029](https://github.com/restact/restact-js/issues/1029)): `./process/server` makes the runtime
+check of `./process` before its package check, so `startExecutorServer` rejects on Bun and Deno with `not-node`, which
+no option clears. The refusals of the front and the server link the guide by its full GitHub URL.
+
 Amended 2026-12-30 (slice 9, [#247](https://github.com/restact/restact-js/issues/247)): what slice 9 built that X6b
 takes: `startServer`'s `makeRunner`, and `sameCells`, which compares a leg with the pinned table by id ([ADR
 0008](0008-conformance-ci.md)). Its `sameDiscovery` compares features and interfaces only, so the comparison of two

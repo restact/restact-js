@@ -156,7 +156,10 @@ describe("a code PUT where the verb is inherited creates a local definition", ()
     await r.call("PUT", "/offices", { as: "alice", body: { a: 1 } });
     await madeReadable(r, TOP, { as: "alice", kind: "function" });
     await assertProblem(await putCode(r, AT, { as: "bob" }), 409, "object-binding");
-    await r.call("PUT", "/offices/paris", { as: "bob", body: { a: 1 } });
+    await r.call("PUT", "/offices/paris", {
+      as: "bob",
+      body: { a: 1, $policy: { read: ["public"] } },
+    });
     await assertProblem(await putCode(r, AT, { as: "alice" }), 403, "forbidden");
     assert.equal((await putCode(r, AT, { as: "bob" })).status, 201);
   });

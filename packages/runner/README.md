@@ -12,16 +12,38 @@ inside the sandbox, start with [Authoring JavaScript verbs](../../docs/authoring
 
 ## Choose a runner
 
-| Who supplies the code?          | Use                                                                                                               |
-| ------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| Users or their agents           | [Node worker pool](#node-worker-pool) or [Deno and Bun process pool](#the-pool-on-deno-and-bun)                   |
-| Only your own team              | A pool, or [in-process execution](#node-in-process) if an overrun can’t harm other requests                       |
-| Your team on Cloudflare Workers | [Precompiled modules](#any-runtime) or [Dynamic Workers](#hosted-cloudflare)                                      |
-| Users on hosted Cloudflare      | [Dynamic Workers](#hosted-cloudflare). The [bound on hostile code](#hosted-cloudflare) is weaker than the pool's. |
-| Users on self-hosted workerd    | The [external executor](../../docs/external-executor.md), on Linux                                                |
+| Who supplies the code?                                  | Use                                                                                                               |
+| ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| Users or their agents                                   | [Node worker pool](#node-worker-pool) or [Deno and Bun process pool](#the-pool-on-deno-and-bun)                   |
+| Tenants who do not trust each other, on Linux with Node | [Node process pool](#node-on-linux-process-pool)                                                                  |
+| Only your own team                                      | A pool, or [in-process execution](#node-in-process) if an overrun can’t harm other requests                       |
+| Your team on Cloudflare Workers                         | [Precompiled modules](#any-runtime) or [Dynamic Workers](#hosted-cloudflare)                                      |
+| Users on hosted Cloudflare                              | [Dynamic Workers](#hosted-cloudflare). The [bound on hostile code](#hosted-cloudflare) is weaker than the pool's. |
+| Users on self-hosted workerd                            | The [external executor](../../docs/external-executor.md), on Linux                                                |
 
 The [runtime matrix](#runtime-matrix) gives the limits and test coverage. For the embedding
 API, see [options and methods](#api), [errors](#error-codes) and [memory limits](#limits-and-memory).
+
+### Which driver does what
+
+A verb "escapes the engine" when it runs code in the process around the runner's WebAssembly instance, through a bug in
+the engine that runs that instance (V8 on Node) or in the runner's host code. The last column says what still holds it
+then.
+
+| Driver                                                   | Runtimes                                  | Stops runaway code                                                                                         | Limits process memory                                         | Contains an engine escape                                                                                                                               |
+| -------------------------------------------------------- | ----------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| In process                                               | all                                       | no                                                                                                         | no                                                            | no; trusted verbs only                                                                                                                                  |
+| Pool                                                     | Node, Deno, Bun                           | yes: a thread on Node, a killed child process on Deno and Bun (Deno needs `--allow-run=<the Deno binary>`) | no                                                            | no                                                                                                                                                      |
+| Process executor, bubblewrap preset                      | Node on Linux                             | yes                                                                                                        | yes, each process                                             | yes, within [what the preset leaves open](../../docs/process-executor.md#what-an-escape-keeps-under-bubblewrap)                                         |
+| Process executor, uid preset                             | Node on Linux                             | yes                                                                                                        | yes, each process                                             | partly: not the network, IPC, the disk, `/tmp`, `/dev/shm`, or files and sockets open to others                                                         |
+| Process executor, an operator's argv (`trustedLauncher`) | Node on Linux                             | yes                                                                                                        | yes, each process                                             | as far as the startup test of what a child can reach shows                                                                                              |
+| Process executor, `uncontained`                          | Node on Linux                             | yes                                                                                                        | yes, each process                                             | no                                                                                                                                                      |
+| Dynamic Workers, hosted Cloudflare                       | workerd, Workers Paid                     | yes: code the runner polls at its next poll, other code at the CPU limit plus the platform's overrun       | the runner's own caps; the platform states no per-child limit | the machine and other customers, by the platform's claim; not other callers' frames in the executor. Starts with `externallyContained` or `uncontained` |
+| Dynamic Workers, self-hosted or `wrangler dev`           | workerd                                   | no: nothing ends a loop, so untrusted verbs go to the external executor                                    | no                                                            | no, nor in an operator's sandbox. Starts with `externallyContained` or `uncontained`                                                                    |
+| External executor, self-hosted workerd (ADR 0042)        | workerd, with the server on Node on Linux | yes: the server's pool kills the child                                                                     | yes, each process                                             | as the server's preset does, in the rows above; an escape that owns the server reaches the calls whose sockets are open                                 |
+
+The design is [ADR 0023](../../docs/decisions/0023-executor-family.md#runtimes). The core advertises composition only
+for a runner that preempts and takes asynchronous imports, so not in process or on self-hosted Dynamic Workers.
 
 ## Isolation for shared hosts
 
@@ -29,20 +51,13 @@ A pool can stop a verb that runs past its deadline. If several customers share y
 server, you also need to know what happens to the others when one customer uploads
 a program that takes a lot of memory to compile.
 
-The Node pool runs workers in the app’s process. Deno and Bun use child processes.
-For sites that host mutually untrusted tenants, a separate
-[Linux process executor](../../docs/decisions/0024-process-executor.md) is
-exported as `createProcessPool` from `@restact/runner/process`; its release tests are open in
-[#247](https://github.com/restact/restact-js/issues/247).
-It’s designed to enforce OS limits during JavaScript validation, WebAssembly
-compilation and execution.
-The [process executor guide](../../docs/process-executor.md) says which preset fits
-[which host](../../docs/process-executor.md#choose-by-host), how to set it up and what each
-[startup refusal](../../docs/process-executor.md#refusals) means.
+The Node worker pool runs workers in the app's process. Deno and Bun use child processes, with no sandbox around them.
+For sites that host tenants who do not trust each other, use the [process pool](#node-on-linux-process-pool) on Linux.
+It runs each job in a child process inside a sandbox, with operating system limits during JavaScript validation,
+WebAssembly compilation and execution. CI tests over HTTP, on Hono and Express, that a second caller is still served
+while another caller's verb misbehaves. The project has not had an independent security audit.
 
-The [release tests](https://github.com/restact/restact-js/issues/249) will check
-that the host can still serve a second tenant when the first hits a limit.
-To see how the core already keeps each caller’s private data separate, run the
+To see how the core keeps each caller's private data separate, run the
 [two-caller example](../../examples/two-principal-node/README.md).
 
 ### Untrusted verbs on workerd
@@ -89,6 +104,122 @@ If you bundle your server, keep `@restact/runner` external. The pool reads its w
 entry and `gen/*.wasm` beside its own module, and `createPool` throws an error naming the
 missing path when a bundler has inlined the package. [Bundle the server](../../docs/mounting.md#bundle-the-server)
 has the setting for esbuild, tsup, Vite and Next.js.
+
+## Node on Linux, process pool
+
+Use this pool when the people who upload verbs do not trust each other. It runs each job in a child process of its own,
+inside a sandbox, with limits that the operating system enforces. It runs on Node on Linux only. For everything else,
+[`createPool`](#node-worker-pool) stays the default.
+
+This starts the pool with no option. It needs bubblewrap (`sudo apt install bubblewrap` on Ubuntu), a normal user and
+not root, about 2.5 GiB of available memory, and the rest of
+[bubblewrap's requirements](../../docs/process-executor.md#bubblewrap):
+
+```ts
+import { createProcessPool } from "@restact/runner/process";
+
+const runner = await createProcessPool();
+console.log(runner.containment);
+try {
+  const result = await runner.invoke(
+    "function invoke(input) { return input.toUpperCase(); }",
+    new TextEncoder().encode("hi"),
+    { deadlineMs: 2000 },
+  );
+  if (result.ok)
+    console.log(new TextDecoder().decode(result.value)); // HI
+  else console.error(result.error.code);
+} finally {
+  await runner.close();
+}
+```
+
+The call tests the host before it resolves. Pass `runner` to [`createCore`](../core/README.md#creating-a-core), or run
+the [example server](../../examples/process-pool-node/README.md). The
+[process executor guide](../../docs/process-executor.md) says [which preset fits which host](../../docs/process-executor.md#choose-by-host),
+how to set it up and what each [refusal](../../docs/process-executor.md#refusals) means.
+
+**A refusal ends the process.** When the host cannot contain verbs, `createProcessPool` rejects with
+`ProcessPoolRefusedError`. Print it and exit. Do not catch it to start `createPool` instead: the server would look
+healthy and contain nothing.
+
+**Keep the report on the server.** Print `runner.containment` at boot, so that an operator can read what the pool
+established. Never send it, or a refusal's text, to a client: both describe your host.
+
+The package refuses to run on Bun or Deno (`not-node`) and from a bundle, so
+[keep `@restact/runner` external](../../docs/mounting.md#bundle-the-server).
+
+### Options
+
+Every option is optional. A value outside its range is a `TypeError` or a `RangeError` that names the option. Byte
+options take a number of bytes; the table shows MiB.
+
+| Option               | Default                                  | Range                                                                                                       | What it does                                                                                                                                                                                                                                                         |
+| -------------------- | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `launcher`           | `"bubblewrap"`                           | `"bubblewrap"`, `"uid"` or an object with `argv`                                                            | The sandbox each child starts in. See [uid](../../docs/process-executor.md#the-uid-preset) and [your own launcher](../../docs/process-executor.md#your-own-launcher).                                                                                                |
+| `trustedLauncher`    | `false`                                  | boolean                                                                                                     | Required, `true`, for a launcher of your own, which you then answer for.                                                                                                                                                                                             |
+| `uncontained`        | `false`                                  | boolean                                                                                                     | With no `launcher`, starts children with no sandbox and no task limit. With one, skips the test of what a child can reach. For trusted code, internal systems and development only; never set it just to clear a refusal on a host that takes code you do not trust. |
+| `taskLimit`          | 32                                       | 16 to 1024                                                                                                  | Processes and threads of one child, under `bubblewrap` or `uid`.                                                                                                                                                                                                     |
+| `uidBase`            | none                                     | a whole number from 1                                                                                       | The first uid of the range. Required with `"uid"`, refused otherwise.                                                                                                                                                                                                |
+| `memoryLimitBytes`   | 1024 MiB                                 | 896 to 2688 MiB                                                                                             | The data limit of one child.                                                                                                                                                                                                                                         |
+| `size`               | 2 (or `maxProcesses`, if lower)          | 1 to `maxProcesses`                                                                                         | Children kept started, and calls with a tenant that run at once.                                                                                                                                                                                                     |
+| `maxProcesses`       | 9                                        | 1 to 1024; at least 2 with `"uid"`                                                                          | Most children at once. A composed call holds one for each level.                                                                                                                                                                                                     |
+| `maxQueue`           | 64                                       | 0 to 4096                                                                                                   | Calls that may wait for a child.                                                                                                                                                                                                                                     |
+| `maxQueuedBytes`     | 256 MiB                                  | 16 MiB or more                                                                                              | Input, source and component bytes that waiting calls may hold.                                                                                                                                                                                                       |
+| `maxRunningPerKey`   | `size` less 1, at least 1                | 1 to `size`                                                                                                 | Trees one caller may run at once.                                                                                                                                                                                                                                    |
+| `maxTicks`           | none                                     | a whole number from 1                                                                                       | Lowers the runner's cap on interrupt ticks.                                                                                                                                                                                                                          |
+| `wasmMaxMemoryBytes` | 64 MiB at the default `memoryLimitBytes` | 64 KiB up to a quarter of what `memoryLimitBytes` has above 768 MiB: 32 MiB at 896 MiB, 480 MiB at 2688 MiB | The most memory a wasm verb gets.                                                                                                                                                                                                                                    |
+| `precompile`         | `"js"`                                   | `"none"`, `"js"`, `"wasm-run"` or `"compile"`                                                               | What a waiting child has compiled before its first job.                                                                                                                                                                                                              |
+| `onLog`              | none                                     | function                                                                                                    | Receives verbs' log lines.                                                                                                                                                                                                                                           |
+| `onEvent`            | none                                     | function                                                                                                    | Receives the [pool's events](../../docs/process-executor.md#events). With none, each is printed.                                                                                                                                                                     |
+
+An event's `untrustedHead` is text that a tenant's verb can choose. Do not show it to another tenant or act on it.
+
+### What a verb gets less of than on `createPool`
+
+- Wasm memory: 64 MiB at the default limit and 32 MiB at 896 MiB, where `createPool` gives 512 MiB. Raise
+  `memoryLimitBytes` for more.
+- A component's output and the arguments of its imports are capped at 64 MiB.
+- A component whose compile needs more than the memory limit is refused.
+- A compile is ended after 10 s, as on `createPool`. On a busy host a component near the 2 MiB cap can pass that limit
+  ([#868](https://github.com/restact/restact-js/issues/868)).
+
+### Sizing the pool
+
+`size` is the number of child starts already paid for, and the number of calls with a tenant that run at once. At the
+default, `size` 2, one caller runs one call at a time, and all anonymous callers together count as one.
+
+A composed call holds one child for each level, so one tree of depth 8 takes 8 of the 9 places. Set `maxProcesses` to 8
+for each caller that may run at once, plus 1. This relies on the core's default [admission](../core/README.md#admission)
+limit of 8 calls for each caller. With `admission: false`, or with no principal provider, count 8 for each tree that may
+run at once. [The guide](../../docs/process-executor.md#sizing) has the memory and task
+limits that go with it.
+
+The times below come from single test runs. They are examples, not promises. All are on x64 machines.
+
+| Machine and Node                          | Pool                                | How it was called     | Result                                                                                                                                                            |
+| ----------------------------------------- | ----------------------------------- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Development machine, 8 CPUs, Node 22.23.4 | `size` 2, 896 MiB                   | the pool directly     | start 1.95 to 2.12 s; a small call on a waiting child 21 ms median, 28 ms at the 95th percentile                                                                  |
+| Development machine, 8 CPUs, Node 22.23.4 | `size` 8, `maxProcesses` 9, 896 MiB | the pool directly     | nine verbs, one inside the other, in 299 to 341 ms                                                                                                                |
+| GitHub-hosted, Node 22.23.4               | `size` 2, 896 MiB                   | over HTTP, two runs   | a tree of depth 8 in 1,377 to 1,867 ms                                                                                                                            |
+| GitHub-hosted, Node 24.22.2               | `size` 2, 896 MiB                   | over HTTP, two runs   | a tree of depth 8 in 1,739 to 1,803 ms; first call 34 to 410 ms                                                                                                   |
+| GitHub-hosted, Node 22.23.4               | `size` 8, 1024 MiB                  | over HTTP, three runs | with all spares ready, a call and the start of its replacement child 185 to 328 ms; a chain of depth 8 437 to 830 ms; 17 composed calls in turn 2,191 to 3,767 ms |
+
+The two machines' trees are not comparable one to one. The development machine's tree is nine verbs, one inside the
+other, one more than the core allows; the hosted trees have eight. The development machine's figure also has eight
+children already started and calls the pool with no HTTP server. The `size` 2 figures start most of the tree's children during the call.
+
+A verb's `wall_ms` is 2,000 by default. At the default `size`, a tree of depth 8 took 1.4 to 1.9 s on hosted machines,
+and 17 composed calls in turn took longer than the default even at `size` 8. Give a deep tree, or a verb that composes
+many others in turn, a `wall_ms` of its own well above what you measure. At `size` 8 one caller runs 7 calls at once;
+the [conformance suite](../hono/README.md#conformance-run) runs the pool at that size.
+
+### What stays the same between releases
+
+The names that `@restact/runner/process` exports are final. Options, members, event kinds and refusal codes keep their
+meaning. A release may add refusal codes and event kinds, so treat a code you do not know as a refusal. The text of a
+refusal, its `values`, the classification words and the `notContained` lines of the containment report may change in
+any release, so do not match on them.
 
 ## Node, in process
 
@@ -299,7 +430,7 @@ drops it once the frame is built, so a caller that keeps its own reference to a 
 - `asyncImports`: `true` on the pool, and on the in-process runner where the engine has JSPI (imports may return
   promises); `false` on the in-process runner's synchronous build (imports must return synchronously). The pool has no
   `invokeSync`.
-- `preempts`: `true` on the pool, which ends the call's worker thread at the deadline on Node and kills the call's child process on Deno and Bun; `true` on the [Dynamic Workers driver](#hosted-cloudflare) where the clock stands still, as on hosted Cloudflare; `true` on the [external executor](#self-hosted-workerd); and `false` in process, where a pure-JS
+- `preempts`: `true` on the pool, which ends the call's worker thread at the deadline on Node and kills the call's child process on Deno and Bun; `true` on the [process pool](#node-on-linux-process-pool), which kills the call's child process; `true` on the [Dynamic Workers driver](#hosted-cloudflare) where the clock stands still, as on hosted Cloudflare; `true` on the [external executor](#self-hosted-workerd); and `false` in process, where a pure-JS
   loop is ended at the first interrupt tick after the deadline (not on workerd, whose clock is frozen during a run), and
   so is nearly every native builtin, since the runner's builtins poll the interrupt (restactd ADR-0182); the few it
   does not poll, such as a very long prototype chain, can run past it. `@restact/core` throws for a runner that does not report `true` unless its host sets
@@ -480,17 +611,17 @@ containment report gains a line. At scope 0 an escaped verb can keep its sandbox
 `untrustedHead` is the escaped first 4 KiB of the message of a worker lost by `error`. It reaches `onEvent` only
 and is never printed.
 
-| `kind`            | `classification`                                                                                                                  | When                                                                                                                                   |
-| ----------------- | --------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `start-failed`    | `constructor-threw`, `exited-before-ready`, `ready-timeout`, `protocol-breach`                                                    | A worker did not come up: `new Worker` threw, it exited first, it was not ready in 10 s, or it broke the protocol before it was ready. |
-| `backoff-entered` | `failed-start`                                                                                                                    | A failed start began a backoff.                                                                                                        |
-| `backoff-left`    | `period-ended`                                                                                                                    | The backoff ended; nothing starts until a call needs a worker.                                                                         |
-| `executor-lost`   | `exit`, `error`, `messageerror`                                                                                                   | A worker that was up ended without the pool asking.                                                                                    |
-| `protocol-breach` | `wrong-id`, `message-while-outstanding`, `idle-message`, `unread-reply`, `malformed`, `log-flood`, `bad-log-field`, `bad-outcome` | A worker sent something the host does not accept (below). The pool ends it.                                                            |
-| `slot-lost`       | `end-not-observed`                                                                                                                | A worker the pool killed has not exited 1 s later.                                                                                     |
-| `slot-recovered`  | `end-observed`                                                                                                                    | That worker exited after all.                                                                                                          |
-| `all-slots-lost`  | `end-not-observed`                                                                                                                | Every one of `maxWorkers` slots is lost. `fix` says to restart the host process.                                                       |
-| `compose-stalled` | `every-slot-waiting`                                                                                                              | Every worker waits on a composed call queued behind it; the pool refused one queued child (above). `fix` says to raise `maxWorkers`.   |
+| `kind`            | `classification`                                                                                                                  | When                                                                                                                                                                        |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `start-failed`    | `constructor-threw`, `exited-before-ready`, `ready-timeout`, `protocol-breach`                                                    | A worker did not come up: `new Worker` threw, it exited first, it was not ready in 10 s, or it broke the protocol before it was ready.                                      |
+| `backoff-entered` | `failed-start`                                                                                                                    | A failed start began a backoff.                                                                                                                                             |
+| `backoff-left`    | `period-ended`                                                                                                                    | The backoff ended; nothing starts until a call needs a worker.                                                                                                              |
+| `executor-lost`   | `exit`, `error`, `messageerror`                                                                                                   | A worker that was up ended without the pool asking.                                                                                                                         |
+| `protocol-breach` | `wrong-id`, `message-while-outstanding`, `idle-message`, `unread-reply`, `malformed`, `log-flood`, `bad-log-field`, `bad-outcome` | A worker sent something the host does not accept (below). The pool ends it.                                                                                                 |
+| `slot-lost`       | `end-not-observed`                                                                                                                | A worker the pool killed has not exited 1 s later.                                                                                                                          |
+| `slot-recovered`  | `end-observed`                                                                                                                    | That worker exited after all.                                                                                                                                               |
+| `all-slots-lost`  | `end-not-observed`                                                                                                                | Every one of `maxWorkers` (`maxProcesses`) slots is lost. `fix` says to restart the host process.                                                                           |
+| `compose-stalled` | `every-slot-waiting`                                                                                                              | Every worker waits on a composed call queued behind it; the pool refused one queued child (above). `fix` says to raise `maxWorkers`, or `maxProcesses` on the process pool. |
 
 A worker is hostile input: the pool re-checks every message it sends. A `protocol-breach` ends the worker, resolves a call
 in progress `host-error` (`unavailable` before the worker has reported ready, see below), and leaves a call that had finished with its outcome (a reply left unread when a job ends is `unread-reply`; the process executor gives the same word, and `host-error`, to a child that sends again during a call without reading its reply). The breaches are a
@@ -850,6 +981,7 @@ Both drivers apply the runner's 256 KiB source cap and 12 MiB input cap.
 | Driver                     | CPU bound                              | Async imports           | Integrity at load                                  | Tested in CI                                                               |
 | -------------------------- | -------------------------------------- | ----------------------- | -------------------------------------------------- | -------------------------------------------------------------------------- |
 | Node pool                  | `terminate()` at the deadline          | yes, through the bridge | yes                                                | Node 22 and 24                                                             |
+| Node process pool (Linux)  | SIGKILL of the child process           | yes, through the bridge | yes                                                | Node 22 and 24 on Linux x64                                                |
 | Node in process            | deadline at interrupt ticks            | Node 24 and later       | yes                                                | Node 22 and 24                                                             |
 | Deno pool                  | SIGKILL of the slot's process          | yes, through the bridge | yes                                                | smoke                                                                      |
 | Deno in process            | deadline at interrupt ticks            | yes                     | yes                                                | smoke                                                                      |
@@ -1059,7 +1191,7 @@ Front Worker:
 
 ```ts
 // src/worker.ts, illustrative: the Hono README's D1 example with the driver as its runner
-import { DurableObject, RpcTarget } from "cloudflare:workers";
+import { DurableObject, RpcTarget, waitUntil } from "cloudflare:workers";
 import { createWorkerdDriver, defineBudget } from "@restact/runner/workerd";
 // ... Hono, createCore, restact, d1Store as in packages/hono/README.md
 
@@ -1073,6 +1205,7 @@ app.all("/restact/*", (c) => {
       runner: createWorkerdDriver({
         executor: c.env.EXECUTOR,
         RpcTarget,
+        waitUntil,
         externallyContained: true,
         tenantKey: c.env.RESTACT_TENANT_KEY, // a Workers secret of at least 32 bytes
         budget: { childSecondsPerDay: 86_400, namespace: c.env.BUDGET }, // see the sizing rule below
@@ -1163,6 +1296,12 @@ slots computing all day spends one day per slot, 2 x 86,400 child-seconds for an
 the anonymous bucket by default. A figure below that lets one tenant, or anyone through the anonymous bucket, trip the
 breaker for every tenant until 00:00 UTC. The example figure of 86,400 s is one child-second per second for a day, which a busy deployment can exceed. See [ADR 0026](../../docs/decisions/0026-dynamic-workers-executor.md).
 
+`waitUntil` is required: pass the function that `cloudflare:workers` exports, not a method of one request's context. Several
+requests for a verb with no stored artifact share one compile, and workerd drops the work of a request that has ended. The
+driver keeps the request that started the compile alive with `waitUntil` until the compile and the writes that store its
+artifact have settled, for at most 30 s from the start of the compile, so the other requests get their answer when the
+first one times out. The driver never passes a verb call to `waitUntil`.
+
 A deploy smoke that admits once against the bound executor, and
 `driver.verify()`, are planned ([#449](https://github.com/restact/restact-js/issues/449)). One admit checks one kind's
 bundle.
@@ -1176,6 +1315,7 @@ What refuses a wrong setup:
 | A bundle that is not this version's                                                                              | calls that need that kind answer `unavailable`; a `start-failed` event                   |
 | Front and executor from different wire versions                                                                  | `unavailable` with `wire-mismatch` and the fix text                                      |
 | Neither or both containment statements, or no `budget`                                                           | `TypeError` from `createWorkerdDriver`                                                   |
+| No `waitUntil`, one that is not a function, or one that throws, as an unbound `ctx.waitUntil` does               | `TypeError` from `createWorkerdDriver` naming `waitUntil`                                |
 | `budget` without `namespace`, or a figure that is not a positive integer                                         | `TypeError` from `createWorkerdDriver` naming `budget.namespace` or `childSecondsPerDay` |
 | The `BUDGET` object unreachable or out of version                                                                | `unavailable` (503, nothing ran) with `Retry-After`; a `start-failed` event              |
 | `externallyContained` without a `tenantKey` of 32 bytes                                                          | `TypeError` from `createWorkerdDriver` naming `tenantKey`                                |
@@ -1188,7 +1328,8 @@ The [external executor](../../docs/external-executor.md) runs a Worker's verbs i
 machine. Its guide has a whole app, the host setup and what each refusal means
 ([ADR 0042](../../docs/decisions/0042-external-executor.md)).
 
-The server is `startExecutorServer(options)` from `@restact/runner/process/server`. It runs on Node on Linux, needs
+The server is `startExecutorServer(options)` from `@restact/runner/process/server`. It runs on Node on Linux only:
+on Bun or Deno it rejects with `ProcessPoolRefusedError`, code `not-node`, which no option clears. It needs
 `ws` `^8.23.4`, an optional peer dependency, and returns a promise.
 
 | Option              | Default                          | Rule                                                                                                                                                                                   |

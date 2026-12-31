@@ -2,8 +2,7 @@
 // sets no alarm; only the front's script holds its binding. No node: or cloudflare: import: the base class is injected.
 import { isObj, own } from "../own.ts";
 
-/** The name the front passes to idFromName: one object per deployment. */
-export const BUDGET_OBJECT_NAME = "restact-budget";
+export { BUDGET_OBJECT_NAME } from "./budget-name.ts";
 
 const KEY = "budget";
 const DAY_MS = 86_400_000;

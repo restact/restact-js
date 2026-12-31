@@ -17,7 +17,7 @@
 // process-uid-helpers.ts).
 //
 // K tests, at fixed counts, each with a finally that has the helper kill each slot used, closes it, group-kills every
-// spawned process still unreaped, waits at most 1 s, and scans the range itself (holdersOfRange, zombies included):
+// spawned process still unreaped, and scans the range itself (holdersOfRange, zombies included) by process-leaving.ts:
 //  - 6c.R04 K3: step 5 as a function, reapUidSlot. 1 helper and 1 shell as slot 2 that leaves a sleep 30 (about 3
 //    processes, each under 16 MiB), run twice (the real helper, then a helper that answers ok and kills nothing). 30 s.
 //  - 6c.R05 K2: 2 helpers, no canary (the slot prefix throws, so a pool that passes the scan stops at its first spawn).
@@ -69,6 +69,7 @@ import { ask, loadLaunchers, loadProof, readyPid, scan, startOf } from "./proces
 import { CANARY_DATA } from "./process-canary-limit.ts";
 import { hostFacts, LINUX, show, sleep, vmDataBytes } from "./process-proof-helpers.ts";
 import {
+  endOfRange,
   found,
   type Held,
   holdersOfRange,
@@ -141,10 +142,7 @@ async function endRange(
   }
   for (const s of o.spawned ?? []) s.killGroup();
   for (const g of o.groups ?? []) killGroup(g);
-  await until(noneOf(base, SLOTS + 1), 1_000, "the range to clear").catch(() => undefined);
-  const left = holdersOfRange(base, SLOTS + 1);
-  if (o.ok) assert.deepEqual(left, [], "processes of the range outlived the end by more than 1 s");
-  else if (left.length > 0) console.error("left in the range after the end:", left);
+  await endOfRange(base, o.ok);
 }
 
 const startRealHelper = async (base: number): Promise<Helper> => {
@@ -690,18 +688,9 @@ test(
       );
       ok = true;
     } finally {
-      await endRange(base, {
-        groups: slots.map((s) => (s.child.exitCode === null ? s.child.pid : undefined)),
-        ok: false,
-      });
+      // Each group, its shell exited or not: the sleep is in its shell's group.
       for (const s of slots) killGroup(s.child.pid);
-      await until(noneOf(base, SLOTS + 1), 1_000, "the range to clear").catch(() => undefined);
-      if (ok)
-        assert.deepEqual(
-          holdersOfRange(base, SLOTS + 1),
-          [],
-          "the sleep outlived its group's kill",
-        );
+      await endOfRange(base, ok, "the sleep outlived its group's kill");
     }
   },
 );

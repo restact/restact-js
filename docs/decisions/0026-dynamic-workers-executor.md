@@ -616,7 +616,7 @@ Per call:
   not match the measured end between 256 and 512 MiB.
 - A full queue is `unavailable`, "nothing ran". A kill-rate backoff is too (amendment 2026-12-13). An open budget
   breaker would be; it is not built (W7, [#317](https://github.com/restact/restact-js/issues/317)).
-- The driver never falls back to running in process, and no executor call is started or held under `waitUntil` (M5).
+- The driver never falls back to running in process, and no executor call is started or held under `waitUntil` (M5), except a shared compile, which is held with the writes that store it until they settle, and for at most 30 s from its start.
 
 Amendment, 2026-12-13 (Nathan Byrd approved the design on 2026-12-13, #317 W7c): the front uses the ledger, so the daily
 budget breaker of section 10 is built. `budget` is `{ childSecondsPerDay, namespace }` or `false`; `namespace` needs

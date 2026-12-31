@@ -50,6 +50,7 @@ async function makeFront(gate?: Promise<void>, withBudget = false): Promise<Cont
   const d = create({
     executor: executorNamespace(gate),
     RpcTarget: FakeRpcTarget,
+    waitUntil: () => {},
     uncontained: true,
     budget: withBudget ? { childSecondsPerDay: 2 ** 31 - 1, namespace: bud.ns } : false,
     slots: { identified: 2, anonymous: 2 },

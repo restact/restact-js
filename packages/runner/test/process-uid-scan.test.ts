@@ -285,7 +285,8 @@ describe("883 the proof's scan of the range reads a holder's status again", () =
   test("a status that does not parse, then one in the range, names that id", PURE, async () => {
     const s = statusOver(["malformed", PROOF_BASE + 1]);
     const d = await scan(s);
-    assert.deepEqual(busyRefusals(d.err), [busy(String(PROOF_BASE + 1), String(HOLDER))]);
+    const r = busy(String(PROOF_BASE + 1), String(HOLDER));
+    assert.deepEqual(busyRefusals(d.err), [{ ...r, values: { ...r.values, fitUidBase: 98304 } }]);
     assert.equal(s.reads(), 2);
   });
 
@@ -424,5 +425,150 @@ describe("883 the proof's scan of the range drops a holder gone at its second re
     assert.ok(s.reads() >= 2, "the holder was read again: " + String(s.reads()));
     assert.deepEqual(busyRefusals(d.err), []);
     assert.ok(d.calls.length >= 1, "a canary was started: " + d.log.join(","));
+  });
+});
+
+// ---- #673 PR 2: the figure of uid-range-busy -------------------------------------------------------------------------
+
+const CANDIDATES = [98304, 98560, 98816, 99072, 99328, 99584, 60928];
+const HELD = PROOF_BASE + 1;
+// id is what the fake scan finds it by; over replaces the fields of a status that holds it in all eight.
+type Proc = { pid: number; id: number; over?: Parameters<typeof holding>[2] };
+const OTHER_POOL: Proc = { pid: HOLDER, id: HELD };
+// A /proc of these processes, asked by span as the real scan is, so the proof may scan the candidates any way it likes.
+// An unreadable one holds every span, as the real scan counts it.
+const driveOver = async (
+  procs: Proc[],
+  o: {
+    unreadable?: number;
+    unlistable?: "always" | "after-range";
+    throws?: "after-range";
+    passwd?: number;
+  } = {},
+) => {
+  let scans = 0;
+  const d = await driveProve({
+    ...(o.passwd === undefined
+      ? {}
+      : {
+          statics: {
+            files: {
+              passwd: { k: "ok", v: [{ first: o.passwd, count: 1 }] },
+              group: { k: "ok", v: [] },
+              subuid: { k: "absent" },
+              subgid: { k: "absent" },
+            },
+          },
+        }),
+    holders: ({ lo, hi }) => {
+      scans++;
+      if (o.throws === "after-range" && scans > 1) throw failure("EMFILE");
+      if (o.unlistable === "always" || (o.unlistable === "after-range" && scans > 1)) return [0];
+      const pids = procs.filter((p) => p.id >= lo && p.id <= hi).map((p) => p.pid);
+      return o.unreadable === undefined ? pids : [...pids, o.unreadable];
+    },
+    status: (pid) => {
+      if (pid === o.unreadable) throw failure("EACCES");
+      const p = procs.find((x) => x.pid === pid);
+      if (p === undefined) throw failure("ENOENT");
+      return holding(pid, p.id, p.over);
+    },
+  });
+  if (o.throws !== undefined) assert.equal(scans, 2, "the second scan was made");
+  assert.equal(d.calls.length, 0, "no canary was started");
+  assert.equal(d.helper?.abandons(), 1, "the helper was abandoned");
+  assert.deepEqual(d.helper?.kills, [], "no kill line");
+  assert.equal(d.helper?.closes(), 0);
+  return d;
+};
+const figureOf = async (...a: Parameters<typeof driveOver>) => {
+  const d = await driveOver(...a);
+  const [r, ...more] = busyRefusals(d.err);
+  assert.ok(r !== undefined && more.length === 0, String(d.err));
+  return (r.values as Record<string, unknown>)["fitUidBase"];
+};
+
+describe("673.S01 uid-range-busy names a base that no process holds", () => {
+  test("the first candidate, found by a scan of /proc at the refusal", PURE, async () => {
+    const d = await driveOver([OTHER_POOL]);
+    const r = busy(String(HELD), String(HOLDER));
+    assert.deepEqual(busyRefusals(d.err), [{ ...r, values: { ...r.values, fitUidBase: 98304 } }]);
+    assert.ok(
+      d.holdersCalls.some((c) => c.lo <= 98304 && c.hi >= 98304),
+      "the candidate was scanned: " + JSON.stringify(d.holdersCalls),
+    );
+  });
+
+  test("a candidate that a process holds is passed over", PURE, async () => {
+    const procs = [OTHER_POOL, { pid: HOLDER + 1, id: 98304 + 1 }];
+    assert.equal(await figureOf(procs), 98560);
+  });
+
+  test("a process on a candidate's spare passes it over", PURE, async () => {
+    const spare = { pid: HOLDER + 1, id: 98304 + PROOF_RANGE.slots };
+    assert.equal(await figureOf([OTHER_POOL, spare]), 98560);
+  });
+
+  test("the spare of the last candidate of the 98304 group counts too", PURE, async () => {
+    const earlier = [98304, 98560, 98816, 99072, 99328].map((id, i) => ({
+      pid: HOLDER + 1 + i,
+      id,
+    }));
+    // The control: without the spare's process it is the figure.
+    assert.equal(await figureOf([OTHER_POOL, ...earlier]), 99584);
+    const spare = { pid: HOLDER + 10, id: 99584 + PROOF_RANGE.slots };
+    assert.equal(await figureOf([OTHER_POOL, ...earlier, spare]), 60928);
+  });
+
+  const four = (a: number, b: number, c: number, d: number): [number, number, number, number] => [
+    a,
+    b,
+    c,
+    d,
+  ];
+  const OUT = four(1000, 1000, 1000, 1000);
+  const only: [string, Proc["over"]][] = [
+    ["a gid", { uid: OUT }],
+    ["a saved uid", { uid: four(1000, 1000, 98304, 1000), gid: OUT }],
+    ["a file-system uid", { uid: four(1000, 1000, 1000, 98304), gid: OUT }],
+  ];
+  for (const [name, over] of only) {
+    test("a candidate held only by " + name + " is passed over", PURE, async () => {
+      const p = { pid: HOLDER + 1, id: 98304, ...(over === undefined ? {} : { over }) };
+      assert.equal(await figureOf([OTHER_POOL, p]), 98560);
+    });
+  }
+
+  test("a candidate that an account names is passed over", PURE, async () => {
+    assert.equal(await figureOf([OTHER_POOL], { passwd: 98304 }), 98560);
+  });
+
+  test("every candidate held: no figure", PURE, async () => {
+    // The control: with the candidates clear there is a figure.
+    assert.equal(await figureOf([OTHER_POOL]), 98304);
+    const all = CANDIDATES.map((id, i) => ({ pid: HOLDER + 1 + i, id }));
+    assert.equal(await figureOf([OTHER_POOL, ...all]), undefined);
+  });
+});
+
+describe("673.S02 a /proc that cannot be read names no base", () => {
+  test("a /proc that cannot be listed", PURE, async () => {
+    assert.equal(await figureOf([OTHER_POOL]), 98304);
+    assert.equal(await figureOf([OTHER_POOL], { unlistable: "always" }), undefined);
+  });
+
+  test("one that can no longer be listed after the range was read", PURE, async () => {
+    assert.equal(await figureOf([OTHER_POOL]), 98304);
+    assert.equal(await figureOf([OTHER_POOL], { unlistable: "after-range" }), undefined);
+  });
+
+  test("a second scan that throws leaves the refusal without a figure", PURE, async () => {
+    const d = await driveOver([OTHER_POOL], { throws: "after-range" });
+    assert.deepEqual(busyRefusals(d.err), [busy(String(HELD), String(HOLDER))]);
+  });
+
+  test("a status that cannot be read", PURE, async () => {
+    assert.equal(await figureOf([OTHER_POOL]), 98304);
+    assert.equal(await figureOf([OTHER_POOL], { unreadable: HOLDER + 1 }), undefined);
   });
 });

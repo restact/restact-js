@@ -1,5 +1,5 @@
 import { isFullAuthority } from "./binding.ts";
-import { requestTimeout, TIMEOUT_DETAIL } from "./deadline.ts";
+import { requestTimeout, signalOpts, TIMEOUT_DETAIL } from "./deadline.ts";
 import type { EffectiveGrants } from "./grants.ts";
 import { jcs, parseJson } from "./json.ts";
 import {
@@ -1331,7 +1331,13 @@ export function objectImport(
       scan: (from, n, descending) =>
         guard(() =>
           ctx.dl.gate((o) =>
-            scan.call(ctx.store, q.prefix, from, n, descending ? { ...o, descending } : o),
+            scan.call(
+              ctx.store,
+              q.prefix,
+              from,
+              n,
+              descending ? signalOpts(ctx.dl, { descending }) : o,
+            ),
           ),
         ),
       row: (key, o) => rowProps(key.slice(1), o, rctx),

@@ -606,7 +606,7 @@ export async function readBytes(
     late = true;
     wake?.(LOST);
   };
-  if (!late) dl.signal.addEventListener("abort", onAbort, { once: true });
+  const remove = late ? undefined : dl.onAbort(onAbort);
   try {
     while (reader) {
       const got = await new Promise<typeof LOST | Awaited<ReturnType<typeof reader.read>>>(
@@ -646,7 +646,7 @@ export async function readBytes(
       size = end;
     }
   } finally {
-    dl.signal.removeEventListener("abort", onAbort);
+    remove?.();
   }
   return buf.length === size ? buf : buf.slice(0, size);
 }

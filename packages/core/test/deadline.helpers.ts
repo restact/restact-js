@@ -342,6 +342,8 @@ export const NO_DEADLINE: Deadline = {
   expired: () => false,
   gate: <T>(call: (o: { signal: AbortSignal }) => T) =>
     call({ signal: new AbortController().signal }),
+  stopped: () => false,
+  onAbort: () => () => {},
   child: () => ({ dl: NO_DEADLINE, done: () => {} }),
   endComposed: () => {},
   committing: () => {},

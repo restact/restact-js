@@ -11,7 +11,7 @@ import {
 } from "./admit.ts";
 import { artifactOf, ranOrNot, type WasmCtx } from "./artifact.ts";
 import { type DriverTree, optionOf, tenantOf, treeOf } from "./callTree.ts";
-import { requestTimeout, TIMEOUT_DETAIL } from "./deadline.ts";
+import { requestTimeout, signalOpts, TIMEOUT_DETAIL } from "./deadline.ts";
 import { type Failure, failureMember } from "./failure.ts";
 import { answered, entryView, type HttpOutcome, httpFrame, type View } from "./frame.ts";
 import { type EffectiveGrants, effectiveGrants, isHttpVerb, verifyGated } from "./grants.ts";
@@ -1080,7 +1080,7 @@ async function frameBody(
   }
   // Measured last, so no frame outlives the tree (ADR 0010 section 3), nor starts once its composer has ended.
   const deadlineMs = Math.min(limit, until - performance.now());
-  if (deadlineMs <= 0 || ctx.dl.signal.aborted) return treeTimeout(ctx);
+  if (deadlineMs <= 0 || ctx.dl.stopped()) return treeTimeout(ctx);
 
   const sink = o.onLog ?? ctx.log;
   const frame = { route: logSafe(key), depth: at.depth };
@@ -1240,7 +1240,7 @@ async function frameBody(
     }
     const rejected = covered ? await judged(r.value, end) : undefined;
     if (rejected) return rejected;
-    if (objects.pending() && (performance.now() >= until || ctx.dl.signal.aborted)) {
+    if (objects.pending() && (performance.now() >= until || ctx.dl.stopped())) {
       return treeTimeout(ctx);
     }
     ctx.dl.committing();
@@ -1326,7 +1326,7 @@ async function frameBody(
       const sha = built.sha;
       // The artifact read, rebuild and put count against the tree: measured again so no frame outlives it.
       const left = Math.min(limit, until - performance.now());
-      if (left <= 0 || ctx.dl.signal.aborted) return treeTimeout(ctx);
+      if (left <= 0 || ctx.dl.stopped()) return treeTimeout(ctx);
       frameEnd = performance.now() + left;
       const lim = wasmLimits({ ...ctx, wasm }, caps ?? {});
       // The driver builds its frame from these two and keeps neither (#195). They go through an array that is emptied
@@ -1334,18 +1334,17 @@ async function frameBody(
       const args: Parameters<typeof wasm.driver.invoke>[number][] = [
         built.art,
         input,
-        {
+        signalOpts(ctx.dl, {
           expectedSha256: sha,
           fuel: lim.maxComputeUnits,
           memoryBytes: lim.maxMemoryBytes,
           deadlineMs: left,
-          signal: ctx.dl.signal,
           correlationId: exec.id,
           ...tree,
           imports,
           ...(fr.isHttp ? { http: true } : {}),
           ...onLog,
-        },
+        }),
       ];
       built = undefined;
       input = null;
@@ -1358,16 +1357,19 @@ async function frameBody(
       out = await pending;
     } else {
       st.called = true;
-      out = await ctx.runner.invoke(source, input, {
-        deadlineMs,
-        signal: ctx.dl.signal,
-        correlationId: exec.id,
-        ...tree,
-        ...(fr.isHttp ? { http: true } : {}),
-        ...(heapBytes === undefined ? {} : { heapBytes }),
-        imports,
-        ...onLog,
-      });
+      out = await ctx.runner.invoke(
+        source,
+        input,
+        signalOpts(ctx.dl, {
+          deadlineMs,
+          correlationId: exec.id,
+          ...tree,
+          ...(fr.isHttp ? { http: true } : {}),
+          ...(heapBytes === undefined ? {} : { heapBytes }),
+          imports,
+          ...onLog,
+        }),
+      );
     }
   } catch {
     threw = true;
@@ -1426,7 +1428,7 @@ async function frameBody(
       };
     // Before the output goes anywhere: a refused commit is the frame's answer and the output is dropped.
     // A frame past the tree's deadline, a root included, commits nothing (#240), nor does one whose composer ended.
-    if (objects.pending() && (performance.now() >= until || ctx.dl.signal.aborted)) {
+    if (objects.pending() && (performance.now() >= until || ctx.dl.stopped())) {
       return treeTimeout(ctx);
     }
     // A delivery's claim settles on what the commit reports (ADR 0032 section 6): complete is accept; refused or cut
@@ -1800,7 +1802,7 @@ async function answerInner(
   const headers = outputHeaders(contentTypeOf(d.rec));
   if (!get) return keep(new Response(new Uint8Array(d.output), { headers }), d.output);
 
-  const etag = `W/"${await sha256Hex(new Uint8Array(d.output))}"`;
+  const etag = `W/"${await sha256Hex(d.output)}"`;
   const im = req.headers.get("if-match");
   // A weak tag never matches strongly, so only `*` passes (RFC 9110 13.1.1).
   if (im !== null && !tagsOf(im)?.includes("*"))

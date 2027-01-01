@@ -44,6 +44,7 @@ import {
   readRefusal,
 } from "./diagnostics.ts";
 import { clockFrozen } from "./probe.ts";
+import { quotaCache, reserveBoth } from "./quota.ts";
 import {
   ANON,
   checkSlots,
@@ -88,14 +89,24 @@ export type WorkerdDriverOptions = {
   /** The RpcTarget base class from cloudflare:workers; the bridge is a private subclass. */
   RpcTarget: new () => object;
   /** waitUntil from cloudflare:workers. It holds a build that several requests share, with the writes that store it, for
-   * at most 30 s, so the end of the request that started it does not lose the outcome for the others. Nothing else is held. */
+   * at most 30 s, and each budget lease or refund for up to 5 s. It never holds a verb invocation. */
   waitUntil: (promise: Promise<unknown>) => void;
   /** Hosted Cloudflare: the platform keeps an escape off the machine and callers' isolates apart. */
   externallyContained?: boolean;
   /** No containment is claimed: for trusted code and development. Exactly one of the two statements is true. */
   uncontained?: boolean;
   /** The day's child-time cap and the namespace that counts it, or false to run without the breaker. */
-  budget: { childSecondsPerDay: number; namespace: BudgetNamespace } | false;
+  budget:
+    | {
+        /** Whole child-seconds per UTC day across all tenants. */
+        childSecondsPerDay: number;
+        /** Optional additional cap for each identified tenant separately. */
+        childSecondsPerTenantPerDay?: number;
+        /** Optional additional cap shared by all anonymous callers. */
+        anonymousChildSecondsPerDay?: number;
+        namespace: BudgetNamespace;
+      }
+    | false;
   /** Names the executor slots: a string or Uint8Array of at least 32 bytes, one per deployment. Required with
    * externallyContained, so two deployments on one executor never share a slot object. */
   tenantKey?: string | Uint8Array;
@@ -143,11 +154,20 @@ const NO_BUDGET =
   "createWorkerdDriver: set budget: { childSecondsPerDay, namespace } to cap a day's child time, or budget: false to run without the breaker.";
 
 const BUDGET_WIRE_FIX = "deploy the front script whole, from one @restact/runner version";
+const QUOTA_SPENT = "the caller's daily child-time quota cannot cover this call and nothing ran";
 const BUDGET_SPENT = "the day's child-time budget is spent and nothing ran";
 const BUDGET_UNCHECKED = "the child-time budget could not be checked and nothing ran";
 // The platform ends a child about 2.4 s after its cpuMs; the charge cap and the reservation leave 3 s for that.
 const OVERRUN_MS = 3000;
 const MAX_FIGURE_SECONDS = 2_147_483_647;
+
+function figure(name: string, seconds: number): number {
+  if (!Number.isInteger(seconds) || seconds < 1 || seconds > MAX_FIGURE_SECONDS)
+    throw new TypeError(
+      `createWorkerdDriver: budget.${name} must be a positive integer up to 2147483647`,
+    );
+  return seconds * 1000;
+}
 
 const MiB = 1024 * 1024;
 const VALIDATE_MS = 10_000; // a validate or a compile runs under the driver's own limit
@@ -161,13 +181,17 @@ const utf8 = new TextEncoder();
 const needOf = (deadlineMs: number): number =>
   Math.min(Math.ceil(deadlineMs), MAX_TIMER_MS) + OVERRUN_MS;
 const VALIDATE_NEED = VALIDATE_MS + OVERRUN_MS;
-// An unavailable the front minted itself, with its own delay.
-const failedAfter = (message: string, retryAfterMs: number): Outcome<never> => {
-  const o = failed("unavailable", message);
+const budgetCode = (reason: string) => (reason === "quota-spent" ? "quota" : "unavailable");
+const failedAfter = (reason: string, message: string, retryAfterMs: number): Outcome<never> => {
+  const o = failed(budgetCode(reason), message);
   return { ok: false, error: { ...o.error, retryAfterMs: Math.ceil(retryAfterMs) } };
 };
 const budgetText = (reason: string): string =>
-  reason === "budget-spent" ? BUDGET_SPENT : BUDGET_UNCHECKED;
+  reason === "quota-spent"
+    ? QUOTA_SPENT
+    : reason === "budget-spent"
+      ? BUDGET_SPENT
+      : BUDGET_UNCHECKED;
 
 // Runs a host-side effect whose failure must touch no call: a throw and a rejection are both dropped.
 function quietly(f: () => unknown): void {
@@ -355,25 +379,30 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
   if (budget === undefined) throw new TypeError(NO_BUDGET);
   let budgetNs: BudgetNamespace | undefined;
   let figureMs = 0;
+  let tenantMs: number | undefined;
+  let anonymousMs: number | undefined;
   if (budget !== false) {
     if (!isObj(budget))
       throw new TypeError(
         "createWorkerdDriver: budget must be false or { childSecondsPerDay, namespace }",
       );
-    const { childSecondsPerDay, namespace } = readOptions(
+    const {
+      childSecondsPerDay,
+      childSecondsPerTenantPerDay,
+      anonymousChildSecondsPerDay,
+      namespace,
+    } = readOptions(
       budget,
       "childSecondsPerDay",
+      "childSecondsPerTenantPerDay",
+      "anonymousChildSecondsPerDay",
       "namespace",
     );
-    if (
-      typeof childSecondsPerDay !== "number" ||
-      !Number.isInteger(childSecondsPerDay) ||
-      childSecondsPerDay < 1 ||
-      childSecondsPerDay > MAX_FIGURE_SECONDS
-    )
-      throw new TypeError(
-        "createWorkerdDriver: budget.childSecondsPerDay must be a positive integer up to 2147483647",
-      );
+    figureMs = figure("childSecondsPerDay", childSecondsPerDay);
+    if (childSecondsPerTenantPerDay !== undefined)
+      tenantMs = figure("childSecondsPerTenantPerDay", childSecondsPerTenantPerDay);
+    if (anonymousChildSecondsPerDay !== undefined)
+      anonymousMs = figure("anonymousChildSecondsPerDay", anonymousChildSecondsPerDay);
     if (
       typeof namespace !== "object" ||
       namespace === null ||
@@ -384,7 +413,6 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
         "createWorkerdDriver: budget.namespace must be the namespace bound to the BUDGET class (idFromName and get)",
       );
     budgetNs = namespace;
-    figureMs = childSecondsPerDay * 1000;
   }
   const slots: SlotCounts = checkSlots(slotsIn);
   checkMaxTicks(maxTicks);
@@ -415,27 +443,54 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
     setTimeout: (fn, ms) => setTimeout(fn, ms),
     clearTimeout: (t) => clearTimeout(t as number),
   });
-  // Built with the driver, but the BUDGET stub only on the first lease: construction touches no namespace.
-  const bns = budgetNs;
-  const ledger: Ledger | undefined =
-    bns === undefined
-      ? undefined
-      : createLedger({
-          figureMs,
-          stub: () => bns.get(bns.idFromName(BUDGET_OBJECT_NAME)) as BudgetStub,
-          now: () => performance.now(),
-          wallNow: () => Date.now(),
-          setTimeout: (fn, ms) => setTimeout(fn, ms),
-          clearTimeout: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
-          emit: (e) =>
-            emitter.emit({
-              kind: e.kind,
-              slot: null,
-              correlationId: null,
-              classification: e.classification,
-              security: false,
-            }),
+  // Billing state spans requests, but a Durable Object stub can only perform I/O for the request
+  // that obtained it. Cache the name and acquire a fresh stub for each lease and give.
+  const now = () => performance.now();
+  const makeLedger = (ns: BudgetNamespace, limit: number, tenant?: string): Ledger => {
+    const stub = (name: string) => ns.get(ns.idFromName(name)) as BudgetStub;
+    const objectName = async () => {
+      if (tenant === undefined) return BUDGET_OBJECT_NAME;
+      // One counter across levels, slots, deploys and invokes. A failed name lookup is a failed lease.
+      const label = tenant === ANON || nameOf === undefined ? tenant : await nameOf(tenant);
+      return `${BUDGET_OBJECT_NAME}:${label}`;
+    };
+    return createLedger({
+      figureMs: limit,
+      quota: tenant !== undefined,
+      waitUntil,
+      stub: () => {
+        const name = objectName();
+        return {
+          lease: async (req) => stub(await name).lease(req),
+          give: async (req) => stub(await name).give(req),
+        };
+      },
+      now,
+      wallNow: () => Date.now(),
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      clearTimeout: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
+      // Per-tenant transitions could log once per caller. The coalesced start-failed event
+      // reports quota refusals. Only deployment-wide backoff changes warrant separate events.
+      emit: (e) => {
+        if (tenant !== undefined) return;
+        emitter.emit({
+          kind: e.kind,
+          slot: null,
+          correlationId: null,
+          classification: e.classification,
+          security: false,
         });
+      },
+    });
+  };
+  const bns = budgetNs;
+  const ledger = bns && makeLedger(bns, figureMs);
+  const anonymous =
+    bns && anonymousMs !== undefined ? makeLedger(bns, anonymousMs, ANON) : undefined;
+  const identified =
+    bns && tenantMs !== undefined
+      ? quotaCache((tenant) => makeLedger(bns, tenantMs, tenant))
+      : undefined;
   let closed = false;
   const roots = new Map<string, Root>();
 
@@ -468,7 +523,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
 
   // A refusal by the breaker: the operator event, and the text the caller gets. The budget object's own text is never read.
   const budgetRefused = (reason: string, correlationId: string | undefined): string => {
-    if (reason === "budget-spent" || reason === "budget-unreachable")
+    if (reason === "quota-spent" || reason === "budget-spent" || reason === "budget-unreachable")
       startFailed(correlationId, reason);
     else if (reason === "budget-wire-mismatch") startFailed(correlationId, reason, BUDGET_WIRE_FIX);
     return budgetText(reason);
@@ -477,18 +532,22 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
   // The synchronous check every call makes before its frame is encoded: when this isolate already knows the budget
   // cannot cover the call, nothing is copied and no executor is asked.
   function budgetEntry(
+    tree: Tree | undefined,
     needMs: number,
     correlationId: unknown,
     kind: FrameKind,
     deploy: boolean,
   ): Promise<Outcome<never>> | undefined {
-    const r = ledger?.check(needMs);
+    const tenant = tree?.tenant ?? ANON;
+    const r =
+      ledger?.check(needMs) ??
+      (tenant === ANON ? anonymous?.check(needMs) : identified?.check(tenant, needMs));
     if (r === undefined) return undefined;
     emitDiag?.({
       kind,
       deploy,
       correlationId: typeof correlationId === "string" ? correlationId : null,
-      code: "unavailable",
+      code: budgetCode(r.reason),
       cause: r.reason as CallCause,
       cpuMs: null,
       admitMs: null,
@@ -501,7 +560,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       refusal: null,
     });
     const text = budgetRefused(r.reason, correlationId as string | undefined);
-    return Promise.resolve(failedAfter(text, r.retryAfterMs));
+    return Promise.resolve(failedAfter(r.reason, text, r.retryAfterMs));
   }
 
   // Resolves GONE when `gone` does first. A session granted after that is released here, so a settled call never
@@ -713,7 +772,11 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       resolveGone = res;
     });
     // Reserved before admission, so a lease runs beside it; the frame is sent only once the time is held.
-    const hold: Hold | undefined = ledger?.reserve(req.needMs, gone);
+    const quota = tenant === ANON ? anonymous : identified?.get(tenant);
+    const hold: Hold | undefined =
+      quota && ledger
+        ? reserveBoth(quota, ledger, req.needMs, gone, now)
+        : ledger?.reserve(req.needMs, gone);
     let dispatched = false;
     // Lazy on the bridge: a frame sent may have run and ends timeout; one never sent ends unavailable, nothing ran.
     const rec: Frame = {
@@ -817,6 +880,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       return bridge.refuse(
         text,
         h.retryAfterMs === undefined ? undefined : Math.ceil(h.retryAfterMs),
+        budgetCode(h.reason),
       );
     });
     // The signal may have aborted between the entry check and the listener.
@@ -1005,7 +1069,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       const early = common(signal, correlationId);
       if (early) return early;
       const need = needOf(deadlineMs);
-      const refused = budgetEntry(need, correlationId, "js", false);
+      const refused = budgetEntry(tree, need, correlationId, "js", false);
       if (refused) return refused;
       let frame: Uint8Array;
       try {
@@ -1054,7 +1118,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
       if (tree === null) return bad("tree must be { token, tenant?, nested? }");
       const early = common(signal, correlationId);
       if (early) return early;
-      const refused = budgetEntry(VALIDATE_NEED, correlationId, "js", true);
+      const refused = budgetEntry(tree, VALIDATE_NEED, correlationId, "js", true);
       if (refused) return refused;
       let frame: Uint8Array;
       try {
@@ -1122,7 +1186,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
         if (early) return early;
         if (!isU8(artifact)) return bad("the artifact must be a Uint8Array");
         const need = needOf(deadlineMs);
-        const refused = budgetEntry(need, correlationId, "wr", false);
+        const refused = budgetEntry(tree, need, correlationId, "wr", false);
         if (refused) return refused;
         let frame: Uint8Array;
         try {
@@ -1173,7 +1237,7 @@ export function createWorkerdDriver(o: WorkerdDriverOptions): WorkerdDriver {
         if (tree === null) return bad("tree must be { token, tenant?, nested? }");
         const early = common(signal, correlationId);
         if (early) return early;
-        const refused = budgetEntry(VALIDATE_NEED, correlationId, "cc", true);
+        const refused = budgetEntry(tree, VALIDATE_NEED, correlationId, "cc", true);
         if (refused) return refused;
         let frame: Uint8Array;
         try {

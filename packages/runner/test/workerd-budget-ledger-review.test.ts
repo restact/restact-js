@@ -443,3 +443,22 @@ test("a give after a dropped stub builds a fresh stub", async () => {
   assert.equal(made[0]?.gives.length, 0, "the dropped stub is not used for the give");
   assert.ok((made[1]?.gives.length ?? 0) >= 1, "the give went through the fresh stub");
 });
+
+test("a lost lease and timer cannot strand the next request, and a late grant is not spendable", async () => {
+  const w = await makeLedger({ stub: fakeStub() });
+  const first = w.ledger.reserve(1000, NEVER);
+  first.release();
+  // The request's clock advanced, but the platform discarded the timeout with the request.
+  w.clock.t += 5001;
+  w.clock.wall += 5001;
+  const refused = w.ledger.reserve(1000, NEVER);
+  assert.equal((await refused.ready).reason, "budget-unreachable");
+  w.stub.leases[0]?.resolve(grantNeed(w.stub.leases[0]?.req));
+  await flush();
+  w.clock.advance(1000);
+  const fresh = w.ledger.reserve(1000, NEVER);
+  assert.equal(w.stub.leases.length, 2);
+  w.stub.leases[1]?.resolve(grantNeed(w.stub.leases[1]?.req));
+  assert.deepEqual(await fresh.ready, { ok: true });
+  fresh.release();
+});

@@ -2,6 +2,7 @@
 // is its, not a code the verb returned.
 import type { Failure } from "./failure.ts";
 import {
+  CHILD_QUOTA,
   FAILED,
   INTEGRITY,
   isIntegrity,
@@ -72,6 +73,7 @@ const SERVER_ONLY = new Set([
 const OWN = { forbidden: 403, "not-found": 404, conflict: 409, "invalid-input": 422 } as const;
 const MINTED: Record<string, [number, string?]> = {
   timeout: [504, "the verb exceeded its time limit"],
+  quota: [429, CHILD_QUOTA],
   "cpu-budget": [429, "the verb exhausted its compute budget"],
   "memory-limit": [507, "the verb exceeded its memory limit"],
   trap: [500, TRAPPED],

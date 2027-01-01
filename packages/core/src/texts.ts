@@ -25,6 +25,7 @@ export const isIntegrity = (message: string) => message.startsWith(INTEGRITY_PRE
 export const isOperator = (message: string) => message.startsWith(OPERATOR_PREFIX);
 
 // Admission's refusals (ADR 0036): fixed causes that name no principal and no figure.
+export const CHILD_QUOTA = "the caller's daily child-time quota cannot cover this call";
 export const CALLER_FULL = "the caller is holding as many verb calls or bytes as the server allows";
 export const WEBHOOK_FULL = "the owner's webhook account has too many deliveries in flight";
 export const HOST_FULL = "the server is holding as many bytes for verb calls as it allows";
@@ -114,8 +115,13 @@ export function retryAfterSeconds(ms: unknown): string {
 
 export type ClientAnswer = { detail: string; headers: Record<string, string> };
 
+export const childQuotaAnswer = (ms: unknown): ClientAnswer => ({
+  detail: withClause(CHILD_QUOTA, NOTHING_RAN),
+  headers: { "retry-after": retryAfterSeconds(ms) },
+});
+
 // The answer a root frame gives for `s`, the settled outcome of its driver call, or undefined where the
-// status is not one of the three this section covers. `fresh` is a driver-minted outcome that is not one of the
+// status is outside the cases this section covers. `fresh` is a driver-minted outcome that is not one of the
 // root's own recorded refusals, which is the only kind a retry hint or a "nothing ran" may rest on.
 export function clientAnswer(
   s: Settled,
@@ -124,6 +130,11 @@ export function clientAnswer(
   // a 503 releases the Idempotency-Key claim and a retry on the hint would run that write again.
   writes = 0,
 ): ClientAnswer | undefined {
+  if (s.status === 429 && s.code === "quota" && s.detail === CHILD_QUOTA) {
+    return fresh === undefined
+      ? { detail: withClause(CHILD_QUOTA, MAY_HAVE_WRITTEN), headers: {} }
+      : childQuotaAnswer(fresh.retryAfterMs);
+  }
   if (s.status === 503 && s.code === "unavailable") {
     if (s.retryAfter !== undefined) {
       return writes === 0

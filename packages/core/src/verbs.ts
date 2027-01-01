@@ -1,4 +1,10 @@
-import { type AdmissionCtx, chargedRead, enterBody, type Slot } from "./admit.ts";
+import {
+  type AdmissionCtx,
+  chargedRead,
+  childQuotaResponse,
+  enterBody,
+  type Slot,
+} from "./admit.ts";
 import type { Flight } from "./artifact.ts";
 import {
   bindingDecision,
@@ -866,6 +872,8 @@ async function checkSource(
       validate.call(ctx.runner, source, signalOpts(ctx.dl, { correlationId: c.id, tree })),
     );
     if (r.ok) return undefined;
+    if (r.error.code === "quota" && r.error.minted === true)
+      return ctx.dl.expired() ? requestTimeout() : childQuotaResponse(r.error.retryAfterMs, true);
     if (r.error.code === "syntax-error") {
       // Bounded, as every other detail is; the runner's message names a position near its start.
       return problem(422, "invalid-source", {}, { detail: cut(String(r.error.message), 1024) });
@@ -1375,6 +1383,8 @@ async function validated(
   }
   if (!out.ok) {
     const { code: c, message } = out.error;
+    if (c === "quota" && out.error.minted === true)
+      return ctx.dl.expired() ? requestTimeout() : childQuotaResponse(out.error.retryAfterMs, true);
     if (c === "disallowed-import") return problem(403, c, {}, { detail: message });
     if (c === "invalid-component") return problem(400, c, {}, { detail: message });
     if (c === "timeout" || c === "unavailable")

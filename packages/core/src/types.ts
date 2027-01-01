@@ -395,7 +395,7 @@ export type InvokeResult =
     };
 
 // What a driver reports for a failed call. `retryAfterMs` is the driver's own remaining backoff on a refusal it minted;
-// the core reads it only from a minted `unavailable`.
+// the core reads it only from a minted `unavailable` or child-time `quota`.
 export type DriverError = { code: string; message: string; minted: boolean; retryAfterMs?: number };
 export type WasmOutcome<T> = { ok: true; value: T } | { ok: false; error: DriverError };
 // The wasm verb driver the core deploys through (ADR 0015); the package runner satisfies it structurally, so the

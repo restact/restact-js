@@ -983,7 +983,7 @@ async function judged(
     host?: Partial<Privileges>;
   } = {},
 ): Promise<{ refusal: Refusal | undefined; reads: string[] }> {
-  const real = parseStatus(readFileSync("/proc/self/status", "utf8")) as Status;
+  const recorded = parseStatus(USER_SCOPE_STATUS) as Status;
   const reads: string[] = [];
   const note = <T>(what: string, pid: number, value: () => T): T => {
     reads.push(what + " " + String(pid));
@@ -992,7 +992,7 @@ async function judged(
   const refusal = (await childJudge())(CHILD, "control", {
     status: (pid) =>
       note("status", pid, () => ({
-        ...real,
+        ...recorded,
         uid: HOST_UID as unknown as Status["uid"],
         capPrm: 0n,
         noNewPrivs: 0 as const,
@@ -1135,16 +1135,11 @@ test(
 test("6d.F26 pure: a child whose state is Z, X or x is proof-canary-lost, however the link's read went", async () => {
   const judge = await childJudge();
   const statPath = "/proc/" + String(CHILD.pid) + "/stat";
-  const own = readFileSync("/proc/self/stat", "utf8");
-  const fields = own.slice(own.lastIndexOf(")") + 2).split(" ");
-  const statIn = (state: string): string => {
-    const f = [...fields];
-    f[0] = state;
-    f[19] = String(CHILD.startTime);
-    return String(CHILD.pid) + " (child) " + f.join(" ");
-  };
+  // State and start time are fields 3 and 22 of /proc/pid/stat.
+  const statIn = (state: string): string =>
+    `${CHILD.pid} (child) ${state} ${"0 ".repeat(18)}${CHILD.startTime} 0 0\n`;
   const status = {
-    ...(parseStatus(readFileSync("/proc/self/status", "utf8")) as Status),
+    ...(parseStatus(USER_SCOPE_STATUS) as Status),
     uid: HOST_UID as unknown as Status["uid"],
     capPrm: 0n,
     noNewPrivs: 0 as const,

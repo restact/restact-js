@@ -18,7 +18,7 @@ import type { StaticInput } from "../src/process/preconditions.ts";
 import { ProcessPoolRefusedError, type Refusal, refusalText } from "../src/process/refusals.ts";
 import { judgeSetprivChain, setprivProbeArgv, slotArgv } from "../src/process/uid.ts";
 import { loadLaunchers } from "./process-bwrap-helpers.ts";
-import { hostFacts, LINUX } from "./process-proof-helpers.ts";
+import { FAKE_HOST, hostFacts, LINUX } from "./process-proof-helpers.ts";
 import { NO_LAYOUT, UID_BASE, uidOptions } from "./process-uid-helpers.ts";
 import { driveProve, link, ok } from "./process-uid-proof-helpers.ts";
 
@@ -56,7 +56,7 @@ const alpine = () => fakeFs({ [BIN]: FILE });
 async function launcherOver(lstat: Lstat, options = uidOptions()): Promise<Launcher> {
   const { launcherFor } = await loadLaunchers();
   const make = launcherFor as unknown as (...a: unknown[]) => Launcher;
-  return make(options, await hostFacts(), NO_LAYOUT, SLOTS, lstat);
+  return make(options, FAKE_HOST, NO_LAYOUT, SLOTS, lstat);
 }
 
 function chosen(l: Launcher): { setpriv: unknown; run: string | undefined } {
@@ -518,7 +518,7 @@ const DANGLING = { [USR]: { lstat: LINK }, [BIN]: { lstat: FILE, stat: FILE } };
 describe("9.A19 the real defaults", () => {
   test("9.A19 launcherFor's default does not follow a link: a dangling one counts as present", async (t) => {
     const { launcherFor } = await loadLaunchers();
-    const host = await hostFacts();
+    const host = FAKE_HOST;
     const asked = fakeNodeFs(t, DANGLING);
     const l = launcherFor(uidOptions(), host, NO_LAYOUT, SLOTS);
     assert.ok(asked.length > 0, "the choice went through node:fs");

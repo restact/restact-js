@@ -218,6 +218,18 @@ test("9a.05 the options reach the pool as the caller gave them", async () => {
   assert.deepEqual(spawned, []);
 });
 
+// Exercise the recorder on a real host read without assuming that /proc exists.
+function checkRecorder(host: { hostPaths(): unknown; readHostFacts(): unknown }) {
+  hostReads.length = 0;
+  if (process.platform === "linux") {
+    host.readHostFacts();
+    assert.ok(hostReads.includes("readFileSync /proc/self/uid_map"), hostReads.join(", "));
+  } else {
+    host.hostPaths();
+    assert.ok(hostReads.includes("realpathSync " + process.execPath), hostReads.join(", "));
+  }
+}
+
 test("9a.06 a package with a file missing is refused by name, and nothing starts", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "restact-9a-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -237,12 +249,7 @@ test("9a.06 a package with a file missing is refused by name, and nothing starts
   assert.equal((await rejection(whole({ size: "x" }))).name, "TypeError");
 
   // Control: the read recorder sees the pool's own reading of the host, so an empty record below means no reading.
-  const host = (await import(pathToFileURL(join(wholeRoot, "src/node/process/host.ts")).href)) as {
-    readHostFacts: () => unknown;
-  };
-  hostReads.length = 0;
-  host.readHostFacts();
-  assert.ok(hostReads.includes("readFileSync /proc/self/uid_map"), hostReads.join(", "));
+  checkRecorder(await import(pathToFileURL(join(wholeRoot, "src/node/process/host.ts")).href));
 
   const missing = [
     "src/node/process/limit.sh",
@@ -273,10 +280,7 @@ test("9a.06 a package with a file missing is refused by name, and nothing starts
 test("9a.07 with a Bun or Deno global or version the entry rejects with not-node, and reads no host file", async () => {
   const create = await creator(ENTRY);
   // Control: the read recorder sees the pool's own reading of the host.
-  const host = (await import("../src/node/process/host.ts")) as { readHostFacts: () => unknown };
-  hostReads.length = 0;
-  host.readHostFacts();
-  assert.ok(hostReads.includes("readFileSync /proc/self/uid_map"), hostReads.join(", "));
+  checkRecorder(await import("../src/node/process/host.ts"));
 
   const parent = Object.getPrototypeOf(globalThis) as object;
   assert.notEqual(parent, Object.prototype, "the two inherited cases differ");

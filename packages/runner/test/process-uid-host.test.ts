@@ -86,6 +86,7 @@ import type { Refusal } from "../src/process/refusals.ts";
 import { refuse } from "../src/process/refusals.ts";
 import * as uidPure from "../src/process/uid.ts";
 import { parseIdFile, SETPRIV, setprivProbeArgv, slotArgv } from "../src/process/uid.ts";
+import { LINUX } from "./process-proof-helpers.ts";
 import { ownCaps, setprivSkip } from "./process-uid-helpers.ts";
 
 const MIB = 1_048_576;
@@ -1276,7 +1277,9 @@ const normal = (r: unknown): unknown => {
     : x;
 };
 
-test("6c.H03 B0 readUidStatics() equals this test's own reads, and the host's own uid is uid-capabilities", () => {
+test("6c.H03 B0 readUidStatics() equals this test's own reads, and the host's own uid is uid-capabilities", {
+  skip: LINUX,
+}, () => {
   const s = readUidStatics(REAL_RANGE) as unknown as Record<string, unknown> & {
     files: Record<string, unknown>;
   };
@@ -1359,7 +1362,9 @@ const tmpRefusals = (): Refusal[] =>
     withUid({}, readUidStatics(REAL_RANGE) as unknown as ReturnType<typeof goodStatics>),
   ).filter((r) => r.code === "uid-tmp-writable" && r.values.kind === "tmpdir");
 
-test("6c.H04 B0 under $XDG_RUNTIME_DIR a tmp directory at 1777 or 0775 refuses and one at 0700 passes", () => {
+test("6c.H04 B0 under $XDG_RUNTIME_DIR a tmp directory at 1777 or 0775 refuses and one at 0700 passes", {
+  skip: LINUX,
+}, () => {
   const xdg = process.env.XDG_RUNTIME_DIR;
   assert.ok(
     xdg !== undefined && xdg !== "",
@@ -1389,7 +1394,9 @@ test("6c.H04 B0 under $XDG_RUNTIME_DIR a tmp directory at 1777 or 0775 refuses a
   }
 });
 
-test("6c.H04 B0 a link to an open directory is judged by its target, and a closed directory below an open one by the open one", () => {
+test("6c.H04 B0 a link to an open directory is judged by its target, and a closed directory below an open one by the open one", {
+  skip: LINUX,
+}, () => {
   const xdg = process.env.XDG_RUNTIME_DIR;
   assert.ok(
     xdg !== undefined && xdg !== "",
@@ -1570,7 +1577,9 @@ test("6b.H20 B1 a setpriv version line read after 'exit' is the version, on exit
 
 // ---- readSetprivBinary: the binary reading of setpriv, without bubblewrap's set-uid variant ------------------------
 
-test("6c.H03 B0 readSetprivBinary() on this host equals this test's own stat and access of /usr/bin/setpriv", () => {
+test("6c.H03 B0 readSetprivBinary() on this host equals this test's own stat and access of /usr/bin/setpriv", {
+  skip: LINUX,
+}, () => {
   let want: Reading<"executable" | "not-regular" | "not-executable">;
   try {
     if (!statSync(SETPRIV).isFile()) want = ok("not-regular");
@@ -1648,7 +1657,9 @@ function lstatOnlyIo(asked: string[]) {
   };
 }
 
-test("6c.N08 B0 readSetprivChain() on this host equals this test's own lstat of the four paths, and the judge agrees with this test's verdict", (t) => {
+test("6c.N08 B0 readSetprivChain() on this host equals this test's own lstat of the four paths, and the judge agrees with this test's verdict", {
+  skip: LINUX,
+}, (t) => {
   if (!existsSync(SETPRIV)) return t.skip(SETPRIV + " is absent on this host");
   const paths = [SETPRIV, "/usr/bin", "/usr", "/"];
   const asked: string[] = [];
@@ -1697,7 +1708,9 @@ test("6c.N08 pure: an lstat that fails is an unreadable reading with its errno, 
   assert.equal(asked.includes("/"), false, "nothing above the failed link is read");
 });
 
-test("6c.N09 B0 a symbolic link at the path is kind link, and a 0775 directory above names this test's uid", (t) => {
+test("6c.N09 B0 a symbolic link at the path is kind link, and a 0775 directory above names this test's uid", {
+  skip: LINUX,
+}, (t) => {
   const xdg = process.env.XDG_RUNTIME_DIR;
   assert.ok(
     xdg !== undefined && xdg !== "",
@@ -1751,7 +1764,7 @@ const plainRefusal = (r: Refusal | undefined) =>
 
 // ---- the real setpriv, as this test's own uid (6c.H05 to 6c.H07) --------------------------------------------------
 
-const SKIP = setprivSkip();
+const SKIP = LINUX || setprivSkip();
 const needSetpriv = () =>
   assert.ok(
     existsSync(SETPRIV),

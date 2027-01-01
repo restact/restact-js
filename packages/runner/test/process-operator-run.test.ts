@@ -33,8 +33,8 @@ import type { Executor, ExecutorFactory } from "../src/scheduler.ts";
 import { bytes, verb } from "./invoke-helpers.ts";
 import { fakeClock, fakeSpawned, micro, tick } from "./process-helpers.ts";
 import {
+  FAKE_HOST,
   holders,
-  hostFacts,
   killHolders,
   LINUX,
   launcherPath,
@@ -434,7 +434,9 @@ const UNJUDGED = {
   "proof-canary-lost": { code: "proof-canary-lost", values: { canary: "child", status: "gone" } },
 } as const;
 
-test("6d.R13 pure: a floor that cannot be judged answers the judgement's own refusal", async () => {
+test("6d.R13 pure: a floor that cannot be judged answers the judgement's own refusal", {
+  skip: LINUX,
+}, async () => {
   const self = parseStat(readFileSync("/proc/self/stat", "utf8"));
   assert.ok(self);
   const found = { pid: process.pid, startTime: self.startTime };
@@ -539,7 +541,9 @@ async function withFactoryInput(
   }
 }
 
-test("6d.R10 pure: each child's spawn spec holds floorSkips from a fresh read of the host, under the floor alone", async () => {
+test("6d.R10 pure: each child's spawn spec holds floorSkips from a fresh read of the host, under the floor alone", {
+  skip: LINUX,
+}, async () => {
   for (const uncontained of [true, false]) {
     let skips: string[] = ["core-pattern"];
     let reads = 0;
@@ -563,7 +567,7 @@ test("6d.R10 pure: each child's spawn spec holds floorSkips from a fresh read of
   }
 });
 
-test("6d.R16 pure: a host read that failed takes no skip", async () => {
+test("6d.R16 pure: a host read that failed takes no skip", { skip: LINUX }, async () => {
   let reads = 0;
   const read = () => {
     reads++;
@@ -575,7 +579,9 @@ test("6d.R16 pure: a host read that failed takes no skip", async () => {
   });
 });
 
-test("6d.R17 pure: a pool judges its children against the floor only when the reach test does not run", async () => {
+test("6d.R17 pure: a pool judges its children against the floor only when the reach test does not run", {
+  skip: LINUX,
+}, async () => {
   for (const uncontained of [true, false]) {
     await withFactoryInput(
       uncontained,
@@ -599,7 +605,9 @@ const OPERATOR_LINES = [
   "No filter on system calls is tested: a kernel bug is open to an escaped verb.",
 ];
 
-test("6d.R05 pure: the report of an operator's launcher says operator, none, test or floor, and what is not contained", async () => {
+test("6d.R05 pure: the report of an operator's launcher says operator, none, test or floor, and what is not contained", {
+  skip: LINUX,
+}, async () => {
   const { NOT_CONTAINED } = (await import("../src/process/report.ts")) as unknown as {
     NOT_CONTAINED: Record<string, readonly string[]>;
   };
@@ -686,7 +694,7 @@ async function runtimeRig(o: { found?: typeof FOUND; answers?: (n: number) => An
     floor: false,
     runEnd,
   });
-  const host = await hostFacts();
+  const host = FAKE_HOST;
   const { createProcessFactory } = await import("../src/node/process/executor.ts");
   const clk = fakeClock();
   const events: PendingEvent[] = [];
@@ -807,7 +815,7 @@ test("6d.R07 pure: two ends that are never seen to exit make the slot end-runnin
 test("6d.R08 pure: an end for a child never identified counts only when it began after the spawned process was reaped", async () => {
   const t = await runtimeRig();
   const a = t.start(0);
-  await a.hello("0".repeat((await hostFacts()).pin.length)); // a refused start: found stays absent
+  await a.hello("0".repeat(FAKE_HOST.pin.length)); // a refused start: found stays absent
   await t.settle();
   assert.equal(t.calls.length, 1, "one attempt, which does its work at once");
   assert.equal(a.w.ended, false, "the client lives on and may still be creating its child");
@@ -844,7 +852,7 @@ test("6d.R09 pure: with a client that never exits and cannot be killed, the atte
     tried++;
     return false;
   };
-  await a.hello("0".repeat((await hostFacts()).pin.length));
+  await a.hello("0".repeat(FAKE_HOST.pin.length));
   await t.pass(2_000);
   await t.settle();
   assert.equal(tried, 1, "the fallback was tried");
@@ -856,7 +864,9 @@ test("6d.R09 pure: with a client that never exits and cannot be killed, the atte
   assert.equal(a.w.ended, false, "no verdict without a reaped client");
 });
 
-test("6d.R12 pure: the word of an attempt that did not count: end-failed, end-not-started, child-left", async () => {
+test("6d.R12 pure: the word of an attempt that did not count: end-failed, end-not-started, child-left", {
+  skip: LINUX,
+}, async () => {
   // This process stands for a child's Node process that is still there.
   const self = parseStat(readFileSync("/proc/self/stat", "utf8"));
   assert.ok(self);

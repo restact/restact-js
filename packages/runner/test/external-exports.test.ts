@@ -167,7 +167,7 @@ test("X6k.03 the server's entry loads without ws, starts nothing, and the start 
       join(dir, "recorder.cjs"),
       join(dir, "main.mjs"),
       pathToFileURL(join(dir, "pkg", SERVER)).href,
-      join(dir, "x.sock"),
+      process.platform === "win32" ? "/absent/x.sock" : join(dir, "x.sock"),
     ],
     { cwd: dir, env: { PATH: process.env.PATH ?? "" }, encoding: "utf8", timeout: 60_000 },
   );

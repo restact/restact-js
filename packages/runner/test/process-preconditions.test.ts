@@ -1508,6 +1508,7 @@ function countReadBytes<T>(fn: () => T): { out: T; bytes: number; calls: number 
 }
 
 test("6a.R11 /dev/zero is refused as malformed without a single read, and the same reader does read a temp file", {
+  skip: process.platform === "win32" && "requires /dev/zero",
   timeout: 10_000,
 }, () => {
   const t0 = Date.now();
@@ -1567,7 +1568,10 @@ test("6a.R12 readBounded refuses a directory and a character device at once", {
   assert.throws(() => rb("/dev/null"));
 });
 
-test("6a.R12 readBounded refuses a unix socket path at once", { timeout: 10_000 }, async () => {
+test("6a.R12 readBounded refuses a unix socket path at once", {
+  skip: process.platform === "win32" && "requires a Unix socket file",
+  timeout: 10_000,
+}, async () => {
   const rb = readBounded();
   const sock = join(TMP, "sock");
   const server = net.createServer();
@@ -1588,7 +1592,10 @@ test("6a.R12 a path that is not a regular file reaches the refusal as malformed"
 }, () => {
   const dir = join(TMP, "adir2");
   mkdirSync(dir);
-  const { io } = boundedIo({ "/proc/meminfo": dir, "/proc/self/status": "/dev/null" });
+  const { io } = boundedIo({
+    "/proc/meminfo": dir,
+    "/proc/self/status": process.platform === "win32" ? dir : "/dev/null",
+  });
   const rs = evaluateStatic(readStatic(io), DEFAULTS);
   assert.deepEqual(fileRefusals(rs), [
     { path: "/proc/self/status", reason: "malformed" },

@@ -83,7 +83,11 @@ const right: Facts = {
   image: IMAGE,
 };
 
-test("8.C03 the guard passes only on a GitHub-hosted runner of the image named", (t) => {
+const POSIX = process.platform === "win32" && "requires POSIX shell utilities or file modes";
+
+test("8.C03 the guard passes only on a GitHub-hosted runner of the image named", {
+  skip: POSIX,
+}, (t) => {
   const text = source("ci-hosted-only.sh");
 
   const run = (over: Partial<Facts>) => {
@@ -253,7 +257,9 @@ test("8.C04 the limits check runs the command only under exactly the limits give
   refused("no command", { ...good, args: [TASKS, BYTES] }, /takes the tasks/);
 });
 
-test("8.C05 the wrapper starts nothing past a guard that refuses, and sets every limit", (t) => {
+test("8.C05 the wrapper starts nothing past a guard that refuses, and sets every limit", {
+  skip: POSIX,
+}, (t) => {
   const text = source("ci-bounded.sh");
   const dir = scratch(t);
   const log = join(dir, "calls");

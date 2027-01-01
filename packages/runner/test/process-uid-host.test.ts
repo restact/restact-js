@@ -1836,7 +1836,9 @@ test("6c.H07 B1 slotArgv(65000) then /bin/sh -c : as a uid with no capability ex
   assert.notEqual(r.stderr, "", "setpriv says why it failed");
 });
 
-test("6c.H07 after H05 to H07 no process of uid 65000 is in /proc, zombies included", () => {
+test("6c.H07 after H05 to H07 no process of uid 65000 is in /proc, zombies included", {
+  skip: LINUX,
+}, () => {
   // One pass over /proc's entries, no wait: a process that vanishes under the read is gone.
   const held: string[] = [];
   for (const name of readdirSync("/proc")) {

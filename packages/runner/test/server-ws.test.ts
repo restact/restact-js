@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { serverRefusalText } from "../src/node/external/refusals.ts";
 import {
   loadWs,
@@ -116,7 +116,7 @@ describe("X4a1.10 loadWs", () => {
   });
   test("a path string base works as a URL base does", async (t) => {
     const base = fixture(t, pkgOf("8.24.0"), true);
-    const r = await loadWs(base.pathname);
+    const r = await loadWs(fileURLToPath(base));
     assert.ok(r.ok, JSON.stringify(r));
     assert.equal(r.version, "8.24.0");
   });

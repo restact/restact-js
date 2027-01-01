@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
@@ -751,7 +751,7 @@ const USER_PAGES = [
   "README.md",
   "SECURITY.md",
   ...["docs/*.md", "packages/*/README.md", "examples/*/README.md"].flatMap((p) =>
-    globSync(p, { cwd: fileURLToPath(repo) }),
+    globSync(p, { cwd: fileURLToPath(repo) }).map((path) => path.split(sep).join("/")),
   ),
 ].sort();
 const EVIDENCE = "docs/isolation-evidence.md";

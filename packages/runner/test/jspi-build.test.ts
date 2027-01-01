@@ -40,7 +40,7 @@ function tmp(t: TestContext, prefix: string) {
 const files = (d: string): string[] =>
   readdirSync(d, { withFileTypes: true })
     .flatMap((e) =>
-      e.isDirectory() ? files(join(d, e.name)).map((f) => join(e.name, f)) : [e.name],
+      e.isDirectory() ? files(join(d, e.name)).map((f) => `${e.name}/${f}`) : [e.name],
     )
     .sort();
 const cores = (out: string) =>

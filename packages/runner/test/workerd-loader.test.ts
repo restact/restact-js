@@ -24,7 +24,7 @@ import { compiledFixtures, fixture } from "./wasm-child-helpers.ts";
 type Kind = "esModule" | "wasm" | "data" | "json";
 const files = (dir: string): string[] =>
   readdirSync(join(PKG, dir), { withFileTypes: true }).flatMap((e) =>
-    e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)],
+    e.isDirectory() ? files(`${dir}/${e.name}`) : [`${dir}/${e.name}`],
   );
 
 // The test worker. It builds the code with childCode from the generated bundle, as the executor's host would, and drives the

@@ -26,7 +26,7 @@ import { withWorkerd } from "./smoke/workerd-serve.ts";
 type Kind = "esModule" | "wasm" | "data" | "json";
 const files = (dir: string): string[] =>
   readdirSync(join(PKG, dir), { withFileTypes: true }).flatMap((e) =>
-    e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)],
+    e.isDirectory() ? files(`${dir}/${e.name}`) : [`${dir}/${e.name}`],
   );
 
 // The executor service: a Durable Object class with in-memory storage and the loader binding. The class holds no other

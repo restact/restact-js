@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   cpSync,
   existsSync,
@@ -53,12 +53,30 @@ before(() => {
     "--no-fund",
     "--cache",
     join(root, "npm-cache"),
-    tgz,
+    // Use a relative package spec even on a drive-letter path.
+    `file:${relative(proj, tgz).split(sep).join("/")}`,
   ];
-  const opts = { cwd: proj, stdio: "pipe" } as const;
-  if (process.platform === "win32" && existsSync(cli))
-    execFileSync(process.execPath, [cli, ...args], opts);
-  else execFileSync("npm", args, opts);
+  const useCli = process.platform === "win32" && existsSync(cli);
+  const install = spawnSync(useCli ? process.execPath : "npm", useCli ? [cli, ...args] : args, {
+    cwd: proj,
+    encoding: "utf8",
+  });
+  if (install.error) throw install.error;
+  // npm sometimes reports only the path of a log inside the temporary cache.
+  // Keep the failure detail before cleanup removes it.
+  if (install.status !== 0) {
+    const logs = join(root, "npm-cache", "_logs");
+    const log = existsSync(logs) && readdirSync(logs).sort().at(-1);
+    const detail = log
+      ? readFileSync(join(logs, log), "utf8")
+          .split(/\r?\n/)
+          .filter((line) => /^\d+ (error|verbose (stack|code|exit))\b/.test(line))
+          .join("\n")
+      : "";
+    assert.fail(
+      `npm install exited ${install.status ?? install.signal}\n${install.stdout}\n${install.stderr}\n${detail}`,
+    );
+  }
   pkgDir = join(proj, "node_modules", NAME);
 }, slow);
 after(() => {
@@ -780,7 +798,7 @@ try { createRequire(import.meta.url).resolve("ws"); } catch { ws = false; }
 const out = { ws };
 if (!ws) {
   try {
-    await startExecutorServer({ socketPath: join(import.meta.dirname, "x.sock") });
+    await startExecutorServer({ socketPath: process.platform === "win32" ? "/absent/x.sock" : join(import.meta.dirname, "x.sock") });
     out.started = true;
   } catch (e) {
     out.name = e.name;
@@ -816,7 +834,7 @@ function refusalWithWs(install: (to: string) => void) {
 import { startExecutorServer } from "@restact/runner/process/server";
 const out = {};
 try {
-  await startExecutorServer({ socketPath: join(import.meta.dirname, "absent", "x.sock") });
+  await startExecutorServer({ socketPath: process.platform === "win32" ? "/absent/x.sock" : join(import.meta.dirname, "absent", "x.sock") });
   out.started = true;
 } catch (e) {
   out.name = e.name;

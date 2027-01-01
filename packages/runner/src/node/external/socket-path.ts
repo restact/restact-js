@@ -1,7 +1,8 @@
 // The executor server's socket walk (ADR 0042 sections 7 and 10). A socket another user can reach or replace is a way
 // around the pool's authority, so every directory on the way to it, and every link met on the way, is read and judged.
 // gatherSocketWalk only reads; checkSocketWalk is pure.
-import { basename, dirname, join } from "node:path";
+// The configured paths and link targets are Unix paths even when walking recorded data on Windows.
+import { basename, dirname, join } from "node:path/posix";
 import type { ServerRefusal } from "./refusals.ts";
 
 export const MAX_LINKS = 40;

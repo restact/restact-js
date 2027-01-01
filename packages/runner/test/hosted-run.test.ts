@@ -703,7 +703,9 @@ test("main reads the URL and the secret from the environment", async () => {
   assert.equal(m.calls[0]?.headers.get("authorization"), "Bearer " + SECRET);
 });
 
-test("main reads them from a 0600 file", async () => {
+test("main reads them from a 0600 file", {
+  skip: process.platform === "win32" && "requires POSIX mode 0600",
+}, async () => {
   const out = outDir();
   const f = envFile("W8_FRONT_URL=" + URL_BASE + "\nW8_GATE=" + SECRET + "\n");
   const m = await runMain(["--phase", "run", "--out", out, "--env-file", f], {});

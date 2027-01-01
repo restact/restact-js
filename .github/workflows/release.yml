@@ -121,7 +121,8 @@ jobs:
           [ "$(find tarballs -type f -printf '%f\n' | sort | tr '\n' ' ')" = "$(for p in $order; do echo "restact-$p-$v.tgz"; done | sort | tr '\n' ' ')" ] \
             || { echo "tarballs do not match the publish order" >&2; find tarballs >&2; exit 1; }
           for p in $order; do
-            f="tarballs/restact-$p-$v.tgz"
+            # Without ./ npm reads the path as a GitHub owner/repository pair.
+            f="./tarballs/restact-$p-$v.tgz"
             have=$(npm view "@restact/$p@$v" dist.integrity 2>/dev/null) || have=
             want="sha512-$(openssl dgst -sha512 -binary "$f" | base64 -w0)"
             if [ -n "$have" ]; then

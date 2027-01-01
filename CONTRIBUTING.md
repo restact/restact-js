@@ -85,6 +85,8 @@ review labels. When shortening a comment, keep the reason for any security check
 
 ## Releasing
 
+Before the first release, configure a [trusted publisher](https://docs.npmjs.com/trusted-publishers/) for each of the five packages on npm. Select GitHub Actions, repository `restact/restact-js`, workflow `release.yml` and environment `npm`. Enable direct `npm publish` under Allowed actions. The workflow does not stage packages. Publish each package through the workflow within two days of setup or its configuration expires.
+
 For each release, follow these steps.
 
 1. Set the new version in the `package.json` of all five packages.

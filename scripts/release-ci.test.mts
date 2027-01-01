@@ -90,3 +90,10 @@ test("the test jobs are the jobs of ci.yml that a docs-only change skips, less t
   for (const j of jobs) assert.doesNotMatch(j, /^ {4}name:/m);
   assert.deepEqual(gated.filter((n) => n !== "restactd-asset").sort(), [...TEST_JOBS].sort());
 });
+
+test("npm publish gets an explicit local tarball path", () => {
+  const yml = readFileSync(join(import.meta.dirname, "../.github/workflows/release.yml"), "utf8");
+  const publish = yml.slice(yml.indexOf("- name: Publish"));
+  assert.ok(publish.includes('f="./tarballs/restact-$p-$v.tgz"'));
+  assert.ok(publish.includes('npm publish "$f" --provenance --access public'));
+});

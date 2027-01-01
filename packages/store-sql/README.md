@@ -19,8 +19,8 @@ stop matching after a restart.
 
 ## SQLite
 
-[Install the local packages](../../docs/mounting.md#use-the-packages-outside-this-checkout),
-including `@restact/store-sql`. In the Node module from the [mounting guide](../../docs/mounting.md#build-the-core),
+Add the store with `npm install @restact/store-sql`.
+In the Node module from the [mounting guide](../../docs/mounting.md#build-the-core),
 keep your existing `principal` and `runner`. Replace the memory store as follows.
 
 ```ts
@@ -137,8 +137,7 @@ The driver's own query gets no signal, so a statement already running at the dat
 
 ## Postgres
 
-[Install the local packages](../../docs/mounting.md#use-the-packages-outside-this-checkout)
-including `@restact/store-sql`. This example uses the `pg` driver (`pnpm add pg`).
+Install the store and the `pg` driver with `npm install @restact/store-sql pg`.
 Read [Running the schema](#running-the-schema) before upgrading an existing database.
 
 `postgresStore(query, opts)` from `@restact/store-sql/postgres` takes a query function, so the package imports no

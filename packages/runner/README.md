@@ -1491,6 +1491,6 @@ in `vendor/THIRD-PARTY-LICENSES.txt`, from the same archive. See [ADR 0002](../.
 
 ## Status
 
-The API is pre-release. [Build from a checkout](../../docs/mounting.md#use-the-packages-outside-this-checkout)
-until the first npm release. For the design, see [runner provenance](../../docs/decisions/0002-runner-provenance.md)
+Install with `npm install @restact/runner`. During `0.x`, a minor release can change the API
+([version rule](../../CONTRIBUTING.md#version-rule)). For the design, see [runner provenance](../../docs/decisions/0002-runner-provenance.md)
 and [drivers and bounds](../../docs/decisions/0003-drivers-and-bounds.md).

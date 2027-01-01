@@ -24,7 +24,7 @@ A minimal reproduction is the most useful thing you can send.
 
 ## What to expect
 
-These are targets, not promises. We aim to acknowledge a report within 3 working days, to say whether we can reproduce it within 10 working days, and to ship a fix or a mitigation for a confirmed issue within 90 days. We will keep you updated until it is resolved, and credit you in the advisory if you want that. restact-js is pre-release and has no bug bounty.
+These are targets, not promises. We aim to acknowledge a report within 3 working days, to say whether we can reproduce it within 10 working days, and to ship a fix or a mitigation for a confirmed issue within 90 days. We will keep you updated until it is resolved, and credit you in the advisory if you want that. restact-js has no bug bounty.
 
 No third party has audited restact-js yet. Treat its confinement guarantees as claims that still need outside review.
 
@@ -69,4 +69,5 @@ Out of scope:
 
 ## Supported versions
 
-restact-js is pre-release and not published on npm. Only the `main` branch receives security fixes.
+Security fixes land on `main`. For npm installs, upgrade all your `@restact` packages to the latest release together.
+See the [version rule](CONTRIBUTING.md#version-rule) before upgrading across minor versions.

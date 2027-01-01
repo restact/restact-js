@@ -1,8 +1,7 @@
 {
   "name": "@restact/core",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "The REST:ACT core profile as a function from a Fetch Request to a Response.",
-  "private": true,
   "publishConfig": {
     "access": "public"
   },

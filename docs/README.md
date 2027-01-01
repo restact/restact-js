@@ -34,7 +34,7 @@ For a compiled language, see [WebAssembly components](../packages/core/README.md
 
 Check [runtime support and release plans](../README.md#runtimes) before choosing where
 to run other people’s code. For an existing Node app, start with
-[local packages and authentication](mounting.md). Use the table to find the setup for your framework or runtime.
+[npm installation and authentication](mounting.md#install-the-packages). Use the table to find the setup for your framework or runtime.
 
 | Host                   | Setup                                                           | Integration details                                                                    |
 | ---------------------- | --------------------------------------------------------------- | -------------------------------------------------------------------------------------- |

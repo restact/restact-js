@@ -1,8 +1,7 @@
 {
   "name": "@restact/runner",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Runs REST:ACT JavaScript verbs in restactd's QuickJS runner, and WebAssembly verbs, through jco.",
-  "private": true,
   "publishConfig": {
     "access": "public"
   },

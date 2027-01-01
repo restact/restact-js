@@ -20,8 +20,8 @@ REST:ACT calls a **verb**. By default it runs with the permissions of whoever ca
 Next Thursday, change the player count in the link to get a fresh list.
 
 The server works with Hono, Express or a Fetch handler and runs uploaded JavaScript in a
-WebAssembly sandbox. The API is pre-release. Run from a checkout for now.
-[npm packages](https://github.com/restact/restact-js/issues/3) are planned for the first release.
+WebAssembly sandbox. You can run the club example from a checkout or
+[install the npm packages](docs/mounting.md#install-the-packages) in an existing app.
 
 [Try it locally](#try-it) · [Add it to your app](#add-it-to-your-app) · [Write a verb](docs/authoring-verbs.md) · [Connect an agent](docs/agents.md) · [All documentation](docs/README.md)
 
@@ -119,8 +119,16 @@ your app people can change. [See how the club page uses the filter](docs/getting
 
 ## Add it to your app
 
-[Install the local packages](docs/mounting.md#use-the-packages-outside-this-checkout)
-and [build a core](docs/mounting.md#build-the-core) with your authentication provider,
+In your app’s directory, run the command for your framework.
+
+```sh
+# Hono on Node
+npm install @restact/core @restact/runner @restact/hono @hono/node-server
+# Express
+npm install @restact/core @restact/runner @restact/express
+```
+
+[Build a core](docs/mounting.md#build-the-core) with your authentication provider,
 a store and a runner. Then choose the line for your framework.
 
 ```ts
@@ -191,7 +199,7 @@ planned so merchants can add verbs to a store. There’s no target date for thes
 
 ## Explore the implementation
 
-Browse [all documentation](docs/README.md) or [see what’s changed](CHANGELOG.md#unreleased).
+Browse [all documentation](docs/README.md) or [see what’s changed](CHANGELOG.md#010).
 
 - [Core reference](packages/core/README.md) covers discovery, permissions, deployment and invocation.
   It also covers [presentation verbs](packages/core/README.md#presentation-verbs) for clients that

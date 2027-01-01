@@ -333,6 +333,11 @@ export const startServer = async (
   }
 };
 
+// The process and external wires carry no script counts. Compare their entire documents
+// with a thread pool configured to advertise the same capabilities.
+export const startUnmeteredReference = (options: PassOptions = {}) =>
+  startServer({ ...options, makeRunner: () => ({ ...createPool(), computeUnits: false }) });
+
 const serve = async (
   pool: ClosableRunner,
   secret: Uint8Array,

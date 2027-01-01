@@ -453,7 +453,7 @@ you leave out stays absent whatever else runs in the process. Each option is rea
 has none.
 
 None of them rejects for a verb's, caller's or import's failure. An `Outcome<T>` is
-`{ ok: true, value: T } | { ok: false, error: { code: string, message: string, minted: boolean } }`.
+`{ ok: true, value: T, computeUnits?: number } | { ok: false, error: { code: string, message: string, minted: boolean } }`.
 
 `minted` is `true` when this package raised the code; when the runner returned `cpu-budget`, `memory-limit`,
 `internal` or `invalid-verb-response`; or when the verb returned the exact code and message that one of your imports
@@ -489,6 +489,19 @@ the call is open. End the child then, and save none of its held writes. The in-p
 under limits for that one call. The runner passes on what the script wrote, so your function refuses limits that are both
 absent, or a zero one, with `invalid-input` and runs nothing. Not supplied, the verb gets `unsupported-feature` and no
 child runs.
+
+### Script compute units
+
+`createRunner` and `createPool` report `computeUnits: true` with the pinned script runner
+loaded from verified bytes. A successful `invoke` or `invokeSync` then returns that script's
+QuickJS interrupt count as `outcome.computeUnits`. The number comes from the same counter
+that enforces `maxTicks`. A composed call has its own instance and counter. The
+[core](../core/README.md#invocation-compute-units) adds the counts across the tree.
+
+The count is for tuning. Time, Wasm fuel and billing use different measures. A caller-supplied
+precompiled module map cannot be hash checked. The process pool, external executor and
+Dynamic Workers driver do not carry this measurement. These configurations do not advertise
+support. Wasm component calls, validation and failed calls return no count.
 
 ### The pool and its queue
 
@@ -1488,6 +1501,13 @@ The package ships restactd's `js_runner.wasm` from restactd commit `a05aa521ba71
 `vendor/js_runner.json` records the pin. The build refuses to transpile bytes that do not match it, and the loader
 checks each core module's hash before compiling. The licence texts of the third-party code compiled into the runners are
 in `vendor/THIRD-PARTY-LICENSES.txt`, from the same archive. See [ADR 0002](../../docs/decisions/0002-runner-provenance.md).
+
+When changing the JS pin, check the counter layout in the generated `js_runner.core.wasm`
+before updating `METERED_HASH` in [the loader](src/load.ts). Follow the interrupt handler
+`poll_tick` from its monotonic clock call to its saturating increment and comparison with the
+cap. Check the address, field order and widths of `PollState` and run
+[`computeUnits.test.ts`](test/computeUnits.test.ts) against the new build. An unknown hash
+disables the measurement. Counting clock calls would include guest calls to `performance.now()`.
 
 ## Status
 

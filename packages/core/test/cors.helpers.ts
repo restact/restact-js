@@ -33,6 +33,8 @@ export const RESPONSE_FIELDS: readonly Row[] = [
   ["Restact-Read-Set-Coarse", "targeted-invalidation"],
   ["Content-Disposition", "verb-http-handler"],
   ["Restact-Webhook-Replay", "webhook-verification"],
+  // Proposed addition in restact/restact#450, pending the registry update.
+  ["Restact-Compute-Units", "invocation-compute-units"],
 ];
 
 export const selected = (rows: readonly Row[], features: readonly string[]) =>

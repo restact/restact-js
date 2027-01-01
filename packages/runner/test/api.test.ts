@@ -3,7 +3,7 @@
 //   Runner.validate(source): Promise<Outcome<void>>
 //   Runner.invoke(source, input: Uint8Array, {deadlineMs, imports?}): Promise<Outcome<Uint8Array>>
 //   Runner.close(): Promise<void>
-//   Outcome<T> = {ok:true, value} | {ok:false, error:{code, message, minted}}; invoke and validate
+//   Outcome<T> = {ok:true, value, computeUnits?} | {ok:false, error:{code, message, minted}}; invoke and validate
 //   never reject for a verb's, a caller's or an import's failure.
 // A fresh component instance serves every call (ADR 0003). close() refuses later calls with
 // `unavailable` (minted); sources over 256 KiB and inputs over 12 MiB are `payload-too-large`
@@ -48,11 +48,12 @@ test("root exports createRunner and not the raw loadRunner", async () => {
   assert.equal(typeof ns.RunnerIntegrityError, "function");
 });
 
-test("createRunner returns {validate, invoke, invokeSync, wasmVerbs, asyncImports, httpFrames, heapCap, preempts, close} synchronously", async () => {
+test("createRunner returns {validate, invoke, invokeSync, wasmVerbs, asyncImports, httpFrames, computeUnits, heapCap, preempts, close} synchronously", async () => {
   const r = await makeRunner();
   assert.deepEqual(Object.keys(r).sort(), [
     "asyncImports",
     "close",
+    "computeUnits",
     "heapCap",
     "httpFrames",
     "invoke",

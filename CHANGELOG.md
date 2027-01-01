@@ -22,6 +22,8 @@ what a verb may reach, and every run has a time limit. [Try it](README.md#try-it
   limits on time and memory. An uploaded verb has no network access.
 - [`@restact/hono`](packages/hono/README.md) and [`@restact/express`](packages/express/README.md) mount the core in an app.
 - [`@restact/store-sql`](packages/store-sql/README.md) keeps objects and verbs in SQLite, Postgres or Cloudflare D1.
+- Verb owners and direct operators can [request the measured tick count](docs/authoring-verbs.md#measure-a-representative-call)
+  of a JavaScript call tree on supported runners. Responses with a count carry `Cache-Control: no-store` (#1146).
 - Options of the core add [MCP for agents](docs/agents.md), [verbs that shape their HTTP response](packages/core/README.md#http-verbs),
   [signed incoming webhooks](packages/core/README.md#webhook-verification), [secrets](packages/core/README.md#secrets),
   [quotas](packages/core/README.md#owner-quota) and [verbs in the app's own code, over data it already has](docs/existing-data.md).

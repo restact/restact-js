@@ -144,6 +144,7 @@ import {
 } from "./webhookDeploy.ts";
 
 export type VerbsCtx = ObjectsCtx & {
+  compute?: ReturnType<typeof import("./computeUnits.ts").computeReport>;
   // The correlation ids given to driver calls (ADR 0023 section 5).
   executors: Executors;
   verbs: VerbStore;

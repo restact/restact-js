@@ -31,6 +31,7 @@ export const createProcessPool = async (options?: unknown) => {
   let used = false;
   const fake = Object.create(null) as Record<string, unknown>;
   Object.assign(fake, real, {
+    computeUnits: false, // The process wire carries no script count.
     containment: s.containment ?? CONTAINED,
     ...(s.composes === undefined ? {} : { composes: s.composes }),
     invoke: async (...a: Parameters<typeof real.invoke>) => {

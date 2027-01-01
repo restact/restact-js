@@ -1,6 +1,7 @@
 import { serveAccessor } from "./accessors.ts";
 import { checkAdmission } from "./admit.ts";
 import { type BindingConfig, markFullAuthority } from "./binding.ts";
+import { COMPUTE_TOKEN } from "./computeUnits.ts";
 import { coreCors } from "./cors.ts";
 import {
   checkRequestTimeout,
@@ -682,6 +683,7 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     ...(http ? ["verb-http-handler", "verb-relative-location", "verb-http-query"] : []),
     ...(mcp !== undefined ? ["mcp-facet"] : []),
     "invocation-write-scope",
+    ...(provider.configured === true && opts.runner.computeUnits === true ? [COMPUTE_TOKEN] : []),
     "host-api-root",
     "presentation-verbs",
     ...(idempotency ? ["idempotency-key"] : []),

@@ -26,6 +26,7 @@ import {
   type Server,
   sameCells,
   startServer,
+  startUnmeteredReference,
 } from "./harness.ts";
 import { PASSES, type Pass } from "./passes.ts";
 import { fillPool, warmChain } from "./warm.ts";
@@ -176,7 +177,7 @@ const prepareContained = async (
   options: Parameters<typeof startServer>[0],
 ): Promise<void> => {
   const { RESTACT_CONFORMANCE_TOKEN: token, RESTACT_TOKEN_OPERATOR: operator } = server.tokens;
-  const reference = await startServer(options);
+  const reference = await startUnmeteredReference(options);
   const compare = async (stage: "before" | "after") => {
     const pooled = await discovery(reference);
     const contained = await discovery(server);

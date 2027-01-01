@@ -1720,10 +1720,11 @@ describe("the leg on the process pool (ADR 0024 slice 9, task 6)", () => {
   test("X6b.16: documents that list fewer verbs than were deployed end the leg before the binary", () => {
     for (const keepVerbs of [0, PORTS.length - 1]) {
       const r = leg(PROCESS, { keepVerbs });
-      const cut = r.events.filter((e) => e.event === "truncated") as (Event & { origin: string })[];
-      assert.ok(
-        new Set(cut.map((e) => e.origin)).size >= 2,
-        "both servers' documents were not cut",
+      const cut = r.events.filter((e) => e.event === "truncated") as (Event & { side: string })[];
+      assert.deepEqual(
+        cut.map((e) => e.side),
+        ["reference", "contained", "reference", "contained", "reference", "contained"],
+        "both servers' documents must be cut in every pass",
       );
       assert.deepEqual(r.runs, [], `${keepVerbs} verbs: the binary ran`);
       assert.ok(r.status === 1 || r.status === 2, `${keepVerbs} verbs: ${r.status} ${said(r)}`);

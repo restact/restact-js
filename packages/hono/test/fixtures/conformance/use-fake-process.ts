@@ -48,7 +48,7 @@ if (s.respawnAfterDeployMs !== undefined || altered) {
     if (s.keepVerbs !== undefined && discovery && seen.has(url.origin)) {
       const doc = (await res.json()) as Doc;
       doc.verbs = doc.verbs.slice(0, s.keepVerbs);
-      note("truncated", { origin: url.origin, verbs: doc.verbs.length });
+      note("truncated", { side: url.origin === contained ? "contained" : "reference" });
       return Response.json(doc, { status: res.status });
     }
     if (url.origin !== contained) return res;

@@ -177,14 +177,31 @@ const prepareContained = async (
 ): Promise<void> => {
   const { RESTACT_CONFORMANCE_TOKEN: token, RESTACT_TOKEN_OPERATOR: operator } = server.tokens;
   const reference = await startServer(options);
-  const compare = async () => {
-    const differs = documentDiff(await discovery(reference), await discovery(server));
+  const compare = async (stage: "before" | "after") => {
+    const pooled = await discovery(reference);
+    const contained = await discovery(server);
+    // Two documents missing the same verbs compare as equal. A pass may also list built-in verbs.
+    if (stage === "after") {
+      for (const [name, doc] of [
+        ["the pool server's", pooled],
+        ["the contained server's", contained],
+      ] as const) {
+        const { verbs } = doc as { verbs: unknown[] };
+        if (!Array.isArray(verbs))
+          throw new Error(`conformance: ${name} discovery has no verb list`);
+        if (verbs.length < PORTS.length)
+          throw new Error(
+            `conformance: ${name} discovery lists ${verbs.length} verbs after the deploys, fewer than the ${PORTS.length} deployed`,
+          );
+      }
+    }
+    const differs = documentDiff(pooled, contained);
     if (differs.length)
       throw new Error(`conformance: discovery differs from the pool's:\n${differs.join("\n")}`);
   };
   try {
     // Before any deploy too: a runner that lacks a feature can refuse a port without naming the feature.
-    await compare();
+    await compare("before");
     const unwalled = PORTS.filter((p) => !CHAIN.includes(p) && !FAN.includes(p));
     await deployPorts(server.baseUrl, token, operator, unwalled);
     const call = async () => {
@@ -219,18 +236,7 @@ const prepareContained = async (
       reference.tokens;
     await deployPorts(reference.baseUrl, refToken, refOperator, unwalled);
     await deployVerbs(reference.baseUrl, refToken, refOperator, sized);
-    // Two documents that lack the same verbs compare as equal. At least, since a pass can list a built-in verb too.
-    for (const [name, side] of [
-      ["the pool server's", reference],
-      ["the contained server's", server],
-    ] as const) {
-      const { verbs } = (await discovery(side)) as { verbs: unknown[] };
-      if (verbs.length < PORTS.length)
-        throw new Error(
-          `conformance: ${name} discovery lists ${verbs.length} verbs after the deploys, fewer than the ${PORTS.length} deployed`,
-        );
-    }
-    await compare();
+    await compare("after");
   } finally {
     await reference.close();
   }

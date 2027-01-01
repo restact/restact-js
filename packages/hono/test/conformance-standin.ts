@@ -38,6 +38,15 @@ export type Run = {
   at: number;
 };
 
+// One run for all the rows that only read its output.
+export const runOnce = <T>(run: () => T) => {
+  let result: T | undefined;
+  return () => {
+    result ??= run();
+    return result;
+  };
+};
+
 export const jsonLines = <T>(file: string): T[] =>
   existsSync(file)
     ? readFileSync(file, "utf8")

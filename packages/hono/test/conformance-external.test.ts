@@ -40,7 +40,7 @@ import {
   type Server,
   startServer,
 } from "./conformance/harness.ts";
-import { jsonLines, PINNED, type Run, SWAPPED, standIn } from "./conformance-standin.ts";
+import { jsonLines, PINNED, type Run, runOnce, SWAPPED, standIn } from "./conformance-standin.ts";
 import { CONTAINED, canned, refusedUpgrade } from "./fixtures/conformance/canned-executor.ts";
 import "./fixtures/conformance/use-canned-external.ts";
 
@@ -807,15 +807,6 @@ exec ${quote(WORKERD)} "$@"
   }
 };
 
-// One run for all the rows that only read its output.
-const once = <T>(run: () => Promise<T>) => {
-  let result: Promise<T> | undefined;
-  return () => {
-    result ??= run();
-    return result;
-  };
-};
-
 const said = (r: LegRun) => `status ${r.status}\n${r.out.slice(-3000)}`;
 // The part of the output that belongs to one pass.
 const section = (r: LegRun, pass: (typeof PASS_NAMES)[number]) => {
@@ -838,7 +829,7 @@ const SERVER_HELD = 40;
 const FRONT_HELD = 60;
 const injected = (kind: string, dropped: number) => [{ kind, classification: "canned", dropped }];
 
-const green = once(() =>
+const green = runOnce(() =>
   runLeg({
     passes: () =>
       PASS_NAMES.map((_, nr) => ({
@@ -854,7 +845,7 @@ const green = once(() =>
 );
 
 // The pool's passes go wrong in three ways that each give 1: a changed table, the server's breach and the front's event.
-const red = once(() =>
+const red = runOnce(() =>
   runLeg({
     tables: { core: SWAPPED },
     passes: (root) => [{}, { breach: join(root, "arm") }, { frontSecurity: true }],
@@ -873,7 +864,7 @@ const red = once(() =>
 
 // workerd is killed during the first pass; the second's front cannot be read a second time; in the third the server
 // breaks the protocol after the binary's last call, while a spare is still short.
-const lost = once(() =>
+const lost = runOnce(() =>
   runLeg({
     passes: (root) => [{}, { frontUnreadable: true }, { lateBreach: join(root, "late") }],
     during: (
@@ -888,7 +879,7 @@ if (name === "core") {
 );
 
 // One spare of the first pass does not come back after the binary; nothing else is wrong in the run.
-const short = once(() =>
+const short = runOnce(() =>
   runLeg({
     only: ["core"],
     passes: (root) => [{ shortSpares: join(root, "short") }],
@@ -898,7 +889,7 @@ const short = once(() =>
 );
 
 // The binary is gone when the pass comes to start it.
-const errored = once(() =>
+const errored = runOnce(() =>
   runLeg({
     only: ["core"],
     passes: () => [{ serverEvents: injected("executor-lost", 0), removeBinary: true }],

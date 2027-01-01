@@ -47,7 +47,7 @@ import {
   startServer,
   type Tokens,
 } from "./conformance/harness.ts";
-import { jsonLines, PINNED, type Run, SWAPPED, standIn } from "./conformance-standin.ts";
+import { jsonLines, PINNED, type Run, runOnce, SWAPPED, standIn } from "./conformance-standin.ts";
 import { problemCode } from "./harness.ts";
 
 const here = new URL(".", import.meta.url).pathname;
@@ -1607,6 +1607,10 @@ describe("the leg on the process pool (ADR 0024 slice 9, task 6)", () => {
     };
   };
   const PROCESS = ["--driver", "process"];
+  // The chain and the fan are deployed together, so both sets of assertions can read the same walls.
+  const threadRun = runOnce(() => leg([]));
+  const measuredRun = runOnce(() => leg(PROCESS, { startMs: 400 }));
+  const cappedRun = runOnce(() => leg(PROCESS, { startMs: 5000 }));
   const count = (events: Event[], name: string) => events.filter((e) => e.event === name).length;
   const said = (r: { out: string; err: string }) => r.out.slice(-1500) + r.err.slice(-1500);
   test("9e.01: an unknown or missing driver, or one with --composition, exits 2 and starts nothing", () => {
@@ -1663,7 +1667,7 @@ describe("the leg on the process pool (ADR 0024 slice 9, task 6)", () => {
   test("9e.04: the process leg runs the pool leg's passes against the same lists and tables, on a pool of 8", () => {
     const core = PINNED.core.replace(/(PASS OPT\/COMP-05 .*)\[\d+ ms\]/, "$1[4321 ms]");
     assert.notEqual(core, PINNED.core, "the core table has no OPT/COMP-05");
-    const pool = leg([]);
+    const pool = threadRun();
     const contained = leg(PROCESS, {}, { core });
     assert.equal(pool.status, 0, said(pool));
     assert.equal(contained.status, 0, said(contained));
@@ -1759,7 +1763,7 @@ describe("the leg on the process pool (ADR 0024 slice 9, task 6)", () => {
 
   // The reference must get the same walls as the contained server, or the whole comparison fails a slow machine.
   test("X6b.04: walls above the default, from a slow start, do not fail the comparison", () => {
-    const r = leg(PROCESS, { startMs: 400 });
+    const r = measuredRun();
     assert.equal(r.status, 0, said(r));
     assert.equal(r.runs.length, 3);
     for (const { walls, fan } of r.runs) {
@@ -1779,7 +1783,7 @@ describe("the leg on the process pool (ADR 0024 slice 9, task 6)", () => {
   });
 
   test("9e.07: the chain's wall is 2000 ms plus nine measured starts", () => {
-    const r = leg(PROCESS, { startMs: 400 });
+    const r = measuredRun();
     assert.equal(r.status, 0, said(r));
     assert.equal(r.runs.length, 3);
     for (const { walls } of r.runs) {
@@ -1791,7 +1795,7 @@ describe("the leg on the process pool (ADR 0024 slice 9, task 6)", () => {
   });
 
   test("9e.07: a slow start stops the wall at 30 s", () => {
-    const r = leg(PROCESS, { startMs: 5000 });
+    const r = cappedRun();
     assert.equal(r.status, 0, said(r));
     assert.equal(r.runs.length, 3);
     for (const { walls } of r.runs) assert.deepEqual(walls, Array(9).fill(30));
@@ -1799,7 +1803,7 @@ describe("the leg on the process pool (ADR 0024 slice 9, task 6)", () => {
 
   // Passes today: it holds the pool leg where it is.
   test("9e.07: the pool leg deploys the chain without a wall", () => {
-    const r = leg([]);
+    const r = threadRun();
     assert.equal(r.status, 0, said(r));
     assert.equal(r.runs.length, 3);
     for (const { walls } of r.runs) assert.deepEqual(walls, Array(9).fill(null));
@@ -1808,7 +1812,7 @@ describe("the leg on the process pool (ADR 0024 slice 9, task 6)", () => {
   // Decided for OPT/COMP-06: 18 starts, the fan, its 16 children in turn and the refused one. The measured start
   // carries the same clock error as 9e.07's, times 18.
   test("9e.08: conf:fan's wall is 2000 ms plus eighteen measured starts, and is printed", () => {
-    const r = leg(PROCESS, { startMs: 400 });
+    const r = measuredRun();
     assert.equal(r.status, 0, said(r));
     assert.equal(r.runs.length, 3);
     for (const { fan } of r.runs) {
@@ -1818,7 +1822,7 @@ describe("the leg on the process pool (ADR 0024 slice 9, task 6)", () => {
   });
 
   test("9e.08: a slow start stops conf:fan's wall at 30 s", () => {
-    const r = leg(PROCESS, { startMs: 5000 });
+    const r = cappedRun();
     assert.equal(r.status, 0, said(r));
     assert.equal(r.runs.length, 3);
     for (const { fan } of r.runs) assert.equal(fan, 30);
@@ -1826,7 +1830,7 @@ describe("the leg on the process pool (ADR 0024 slice 9, task 6)", () => {
 
   // Passes today: it holds the pool leg where it is.
   test("9e.08: the pool leg deploys conf:fan without a wall", () => {
-    const r = leg([]);
+    const r = threadRun();
     assert.equal(r.status, 0, said(r));
     assert.equal(r.runs.length, 3);
     for (const { fan } of r.runs) assert.equal(fan, null);

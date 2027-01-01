@@ -1163,6 +1163,19 @@ Amended 2026-12-30 (slice X6b, [#319](https://github.com/restact/restact-js/issu
 `/.well-known/restact` documents, for every contained leg. The document holds no base URL, so the rule is no difference
 at all; the walls that a leg measures are given to the server it is compared with.
 
+Amended 2026-12-31 ([#1067](https://github.com/restact/restact-js/pull/1067)): `startExternalServer` starts a new
+executor server and workerd for each pass. The Worker and the Node harness use the same `conformanceApp`. The front
+connects over a Unix socket. Both the front and the server must report bubblewrap, reach `test` and
+`uncontained: false` before the binary runs.
+
+- Each contained run compares its whole discovery document with a thread pool server's before and after deployment.
+  The reference gets the same verbs in the same order and with the same time limits. A separate test (X6b.06)
+  deploys a WebAssembly component and compares the front and the Node process pool directly using test executors.
+- Correction to C5 under Evidence. The results of OPT/COMP-05 and OPT/COMP-06 depend on the time available to
+  start children. Each run times a second call through its own front, including the wait for all spare children to
+  return. The chain gets 2,000 ms plus nine times that measurement and the fan gets 2,000 ms plus eighteen times
+  the measurement. Both limits are capped at 30,000 ms. [ADR 0008](0008-conformance-ci.md) describes the pinned results.
+
 ## Test matrix
 
 Beyond ADR 0023's and ADR 0024's:

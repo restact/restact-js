@@ -7,7 +7,7 @@ import type { ObjectStore } from "../src/index.ts";
 import { type CallInit, type Rig, rig } from "./dataPlane.helpers.ts";
 import { putCode, putPolicy } from "./deploy.helpers.ts";
 import { outErr, outOk } from "./helpers.ts";
-import { put, putPublic, who } from "./invoke.helpers.ts";
+import { put, putPublic, putRaw, who } from "./invoke.helpers.ts";
 import { spyPuts } from "./wasm.helpers.ts";
 
 const SECRET = "SECRET-7f3a";
@@ -55,6 +55,17 @@ describe("who receives restact_failure", () => {
     assert.equal(await mayReplace(r, "bob"), false, "control: bob may not replace the code");
     await putPolicy(r, "/a:v", { execute: ["public"] });
     withheld(await failed(r, null));
+  });
+
+  it("a stored route that takes no new code keeps the same failure-detail permissions", async () => {
+    const r = rig({ objectBinding: "implicit", noAnchors: true });
+    const route = "a\u200bb:v";
+    await putRaw(r, route, { policy: { execute: ["public"] } });
+    r.stub.handler = () => outErr("script-error", MESSAGE);
+    const path = `/${route}`;
+    assert.equal((await putCode(r, path, { as: "alice" })).status, 400);
+    assert.deepEqual(await memberOf(r, "alice", path), { ...MEMBER, source: { name: route } });
+    withheld(await failed(r, "bob", path));
   });
 
   it("a write grantee does", async () => {

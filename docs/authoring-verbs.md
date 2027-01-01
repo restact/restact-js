@@ -82,6 +82,12 @@ the server returns `400`. Uploading to a route you already own replaces the verb
 To create a verb only if the route is free, add `-H 'If-None-Match: *'`. If the
 verb exists, you get `412` and the original stays in place.
 
+Check the [characters of a new path](../packages/core/README.md#characters-of-a-new-path)
+in your route and each `calls` entry. For example, `my files:save` works, but a trailing
+space in `my files :save` gives `400 invalid-input` even when replacing code. An action
+that tries to create an object at such a path gets a catchable `invalid-input`. It can
+still update an existing object there if the caller has permission.
+
 A verb you create is yours alone to call, read and replace. Add `exec=public` to let everyone
 call it. Its source stays private until you open `read` with a `PUT` to `<route>/policy`. Keep
 credentials out of the source all the same. Replacing a verb keeps its policy.

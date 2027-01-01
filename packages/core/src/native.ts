@@ -6,7 +6,7 @@
 import type { Deadline } from "./deadline.ts";
 import { jcs } from "./json.ts";
 import { essence, legalHeader, MEDIA_TYPE } from "./objects.ts";
-import { concreteRoute, parseRoute, routeKey } from "./path.ts";
+import { concreteRoute, NEW_ROUTE_DETAIL, parseRoute, routeKey, validNewPath } from "./path.ts";
 import { isPlain, parseVerbWritten } from "./policy.ts";
 import { type Settled, settle } from "./settle.ts";
 import {
@@ -130,6 +130,7 @@ export function checkNativeVerbs(opt: unknown, maxPathBytes: number): NativeRegi
     if (parsed === undefined || "tooLong" in parsed) {
       throw fail("route", "is not a route this server accepts");
     }
+    if (!validNewPath(parsed.pattern)) throw fail("route", NEW_ROUTE_DETAIL);
     const key = routeKey(parsed);
     if (keys.has(key)) throw fail("route", `repeats the route ${key}`);
     if (kind !== "function" && kind !== "action") throw fail("kind", "must be function or action");
@@ -194,6 +195,7 @@ export function checkNativeVerbs(opt: unknown, maxPathBytes: number): NativeRegi
         const t =
           typeof cr === "string" && !cr.includes("*") ? concreteRoute(cr, maxPathBytes) : undefined;
         if (!t) throw fail("calls", "has an entry whose route is not a concrete route");
+        if (!validNewPath(t.pattern)) throw fail("calls", NEW_ROUTE_DETAIL);
         if (ck !== "function" && ck !== "action")
           throw fail("calls", "has an entry whose kind is not function or action");
         if (kind === "function" && ck === "action")

@@ -180,7 +180,8 @@ describe("a refused write (W2, Q12)", () => {
   it("a path with a line feed is escaped in the line", async (t) => {
     const log = logged(t);
     const r = await checked(refuseMarker);
-    await bare(await put(r, "/pets/a%0Ab", BAD), 201);
+    await seed(r.inner, "/pets/a\nb", { members: {}, policy: PUBLIC });
+    await bare(await put(r, "/pets/a%0Ab", BAD), 204);
     assert.deepEqual(await members(r, "/pets/a\nb"), BAD);
     assert.equal(lines(log).length, 1, JSON.stringify(lines(log)));
     namesPath(lines(log), "pets/a%0Ab");

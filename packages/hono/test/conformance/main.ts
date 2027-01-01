@@ -180,7 +180,7 @@ const prepareContained = async (
   const compare = async (stage: "before" | "after") => {
     const pooled = await discovery(reference);
     const contained = await discovery(server);
-    // Two documents missing the same verbs compare as equal. A pass may also list built-in verbs.
+    // Matching documents can still omit or duplicate the same verb. Only the deployed ports belong here.
     if (stage === "after") {
       for (const [name, doc] of [
         ["the pool server's", pooled],
@@ -189,9 +189,9 @@ const prepareContained = async (
         const { verbs } = doc as { verbs: unknown[] };
         if (!Array.isArray(verbs))
           throw new Error(`conformance: ${name} discovery has no verb list`);
-        if (verbs.length < PORTS.length)
+        if (verbs.length !== PORTS.length)
           throw new Error(
-            `conformance: ${name} discovery lists ${verbs.length} verbs after the deploys, fewer than the ${PORTS.length} deployed`,
+            `conformance: ${name} discovery lists ${verbs.length} verbs after the deploys, expected ${PORTS.length}`,
           );
       }
     }

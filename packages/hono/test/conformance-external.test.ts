@@ -184,7 +184,7 @@ type ExternalServer = Omit<Server, "objects"> & {
 // The paths are variables so that typecheck passes while a module is missing, and the failure is the row's own.
 const load = async (path: string): Promise<Record<string, unknown>> => import(path);
 
-const startExternal = async (options: PassOptions): Promise<ExternalServer> => {
+const startExternal = async (options: PassOptions, stop?: AbortSignal): Promise<ExternalServer> => {
   ensureGen();
   const external = await load("./conformance/external.ts");
   const seam = await load("./conformance/executor-server.ts");
@@ -192,11 +192,11 @@ const startExternal = async (options: PassOptions): Promise<ExternalServer> => {
   const stand = await load("./fixtures/conformance/canned-executor.ts");
   assert.equal(seam.startExecutor, stand.startExecutor, "executor-server.ts was not replaced");
   const start = external.startExternalServer as
-    | ((o: PassOptions) => Promise<ExternalServer>)
+    | ((o: PassOptions, stop?: AbortSignal) => Promise<ExternalServer>)
     | undefined;
   assert.ok(start, "external.ts exports no startExternalServer");
   // Past the leg's own bounds (20 s to listen, 30 s for /__leg), so that a missing bound fails and cleans up.
-  return within("startExternalServer", start(options), 90_000);
+  return within("startExternalServer", start(options, stop), 90_000);
 };
 
 // A process is its id and its start time: an id alone can be given out again.
@@ -380,7 +380,8 @@ describe("the conformance app in workerd on an executor server", () => {
           await deploy(reference);
           await deploy(front);
           const full = await discovery(front);
-          assert.ok(full.verbs.length > empty.verbs.length, "the ports are not listed");
+          assert.equal(empty.verbs.length, 0);
+          assert.equal(full.verbs.length, PORTS.length);
           assert.deepEqual(documentDiff(await discovery(reference), full), []);
           assert.deepEqual((await front.events()).breaches, []);
         } finally {
@@ -486,6 +487,55 @@ describe("the conformance app in workerd on an executor server", () => {
         /fetch failed/,
       );
     });
+  });
+
+  test("X6b.28: a stop before startup opens no executor server", async () => {
+    await withLeg(async (_watch, keep) => {
+      const reason = new Error("stopped before startup");
+      await assert.rejects(
+        async () => keep(await startExternal({}, AbortSignal.abort(reason))),
+        (e) => e === reason,
+      );
+      assert.equal(canned.started.length, 0);
+    });
+  });
+
+  test("X6b.28: a stop while workerd starts removes every process and directory", {
+    timeout: 120_000,
+  }, async () => {
+    const root = mkdtempSync(join(tmpdir(), "restact-x6b-start-"));
+    const workerd = await load("./fixtures/conformance/switchable-workerd.ts");
+    const useBin = workerd.useBin as (path?: string) => void;
+    try {
+      // The control pipe stays open without a listen event until the harness ends this process.
+      const stand = join(root, "workerd");
+      const marker = join(root, "cwd");
+      writeFileSync(stand, `#!/bin/sh\npwd > ${quote(marker)}\nexec sleep 60\n`);
+      chmodSync(stand, 0o700);
+      await withLeg(async (watch, keep) => {
+        const before = readdirSync(parentOfSockets());
+        useBin(stand);
+        const stop = new AbortController();
+        const poll = setInterval(() => {
+          if (!existsSync(marker) || !readFileSync(marker, "utf8").endsWith("\n")) return;
+          watch.sample();
+          stop.abort();
+          clearInterval(poll);
+        }, 25);
+        try {
+          await assert.rejects(async () => keep(await startExternal({}, stop.signal)), {
+            name: "AbortError",
+          });
+        } finally {
+          clearInterval(poll);
+        }
+        assert.ok(!existsSync(readFileSync(marker, "utf8").trim()), "workerd's directory is left");
+        await nothingLeft(watch, socketDirOf(before));
+      });
+    } finally {
+      useBin();
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   test("X6b.08: a start whose workerd ends at once leaves no server, child, socket or directory", {
@@ -1209,7 +1259,7 @@ describe("main.ts --driver external", {
         assert.ok(r.laterMs !== undefined, `the leg ended at the repeat: ${said(r)}`);
         assert.ok(r.laterMs < 5_000, `the later signal did not end the leg: ${r.laterMs} ms`);
       }
-      assert.notEqual(r.status, 0, said(r));
+      assert.equal(r.status, name === "SIGINT" ? 130 : 143, said(r));
       assert.match(r.out, new RegExp(`\\b${name}\\b`), "the output does not name the signal");
       assert.equal(passesOf(r, "start").length, 1, "another pass was started after the signal");
     });

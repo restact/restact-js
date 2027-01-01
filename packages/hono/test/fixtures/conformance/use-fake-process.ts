@@ -21,7 +21,7 @@ const s = JSON.parse(readFileSync(process.env.FAKE_PROCESS_SCENARIO ?? "", "utf8
   driftAfterDeploy?: boolean;
   driftWallAfterDeploy?: boolean;
   driftWallVerb?: string;
-  keepVerbs?: number;
+  verbCount?: number;
 };
 const note = (event: string, more = {}) =>
   appendFileSync(s.log, `${JSON.stringify({ event, ...more })}\n`);
@@ -32,7 +32,7 @@ let contained: string | undefined;
 type Capabilities = { interfaces?: string[]; maxDurationSeconds?: number };
 type Doc = { verbs: { verb: { name: string; capabilities: Capabilities } }[] };
 
-const altered = s.driftAfterDeploy || s.driftWallAfterDeploy || s.keepVerbs !== undefined;
+const altered = s.driftAfterDeploy || s.driftWallAfterDeploy || s.verbCount !== undefined;
 if (s.respawnAfterDeployMs !== undefined || altered) {
   globalThis.fetch = async (input, init) => {
     const url = new URL(String(input));
@@ -45,10 +45,11 @@ if (s.respawnAfterDeployMs !== undefined || altered) {
     const res = await real(input, init);
     const discovery = url.pathname.endsWith("/.well-known/restact");
     // Both servers, so that the two documents stay equal. Only once deployed to: an empty list before that is normal.
-    if (s.keepVerbs !== undefined && discovery && seen.has(url.origin)) {
+    if (s.verbCount !== undefined && discovery && seen.has(url.origin)) {
       const doc = (await res.json()) as Doc;
-      doc.verbs = doc.verbs.slice(0, s.keepVerbs);
-      note("truncated", { side: url.origin === contained ? "contained" : "reference" });
+      // Repeat the list so a scenario can add a duplicate as well as remove entries.
+      doc.verbs = doc.verbs.concat(doc.verbs).slice(0, s.verbCount);
+      note("resized", { side: url.origin === contained ? "contained" : "reference" });
       return Response.json(doc, { status: res.status });
     }
     if (url.origin !== contained) return res;

@@ -1721,28 +1721,28 @@ describe("the leg on the process pool (ADR 0024 slice 9, task 6)", () => {
   });
 
   // Two documents that lack the same verbs compare as equal, so the count is checked beside the comparison.
-  test("X6b.16: documents that list fewer verbs than were deployed end the leg before the binary", () => {
-    for (const keepVerbs of [0, PORTS.length - 1]) {
-      const r = leg(PROCESS, { keepVerbs });
-      const cut = r.events.filter((e) => e.event === "truncated") as (Event & { side: string })[];
+  test("X6b.16: documents with the wrong number of deployed verbs end the leg before the binary", () => {
+    for (const verbCount of [0, PORTS.length - 1, PORTS.length + 1]) {
+      const r = leg(PROCESS, { verbCount });
+      const altered = r.events.filter((e) => e.event === "resized") as (Event & { side: string })[];
       assert.deepEqual(
-        cut.map((e) => e.side),
+        altered.map((e) => e.side),
         ["reference", "contained", "reference", "contained", "reference", "contained"],
-        "both servers' documents must be cut in every pass",
+        "both servers' documents must be altered in every pass",
       );
-      assert.deepEqual(r.runs, [], `${keepVerbs} verbs: the binary ran`);
-      assert.ok(r.status === 1 || r.status === 2, `${keepVerbs} verbs: ${r.status} ${said(r)}`);
+      assert.deepEqual(r.runs, [], `${verbCount} verbs: the binary ran`);
+      assert.ok(r.status === 1 || r.status === 2, `${verbCount} verbs: ${r.status} ${said(r)}`);
       const told = r.err
         .split("\n")
         .some(
           (l) =>
             /verb/i.test(l) &&
             new RegExp(`\\b${PORTS.length}\\b`).test(l) &&
-            new RegExp(`\\b${keepVerbs}\\b`).test(l),
+            new RegExp(`\\b${verbCount}\\b`).test(l),
         );
       assert.ok(
         told,
-        `no line says ${PORTS.length} verbs expected and ${keepVerbs} seen: ${said(r)}`,
+        `no line says ${PORTS.length} verbs expected and ${verbCount} seen: ${said(r)}`,
       );
     }
   });

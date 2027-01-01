@@ -14,7 +14,7 @@ type Scenario = {
   driftAfterDeploy?: boolean; // the contained server's discovery loses an interface once it has verbs
   driftWallAfterDeploy?: boolean; // the contained server's discovery shows one verb another wall once it has verbs
   driftWallVerb?: string; // which verb that is; conf:slow by default
-  keepVerbs?: number; // both servers' discovery lists no more verbs than this once they have verbs
+  verbCount?: number; // the number of verbs both servers list after deployment
 };
 
 const CONTAINED = { preset: "bubblewrap", presetVersion: "0.11.1", reach: "test" };

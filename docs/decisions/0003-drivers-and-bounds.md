@@ -200,8 +200,8 @@ and the verb cannot catch it: its `catch` does not run. A string that doubles un
 ordinary `script-error` RangeError. A stack overflow ends the call `memory-limit` too, and the message names the stack
 that tripped. Guest recursion trips the runner's own limit on every driver: "script stack limit exceeded"
 (restactd#1812; `packages/runner/test/codes.test.ts` on both drivers). When the host engine's stack trips first the
-message is "call stack exhausted" (`packages/runner/src/call.ts`): in process a source nested past the parser's stack
-does that, from `validate` and from `invoke`, while on the pool the same source trips the runner's limit
+message is "call stack exhausted" (`packages/runner/src/call.ts`). For deeply nested source, `validate` and `invoke`
+can exhaust the host stack even on the pool, as observed on macOS arm64. Both limits give a minted `memory-limit`
 (`test/validate-deep.test.ts`, `test/async-entry.test.ts`). The core module declares a linear-memory maximum of 2560
 pages (160 MiB; minimum 19 pages), checked by `test/runner-memory.test.ts` (restactd#1238), so memory outside the heap
 has a ceiling beside the size caps (source 256 KiB, input 12 MiB). Node's `resourceLimits` cap V8's heap, not wasm

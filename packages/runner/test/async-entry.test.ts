@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type { Imports, LogEntry, Outcome, Runner } from "./contract.ts";
-import { bytes, fail, makeRunner, ok, text, verb } from "./invoke-helpers.ts";
+import { assertParserOverflow, bytes, fail, makeRunner, ok, text, verb } from "./invoke-helpers.ts";
 import { makePool } from "./pool-helpers.ts";
 
 // The runner runs promise jobs inside the call: an async entry point answers its resolved value, a rejection fails
@@ -275,15 +275,10 @@ for (const [name, make] of makers) {
         assert.equal(text(ok(await go(plain, src, 2000))), "ok");
     });
 
-    // The message names the stack that tripped first: the host's in process, the runner's own on the pool.
     it("an over-nested source is memory-limit from invoke", async () => {
       const src = `function invoke(i) { return ${"(".repeat(100_000)}1${")".repeat(100_000)}; }`;
       const e = fail(await go(plain, src, 2000));
-      assert.deepEqual([e.code, e.minted], ["memory-limit", true], e.message);
-      assert.equal(
-        e.message,
-        name === "pool" ? "script stack limit exceeded" : "call stack exhausted",
-      );
+      assertParserOverflow(e, name);
       await serves(plain);
     });
   });

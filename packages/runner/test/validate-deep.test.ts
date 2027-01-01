@@ -1,22 +1,20 @@
 // A source nested past the parser's stack answers memory-limit (minted) from validate on every driver, never
-// syntax-error: the in-process host and the pool's runner overflow at different depths, and the code is the same.
+// syntax-error. The error names the stack that overflowed first.
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
-import { fail, makeRunner } from "./invoke-helpers.ts";
+import { assertParserOverflow, fail, makeRunner } from "./invoke-helpers.ts";
 import { makePool } from "./pool-helpers.ts";
 
 type V = {
   validate(s: string): Promise<import("./contract.ts").Outcome<void>>;
   close(): Promise<void>;
 };
-// Each driver names its own overflow: the host's stack trips first in process, the runner's limit on the pool.
-const drivers: { name: string; make: () => Promise<V>; message: string }[] = [
+const drivers: { name: string; make: () => Promise<V> }[] = [
   {
     name: "in process",
     make: () => makeRunner() as unknown as Promise<V>,
-    message: "call stack exhausted",
   },
-  { name: "pool", make: () => makePool(), message: "script stack limit exceeded" },
+  { name: "pool", make: () => makePool() },
 ];
 const nested = (n: number) => `export default ${"[".repeat(n)}`;
 const closed = (n: number) => `export default ${"[".repeat(n)}${"]".repeat(n)}`;
@@ -32,8 +30,7 @@ for (const d of drivers) {
     for (const n of [200_000, 5000]) {
       it(`${n} unclosed levels answer memory-limit, minted`, async () => {
         const e = fail(await v.validate(nested(n)));
-        assert.deepEqual([e.code, e.minted], ["memory-limit", true], e.message);
-        assert.equal(e.message, d.message);
+        assertParserOverflow(e, d.name);
       });
     }
 

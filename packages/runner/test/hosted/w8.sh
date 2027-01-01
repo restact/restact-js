@@ -62,7 +62,11 @@ check_env_file() {
     echo "w8.sh: $file is missing" >&2
     return 1
   }
-  mode=$(stat -c %a "$file") || return 1
+  if [[ $OSTYPE == darwin* ]]; then
+    mode=$(stat -f %OLp "$file") || return 1
+  else
+    mode=$(stat -c %a "$file") || return 1
+  fi
   [[ $mode == 600 ]] || {
     echo "w8.sh: $file must be mode 0600" >&2
     return 1

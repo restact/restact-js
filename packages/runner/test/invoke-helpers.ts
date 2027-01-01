@@ -62,3 +62,11 @@ export async function notReadyError(): Promise<new (...a: never[]) => Error> {
     ...a: never[]
   ) => Error;
 }
+
+// Either the engine or the guest can exhaust its stack first during parsing. The separate
+// guest recursion tests require the guest's own limit.
+export function assertParserOverflow(e: RunnerError, driver: string): void {
+  assert.deepEqual([e.code, e.minted], ["memory-limit", true], e.message);
+  if (driver === "pool" && e.message === "script stack limit exceeded") return;
+  assert.equal(e.message, "call stack exhausted");
+}

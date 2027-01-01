@@ -8,10 +8,11 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { build, FIXTURES } from "./fixtures/wasm/build.ts";
+import { jcoCli } from "./helpers.ts";
 
 const test_dir = dirname(fileURLToPath(import.meta.url));
 const dir = join(test_dir, "fixtures", "wasm");
-const jco = join(test_dir, "..", "node_modules", ".bin", "jco");
+
 const wasm = (name: string) => join(dir, `${name}.wasm`);
 
 const TYPES = "rest-act:plugin/types@0.1.0";
@@ -56,7 +57,7 @@ test("every fixture is under 4 KiB", () => {
 
 for (const [name, expected] of Object.entries(IMPORTS)) {
   test(`${name} imports exactly its declared interfaces`, () => {
-    const r = spawnSync(jco, ["wit", wasm(name)], { encoding: "utf8" });
+    const r = spawnSync(process.execPath, [jcoCli(), "wit", wasm(name)], { encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
     const imports = [...r.stdout.matchAll(/^\s*import ([^;]+);/gm)].map((m) => m[1]);
     assert.deepEqual([...imports].sort(), [...expected].sort());

@@ -19,7 +19,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { PKG, TRANSPILE } from "./helpers.ts";
+import { jcoCli, PKG, TRANSPILE } from "./helpers.ts";
 
 function run(vendor: string, out: string) {
   return spawnSync(process.execPath, [TRANSPILE, "--vendor", vendor, "--out", out], {
@@ -218,10 +218,10 @@ test("js_runner's gen/ typings match a js_runner-only transpile", (t) => {
   const r = run(join(PKG, "vendor"), out);
   assert.equal(r.status, 0, r.stderr);
   const solo = tmp(t, "solo-");
-  const jco = join(PKG, "node_modules", ".bin", "jco");
   const s = spawnSync(
-    jco,
+    process.execPath,
     [
+      jcoCli(),
       "transpile",
       join(PKG, "vendor", "js_runner.wasm"),
       "-o",

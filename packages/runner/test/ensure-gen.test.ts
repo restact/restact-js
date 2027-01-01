@@ -27,8 +27,8 @@ function fixture(t: TestContext, copyVendor = false) {
   cpSync(join(PKG, "src"), join(pkg, "src"), { recursive: true });
   // A copy when the test edits a vendored file: the real vendor/ is the trust root and is never touched.
   if (copyVendor) cpSync(join(PKG, "vendor"), join(pkg, "vendor"), { recursive: true });
-  else symlinkSync(join(PKG, "vendor"), join(pkg, "vendor"));
-  symlinkSync(join(PKG, "node_modules"), join(pkg, "node_modules"));
+  else symlinkSync(join(PKG, "vendor"), join(pkg, "vendor"), "junction");
+  symlinkSync(join(PKG, "node_modules"), join(pkg, "node_modules"), "junction");
   const sh = (script: string) =>
     spawnSync(process.execPath, [join(pkg, "scripts", script)], { encoding: "utf8" });
   const gen = join(pkg, "gen");

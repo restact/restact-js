@@ -7,7 +7,17 @@ import { checkPair } from "./pair.ts";
 
 const sha256 = (b: Uint8Array | string) => createHash("sha256").update(b).digest("hex");
 const json = (pkg: string, ...p: string[]) =>
-  JSON.parse(readFileSync(join(pkg, ...p), "utf8")) as { sha256: string; version: string };
+  JSON.parse(readFileSync(join(pkg, ...p), "utf8")) as { sha256: string };
+
+// Run the installed CLI with Node. The package manager's .bin wrapper may be a shell or cmd script.
+export function installedJco(pkg: string) {
+  const dir = join(pkg, "node_modules", "@bytecodealliance", "jco");
+  const { version, bin } = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as {
+    version: string;
+    bin: { jco: string };
+  };
+  return { version, cli: join(dir, bin.jco) };
+}
 
 /** SHA-256 over the files that decide what jco is asked to build and which modules gen/ keeps, so a change to either cannot
  * leave a stale gen/. */
@@ -33,7 +43,7 @@ export function jcoPartFresh(pkg: string, genDir = join(pkg, "gen")): boolean {
     const pin = json(pkg, "vendor", "js_runner.json").sha256;
     const pair = checkPair(join(pkg, "vendor"));
     if (pair.error) return false;
-    const jco = json(pkg, "node_modules", "@bytecodealliance", "jco", "package.json").version;
+    const jco = installedJco(pkg).version;
     const gen = (...p: string[]) => join(genDir, ...p);
     const src = readFileSync(gen("integrity.js"), "utf8");
     const field = (n: string) => integrityField(src, n);

@@ -12,7 +12,7 @@ import { pluginFunctions } from "../src/plugin.ts";
 import { createWasiStubs, withHost } from "../src/stubs.ts";
 import { fuelImport, fuelImportAsync } from "../src/wasm.ts";
 import { encodeRun, FUEL_IMPORT } from "../src/wasmFrame.ts";
-import { ensureGen, PKG } from "./helpers.ts";
+import { ensureGen, fileUrl, jcoCli, PKG } from "./helpers.ts";
 import { enc, makeJ, skipNoJspi, verb } from "./inprocess-jspi-helpers.ts";
 import { fixture } from "./wasm-contract.ts";
 
@@ -33,7 +33,7 @@ const BUILDS: Build[] = [
 // `called` records every import of the kind jco can suspend that the build reached.
 async function loader(b: Build) {
   const gen = ensureGen();
-  const glue = (await import(join(gen, b.dir, `${b.name}.js`))) as Glue;
+  const glue = (await import(fileUrl(gen, b.dir, `${b.name}.js`))) as Glue;
   const cache = new Map<string, WebAssembly.Module>();
   const get = (name: string) => {
     let file = b.wasm ? `${b.dir}/${name}` : name;
@@ -213,8 +213,9 @@ function jco(name: string, extra: string[] = []) {
   const dir = mkdtempSync(join(tmpdir(), "glue-"));
   temps.push(dir);
   const r = spawnSync(
-    join(PKG, "node_modules", ".bin", "jco"),
+    process.execPath,
     [
+      jcoCli(),
       "transpile",
       join(PKG, "vendor", "js_runner.wasm"),
       "-o",

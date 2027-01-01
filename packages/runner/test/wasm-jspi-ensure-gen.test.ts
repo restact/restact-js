@@ -26,8 +26,8 @@ function fixture(t: TestContext) {
   cpSync(join(PKG, "scripts"), join(pkg, "scripts"), { recursive: true });
   cpSync(join(PKG, "package.json"), join(pkg, "package.json")); // the generator reads runnerVersion from it
   cpSync(join(PKG, "src"), join(pkg, "src"), { recursive: true });
-  symlinkSync(join(PKG, "vendor"), join(pkg, "vendor"));
-  symlinkSync(join(PKG, "node_modules"), join(pkg, "node_modules"));
+  symlinkSync(join(PKG, "vendor"), join(pkg, "vendor"), "junction");
+  symlinkSync(join(PKG, "node_modules"), join(pkg, "node_modules"), "junction");
   const gen = join(pkg, "gen");
   cpSync(pristineGen().gen, gen, { recursive: true });
   writeFileSync(join(gen, "sentinel.txt"), "x"); // a rebuild clears gen/, so this marks one

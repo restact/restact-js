@@ -661,6 +661,18 @@ for (const [what, line] of [
 }
 
 for (const phase of ["deploy", "teardown"]) {
+  test(
+    phase + " refuses a token file with special bits even when its low permissions are 0600",
+    () => {
+      const r = rig();
+      chmodSync(r.envPath, 0o4600);
+      assert.equal(statSync(r.envPath).mode & 0o7777, 0o4600);
+      const out = r.sh(phase);
+      assert.notEqual(out.code, 0, out.out);
+      assert.deepEqual(out.calls, [], "a command ran after the refusal");
+    },
+  );
+
   test(phase + " refuses a token file that others can read", () => {
     const r = rig();
     chmodSync(r.envPath, 0o644);

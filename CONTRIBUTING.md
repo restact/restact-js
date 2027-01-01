@@ -95,9 +95,18 @@ For each release, follow these steps.
 2. Move the `## Unreleased` entries of [CHANGELOG.md](CHANGELOG.md) under the new version.
 3. Set `CORE_VERSION` in `packages/core/src/mcp.ts` to the shared version. A core test fails when the two differ.
 4. Run `pnpm build`, `pnpm check:pack`, `pnpm smoke:pack` and `pnpm smoke:bundle`. `check:pack` packs each package and checks the tarball holds the licence, the README, `package.json` and every built file `main`, `types` and `exports` name. `smoke:pack` installs the tarballs in fresh projects and serves a verb from them. `smoke:bundle` bundles a consumer with esbuild.
+5. Merge, wait for the CI run on `main` to pass, then push the `vX.Y.Z` tag. [`.github/workflows/release.yml`](.github/workflows/release.yml) refuses a commit that is not on `main` or that CI has not tested there (a docs-only change skips the tests), a tag that differs from the packages' version or a package still marked private, then publishes each package with npm trusted publishing.
 
-For the first release, remove `"private": true` from each published package and update
-the checkout and local tarball instructions in the READMEs and [mounting guide](docs/mounting.md).
+### The first release
+
+The release commit also does the following. Delete this section in the same commit.
+
+- Remove `"private": true` from each published package, and the assertion in `packages/runner/test/pack.test.ts` that the runner is private.
+- Update the assertion in `packages/runner/test/external-guide-checks.ts` that the external executor guide links to the pack steps.
+- Replace the steps that build and pack a checkout with an npm install: [mounting guide](docs/mounting.md#use-the-packages-outside-this-checkout), [external executor](docs/external-executor.md), [docs index](docs/README.md), [project overview](README.md#add-it-to-your-app), and the READMEs of [hono](packages/hono/README.md) and [store-sql](packages/store-sql/README.md) (SQLite and Postgres).
+- Update the text that calls the packages pre-release or says they are not on npm: the introduction of the [project overview](README.md), [SECURITY.md](SECURITY.md) (the bounty sentence and the supported versions), the [core](packages/core/README.md) introduction, the [runner](packages/runner/README.md#status) status and the head of [CHANGELOG.md](CHANGELOG.md).
+- Point the project overview's changelog link at the new version, since it names `#unreleased`.
+- Remove "Until the first release" from the start of [Releasing](#releasing).
 
 ### Version rule
 

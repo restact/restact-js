@@ -113,6 +113,7 @@ jobs:
           node --test examples/two-principal-node/test/access.test.ts
       - run: node --test scripts/conformance-pin.test.mts
       - run: node --test scripts/tap-check.test.mts
+      - run: node --test scripts/release-ci.test.mts
 
   # The six jobs below run unless classify says docs-only. !cancelled() lets them run when classify failed (a skipped
   # required job reports as passing, so a failed classifier must not skip them). conformance also must not skip because

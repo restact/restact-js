@@ -1,0 +1,6 @@
+# Tests read source and Markdown as LF-delimited text, including shell scripts and fenced examples.
+* text=auto eol=lf
+
+# Release digests cover exact bytes, including the manifests and licence.
+*.wasm -text
+/packages/runner/vendor/** -text

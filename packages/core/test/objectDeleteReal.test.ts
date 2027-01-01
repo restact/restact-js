@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { jcoCli } from "../../runner/test/helpers.ts";
 import { verb } from "../../runner/test/invoke-helpers.ts";
 import type { ObjectStore } from "../src/index.ts";
 import { rig, seed } from "./dataPlane.helpers.ts";
@@ -172,7 +173,7 @@ function cases(name: string, mk: () => Pool | Runner) {
 function deleter(): Uint8Array {
   const at = (p: string) => fileURLToPath(new URL(p, import.meta.url));
   const src = at("../../runner/test/fixtures/wasm/");
-  const jco = at("../../runner/node_modules/.bin/jco");
+  const jco = jcoCli();
   const dir = mkdtempSync(join(tmpdir(), "restact-deleter-"));
   const swap = (s: string, from: string, to: string) => {
     assert.ok(s.includes(from), `the fixture source holds ${from}`);
@@ -213,7 +214,7 @@ function deleter(): Uint8Array {
       ["embed", join(dir, "core.wasm"), "--wit", wit, "-o", join(dir, "embed.wasm")],
       ["new", join(dir, "embed.wasm"), "-o", join(dir, "deleter.wasm")],
     ]) {
-      const p = spawnSync(jco, args, { encoding: "utf8" });
+      const p = spawnSync(process.execPath, [jco, ...args], { encoding: "utf8" });
       assert.equal(p.status, 0, `jco ${args[0]}: ${p.stderr}`);
     }
     return new Uint8Array(readFileSync(join(dir, "deleter.wasm")));

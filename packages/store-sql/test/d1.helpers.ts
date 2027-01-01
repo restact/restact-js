@@ -35,7 +35,12 @@ export default {
     }
   },
 };`;
-const mf = new Miniflare({ modules: true, script: worker, d1Databases: { DB: "store-sql-test" } });
+const mf = new Miniflare({
+  host: "127.0.0.1",
+  modules: true,
+  script: worker,
+  d1Databases: { DB: "store-sql-test" },
+});
 // Without this the test process does not exit.
 after(() => mf.dispose());
 
@@ -49,7 +54,10 @@ const wire = (_: string, v: unknown) => {
   return v;
 };
 const send = async (body: object) => {
-  const res = await mf.dispatchFetch("http://d1.test/", {
+  // dispatchFetch resets the connection after each request. Thousands of statements can exhaust
+  // local ports before they are reusable. Fetch the same worker over a persistent connection.
+  const res = await fetch(await mf.ready, {
+    redirect: "error",
     method: "POST",
     body: JSON.stringify(body, wire),
   });

@@ -303,15 +303,25 @@ describe("statementCache", () => {
   });
 });
 
-const tempFile = (t: TestContext) => {
+const tempDatabase = (t: TestContext) => {
   const dir = mkdtempSync(join(tmpdir(), "restact-statements-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return join(dir, "store.db");
+  const open: DatabaseSync[] = [];
+  // Windows cannot unlink a database until every connection has closed.
+  t.after(() => {
+    for (const db of open) if (db.isOpen) db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return () => {
+    const db = new DatabaseSync(join(dir, "store.db"));
+    open.push(db);
+    return db;
+  };
 };
 
 describe("sqliteStore across db.close() and db.open()", () => {
   it("fails as a fresh prepare does while closed, and reads and batches once reopened", (t) => {
-    const db = new DatabaseSync(tempFile(t));
+    const connect = tempDatabase(t);
+    const db = connect();
     const s = sqliteStore(db);
     const a = putObject(s, "/a", { n: 1 });
     const b = putObject(s, "/b");
@@ -390,17 +400,13 @@ describe("sqliteStore after a failed batch", () => {
 
 describe("sqliteStore with a second connection on the same WAL file", () => {
   it("a kept read sees its writes and blocks neither them nor a checkpoint", (t) => {
-    const file = tempFile(t);
-    const mine = new DatabaseSync(file);
+    const connect = tempDatabase(t);
+    const mine = connect();
     mine.exec("PRAGMA journal_mode = WAL");
     const c = counting(mine);
     const s = sqliteStore(c.like);
-    const theirs = new DatabaseSync(file);
+    const theirs = connect();
     const other = sqliteStore(theirs);
-    t.after(() => {
-      mine.close();
-      theirs.close();
-    });
 
     const v = putObject(s, "/a", { n: 1 });
     putVerb(s, "pets");

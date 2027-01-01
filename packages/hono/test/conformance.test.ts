@@ -14,6 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { bearerProvider } from "../../core/src/bearer.ts";
 import {
   ACCESSOR_EXPECTED,
@@ -50,7 +51,7 @@ import {
 import { jsonLines, PINNED, type Run, runOnce, SWAPPED, standIn } from "./conformance-standin.ts";
 import { problemCode } from "./harness.ts";
 
-const here = new URL(".", import.meta.url).pathname;
+const here = fileURLToPath(new URL(".", import.meta.url));
 const pinned = readFileSync(`${here}conformance/pinned-run.txt`, "utf8");
 const pinnedHttp = readFileSync(`${here}conformance/pinned-run-http-verbs.txt`, "utf8");
 // The third pass's table as the binary printed it against the core: fourteen PASS.
@@ -1583,7 +1584,7 @@ describe("the leg on the process pool (ADR 0024 slice 9, task 6)", () => {
       [
         ...["use-fake-process.ts", "check-fake.ts"].flatMap((f) => [
           "--import",
-          `${here}fixtures/conformance/${f}`,
+          pathToFileURL(`${here}fixtures/conformance/${f}`).href,
         ]),
         `${conf}main.ts`,
         ...args,

@@ -1,4 +1,4 @@
-// The conformance leg on the external executor (ADR 0042, slice X6b). No gate: none of these starts a proof.
+// The conformance leg on the external executor (ADR 0042, slice X6b). No test starts a proof.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import {
@@ -17,6 +17,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { startPool } from "../../runner/src/node/process/pool.ts";
 import { MAX_OUTPUT_BYTES } from "../../runner/src/process/frames.ts";
@@ -29,7 +30,7 @@ import {
   newRec,
   until,
 } from "../../runner/test/process-contract-helpers.ts";
-import { reapAll } from "../../runner/test/process-proof-helpers.ts";
+import { LINUX, reapAll } from "../../runner/test/process-proof-helpers.ts";
 import { bin as WORKERD } from "../../runner/test/smoke/workerd-serve.ts";
 import { fixture } from "../../runner/test/wasm-contract.ts";
 import type { PassOptions } from "./conformance/app.ts";
@@ -44,7 +45,7 @@ import { jsonLines, PINNED, type Run, runOnce, SWAPPED, standIn } from "./confor
 import { CONTAINED, canned, refusedUpgrade } from "./fixtures/conformance/canned-executor.ts";
 import "./fixtures/conformance/use-canned-external.ts";
 
-const here = new URL(".", import.meta.url).pathname;
+const here = fileURLToPath(new URL(".", import.meta.url));
 
 describe("one app and one comparison for every leg", () => {
   test("X6b.01: app.ts bundles with no node: import and is the only place that creates a core", async () => {
@@ -342,7 +343,9 @@ const nothingLeft = async (
   }
 };
 
-describe("the conformance app in workerd on an executor server", () => {
+// Even with a canned executor, these groups check Linux processes and listening
+// sockets via /proc. The app bundle and document comparisons above are portable.
+describe("the conformance app in workerd on an executor server", { skip: LINUX }, () => {
   after(() => canned.end());
 
   // The options main.ts gives its three passes.
@@ -574,7 +577,7 @@ describe("the conformance app in workerd on an executor server", () => {
 
 // --- What the server and the front report (X6b.20 to X6b.22) ---
 
-describe("what the external server reports", () => {
+describe("what the external server reports", { skip: LINUX }, () => {
   after(() => canned.end());
 
   test("X6b.20: a server breach that happens while events() reads the front is in its breaches", {
@@ -772,7 +775,7 @@ exec ${quote(WORKERD)} "$@"
     const child = spawn(
       process.execPath,
       [
-        ...preload.flatMap((hook) => ["--import", hook]),
+        ...preload.flatMap((hook) => ["--import", pathToFileURL(hook).href]),
         `${here}conformance/main.ts`,
         ...(spec.args ?? EXTERNAL),
       ],
@@ -974,7 +977,7 @@ const assertNoSecret = (r: LegRun) => {
 // Not again under Hono 5: the leg's process inherits neither the --import nor RESTACT_TEST_HONO, so a second run of these
 // rows runs the same code, and it is most of this file's time.
 describe("main.ts --driver external", {
-  skip: process.env.RESTACT_TEST_HONO === "hono-5" && "a child process runs on Hono 4",
+  skip: LINUX || (process.env.RESTACT_TEST_HONO === "hono-5" && "a child process runs on Hono 4"),
 }, () => {
   test("X6b.09: --driver external is taken; with --composition, or any other name, it exits 2 and starts nothing", {
     timeout: 300_000,

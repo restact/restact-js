@@ -15,12 +15,13 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { createPool } from "../../runner/src/node/index.ts";
 import { COMPOSITION_ONLY } from "./conformance/expected.ts";
 import { parseOutput } from "./conformance/harness.ts";
 import { fillPool, warmChain } from "./conformance/warm.ts";
 
-const here = new URL(".", import.meta.url).pathname;
+const here = fileURLToPath(new URL(".", import.meta.url));
 const read = (f: string) => readFileSync(`${here}conformance/${f}`, "utf8");
 const PASSES = [
   { file: "pinned-run.txt", only: COMPOSITION_ONLY.core },

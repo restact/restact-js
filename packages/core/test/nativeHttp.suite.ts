@@ -1,6 +1,8 @@
 // ADR 0040 native verbs over HTTP, shared by the Hono and Express adapters so the core's behaviour is asserted through both.
 // A stub runner counts its calls, so "no script ran" is a number and not an inference. Each test names the ADR section it pins.
 import assert from "node:assert/strict";
+import { type IncomingMessage, request } from "node:http";
+import { json } from "node:stream/consumers";
 import { after, describe, it } from "node:test";
 import type {
   Core,
@@ -463,16 +465,28 @@ export function nativeSuite(a: Adapter) {
       });
     }
 
-    it("a body over the cap is still answered 403, unread", async () => {
+    it("a declared body over the cap is answered 403 before any upload", async () => {
       const b = await mk([fn("a/x:f", () => enc("n"))]);
-      const res = await b.send("/act/modules?verb=a%2Fx%3Af&kind=function", {
+      // A full upload can race the early close. Withhold the body so a server
+      // that tries to read it before checking the native key fails the test.
+      const url = `${b.srv.origin}${BASE}/act/modules?verb=a%2Fx%3Af&kind=function`;
+      const req = request(url, {
         method: "POST",
-        sub: "alice",
-        headers: JS,
-        body: "x".repeat(300_000),
+        headers: { ...JS, "x-sub": "alice", "content-length": 300_000, connection: "close" },
+        signal: AbortSignal.timeout(5000),
       });
-      assert.equal(res.status, 403, await res.clone().text());
-      assert.equal((await bodyOf(res)).detail, fixed("NATIVE_KEY"));
+      try {
+        const res = await new Promise<IncomingMessage>((resolve, reject) => {
+          req.once("response", resolve);
+          req.on("error", reject);
+          req.flushHeaders();
+        });
+        const body = (await json(res)) as { detail?: string };
+        assert.equal(res.statusCode, 403, JSON.stringify(body));
+        assert.equal(body.detail, fixed("NATIVE_KEY"));
+      } finally {
+        req.destroy();
+      }
     });
 
     it("at a root-scope native key, a signed-in caller who is not the operator gets the root-scope rule's detail, not the native one", async () => {

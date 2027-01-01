@@ -15,39 +15,26 @@ finds the object or verb and returns a Fetch `Response` for your app to send bac
 - **Use another runtime.** Start with the shared setup for [Deno, Bun or Node HTTP](#serve-the-core-directly)
   or the [D1 guide](../packages/hono/README.md#cloudflare-workers) for Cloudflare Workers.
 
-## Use the packages outside this checkout
+## Install the packages
 
-The packages aren’t on npm yet. To try them in another project, build and pack them locally.
-Run this in the repository root in a POSIX shell.
-
-```sh
-pnpm install --frozen-lockfile
-pnpm build
-PACKS=$(mktemp -d)
-for package in core runner hono express store-sql; do
-  (cd "packages/$package" && pnpm pack --pack-destination "$PACKS")
-done
-echo "$PACKS"
-```
-
-In the same shell, change to your app’s directory. Run the line for your framework.
-These examples assume an ESM project with the framework already installed. Hono on Node
-also needs `@hono/node-server`.
+Use Node 22.18 or later for these examples. In an existing ESM app with Hono or Express
+installed, run the command for your framework. For a Fetch handler, skip the adapter.
 
 ```sh
-# Hono
-pnpm add "$PACKS"/restact-core-*.tgz "$PACKS"/restact-runner-*.tgz "$PACKS"/restact-hono-*.tgz
+# Hono on Node
+npm install @restact/core @restact/runner @restact/hono @hono/node-server
 # Express
-pnpm add "$PACKS"/restact-core-*.tgz "$PACKS"/restact-runner-*.tgz "$PACKS"/restact-express-*.tgz
+npm install @restact/core @restact/runner @restact/express
+# Fetch
+npm install @restact/core @restact/runner
 ```
 
-For a direct Fetch handler, install just the core and runner. For SQL, include
-`"$PACKS"/restact-store-sql-*.tgz`. Package managers can record local paths in your
-manifest. Keep the tarballs somewhere stable if you plan to reinstall or share the app.
+For [SQLite, Postgres or D1](../packages/store-sql/README.md), also run
+`npm install @restact/store-sql`. Keep the `@restact` packages on the same version.
 
 ## Build the core
 
-This Node module assumes you’ve [installed the packages](#use-the-packages-outside-this-checkout)
+This Node module assumes you’ve [installed the packages](#install-the-packages)
 and your app already issues JWTs (for cookie sessions, see [Cookie sessions](#cookie-sessions)).
 Save it as `restact.ts` and replace the issuer, audience, signing algorithm and key URL with your
 provider’s values. Set `ETAG_KEY` to a secret of at least 32 bytes. Keep it stable across restarts and share

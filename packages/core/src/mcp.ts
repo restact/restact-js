@@ -35,7 +35,7 @@ export type McpCtx = {
 
 const VERSIONS = ["2025-06-18", "2025-11-25", "2026-07-28"] as const;
 // The @restact/core package version, reported as serverInfo.version.
-const CORE_VERSION = "0.0.0";
+const CORE_VERSION = "0.1.0";
 // The newest revision with an `initialize` handshake.
 const NEWEST_HANDSHAKE = "2025-11-25";
 // The revision with no handshake: each request names its revision and capabilities in `_meta`, and repeats its revision,

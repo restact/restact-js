@@ -20,10 +20,13 @@ On a self-hosted workerd installation, two processes on the same machine split t
 ## Example
 
 The files below are a small app: a Worker with a Hono app as the front, and the executor server beside it on the same
-machine. The app is an ESM project installed with npm, with `@restact/core`, `@restact/hono`, `@restact/runner`,
-`hono` and `ws`. The packages are not on npm yet:
-[use the packages outside this checkout](mounting.md#use-the-packages-outside-this-checkout). The server needs `ws`
-beside the runner (`npm install ws@^8.23.4`, see [ws-missing](#ws-missing)).
+machine. In the app’s ESM project, install the [Hono adapter and core](mounting.md#install-the-packages)
+with the runner and its [WebSocket dependency](#ws-missing).
+
+```sh
+# install the app dependencies
+npm install @restact/core @restact/hono @restact/runner hono ws@^8.23.4
+```
 
 The workerd configuration binds the Worker to the server's socket and reads three keys from workerd's environment.
 

@@ -29,6 +29,7 @@ const repo = new URL("../../../", import.meta.url);
 const read = (path: string): string => readFileSync(new URL(path, repo), "utf8");
 
 const BLOCKS: readonly (readonly [string, string])[] = [
+  ["sh", "# install the app dependencies"],
   ["capnp", "# config.capnp"],
   ["ts", "// executor.ts"],
   ["ts", "// app.ts"],
@@ -242,6 +243,13 @@ describe("the external executor's guide", () => {
       .map((b) => b.lang + " " + firstLine(b))
       .sort();
     assert.deepEqual(got, want);
+  });
+
+  test("the install command includes the server’s optional ws peer", () => {
+    const { peerDependencies } = JSON.parse(read("packages/runner/package.json"));
+    assert.deepEqual(active(guideBlock("sh", "# install the app dependencies")), [
+      `npm install @restact/core @restact/hono @restact/runner hono ws@${peerDependencies.ws}`,
+    ]);
   });
 
   const UNITS = [EXECUTOR_UNIT, FRONT_UNIT, TEMPLATE_UNIT];
@@ -989,9 +997,7 @@ describe("the external executor's guide", () => {
       return anchor !== undefined && !anchors(readFileSync(url, "utf8")).has(anchor);
     });
     assert.deepEqual(broken, []);
-    // The packages are not on npm, so a reader needs this one to follow the guide at all. It also shows that the
-    // links were read.
-    const needed = "mounting.md#use-the-packages-outside-this-checkout";
+    const needed = "mounting.md#install-the-packages";
     assert.ok(links.includes(needed), "no link to " + needed);
   });
 });

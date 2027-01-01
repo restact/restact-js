@@ -8,7 +8,7 @@ call `core.fetch` directly or use the [Hono](../hono/README.md) or [Express](../
 adapter. The core has no Node imports and also runs on Deno, Bun and workerd.
 
 New here? [Try the shelf example](../../README.md#try-it) or [build a core for your app](../../docs/mounting.md#build-the-core).
-This page is the reference for the pre-release API.
+Install the core with `npm install @restact/core`. The [mounting guide](../../docs/mounting.md#install-the-packages) covers runners and adapters.
 
 | Task                   | Where to look                                                                                                                                                                                                                 |
 | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

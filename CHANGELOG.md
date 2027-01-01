@@ -4,9 +4,11 @@
 
 All notable changes to restact-js are recorded here, in the form of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-The five packages share one version. The rule for what a bump means while the version is `0.x` is in [CONTRIBUTING.md](CONTRIBUTING.md#version-rule). Every package is at `0.0.0` and private.
+The five packages share one version. The rule for what a bump means while the version is `0.x` is in [CONTRIBUTING.md](CONTRIBUTING.md#version-rule).
 
 ## Unreleased
+
+## 0.1.0
 
 This is the first release of restact-js. It adds [REST:ACT](https://github.com/restact/restact) to a JavaScript or
 TypeScript app: people upload small programs, called verbs, and call them over HTTP. The app decides who may upload and

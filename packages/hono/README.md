@@ -70,8 +70,11 @@ For user uploads on hosted Cloudflare, run verbs in
 On self-hosted workerd, run them in the [external executor](../../docs/external-executor.md): a process pool on the
 same Linux machine. Its guide shows a whole app on this adapter.
 
-[Pack the local modules](../../docs/mounting.md#use-the-packages-outside-this-checkout)
-and install the Hono set plus `@restact/store-sql` in your Worker project.
+In your Hono Worker project, install the adapter, core, runner and D1 store.
+
+```sh
+npm install @restact/hono @restact/core @restact/runner @restact/store-sql
+```
 
 1. Bind a D1 database as `DB` and [apply the D1 migration](../store-sql/README.md#cloudflare-d1).
    Load your verbs through a separate, trusted deployment. The handler below exposes

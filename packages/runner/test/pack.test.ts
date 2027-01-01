@@ -127,10 +127,9 @@ test("every dist export target has its src module and every gen target exists af
     }
 });
 
-// Publishing is #381's: the subpaths ship with the gate closed in code, not by a flipped manifest.
-test("the package stays private and ships the same five files entries", () => {
+test("the public package ships the expected five files entries", () => {
   const m = manifest();
-  assert.equal(m.private, true);
+  assert.equal(m.private, undefined);
   assert.deepEqual(m.files, [
     "dist",
     "gen",

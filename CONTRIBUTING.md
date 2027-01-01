@@ -86,8 +86,7 @@ review labels. When shortening a comment, keep the reason for any security check
 
 ## Releasing
 
-Until the first release, each package stays at `0.0.0` with `"private": true`.
-[Issue #3](https://github.com/restact/restact-js/issues/3) tracks trusted publishing from CI.
+Before the first release, configure a [trusted publisher](https://docs.npmjs.com/trusted-publishers/) for each of the five packages on npm. Select GitHub Actions, repository `restact/restact-js`, workflow `release.yml` and environment `npm`. Enable direct `npm publish` under Allowed actions. The workflow does not stage packages. Publish each package through the workflow within two days of setup or its configuration expires.
 
 For each release, follow these steps.
 
@@ -95,9 +94,7 @@ For each release, follow these steps.
 2. Move the `## Unreleased` entries of [CHANGELOG.md](CHANGELOG.md) under the new version.
 3. Set `CORE_VERSION` in `packages/core/src/mcp.ts` to the shared version. A core test fails when the two differ.
 4. Run `pnpm build`, `pnpm check:pack`, `pnpm smoke:pack` and `pnpm smoke:bundle`. `check:pack` packs each package and checks the tarball holds the licence, the README, `package.json` and every built file `main`, `types` and `exports` name. `smoke:pack` installs the tarballs in fresh projects and serves a verb from them. `smoke:bundle` bundles a consumer with esbuild.
-
-For the first release, remove `"private": true` from each published package and update
-the checkout and local tarball instructions in the READMEs and [mounting guide](docs/mounting.md).
+5. Merge, wait for the CI run on `main` to pass, then push the `vX.Y.Z` tag. [`.github/workflows/release.yml`](.github/workflows/release.yml) refuses a commit that is not on `main` or that CI has not tested there (a docs-only change skips the tests), a tag that differs from the packages' version or a package still marked private, then packs the five packages. Review the build and approve the `npm` environment to publish those tarballs with npm trusted publishing.
 
 ### Version rule
 

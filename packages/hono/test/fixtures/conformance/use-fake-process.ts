@@ -19,6 +19,9 @@ const s = JSON.parse(readFileSync(process.env.FAKE_PROCESS_SCENARIO ?? "", "utf8
   log: string;
   respawnAfterDeployMs?: number;
   driftAfterDeploy?: boolean;
+  driftWallAfterDeploy?: boolean;
+  driftWallVerb?: string;
+  verbCount?: number;
 };
 const note = (event: string, more = {}) =>
   appendFileSync(s.log, `${JSON.stringify({ event, ...more })}\n`);
@@ -26,9 +29,11 @@ const real = globalThis.fetch;
 const seen = new Set<string>();
 let contained: string | undefined;
 
-type Doc = { verbs: { verb: { capabilities: { interfaces?: string[] } } }[] };
+type Capabilities = { interfaces?: string[]; maxDurationSeconds?: number };
+type Doc = { verbs: { verb: { name: string; capabilities: Capabilities } }[] };
 
-if (s.respawnAfterDeployMs !== undefined || s.driftAfterDeploy) {
+const altered = s.driftAfterDeploy || s.driftWallAfterDeploy || s.verbCount !== undefined;
+if (s.respawnAfterDeployMs !== undefined || altered) {
   globalThis.fetch = async (input, init) => {
     const url = new URL(String(input));
     const deploy = init?.method === "POST" && url.pathname.endsWith("/act/modules");
@@ -38,18 +43,39 @@ if (s.respawnAfterDeployMs !== undefined || s.driftAfterDeploy) {
       seen.add(url.origin);
     }
     const res = await real(input, init);
+    const discovery = url.pathname.endsWith("/.well-known/restact");
+    // Both servers, so that the two documents stay equal. Only once deployed to: an empty list before that is normal.
+    if (s.verbCount !== undefined && discovery && seen.has(url.origin)) {
+      const doc = (await res.json()) as Doc;
+      // Repeat the list so a scenario can add a duplicate as well as remove entries.
+      doc.verbs = doc.verbs.concat(doc.verbs).slice(0, s.verbCount);
+      note("resized", { side: url.origin === contained ? "contained" : "reference" });
+      return Response.json(doc, { status: res.status });
+    }
     if (url.origin !== contained) return res;
     if (deploy) {
       const at = Date.now();
       (globalThis as { fakeDeployedAt?: number }).fakeDeployedAt = at;
       note("deployed", { at });
     }
-    if (!s.driftAfterDeploy || !url.pathname.endsWith("/.well-known/restact")) return res;
+    const drifts = s.driftAfterDeploy || s.driftWallAfterDeploy;
+    if (!drifts || !discovery) return res;
     const doc = (await res.json()) as Doc;
-    const found = doc.verbs.find((e) => e.verb.capabilities.interfaces?.length);
-    if (found) {
-      found.verb.capabilities.interfaces?.pop();
-      note("drifted");
+    if (s.driftAfterDeploy) {
+      const found = doc.verbs.find((e) => e.verb.capabilities.interfaces?.length);
+      if (found) {
+        found.verb.capabilities.interfaces?.pop();
+        note("drifted");
+      }
+    } else {
+      // By default conf:slow, for which the leg sizes no wall.
+      const index = doc.verbs.findIndex((e) => e.verb.name === (s.driftWallVerb ?? "slow"));
+      const caps = doc.verbs[index]?.verb.capabilities;
+      if (caps?.maxDurationSeconds !== undefined) {
+        const from = caps.maxDurationSeconds;
+        caps.maxDurationSeconds = from + 1;
+        note("drifted", { index, from, to: from + 1 });
+      }
     }
     return Response.json(doc, { status: res.status });
   };

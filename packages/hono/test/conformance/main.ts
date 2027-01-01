@@ -1,36 +1,21 @@
 // `pnpm conformance`: runs restact-conformance against this repository's core in three passes, --profile core and then
 // the full profile narrowed to the HTTP Verbs and MCP checks, and to the accessor checks, and exits 0 only when every
 // run is exactly the expected one (ADR 0008, ADR 0039). `--driver process` runs the same passes on the process pool
-// under bubblewrap (ADR 0024).
+// under bubblewrap (ADR 0024), and `--driver external` on a Worker in workerd with the executor server beside it
+// (ADR 0042).
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
-import type { CoreOptions } from "../../../core/src/index.ts";
 import { createPool, type Pool } from "../../../runner/src/node/index.ts";
 import type { ProcessPool } from "../../../runner/src/node/process/index.ts";
-import {
-  ACCESSOR_EXPECTED,
-  ACCESSOR_ONLY,
-  ACCESSOR_PASSES,
-  ACCESSOR_REQUIRED_FEATURES,
-  ACCESSOR_SKIPS,
-  COMPOSITION_ONLY,
-  EXPECTED,
-  EXPECTED_PASSES,
-  EXPECTED_SKIPS,
-  type Expected,
-  HTTPV_EXPECTED,
-  HTTPV_ONLY,
-  HTTPV_PASSES,
-  HTTPV_REQUIRED_FEATURES,
-  HTTPV_SKIPS,
-  REQUIRED_FEATURES,
-} from "./expected.ts";
+import { COMPOSITION_ONLY } from "./expected.ts";
+import type { ExternalServer } from "./external.ts";
 import {
   binaryEnv,
   checkMillis,
   DEPLOYER_SUBJECT,
   deployPorts,
   deployVerbs,
+  documentDiff,
   type Exit,
   type Inputs,
   judge,
@@ -40,62 +25,13 @@ import {
   resolveInputs,
   type Server,
   sameCells,
-  sameDiscovery,
   startServer,
 } from "./harness.ts";
+import { PASSES, type Pass } from "./passes.ts";
 import { fillPool, warmChain } from "./warm.ts";
 
 // The binary gets five minutes per pass: a hung check must fail the run, not the CI job's own timeout.
 const LIMIT_MS = 5 * 60_000;
-
-type Pass = {
-  name: string;
-  args: string[];
-  only?: readonly string[];
-  requireFeatures: readonly string[];
-  httpVerbs?: NonNullable<CoreOptions["httpVerbs"]>;
-  accessors?: NonNullable<CoreOptions["accessors"]>;
-  webhooks?: boolean;
-  names: { passes: string; skips: string };
-  expected: readonly Expected[];
-  passes: number;
-  skips: number;
-};
-
-const PASSES: Pass[] = [
-  {
-    name: "core",
-    args: ["--profile", "core"],
-    requireFeatures: REQUIRED_FEATURES,
-    expected: EXPECTED,
-    passes: EXPECTED_PASSES,
-    skips: EXPECTED_SKIPS,
-    names: { passes: "EXPECTED_PASSES", skips: "EXPECTED_SKIPS" },
-  },
-  {
-    name: "http-verbs",
-    args: [], // no --profile: the full profile is the default
-    only: HTTPV_ONLY,
-    requireFeatures: HTTPV_REQUIRED_FEATURES,
-    httpVerbs: {},
-    webhooks: true,
-    expected: HTTPV_EXPECTED,
-    passes: HTTPV_PASSES,
-    skips: HTTPV_SKIPS,
-    names: { passes: "HTTPV_PASSES", skips: "HTTPV_SKIPS" },
-  },
-  {
-    name: "accessors",
-    args: [], // the OPT/ cells need the full profile
-    only: ACCESSOR_ONLY,
-    requireFeatures: ACCESSOR_REQUIRED_FEATURES,
-    accessors: { implicitBinding: "allow" },
-    expected: ACCESSOR_EXPECTED,
-    passes: ACCESSOR_PASSES,
-    skips: ACCESSOR_SKIPS,
-    names: { passes: "ACCESSOR_PASSES", skips: "ACCESSOR_SKIPS" },
-  },
-];
 
 // `--composition --runtime deno|bun` (#614): only the composition cells, each expected as the Node run's pinned table has
 // it, on a Deno or Bun host whose pool slots are child processes. The runtime flag is checked against the globals so a
@@ -110,7 +46,11 @@ const parseArgs = (argv: readonly string[]): Args | undefined => {
     else if (argv[i] === "--runtime") out.runtime = argv[++i] ?? "";
     else return undefined;
   }
-  if (out.driver !== undefined && (out.driver !== "process" || out.composition)) return undefined;
+  if (
+    out.driver !== undefined &&
+    (!["process", "external"].includes(out.driver) || out.composition)
+  )
+    return undefined;
   return out.runtime !== undefined && !out.composition ? undefined : out;
 };
 const ARGS = parseArgs(process.argv.slice(2));
@@ -204,8 +144,12 @@ const MAX_WALL_MS = 30_000;
 const wallFor = (starts: number, startMs: number): number =>
   Math.min(WALL_MS + starts * startMs, MAX_WALL_MS);
 
+// All the leg reads of a pool, the executor server's too.
+type Spares = Pick<ProcessPool, "executors">;
+type Contained = Omit<Server, "objects">;
+
 // A child serves one job, so a used spare is gone until its successor has started.
-const allSpares = async (pool: ProcessPool): Promise<void> => {
+const allSpares = async (pool: Spares): Promise<void> => {
   const end = Date.now() + SPARE_LIMIT_MS;
   while (pool.executors.spare < POOL_OPTIONS.size) {
     if (Date.now() > end)
@@ -216,7 +160,7 @@ const allSpares = async (pool: ProcessPool): Promise<void> => {
   }
 };
 
-const discovery = async (server: Server): Promise<unknown> => {
+const discovery = async (server: Contained): Promise<unknown> => {
   const res = await fetch(`${server.baseUrl}/.well-known/restact`, {
     headers: { authorization: `Bearer ${server.tokens.RESTACT_CONFORMANCE_TOKEN}` },
   });
@@ -225,28 +169,41 @@ const discovery = async (server: Server): Promise<unknown> => {
 };
 
 // Deploys the pass's verbs on the contained server, with walls on the chain and the fan that hold their starts on this
-// machine, and throws unless the server and its verbs offer what the thread pool's do.
+// machine, and throws unless its discovery document is that of a thread pool server with the same verbs and walls.
 const prepareContained = async (
-  server: Server,
-  pool: ProcessPool,
+  server: Contained,
+  pool: Spares,
   options: Parameters<typeof startServer>[0],
 ): Promise<void> => {
   const { RESTACT_CONFORMANCE_TOKEN: token, RESTACT_TOKEN_OPERATOR: operator } = server.tokens;
   const reference = await startServer(options);
-  const compare = async () => {
-    const differs = sameDiscovery(await discovery(reference), await discovery(server));
+  const compare = async (stage: "before" | "after") => {
+    const pooled = await discovery(reference);
+    const contained = await discovery(server);
+    // Matching documents can still omit or duplicate the same verb. Only the deployed ports belong here.
+    if (stage === "after") {
+      for (const [name, doc] of [
+        ["the pool server's", pooled],
+        ["the contained server's", contained],
+      ] as const) {
+        const { verbs } = doc as { verbs: unknown[] };
+        if (!Array.isArray(verbs))
+          throw new Error(`conformance: ${name} discovery has no verb list`);
+        if (verbs.length !== PORTS.length)
+          throw new Error(
+            `conformance: ${name} discovery lists ${verbs.length} verbs after the deploys, expected ${PORTS.length}`,
+          );
+      }
+    }
+    const differs = documentDiff(pooled, contained);
     if (differs.length)
-      throw new Error(`conformance: discovery differs from the pool's: ${differs.join("; ")}`);
+      throw new Error(`conformance: discovery differs from the pool's:\n${differs.join("\n")}`);
   };
   try {
     // Before any deploy too: a runner that lacks a feature can refuse a port without naming the feature.
-    await compare();
-    await deployPorts(
-      server.baseUrl,
-      token,
-      operator,
-      PORTS.filter((p) => !CHAIN.includes(p) && !FAN.includes(p)),
-    );
+    await compare("before");
+    const unwalled = PORTS.filter((p) => !CHAIN.includes(p) && !FAN.includes(p));
+    await deployPorts(server.baseUrl, token, operator, unwalled);
     const call = async () => {
       await allSpares(pool);
       const t = Date.now();
@@ -271,27 +228,73 @@ const prepareContained = async (
     );
     const walled = (ports: typeof PORTS, wall: number) =>
       ports.map((p) => ({ ...p, q: `${p.q}&wall_ms=${wall}` }));
-    await deployVerbs(server.baseUrl, token, operator, [
-      ...walled(CHAIN, chainWall),
-      ...walled(FAN, fanWall),
-    ]);
+    const sized = [...walled(CHAIN, chainWall), ...walled(FAN, fanWall)];
+    await deployVerbs(server.baseUrl, token, operator, sized);
 
-    await deployPorts(
-      reference.baseUrl,
-      reference.tokens.RESTACT_CONFORMANCE_TOKEN,
-      reference.tokens.RESTACT_TOKEN_OPERATOR,
-    );
-    await compare();
+    // In the same two steps: discovery lists verbs in deploy order.
+    const { RESTACT_CONFORMANCE_TOKEN: refToken, RESTACT_TOKEN_OPERATOR: refOperator } =
+      reference.tokens;
+    await deployPorts(reference.baseUrl, refToken, refOperator, unwalled);
+    await deployVerbs(reference.baseUrl, refToken, refOperator, sized);
+    await compare("after");
   } finally {
     await reference.close();
   }
   await allSpares(pool);
 };
 
+// Node's default for these ends the process without close(), which would leave workerd and both directories.
+const STOP_CODES = { SIGINT: 130, SIGTERM: 143 } as const;
+const CLOSE_LIMIT_MS = 20_000;
+// A supervisor can send one stop twice (GNU timeout sends SIGTERM to the child and to its group).
+const REPEAT_MS = 1_000;
+const stop = new AbortController();
+
+// Until the returned function is called, a signal ends the external pass and then the process; a later one, or a close
+// that hangs, ends the process as it is.
+const stopOnSignal = (opening: () => Promise<ExternalServer> | undefined): (() => void) => {
+  const signals = Object.keys(STOP_CODES) as (keyof typeof STOP_CODES)[];
+  let first = 0;
+  const onSignal = (signal: NodeJS.Signals) => {
+    const code = STOP_CODES[signal as keyof typeof STOP_CODES];
+    if (stop.signal.aborted) {
+      if (performance.now() - first < REPEAT_MS) return;
+      process.exit(code);
+    }
+    first = performance.now();
+    console.error(`conformance: ${signal}: ending the pass`);
+    setTimeout(() => process.exit(code), CLOSE_LIMIT_MS);
+    // Also kills the binary and workerd, and rejects a start that is on its way.
+    stop.abort(new Error(`conformance: ${signal}: the pass is ended`));
+    void Promise.resolve(opening())
+      // A start that was rejected has already ended what it had.
+      .then(
+        (server) => server?.close(),
+        () => {},
+      )
+      .catch((e: unknown) => console.error(e instanceof Error ? e.message : e))
+      .finally(() => process.exit(code));
+  };
+  for (const s of signals) process.on(s, onSignal);
+  return () => {
+    // Kept once a signal has come, so that a later one still gives its code.
+    if (stop.signal.aborted) return;
+    for (const s of signals) process.off(s, onSignal);
+  };
+};
+
+const printReport = async (pass: string, server: ExternalServer): Promise<void> => {
+  console.error(`conformance: ${pass}: what the server and the front report:`);
+  for (const line of await server.report()) console.error(line);
+};
+
 // Returns the pass's problems, each already printed.
 const runPass = async (pass: Pass, inputs: Inputs): Promise<number> => {
-  let server: Server | undefined;
+  let server: Contained | undefined;
   let threads: Pool | undefined;
+  let external: ExternalServer | undefined;
+  let opening: Promise<ExternalServer> | undefined;
+  const release = DRIVER === "external" ? stopOnSignal(() => opening) : undefined;
   try {
     const { bin, fixtures } = inputs;
     console.log(`\nconformance: pass ${pass.name}`);
@@ -322,6 +325,28 @@ const runPass = async (pass: Pass, inputs: Inputs): Promise<number> => {
         return 2;
       }
       await prepareContained(server, pool, options);
+    } else if (DRIVER === "external") {
+      // Loaded here: it brings the bundler and workerd, which no other leg needs.
+      const { startExternalServer } = await import("./external.ts");
+      opening = startExternalServer(options, stop.signal);
+      external = await opening;
+      server = external;
+      const { containment } = external;
+      console.log(
+        `conformance: executor server, pool ${JSON.stringify(POOL_OPTIONS)}, containment of the server ${JSON.stringify(containment.server)}, of the front ${JSON.stringify(containment.front)}`,
+      );
+      for (const side of ["server", "front"] as const) {
+        const report = containment[side];
+        if (
+          report?.preset !== "bubblewrap" ||
+          report.reach !== "test" ||
+          report.uncontained !== false
+        ) {
+          console.error(`conformance: the ${side} is not bubblewrap with reach "test"`);
+          return 2;
+        }
+      }
+      await prepareContained(server, external.pool, options);
     } else {
       server = await startServer({
         ...options,
@@ -344,8 +369,11 @@ const runPass = async (pass: Pass, inputs: Inputs): Promise<number> => {
         return 1;
       }
     }
+    stop.signal.throwIfAborted();
     // Async: the server shares this process, and a synchronous spawn would starve it.
     const child = spawn(bin, pass.args, {
+      signal: stop.signal,
+      killSignal: "SIGKILL",
       env: binaryEnv({
         parent: process.env,
         baseUrl: server.baseUrl,
@@ -376,13 +404,24 @@ const runPass = async (pass: Pass, inputs: Inputs): Promise<number> => {
       child.on("close", (c, signal) => resolve({ code: c, signal }));
     }).finally(() => clearTimeout(timer));
     const parsed = parseOutput(text);
-    for (const id of DRIVER === "process" ? ["OPT/COMP-05", "OPT/COMP-06"] : []) {
+    // Only the contained legs have a DRIVER.
+    for (const id of DRIVER ? ["OPT/COMP-05", "OPT/COMP-06"] : []) {
       const millis = checkMillis(text, id);
       if (millis !== undefined) console.log(`conformance: ${pass.name}: ${id} took ${millis} ms`);
     }
     const problems = judge(parsed, exit, pass.expected, pass.passes, pass.skips, pass.names);
     const pinned = COMPOSITION ? pinnedCells(pass.name) : pinnedTable(pass.name);
     problems.push(...sameCells(parsed.results, pinned));
+    let others: string[] = [];
+    if (external) {
+      // A child that replaces a used one starts after the binary's last call, and can break the protocol then.
+      await allSpares(external.pool).catch((e: Error) => {
+        problems.push(e.message.replace(/^conformance: /, ""));
+      });
+      const events = await external.events();
+      problems.push(...events.breaches);
+      others = events.others;
+    }
     if (timedOut) problems.push(`the binary ran past ${LIMIT_MS / 1000} s and was killed`);
     for (const p of problems) console.error(`conformance: ${p}`);
     console.log(
@@ -390,12 +429,18 @@ const runPass = async (pass: Pass, inputs: Inputs): Promise<number> => {
         ? `\nconformance: ${pass.name}: ${problems.length} problem(s)`
         : `\nconformance: ${pass.name}: as expected`,
     );
+    // A failing pass's report has every event.
+    if (problems.length && external) await printReport(pass.name, external);
+    else for (const line of others) console.log(`conformance: ${pass.name}: event: ${line}`);
     return problems.length ? 1 : 0;
   } catch (e) {
     console.error(e instanceof Error ? e.message : e);
+    // The first error is the one to report.
+    if (external) await printReport(pass.name, external).catch(() => {});
     return 2;
   } finally {
     await server?.close();
+    release?.();
   }
 };
 
@@ -403,7 +448,7 @@ const runPass = async (pass: Pass, inputs: Inputs): Promise<number> => {
 const main = async (): Promise<number> => {
   if (!ARGS) {
     console.error(
-      "conformance: the arguments are none, --driver process, or --composition --runtime deno|bun",
+      "conformance: the arguments are none, --driver process or external, or --composition --runtime deno|bun",
     );
     return 2;
   }
@@ -422,8 +467,10 @@ const main = async (): Promise<number> => {
     }
   }
   let worst = 0;
-  for (const pass of COMPOSITION ? PASSES.map(narrowed) : PASSES)
+  for (const pass of COMPOSITION ? PASSES.map(narrowed) : PASSES) {
+    if (stop.signal.aborted) break;
     worst = Math.max(worst, await runPass(pass, inputs));
+  }
   return worst;
 };
 

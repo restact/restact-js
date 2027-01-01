@@ -1,20 +1,19 @@
 // The external executor's guide as a project on disk (ADR 0042 X7): its blocks written as the page has them, bundled by
 // its own command and served by the pinned workerd. Only the listen port and the socket's path are replaced.
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createHmac, randomBytes } from "node:crypto";
 import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { within } from "../../runner/test/external-server-helpers.ts";
 import { guideBlock } from "../../runner/test/guide-blocks.ts";
 import { ensureGen } from "../../runner/test/helpers.ts";
-import { bin as WORKERD } from "../../runner/test/smoke/workerd-serve.ts";
 import { HONO } from "./harness.ts";
 
 const ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 const at = (path: string) => join(ROOT, path);
+
+export { startWorkerd } from "./workerd.ts";
 
 export const GUIDE_SOCKET = "/run/restact/executor.sock";
 
@@ -84,44 +83,6 @@ export function writeConfig(dir: string, socketPath: string): void {
     socketPath,
   );
   writeFileSync(join(dir, "config.capnp"), text);
-}
-
-// workerd on dir/config.capnp with that environment and no more. A start that fails leaves no process.
-export async function startWorkerd(dir: string, env: Record<string, string>, ms = 20_000) {
-  const proc = spawn(WORKERD, ["serve", "--control-fd=3", "config.capnp"], {
-    cwd: dir,
-    env,
-    stdio: ["ignore", "pipe", "pipe", "pipe"],
-  });
-  let log = "";
-  for (const pipe of [proc.stdout, proc.stderr]) {
-    pipe?.on("data", (d) => {
-      log += d;
-    });
-  }
-  const closed = new Promise<void>((resolve) => {
-    proc.on("close", () => resolve());
-  });
-  const end = async (): Promise<void> => {
-    proc.kill("SIGKILL");
-    await within("workerd to end", closed, 5_000);
-  };
-  try {
-    const listening = new Promise<number>((resolve, reject) => {
-      const control = proc.stdio[3] as NodeJS.ReadableStream;
-      createInterface({ input: control }).on("line", (line) => {
-        const m = JSON.parse(line) as { event: string; port: number };
-        if (m.event === "listen") resolve(m.port);
-      });
-      proc.once("error", reject);
-      closed.then(() => reject(new Error(`workerd ended before it listened: ${log}`)));
-    });
-    const port = await within("workerd to listen", listening, ms);
-    return { url: `http://127.0.0.1:${port}`, log: () => log, end };
-  } catch (e) {
-    await end();
-    throw e;
-  }
 }
 
 // An HS256 token of the guide's issuer and audience, signed with the key's text as app.ts reads it.

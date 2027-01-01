@@ -30,6 +30,7 @@
     "test:coverage": "node ../runner/scripts/ensure-gen.ts && node scripts/run-tests.ts --experimental-test-coverage --test-coverage-include=\"src/**\"",
     "conformance": "node ../runner/scripts/ensure-gen.ts && node test/conformance/main.ts",
     "conformance:process": "node ../runner/scripts/ensure-gen.ts && node test/conformance/main.ts --driver process",
+    "conformance:external": "node ../runner/scripts/ensure-gen.ts && node test/conformance/main.ts --driver external",
     "conformance:deno": "node ../runner/scripts/ensure-gen.ts && deno run --no-prompt --allow-net=127.0.0.1 --allow-read=gen,src,test,../core/src,../runner/gen,../runner/src,../../node_modules,\"${RESTACT_CONFORMANCE_BIN:-${RESTACTD_DIR:-/nonexistent}/target/debug/restact-conformance}\",\"${RESTACT_CONFORMANCE_FIXTURES:-/nonexistent}\" --allow-env=PATH,NODE_V8_COVERAGE,RESTACTD_DIR,RESTACT_CONFORMANCE_BIN,RESTACT_CONFORMANCE_FIXTURES,RESTACT_TEST_HONO --allow-run=\"$(deno eval -A 'console.log(Deno.execPath())'),${RESTACT_CONFORMANCE_BIN:-${RESTACTD_DIR:-/nonexistent}/target/debug/restact-conformance}\" test/conformance/main.ts --composition --runtime deno",
     "conformance:bun": "node ../runner/scripts/ensure-gen.ts && bun test/conformance/main.ts --composition --runtime bun"
   },

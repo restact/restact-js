@@ -4,33 +4,13 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
 import { join } from "node:path";
-import { build } from "esbuild";
 import { socketParent } from "../../runner/test/external-e2e-helpers.ts";
-import { ensureGen } from "../../runner/test/helpers.ts";
 import { withWorkerd } from "../../runner/test/smoke/workerd-serve.ts";
-import { HONO } from "./harness.ts";
+import { bundleWorker } from "./workerd.ts";
 
 let bundled: Promise<string> | undefined;
-// Neutral platform and no node: shim, so a static import of node: anywhere in the app's closure fails the build.
 export function bundleApp(): Promise<string> {
-  bundled ??= (async () => {
-    ensureGen();
-    const out = await build({
-      entryPoints: [join(import.meta.dirname, "fixtures/external/app.ts")],
-      bundle: true,
-      write: false,
-      format: "esm",
-      platform: "neutral",
-      mainFields: ["module", "main"],
-      external: ["cloudflare:*"],
-      alias: {
-        "@restact/core": join(import.meta.dirname, "../../core/src/index.ts"),
-        hono: join(import.meta.dirname, "../node_modules", HONO),
-      },
-      logLevel: "silent",
-    });
-    return out.outputFiles[0]?.text as string;
-  })();
+  bundled ??= bundleWorker(join(import.meta.dirname, "fixtures/external/app.ts"));
   return bundled;
 }
 

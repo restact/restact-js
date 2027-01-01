@@ -730,8 +730,11 @@ For ADR 0024 slice 9 ([#247](https://github.com/restact/restact-js/issues/247),
   `bubblewrap` with reach `test`. The step has 20 minutes and the job's limit is 60, up from 30.
 - `sameCells` compares every pass, on both drivers, with its pinned table by id, so a PASS and a SKIP that change places
   fail the run.
-- `sameDiscovery` requires the contained server's `service.features` and each verb's `interfaces` to equal those of a
-  server on the thread pool, before and after the deploys. It does not compare the whole documents.
+- The contained server's `service.features` and each verb's `interfaces` have to equal those of a server on the thread
+  pool, before and after the deploys. Amended 2026-12-30
+  ([#319](https://github.com/restact/restact-js/issues/319)): `documentDiff` compares the two whole
+  `/.well-known/restact` documents. The thread pool's server gets the same ports in the same two steps, with the same
+  measured walls, so that no difference is allowed.
 - The leg times one start before it deploys the chain and `conf:fan`. The first call is not timed, the second is.
 - The chain of depth 8 and `conf:fan` are deployed with a `wall_ms` of 2,000 plus one measured start for each of their 9
   and 18 starts, at most 30,000.

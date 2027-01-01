@@ -57,7 +57,23 @@ before(() => {
     `file:${relative(proj, tgz).split(sep).join("/")}`,
   ];
   const useCli = process.platform === "win32" && existsSync(cli);
-  const install = spawnSync(useCli ? process.execPath : "npm", useCli ? [cli, ...args] : args, {
+  if (useCli) {
+    // npm's exit handler can report just the log path for an uncaught exception,
+    // without ever writing its stack to that log. Observe it in the CLI child.
+    const monitor = join(root, "npm-errors.cjs");
+    writeFileSync(
+      monitor,
+      `const report = (error) => console.error(error?.stack ?? String(error));
+process.on("uncaughtExceptionMonitor", report);
+process.on("unhandledRejection", (error) => {
+  report(error);
+  process.exitCode ||= 1;
+});
+`,
+    );
+    args.unshift("--require", monitor, cli);
+  }
+  const install = spawnSync(useCli ? process.execPath : "npm", args, {
     cwd: proj,
     encoding: "utf8",
   });
@@ -70,7 +86,8 @@ before(() => {
     const detail = log
       ? readFileSync(join(logs, log), "utf8")
           .split(/\r?\n/)
-          .filter((line) => /^\d+ (error|verbose (stack|code|exit))\b/.test(line))
+          .filter((line) => !/^\d+ \S+ (config|argv)\b/.test(line))
+          .slice(-100)
           .join("\n")
       : "";
     assert.fail(

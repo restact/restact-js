@@ -1140,7 +1140,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
   });
 
   // main.ts against a stand-in for the binary: a Node script at the path the harness expects.
-  const runMain = (script: string, mode = 0o755, tmp = process.env.TMPDIR) => {
+  const runMain = (script: string, mode = 0o755, tmp = tmpdir()) => {
     const d = fakeCheckout(true);
     const bin = join(d, "target/debug/restact-conformance");
     writeFileSync(bin, `#!${process.execPath}\n${script}\n`);
@@ -1154,6 +1154,8 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
         env: {
           PATH: process.env.PATH,
           TMPDIR: tmp,
+          TEMP: tmp,
+          TMP: tmp,
           RESTACTD_DIR: d,
           RESTACT_CONFORMANCE_FIXTURES: join(fakeAsset(false, all), "fixtures"),
           SECRET_PARENT: "1",

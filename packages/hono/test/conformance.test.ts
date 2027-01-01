@@ -1316,7 +1316,7 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
     ...Array.from({ length: 9 }, (_, i) => `conf:c${i}`),
   ];
 
-  test("15: discovery answers 200 and its features equal the required list", async () => {
+  test("15: thread pool discovery advertises the required features and measured compute", async () => {
     const s = await startServer();
     try {
       const res = await fetch(`${s.baseUrl}/.well-known/restact`, {
@@ -1324,7 +1324,10 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
       });
       assert.equal(res.status, 200);
       const doc = (await res.json()) as { service: { features: string[] } };
-      assert.deepEqual([...doc.service.features].sort(), [...REQUIRED_FEATURES].sort());
+      assert.deepEqual(
+        [...doc.service.features].sort(),
+        [...REQUIRED_FEATURES, "invocation-compute-units"].sort(),
+      );
       assert.deepEqual([...REQUIRED_FEATURES].sort(), FEATURES);
     } finally {
       await s.close();
@@ -1341,7 +1344,10 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
       const doc = (await res.json()) as {
         service: { features: string[]; accessorDispatch?: boolean };
       };
-      assert.deepEqual([...doc.service.features].sort(), [...ACCESSOR_REQUIRED_FEATURES].sort());
+      assert.deepEqual(
+        [...doc.service.features].sort(),
+        [...ACCESSOR_REQUIRED_FEATURES, "invocation-compute-units"].sort(),
+      );
       assert.equal(doc.service.accessorDispatch, true);
     } finally {
       await s.close();

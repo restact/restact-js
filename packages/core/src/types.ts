@@ -447,6 +447,8 @@ export type WasmVerbDriver = {
 
 // The runner entry the core calls (ADR 0009 section 3); the package runner satisfies it structurally.
 export type VerbRunner = {
+  // A successful script can report its own measured units, excluding every composed call.
+  readonly computeUnits?: boolean;
   // Composition is advertised only when both are true (ADR 0010 section 7); a runner without them gets none.
   // `createCore` refuses a runner whose `preempts` is not true unless the host sets `trustedVerbs` (ADR 0019).
   readonly asyncImports?: boolean;
@@ -490,7 +492,9 @@ export type VerbRunner = {
       correlationId?: string;
       tree?: DriverTree;
     },
-  ): Promise<{ ok: true; value: Uint8Array } | { ok: false; error: DriverError }>;
+  ): Promise<
+    { ok: true; value: Uint8Array; computeUnits?: number } | { ok: false; error: DriverError }
+  >;
 };
 
 // ADR 0018 section 1: a host-configured declaration of a data property under a verb pattern.

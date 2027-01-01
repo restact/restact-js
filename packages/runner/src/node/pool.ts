@@ -4,7 +4,7 @@
 // scheduler's; this file keeps the options and the four calls.
 import { pin, wasmCompiler, wasmRunner } from "../../gen/integrity.js";
 import type { ExecutorCounts, ExecutorEvent } from "../events.ts";
-import { compileModules, loadFailure, type RunnerSource } from "../load.ts";
+import { compileModules, loadFailure, measuresScripts, type RunnerSource } from "../load.ts";
 import {
   checkCaps,
   checkCompileCall,
@@ -93,6 +93,7 @@ export type Pool = {
   // A fresh frozen snapshot of the executors' counts.
   readonly executors: ExecutorCounts;
   readonly httpFrames: true; // the runner accepts frame mode 0x03
+  readonly computeUnits: boolean;
   readonly heapCap: true; // the pool honours heapBytes
   readonly asyncImports: true; // imports may return promises: they run on the main thread
   readonly composes: true; // on worker threads and on child processes alike (ADR 0010 section 7)
@@ -474,6 +475,7 @@ export function createPoolWith(opts: PoolOptions, makeScheduler: typeof createSc
   return {
     wasmVerbs,
     httpFrames: true,
+    computeUnits: measuresScripts(wasm),
     heapCap: true,
     asyncImports: true,
     preempts: true,

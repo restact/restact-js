@@ -37,6 +37,7 @@ import {
   loadFailure,
   loadJspiRunner,
   loadRunner,
+  measuresScripts,
   type PluginImports,
   pluginFunctions,
   type RunnerComponent,
@@ -75,7 +76,9 @@ export {
 // The driver alone sets retryAfterMs on a refusal it minted (unavailable or child-time quota).
 // The core turns it into Retry-After on a root refusal. An executor's claim never carries it.
 export type RunnerError = { code: string; message: string; minted: boolean; retryAfterMs?: number };
-export type Outcome<T> = { ok: true; value: T } | { ok: false; error: RunnerError };
+export type Outcome<T> =
+  | { ok: true; value: T; computeUnits?: number }
+  | { ok: false; error: RunnerError };
 export type PropertyValue = { tag: "text"; val: string } | { tag: "json"; val: string };
 
 // Imports are synchronous on the synchronous build; where the engine has JSPI (`asyncImports` is true) they may return
@@ -166,6 +169,7 @@ export type Runner = {
   // `asyncImports` is true it answers host-error without loading anything: the synchronous modules are not loaded.
   invokeSync(source: string, input: Uint8Array, opts: CallOptions): Outcome<Uint8Array>;
   readonly httpFrames: true; // the runner accepts frame mode 0x03
+  readonly computeUnits: boolean;
   readonly heapCap: true; // the runner honours CallOptions.heapBytes
   // true: an import may return a promise and the instance suspends at it (the JSPI build); false: imports must return
   // synchronously. The pool's may be async.
@@ -653,6 +657,7 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
       digest,
     ),
     httpFrames: true,
+    computeUnits: measuresScripts(wasm),
     heapCap: true,
     asyncImports: jspi,
     preempts: false,

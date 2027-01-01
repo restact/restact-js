@@ -52,6 +52,7 @@ The runner also applies its own [limits](../runner/README.md#limits-and-memory).
 | Reads plus a store with `scan`            | `verb-object-query`                                                                                                                                                                 |
 | Full object access                        | `object-data-access`, `object-cas`, `object-remove`, `object-delete`                                                                                                                |
 | Writable verb store                       | `code-management`, `verb-reference-deployment`, `source-languages`, `verb-owned-by-caller`, `verb-private-default`, `verb-schemas`                                                  |
+| Authentication and a measuring runner     | [`invocation-compute-units`](#invocation-compute-units)                                                                                                                             |
 | Composition granted                       | `composition`                                                                                                                                                                       |
 | Strict binding                            | `object-binding`, plus `ancestor-creation-guard` with authentication                                                                                                                |
 | `identity` enabled                        | `caller-identity`, `identity-subject-kind`, `caller-groups`, plus `identity-real` with real identity disclosure and `object-set-subject` with full object access                    |
@@ -1986,6 +1987,32 @@ which, and `detail` is for people, not for parsing. A caller that gets one re-re
 is unsafe to replay, and retries with the explicit-idempotency forms above: an absolute value, an `expected` the
 request supplies, or a request key stored beside the update. A verb that returns after the deadline with nothing to
 commit answers as it finished, a true answer that wrote nothing.
+
+### Invocation compute units
+
+When discovery lists `invocation-compute-units`, send `Prefer: restact-compute-units` on an HTTP
+verb call, including a call through an accessor. A fresh success can include
+`Restact-Compute-Units: 42`. The decimal total counts each invocation once, including repeated
+calls to the same verb. The unit belongs to this server. The [package runner](../runner/README.md#script-compute-units)
+counts QuickJS interrupt ticks. Each frame still has its own limit.
+
+The caller must own every definition that ran or be a direct [operator](#object-binding).
+The core checks the original caller even when a verb runs as its owner. An owner's delegated
+credential (a custom provider signals it with `act`) must also pass the code replacement check
+for every definition, and gets no report if any frame runs as its owner. The
+[bearer provider](#the-bearer-provider) rejects the `restact-delegated` audience.
+
+A missing field leaves usage unknown. The core withholds it for errors, replays, verified
+webhooks, any failed or unmeasured frame (including a caught trap, native handler or Wasm
+component), and any input replaced by a site check. Site checks themselves add no ticks.
+Reports replace the answer's cache directives with `Cache-Control: no-store`, including on
+HEAD, redirects and a matching 304. The body and validators are unchanged. The core adds the
+report after the idempotency record is stored. Neither `core.invoke` nor MCP returns it.
+
+A custom `VerbRunner` opts in with `computeUnits: true`. Supply a nonnegative safe integer
+`computeUnits` on each successful script outcome for that frame alone, excluding time or work
+spent in children. Omit it if the measurement is incomplete. Never pass through a guest claim
+or substitute a configured limit. Discovery also requires a configured principal provider.
 
 ### Composition
 

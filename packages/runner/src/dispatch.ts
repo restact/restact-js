@@ -4,7 +4,7 @@
 // It has no node: import, so every transport (thread, child, Worker) shares it.
 import { isU8, RUNNER_CODES } from "./call.ts";
 import type { LogLine } from "./forwarding.ts";
-import { isObj, readOwnDirect } from "./own.ts";
+import { isObj, own, readOwnDirect } from "./own.ts";
 import type { Outcome } from "./runner.ts";
 import { cutRaw, escapeAndCut, type LogEntry, MAX_LINE_BYTES } from "./stubs.ts";
 import { WASM_CODES } from "./wasmCodes.ts";
@@ -230,7 +230,15 @@ function checkOutcome(
     const v = readOwnDirect(claim, "value");
     if (expect === "none")
       return v === undefined ? { ok: true, value: undefined as never } : undefined;
-    if (expect === "bytes") return isU8(v) ? { ok: true, value: new Uint8Array(v) } : undefined;
+    if (expect === "bytes") {
+      if (!isU8(v)) return undefined;
+      const out: Outcome<Uint8Array> = { ok: true, value: new Uint8Array(v) };
+      // An executor's optional count is diagnostic only. Never use it to grant credit.
+      const n = own(claim, "computeUnits");
+      if (typeof n === "number" && Number.isInteger(n) && n >= 0 && n <= 4_000_000)
+        return { ...out, computeUnits: n };
+      return out;
+    }
     return envelope(v);
   }
   if (ok !== false) return undefined;

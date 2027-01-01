@@ -373,12 +373,19 @@ export const runOnAsync = async (
 
 export const endRun = (
   call: Call,
-  inst: { end(): void },
+  inst: { end(): void; ticks?(): number | undefined },
   result: Outcome<Uint8Array>,
 ): Outcome<Uint8Array> => {
   try {
     inst.end(); // flushes a trailing partial stderr line; a throwing onLog is recorded on the call
   } catch {}
   // A recorded failure wins, even one the verb swallowed or one end() just recorded.
-  return call.failure ? { ok: false, error: call.outcome(undefined) } : result;
+  if (call.failure) return { ok: false, error: call.outcome(undefined) };
+  if (result.ok && Object.hasOwn(inst, "ticks")) {
+    try {
+      const ticks = inst.ticks?.();
+      if (ticks !== undefined) return { ...result, computeUnits: ticks };
+    } catch {} // An unavailable diagnostic cannot turn a success into a failure.
+  }
+  return result;
 };

@@ -1,4 +1,5 @@
 // The CORS side of a mounted core (ADR 0048). Only the decision is here: `fetch` sends no CORS field.
+import { COMPUTE_HEADER, COMPUTE_TOKEN } from "./computeUnits.ts";
 import type { CoreCors } from "./types.ts";
 
 // The CORS Header Fields registry, in its order and case. The token is the feature that binds the row, null every server.
@@ -30,6 +31,7 @@ export const RESPONSE_ROWS: Rows = [
   ["Restact-Read-Set-Coarse", "targeted-invalidation"],
   ["Content-Disposition", "verb-http-handler"],
   ["Restact-Webhook-Replay", "webhook-verification"],
+  [COMPUTE_HEADER, COMPUTE_TOKEN],
 ];
 
 export const selectFields = (rows: Rows, features: readonly string[]): string[] =>

@@ -11,6 +11,7 @@ import {
 } from "./admit.ts";
 import { artifactOf, ranOrNot, type WasmCtx } from "./artifact.ts";
 import { type DriverTree, optionOf, tenantOf, treeOf } from "./callTree.ts";
+import { COMPUTE_HEADER, computeReport } from "./computeUnits.ts";
 import { requestTimeout, signalOpts, TIMEOUT_DETAIL } from "./deadline.ts";
 import { type Failure, failureMember } from "./failure.ts";
 import { answered, entryView, type HttpOutcome, httpFrame, type View } from "./frame.ts";
@@ -606,6 +607,7 @@ async function runFrame(
 ): Promise<Done> {
   const hold: { slot?: Slot } = {};
   try {
+    ctx.compute?.enter();
     return await frameBody(ctx, route, caller, o, st, hold);
   } finally {
     hold.slot?.release();
@@ -1023,6 +1025,7 @@ async function frameBody(
       else {
         // A stored answer is the verb's own and goes out as it was sent.
         if (c.replay) {
+          c.answer.headers.delete(COMPUTE_HEADER);
           markVerbOwn(c.answer);
           // The replay carries the original's scope, whatever this request sent (P l.1844-1845, ADR 0035 section 6); a record without the field
           // reads as unscoped.
@@ -1443,6 +1446,8 @@ async function frameBody(
       if (o.hook) o.hook.accept = complete || objects.mayHaveLanded();
     }
     if (refusedCommit) return refusedCommit;
+    if (ctx.compute && !wasm && !delivery && !prepared?.input)
+      ctx.compute.record(rec, place.lent, out);
     return h === undefined
       ? { rec, output: out.value }
       : { rec, output: out.value, http: h, requestHeaders: eff.httpVerb?.requestHeaders ?? [] };
@@ -1671,7 +1676,10 @@ export async function serveInvoke(
   route: Route,
   accessor?: AccessorName,
 ): Promise<Response> {
-  const res = await answer(ctx, req, p, route, accessor);
+  const compute = computeReport(ctx, p, req);
+  const res = await answer(compute ? { ...ctx, compute } : ctx, req, p, route, accessor);
+  // After settlement, so neither the report nor its cache directive enters a replay.
+  if (compute) await compute.apply(res);
   const read = req.method === "GET" || req.method === "HEAD";
   if (
     res.headers.has("cache-control") ||

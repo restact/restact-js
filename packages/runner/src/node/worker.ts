@@ -6,7 +6,7 @@ import {
   receiveMessageOnPort,
   workerData,
 } from "node:worker_threads";
-import { pluginFunctions } from "../load.ts";
+import { pluginFunctions, verifiedScripts } from "../load.ts";
 import { own } from "../own.ts";
 import { dispatchJob } from "../process/job.ts";
 import type { Imports, Runner } from "../runner.ts";
@@ -15,9 +15,10 @@ import type { WasmJob } from "../scheduler.ts";
 import type { LogEntry } from "../stubs.ts";
 import { REPLY } from "./flag.ts";
 
-const { modules, memoryCeiling, sab, port, crash, exitInImport, breach, late, maxTicks } =
+const { modules, verified, memoryCeiling, sab, port, crash, exitInImport, breach, late, maxTicks } =
   workerData as {
     modules: Record<string, WebAssembly.Module>;
+    verified: boolean;
     memoryCeiling: number; // the pool's wasmMaxMemoryBytes, already checked
     sab: SharedArrayBuffer;
     port: MessagePort;
@@ -27,6 +28,8 @@ const { modules, memoryCeiling, sab, port, crash, exitInImport, breach, late, ma
     maxTicks?: number;
     late: boolean; // test seam: the first request waits late, see __lateNotify in pool.ts
   };
+const script = modules["js_runner.core.wasm"];
+if (script && verified === true) verifiedScripts.add(script);
 const port0 = parentPort as NonNullable<typeof parentPort>;
 const flag = new Int32Array(sab);
 

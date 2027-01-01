@@ -7,6 +7,7 @@ import {
   type ResourceLimits,
   Worker,
 } from "node:worker_threads";
+import { verifiedScripts } from "../load.ts";
 import { own } from "../own.ts";
 import type { Executor, ExecutorExit, ExecutorFactory, WasmJob, WorkerJob } from "../scheduler.ts";
 import { REPLY, STOP } from "./flag.ts";
@@ -57,9 +58,11 @@ export function createThreadFactory(cfg: ThreadConfig): ExecutorFactory {
       const seams = cfg.seams;
       let w: Worker;
       try {
+        const modules = cfg.modules();
         w = new Worker(workerUrl(), {
           workerData: {
-            modules: cfg.modules(),
+            modules,
+            verified: verifiedScripts.has(modules["js_runner.core.wasm"] as WebAssembly.Module),
             memoryCeiling: cfg.memoryCeiling,
             sab,
             port: ch.port2,

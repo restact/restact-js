@@ -39,6 +39,7 @@ import {
   PORTS,
   type Server,
   startServer,
+  startUnmeteredReference,
 } from "./conformance/harness.ts";
 import { jsonLines, PINNED, type Run, runOnce, SWAPPED, standIn } from "./conformance-standin.ts";
 import { CONTAINED, canned, refusedUpgrade } from "./fixtures/conformance/canned-executor.ts";
@@ -373,7 +374,7 @@ describe("the conformance app in workerd on an executor server", () => {
         }
         assert.equal(typeof front.pool.executors.spare, "number");
 
-        const reference = await startServer(options);
+        const reference = await startUnmeteredReference(options);
         try {
           const empty = await discovery(front);
           assert.deepEqual(documentDiff(await discovery(reference), empty), []);

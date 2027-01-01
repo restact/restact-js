@@ -577,6 +577,21 @@ A call also ends when its request runs out of time (45 s by default, `requestTim
 the call with `507` `memory-limit` too, and `catch` cannot stop it either: the handler never runs.
 The runner README lists built-ins that can run past their tick charge.
 
+### Measure a representative call
+
+If discovery lists `invocation-compute-units`, try a function you own with a typical input.
+Use a credential for the owner of every verb it calls.
+
+```sh
+curl -i -H "Authorization: Bearer $TOKEN" -H 'Prefer: restact-compute-units' \
+  'https://example.org/restact/act/demo:greet?input=Sam'
+```
+
+`Restact-Compute-Units` gives the total ticks for the call tree on this server. Compare runs on
+the same server. The runner enforces `maxTicks` separately for each verb, so a successful tree
+can use more than that in total. If the field is absent, usage is unknown. See
+[when the core sends the report](../packages/core/README.md#invocation-compute-units).
+
 ## Differences from restactd
 
 restact-js uses [restactd’s JavaScript runner](../packages/runner/README.md#provenance).

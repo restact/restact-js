@@ -38,6 +38,7 @@ const person = (sub: string): Principal => ({
 type Opts = {
   provider?: "refuse" | "throw";
   origins?: string[] | null; // null leaves the option out
+  compute?: boolean;
   features?: "http" | "webhooks";
   mcp?: false; // the facet is on by default
 };
@@ -73,9 +74,10 @@ async function coreOf(o: Opts = {}) {
     basePath: BASE,
     runner: {
       preempts: true,
+      computeUnits: o.compute === true,
       ...(http ? { httpFrames: true } : {}),
       invoke: (_s: string, input: Uint8Array) =>
-        Promise.resolve({ ok: true as const, value: input }),
+        Promise.resolve({ ok: true as const, value: input, computeUnits: 12 }),
     },
     etagKey: "k".repeat(32),
     objects,
@@ -229,6 +231,31 @@ export function corsSuite(a: CorsAdapter) {
         for (const f of MCP_REQUEST_FIELDS) assert.ok(!b?.allow.includes(f), `${p}: ${f}`);
         assert.deepEqual(a?.allow, [...(b?.allow ?? []), ...MCP_REQUEST_FIELDS], p);
         assert.deepEqual(a?.rest, b?.rest, p);
+      }
+    });
+
+    it("exposes the measured field on a fresh call only to the authorized caller", async () => {
+      const b = await boot({ compute: true });
+      const path = `${BASE}/act/pets:cost`;
+      const deploy = await b.send(`${BASE}/act/modules?verb=pets%3Acost&kind=action&exec=public`, {
+        method: "POST",
+        headers: { "content-type": "text/javascript" },
+        body: "source",
+      });
+      assert.equal(deploy.status, 201, await deploy.clone().text());
+      for (const sub of ["alice", "bob"]) {
+        const res = await b.send(path, {
+          method: "POST",
+          headers: { origin: OK, prefer: "restact-compute-units", "x-sub": sub },
+          body: "data",
+        });
+        assert.ok(
+          list(res.headers.get("access-control-expose-headers")).includes("Restact-Compute-Units"),
+        );
+        assert.equal(res.headers.get("restact-compute-units"), sub === "alice" ? "12" : null);
+        assert.equal(res.status, 200);
+        assert.equal(await res.text(), "data");
+        if (sub === "alice") assert.equal(res.headers.get("cache-control"), "no-store");
       }
     });
 

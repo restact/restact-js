@@ -11,9 +11,13 @@ import {
   checkInvokeCall,
   checkValidateCall,
   checkWasmInvokeCall,
+  compileJob,
+  invokeJob,
   MAX_TIMER_MS,
-  VALIDATE_CEILING_MS,
+  type PoolJob,
   VALIDATE_MS,
+  validateJob,
+  wasmInvokeJob,
 } from "../poolCalls.ts";
 import { aborted, checkMaxTicks, failed, type Outcome, type Runner } from "../runner.ts";
 import {
@@ -36,6 +40,7 @@ import { createThreadFactory } from "./thread.ts";
 import { turnWasmCodeGcOff } from "./wasmCodeGc.ts";
 
 export type PoolOptions = {
+  // Most workers that run a verb at once. Default 4, lowered to `maxWorkers` when only that is set, but never below 2.
   size?: number;
   maxWorkers?: number;
   // Calls waiting on the pool's cold load count here as well as calls queued behind busy workers.
@@ -156,6 +161,11 @@ function checkDenoRun(): void {
 }
 
 export function createPool(opts: PoolOptions = {}): Pool {
+  return createPoolWith(opts, createScheduler);
+}
+
+// Internal entry for exercising the pool up to the scheduler boundary.
+export function createPoolWith(opts: PoolOptions, makeScheduler: typeof createScheduler): Pool {
   // Read once: a getter must not change between the check and the use.
   const read = readOptions(
     opts,
@@ -199,7 +209,9 @@ export function createPool(opts: PoolOptions = {}): Pool {
     checkChildSupport();
     checkDenoRun();
   } else checkPackageFiles({ worker: true, wasm: wasm === undefined }); // the thread path reads the worker entry, and the default wasm unless one is supplied
-  const size = Math.max(1, read.size ?? 2);
+  // 4, so a tenant's default share (size - 1) is three calls at once. maxWorkers is never below size, so the default gives
+  // way to a smaller maxWorkers instead of raising it.
+  const size = Math.max(1, read.size ?? Math.min(4, Math.max(2, Math.floor(read.maxWorkers ?? 4))));
   // Depth 8 + 1, so one deepest composition tree fits, on a thread or a process alike. A tree deeper than maxWorkers - 1
   // is refused at once: its frames hold every executor and the next one is queued behind them.
   const maxWorkers = Math.max(read.maxWorkers ?? 9, size, 1);
@@ -217,6 +229,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
   let modulesReady: Record<string, WebAssembly.Module> | undefined;
   let closing: Promise<void> | undefined;
   let modules: Promise<Record<string, WebAssembly.Module>> | undefined;
+  let served: typeof modulesReady; // what `modules` resolved to
   const seamCount = (v: unknown, max: number) =>
     typeof v === "number" && Number.isInteger(v) && v > 0 ? Math.min(v, max) : 0;
   const seams = {
@@ -250,6 +263,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
     m.then(
       (mods) => {
         modulesReady = mods;
+        if (modules === m) served = mods;
       },
       () => {
         if (modules === m) modules = undefined; // a failed load is retried, not cached
@@ -265,7 +279,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
     );
   };
 
-  const sched = createScheduler({
+  const sched = makeScheduler({
     factory: children
       ? createChildFactory({ memoryCeiling, maxTicks })
       : createThreadFactory({
@@ -289,63 +303,37 @@ export function createPool(opts: PoolOptions = {}): Pool {
   if (!children && keepV8Flags !== true) turnWasmCodeGcOff();
 
   const submit = <T = Uint8Array>(
-    kind: "run" | "validate",
-    source: string,
-    input: Uint8Array | undefined,
-    imports: PoolImports | undefined,
-    ms: number,
-    // The optional tail is named, so a branch that adds a field does not shift the others.
-    {
-      onLog,
-      http,
-      heapBytes,
-      wasm,
-      signal,
-      correlationId,
-      tree,
-      runMs,
-    }: {
-      onLog?: (e: LogEntry) => void;
-      http?: boolean;
-      heapBytes?: number;
-      // `bytes` is the caller's view of the component or artifact: it is copied after the reservation.
-      wasm?: {
-        job: Omit<WasmJob, "mods" | "bytes">;
-        bytes: Uint8Array;
-        build: ReturnType<typeof lazyModules>;
-      };
-      signal?: AbortSignal;
-      correlationId?: string;
-      tree?: Tree; // already parsed
-      runMs?: number; // the job's own limit, see SchedulerJob
-    } = {},
+    job: PoolJob,
+    input?: Uint8Array,
+    bytes?: Uint8Array,
   ): Promise<Outcome<T>> => {
+    const { source, signal, tree, wasm, deadlineMs: ms } = job;
     if (closed) return Promise.resolve(unavailable("the pool is closed", "closed"));
     // #240: an aborted request never takes a queue slot or a worker.
     if (isAborted(signal)) return Promise.resolve(aborted());
     // Over the caps before any load, queue or spawn; a UTF-16 unit is at least one UTF-8 byte, and at most three.
     const n = input?.byteLength; // read once
     // The heap cap comes after the size caps, so the order matches the in-process runner; the worker re-frames the checked value.
-    const caps = checkCaps(n, source, heapBytes);
+    const caps = checkCaps(n, source, job.heapBytes);
     if (caps.fail) return Promise.resolve(caps.fail as Outcome<T>);
-    heapBytes = caps.v.heapBytes;
+    const build = wasm && (wasm.op === "compile" ? compiler : runtime);
     // Reserved before any copy, so a call over a ceiling copies nothing. A call that will wait (on a cold load, or in
     // the queue because no executor is free) also takes a place in maxQueue; the scheduler re-checks once it is
     // queued, for a call that raced this one.
     const waits =
       modulesReady === undefined ||
-      (wasm !== undefined && !builtReady.has(wasm.build)) ||
+      (build !== undefined && !builtReady.has(build)) ||
       sched.wouldWait(tree);
     // Asked before the reservation, which counts this call as in transit.
     const refusal = waits ? undefined : sched.backoffRefusal(tree);
-    const wasmBytes = wasm?.bytes.byteLength ?? 0; // read once
+    const wasmBytes = bytes?.byteLength ?? 0; // read once
     const reservation = sched.reserve(
       (n ?? 0) + wasmBytes + (typeof source === "string" ? 2 * source.length : 0),
       waits,
       tree,
     );
     if (!reservation) {
-      startLoads(wasm?.build);
+      startLoads(build);
       return Promise.resolve(sched.reserveRefusal());
     }
     // After the ceilings, so a call over one still answers for capacity.
@@ -353,20 +341,49 @@ export function createPool(opts: PoolOptions = {}): Pool {
       reservation.release();
       return Promise.resolve(refusal);
     }
-    // The only references to the copies are in `held`, which the hand-over empties. The closures below use `wasmJob`,
-    // not `wasm`, so they do not keep the caller's view of the component alive.
-    const wasmJob = wasm && { job: wasm.job, build: wasm.build };
+    // The only references to the copies are in held, which the hand-over empties.
     const held: { input?: Uint8Array; bytes?: Uint8Array } = {};
     try {
       // A copy of the view's own bytes (Buffer.slice() would share the parent buffer). A detached view throws into
       // the caller's try and resolves host-error.
       held.input = input === undefined ? undefined : new Uint8Array(input);
-      held.bytes = wasm && new Uint8Array(wasm.bytes);
+      held.bytes = bytes === undefined ? undefined : new Uint8Array(bytes);
     } catch (e) {
       reservation.release();
       throw e;
     }
     const deadlineAt = performance.now() + ms;
+    const handOver = (wasmMods: Mods | undefined): Promise<Outcome<T>> | Outcome<T> => {
+      const { input: copy, bytes: wasmCopy } = held;
+      held.input = held.bytes = undefined;
+      return sched.submit({
+        ...job,
+        input: copy,
+        reservation,
+        deadlineMs: Math.max(0, deadlineAt - performance.now()),
+        heapBytes: caps.v.heapBytes,
+        wasm:
+          wasm && wasmCopy && wasmMods ? { ...wasm, bytes: wasmCopy, mods: wasmMods } : undefined,
+      }) as Promise<Outcome<T>>;
+    };
+    // Nothing to load, so no load timer or listener. The hand-over is on the third microtask, as for a call whose load
+    // settles now: an abort or a close() in the caller's turn reaches no worker, and a call made after a load settles
+    // does not pass the calls that waited on it.
+    // Where a load that was dropped left other modules marked ready, the path below puts that right.
+    const wasmMods = build?.ready();
+    const loadedNow = served !== undefined && modulesReady === served;
+    if (loadedNow && (!build || (wasmMods && builtReady.has(build))))
+      return (async () => {
+        for (let hop = 0; hop < 2; hop++) {
+          await undefined;
+          if (!isAborted(signal)) continue;
+          reservation.release();
+          held.input = held.bytes = undefined;
+          return aborted();
+        }
+        await undefined;
+        return handOver(wasmMods);
+      })();
     // The cold load runs under the call's own timer and abort, so a slow source cannot outlast the deadline; the
     // scheduler takes over with the time that is left.
     const loaded = new Promise<{ early: Outcome<never> } | { early?: undefined; wasmMods?: Mods }>(
@@ -381,10 +398,10 @@ export function createPool(opts: PoolOptions = {}): Pool {
           () => end({ early: failed("timeout", "deadline exceeded") }),
           Math.min(ms, MAX_TIMER_MS),
         );
-        Promise.all([load(), wasmJob?.build.get()]).then(
+        Promise.all([load(), build?.get()]).then(
           ([mods, wasmMods]) => {
             modulesReady = mods;
-            if (wasmJob) builtReady.add(wasmJob.build);
+            if (build) builtReady.add(build);
             end({ wasmMods });
           },
           (e) => {
@@ -400,27 +417,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
         held.input = held.bytes = undefined;
         return l.early as Outcome<T>;
       }
-      const { input: copy, bytes: wasmCopy } = held;
-      held.input = held.bytes = undefined;
-      return sched.submit({
-        kind,
-        source,
-        input: copy,
-        reservation,
-        imports,
-        correlationId,
-        tree,
-        deadlineMs: Math.max(0, deadlineAt - performance.now()),
-        runMs,
-        signal,
-        onLog,
-        http,
-        heapBytes,
-        wasm:
-          wasmJob && wasmCopy && l.wasmMods
-            ? { ...wasmJob.job, bytes: wasmCopy, mods: l.wasmMods }
-            : undefined,
-      }) as Promise<Outcome<T>>;
+      return handOver(l.wasmMods);
     });
     // Only the load is awaited: once it hands over, the scheduler's close() covers the job, and a held nested outcome
     // must not keep close() waiting on the core's import.
@@ -440,27 +437,12 @@ export function createPool(opts: PoolOptions = {}): Pool {
         if (closed) return gone();
         const checked = checkCompileCall(component, o, wasmVerbs.maxComponentBytes);
         if (checked.fail) return checked.fail;
-        const { signal, correlationId, recompile, tree } = checked.v;
         if (!compiler.present()) return failed("unavailable", "this host has no wasm compiler");
         // A VALIDATE is a job with its own limit: terminate() ends it, so a runaway compile cannot hold a worker.
         const pending = submit<Envelope>(
-          "validate",
-          "",
+          compileJob(checked.v, wasmVerbs.maxComponentBytes, compileMs),
           undefined,
-          undefined,
-          VALIDATE_CEILING_MS,
-          {
-            runMs: compileMs,
-            http: false,
-            wasm: {
-              build: compiler,
-              job: { op: "compile", cap: wasmVerbs.maxComponentBytes, recompile },
-              bytes: component,
-            },
-            signal,
-            correlationId,
-            tree,
-          },
+          component,
         );
         // submit has copied the bytes: this frame must not keep the caller's view alive until the call ends.
         component = undefined as unknown as Uint8Array;
@@ -474,35 +456,12 @@ export function createPool(opts: PoolOptions = {}): Pool {
         if (closed) return gone();
         const checked = checkWasmInvokeCall(artifact, input, o);
         if (checked.fail) return checked.fail;
-        const {
-          ms,
-          onLog,
-          imports,
-          expectedSha256,
-          fuel,
-          memoryBytes,
-          http,
-          signal,
-          correlationId,
-          tree,
-        } = checked.v;
         if (!runtime.present()) return failed("unavailable", "this host has no wasm runner");
-        const pending = submit("run", "", input, imports, ms, {
-          onLog,
-          http,
-          wasm: {
-            build: runtime,
-            job: {
-              op: "run",
-              cap: wasmVerbs.maxComponentBytes,
-              call: { expectedSha256, fuel, memoryBytes },
-            },
-            bytes: artifact,
-          },
-          signal,
-          correlationId,
-          tree,
-        });
+        const pending = submit(
+          wasmInvokeJob(checked.v, wasmVerbs.maxComponentBytes),
+          input,
+          artifact,
+        );
         // Copied by submit; see compile.
         artifact = input = undefined as unknown as Uint8Array;
         return await pending;
@@ -525,14 +484,8 @@ export function createPool(opts: PoolOptions = {}): Pool {
     validate: async (source, o) => {
       const checked = checkValidateCall(o);
       if (checked.fail) return checked.fail;
-      const { signal, correlationId, tree } = checked.v;
       try {
-        const r = await submit("validate", source, undefined, undefined, VALIDATE_CEILING_MS, {
-          runMs: VALIDATE_MS,
-          signal,
-          correlationId,
-          tree,
-        });
+        const r = await submit(validateJob(source, checked.v));
         return r.ok ? { ok: true, value: undefined } : r;
       } catch {
         return failed("host-error", "the host failed during the call");
@@ -543,15 +496,7 @@ export function createPool(opts: PoolOptions = {}): Pool {
         const checked = checkInvokeCall(input, o);
         if (checked.fail) return checked.fail;
         // heapBytes is checked in submit, after the size caps, as in process.
-        const { ms, imports, onLog, http, signal, correlationId, tree, heapBytes } = checked.v;
-        const pending = submit("run", source, input as Uint8Array, imports, ms, {
-          onLog,
-          http,
-          heapBytes,
-          signal,
-          correlationId,
-          tree,
-        });
+        const pending = submit(invokeJob(source, checked.v), input);
         // Copied by submit; the caller's reference ends with the hand-over, not with the call.
         input = undefined as unknown as typeof input;
         return await pending;

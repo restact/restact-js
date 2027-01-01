@@ -248,9 +248,12 @@ describe("the statement for Postgres casts the segments through text", () => {
       });
     }, {});
     await candidatesOf(store.verbs)("a/b/c", "get");
+    await candidatesOf(store.verbs)("a/b/c/d", "get");
     const sent = seen.filter((s) => s.includes("json_array_elements_text"));
-    assert.equal(sent.length, 1, "the candidates statement was sent");
-    assert.match(sent[0] as string, /\$\d+::text\)\s*::json\b/);
-    assert.doesNotMatch(sent[0] as string, /\$\d+\s*::json/);
+    assert.equal(sent.length, 2, "a short and a walked candidates statement were sent");
+    for (const s of sent) {
+      assert.match(s, /\$\d+::text\)\s*::json\b/);
+      assert.doesNotMatch(s, /\$\d+\s*::json/);
+    }
   });
 });

@@ -25,6 +25,7 @@ export const isIntegrity = (message: string) => message.startsWith(INTEGRITY_PRE
 export const isOperator = (message: string) => message.startsWith(OPERATOR_PREFIX);
 
 // Admission's refusals (ADR 0036): fixed causes that name no principal and no figure.
+export const CHILD_QUOTA = "the caller's daily child-time quota cannot cover this call";
 export const CALLER_FULL = "the caller is holding as many verb calls or bytes as the server allows";
 export const WEBHOOK_FULL = "the owner's webhook account has too many deliveries in flight";
 export const HOST_FULL = "the server is holding as many bytes for verb calls as it allows";
@@ -61,6 +62,21 @@ export const RUNS_AS_WARNING = "anyone may run this verb as its owner";
 export const SHARED_LINK_WARNING =
   "a link to this page that gains a query parameter is refused with 400; * in request_query accepts and drops such parameters";
 export const RUNS_AS_CANNOT = "this verb cannot run as its owner now";
+// ADR 0052: fixed, so it names no verb and no author.
+export const UNTRUSTED_AUTHOR =
+  "a verb in this request would run with the authority of someone who did not save its code, and this server allows that only for authors its operator trusts";
+// ADR 0052: what a deploy tells the author of a verb that others, or everyone, will be refused.
+export const OTHERS_REFUSED =
+  "this verb runs with its caller's authority, and this server refuses that for signed-in callers other than you; deploy it without object and compose";
+export const DELEGATED_SAVE =
+  "this verb runs with its caller's authority, and this server refuses that for signed-in callers other than you, because a delegated credential saved this code; save it again with a full one, or deploy it without object and compose";
+export const NO_OWNER_TO_TRUST =
+  "this verb runs with its caller's authority, and this server refuses that for every signed-in caller, because it has no owner; deploy it without object and compose";
+export const OWNER_DID_NOT_SAVE =
+  "this verb runs with its caller's authority, and this server refuses that for every signed-in caller, the verb's owner included, because its owner did not save this code; its owner must save it again";
+// ADR 0051: fixed, so it names no verb and no person.
+export const OWNER_REFUSED =
+  "a verb in this request runs as its owner, and this server runs nothing as that owner now";
 export const RUNS_AS_TOKEN = "runs-as-owner";
 // ADR 0040: fixed causes for native verbs; a host's own error text never reaches a client.
 export const NATIVE_UNAVAILABLE = "a service the verb depends on is unavailable";
@@ -99,8 +115,13 @@ export function retryAfterSeconds(ms: unknown): string {
 
 export type ClientAnswer = { detail: string; headers: Record<string, string> };
 
+export const childQuotaAnswer = (ms: unknown): ClientAnswer => ({
+  detail: withClause(CHILD_QUOTA, NOTHING_RAN),
+  headers: { "retry-after": retryAfterSeconds(ms) },
+});
+
 // The answer a root frame gives for `s`, the settled outcome of its driver call, or undefined where the
-// status is not one of the three this section covers. `fresh` is a driver-minted outcome that is not one of the
+// status is outside the cases this section covers. `fresh` is a driver-minted outcome that is not one of the
 // root's own recorded refusals, which is the only kind a retry hint or a "nothing ran" may rest on.
 export function clientAnswer(
   s: Settled,
@@ -109,6 +130,11 @@ export function clientAnswer(
   // a 503 releases the Idempotency-Key claim and a retry on the hint would run that write again.
   writes = 0,
 ): ClientAnswer | undefined {
+  if (s.status === 429 && s.code === "quota" && s.detail === CHILD_QUOTA) {
+    return fresh === undefined
+      ? { detail: withClause(CHILD_QUOTA, MAY_HAVE_WRITTEN), headers: {} }
+      : childQuotaAnswer(fresh.retryAfterMs);
+  }
   if (s.status === 503 && s.code === "unavailable") {
     if (s.retryAfter !== undefined) {
       return writes === 0

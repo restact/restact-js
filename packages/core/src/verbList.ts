@@ -9,14 +9,14 @@ import type { MaybePromise, Page, VerbHeader, VerbStore } from "./types.ts";
 export function allHeaders(
   verbs: VerbStore,
   verb: string | undefined,
-  dl: Deadline,
+  dl: Pick<Deadline, "gate">,
   native?: NativeRegistry,
 ): MaybePromise<VerbHeader[]> {
   const stored = storedHeaders(verbs, verb, dl);
   if (!native) return stored;
   const add = (hs: VerbHeader[]): VerbHeader[] => [
     ...hs.filter((h) => !native.has(h.pattern, h.name)),
-    ...native.all().filter((h) => verb === undefined || h.name === verb),
+    ...(verb === undefined ? native.all() : native.named(verb)),
   ];
   return isThenable(stored)
     ? (stored as Promise<VerbHeader[]>).then(add)
@@ -26,7 +26,7 @@ export function allHeaders(
 function storedHeaders(
   verbs: VerbStore,
   verb: string | undefined,
-  dl: Deadline,
+  dl: Pick<Deadline, "gate">,
 ): MaybePromise<VerbHeader[]> {
   const out: VerbHeader[] = [];
   const sent = new Set<string>();

@@ -1,4 +1,10 @@
-import { type AdmissionCtx, chargedRead, enterBody, type Slot } from "./admit.ts";
+import {
+  type AdmissionCtx,
+  chargedRead,
+  childQuotaResponse,
+  enterBody,
+  type Slot,
+} from "./admit.ts";
 import type { Flight } from "./artifact.ts";
 import {
   bindingDecision,
@@ -10,9 +16,8 @@ import {
 } from "./binding.ts";
 import { rootTree } from "./callTree.ts";
 import type { Deadline } from "./deadline.ts";
-import { RequestTimeout, requestTimeout } from "./deadline.ts";
+import { RequestTimeout, requestTimeout, signalOpts } from "./deadline.ts";
 import type { ExecutorContext, Executors } from "./executors.ts";
-import { listedTo } from "./frame.ts";
 import {
   COMPOSE,
   effectiveGrants,
@@ -56,8 +61,8 @@ import {
 import {
   ACCESSOR,
   ACCESSOR_KIND,
-  bestHead,
   concreteRoute,
+  headFinder,
   type ObjectRoute,
   parseRoute,
   RESERVED,
@@ -74,9 +79,8 @@ import {
   storedQuery,
 } from "./queryParams.ts";
 import { type Dim, quotaProblem, usageOf } from "./quota.ts";
-import { serveSeal, withoutStoredSeals } from "./seal.ts";
+import type { AskRefused } from "./refuseSubject.ts";
 import { type Lookup, nameOf } from "./secretLookup.ts";
-import { RESERVED_DETAIL, SEAL } from "./secrets.ts";
 import { TOKEN } from "./settle.ts";
 import {
   CREATE_OR_EDIT,
@@ -96,6 +100,7 @@ import {
   UNAVAILABLE,
   UPLOAD_PRECONDITION,
 } from "./texts.ts";
+import { offeredTo, type TrustedAuthor, untrustedAuthorWarning } from "./trustedAuthor.ts";
 import type {
   ArtifactHash,
   ArtifactStore,
@@ -151,6 +156,10 @@ export type VerbsCtx = ObjectsCtx & {
   grants: HostGrants;
   // Present when identity is configured (ADR 0028).
   identity?: IdentityCtx;
+  // Whose code may run with a caller's authority (ADR 0052).
+  trustedAuthor?: TrustedAuthor;
+  // Whom the host refuses (ADR 0051); asked before a verb runs as its owner.
+  refuseSubject?: AskRefused;
   // The request's applied-scope cell (core.fetch); a replayed answer overwrites it with the stored original's scope.
   applied?: { text: string | null };
   base: string;
@@ -524,6 +533,15 @@ function delegatedOnOwnerRun(
   return problem(403, "delegation-bound", {}, { detail });
 }
 
+// The replacement is built locally. Only reuse its key for strings, since coercing a malformed store
+// value can run user code. Stored headers may have getters and are read in order.
+function withReplacement(stored: VerbHeader[], self: VerbHeader): VerbHeader[] {
+  if (stored.length === 0) return [self];
+  const key =
+    typeof self.pattern === "string" && typeof self.name === "string" ? routeKey(self) : undefined;
+  return [...stored.filter((h) => routeKey(h) !== (key ?? routeKey(self))), self];
+}
+
 // ADR 0043: the owner each of a stored verb's exact edges reaches now, taken as a deploy takes it, so a code write is the
 // calling verb's owner choosing again. A walk is made only where there are edges; one that fails is a failed store read.
 async function edgeOwners(
@@ -548,14 +566,11 @@ async function edgeOwners(
   } catch {
     return unavailable(ctx.dl);
   }
-  const heads = [
-    ...stored.filter((h) => routeKey(h) !== routeKey(rec)),
-    rec as unknown as VerbHeader,
-  ];
+  const find = headFinder(withReplacement(stored, rec as unknown as VerbHeader));
   const pins: Record<string, string> = {};
   for (const verb of keys) {
     const t = concreteRoute(verb, ctx.maxPathBytes, ctx.accessors);
-    const head = t && bestHead(heads, t.pattern, t.name);
+    const head = t && find(t.pattern, t.name);
     if (head && typeof head.owner === "string") pins[verb] = head.owner;
   }
   return Object.keys(pins).length ? { callOwners: pins } : {};
@@ -575,14 +590,14 @@ async function graphOf(
   }
   // The definition being written resolves with its new kind, so an edge to itself is never judged by the old one.
   // A native verb is a callee as a stored one is (allHeaders merges it, less a stored header at its key).
-  const heads = [...stored.filter((h) => routeKey(h) !== routeKey(self)), self];
+  const find = headFinder(withReplacement(stored, self));
   const graph: { verb: string; kind: string }[] = [];
   const pins: Record<string, string> = {};
   const decl = self.declarations as Record<string, unknown>;
   // The declaration the write stores, stated or kept: an HTTP verb calls functions alone.
   const functionsOnly = decl.kind === "function" || decl.httpVerb !== undefined;
   for (const [verb, t] of [...edges].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
-    const head = bestHead(heads, t.pattern, t.name);
+    const head = find(t.pattern, t.name);
     // The owner this edge reaches now: the calling verb's owner chooses it by saving the verb (ADR 0043).
     if (head && typeof head.owner === "string") pins[verb] = head.owner;
     const read = head && calleeKind(head, ctx);
@@ -651,9 +666,9 @@ export async function verbEntries(ctx: VerbsCtx, p: Principal): Promise<unknown[
     return unavailable(ctx.dl);
   }
   // A record whose declarations cannot be read is left out, not a reason to refuse the listing for everyone.
-  return withoutStoredSeals(ctx, all).flatMap((h) => {
+  return all.flatMap((h) => {
     try {
-      if (!listedTo(h, p, ctx.features)) return [];
+      if (!offeredTo(ctx, h, p)) return [];
     } catch {
       return [];
     }
@@ -676,8 +691,6 @@ function refuseNativeKey(ctx: ObjectsCtx, pattern: string, name: string): Respon
   return ctx.native?.has(pattern, name) ? nativeRefusal(ctx, NATIVE_KEY) : null;
 }
 function refuseNativeWrite(ctx: ObjectsCtx, pattern: string, name: string): Response | null {
-  // The server's own name under a secrets mount, refused here with the other routes no deploy may take.
-  if (ctx.secrets && name === SEAL) return nativeRefusal(ctx, RESERVED_DETAIL);
   if (!ctx.native) return null;
   if (ctx.native.has(pattern, name)) return nativeRefusal(ctx, NATIVE_KEY);
   return ctx.native.shadows(pattern, name) ? nativeRefusal(ctx, NATIVE_SHADOW) : null;
@@ -855,10 +868,12 @@ async function checkSource(
     calls.push(c.id);
     // The deployer, as a root: the key the deploy's admission charges.
     const tree = await rootTree(ctx.keyed, base.caller, c.id);
-    const r = await ctx.dl.gate((o) =>
-      validate.call(ctx.runner, source, { ...o, correlationId: c.id, tree }),
+    const r = await ctx.dl.gate(() =>
+      validate.call(ctx.runner, source, signalOpts(ctx.dl, { correlationId: c.id, tree })),
     );
     if (r.ok) return undefined;
+    if (r.error.code === "quota" && r.error.minted === true)
+      return ctx.dl.expired() ? requestTimeout() : childQuotaResponse(r.error.retryAfterMs, true);
     if (r.error.code === "syntax-error") {
       // Bounded, as every other detail is; the runner's message names a position near its start.
       return problem(422, "invalid-source", {}, { detail: cut(String(r.error.message), 1024) });
@@ -927,10 +942,6 @@ function register(
     }
     const d = await decide(cur);
     if (d instanceof Response) return d;
-    // The backstop for a write path that skipped refuseNativeWrite; an owner may still remove a stored one.
-    if (d.write !== "delete" && ctx.secrets && name === SEAL) {
-      return nativeRefusal(ctx, RESERVED_DETAIL);
-    }
     if (d.write !== "delete") {
       // Only a create or a code growth is charged, to the record's stored owner; a policy write keeps the code.
       const w = d.write as Rec;
@@ -1125,11 +1136,11 @@ function webhookParams(
       "a webhook verb needs an owner: deploy as an authenticated caller, not anonymously",
     );
   }
-  // Not repeated in the answer, and never handed to the host's resolver.
+  // Not repeated in the answer, and never handed to a lookup.
   if (a.webhooks && !a.webhooks.lookup.names(nameOf(s))) {
     return bad("verify_secret", "parameter verify_secret is not a valid secret name");
   }
-  // The draft asks only for a path under the secrets mount; restactd writes object paths without the leading "/".
+  // restactd writes the name without the leading "/".
   return { mode: "set", scheme: v as Scheme, secret: s.startsWith("/") ? s : `/${s}` };
 }
 
@@ -1268,9 +1279,9 @@ const PLUGIN = "rest-act:plugin/";
 const HTTP_IFACES = new Set([`${PLUGIN}request`, `${PLUGIN}response`]);
 // H15 allow-list: the methods this core implements; any other non-wasi function entry is refused at deploy.
 const IMPLEMENTED = new Map<string, ReadonlySet<string>>([
-  [`${PLUGIN}request`, new Set(["method", "header", "api-root", "query", "query-all"])],
+  [`${PLUGIN}request`, new Set(["method", "header", "query", "query-all"])],
   [`${PLUGIN}response`, new Set(["set-status", "set-header", "set-content-type"])],
-  [`${PLUGIN}host`, new Set(["log"])],
+  [`${PLUGIN}host`, new Set(["log", "api-root"])],
   [`${PLUGIN}compose`, new Set(["invoke"])],
   // invoker and actor are separately tokened and not implemented (ADR 0028 section 7).
   [
@@ -1298,11 +1309,13 @@ const IMPLEMENTED = new Map<string, ReadonlySet<string>>([
   ],
 ]);
 const SUBJECT_SETTERS = new Set(["set-subject", "set-subject-at"]);
-// The eighteen functions of `object` outside the read tier (path, get, get-at), in WIT order (ADR 0025 section 6).
+// The twenty-one functions of `object` outside the read tier (path, get, get-at), in WIT order (ADR 0025 section 6).
 const OUTSIDE_TIER = [
   "set",
   "set-at",
   "set-at-if",
+  "update-at",
+  "update-at-if",
   "set-subject",
   "set-subject-at",
   "remove",
@@ -1318,6 +1331,7 @@ const OUTSIDE_TIER = [
   "remove-bytes",
   "remove-bytes-at",
   "query",
+  "query-select",
 ];
 // Where the host answers `query`, it is implemented and inside the tier (ADR 0031 section 7).
 const withQuery = (ctx: Pick<VerbsCtx, "grants">) => {
@@ -1356,13 +1370,11 @@ async function validated(
     call = c;
     calls.push(c.id);
     const tree = await rootTree(ctx.keyed, base.caller, c.id);
-    out = await ctx.dl.gate((o) =>
-      wasm.driver.compile(code, {
-        recompile: false,
-        signal: o.signal,
-        correlationId: c.id,
-        tree,
-      }),
+    out = await ctx.dl.gate(() =>
+      wasm.driver.compile(
+        code,
+        signalOpts(ctx.dl, { recompile: false, correlationId: c.id, tree }),
+      ),
     );
   } catch {
     return ctx.dl.expired() ? requestTimeout() : problem(500, "internal");
@@ -1371,6 +1383,8 @@ async function validated(
   }
   if (!out.ok) {
     const { code: c, message } = out.error;
+    if (c === "quota" && out.error.minted === true)
+      return ctx.dl.expired() ? requestTimeout() : childQuotaResponse(out.error.retryAfterMs, true);
     if (c === "disallowed-import") return problem(403, c, {}, { detail: message });
     if (c === "invalid-component") return problem(400, c, {}, { detail: message });
     if (c === "timeout" || c === "unavailable")
@@ -1520,11 +1534,6 @@ async function modules(
   if (anon) return anon;
 
   const q = new URL(req.url).searchParams;
-  // A reserved name is refused whatever the other parameters say, so before they are judged.
-  const reserved = ctx.secrets && parseRoute(q.get("verb") ?? "", ctx.maxPathBytes, ctx.accessors);
-  if (reserved && !("tooLong" in reserved) && reserved.name === SEAL) {
-    return nativeRefusal(ctx, RESERVED_DETAIL);
-  }
   const seen = new Set<string>();
   for (const k of q.keys()) {
     const known =
@@ -1886,6 +1895,8 @@ async function modules(
       code,
       ...(built ? { artifactHashes: [built.artifactHash] } : {}),
     };
+    const untrusted = untrustedAuthorWarning(ctx, rec);
+    if (untrusted) warnings = [...(warnings ?? []), untrusted];
     return {
       write: rec,
       status: cur ? 200 : 201,
@@ -1929,9 +1940,7 @@ async function verbPath(
     const anon = m === "PUT" || m === "POST" || m === "DELETE" ? refuseAnon(ctx, p) : null;
     return anon ?? notFound(ctx);
   }
-  if (!prop) {
-    return ctx.secrets && r.name === SEAL ? serveSeal(ctx, req, p, r) : serveInvoke(ctx, req, p, r);
-  }
+  if (!prop) return serveInvoke(ctx, req, p, r);
   const allowed = allowedMethods(ctx, PROPS[prop] as readonly string[]);
   const allow = allowed.join(", ");
   if (m === "OPTIONS") return new Response(null, { status: 204, headers: { allow } });
@@ -2055,11 +2064,14 @@ async function verbPath(
         if (again instanceof Response) return again;
         rec = again;
       }
+      const saved = kept(rec, cv, p);
+      const untrusted = untrustedAuthorWarning(ctx, saved);
       return {
-        write: kept(rec, cv, p),
+        write: saved,
         status: cur ? 200 : 201,
         body: {
-          ...deployedOf(kept(rec, cv, p), ctx),
+          ...deployedOf(saved, ctx),
+          ...(untrusted ? { warnings: [untrusted] } : {}),
           ...(keptOnPut ? { kept: keptOnPut } : {}),
         },
         ...(built ? { afterWrite: built.put } : {}),

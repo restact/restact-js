@@ -172,8 +172,8 @@ the mount too (honojs/hono#5634). Earlier versions ignore the option and still r
   serves the path as the runtime normalized it.
 - `@hono/node-server` answers an empty `400` for a single malformed `Host`, and for a backslash in the request path
   (2.1.6 and later, GHSA-jpvv-r467-5p4w) or a percent-encoded dot segment there (2.1.13 and later), before the adapter
-  runs, so those answers lack the core's `restact_code`. A `Host` it lets
-  through that the URL parser then refuses, such as `1.2.3.999`, is the core's `400` `invalid-input`.
+  runs, so those answers lack the core's `restact_code`. [An error handler](#refusals-by-the-node-server) adds it.
+  A `Host` the server lets through and the URL parser then refuses, such as `1.2.3.999`, is the core's `400` `invalid-input`.
   See [Runtimes](#runtimes) for the version to serve with.
 - When the core, or `restactCors` with a preflight answer, answers an HTTP/1.1 request before its body has fully
   arrived, such as a `413` for an oversized upload, the adapter adds `Connection: close`, and Node closes the
@@ -188,10 +188,38 @@ the core reads the request's `url`. `hono` and `@restact/core` are peer dependen
 suite runs on Hono 4.13.28 and 5.0.6, under the peer range `^4.13.28 || ^5.0.5`, whose lower ends carry security fixes.
 
 Serve with `@hono/node-server` 2.1.13 or later, which has
-[security fixes](https://github.com/honojs/node-server/releases/tag/v2.1.13). The full
-[conformance result](#conformance-run) was made with 2.1.6: later versions answer a path with a percent-encoded dot
-segment themselves, `400` with an empty body, so the check `CORE/ADDR-04` fails there. It wants `restact_code`
-`invalid-input`. The request is refused either way.
+[security fixes](https://github.com/honojs/node-server/releases/tag/v2.1.13).
+
+### Refusals by the Node server
+
+`@hono/node-server` refuses some requests before your app runs: a malformed `Host`, a backslash in the path and a
+percent-encoded dot segment there. `serve` answers them `400` with an empty body. REST:ACT wants the code
+`invalid-input` in a problem body, and the conformance check `CORE/ADDR-04` fails without it. To send that body, create
+the server yourself and pass an error handler:
+
+```ts
+import { createServer } from "node:http";
+import { getRequestListener, RequestError } from "@hono/node-server";
+
+const errorHandler = (error: unknown) => {
+  if (error instanceof RequestError) {
+    return Response.json(
+      { type: "about:blank", title: "Invalid input", status: 400, restact_code: "invalid-input" },
+      { status: 400, headers: { "content-type": "application/problem+json" } },
+    );
+  }
+  console.error(error);
+  return new Response(null, { status: 500 });
+};
+
+const listener = getRequestListener(app.fetch, { errorHandler, hostname: "127.0.0.1" });
+createServer(listener).listen(8787, "127.0.0.1");
+```
+
+This replaces the `serve` call. `hostname` is the host for an HTTP/1.0 request that names none, as in `serve`. The
+handler gets the error and not the request, so your app's other paths answer such a request with the same body. It also
+gets any error that escapes `app.fetch`, and must return a response for it: without one the client waits until it gives
+up.
 
 ## Conformance run
 
@@ -199,15 +227,15 @@ Run `pnpm conformance` from the repository root after configuring the binary bel
 The test harness serves the core through Hono on Node with `objectBinding: "strict"`,
 the default under authentication. The runner and harness create the objects their verbs need.
 
-The run uses Hono 4.13.28 on `@hono/node-server` 2.1.6, and its result is for those versions. On 2.1.13 or later one
-check fails: see [Runtimes](#runtimes).
+The run uses Hono 4.13.28 on `@hono/node-server` 2.2.0 with
+[the error handler above](#refusals-by-the-node-server), and its result is for those versions.
 
 The three passes use restactd’s `restact-conformance`. Each link shows the recorded
 output for the pinned version.
 
 1. [Core](test/conformance/pinned-run.txt) runs `--profile core`.
 2. [HTTP verbs, MCP, webhooks and secrets](test/conformance/pinned-run-http-verbs.txt) enables
-   `httpVerbs`, `webhooks` and a secrets mount and runs the full profile filtered to the checks of those
+   `httpVerbs`, `webhooks` and `secrets` and runs the full profile filtered to the checks of those
    features, the HTTP guest contract, the Presentation draft and the Objects draft (`HTTPV_ONLY` in
    [the expected results](test/conformance/expected.ts)).
 3. [Accessors](test/conformance/pinned-run-accessors.txt) enables
@@ -241,21 +269,21 @@ RESTACT_CONFORMANCE_FIXTURES=/abs/dir/share/restact-conformance/fixtures \
 pnpm conformance
 ```
 
-Local mode, on any OS, runs a restactd checkout's debug binary built at `9060bd7904ddda0e6a4ae8ef7e69197a5e731b60`, the
+Local mode, on any OS, runs a restactd checkout's debug binary built at `a05aa521ba71d8e00f79fd38694896edbdbb0ea6`, the
 commit the pinned release was built from (a pin bump moves it with the tag), against the real fixtures of the same
 asset. Download the asset, check its sha256 against `RESTACT_CONFORMANCE_SHA256` and extract it; the binary inside is
 Linux x86_64 and only its fixtures are used:
 
 ```sh
-RESTACT_CONFORMANCE_TAG=v0.1.0-rc.2
-RESTACT_CONFORMANCE_ASSET=restact-conformance-v0.1.0-rc.2-x86_64-unknown-linux-gnu.tar.gz
-RESTACT_CONFORMANCE_SHA256=c82aac06f0109b89254b1001b8dae8da514de8cbb92c06f4e63682ae9a887a9d
+RESTACT_CONFORMANCE_TAG=v0.1.0-rc.4
+RESTACT_CONFORMANCE_ASSET=restact-conformance-v0.1.0-rc.4-x86_64-unknown-linux-gnu.tar.gz
+RESTACT_CONFORMANCE_SHA256=3f2084528c993d341847c83218d7ab2528ff55cb2f323d6defa8d4cee17cee2d
 fx="$(mktemp -d)" && (cd "$fx" \
   && gh release download "$RESTACT_CONFORMANCE_TAG" -R restact/restactd -p "$RESTACT_CONFORMANCE_ASSET" \
   && echo "$RESTACT_CONFORMANCE_SHA256  $RESTACT_CONFORMANCE_ASSET" | shasum -a 256 -c - \
   && mkdir asset \
   && tar -xzf "$RESTACT_CONFORMANCE_ASSET" -C asset --strip-components=1)
-(cd /abs/path/to/restactd && git checkout 9060bd7904ddda0e6a4ae8ef7e69197a5e731b60 \
+(cd /abs/path/to/restactd && git checkout a05aa521ba71d8e00f79fd38694896edbdbb0ea6 \
   && cargo build --locked -p restact-conformance)
 # From the repository root:
 RESTACTD_DIR=/abs/path/to/restactd \

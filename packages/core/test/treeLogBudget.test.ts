@@ -213,6 +213,24 @@ describe("the options", () => {
 });
 
 describe("what is and is not a marker", () => {
+  it("the marker has its own escaped root route even if the sink changed the line's frame", async () => {
+    const r = composeRig({ maxTreeLogLines: 1 });
+    await putPublic(r, "café:v", { src: prog(["log", "a"], ["log", "b"], ["out", "ok"]) });
+    const seen: Seen[] = [];
+    const out = await r.core.invoke("café:v", new Uint8Array(), {
+      principal: who("alice"),
+      onLog(e, f) {
+        if (e.stream === "log") f.route = "changed";
+        seen.push({ e, f });
+      },
+    });
+    assert.ok(out.ok);
+    assert.deepEqual(
+      markers(seen).map((s) => s.f),
+      [{ route: "caf%C3%A9:v", depth: 0 }],
+    );
+  });
+
   it("nothing dropped means no marker, including an exact fit", async () => {
     const r = composeRig({ maxTreeLogLines: 3 });
     await tree(r, lines("r", 1), [{ name: "c:v", steps: lines("c", 2) }]);

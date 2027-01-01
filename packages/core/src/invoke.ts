@@ -11,7 +11,7 @@ import {
 } from "./admit.ts";
 import { artifactOf, ranOrNot, type WasmCtx } from "./artifact.ts";
 import { type DriverTree, optionOf, tenantOf, treeOf } from "./callTree.ts";
-import { requestTimeout, TIMEOUT_DETAIL } from "./deadline.ts";
+import { requestTimeout, signalOpts, TIMEOUT_DETAIL } from "./deadline.ts";
 import { type Failure, failureMember } from "./failure.ts";
 import { answered, entryView, type HttpOutcome, httpFrame, type View } from "./frame.ts";
 import { type EffectiveGrants, effectiveGrants, isHttpVerb, verifyGated } from "./grants.ts";
@@ -42,7 +42,6 @@ import {
 import { admits, parseVerbStored } from "./policy.ts";
 import { problem } from "./problem.ts";
 import { declaredPairs, refuseReserved, refuseUnknown } from "./queryParams.ts";
-import { SEAL, SEAL_CALL_DETAIL, sealServed } from "./secrets.ts";
 import { type Settled, settle } from "./settle.ts";
 import {
   hooksFor,
@@ -63,13 +62,16 @@ import {
   NATIVE_FULL,
   NOT_STARTED,
   NOTHING_RAN,
+  OWNER_REFUSED,
   OWNER_RUN_OUTSIDE_SCOPE,
   RUNS_AS_CANNOT,
   RUNS_AS_HELD,
   RUNS_AS_TOKEN,
   retryAfterSeconds,
+  UNTRUSTED_AUTHOR,
   withClause,
 } from "./texts.ts";
+import { mayBorrow } from "./trustedAuthor.ts";
 import type {
   InvokeResult,
   Principal,
@@ -162,9 +164,6 @@ export async function resolveHead(
   pattern: string,
   name: string,
 ): Promise<VerbHeader | undefined | Response> {
-  // Reserved by a secrets mount, so no stored or native verb of the name is run or read by any route to it. A call of
-  // the name is answered in frameBody and never gets here.
-  if (ctx.secrets && name === SEAL) return undefined;
   try {
     // One indexed read of the definitions that can match, before any authority check. A store may answer with extras.
     // A malformed entry of any name throws in checkedHeaders and ends as 503.
@@ -334,14 +333,20 @@ function composeImport(
         throw refuse(413, "payload-too-large", "the composed call's input is too large");
       }
       // The import carries the time left on the parent's own deadline; anything else is no time at all.
-      const left = (call as { remainingMs?: unknown } | null)?.remainingMs;
+      const { remainingMs: left, signal } = (call ?? {}) as {
+        remainingMs?: unknown;
+        signal?: unknown;
+      };
       // Never past the request deadline, whatever time the runner says the parent has left.
       const end = Math.min(
         entry + (typeof left === "number" && Number.isFinite(left) ? left : 0),
         ctx.dl.at,
       );
       const pinned = pins.get(key);
-      const d = await runVerb(ctx, t, p, {
+      // The child's own deadline, so it ends with this frame's driver call, or the signal the driver gave, as well as
+      // with the request.
+      const link = ctx.dl.child(signal);
+      const d = await runVerb({ ...ctx, dl: link.dl }, t, p, {
         ...(pinned === undefined ? {} : { pinned }),
         check: (c) =>
           // Optional for the same reason as the route's check: it runs before authority.
@@ -369,7 +374,7 @@ function composeImport(
               ? treeTimeout(ctx)
               : undefined,
         until: end,
-      });
+      }).finally(link.done);
       if (!(d instanceof Response)) {
         // A child's own 4xx is a refusal to its parent; its fields and type are dropped (ADR 0011 section 9).
         if (d.http && d.http.status >= 400) {
@@ -473,7 +478,7 @@ async function runVerb(
     d = await runFrame(ctx, route, p, budget ? { ...o, onLog: budget.sink } : o, st);
   } finally {
     // Before the caller sees the outcome, so the sink has the marker when invoke or the response resolves.
-    budget?.finish({ route: logSafe(routeKey(route)), depth: 0 });
+    budget?.finish(route);
   }
   if (!(d instanceof Response)) return d;
   const failure = failures.get(d);
@@ -515,10 +520,11 @@ function logBudget(sink: VerbLog, maxLines: number, maxBytes: number) {
   };
   return {
     sink: budgeted,
-    finish(frame: { route: string; depth: number }) {
+    finish(route: Route) {
       // A line that arrives after the root settled is dropped and never reported.
       settled = true;
       if (lostLines === 0) return;
+      const frame = { route: logSafe(routeKey(route)), depth: 0 };
       try {
         sink(
           {
@@ -616,9 +622,6 @@ const ownerPrincipal = (sub: string): Principal =>
     claims: new Map<string, string>(),
   });
 
-// What `check` reads of the server's `seal`, which has no stored record.
-const SEAL_DECLARES = { declarations: { kind: "action" } } as const;
-
 async function frameBody(
   ctx: VerbsCtx,
   route: Route,
@@ -627,14 +630,6 @@ async function frameBody(
   st: Progress,
   hold: { slot?: Slot },
 ): Promise<Done> {
-  // `seal`'s input is a secret, so only its own HTTP request reaches it. Every other call is answered here, before
-  // anything stored is read: the answer depends on the configuration alone, and no verb of the name runs.
-  if (ctx.secrets && route.name === SEAL) {
-    if (!sealServed(ctx.secrets, `/${route.pattern}`)) return notFound(ctx);
-    // A composed call keeps Composition's side-effect refusal. MCP's kind check must not run.
-    const early = o.at === undefined ? undefined : o.check?.(SEAL_DECLARES);
-    return early ?? problem(403, "forbidden", PRIVATE(ctx), { detail: SEAL_CALL_DETAIL });
-  }
   // The caller; the owner's attenuated principal for an opted-in verb; the anonymous principal for a verified delivery.
   let p = caller;
   // True while the frame runs as its owner, so the executor context records runsAs only for a frame that does.
@@ -776,6 +771,18 @@ async function frameBody(
       return problem(403, "delegation-bound", {}, { detail: LENT_CHILD_DELEGATED });
     }
   }
+  // After every check on lent authority, so a chain those refuse answers as it does without the option (ADR 0052).
+  // The grants are read once per frame: every import below is built from them (ADR 0025).
+  let eff: EffectiveGrants;
+  try {
+    eff = effectiveGrants(rec, ctx.grants);
+    const read = { borrowsNothing: optedIn || gated, grants: eff };
+    if (!mayBorrow(ctx, rec, p, nat !== undefined, read)) {
+      return problem(403, "forbidden", PRIVATE(ctx), { detail: UNTRUSTED_AUTHOR });
+    }
+  } catch {
+    return unavailable(ctx.dl);
+  }
   // Before admission, the identity computation and the body read, and reading nothing at a write target: under a
   // scope a verb that runs as another principal may not write for the caller who bound itself to it (ADR 0038
   // section 7). A verify-gated root's delivery preflight (413, route 403, body read) has already run.
@@ -803,9 +810,6 @@ async function frameBody(
   if (Array.isArray(required) && required.some((t) => !ctx.features.includes(t as string))) {
     return problem(501, "unsupported-feature");
   }
-  // Once per frame, after authority since it reads the declarations: the bindings every import below is built from
-  // (ADR 0025).
-  const eff = effectiveGrants(rec, ctx.grants);
   // After authority, so a caller who may not run the verb learns nothing of the names it declared (ADR 0011 section 5).
   // The synthetic request's URL is that of this frame's own route, with no query.
   let view: View = {
@@ -893,7 +897,19 @@ async function frameBody(
   // A delivery's waits for its signature, which authorizes it.
   const stray = delivery ? undefined : o.query?.(queryNames);
   if (stray) return stray;
+  // Before anything of an owner's authority is used, the authority an outer verb lent included; a delivery's waits for
+  // its signature.
+  const ownerStopped = async () => {
+    const lender = optedIn ? (rec.owner as string) : lentBelow ? caller.sub : null;
+    if (lender === null || !ctx.refuseSubject) return undefined;
+    const a = await ctx.refuseSubject(lender, ctx.dl, o.until);
+    return a === "no" ? undefined : problem(503, "unavailable", {}, { detail: OWNER_REFUSED });
+  };
   // The owner's principal has nothing but the subject: no roles, groups, scopes or claims (P l.1757-1758).
+  if (!delivery) {
+    const stopped = await ownerStopped();
+    if (stopped) return stopped;
+  }
   if (optedIn && !delivery) {
     p = ownerPrincipal(rec.owner as string);
     asOwner = true;
@@ -929,6 +945,9 @@ async function frameBody(
     // delivery without it still runs.
     const unsigned = o.query?.(queryNames);
     if (unsigned) return unsigned;
+    // Before the claim, so the sender's next try is judged again.
+    const stopped = await ownerStopped();
+    if (stopped) return stopped;
     const answer = await admitDelivery(wh, ctx.dl, rec, v, o.hook);
     if (answer) return answer;
     // The verb's owner when it opted in, else anonymous. The caller-tree tenant stays anonymous either way.
@@ -983,7 +1002,7 @@ async function frameBody(
     const r = slot.need(input.length);
     if (r) {
       if (root) st.done = true;
-      return refusalResponse(r, root, slot?.cell);
+      return refusalResponse(r, root, slot.cell);
     }
   }
   // After every refusal that does not run and before the driver call (ADR 0029 section 3). The anonymous principal and
@@ -1059,9 +1078,9 @@ async function frameBody(
       tenantFailed = true;
     }
   }
-  // Measured last, so no frame outlives the tree (ADR 0010 section 3).
+  // Measured last, so no frame outlives the tree (ADR 0010 section 3), nor starts once its composer has ended.
   const deadlineMs = Math.min(limit, until - performance.now());
-  if (deadlineMs <= 0) return treeTimeout(ctx);
+  if (deadlineMs <= 0 || ctx.dl.stopped()) return treeTimeout(ctx);
 
   const sink = o.onLog ?? ctx.log;
   const frame = { route: logSafe(key), depth: at.depth };
@@ -1221,7 +1240,10 @@ async function frameBody(
     }
     const rejected = covered ? await judged(r.value, end) : undefined;
     if (rejected) return rejected;
-    if (objects.pending() && performance.now() >= until) return treeTimeout(ctx);
+    if (objects.pending() && (performance.now() >= until || ctx.dl.stopped())) {
+      return treeTimeout(ctx);
+    }
+    ctx.dl.committing();
     const refusedCommit = await objects.commit();
     if (refusedCommit) return refusedCommit;
     return { rec, output: r.value };
@@ -1255,10 +1277,14 @@ async function frameBody(
       }
     : {};
   // Its tree is filled in once the frame's call id exists; the compose import reads it when a call is made.
-  const compose = composeImport(ctx, rec, eff, record, place, p, sink, objects.stop, pins);
+  // Even an omitted binding observes the full import's kind read here. A store getter can throw.
+  const compose =
+    eff.compose === "none"
+      ? void rec.declarations.kind
+      : composeImport(ctx, rec, eff, record, place, p, sink, objects.stop, pins);
   // Each `none` binding is left out, so the runner's stand-in refuses the call (ADR 0025 section 3).
   const imports = {
-    ...(eff.compose === "none" ? {} : { compose }),
+    ...(compose ? { compose } : {}),
     ...(eff.object === "none" ? {} : { object: objects.imports }),
     ...(identity ? { identity } : {}),
     ...fr.imports,
@@ -1300,7 +1326,7 @@ async function frameBody(
       const sha = built.sha;
       // The artifact read, rebuild and put count against the tree: measured again so no frame outlives it.
       const left = Math.min(limit, until - performance.now());
-      if (left <= 0) return treeTimeout(ctx);
+      if (left <= 0 || ctx.dl.stopped()) return treeTimeout(ctx);
       frameEnd = performance.now() + left;
       const lim = wasmLimits({ ...ctx, wasm }, caps ?? {});
       // The driver builds its frame from these two and keeps neither (#195). They go through an array that is emptied
@@ -1308,18 +1334,17 @@ async function frameBody(
       const args: Parameters<typeof wasm.driver.invoke>[number][] = [
         built.art,
         input,
-        {
+        signalOpts(ctx.dl, {
           expectedSha256: sha,
           fuel: lim.maxComputeUnits,
           memoryBytes: lim.maxMemoryBytes,
           deadlineMs: left,
-          signal: ctx.dl.signal,
           correlationId: exec.id,
           ...tree,
           imports,
           ...(fr.isHttp ? { http: true } : {}),
           ...onLog,
-        },
+        }),
       ];
       built = undefined;
       input = null;
@@ -1332,21 +1357,26 @@ async function frameBody(
       out = await pending;
     } else {
       st.called = true;
-      out = await ctx.runner.invoke(source, input, {
-        deadlineMs,
-        signal: ctx.dl.signal,
-        correlationId: exec.id,
-        ...tree,
-        ...(fr.isHttp ? { http: true } : {}),
-        ...(heapBytes === undefined ? {} : { heapBytes }),
-        imports,
-        ...onLog,
-      });
+      out = await ctx.runner.invoke(
+        source,
+        input,
+        signalOpts(ctx.dl, {
+          deadlineMs,
+          correlationId: exec.id,
+          ...tree,
+          ...(fr.isHttp ? { http: true } : {}),
+          ...(heapBytes === undefined ? {} : { heapBytes }),
+          imports,
+          ...onLog,
+        }),
+      );
     }
   } catch {
     threw = true;
     out = { ok: false, error: { code: "host-error", message: "", minted: true } };
   } finally {
+    // Whatever the outcome, and before anything else is awaited.
+    ctx.dl.endComposed();
     exec?.end();
   }
   // The runner is host-supplied: an outcome of the wrong shape is a host fault, never a throw.
@@ -1397,12 +1427,15 @@ async function frameBody(
         requestHeaders: eff.httpVerb?.requestHeaders ?? [],
       };
     // Before the output goes anywhere: a refused commit is the frame's answer and the output is dropped.
-    // A frame past the tree's deadline, a root included, commits nothing (#240).
-    if (objects.pending() && performance.now() >= until) return treeTimeout(ctx);
+    // A frame past the tree's deadline, a root included, commits nothing (#240), nor does one whose composer ended.
+    if (objects.pending() && (performance.now() >= until || ctx.dl.stopped())) {
+      return treeTimeout(ctx);
+    }
     // A delivery's claim settles on what the commit reports (ADR 0032 section 6): complete is accept; refused or cut
     // short is accept only where a write it issued may have landed.
     let refusedCommit: Response | undefined;
     let complete = false;
+    ctx.dl.committing();
     try {
       refusedCommit = await objects.commit();
       complete = refusedCommit === undefined;
@@ -1769,7 +1802,7 @@ async function answerInner(
   const headers = outputHeaders(contentTypeOf(d.rec));
   if (!get) return keep(new Response(new Uint8Array(d.output), { headers }), d.output);
 
-  const etag = `W/"${await sha256Hex(new Uint8Array(d.output))}"`;
+  const etag = `W/"${await sha256Hex(d.output)}"`;
   const im = req.headers.get("if-match");
   // A weak tag never matches strongly, so only `*` passes (RFC 9110 13.1.1).
   if (im !== null && !tagsOf(im)?.includes("*"))

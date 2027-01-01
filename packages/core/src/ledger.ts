@@ -7,6 +7,9 @@ import type {
 } from "./types.ts";
 
 type Entry = {
+  key: string;
+  // Its place in the queue below.
+  slot: number;
   kind: LedgerKind;
   owner: string;
   holder: string;
@@ -17,9 +20,13 @@ type Entry = {
   bytes: number;
   result: LedgerReplay | undefined;
 };
+type Held = { count: number; bytes: number };
 
 const enc = new TextEncoder();
-const live = (e: Entry, now: number) => e.retainUntil > now && (e.done || e.leaseUntil > now);
+// An entry is live while its end is after `now`: a claim ends with its lease or its retention, whichever is first, and a
+// result with its retention.
+const endOf = (e: Entry) => (e.done ? e.retainUntil : Math.min(e.leaseUntil, e.retainUntil));
+const live = (e: Entry, now: number) => endOf(e) > now;
 // Counted as store-sql stores it: the body plus the headers as JSON text (ADR 0029 section 5).
 const sizeOf = (r: LedgerReplay | undefined) =>
   r === undefined ? 0 : r.body.length + enc.encode(JSON.stringify(r.headers)).length;
@@ -30,6 +37,50 @@ const copy = (r: LedgerReplay): LedgerReplay => ({
   body: new Uint8Array(r.body),
 });
 
+// A binary heap of the entries by their end, the earliest first. Each entry knows its slot, so a removed one leaves nothing
+// behind.
+function endQueue() {
+  const q: Entry[] = [];
+  const put = (e: Entry, i: number) => {
+    q[i] = e;
+    e.slot = i;
+  };
+  // Moves an entry whose end changed, or that was just placed, to where it belongs.
+  const settle = (e: Entry) => {
+    const end = endOf(e);
+    let i = e.slot;
+    while (i > 0) {
+      const up = q[(i - 1) >> 1] as Entry;
+      if (endOf(up) <= end) break;
+      put(up, i);
+      i = (i - 1) >> 1;
+    }
+    for (;;) {
+      const [l, r] = [q[2 * i + 1], q[2 * i + 2]];
+      const next = l && r && endOf(r) < endOf(l) ? r : l;
+      if (next === undefined || endOf(next) >= end) break;
+      const s = next.slot;
+      put(next, i);
+      i = s;
+    }
+    put(e, i);
+  };
+  return {
+    first: () => q[0],
+    settle,
+    add(e: Entry) {
+      put(e, q.length);
+      settle(e);
+    },
+    remove(e: Entry) {
+      const last = q.pop() as Entry;
+      if (last === e) return;
+      put(last, e.slot);
+      settle(last);
+    },
+  };
+}
+
 // A ledger in this process's memory (ADR 0029): for development and a single-process host. It loses its entries on
 // restart, and a second instance has its own.
 export function memoryLedger(): RequestLedger {
@@ -38,32 +89,48 @@ export function memoryLedger(): RequestLedger {
   const charges = new Map<string, Map<number, number>>();
   const at = (kind: LedgerKind, scope: string) => `${kind}\0${scope}`;
 
+  const queue = endQueue();
   // Counted per kind, so one kind's entries never fill another's caps (ADR 0029 section 1).
-  const totals = (now: number, kind: LedgerKind, owner: string) => {
-    const t = { oc: 0, ob: 0, tc: 0, tb: 0 };
-    // A dead entry is dropped on first sight, so stored entries stay bounded by the live set (ADR 0029 section 1).
-    for (const [k, e] of entries) {
-      if (!live(e, now)) {
-        entries.delete(k);
-        continue;
-      }
-      if (e.kind !== kind) continue;
-      t.tc++;
-      // Only stored results count against the total's bytes; a claim in flight counts one entry (ADR 0029 section 5).
-      if (e.done) t.tb += e.bytes;
-      if (e.owner === owner) {
-        t.oc++;
-        t.ob += e.bytes;
-      }
+  const kinds = new Map<LedgerKind, { count: number; bytes: number; owners: Map<string, Held> }>();
+  const count = (e: Entry, by: 1 | -1) => {
+    let t = kinds.get(e.kind);
+    if (t === undefined) {
+      t = { count: 0, bytes: 0, owners: new Map() };
+      kinds.set(e.kind, t);
     }
-    return t;
+    t.count += by;
+    // Only stored results count against the total's bytes; a claim in flight counts one entry (ADR 0029 section 5).
+    if (e.done) t.bytes += by * e.bytes;
+    const o = t.owners.get(e.owner) ?? { count: 0, bytes: 0 };
+    o.count += by;
+    o.bytes += by * e.bytes;
+    if (o.count === 0) t.owners.delete(e.owner);
+    else t.owners.set(e.owner, o);
   };
+  const add = (e: Entry) => {
+    entries.set(e.key, e);
+    queue.add(e);
+    count(e, 1);
+  };
+  const drop = (e: Entry) => {
+    entries.delete(e.key);
+    queue.remove(e);
+    count(e, -1);
+  };
+  const totals = (now: number, kind: LedgerKind, owner: string) => {
+    // Every dead entry is dropped first, so the totals count the live set and bound what is stored (ADR 0029 section 1).
+    for (let e = queue.first(); e !== undefined && !live(e, now); e = queue.first()) drop(e);
+    const t = kinds.get(kind);
+    const o = t?.owners.get(owner);
+    return { oc: o?.count ?? 0, ob: o?.bytes ?? 0, tc: t?.count ?? 0, tb: t?.bytes ?? 0 };
+  };
+  // Walks in the order claimed, which decides what a limit leaves.
   const sweepEntries = (now: number, limit: number) => {
     let n = 0;
-    for (const [k, e] of entries) {
+    for (const e of entries.values()) {
       if (n >= limit) break;
       if (!live(e, now)) {
-        entries.delete(k);
+        drop(e);
         n++;
       }
     }
@@ -100,8 +167,10 @@ export function memoryLedger(): RequestLedger {
       ) {
         return { state: "full" };
       }
-      // A lapsed or expired entry under this key is replaced; a refused claim above leaves it alone.
-      entries.set(k, {
+      // A lapsed or expired entry under this key is gone: `totals` dropped it.
+      add({
+        key: k,
+        slot: 0,
         kind: c.kind,
         owner: c.owner,
         holder: c.holder,
@@ -122,20 +191,23 @@ export function memoryLedger(): RequestLedger {
       // The claim is not stored yet, so the stored total excludes it. A result that no longer fits frees the key.
       // A result-less accept stores nothing, so it is never refused for a total that is already over the cap.
       if (size > 0 && totals(now, kind, e.owner).tb + size > caps.totalBytes) {
-        entries.delete(at(kind, scope));
+        drop(e);
         return false;
       }
+      const kept = result === undefined ? undefined : copy(result);
+      count(e, -1);
       e.done = true;
       e.retainUntil = retainUntil;
-      e.result = result === undefined ? undefined : copy(result);
+      e.result = kept;
       e.bytes = size;
+      count(e, 1);
+      queue.settle(e);
       return true;
     },
     release(kind, scope, holder, now) {
-      const k = at(kind, scope);
-      const e = entries.get(k);
+      const e = entries.get(at(kind, scope));
       if (e === undefined || e.done || e.holder !== holder || !live(e, now)) return false;
-      entries.delete(k);
+      drop(e);
       return true;
     },
     charge(owner, window, bound) {

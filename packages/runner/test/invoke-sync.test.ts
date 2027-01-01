@@ -3,7 +3,7 @@
 //  - It throws RunnerNotReadyError (src/index.ts) before the modules have loaded, instead of returning a
 //    promise or an Outcome: a sync caller cannot wait.
 //  - It runs nested inside a host import of another invocation (compose.invoke) on the same thread; the
-//    outer call took the spare and its replacement is still building, so the instance is made synchronously.
+//    outer call took the spare, so the instance is made synchronously.
 //  - It enforces its own deadline at imports (as invoke does); the composer passes `remainingMs`.
 //  - `asyncImports` is false on the in-process runner and true on the pool (the core's capability switch).
 import assert from "node:assert/strict";

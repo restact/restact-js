@@ -3,6 +3,8 @@
 // The executor classifies a child's rejection with classifyEnd; the front reads what comes back with the read* functions,
 // because the executor's answer is hostile input. No node: and no cloudflare: import.
 
+import { isObj, readOwnDirect } from "../own.ts";
+
 export type ChildKind = "js" | "wr" | "cc";
 
 export const END_CATEGORIES = [
@@ -158,6 +160,7 @@ export type CallCause =
   | "admit-wire-mismatch"
   | "admit-rpc-failed"
   | "admit-bad-answer"
+  | "quota-spent"
   | "budget-spent"
   | "budget-unreachable"
   | "budget-wire-mismatch"
@@ -282,20 +285,16 @@ export function classifyRejection(e: unknown): RunRejection {
   });
 }
 
-const isObj = (v: unknown): v is object => typeof v === "object" && v !== null && !Array.isArray(v);
-const own = (o: object, k: string): unknown =>
-  Object.hasOwn(o, k) ? (o as Record<string, unknown>)[k] : undefined;
-
 /** Reads an executor's `end` field. Anything off the vocabulary is dropped, and the sentence is always the front's. */
 export function readEnd(v: unknown): ChildEnd | undefined {
   if (!isObj(v)) return undefined;
-  const category = own(v, "category");
+  const category = readOwnDirect(v, "category");
   if (!(END_CATEGORIES as readonly unknown[]).includes(category)) return undefined;
   const cat = category as EndCategory;
-  const name = own(v, "errorName");
-  const overloaded = own(v, "overloaded");
-  const retryable = own(v, "retryable");
-  const chars = own(v, "textChars");
+  const name = readOwnDirect(v, "errorName");
+  const overloaded = readOwnDirect(v, "overloaded");
+  const retryable = readOwnDirect(v, "retryable");
+  const chars = readOwnDirect(v, "textChars");
   return Object.freeze({
     category: cat,
     detail: END_DETAIL[cat],
@@ -311,8 +310,8 @@ export function readEnd(v: unknown): ChildEnd | undefined {
 
 export function readChild(v: unknown): ChildTiming | undefined {
   if (!isObj(v)) return undefined;
-  const wallMs = own(v, "wallMs");
-  const cold = own(v, "cold");
+  const wallMs = readOwnDirect(v, "wallMs");
+  const cold = readOwnDirect(v, "cold");
   if (typeof wallMs !== "number" || !Number.isFinite(wallMs) || typeof cold !== "boolean")
     return undefined;
   return Object.freeze({ wallMs: Math.round(Math.min(Math.max(wallMs, 0), MAX_WALL_MS)), cold });
@@ -321,6 +320,7 @@ export function readChild(v: unknown): ChildTiming | undefined {
 /** The cause of a refused hold. A reason the front does not know is its own word, never "unreachable". */
 export function budgetCause(reason: string): CallCause {
   switch (reason) {
+    case "quota-spent":
     case "budget-spent":
     case "budget-unreachable":
     case "budget-wire-mismatch":

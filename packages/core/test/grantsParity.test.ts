@@ -185,13 +185,19 @@ describe("every combination: discovery, meta, the deploy answer and the imports 
                     const expected: Record<string, string[]> = {};
                     if (composeFull) expected.compose = ["invoke"];
                     if (tier !== "none") expected.object = bindingFunctions(tier, scan);
+                    // host is ambient: no ceiling, record flag or HTTP setup changes it.
+                    expected.host = ["apiRoot"];
                     // A verb that is not an HTTP verb is given the trapping pair where the host has httpVerbs.
-                    // Without it, only request.apiRoot, to trap (H§http-features).
-                    if (mode === "absent") expected.request = ["apiRoot"];
-                    else {
-                      expected.request = ["apiRoot", "header", "method", "query", "queryAll"];
+                    if (mode !== "absent") {
+                      expected.request = ["header", "method", "query", "queryAll"];
                       expected.response = ["setContentType", "setHeader", "setStatus"];
                     }
+                    // handedOf filters out undefined values. An omitted binding must have no key at all.
+                    assert.deepEqual(
+                      Object.keys(r.cap.calls[before]?.opts.imports ?? {}),
+                      Object.keys(expected),
+                      label + ": the import keys",
+                    );
                     assert.deepEqual(
                       given,
                       expected,
@@ -277,6 +283,8 @@ const OBJECT_FNS: Probe[] = [
   { fn: "set", call: "obj.set('w1', 'x')", working: () => true },
   { fn: "setAt", call: "obj.setAt('/p', 'w2', 'x')", working: () => true },
   { fn: "setAtIf", call: "obj.setAtIf('/p', 'w3', 'x', null)", working: () => true },
+  { fn: "updateAt", call: "obj.updateAt('/p', 'k', 'x')", working: () => true },
+  { fn: "updateAtIf", call: "obj.updateAtIf('/p', 'k', 'x', null)", working: () => true },
   { fn: "remove", call: "obj.remove('k2')", working: () => true },
   { fn: "removeAt", call: "obj.removeAt('/p', 'k3')", working: () => true },
   { fn: "setSubject", call: "obj.setSubject('k')", working: () => true },
@@ -307,6 +315,11 @@ const OBJECT_FNS: Probe[] = [
   {
     fn: "query",
     call: "obj.query({})",
+    working: (v) => ((v as { objects?: unknown[] })?.objects?.length ?? 0) > 0,
+  },
+  {
+    fn: "querySelect",
+    call: "obj.querySelect({properties: []})",
     working: (v) => ((v as { objects?: unknown[] })?.objects?.length ?? 0) > 0,
   },
 ];
@@ -503,7 +516,6 @@ describe("shipped runners: request and response, row by row (ADR 0025 C1 to C6)"
   const HTTP_FNS: { fn: string; call: string }[] = [
     { fn: "method", call: "request.method()" },
     { fn: "header", call: "request.header('accept')" },
-    { fn: "apiRoot", call: "request.apiRoot()" },
     { fn: "query", call: "request.query('tag')" },
     { fn: "queryAll", call: "request.queryAll('tag')" },
     { fn: "setStatus", call: "response.setStatus(200)" },
@@ -555,11 +567,19 @@ describe("shipped runners: request and response, row by row (ADR 0025 C1 to C6)"
         for (const f of HTTP_FNS) got[f.fn] = classify(await run(r, "p:x" + f.fn), () => true);
         assert.deepEqual(
           got,
-          // C3 traps for apiRoot alone: a string result has no refusal to hand the verb (H§http-features).
-          Object.fromEntries(
-            HTTP_FNS.map((f) => [f.fn, row.id === "C3" && f.fn === "apiRoot" ? "trap" : row.want]),
-          ),
+          Object.fromEntries(HTTP_FNS.map((f) => [f.fn, row.want])),
           "what each function does",
+        );
+        // host.api-root is ambient, so it works in every row (#939).
+        await put(r, "p:xroot", {
+          src: probe("apiRoot()"),
+          ...(row.asHttp ? { query: "http=true" } : {}),
+        });
+        const root = await run(r, "p:xroot");
+        assert.equal(
+          classify(root, (v) => typeof v === "string" && /^(\/.*)?\/act$/.test(v)),
+          "working",
+          "apiRoot()",
         );
         const ifaces = interfacesOf(await entryFor(r, "p:xmethod", "alice")) ?? [];
         assert.equal(ifaces.includes(REQUEST) && ifaces.includes(RESPONSE), row.listed);

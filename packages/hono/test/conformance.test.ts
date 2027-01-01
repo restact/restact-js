@@ -70,6 +70,7 @@ const FEATURES = [
   "data-plane",
   "data-properties",
   "delete-refuse-cascade",
+  "host-api-root",
   "idempotency-key",
   "identity-subject-kind",
   "invocation-write-scope",
@@ -139,8 +140,8 @@ async function sign(claims: Record<string, unknown>, secret: Uint8Array) {
 describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
   test("1: the pinned binary's output parses to every result line, ids of any length", () => {
     const p = parseOutput(pinned);
-    assert.equal(p.results.length, 285);
-    assert.equal(new Set(p.results.map((r) => r.id)).size, 285);
+    assert.equal(p.results.length, 304);
+    assert.equal(new Set(p.results.map((r) => r.id)).size, 304);
     const by = new Map(p.results.map((r) => [r.id, r]));
     assert.equal(by.get("CORE/BASE-01")?.outcome, "PASS");
     assert.equal(by.get("CORE/METH-05")?.outcome, "PASS");
@@ -169,7 +170,9 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
       assert.match(by.get(id)?.reason ?? "", /identity-invoker/);
     }
     assert.match(by.get("ACL/PROP-MATCHER")?.reason ?? "", /prop-matchers/);
-    assert.deepEqual(p.summary, { passed: 191, failed: 2, warned: 1, skipped: 91 });
+    assert.deepEqual(p.summary, { passed: 197, failed: 0, warned: 1, skipped: 106 });
+    // The core advertises host-api-root with or without HTTP verbs, so its check runs in this pass.
+    assert.equal(by.get("OPT/HOST-API-ROOT")?.outcome, "PASS");
     // The core advertises verb-schemas, so both checks run (ADR 0041).
     for (const id of ["OPT/VERB-SCHEMAS-01", "OPT/VERB-SCHEMAS-02"]) {
       assert.equal(by.get(id)?.outcome, "PASS", id);
@@ -186,7 +189,7 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
   });
 
   test("1: the listed reds are exactly the pinned run's FAIL and WARN lines", () => {
-    assert.deepEqual(judge(parseOutput(pinned), ok, EXPECTED), []);
+    assert.deepEqual(judge(parseOutput(pinned), pass, EXPECTED), []);
   });
 
   test("2: the binary's ANSI colour codes are stripped before a line is parsed", () => {
@@ -242,8 +245,8 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     // A pass that turned into a SKIP in the pinned run.
     const skipped = pinned.replace(/PASS(\S*) (CORE\/BASE-01) /, "SKIP$1 $2 ");
     assert.match(
-      judge(parseOutput(skipped), ok, EXPECTED).join("\n"),
-      /190 checks passed, expected 191/,
+      judge(parseOutput(skipped), pass, EXPECTED).join("\n"),
+      /196 checks passed, expected 197/,
     );
   });
 
@@ -262,8 +265,8 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
     // A SKIP that turned into a PASS in the pinned run.
     const passed = pinned.replace(/SKIP(\S*) (IDENT\/INVOKER) /, "PASS$1 $2 ");
     assert.match(
-      judge(parseOutput(passed), ok, EXPECTED).join("\n"),
-      /90 checks skipped, expected 91/,
+      judge(parseOutput(passed), pass, EXPECTED).join("\n"),
+      /105 checks skipped, expected 106/,
     );
   });
 
@@ -369,17 +372,11 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
   });
 
   // The ROOT-SCOPE checks must never be listed: the gate holds under both binding modes.
-  test("8: expected.ts holds 1 WARN entry and 2 FAIL entries, each naming an issue", () => {
-    assert.equal(EXPECTED.length, 3);
+  test("8: expected.ts holds the WARN of CORE/LIM-02 alone, naming an issue", () => {
     assert.deepEqual(
-      EXPECTED.filter((e) => e.outcome === "FAIL").map((e) => [e.id, e.issue]),
-      [
-        ["OPT/CODE-OVERRIDE-04", "restact/restactd#2707"],
-        ["AUTHZ/REDEPLOY-NONGRANTEE-403", "restact/restactd#2799"],
-      ],
+      EXPECTED.map((e) => [e.id, e.outcome]),
+      [["CORE/LIM-02", "WARN"]],
     );
-    assert.equal(EXPECTED.filter((e) => e.outcome === "WARN").length, 1);
-    assert.equal(new Set(EXPECTED.map((e) => e.id)).size, 3);
     for (const e of EXPECTED) {
       assert.match(e.issue, /^(#\d+|[\w.-]+\/[\w.-]+#\d+)$/, e.id);
       assert.ok(!e.id.startsWith("AUTHZ/ROOT-SCOPE-"), `${e.id} must pass`);
@@ -397,12 +394,18 @@ describe("parsing and the judge (ADR 0008 amendment, test list 1-8)", () => {
   });
 });
 
-// The binary exits 1 when a check fails, as the listed one does.
+// The binary exits 1 when a check fails.
 const judgeHttp = (text: string) =>
-  judge(parseOutput(text), { code: 1, signal: null }, HTTPV_EXPECTED, HTTPV_PASSES, HTTPV_SKIPS);
+  judge(
+    parseOutput(text),
+    /^ {2}FAIL /m.test(text) ? ok : pass,
+    HTTPV_EXPECTED,
+    HTTPV_PASSES,
+    HTTPV_SKIPS,
+  );
 
 describe("the second pass: HTTP Verbs, MCP, webhook and secrets checks (ADR 0008 amendment 2026-11-21)", () => {
-  test("the pinned second run parses to the selected results, only the listed checks failing", () => {
+  test("the pinned second run parses to the selected results, none failing", () => {
     const p = parseOutput(pinnedHttp);
     assert.equal(p.results.length, HTTPV_EXPECTED.length + HTTPV_PASSES + HTTPV_SKIPS);
     assert.ok(p.results.every((r) => HTTPV_ONLY.some((prefix) => r.id.startsWith(prefix))));
@@ -417,12 +420,15 @@ describe("the second pass: HTTP Verbs, MCP, webhook and secrets checks (ADR 0008
       "OPT/HTTPV-DISCOVERY-SERVICE",
       "OPT/HTTPV-LOCATION",
       "OPT/HTTPV-LOCATION-RELATIVE",
-      "OPT/HTTPV-API-ROOT",
       "OPT/HTTPV-MCP-RESPONSE",
       "OPT/HTTPV-MCP-BINARY",
       "OPT/PRES-KIND-01",
       "OPT/FAILDETAIL-TRAP",
-      "OPT/SECRETS-SEAL",
+      ...["CRUD", "MERGE", "REFUSED-BODY"].map((c) => `OPT/SECRETS-${c}`),
+      "OPT/OBJDELETE-FUNCTION",
+      "OPT/PUTNULL-05",
+      "AUTHZ/REDEPLOY-NONREADER-409",
+      "AUTHZ/WRITE-AUTHORITY-OWNER-403",
       // The core advertises delete-refuse-cascade, so both of its checks run.
       "OPT/DELETE-REFUSE-CASCADE",
       "AUTHZ/CASCADE-REFUSE-PARITY",
@@ -442,30 +448,34 @@ describe("the second pass: HTTP Verbs, MCP, webhook and secrets checks (ADR 0008
     const why = (id: string) => skips.find((r) => r.id === id)?.reason ?? "";
     assert.match(why("OPT/HTTPV-ABSENT"), /'verb-http-handler' is advertised/);
     assert.match(why("OPT/PRES-VIEW-01"), /did not deploy confpres:get \(answered 400\)/);
-    assert.match(why("OPT/SECRETS-SEAL-REGISTRATION"), /schedules or verb-subscriptions/);
-    // The core serves no /props for a verb, so the read-tier check skips; its first PASS or FAIL is judged.
-    assert.match(why("OBJ/READ-TIER-GET"), /does not expose props/);
-    assert.match(why("AUTHZ/ANCESTOR-CLAIM-VERB-FRAME"), /does not expose props/);
-    // The pinned check closes `write` with a `$policy` that lacks `read`, which the core refuses.
-    assert.match(why("AUTHZ/WRITE-AUTHORITY-OWNER-403"), /could not narrow .* \(got 400\)/);
+    assert.match(why("OPT/SECRETS-ABSENT"), /secrets-management is advertised/);
+    // The core serves no /props for a verb, so these skip; the first PASS or FAIL of one is judged.
+    for (const id of [
+      "OBJ/READ-TIER-GET",
+      "AUTHZ/ANCESTOR-CLAIM-VERB-FRAME",
+      "OPT/SECRETS-LISTS-CONNECTORS",
+      "OPT/SECRETS-LISTS-VERIFIERS",
+    ]) {
+      assert.match(why(id), /does not expose props/, id);
+    }
+    for (const [id, feature] of [
+      ["LATER-ANCHOR", "object-policy-inheritance"],
+      ["SUBTOKEN", "path-scoped-tokens"],
+      ["NO-HOOK", "lifecycle-hooks"],
+      ["INHERITED-USE", "inherited-matcher"],
+      ["BIND-CONNECTOR", "llm-connector"],
+    ] as const) {
+      assert.ok(why(`OPT/SECRETS-${id}`).includes(`feature '${feature}' not advertised`), id);
+    }
     for (const c of ["READ", "REFUSE", "STAR", "DEPLOY", "FRAMES", "DISCOVERY"]) {
       assert.equal(by.get(`OPT/HTTPV-QUERY-${c}`), "PASS", c);
     }
   });
 
-  test("the second pass lists five checks, with its own counts", () => {
-    assert.deepEqual(
-      HTTPV_EXPECTED.map((e) => [e.id, e.outcome, e.issue]),
-      [
-        ["OPT/OBJDELETE-FUNCTION", "FAIL", "restact/restactd#2749"],
-        ["OPT/OBJREMOVE-01", "FAIL", "restact/restactd#2749"],
-        ["OPT/PUTNULL-05", "FAIL", "restact/restactd#2785"],
-        ["AUTHZ/FRESHKEY-OTHER-403", "FAIL", "restact/restactd#2707"],
-        ["AUTHZ/FRESHKEY-WILDCARD-403", "FAIL", "restact/restactd#2707"],
-      ],
-    );
-    assert.equal(HTTPV_PASSES, 87);
-    assert.equal(HTTPV_SKIPS, 6);
+  test("the second pass lists no check, with its own counts", () => {
+    assert.deepEqual(HTTPV_EXPECTED, []);
+    assert.equal(HTTPV_PASSES, 105);
+    assert.equal(HTTPV_SKIPS, 12);
     assert.deepEqual(judgeHttp(pinnedHttp), []);
     assert.deepEqual(HTTPV_ONLY, [
       "OPT/HTTPV-",
@@ -483,6 +493,7 @@ describe("the second pass: HTTP Verbs, MCP, webhook and secrets checks (ADR 0008
       "AUTHZ/CASCADE-",
       "AUTHZ/FRESHKEY-OTHER-403",
       "AUTHZ/FRESHKEY-WILDCARD-403",
+      "AUTHZ/REDEPLOY-NONREADER-409",
       "AUTHZ/WRITE-AUTHORITY-OWNER-403",
       "OBJ/READ-TIER-GET",
       "OBJ/READ-TIER-IMPLIED",
@@ -509,36 +520,14 @@ describe("the second pass: HTTP Verbs, MCP, webhook and secrets checks (ADR 0008
     assert.ok(judge(parseOutput(pinned), ok, HTTPV_EXPECTED, HTTPV_PASSES, HTTPV_SKIPS).length > 0);
   });
 
-  test("the listed check is a problem when it fails for another cause, passes or skips", () => {
-    const at = /^ {2}FAIL OPT\/OBJDELETE-FUNCTION .*$/m;
-    assert.match(pinnedHttp, at);
-    for (const [line, want] of [
-      [
-        "FAIL OPT/OBJDELETE-FUNCTION x §Y — status 400 (wanted 403); body={} [1 ms]",
-        /not on the expected list/,
-      ],
-      ["PASS OPT/OBJDELETE-FUNCTION x §Y [1 ms]", /is expected FAIL but came out PASS/],
-      ["SKIP OPT/OBJDELETE-FUNCTION x §Y (gone) [1 ms]", /is expected FAIL but came out SKIP/],
-    ] as const) {
-      assert.match(judgeHttp(pinnedHttp.replace(at, () => `  ${line}`)).join("\n"), want);
-    }
-  });
-
-  test("PUTNULL-05 answering without the stored member is a problem", () => {
-    const line = 'got 200: {"a":1}';
-    assert.ok(pinnedHttp.includes(line));
-    assert.match(
-      judgeHttp(pinnedHttp.replace(line, "got 200: {}")).join("\n"),
-      /OPT\/PUTNULL-05 .*not on the/,
-    );
-  });
-
   // Negative: an unlisted check of any of the pass's prefixes that fails or stops running is a problem.
   for (const id of [
     "OPT/HTTPV-MCP-RESPONSE",
     "OPT/WEBHOOK-GITHUB",
-    "OPT/SECRETS-SEAL",
+    "OPT/SECRETS-CRUD",
     "OPT/OBJBIND-GATE",
+    "OPT/OBJDELETE-FUNCTION",
+    "OPT/PUTNULL-05",
   ]) {
     test(`${id} failing or skipping is a problem`, () => {
       const at = new RegExp(`^  PASS ${id} .*$`, "m");
@@ -587,13 +576,12 @@ describe("the second pass: HTTP Verbs, MCP, webhook and secrets checks (ADR 0008
     assert.ok(second().includes("S/2 is expected SKIP but is absent"));
   });
 
-  test("the second pass requires the first's features and those httpVerbs, webhooks and the mount add", () => {
+  test("the second pass requires the first's features and those httpVerbs, webhooks and secrets add", () => {
     assert.deepEqual(
       [...HTTPV_REQUIRED_FEATURES].sort(),
       [
         ...FEATURES,
         "secrets-management",
-        "request-api-root",
         "verb-http-handler",
         "verb-http-query",
         "verb-relative-location",
@@ -877,7 +865,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     assert.equal(env.RESTACT_TOKEN_ALICE, tokens.RESTACT_TOKEN_ALICE);
   });
 
-  test("12b: the second pass adds the check selection, its features, the two probe fixtures and the secrets mount, and nothing else", async () => {
+  test("12b: the second pass adds the check selection, its features, the two probe fixtures and the webhook keys' owner, and nothing else", async () => {
     const tokens = await mintTokens(newSecret());
     const base = { parent: { PATH: "/usr/bin" }, baseUrl: "http://127.0.0.1:1/restact", tokens };
     const core = binaryEnv({ ...base, fixtures });
@@ -886,7 +874,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
       fixtures,
       only: HTTPV_ONLY,
       requireFeatures: HTTPV_REQUIRED_FEATURES,
-      webhook: { secretPath: "ws/1/secrets", owner: "alice", secretsPath: "ws/1/secrets/conf" },
+      webhookOwner: "alice",
     });
     assert.deepEqual(
       Object.keys(http)
@@ -894,19 +882,15 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
         .sort(),
       [
         "RESTACT_CONFORMANCE_ONLY",
-        "RESTACT_CONFORMANCE_SECRETS_PATH",
         "RESTACT_CONFORMANCE_WEBHOOK_OWNER",
-        "RESTACT_CONFORMANCE_WEBHOOK_SECRET_PATH",
         "RESTACT_FIX_HTTP",
         "RESTACT_FIX_HTTP_QUERY",
       ],
     );
-    assert.equal(http.RESTACT_CONFORMANCE_WEBHOOK_SECRET_PATH, "ws/1/secrets");
     assert.equal(http.RESTACT_CONFORMANCE_WEBHOOK_OWNER, "alice");
-    assert.equal(http.RESTACT_CONFORMANCE_SECRETS_PATH, "ws/1/secrets/conf");
     assert.equal(
       http.RESTACT_CONFORMANCE_ONLY,
-      "OPT/HTTPV-,OPT/PRES-,OPT/SECRETS-,OPT/WEBHOOK-,OPT/FAILDETAIL-TRAP,OPT/JSG-ASYNC-HANDLE,OPT/JSG-HANDLE-,OPT/JSG-HTTP-,OPT/JSG-JOBS-HANDLE,OPT/JSG-PLAIN-HANDLE,AUTHZ/ANCESTOR-CLAIM,AUTHZ/CAS-NONREADER,AUTHZ/CASCADE-,AUTHZ/FRESHKEY-OTHER-403,AUTHZ/FRESHKEY-WILDCARD-403,AUTHZ/WRITE-AUTHORITY-OWNER-403,OBJ/READ-TIER-GET,OBJ/READ-TIER-IMPLIED,OPT/DATAPLANE-RESERVED-02,OPT/DELETE-REFUSE-CASCADE,OPT/OBJBIND-01,OPT/OBJBIND-CASCADE,OPT/OBJBIND-ELEVATED-DELETE,OPT/OBJBIND-GATE,OPT/OBJBIND-LEADING-WILDCARD,OPT/OBJBIND-TOKEN,OPT/OBJDELETE-,OPT/OBJQUERY-COMMITTED-01,OPT/OBJQUERY-PREFIX-,OPT/OBJREMOVE-,OPT/OBJSHAPE-COMMITTED-01,OPT/OBJWRITE-RESERVED-NAME,OPT/PUTNULL-0",
+      "OPT/HTTPV-,OPT/PRES-,OPT/SECRETS-,OPT/WEBHOOK-,OPT/FAILDETAIL-TRAP,OPT/JSG-ASYNC-HANDLE,OPT/JSG-HANDLE-,OPT/JSG-HTTP-,OPT/JSG-JOBS-HANDLE,OPT/JSG-PLAIN-HANDLE,AUTHZ/ANCESTOR-CLAIM,AUTHZ/CAS-NONREADER,AUTHZ/CASCADE-,AUTHZ/FRESHKEY-OTHER-403,AUTHZ/FRESHKEY-WILDCARD-403,AUTHZ/REDEPLOY-NONREADER-409,AUTHZ/WRITE-AUTHORITY-OWNER-403,OBJ/READ-TIER-GET,OBJ/READ-TIER-IMPLIED,OPT/DATAPLANE-RESERVED-02,OPT/DELETE-REFUSE-CASCADE,OPT/OBJBIND-01,OPT/OBJBIND-CASCADE,OPT/OBJBIND-ELEVATED-DELETE,OPT/OBJBIND-GATE,OPT/OBJBIND-LEADING-WILDCARD,OPT/OBJBIND-TOKEN,OPT/OBJDELETE-,OPT/OBJQUERY-COMMITTED-01,OPT/OBJQUERY-PREFIX-,OPT/OBJREMOVE-,OPT/OBJSHAPE-COMMITTED-01,OPT/OBJWRITE-RESERVED-NAME,OPT/PUTNULL-0",
     );
     assert.equal(http.RESTACT_FIX_HTTP, "/f/http_probe.wasm");
     assert.equal(http.RESTACT_FIX_HTTP_QUERY, "/f/http_probe_query.wasm");
@@ -1197,14 +1181,14 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
 
   test("13d: the first pass runs --profile core without a selection; the second runs the default profile narrowed to HTTPV_ONLY's checks", () => {
     const r = runMain(
-      'echo "ARGS=[$*] ONLY=[$RESTACT_CONFORMANCE_ONLY] HTTP=[$RESTACT_FIX_HTTP] WH=[$RESTACT_CONFORMANCE_WEBHOOK_SECRET_PATH,$RESTACT_CONFORMANCE_WEBHOOK_OWNER]"; exit 0',
+      'echo "ARGS=[$*] ONLY=[$RESTACT_CONFORMANCE_ONLY] HTTP=[$RESTACT_FIX_HTTP] WH=[$RESTACT_CONFORMANCE_WEBHOOK_OWNER]"; exit 0',
     );
     const runs = r.stdout.split("\n").filter((l) => l.startsWith("ARGS="));
     assert.equal(runs.length, 3);
-    assert.match(runs[0] ?? "", /^ARGS=\[--profile core\] ONLY=\[\] HTTP=\[\] WH=\[,\]$/);
+    assert.match(runs[0] ?? "", /^ARGS=\[--profile core\] ONLY=\[\] HTTP=\[\] WH=\[\]$/);
     assert.match(
       runs[1] ?? "",
-      /^ARGS=\[\] ONLY=\[OPT\/HTTPV-,OPT\/PRES-,OPT\/SECRETS-,OPT\/WEBHOOK-,OPT\/FAILDETAIL-TRAP,OPT\/JSG-ASYNC-HANDLE,OPT\/JSG-HANDLE-,OPT\/JSG-HTTP-,OPT\/JSG-JOBS-HANDLE,OPT\/JSG-PLAIN-HANDLE,AUTHZ\/ANCESTOR-CLAIM,AUTHZ\/CAS-NONREADER,AUTHZ\/CASCADE-,AUTHZ\/FRESHKEY-OTHER-403,AUTHZ\/FRESHKEY-WILDCARD-403,AUTHZ\/WRITE-AUTHORITY-OWNER-403,OBJ\/READ-TIER-GET,OBJ\/READ-TIER-IMPLIED,OPT\/DATAPLANE-RESERVED-02,OPT\/DELETE-REFUSE-CASCADE,OPT\/OBJBIND-01,OPT\/OBJBIND-CASCADE,OPT\/OBJBIND-ELEVATED-DELETE,OPT\/OBJBIND-GATE,OPT\/OBJBIND-LEADING-WILDCARD,OPT\/OBJBIND-TOKEN,OPT\/OBJDELETE-,OPT\/OBJQUERY-COMMITTED-01,OPT\/OBJQUERY-PREFIX-,OPT\/OBJREMOVE-,OPT\/OBJSHAPE-COMMITTED-01,OPT\/OBJWRITE-RESERVED-NAME,OPT\/PUTNULL-0\] HTTP=\[\/.*\/http_probe\.wasm\] WH=\[ws\/1\/secrets,alice\]$/,
+      /^ARGS=\[\] ONLY=\[OPT\/HTTPV-,OPT\/PRES-,OPT\/SECRETS-,OPT\/WEBHOOK-,OPT\/FAILDETAIL-TRAP,OPT\/JSG-ASYNC-HANDLE,OPT\/JSG-HANDLE-,OPT\/JSG-HTTP-,OPT\/JSG-JOBS-HANDLE,OPT\/JSG-PLAIN-HANDLE,AUTHZ\/ANCESTOR-CLAIM,AUTHZ\/CAS-NONREADER,AUTHZ\/CASCADE-,AUTHZ\/FRESHKEY-OTHER-403,AUTHZ\/FRESHKEY-WILDCARD-403,AUTHZ\/REDEPLOY-NONREADER-409,AUTHZ\/WRITE-AUTHORITY-OWNER-403,OBJ\/READ-TIER-GET,OBJ\/READ-TIER-IMPLIED,OPT\/DATAPLANE-RESERVED-02,OPT\/DELETE-REFUSE-CASCADE,OPT\/OBJBIND-01,OPT\/OBJBIND-CASCADE,OPT\/OBJBIND-ELEVATED-DELETE,OPT\/OBJBIND-GATE,OPT\/OBJBIND-LEADING-WILDCARD,OPT\/OBJBIND-TOKEN,OPT\/OBJDELETE-,OPT\/OBJQUERY-COMMITTED-01,OPT\/OBJQUERY-PREFIX-,OPT\/OBJREMOVE-,OPT\/OBJSHAPE-COMMITTED-01,OPT\/OBJWRITE-RESERVED-NAME,OPT\/PUTNULL-0\] HTTP=\[\/.*\/http_probe\.wasm\] WH=\[alice\]$/,
     );
     assert.match(
       runs[2] ?? "",
@@ -1289,10 +1273,8 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
         "RESTACT_CONFORMANCE_NO_SETUP",
         "RESTACT_CONFORMANCE_ONLY",
         "RESTACT_CONFORMANCE_REQUIRE_FEATURES",
-        "RESTACT_CONFORMANCE_SECRETS_PATH",
         "RESTACT_CONFORMANCE_TIMING",
         "RESTACT_CONFORMANCE_WEBHOOK_OWNER",
-        "RESTACT_CONFORMANCE_WEBHOOK_SECRET_PATH",
         "RESTACT_FIX_BYTES",
         "RESTACT_FIX_COUNTER",
         "RESTACT_FIX_DEMO",
@@ -1497,7 +1479,7 @@ describe("server and ports on the real pool (ADR 0008 amendment, test list 15-17
     }
   });
 
-  test("16f: the webhook option adds the secrets mount and the token, and without it neither exists", async () => {
+  test("16f: the webhook option adds the secrets and webhook tokens, and without it neither exists", async () => {
     const features = async (webhooks: boolean) => {
       const s = await startServer({ httpVerbs: {}, webhooks });
       try {

@@ -66,7 +66,8 @@ export default {
       const refuse = () => { throw { code: "unsupported-feature", message: "not supplied" }; };
       const plugin = {};
       for (const i of ["compose", "event", "identity", "llm", "object", "request", "response"]) plugin["rest-act:plugin/" + i] = new Proxy({}, { get: () => refuse });
-      plugin["rest-act:plugin/compose"] = { invoke: async (v) => { seen.push("compose:" + v); return enc("OUT"); } };
+      plugin["rest-act:plugin/compose"] = { invoke: async (v) => { seen.push("compose:" + v); return enc("OUT"); }, invokeLimited: refuse };
+      plugin["rest-act:plugin/host"] = { ...stubs["rest-act:plugin/host"], apiRoot: refuse };
       const root = await instantiate((n) => mods[jspiCoreFile("${DIR}", n)], { ...stubs, ...plugin });
       const src = "function invoke(i) { return compose('child', 'in') + '|' + i }";
       const out = new TextDecoder().decode(await root.invoke(encodeFrame(FRAME_RUN, enc(src), enc("x"))));

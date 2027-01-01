@@ -13,9 +13,8 @@ handler's `ctx.principal` and its `compose` calls carry it. A native verb never 
 Amended 2026-12-15, for [#593](https://github.com/restact/restact-js/issues/593), with ruling 36 of ADR 0023 (Nathan
 Byrd, 2026-12-15): section 7 no longer says a late grandchild can start on the pool in the gap between two timers or
 join a live tree on workerd. Both drivers end a frame's descendants with it and refuse a frame composed after its
-composer's end, and a child ends no later than its parent's end, lost or otherwise. A child on a second driver and an
-uploaded child below a native frame are not ended early by the change
-([#646](https://github.com/restact/restact-js/issues/646)).
+composer's end, and a child ends no later than its parent's end, lost or otherwise. The core ends a child on a second
+driver when it sees its composer's end ([#646](https://github.com/restact/restact-js/issues/646)).
 Amended 2026-12-15, for [#614](https://github.com/restact/restact-js/issues/614) (Nathan Byrd): section 7 and Runtimes
 say the pool on Deno and Bun reports `composes: false`. It reports `composes: true`, the core advertises `composition`
 there, and section 7 applies there unchanged (ADR 0010, amendment of 2026-12-15). `composes: false` remains a host's own
@@ -25,12 +24,13 @@ native verb is exempt from the lent-reach check too, and a native frame's record
 below a switch reaches only the lender's own.
 Amended 2026-12-22, for [#696](https://github.com/restact/restact-js/issues/696): while `secrets` is set the name `seal`
 is the server's at every path, so `createCore` throws a `TypeError` for a native verb named `seal` rather than shadow
-it, and no verb of the name is deployed or resolved ([ADR 0030](0030-secrets-mount.md), amendment of 2026-12-22).
+it, and no verb of the name is deployed or resolved.
 Amended 2026-12-24, for [#897](https://github.com/restact/restact-js/issues/897): an uploaded verb is born owner-only, not
 `public` ([ADR 0009](0009-invocation.md), amendment of 2026-12-24). Native verbs do not change: `policy.execute` is
 still required and `read` still defaults to it (section 1 and Alternatives).
 Amended 2026-12-26, for [#703](https://github.com/restact/restact-js/issues/703): section 2, `objects` has `delete` and
 `deleteAt` (ADR 0013, amendment of 2026-12-26).
+Amended 2026-12-27, for [#983](https://github.com/restact/restact-js/issues/983): `seal` is an ordinary name, and a native verb may use it ([ADR 0030](0030-secrets-mount.md)).
 
 References: #530, #1 (the middleware tracker), restact/restact#261 and restact/restact#280 (server-provided verbs),
 restact/restactd ADR-0052 (a reference, not an authority), restact/restactd#1545 (explicit edge kinds),
@@ -624,19 +624,20 @@ against the key's share as a tree of its own.
 
 Below an uploaded frame the driver tree is that frame's, and it lives while that frame waits. A frame composed after one
 of its ancestors has settled meets the same rules, as when an uploaded parent composes its children in turn (ADR 0010
-section 4, ADR 0026 section 3). A child on a second driver of the same tree, and an uploaded child below a native frame,
-are not ended with the frame that composed them ([#646](https://github.com/restact/restact-js/issues/646)); rule 3 holds
-there through the held outcome above and the native frame's own held `504` below.
+section 4, ADR 0026 section 3). The core ends a child on a second driver of the same tree when it sees the end of the
+frame that composed it, which for a nested frame is when its compose import's `signal` aborts
+([#646](https://github.com/restact/restact-js/issues/646)); rule 3 holds there through the held outcome above. A native
+frame that is a child answers only after its running child, by its own held `504` below.
 
 No driver call waits on a share its own request holds. A call that opens a driver tree has only native frames above
 it, which hold no executor and no slot, and their earlier children have answered: a native frame runs one context call
 at a time, and no child starts after its answer is decided (section 2). The only place of its key that its own request
 can hold while it waits is that of a late grandchild on a second driver of the tree
-([#646](https://github.com/restact/restact-js/issues/646)), which waits on nothing in the request and ends at its own
-end. On one driver a late grandchild ends inside its composer's settle or is refused (ADR 0023 rules E and R), so it
-holds no place. A call below an uploaded frame is nested and never waits on its key's share (scheduler.ts:433-441), so a
-native frame between an uploaded parent and an uploaded grandchild never leaves the grandchild waiting on the place its
-own ancestor holds.
+([#646](https://github.com/restact/restact-js/issues/646)), which waits on nothing in the request and ends at its
+composer's deadline at the latest. On one driver a late grandchild ends inside its composer's settle or is refused (ADR
+0023 rules E and R), so it holds no place. A call below an uploaded frame is nested and never waits on its key's share
+(scheduler.ts:433-441), so a native frame between an uploaded parent and an uploaded grandchild never leaves the
+grandchild waiting on the place its own ancestor holds.
 
 Cost: an uploaded child of a native root waits on its key's share as a root call does, up to one run (the wall limit,
 at most 30 s) while the key's other trees hold the share, and the wait is time from the native frame's deadline. A

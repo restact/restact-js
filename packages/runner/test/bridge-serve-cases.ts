@@ -1,6 +1,7 @@
 // One table of how a bridge request is served (scheduler.ts bridge(), W5 decisions section 2). The scheduler's tests and
 // the FrameBridge's tests both run these rows, so the two cannot drift: scheduler.ts is fenced and the bridge copies its
 // rules. Each row builds fresh imports, and says the Reply the child must get and what the import saw.
+import assert from "node:assert/strict";
 import { pv } from "./dispatch-helpers.ts";
 
 export type Reply =
@@ -38,6 +39,13 @@ const spy = (result: () => unknown) => {
 const one = (iface: string, fn: string, result: () => unknown) => () => {
   const s = spy(result);
   return { imports: { [iface]: { [fn]: s.fn } } as Imp, calls: s.calls };
+};
+
+// Compose's third argument without its signal, which must be there.
+export const timeLeft = (call: unknown) => {
+  const { signal, ...rest } = call as { signal?: unknown };
+  assert.ok(signal instanceof AbortSignal, "compose was given no signal");
+  return rest;
 };
 
 export const SERVE_CASES: ServeCase[] = [
@@ -137,7 +145,14 @@ export const SERVE_CASES: ServeCase[] = [
     iface: "compose",
     fn: "invoke",
     args: ["child", new Uint8Array([1, 2])],
-    make: one("compose", "invoke", () => new Uint8Array([7])),
+    make: () => {
+      const calls: unknown[][] = [];
+      const invoke = (verb: unknown, input: unknown, call: unknown, ...more: unknown[]) => {
+        calls.push([verb, input, timeLeft(call), ...more]);
+        return new Uint8Array([7]);
+      };
+      return { imports: { compose: { invoke } } as Imp, calls };
+    },
     reply: { k: "ok", v: new Uint8Array([7]) },
     saw: [["child", new Uint8Array([1, 2]), { remainingMs: LIMIT_MS - ELAPSED_MS }]],
   },

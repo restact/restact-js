@@ -21,14 +21,11 @@ import {
   REQUIRED_FEATURES,
 } from "./expected.ts";
 
-export { AUDIENCE, ISSUER, OPERATOR_SUBJECT, WEBHOOK_MOUNT } from "./app.ts";
+export { AUDIENCE, ISSUER, OPERATOR_SUBJECT } from "./app.ts";
 
 const DELEGATED = "restact-delegated";
 // The deploying principal, and the owner a webhook check's secret is stored under.
 export const DEPLOYER_SUBJECT = "alice";
-export const WEBHOOK_SECRET_PATH = "ws/1/secrets";
-// The path the secrets checks put their objects at; the binary appends a suffix, so it names an entry of the mount.
-export const SECRETS_PATH = "ws/1/secrets/conf";
 
 export type Outcome = "PASS" | "FAIL" | "SKIP" | "WARN";
 export type Line = { id: string; outcome: Outcome; reason: string };
@@ -243,9 +240,8 @@ export const binaryEnv = (a: {
   // The second pass's selection (ADR 0008, "The second pass"); the core pass sets neither.
   only?: readonly string[];
   requireFeatures?: readonly string[];
-  // The secrets mount path the webhook checks write their keys under, the subject that owns them, and the path of the
-  // secrets checks.
-  webhook?: { secretPath: string; owner: string; secretsPath: string };
+  // The subject that owns the keys the webhook checks store at `/secrets`.
+  webhookOwner?: string;
 }): Record<string, string> => ({
   PATH: a.parent.PATH ?? "",
   RESTACT_BASE_URL: a.baseUrl,
@@ -264,13 +260,7 @@ export const binaryEnv = (a: {
   ...(a.only
     ? { RESTACT_FIX_HTTP: a.fixtures.http, RESTACT_FIX_HTTP_QUERY: a.fixtures.httpQuery }
     : {}),
-  ...(a.webhook
-    ? {
-        RESTACT_CONFORMANCE_WEBHOOK_SECRET_PATH: a.webhook.secretPath,
-        RESTACT_CONFORMANCE_WEBHOOK_OWNER: a.webhook.owner,
-        RESTACT_CONFORMANCE_SECRETS_PATH: a.webhook.secretsPath,
-      }
-    : {}),
+  ...(a.webhookOwner ? { RESTACT_CONFORMANCE_WEBHOOK_OWNER: a.webhookOwner } : {}),
 });
 
 // Throws with a message on a relative dir or a missing binary.
@@ -351,7 +341,7 @@ const serve = async (
   const { app, objects } = conformanceApp(pool, secret, opts);
   // Before the listener, so nothing that can fail comes after it.
   const tokens = await mintTokens(secret);
-  const srv = await listen(app);
+  const srv = await listen(app, { problems: true });
   return {
     baseUrl: `${srv.origin}${BASE}`,
     secret,
@@ -374,26 +364,6 @@ export const anchorOfPort = (q: string): string => {
     literal.push(seg);
   }
   return literal.length ? `/${literal.join("/")}` : "";
-};
-
-// Calls a chain of `depth` verbs until it answers 200, at most `tries` calls in all; `call` gives the status. The first
-// call is the whole chain, so its time shows the cold path. A chain starts a worker only when it reaches that level, and a
-// timeout ends all of them, so calling the whole chain again would start from nothing each time. After a 504 the chain
-// grows by one level per call, which starts one worker and keeps the others. Any other answer is a fault, not a slow
-// start, and ends the warm-up.
-export const warmChain = async (
-  call: (depth: number) => Promise<number>,
-  depth: number,
-  tries: number,
-): Promise<boolean> => {
-  let next = depth;
-  for (let i = 0; i < tries; i++) {
-    const status = await call(next);
-    if (status !== 200 && status !== 504) return false;
-    if (status === 200 && next === depth) return true;
-    next = status === 200 ? next + 1 : Math.min(2, depth);
-  }
-  return false;
 };
 
 // Deploys PORTS under `token`, the root-scope ports under `operatorToken`; rejects on any answer

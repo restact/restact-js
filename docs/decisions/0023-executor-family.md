@@ -11,6 +11,8 @@ agreed by Nathan Byrd, 2026-12-09, on #301: see Amendment, 2026-12-04. Rulings 3
 [#593](https://github.com/restact/restact-js/issues/593): see Amendment, 2026-12-15. Nathan Byrd's ruling on
 [#614](https://github.com/restact/restact-js/issues/614), 2026-12-15, lists composition on the pool on Deno and Bun: see
 the second Amendment, 2026-12-15.
+The default `size` of `createPool` is 4, for [#1094](https://github.com/restact/restact-js/issues/1094): see Amendment,
+2026-12-30 (#1094).
 
 Amended by [ADR 0040](0040-native-verbs.md) (2026-12-13), for #530: section 5. A native function's `503`
 `unavailable`, raised through `ctx.unavailable`, is not a "nothing ran" answer and still carries the handler's
@@ -183,13 +185,15 @@ Nothing is retried, because an import may already have written. Object writes he
 are dropped with the frame; a write that commits at its call, and a composed child's commit, stay. An import running in
 the host runs to its end, and its write can land after the `timeout`; none starts at or past the request deadline, and
 one already issued is not rolled back (ADR 0022 section 5). A composed child whose parent frame ends, lost or otherwise,
-ends with it on its own driver, and the writes it holds for the commit are dropped (ruling 36); a child on a second
-driver of its tree runs to its own deadline ([#646](https://github.com/restact/restact-js/issues/646)). These rules hold
-at the levels the core can advertise, `eventual` and `conditional` (`types.ts:13`); `atomic-invocation`, whose discard
-on a limit failure a write that commits at its call would break (§consistency), is never claimed (ADR 0013 section 7). A
-host import that calls out, a model call or a fetch, should take the request's signal (ADR 0022), so that the host stops
-waiting and makes no further call past the deadline; whether a provider stops billing on an abort is the provider's
-behaviour, which this record does not claim.
+ends with it on its own driver, and the writes it holds for the commit are dropped (ruling 36). The core does the same
+for a child on a second driver of its tree once it sees the parent frame's end, up to the start of the child's commit. A
+nested frame's outcome reaches the core only once its compose import has returned (rule H), so the driver tells the core
+of that frame's end by the `signal` it gave to the import ([#646](https://github.com/restact/restact-js/issues/646)).
+These rules hold at the levels the core can advertise, `eventual` and `conditional` (`types.ts:13`);
+`atomic-invocation`, whose discard on a limit failure a write that commits at its call would break (§consistency), is
+never claimed (ADR 0013 section 7). A host import that calls out, a model call or a fetch, should take the request's
+signal (ADR 0022), so that the host stops waiting and makes no further call past the deadline; whether a provider stops
+billing on an abort is the provider's behaviour, which this record does not claim.
 
 ### 6. Dynamic Workers (hosted Cloudflare)
 
@@ -607,6 +611,8 @@ admissible tree leaves an executor for another key.
 - Not work-conserving: one key alone gets `size` - 1 places. At the default, all anonymous traffic on a host with a
   provider, or a host that serves one caller, runs one call at a time. `size` buys the throughput back;
   `maxRunningPerKey: size` does too on a single-tenant host, and reopens #301 there.
+  Amended 2026-12-30: `createPool`'s default `size` is 4, so this holds at the default for the process pool only
+  (Amendment, 2026-12-30 (#1094)).
 - With `admission: false`, one key's composing tree holds up to depth + 1 executors, all 9 of `maxWorkers` at depth 8,
   and other keys find a running place but no executor until it ends. The ruling covers plain calls; admission on, or
   `maxWorkers` above 9, closes this.
@@ -1124,18 +1130,23 @@ the scheduler:
   its token still has a compose import running; a reservation the pool took for its load is released at the refusal. The
   record stays until that import returns, so the refusal holds after the tree's other jobs are gone.
 - H. A nested job's outcome is delivered only once its own compose imports have returned; a job that opens a tree
-  answers at once. No timer bounds the hold, because a release before the import returns could resume the composer
-  beside a descendant on another pool or below a native frame, which this scheduler cannot see. `close()` waits for each
-  job to end, not for a held outcome: a nested outcome whose compose import is still running when the pool closes stays
-  held, and is delivered if the import returns. A store call in flight for such an orphaned import ends with the
-  request, whose end aborts its signal (ADR 0022, amendment 2026-12-15).
+  answers at once, and so does a job whose imports are forwarded to the external executor's front, which holds the
+  outcome itself (ADR 0042 section 4). When a job settles, and after rule E has ended its descendants here, the `signal`
+  given to a compose import that still runs aborts, so that a child on a second driver ends too. No timer bounds the
+  hold, because a release before the import returns could resume the composer beside a descendant on another pool or
+  below a native frame, which this scheduler cannot see. `close()` waits for each job to end, not for a held outcome: a
+  nested outcome whose compose import is still running when the pool closes stays held, and is delivered if the import
+  returns. A store call in flight for such an orphaned import ends with the request, whose end aborts its signal (ADR
+  0022, amendment 2026-12-15).
 
 `validate` and `compile` jobs are exempt: they carry no tree record. The end of a descendant is issued, not awaited:
 the scheduler does not wait for a killed executor's end before it delivers the ancestor's outcome (the slot's end is
-still observed within `END_MS`), so the order is a promise about when ends are issued. A child on a second driver of the
-same tree and an uploaded child below a native frame are not ended early by this change
-([#646](https://github.com/restact/restact-js/issues/646)); rule 3 still holds there through rule H and ADR 0040
-section 7. The in-process runner with JSPI is not covered ([#647](https://github.com/restact/restact-js/issues/647)).
+still observed within `END_MS`), so the order is a promise about when ends are issued. This scheduler cannot see a child
+on a second driver of the same tree. The core ends that child when it sees the frame's end, which for a nested frame is
+when the import's `signal` aborts ([#646](https://github.com/restact/restact-js/issues/646)); rule 3 holds there through
+rule H. A native frame answers only after its running child (ADR 0040 section 7). The in-process runner with JSPI is not
+covered ([#647](https://github.com/restact/restact-js/issues/647)). The core ends such a child when it sees the frame's
+end.
 
 It amends section 5's lost-parent sentence (ruling 36) and the Amendment, 2026-12-13's "The victim", which no longer
 meets two queued jobs of one tree. ADR 0040 section 7 and ADR 0036's Consequences are amended to match.
@@ -1243,6 +1254,46 @@ on hosted Cloudflare under promise 2's two-part form ([ADR 0026](0026-dynamic-wo
 which holds the runs). This replaces what section 6 and slice 11 say about the driver being planned and reporting
 `preempts: false` until that job passes. Self-hosted `workerd` and `wrangler dev` are unchanged. The text above is kept
 as decided.
+
+## Amendment, 2026-12-30 (#1094)
+
+For [#1094](https://github.com/restact/restact-js/issues/1094), decided in the pull request for that issue. The text
+above is kept as decided.
+
+### The default size
+
+With `createPool`'s `size` at 2, ruling 33 gave one caller key one place, so one signed-in caller, or all anonymous
+traffic together, ran one call at a time on a default deployment. The issue measured 614 req/s and a 13.0 ms median at
+8 concurrent calls, against 988 req/s and 6.8 ms at `size` 4.
+
+- `createPool`'s default `size` is 4. Ruling 33 and the default share of `size` - 1 are unchanged, so one key runs up to
+  three trees at once and a second caller still gets a place.
+- With `maxWorkers` set and `size` not, the default is `min(4, max(2, floor(maxWorkers)))`. Since `maxWorkers` is never below
+  `size`, a default of 4 would otherwise raise a `maxWorkers` of 2 or 3 to 4, past what the host asked for. An explicit
+  `size` wins.
+- `createProcessPool` keeps a default `size` of 2. Each place there is a sandboxed child process kept started ahead of a
+  call, with a data limit of 1 GiB by default, and [its guide](../process-executor.md#sizing) says that one caller runs
+  one call at a time at the default.
+
+Cost: a worker costs about 12 to 14 MiB on Node. On Deno and Bun a slot is a process of about 54 to 70 MB unused and
+140 to 380 MB once it has served calls. A process is started for a call that needs one, or to refill the pool to `size`
+after one is ended, so a host pays for more places under concurrency. With admission on, one key still holds at most
+`calls` frames, 8 by default, under a `maxWorkers` of 9. With `admission: false`, one key's three trees can together
+hold all 9 executors, where at `size` 2 its one tree of at most 8 frames could not. Such a host keeps admission on, or
+sets `maxWorkers` above 8 for each of the key's `size` - 1 trees, 25 at the default.
+
+Alternatives refused:
+
+- `maxRunningPerKey` equal to `size`: no place is kept free for a second caller, which reopens #301.
+- Borrowing, where a lone key takes every place: refused under Amendment, 2026-12-04, for the reason given there.
+- A default taken from the CPU count: the default would differ from one host to another.
+
+### The warm hand-over
+
+A call whose modules are loaded, the Wasm build it needs included, arms no timer and adds no abort listener for the load.
+It still goes to the scheduler on the third microtask, where a call whose load has just settled goes too. So an abort or
+a `close()` in the caller's turn reaches no worker, no submit, worker start or event happens inside the caller's call,
+and a warm call cannot pass one whose load settled before it was made.
 
 ## Slices
 

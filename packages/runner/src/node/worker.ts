@@ -7,6 +7,7 @@ import {
   workerData,
 } from "node:worker_threads";
 import { pluginFunctions } from "../load.ts";
+import { own } from "../own.ts";
 import { dispatchJob } from "../process/job.ts";
 import type { Imports, Runner } from "../runner.ts";
 import { createRunner, failed, poolCap, warmUp } from "../runner.ts";
@@ -47,13 +48,13 @@ const bridge =
   (iface: string, fn: string) =>
   (...args: unknown[]) => {
     const id = ++seq;
-    // The in-process driver appends the tree's time left to compose.invoke; the host's own clock supplies it.
+    // The in-process driver appends the tree's time left to each compose call; the host's own clock supplies it.
     port0.postMessage({
       t: "bridge",
       id,
       iface,
       fn,
-      args: iface === "compose" ? args.slice(0, 2) : args,
+      args: iface === "compose" ? args.slice(0, -1) : args,
     });
     if (exitInImport) {
       // Let the request leave the thread before it ends, so the main thread has the import outstanding.
@@ -95,9 +96,31 @@ const runner = createRunner({
   wasm: { modules },
   maxTicks,
   asyncImports: false,
-  [poolCap]: { rawLog: true },
+  [poolCap]: { rawLog: true, ownerRefills: true },
 } as never) as Runner & { [warmUp]: () => Promise<void> };
 const sink = (e: LogEntry) => port0.postMessage({ t: "log", e });
+
+// The main thread sends each build's compiled modules once, so the source's map grows as they arrive. Only those: the
+// shim stays empty, and the pool's limits apply (ADR 0015 section 5).
+const wasmModules: Record<string, WebAssembly.Module> = Object.create(null);
+// One per component cap, for the worker's life; every call still gets a fresh instance.
+const wasmRunners = new Map<number, Runner>();
+const wasmVerbs = (job: WasmJob) => {
+  const { cap } = job;
+  // A job without modules must not take any that Object.prototype holds.
+  Object.assign(wasmModules, own(job, "mods"));
+  let r = wasmRunners.get(cap);
+  if (!r) {
+    // poolCap is a symbol key, so it is outside createRunner's public option type.
+    r = createRunner({
+      wasm: { modules: wasmModules },
+      asyncImports: false,
+      [poolCap]: { component: cap, memory: memoryCeiling, rawLog: true },
+    } as never);
+    wasmRunners.set(cap, r);
+  }
+  return r.wasmVerbs;
+};
 
 // Ready means the module graph is loaded and the runner's one spare instance is built, so a worker whose own setup fails
 // is a failed start, not a failed call. A job waits for it: a job taken before ready would not be a clean "nothing ran".
@@ -128,14 +151,7 @@ port0.on(
     try {
       outcome = await dispatchJob(m, {
         runner: () => runner,
-        // The main thread's compiled build only: the shim stays empty, and the pool's limits apply (ADR 0015 section 5).
-        // poolCap is a symbol key, so it is outside createRunner's public option type.
-        verbs: () =>
-          createRunner({
-            wasm: { modules: (m.wasm as WasmJob).mods },
-            asyncImports: false,
-            [poolCap]: { component: (m.wasm as WasmJob).cap, memory: memoryCeiling, rawLog: true },
-          } as never).wasmVerbs,
+        verbs: () => wasmVerbs(m.wasm as WasmJob),
         imports,
         onLog: m.log ? sink : undefined,
       });
@@ -145,5 +161,7 @@ port0.on(
     // A reply still queued was never read; the main thread replaces this worker.
     const stray = receiveMessageOnPort(port) !== undefined;
     port0.postMessage({ t: "done", outcome, stray });
+    // Same tick as the post, so no job comes between. A failed refill is dropped and the next job builds its own.
+    runner[warmUp]().catch(() => {});
   },
 );

@@ -33,7 +33,9 @@ ambient set, the ambient form is the supported one, and the file-capability form
 The uid preset runs `/bin/setpriv` where `/usr/bin/setpriv` does not exist, as on Alpine, ruled by Nathan, 2026-12-23,
 issue #858 (section 7).
 The uid preset's `maxProcesses` is at least 2, ruled by Nathan, 2026-12-23, issue #857 (section 1).
-What setpriv's loader and libraries, and the shell's utilities, leave open is issue #635 (section 4). The
+Startup also checks what setpriv, `/bin/sh`, `env`, `cat` and `readlink` load, ruled by Nathan, 2026-12-22 and
+2026-12-29, issue #635 (sections 4 and 7). The two codes, the directories musl searches, the refusal of a program whose
+loader gives no list and the check of the account modules are this record's design. The
 other details of the uid preset were accepted by Nathan, 2026-12-29 (Proposals). The slice's measured runs of 2026-12-06 and its CI job are
 under Evidence.
 
@@ -65,6 +67,10 @@ clamp is 768 MiB (section 5 and the Evidence).
 
 Amended 2026-12-30 for slice 9, issue [#247](https://github.com/restact/restact-js/issues/247): what was built (Slices),
 the tenant ruling there, two notes in section 2, the Consequences and the Proposals.
+
+Amended 2026-12-31 for [#673](https://github.com/restact/restact-js/issues/673), ruled by Nathan. The public
+`./process` entry adds `preflightProcessPool` (section 1). The uid preset still requires `uidBase` and still checks
+the host's temporary directory and all its ancestors, sticky directories included (sections 4 and 7).
 
 ## Context
 
@@ -109,6 +115,13 @@ follows (`src/process/options.ts`):
 
 The executor server passes the pool an internal list of extra reach targets, which no option of `createProcessPool`
 reaches (section 4). The pool starts up to `size` spares as soon as it resolves.
+
+`preflightProcessPool(options?)` takes the same `ProcessPoolOptions` and runs the same runtime, package, option
+and host checks and section 6 proof as `createProcessPool`. It resolves to the same kind of read-only
+`ContainmentReport`. It rejects with the same errors, with a fix for every refusal found even beyond the first
+16 in the ordinary startup message. The proof still stops at the first failed behavioural step. Its canaries and
+uid helper have the same cleanup rules. No runtime helper, scheduler or spare starts. No later pool can use the
+result in place of its own proof.
 
 ### 2. The child
 
@@ -308,17 +321,17 @@ Not shown: the network, loopback services included; sibling children; survivors;
 write; another process that the child can see and that has another root, by whose `/proc/<pid>/root` a child wrote the
 package (measured); the host's other files, processes, sockets and credentials, its `/proc` mounted elsewhere included;
 what else uid 0 of the initial user namespace owns (section 7); `/bin/sh`, `env`, `cat`, `readlink`, the loader, shared
-libraries and what those read (under the uid preset, setpriv's loader and libraries, which run as the host with its four
-capabilities, and the
-shell's utilities, which later slots run before the reach test, are issue #635); another name of a tested path under another device number (an overlay's layers, FUSE, a
-network mount), or of one that the child does not own but whose mode lets it write; kernel bugs.
+libraries and what those read (under the uid preset startup judges by owner and mode those four programs, setpriv and
+what the five load, not what Node loads, section 7); another name of a tested path under another device number (an
+overlay's layers, FUSE, a network mount), or of one that the child does not own but whose mode lets it write; kernel bugs.
 
 The host does not judge Node's binary and the package root by owner and mode at startup, under the uid preset or any
 other: the reach test makes the write attempt in every child, as the slot, and sees access control lists and read-only
 mounts as the kernel applies them, where an owner rule would refuse a package owned by an account no slot can write, as
-the official Node images' `node` user (uid 1000) owns theirs (ruling, Nathan, 2026-12-14, issue #247). The exception is
-setpriv, which the host runs fresh, with its four capabilities, for every slot start and for the helper: section 7 has
-its check.
+the official Node images' `node` user (uid 1000) owns theirs (ruling, Nathan, 2026-12-14, issue #247). The
+exceptions are setpriv, which the host runs fresh, with its four capabilities, for every slot start and for the helper,
+the shell and the utilities that later slots run before the reach test, and what all of them load: section 7 has the
+check.
 
 Amended 2026-12-26 (issue [#247](https://github.com/restact/restact-js/issues/247); this record's design): under an operator's argv with `uncontained`, the host judges the
 floor from its own `/proc` after the child's hello and before the child gets a job. How ruling 16's floor is judged is this record's design.
@@ -593,7 +606,8 @@ The program is `/usr/bin/setpriv`. Only where that path does not exist (`lstat` 
 that spoiling it does not pick another program. The pool makes this choice once at its start, from no option or caller
 input, and the checks, the option probe, the helper and every slot start use that one path. With `/bin/setpriv` in use,
 `/usr` and `/usr/bin` are not judged, so who can write `/usr/bin` can remove setpriv there and the pool starts on root's
-`/bin/setpriv`, which gives no choice of program; the libraries it loads are issue #635.
+`/bin/setpriv`, which gives no choice of program; the check of what the programs load (below) judges both directories,
+since `/usr/bin/env` is one of them.
 
 It needs a host that holds `CAP_SETUID`, `CAP_SETGID`, `CAP_KILL` and `CAP_SETPCAP` in its effective set and, where it
 is not uid 0, in its ambient set as well (ruling, Nathan, 2026-12-15, issue #671: a non-root host is allowed, the
@@ -630,8 +644,42 @@ CAP_KILL and CAP_SETPCAP for every slot start and for the helper, and a slot tha
 above it, would run its own program as the host (ruling, Nathan, 2026-12-13, issue #558; the code and its text, 2026-12-14). The
 check reads each path with `lstat` and follows no link. Only root can change an owner or a mode, so a change after
 startup is the operator's and is not seen. It runs with `uncontained: true` too, as every need of the preset does. Node
-and the package are not judged this way (section 4), and setpriv's loader and libraries, which run as the host with it,
-are not checked (issue #635).
+and the package are not judged this way (section 4).
+
+Where setpriv's own path passes, startup then judges what the preset's programs load, before the option probe (ruling,
+Nathan, 2026-12-22, issue #635). The programs are setpriv, `/bin/sh`, `/usr/bin/env`, and `cat` and `readlink` where the
+limit shell's `PATH` finds them. For each, the program, every library and the loader it loads, and every directory passed
+on the way must be owned by uid 0 with no group or other write bit; links are followed, and a directory that only holds
+a link is judged too. `/etc/ld.so.preload` and `/etc/ld.so.cache` are absent or closed in the same way. A path that is not
+is `uid-program-writable`, which names it and the program. A program's own path and the loader's files are judged before
+its loader runs.
+
+The list is the loader's own, with no ELF reader: the program with `LD_TRACE_LOADED_OBJECTS=1` on glibc, and
+`<loader> --list <program>` on musl, whose loader ignores that variable and runs the program. Node's own memory map says
+which of the two it is. The glibc form therefore passes arguments that do nothing. A list that cannot be read refuses
+startup and names the program (ruling, Nathan, 2026-12-29, issue #635).
+
+Four points are this record's design. The codes are `uid-program-writable` and `uid-program-unlisted`. A program whose
+loader gives no list is refused. A statically linked program on glibc has no loader to ask, so it is refused; on musl one
+that is built position-independent gets a list with the loader alone, and passes. On musl `/etc/ld-musl-<arch>.path` is
+absent or closed, and the directories that the loader searches (that file's, or `/lib`, `/usr/local/lib` and `/usr/lib`)
+are judged too, because a library placed in an earlier one would be loaded and is in no list made before it.
+
+The fourth is the account modules. On glibc setpriv looks its ids up as names, and glibc loads for that the modules that
+`/etc/nsswitch.conf` names for `passwd` and `group`, which are in no loader's list. That file is absent or closed, and
+the services of its `passwd`, `group`, `passwd_compat` and `group_compat` lines are read. `compat` with no `_compat` line
+adds `nis`, as in glibc. A plain word after a `#` counts, because glibc 2.33 and later reads it, and a last line with no
+newline is read both ways, because glibc ignores it (both measured on 2.36 and 2.41). A database with no line, or with
+one that names no service, adds `files`, `compat` and `nis`, the defaults of all builds together. Where the file is
+absent, `/usr/etc/nsswitch.conf`, which openSUSE's glibc reads then, is judged and read with those defaults. Each
+module is listed by setpriv's own loader, with `LD_PRELOAD` naming it beside `LD_TRACE_LOADED_OBJECTS=1`, and judged
+with what it loads. A module that is not installed, in neither the loader's cache nor a directory it searches, is
+passed over; one that is there and is not listed refuses startup. The loader's default directories are judged, with
+their `glibc-hwcaps` and the older `tls` and processor subdirectories.
+
+The check runs once, at startup. A later change by root and an access control list are not seen, and Landlock is #300.
+Directories named in `/etc/ld.so.conf` are not judged as such: a library added to one is loaded only after root runs
+`ldconfig`.
 
 setpriv looks `--reuid` and `--regid` up as account names before it parses a number, and ignores a failure of its
 ambient-capability step. The range check therefore also refuses a decimal account name inside the range, and the host
@@ -643,11 +691,13 @@ host's later exec of `setpriv` (by reading). The launching `setpriv` keeps its p
 `uid-capabilities` (ruling, Nathan, 2026-12-15, issue #671; by reading, since the approved container cannot
 build this host: `setcap` needs `CAP_SETFCAP`). An exec of a file with file capabilities clears the ambient set, so such
 a host holds the four in its effective set and none in its ambient set, and `setpriv` would get none. Every uid-preset
-code (`uid-capabilities`, `setpriv-absent`, `setpriv-writable`, `setpriv-options`, `uid-range`, `uid-proc-hidden`,
-`uid-tmp-writable`, `helper-start`, `uid-range-busy`, `uid-state`, `uid-slot-ids`) names `launcher` as its opt-out, and
+code (`uid-capabilities`, `setpriv-absent`, `setpriv-writable`, `uid-program-writable`, `uid-program-unlisted`,
+`setpriv-options`, `uid-range`, `uid-proc-hidden`, `uid-tmp-writable`, `helper-start`, `uid-range-busy`, `uid-state`,
+`uid-slot-ids`) names `launcher` as its opt-out, and
 `uncontained: true` clears none of them: `trustedLauncher` with an operator's argv replaces the preset, a row of section
-4's table of its own (ruled for `uid-slot-ids` and `setpriv-writable`, 2026-12-14, and for all eleven, 2026-12-15, issue
-#247). Usability is kept by making refusals rarer and their fixes exact (#673), never by loosening a check.
+4's table of its own (ruled for `uid-slot-ids` and `setpriv-writable`, 2026-12-14, and for the eleven codes of that
+time, 2026-12-15, issue #247; the two `uid-program-` codes follow them). Usability is kept by making
+refusals rarer and their fixes exact (#673), never by loosening a check.
 
 It starts where bubblewrap's reference form does not, a default rootless podman container (#247 has its error, and the
 flags under which it does). #247 has what was measured there with the host as the container's root, one run each, by a
@@ -978,10 +1028,10 @@ round ran while the load fell from 17 to 6, so its legs do not compare; there to
   stays, and by the host's uid and capabilities if the host loads code from `/tmp`. Its processes end with its call.
   While no helper runs they keep the network, CPU and slot past the deadline: nine such frames, which one tree can have,
   leave every call `unavailable`, and a restarted host refuses the range until the container restarts. No uid is reused,
-  so calls stay apart. A slot reaches the helper, the host's equal, by a kernel bug alone. A slot that can write
-  setpriv's loader or a library setpriv loads runs its own code as the host, with its four capabilities, at the next
-  start, and one that can write `/bin/sh`, `env`, `cat` or `readlink` carries an escape into later calls; stock images
-  hold these root-owned and closed, and startup checks neither (issue #635). The docs point mutually hostile tenants to
+  so calls stay apart. A slot reaches the helper, the host's equal, by a kernel bug alone. A slot that could
+  write setpriv, `/bin/sh`, `env`, `cat`, `readlink` or what they load would run its own code as the host or in later
+  calls; startup refuses where owner or mode allow it, and does not see an access control list or a later change
+  (section 7). The docs point mutually hostile tenants to
   bubblewrap first (ruling 12).
   Amended 2026-12-24 (issue #247): slice 8 ran hostile programs as slot uids on `ubuntu-26.04`. Zombies count against
   `taskLimit`; the helper's kill ended fork chains and children that signal their own uid, in one slot and in four; a
@@ -1342,8 +1392,8 @@ the bound on unread answers of Task 0b.
 The points this record did not decide, as built (this record's design, from the plan):
 
 1. The entry is a file of its own, `src/node/process/index.ts`, under the `./process` key. `pool.ts` stays internal.
-2. Its run-time names are `createProcessPool` and `ProcessPoolRefusedError`. The rest is types. The refusal codes are a
-   type and a page of the guide, not an array.
+2. Its run-time names at slice 9 were `createProcessPool` and `ProcessPoolRefusedError`. Section 1 adds
+   `preflightProcessPool` for #673. The rest is types. The refusal codes are a type and a page of the guide, not an array.
 3. `createProcessPool` takes a public type, `ProcessPoolOptions`, and still checks every option at run time, reading own
    properties only.
 4. A package that a bundler inlined is refused by name before anything is read from the host.
@@ -1377,7 +1427,7 @@ Bun and Deno by name (https://github.com/restact/restact-js/issues/1029).
 
 [Nathan ruled on 2026-12-30](https://github.com/restact/restact-js/issues/249#issuecomment-8208030570) that the
 documentation says now that the process pool is for tenants who do not trust each other. The page that collects the
-evidence stays open in https://github.com/restact/restact-js/issues/249.
+evidence is [Isolation evidence](../isolation-evidence.md).
 
 ## Test matrix
 
@@ -1405,6 +1455,10 @@ Beyond the process column of ADR 0023's:
   rootless podman and a rootful Docker container, a pool on Alpine and a host with user namespaces off; and in
   `slow.yml` the job `destructive`, weekly and by hand, with `RESTACT_DESTRUCTIVE=1`
   ([ADR 0001](0001-toolchain.md), amendment of 2026-12-24).
+  Amended 2026-12-31 (issue #673, approved by Nathan). In the `uid` job on GitHub-hosted Ubuntu 26.04 only, A8b
+  runs 7h.K01 and 8.K02 on the official Node 22.23.4 Debian bookworm-slim image before Alpine. The workflow and
+  its test pin the digest and command. Like Alpine it uses the image's Node, four capabilities, a read-only root,
+  no network, a private tmpfs, 512 tasks, 4 GiB with no swap and a 13-minute step. Both tests must pass.
 - `taskLimit`: its range (`RangeError`), none without a preset (`TypeError`), a shell without either letter, a
   `pids.max` too small.
 - End: an `end` that fails and then works, one that hangs, one that exits 0 after the fallback, an engine the host

@@ -63,7 +63,8 @@ export type NativeRegistry = {
   // The records whose name is `name`; bestHead picks among them and the stored candidates.
   named(name: string): readonly VerbRecord[];
   has(pattern: string, name: string): boolean;
-  // Every native record, for the `calls` check of a deploy (ADR 0040 section 7).
+  // Every native record, grouped by name: for discovery, the `calls` check of a deploy (ADR 0040 section 7) and the
+  // anchor check of a delete.
   all(): readonly VerbRecord[];
   // The entry of a record this registry built; no stored field marks a native verb.
   entryOf(rec: object): NativeEntry | undefined;
@@ -255,13 +256,18 @@ export function checkNativeVerbs(opt: unknown, maxPathBytes: number): NativeRegi
         active: 0,
       }),
     );
-    byName.set(parsed.name, [...(byName.get(parsed.name) ?? []), record]);
+    const group = byName.get(parsed.name);
+    if (group) group.push(record);
+    else byName.set(parsed.name, [record]);
   });
   if (list.length === 0) return undefined;
+  // Fixed from here on, so every reader shares these arrays.
+  const all = Object.freeze([...byName.values()].flat());
+  for (const group of byName.values()) Object.freeze(group);
   return Object.freeze({
     named: (name: string) => byName.get(name) ?? [],
     has: (pattern: string, name: string) => keys.has(routeKey({ pattern, name })),
-    all: () => [...byName.values()].flat(),
+    all: () => all,
     entryOf: (rec: object) => entries.get(rec),
     shadows: (pattern: string, name: string) =>
       (byName.get(name) ?? []).some((r) => {
@@ -621,11 +627,15 @@ export function startNative(a: NativeStart): NativeStarted {
   }
 
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let onAbort: (() => void) | undefined;
+  let remove: (() => void) | undefined;
   const ended = new Promise<"end">((res) => {
     timer = setTimeout(() => res("end"), ms);
-    onAbort = () => res("end");
-    a.dl.signal.addEventListener("abort", onAbort, { once: true });
+    // The handler's signal aborts with the frame's, in the same turn, as a driver's does.
+    remove = a.dl.onAbort(() => {
+      decided = true; // first: a listener on the handler's signal meets a revoked context
+      ctl.abort(new DOMException("the verb exceeded its time limit", "TimeoutError"));
+      res("end");
+    });
   });
   const drained: Promise<HandlerOutcome> = (
     outcome ?? Promise.resolve(sync as HandlerOutcome)
@@ -687,7 +697,7 @@ export function startNative(a: NativeStart): NativeStarted {
       return { kind: "settled", s: failed };
     } finally {
       clearTimeout(timer);
-      if (onAbort) a.dl.signal.removeEventListener("abort", onAbort);
+      remove?.();
     }
   })();
   return { kind: "running", result };

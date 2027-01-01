@@ -26,9 +26,10 @@ import { createPrincipalNotes } from "./principalNotes.ts";
 import { problem } from "./problem.ts";
 import { makeProps, parseDecls } from "./props.ts";
 import { checkOwnerQuota } from "./quota.ts";
-import { sealEntries } from "./seal.ts";
+import { type AskRefused, askRefused } from "./refuseSubject.ts";
 import { hostLookup, storedLookup } from "./secretLookup.ts";
-import { checkSecrets, hostResolver, SEAL } from "./secrets.ts";
+import { checkSecrets, hostResolver } from "./secrets.ts";
+import { secretsRoute, serveSecrets, underSecrets } from "./secretsRoot.ts";
 import { checkSiteChecks } from "./siteChecks.ts";
 import { NOT_STARTED, NOTHING_RAN, RUNS_AS_TOKEN, retryAfterSeconds, withClause } from "./texts.ts";
 import type { Core, CoreOptions, Principal, PrincipalProvider, VerbRunner } from "./types.ts";
@@ -384,6 +385,17 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
   );
   const legal = legalHeader(provider.challenge);
   if (!legal) throw new TypeError("createCore: the provider challenge is not a legal header value");
+  const { invalidChallenge } = provider;
+  if (
+    invalidChallenge !== undefined &&
+    (typeof invalidChallenge !== "string" ||
+      invalidChallenge === "" ||
+      !legalHeader(invalidChallenge))
+  ) {
+    throw new TypeError(
+      "createCore: the provider's invalidChallenge must be a non-empty string and a legal header value",
+    );
+  }
   // Each entry becomes a Vary field name, so it must be an RFC 9110 token.
   for (const f of provider.identityFields) {
     if (typeof f !== "string" || !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(f)) {
@@ -469,21 +481,35 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     throw new TypeError("createCore: maxPathBytes must be a positive integer");
   }
   const native = checkNativeVerbs(opts.nativeVerbs, maxPathBytes);
-  // With the host's own lookup `secrets` stays undefined, so no path is a mount and no management is served.
+  // With the host's own lookup `secrets` stays undefined, so no management is served.
   const resolver = opts.secrets === undefined ? undefined : hostResolver(opts.secrets);
-  const secrets =
-    opts.secrets === undefined || resolver ? undefined : checkSecrets(opts.secrets, maxPathBytes);
+  const secrets = opts.secrets === undefined || resolver ? undefined : checkSecrets(opts.secrets);
   const lookup = resolver
     ? hostLookup(resolver, maxPathBytes)
-    : secrets && storedLookup(opts.objects, secrets);
-  // A silent shadow would drop a verb the embedder wrote.
-  if (secrets && native && native.named(SEAL).length > 0) {
-    throw new TypeError('createCore: nativeVerbs cannot name a verb "seal" while secrets is set');
-  }
+    : secrets && storedLookup(opts.objects, secrets, maxPathBytes);
   const requestTimeoutMs = checkRequestTimeout(opts.requestTimeoutMs);
   const siteCheckTimeMs = checkSiteCheckTime(opts.siteCheckTimeMs);
   // One per core: the slots are fixed lines, never shared between cores.
   const note = createPrincipalNotes(() => performance.now());
+  const { refuseSubject } = opts;
+  if (refuseSubject !== undefined && typeof refuseSubject !== "function") {
+    throw new TypeError("createCore: refuseSubject must be a function when present");
+  }
+  if (refuseSubject !== undefined && !provider.configured) {
+    throw new TypeError(
+      "createCore: refuseSubject needs a configured principal provider; without one every caller is anonymous",
+    );
+  }
+  const { trustedAuthor } = opts;
+  if (trustedAuthor !== undefined && typeof trustedAuthor !== "function") {
+    throw new TypeError("createCore: trustedAuthor must be a function when present");
+  }
+  if (trustedAuthor !== undefined && !provider.configured) {
+    throw new TypeError(
+      "createCore: trustedAuthor needs a configured principal provider; without one every caller is anonymous",
+    );
+  }
+  const refusals = refuseSubject === undefined ? undefined : askRefused(refuseSubject, note);
   if (opts.runsAsOwner !== undefined && typeof opts.runsAsOwner !== "boolean") {
     throw new TypeError("createCore: runsAsOwner must be a boolean");
   }
@@ -504,6 +530,10 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
     opts.objects.atomicConditional &&
     hasWrites(opts.objects, "putObject") &&
     hasWrites(opts.objects, "deleteObject");
+  // The records are written to this store, and the listing walks them with `scan`.
+  if (secrets && !(objectsWritable && hasWrites(opts.objects, "scan"))) {
+    throw new TypeError("createCore: secrets.backend needs a writable objects store with scan");
+  }
   const verbsWritable =
     opts.verbs.atomicConditional && hasWrites(opts.verbs, "put") && hasWrites(opts.verbs, "delete");
   const quota = checkOwnerQuota(opts.ownerQuota, {
@@ -649,11 +679,10 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         ]
       : []),
     ...(grants.compose === "full" ? ["composition"] : []),
-    ...(http
-      ? ["verb-http-handler", "verb-relative-location", "request-api-root", "verb-http-query"]
-      : []),
+    ...(http ? ["verb-http-handler", "verb-relative-location", "verb-http-query"] : []),
     ...(mcp !== undefined ? ["mcp-facet"] : []),
     "invocation-write-scope",
+    "host-api-root",
     "presentation-verbs",
     ...(idempotency ? ["idempotency-key"] : []),
     ...(accessors
@@ -697,6 +726,8 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
       : {}),
     ...(http ? { http } : {}),
     ...(webhooks ? { webhooks } : {}),
+    ...(refusals ? { refuseSubject: refusals } : {}),
+    ...(trustedAuthor ? { trustedAuthor } : {}),
     ...(opts.log ? { log: opts.log } : {}),
     maxTreeLogLines,
     maxTreeLogBytes,
@@ -851,8 +882,27 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
           publicOrigin: publicOrigin ?? url.origin,
         };
         return serveMcp(mctx, request, () =>
-          authenticate(provider, request, host, objectsCtx.vary, dl, note, true),
+          authenticate(provider, refusals, request, host, objectsCtx.vary, dl, note, true),
         );
+      }
+
+      if (underSecrets(url.pathname, base)) {
+        // Before the body is looked at: a client that missed the feature may have sent a secret.
+        if (!secrets) return problem(404, "not-found");
+        const secretRoute = secretsRoute(request, url, base, maxPathBytes);
+        if (secretRoute instanceof Response) return secretRoute;
+        const who = await authenticate(
+          provider,
+          refusals,
+          request,
+          host,
+          objectsCtx.vary,
+          dl,
+          note,
+          false,
+        );
+        if (who instanceof Response) return who;
+        return serveSecrets(contexts(undefined).octx, request, who, secretRoute);
       }
 
       const root = `${base}/act/`;
@@ -897,7 +947,16 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         if (res) return tagged(res, verbTag(route));
       }
       const invokes = route?.kind === "verb" && route.prop === undefined && !route.extra;
-      const auth = await authenticate(provider, request, host, objectsCtx.vary, dl, note, invokes);
+      const auth = await authenticate(
+        provider,
+        refusals,
+        request,
+        host,
+        objectsCtx.vary,
+        dl,
+        note,
+        invokes,
+      );
       if (auth instanceof Response)
         return route?.kind === "verb" ? tagged(auth, verbTag(route)) : auth;
       // The scoping caller is the authenticated principal, never the owner a verb switches to.
@@ -912,7 +971,6 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
             verbs.headers.set("vary", objectsCtx.vary);
             return verbs;
           }
-          verbs.push(...sealEntries(vctx, auth));
           return new Response(JSON.stringify({ service, verbs }), {
             headers: { "content-type": "application/json", ...PRIVATE(octx) },
           });
@@ -932,9 +990,8 @@ export function createCore<H>(opts: CoreOptions<H>): Core<H> {
         }
       }
       if (route?.kind === "object") {
-        // A secrets mount is never dispatched: its path holds a secret, not a document an accessor may stand in for.
         let res: Response | undefined;
-        if (accessors && !octx.secrets?.isMount(route.path)) {
+        if (accessors) {
           res = await serveAccessor(octx, vctx, request, auth, route.path);
         }
         res ??= await serveObject(octx, request, auth, route.path, noCascade);
@@ -961,6 +1018,7 @@ function pathRewritten(target: string): boolean {
 
 async function authenticate<H>(
   provider: PrincipalProvider<H>,
+  refusals: AskRefused | undefined,
   request: Request,
   host: H,
   vary: string,
@@ -971,6 +1029,17 @@ async function authenticate<H>(
   // A refusal depends on the credential like the answer it stands in for, so a cache must key it on the same fields.
   const refusal = (status: number, code: string, headers: Record<string, string> = {}) =>
     problem(status, code, { ...headers, vary });
+  // The provider's error text can carry backend internals, so the detail is fixed. No frame has run yet, and an
+  // invocation says so like any other 503 raised before its frame (ADR 0023 section 5).
+  const down = () =>
+    invokes
+      ? problem(
+          503,
+          "unavailable",
+          { "retry-after": retryAfterSeconds(undefined), vary },
+          { detail: withClause(NOT_STARTED, NOTHING_RAN) },
+        )
+      : refusal(503, "unavailable");
   let out: Awaited<ReturnType<typeof provider.authenticate>>;
   try {
     // Raced only: the provider is not handed the signal.
@@ -978,19 +1047,12 @@ async function authenticate<H>(
   } catch {
     if (dl.expired()) return requestTimeout({ vary });
     note(UNAVAILABLE);
-    // The provider's error text can carry backend internals, so the detail is fixed. No frame has run yet, and an
-    // invocation says so like any other 503 raised before its frame (ADR 0023 section 5).
-    if (!invokes) return refusal(503, "unavailable");
-    return problem(
-      503,
-      "unavailable",
-      { "retry-after": retryAfterSeconds(undefined), vary },
-      { detail: withClause(NOT_STARTED, NOTHING_RAN) },
-    );
+    return down();
   }
   // The provider is untrusted: a throwing getter or an illegal header value is a 500, not a rejected fetch. `stage`
   // names what was under way if one throws; the lines hold no value from the answer.
   let stage: Rule = "notObject";
+  let who: Principal;
   const refused = (rule: Rule) => {
     note(line(ANSWER, rule));
     return refusal(500, "internal");
@@ -1014,8 +1076,20 @@ async function authenticate<H>(
       note(line(PROVIDER, v));
       return refusal(500, "internal");
     }
-    return v;
+    who = v;
   } catch {
     return refused(stage);
   }
+  // A refused person never continues as anonymous (ADR 0051).
+  if (refusals && who.sub !== null) {
+    const a = await refusals(who.sub, dl);
+    if (a === "refused") {
+      // As a credential that does not verify, so its holder cannot tell the two apart.
+      return refusal(401, "unauthorized", {
+        "www-authenticate": provider.invalidChallenge ?? provider.challenge,
+      });
+    }
+    if (a === "unknown") return down();
+  }
+  return who;
 }

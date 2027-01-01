@@ -13,7 +13,7 @@ Pass `runner` to [`createCore`](../packages/core/README.md#creating-a-core), as 
 
 In this page, "by reading" means that a statement comes from documentation or source code and that no test has run it.
 
-This page is for the operator who chooses a host and sets it up. The [runner README](../packages/runner/README.md#node-on-linux-process-pool) has every option. The design is [ADR 0024](decisions/0024-process-executor.md).
+This page is for the operator who chooses a host and sets it up. The [runner README](../packages/runner/README.md#node-on-linux-process-pool) has every option. [Isolation evidence](isolation-evidence.md) has the test results and what was not tested. The design is [ADR 0024](decisions/0024-process-executor.md).
 
 The pool runs each job in a child process of its own, with memory, CPU and file size limits. A preset wraps the child. There are two: `"bubblewrap"`, the default, gives a child namespaces of its own, and `"uid"` runs each slot under a uid of its own. The pool never falls back from one preset to the other. A launcher of your own, a command you give in place of a preset, is a third way: see [Your own launcher](#your-own-launcher).
 
@@ -118,6 +118,19 @@ On Alpine, install the two packages: `apk add setpriv dash-binsh`.
 
 ### In a container
 
+For Docker, podman and Kubernetes, set up the host's temporary directory in the image (by reading). Run these lines as root before switching users.
+
+```dockerfile
+RUN install -d -m 0700 /restact-tmp
+ENV TMPDIR=/restact-tmp
+```
+
+For a non-root host, add `-o UID -g GID` before the path in the first line, using the host's numeric ids. The preset accepts root as owner, but a non-root host needs to own a 0700 directory to use it. The check looks at owners and modes up to `/`. On a read-only root the image directory passes that check, but the host cannot write there. See [Docker’s read-only mount rules](https://docs.docker.com/reference/cli/docker/container/run/#read-only) and [Linux directory permissions](https://man7.org/linux/man-pages/man7/path_resolution.7.html).
+
+If the host needs to write temporary files on a read-only root, mount a private writable directory. The Docker command below uses `--tmpfs` and sets `TMPDIR` to the mount instead. The same two flags work with podman.
+
+The [CI workflow](../.github/workflows/ci.yml) checks the official Node images in Docker on Ubuntu 26.04. It uses Node 22.23.4 on Debian (`bookworm-slim`) and a Node Alpine image with `setpriv` and `dash-binsh` installed. Both run a pool (7h.K01) and run JavaScript, compilation and WebAssembly at `taskLimit` 16 (8.K02). Both use the tmpfs form. The [non-root host](#the-two-ways-to-start-the-host) runs separately on Ubuntu with the four ambient capabilities.
+
 CI runs the whole startup proof and one pool test in rootless podman and in rootful Docker, each with `--init`, `--cap-drop=all`, the four capabilities, a read-only root, no network, a private `TMPDIR` mount, and in Docker a memory limit and a pids limit. The command below adapts those flags to a server. It is by reading: no test has run it. `IMAGE` stands for your image. Its 4 GiB fits `maxProcesses` 3 at the default `memoryLimitBytes`: take the figure for your options from [Sizing](#sizing).
 
 ```sh
@@ -162,7 +175,7 @@ Give Node by its absolute path, since `sudo` searches its own `PATH`.
 
 This form is not tested on Ubuntu 24.04, where the uid preset is tested as root only.
 
-In a container, by reading, keep root as the container's user, make the command above, from `setpriv` on, the container's command (`-e TMPDIR` already sets the variable), and replace the root-owned mount with one the host's user owns: `--tmpfs /run/restact-tmp:rw,mode=0700,uid=UID,gid=GID,size=16m`.
+In a container, by reading, keep root as the container's user and make the command above, from `setpriv` on, the container's command. Use the host's uid and gid when [building the image](#in-a-container). If you use a tmpfs instead, keep `-e TMPDIR=/run/restact-tmp` and give the host ownership of the mount with `--tmpfs /run/restact-tmp:rw,mode=0700,uid=UID,gid=GID,size=16m`.
 
 A systemd unit is the same start, by reading. It sets:
 
@@ -215,7 +228,7 @@ Linux counts `taskLimit` per uid in the user namespace, so equal uids in two suc
 
 Check each figure against your own account files and file owners.
 
-A [`uid-range`](#uid-range) or [`uid-range-busy`](#uid-range-busy) message can suggest a base. The host tries 98304, then steps of 256 up to 99584, then 60928, which fits a namespace of 65,536 ids, and names the first whose range passes the check of the id maps, the host's own ids and the four account files. A candidate's range, the helper's id included, ends at 99999 at most, or at 61183 for 60928. So at a `maxProcesses` of 1024 only 98304, 98560 and 98816 are tried, and in a namespace of 65,536 ids a base is suggested only up to a `maxProcesses` of 255. It names none where one of those files could not be read. For `uid-range-busy` the range must also hold no process in `/proc`, and it names none where `/proc` or a process's status could not be read. It does not see processes in other pid namespaces: two containers that share a user namespace can both be told that 98304 is free, and then share one task count. The suggestion does not look for files that the ids own, for the range of another pool whose slots are idle, or for accounts that only a directory or another account source names.
+A [`uid-range`](#uid-range) or [`uid-range-busy`](#uid-range-busy) message can suggest a base. The host tries 98304, then steps of 256 up to 99584, then 60928, which fits a namespace of 65,536 ids, and names the first whose range passes the check of the id maps, the host's own ids and the four account files. A candidate's range, the helper's id included, ends at 99999 at most, or at 61183 for 60928. So at a `maxProcesses` of 1024 only 98304, 98560 and 98816 are tried, and in a namespace of 65,536 ids a base is suggested only up to a `maxProcesses` of 255. It names none where one of those files could not be read. For `uid-range-busy` the range must also hold no process in `/proc`, and it names none where `/proc` or a process's status could not be read. It does not see processes in other pid namespaces: two containers that share a user namespace can both see no process in the range starting at 98304, and then share one task count. The suggestion does not look for files that the ids own, for the range of another pool whose slots are idle, or for accounts that only a directory or another account source names.
 
 sssd's default id mapping spans 200000 to 2000200000 (by reading, sssd-ldap(5)), which covers 300000. No check reads it, so on a host joined to a directory use the suggested base, such as 98304, after checking it against your own account sources.
 
@@ -244,9 +257,7 @@ The best target for this preset is a user-namespaced container, such as a baseli
 - If the host loads code from /tmp, an escaped verb can run its code as the host, with the host's uid and capabilities.
 - While no helper runs, a slot's processes keep the network, CPU and slot past the deadline; maxProcesses such slots leave every call unavailable.
 - After such a loss a restarted host refuses the uid range until the container restarts.
-- setpriv's loader and libraries, /bin/sh, env, cat and readlink are trusted to be root-owned and closed; startup does not check them.
-- A slot that can write setpriv's loader or a library it loads runs its own code as the host, with its four capabilities, at the next start.
-- A slot that can write /bin/sh, env, cat or readlink carries an escape into later calls: https://github.com/restact/restact-js/issues/635
+- Startup checks the owner and mode of setpriv, /bin/sh, env, cat, readlink and what they load: a change after startup, and an access control list, are not seen.
 - A slot can read every file others may read, such as 0644 configuration and secret and token mounts, and every process's command line.
 
 ## Your own launcher
@@ -388,7 +399,27 @@ restact: <kind> slot=<n> correlation=<id> classification=<word> pid=<n> dropped=
 
 Every start of a pool runs a proof before any call, and no option skips it. It runs children with the same argv as real ones. It checks that the data limit holds by growing memory, that children can be ended, and that descriptors, environment and limits are as set. In a preset, and under [your own launcher](#your-own-launcher), it also tests what a child can reach, unless `uncontained: true` is set, and the containment report then says so. With no `launcher`, `uncontained: true` also starts the children with no sandbox and no task limit. The proof grows one child to 1.25 times the limit and two at once toward the limit, so give the host the 2.5 times named under [Sizing](#sizing). A start takes seconds.
 
-You can test a host by starting a pool there with the options you will use. A refused start names a code, a cause, a fix and an opt-out. Apply the fix and start again. Several failed preconditions are listed together. The proof's later steps stop at the first failure.
+Run `preflightProcessPool` before deployment to check the host without opening a pool. Run it as the service user with the same environment, capabilities, mounts, limits and pool options as the service. For the uid preset, [check your range](#choosing-uidbase) first and replace the example base below. Stop any pool using that range before testing it. For the default bubblewrap preset call `preflightProcessPool()` instead.
+
+If you send the script below from the host into a container, keep standard input open with `docker run -i`, `podman run -i` or `kubectl exec -i`. Otherwise Node can read an empty script and exit with status 0. Require a containment report before treating the check as successful.
+
+```sh
+node --input-type=module <<'JS'
+import { preflightProcessPool } from "@restact/runner/process";
+
+try {
+  const report = await preflightProcessPool({ launcher: "uid", uidBase: 98304 });
+  console.log(report);
+} catch (error) {
+  const message = error instanceof Error ? error.message : String(error);
+  process.stderr.write(message + "\n", () => process.exit(1));
+}
+JS
+```
+
+The command prints the containment report on success. On failure it exits with status 1. Fix any option errors first. On Linux the proof reports every static refusal it can determine in one pass. Fixing one can reveal another. For example, the host checks which libraries `setpriv` loads only after its path passes. Once all static checks pass, the behavioural checks run and stop at the first failure. The command prints each refusal with its fix, even when the usual startup message would stop at 16. Keep this output private.
+
+Preflight runs real children and, for uid, the proof's helper. It uses the same memory as the startup proof. It starts no runtime helper, scheduler or spare workers and reserves no ids. There is nothing to close. A later `createProcessPool` repeats the checks and can still refuse if the host changed or the runtime helper fails.
 
 ## Refusals
 
@@ -533,11 +564,29 @@ Opt-out: `uncontained: true` with no `launcher`.
 | Alpine         | `apk add setpriv dash-binsh`. The preset also needs dash or bash as `/bin/sh` | Alpine in Docker on Ubuntu 26.04 |
 | Debian, Ubuntu | `apt-get update && apt-get install -y --reinstall util-linux`                 | by reading                       |
 
+The preset uses `setpriv` to set `NoNewPrivs` and drop capabilities as well as change ids. It checks those settings on the slot and the helper. It has no fallback to Node's `spawn` with `uid` and `gid` alone.
+
 ### setpriv-writable
 
 Cause: `setpriv`, or a directory above it, is a symbolic link, is not owned by root, or can be written by group or others. The host runs `setpriv` with its four capabilities.
 
 Fix: Make `/usr/bin/setpriv`, `/usr/bin`, `/usr` and `/` owned by root and closed to group and others, with no symbolic link among them, as a distribution installs them, or use the bubblewrap preset. Where the preset runs `/bin/setpriv`, the sentence names `/bin/setpriv`, `/bin` and `/`, and says that on Alpine `apk add setpriv` installs util-linux's file there.
+
+Opt-out: `uncontained: true` with no `launcher`.
+
+### uid-program-writable
+
+Cause: `setpriv`, `/bin/sh`, `/usr/bin/env`, `cat`, `readlink`, a library or loader that one of them loads, a file the loader reads, or a directory on the way to one of these is not owned by root, or can be written by group or others. Symbolic links are followed, and what they lead to is checked. On glibc, `setpriv` also loads the modules that `/etc/nsswitch.conf` names for accounts and groups, and those that glibc uses where the file leaves one out, so that file, those modules and the loader's default directories are checked too. A plain word after a `#` on such a line counts as a service, because glibc 2.33 and later reads it. Where `/etc/nsswitch.conf` is absent, `/usr/etc/nsswitch.conf` is checked in the same way, because openSUSE's glibc reads it.
+
+Fix: make the path owned by root and closed to group and others, as a distribution installs it, or use the bubblewrap preset.
+
+Opt-out: `uncontained: true` with no `launcher`.
+
+### uid-program-unlisted
+
+Cause: the host could not read the list of what one of those programs loads. On glibc it asks the program's own loader, with `LD_TRACE_LOADED_OBJECTS=1`; on musl it asks the loader that the host itself runs with, with `--list`. A program whose loader gives no list is refused. A statically linked program on glibc has no loader to ask; on musl, one that is built position-independent gets a list with the loader alone, and passes.
+
+Fix: Where the sentence names `/etc/nsswitch.conf`: correct the `passwd`, `group`, `passwd_compat` and `group_compat` lines of `/etc/nsswitch.conf`, so that each holds only service names and closed `[...]` actions, or use the bubblewrap preset. For `/usr/etc/nsswitch.conf` the sentence names that file in its place. Where it names a `libnss_` module: install that library and run `ldconfig`, or change the account lines of `/etc/nsswitch.conf` so that neither they nor glibc's defaults bring in its service, or use the bubblewrap preset. Where a search directory in `/etc/ld-musl-<arch>.path` is not an absolute path: make every directory in that file an absolute path, or use the bubblewrap preset. Where the loader file was replaced: restart the host, so that it runs with the loader that is installed now, or use the bubblewrap preset. Where the architecture is not known: use the bubblewrap preset: under a loader named `libc.so` this check knows x64 and arm64 alone. Otherwise: install the distribution's dynamically linked program at that path, so that the loader lists what it loads (`LD_TRACE_LOADED_OBJECTS=1` on glibc, `--list` on musl), or use the bubblewrap preset.
 
 Opt-out: `uncontained: true` with no `launcher`.
 
@@ -565,7 +614,7 @@ Fix: mount proc at /proc without the hidepid option, so that the host reads ever
 
 Opt-out: `uncontained: true` with no `launcher`.
 
-Without `hidepid`, every local user can list every process and its command line.
+Adding `gid=` to a `hidepid` mount does not clear this refusal. The preset checks the mount options even when the host belongs to that group. Without `hidepid`, every local user can list every process and its command line.
 
 | Platform  | Step                                                                                    | Tested on  |
 | --------- | --------------------------------------------------------------------------------------- | ---------- |
@@ -576,18 +625,20 @@ Without `hidepid`, every local user can list every process and its command line.
 
 Cause: `os.tmpdir()` or the compile cache directory, or a directory above it, can be written by others than the host's uid and root.
 
-Fix: start the host with TMPDIR, and NODE_COMPILE_CACHE where it is set, at a directory that the host's uid or root owns and that neither group nor others can write, with every directory above it owned and closed the same way: in Docker and podman `--tmpfs /run/restact-tmp:rw,mode=0700,size=16m -e TMPDIR=/run/restact-tmp`, in a systemd unit `RuntimeDirectory=restact-tmp`, `RuntimeDirectoryMode=0700` and `Environment=TMPDIR=%t/restact-tmp`.
+Fix: start the host with TMPDIR, and NODE_COMPILE_CACHE where it is set, at a directory that the host's uid or root owns and that neither group nor others can write, with every directory above it owned and closed the same way: in a Docker, podman or Kubernetes image use `RUN install -d -m 0700 /restact-tmp` then `ENV TMPDIR=/restact-tmp` (give a non-root host ownership). For writes on a read-only root use a writable mount, such as `--tmpfs /run/restact-tmp:rw,mode=0700,size=16m -e TMPDIR=/run/restact-tmp` in Docker or podman. In a systemd unit use `RuntimeDirectory=restact-tmp`, `RuntimeDirectoryMode=0700` and `Environment=TMPDIR=%t/restact-tmp`.
 
 Opt-out: `uncontained: true` with no `launcher`.
 
+See [In a container](#in-a-container) for the image recipe, ownership and read-only roots. This check protects the host. Slots start with an empty environment. A private directory under a shared `/tmp` still fails the check because another user can write to its parent.
+
 Set `TMPDIR` when the host starts. A `TMPDIR` that the app sets later passes the check, and code already loaded from `/tmp` is not seen.
 
-| Platform       | Step                                                                                                                                                 | Tested on                                                                                              |
-| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| Docker, podman | `--tmpfs /run/restact-tmp:rw,mode=0700,size=16m -e TMPDIR=/run/restact-tmp`. For a host that is not root, add `uid=UID,gid=GID` to the mount options | Ubuntu 26.04, rootful Docker and rootless podman with a root host. A host that is not root: by reading |
-| Kubernetes     | `RUN install -d -m 0700 /restact-tmp` and `ENV TMPDIR=/restact-tmp` in the image. An `emptyDir` is made 0777 and is refused                          | by reading                                                                                             |
-| systemd        | `RuntimeDirectory=restact-tmp`, `RuntimeDirectoryMode=0700` and `Environment=TMPDIR=%t/restact-tmp`                                                  | by reading                                                                                             |
-| A machine      | `install -d -m 0700 /run/restact-tmp` as root, with `-o UID -g GID` for a host that is not root, then `TMPDIR=/run/restact-tmp` at the start         | Ubuntu 26.04                                                                                           |
+| Platform       | Step                                                                                                                                                                                                                                          | Tested on                                                                                                             |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Docker, podman | `RUN install -d -m 0700 /restact-tmp` then `ENV TMPDIR=/restact-tmp` in the image. Alternatively, `--tmpfs /run/restact-tmp:rw,mode=0700,size=16m -e TMPDIR=/run/restact-tmp`. For a non-root host add `uid=UID,gid=GID` to the mount options | The mount with a root host on Ubuntu 26.04 in rootful Docker and rootless podman. Image and non-root setup by reading |
+| Kubernetes     | `RUN install -d -m 0700 /restact-tmp` and `ENV TMPDIR=/restact-tmp` in the image. An `emptyDir` is made 0777 and is refused                                                                                                                   | by reading                                                                                                            |
+| systemd        | `RuntimeDirectory=restact-tmp`, `RuntimeDirectoryMode=0700` and `Environment=TMPDIR=%t/restact-tmp`                                                                                                                                           | by reading                                                                                                            |
+| A machine      | `install -d -m 0700 /run/restact-tmp` as root, with `-o UID -g GID` for a host that is not root, then `TMPDIR=/run/restact-tmp` at the start                                                                                                  | Ubuntu 26.04                                                                                                          |
 
 ### launcher-absent
 
@@ -633,7 +684,9 @@ Opt-out: `uncontained: true` with no `launcher`.
 
 Cause: Processes hold ids of the range. The message names the ids and the pids, and `unreadable` among the ids for a process whose status could not be read.
 
-Fix: restart the container or the systemd unit (`systemctl restart UNIT`), not the host process alone, so that no process of those ids is left; another uidBase leaves them running, so use one only if the pids are another running pool's. Where the host found a base, the message adds "(uidBase 98304 is free on this host now)" after "so use one", with the base it found. See [Choosing uidBase](#choosing-uidbase). On a machine where the host runs in neither, reboot, or end those processes yourself once you know that no running pool owns them. That a unit's restart ends every process of the unit rests on the default `KillMode=control-group`, by reading (systemd.kill(5)).
+Fix: restart the container or the systemd unit (`systemctl restart UNIT`), not the host process alone. If the pids belong to another running pool, leave it running and set a different uidBase after checking that the new range owns no files and overlaps no other pool, including idle slots. A unit's restart ends every process of the unit with the default `KillMode=control-group`, by reading (systemd.kill(5)). On a machine where the host runs in neither, reboot, or end those processes yourself once you know that no running pool owns them.
+
+When the startup proof finds the range busy, it abandons its helper without sweeping the range. The message can suggest a base, for example “the host saw no process in the range starting at uidBase 98304”. The scan cannot tell whether an idle slot belongs to another pool. See [Choosing uidBase](#choosing-uidbase).
 
 Opt-out: `uncontained: true` with no `launcher`.
 

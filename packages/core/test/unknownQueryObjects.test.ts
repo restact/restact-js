@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { afterEach, describe, it, mock } from "node:test";
 import { type ARig, acc, ask, members, none, routes, STORED, world } from "./accessor.helpers.ts";
 import { type CallInit, type Rig, rig, seed, snapshot } from "./dataPlane.helpers.ts";
-import { backendOf, MOUNTS, OWNER_ONLY, REF } from "./secrets.helpers.ts";
+import { OWNER_ONLY } from "./secrets.helpers.ts";
 import { PLAIN, RESERVED, refused, same } from "./unknownQuery.helpers.ts";
 import { scopeOf } from "./writeScope.helpers.ts";
 
@@ -89,21 +89,6 @@ describe("a parameter on an object the caller may read or write is 400, and noth
       await refused(await r.call("DELETE", `${OBJ}?${q}`, { as: "alice" }), name);
     assert.ok(await r.inner.getObject(OBJ));
     assert.equal((await r.call("DELETE", `${OBJ}?_cascade=refuse`, { as: "alice" })).status, 204);
-  });
-
-  it("a secrets mount: the backend is not asked", async () => {
-    const b = backendOf();
-    const r = await world2({ secrets: { mounts: MOUNTS, backend: b } });
-    await seed(r.inner, REF, { policy: OWNER_ONLY, members: { label: "keep" } });
-    const before = await r.inner.getObject(REF);
-    for (const method of ["GET", "PUT", "DELETE"]) {
-      await refused(await r.call(method, `${REF}?x=SENT`, init(method)), "x");
-      const plain = await r.call(method, REF, init(method, "bob"));
-      const got = await r.call(method, `${REF}?x=SENT`, init(method, "bob"));
-      if (method !== "PUT") await same(got, plain, 404, method);
-    }
-    assert.deepEqual(await r.inner.getObject(REF), before);
-    assert.deepEqual(b.ops, []);
   });
 });
 

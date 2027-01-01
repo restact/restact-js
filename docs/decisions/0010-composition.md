@@ -494,7 +494,8 @@ Tree limits:
 
 Pool path:
 
-- pool: a chain of 8 frames completes on the default pool (`size` 2, `maxWorkers` 9).
+- pool: a chain of 8 frames completes on the default pool (`size` 2, `maxWorkers` 9). Amended 2026-12-30
+  ([#1094](https://github.com/restact/restact-js/issues/1094)): the default `size` is 4.
 - pool: with `maxWorkers: 2`, a 3-frame chain ends `504` at the tree deadline, without hanging (ADR 0003).
 - pool: a child refused `unavailable` by a full queue, passed up, answers `503`.
 - pool: two concurrent trees log to their own calls' sinks with the right route and depth.

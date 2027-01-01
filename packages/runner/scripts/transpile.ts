@@ -11,6 +11,7 @@ import { parseArgs } from "node:util";
 import { type JspiBuild, jspiCoreFile } from "../src/coreNames.ts";
 import { writeChildren } from "./child-bundle.ts";
 import { generatorDigest, jcoPartFresh } from "./fresh.ts";
+import { checkRead, leanGlue } from "./glue.ts";
 import { checkPair } from "./pair.ts";
 
 const pkg = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -181,19 +182,21 @@ for (const name of ["wasm_compiler", "wasm_runner"]) {
   transpile(join(pairDir, `${name}.wasm`), name, join(out, name));
 }
 // The wasm runner's JSPI build, from the pinned pair bytes. Its async imports are every rest-act:plugin function the
-// sync glue names plus the fuel import's compose, which reaches the front; settle stays sync. The runner glue does import
+// sync glue names plus the fuel import's two compose functions, which reach the front; settle stays sync. The runner glue does import
 // monotonic-clock#now, but it stays sync because nothing polls in the wr child. invoke is the async export.
 const wrGlue = readFileSync(join(out, "wasm_runner", "wasm_runner.js"), "utf8");
-const FUEL_COMPOSE = "restactd:wasm-runner/fuel@0.1.0#compose";
+const FUEL_COMPOSE = ["compose", "composeLimited"].map(
+  (f) => `restactd:wasm-runner/fuel@0.1.0#${f}`,
+);
 const wrNamed = [
   ...new Set(
     [...wrGlue.matchAll(/fnName = ["']([^"']+)["']/g)].map((m) => localName(m[1] as string)),
   ),
 ];
-const wrAsync = [...wrNamed.filter((n) => n.startsWith("rest-act:plugin/")), FUEL_COMPOSE]
+const wrAsync = [...wrNamed.filter((n) => n.startsWith("rest-act:plugin/")), ...FUEL_COMPOSE]
   .map(witName)
   .sort();
-if (wrAsync.length < 2 || !wrNamed.includes(FUEL_COMPOSE)) {
+if (wrAsync.length <= FUEL_COMPOSE.length || !FUEL_COMPOSE.every((f) => wrNamed.includes(f))) {
   console.error("found no rest-act:plugin or fuel imports in the wasm runner glue");
   process.exit(1);
 }
@@ -207,6 +210,26 @@ transpile(join(pairDir, "wasm_runner.wasm"), "wasm_runner_jspi", join(out, "wasm
 ]);
 requireSuspending(join(out, "wasm_runner_jspi", "wasm_runner_jspi.js"), wrAsync);
 shareCores("wasm_runner_jspi", "wasm_runner");
+
+// Before the hashes and the child bundles, which are of the rewritten glue. A JSPI build reads the sync build's cores.
+for (const [dir, name, cores, jspi] of [
+  [".", "js_runner", "js_runner", false],
+  ["js_runner_jspi", "js_runner_jspi", "js_runner", true],
+  ["wasm_runner", "wasm_runner", "wasm_runner/wasm_runner", false],
+  ["wasm_runner_jspi", "wasm_runner_jspi", "wasm_runner/wasm_runner", true],
+] as const) {
+  const file = join(out, dir, `${name}.js`);
+  const shim = readFileSync(join(out, `${cores}.core2.wasm`));
+  const fixup = readFileSync(join(out, `${cores}.core3.wasm`));
+  try {
+    const glue = readFileSync(file, "utf8");
+    checkRead(name, glue, shim, fixup);
+    writeFileSync(file, leanGlue(glue, { name, jspi, shim, fixup }));
+  } catch (e) {
+    console.error(e instanceof Error ? e.message : "the glue was not rewritten");
+    process.exit(1);
+  }
+}
 
 // Keys are URL paths under gen/ (always "/", never the OS separator), so the loader can fetch them as is.
 const cores = (dir: string, prefix: string) =>

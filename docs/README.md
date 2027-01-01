@@ -18,6 +18,7 @@ If you already have a server, [write a verb](#write-a-verb). To host one,
 
 If you’re stuck, [look up the response code](getting-started.md#when-the-first-call-fails).
 To explore permissions without starting a server, run [one verb with two callers](../examples/two-principal-node/README.md).
+[Who may do what](access.md) explains the rules and shows how to share with one person or a group.
 
 ## Write a verb
 
@@ -53,6 +54,7 @@ see how to [use your existing data](existing-data.md).
 - [Core](../packages/core/README.md) covers HTTP requests, discovery, policies and invocation.
 - [Runner](../packages/runner/README.md) covers execution, resource limits and isolation.
 - [Process executor](process-executor.md) explains which hosts can run the Linux process pool and why it might refuse to start.
+- [Isolation evidence](isolation-evidence.md) lists what the process pool's tests showed, at which versions, and what was not tested.
 - [When a verb runs out of time](when-time-runs-out.md) says what is stopped, what is saved and what the caller gets.
 - [External executor](external-executor.md) explains how to connect the front end to the execution server and diagnose startup failures.
 - [Hono](../packages/hono/README.md) and [Express](../packages/express/README.md) cover the adapters.

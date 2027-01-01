@@ -201,7 +201,14 @@ function makeRunner(o: {
     wasm: o.wasm ?? fromGen,
     maxTicks: o.maxTicks,
     asyncImports: false,
-    [poolCap]: { rawLog: true, component: o.component, memory: o.memory, digest },
+    // A child runs one job, so it never builds a replacement.
+    [poolCap]: {
+      rawLog: true,
+      component: o.component,
+      memory: o.memory,
+      digest,
+      ownerRefills: true,
+    },
   } as never) as RunnerWithWarm;
 }
 
@@ -254,11 +261,11 @@ let replaced: Outcome<never> | undefined;
 function bridgeFor(channel: Channel, iface: string, fn: string) {
   return (...args: unknown[]) => {
     const id = ++seq;
-    // The in-process driver appends the tree's time left to compose.invoke; the host's own clock supplies it. A compose
+    // The in-process driver appends the tree's time left to each compose call; the host's own clock supplies it. A compose
     // input over the input cap is cut to one byte past it, so the host refuses it and nothing larger is framed.
     let sent = args;
     if (iface === "compose") {
-      sent = args.slice(0, 2);
+      sent = args.slice(0, -1);
       const input = sent[1];
       if (input instanceof Uint8Array && input.length > MAX_INPUT_BYTES) {
         sent[1] = input.subarray(0, MAX_INPUT_BYTES + 1);

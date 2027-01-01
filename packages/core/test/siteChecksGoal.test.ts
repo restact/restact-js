@@ -7,7 +7,7 @@ import { seed } from "./dataPlane.helpers.ts";
 import { who } from "./invoke.helpers.ts";
 import { recordingLedger } from "./ledgerFakes.ts";
 import { enc, act as nativeAct, fn as nativeFn, VerbErrorClass } from "./native.helpers.ts";
-import { backendOf, MOUNTS } from "./secrets.helpers.ts";
+import { backendOf } from "./secrets.helpers.ts";
 import {
   type Answer,
   type Deploy,
@@ -49,7 +49,7 @@ async function world() {
   const r = siteRig({
     accessors: { implicitBinding: "allow" },
     mcp: true,
-    secrets: { mounts: MOUNTS, backend: backendOf() },
+    secrets: { backend: backendOf() },
     webhooks: { ledger: recordingLedger({ durable: true }).ledger, audit: () => {} },
     idempotency: { ledger: recordingLedger().ledger },
     nativeVerbs: [

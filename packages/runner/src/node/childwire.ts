@@ -2,6 +2,7 @@
 // lacks written as tagged objects. A line never holds a raw newline, so a child's own diagnostics cannot split a frame, and
 // the host re-checks every decoded message in dispatch.ts as it does for a thread.
 import { Buffer } from "node:buffer";
+import { isObj } from "../own.ts";
 
 // The most bytes one line may reach before the host stops reading it: a child that never ends a line must not fill the
 // host's memory.
@@ -49,7 +50,7 @@ const tag = (v: object): [string, unknown] | undefined => {
 };
 
 function reviver(_key: string, value: unknown): unknown {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
+  if (!isObj(value)) return value;
   const t = tag(value);
   if (!t) return value;
   const [name, v] = t;

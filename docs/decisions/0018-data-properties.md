@@ -13,6 +13,9 @@ Amended by ADR 0025 (2026-11-25): section 7 step 3 changes as ADR 0013 section 6
 
 Amended by ADR 0033 (2026-11-30), for #166: section 7 step 14 gains the owner quota check.
 
+Amended 2026-12-27, for [#983](https://github.com/restact/restact-js/issues/983): the longest object key the core sends at the default cap is 1034 bytes, `/@secrets/` and a
+1024-byte name ([ADR 0030](0030-secrets-mount.md) section 2). A declared property has no part in a secret.
+
 Amended by [ADR 0035](0035-write-scope.md) (2026-12-04), for #323: section 7 gains a step 5a after the path and name check and before the value check. A write whose target is outside the request's write scope is a catchable `forbidden` and reads no store. The target is the object's path, or the declaring pattern for a `shared` name.
 
 Amended 2026-11-29 by [ADR 0027](0027-object-binding.md): that record settles #185 (object-binding modes and the

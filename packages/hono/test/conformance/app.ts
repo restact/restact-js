@@ -18,7 +18,6 @@ export const AUDIENCE = "restact-js";
 // else in the run holds it.
 export const OPERATOR_SUBJECT = "restact-operator";
 export const BASE = "/restact";
-export const WEBHOOK_MOUNT = "ws/{id}/secrets/{id}";
 
 // What differs between the passes; JSON values only.
 export type PassOptions = {
@@ -42,12 +41,11 @@ export function conformanceApp(
     ...(opts.httpVerbs ? { httpVerbs: opts.httpVerbs } : {}),
     // The third pass (ADR 0039).
     ...(opts.accessors ? { accessors: opts.accessors } : {}),
-    // ADR 0032: the webhook checks need a secrets mount and a durable ledger. The mount's shape is what the harness's
-    // WEBHOOK_SECRET_PATH names. The ledger is in memory and one run is one process, so the durability the core asks
-    // for (a restart keeps it) is claimed, not kept.
+    // ADR 0032: the webhook checks need secrets and a durable ledger. The ledger is in memory and one run is one process,
+    // so the durability the core asks for (a restart keeps it) is claimed, not kept.
     ...(opts.webhooks
       ? {
-          secrets: { mounts: [WEBHOOK_MOUNT], backend: memorySecrets() },
+          secrets: { backend: memorySecrets() },
           webhooks: { ledger: { ...memoryLedger(), durable: true } },
         }
       : {}),

@@ -2,6 +2,7 @@
 // is its, not a code the verb returned.
 import type { Failure } from "./failure.ts";
 import {
+  CHILD_QUOTA,
   FAILED,
   INTEGRITY,
   isIntegrity,
@@ -38,6 +39,7 @@ const SERVER_ONLY = new Set([
   "timeout",
   "cpu-budget",
   "quota",
+  "call-limit",
   "memory-limit",
   "composition-cycle",
   "trap",
@@ -71,6 +73,7 @@ const SERVER_ONLY = new Set([
 const OWN = { forbidden: 403, "not-found": 404, conflict: 409, "invalid-input": 422 } as const;
 const MINTED: Record<string, [number, string?]> = {
   timeout: [504, "the verb exceeded its time limit"],
+  quota: [429, CHILD_QUOTA],
   "cpu-budget": [429, "the verb exhausted its compute budget"],
   "memory-limit": [507, "the verb exceeded its memory limit"],
   trap: [500, TRAPPED],
@@ -79,13 +82,8 @@ const MINTED: Record<string, [number, string?]> = {
   unavailable: [503, UNAVAILABLE],
 };
 
-// ADR 0032 section 4: the four deploy refusals of a verify-gated verb, the server's alone while webhook verification is on.
-const WEBHOOK_ONLY = new Set([
-  "secret-not-mount",
-  "secret-denied",
-  "secret-not-bound",
-  "secret-too-short",
-]);
+// ADR 0032 section 4: the three deploy refusals of a verify-gated verb, the server's alone while webhook verification is on.
+const WEBHOOK_ONLY = new Set(["secret-denied", "secret-not-bound", "secret-too-short"]);
 
 export function settle(
   e: { code: string; message: string; minted: boolean },

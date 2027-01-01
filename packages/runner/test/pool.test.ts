@@ -497,7 +497,9 @@ test("pool: with maxQueue 1 and every worker busy, one call queues and the rest 
   await withPool({ maxQueue: 1 }, async (p) => {
     ok(await p.invoke(verb("return 1"), bytes(""), { deadlineMs: D }));
     await settle();
-    const loops = [0, 1].map(() => p.invoke(verb("for (;;) {}"), bytes(""), { deadlineMs: 1500 }));
+    const loops = [0, 1, 2, 3].map(() =>
+      p.invoke(verb("for (;;) {}"), bytes(""), { deadlineMs: 1500 }),
+    );
     await new Promise((r) => setTimeout(r, 200));
     const t0 = performance.now();
     const more = Array.from({ length: 6 }, () =>

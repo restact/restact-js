@@ -20,9 +20,9 @@ permissions:
 env:
   # The restactd release the conformance binary comes from, its asset and the asset's sha256 (from the
   # release's checksums.txt). A bump changes all three and the expected-red list in the same PR (ADR 0008).
-  RESTACT_CONFORMANCE_TAG: v0.1.0-rc.2
-  RESTACT_CONFORMANCE_ASSET: restact-conformance-v0.1.0-rc.2-x86_64-unknown-linux-gnu.tar.gz
-  RESTACT_CONFORMANCE_SHA256: c82aac06f0109b89254b1001b8dae8da514de8cbb92c06f4e63682ae9a887a9d
+  RESTACT_CONFORMANCE_TAG: v0.1.0-rc.4
+  RESTACT_CONFORMANCE_ASSET: restact-conformance-v0.1.0-rc.4-x86_64-unknown-linux-gnu.tar.gz
+  RESTACT_CONFORMANCE_SHA256: 3f2084528c993d341847c83218d7ab2528ff55cb2f323d6defa8d4cee17cee2d
   # The ShellCheck release that lints the limit shell (scripts/lint-sh.mts), and its tarball's sha256. The version is
   # mise.toml's pin; a bump changes both here and there in the same PR.
   SHELLCHECK_VERSION: 0.11.0
@@ -105,6 +105,12 @@ jobs:
       - name: Check docs/process-executor.md against the refusal texts and the job names
         timeout-minutes: 2
         run: node --test packages/runner/test/process-docs.test.ts
+      # This one runs the page's commands, so it needs the built core.
+      - name: Run the commands of docs/access.md
+        timeout-minutes: 5
+        run: |
+          pnpm --filter @restact/core build
+          node --test examples/two-principal-node/test/access.test.ts
       - run: node --test scripts/conformance-pin.test.mts
       - run: node --test scripts/tap-check.test.mts
 
@@ -348,8 +354,8 @@ jobs:
     if: ${{ !cancelled() && needs.classify.outputs.docs_only != 'true' }}
     # Pinned as in the ci job: the K tests depend on the image's setpriv, uid_map and subordinate id files.
     runs-on: ubuntu-26.04
-    # Stops a hang once the job runs. The setup step and the twelve test steps have their own timeouts below (5, then 18,
-    # 8, 18, 18, 8, 8, 8, 8, 13, 12, 8 and 10 minutes, 142 in all). If nearly all of them hang, this limit ends the job
+    # Stops a hang once the job runs. The setup step and the thirteen test steps have their own timeouts below (5, then 18,
+    # 8, 18, 18, 8, 8, 8, 8, 13, 13, 12, 8 and 10 minutes, 155 in all). If nearly all of them hang, this limit ends the job
     # first.
     timeout-minutes: 140
     env:
@@ -510,6 +516,24 @@ jobs:
             /opt/node/bin/node $T --test-name-pattern='^(6c\.R17|7h\.K01) ' test/process-uid-proof.test.ts test/process-pool.test.ts
           ) > "$RUNNER_TEMP/a6.tap"
           node "$GITHUB_WORKSPACE/scripts/tap-check.mts" $? "$RUNNER_TEMP/a6.tap" A6 '# fail 0'
+      - name: Run a uid pool on Node 22.23.4 bookworm-slim in rootful Docker
+        timeout-minutes: 13
+        if: ${{ !cancelled() && steps.copies.outcome == 'success' }}
+        shell: bash {0}
+        run: |
+          (
+          /bin/sh "$GITHUB_WORKSPACE/scripts/ci-hosted-only.sh" ubuntu-26.04 || exit 1
+          set -eu
+          trap 'sudo docker rm -f restact-8b >/dev/null 2>&1 || true' EXIT
+          sudo timeout -k 10 360 docker run --rm --name restact-8b --init --network=none --read-only \
+            --cap-drop=ALL --cap-add=SETUID --cap-add=SETGID --cap-add=KILL --cap-add=SETPCAP \
+            --pids-limit=512 --memory=4g --memory-swap=4g --tmpfs /run/restact-tmp:rw,mode=0700,size=16m \
+            -v /restact-ci/work:/work:ro -w /work/packages/runner \
+            -e GITHUB_ACTIONS=true -e RESTACT_UID=1 -e RESTACT_UID_BASE=2000 -e RESTACT_PROOF_LIVE=1 -e TMPDIR=/run/restact-tmp \
+            --entrypoint /bin/sh docker.io/library/node@sha256:5ec23b7c622b00547753bc6ffd78085dd868a68aeb41c8e0a1418f033e13d96d /work/scripts/ci-own-limits.sh 512 4294967296 timeout -k 10 330 \
+            /usr/local/bin/node $T --test-name-pattern='^(7h\.K01|8\.K02) ' test/process-pool.test.ts test/process-preset-view.test.ts
+          ) > "$RUNNER_TEMP/a8b.tap"
+          node "$GITHUB_WORKSPACE/scripts/tap-check.mts" $? "$RUNNER_TEMP/a8b.tap" A8b '# fail 0'
       - name: Run a uid pool on Alpine in rootful Docker
         timeout-minutes: 13
         if: ${{ !cancelled() && steps.copies.outcome == 'success' }}
@@ -598,12 +622,13 @@ jobs:
           node "$GITHUB_WORKSPACE/scripts/tap-check.mts" $? "$RUNNER_TEMP/a7.tap" A7 '# fail 0'
 
   # The same tests under Node 24 (ADR 0001): engine behaviour differs between majors. A job of its own so it runs beside
-  # the coverage run instead of after it; it takes about 17 minutes on a hosted runner (#499).
+  # the coverage run instead of after it. It takes 24 to 30 minutes on a hosted runner, and about 32 on a slow one with
+  # the external executor's conformance file, so the limit leaves room above that.
   test-node24:
     needs: classify
     if: ${{ !cancelled() && needs.classify.outputs.docs_only != 'true' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     # As in the ci job: the Postgres tests of @restact/store-sql run against this throwaway server (ADR 0016). Keep the
     # image digest in step with the ci job's; Dependabot does not bump service images.
     services:

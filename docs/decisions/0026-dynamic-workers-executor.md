@@ -118,7 +118,8 @@ to the executor's answer, at most the reservation and at least 1 ms, and the who
 frame never sent is charged nothing. The reservation the front will ask for is `R = cpuMs + 3,000 ms` (13,000 ms for
 `validate` and `compile`), which W7c computes. When the object cannot be reached (a rejected, malformed or timed-out
 lease) the ledger fails closed: frames its balance cannot cover are refused, and no lease is tried for 1 s, doubling to
-30 s and reset by a grant. A spent day refuses what the remainder cannot cover until `endsAt`. It emits
+30 s and reset by a grant. On a `spent` answer the ledger refuses shortfalls above `leftMs` for 60 s or until `endsAt`,
+whichever comes first (amendment in section 10, 2026-12-31). It emits
 `backoff-entered` and `backoff-left` with the classifications `budget-spent`, `budget-unreachable`, `day-rolled` and
 `period-ended`. What an evicted isolate holds is never returned, so eviction errs closed; a child that outruns its
 charge is undercounted. The figure is per deployment, not per tenant. The kill-rate backoff of section 10 is a separate
@@ -177,9 +178,10 @@ before the gate opens, and that a composed child whose parent frame ends, lost o
 ruling 36). Section 3 gains three rules for each tree token, and section 9 the refusal they add. The front needs no
 parent identity: composition is serial, so the unsettled frames that started after a frame are its descendants.
 `GATE_OPEN` stays `false`, and this change is a precondition for opening the gate, since a late grandchild is the one
-way two uploaded invocations of a tree could run at once. A child on a second driver of the same tree and an uploaded
-child below a native frame are not ended early ([#646](https://github.com/restact/restact-js/issues/646)); rule 3 holds
-there through the native frame's held answer (ADR 0040 section 7) and the third rule below.
+way two uploaded invocations of a tree could run at once. The front cannot see a child on a second driver of the same
+tree. The core ends that child when it sees the frame's end, which for a nested frame is when its compose import's
+`signal` aborts ([#646](https://github.com/restact/restact-js/issues/646)); rule 3 holds there through the third rule
+below. A native frame answers only after its running child (ADR 0040 section 7).
 
 Amendment, 2026-12-24 (#843, part of #314 W8): the gate is open. `GATE_OPEN` is removed. The driver reports
 `preempts: true`, with no `preemptsReason`, when the host states containment and the frozen-clock probe passes. Where
@@ -278,7 +280,8 @@ present, taken in the fixed order js, wr, cc, so a changed bundle of any kind st
 
 - **`wr`** (`createWasmChild`, `src/workerd/wasm-child.ts`) runs a RUN or HTTP frame on a JSPI transpile of the pinned
   `wasm_runner`, `gen/wasm_runner_jspi/`. `scripts/transpile.ts` builds it from the pinned bytes, with async imports
-  equal to every `rest-act:plugin/` function the sync glue names plus `restactd:wasm-runner/fuel#compose`, and `invoke`
+  equal to every `rest-act:plugin/` function the sync glue names plus `restactd:wasm-runner/fuel#compose` and
+  `restactd:wasm-runner/fuel#compose-limited`, and `invoke`
   as the async export. Its core modules and glue have the entries `wasmRunnerJspi` and `wasmRunnerJspiGlue`. The
   runner reads no clock during a run, so there is no poll: fuel (section 6) and `cpuMs` end it. `compose` goes through
   the same call as every import, so its checks and the caller's authority apply, and the `lent` fuel comes back
@@ -578,8 +581,9 @@ abort signal (#336).
 ### 9. Fail-closed behaviour
 
 At construction the front refuses without exactly one of `externallyContained` or `uncontained` (ADR 0023 ruling 22),
-without `budget` (or the named `budget: false`), and for any option out of range, and it reports `preempts: true` only
-if the probe of section 11 found a clock that stood still. It refuses to be built outside a request (amendment 2026-12-24). The front cannot check the executor's
+without `budget` (or the named `budget: false`), without a `waitUntil` that is a function and does not throw when it is
+tried, and for any option out of range, and it reports `preempts: true` only if the probe of section 11 found a clock
+that stood still. It refuses to be built outside a request (amendment 2026-12-24). The front cannot check the executor's
 `env` or its bundles at construction, because both live in another script and reading them is I/O. So the executor
 refuses, and the front reports:
 
@@ -631,8 +635,9 @@ unanswered when the request ends is settled `rejected` and charged `R`, so no ho
 refused hold ends the call through `bridge.refuse(message, retryAfterMs)`, which settles `unavailable` with
 `minted: true`; the front's fixed text is the only text the caller sees, never the object's. The texts are "the day's
 child-time budget is spent and nothing ran" and "the child-time budget could not be checked and nothing ran".
-`retryAfterMs` is the time to the day's end for a spent day and the backoff left for an unreachable object; the core
-sends 503 with `Retry-After` clamped to 1 to 30 s. Refusals are `start-failed` events classified `budget-spent`,
+`retryAfterMs` is the time until the front can ask again for a spent budget (section 10, amendment 2026-12-31)
+or the backoff left for an unreachable object. The core sends 503 with `Retry-After` clamped to 1 to 30 s.
+Refusals are `start-failed` events classified `budget-spent`,
 `budget-unreachable` or `budget-wire-mismatch` (the last with the fix "deploy the front script whole, from one
 @restact/runner version"); `events.ts` and the core are unchanged. A composed frame reserves its own `R` and a suspended
 ancestor keeps its hold, so a tree of depth d can hold d reservations. The guards apply to every call, trusted or not;
@@ -648,6 +653,43 @@ Amendment, 2026-12-23 (diagnostics and memory use only; no limit, budget, backof
 The executor's check of a child bundle decodes each core into a preallocated array with an index loop, not through a list of its characters. Measured in Node with the shipped `js`, `wr` and `cc` bundles, not inside workerd. On Node 22.23.4, over 9 runs of each on one machine, the whole check took a median 1.1 s of CPU (0.96 to 2.8 s) decoding through a list and 0.17 s (0.14 to 0.31 s) with the loop. With no heap limit set, the V8 heap peaked near 190 MB with the list. The smallest old-generation limit at which the check passed was 104 to 112 MB with the list on Node 22.23.4 and 24.24.0 (96 MB on 24.22.2), and 40 MB or less with the loop. A Durable Object isolate is limited to 128 MB: the list decode came close to that and was not shown to exceed it. That memory resets caused the rejected runs of the hosted run of 2026-12-23 is suspected and unconfirmed ([#621](https://github.com/restact/restact-js/issues/621)).
 
 ### 10. Spend guards
+
+Amendment, 2026-12-31 ([#595](https://github.com/restact/restact-js/issues/595)). Nathan Byrd chose two independent,
+opt-in `budget` options. `childSecondsPerTenantPerDay` applies separately to each identified tenant and
+`anonymousChildSecondsPerDay` applies once to all anonymous traffic, including verified webhook deliveries.
+The range and units match `childSecondsPerDay`.
+Omitting both preserves the deployment breaker alone. `budget: false` disables all three.
+
+The deployment ledger keeps its name, storage format and lease protocol. Each lease and return gets a fresh
+Durable Object stub, since workerd binds the stub to its request. Each enabled quota has a ledger over
+another object in the same namespace, named `restact-budget:anon` or `restact-budget:<tenant label>`. The label
+is the slot HMAC where a key is configured. A key rotation starts new identified quotas. The label includes no
+level, slot, tree token or deploy marker. Each object holds one day and one count. Each front caches at most
+1,024 identified ledgers plus the anonymous and deployment ledgers. On eviction a ledger returns unused time
+once its outstanding holds and lease finish. A replacement must lease against the durable count. A lost return
+errs closed. The 60 s bound below applies separately to each ledger. The front uses `waitUntil` for each lease or refund
+until it answers or times out after 5 s. If a request loses both the lease reply and its timer, the next caller
+expires the stale lease on demand. A refund is never retried because the counter may already have credited it.
+An unreachable counter backs off independently so that one tenant's failed object cannot block the others.
+
+A cached deployment refusal takes precedence. Otherwise the front reserves quota before deployment time,
+alongside admission. This keeps over-quota traffic from consuming deployment leases. A failed second reservation
+releases the first. Both shrink at dispatch, use the same send and settlement timestamps, and follow section 9
+for cancellations, unanswered runs and refunds. Each hold belongs to its reservation day. No refused frame runs.
+
+A spent quota is `quota-spent` in coalesced `start-failed` events and diagnostics. Only the deployment ledger
+emits backoff transitions. The front mints `quota` and the core answers 429 with
+fixed text for invokes, validation, compilation and cold rebuilds. A root receives the same bounded retry hint as
+for the deployment breaker. A parent passing up a refusal gets no retry hint and cannot say nothing ran. A shared
+build refused on another tenant's quota can be retried once under the waiter's own tenant within its deadline.
+Successful builds and stored artifacts stay shared. Deployment exhaustion and unreachable objects remain 503.
+
+Amendment, 2026-12-31 (Nathan Byrd, [#1040](https://github.com/restact/restact-js/issues/1040), W7b and W7c).
+Another isolate can return unused time after the object answers `spent`. The front remembers `leftMs` for 60 s
+or until the object's UTC day ends, whichever comes first. During that interval a smaller shortfall that fits
+can still request a lease, and a grant clears the remembered remainder. After the interval, the next call that
+needs a lease asks again. There is no background poll. Another `spent` starts a new interval. The front still
+emits `backoff-entered` for `budget-spent` only once per day.
 
 - `cpuMs` on every child call; `requestTimeoutMs` stays the host's ceiling.
 - S x T trees per tenant, enforced structurally in the executors (section 8).
@@ -813,8 +855,9 @@ the totals cover the spike and nothing else, and all of it fell inside the inclu
   30 to 40 kills and could not be split from a per-day total. The burst of 2026-12-15 ran four spins at `cpuMs` 100 alone
   in a UTC day and recorded 8.40 s of child CPU, about 2.1 s each, not the 0.4 s the limit alone gives.
 - **The one-time run (measured 2026-12-14 and 2026-12-15, [#360](https://github.com/restact/restact-js/issues/360#issuecomment-7720443876)).** It created 122 Dynamic Workers
-  (118 on the run day, 4 in the burst), used about 64.7 s of Workers CPU (64.18 s in the children, 0.53 s in the front)
-  and cost $0 beyond the plan. A creation is billed once per unique id per day: the burst's four fixed ids gave exactly 4,
+  (118 on the run day, 4 in the burst) and cost $0 beyond the plan. [Workers CPU](https://github.com/restact/restact-js/issues/360#issuecomment-7720371980)
+  was about 64.7 s on the run day (64.18 s in the children, 0.53 s in the front) and another 8.4 s in the burst.
+  With the same code throughout, the burst's four fixed ids gave exactly 4 creations,
   and the analytics count for the spike, 332, matches the dashboard's Billable Usage figure.
 - **No long Durable Object idle tail.** 27.6 GB-s is about 220 s at 128 MB, close to the executors' active time across
   the runs.

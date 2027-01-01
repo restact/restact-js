@@ -91,8 +91,9 @@ new, empty store. Call `await runner.close()` when the app shuts down.
 - **Execution.** The Node pool can interrupt uploaded code. Review [admission limits](../packages/core/README.md#admission)
   when choosing how many calls your app should handle at once. For calls the core sends, each
   caller, and all anonymous traffic together as one caller, runs at most `size` - 1 calls at
-  once, so `size: 2` means one at a time. See the [runner README](../packages/runner/README.md#the-pool-and-its-queue).
+  once: three at the default `size` of 4, and one at `size: 2`. See the [runner README](../packages/runner/README.md#the-pool-and-its-queue).
 - **Deployment options.** The starter leaves these settings commented out. Use your own values.
+  [Who may do what](access.md#what-the-host-decides) lists the ones that decide access.
   - `hosts` defaults to `localhost`, `127.0.0.1` and `[::1]`. Other hosts get `403`.
     Your [host allowlist](../packages/core/README.md#host-allowlist) replaces the defaults.
     To avoid a local `403`, include the loopback name you use, such as `localhost`.
@@ -102,7 +103,11 @@ new, empty store. Call `await runner.close()` when the app shuts down.
   - `identity` lets verbs ask [who called](../packages/core/README.md#caller-identity).
     Its `pairwiseKey` must be at least 32 bytes or `createCore` throws. Set `PAIRWISE_KEY`
     to the base64 encoding of at least 32 random bytes. Give every instance the same value.
-- **Who may do what.** `createCore` takes one more function that the starter leaves out.
+- **Who may do what.** `createCore` takes more functions that the starter leaves out.
+  - `trustedAuthor` decides [whose verbs may run for others](../packages/core/README.md#whose-verbs-may-run-for-others).
+    Without it a verb runs with its caller's authority, whoever wrote it.
+  - `refuseSubject` [refuses a person](../packages/core/README.md#refusing-a-person): their own requests, and the verbs
+    that run as them.
   - `mayCreate` decides who can [create an object](../packages/core/README.md#who-may-create-an-object), and at which
     paths. Without it any authenticated caller can.
 - **Storage.** Swap `memoryStore()` for [SQLite, Postgres or D1](../packages/store-sql/README.md)
@@ -175,7 +180,9 @@ The provider's other members tell the core how to treat it:
 - `identityFields` names the request fields the provider reads. Answers that depend on the caller, object
   reads included, carry `Vary` for them, so a cache does not hand one cookie's answer to another.
 - `challenge` is the `WWW-Authenticate` value on a `401`. `createCore` throws if it is not a non-empty, legal
-  header value.
+  header value. If `authenticate` answers a failed sign-in with a challenge of its own, set the optional
+  `invalidChallenge` to the same value. The `401` for a person
+  [`refuseSubject` refuses](../packages/core/README.md#refusing-a-person) then looks the same as a failed sign-in.
 
 A browser attaches the cookie on its own, so the core refuses an unsafe
 [cross-site request](../packages/core/README.md#cross-site-requests) with `403` before it asks the provider.

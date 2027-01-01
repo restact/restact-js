@@ -28,8 +28,8 @@ capped on a host with more than 1 GiB of memory; see Amendment, 2026-12-22 (#820
 Amended 2026-12-24 for [#334](https://github.com/restact/restact-js/issues/334) (Nathan Byrd): the JSPI builds run the
 synchronous builds' core modules, which the package holds once; see Amendment, 2026-12-24 (#334).
 
-Amended 2026-12-26 for [#261](https://github.com/restact/restact-js/issues/261): the runner re-pin to `v0.1.0-rc.2`; see
-Amendment, 2026-12-26 (#261).
+Amended 2026-12-30 for [#1093](https://github.com/restact/restact-js/issues/1093): the work an instantiation does and the modules a
+pool worker is sent; see Amendment, 2026-12-30 (#1093).
 
 ## Context
 
@@ -61,8 +61,8 @@ The in-process runner also has `invokeSync`, which returns the `Outcome` directl
 run a child on the same thread. jco's `instantiate` is a generator driven to completion by `runNext`; with a
 `getCoreModule` that returns compiled `WebAssembly.Module`s and an `instantiateCore` of
 `new WebAssembly.Instance(module, imports)`, no step yields a promise and `instantiate` returns the root
-synchronously. `invokeSync` therefore builds a fresh instance per call rather than taking the spare, which is
-still building while the outer call runs, and it throws `RunnerNotReadyError` before the modules are compiled. It
+synchronously. `invokeSync` therefore builds a fresh instance per call rather than taking the spare, which the
+outer call has used, and it throws `RunnerNotReadyError` before the modules are compiled. It
 shares `Call`, the deadline checks at imports and the `minted` rules with `invoke`. A child cannot be preempted,
 so rule 3's in-process overrun (below) includes it. Every level of a tree stays alive on the one thread, so
 memory peaks at about (depth + 1) times the 24 MiB heap plus the spare: measured on Node 22, an 8-deep tree
@@ -83,7 +83,7 @@ recorded the failure. An embedder throw that is not a `{code, message}` refusal,
 the call through the runner's `HostAbort`, and the recorded failure decides the outcome. A `{code, message}` refusal
 and `unsupported-feature` reach the verb as a catchable `err` only where the WIT function returns a result
 (`compose.invoke`, `event.publish`, `llm.complete`, every `object` write, `request.header`, `query` and `queryAll`,
-`response.set*`); for the others (`request.method`, `request.apiRoot`, `identity.*`, `object.get` and the other
+`response.set*`); for the others (`host.apiRoot`, `request.method`, `identity.*`, `object.get` and the other
 `object` reads) they end the invocation.
 
 A trailing partial stderr line is emitted when `createRunner` calls `end()` on the WASI stubs after the invocation,
@@ -276,8 +276,10 @@ A verb can burn CPU until the deadline (in process, the deadline at the next tic
 into a trap, crash a worker, and call the imports wired for its caller with data it chose. Its forged codes carry
 `minted: false`, its hash seeds are random, and nothing survives into the next call. The caller's input is
 capped before framing, and a child never outlives its parent's frame on the same driver: it ends at that frame's end or
-its deadline, whichever comes first. A child on a second driver of its tree runs to its own deadline
-([#646](https://github.com/restact/restact-js/issues/646)). The worst either gets is lost availability, never authority.
+its deadline, whichever comes first. A child on a second driver of its tree ends when the core sees its parent's frame
+end, by the end of that frame's driver call or by the `signal` its driver gave to the compose import, and at that
+frame's deadline at the latest (ADR 0023 rule H, [#646](https://github.com/restact/restact-js/issues/646)). The worst
+either gets is lost availability, never authority.
 
 ## Alternatives considered
 
@@ -396,10 +398,11 @@ composition stands with ADR 0023's Runtimes table (ADR 0010, amendment of 2026-1
 Nathan Byrd ruled [#593](https://github.com/restact/restact-js/issues/593) on 2026-12-15: a composed child ends no later
 than the frame that composed it, at that frame's end and not only at its deadline. The sentence under Threat model, "a
 child never outlives its parent's deadline", is brought in line with it. The pool and the workerd front end a frame's
-later frames of the same tree when the frame settles (ADR 0023 ruling 36; ADR 0026, Amendment, 2026-12-15). A child on a
-second driver of the tree is not ended early ([#646](https://github.com/restact/restact-js/issues/646)). The in-process
-runner with JSPI does not end a child with its parent's frame
-([#647](https://github.com/restact/restact-js/issues/647)).
+later frames of the same tree when the frame settles (ADR 0023 ruling 36; ADR 0026, Amendment, 2026-12-15). The core
+ends a child on a second driver of the tree when it sees the frame's end, which for a nested frame is when its compose
+import's `signal` aborts ([#646](https://github.com/restact/restact-js/issues/646)). The in-process runner with JSPI
+does not end a child with its parent's frame ([#647](https://github.com/restact/restact-js/issues/647)). The core ends
+such a child when it sees the frame's end.
 
 ## Amendment, 2026-12-16 (#677)
 
@@ -425,7 +428,7 @@ The js runner moved to restactd `nightly-20261215` ([ADR 0002](0002-runner-prove
   ms over 20 runs: cold single invoke 120.2 and 132.6, cold depth-8 chain 1059 and 1078, warm depth-8 chain 801 and 814,
   warm single invoke 6.2 and 7.0, in-process first invoke 27.3 and 31.5; none differs from the previous pin beyond noise.
 
-Amendment, 2026-12-26 (#261), below, has the same measurements at the release pin.
+The section "The bounds and the pinned js runner", below, has the same measurements for the vendored runner.
 
 ## Amendment, 2026-12-22 (#796)
 
@@ -452,6 +455,8 @@ deep tree started stay up idle and are reaped on a timer, and the compile limit 
 executor. ADR 0023, Amendment, 2026-12-22, has the mechanism, the reap time and its memory cost. For the thread pool, at
 the default `maxWorkers` of 9 and a `size` of 2, at most 7 workers of 12 to 14 MiB are kept, 84 to 98 MiB. The peak
 is unchanged.
+Amended 2026-12-30 ([#1094](https://github.com/restact/restact-js/issues/1094)): the default `size` is 4, so at most 5
+are kept, 60 to 70 MiB (ADR 0023, Amendment, 2026-12-30).
 
 ## Amendment, 2026-12-22 (#820)
 
@@ -507,7 +512,7 @@ the synchronous build does not have.
   loader and the Dynamic Workers children. A name with no module throws, because the glue would otherwise use its inline bytes.
 - A `{ modules }` source holds the wasm runner's JSPI build when it has one of that build's own modules. The shared ones do
   not count, so a map with only the synchronous builds still answers `unavailable` for a component call.
-- Ten of the eleven `conditional-host-import` modules are the same bytes in the js and the wasm runner's JSPI builds. They
+- Eleven of the thirteen `conditional-host-import` modules are the same bytes in the js and the wasm runner's JSPI builds. They
   are under 200 bytes each and stay twice, so each build keeps its own names.
 - Measured 2026-12-24 with `pnpm pack`: the `@restact/runner` tarball went from 7,484,295 to about 6.73 million bytes, and
   its unpacked size from 28,113,251 to about 25.70 million. The three child bundles in `gen/workerd/` still embed their
@@ -516,24 +521,23 @@ the synchronous build does not have.
 Lost: keeping both names in the integrity maps, with the loader reading one file for two entries. A host's map would then
 need two keys for one module, and a `bytes` source would be asked for a file the package does not hold.
 
-## Amendment, 2026-12-26 (#261)
+## The bounds and the pinned js runner
 
-The js runner moved to restactd `v0.1.0-rc.2` ([ADR 0002](0002-runner-provenance.md)). No bound changed. A 25 MiB retainer
+The js runner is that of restactd `v0.1.0-rc.4` ([ADR 0002](0002-runner-provenance.md)). A 25 MiB retainer
 still ends `memory-limit` with 20 MiB allowed, a runaway recursion ends `memory-limit` on Node, Deno, Bun and workerd, and the
 native builtins still end at the tick cap and at the deadline.
 
-- Measured 2026-12-26 on an AMD Ryzen 7 5800X (x86-64 Linux, Node 22.23.4), the earlier pin and this one one after the
-  other. `gen/js_runner.core.wasm` is 1,442,353 bytes (1,080,101 before); the linear memory is unchanged (minimum 19 pages,
-  maximum 2560).
-- Median and p95 in ms over 20 runs, the earlier pin first: pool cold single invoke 86.9 and 103.7, then 91.8 and 103.6;
-  pool warm single invoke 1.3 and 2.5, then 1.4 and 2.0; pool warm depth-8 chain 17.4 and 25.1, then 18.3 and 23.1;
-  in-process first invoke 5.2 and 9.3, then 6.9 and 9.6.
-- One instantiation, two runs each: a median of 0.31 and 0.35 ms before, 0.43 and 0.47 ms now, with no steady growth of
-  resident memory over 1,000 calls.
-- The default 4,000,000-tick cap on `while (true) {}` took 178 s at a load average of 4 to 7.
-- At a 300 ms deadline a 100,000-deep prototype chain ran 3.2 to 3.5 s on both pins. At a `maxTicks` of 2000 a loop of
-  `JSON.stringify` of a long string ended `cpu-budget` in 0.75 s on both, a loop of `Math.abs` in under 0.6 s, and a
-  looped `TypedArray.prototype.sort` ended only at its 30 s deadline.
+- Measured on an AMD Ryzen 7 5800X (x86-64 Linux, Node 22.23.4). `gen/js_runner.core.wasm` is 1,459,598 bytes; its linear
+  memory has a minimum of 19 pages and a maximum of 2560.
+- Median and p95 over 20 calls, the range of three runs, in ms: pool cold single invoke 63.1 to 64.4 and 65.6 to 69.0; pool warm
+  single invoke 1.8 to 1.9 and 2.5 to 2.7; pool warm depth-8 chain 15.5 to 18.9 and 23.4 to 29.6; in-process first invoke 5.5 to
+  7.2 and 6.7 to 10.6.
+- One instantiation, two runs: a median of 0.42 and 0.43 ms, and resident memory levels off: 138 MiB after 40,000 calls
+  on Node 22, 235 MiB after 80,000 on Node 24.22.2.
+- The default 4,000,000-tick cap on `while (true) {}` took 71 s.
+- At a 300 ms deadline a 100,000-deep prototype chain ran 3.1 to 3.4 s. At a `maxTicks` of 2000 a loop of `JSON.stringify` of a
+  long string ended `cpu-budget` in 0.75 s, a loop of `Math.abs` in under 0.6 s, and a looped `TypedArray.prototype.sort` ended
+  only at its 30 s deadline.
 
 The component's glue now sets up jco's task classes at each instantiation, with accessor descriptors that inherit from
 `Object.prototype`. While a host has a `value` on `Object.prototype`, no instance can be built: a call that needs a new one,
@@ -552,3 +556,102 @@ For ADR 0024 slice 9 ([#247](https://github.com/restact/restact-js/issues/247)).
   have its own end and loss rules.
 - Node entry: `@restact/runner/node` is unchanged. The process pool has an entry of its own ([ADR
   0024](0024-process-executor.md), "As built, slice 9").
+
+## Amendment, 2026-12-30: when the spare is built (#1092)
+
+For [#1092](https://github.com/restact/restact-js/issues/1092). The spare stays: one instance made ahead, used once. This
+amendment sets when its replacement is built. Taking the spare used to start the replacement at once, and its
+synchronous setup ran before the verb of the call that took it.
+
+- `createRunner` builds the replacement after the call has run, two microtasks after its outcome. The code that awaited
+  the call resumes first, and a call it makes at once takes the replacement already under way.
+- A pool worker and a child slot build it in the tick that posts `done`, so no job comes between. The build then runs
+  while the host reads the result. A job that arrives meanwhile waits for it, as before.
+- A child of the process pool runs one job, so it builds no replacement.
+- A call that finds no spare builds its own instance. A replacement that fails to build is dropped, and a call that took
+  it while it was building makes one of its own, so the failure costs no call. If that call was aborted meanwhile, it
+  answers `timeout` and builds nothing. A call that joined a first load which fails is not given a second one.
+- `createRunner` starts no replacement for a call whose own build failed. The next call builds again, unless the modules
+  failed their integrity check, which stays `host-error`.
+- On the JSPI build no spare is made while a call is suspended, unless another call ends. A call that starts beside
+  suspended calls can therefore wait for its own build, and so can a queued call: it starts that build when it gets its
+  place, which can be before the caller of the call that ended resumes. The peak stays at `maxSuspended` + 1 instances,
+  with one more for each concurrent `validate`.
+- An outer `invoke` that runs `invokeSync` children holds no spare of its own meanwhile, so the "plus the spare" above
+  applies only where another call left one.
+
+Lost: a timer in place of the microtasks. It would let every layer above the runner finish first, but a workerd request
+can end before the timer fires, and on Node it holds the process open.
+
+Measured 2026-12-30 on x86-64 Linux at a load average of about 20, both versions taking turns in one process, medians in
+ms over 400 calls spaced 8 ms apart, before and then after:
+
+| Driver         | Node    | Core modules instantiated before the result | To the verb's first import | To the result |
+| -------------- | ------- | ------------------------------------------- | -------------------------- | ------------- |
+| `createRunner` | 22.23.4 | 3, 0                                        | 2.58, 1.46                 | 4.50, 1.88    |
+| `createRunner` | 24.22.2 | 3, 0                                        | 3.60, 2.27                 | 5.65, 2.80    |
+| JSPI build     | 24.22.2 | 3, 0                                        | 9.82, 4.05                 | 10.72, 5.15   |
+| `createPool`   | 22.23.4 | not counted                                 | not measured               | 6.31, 3.82    |
+| `createPool`   | 24.22.2 | not counted                                 | not measured               | 10.42, 6.44   |
+
+Calls made back to back still pay for one build each: 5.37 and 5.66 ms per call on Node 22.23.4, 6.16 and 5.19 ms on
+24.22.2, within the noise of a loaded machine. A process child with one job instantiates 3 core modules, where it
+instantiated 6.
+
+## Amendment, 2026-12-30 (#1093)
+
+A call still gets a fresh instance, and no bound changed. Three edits to jco's glue, made by `scripts/glue.ts` when `gen/` is built
+([ADR 0002](0002-runner-provenance.md)), take work out of each instantiation. They apply to the js runner and the wasm runner, on
+the synchronous and the JSPI builds. The compiler build runs at a deploy, on an artifact cache miss and at a re-pin, never on an ordinary call, and keeps jco's glue.
+
+- jco links a component through two small modules, a table of trampolines and one that fills it, because the runner's core
+  imports functions that need the core's own memory. Those functions are JavaScript closures that read the memory when they are
+  called, so the core now imports them directly and the glue calls `_initialize` itself. The build runs the two modules on
+  stand-ins first and stops unless trampoline N hands its arguments to function N in order and returns its result, for every N,
+  and `_initialize` runs once.
+- jco made a subclass of each of its five task classes per instance, and V8 then laid out the objects of each anew. The
+  instance now gets a function that returns the shared class. Each instance keeps its own counters and tables.
+- On the JSPI builds jco made one instance per suspending import, more than 40 a call, to choose a path that cannot suspend when the
+  task may not block. The import is now a `WebAssembly.Suspending` function itself. Outside `WebAssembly.promising` an engine
+  refuses such a function with a `SuspendError`. Three exports run there: `_initialize`, `cabi_realloc` and `cabi_post_invoke`. The
+  pinned runner calls no suspending import from any of them. `test/glue.test.ts` checks `_initialize`; the component model
+  already forbids an import from the other two, and jco's may-leave guard refused one before.
+
+One instantiation creates 1 wasm instance, where it created 3 on the synchronous builds and 48 (js) or 49 (wasm) on the JSPI ones.
+The #1092 amendment above counts 3 core modules an instantiation; it was measured before this change. The
+two linking modules and the per-import ones stay in the integrity maps, so a `{ modules }` source needs the same names. Bytes
+are still hashed against those maps. A `{ modules }` source is checked by name only, as before, and neither the linking modules nor the
+per-import ones are instantiated any more. A wrong module under one of those names has no effect now. Before, one that
+failed to instantiate made a script call `unavailable` and a wasm verb call a minted `host-error`, and one that did instantiate could
+end the call in a `trap`.
+
+A thread worker is sent a wasm build's compiled modules with its first job of that build, not with each job, and keeps one
+`wasmVerbs` for its life. That object holds compiled modules and options and nothing of a call. A worker that replaces another is
+sent them again.
+
+Measured with the runners of restactd `v0.1.0-rc.2`, on a shared, loaded machine, with a script that returns its input and a wasm
+verb that returns the caller's subject, which it asks the host for. The wall times are the median of three alternating rounds of
+`test/bench/percall.ts`; CPU is one interleaved run. Milliseconds, before and after:
+
+| Case                           | median      | p99           | calls/s   | CPU per call |
+| ------------------------------ | ----------- | ------------- | --------- | ------------ |
+| Node 22.23.4, in process       | 3.43 → 2.59 | 11.75 → 13.15 | 260 → 345 | 5.39 → 4.43  |
+| Node 22.23.4, pool             | 4.15 → 2.99 | 9.91 → 8.78   | 361 → 455 | 6.22 → 4.27  |
+| Node 22.23.4, pool, wasm verb  | 4.86 → 3.48 | 12.45 → 10.06 | 317 → 478 | 9.32 → 6.90  |
+| Node 24.24.0, in process       | 3.64 → 2.81 | 12.97 → 10.70 | 251 → 322 | 4.62 → 3.63  |
+| Node 24.24.0, in process, JSPI | 5.24 → 3.45 | 21.72 → 12.32 | 165 → 269 | 7.30 → 4.75  |
+| Node 24.24.0, pool             | 4.53 → 3.39 | 12.35 → 9.99  | 254 → 367 | 7.14 → 6.24  |
+| Node 24.24.0, pool, wasm verb  | 6.16 → 4.76 | 17.25 → 15.14 | 213 → 299 | 11.37 → 9.32 |
+
+p99 varied from run to run: it rose in one of these rows, and in three pool rows of the CPU run. What moved it was not isolated. On the JSPI build RSS
+climbs sooner: over two runs of 20,000 calls it held at 281 and 289 MiB from about 15,000 on, and before the change it was at 285 and
+275 MiB at the end and still rising. The JavaScript heap stayed at 9 MiB, and before the change ended at 10.
+
+What is left of a trivial call is mostly QuickJS starting: on Node 22.23.4 a `validate` of a one-line script takes 0.48 ms on a
+ready instance and a whole run 0.54 ms. Only the runner can remove that. A `js_runner.wasm` that restactd ships already
+initialized (a Wizer snapshot taken after the engine and the SDK are set up) would skip it, if the hash seed is drawn after the
+snapshot and not stored in it, and it would come here as a re-pin ([restactd#2852](https://github.com/restact/restactd/issues/2852)).
+
+Lost: resetting an instance's memory between calls. The runner's globals and tables are not exported, so a reset could not
+be shown complete, and a reused instance breaks per-instance `MINTED`. Lost: a spare for wasm verbs, which costs one
+instance's memory per worker; an instantiation is under the 5 ms mark (ADR 0015).

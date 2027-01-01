@@ -81,7 +81,7 @@ deadline. This example supplies one host function, so the script can ask who’s
 ```ts
 import { createPool } from "@restact/runner/node";
 
-const pool = createPool({ size: 2 });
+const pool = createPool();
 try {
   const result = await pool.invoke(
     "function invoke() { return caller.subject(); }",
@@ -138,6 +138,11 @@ The call tests the host before it resolves. Pass `runner` to [`createCore`](../c
 the [example server](../../examples/process-pool-node/README.md). The
 [process executor guide](../../docs/process-executor.md) says [which preset fits which host](../../docs/process-executor.md#choose-by-host),
 how to set it up and what each [refusal](../../docs/process-executor.md#refusals) means.
+
+To [check the host before deployment](../../docs/process-executor.md#testing-your-setup), import
+`preflightProcessPool` from `@restact/runner/process`. It takes the same options and runs the same startup proof,
+including its child processes and memory growth. It returns a `Promise<ContainmentReport>` and opens no pool.
+On refusal, its `ProcessPoolRefusedError` message includes every fix. Starting the pool repeats the proof.
 
 **A refusal ends the process.** When the host cannot contain verbs, `createProcessPool` rejects with
 `ProcessPoolRefusedError`. Print it and exit. Do not catch it to start `createPool` instead: the server would look
@@ -308,10 +313,10 @@ if (out.ok) {
 
 `vendor/wasm-runner/` holds restactd's pair unchanged: `wasm_compiler.wasm` (Wasmtime with Cranelift and Pulley),
 `wasm_runner.wasm` (Wasmtime's runtime and Pulley, no Cranelift), `wasm-runner.json` and `SHA256SUMS`. They come from
-restactd commit `9060bd7904ddda0e6a4ae8ef7e69197a5e731b60`, the
-[`v0.1.0-rc.2` release](https://github.com/restact/restactd/releases/tag/v0.1.0-rc.2), asset
-`restactd-runners-v0.1.0-rc.2.tar.gz`. `vendor/wasm-runner.pin.json` records the commit, run, asset hash and
-evidence. The pin is the sha256 of `SHA256SUMS`, `7df9fa7a8ab3c9e6ce15f18300df84a8ebaf4aa919728af6a58bdd48c3176986`,
+restactd commit `a05aa521ba71d8e00f79fd38694896edbdbb0ea6`, the
+[`v0.1.0-rc.4` release](https://github.com/restact/restactd/releases/tag/v0.1.0-rc.4), asset
+`restactd-runners-v0.1.0-rc.4.tar.gz`. `vendor/wasm-runner.pin.json` records the commit, run, asset hash and
+evidence. The pin is the sha256 of `SHA256SUMS`, `3641d94415016ae6baea1e0d75738e2fced968379993f7471c7b2a7f853db577`,
 which fixes both builds and the config at once; the build refuses to transpile files that do not match it, and a
 verb record's `artifactHashes` entry for this runner names it. See [ADR 0015](../../docs/decisions/0015-wasm-verbs.md).
 
@@ -334,7 +339,7 @@ refuses an in-process runner unless the host sets `trustedVerbs: true`
 MiB, to it; a value outside 64 KiB to 512 MiB, or not an integer, is `host-error`. `functions` lists each
 `<import>#<function>` the component declares, which the core checks at deploy (restactd's rule H15, in its [wasm-runner
 host
-contract](https://github.com/restact/restactd/blob/9060bd7904ddda0e6a4ae8ef7e69197a5e731b60/docs/reference/wasm-runner.md)).
+contract](https://github.com/restact/restactd/blob/a05aa521ba71d8e00f79fd38694896edbdbb0ea6/docs/reference/wasm-runner.md)).
 
 A component is also capped by the core's `maxObjectBytes`, so the pool's 2 MiB applies only to a core configured above
 the 1 MiB default. Every compile and every run gets a fresh instance, and there is no `invokeSync` for wasm.
@@ -457,14 +462,15 @@ A verb that returns `forbidden` of its own accord is therefore distinguishable f
 turns a verb's forged reserved code into `invalid-input`. A core that wants to trust a code should act on it only
 when `minted` is `true`.
 
-`imports` is keyed by WIT interface: `compose`, `event`, `llm`, `identity`, `object`, `request`, `response`. Each maps
+`imports` is keyed by WIT interface: `compose`, `event`, `host`, `llm`, `identity`, `object`, `request`, `response`. Each maps
 the interface's function names (`identity.subject`, `object.get`, `event.publish`) to your functions (`request`:
-`method`, `header`, `query`, `queryAll`, `apiRoot`; `response`: `setStatus`, `setHeader`, `setContentType`).
+`method`, `header`, `query`, `queryAll`; `response`: `setStatus`, `setHeader`, `setContentType`). Of `host` you supply
+`apiRoot`, the global `apiRoot()` of a script; `host.log` is the runner's own, and a `log` you supply is never called.
 
 To refuse,
-throw a plain `{ code, message }` object. Where the WIT function returns a result (`compose.invoke`, `event.publish`,
+throw a plain `{ code, message }` object. Where the WIT function returns a result (`compose.invoke` and `invokeLimited`, `event.publish`,
 `llm.complete`, every `object` write, `request.header`, `query` and `queryAll`, `response.set*`) the verb receives it
-as an `err` it can catch; for the others (`request.method`, `request.apiRoot`, `identity.*`, `object.get` and the other
+as an `err` it can catch; for the others (`request.method`, `host.apiRoot`, `identity.*`, `object.get` and the other
 `object` reads) it ends the invocation. Any other throw is `host-error` and ends the invocation, as do a deadline and a stack overflow: the verb's
 `catch` does not run. Functions you do not supply are refused with `unsupported-feature`, catchable on the same terms.
 
@@ -476,8 +482,13 @@ trap is refused. Where it does, the function its `get` trap returns is the one c
 its methods in a plain object, such as `object: { get: (path) => store.get(path) }`.
 
 On the synchronous build the functions must be synchronous, and one that returns a promise gives `host-error`; where `asyncImports` is `true` a function may return a promise. `compose.invoke(verb,
-input, { remainingMs })` also receives the time left on the tree's deadline, and the child should run under the smaller
-of its own limit and `remainingMs`.
+input, { remainingMs, signal })` also receives the time left on the tree's deadline, and the child should run under the
+smaller of its own limit and `remainingMs`. `signal` is an `AbortSignal` that aborts if the composing frame ends while
+the call is open. End the child then, and save none of its held writes. The in-process runner gives no `signal`.
+`compose.invokeLimited(verb, input, { fuel?, wallMs? }, { remainingMs, signal })` is a script's `composeLimited`: a child
+under limits for that one call. The runner passes on what the script wrote, so your function refuses limits that are both
+absent, or a zero one, with `invalid-input` and runs nothing. Not supplied, the verb gets `unsupported-feature` and no
+child runs.
 
 ### The pool and its queue
 
@@ -492,10 +503,11 @@ if (!out.ok && out.error.code === "unavailable") {
 }
 ```
 
-`createPool` options: `size` (default 2) caps how many workers run a verb at once. **For calls that carry a
-`tree`, as the core sends, the default runs one caller, or all anonymous traffic together, one call at a time**:
-`size` 2 gives `maxRunningPerKey` 1, so a public host raises `size`. A bare pool whose calls carry no `tree` runs
-`size` at once.
+`createPool` options: `size` (default 4) caps how many workers run a verb at once. With `maxWorkers` set to 3 or
+less and no `size`, the default is `maxWorkers`, and at least 2. For calls that carry a `tree`, as the core sends, the
+default runs one caller, or all anonymous traffic together, up to three calls at once and keeps the fourth place for
+another caller: `maxRunningPerKey` is `size` - 1. `size: 2` gives one call at a time. A busy public host raises `size`.
+A bare pool whose calls carry no `tree` runs `size` at once.
 
 A worker waiting on an import is not counted, so up to `maxWorkers` (default 9, never below `size`)
 calls can be in flight. A call over that limit queues under its own deadline; executors are not a ceiling.
@@ -559,8 +571,9 @@ a queued one ends `unavailable` with "the frame that composed this call has ende
 after its composer's frame has ended, while that frame's compose import is still running, is refused the same way, and a
 composed frame answers only once its own compose import has returned, so two frames of one tree never run at once
 ([ADR 0023](../../docs/decisions/0023-executor-family.md#amendment-2026-12-15)). The pool on Deno and Bun runs the same
-scheduler. A child on another driver of the same tree and an uploaded child below a native frame are not ended early
-([#646](https://github.com/restact/restact-js/issues/646)).
+scheduler. A child on another driver of the same tree is outside its reach, so the pool aborts the `signal` it gave to
+that frame's compose import, before it holds or delivers the frame's outcome, and `@restact/core` ends the child then.
+An embedder that supplies its own `compose` should do the same.
 
 ### Wasm code GC on Node
 
@@ -739,6 +752,9 @@ Memory peaks at about (`maxSuspended` + 1) instances, the spare being one more: 
 memory outside it. `validate` takes a spare outside the cap, so each `validate` running beside a full set of calls adds one
 more instance. At the default that is nine instances on one thread, over 200 MiB when every heap is full. On workerd's
 128 MB isolate lower `maxSuspended`, or each call's `heapBytes`, to fit.
+
+The spare is replaced when a call ends, not while it is suspended. A call that starts beside suspended calls can find no
+spare, and then builds its own instance before its verb runs.
 
 ## Driver contract suite
 
@@ -1063,8 +1079,10 @@ What differs from the thread pool:
 
 - **`maxWorkers` defaults to 9**, as on Node. A slot is a whole process, about 54
   to 70 MB idle and 140 to 380 MB once it has served calls (measured on Deno 2.9 and Bun 1.4), and a process starts only
-  for a call that needs one, so that memory is paid under real concurrency. An idle process above `size` is ended after 30 s: at the
-  defaults at most 7 are kept that long, about 1.0 to 2.7 GB (7 x 140 to 380 MB). A composition tree holds one slot for each
+  for a call that needs one, or to refill the pool to `size` after one is ended, so that memory is paid under real concurrency. Up to
+  `size` idle processes stay up: at the default 4, about 0.6 to 1.5 GB once they have served calls (4 x 140 to 380 MB).
+  An idle process above `size` is ended after 30 s: at the defaults at most 5 are kept that long, about 0.7 to 1.9 GB
+  (5 x 140 to 380 MB). A composition tree holds one slot for each
   frame that is running or waiting on a child, so the deepest tree the core allows, 8 frames, holds 8 slots: about 1.1 to
   3.0 GB once they have served calls (8 x 140 to 380 MB). Concurrent trees each hold their own. Lower `maxWorkers` on a
   small host, but a tree of more than `maxWorkers` frames is refused (see [The pool and its
@@ -1265,41 +1283,75 @@ classified `kill-rate` for each slot it skips. When every slot is backing off, t
 call waits. The constants are fixed. One tenant's kills back off only that tenant's slots. See
 [ADR 0026](../../docs/decisions/0026-dynamic-workers-executor.md).
 
-`budget` is required: `{ childSecondsPerDay, namespace }`, or `false` to run without the breaker. `childSecondsPerDay`
-is a positive integer up to 2147483647, and `namespace` is the namespace bound to the `Budget` class, with `idFromName`
-and `get`. Construction touches no namespace; the `BUDGET` object is first reached by the first call that needs time. The
-object is one Durable Object per deployment, named `restact-budget`, so the figure covers every tenant. It counts in
-milliseconds per UTC day and rolls at 00:00 UTC.
+Set `budget` to an object with `childSecondsPerDay` and `namespace`, or to `false` to run without any child-time
+caps. The deployment figure covers all callers together. You can also set either or both of these limits inside
+`budget`. Each omitted limit leaves those callers subject only to the deployment figure.
 
-Every call, including a deploy, reserves its largest possible child time before the front sends it: `cpuMs` plus 3 s,
-or 13 s for `validate` and `compile`. When the front's isolate holds too little, it leases more from the `BUDGET` object
+| Option                        | Who shares the daily allowance                                                                          |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `childSecondsPerTenantPerDay` | Each identified tenant gets this much time, shared across that tenant's slots, invokes and deploys.     |
+| `anonymousChildSecondsPerDay` | All anonymous callers together, including verified webhooks, `anon` and calls without a tenant or tree. |
+
+For example, to allow 86,400 seconds in all, up to 3,600 for each identified tenant and 900 for anonymous traffic
+in total, pass this example as `budget`. Choose the figures for your own deployment.
+
+```ts
+const budget = {
+  namespace: c.env.BUDGET,
+  childSecondsPerDay: 86_400,
+  childSecondsPerTenantPerDay: 3_600,
+  anonymousChildSecondsPerDay: 900,
+};
+```
+
+All figures are positive whole seconds up to 2,147,483,647. Choose limits large enough to reserve a frame,
+including the 13 seconds a deploy needs. A tenant cap reserves no share for other callers. Several tenants can
+still exhaust the deployment figure.
+
+Use the same settings and `Budget` namespace on all fronts. The namespace needs `idFromName` and `get`.
+The driver contacts it on demand. The deployment counter stays at `restact-budget`. Each enabled quota uses
+another object of the same class, one per identified tenant or one for the anonymous bucket. Rotating `tenantKey`
+moves identified tenants to new quota counters. The shared anonymous and deployment counters stay in place.
+All counters use milliseconds and roll at 00:00 UTC.
+
+Before admission the front requests a reservation for the call's time limit plus 3 s, or 13 s for `validate` and
+`compile`. At dispatch it reduces the reservation to the time left (`cpuMs`) plus 3 s.
+When the front's isolate holds too little, it leases more from the `BUDGET` object
 (one lease in flight, bounded at 5 s) and spends from that local balance; the object counts each grant before it
 answers. A frame that was sent is charged its wall time from the send to the executor's answer, at most the reservation
 and at least 1 ms. A frame that was sent and never answered, because its `run` rejected or the request ended first, is
-charged the whole reservation. A frame never sent is charged nothing. Wall time includes queueing, cold loads and time
-suspended in imports, and a composed frame is charged on top of its suspended ancestors, so the count runs above the
-CPU a call bills. Size the figure for that.
+charged the whole reservation. A frame never sent is charged nothing. Wall time includes queueing and cold loads after
+the send and time suspended in imports. It excludes the wait for admission and a budget lease before the send.
+A composed frame counts on top of its suspended ancestors. See [Estimating hosted costs](#estimating-hosted-costs).
 
-What a caller sees: when the day's remainder cannot cover a call, or the object cannot be reached, the call answers
-`unavailable` with nothing run, which the core sends as 503 with `Retry-After` between 1 and 30 s. A spent day counts
-down to 00:00 UTC; an unreachable object counts down its backoff, 1 s doubling to 30 s. The front fails closed: frames its
-balance covers still run, the rest are refused, and no trusted or untrusted call is exempt. `budget: false` is the
-named opt-out. Operators see `start-failed` events classified `budget-spent`, `budget-unreachable` or
-`budget-wire-mismatch`, and `backoff-entered` and `backoff-left` events classified `budget-spent`,
-`budget-unreachable`, `day-rolled` or `period-ended`. Deploy the front script whole, from one `@restact/runner` version.
+The front checks a configured quota before reserving deployment time and charges both for the same frame.
+When a tenant or anonymous allowance cannot cover a reservation, the core answers 429 `quota`. A spent deployment
+budget or a failed check of either object gives 503 `unavailable`. A root invoke refused before dispatch carries
+`Retry-After` between 1 and 30 s. Another isolate may return unused time, so for each counter the front remembers
+the reported remainder for 60 s or until 00:00 UTC, whichever comes first. During that time
+it refuses calls whose shortfall exceeds that remainder. Smaller shortfalls can still get a lease. Afterwards the
+next call that needs a lease asks again. An unreachable object has a separate backoff of 1 s doubling to 30 s.
 
-Sizing. Each isolate the platform evicts strands its last balance, about one call's limit plus 3 s plus one lease unit
+The front fails closed. Frames its balance covers still run, the rest are refused, and no trusted or untrusted
+call is exempt. `budget: false` is the named opt-out. Operators see `start-failed` events classified
+`quota-spent`, `budget-spent`, `budget-unreachable` or `budget-wire-mismatch`, and `backoff-entered` and `backoff-left`
+events for the deployment classified `budget-spent`, `budget-unreachable`, `day-rolled` or `period-ended`. Deploy the front script whole,
+from one `@restact/runner` version.
+
+Sizing. Apply this rule to each enabled cap. Each isolate the platform evicts strands its last balance, about one
+call's limit plus 3 s plus one lease unit
 (a thousandth of the figure, held between 10 s and 300 s). Count the evictions in a day and add
 `evictions x (longest call limit + 3 s + unit)` to the expected spend. Add the slots too: a tenant that keeps its
 slots computing all day spends one day per slot, 2 x 86,400 child-seconds for an identified tenant and 4 x 86,400 for
-the anonymous bucket by default. A figure below that lets one tenant, or anyone through the anonymous bucket, trip the
+the anonymous bucket by default. Without a separate cap, a figure below that lets one tenant or the anonymous bucket trip the
 breaker for every tenant until 00:00 UTC. The example figure of 86,400 s is one child-second per second for a day, which a busy deployment can exceed. See [ADR 0026](../../docs/decisions/0026-dynamic-workers-executor.md).
 
 `waitUntil` is required: pass the function that `cloudflare:workers` exports, not a method of one request's context. Several
 requests for a verb with no stored artifact share one compile, and workerd drops the work of a request that has ended. The
 driver keeps the request that started the compile alive with `waitUntil` until the compile and the writes that store its
 artifact have settled, for at most 30 s from the start of the compile, so the other requests get their answer when the
-first one times out. The driver never passes a verb call to `waitUntil`.
+first one times out. The driver also holds each budget lease and refund for up to 5 seconds so that other requests
+can use the result after the first request ends. The driver never passes a verb call to `waitUntil`.
 
 A deploy smoke that admits once against the bound executor, and
 `driver.verify()`, are planned ([#449](https://github.com/restact/restact-js/issues/449)). One admit checks one kind's
@@ -1315,11 +1367,54 @@ What refuses a wrong setup:
 | Front and executor from different wire versions                                                                  | `unavailable` with `wire-mismatch` and the fix text                                      |
 | Neither or both containment statements, or no `budget`                                                           | `TypeError` from `createWorkerdDriver`                                                   |
 | No `waitUntil`, one that is not a function, or one that throws, as an unbound `ctx.waitUntil` does               | `TypeError` from `createWorkerdDriver` naming `waitUntil`                                |
-| `budget` without `namespace`, or a figure that is not a positive integer                                         | `TypeError` from `createWorkerdDriver` naming `budget.namespace` or `childSecondsPerDay` |
+| `budget` without `namespace`, or a figure that is not a positive integer                                         | `TypeError` from `createWorkerdDriver` naming `budget.namespace` or the invalid cap name |
 | The `BUDGET` object unreachable or out of version                                                                | `unavailable` (503, nothing ran) with `Retry-After`; a `start-failed` event              |
 | `externallyContained` without a `tenantKey` of 32 bytes                                                          | `TypeError` from `createWorkerdDriver` naming `tenantKey`                                |
 | `createWorkerdDriver` as an isolate's first build at module scope, a lazily imported module's top level included | `TypeError` from `createWorkerdDriver`                                                   |
 | `createCore` without `trustedVerbs: true` where the clock advances                                               | `TypeError` from `createCore` ([ADR 0019](../../docs/decisions/0019-trusted-verbs.md))   |
+
+### Estimating hosted costs
+
+`childSecondsPerDay` limits the child time the front counts per UTC day. It cannot cap your Cloudflare bill.
+A child can run beyond its reservation without adding to the count. The executor's calls to retire an isolate and
+check that it ended have no separate reservation. Even a refusal before dispatch can involve the front Worker
+and Durable Objects. Waiting for I/O after dispatch uses child time without using child CPU.
+
+Suppose you serve 10,000 requests a day. Each root frame takes 80 ms from send to answer, including a nested call
+whose own frame takes 20 ms. If both answer within their reservations, allow
+`10,000 × (80 + 20) / 1,000 = 1,000` child-seconds a day for those frames. Add deploys, unanswered runs and the
+balances lost to eviction as described above. Leave room for simultaneous reservations. Even a fast call with a
+2 s limit needs 5 s available up front.
+
+Estimate the bill separately. Sample a representative day, including cold starts, timeouts and busy periods.
+Check these figures in your account and project each over the billing period.
+
+- For [Workers](https://developers.cloudflare.com/workers/platform/pricing/), count requests and CPU milliseconds
+  for the front and the children together. Each RPC on a Dynamic Worker stub adds a request. Count `retire` and
+  any probes as well as `run` for all deploys (`validate` and `compile`), all anonymous invocations and invocations
+  by identified tenants with `freshIsolatePerCall: true`. Child CPU includes startup and execution. Use measured
+  CPU, since a child can keep running after the front answers `timeout`
+  ([hosted measurements](../../docs/decisions/0026-dynamic-workers-executor.md#cost)). If the front and children
+  together average 12 ms of CPU per request to the front, the example uses `10,000 × 12 × 30 = 3,600,000` CPU ms
+  over 30 days.
+- For [Dynamic Worker creations](https://developers.cloudflare.com/dynamic-workers/pricing/), count each distinct
+  Worker ID and code pair once per day. The executor reuses IDs by child kind, build, tenant slot and index.
+  More active tenants, overlapping frames or a new build can increase the count. At 40 distinct pairs each day,
+  allow `40 × 30 = 1,200` creations over those same 30 days. Check the total in Workers & Pages → Overview.
+- For [Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/), count requests and
+  duration in GB-seconds for the executor slots and every budget object your configuration uses. Concurrent
+  requests on one object share duration. Include SQLite rows read and written and stored data for each ledger.
+- Add [D1](https://developers.cloudflare.com/d1/platform/pricing/) usage if you use the example store, and
+  [Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/#pricing) ingestion
+  and storage if enabled.
+
+Apply your plan's rates and rounding to usage above the allowances left after other applications, then add the
+subscription fee. The [Workers spending limit](https://developers.cloudflare.com/workers/platform/spend-management/)
+covers requests and CPU. The separate
+[Durable Objects limit](https://developers.cloudflare.com/durable-objects/platform/spend-management/) covers
+requests, duration and storage operations but excludes stored data. Neither page lists Dynamic Worker creations,
+D1 or logs among the charges covered. Both limits can interrupt other applications on the account, and neither
+guarantees a maximum bill.
 
 ## Self-hosted workerd
 
@@ -1373,8 +1468,8 @@ The guest limits are the server's `pool` options. The front refuses `maxTicks`, 
 - Every call gets a fresh instance; nothing carries over between calls.
 - Pool memory: one added worker (instance plus spare) costs about 12 to 14 MiB of RSS, measured once by hand on
   Node 22, arm64 macOS. Peak is `maxWorkers` times the 24 MiB heap plus that overhead.
-  Workers above `size` that a deep tree started stay up for 30 s of idleness: at most 7 at the defaults, about 84 to
-  98 MiB. A composition tree holds at
+  Up to `size` idle workers stay up, about 48 to 56 MiB at the default 4. Workers above `size` that a deep tree started
+  stay up for 30 s of idleness: at most 5 at the defaults, about 60 to 70 MiB. A composition tree holds at
   most 8 frames, so 8 workers (7 blocked, 1 running); `maxWorkers` defaults to 9, which is one deepest tree plus one
   spare. Size it at about 8 per concurrent tree, or trees starve one another into `504` and `503`.
 - Under steady load a worker also holds garbage that V8 has not collected yet. On Node, with more than 1 GiB of memory, the
@@ -1385,13 +1480,14 @@ The guest limits are the server's `pool` options. The front refuses `maxTicks`, 
 
 ## Provenance
 
-The package ships restactd's `js_runner.wasm` from restactd commit `9060bd7904ddda0e6a4ae8ef7e69197a5e731b60`
-([release run 51872113225](https://github.com/restact/restactd/actions/runs/51872113225)), sha256
-`06e834111bd53e00b858bef51b92386cbdf18a05129bf09ac6cd10ee82b1ed73`. The bytes came from the
-[`v0.1.0-rc.2` release](https://github.com/restact/restactd/releases/tag/v0.1.0-rc.2), asset
-`restactd-runners-v0.1.0-rc.2.tar.gz`.
+The package ships restactd's `js_runner.wasm` from restactd commit `a05aa521ba71d8e00f79fd38694896edbdbb0ea6`
+([release run 52812646947](https://github.com/restact/restactd/actions/runs/52812646947)), sha256
+`f9825fc335db96870286eb54ff9433d80ef55c925cb9998dbd245405ddf0d6b0`. The bytes came from the
+[`v0.1.0-rc.4` release](https://github.com/restact/restactd/releases/tag/v0.1.0-rc.4), asset
+`restactd-runners-v0.1.0-rc.4.tar.gz`.
 `vendor/js_runner.json` records the pin. The build refuses to transpile bytes that do not match it, and the loader
-checks each core module's hash before compiling. See [ADR 0002](../../docs/decisions/0002-runner-provenance.md).
+checks each core module's hash before compiling. The licence texts of the third-party code compiled into the runners are
+in `vendor/THIRD-PARTY-LICENSES.txt`, from the same archive. See [ADR 0002](../../docs/decisions/0002-runner-provenance.md).
 
 ## Status
 

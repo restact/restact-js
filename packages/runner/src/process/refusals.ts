@@ -4,7 +4,16 @@
 import { escapeAndCut } from "../stubs.ts";
 import { COST_BASE } from "./cost.ts";
 import { MIB, UID_MIN_PROCESSES } from "./options.ts";
-import { SETPRIV, SETPRIV_BIN } from "./uid.ts";
+import {
+  LOADER_REPLACED,
+  NSS_PREFIX,
+  NSSWITCH,
+  RELATIVE_SEARCH_DIR,
+  SETPRIV,
+  SETPRIV_BIN,
+  UNKNOWN_ARCH,
+  USR_NSSWITCH,
+} from "./uid.ts";
 
 // A full URL: an installed package has no docs directory to open.
 export const DOCS_PAGE = "https://github.com/restact/restact-js/blob/main/docs/process-executor.md";
@@ -26,6 +35,8 @@ const CODES = [
   "uid-capabilities",
   "setpriv-absent",
   "setpriv-writable",
+  "uid-program-writable",
+  "uid-program-unlisted",
   "setpriv-options",
   "uid-range",
   "uid-proc-hidden",
@@ -166,6 +177,15 @@ type ValuesByCode = {
   "setpriv-absent": { path: Scalar; found: Scalar };
   // program is there only where the preset runs SETPRIV_BIN.
   "setpriv-writable": { path: Scalar; kind: Scalar; owner: Scalar; mode: Scalar; program?: Scalar };
+  // kind is file or directory.
+  "uid-program-writable": {
+    program: Scalar;
+    path: Scalar;
+    kind: Scalar;
+    owner: Scalar;
+    mode: Scalar;
+  };
+  "uid-program-unlisted": { program: Scalar; status: Scalar };
   "setpriv-options": { status: Scalar; version: Scalar };
   // last is there for a run of consecutive ids from id.
   "uid-range": { id: Scalar; place: Scalar; last?: Scalar; fitUidBase?: Scalar };
@@ -266,6 +286,28 @@ function setprivProgram(v: object): string {
   return Object.hasOwn(v, "program") && scalar(v, "program") === SETPRIV_BIN
     ? SETPRIV_BIN
     : SETPRIV;
+}
+
+// What has to change for there to be a list, by the file or module that has none and why.
+function unlistedFix(v: object): string {
+  const program = String(scalar(v, "program"));
+  if (program === NSSWITCH || program === USR_NSSWITCH) {
+    // One of the two constants, so it is no host text.
+    return (
+      "correct the `passwd`, `group`, `passwd_compat` and `group_compat` lines of `" +
+      program +
+      "`, so that each holds only service names and closed `[...]` actions"
+    );
+  }
+  if (program.startsWith(NSS_PREFIX)) {
+    return "install that library and run `ldconfig`, or change the account lines of `/etc/nsswitch.conf` so that neither they nor glibc's defaults bring in its service";
+  }
+  const status = scalar(v, "status");
+  if (status === RELATIVE_SEARCH_DIR) return "make every directory in that file an absolute path";
+  if (status === LOADER_REPLACED) {
+    return "restart the host, so that it runs with the loader that is installed now";
+  }
+  return "install the distribution's dynamically linked program at that path, so that the loader lists what it loads (`LD_TRACE_LOADED_OBJECTS=1` on glibc, `--list` on musl)";
 }
 // Fixed words only, so neither value of a refusal puts other text outside the quotes.
 function launcherMember(v: object): string {
@@ -663,6 +705,35 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
     },
     optOut: "launcher",
   },
+  "uid-program-writable": {
+    cause: (v) =>
+      "the " +
+      // Fixed words only, so the value puts no other text outside the quotes.
+      (scalar(v, "kind") === "directory" ? "directory " : "file ") +
+      val(v, "path") +
+      " is owned by uid " +
+      val(v, "owner") +
+      " and has mode " +
+      val(v, "mode") +
+      ", and " +
+      val(v, "program") +
+      " is or loads it: a slot that can write it runs its own code as the host or in later calls",
+    fix: () =>
+      "make the path owned by root and closed to group and others, as a distribution installs it, or use the bubblewrap preset",
+    optOut: "launcher",
+  },
+  "uid-program-unlisted": {
+    cause: (v) =>
+      "the host could not read the list of what " +
+      val(v, "program") +
+      " loads: " +
+      val(v, "status"),
+    fix: (v) =>
+      scalar(v, "status") === UNKNOWN_ARCH
+        ? "use the bubblewrap preset: under a loader named `libc.so` this check knows x64 and arm64 alone"
+        : unlistedFix(v) + ", or use the bubblewrap preset",
+    optOut: "launcher",
+  },
   "setpriv-options": {
     cause: (v) =>
       "setpriv refused the uid preset's options with " +
@@ -754,7 +825,7 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
       val(v, "mode") +
       ", and the check wants every directory from it up to / owned by the host's uid or root with no group or other write bit",
     fix: () =>
-      "start the host with TMPDIR, and NODE_COMPILE_CACHE where it is set, at a directory that the host's uid or root owns and that neither group nor others can write, with every directory above it owned and closed the same way: in Docker and podman `--tmpfs /run/restact-tmp:rw,mode=0700,size=16m -e TMPDIR=/run/restact-tmp`, in a systemd unit `RuntimeDirectory=restact-tmp`, `RuntimeDirectoryMode=0700` and `Environment=TMPDIR=%t/restact-tmp`",
+      "start the host with TMPDIR, and NODE_COMPILE_CACHE where it is set, at a directory that the host's uid or root owns and that neither group nor others can write, with every directory above it owned and closed the same way: in a Docker, podman or Kubernetes image use `RUN install -d -m 0700 /restact-tmp` then `ENV TMPDIR=/restact-tmp` (give a non-root host ownership). For writes on a read-only root use a writable mount, such as `--tmpfs /run/restact-tmp:rw,mode=0700,size=16m -e TMPDIR=/run/restact-tmp` in Docker or podman. In a systemd unit use `RuntimeDirectory=restact-tmp`, `RuntimeDirectoryMode=0700` and `Environment=TMPDIR=%t/restact-tmp`",
     optOut: "launcher",
   },
   "launcher-absent": {
@@ -858,9 +929,11 @@ const ENTRIES: { [C in RefusalCode]: Entry<ValuesByCode[C]> } = {
     fix: (v) => {
       const base = suggestedBase(v);
       return (
-        "restart the container or the systemd unit (`systemctl restart UNIT`), not the host process alone, so that no process of those ids is left; another uidBase leaves them running, so use one " +
-        (base === undefined ? "" : "(uidBase " + String(base) + " is free on this host now) ") +
-        "only if the pids are another running pool's"
+        "restart the container or the systemd unit (`systemctl restart UNIT`), not the host process alone. If the pids belong to another running pool, leave it running and set a different uidBase " +
+        (base === undefined
+          ? ""
+          : "(the host saw no process in the range starting at uidBase " + String(base) + ") ") +
+        "after checking that the new range owns no files and overlaps no other pool, including idle slots"
       );
     },
     optOut: "launcher",
@@ -1379,6 +1452,8 @@ const NO_WRAPPER: readonly RefusalCode[] = [
   "uid-capabilities",
   "setpriv-absent",
   "setpriv-writable",
+  "uid-program-writable",
+  "uid-program-unlisted",
   "setpriv-options",
   "uid-range",
   "uid-proc-hidden",
@@ -1454,6 +1529,14 @@ export class ProcessPoolRefusedError extends Error {
 
 // A message shows at most this many refusals; the error's refusals array holds all of them.
 const MAX_BLOCKS = 16;
+
+// Preflight is an operator's diagnostic. Show each fix even when the ordinary startup message would be cut.
+export function rethrowPreflight(error: unknown): never {
+  if (error instanceof ProcessPoolRefusedError && error.refusals.length > MAX_BLOCKS) {
+    throw new ProcessPoolRefusedError(error.refusals, error.refusals.map(refusalText).join("\n\n"));
+  }
+  throw error;
+}
 
 // One rejection for every refusal found, in the catalogue's order. A single refusal is its own text.
 export function refuse(rs: readonly Refusal[]): ProcessPoolRefusedError {

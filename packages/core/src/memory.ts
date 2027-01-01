@@ -1,3 +1,4 @@
+import { copyTree, isTree } from "./copy.ts";
 import type {
   Access,
   ArtifactStore,
@@ -7,6 +8,7 @@ import type {
   VerbRecord,
   VerbStore,
 } from "./types.ts";
+import { jsonBytes } from "./utf8.ts";
 
 // How many segments of a pattern the trie indexes; see the trie below.
 const TRIE_DEPTH = 8;
@@ -16,6 +18,31 @@ const INDEX_DEPTH = 8;
 // Compiled artifacts are rebuilt on a miss, so the cache may drop them; this bounds what an unbounded run of deploys
 // can pin.
 const DEFAULT_MAX_ARTIFACT_BYTES = 64 * 1024 * 1024;
+
+// The first `n` of `keys` after the cursor, in `order`. It sorts at most `room` keys at a time, keeps n of them and passes
+// over a later key that comes after the n-th, so a small page of many keys is no sort of them all. Keys often arrive in
+// order or in the opposite one, and starting at the nearer end passes over the most.
+function firstAfter(
+  keys: string[],
+  after: string | undefined,
+  n: number,
+  order: (a: string, b: string) => number,
+): string[] {
+  if (keys.length > 1 && order(keys[0] as string, keys.at(-1) as string) > 0) keys.reverse();
+  const room = Math.max(4 * n, 1024);
+  const held: string[] = [];
+  let last: string | undefined;
+  for (const k of keys) {
+    if (after !== undefined && order(k, after) <= 0) continue;
+    if (last !== undefined && order(k, last) > 0) continue;
+    held.push(k);
+    if (held.length < room) continue;
+    held.sort(order);
+    held.length = n;
+    last = held[n - 1];
+  }
+  return held.sort(order).slice(0, n);
+}
 
 // Code-point order, which is UTF-8 byte order; the default sort and `<` compare UTF-16 code units.
 const byCodePoint = (a: string, b: string) => {
@@ -30,8 +57,22 @@ const byCodePoint = (a: string, b: string) => {
   }
 };
 
+// What each owner holds, a count and a size; an owner back at nothing is dropped.
+function tally() {
+  const held = new Map<string | null, { n: number; bytes: number }>();
+  const move = (owner: string | null, n: number, bytes: number) => {
+    const f = held.get(owner) ?? { n: 0, bytes: 0 };
+    f.n += n;
+    f.bytes += bytes;
+    if (f.n === 0 && f.bytes === 0) held.delete(owner);
+    else held.set(owner, f);
+  };
+  return { held, move };
+}
+
 // Every call checks and writes in one synchronous step on one thread, so the conditional write is
-// atomic without a lock. Values are cloned on the way in and out so a caller cannot edit a stored one.
+// atomic without a lock. Values are cloned on the way in and out so a caller cannot edit a stored one: structuredClone
+// on every write, and on a read copyTree where the stored record is plain data.
 export function memoryStore(opts: { maxArtifactBytes?: number } = {}): {
   objects: ObjectStore;
   verbs: VerbStore;
@@ -44,6 +85,11 @@ export function memoryStore(opts: { maxArtifactBytes?: number } = {}): {
   const nextVersion = () => `v${++counter}`;
 
   const objs = new Map<string, Stored>();
+  // The stored records, of objects and verbs, that copyTree copies as structuredClone would.
+  const trees = new WeakSet<object>();
+  // `v` is `record` or a part of it.
+  const copyOf = <T>(record: object, v: T): T =>
+    trees.has(record) ? copyTree(v) : structuredClone(v);
   // The keys below each ancestor path, so a read below a path does not pass over the whole store. A key is held under
   // its first INDEX_DEPTH ancestors only: whoever may write must not be able to make one object cost a set per segment
   // of a long path. A set keeps the order of `objs`, and an empty one is dropped.
@@ -79,18 +125,10 @@ export function memoryStore(opts: { maxArtifactBytes?: number } = {}): {
   }
   // Each owner's figures, moved in the same synchronous step as the write (ADR 0033). The core's own /@shared records
   // have no owner to charge, so an ownerless one stays out of the tally.
-  const held = new Map<string | null, { n: number; bytes: number }>();
+  const { held, move } = tally();
   const shared = (path: string, owner: string | null) =>
     owner === null && (path === "/@shared" || path.startsWith("/@shared/"));
-  const move = (owner: string | null, n: number, bytes: number) => {
-    const f = held.get(owner) ?? { n: 0, bytes: 0 };
-    f.n += n;
-    f.bytes += bytes;
-    if (f.n === 0 && f.bytes === 0) held.delete(owner);
-    else held.set(owner, f);
-  };
-  const sizeOf = (o: Stored | Omit<Stored, "version">) =>
-    new TextEncoder().encode(JSON.stringify(o.members)).length;
+  const sizeOf = (o: Stored | Omit<Stored, "version">) => jsonBytes(o.members);
   // deleteObject and deleteBound share it, so neither goes through a public member a host could replace.
   const dropObject = (path: string, ifVersion: string): boolean => {
     const was = objs.get(path);
@@ -105,22 +143,22 @@ export function memoryStore(opts: { maxArtifactBytes?: number } = {}): {
     atomicConditional: true,
     getObject: (path) => {
       const o = objs.get(path);
-      return o && structuredClone(o);
+      return o && copyOf(o, o);
     },
     getAccess: (path): Access | undefined => {
       const o = objs.get(path);
       if (!o) return undefined;
       const { owner, policy, version } = o;
-      return structuredClone(
-        policy === undefined ? { owner, version } : { owner, policy, version },
-      );
+      return copyOf(o, policy === undefined ? { owner, version } : { owner, policy, version });
     },
     putObject: (path, next, ifVersion) => {
-      if ((objs.get(path)?.version ?? null) !== ifVersion) return false;
-      const version = nextVersion();
       const was = objs.get(path);
+      if ((was?.version ?? null) !== ifVersion) return false;
+      const version = nextVersion();
       if (was && !shared(path, was.owner)) move(was.owner, -1, -sizeOf(was));
-      objs.set(path, { ...structuredClone(next), version });
+      const stored = { ...structuredClone(next), version };
+      if (isTree(stored)) trees.add(stored);
+      objs.set(path, stored);
       if (!was) index(path);
       if (!shared(path, next.owner)) move(next.owner, 1, sizeOf(next));
       return version;
@@ -131,7 +169,8 @@ export function memoryStore(opts: { maxArtifactBytes?: number } = {}): {
       return { objects: f?.n ?? 0, bytes: f?.bytes ?? 0 };
     },
     scanDescending: true,
-    // Each call sorts the keys below the prefix. Malformed input throws as store-sql's scan does.
+    // Each call reads every key below the prefix; an index in order would cost each write and each prefix its memory.
+    // Malformed input throws as store-sql's scan does.
     scan: (prefix, after, limit, o) => {
       for (const [v, what] of [
         [prefix, "scan prefix"],
@@ -144,17 +183,15 @@ export function memoryStore(opts: { maxArtifactBytes?: number } = {}): {
         throw new TypeError('memoryStore: scan prefix must start and end with "/"');
       if (!Number.isSafeInteger(limit) || limit < 1)
         throw new TypeError("memoryStore: limit must be a positive safe integer");
-      const down = o?.descending === true;
-      const keys = [...below(prefix.slice(0, -1))]
-        .filter(
-          (k) =>
-            after === undefined || (down ? byCodePoint(k, after) < 0 : byCodePoint(k, after) > 0),
-        )
-        .sort(down ? (a, b) => byCodePoint(b, a) : byCodePoint);
+      const order =
+        o?.descending === true ? (a: string, b: string) => byCodePoint(b, a) : byCodePoint;
+      // One more than the page, for `more`.
+      const keys = firstAfter([...below(prefix.slice(0, -1))], after, limit + 1, order);
       return {
-        items: keys
-          .slice(0, limit)
-          .map((k) => ({ path: k, object: structuredClone(objs.get(k) as Stored) })),
+        items: keys.slice(0, limit).map((k) => {
+          const o = objs.get(k) as Stored;
+          return { path: k, object: copyOf(o, o) };
+        }),
         more: keys.length > limit,
       };
     },
@@ -172,21 +209,12 @@ export function memoryStore(opts: { maxArtifactBytes?: number } = {}): {
   };
 
   const recs = new Map<string, VerbRecord>();
-  const verbHeld = new Map<string | null, { n: number; bytes: number }>();
-  const moveVerb = (owner: string | null, n: number, bytes: number) => {
-    const f = verbHeld.get(owner) ?? { n: 0, bytes: 0 };
-    f.n += n;
-    f.bytes += bytes;
-    if (f.n === 0 && f.bytes === 0) verbHeld.delete(owner);
-    else verbHeld.set(owner, f);
-  };
+  const { held: verbHeld, move: moveVerb } = tally();
   const key = (pattern: string, name: string) => `${pattern}\0${name}`;
-  const headerOf = ({
-    lang: _l,
-    code: _c,
-    artifactHashes: _a,
-    ...header
-  }: VerbRecord): VerbHeader => structuredClone(header);
+  const headerOf = (r: VerbRecord): VerbHeader => {
+    const { lang: _l, code: _c, artifactHashes: _a, ...header } = r;
+    return copyOf(r, header);
+  };
 
   // A segment trie of the patterns beside the record map, so a lookup costs the nodes along the path and not the
   // catalog. Maps, not objects, because a segment such as "__proto__" is data. Empty nodes are pruned on delete.
@@ -299,11 +327,9 @@ export function memoryStore(opts: { maxArtifactBytes?: number } = {}): {
     const was = recs.get(k);
     if (was) moveVerb(was.owner, -1, -was.code.length);
     moveVerb(rec.owner, 1, rec.code.length);
-    const stored: VerbRecord = {
-      ...structuredClone({ ...rec, code: undefined }),
-      code: new Uint8Array(rec.code),
-      version,
-    };
+    const rest = structuredClone({ ...rec, code: undefined });
+    const stored: VerbRecord = { ...rest, code: new Uint8Array(rec.code), version };
+    if (isTree(rest)) trees.add(stored);
     recs.set(k, stored);
     insert(stored);
     return version;
@@ -384,7 +410,7 @@ export function memoryStore(opts: { maxArtifactBytes?: number } = {}): {
     get: (pattern, name) => {
       const r = recs.get(key(pattern, name));
       // A fresh array: structuredClone would carry a pooled Buffer's whole backing store.
-      return r && { ...structuredClone({ ...r, code: undefined }), code: new Uint8Array(r.code) };
+      return r && { ...copyOf(r, { ...r, code: undefined }), code: new Uint8Array(r.code) };
     },
     put: putRec,
     delete: (pattern, name, ifVersion) => {

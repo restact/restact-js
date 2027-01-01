@@ -2,7 +2,7 @@
 
 [Decision records](README.md) · [Runner provenance](../../packages/runner/README.md#provenance)
 
-Status: Accepted, 2026-11-08, approved by Chris.
+Status: Accepted.
 
 ## Context
 
@@ -13,8 +13,8 @@ interrupt (restactd#818) live inside them. restactd had no release or tag when t
 release is restactd#485. The `runners` artifact from its `release.yml` is kept for one day in a private repository.
 
 jco (ADR 0001) transpiles the component into core modules and JavaScript glue in `packages/runner/gen/`, which is
-gitignored and ships in the package. The tarball holds `dist`, `gen` and `vendor/js_runner.json`, not the vendored
-wasm, which is build input only. That glue binds the runner's imports to the host, so it sits on the same
+gitignored and ships in the package. The tarball holds `dist`, `gen`, the two pin files and
+`vendor/THIRD-PARTY-LICENSES.txt`, not the vendored wasm, which is build input only. That glue binds the runner's imports to the host, so it sits on the same
 boundary as the runner bytes.
 
 ## Decision
@@ -25,13 +25,13 @@ runner-reserved code such as `cpu-budget` that this package would report as the 
 descends from `cbc0b19`. If a pinned runner fails the heap guard test (ADR 0003), the floor moves to the restactd
 commit that fixes it.
 
-The current pin is the js runner of restactd release `v0.1.0-rc.2`, built from commit
-`9060bd7904ddda0e6a4ae8ef7e69197a5e731b60` by release run 51872113225
-(<https://github.com/restact/restactd/actions/runs/51872113225>), asset `restactd-runners-v0.1.0-rc.2.tar.gz` (sha256
-`2ad2f8c43825df678075c513515df4b5c98f595290e3ad9d9a5a44418b81b8dc`, from the release's `checksums.txt`).
-`packages/runner/vendor/js_runner.wasm` has sha256 `06e834111bd53e00b858bef51b92386cbdf18a05129bf09ac6cd10ee82b1ed73`.
+The current pin is the js runner of restactd release `v0.1.0-rc.4`, built from commit
+`a05aa521ba71d8e00f79fd38694896edbdbb0ea6` by release run 52812646947
+(<https://github.com/restact/restactd/actions/runs/52812646947>), asset `restactd-runners-v0.1.0-rc.4.tar.gz` (sha256
+`c10a3c943d44352da2c6a90d5ba4606fcc9b9531a169d35dab8331619aff6045`, from the release's `checksums.txt`).
+`packages/runner/vendor/js_runner.wasm` has sha256 `f9825fc335db96870286eb54ff9433d80ef55c925cb9998dbd245405ddf0d6b0`.
 `vendor/js_runner.json` records the repository, full commit, run URL, release, asset, file, sha256, retrieval date
-(2026-12-26) and the release page as evidence (<https://github.com/restact/restactd/releases/tag/v0.1.0-rc.2>). The
+and the release page as evidence (<https://github.com/restact/restactd/releases/tag/v0.1.0-rc.4>). The
 committed bytes are the pin; a version release does not expire, so its page is the lasting record. The wasm-runner pair
 comes from the same asset and keeps its own pin file ([ADR 0015](0015-wasm-verbs.md)).
 
@@ -44,7 +44,7 @@ The bytes are checked twice:
   test and pack, first refuses a vendored wasm that fails its pin, then rebuilds `gen/` when the component hash, the
   glue hash, a core module's hash or the jco version differs (a hand-edited glue among them) or a listed file is
   missing, or when the `generator` digest (SHA-256 of `scripts/transpile.ts` and `scripts/pair.ts`, where the jco flags
-  live, and since 2026-12-24 of `src/coreNames.ts`, which names the shared core modules) differs. The Dynamic Workers child bundle (`gen/workerd/js-child.js`, [ADR
+  live, since 2026-12-24 of `src/coreNames.ts`, which names the shared core modules, and since 2026-12-30 of `scripts/glue.ts`) differs. The Dynamic Workers child bundle (`gen/workerd/js-child.js`, [ADR
   0026](0026-dynamic-workers-executor.md)) has its own entries, `jsChild` and `childBuild`, and so do the wr and cc
   bundles (`wrChild`, `ccChild`; `childBuild` is taken over every digest present). The wr kind runs a second JSPI build
   of the pinned `wasm_runner`, `gen/wasm_runner_jspi/`, made by `transpile.ts` from the same pinned bytes, with entries
@@ -81,7 +81,7 @@ rewritten memory maximum. A runner fix goes to restactd and arrives here as a re
 restactd never built or tested, and the pin would no longer say where they came from. That is why the missing
 linear-memory maximum is restactd#1238 and not a transpile step here.
 
-A re-pin is one PR that replaces both vendor files, names a commit at or after the floor, and records new evidence;
+A re-pin is one PR that replaces the vendored files, the licence texts of the same asset included, names a commit at or after the floor, and records new evidence;
 the full test suite, the heap guard included, runs on the new bytes. The next is planned at restactd's `v0.1.0`.
 
 ## jco bumps
@@ -97,6 +97,14 @@ ecosystem. The jco PR's author runs the transpile on the base and on the head an
 The core module hashes in `gen/integrity.js` should not change, because jco takes those modules from the pinned
 component; if one does, jco now alters the runner's bytes and the PR stops until we know why. jco releases are
 watched by hand; Dependabot gives no notice of them.
+
+Amended 2026-12-30 ([#1093](https://github.com/restact/restact-js/issues/1093)): `scripts/glue.ts` rewrites jco's glue for the
+js runner and the wasm runner, both builds of each, before `transpile.ts` hashes it ([ADR 0003](0003-drivers-and-bounds.md),
+Amendment, 2026-12-30 (#1093)). The core modules keep their bytes and hashes. `glue.ts` holds
+the SHA-256 of the jco output each edit was read against, and the build stops on any other output, since a text that still matches
+an edit may behave differently around it. A jco bump that changes the glue therefore changes `glue.ts`: read the new glue against
+the edits, then record the hash the build prints. A pull request that changes `glue.ts` puts the `gen/`
+diff in its description, as a jco bump does.
 
 ## Alternatives considered
 

@@ -40,8 +40,8 @@ const bridge =
     new Promise<unknown>((ok, fail) => {
       const id = ++seq;
       waiting.set(id, { iface, fn, ok, fail });
-      // The in-process driver appends the tree's time left to compose.invoke; the host's own clock supplies it.
-      send({ t: "bridge", id, iface, fn, args: iface === "compose" ? args.slice(0, 2) : args });
+      // The in-process driver appends the tree's time left to each compose call; the host's own clock supplies it.
+      send({ t: "bridge", id, iface, fn, args: iface === "compose" ? args.slice(0, -1) : args });
     });
 
 function answer(id: number, r: Reply): void {
@@ -72,7 +72,7 @@ const runner = createRunner({
   wasm: nodeSource,
   maxTicks: cfg.maxTicks,
   asyncImports: true,
-  [poolCap]: { rawLog: true },
+  [poolCap]: { rawLog: true, ownerRefills: true },
 } as never) as Runner & { [warmUp]: () => Promise<void> };
 const sink = (e: LogEntry) => send({ t: "log", e });
 
@@ -145,6 +145,8 @@ function onLine(line: string): void {
       if (waiting.size > 0) return;
       // Always false: the replies are read as they arrive, so none is left unread when a job ends.
       send({ t: "done", outcome, stray: false });
+      // Built after done is written. A failed refill is dropped and the next job builds its own.
+      runner[warmUp]().catch(() => {});
     });
 }
 

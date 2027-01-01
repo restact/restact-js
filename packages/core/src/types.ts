@@ -299,6 +299,8 @@ export interface PrincipalProvider<H = unknown> {
   readonly configured: boolean;
   readonly identityFields: readonly string[];
   readonly challenge: string;
+  // The challenge of a credential that fails verification, which a refused person's gets too (ADR 0051). Default: `challenge`.
+  readonly invalidChallenge?: string;
 }
 // ADR 0007 and 0009: the runner's entry, with the frame's route and depth bound by the core.
 export type VerbLogEntry = {
@@ -393,7 +395,7 @@ export type InvokeResult =
     };
 
 // What a driver reports for a failed call. `retryAfterMs` is the driver's own remaining backoff on a refusal it minted;
-// the core reads it only from a minted `unavailable`.
+// the core reads it only from a minted `unavailable` or child-time `quota`.
 export type DriverError = { code: string; message: string; minted: boolean; retryAfterMs?: number };
 export type WasmOutcome<T> = { ok: true; value: T } | { ok: false; error: DriverError };
 // The wasm verb driver the core deploys through (ADR 0015); the package runner satisfies it structurally, so the
@@ -433,7 +435,8 @@ export type WasmVerbDriver = {
       imports?: unknown;
       onLog?: (e: RunnerLogEntry) => void;
       http?: boolean; // run as an HTTP verb (RUN mode 0x03), decided by the record
-      // The request deadline's signal (#240); the call resolves `timeout` when it aborts.
+      // The request deadline's signal (#240), or for a composed call one that also aborts when its composer ends; the
+      // call resolves `timeout` when it aborts.
       signal?: AbortSignal;
       // Names this call in a driver's operator events; `Core.executorContext` maps it back.
       correlationId?: string;
@@ -480,8 +483,8 @@ export type VerbRunner = {
       onLog?: (e: RunnerLogEntry) => void;
       // The verb's memory limit in bytes, from its stored `mem_mb`; passed only to a runner with `heapCap`.
       heapBytes?: number;
-      // The request deadline's signal (#240): resolve `timeout` when it aborts. A rejection after the deadline is
-      // still answered 504.
+      // The request deadline's signal (#240), or for a composed call one that also aborts when its composer ends:
+      // resolve `timeout` when it aborts. A rejection after the deadline is still answered 504.
       signal?: AbortSignal;
       // Names this call in a driver's operator events; `Core.executorContext` maps it back.
       correlationId?: string;
@@ -513,9 +516,9 @@ export type IdentityOptions = {
   // Claim names verbs may read in pairwise mode; default none. Never `sub` or `act`.
   claims?: readonly string[];
 };
-// A secret's key: the object's concrete path and the version the core minted for one write.
+// A value's key: the secret's name with a leading slash, and the version the core minted for one write.
 export type SecretRef = { path: string; version: string };
-// The host's secrets store (ADR 0030). The mount hands it a string and never reads one back.
+// The host's secrets store (ADR 0030), behind `<base>/secrets`. No route reads a value back.
 export interface SecretsBackend {
   put(ref: SecretRef, value: string, opts?: { signal?: AbortSignal }): Promise<void>;
   // Core-internal consumers only; no route and no import reaches it.
@@ -548,17 +551,17 @@ export type SecretResolver = (
   lookup: SecretLookup,
   opts: { signal: AbortSignal },
 ) => MaybePromise<SecretAnswer>;
-// One of two forms. With `backend` the core manages secrets at `mounts`: route patterns without a leading slash, in the
-// object grammar (concrete segments and `{id}`). With `resolve` the host does, and the core serves nothing for them.
+// One of two forms. With `backend` the core manages secrets at `<base>/secrets`; it needs a writable object store with
+// `scan`. With `resolve` the host manages them, and `<base>/secrets` is 404.
 export type SecretsOptions =
-  | { mounts: readonly string[]; backend: SecretsBackend; resolve?: undefined }
-  | { resolve: SecretResolver; mounts?: undefined; backend?: undefined };
+  | { backend: SecretsBackend; resolve?: undefined }
+  | { resolve: SecretResolver; backend?: undefined };
 
 export type CoreOptions<H = unknown> = {
   // The prefix the server is mounted at, as the core receives it: empty, or `/segment`s. Routes requests, discovery and /mcp.
   basePath: string;
   // The prefix clients use, for every URI reference the core writes (today the Content-Location of a verb property, the
-  // uri of an MCP binary resource, the resolved form of an HTTP verb's relative Location and request.apiRoot()).
+  // uri of an MCP binary resource, the resolved form of an HTTP verb's relative Location and apiRoot()).
   // Same grammar as basePath; defaults to basePath. Set it when a proxy strips the prefix before the request arrives.
   // Configuration only, never read from a request header field.
   publicBasePath?: string;
@@ -628,6 +631,13 @@ export type CoreOptions<H = unknown> = {
   // deploy may lend its own authority to its code and to every caller that code's `execute` policy admits. Absent or
   // false, a stored record that carries the opt-in is held (501). Anything other than a boolean throws.
   runsAsOwner?: boolean;
+  // ADR 0052: whose verbs may run with somebody else's authority. Asked with a verb's owner, or with `null` for a verb that
+  // has no owner and no recorded writer. Synchronous; only `true` trusts. Needs a configured provider. Absent: everybody.
+  trustedAuthor?: (sub: string | null) => boolean;
+  // ADR 0051: asked with the subject of each signed-in request, and with the owner's before a verb runs as that owner.
+  // `true` refuses: a 401 for the request, a 503 for the verb. A throw, a rejection, another value or no answer in time is
+  // a 503. Needs a configured provider. Absent: nobody is refused.
+  refuseSubject?: (sub: string) => boolean | Promise<boolean>;
   // ADR 0039: absent or false, the six accessor names stay reserved and `active-properties` is not advertised. `true`
   // lets a verb be deployed, declared in `calls` and invoked under an accessor name. With a configured provider and
   // implicit binding, construction throws unless the object form names the opt-out. Any other value throws.
@@ -649,7 +659,7 @@ export type CoreOptions<H = unknown> = {
   // signed-in caller may create at a free path.
   mayCreate?: (principal: Principal, path: string) => boolean;
   // ADR 0030: with `backend`, `secrets-management` is advertised and served. With `resolve`, or absent, it is not, and
-  // `value` is ordinary data.
+  // every request on `<base>/secrets` is 404.
   secrets?: SecretsOptions;
   // ADR 0033: a soft cap on what one owner holds, the owner being the one recorded when the object or verb was
   // created. Each member is a whole number from 0 (a cap of zero); an absent member is no cap. A write that would

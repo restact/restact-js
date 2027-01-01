@@ -96,6 +96,12 @@ type FactoryInput = {
 } & Record<string, unknown>;
 type PoolModule = {
   createProcessPool(o?: unknown): Promise<Pool>;
+  startPool(
+    o: unknown,
+    internal: { extraReachTargets: readonly string[] },
+    deps: Deps,
+    mode: "preflight",
+  ): Promise<Pool["containment"]>;
   startForwardingPool(
     o: unknown,
     internal: { extraReachTargets: readonly string[]; onEvent?: (e: never) => unknown },
@@ -507,7 +513,7 @@ test("7h.05 NOT_CONTAINED names each residual of the threat model", async () => 
     ["none", "memory means the host's memory", /host'?s? memory|memory of the host/i],
     ["uid", "the host's uid and capabilities with code loaded from /tmp", /\/tmp/, /capabilit/i],
     ["uid", "no helper: network, CPU and slot outlast the deadline", /helper/i, /deadline/i],
-    ["uid", "trusted binaries, unchecked at startup", /trusted|root-owned/i, /start-?up/i],
+    ["uid", "what a startup check of owner and mode misses", /start-?up/i, /access control list/i],
     ["bubblewrap", "a workspace checkout's .env is readable", /\.env/, /workspace|checkout/i],
   ];
   const missing = residuals.filter(([preset, , ...res]) => !named(preset, ...res));
@@ -518,8 +524,11 @@ test("7h.05 NOT_CONTAINED names each residual of the threat model", async () => 
   );
   const uid = (NOT_CONTAINED.uid ?? []).join("\n");
   assert.doesNotMatch(uid, /slot runs setpriv/i, "a slot does not run setpriv");
-  assert.match(uid, /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/635/, "#635 is a full URL");
-  assert.doesNotMatch(uid, /(?<!issues\/)#635/, "a bare #635 is a link to nothing");
+  assert.doesNotMatch(
+    uid,
+    /issues\/635|#635/,
+    "what a slot can write is checked: no line cites 635",
+  );
 });
 
 // The residual lines as ADR 0024's threat model states them, and none of the lines they replace.
@@ -546,9 +555,7 @@ test("7h.05 NOT_CONTAINED carries the corrected residual lines and none of the l
       "If the host loads code from /tmp, an escaped verb can run its code as the host, with the host's uid and capabilities.",
       "While no helper runs, a slot's processes keep the network, CPU and slot past the deadline; maxProcesses such slots leave every call unavailable.",
       "After such a loss a restarted host refuses the uid range until the container restarts.",
-      "setpriv's loader and libraries, /bin/sh, env, cat and readlink are trusted to be root-owned and closed; startup does not check them.",
-      "A slot that can write setpriv's loader or a library it loads runs its own code as the host, with its four capabilities, at the next start.",
-      "A slot that can write /bin/sh, env, cat or readlink carries an escape into later calls: https://github.com/restact/restact-js/issues/635",
+      "Startup checks the owner and mode of setpriv, /bin/sh, env, cat, readlink and what they load: a change after startup, and an access control list, are not seen.",
       "A slot can read every file others may read, such as 0644 configuration and secret and token mounts, and every process's command line.",
     ],
   };
@@ -576,6 +583,9 @@ test("7h.05 NOT_CONTAINED carries the corrected residual lines and none of the l
       "While no helper runs, a slot's processes keep the network, CPU and slot past the deadline.",
       "setpriv, /bin/sh, env, cat and readlink are trusted to be root-owned and closed; startup checks neither.",
       "A slot that can write one of those files runs its own code as the host or in later calls: see https://github.com/restact/restact-js/issues/635",
+      "setpriv's loader and libraries, /bin/sh, env, cat and readlink are trusted to be root-owned and closed; startup does not check them.",
+      "A slot that can write setpriv's loader or a library it loads runs its own code as the host, with its four capabilities, at the next start.",
+      "A slot that can write /bin/sh, env, cat or readlink carries an escape into later calls: https://github.com/restact/restact-js/issues/635",
     ],
   };
   for (const [preset, lines] of Object.entries(want)) {
@@ -1026,12 +1036,14 @@ test("7h.08 a polluted Object.prototype.forwarding reaches neither the forwarder
   try {
     await forwardingProbe((forward, rawLog) => {
       proto.forwarding = { forward, rawLog, log: true };
+      proto.fw = { forward, rawLog, log: true };
       proto.__forwarding = { forward, rawLog, log: true };
       proto.rawLog = rawLog;
       return {};
     });
   } finally {
     delete proto.forwarding;
+    delete proto.fw;
     delete proto.__forwarding;
     delete proto.rawLog;
   }
@@ -1429,6 +1441,53 @@ const UID_OPTIONS = {
   maxProcesses: 4,
   memoryLimitBytes: MIN_MEMORY,
 } as const;
+
+test("673 preflight ends after the uid proof and a later pool proves the host again", async () => {
+  const { startPool } = await load();
+  const r = rig({ proof: proofUid(300_000, 4) });
+  const report = await startPool(UID_OPTIONS, { extraReachTargets: [] }, r.deps, "preflight");
+  assert.equal(r.t.proves.length, 1);
+  assert.equal(r.t.proves[0]?.reach, "test");
+  assert.equal(r.t.proves[0]?.memoryLimitBytes, MIN_MEMORY);
+  assert.equal(r.t.helperStarts.length, 0);
+  assert.equal(r.t.factoryInputs.length, 0);
+  assert.equal(r.t.fake.execs.length, 0);
+  assert.ok(Object.isFrozen(report));
+  assert.deepEqual(report.uidRange, { first: 300_000, last: 300_004, helper: 300_004 });
+  await withPool(UID_OPTIONS, r, async (pool) => {
+    assert.equal(r.t.proves.length, 2);
+    assert.equal(r.t.helperStarts.length, 1);
+    assert.deepEqual(pool.containment, report);
+  });
+});
+
+test("673 preflight rejects bad options before proof and keeps every refusal from the proof", async () => {
+  const { startPool } = await load();
+  const error = refuse(
+    Array.from(
+      { length: 17 },
+      (_, i): Refusal => ({
+        code: "uid-range",
+        values: { id: 300_000 + i, place: i % 2 ? "/etc/group" : "/etc/passwd" },
+      }),
+    ),
+  );
+  const r = rig({ proveError: error });
+  const preflight = (o: unknown) => startPool(o, { extraReachTargets: [] }, r.deps, "preflight");
+  await assert.rejects(preflight({ ...UID_OPTIONS, maxProcesses: 1 }), RangeError);
+  assert.equal(r.t.proves.length, 0);
+  await assert.rejects(preflight({ ...UID_OPTIONS, maxProcesses: 16, uncontained: true }), (e) => {
+    assert.ok(e instanceof ProcessPoolRefusedError);
+    assert.deepEqual(e.refusals, error.refusals);
+    assert.equal(e.message.match(/^Fix: /gm)?.length, 17);
+    assert.equal(e.message.match(/^Docs: .*#uid-range$/gm)?.length, 17);
+    return true;
+  });
+  assert.equal(r.t.proves.length, 1);
+  assert.equal(r.t.proves[0]?.launcher.preset?.k, "uid");
+  assert.equal(r.t.helperStarts.length, 0);
+  assert.equal(r.t.factoryInputs.length, 0);
+});
 
 test("7h.14 the uid run-time helper starts with replyMs equal to the end's own wait, over the range", async () => {
   const h = fakeRuntimeHelper();

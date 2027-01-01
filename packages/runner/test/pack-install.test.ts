@@ -159,6 +159,7 @@ const FRONT_SET = [
     "budget-name",
     "budget-object",
     "budget",
+    "quota",
     "diagnostics",
   ].map((f) => `dist/workerd/${f}.js`),
   ...[
@@ -189,6 +190,7 @@ const EXECUTOR_SET = [
     "wireVersion",
   ].map((f) => `dist/workerd/${f}.js`),
   "dist/integrityError.js",
+  "dist/own.js",
   "gen/integrity.js",
 ];
 const CHILD_FILES = ["js", "wr", "cc"].map((k) => `gen/workerd/${k}-child.js`);
@@ -224,7 +226,7 @@ test(
   },
 );
 
-test("the tarball holds nothing beyond the package files, dist, gen and the two pins", slow, () => {
+test("the tarball holds nothing beyond package files, dist, gen, licences and pins", slow, () => {
   const paths = listing.filter((f) => !f.endsWith("/"));
   const ok = (f: string) =>
     ["package/package.json", "package/README.md", "package/LICENSE", "package/LICENSE.md"].includes(
@@ -232,6 +234,7 @@ test("the tarball holds nothing beyond the package files, dist, gen and the two 
     ) ||
     f.startsWith("package/dist/") ||
     f.startsWith("package/gen/") ||
+    f === "package/vendor/THIRD-PARTY-LICENSES.txt" ||
     f === "package/vendor/js_runner.json" ||
     f === "package/vendor/wasm-runner.pin.json";
   assert.deepEqual(
@@ -624,6 +627,18 @@ export const pool = () => ${name}(5);
 `;
     assert.equal(check("node-consumer.ts", use("createPool", "node")), "", "control: ./node");
     assert.equal(check("process-consumer.ts", use("createProcessPool", "process")), "");
+    assert.equal(
+      check(
+        "preflight-consumer.ts",
+        `
+import { preflightProcessPool, type ContainmentReport, type ProcessPoolOptions } from "@restact/runner/process";
+export const check: (options?: ProcessPoolOptions) => Promise<ContainmentReport> = preflightProcessPool;
+// @ts-expect-error options are an object
+preflightProcessPool(5);
+`,
+      ),
+      "",
+    );
   },
 );
 

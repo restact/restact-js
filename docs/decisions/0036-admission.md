@@ -55,6 +55,9 @@ Amended 2026-12-24, for [#911](https://github.com/restact/restact-js/issues/911)
 of section 16 now follows the body read, since its JSON-RPC answer carries the request's id. A request with an
 unsupported revision is therefore authenticated and admitted first ([ADR 0017](0017-mcp-facet.md) section 3).
 
+Amended 2026-12-30, for [#1094](https://github.com/restact/restact-js/issues/1094): `createPool`'s default `size` is 4,
+not 2 ([ADR 0023, Amendment, 2026-12-30](0023-executor-family.md#amendment-2026-12-30-1094)). The rulings are unchanged.
+
 ## Context
 
 #248 asks for global and per-tenant limits on retained bytes and outstanding work, reserved before a large buffer is
@@ -74,6 +77,7 @@ fit one deepest tree and one spare, though a flat call waits for one of the pool
 every frame (ADR 0024 section 1), at about 200 ms of CPU each (ADR 0023 section 8). One caller can therefore hold every
 executor, with one deep tree or several shallow ones, while every other caller's calls queue until their deadlines: "one
 caller can hold the process pool: availability, not confidentiality" (ADR 0023 section 8, ADR 0024 Consequences).
+Amended 2026-12-30 ([#1094](https://github.com/restact/restact-js/issues/1094)): `createPool`'s default `size` is 4.
 
 The draft has the two codes: `quota` (`429`), "per-tenant quota or rate exceeded" (P l.2083), and `unavailable` (`503`),
 "a server-wide capacity is full" (P l.2106). A server "MAY apply per-tenant quotas" (P l.1416-1417) and "SHOULD enforce
@@ -201,6 +205,7 @@ frames of a component whose artifact and input come to 8 MiB, and fewer of a lar
 Why A: the bound #301 asks for holds on every host that does not opt out, at defaults that still let one caller's
 deepest tree run. Admission's counts alone do not keep one key from holding the default pool: two spinning calls fill
 its `size` of 2. The scheduler's share per key does (Consequences).
+Amended 2026-12-30 ([#1094](https://github.com/restact/restact-js/issues/1094)): `createPool`'s default `size` is 4.
 
 ### 8. Anonymous callers
 
@@ -615,7 +620,9 @@ code and the detail; and `core.invoke`, which answers `{ ok: false, status, code
   the default `size` of 2, one call of a key runs, its second waits, and another caller's call runs
   (`admissionReal.test.ts`, on the Node pool). That needs a principal provider, since the core hands the scheduler a
   tenant only then; `admission: false` does not change it. It costs throughput: one key alone gets `size` - 1 places, so
-  at the default a lone caller, or all anonymous traffic, runs one call at a time. It does not hold, or holds only in
+  at the default a lone caller, or all anonymous traffic, runs one call at a time. Amended 2026-12-30
+  ([#1094](https://github.com/restact/restact-js/issues/1094)): at `createPool`'s default `size` of 4 a key runs three
+  calls at once; the one-at-a-time figures here hold at `size` 2. It does not hold, or holds only in
   part, in these cases:
   - An open host has no caller key, so its calls carry no tenant and the pool keeps first-in, first-out order.
   - `admission: false` keeps the share for plain calls but lets one caller's composing tree hold every executor.

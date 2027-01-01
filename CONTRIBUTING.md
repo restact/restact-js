@@ -38,7 +38,7 @@ pnpm test
 | Command              | What it checks                                                                                                                                                          |
 | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `pnpm test:coverage` | Runs the suite with a coverage table per test lane, three for `@restact/hono` and two for `@restact/express`, as CI does on Node 22. No threshold.                      |
-| `pnpm check:pack`    | Checks the five tarballs for the licence, README, manifest and files named by `main`, `types` and `exports`.                                                            |
+| `pnpm check:pack`    | Checks the five tarballs for the licence, README, manifest and files named by `main`, `types` and `exports`, and the runner's for its third-party licence texts.        |
 | `pnpm smoke:pack`    | Installs the tarballs in fresh Hono and Express apps outside the workspace, imports every export and serves a verb from each app. CI adds a server on the process pool. |
 | `pnpm smoke:bundle`  | Bundles a consumer with esbuild: external, `createPool` and `createRunner` serve a verb; inlined, they throw the named error.                                           |
 | `pnpm conformance`   | Runs the REST:ACT conformance suite through Hono. [Choose the pinned binary or a local build](packages/hono/README.md#conformance-run).                                 |

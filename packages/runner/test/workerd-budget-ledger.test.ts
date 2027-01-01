@@ -13,11 +13,12 @@ import {
   DAY2,
   END1,
   END2,
-  type fakeClock,
+  fakeClock,
   fakeStub,
   flush,
   grantWant,
   makeLedger,
+  makeObject,
   NEVER,
 } from "./workerd-budget-helpers.ts";
 
@@ -513,25 +514,71 @@ const spent =
   (leftMs: number, day = DAY1, endsAt = END1) =>
   () => ({ status: "spent", leftMs, day, endsAt });
 
-test("spent refuses with retryAfterMs the time to endsAt", async () => {
-  const w = await makeLedger({ figureMs: FIGURE, stub: fakeStub({ grant: spent(500) }) });
-  const r = await w.ledger.reserve(1000, NEVER).ready;
-  assert.deepEqual(
-    { ok: r.ok, reason: r.reason, retryAfterMs: r.retryAfterMs },
-    { ok: false, reason: "budget-spent", retryAfterMs: END1 - w.clock.wall },
-  );
+nodeTest("a front can lease again after another front returns a burst's unused time", async (t) => {
+  const clock = fakeClock();
+  t.mock.method(Date, "now", clock.wallNow);
+  const { obj, storage } = await makeObject();
+  const stub = fakeStub({ grant: (req) => obj.lease(req) });
+  stub.giveImpl = (req) => obj.give(req);
+  const opts = { clock, stub, figureMs: 100_000 };
+  const { ledger: a } = await makeLedger(opts);
+  const { ledger: b } = await makeLedger(opts);
+  const burst = Array.from({ length: 3 }, () => a.reserve(33_000, NEVER));
+  for (const hold of burst) {
+    assert.deepEqual(await hold.ready, { ok: true });
+    hold.shrink(33_000);
+  }
+  assert.equal((await b.reserve(5000, NEVER).ready).reason, "budget-spent");
+  const calls = stub.leases.length;
+  clock.advance(50);
+  for (const hold of burst) hold.settle("answered");
+  await flush();
+  assert.equal(storage.puts.at(-1)?.value.grantedMs, 43_150);
+
+  clock.advance(59_949);
+  assert.equal((await b.reserve(5000, NEVER).ready).reason, "budget-spent");
+  assert.equal(stub.leases.length, calls);
+  clock.advance(1);
+  assert.equal(b.check(5000), undefined);
+  assert.deepEqual(await b.reserve(5000, NEVER).ready, { ok: true });
+  assert.equal(stub.leases.length, calls + 1);
 });
 
-test("a later need above leftMs is refused with no call until endsAt; check refuses synchronously", async () => {
-  const w = await makeLedger({ figureMs: FIGURE, stub: fakeStub({ grant: spent(500) }) });
-  await w.ledger.reserve(1000, NEVER).ready;
-  const calls = w.stub.leases.length;
-  w.clock.advance(60_000);
-  const r = await w.ledger.reserve(600, NEVER).ready;
-  assert.equal(r.reason, "budget-spent");
-  assert.equal(r.retryAfterMs, END1 - w.clock.wall);
-  assert.equal(w.ledger.check(600)?.reason, "budget-spent");
-  assert.equal(w.stub.leases.length, calls, "no call before the day ends");
+test("spent expires at UTC midnight when it comes before the next retry", async () => {
+  const clock = fakeClock(END1 - 5000);
+  const w = await makeLedger({ clock, stub: fakeStub({ grant: spent(500) }) });
+  assert.deepEqual(await w.ledger.reserve(1000, NEVER).ready, {
+    ok: false,
+    reason: "budget-spent",
+    retryAfterMs: 5000,
+  });
+  clock.advance(4999);
+  assert.equal(w.ledger.check(600)?.retryAfterMs, 1);
+  clock.advance(1);
+  assert.equal(w.ledger.check(600), undefined);
+});
+
+test("a still-spent budget gets one lease per minute on demand, even for a burst", async () => {
+  const w = await makeLedger({ stub: fakeStub({ grant: spent(500) }) });
+  for (let round = 1; round <= 3; round++) {
+    assert.equal(w.ledger.check(600), undefined);
+    assert.equal(w.stub.leases.length, round - 1, "no background lease");
+    const burst = Array.from({ length: 10 }, () => w.ledger.reserve(600, NEVER));
+    for (const hold of burst) {
+      assert.deepEqual(await hold.ready, {
+        ok: false,
+        reason: "budget-spent",
+        retryAfterMs: 60_000,
+      });
+    }
+    w.clock.advance(59_999);
+    assert.deepEqual(w.ledger.check(600), { reason: "budget-spent", retryAfterMs: 1 });
+    assert.equal((await w.ledger.reserve(600, NEVER).ready).retryAfterMs, 1);
+    assert.equal(w.stub.leases.length, round);
+    w.clock.advance(1);
+  }
+  assert.equal(w.events.length, 1, "one backoff-entered for the day");
+  assert.equal(w.events[0].retryAfterMs, 60_000);
 });
 
 test("a need at or below leftMs asks the object again", async () => {

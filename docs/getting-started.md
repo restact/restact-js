@@ -138,9 +138,10 @@ curl -sS -i -X PUT "$BASE/act/shelf:fits/policy" -H "Authorization: Bearer $TOKE
   -H 'Content-Type: application/json' --data '{"read":["public"]}'
 ```
 
-See [policy matchers](../packages/core/README.md#the-policy-profile) for groups, roles and
-individual callers. The [two-caller example](../examples/two-principal-node/README.md) shows
-how object policies apply to a query across many objects.
+See [who may do what](access.md) to share with one person or a group, and
+[policy matchers](../packages/core/README.md#the-policy-profile) for every entry a rule can hold. The
+[two-caller example](../examples/two-principal-node/README.md) shows how object policies apply to a query across many
+objects.
 
 To let everyone read this demo shelf again, send the policy you created it with.
 

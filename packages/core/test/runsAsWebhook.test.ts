@@ -12,7 +12,7 @@ import { expectedPairwise } from "./identity.helpers.ts";
 import { recordingLedger } from "./ledgerFakes.ts";
 import { objectRig } from "./object.helpers.ts";
 import { CANNOT, PAIR, player, type Step, type Trace } from "./runsAsFrame.helpers.ts";
-import { backendOf, MOUNTS } from "./secrets.helpers.ts";
+import { backendOf } from "./secrets.helpers.ts";
 import { dep, KEY, putRef } from "./webhook.helpers.ts";
 import { signed } from "./webhookDelivery.helpers.ts";
 
@@ -26,7 +26,7 @@ async function world(over: Record<string, unknown> = {}) {
   const rec = recordingLedger({ durable: true });
   const r = objectRig({
     http: true,
-    secrets: { mounts: MOUNTS, backend: backendOf() },
+    secrets: { backend: backendOf() },
     webhooks: { ledger: rec.ledger },
     runsAsOwner: true,
     identity: PAIR,

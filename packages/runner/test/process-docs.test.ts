@@ -59,6 +59,7 @@ const VARYING: Partial<Record<RefusalCode, [object, object]>> = {
   "proof-canary-lost": [{}, { canary: "reap shell" }],
   "proof-end": [{}, { check: "uid", pid: 0 }],
   "launcher-floor": [{}, { check: "host-read" }],
+  "uid-program-unlisted": [{}, { program: "/etc/nsswitch.conf" }],
   "uid-range": [{}, { fitUidBase: 98304 }],
   "uid-range-busy": [{}, { fitUidBase: 98304 }],
 };
@@ -97,6 +98,33 @@ const PHRASES: Partial<Record<RefusalCode, [object, string][]>> = {
     [{}, "ends every process of the child within 1 s"],
     [{ check: "end" }, "only once nothing of that child is left"],
   ],
+  // Every sentence whole.
+  "uid-program-unlisted": [
+    [
+      {},
+      "install the distribution's dynamically linked program at that path, so that the loader lists what it loads (LD_TRACE_LOADED_OBJECTS=1 on glibc, --list on musl), or use the bubblewrap preset",
+    ],
+    [
+      { program: "/etc/nsswitch.conf" },
+      "correct the passwd, group, passwd_compat and group_compat lines of /etc/nsswitch.conf, so that each holds only service names and closed [...] actions, or use the bubblewrap preset",
+    ],
+    [
+      { program: "libnss_sss.so.2" },
+      "install that library and run ldconfig, or change the account lines of /etc/nsswitch.conf so that neither they nor glibc's defaults bring in its service, or use the bubblewrap preset",
+    ],
+    [
+      { status: "a search directory is not an absolute path" },
+      "make every directory in that file an absolute path, or use the bubblewrap preset",
+    ],
+    [
+      { status: "the loader file was replaced" },
+      "restart the host, so that it runs with the loader that is installed now, or use the bubblewrap preset",
+    ],
+    [
+      { status: "the architecture is not known" },
+      "use the bubblewrap preset: under a loader named libc.so this check knows x64 and arm64 alone",
+    ],
+  ],
   // Both sentences whole: each is short, and the page holds both.
   "launcher-floor": [
     [
@@ -122,13 +150,14 @@ const PHRASES: Partial<Record<RefusalCode, [object, string][]>> = {
   "uid-range-busy": [
     [
       {},
-      "restart the container or the systemd unit (systemctl restart UNIT), not the host process alone, so that no process of those ids is left; another uidBase leaves them running, so use one only if the pids are another running pool's",
+      "restart the container or the systemd unit (systemctl restart UNIT), not the host process alone. If the pids belong to another running pool, leave it running and set a different uidBase after checking that the new range owns no files and overlaps no other pool, including idle slots",
     ],
-    [{ fitUidBase: 98304 }, "is free on this host now"],
+    [{ fitUidBase: 98304 }, "the host saw no process in the range starting at uidBase 98304"],
   ],
 };
 
-// Any value a text reads is present; the optional keys are present only when a variant names them.
+// Any value a text reads is present; the optional keys are present only when a variant names them. program is optional
+// except in the uid-program codes.
 function textFor(code: RefusalCode, over: object = {}): string {
   const given: Record<string, unknown> = {
     reason: "absent",
@@ -138,7 +167,8 @@ function textFor(code: RefusalCode, over: object = {}): string {
     ...over,
   };
   const has = (k: string) =>
-    Object.hasOwn(given, k) || !(k.startsWith("fit") || k === "program" || k === "last");
+    Object.hasOwn(given, k) ||
+    !(k.startsWith("fit") || k === "last" || (k === "program" && !code.startsWith("uid-program-")));
   const value = (k: string) => (Object.hasOwn(given, k) ? given[k] : 1);
   const values = new Proxy(
     {},
@@ -561,7 +591,18 @@ const STEPS: Partial<Record<RefusalCode, StepRow[]>> = {
     [/a machine/i, undefined, true, says("hidepid=0", "/etc/fstab")],
   ],
   "uid-tmp-writable": [
-    [/Docker/, "uid", true, only0700(/\bmode=(\w+)/g, "--tmpfs", "TMPDIR=")],
+    [
+      /Docker/,
+      "uid",
+      true,
+      only0700(
+        /(?:-m |\bmode=)(\w+)/g,
+        "RUN install -d",
+        "ENV TMPDIR=/restact-tmp",
+        "--tmpfs",
+        "TMPDIR=",
+      ),
+    ],
     [/Kubernetes/, undefined, true, only0700(/(?:-m |--mode=|chmod )(\w+)/g, "ENV TMPDIR=")],
     [/systemd/, undefined, true, only0700(/Mode=(\w+)/g, "RuntimeDirectory=", "TMPDIR=")],
     [
@@ -621,6 +662,82 @@ describe('673.D01 each step in a platform table names the system it was tested o
   }
 });
 
+test("673 the container guide starts with the image recipe and explains when to mount tmpfs", () => {
+  const text = entry(section("The uid preset"), "In a container").join("\n");
+  const image = text.indexOf("RUN install -d -m 0700 /restact-tmp\nENV TMPDIR=/restact-tmp");
+  assert.ok(image >= 0 && image < text.indexOf("--tmpfs"));
+  says(
+    "Docker",
+    "podman",
+    "Kubernetes",
+    "by reading",
+    "-o UID -g GID",
+    "read-only",
+    "cannot write",
+  )(text);
+});
+
+test("673 the guide points to the uid tests on the official Node images", () => {
+  const text = entry(section("The uid preset"), "In a container").join("\n");
+  says(
+    "../.github/workflows/ci.yml",
+    "official Node",
+    "bookworm-slim",
+    "Alpine",
+    "7h.K01",
+    "8.K02",
+  )(text);
+});
+
+test("673 the preflight example prints the report on success and every fix on failure", async () => {
+  const text = section("Testing your setup").join("\n");
+  says("docker run -i", "podman run -i", "kubectl exec -i", "empty script")(text);
+  const code =
+    /node --input-type=module <<'JS'\nimport \{ preflightProcessPool \} from "@restact\/runner\/process";\n(.+?)\nJS\n/s.exec(
+      text,
+    )?.[1];
+  assert.ok(code);
+  const output: unknown[] = [];
+  const report = { preset: "uid" };
+  const run = async (preflightProcessPool: () => Promise<unknown>) => {
+    let status = 0;
+    let flushed = false;
+    const process = {
+      stderr: {
+        write(text: string, done: () => void) {
+          output.push(text);
+          queueMicrotask(() => {
+            flushed = true;
+            done();
+          });
+        },
+      },
+      exit(code: number) {
+        assert.ok(flushed, "the command exited before stderr finished writing");
+        status = code;
+      },
+    };
+    const print = (v: unknown) => output.push(v);
+    await runInNewContext(`(async () => { ${code} })()`, {
+      preflightProcessPool,
+      process,
+      console: { log: print, error: print },
+      Error,
+    });
+    return status;
+  };
+  assert.equal(await run(async () => report), 0);
+  assert.deepEqual(output.splice(0), [report]);
+  const message = "Cause: first\nFix: one\nCause: second\nFix: two";
+  assert.equal(
+    await run(async () => {
+      throw new Error(message);
+    }),
+    1,
+  );
+  assert.deepEqual(output, [message + "\n"]);
+});
+
 // The pages a user of the package reads. Records, plans and the CHANGELOG tell history, so they are not among them.
 const USER_PAGES = [
   "README.md",
@@ -629,6 +746,7 @@ const USER_PAGES = [
     globSync(p, { cwd: fileURLToPath(repo) }),
   ),
 ].sort();
+const EVIDENCE = "docs/isolation-evidence.md";
 const RUNNER_README = "packages/runner/README.md";
 const POOL_SECTION = "Node on Linux, process pool";
 
@@ -869,9 +987,10 @@ describe("the documents of the process pool (ADR 0024 slice 9, task 8)", () => {
     );
   });
 
-  // A reader cannot use one run of CI: a number stands with its machine and Node version instead.
-  test("9g.06 no user page links to a single CI run", () => {
-    const linked = USER_PAGES.flatMap((page) =>
+  // A reader cannot use one run of CI: a number stands with its machine and Node version instead. The evidence page is
+  // the exception, since it says which run each result comes from.
+  test("9g.06 no user page but the evidence page links to a single CI run", () => {
+    const linked = USER_PAGES.filter((page) => page !== EVIDENCE).flatMap((page) =>
       [...readRepo(page).matchAll(/restact\/restact-js\/actions\/runs\/\d+/g)].map(
         (m) => page + ": " + m[0],
       ),

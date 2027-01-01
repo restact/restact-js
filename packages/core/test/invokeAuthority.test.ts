@@ -238,17 +238,17 @@ describe("what the runner is handed", () => {
   const pooled = (o: { httpVerbs?: object; grants?: CoreOptions["grants"] }) =>
     grantRig({ runner: Object.assign(stubRunner(), POOL), ...o });
   const configs: [string, () => Rig, string[]][] = [
-    ["a sync store and a runner that cannot compose", () => rig(), ["object", "request"]],
-    ["a pool-like runner", () => pooled({}), ["compose", "object", "request"]],
+    ["a sync store and a runner that cannot compose", () => rig(), ["host", "object"]],
+    ["a pool-like runner", () => pooled({}), ["compose", "host", "object"]],
     [
       "a pool-like runner and httpVerbs",
       () => pooled({ httpVerbs: {} }),
-      ["compose", "object", "request", "response"],
+      ["compose", "host", "object", "request", "response"],
     ],
     [
       "a pool-like runner, httpVerbs and a ceiling that denies compose and object",
       () => pooled({ httpVerbs: {}, grants: { compose: "deny", object: "deny" } }),
-      ["request", "response"],
+      ["host", "request", "response"],
     ],
   ];
   for (const [name, mk, want] of configs) {
@@ -259,20 +259,20 @@ describe("what the runner is handed", () => {
       assert.equal(r.stub.calls.length, 1, "the runner was reached");
       const imports = r.stub.calls[0]?.opts.imports as Record<string, unknown> | undefined;
       assert.deepEqual(Object.keys(imports ?? {}).sort(), want);
-      // Without httpVerbs, request.apiRoot alone is supplied, to trap (H§http-features).
-      if (!want.includes("response"))
-        assert.deepEqual(Object.keys((imports?.request as object) ?? {}), ["apiRoot"]);
+      // log is the runner's own, so the core hands host.apiRoot alone.
+      assert.deepEqual(Object.keys((imports?.host as object) ?? {}), ["apiRoot"]);
     });
   }
 
-  // ADRs 0010 and 0011 section 8: the function lists of each import, on the host that grants all four.
-  it("only the compose, object, request and response imports, so a verb reaches nothing that carries the principal (l.1477-1481)", async () => {
+  // ADRs 0010 and 0011 section 8: the function lists of each import, on the host that grants all of them.
+  it("only the compose, host, object, request and response imports, so a verb reaches nothing that carries the principal (l.1477-1481)", async () => {
     const r = pooled({ httpVerbs: {} });
     await put(r, "a:v");
     await r.call("POST", "/a:v", { as: "alice", body: "x" });
     const imports = r.stub.calls[0]?.opts.imports as Record<string, unknown> | undefined;
     assert.deepEqual(Object.keys(imports ?? {}).sort(), [
       "compose",
+      "host",
       "object",
       "request",
       "response",
@@ -284,7 +284,6 @@ describe("what the runner is handed", () => {
     assert.deepEqual(Object.keys((imports?.compose as object) ?? {}), ["invoke"]);
     assert.deepEqual(Object.keys((imports?.request as object) ?? {}), [
       "method",
-      "apiRoot",
       "header",
       "query",
       "queryAll",

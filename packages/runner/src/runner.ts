@@ -59,8 +59,6 @@ import { createWasmVerbs, type WasmVerbs } from "./wasm.ts";
 import { checkMemoryOption } from "./wasmFrame.ts";
 
 export type { Slot };
-// retryAfterMs: set only on an `unavailable` the driver itself minted for a call it refused during a failed-start
-// backoff: the time until the backoff ends. The core turns it into a Retry-After header; an executor's claim never carries it.
 export {
   ABORTED,
   aborted,
@@ -74,23 +72,39 @@ export {
   runOnAsync,
   TICK_CAP_ENV,
 };
+// The driver alone sets retryAfterMs on a refusal it minted (unavailable or child-time quota).
+// The core turns it into Retry-After on a root refusal. An executor's claim never carries it.
 export type RunnerError = { code: string; message: string; minted: boolean; retryAfterMs?: number };
 export type Outcome<T> = { ok: true; value: T } | { ok: false; error: RunnerError };
 export type PropertyValue = { tag: "text"; val: string } | { tag: "json"; val: string };
 
 // Imports are synchronous on the synchronous build; where the engine has JSPI (`asyncImports` is true) they may return
 // promises, see AsyncImports. To refuse, throw a plain `{code, message}`; any other throw is host-error.
-// Every embedder-suppliable function of the WIT interfaces, typed from the generated declarations (`host` is
-// the runner's own). compose.invoke is the exception: it takes the tree's remaining time as a third argument.
-type Plugin<K extends "event" | "identity" | "llm" | "object" | "request" | "response"> = Partial<
-  ImportObject[`rest-act:plugin/${K}` & keyof ImportObject]
->;
+// Every embedder-suppliable function of the WIT interfaces, typed from the generated declarations. The compose functions
+// are the exception: each takes the tree's remaining time as one more argument. host.log is the runner's own, never supplied.
+type Plugin<K extends "event" | "host" | "identity" | "llm" | "object" | "request" | "response"> =
+  Partial<ImportObject[`rest-act:plugin/${K}` & keyof ImportObject]>;
 export type Imports = {
   compose?: {
-    // `remainingMs` is the tree's time left; the embedder runs the child under min(its own limit, this).
-    invoke?(verb: string, input: Uint8Array, call: { remainingMs: number }): Uint8Array;
+    // `remainingMs` is the tree's time left; the embedder runs the child under min(its own limit, this). `signal`,
+    // where a driver gives one, aborts if the composing frame ends while this import is open: end the child then.
+    invoke?(
+      verb: string,
+      input: Uint8Array,
+      call: { remainingMs: number; signal?: AbortSignal },
+    ): Uint8Array;
+    // A child under limits of its own (feature composition-limits), beside the time left. Unsupplied, the verb's
+    // composeLimited is unsupported-feature and no child runs. The limits come as the verb wrote them: refuse a call with
+    // neither, or with a zero one, as invalid-input.
+    invokeLimited?(
+      verb: string,
+      input: Uint8Array,
+      limits: { fuel?: bigint; wallMs?: number },
+      call: { remainingMs: number; signal?: AbortSignal },
+    ): Uint8Array;
   };
   event?: Plugin<"event">;
+  host?: Omit<Plugin<"host">, "log">;
   llm?: Plugin<"llm">;
   identity?: Plugin<"identity">;
   object?: Plugin<"object">;
@@ -166,7 +180,8 @@ export type Spare = { inst: Awaited<ReturnType<RunnerComponent["instantiate"]>>;
 // Not exported from the package entries: only the pool's worker can raise the in-process component cap, which a
 // caller's thread cannot preempt. A string key in the options would be reachable by any embedder.
 export const poolCap = Symbol("poolCap");
-// Internal, like poolCap: the pool worker's warm-up. It loads the modules and builds the one spare instance, with no parse.
+// Internal, like poolCap: the warm-up of a pool worker or child, and the refill of a host that passes ownerRefills.
+// It loads the modules and builds the spare instance if there is none, with no parse.
 export const warmUp = Symbol("warmUp");
 
 export type RunnerOptions = {
@@ -239,9 +254,16 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
   const gate = jspi ? createGate(maxSuspended, maxQueue) : undefined;
   const seam = (
     opts as {
-      [poolCap]?: { component?: unknown; memory?: unknown; rawLog?: unknown; digest?: Digest };
+      [poolCap]?: {
+        component?: unknown;
+        memory?: unknown;
+        rawLog?: unknown;
+        digest?: Digest;
+        ownerRefills?: unknown;
+      };
     }
   )[poolCap];
+  const ownerRefills = seam?.ownerRefills === true; // the owner calls warmUp itself
   const raw = seam?.rawLog === true; // a pool worker's log lines go to the host as raw text
   // The memory ceiling is its own field, never inferred from the component cap.
   const field = (v: unknown) =>
@@ -255,8 +277,8 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
   let permanent: unknown; // the cached integrity failure: invokeSync reports it instead of waiting
   let loaded: RunnerComponent | undefined; // set once the modules are compiled: invokeSync needs them
 
-  // The spare is built before any call, so its imports read the call it is later given through the slot. On the JSPI
-  // build every import is awaited, so it reaches the call's dispatchAsync.
+  // An instance can be built before its call, so its imports read the call it is later given through the slot. On the
+  // JSPI build every import is awaited, so it reaches the call's dispatchAsync.
   const wire = (suspends = false) => {
     const slot: Slot = {};
     const plugin: PluginImports = {};
@@ -326,22 +348,39 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
     const { slot, ...instOpts } = wire(true);
     return { inst: await loadedJspi.instantiate(instOpts), slot };
   };
-  // One spare made ahead, replaced as it is taken. A spare that failed to build is dropped, not handed out.
+  // At most one spare made ahead. A spare that failed to build is dropped, not handed out.
   const spares = <T>(make1: () => Promise<T>) => {
     let spare: Promise<T> | undefined;
+    let built = false; // an instance has been built, so the modules have loaded
     const make = () => {
-      const p: Promise<T> = make1().catch((e) => {
-        if (spare === p) spare = undefined;
-        throw e;
-      });
+      const p: Promise<T> = make1().then(
+        (v) => {
+          built = true;
+          return v;
+        },
+        (e) => {
+          if (spare === p) spare = undefined;
+          throw e;
+        },
+      );
       return p;
     };
     return {
-      take() {
-        const s = spare ?? make();
-        spare = make();
-        spare.catch(() => {}); // surfaces when taken, not as an unhandled rejection
-        return s;
+      // `retry` is for the caller's rejection branch, so a ready spare costs its call no extra turn. A replacement can
+      // fail after a call took it, and that failure is not the call's: `retry` builds it an instance of its own, once.
+      // It rethrows the failure of the call's own build and of a first load, which would read the source again. It is
+      // undefined for an aborted call, which answers as aborted and builds nothing.
+      take(signal?: AbortSignal) {
+        const s = spare;
+        spare = undefined;
+        const replacement = s !== undefined && built;
+        return {
+          inst: s ?? make(),
+          retry: (e: unknown): Promise<T> | undefined => {
+            if (!replacement || closed) throw e;
+            return isAborted(signal) ? undefined : make();
+          },
+        };
       },
       start() {
         spare ??= make();
@@ -354,6 +393,16 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
   };
   const syncSpares = spares(build);
   const asyncSpares = spares(buildAsync);
+  // Two microtasks: the caller resumes after the second, so a call it makes at once takes the pending replacement, and
+  // the replacement's synchronous wiring runs only after the caller has resumed.
+  const refill = (s: { start: () => Promise<unknown> }) => {
+    if (ownerRefills) return;
+    queueMicrotask(() =>
+      queueMicrotask(() => {
+        if (!closed) s.start().catch(() => {}); // a failed build is dropped, and the next call makes its own
+      }),
+    );
+  };
 
   const tryFrame = (frame: () => Uint8Array<ArrayBuffer>) => {
     try {
@@ -376,15 +425,26 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
     if (!("bytes" in framed)) return framed;
     let spareInst: Spare;
     try {
-      spareInst = await syncSpares.take();
+      const taken = syncSpares.take(signal);
+      try {
+        spareInst = await taken.inst;
+      } catch (e) {
+        const again = taken.retry(e);
+        if (!again) return aborted();
+        spareInst = await again;
+      }
     } catch (e) {
       if (closed) return failed("unavailable", "the runner is closed");
       const f = loadFailure(e);
       return failed(f.code, f.message);
     }
-    if (closed) return failed("unavailable", "the runner is closed"); // closed while the build ran
-    if (isAborted(signal)) return aborted(); // the cold load can outlast the deadline (#240)
-    return runOn(spareInst, framed.bytes, imports, deadlineAt, sink, undefined, signal);
+    try {
+      if (closed) return failed("unavailable", "the runner is closed"); // closed while the build ran
+      if (isAborted(signal)) return aborted(); // the cold load can outlast the deadline (#240)
+      return runOn(spareInst, framed.bytes, imports, deadlineAt, sink, undefined, signal);
+    } finally {
+      refill(syncSpares);
+    }
   };
 
   // The JSPI build's run: a place under the cap first, held until the guest has unwound, and a frame built only once
@@ -414,23 +474,34 @@ export function createRunner(opts: RunnerOptions = {}): Runner {
       if (!("bytes" in framed)) return framed;
       let spareInst: AsyncSpare;
       try {
-        spareInst = await asyncSpares.take();
+        const taken = asyncSpares.take(signal);
+        try {
+          spareInst = await taken.inst;
+        } catch (e) {
+          const again = taken.retry(e);
+          if (!again) return aborted();
+          spareInst = await again;
+        }
       } catch (e) {
         if (closed) return failed("unavailable", "the runner is closed");
         const f = loadFailure(e);
         return failed(f.code, f.message);
       }
-      if (closed) return failed("unavailable", "the runner is closed");
-      if (isAborted(signal)) return aborted();
-      return await runOnAsync(
-        spareInst,
-        framed.bytes,
-        suspendable(imports, spareInst.slot, deadlineAt, signal),
-        deadlineAt,
-        sink,
-        undefined,
-        signal,
-      );
+      try {
+        if (closed) return failed("unavailable", "the runner is closed");
+        if (isAborted(signal)) return aborted();
+        return await runOnAsync(
+          spareInst,
+          framed.bytes,
+          suspendable(imports, spareInst.slot, deadlineAt, signal),
+          deadlineAt,
+          sink,
+          undefined,
+          signal,
+        );
+      } finally {
+        refill(asyncSpares);
+      }
     } finally {
       place?.release();
     }

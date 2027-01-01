@@ -95,10 +95,137 @@ describe("sqlStore verb headers: unparseable extra (#396)", () => {
     assert.deepEqual(writers(bad), { codeBy: undefined, declBy: undefined });
   });
 
+  it("anchored still answers, and the corrupt row reads no writers", async () => {
+    const s = await corrupt();
+    const items = (await s.verbs.anchored?.("animals/dogs"))?.items ?? [];
+    assert.deepEqual(items.map((i) => i.name).sort(), ["noise", "other"]);
+    const bad = items.find((i) => i.name === "noise");
+    assert.deepEqual(writers(bad), { codeBy: undefined, declBy: undefined });
+  });
+
   it("candidates still answers, and the corrupt row reads no writers", async () => {
     const s = await corrupt();
     const got = await candidatesOf(s.verbs)("animals/dogs/fido", "noise");
     assert.equal(got.length, 1, "the corrupt row is still a candidate");
     assert.deepEqual(writers(got[0]), { codeBy: undefined, declBy: undefined });
+  });
+});
+
+// Runs `fn` and counts the JSON.parse calls that got exactly `text`.
+async function parsesOf(text: string, fn: () => Promise<void>): Promise<number> {
+  const real = JSON.parse;
+  let n = 0;
+  JSON.parse = ((...a: Parameters<typeof real>) => {
+    if (a[0] === text) n++;
+    return real(...a);
+  }) as typeof real;
+  try {
+    await fn();
+  } finally {
+    JSON.parse = real;
+  }
+  return n;
+}
+
+describe("sqlStore verbs.get: extra", () => {
+  // The verb, with `extra` and any other column written as text.
+  async function row(set: Record<string, string | null>) {
+    const db: DatabaseSync = freshDb();
+    const s = sqlStore(recorder(db).driver, sqliteDialect);
+    await s.verbs.put?.(verb({ pattern: "animals/dogs" }), null);
+    for (const [col, v] of Object.entries(set)) {
+      const hit = db.prepare(`UPDATE restact_verbs SET ${col} = ? WHERE name = 'noise'`).run(v);
+      assert.equal(Number(hit.changes), 1, `${col} was rewritten`);
+    }
+    return s;
+  }
+
+  it("is parsed once for each full read", async () => {
+    const extra = JSON.stringify({
+      codeBy: "bob",
+      declBy: "carol",
+      codeFullAuthority: true,
+      mark: 1,
+    });
+    const s = await row({ extra });
+    const n = await parsesOf(extra, async () => {
+      for (let i = 0; i < 100; i++) {
+        const got = (await s.verbs.get("animals/dogs", "noise")) as unknown as Record<
+          string,
+          unknown
+        >;
+        assert.equal(got.mark, 1);
+        assert.equal(got.codeBy, "bob");
+        assert.equal(got.declBy, "carol");
+        assert.equal(got.codeFullAuthority, true);
+      }
+    });
+    assert.equal(n, 100);
+  });
+
+  it("keeps custom members, never replaces a column, and drops writers of the wrong type", async () => {
+    const policy = '{"read":["owner"]}';
+    const clean = await (await row({ extra: "{}", policy })).verbs.get("animals/dogs", "noise");
+    const clash = { pattern: "x", name: "y", owner: "mallory", version: "0", lang: "z", code: "c" };
+    const s = await row({
+      policy,
+      extra: JSON.stringify({
+        ...clash,
+        policy: { read: ["public"] },
+        declarations: { kind: "function" },
+        codeBy: 5,
+        declBy: null,
+        codeFullAuthority: "true",
+        custom: { a: [1] },
+      }),
+    });
+    const got = (await s.verbs.get("animals/dogs", "noise")) as unknown as Record<string, unknown>;
+    for (const m of ["codeBy", "declBy", "codeFullAuthority"]) assert.equal(m in got, false, m);
+    const { custom, ...rest } = got;
+    assert.deepEqual(custom, { a: [1] });
+    const { version: v1, ...was } = clean as unknown as Record<string, unknown>;
+    const { version: v2, ...now } = rest;
+    assert.equal(typeof v1, "string");
+    assert.notEqual(v2, "0");
+    assert.deepEqual(now, was);
+  });
+
+  it("reads a null extra, in SQL or in JSON, as no members", async () => {
+    const plain = await (await row({ extra: "{}" })).verbs.get("animals/dogs", "noise");
+    const members = Object.keys(plain as object).sort();
+    const db: DatabaseSync = freshDb();
+    const { driver } = recorder(db);
+    await sqlStore(driver, sqliteDialect).verbs.put?.(verb({ pattern: "animals/dogs" }), null);
+    for (const extra of [null, "null"]) {
+      // The column is NOT NULL, so the driver supplies the value.
+      const s = sqlStore(
+        {
+          ...driver,
+          all: (q, p) =>
+            (driver.all(q, p) as Record<string, unknown>[]).map((r) =>
+              "extra" in r ? { ...r, extra } : r,
+            ),
+        } as typeof driver,
+        sqliteDialect,
+      );
+      const got = await s.verbs.get("animals/dogs", "noise");
+      assert.deepEqual(Object.keys(got as object).sort(), members, String(extra));
+      assert.equal((await s.verbs.list()).items.length, 1);
+    }
+  });
+
+  it("fails on an unparseable extra, before it reads the declarations", async () => {
+    const s = await row({ extra: "{bad extra", declarations: "[bad declarations" });
+    const want = (() => {
+      try {
+        return JSON.parse("{bad extra");
+      } catch (e) {
+        return (e as Error).message;
+      }
+    })();
+    await assert.rejects(
+      async () => s.verbs.get("animals/dogs", "noise"),
+      (e: Error) => e instanceof SyntaxError && e.message === want,
+    );
   });
 });

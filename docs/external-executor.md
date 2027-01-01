@@ -1,6 +1,10 @@
 # External executor
 
-**This part is new.** It has no conformance run yet ([#319](https://github.com/restact/restact-js/issues/319)), so its options can still change.
+**This part is new.** Its options can still change.
+
+CI runs the [conformance suite](../packages/hono/README.md#conformance-run) through self-hosted workerd on x86-64
+Linux. The Worker calls the executor server over a Unix socket, and the server runs the process pool under bubblewrap.
+This run checks protocol behaviour. It does not cover loopback TCP, `wrangler dev`, arm64 or the uid preset.
 
 In this page, "by reading" means that a statement comes from documentation or source code and that no test has run it.
 

@@ -1501,7 +1501,8 @@ Amended 2026-12-29 ([#987](https://github.com/restact/restact-js/issues/987), ru
 - The front's carrier is the only workerd-specific part of the front. A Deno or Bun front over the same wire would give
   those runtimes a contained path on Linux; it is not designed here.
 - The release of this path depends on ADR 0024 slices 6c, 6d, 7, 8 and 9, and on the conformance leg against the
-  external driver (X6b).
+  external driver (X6b). Amended 2026-12-31. The external run is now part of the required
+  [conformance job](0008-conformance-ci.md).
 - If this record is withdrawn, the pool's internal forwarding mode, its list of extra reach targets, the pool interface
   type that slice 7 is type-checked against (R9), the unexported modules of X1 to X3 and X4a, and `integrityDigest` in
   `gen/integrity.js` remain; none is exported, and each can be removed with no public change.

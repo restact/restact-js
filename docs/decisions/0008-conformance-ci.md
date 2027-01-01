@@ -739,3 +739,19 @@ For ADR 0024 slice 9 ([#247](https://github.com/restact/restact-js/issues/247),
 - The chain of depth 8 and `conf:fan` are deployed with a `wall_ms` of 2,000 plus one measured start for each of their 9
   and 18 starts, at most 30,000.
 - The harness's `startServer` takes the runner to test as `makeRunner`.
+
+## Amendment, 2026-12-31. Conformance through self-hosted workerd
+
+[Nathan approved the step and job timeout](https://github.com/restact/restact-js/issues/319#issuecomment-8270756332)
+for pull requests and pushes to `main`. The `conformance` job runs `main.ts --driver external` after the process
+pool on GitHub-hosted `ubuntu-26.04`. Each of these two steps has 20 minutes. The job limit rises from 60 to 80
+minutes so both steps can finish within their own limits.
+
+The Worker and the Node harness use the same app. Each of the three passes starts workerd and an executor server
+with a fresh process pool. Before the binary runs, the Worker and server must both report the bubblewrap preset,
+reach `test` and `uncontained: false`. The harness checks every result against the same pinned table by id.
+
+Both contained runs compare the entire discovery document with a thread pool server's before and after deployment.
+Each reference uses the time limits measured for that run. The external run also fails on a protocol breach or a
+security event on either side, or if the harness cannot read the Worker's events.
+See [ADR 0042](0042-external-executor.md) for the Unix socket and containment checks.

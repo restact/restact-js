@@ -101,9 +101,8 @@ the process pool under bubblewrap. Both gave the same outcome for every check.
   event subscriptions. A few depend on the test setup: one needs an allowed CORS origin, which the run does not set. Each
   linked file gives the reason for every skip.
 
-The suite tests the protocol, permissions included. It does not test the sandbox. It has not run on the process pool under
-the uid preset, on Express, or against the [external executor](external-executor.md)
-([#319](https://github.com/restact/restact-js/issues/319)).
+The suite tests the protocol, permissions included. It does not test the sandbox. The run recorded here did not cover
+the uid preset, Express or the [external executor](external-executor.md).
 
 ## Hostile programs
 

@@ -254,9 +254,13 @@ The Deno and Bun pools support calls between verbs, so CI repeats the compositio
 With the same binary configuration, `pnpm conformance:deno` and `pnpm conformance:bun` run them from the repository
 root, each on the named runtime, and exit 2 on any other. Each result must match the corresponding Node result.
 
-With the same binary configuration, `pnpm conformance:process` runs the three passes on the process pool under
-bubblewrap. It starts a real process pool, which runs its memory proof, and needs Linux with bubblewrap and about
-12 GiB of free memory.
+With the same binary configuration, two commands run all three passes on Linux under bubblewrap.
+Both start a real process pool and run its memory proof. Allow about 12 GiB of free memory and run one at a time.
+
+- `pnpm conformance:process` serves the app on Node with the process pool.
+- `pnpm conformance:external` serves the app in self-hosted workerd. The Worker calls the
+  [external executor](../../docs/external-executor.md) over a Unix socket on the same machine.
+  This requires `kernel.yama.ptrace_scope` set to 1, 2 or 3.
 
 Configure exactly one binary, or it exits 2 with a message. Both modes need `RESTACT_CONFORMANCE_FIXTURES`. CI mode
 uses the pinned restactd release asset (`RESTACT_CONFORMANCE_TAG`, `RESTACT_CONFORMANCE_ASSET` and

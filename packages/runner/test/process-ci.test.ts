@@ -1224,33 +1224,38 @@ set -eu
   "$(command -v node)" test/conformance/main.ts --driver process
 )`;
 
-test("9e.C01 the conformance job ends with line C1 word for word, under its own limit", () => {
-  const job = jobOf(workflow(), "conformance");
-  assert.match(job, /^ {4}runs-on: ubuntu-26\.04$/m);
-  const steps = stepsOf(job);
-  const at = steps.findIndex((s) => s.run.includes("--driver process"));
-  const step = steps[at];
-  assert.ok(step, "the job conformance has no step with --driver process");
-  assert.equal(step.run, C1);
-  assert.equal(at, steps.length - 1, "C1 is the job's last step");
-  const pool = steps.findIndex((s) => s.run === "pnpm conformance");
-  assert.ok(pool >= 0 && pool < at, "C1 comes after pnpm conformance");
-  // No if, continue-on-error or shell: the step's keys are these and its name.
-  const keys = keysAt(`        ${step.text}`, 8).filter(([key]) => key !== "name");
-  assert.deepEqual(keys.map(([key]) => key).sort(), [
-    "env",
-    "run",
-    "timeout-minutes",
-    "working-directory",
-  ]);
-  const value = Object.fromEntries(keys);
-  assert.equal(value["timeout-minutes"], "20");
-  assert.equal(value["working-directory"], "packages/hono");
-  const env = (text: string) =>
-    [...text.matchAll(/^ +(RESTACT_CONFORMANCE_(?:BIN|FIXTURES)): (.*)$/gm)].map(
-      (m) => `${m[1]}: ${m[2]}`,
+// The approved external step differs from C1 only in the driver (ADR 0042, X6b).
+for (const [id, driver, fromEnd] of [
+  ["9e.C01", "process", 2],
+  ["X6b.C01", "external", 1],
+] as const) {
+  test(`${id} conformance runs the exact ${driver} command in order under its own limit`, () => {
+    const job = jobOf(workflow(), "conformance");
+    assert.match(job, /^ {4}runs-on: ubuntu-26\.04$/m);
+    const steps = stepsOf(job);
+    const flag = `--driver ${driver}`;
+    const matches = steps.filter((s) => s.run.includes(flag));
+    assert.equal(matches.length, 1, `expected one step with ${flag}`);
+    const step = matches[0];
+    assert.ok(step);
+    assert.equal(step, steps.at(-fromEnd));
+    assert.equal(step.run, C1.replace("--driver process", flag));
+    const pool = steps.findIndex((s) => s.run === "pnpm conformance");
+    assert.ok(pool >= 0 && pool < steps.length - fromEnd);
+    // No if, continue-on-error or shell. Only a display name may vary.
+    const keys = keysAt(`        ${step.text}`, 8).filter(([key]) => key !== "name");
+    const env = keysAt(`        ${steps[pool]?.text}`, 8).find(([key]) => key === "env")?.[1];
+    assert.ok(env);
+    assert.deepEqual(
+      env.split("\n").map((line) => line.split(":")[0]),
+      ["RESTACT_CONFORMANCE_BIN", "RESTACT_CONFORMANCE_FIXTURES"],
     );
-  assert.deepEqual(env(step.text), env(steps[pool]?.text ?? ""));
-  assert.equal(env(step.text).length, 2);
-  assert.match(job, /^ {4}timeout-minutes: 60$/m);
-});
+    assert.deepEqual(keys, [
+      ["run", "|"],
+      ["working-directory", "packages/hono"],
+      ["timeout-minutes", "20"],
+      ["env", env],
+    ]);
+    assert.match(job, /^ {4}timeout-minutes: 80$/m);
+  });
+}

@@ -49,6 +49,8 @@ before(() => {
   const args = [
     "install",
     "--offline",
+    // npm 10's separate version check still contacts the registry in offline mode.
+    "--no-update-notifier",
     "--no-audit",
     "--no-fund",
     "--cache",

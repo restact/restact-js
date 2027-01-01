@@ -1,11 +1,11 @@
 // Runs the commands of docs/access.md, block by block and in page order, against a core on a loopback port.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { promisify } from "node:util";
 import { createCore, memoryStore } from "@restact/core";
@@ -84,6 +84,29 @@ after(async () => {
   await new Promise((ok) => server.close(ok));
 });
 
+// Git for Windows normally puts only Git's cmd directory on PATH. Use its Bash
+// and Unix utilities for the guide blocks, even when the caller uses PowerShell.
+function shell() {
+  const path = process.env.PATH ?? "";
+  if (process.platform === "win32") {
+    const roots = path
+      .split(delimiter)
+      .filter((dir) => dir && existsSync(join(dir, "git.exe")))
+      .map((dir) => dirname(dir));
+    if (process.env.ProgramFiles) roots.push(join(process.env.ProgramFiles, "Git"));
+    if (process.env.LOCALAPPDATA) roots.push(join(process.env.LOCALAPPDATA, "Programs", "Git"));
+    for (const root of roots) {
+      const bash = join(root, "bin", "bash.exe");
+      if (existsSync(bash))
+        return {
+          bash,
+          path: [join(root, "mingw64/bin"), join(root, "usr/bin"), path].join(delimiter),
+        };
+    }
+  }
+  return { bash: "bash", path };
+}
+const { bash, path } = shell();
 const sh = promisify(execFile);
 // The status of each answer the block printed.
 // A plain shell, as a reader's is: it goes on after a command that failed. `over` replaces a token.
@@ -92,10 +115,15 @@ async function runs(
   over: Record<string, string> = {},
 ): Promise<{ statuses: number[]; out: string }> {
   assert.ok(block, "the page has the block");
-  const { stdout } = await sh("bash", ["-c", block], {
+  const { stdout } = await sh(bash, ["-c", block], {
     cwd,
-    env: { PATH: process.env.PATH, ...env, ...over },
-  }).catch((e: { stdout?: string }) => ({ stdout: e.stdout ?? "" }));
+    env: { PATH: path, ...env, ...over },
+  }).catch((e: { stderr?: string; stdout?: string }) => {
+    // A refused read leaves the shell's required tag unset. Surface other failures,
+    // including a missing Bash, rather than treating them as an empty response.
+    if (!e.stderr?.includes("ETAG: no tag")) throw e;
+    return { stdout: e.stdout ?? "" };
+  });
   return {
     statuses: [...stdout.matchAll(/^HTTP\/1\.1 (\d{3})/gm)].map((m) => Number(m[1])),
     out: stdout,

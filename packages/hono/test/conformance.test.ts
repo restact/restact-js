@@ -48,7 +48,16 @@ import {
   startServer,
   type Tokens,
 } from "./conformance/harness.ts";
-import { jsonLines, PINNED, type Run, runOnce, SWAPPED, standIn } from "./conformance-standin.ts";
+import {
+  jsonLines,
+  PINNED,
+  printTable,
+  type Run,
+  runOnce,
+  SWAPPED,
+  standIn,
+  standInArgs,
+} from "./conformance-standin.ts";
 import { problemCode } from "./harness.ts";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
@@ -1088,12 +1097,14 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     }
   });
 
+  const printEnv = 'for (const [k,v] of Object.entries(process.env)) console.log(k + "=" + v);';
+
   test("24: main.ts in CI mode gives the binary the real fixture paths", () => {
     const d = fakeAsset(true, all);
     const bin = join(d, "restact-conformance");
-    writeFileSync(bin, `#!/bin/sh\nenv | grep '^RESTACT_FIX_'; exit 0\n`);
+    writeFileSync(bin, `#!${process.execPath}\n${printEnv}\n`);
     chmodSync(bin, 0o755);
-    const r = spawnSync(process.execPath, [`${here}conformance/main.ts`], {
+    const r = spawnSync(process.execPath, [...standInArgs, `${here}conformance/main.ts`], {
       env: {
         PATH: process.env.PATH,
         TMPDIR: process.env.TMPDIR,
@@ -1103,14 +1114,18 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
       encoding: "utf8",
       timeout: 60_000,
     });
-    assert.match(r.stdout, new RegExp(`RESTACT_FIX_WC=${join(d, "fixtures/word_count.wasm")}`));
-    assert.match(r.stdout, new RegExp(`RESTACT_FIX_NET=${join(d, "fixtures/netizen.wasm")}`));
-    assert.match(r.stdout, new RegExp(`RESTACT_FIX_COUNTER=${join(d, "fixtures/counter.js")}`));
-    assert.match(
-      r.stdout,
-      new RegExp(`RESTACT_FIX_OBJPROBE=${join(d, "fixtures/obj_probe_wscope_sdk.wasm")}`),
-    );
-    assert.match(r.stdout, new RegExp(`RESTACT_FIX_BYTES=${join(d, "fixtures/bytes_sdk.wasm")}`));
+    for (const [key, file] of Object.entries({
+      WC: "word_count.wasm",
+      NET: "netizen.wasm",
+      COUNTER: "counter.js",
+      OBJPROBE: "obj_probe_wscope_sdk.wasm",
+      BYTES: "bytes_sdk.wasm",
+    })) {
+      assert.ok(
+        r.stdout.split("\n").includes(`RESTACT_FIX_${key}=${join(d, "fixtures", file)}`),
+        key,
+      );
+    }
   });
 
   test("25: main.ts with no mode exits 2 naming both modes", () => {
@@ -1124,24 +1139,29 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
     assert.match(r.stderr, /RESTACT_CONFORMANCE_BIN/);
   });
 
-  // main.ts against a stand-in for the binary: a shell script at the path the harness expects.
+  // main.ts against a stand-in for the binary: a Node script at the path the harness expects.
   const runMain = (script: string, mode = 0o755, tmp = process.env.TMPDIR) => {
     const d = fakeCheckout(true);
     const bin = join(d, "target/debug/restact-conformance");
-    writeFileSync(bin, `#!/bin/sh\n${script}\n`);
+    writeFileSync(bin, `#!${process.execPath}\n${script}\n`);
     chmodSync(bin, mode);
-    return spawnSync(process.execPath, [`${here}conformance/main.ts`], {
-      // SECRET_PARENT: a stand-in for anything in the parent's environment that must not reach the binary.
-      env: {
-        PATH: process.env.PATH,
-        TMPDIR: tmp,
-        RESTACTD_DIR: d,
-        RESTACT_CONFORMANCE_FIXTURES: join(fakeAsset(false, all), "fixtures"),
-        SECRET_PARENT: "1",
+    // Leave the deliberately unspawnable fixture to the OS on both platforms.
+    return spawnSync(
+      process.execPath,
+      [...(mode === 0o755 ? standInArgs : []), `${here}conformance/main.ts`],
+      {
+        // SECRET_PARENT: a stand-in for anything in the parent's environment that must not reach the binary.
+        env: {
+          PATH: process.env.PATH,
+          TMPDIR: tmp,
+          RESTACTD_DIR: d,
+          RESTACT_CONFORMANCE_FIXTURES: join(fakeAsset(false, all), "fixtures"),
+          SECRET_PARENT: "1",
+        },
+        encoding: "utf8",
+        timeout: 60_000,
       },
-      encoding: "utf8",
-      timeout: 60_000,
-    });
+    );
   };
   const pinnedFile = `${here}conformance/pinned-run.txt`;
   const pinnedHttpFile = `${here}conformance/pinned-run-http-verbs.txt`;
@@ -1149,7 +1169,7 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
   // The stand-in answers each pass with its own pinned table: the first runs with `--profile`, the other two are told
   // apart by their check selection.
   const bothPasses = (core = pinnedFile, http = pinnedHttpFile, accessors = pinnedAccessorsFile) =>
-    `if [ "$1" = "--profile" ]; then f='${core}'; elif echo "$RESTACT_CONFORMANCE_ONLY" | grep -q "^OPT/HTTPV-"; then f='${http}'; else f='${accessors}'; fi; cat "$f"; grep -q '^  FAIL ' "$f" && exit 1; exit 0`;
+    printTable([core, http, accessors]);
 
   test("13: main.ts exits 0 when both passes' runs are exactly the expected ones", () => {
     const r = runMain(bothPasses());
@@ -1182,14 +1202,16 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
 
   test("13d: the first pass runs --profile core without a selection; the second runs the default profile narrowed to HTTPV_ONLY's checks", () => {
     const r = runMain(
-      'echo "ARGS=[$*] ONLY=[$RESTACT_CONFORMANCE_ONLY] HTTP=[$RESTACT_FIX_HTTP] WH=[$RESTACT_CONFORMANCE_WEBHOOK_OWNER]"; exit 0',
+      `const env = process.env;
+      console.log("ARGS=[" + process.argv.slice(2).join(" ") + "] ONLY=[" + (env.RESTACT_CONFORMANCE_ONLY || "") +
+        "] HTTP=[" + (env.RESTACT_FIX_HTTP || "") + "] WH=[" + (env.RESTACT_CONFORMANCE_WEBHOOK_OWNER || "") + "]");`,
     );
     const runs = r.stdout.split("\n").filter((l) => l.startsWith("ARGS="));
     assert.equal(runs.length, 3);
     assert.match(runs[0] ?? "", /^ARGS=\[--profile core\] ONLY=\[\] HTTP=\[\] WH=\[\]$/);
     assert.match(
-      runs[1] ?? "",
-      /^ARGS=\[\] ONLY=\[OPT\/HTTPV-,OPT\/PRES-,OPT\/SECRETS-,OPT\/WEBHOOK-,OPT\/FAILDETAIL-TRAP,OPT\/JSG-ASYNC-HANDLE,OPT\/JSG-HANDLE-,OPT\/JSG-HTTP-,OPT\/JSG-JOBS-HANDLE,OPT\/JSG-PLAIN-HANDLE,AUTHZ\/ANCESTOR-CLAIM,AUTHZ\/CAS-NONREADER,AUTHZ\/CASCADE-,AUTHZ\/FRESHKEY-OTHER-403,AUTHZ\/FRESHKEY-WILDCARD-403,AUTHZ\/REDEPLOY-NONREADER-409,AUTHZ\/WRITE-AUTHORITY-OWNER-403,OBJ\/READ-TIER-GET,OBJ\/READ-TIER-IMPLIED,OPT\/DATAPLANE-RESERVED-02,OPT\/DELETE-REFUSE-CASCADE,OPT\/OBJBIND-01,OPT\/OBJBIND-CASCADE,OPT\/OBJBIND-ELEVATED-DELETE,OPT\/OBJBIND-GATE,OPT\/OBJBIND-LEADING-WILDCARD,OPT\/OBJBIND-TOKEN,OPT\/OBJDELETE-,OPT\/OBJQUERY-COMMITTED-01,OPT\/OBJQUERY-PREFIX-,OPT\/OBJREMOVE-,OPT\/OBJSHAPE-COMMITTED-01,OPT\/OBJWRITE-RESERVED-NAME,OPT\/PUTNULL-0\] HTTP=\[\/.*\/http_probe\.wasm\] WH=\[alice\]$/,
+      runs[1]?.replaceAll("\\", "/") ?? "",
+      /^ARGS=\[\] ONLY=\[OPT\/HTTPV-,OPT\/PRES-,OPT\/SECRETS-,OPT\/WEBHOOK-,OPT\/FAILDETAIL-TRAP,OPT\/JSG-ASYNC-HANDLE,OPT\/JSG-HANDLE-,OPT\/JSG-HTTP-,OPT\/JSG-JOBS-HANDLE,OPT\/JSG-PLAIN-HANDLE,AUTHZ\/ANCESTOR-CLAIM,AUTHZ\/CAS-NONREADER,AUTHZ\/CASCADE-,AUTHZ\/FRESHKEY-OTHER-403,AUTHZ\/FRESHKEY-WILDCARD-403,AUTHZ\/REDEPLOY-NONREADER-409,AUTHZ\/WRITE-AUTHORITY-OWNER-403,OBJ\/READ-TIER-GET,OBJ\/READ-TIER-IMPLIED,OPT\/DATAPLANE-RESERVED-02,OPT\/DELETE-REFUSE-CASCADE,OPT\/OBJBIND-01,OPT\/OBJBIND-CASCADE,OPT\/OBJBIND-ELEVATED-DELETE,OPT\/OBJBIND-GATE,OPT\/OBJBIND-LEADING-WILDCARD,OPT\/OBJBIND-TOKEN,OPT\/OBJDELETE-,OPT\/OBJQUERY-COMMITTED-01,OPT\/OBJQUERY-PREFIX-,OPT\/OBJREMOVE-,OPT\/OBJSHAPE-COMMITTED-01,OPT\/OBJWRITE-RESERVED-NAME,OPT\/PUTNULL-0\] HTTP=\[(?:[A-Za-z]:)?\/.*\/http_probe\.wasm\] WH=\[alice\]$/,
     );
     assert.match(
       runs[2] ?? "",
@@ -1211,19 +1233,21 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
 
   test("13: main.ts exits non-zero when the run has problems, such as a binary that crashed", () => {
     const head = pinned.split("\n").slice(0, 40).join("\n");
-    const r = runMain(`printf '%s\\n' '${head.replaceAll("'", "'\\''")}'; exit 101`);
+    const r = runMain(
+      `process.stdout.write(${JSON.stringify(head + "\n")}); process.exitCode = 101;`,
+    );
     assert.notEqual(r.status, 0);
     assert.match(r.stderr, /conformance:/);
   });
 
   test("13: main.ts exits non-zero when the binary cannot be spawned", () => {
-    const r = runMain("exit 0", 0o644);
+    const r = runMain("", 0o644);
     assert.notEqual(r.status, 0);
   });
 
   test("19: stderr reaches the user and nothing is left in TMPDIR", () => {
     const tmp = mkdtempSync(join(tmpdir(), "restact-tmp-"));
-    const r = runMain(`echo marker >&2; exit 0`, 0o755, tmp);
+    const r = runMain(`console.error("marker")`, 0o755, tmp);
     assert.match(r.stderr, /marker/);
     assert.deepEqual(readdirSync(tmp), []);
     rmSync(tmp, { recursive: true, force: true });
@@ -1246,18 +1270,28 @@ describe("the binary's environment and inputs (ADR 0008 amendment, test list 12-
   });
 
   test("13: main.ts reads the table from stdout only", () => {
-    const r = runMain(`cat '${pinnedFile}' >&2; exit 1`);
+    const r = runMain(
+      `process.stderr.write(require("node:fs").readFileSync(${JSON.stringify(pinnedFile)})); process.exitCode = 1;`,
+    );
     assert.notEqual(r.status, 0);
   });
 
   test("12: main.ts gives the binary exactly the harness's environment, not the parent's", () => {
-    const r = runMain("env");
-    const ignored = [
-      "PWD",
-      "SHLVL",
-      "_",
-      ...(process.env.NODE_V8_COVERAGE ? ["NODE_V8_COVERAGE"] : []),
-    ];
+    const r = runMain(printEnv);
+    // Windows adds system variables even to a child given an empty environment.
+    // Measure those independently, keeping PATH and the harness keys under test.
+    const baseline = spawnSync(
+      process.execPath,
+      ["-p", "JSON.stringify(Object.keys(process.env))"],
+      {
+        env: {},
+        encoding: "utf8",
+      },
+    );
+    assert.equal(baseline.status, 0, baseline.stderr);
+    const ignored = (JSON.parse(baseline.stdout) as string[]).filter(
+      (k) => k !== "PATH" && !k.startsWith("RESTACT_"),
+    );
     const keys = r.stdout
       .split("\n")
       .map((l) => /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(l)?.[1])
@@ -1582,6 +1616,7 @@ describe("the leg on the process pool (ADR 0024 slice 9, task 6)", () => {
     const r = spawnSync(
       process.execPath,
       [
+        ...standInArgs,
         ...["use-fake-process.ts", "check-fake.ts"].flatMap((f) => [
           "--import",
           pathToFileURL(`${here}fixtures/conformance/${f}`).href,

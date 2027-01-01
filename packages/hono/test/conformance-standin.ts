@@ -103,3 +103,23 @@ const env = process.env;
     runs: () => jsonLines<Run>(runs),
   };
 }
+
+// POSIX launches the fixture by its shebang. Only Windows needs an interpreter.
+export const standInArgs =
+  process.platform === "win32"
+    ? ["--import", new URL("./fixtures/conformance/spawn-standin.ts", import.meta.url).href]
+    : [];
+
+// JavaScript for a stand-in that prints one table per invocation.
+export const printTable = (files: string[], runs?: string) => `
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+const only = process.env.RESTACT_CONFORMANCE_ONLY || "";
+const runs = ${JSON.stringify(runs)};
+if (runs) fs.appendFileSync(runs, "ONLY=" + only + " ARGS=" + args.join(" ") + "\\n");
+const files = ${JSON.stringify(files)};
+const file = files[args[0] === "--profile" ? 0 : only.startsWith("OPT/HTTPV-") ? 1 : 2];
+const table = fs.readFileSync(file, "utf8");
+process.stdout.write(table);
+process.exitCode = /^  FAIL /m.test(table) ? 1 : 0;
+`;

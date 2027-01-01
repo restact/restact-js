@@ -1314,14 +1314,15 @@ another object of the same class, one per identified tenant or one for the anony
 moves identified tenants to new quota counters. The shared anonymous and deployment counters stay in place.
 All counters use milliseconds and roll at 00:00 UTC.
 
-Every call, including a deploy, reserves its largest possible child time before the front sends it: `cpuMs` plus 3 s,
-or 13 s for `validate` and `compile`. When the front's isolate holds too little, it leases more from the `BUDGET` object
+Before admission the front requests a reservation for the call's time limit plus 3 s, or 13 s for `validate` and
+`compile`. At dispatch it reduces the reservation to the time left (`cpuMs`) plus 3 s.
+When the front's isolate holds too little, it leases more from the `BUDGET` object
 (one lease in flight, bounded at 5 s) and spends from that local balance; the object counts each grant before it
 answers. A frame that was sent is charged its wall time from the send to the executor's answer, at most the reservation
 and at least 1 ms. A frame that was sent and never answered, because its `run` rejected or the request ended first, is
-charged the whole reservation. A frame never sent is charged nothing. Wall time includes queueing, cold loads and time
-suspended in imports, and a composed frame is charged on top of its suspended ancestors, so the count runs above the
-CPU a call bills. Size the figure for that.
+charged the whole reservation. A frame never sent is charged nothing. Wall time includes queueing and cold loads after
+the send and time suspended in imports. It excludes the wait for admission and a budget lease before the send.
+A composed frame counts on top of its suspended ancestors. See [Estimating hosted costs](#estimating-hosted-costs).
 
 The front checks a configured quota before reserving deployment time and charges both for the same frame.
 When a tenant or anonymous allowance cannot cover a reservation, the core answers 429 `quota`. A spent deployment
@@ -1371,6 +1372,49 @@ What refuses a wrong setup:
 | `externallyContained` without a `tenantKey` of 32 bytes                                                          | `TypeError` from `createWorkerdDriver` naming `tenantKey`                                |
 | `createWorkerdDriver` as an isolate's first build at module scope, a lazily imported module's top level included | `TypeError` from `createWorkerdDriver`                                                   |
 | `createCore` without `trustedVerbs: true` where the clock advances                                               | `TypeError` from `createCore` ([ADR 0019](../../docs/decisions/0019-trusted-verbs.md))   |
+
+### Estimating hosted costs
+
+`childSecondsPerDay` limits the child time the front counts per UTC day. It cannot cap your Cloudflare bill.
+A child can run beyond its reservation without adding to the count. The executor's calls to retire an isolate and
+check that it ended have no separate reservation. Even a refusal before dispatch can involve the front Worker
+and Durable Objects. Waiting for I/O after dispatch uses child time without using child CPU.
+
+Suppose you serve 10,000 requests a day. Each root frame takes 80 ms from send to answer, including a nested call
+whose own frame takes 20 ms. If both answer within their reservations, allow
+`10,000 × (80 + 20) / 1,000 = 1,000` child-seconds a day for those frames. Add deploys, unanswered runs and the
+balances lost to eviction as described above. Leave room for simultaneous reservations. Even a fast call with a
+2 s limit needs 5 s available up front.
+
+Estimate the bill separately. Sample a representative day, including cold starts, timeouts and busy periods.
+Check these figures in your account and project each over the billing period.
+
+- For [Workers](https://developers.cloudflare.com/workers/platform/pricing/), count requests and CPU milliseconds
+  for the front and the children together. Each RPC on a Dynamic Worker stub adds a request. Count `retire` and
+  any probes as well as `run` for all deploys (`validate` and `compile`), all anonymous invocations and invocations
+  by identified tenants with `freshIsolatePerCall: true`. Child CPU includes startup and execution. Use measured
+  CPU, since a child can keep running after the front answers `timeout`
+  ([hosted measurements](../../docs/decisions/0026-dynamic-workers-executor.md#cost)). If the front and children
+  together average 12 ms of CPU per request to the front, the example uses `10,000 × 12 × 30 = 3,600,000` CPU ms
+  over 30 days.
+- For [Dynamic Worker creations](https://developers.cloudflare.com/dynamic-workers/pricing/), count each distinct
+  Worker ID and code pair once per day. The executor reuses IDs by child kind, build, tenant slot and index.
+  More active tenants, overlapping frames or a new build can increase the count. At 40 distinct pairs each day,
+  allow `40 × 30 = 1,200` creations over those same 30 days. Check the total in Workers & Pages → Overview.
+- For [Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/), count requests and
+  duration in GB-seconds for the executor slots and every budget object your configuration uses. Concurrent
+  requests on one object share duration. Include SQLite rows read and written and stored data for each ledger.
+- Add [D1](https://developers.cloudflare.com/d1/platform/pricing/) usage if you use the example store, and
+  [Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/#pricing) ingestion
+  and storage if enabled.
+
+Apply your plan's rates and rounding to usage above the allowances left after other applications, then add the
+subscription fee. The [Workers spending limit](https://developers.cloudflare.com/workers/platform/spend-management/)
+covers requests and CPU. The separate
+[Durable Objects limit](https://developers.cloudflare.com/durable-objects/platform/spend-management/) covers
+requests, duration and storage operations but excludes stored data. Neither page lists Dynamic Worker creations,
+D1 or logs among the charges covered. Both limits can interrupt other applications on the account, and neither
+guarantees a maximum bill.
 
 ## Self-hosted workerd
 

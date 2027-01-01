@@ -855,8 +855,9 @@ the totals cover the spike and nothing else, and all of it fell inside the inclu
   30 to 40 kills and could not be split from a per-day total. The burst of 2026-12-15 ran four spins at `cpuMs` 100 alone
   in a UTC day and recorded 8.40 s of child CPU, about 2.1 s each, not the 0.4 s the limit alone gives.
 - **The one-time run (measured 2026-12-14 and 2026-12-15, [#360](https://github.com/restact/restact-js/issues/360#issuecomment-7720443876)).** It created 122 Dynamic Workers
-  (118 on the run day, 4 in the burst), used about 64.7 s of Workers CPU (64.18 s in the children, 0.53 s in the front)
-  and cost $0 beyond the plan. A creation is billed once per unique id per day: the burst's four fixed ids gave exactly 4,
+  (118 on the run day, 4 in the burst) and cost $0 beyond the plan. [Workers CPU](https://github.com/restact/restact-js/issues/360#issuecomment-7720371980)
+  was about 64.7 s on the run day (64.18 s in the children, 0.53 s in the front) and another 8.4 s in the burst.
+  With the same code throughout, the burst's four fixed ids gave exactly 4 creations,
   and the analytics count for the spike, 332, matches the dashboard's Billable Usage figure.
 - **No long Durable Object idle tail.** 27.6 GB-s is about 220 s at 128 MB, close to the executors' active time across
   the runs.

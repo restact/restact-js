@@ -182,6 +182,12 @@ describe("the set and setAt pipeline after consent (section 8 step 4)", () => {
     { name: "a name that begins with an at sign", arg: "@for", want: "forbidden" },
     { name: "a name that is not text", arg: 5, want: "forbidden" },
     {
+      name: "a new path with a hidden character",
+      at: true,
+      path: "x/\u2800",
+      want: "invalid-input",
+    },
+    {
       name: "a path with a dot segment",
       at: true,
       path: "x/../y",

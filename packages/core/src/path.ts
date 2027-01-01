@@ -34,6 +34,38 @@ export const wellFormed = (s: string) => (s as string & { isWellFormed(): boolea
 // so two keys could share a row). Every path, route and principal subject passes it before any store call.
 export const storable = (s: string) => !s.includes("\0") && wellFormed(s);
 
+const CHARACTER_RULE =
+  "may hold no control, format or blank character, and no segment may start or end with a space";
+export const NEW_PATH_DETAIL = `a new object's path ${CHARACTER_RULE}`;
+export const NEW_ROUTE_DETAIL = `a verb's object path ${CHARACTER_RULE}`;
+
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Zs}\p{Default_Ignorable_Code_Point}\u2800]/u;
+const SELECTOR = /\p{Variation_Selector}/u;
+
+// §Grammar, "Characters of a new path". Check the decoded object part only at creation or deployment:
+// a stored name must still resolve. Iterate by code point, including supplementary selectors.
+export function validNewPath(path: string): boolean {
+  if (!HIDDEN.test(path)) return true;
+  if (/(?:^|\/) | (?:\/|$)/.test(path)) return false;
+  let previous = "";
+  let offset = 0;
+  for (const ch of path) {
+    offset += ch.length;
+    if (ch !== " " && HIDDEN.test(ch)) {
+      const visible = previous.charCodeAt(0) > 0x7f && !HIDDEN.test(previous);
+      if (ch === "\u200c" || ch === "\u200d") {
+        // A preceding selector has already passed its own check.
+        if (!visible && !SELECTOR.test(previous)) return false;
+      } else if (SELECTOR.test(ch)) {
+        const keycap = ch === "\ufe0f" && /[0-9#*]/.test(previous) && path[offset] === "\u20e3";
+        if (!visible && !keycap) return false;
+      } else return false;
+    }
+    previous = ch;
+  }
+  return true;
+}
+
 const pathDetail = (max: number) => `path is longer than ${max} bytes`;
 const nameDetail = `verb name is longer than ${MAX_NAME_BYTES} bytes`;
 

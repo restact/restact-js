@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
 import { dep, listing, putRef } from "./webhook.helpers.ts";
 import { bindRef, deliver, dRig, isRefusal, ROUTE, SCHEMES } from "./webhookDelivery.helpers.ts";
-import { pipeRig, send } from "./webhookPipeline.helpers.ts";
+import { patterned, pipeRig, send } from "./webhookPipeline.helpers.ts";
 
 const quiet = () => mock.method(console, "warn", () => {});
 const lines = (m: ReturnType<typeof quiet>) => m.mock.calls.map((c) => c.arguments.join(" "));
@@ -203,11 +203,17 @@ describe("with no sink the core prints restact: lines, coalesced per route and r
     }
   });
 
-  it("prints the route of a deployed verb percent-encoded", async () => {
+  it("prints the route of a stored verb percent-encoded", async () => {
     const r = pipeRig({ webhooks: { audit: undefined } });
-    await putRef(r, { verifiers: listing({ route: `${HOSTILE}:v`, owner: "alice" }) });
-    const d = await dep(r, { route: `${HOSTILE}:v` });
+    await putRef(r, {
+      verifiers: listing(
+        { route: ROUTE, owner: "alice" },
+        { route: `${HOSTILE}:v`, owner: "alice" },
+      ),
+    });
+    const d = await dep(r);
     assert.equal(d.status, 201, await d.clone().text());
+    await patterned(r, HOSTILE);
     const warn = quiet();
     try {
       const path = `/${HOSTILE.split("/").map(encodeURIComponent).join("/")}:v`;

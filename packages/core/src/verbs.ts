@@ -63,10 +63,12 @@ import {
   ACCESSOR_KIND,
   concreteRoute,
   headFinder,
+  NEW_ROUTE_DETAIL,
   type ObjectRoute,
   parseRoute,
   RESERVED,
   routeKey,
+  validNewPath,
 } from "./path.ts";
 import { admits, fullVerbPolicy, parseVerbStored, parseVerbWritten } from "./policy.ts";
 import { badParam as bad, problem } from "./problem.ts";
@@ -696,7 +698,7 @@ function refuseNativeWrite(ctx: ObjectsCtx, pattern: string, name: string): Resp
   return ctx.native.shadows(pattern, name) ? nativeRefusal(ctx, NATIVE_SHADOW) : null;
 }
 
-// The authority checks of `PUT …:verb/code`, shared by its handler and the failure-detail gate (ADR 0045 section 4).
+// Authority checks shared by deployment, code replacement and the failure-detail gate (ADR 0045 section 4).
 // These depend on the route and the credential alone, so the handler answers them before the media type and the body.
 function codeRouteRefusal(
   ctx: VerbsCtx,
@@ -1571,11 +1573,9 @@ async function modules(
     }
     return bad("verb", "parameter verb is missing or is not a route this server accepts");
   }
-  // Both depend on the route and the credential alone, so they come before the other parameters and the body.
-  const early =
-    refuseRootScope(ctx, p, route.pattern) ??
-    refuseUnanchorable(ctx, route.pattern) ??
-    refuseNativeWrite(ctx, route.pattern, route.name);
+  // These depend on the route and the credential alone, so they come before the other parameters and the body.
+  if (!validNewPath(route.pattern)) return bad("verb", NEW_ROUTE_DETAIL);
+  const early = codeRouteRefusal(ctx, p, route);
   if (early) return early;
   const kind = q.get("kind");
   if (kind !== "action" && kind !== "function")
@@ -1712,6 +1712,7 @@ async function modules(
     if (!r || entries.length > MAX_CALLS) {
       return bad("calls", "parameter calls must be a list of at most 256 concrete routes");
     }
+    if (!validNewPath(r.pattern)) return bad("calls", NEW_ROUTE_DETAIL);
     edges.set(routeKey(r), r);
   }
   const lang = languageOf(ctx, sourceType);
@@ -1976,6 +1977,7 @@ async function verbPath(
   }
   if (prop === "code") {
     // Refused before the media type and the body are looked at.
+    if (!validNewPath(r.pattern)) return bad("verb", NEW_ROUTE_DETAIL);
     const early = codeRouteRefusal(ctx, p, r);
     if (early) return early;
     const lang = languageOf(ctx, req.headers.get("content-type"));

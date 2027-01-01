@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { type Rig, rig } from "./dataPlane.helpers.ts";
 import { BASE, DISCOVERY } from "./helpers.ts";
-import { act, enc, fn, text } from "./native.helpers.ts";
+import { act, type Ctx, enc, fn, text } from "./native.helpers.ts";
 
 const MCP = `${BASE}/mcp`;
 type Item = { type: string; text?: string };
@@ -58,6 +58,26 @@ const world = () =>
   });
 
 describe("the MCP facet over native verbs", () => {
+  it("a native action cannot create a restricted path through HTTP or MCP", async () => {
+    const route = "d/n:make";
+    const r = rig({
+      mcp: true,
+      nativeVerbs: [
+        act(route, async (c: Ctx) => {
+          await c.objects.setAt("x\u200by", "k", 1);
+          return enc("made");
+        }),
+      ],
+    });
+    const http = await r.call("POST", `/${route}`, { as: "alice" });
+    assert.equal(http.status, 422);
+    const out = await tool(r, "call_action", { route });
+    assert.equal(out.isError, true);
+    assert.deepEqual(out.structuredContent, await http.json());
+    assert.match(JSON.stringify(out.structuredContent), /invalid-input/);
+    assert.equal(await r.inner.getObject("/x\u200by"), undefined);
+  });
+
   it("list_verbs lists the native verb, as discovery does for the same caller", async () => {
     const r = world();
     for (const who of ["alice", "bob", null]) {

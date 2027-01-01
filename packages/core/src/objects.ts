@@ -3,7 +3,7 @@ import { bodyTimeout, type Deadline, requestTimeout } from "./deadline.ts";
 import { carriesRunsAs } from "./frame.ts";
 import { type etagMaker, parseObject } from "./json.ts";
 import type { NativeRegistry } from "./native.ts";
-import { checkedHeaders, logSafe, routeKey } from "./path.ts";
+import { checkedHeaders, logSafe, NEW_PATH_DETAIL, routeKey, validNewPath } from "./path.ts";
 import { admits, parseStored, parseVerbStored, parseWritten, type Rules } from "./policy.ts";
 import { badParam, problem } from "./problem.ts";
 import { admitsAll, type Props } from "./props.ts";
@@ -807,6 +807,8 @@ export async function put(
   // it, so the answer says nothing of the object.
   const stray = refuseStray(req);
   if (stray) return stray;
+  if (asFree && !validNewPath(path))
+    return problem(400, "invalid-input", {}, { detail: NEW_PATH_DETAIL });
   // One read of the stored members serves the precondition's tag, `final`, the size and the merge. A refused
   // precondition or a body over the cap is answered without it unless the tag needs it.
   let kept: Record<string, Json> = {};

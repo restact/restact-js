@@ -863,6 +863,30 @@ refused before any store call. The data plane, `?verb=`, `calls`, `:code` and a 
 write). The MCP tools `get_object`, `call_function` and `call_action` answer such a path with an `isError` result
 carrying `400` `invalid-input`.
 
+### Characters of a new path
+
+The core checks the decoded path when creating an object, including a write from a verb. It checks the
+object part of a route on deployment, on `PUT …:verb/code` and in each declared `calls` entry. The
+same rule applies to native verb registrations and their declared calls. Check both in your host
+configuration before upgrading. A restricted route in either makes `createCore` throw a `TypeError` at startup.
+
+- An ordinary space (U+0020) is allowed inside a segment. A segment cannot start or end with one.
+- The core refuses other spaces, line and paragraph separators, controls and format characters
+  (Unicode categories Zs, Zl, Zp, Cc and Cf), default ignorable code points and the Braille blank (U+2800).
+- A joiner (U+200C or U+200D) or variation selector is allowed immediately after a non-ASCII
+  code point outside those groups. A joiner can also follow an allowed selector. U+FE0F is allowed
+  between an ASCII digit, `#` or `*` and U+20E3 in a keycap.
+
+The runtime supplies the Unicode properties. Names remain distinct by code point, with no normalization.
+A refusal is `400 invalid-input` over HTTP. A verb can catch `invalid-input` from a write. If it lets
+the error out, the call answers `422`. The detail explains the rule without quoting the path. A caller
+denied both read and write gets the same answer as at an absent path.
+
+**Upgrading an existing store.** No migration is required. Existing objects keep their permissions
+for reads, listings, writes and deletes. Stored verbs still run, including through stored call edges,
+and can be listed, read, given a new policy or deleted. They take no new code on a restricted route.
+Choose a permitted name before moving or deleting a record you need to recreate.
+
 ### Owner quota
 
 `ownerQuota` caps what one owner holds: `objects` and `objectBytes` (the UTF-8 bytes of the objects' data, measured as
@@ -3525,8 +3549,9 @@ also gets the runtime's message in `restact_failure`:
 }
 ```
 
-The caller may replace the code when the server would accept `PUT …:verb/code` for that definition from the request's
-principal. If the verb ran on lent authority ([Runs as owner](#runs-as-owner)), only its owner with full authority
+The core checks the request principal's authority for `PUT …:verb/code` on that definition. The
+[character rule for new code](#characters-of-a-new-path) leaves these permissions unchanged on stored routes.
+If the verb ran on lent authority ([Runs as owner](#runs-as-owner)), only its owner with full authority
 reads the member. No one else gets any part of the message or the position, and a read-only verb store gives the member
 to no caller. A check that fails or runs out of time leaves the member off.
 

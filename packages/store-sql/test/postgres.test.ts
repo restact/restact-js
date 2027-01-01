@@ -12,6 +12,7 @@ import {
 import pg from "pg";
 import { cascadeRefuseCases } from "../../core/test/cascadeRefuse.cases.ts";
 import { createOnlyUploads } from "../../core/test/createOnly.cases.ts";
+import { newPathCases } from "../../core/test/newPath.cases.ts";
 import { postgresDialect } from "../src/index.ts";
 import { postgresStore } from "../src/postgres.ts";
 import {
@@ -151,6 +152,7 @@ if (!URL) {
     );
   }
   createOnlyUploads("postgresStore", () => make());
+  newPathCases("postgresStore", () => make());
   cascadeRefuseCases("postgresStore", () => make());
   verbDeleteCases("postgresStore", () => make());
 

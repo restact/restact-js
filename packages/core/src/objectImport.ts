@@ -35,7 +35,14 @@ import {
   represent,
   type Usage,
 } from "./objects.ts";
-import { bestHead, checkedHeaders, overBytes, storable } from "./path.ts";
+import {
+  bestHead,
+  checkedHeaders,
+  NEW_PATH_DETAIL,
+  overBytes,
+  storable,
+  validNewPath,
+} from "./path.ts";
 import { problem } from "./problem.ts";
 import { admitsAll, type Rule } from "./props.ts";
 import { type Dim, quotaBody, quotaProblem } from "./quota.ts";
@@ -528,6 +535,10 @@ export function objectImport(
       });
     });
 
+  const checkNewPath = (at: string) => {
+    if (!validNewPath(at)) throw refuse("invalid-input", NEW_PATH_DETAIL);
+  };
+
   // What the same call answers at a path holding no object (core non-reader): the answer a caller who may neither read
   // nor write must get, so it reveals nothing. Computed from the call's arguments, the frame's buffer and the
   // guard and quota reads a free path makes, in the free path's order. "catchable" is a forbidden that does not end the
@@ -538,11 +549,12 @@ export function objectImport(
     { big, cas, remove, hold, anon }: Opts,
     aclRefuses: boolean,
   ): MaybePromise<Code | "catchable" | readonly Dim[]> => {
-    // A removal carries no value and a free path holds nothing to remove.
-    if (remove) return "not-found";
+    // A removal never creates. At commit only the buffer says whether the write includes a set.
+    if (remove || (add.size === 0 && !hasSets(bufOf(at)))) return "not-found";
     // The property's write acl with the caller as owner, as at a free path (ADR 0018 section 7 step 9).
     if (aclRefuses) return "forbidden";
     if (cas && cas.expected !== undefined) return "precondition-failed";
+    checkNewPath(at);
     if (big) return "object-too-large";
     if (anon && hold) return "catchable";
     // This path's growth, after the size cap and, for a held write, the frame's budgets.
@@ -663,6 +675,8 @@ export function objectImport(
           const cur = Object.hasOwn(stored, cas.name) ? stored[cas.name] : undefined;
           if (!same(cur, cas.expected)) throw refuse("precondition-failed");
         }
+        // Also runs at commit and on retry: a legacy object may have disappeared since the call.
+        if (!acc && !remove) checkNewPath(at);
         // What a write applied now stores; a held one builds nothing until the commit.
         const merged = () => {
           const next: Record<string, Json> = { ...stored };
@@ -1152,6 +1166,8 @@ export function objectImport(
       const c: Code =
         typeof code === "string" && Object.hasOwn(SAY, code) ? (code as Code) : "unavailable";
       if (c === "quota") return quotaProblem((e as { dims: readonly Dim[] }).dims);
+      // The only invalid input at commit is a held write that would now create a restricted path.
+      if (c === "invalid-input") return problem(422, c, {}, { detail: NEW_PATH_DETAIL });
       // The request deadline's 504 has the one detail; a verb's own wall timeout keeps SAY's.
       if (c === "timeout" && ctx.dl.expired()) return requestTimeout();
       return problem(SAY[c][0], c, {}, { detail: SAY[c][1] });

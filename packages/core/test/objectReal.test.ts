@@ -146,6 +146,24 @@ function reads(name: string, mk: () => { runner: () => Runner | Pool }) {
       assert.equal((await run(r, "ok:v")).out, "up");
     });
 
+    it("a script can catch the new path refusal or let it out as 422", async () => {
+      const r = rig({ runner: mk().runner() as never });
+      const write = "obj.setAt('x\\u200by', 'n', 1)";
+      await put(r, "a/b:v", {
+        src: verb(`try { ${write}; } catch (e) { return e.message.split('\\x01')[2]; }`),
+      });
+      assert.equal((await run(r, "a/b:v")).out, "invalid-input");
+      await put(r, "a/b:write", { src: verb(write) });
+      const body = await verbProblem(
+        (await run(r, "a/b:write")).res,
+        422,
+        "invalid-input",
+        ":write",
+      );
+      assert.match(String(body.detail), /blank character/);
+      assert.equal(await r.inner.getObject("/x\u200by"), undefined);
+    });
+
     // The runner's bridge carries the refusal out of the guest, where catching it does not help.
     for (const [label, body] of [
       ["uncaught", "obj.query({ prefix: 'ws' }); return 'x'"],

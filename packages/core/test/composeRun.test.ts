@@ -661,7 +661,11 @@ describe("what the runner is handed and the log of a tree (sections 4 and 5)", (
       objectBinding: "implicit",
     });
     await put(r, "{id}:v", { src: prog(["log", "hi"], ["out", "ok"]) });
-    await act(r, "p:v", [["call", "a\nb:v"]], ["a\nb:v"]);
+    // A stored edge can still run even though a new deployment cannot declare it.
+    await putRaw(r, "p:v", {
+      declarations: { kind: "action", callGraph: [{ verb: "a\nb:v", kind: "action" }] },
+      src: prog(["call", "a\nb:v"]),
+    });
     await ok200(await post(r, "p:v"), "ok");
     assert.deepEqual(seen, ["hi@a%0Ab:v"]);
   });

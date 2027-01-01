@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { RunnerIntegrityError } from "../src/load.ts";
 import type { CreateRunner } from "./contract.ts";
-import { ensureGen } from "./helpers.ts";
+import { ensureGen, fileUrl } from "./helpers.ts";
 import { bytes, fail, ok, text, verb } from "./invoke-helpers.ts";
 
 const D = 30_000;
@@ -36,7 +36,7 @@ test("a bytes source that rejects once fails that call as unavailable, and later
 test("a spare instance that fails to build costs at most one call, as unavailable", async () => {
   const gen = ensureGen();
   const names = Object.keys(
-    ((await import(join(gen, "integrity.js"))) as { default: Record<string, string> }).default,
+    ((await import(fileUrl(gen, "integrity.js"))) as { default: Record<string, string> }).default,
   );
   const real = Object.fromEntries(
     await Promise.all(names.map(async (n) => [n, await WebAssembly.compile(read(n))])),

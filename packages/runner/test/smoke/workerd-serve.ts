@@ -7,13 +7,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 
-// The package's bin is a node shim that hides the real pid; run the platform binary it wraps.
-// Resolved from this file, so a caller in another package needs no workerd dependency of its own.
-// shortcut: the package name below covers linux and darwin; Windows (workerd-windows-64, .exe) is not handled.
-const req = createRequire(createRequire(import.meta.url).resolve("workerd/package.json"));
-export const bin = req.resolve(
-  `@cloudflare/workerd-${process.platform}-${process.arch === "x64" ? "64" : process.arch}/bin/workerd`,
-);
+// The pinned package resolves the native executable for this OS and architecture. Spawn
+// that executable directly so the CLI shim does not hide the worker's pid.
+export const bin: string = createRequire(import.meta.url)("workerd").default;
 
 export type WorkerdOptions = {
   /** Passes --experimental, which the workerLoader binding needs. */

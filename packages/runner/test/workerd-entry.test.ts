@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { PKG } from "./helpers.ts";
+import { fileUrl, PKG } from "./helpers.ts";
 
 type Fwd = unknown;
 type Child = { run(frame: Uint8Array, fwd: Fwd, opts: unknown): unknown };
@@ -27,7 +27,7 @@ class FakeBase {
 async function define(child: Child, getAbort: () => unknown) {
   const f = join(PKG, "src", "workerd", "entry.ts");
   assert.ok(existsSync(f), "src/workerd/entry.ts is missing");
-  const ns = (await import(f)) as { defineRunner?: unknown };
+  const ns = (await import(fileUrl(f))) as { defineRunner?: unknown };
   assert.equal(typeof ns.defineRunner, "function", "entry.ts must export defineRunner");
   const Runner = (ns.defineRunner as (b: unknown, c: Child, g: () => unknown) => RunnerClass)(
     FakeBase,

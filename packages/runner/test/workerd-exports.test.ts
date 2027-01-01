@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { ENV_REFUSAL } from "../src/workerd/executor.ts";
 import type { ExecutorBundles } from "../src/workerd/executor-script.ts";
 import { WIRE_VERSION } from "../src/workerd/wireVersion.ts";
-import { ensureGen, PKG } from "./helpers.ts";
+import { ensureGen, fileUrl, PKG } from "./helpers.ts";
 import {
   type Bundle,
   cloneBundle,
@@ -41,7 +41,7 @@ async function loadDefine(): Promise<Define> {
 }
 async function loadKind(kind: string): Promise<Bundle> {
   ensureGen();
-  return (await import(join(PKG, "gen", "workerd", `${kind}-child.js`))) as Bundle;
+  return (await import(fileUrl(PKG, "gen", "workerd", `${kind}-child.js`))) as Bundle;
 }
 async function namespaces() {
   const [js, wr, cc] = await Promise.all(KINDS.map(loadKind));

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { PKG } from "./helpers.ts";
+import { fileUrl, PKG } from "./helpers.ts";
 import { pollutedAsync } from "./pollute.ts";
 import {
   type Any,
@@ -370,6 +370,6 @@ test("defineBudget is exported from ./workerd, and neither new module imports no
 
 test("budget-object.ts exports the deployment name as BUDGET_OBJECT_NAME", async () => {
   assert.ok(existsSync(BUDGET_OBJECT), "budget-object.ts is missing");
-  const ns = (await import(BUDGET_OBJECT)) as Record<string, unknown>;
+  const ns = (await import(fileUrl(BUDGET_OBJECT))) as Record<string, unknown>;
   assert.equal(ns.BUDGET_OBJECT_NAME, "restact-budget");
 });

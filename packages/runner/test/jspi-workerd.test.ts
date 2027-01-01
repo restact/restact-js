@@ -6,7 +6,7 @@ import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } fr
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { ensureGen, PKG } from "./helpers.ts";
+import { ensureGen, fileUrl, PKG } from "./helpers.ts";
 import { withWorkerd } from "./smoke/workerd-serve.ts";
 
 const DIR = "js_runner_jspi";
@@ -15,7 +15,7 @@ test("the JSPI build runs a verb on workerd 1.20261029.1 with async compose and 
   timeout: 150_000,
 }, async (t) => {
   const gen = ensureGen();
-  const { jspiRunner } = (await import(join(gen, "integrity.js"))) as {
+  const { jspiRunner } = (await import(fileUrl(gen, "integrity.js"))) as {
     jspiRunner: Record<string, string>;
   };
   // Paths under gen/: the shared core modules at its root and the build's own in js_runner_jspi/.

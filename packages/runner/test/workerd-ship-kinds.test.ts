@@ -7,7 +7,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { bundleDigest, childBuildOf } from "../src/workerd/digest.ts";
-import { ensureGen, PKG } from "./helpers.ts";
+import { ensureGen, fileUrl, PKG } from "./helpers.ts";
 import { KINDS, loadKindBundle } from "./workerd-kinds-helpers.ts";
 import {
   closure,
@@ -219,7 +219,7 @@ test("WASM_CODES and mapValidateTrap live in a leaf the children can ship, and w
   const wasm = (await import("../src/wasm.ts")) as Record<string, unknown>;
   const found: string[] = [];
   for (const rel of LEAVES.filter((f) => existsSync(join(PKG, f)))) {
-    const ns = (await import(join(PKG, rel))) as Record<string, unknown>;
+    const ns = (await import(fileUrl(PKG, rel))) as Record<string, unknown>;
     if (ns.WASM_CODES !== undefined && typeof ns.mapValidateTrap === "function") {
       found.push(rel);
       assert.equal(
@@ -261,7 +261,7 @@ test("the leaf's own closure reaches no glue, no loader and no wasm.ts", async (
   const scan = await loadScan();
   const ns = await Promise.all(
     LEAVES.filter((f) => existsSync(join(PKG, f))).map(
-      async (rel) => [rel, (await import(join(PKG, rel))) as Record<string, unknown>] as const,
+      async (rel) => [rel, (await import(fileUrl(PKG, rel))) as Record<string, unknown>] as const,
     ),
   );
   const leaf = ns.find(([, m]) => m.WASM_CODES !== undefined)?.[0];

@@ -12,9 +12,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { after, before, test } from "node:test";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { PKG } from "./helpers.ts";
 import { withWorkerd } from "./smoke/workerd-serve.ts";
 import { closure, loadScan } from "./workerd-ship-helpers.ts";
@@ -42,13 +42,23 @@ before(() => {
   mkdirSync(proj);
   execFileSync("pnpm", ["pack", "--pack-destination", out], { cwd: PKG, stdio: "pipe" });
   tgz = join(out, readdirSync(out).find((f) => f.endsWith(".tgz")) ?? "missing.tgz");
-  listing = execFileSync("tar", ["-tzf", tgz], { encoding: "utf8" }).split("\n").filter(Boolean);
+  listing = execFileSync("tar", ["-tzf", tgz], { encoding: "utf8" }).split(/\r?\n/).filter(Boolean);
   writeFileSync(join(proj, "package.json"), '{"name":"smoke","private":true,"type":"module"}');
-  execFileSync(
-    "npm",
-    ["install", "--offline", "--no-audit", "--no-fund", "--cache", join(root, "npm-cache"), tgz],
-    { cwd: proj, stdio: "pipe" },
-  );
+  // npm.cmd needs a shell on Windows. The Node installer ships the CLI next to node.exe.
+  const cli = join(dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js");
+  const args = [
+    "install",
+    "--offline",
+    "--no-audit",
+    "--no-fund",
+    "--cache",
+    join(root, "npm-cache"),
+    tgz,
+  ];
+  const opts = { cwd: proj, stdio: "pipe" } as const;
+  if (process.platform === "win32" && existsSync(cli))
+    execFileSync(process.execPath, [cli, ...args], opts);
+  else execFileSync("npm", args, opts);
   pkgDir = join(proj, "node_modules", NAME);
 }, slow);
 after(() => {
@@ -524,18 +534,22 @@ console.log(JSON.stringify(out));
     string,
     string
   >;
-  const real = (u: string) => new URL(u).pathname;
-  const rel = (abs: string) => abs.slice(real(pathToFileURL(`${pkgDir}/`).href).length);
-  const names = (subs: string[]) => subs.map((s) => rel(real(resolved[s] as string)));
-  for (const s of SUBPATHS) assert.ok(resolved[s], `no resolution for ${s}`);
-
-  const front = await packedWalk(rel(real(resolved.workerd as string)));
-  const exec = await packedWalk(rel(real(resolved["workerd/executor"] as string)));
+  // Node resolves symlinks (including macOS /var) and percent-encodes URL paths.
+  const rootPath = realpathSync(pkgDir);
+  const entry = (subpath: string) => {
+    const url = resolved[subpath];
+    assert.ok(url, `no resolution for ${subpath}`);
+    const path = relative(rootPath, fileURLToPath(url));
+    assert.ok(!isAbsolute(path) && path !== ".." && !path.startsWith(".." + sep), path);
+    return path.split(sep).join("/");
+  };
+  const front = await packedWalk(entry("workerd"));
+  const exec = await packedWalk(entry("workerd/executor"));
   const frontFiles = [...front.files.keys()];
   const execFiles = [
     ...new Set([
       ...exec.files.keys(),
-      ...names(["workerd/js-child", "workerd/wr-child", "workerd/cc-child"]),
+      ...["workerd/js-child", "workerd/wr-child", "workerd/cc-child"].map(entry),
       "gen/integrity.js",
     ]),
   ];

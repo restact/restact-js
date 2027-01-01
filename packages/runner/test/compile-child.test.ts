@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { encodeFrame, FRAME_RUN } from "../src/frame.ts";
 import { createWasmVerbs } from "../src/wasm.ts";
 import { decodeEnvelope, encodeRun, encodeValidate, VALIDATE_TRAP } from "../src/wasmFrame.ts";
-import { ensureGen } from "./helpers.ts";
+import { ensureGen, fileUrl } from "./helpers.ts";
 import {
   b,
   compiledFixtures,
@@ -181,7 +181,9 @@ test("cc child: a kind other than cc is refused with nothing instantiated, and a
 
 test("cc child: getCoreModule returns a held module and throws on a missing, unknown or inherited name", async () => {
   const gen = ensureGen();
-  const ig = (await import(join(gen, "integrity.js"))) as { wasmCompiler: Record<string, string> };
+  const ig = (await import(fileUrl(gen, "integrity.js"))) as {
+    wasmCompiler: Record<string, string>;
+  };
   const names = Object.keys(ig.wasmCompiler).map((k) => k.slice(k.lastIndexOf("/") + 1));
   const [known, other] = names;
   assert.ok(known && other);

@@ -20,7 +20,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { compileModules } from "../src/load.ts";
-import { enc, ensureGen } from "./helpers.ts";
+import { enc, ensureGen, fileUrl } from "./helpers.ts";
 
 export type Outcome =
   | { ok: true; value: Uint8Array }
@@ -61,7 +61,7 @@ const bare = (key: string) => key.slice(key.lastIndexOf("/") + 1);
 
 // The file names in the integrity map the child must hold itself to.
 export async function jspiNames(): Promise<string[]> {
-  const mod = (await import(join(ensureGen(), "integrity.js"))) as {
+  const mod = (await import(fileUrl(ensureGen(), "integrity.js"))) as {
     jspiRunner: Record<string, string>;
   };
   return Object.keys(mod.jspiRunner).map(bare);
@@ -74,12 +74,14 @@ let loaded:
 export function loadJspi() {
   loaded ??= (async () => {
     const gen = ensureGen();
-    const mod = (await import(join(gen, "integrity.js"))) as { jspiRunner: Record<string, string> };
+    const mod = (await import(fileUrl(gen, "integrity.js"))) as {
+      jspiRunner: Record<string, string>;
+    };
     const compiled = await compileModules(
       { bytes: async (n) => new Uint8Array(readFileSync(join(gen, n))) },
       mod.jspiRunner,
     );
-    const glue = (await import(join(gen, "js_runner_jspi", "js_runner_jspi.js"))) as {
+    const glue = (await import(fileUrl(gen, "js_runner_jspi", "js_runner_jspi.js"))) as {
       instantiate: Instantiate;
     };
     return {

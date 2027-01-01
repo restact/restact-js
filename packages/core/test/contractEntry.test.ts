@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { describe, it } from "node:test";
 
 const root = join(import.meta.dirname, "..");
@@ -55,7 +55,7 @@ describe("the shipped contract suites", () => {
 
   it("no file under src outside src/contract imports a node: module", () => {
     const bad = ts(join(root, "src"))
-      .filter((f) => !f.startsWith(`${dir}/`))
+      .filter((f) => !f.startsWith(dir + sep))
       .flatMap((f) => imports(f).map((i) => `${f}: ${i}`));
     assert.deepEqual(bad, []);
   });
@@ -80,7 +80,7 @@ describe("the shipped contract suites", () => {
     const files = reachable(entry);
     assert.ok(files.length > 1, "the walk followed the entry's imports");
     assert.deepEqual(
-      files.filter((f) => f.startsWith(`${dir}/`)),
+      files.filter((f) => f.startsWith(dir + sep)),
       [],
     );
   });

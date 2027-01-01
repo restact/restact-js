@@ -19,7 +19,7 @@
 //     first is { ok: false, reason: "gone" }.
 //     emit({ kind, classification, ... }) gets the backoff-entered and backoff-left events.
 import { join } from "node:path";
-import { PKG } from "./helpers.ts";
+import { fileUrl, PKG } from "./helpers.ts";
 
 // biome-ignore lint/suspicious/noExplicitAny: the modules are loaded by a variable specifier
 export type Any = any;
@@ -31,7 +31,7 @@ export const BUDGET_LEDGER = join(WORKERD, "budget.ts");
 export async function loadModule(path: string, exportName: string): Promise<Any> {
   let ns: Record<string, unknown>;
   try {
-    ns = (await import(path)) as Record<string, unknown>;
+    ns = (await import(fileUrl(path))) as Record<string, unknown>;
   } catch (e) {
     throw new Error(`${path} is missing or does not load: ${String(e)}`);
   }

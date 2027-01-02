@@ -4,10 +4,10 @@
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { builtinModules } from "node:module";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { scan } from "../scripts/scan.ts";
-import { ensureGen, PKG } from "./helpers.ts";
+import { ensureGen, PKG, packagePath } from "./helpers.ts";
 
 const GLOBAL_READ =
   /(?<![\w$.])(?:(?:globalThis|global|self)\??\.)?(?:process|Buffer|require|__dirname|__filename)\b(?:\??\.[\w$]+)*/g;
@@ -63,7 +63,7 @@ function graph(entry: string) {
 test("src/index.ts reaches the runner and no node: module", () => {
   ensureGen();
   const g = graph(join(PKG, "src", "index.ts"));
-  const files = [...g.keys()].map((f) => relative(PKG, f));
+  const files = [...g.keys()].map(packagePath);
   // Guard against passing vacuously: the entry must actually pull in the loader, frame and jco output.
   for (const must of ["src/load.ts", "src/frame.ts", "src/stubs.ts", "gen/js_runner.js"]) {
     assert.ok(
@@ -75,7 +75,7 @@ test("src/index.ts reaches the runner and no node: module", () => {
   const bad = [...g].flatMap(([f, { specs }]) =>
     specs
       .filter((s) => s.startsWith("node:") || builtins.has(s))
-      .map((s) => `${relative(PKG, f)} imports ${s}`),
+      .map((s) => `${packagePath(f)} imports ${s}`),
   );
   assert.deepEqual(bad, []);
   // Node globals are unavailable on workerd and browsers, and Deno asks for a permission to read the environment. The
@@ -86,7 +86,7 @@ test("src/index.ts reaches the runner and no node: module", () => {
     return `${file}: globalThis.process?.versions?.node`;
   });
   const reads = [...g].flatMap(([f, { code }]) =>
-    globalReads(code).map((r) => `${relative(PKG, f)}: ${r}`),
+    globalReads(code).map((r) => `${packagePath(f)}: ${r}`),
   );
   assert.deepEqual(reads.sort(), known.sort());
 });
@@ -112,8 +112,8 @@ test("every file under src/contract imports no node: module and reads no Node gl
   for (const f of files) {
     const { specs, code } = scan(readFileSync(f, "utf8"));
     for (const s of specs)
-      if (s.startsWith("node:") || builtins.has(s)) bad.push(`${relative(PKG, f)} imports ${s}`);
-    for (const r of globalReads(code)) bad.push(`${relative(PKG, f)} reads ${r}`);
+      if (s.startsWith("node:") || builtins.has(s)) bad.push(`${packagePath(f)} imports ${s}`);
+    for (const r of globalReads(code)) bad.push(`${packagePath(f)} reads ${r}`);
   }
   assert.deepEqual(bad, []);
 });
@@ -123,8 +123,8 @@ test("neither src/index.ts nor src/node/index.ts reaches src/contract", () => {
   ensureGen();
   for (const entry of [join(PKG, "src", "index.ts"), join(PKG, "src", "node", "index.ts")]) {
     const reached = [...graph(entry).keys()]
-      .map((f) => relative(PKG, f))
+      .map(packagePath)
       .filter((f) => f.startsWith("src/contract/"));
-    assert.deepEqual(reached, [], `${relative(PKG, entry)} must not load the contract suite`);
+    assert.deepEqual(reached, [], `${packagePath(entry)} must not load the contract suite`);
   }
 });

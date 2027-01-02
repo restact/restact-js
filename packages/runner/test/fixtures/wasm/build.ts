@@ -5,9 +5,9 @@ import { copyFileSync, cpSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { jcoCli } from "../../helpers.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const jco = join(here, "..", "..", "..", "node_modules", ".bin", "jco");
 
 // fixture name -> its world in src/<world>.wit (none for the core module)
 export const FIXTURES: Record<string, string | null> = {
@@ -25,7 +25,7 @@ export const FIXTURES: Record<string, string | null> = {
 };
 
 function run(...args: string[]): void {
-  const r = spawnSync(jco, args, { encoding: "utf8" });
+  const r = spawnSync(process.execPath, [jcoCli(), ...args], { encoding: "utf8" });
   if (r.status !== 0) {
     throw new Error(`jco ${args.join(" ")} failed: ${r.stderr}`);
   }

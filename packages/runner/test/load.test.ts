@@ -11,7 +11,7 @@ import {
   RunnerIntegrityError,
   type RunnerSource,
 } from "../src/load.ts";
-import { ensureGen } from "./helpers.ts";
+import { ensureGen, fileUrl } from "./helpers.ts";
 
 const sha256 = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
 
@@ -156,7 +156,10 @@ const compile = compileModules as Compile;
 
 async function pair(name: "wasmCompiler" | "wasmRunner") {
   const gen = ensureGen();
-  const mod = (await import(join(gen, "integrity.js"))) as Record<string, Record<string, string>>;
+  const mod = (await import(fileUrl(gen, "integrity.js"))) as Record<
+    string,
+    Record<string, string>
+  >;
   const map = mod[name];
   assert.ok(map && Object.keys(map).length > 0, `gen/integrity.js exports no ${name} map`);
   return { gen, map, names: Object.keys(map).sort() };

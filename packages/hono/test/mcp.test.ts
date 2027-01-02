@@ -1,7 +1,7 @@
 // ADR 0017 through the Hono adapter over real HTTP: the adapter must forward /mcp unchanged (method, body, headers).
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
-import { BASE, deploy, listen, rig } from "./harness.ts";
+import { BASE, deploy, listen, raw, rig } from "./harness.ts";
 
 const MiB = 1024 * 1024;
 let srv: Awaited<ReturnType<typeof listen>>;
@@ -72,9 +72,40 @@ describe("mcp through hono", () => {
     assert.notEqual(out.result?.isError, true);
   });
 
-  it("a 5 MiB call_action input is 413", async () => {
-    const res = await call("call_action", { route: "a:echo", input: { pad: "x".repeat(5 * MiB) } });
+  it("a declared 5 MiB call is 413 before upload", async () => {
+    // Sending the entire body races the server closing after its early refusal.
+    const res = await raw(srv.port, [
+      `POST ${BASE}/mcp HTTP/1.1`,
+      `Host: 127.0.0.1:${srv.port}`,
+      "Authorization: Bearer t",
+      "Content-Type: application/json",
+      `Content-Length: ${5 * MiB}`,
+      "Connection: close",
+    ]);
     assert.equal(res.status, 413);
-    await res.arrayBuffer();
+    assert.match(res.body, /"restact_code":"payload-too-large"/);
+  });
+
+  it("a streamed call_action one byte over the cap is 413", async () => {
+    const message = (pad: string) =>
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "call_action", arguments: { route: "a:echo", input: { pad } } },
+      });
+    const pad = "x".repeat(4 * MiB + 1 - Buffer.byteLength(message("")));
+    const init = {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer t" },
+      body: new Blob([message(pad)]).stream(),
+      duplex: "half",
+    } as const;
+    const res = await fetch(`${srv.origin}${BASE}/mcp`, init);
+    assert.equal(res.status, 413);
+    assert.equal(
+      ((await res.json()) as { restact_code: string }).restact_code,
+      "payload-too-large",
+    );
   });
 });

@@ -6,6 +6,7 @@ import type express from "express";
 import { restact } from "../src/index.ts";
 import {
   BASE,
+  checkOversize,
   deploy,
   exchange,
   listen,
@@ -466,11 +467,13 @@ for (const [name, ex] of MAJORS) {
       try {
         await deploy(s.origin, "a:echo");
         const n = 12 * MIB + 1;
-        const head = `POST ${ECHO} HTTP/1.1\r\nHost: 127.0.0.1:${s.port}\r\nContent-Type: application/octet-stream\r\nContent-Length: ${n}\r\n\r\n`;
-        const [big] = await exchange(s.port, [Buffer.concat([Buffer.from(head), Buffer.alloc(n)])]);
-        assert.equal(big?.status, 413);
-        assert.equal(problemCode(big?.body ?? ""), "payload-too-large");
-        assert.match(big?.head ?? "", /^connection: close/im);
+        await checkOversize(
+          s.port,
+          ECHO,
+          ["Content-Type: application/octet-stream"],
+          n,
+          Buffer.alloc(n),
+        );
       } finally {
         await s.close();
       }

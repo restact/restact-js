@@ -2,9 +2,17 @@
 // external-guide-checks.ts). Pure: it needs no build. lint runs this file on a docs-only change.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, globSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  globSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
@@ -743,7 +751,7 @@ const USER_PAGES = [
   "README.md",
   "SECURITY.md",
   ...["docs/*.md", "packages/*/README.md", "examples/*/README.md"].flatMap((p) =>
-    globSync(p, { cwd: fileURLToPath(repo) }),
+    globSync(p, { cwd: fileURLToPath(repo) }).map((path) => path.split(sep).join("/")),
   ),
 ].sort();
 const EVIDENCE = "docs/isolation-evidence.md";
@@ -797,7 +805,7 @@ const tsBlocks = (text: string): string[] =>
 // checked there, which the probe in assertSafeStart shows.
 function blockErrors(block: string): string[] {
   const root = fileURLToPath(repo);
-  const dir = mkdtempSync(join(tmpdir(), "restact-9g-"));
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "restact-9g-")));
   try {
     writeFileSync(join(dir, "block.ts"), block);
     writeFileSync(join(dir, "package.json"), '{ "type": "module" }');

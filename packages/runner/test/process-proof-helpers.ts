@@ -22,6 +22,20 @@ export const show = (v: unknown): string =>
 // The decoder builds values with a null prototype; strict deep equality compares prototypes.
 export const plain = (v: unknown): unknown => JSON.parse(JSON.stringify(v));
 
+// Only for tests with a fake spawn. Real children always use the host's own readings.
+export const FAKE_HOST: HostFacts = {
+  pid: 4242,
+  pidNamespace: "pid:[4026531836]",
+  pin: "a".repeat(64),
+  integrity: "b".repeat(64),
+  node: "/opt/hostnode/bin/node",
+  root: "/srv/pkg",
+  entry: "/srv/pkg/src/node/process/child.ts",
+  code: "src",
+  packageFiles: ["/srv/pkg/gen/integrity.js", "/srv/pkg/package.json", "/srv/pkg/src/a.ts"],
+  userNamespace: false,
+};
+
 let facts: HostFacts | undefined;
 export async function hostFacts(): Promise<HostFacts> {
   facts ??= (await import("../src/node/process/host.ts")).readHostFacts();

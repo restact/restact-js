@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { ensureGen } from "../../runner/test/helpers.ts";
@@ -138,7 +138,7 @@ test("a waiter on a shared cold build gets its outcome after the leader's reques
   const list = (dir: string, end: string) =>
     (readdirSync(join(packages, dir), { recursive: true }) as string[])
       .filter((f) => f.endsWith(end) && !f.endsWith(".d.ts"))
-      .map((f) => `${dir}/${f}`);
+      .map((f) => `${dir}/${f.split(sep).join("/")}`);
   // bearer.ts imports jose, which nothing here loads; src/node and src/contract need Node.
   const shared = [
     ...list("core/src", ".ts").filter((f) => f !== "core/src/bearer.ts"),
@@ -149,7 +149,7 @@ test("a waiter on a shared cold build gets its outcome after the leader's reques
 
   const root = mkdtempSync(join(tmpdir(), "restact-flight-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  for (const p of ["core", "runner"]) symlinkSync(join(packages, p), join(root, p));
+  for (const p of ["core", "runner"]) symlinkSync(join(packages, p), join(root, p), "junction");
   writeFileSync(join(root, "worker.js"), FRONT);
   writeFileSync(join(root, "executor.js"), EXECUTOR);
 

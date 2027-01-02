@@ -33,8 +33,9 @@ export function buildPristine(): string {
     cpSync(join(pkg, "src"), join(root, "src"), { recursive: true });
     // The generator reads the version from package.json.
     cpSync(join(pkg, "package.json"), join(root, "package.json"));
-    symlinkSync(join(pkg, "vendor"), join(root, "vendor"));
-    symlinkSync(join(pkg, "node_modules"), join(root, "node_modules"));
+    // Directory junctions work without symlink privileges on Windows. Node ignores the type on Unix.
+    symlinkSync(join(pkg, "vendor"), join(root, "vendor"), "junction");
+    symlinkSync(join(pkg, "node_modules"), join(root, "node_modules"), "junction");
     const built = spawnSync(process.execPath, [join(root, "scripts", "transpile.ts")], {
       encoding: "utf8",
     });

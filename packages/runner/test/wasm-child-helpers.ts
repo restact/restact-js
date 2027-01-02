@@ -25,7 +25,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { compileModules } from "../src/load.ts";
 import { encodeRun, encodeValidate } from "../src/wasmFrame.ts";
-import { ensureGen, PKG } from "./helpers.ts";
+import { ensureGen, fileUrl, PKG } from "./helpers.ts";
 import { fixture, recorded, type WasmVerbs, wasmVerbsOf } from "./wasm-contract.ts";
 import { asReply, type Fwd, type Instantiate, type Outcome } from "./workerd-child-helpers.ts";
 
@@ -49,7 +49,7 @@ const bare = (key: string) => key.slice(key.lastIndexOf("/") + 1);
 export const WR_NAMES = { dir: "wasm_runner_jspi", map: "wasmRunnerJspi" } as const;
 
 async function integrity(): Promise<Record<string, unknown>> {
-  return (await import(join(ensureGen(), "integrity.js"))) as Record<string, unknown>;
+  return (await import(fileUrl(ensureGen(), "integrity.js"))) as Record<string, unknown>;
 }
 
 /** The names the wr glue may ask for, from the integrity map the child must hold itself to. */
@@ -98,7 +98,7 @@ export function loadCc(): Promise<Deps> {
   ccLoaded ??= (async () => {
     const gen = ensureGen();
     const map = (await integrity()).wasmCompiler as Record<string, string>;
-    const ns = (await import(join(gen, "wasm_compiler", "wasm_compiler.js"))) as {
+    const ns = (await import(fileUrl(gen, "wasm_compiler", "wasm_compiler.js"))) as {
       instantiate: Instantiate;
     };
     const compiled = await compileModules(
@@ -114,9 +114,9 @@ export function loadCc(): Promise<Deps> {
 }
 
 export async function loadWasmChild(deps: Deps): Promise<WrChild> {
-  const ns = (await import(join(PKG, "src", "workerd", "wasm-child.ts")).catch(() => undefined)) as
-    | { createWasmChild?: (d: Deps) => WrChild }
-    | undefined;
+  const ns = (await import(fileUrl(PKG, "src", "workerd", "wasm-child.ts")).catch(
+    () => undefined,
+  )) as { createWasmChild?: (d: Deps) => WrChild } | undefined;
   assert.equal(
     typeof ns?.createWasmChild,
     "function",
@@ -125,7 +125,7 @@ export async function loadWasmChild(deps: Deps): Promise<WrChild> {
   return (ns as { createWasmChild: (d: Deps) => WrChild }).createWasmChild(deps);
 }
 export async function loadCompileChild(deps: Deps): Promise<WrChild> {
-  const ns = (await import(join(PKG, "src", "workerd", "compile-child.ts")).catch(
+  const ns = (await import(fileUrl(PKG, "src", "workerd", "compile-child.ts")).catch(
     () => undefined,
   )) as { createCompileChild?: (d: Deps) => WrChild } | undefined;
   assert.equal(

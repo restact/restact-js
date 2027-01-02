@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { PKG } from "./helpers.ts";
+import { fileUrl, PKG } from "./helpers.ts";
 import type { Bundle } from "./workerd-ship-helpers.ts";
 
 export type KindSpec = {
@@ -88,7 +88,7 @@ export async function loadKindBundle(kind: "wr" | "cc"): Promise<Bundle> {
     existsSync(f),
     `gen/workerd/${spec.file} is missing: transpile.ts must emit the ${kind} child bundle`,
   );
-  const ns = (await import(f)) as Partial<Bundle>;
+  const ns = (await import(fileUrl(f))) as Partial<Bundle>;
   for (const k of ["mainModule", "compatibilityDate", "modules", "cores"] as const)
     assert.ok(ns[k] !== undefined, `gen/workerd/${spec.file} does not export ${k}`);
   return {

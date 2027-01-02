@@ -212,6 +212,35 @@ export function exchange(
 export const problemCode = (body: string) =>
   (JSON.parse(body) as { restact_code?: string }).restact_code;
 
+// With Content-Length the server must refuse before the upload starts. Writing the whole
+// body at once can race the close and give the client EPIPE before it reads the 413.
+// Also exceed the limit by one byte without declaring it, so the server must read the body.
+export async function checkOversize(
+  port: number,
+  path: string,
+  headers: string[],
+  declared: number,
+  streamed: Buffer,
+) {
+  const head = [`POST ${path} HTTP/1.1`, `Host: 127.0.0.1:${port}`, ...headers].join("\r\n");
+  const [early] = await exchange(port, [`${head}\r\nContent-Length: ${declared}\r\n\r\n`]);
+  assert.equal(early?.status, 413);
+  assert.equal(problemCode(early?.body ?? ""), "payload-too-large");
+  assert.match(early?.head ?? "", /^connection: close/im);
+
+  const [late] = await exchange(port, [
+    Buffer.concat([
+      Buffer.from(
+        `${head}\r\nTransfer-Encoding: chunked\r\n\r\n${streamed.length.toString(16)}\r\n`,
+      ),
+      streamed,
+      Buffer.from("\r\n0\r\n\r\n"),
+    ]),
+  ]);
+  assert.equal(late?.status, 413);
+  assert.equal(problemCode(late?.body ?? ""), "payload-too-large");
+}
+
 // Creates the anchor object a deploy of `route` needs under strict binding (ADR 0027), as alice.
 export const anchored = (origin: string, route: string, base = BASE) =>
   ensureAnchor((path, init) => fetch(`${origin}${base}${path}`, init), route);

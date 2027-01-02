@@ -339,7 +339,11 @@ test("8.S05 prove, control: an executable bwrap is probed once with the launcher
 });
 
 // Nothing here is ever started: each scratch file is plain text owned by this user, and only its mode is read.
-test("8.S02 B0 a mode with the set-uid bit reads set-uid, through a link too and before the execute bit", async () => {
+const POSIX = process.platform === "win32" && "requires POSIX shell utilities or file modes";
+
+test("8.S02 B0 a mode with the set-uid bit reads set-uid, through a link too and before the execute bit", {
+  skip: POSIX,
+}, async () => {
   const { readBwrapBinary } = await loadHost();
   const dir = mkdtempSync(join(tmpdir(), "restact-setuid-"));
   const real = { stat: statSync, access: accessSync };
@@ -811,6 +815,7 @@ test("6b.H10 a hostile version text cannot add a line to the refusal's message",
 });
 
 test("6b.H11 B1 the default spawn gives the child an empty environment and reads its stdout as the version", {
+  skip: POSIX,
   timeout: 15_000,
 }, async () => {
   // One /bin/sh, no bubblewrap: the script prints a version only if neither HOME nor the sentinel reached it, and it
@@ -1332,6 +1337,7 @@ const killSleeper = (pid: number | undefined): void => {
   }
 };
 test("6b.S1f B1 a child that exits 0 while the event loop is held past the deadline is not timed out", {
+  skip: POSIX,
   timeout: 15_000,
 }, async () => {
   const { realProbeIo } = await loadHost();
@@ -1359,9 +1365,7 @@ for (const [name, redirect] of [
 ] as const) {
   test("6b.S1a B1 the default io keeps 4096 characters of " +
     name +
-    " from a child that writes 100000", {
-    timeout: 15_000,
-  }, async () => {
+    " from a child that writes 100000", { skip: POSIX, timeout: 15_000 }, async () => {
     const { realProbeIo } = await loadHost();
     const r = await realProbeIo.run([SH, "-c", "head -c 100000 /dev/zero" + redirect], {
       env: SH_ENV,
@@ -1376,6 +1380,7 @@ for (const [name, redirect] of [
 }
 
 test("6b.S1b B1 the default io kills a child that outlives the timeout with SIGKILL, between 4.5 and 8 s", {
+  skip: POSIX,
   timeout: 15_000,
 }, async () => {
   const { makeProbeIo } = await loadHost();
@@ -1400,6 +1405,7 @@ test("6b.S1b B1 the default io kills a child that outlives the timeout with SIGK
 });
 
 test("6b.S1c B1 the same holds when the child closes its stdout and stderr first", {
+  skip: POSIX,
   timeout: 15_000,
 }, async () => {
   const { makeProbeIo } = await loadHost();
@@ -1424,6 +1430,7 @@ test("6b.S1c B1 the same holds when the child closes its stdout and stderr first
 });
 
 test("6b.S1d B1 a grandchild that holds the pipes does not hold the run open, and no pipe handle stays open", {
+  skip: POSIX,
   timeout: 15_000,
 }, async () => {
   const { realProbeIo } = await loadHost();
@@ -1474,7 +1481,9 @@ test("6b.S1e B1 the child's stdin is /dev/null", {
 
 // ---- readBwrapBinary (6b.S2) --------------------------------------------------------------------------------------
 
-test("6b.S2 B0 readBwrapBinary reads a missing path, a directory, a plain file, an executable and a link to one", async () => {
+test("6b.S2 B0 readBwrapBinary reads a missing path, a directory, a plain file, an executable and a link to one", {
+  skip: POSIX,
+}, async () => {
   const { readBwrapBinary } = await loadHost();
   const dir = scratch();
   const real = { stat: statSync, access: accessSync };

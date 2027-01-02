@@ -1,14 +1,16 @@
 // What the d1 test files share: one Miniflare instance per test file (each file imports this module afresh in its own
 // process), and a store on its own table prefix per test (ADR 0016). There is no environment gate.
 //
-// The D1 database lives in a worker, where D1 runs in production, and the tests reach it by fetch. Miniflare's Node proxy
+// The D1 database lives in a worker, where D1 runs in production, and the tests reach it by HTTP. Miniflare's Node proxy
 // (getD1Database) does not serve a concurrent test: it answers `prepare`, `bind` and the first call of every
 // statement with a blocking `Atomics.wait` on the main thread, and workerd closes a connection that has sent no
 // request headers for 15 s. A starved machine holds the thread in those waits that long, and a request opened before
 // them fails with "other side closed" (restact-js#626).
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { after } from "node:test";
+import { Agent, type IncomingMessage, request } from "node:http";
+import { json } from "node:stream/consumers";
+import { after, afterEach } from "node:test";
 import type { ArtifactStore, ObjectStore, VerbStore } from "@restact/core";
 import { Miniflare } from "miniflare";
 import type { D1Like } from "../src/d1.ts";
@@ -35,7 +37,12 @@ export default {
     }
   },
 };`;
-const mf = new Miniflare({ modules: true, script: worker, d1Databases: { DB: "store-sql-test" } });
+const mf = new Miniflare({
+  host: "127.0.0.1",
+  modules: true,
+  script: worker,
+  d1Databases: { DB: "store-sql-test" },
+});
 // Without this the test process does not exit.
 after(() => mf.dispose());
 
@@ -48,13 +55,25 @@ const wire = (_: string, v: unknown) => {
     throw new TypeError(`a statement parameter JSON cannot carry: ${String(v)}`);
   return v;
 };
+// A fresh connection per statement exhausts local ports on a large suite. Reuse them within
+// a case, but never hand the next case a socket workerd may have closed while a large result
+// was being compared on the main thread. A failed statement must never be replayed.
+let agent = new Agent({ keepAlive: true });
+afterEach(() => {
+  agent.destroy();
+  agent = new Agent({ keepAlive: true });
+});
+
 const send = async (body: object) => {
-  const res = await mf.dispatchFetch("http://d1.test/", {
-    method: "POST",
-    body: JSON.stringify(body, wire),
+  const url = await mf.ready;
+  const data = JSON.stringify(body, wire);
+  const res = await new Promise<IncomingMessage>((resolve, reject) => {
+    const req = request(url, { agent, method: "POST" }, resolve);
+    req.on("error", reject);
+    req.end(data);
   });
-  const out = (await res.json()) as { error?: string };
-  if (!res.ok) throw new Error(out.error);
+  const out = (await json(res)) as { error?: string };
+  if (res.statusCode !== 200) throw new Error(out.error ?? `D1 worker returned ${res.statusCode}`);
   return out;
 };
 
@@ -86,7 +105,7 @@ const db: Db = {
     }) as never,
 };
 export const dbP = Promise.resolve(db);
-// The suites run on the fetch binding above, which passes D1's own results through. Miniflare's binding is
+// The suites run on the HTTP binding above, which passes D1's own results through. Miniflare's binding is
 // pinned only as a D1Like, in d1.test.ts.
 export const miniflareBinding = () => mf.getD1Database("DB");
 

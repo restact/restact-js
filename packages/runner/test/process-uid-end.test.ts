@@ -70,6 +70,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import type { LiveCanary } from "../src/node/process/proof.ts";
 import type { Spawned } from "../src/node/process/spawn.ts";
 import type { Helper } from "../src/node/process/uid.ts";
@@ -1215,7 +1216,7 @@ test(
     await inRange(async (r) => {
       const token = randomBytes(8).toString("hex");
       const marker = "restact-stray-" + token;
-      const fixture = new URL("./fixtures/process/uid/stray.sh", import.meta.url).pathname;
+      const fixture = fileURLToPath(new URL("./fixtures/process/uid/stray.sh", import.meta.url));
       const c = await r.start(0, {
         slotPrefix: (uid) => [...slotArgv(uid), fixture, token],
       });

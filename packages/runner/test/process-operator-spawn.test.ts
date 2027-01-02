@@ -38,7 +38,7 @@ import {
   spyKills,
 } from "./process-bwrap-helpers.ts";
 import { CANARY_DATA } from "./process-canary-limit.ts";
-import { hostFacts, LINUX, plain, show, sleep } from "./process-proof-helpers.ts";
+import { FAKE_HOST, hostFacts, LINUX, plain, show, sleep } from "./process-proof-helpers.ts";
 import {
   driveProve,
   healthyReadings,
@@ -95,19 +95,6 @@ async function ran(spec: SpawnSpec, during: () => () => void = () => () => {}): 
 }
 
 // ---- 6d.C01 -------------------------------------------------------------------------------------------------------
-
-const FAKE_HOST: HostFacts = {
-  pid: 4242,
-  pidNamespace: "pid:[4026531836]",
-  pin: "a".repeat(64),
-  integrity: "b".repeat(64),
-  node: "/opt/hostnode/bin/node",
-  root: "/srv/pkg",
-  entry: "/srv/pkg/src/node/process/child.ts",
-  code: "src",
-  packageFiles: ["/srv/pkg/gen/integrity.js", "/srv/pkg/package.json", "/srv/pkg/src/a.ts"],
-  userNamespace: false,
-};
 
 type Call = { file: string; args: readonly string[]; options?: { env?: object; stdio?: unknown } };
 

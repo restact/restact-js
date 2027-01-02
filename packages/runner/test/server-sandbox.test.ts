@@ -2,7 +2,7 @@
 // Pure but for X5c.05, which reads the host, and X5c.09, which makes one link in a temporary directory.
 // Run under the safety wrapper: systemd-run --user --scope -q -p TasksMax=512 -p MemoryMax=8G -p MemorySwapMax=0 timeout 300
 import assert from "node:assert/strict";
-import { mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, type TestContext, test } from "node:test";
@@ -100,9 +100,10 @@ describe("X5c.09 resolveSource", () => {
   test("X5c.09 a path through a link gives the real one", (t) => {
     const dir = fresh(t);
     const real = join(dir, "real");
-    writeFileSync(real, "");
+    if (process.platform === "win32") mkdirSync(real);
+    else writeFileSync(real, "");
     const link = join(dir, "link");
-    symlinkSync(real, link);
+    symlinkSync(real, link, "junction");
     assert.deepEqual(resolveSource(link), { path: link, real: realpathSync(real) });
   });
   test("X5c.09 a missing path gives its errno and no resolved path", (t) => {

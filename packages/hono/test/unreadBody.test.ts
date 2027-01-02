@@ -20,8 +20,11 @@ describe("an answer before the request body has arrived", async () => {
   after(() => srv.close());
 
   it("a refusal that leaves most of a large body unread says connection: close", async () => {
-    const body = new Uint8Array(2 * 1024 * 1024).fill(0x20);
-    const head = await firstHead(srv.port, put("big/one", body.length), body);
+    // Cross the 1 MiB object limit by one byte, then wait. Sending the rest
+    // races the server closing the socket and can lose the response head.
+    const MiB = 1024 * 1024;
+    const prefix = new Uint8Array(MiB + 1).fill(0x20);
+    const head = await firstHead(srv.port, put("big/one", 3 * MiB), prefix);
     assert.match(head, /^HTTP\/1\.1 413 /);
     assert.match(head, /\r\nconnection: close(\r\n|$)/i, head);
   });

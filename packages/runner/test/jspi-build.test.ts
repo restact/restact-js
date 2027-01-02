@@ -20,7 +20,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { compileModules, RunnerIntegrityError, type RunnerSource } from "../src/load.ts";
-import { ensureGen, PKG, pristineGen, TRANSPILE } from "./helpers.ts";
+import { ensureGen, fileUrl, PKG, pristineGen, TRANSPILE } from "./helpers.ts";
 
 const DIR = "js_runner_jspi";
 const SHARED = ["js_runner.core.wasm", "js_runner.core2.wasm", "js_runner.core3.wasm"];
@@ -40,7 +40,7 @@ function tmp(t: TestContext, prefix: string) {
 const files = (d: string): string[] =>
   readdirSync(d, { withFileTypes: true })
     .flatMap((e) =>
-      e.isDirectory() ? files(join(d, e.name)).map((f) => join(e.name, f)) : [e.name],
+      e.isDirectory() ? files(join(d, e.name)).map((f) => `${e.name}/${f}`) : [e.name],
     )
     .sort();
 const cores = (out: string) =>
@@ -145,7 +145,10 @@ type Compile = (
 const compile = compileModules as Compile;
 async function jspiMap() {
   const gen = ensureGen();
-  const mod = (await import(join(gen, "integrity.js"))) as Record<string, Record<string, string>>;
+  const mod = (await import(fileUrl(gen, "integrity.js"))) as Record<
+    string,
+    Record<string, string>
+  >;
   const map = mod.jspiRunner;
   assert.ok(map && Object.keys(map).length > 0, "gen/integrity.js exports no jspiRunner map");
   return { gen, map, names: Object.keys(map).sort() };

@@ -12,6 +12,7 @@ import { REFUSED_REASONS } from "../src/external/wire.ts";
 import { FORWARD, unavailableReason } from "../src/scheduler.ts";
 import { cutRaw } from "../src/stubs.ts";
 import type { Outcome } from "./contract.ts";
+import { packagePath } from "./helpers.ts";
 import { bytes, verb } from "./invoke-helpers.ts";
 import { makePool } from "./pool-helpers.ts";
 import { code, FakeClock, fakeFactory, flush, loadScheduler, watch } from "./scheduler-helpers.ts";
@@ -618,10 +619,9 @@ function walk(dir: string): string[] {
   );
 }
 test("7b.09 FORWARD is declared in src/scheduler.ts and named in no entry file", async () => {
-  const rel = (f: string) => f.slice(PKG.length + 1);
   const naming = walk(SRC)
     .filter((f) => /\bFORWARD\b/.test(readFileSync(f, "utf8")))
-    .map(rel)
+    .map(packagePath)
     .sort();
   assert.ok(naming.includes("src/scheduler.ts"), "src/scheduler.ts does not name FORWARD");
   // Only the scheduler and the process pool (src/node/process/pool.ts) may name it.

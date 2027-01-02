@@ -40,7 +40,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { after, test } from "node:test";
+import { after, it } from "node:test";
 
 const ROOT = resolve(import.meta.dirname, "..", "..", "..");
 const SCRIPT = join(import.meta.dirname, "hosted", "w8.sh");
@@ -246,7 +246,7 @@ const noSecretIn = (text: string, what: string) => {
 
 // ---- the script, read ----
 
-test("the script exists, never turns on xtrace, and stops on errors and unset variables", () => {
+it("the script exists, never turns on xtrace, and stops on errors and unset variables", () => {
   assert.ok(existsSync(SCRIPT), "test/hosted/w8.sh is missing");
   const t = readFileSync(SCRIPT, "utf8");
   assert.match(t, /^#!.*\bbash\b/);
@@ -258,7 +258,7 @@ test("the script exists, never turns on xtrace, and stops on errors and unset va
   );
 });
 
-test("the token file and the secrets file are sourced only inside a subshell that starts with set -a", () => {
+it("the token file and the secrets file are sourced only inside a subshell that starts with set -a", () => {
   const t = readFileSync(SCRIPT, "utf8");
   const sourcing = t
     .split("\n")
@@ -278,7 +278,7 @@ test("the token file and the secrets file are sourced only inside a subshell tha
   );
 });
 
-test("every curl call reads its auth header from stdin", () => {
+it("every curl call reads its auth header from stdin", () => {
   const curls = readFileSync(SCRIPT, "utf8")
     .split("\n")
     .filter((l) => /^\s*[^#]*\bcurl\b/.test(l));
@@ -286,10 +286,14 @@ test("every curl call reads its auth header from stdin", () => {
   for (const l of curls) assert.ok(/-H\s+@-/.test(l), "curl line without -H @-: " + l.trim());
 });
 
-test("scripts/lint-sh.mts lists w8.sh, so ShellCheck sees it", () => {
+it("scripts/lint-sh.mts lists w8.sh, so ShellCheck sees it", () => {
   const t = readFileSync(join(ROOT, "scripts", "lint-sh.mts"), "utf8");
   assert.match(t, /w8\.sh|["']hosted["']/);
 });
+
+// Only the phase harness needs Bash, POSIX permissions and symlinks to Unix utilities.
+const test = (name: string, run: () => void | Promise<void>) =>
+  it(name, { skip: process.platform === "win32" && "requires a POSIX shell and file modes" }, run);
 
 // ---- argument parsing ----
 
@@ -657,6 +661,18 @@ for (const [what, line] of [
 }
 
 for (const phase of ["deploy", "teardown"]) {
+  test(
+    phase + " refuses a token file with special bits even when its low permissions are 0600",
+    () => {
+      const r = rig();
+      chmodSync(r.envPath, 0o4600);
+      assert.equal(statSync(r.envPath).mode & 0o7777, 0o4600);
+      const out = r.sh(phase);
+      assert.notEqual(out.code, 0, out.out);
+      assert.deepEqual(out.calls, [], "a command ran after the refusal");
+    },
+  );
+
   test(phase + " refuses a token file that others can read", () => {
     const r = rig();
     chmodSync(r.envPath, 0o644);
@@ -877,6 +893,17 @@ test("teardown fails when a later page of the namespace listing fails", () => {
 // ---- the checks fail closed ----
 
 for (const phase of ["deploy", "teardown"]) {
+  test(phase + " refuses a failed stat even if it prints 600", () => {
+    const r = rig();
+    const stat = join(r.bin, "stat");
+    rmSync(stat);
+    writeFileSync(stat, "#!/bin/sh\necho 600\nexit 1\n", { mode: 0o755 });
+    const out = r.sh(phase);
+    assert.notEqual(out.code, 0, out.out);
+    assert.deepEqual(out.calls, []);
+    noSecretIn(out.out, "output");
+  });
+
   test(phase + " refuses to go on when the env file check itself cannot run", () => {
     const r = rig();
     // A broken awk prints nothing and exits non-zero: an empty list of bad lines must not read as a clean file.

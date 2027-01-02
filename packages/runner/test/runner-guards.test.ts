@@ -22,7 +22,7 @@ import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { createWasiStubs } from "../src/stubs.ts";
 import type { CreateRunner, Imports, Runner } from "./contract.ts";
-import { enc, ensureGen, iface, PKG } from "./helpers.ts";
+import { enc, ensureGen, fileUrl, iface, PKG } from "./helpers.ts";
 import { bytes, fail, forge, makeRunner, ok, refuse, text, verb, warm } from "./invoke-helpers.ts";
 
 const D = 30_000;
@@ -70,7 +70,7 @@ test("close() while a warm runner builds the call's instance: the verb never run
 
 test("builds in flight at close() do not go on to instantiate", async () => {
   const names = Object.keys(
-    ((await import(join(ensureGen(), "integrity.js"))) as { default: Record<string, string> })
+    ((await import(fileUrl(ensureGen(), "integrity.js"))) as { default: Record<string, string> })
       .default,
   );
   const real = Object.fromEntries(
@@ -175,8 +175,8 @@ test("a hand-edited gen/js_runner.js is rebuilt by ensure-gen", (t) => {
   cpSync(join(PKG, "scripts"), join(pkg, "scripts"), { recursive: true });
   cpSync(join(PKG, "package.json"), join(pkg, "package.json")); // the generator reads runnerVersion from it
   cpSync(join(PKG, "src"), join(pkg, "src"), { recursive: true }); // the child bundle is built from it
-  symlinkSync(join(PKG, "vendor"), join(pkg, "vendor"));
-  symlinkSync(join(PKG, "node_modules"), join(pkg, "node_modules"));
+  symlinkSync(join(PKG, "vendor"), join(pkg, "vendor"), "junction");
+  symlinkSync(join(PKG, "node_modules"), join(pkg, "node_modules"), "junction");
   const sh = (s: string) =>
     spawnSync(process.execPath, [join(pkg, "scripts", s)], { encoding: "utf8" });
   assert.equal(sh("transpile.ts").status, 0);
@@ -321,7 +321,7 @@ function genFixture(t: import("node:test").TestContext) {
   cpSync(join(PKG, "src"), join(pkg, "src"), { recursive: true }); // the child bundle is built from it
   // vendor is copied, not linked, so a test can tamper it without touching the real one.
   cpSync(join(PKG, "vendor"), join(pkg, "vendor"), { recursive: true });
-  symlinkSync(join(PKG, "node_modules"), join(pkg, "node_modules"));
+  symlinkSync(join(PKG, "node_modules"), join(pkg, "node_modules"), "junction");
   const sh = (s: string) =>
     spawnSync(process.execPath, [join(pkg, "scripts", s)], { encoding: "utf8" });
   assert.equal(sh("transpile.ts").status, 0);

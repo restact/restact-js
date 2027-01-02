@@ -200,8 +200,8 @@ and the verb cannot catch it: its `catch` does not run. A string that doubles un
 ordinary `script-error` RangeError. A stack overflow ends the call `memory-limit` too, and the message names the stack
 that tripped. Guest recursion trips the runner's own limit on every driver: "script stack limit exceeded"
 (restactd#1812; `packages/runner/test/codes.test.ts` on both drivers). When the host engine's stack trips first the
-message is "call stack exhausted" (`packages/runner/src/call.ts`): in process a source nested past the parser's stack
-does that, from `validate` and from `invoke`, while on the pool the same source trips the runner's limit
+message is "call stack exhausted" (`packages/runner/src/call.ts`). For deeply nested source, `validate` and `invoke`
+can exhaust the host stack even on the pool, as observed on macOS arm64. Both limits give a minted `memory-limit`
 (`test/validate-deep.test.ts`, `test/async-entry.test.ts`). The core module declares a linear-memory maximum of 2560
 pages (160 MiB; minimum 19 pages), checked by `test/runner-memory.test.ts` (restactd#1238), so memory outside the heap
 has a ceiling beside the size caps (source 256 KiB, input 12 MiB). Node's `resourceLimits` cap V8's heap, not wasm
@@ -418,11 +418,11 @@ The js runner moved to restactd `nightly-20261215` ([ADR 0002](0002-runner-prove
 - `validate` of a source nested past the parser's stack answers `memory-limit` on every driver. The runner reports
   that parse-time overflow as a syntax error; this package maps it (`validateOverflow` in `call.ts`). Over HTTP the
   answer is `422` `invalid-source` with the fixed detail "the runtime ran out of memory parsing the source".
-  In process the message is "call stack exhausted" (the host's own stack trips first); on the pool it is "script stack
-  limit exceeded". Exact text matching is acceptable here: `validate` runs no guest code, but it resolves imports and
-  copies a specifier into its message, so only exact equality with the runner's overflow text maps, never a
-  substring. A forged message could only turn the author's own refused deploy from one `422` into another. The
-  outcome from an untrusted child front is mapped only after its claim is accepted, and for js `validate` only.
+  The host stack can trip first even on the pool, giving "call stack exhausted". If the runner's stack trips first,
+  the message is "script stack limit exceeded". Although `validate` runs no guest code, it resolves imports and
+  copies a specifier into its message. Only an exact match with the runner's overflow text maps to this error.
+  A forged message could only turn the author's own refused deploy from one `422` into another. The outcome from
+  an untrusted child front is mapped only after its claim is accepted, and for js `validate` only.
 - Measured 2026-12-16 on x86-64 Linux, Node 22.23.4: `gen/js_runner.core.wasm` is 1,080,101 bytes (1,027,385 at the
   previous pin); the linear-memory maximum is unchanged (minimum 19, maximum 2560 pages). Pool timings, median and p95 in
   ms over 20 runs: cold single invoke 120.2 and 132.6, cold depth-8 chain 1059 and 1078, warm depth-8 chain 801 and 814,

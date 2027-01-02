@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { ENV_REFUSAL } from "../src/workerd/executor.ts";
 import type { ExecutorBundles } from "../src/workerd/executor-script.ts";
 import { WIRE_VERSION } from "../src/workerd/wireVersion.ts";
-import { ensureGen, PKG } from "./helpers.ts";
+import { ensureGen, fileUrl, PKG } from "./helpers.ts";
 import {
   type Bundle,
   cloneBundle,
@@ -31,7 +31,7 @@ const SCRIPT = join(PKG, "src", "workerd", "executor-script.ts");
 type Define = (o: Record<string, unknown>) => new (ctx: unknown, env: unknown) => any;
 async function loadDefine(): Promise<Define> {
   assert.ok(existsSync(SCRIPT), "src/workerd/executor-script.ts is missing");
-  const ns = (await import(SCRIPT)) as Record<string, unknown>;
+  const ns = (await import(fileUrl(SCRIPT))) as Record<string, unknown>;
   assert.equal(
     typeof ns.defineExecutor,
     "function",
@@ -41,7 +41,7 @@ async function loadDefine(): Promise<Define> {
 }
 async function loadKind(kind: string): Promise<Bundle> {
   ensureGen();
-  return (await import(join(PKG, "gen", "workerd", `${kind}-child.js`))) as Bundle;
+  return (await import(fileUrl(PKG, "gen", "workerd", `${kind}-child.js`))) as Bundle;
 }
 async function namespaces() {
   const [js, wr, cc] = await Promise.all(KINDS.map(loadKind));
@@ -115,7 +115,7 @@ async function refusedRun<T>(run: Promise<T>, fake: { gets: string[] }, why: str
 
 test("executor-script.ts exports defineExecutor and nothing else as a value", async () => {
   assert.ok(existsSync(SCRIPT), "src/workerd/executor-script.ts is missing");
-  const ns = (await import(SCRIPT)) as Record<string, unknown>;
+  const ns = (await import(fileUrl(SCRIPT))) as Record<string, unknown>;
   assert.deepEqual(Object.keys(ns).sort(), ["defineExecutor"]);
 });
 

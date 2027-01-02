@@ -13,8 +13,8 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
-import { dirname, join, posix, relative, resolve } from "node:path";
-import { PKG } from "./helpers.ts";
+import { join, posix } from "node:path";
+import { fileUrl, PKG } from "./helpers.ts";
 
 export type Bundle = {
   mainModule: string;
@@ -51,14 +51,14 @@ export async function loadScan(): Promise<(src: string) => { specs: string[]; co
     existsSync(f),
     "scripts/scan.ts is missing: the scanner moves there from test/entry.test.ts",
   );
-  const ns = (await import(f)) as { scan?: unknown };
+  const ns = (await import(fileUrl(f))) as { scan?: unknown };
   assert.equal(typeof ns.scan, "function", "scripts/scan.ts must export scan");
   return ns.scan as (src: string) => { specs: string[]; code: string };
 }
 
 // The package's own gen/, so a stale or missing one is the generator's failure, not a fixture's.
 export async function loadIntegrity(): Promise<Integrity> {
-  return (await import(join(PKG, "gen", "integrity.js"))) as Integrity;
+  return (await import(fileUrl(PKG, "gen", "integrity.js"))) as Integrity;
 }
 
 export async function loadBundle(): Promise<Bundle> {
@@ -67,7 +67,7 @@ export async function loadBundle(): Promise<Bundle> {
     existsSync(f),
     "gen/workerd/js-child.js is missing: transpile.ts must emit the child bundle",
   );
-  const ns = (await import(f)) as Partial<Bundle>;
+  const ns = (await import(fileUrl(f))) as Partial<Bundle>;
   for (const k of ["mainModule", "compatibilityDate", "modules", "cores"] as const)
     assert.ok(ns[k] !== undefined, `gen/workerd/js-child.js does not export ${k}`);
   return {
@@ -84,7 +84,7 @@ export const cloneBundle = (b: Bundle): Bundle => structuredClone(b);
 export async function loadChildCode(): Promise<(bundles: Record<string, Bundle>) => ChildCode> {
   const f = join(PKG, "src", "workerd", "code.ts");
   assert.ok(existsSync(f), "src/workerd/code.ts is missing");
-  const ns = (await import(f)) as { childCode?: unknown };
+  const ns = (await import(fileUrl(f))) as { childCode?: unknown };
   assert.equal(typeof ns.childCode, "function", "src/workerd/code.ts must export childCode");
   return ns.childCode as (bundles: Record<string, Bundle>) => ChildCode;
 }
@@ -112,8 +112,7 @@ export function closure(
     const text = rel.endsWith(".ts") ? stripped(abs) : readFileSync(abs, "utf8");
     const scanned = scan(text);
     files.set(rel, scanned);
-    for (const s of scanned.specs)
-      if (s.startsWith(".")) walk(relative(root, resolve(dirname(abs), s)));
+    for (const s of scanned.specs) if (s.startsWith(".")) walk(resolveIn(rel, s));
   };
   for (const e of entries) walk(e);
   return { files, unresolved };

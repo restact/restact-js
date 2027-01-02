@@ -15,12 +15,15 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { createPool } from "../../runner/src/node/index.ts";
 import { COMPOSITION_ONLY } from "./conformance/expected.ts";
 import { parseOutput } from "./conformance/harness.ts";
 import { fillPool, warmChain } from "./conformance/warm.ts";
 
-const here = new URL(".", import.meta.url).pathname;
+import { printTable, standInArgs } from "./conformance-standin.ts";
+
+const here = fileURLToPath(new URL(".", import.meta.url));
 const read = (f: string) => readFileSync(`${here}conformance/${f}`, "utf8");
 const PASSES = [
   { file: "pinned-run.txt", only: COMPOSITION_ONLY.core },
@@ -159,16 +162,15 @@ describe("main.ts --composition", () => {
     const bin = join(d, "restact-conformance");
     // Records each run's selection, so a test can see which cells the harness asked for; the pass is told apart as in
     // the other harness tests: --profile is the first, the HTTP prefix the second.
-    writeFileSync(
-      bin,
-      `#!/bin/sh\necho "ONLY=$RESTACT_CONFORMANCE_ONLY ARGS=$*" >> '${join(d, "runs")}'\n` +
-        `if [ "$1" = "--profile" ]; then f='${join(d, "t0")}'; elif echo "$RESTACT_CONFORMANCE_ONLY" | grep -q '^OPT/HTTPV-'; then f='${join(d, "t1")}'; else f='${join(d, "t2")}'; fi\n` +
-        `cat "$f"; grep -q '^  FAIL ' "$f" && exit 1; exit 0\n`,
+    const script = printTable(
+      tables.map((_, i) => join(d, `t${i}`)),
+      join(d, "runs"),
     );
+    writeFileSync(bin, `#!${process.execPath}\n${script}\n`);
     chmodSync(bin, 0o755);
     const r = spawnSync(
       process.execPath,
-      [`${here}conformance/main.ts`, "--composition", "--runtime", o.runtime],
+      [...standInArgs, `${here}conformance/main.ts`, "--composition", "--runtime", o.runtime],
       {
         env: {
           PATH: process.env.PATH,

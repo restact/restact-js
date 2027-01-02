@@ -57,13 +57,20 @@ w8_names() {
 # stray parenthesis, quote or space after a token. A line is NAME=VALUE or export NAME=VALUE, the value only characters bash
 # leaves alone (no whitespace, quotes, $, backtick, backslash, semicolon or brackets). The mode must be 0600. Only line numbers are shown, never a value.
 check_env_file() {
-  local file=$1 bad mode
+  local file=$1 bad mode expected=600
   [[ -f $file ]] || {
     echo "w8.sh: $file is missing" >&2
     return 1
   }
-  mode=$(stat -c %a "$file") || return 1
-  [[ $mode == 600 ]] || {
+  # BSD stat splits the special bits from the low nine permission bits. GNU stat
+  # (also available on macOS) includes both in %a.
+  if [[ $OSTYPE == darwin* ]] && ! stat --version >/dev/null 2>&1; then
+    mode=$(stat -f '%OMp%OLp' "$file") || return 1
+    expected=0600
+  else
+    mode=$(stat -c %a "$file") || return 1
+  fi
+  [[ $mode == "$expected" ]] || {
     echo "w8.sh: $file must be mode 0600" >&2
     return 1
   }

@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { type JspiBuild, jspiCoreFile } from "../src/coreNames.ts";
 import { writeChildren } from "./child-bundle.ts";
-import { generatorDigest, jcoPartFresh } from "./fresh.ts";
+import { generatorDigest, installedJco, jcoPartFresh } from "./fresh.ts";
 import { checkRead, leanGlue } from "./glue.ts";
 import { checkPair } from "./pair.ts";
 
@@ -78,14 +78,17 @@ if (values.child) {
 // from an earlier build must not survive into the integrity map.
 rmSync(out, { recursive: true, force: true });
 
-// --jco exists to test the spawn-failure report; the recorded version is always the installed jco's.
-const jco = resolve(values.jco ?? join(pkg, "node_modules", ".bin", "jco"));
+// --jco lets tests substitute a script or a missing executable. Always record the installed version.
+const { cli, version: jcoVersion } = installedJco(pkg);
+const jco = values.jco === undefined ? cli : resolve(values.jco);
+const viaNode = values.jco === undefined || jco.endsWith(".mjs");
 // Each pair half gets its own subdirectory: jco writes ./interfaces/ relative to -o, and a shared one would
 // let the last build's typings overwrite the earlier ones'.
 const transpile = (wasm: string, name: string, dir = out, extra: string[] = []) => {
   const r = spawnSync(
-    jco,
+    viaNode ? process.execPath : jco,
     [
+      ...(viaNode ? [jco] : []),
       "transpile",
       wasm,
       "-o",
@@ -247,11 +250,6 @@ const wasmRunnerJspi = {
 };
 // Shipped as JS, imported by the loader, so the expected hashes travel with the glue and never through
 // the byte source. `component` and `jco` let the pre-build step spot a gen/ built from other bytes or another jco.
-const jcoVersion = (
-  JSON.parse(
-    readFileSync(join(pkg, "node_modules", "@bytecodealliance", "jco", "package.json"), "utf8"),
-  ) as { version: string }
-).version;
 writeFileSync(
   join(out, "integrity.js"),
   `export const component = ${JSON.stringify(actual)};\nexport const glue = ${JSON.stringify(sha256(readFileSync(join(out, "js_runner.js"))))};\nexport const jco = ${JSON.stringify(jcoVersion)};\nexport default ${JSON.stringify(cores(".", "js_runner"), null, 2)};\nexport const wasmCompiler = ${JSON.stringify(cores("wasm_compiler", "wasm_compiler"), null, 2)};\nexport const wasmRunner = ${JSON.stringify(cores("wasm_runner", "wasm_runner"), null, 2)};\nexport const wasmCompilerGlue = ${JSON.stringify(sha256(readFileSync(join(out, "wasm_compiler", "wasm_compiler.js"))))};\nexport const wasmRunnerGlue = ${JSON.stringify(sha256(readFileSync(join(out, "wasm_runner", "wasm_runner.js"))))};\nexport const jspiRunner = ${JSON.stringify(jspiRunner, null, 2)};\nexport const jspiRunnerGlue = ${JSON.stringify(sha256(readFileSync(join(out, "js_runner_jspi", "js_runner_jspi.js"))))};\nexport const wasmRunnerJspi = ${JSON.stringify(wasmRunnerJspi, null, 2)};\nexport const wasmRunnerJspiGlue = ${JSON.stringify(sha256(readFileSync(join(out, "wasm_runner_jspi", "wasm_runner_jspi.js"))))};\nexport const pin = ${JSON.stringify(pair.pin)};\nexport const generator = ${JSON.stringify(generatorDigest(pkg))};\n`,

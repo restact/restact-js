@@ -4,7 +4,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
-  chmodSync,
   copyFileSync,
   cpSync,
   existsSync,
@@ -27,7 +26,7 @@ import integrity, {
 import { type JspiBuild, jspiCoreFile } from "../src/coreNames.ts";
 import { compileModules, RunnerIntegrityError } from "../src/load.ts";
 import { coreGetter } from "../src/workerd/cores.ts";
-import { ensureGen, PKG, pristineGen, TRANSPILE } from "./helpers.ts";
+import { ensureGen, jcoCli, PKG, pristineGen, TRANSPILE } from "./helpers.ts";
 import { D, enc, err, makeJ, okV, skipNoJspi, verb } from "./inprocess-jspi-helpers.ts";
 import { fixture as component } from "./wasm-contract.ts";
 
@@ -261,8 +260,7 @@ function fakeJco(t: TestContext) {
   const jco = join(dir, "jco.mjs");
   writeFileSync(
     jco,
-    `#!${process.execPath}
-import { spawnSync } from "node:child_process";
+    `import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const a = process.argv.slice(2);
@@ -271,7 +269,7 @@ const dir = a[at];
 const name = a[a.indexOf("--name") + 1];
 const real = join(${JSON.stringify(dir)}, "real", name);
 if (!existsSync(real)) {
-  const r = spawnSync(${JSON.stringify(join(PKG, "node_modules", ".bin", "jco"))}, a.with(at, real), { stdio: "inherit" });
+  const r = spawnSync(process.execPath, [${JSON.stringify(jcoCli())}, ...a.with(at, real)], { stdio: "inherit" });
   if (r.status !== 0) process.exit(1);
 }
 cpSync(real, dir, { recursive: true });
@@ -289,7 +287,6 @@ if (name === process.env.HURT && process.env.HOW === "glue") {
 }
 `,
   );
-  chmodSync(jco, 0o755);
   const out = join(dir, "gen");
   const run = (HURT = "", HOW = "") =>
     spawnSync(process.execPath, [TRANSPILE, "--out", out, "--jco", jco], {
@@ -344,7 +341,7 @@ function fixture(t: TestContext) {
   t.after(() => rmSync(pkg, { recursive: true, force: true }));
   for (const d of ["scripts", "src"]) cpSync(join(PKG, d), join(pkg, d), { recursive: true });
   cpSync(join(PKG, "package.json"), join(pkg, "package.json"));
-  for (const d of ["vendor", "node_modules"]) symlinkSync(join(PKG, d), join(pkg, d));
+  for (const d of ["vendor", "node_modules"]) symlinkSync(join(PKG, d), join(pkg, d), "junction");
   const gen = join(pkg, "gen");
   cpSync(pristineGen().gen, gen, { recursive: true });
   writeFileSync(join(gen, "sentinel.txt"), "x"); // a rebuild clears gen/, so this marks one

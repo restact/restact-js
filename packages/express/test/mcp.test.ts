@@ -1,7 +1,7 @@
 // ADR 0017 through the Express adapter (both majors) over real HTTP: /mcp must reach core unchanged.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { BASE, deploy, listen, MAJORS, rig } from "./harness.ts";
+import { BASE, checkOversize, deploy, listen, MAJORS, rig } from "./harness.ts";
 
 const MiB = 1024 * 1024;
 
@@ -83,7 +83,7 @@ for (const [name, ex] of MAJORS) {
       }
     });
 
-    it("a 2 MiB call_action input passes and a 5 MiB one is 413", async () => {
+    it("a 2 MiB call_action input passes and a declared 5 MiB request is refused before upload", async () => {
       const { srv, call } = await up();
       try {
         const ok = await call("call_action", {
@@ -93,12 +93,21 @@ for (const [name, ex] of MAJORS) {
         assert.equal(ok.status, 200);
         const body = (await ok.json()) as { result?: { isError?: boolean } };
         assert.notEqual(body.result?.isError, true);
-        const big = await call("call_action", {
-          route: "a:echo",
-          input: { pad: "x".repeat(5 * MiB) },
-        });
-        assert.equal(big.status, 413);
-        await big.arrayBuffer();
+        const message = (pad: string) =>
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 2,
+            method: "tools/call",
+            params: { name: "call_action", arguments: { route: "a:echo", input: { pad } } },
+          });
+        const pad = "x".repeat(4 * MiB + 1 - Buffer.byteLength(message("")));
+        await checkOversize(
+          srv.port,
+          `${BASE}/mcp`,
+          ["Content-Type: application/json", "Authorization: Bearer t"],
+          5 * MiB,
+          Buffer.from(message(pad)),
+        );
       } finally {
         await srv.close();
       }

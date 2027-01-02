@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   cpSync,
   existsSync,
@@ -12,9 +12,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { after, before, test } from "node:test";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { PKG } from "./helpers.ts";
 import { withWorkerd } from "./smoke/workerd-serve.ts";
 import { closure, loadScan } from "./workerd-ship-helpers.ts";
@@ -42,13 +42,60 @@ before(() => {
   mkdirSync(proj);
   execFileSync("pnpm", ["pack", "--pack-destination", out], { cwd: PKG, stdio: "pipe" });
   tgz = join(out, readdirSync(out).find((f) => f.endsWith(".tgz")) ?? "missing.tgz");
-  listing = execFileSync("tar", ["-tzf", tgz], { encoding: "utf8" }).split("\n").filter(Boolean);
+  listing = execFileSync("tar", ["-tzf", tgz], { encoding: "utf8" }).split(/\r?\n/).filter(Boolean);
   writeFileSync(join(proj, "package.json"), '{"name":"smoke","private":true,"type":"module"}');
-  execFileSync(
-    "npm",
-    ["install", "--offline", "--no-audit", "--no-fund", "--cache", join(root, "npm-cache"), tgz],
-    { cwd: proj, stdio: "pipe" },
-  );
+  // npm.cmd needs a shell on Windows. The Node installer ships the CLI next to node.exe.
+  const cli = join(dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js");
+  const args = [
+    "install",
+    "--offline",
+    // npm 10's separate version check still contacts the registry in offline mode.
+    "--no-update-notifier",
+    "--no-audit",
+    "--no-fund",
+    "--cache",
+    join(root, "npm-cache"),
+    // Use a relative package spec even on a drive-letter path.
+    `file:${relative(proj, tgz).split(sep).join("/")}`,
+  ];
+  const useCli = process.platform === "win32" && existsSync(cli);
+  if (useCli) {
+    // npm's exit handler can report just the log path for an uncaught exception,
+    // without ever writing its stack to that log. Observe it in the CLI child.
+    const monitor = join(root, "npm-errors.cjs");
+    writeFileSync(
+      monitor,
+      `const report = (error) => console.error(error?.stack ?? String(error));
+process.on("uncaughtExceptionMonitor", report);
+process.on("unhandledRejection", (error) => {
+  report(error);
+  process.exitCode ||= 1;
+});
+`,
+    );
+    args.unshift("--require", monitor, cli);
+  }
+  const install = spawnSync(useCli ? process.execPath : "npm", args, {
+    cwd: proj,
+    encoding: "utf8",
+  });
+  if (install.error) throw install.error;
+  // npm sometimes reports only the path of a log inside the temporary cache.
+  // Keep the failure detail before cleanup removes it.
+  if (install.status !== 0) {
+    const logs = join(root, "npm-cache", "_logs");
+    const log = existsSync(logs) && readdirSync(logs).sort().at(-1);
+    const detail = log
+      ? readFileSync(join(logs, log), "utf8")
+          .split(/\r?\n/)
+          .filter((line) => !/^\d+ \S+ (config|argv)\b/.test(line))
+          .slice(-100)
+          .join("\n")
+      : "";
+    assert.fail(
+      `npm install exited ${install.status ?? install.signal}\n${install.stdout}\n${install.stderr}\n${detail}`,
+    );
+  }
   pkgDir = join(proj, "node_modules", NAME);
 }, slow);
 after(() => {
@@ -524,18 +571,22 @@ console.log(JSON.stringify(out));
     string,
     string
   >;
-  const real = (u: string) => new URL(u).pathname;
-  const rel = (abs: string) => abs.slice(real(pathToFileURL(`${pkgDir}/`).href).length);
-  const names = (subs: string[]) => subs.map((s) => rel(real(resolved[s] as string)));
-  for (const s of SUBPATHS) assert.ok(resolved[s], `no resolution for ${s}`);
-
-  const front = await packedWalk(rel(real(resolved.workerd as string)));
-  const exec = await packedWalk(rel(real(resolved["workerd/executor"] as string)));
+  // Node resolves symlinks (including macOS /var) and percent-encodes URL paths.
+  const rootPath = realpathSync(pkgDir);
+  const entry = (subpath: string) => {
+    const url = resolved[subpath];
+    assert.ok(url, `no resolution for ${subpath}`);
+    const path = relative(rootPath, fileURLToPath(url));
+    assert.ok(!isAbsolute(path) && path !== ".." && !path.startsWith(".." + sep), path);
+    return path.split(sep).join("/");
+  };
+  const front = await packedWalk(entry("workerd"));
+  const exec = await packedWalk(entry("workerd/executor"));
   const frontFiles = [...front.files.keys()];
   const execFiles = [
     ...new Set([
       ...exec.files.keys(),
-      ...names(["workerd/js-child", "workerd/wr-child", "workerd/cc-child"]),
+      ...["workerd/js-child", "workerd/wr-child", "workerd/cc-child"].map(entry),
       "gen/integrity.js",
     ]),
   ];
@@ -766,7 +817,7 @@ try { createRequire(import.meta.url).resolve("ws"); } catch { ws = false; }
 const out = { ws };
 if (!ws) {
   try {
-    await startExecutorServer({ socketPath: join(import.meta.dirname, "x.sock") });
+    await startExecutorServer({ socketPath: process.platform === "win32" ? "/absent/x.sock" : join(import.meta.dirname, "x.sock") });
     out.started = true;
   } catch (e) {
     out.name = e.name;
@@ -802,7 +853,7 @@ function refusalWithWs(install: (to: string) => void) {
 import { startExecutorServer } from "@restact/runner/process/server";
 const out = {};
 try {
-  await startExecutorServer({ socketPath: join(import.meta.dirname, "absent", "x.sock") });
+  await startExecutorServer({ socketPath: process.platform === "win32" ? "/absent/x.sock" : join(import.meta.dirname, "absent", "x.sock") });
   out.started = true;
 } catch (e) {
   out.name = e.name;

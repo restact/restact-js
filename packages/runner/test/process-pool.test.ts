@@ -49,6 +49,9 @@ import { needUid } from "./process-uid-helpers.ts";
 import { type FakeExec, fakeFactory, flush } from "./scheduler-helpers.ts";
 import { fixture } from "./wasm-contract.ts";
 
+// startPool checks the platform before using even injected dependencies. Options and
+// reach targets are validated first, so their rejection tests still run on every host.
+
 const PKG = join(fileURLToPath(import.meta.url), "../..");
 const POOL_PATH = "../src/node/process/pool.ts";
 const REPORT_PATH = "../src/process/report.ts";
@@ -323,6 +326,12 @@ test("7h.01 the uid preset with maxProcesses 1 is refused before anything is rea
   // The control: with 2 the same rig sees the proof and the host read, so the zeros above mean something.
   const two = rig({ proof: proofUid(300_000, 2), helper: async () => h.helper });
   record(two.deps);
+  if (LINUX) {
+    await assert.rejects(start({ ...options, maxProcesses: 2 }, two), { code: "not-linux" });
+    assert.deepEqual(reads, []);
+    assert.equal(two.t.proves.length, 0);
+    return;
+  }
   await withPool({ ...options, maxProcesses: 2 }, two, async () => {});
   assert.equal(two.t.proves.length, 1);
   assert.deepEqual(reads, ["host"]);
@@ -424,13 +433,20 @@ test("X5b.02 a faulty list of extra reach targets is a TypeError, before the pro
   // The controls: an empty list and the longest one each start a pool.
   for (const good of [[], dirs(8)]) {
     const ok = rig();
+    if (LINUX) {
+      await assert.rejects(start(NONE, ok, "plain", good), { code: "not-linux" });
+      assert.equal(ok.t.proves.length, 0);
+      continue;
+    }
     const p = await start(NONE, ok, "plain", good);
     await p.close();
     assert.equal(ok.t.proves.length, 1);
   }
 });
 
-test("7h.03 an operator's launcher reaches prove with the reach and launcher it was given", async () => {
+test("7h.03 an operator's launcher reaches prove with the reach and launcher it was given", {
+  skip: LINUX,
+}, async () => {
   await load();
   const launcher = { argv: ["/usr/bin/env"], end: ["/usr/bin/true", "{id}"], env: { ONE: "1" } };
   for (const [uncontained, reach] of [
@@ -438,7 +454,12 @@ test("7h.03 an operator's launcher reaches prove with the reach and launcher it 
     [true, "floor"],
   ] as const) {
     const r = rig({ proof: { ...baseProof, reach: uncontained ? "floor" : "tested" } });
-    const options = { trustedLauncher: true, uncontained, memoryLimitBytes: MIN_MEMORY, launcher };
+    const options = {
+      trustedLauncher: true,
+      uncontained,
+      memoryLimitBytes: MIN_MEMORY,
+      launcher,
+    };
     await withPool(options, r, async () => {});
     const input = r.t.proves[0];
     assert.ok(input, "prove ran");
@@ -458,7 +479,9 @@ test("7h.03 an operator's launcher reaches prove with the reach and launcher it 
   assert.equal(r.t.factoryInputs.length, 0);
 });
 
-test("7h.04 a ProcessPoolRefusedError from the proof is the rejection, the same object", async () => {
+test("7h.04 a ProcessPoolRefusedError from the proof is the rejection, the same object", {
+  skip: LINUX,
+}, async () => {
   await load();
   const err = refuse([{ code: "not-linux", values: { platform: "darwin" } } as Refusal]);
   assert.ok(err instanceof ProcessPoolRefusedError);
@@ -603,7 +626,9 @@ test("7h.05 NOT_CONTAINED carries the corrected residual lines and none of the l
   }
 });
 
-test("7h.05 uncontained with a preset adds a line that the reach test did not run", async () => {
+test("7h.05 uncontained with a preset adds a line that the reach test did not run", {
+  skip: LINUX,
+}, async () => {
   const { NOT_CONTAINED } = (await import(REPORT_PATH)) as {
     NOT_CONTAINED: Record<string, readonly string[]>;
   };
@@ -636,7 +661,7 @@ test("7h.05 uncontained with a preset adds a line that the reach test did not ru
   }
 });
 
-test("7h.05 the report per preset, from canned proofs", async () => {
+test("7h.05 the report per preset, from canned proofs", { skip: LINUX }, async () => {
   const { NOT_CONTAINED } = (await import(REPORT_PATH)) as {
     NOT_CONTAINED: Record<string, readonly string[]>;
   };
@@ -705,7 +730,9 @@ test("7h.05 the report per preset, from canned proofs", async () => {
   }
 });
 
-test("7h.05 a long preset version is cut to 64 printable bytes, and the pool's defaults are the spec's", async () => {
+test("7h.05 a long preset version is cut to 64 printable bytes, and the pool's defaults are the spec's", {
+  skip: LINUX,
+}, async () => {
   const r = rig({ proof: proofBwrap("bubblewrap " + "9".repeat(300)) });
   await withPool({}, r, async (p) => {
     const v = (p.containment as { presetVersion: string }).presetVersion;
@@ -749,7 +776,9 @@ test("7h.05 a long preset version is cut to 64 printable bytes, and the pool's d
   assert.equal(proof.launcher.preset?.k, "bubblewrap");
 });
 
-test("7h.05 maxTicks, a lowered wasmMaxMemoryBytes and the uncontained proof input reach their places", async () => {
+test("7h.05 maxTicks, a lowered wasmMaxMemoryBytes and the uncontained proof input reach their places", {
+  skip: LINUX,
+}, async () => {
   const r = rig();
   await withPool({ ...NONE, maxTicks: 777, wasmMaxMemoryBytes: 65_536 }, r, async (p) => {
     assert.equal(p.wasmVerbs.maxMemoryBytes, 65_536);
@@ -763,7 +792,9 @@ test("7h.05 maxTicks, a lowered wasmMaxMemoryBytes and the uncontained proof inp
 
 // ---- 7h.06 and 7h.07: the calls -----------------------------------------------------------------------------------
 
-test("7h.06 tree and maxRunningPerKey reach the scheduler: a tenant's second tree waits while another tenant starts", async () => {
+test("7h.06 tree and maxRunningPerKey reach the scheduler: a tenant's second tree waits while another tenant starts", {
+  skip: LINUX,
+}, async () => {
   const r = rig();
   await withPool({ ...NONE, size: 3, maxProcesses: 3, maxRunningPerKey: 1 }, r, async (p) => {
     const call = (name: string, tenant: string) =>
@@ -782,7 +813,9 @@ test("7h.06 tree and maxRunningPerKey reach the scheduler: a tenant's second tre
   });
 });
 
-test("7h.06b with every slot lost and the byte ceiling held by queued calls, a call gets the operator refusal", async () => {
+test("7h.06b with every slot lost and the byte ceiling held by queued calls, a call gets the operator refusal", {
+  skip: LINUX,
+}, async () => {
   const r = rig();
   r.t.fake = fakeFactory({ endMode: "manual" }); // a killed executor's end never comes: the slot is lost
   const options = { ...NONE, size: 1, maxProcesses: 1, maxQueuedBytes: 16 * MIB };
@@ -811,7 +844,9 @@ test("7h.06b with every slot lost and the byte ceiling held by queued calls, a c
   });
 });
 
-test("7h.06 maxQueue and maxProcesses reach the scheduler: a full queue is unavailable", async () => {
+test("7h.06 maxQueue and maxProcesses reach the scheduler: a full queue is unavailable", {
+  skip: LINUX,
+}, async () => {
   const r = rig();
   await withPool({ ...NONE, size: 1, maxProcesses: 1, maxQueue: 1 }, r, async (p) => {
     const held = p.invoke("held", bytes(""), { deadlineMs: 20_000 });
@@ -831,7 +866,9 @@ test("7h.06 maxQueue and maxProcesses reach the scheduler: a full queue is unava
   });
 });
 
-test("7h.07 a malformed tree and a 129-character correlationId are host-error and reach no executor", async () => {
+test("7h.07 a malformed tree and a 129-character correlationId are host-error and reach no executor", {
+  skip: LINUX,
+}, async () => {
   const r = rig();
   await withPool(NONE, r, async (p) => {
     const bad: Record<string, unknown>[] = [
@@ -930,7 +967,8 @@ test("7h.08 only the sixteen options are read, each once, before any error is ra
   };
   const r2 = rig();
   const p: unknown = await start(flip, r2).catch((e: unknown) => e);
-  if (p instanceof Error) assert.ok(p instanceof RangeError || p instanceof TypeError);
+  if (LINUX) assert.ok(p instanceof ProcessPoolRefusedError && p.code === "not-linux");
+  else if (p instanceof Error) assert.ok(p instanceof RangeError || p instanceof TypeError);
   else {
     const pool = p as Pool;
     assert.equal(pool.memoryLimitBytes, MIN_MEMORY, "the option was read a second time");
@@ -1023,7 +1061,9 @@ async function forwardingProbe(
   assert.equal(rawLog.called, 0, "a call field reached the raw log sink");
 }
 
-test("7h.08 call options named forwarding, __forwarding and rawLog reach neither the forwarder nor the sink", async () => {
+test("7h.08 call options named forwarding, __forwarding and rawLog reach neither the forwarder nor the sink", {
+  skip: LINUX,
+}, async () => {
   await forwardingProbe((forward, rawLog) => ({
     forwarding: { forward, rawLog, log: true },
     __forwarding: { forward, rawLog, log: true },
@@ -1031,7 +1071,9 @@ test("7h.08 call options named forwarding, __forwarding and rawLog reach neither
   }));
 });
 
-test("7h.08 a polluted Object.prototype.forwarding reaches neither the forwarder nor the sink", async () => {
+test("7h.08 a polluted Object.prototype.forwarding reaches neither the forwarder nor the sink", {
+  skip: LINUX,
+}, async () => {
   const proto = Object.prototype as Record<string, unknown>;
   try {
     await forwardingProbe((forward, rawLog) => {
@@ -1051,7 +1093,9 @@ test("7h.08 a polluted Object.prototype.forwarding reaches neither the forwarder
 
 // ---- 7h.09 and 7h.10: the forwarding pool --------------------------------------------------------------------------
 
-test("7h.09 a forwarded call logs raw, sends the child's imports to the forwarder and ignores a caller's imports", async () => {
+test("7h.09 a forwarded call logs raw, sends the child's imports to the forwarder and ignores a caller's imports", {
+  skip: LINUX,
+}, async () => {
   const r = rig();
   const seen: unknown[][] = [];
   const reply = { k: "ok", v: bytes("v") };
@@ -1093,7 +1137,9 @@ test("7h.09 a forwarded call logs raw, sends the child's imports to the forwarde
   );
 });
 
-test("7h.09 a closed forwarding pool answers unavailable with reason closed, and the plain pool has no reason", async () => {
+test("7h.09 a closed forwarding pool answers unavailable with reason closed, and the plain pool has no reason", {
+  skip: LINUX,
+}, async () => {
   for (const mode of ["forwarding", "plain"] as const) {
     const r = rig();
     const p = await start(NONE, r, mode);
@@ -1116,7 +1162,9 @@ test("7h.09 a closed forwarding pool answers unavailable with reason closed, and
   }
 });
 
-test("7h.09 a refused forwarded call carries the scheduler's reason on a new error object", async () => {
+test("7h.09 a refused forwarded call carries the scheduler's reason on a new error object", {
+  skip: LINUX,
+}, async () => {
   const r = rig();
   await withPool(
     { ...NONE, size: 1, maxProcesses: 1, maxQueue: 0 },
@@ -1142,7 +1190,7 @@ test("7h.09 a refused forwarded call carries the scheduler's reason on a new err
   );
 });
 
-test("7h.10 the forwarding pool has the X1 members at run time", async () => {
+test("7h.10 the forwarding pool has the X1 members at run time", { skip: LINUX }, async () => {
   const { startForwardingPool } = await load();
   // startForwardingPool reaches the real proof; a bad option rejects before it, so only the export's shape is read here.
   assert.equal(startForwardingPool.length >= 1, true);
@@ -1184,7 +1232,9 @@ test("7h.10 the forwarding pool has the X1 members at run time", async () => {
   );
 });
 
-test("7h.10a the forwarding pool carries its checked maxProcesses and maxQueue", async () => {
+test("7h.10a the forwarding pool carries its checked maxProcesses and maxQueue", {
+  skip: LINUX,
+}, async () => {
   for (const [given, maxProcesses, maxQueue] of [
     [{}, 9, 64],
     [{ maxProcesses: 3, maxQueue: 5 }, 3, 5],
@@ -1202,7 +1252,9 @@ test("7h.10a the forwarding pool carries its checked maxProcesses and maxQueue",
   }
 });
 
-test("7h.10b the two values stay as checked when the option getters change their answers", async () => {
+test("7h.10b the two values stay as checked when the option getters change their answers", {
+  skip: LINUX,
+}, async () => {
   const reads = { maxProcesses: 0, maxQueue: 0 };
   const options = {
     ...NONE,
@@ -1224,7 +1276,7 @@ test("7h.10b the two values stay as checked when the option getters change their
   );
 });
 
-test("7h.10c the plain pool has neither as an own member", async () => {
+test("7h.10c the plain pool has neither as an own member", { skip: LINUX }, async () => {
   await withPool(NONE, rig(), async (p) => {
     assert.equal(Object.hasOwn(p, "maxProcesses"), false);
     assert.equal(Object.hasOwn(p, "maxQueue"), false);
@@ -1232,7 +1284,9 @@ test("7h.10c the plain pool has neither as an own member", async () => {
 });
 
 // This pool's option is maxProcesses; it ignores maxWorkers without a word.
-test("9a.11 a stalled composition on this pool tells the operator to raise maxProcesses", async () => {
+test("9a.11 a stalled composition on this pool tells the operator to raise maxProcesses", {
+  skip: LINUX,
+}, async () => {
   const r = rig();
   const events: { kind: string; fix?: string }[] = [];
   const options = {
@@ -1375,7 +1429,9 @@ function spawnSeam() {
   return { specs, seam };
 }
 
-test("7h.13 precompile defaults to js and each value reaches every spare's spawn spec", async () => {
+test("7h.13 precompile defaults to js and each value reaches every spare's spawn spec", {
+  skip: LINUX,
+}, async () => {
   await loadReal();
   for (const value of [undefined, "none", "js", "wasm-run", "compile"] as const) {
     const s = spawnSeam();
@@ -1420,7 +1476,9 @@ test("7h.13 a precompile that is not a string is a TypeError, an unknown string 
     assert.equal(r.t.proves.length, 0, JSON.stringify(value) + ": prove ran");
     assert.equal(r.t.factoryInputs.length, 0);
   }
-  // An inherited precompile is not an option.
+});
+
+test("7h.13 an inherited precompile is not an option", { skip: LINUX }, async () => {
   const proto = Object.prototype as Record<string, unknown>;
   proto.precompile = "bogus";
   try {
@@ -1442,7 +1500,9 @@ const UID_OPTIONS = {
   memoryLimitBytes: MIN_MEMORY,
 } as const;
 
-test("673 preflight ends after the uid proof and a later pool proves the host again", async () => {
+test("673 preflight ends after the uid proof and a later pool proves the host again", {
+  skip: LINUX,
+}, async () => {
   const { startPool } = await load();
   const r = rig({ proof: proofUid(300_000, 4) });
   const report = await startPool(UID_OPTIONS, { extraReachTargets: [] }, r.deps, "preflight");
@@ -1476,7 +1536,13 @@ test("673 preflight rejects bad options before proof and keeps every refusal fro
   const preflight = (o: unknown) => startPool(o, { extraReachTargets: [] }, r.deps, "preflight");
   await assert.rejects(preflight({ ...UID_OPTIONS, maxProcesses: 1 }), RangeError);
   assert.equal(r.t.proves.length, 0);
-  await assert.rejects(preflight({ ...UID_OPTIONS, maxProcesses: 16, uncontained: true }), (e) => {
+  const valid = { ...UID_OPTIONS, maxProcesses: 16, uncontained: true };
+  if (LINUX) {
+    await assert.rejects(preflight(valid), { code: "not-linux" });
+    assert.equal(r.t.proves.length, 0);
+    return;
+  }
+  await assert.rejects(preflight(valid), (e) => {
     assert.ok(e instanceof ProcessPoolRefusedError);
     assert.deepEqual(e.refusals, error.refusals);
     assert.equal(e.message.match(/^Fix: /gm)?.length, 17);
@@ -1489,7 +1555,9 @@ test("673 preflight rejects bad options before proof and keeps every refusal fro
   assert.equal(r.t.factoryInputs.length, 0);
 });
 
-test("7h.14 the uid run-time helper starts with replyMs equal to the end's own wait, over the range", async () => {
+test("7h.14 the uid run-time helper starts with replyMs equal to the end's own wait, over the range", {
+  skip: LINUX,
+}, async () => {
   const h = fakeRuntimeHelper();
   const r = rig({ proof: proofUid(300_000, 4), helper: async () => h.helper });
   await withPool(UID_OPTIONS, r, async () => {
@@ -1506,7 +1574,9 @@ test("7h.14 the uid run-time helper starts with replyMs equal to the end's own w
   assert.equal(h.t.closes, 1, "the helper closes once after the pool");
 });
 
-test("7h.14 a refused helper start rejects the pool and leaves no executor", async () => {
+test("7h.14 a refused helper start rejects the pool and leaves no executor", {
+  skip: LINUX,
+}, async () => {
   await load();
   const err = refuse([
     { code: "helper-start", values: { status: "down", step: "start" } } as Refusal,
@@ -1516,7 +1586,9 @@ test("7h.14 a refused helper start rejects the pool and leaves no executor", asy
   assert.equal(r.t.fake.execs.length, 0, "an executor started without its helper");
 });
 
-test("7h.15 a helper that is down reaches the operator with its fix, and a call that needs a child is refused", async () => {
+test("7h.15 a helper that is down reaches the operator with its fix, and a call that needs a child is refused", {
+  skip: LINUX,
+}, async () => {
   const { startRuntimeHelper } = await import("../src/node/process/helperRuntime.ts");
   let exit!: () => void;
   const exited = new Promise<{ code: number | null; signal: string | null }>((res) => {
@@ -1657,7 +1729,9 @@ async function exitBeforeHello(o: {
   return { exits, proofCode };
 }
 
-test("7h.16 under bubblewrap a child that exits before its hello is classified as the proof would, not as task-limit", async () => {
+test("7h.16 under bubblewrap a child that exits before its hello is classified as the proof would, not as task-limit", {
+  skip: LINUX,
+}, async () => {
   const cases = [
     { name: "no child-pid", status: { k: "ok" } as const, host: HOST_OK, want: "bwrap-userns" },
     {
@@ -1698,7 +1772,9 @@ test("7h.16 under bubblewrap a child that exits before its hello is classified a
   }
 });
 
-test("7h.16 a child the outer ran to an exit code, and a preset without the hook, keep the shell's answer", async () => {
+test("7h.16 a child the outer ran to an exit code, and a preset without the hook, keep the shell's answer", {
+  skip: LINUX,
+}, async () => {
   const ran = await exitBeforeHello({
     status: { k: "ok", childPid: 7, exitCode: 1 },
     host: HOST_OK,
@@ -1720,7 +1796,9 @@ test("7h.16 a child the outer ran to an exit code, and a preset without the hook
 
 // ---- 7h.17 to 7h.25: spares, caps, own reads, forwarding and start failures ------------------------------------------
 
-test("7h.17 a one-job child is replaced: three calls in a row each start on a ready spare", async () => {
+test("7h.17 a one-job child is replaced: three calls in a row each start on a ready spare", {
+  skip: LINUX,
+}, async () => {
   const r = rig({ reusable: false });
   await withPool({ ...NONE, size: 2, maxProcesses: 4 }, r, async (p) => {
     await flush();
@@ -1742,7 +1820,9 @@ test("7h.17 a one-job child is replaced: three calls in a row each start on a re
   });
 });
 
-test("7h.17 spares refill while size children are busy, up to maxProcesses", async () => {
+test("7h.17 spares refill while size children are busy, up to maxProcesses", {
+  skip: LINUX,
+}, async () => {
   for (const c of [
     { maxProcesses: 4, spare: 2 },
     { maxProcesses: 3, spare: 1 },
@@ -1762,7 +1842,9 @@ test("7h.17 spares refill while size children are busy, up to maxProcesses", asy
   }
 });
 
-test("7h.18 heapBytes is capped as createPool caps it: no lower than the built-in heap is no cap", async () => {
+test("7h.18 heapBytes is capped as createPool caps it: no lower than the built-in heap is no cap", {
+  skip: LINUX,
+}, async () => {
   const r = rig();
   await withPool(NONE, r, async (p) => {
     const sentCap = async (name: string, heapBytes: number): Promise<unknown> => {
@@ -1790,7 +1872,9 @@ for (const [name, value] of [
   ["runMs", 5],
   ["heapBytes", 1000],
 ] as const)
-  test(`7h.18 an inherited ${name} is no limit of a call that names none`, async () => {
+  test(`7h.18 an inherited ${name} is no limit of a call that names none`, {
+    skip: LINUX,
+  }, async () => {
     const r = rig();
     await withPool(NONE, r, async (p) => {
       for (const kind of ["invoke", "validate"] as const) {
@@ -1815,7 +1899,9 @@ for (const [name, value] of [
     });
   });
 
-test("7h.19 the pool's deps are own reads: a member on Object.prototype is never used", async () => {
+test("7h.19 the pool's deps are own reads: a member on Object.prototype is never used", {
+  skip: LINUX,
+}, async () => {
   const mod = await load();
   const r = rig();
   const proto = Object.prototype as Record<string, unknown>;
@@ -1838,7 +1924,9 @@ test("7h.19 the pool's deps are own reads: a member on Object.prototype is never
   assert.equal(r.t.proves.length, 1, "the given prove ran");
 });
 
-test("7h.20 forwarding pool: a wasm invoke asks for raw logs and sends the child's imports to the forwarder", async () => {
+test("7h.20 forwarding pool: a wasm invoke asks for raw logs and sends the child's imports to the forwarder", {
+  skip: LINUX,
+}, async () => {
   const r = rig();
   const raw: unknown[] = [];
   const seen: unknown[][] = [];
@@ -1887,7 +1975,9 @@ test("7h.20 forwarding pool: a wasm invoke asks for raw logs and sends the child
   );
 });
 
-test("7h.20 forwarding pool: a call without forwarding is host-error and sends no job", async () => {
+test("7h.20 forwarding pool: a call without forwarding is host-error and sends no job", {
+  skip: LINUX,
+}, async () => {
   const noop = async () => ({ k: "host" });
   const missing: (Record<string, unknown> | undefined)[] = [
     undefined,
@@ -1907,7 +1997,11 @@ test("7h.20 forwarding pool: a call without forwarding is host-error and sends n
     [
       "wasm invoke",
       (p, o) =>
-        p.wasmVerbs.invoke(fixture("identity"), bytes(""), { deadlineMs: 5_000, ...wasm, ...o }),
+        p.wasmVerbs.invoke(fixture("identity"), bytes(""), {
+          deadlineMs: 5_000,
+          ...wasm,
+          ...o,
+        }),
     ],
   ];
   for (const [name, call] of calls) {
@@ -1951,7 +2045,9 @@ test("7h.20 forwarding pool: a call without forwarding is host-error and sends n
   }
 });
 
-test("X4b1.03 the forwarding's log flag is the job's, for each of the pool's four calls", async () => {
+test("X4b1.03 the forwarding's log flag is the job's, for each of the pool's four calls", {
+  skip: LINUX,
+}, async () => {
   const r = rig();
   await withPool(
     NONE,
@@ -1989,7 +2085,9 @@ test("X4b1.03 the forwarding's log flag is the job's, for each of the pool's fou
   );
 });
 
-test("X4b1.04 the forwarding pool's internal onEvent receives the pool's events, and only as an own property", async () => {
+test("X4b1.04 the forwarding pool's internal onEvent receives the pool's events, and only as an own property", {
+  skip: LINUX,
+}, async () => {
   const mod = await load();
   type Seen = { kind: string; security: boolean };
   // One breach on a fresh pool; returns what the internal sink and the option's sink saw.
@@ -2039,7 +2137,9 @@ test("X4b1.04 the forwarding pool's internal onEvent receives the pool's events,
   assert.equal(own.option.length, 0, "the option's sink won over internal.onEvent");
 });
 
-test("7h.20 forwarding pool: compile, validate and wasm invoke on a closed pool are unavailable with reason closed", async () => {
+test("7h.20 forwarding pool: compile, validate and wasm invoke on a closed pool are unavailable with reason closed", {
+  skip: LINUX,
+}, async () => {
   const fwd = { forward: never, rawLog: () => {}, log: true };
   for (const mode of ["forwarding", "plain"] as const) {
     const r = rig();
@@ -2069,7 +2169,9 @@ test("7h.20 forwarding pool: compile, validate and wasm invoke on a closed pool 
   }
 });
 
-test("7h.21 a uid helper that resolves to nothing rejects the pool and builds no factory", async () => {
+test("7h.21 a uid helper that resolves to nothing rejects the pool and builds no factory", {
+  skip: LINUX,
+}, async () => {
   const r = rig({ proof: proofUid(300_000, 4), helper: async () => undefined as never });
   await assert.rejects(start(UID_OPTIONS, r), () => true, "a uid pool started without its helper");
   assert.equal(r.t.factoryInputs.length, 0, "a factory was built with no uid preset");
@@ -2080,11 +2182,13 @@ test("7h.22 internal.extraReachTargets is an own property: one on the prototype 
   const r = rig();
   const inherited = Object.create({ extraReachTargets: [] }) as { extraReachTargets: string[] };
   // An inherited empty list is not the caller's own, so the pool does not start.
-  await assert.rejects((await load()).startPool(NONE, inherited, r.deps, "plain"));
+  await assert.rejects((await load()).startPool(NONE, inherited, r.deps, "plain"), TypeError);
   assert.equal(r.t.proves.length, 0, "the proof ran for an internal with no own list");
 });
 
-test("7h.23 a factory that throws closes the uid helper and rejects with its error", async () => {
+test("7h.23 a factory that throws closes the uid helper and rejects with its error", {
+  skip: LINUX,
+}, async () => {
   const h = fakeRuntimeHelper();
   const r = rig({ proof: proofUid(300_000, 4), helper: async () => h.helper });
   const boom = new Error("factory failed");
@@ -2095,7 +2199,7 @@ test("7h.23 a factory that throws closes the uid helper and rejects with its err
   assert.equal(h.t.closes, 1, "the helper stayed open");
 });
 
-test("7h.23 a scheduler that cannot be built closes the uid helper", async () => {
+test("7h.23 a scheduler that cannot be built closes the uid helper", { skip: LINUX }, async () => {
   const h = fakeRuntimeHelper();
   const r = rig({ proof: proofUid(300_000, 4), helper: async () => h.helper });
   // A factory the scheduler cannot read its members from.
@@ -2104,7 +2208,9 @@ test("7h.23 a scheduler that cannot be built closes the uid helper", async () =>
   assert.equal(h.t.closes, 1, "the helper stayed open");
 });
 
-test("7h.24 a preset version with control or non-ASCII characters is reported as printable text", async () => {
+test("7h.24 a preset version with control or non-ASCII characters is reported as printable text", {
+  skip: LINUX,
+}, async () => {
   const r = rig({ proof: proofBwrap("bubblewrap 0.9\x00\x1b[31m\xe9\n!") });
   await withPool({}, r, async (p) => {
     const v = (p.containment as { presetVersion: string }).presetVersion;
@@ -2575,7 +2681,9 @@ const WARNS: [string, () => string, string][] = [
 ];
 
 for (const [name, read, classification] of WARNS) {
-  test(`7h.17 bubblewrap, Yama scope ${name}: the pool starts and warns in the report, one event and the log`, async () => {
+  test(`7h.17 bubblewrap, Yama scope ${name}: the pool starts and warns in the report, one event and the log`, {
+    skip: LINUX,
+  }, async () => {
     const seen = await yama(read);
     assert.equal(seen.reads, 1, "the scope is read once");
 
@@ -2605,7 +2713,7 @@ for (const [name, read, classification] of WARNS) {
   });
 }
 
-test("7h.17 with no onEvent the warning is one log line", async () => {
+test("7h.17 with no onEvent the warning is one log line", { skip: LINUX }, async () => {
   const seen = await yama(() => "0\n", { subscribe: false });
   assert.equal(seen.reads, 1);
   const logged = seen.printed.filter((l) => l.includes("host-setting"));
@@ -2613,7 +2721,7 @@ test("7h.17 with no onEvent the warning is one log line", async () => {
   assert.ok(logged[0]?.includes("classification=yama-scope-0"), logged[0]);
 });
 
-test("7h.17 the forwarding pool warns too", async () => {
+test("7h.17 the forwarding pool warns too", { skip: LINUX }, async () => {
   const seen = await yama(() => "0\n", { mode: "forwarding" });
   assert.equal(seen.reads, 1);
   await addedLine(seen.notContained, "forwarding");
@@ -2623,7 +2731,9 @@ test("7h.17 the forwarding pool warns too", async () => {
   );
 });
 
-test("7h.17 with the reach test skipped, the warning and the reach line are both added", async () => {
+test("7h.17 with the reach test skipped, the warning and the reach line are both added", {
+  skip: LINUX,
+}, async () => {
   const seen = await yama(() => "0\n", {
     options: { launcher: "bubblewrap", uncontained: true },
     proof: { ...proofBwrap(), reach: "skipped" },
@@ -2636,7 +2746,9 @@ test("7h.17 with the reach test skipped, the warning and the reach line are both
 });
 
 for (const scope of ["1", "2", "3"]) {
-  test(`7h.17 bubblewrap, Yama scope ${scope} is read and says nothing`, async () => {
+  test(`7h.17 bubblewrap, Yama scope ${scope} is read and says nothing`, {
+    skip: LINUX,
+  }, async () => {
     const seen = await yama(() => scope + "\n");
     assert.equal(seen.reads, 1, "the scope is read once");
     assert.deepEqual(seen.notContained, await baseLines("bubblewrap"));
@@ -2648,7 +2760,9 @@ for (const scope of ["1", "2", "3"]) {
   });
 }
 
-test("6d.R06 (7h.17) an operator's launcher reads no Yama setting and emits no event of its own", async () => {
+test("6d.R06 (7h.17) an operator's launcher reads no Yama setting and emits no event of its own", {
+  skip: LINUX,
+}, async () => {
   for (const uncontained of [false, true]) {
     const r = rig({ proof: { ...baseProof, reach: uncontained ? "floor" : "tested" } });
     let reads = 0;
@@ -2676,7 +2790,9 @@ test("6d.R06 (7h.17) an operator's launcher reads no Yama setting and emits no e
   }
 });
 
-test("7h.17 the uid preset and no launcher read nothing and say nothing new", async () => {
+test("7h.17 the uid preset and no launcher read nothing and say nothing new", {
+  skip: LINUX,
+}, async () => {
   const cases = [
     { name: "uid", options: UID_OPTIONS, proof: proofUid(300_000, 4), base: "uid" },
     { name: "none", options: NONE, proof: proofNone(), base: "none" },
@@ -2705,7 +2821,9 @@ test("7h.17 the uid preset and no launcher read nothing and say nothing new", as
 });
 
 // The seam's default is the real file. The read is intercepted, so the verdict does not depend on this machine's scope.
-test("7h.17 without a seam the pool reads /proc/sys/kernel/yama/ptrace_scope once", async () => {
+test("7h.17 without a seam the pool reads /proc/sys/kernel/yama/ptrace_scope once", {
+  skip: LINUX,
+}, async () => {
   const path = "/proc/sys/kernel/yama/ptrace_scope";
   const real = fs.readFileSync;
   let reads = 0;
@@ -2807,7 +2925,9 @@ test("X5b.01 pure: shellInputOf carries a spec's extraReachTargets for each kind
   }
 });
 
-test("X5b.03 the list reaches the proof and every child's spec as a frozen copy", async () => {
+test("X5b.03 the list reaches the proof and every child's spec as a frozen copy", {
+  skip: LINUX,
+}, async () => {
   for (const c of tested()) {
     const r = rig({ proof: c.proof });
     const list: string[] = [...TARGETS];
@@ -2830,7 +2950,9 @@ test("X5b.03 the list reaches the proof and every child's spec as a frozen copy"
   }
 });
 
-test("X5b.03 an entry with a getter is read once, so what was checked is what the children get", async () => {
+test("X5b.03 an entry with a getter is read once, so what was checked is what the children get", {
+  skip: LINUX,
+}, async () => {
   const list: string[] = [...TARGETS];
   let reads = 0;
   Object.defineProperty(list, 1, {
@@ -2849,7 +2971,9 @@ test("X5b.03 an entry with a getter is read once, so what was checked is what th
   }
 });
 
-test("X5b.04 under uncontained no launcher's proof or child is given the list", async () => {
+test("X5b.04 under uncontained no launcher's proof or child is given the list", {
+  skip: LINUX,
+}, async () => {
   for (const c of opted()) {
     const r = rig({ proof: c.proof });
     const p = await start(c.options, r, "forwarding", [...TARGETS]);
@@ -2883,7 +3007,9 @@ async function reportLines(
   }
 }
 
-test("X5b.05 a pool given a target whose directory no child tested says so in the report, last", async () => {
+test("X5b.05 a pool given a target whose directory no child tested says so in the report, last", {
+  skip: LINUX,
+}, async () => {
   const count = (lines: readonly string[], re: RegExp) => lines.filter((l) => re.test(l)).length;
   for (const c of opted()) {
     const lines = await reportLines(c.options, rig({ proof: c.proof }), TARGETS);
@@ -2901,7 +3027,9 @@ test("X5b.05 a pool given a target whose directory no child tested says so in th
   assert.equal(lines.at(-1), SOCKET_LINE, "after the Yama line");
 });
 
-test("X5b.05 no socket line where the children test the directory, or where the pool was given none", async () => {
+test("X5b.05 no socket line where the children test the directory, or where the pool was given none", {
+  skip: LINUX,
+}, async () => {
   for (const c of tested()) {
     const lines = await reportLines(c.options, rig({ proof: c.proof }), TARGETS);
     assert.equal(lines.includes(SOCKET_LINE), false, c.name + " with a target");
@@ -2912,7 +3040,9 @@ test("X5b.05 no socket line where the children test the directory, or where the 
   }
 });
 
-test("X5b.07 extraReachTargets among the pool's options reaches neither the proof nor a child", async () => {
+test("X5b.07 extraReachTargets among the pool's options reaches neither the proof nor a child", {
+  skip: LINUX,
+}, async () => {
   for (const mode of ["plain", "forwarding"] as const) {
     const r = rig({ proof: proofBwrap() });
     await withPool(

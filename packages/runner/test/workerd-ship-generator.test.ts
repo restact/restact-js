@@ -6,7 +6,7 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { ensureGen, PKG } from "./helpers.ts";
+import { ensureGen, fileUrl, PKG } from "./helpers.ts";
 import { loadIntegrity } from "./workerd-ship-helpers.ts";
 
 type Build = (pkg: string, gen: string, integrity: unknown) => unknown;
@@ -15,7 +15,7 @@ const CHILD = join("src", "workerd", "child.ts");
 
 async function setup() {
   ensureGen();
-  const ns = (await import(join(PKG, "scripts", "child-bundle.ts"))) as {
+  const ns = (await import(fileUrl(PKG, "scripts", "child-bundle.ts"))) as {
     buildJsChild?: Build;
     buildChild?: BuildKind;
   };

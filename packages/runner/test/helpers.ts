@@ -1,11 +1,18 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { dirname, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { installedJco } from "../scripts/fresh.ts";
 import { buildPristine } from "../scripts/pristine.ts";
 
+// A native Windows drive path is not an ESM specifier. Encode spaces and URL delimiters too.
+export const fileUrl = (...parts: string[]) => pathToFileURL(join(...parts)).href;
+
 export const PKG = join(dirname(fileURLToPath(import.meta.url)), "..");
+// Graph assertions compare module names with slash-separated package paths.
+export const packagePath = (file: string) => relative(PKG, file).split(sep).join("/");
 export const GEN = join(PKG, "gen");
+export const jcoCli = () => installedJco(PKG).cli;
 export const TRANSPILE = join(PKG, "scripts", "transpile.ts");
 
 // Builds gen/ when it is absent so one test file can run alone; the test script owns keeping it fresh.
@@ -131,7 +138,7 @@ export function importClosure(entry: string): { files: string[]; specifiers: str
     }
   }
   return {
-    files: [...files].map((f) => relative(PKG, f)).sort(),
+    files: [...files].map(packagePath).sort(),
     specifiers: [...specifiers].sort(),
   };
 }

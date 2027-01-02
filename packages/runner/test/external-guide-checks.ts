@@ -130,10 +130,12 @@ const COMMANDS = new Set([
 ]);
 
 // The page's commands with "sudo " removed and the system paths moved. Throws on anything that could reach outside.
-function contained(block: string, root: string): string {
+// The shell runs in the fixture project. Keep its absolute path (including spaces and shell
+// metacharacters in TMPDIR) out of the command text.
+function contained(block: string): string {
   let script = block.replaceAll("sudo ", "");
   for (const path of ["/etc/restact", "/srv/restact", "/usr/local/bin"]) {
-    script = script.replaceAll(path, root + path);
+    script = script.replaceAll(path, "./root" + path);
   }
   const code = active(script).join("\n");
   assert.doesNotMatch(
@@ -143,10 +145,7 @@ function contained(block: string, root: string): string {
   );
   // Every absolute path, quoted text included.
   for (const [path] of code.matchAll(/(?<![\w.@}/-])\/[^\s'"();|&<>]*/g)) {
-    assert.ok(
-      path.startsWith(root + "/") || path === "/dev/null",
-      "an absolute path outside the temporary directory is left: " + path,
-    );
+    assert.ok(path === "/dev/null", "an absolute path is left: " + path);
   }
   for (const segment of code.replace(/'[^']*'/g, "''").split(/[\n;|&]+|\$\(/)) {
     const word =
@@ -353,13 +352,13 @@ describe("the external executor's guide", () => {
     const binary = guideBlock("sh", "# install the workerd binary");
     if (!need(t, "openssl")) return;
     scratch(tmpdir(), (tmp) => {
-      const root = join(realpathSync(tmp), "root");
-      const project = join(tmp, "project");
+      const project = join(tmp, "example project");
+      const root = join(project, "root");
       // The guard itself, so that a change to it cannot let a command through unseen.
       for (const bad of ["sudo cp a /etc/passwd", "sudo rm -r x", "cp a ../b", 'cp a "$HOME"']) {
-        assert.throws(() => contained(bad, root), assert.AssertionError, bad);
+        assert.throws(() => contained(bad), assert.AssertionError, bad);
       }
-      const scripts = [envBlock, files, binary].map((b) => contained(b, root));
+      const scripts = [envBlock, files, binary].map(contained);
       const [envScript, filesScript, binaryScript] = scripts as [string, string, string];
 
       for (const d of ["/etc", "/srv", "/usr/local/bin"]) mkdirSync(root + d, { recursive: true });

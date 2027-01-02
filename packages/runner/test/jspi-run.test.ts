@@ -9,7 +9,7 @@ import { jspiCoreFile } from "../src/coreNames.ts";
 import { encodeFrame, FRAME_RUN } from "../src/frame.ts";
 import { compileModules, pluginFunctions } from "../src/load.ts";
 import { createWasiStubs } from "../src/stubs.ts";
-import { enc, ensureGen } from "./helpers.ts";
+import { enc, ensureGen, fileUrl } from "./helpers.ts";
 
 const hasJspi =
   typeof (WebAssembly as unknown as { Suspending?: unknown }).Suspending === "function";
@@ -22,14 +22,17 @@ type Root = { invoke(frame: Uint8Array): Promise<Uint8Array> };
 
 async function instantiateJspi(plugin: Imports, clock: () => unknown) {
   const gen = ensureGen();
-  const mod = (await import(join(gen, "integrity.js"))) as Record<string, Record<string, string>>;
+  const mod = (await import(fileUrl(gen, "integrity.js"))) as Record<
+    string,
+    Record<string, string>
+  >;
   const map = mod.jspiRunner;
   assert.ok(map, "gen/integrity.js exports no jspiRunner map");
   const compiled = await compileModules(
     { bytes: async (n) => new Uint8Array(readFileSync(join(gen, n))) },
     map,
   );
-  const glue = (await import(join(gen, "js_runner_jspi", "js_runner_jspi.js"))) as {
+  const glue = (await import(fileUrl(gen, "js_runner_jspi", "js_runner_jspi.js"))) as {
     instantiate(get: (n: string) => WebAssembly.Module, imports: object): Promise<Root>;
   };
   const stubs = createWasiStubs();

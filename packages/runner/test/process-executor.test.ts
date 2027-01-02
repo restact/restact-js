@@ -33,7 +33,7 @@ import {
   micro,
   tick,
 } from "./process-helpers.ts";
-import { hostFacts, LINUX, reapAll, sleep } from "./process-proof-helpers.ts";
+import { FAKE_HOST, hostFacts, LINUX, reapAll, sleep } from "./process-proof-helpers.ts";
 
 type Found = { pid: number; startTime: bigint };
 type Running = { slot: number; spawned: Spawned; helloPid: number; found: Found };
@@ -115,7 +115,7 @@ async function setup(
     spec?: Partial<SpawnSpec>;
   } = {},
 ) {
-  const host = await hostFacts();
+  const host = FAKE_HOST;
   const { createProcessFactory } = await import("../src/node/process/executor.ts");
   const clk = fakeClock();
   const order: string[] = [];
@@ -1042,7 +1042,7 @@ test("7e.18 a spawn on Object.prototype is ignored: the factory spawns through s
 });
 
 test("7e.19 identify and clock on Object.prototype are ignored: the real identity read runs and fails the start", async () => {
-  const host = await hostFacts();
+  const host = FAKE_HOST;
   const { createProcessFactory } = await import("../src/node/process/executor.ts");
   const fake = fakeSpawned({ pid: SP_PID });
   const hits = { identify: 0, clock: 0 };
@@ -1148,7 +1148,7 @@ test("7e.20 beforeStart, afterHello, end and blocked on Object.prototype are ign
 });
 
 test("7e.21 memoryCeiling is required: absent is a TypeError at creation, whatever Object.prototype holds", async () => {
-  const host = await hostFacts();
+  const host = FAKE_HOST;
   const { createProcessFactory } = await import("../src/node/process/executor.ts");
   const input = {
     spec: (_slot: number): SpawnSpec => specFor(host),
@@ -1504,7 +1504,7 @@ test("7e.37 after the end begins, messages and replies are dropped", async () =>
 
 // The factory's input with a spawn that records, so a test can assert nothing spawned. over replaces keys; omit drops them.
 async function creation(over: Record<string, unknown> = {}, omit: string[] = []) {
-  const host = await hostFacts();
+  const host = FAKE_HOST;
   const { createProcessFactory } = await import("../src/node/process/executor.ts");
   const spawns: SpawnSpec[] = [];
   const input: Record<string, unknown> = {
@@ -2431,7 +2431,7 @@ test("6d.X03 where the group SIGKILL could not be sent the child is still lost 1
 // 6d.X04 is 7e.05 to 7e.08 and 7e.25 to 7e.29 above.
 
 test("6d.X05 a preset with both end and endSpawned is a TypeError at creation; either on Object.prototype is ignored", async () => {
-  const host = await hostFacts();
+  const host = FAKE_HOST;
   const { createProcessFactory } = await import("../src/node/process/executor.ts");
   const create = (preset: object) => () =>
     createProcessFactory({
@@ -2708,7 +2708,7 @@ async function fakeRun(
   } = {},
 ) {
   const { clock, ...job } = o;
-  const host = await hostFacts();
+  const host = FAKE_HOST;
   const { createScheduler } = await import("../src/scheduler.ts");
   const { createProcessFactory } = await import("../src/node/process/executor.ts");
   const fake = fakeSpawned({ pid: SP_PID });

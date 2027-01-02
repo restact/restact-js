@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { jspiCoreFile } from "../src/coreNames.ts";
 import { pluginFunctions } from "../src/plugin.ts";
-import { PKG, pristineGen } from "./helpers.ts";
+import { jcoCli, PKG, pristineGen } from "./helpers.ts";
 
 const DIR = "wasm_runner_jspi";
 const sha = (f: string) => createHash("sha256").update(readFileSync(f)).digest("hex");
@@ -135,8 +135,9 @@ test("the JSPI build's async imports are exactly the plugin functions and the tw
   const tmp = mkdtempSync(join(tmpdir(), "wr-jspi-oracle-"));
   t.after(() => rmSync(tmp, { recursive: true, force: true }));
   const r = spawnSync(
-    join(PKG, "node_modules", ".bin", "jco"),
+    process.execPath,
     [
+      jcoCli(),
       "transpile",
       join(PKG, "vendor", "wasm-runner", "wasm_runner.wasm"),
       "-o",
